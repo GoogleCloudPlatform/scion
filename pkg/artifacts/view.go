@@ -144,8 +144,12 @@ const WarnHTMLRemoteImages = "Remote images are not loaded in HTML artifacts; in
 
 // ViewResponse answers a view capability request.
 type ViewResponse struct {
-	// URL is the path of the entry under the view capability.
-	URL       string    `json:"url"`
+	// URL is the hub-relative path of the entry under the view capability.
+	URL string `json:"url"`
+	// ViewURL is the absolute view URL on the hub's content host, present
+	// only when server.hub.content_url is set and in effect. Built from
+	// configuration alone, never from the request.
+	ViewURL   string    `json:"viewUrl,omitempty"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	// RemoteImages is true when the entry references absolute http(s)
 	// images, which the frame does not load.
@@ -336,11 +340,16 @@ func (s *Service) handleMintView(w http.ResponseWriter, r *http.Request, id stri
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "artifact views are not configured")
 		return
 	}
+	rel := RouteView + capability + "/" + escapePath(v.EntryPath)
 	resp := ViewResponse{
-		URL:       RouteView + capability + "/" + escapePath(v.EntryPath),
-		ExpiresAt: exp.UTC(),
+		URL:          rel,
+		ViewURL:      contentHostURL(b.currentLimits(r.Context()), rel),
+		ExpiresAt:    exp.UTC(),
+		RemoteImages: s.entryHasRemoteImages(r, b, entry),
 	}
-	resp.RemoteImages = s.entryHasRemoteImages(r, b, entry)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	writeJSON(w, http.StatusOK, resp)
 }
 

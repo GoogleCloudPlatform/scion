@@ -53,3 +53,35 @@ func TestArtifactCreateLinkShareURL(t *testing.T) {
 		}
 	}
 }
+
+// TestArtifactMintViewURL: MintView decodes the hub's viewUrl next to the
+// hub-relative url, and leaves it empty when the hub sends none.
+func TestArtifactMintViewURL(t *testing.T) {
+	for _, tc := range []struct{ body, wantURL, wantViewURL string }{
+		{`{"url":"/api/v1/artifacts/view/cap/index.html","viewUrl":"https://links.example.net/api/v1/artifacts/view/cap/index.html","expiresAt":"2026-12-25T18:30:00Z"}`,
+			"/api/v1/artifacts/view/cap/index.html", "https://links.example.net/api/v1/artifacts/view/cap/index.html"},
+		{`{"url":"/api/v1/artifacts/view/cap/index.html","expiresAt":"2026-12-25T18:30:00Z"}`,
+			"/api/v1/artifacts/view/cap/index.html", ""},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/v1/artifacts/a1/versions/2/view" {
+				t.Errorf("request %s %s", r.Method, r.URL.Path)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		c, err := New(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.Artifacts().MintView(context.Background(), "a1", 2)
+		srv.Close()
+		if err != nil {
+			t.Fatalf("MintView: %v", err)
+		}
+		if got.URL != tc.wantURL || got.ViewURL != tc.wantViewURL {
+			t.Errorf("MintView = %+v, want url %q viewUrl %q", got, tc.wantURL, tc.wantViewURL)
+		}
+	}
+}

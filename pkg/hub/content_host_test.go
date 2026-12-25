@@ -796,3 +796,96 @@ func TestContentHostGuard_OneSnapshotPerRequest(t *testing.T) {
 	assert.Equal(t, want, seen[0], "the guard's value is the applied content host")
 	assert.Equal(t, want, seen[1], "an apply during the request changed what the request sees")
 }
+
+// TestArtifactsContentHostViewURL: with server.hub.content_url set and in
+// effect, POST /api/v1/artifacts/{id}/versions/{seq}/view returns both the
+// hub-relative url and an absolute viewUrl on the content host with
+// no-store/no-referrer headers. Opening that session capability on the content
+// host serves the HTML with the content-host CSP and fixed headers while
+// stripping credentials, Hub-only routes on the content host return 404, and
+// live ApplySnapshot updates (including same-site refusal/override and clear)
+// immediately govern viewUrl while previously minted capabilities keep working.
+func TestArtifactsContentHostViewURL(t *testing.T) {
+	srv, s := contentHostServer(t, loTestOrigin)
+	ctx := context.Background()
+	p := artifactProject(t, s, "ch-view-url")
+	createTestUserWithProjectRole(t, s, tid("ch-view-owner"), "ch-view-owner@test.com", p.ID, store.ProjectRoleMember)
+	owner, err := s.GetUser(ctx, tid("ch-view-owner"))
+	require.NoError(t, err)
+
+	rec := userArtifactRequest(t, srv, owner, http.MethodPost, "/api/v1/artifacts?name=index.html&scope="+p.ID, []byte("<h1>hello view</h1>"))
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	id := decodeArtifactID(t, rec)
+
+	auth := map[string]string{"Authorization": bearerFor(t, srv, owner)}
+	mintPath := "/api/v1/artifacts/" + id + "/versions/1/view"
+
+	// Minting on the content host itself is refused (404) as a Hub-only API route.
+	refused := hostRequest(srv, http.MethodPost, loTestHost, mintPath, nil, auth)
+	assert.Equal(t, http.StatusNotFound, refused.Code)
+	assertContentHostHeaders(t, refused, "404 POST mint view on content host")
+
+	// Minting on the Hub host returns url + viewUrl and cache/referrer headers.
+	mint := func(t *testing.T) (artifacts.ViewResponse, string) {
+		t.Helper()
+		r := hostRequest(srv, http.MethodPost, loTestHubHost, mintPath, nil, auth)
+		require.Equal(t, http.StatusOK, r.Code, r.Body.String())
+		assert.Equal(t, "private, no-store", r.Header().Get("Cache-Control"))
+		assert.Equal(t, "no-cache", r.Header().Get("Pragma"))
+		assert.Equal(t, "no-referrer", r.Header().Get("Referrer-Policy"))
+		var resp artifacts.ViewResponse
+		require.NoError(t, json.Unmarshal(r.Body.Bytes(), &resp))
+		return resp, r.Body.String()
+	}
+
+	first, _ := mint(t)
+	assert.True(t, strings.HasPrefix(first.URL, artifacts.RouteView), first.URL)
+	assert.True(t, strings.HasSuffix(first.URL, "/index.html"), first.URL)
+	assert.Equal(t, loTestOrigin+first.URL, first.ViewURL)
+
+	// Opening the session-minted view capability on the content host with
+	// ambient credentials serves the HTML under the content-host CSP and
+	// contentHostWriter headers.
+	chView := hostRequest(srv, http.MethodGet, loTestHost, first.URL, nil, map[string]string{
+		"Authorization":       auth["Authorization"],
+		"Cookie":              "scion_sess=valid-session",
+		"X-Scion-Agent-Token": "agent-tok",
+	})
+	require.Equal(t, http.StatusOK, chView.Code, chView.Body.String())
+	assert.Contains(t, chView.Body.String(), "<h1>hello view</h1>")
+	assert.Contains(t, chView.Header().Get("Content-Security-Policy"), "script-src "+loTestHost+artifacts.RouteView)
+	assertContentHostHeaders(t, chView, "session view 200 on content host")
+
+	// The same capability also continues to serve on the Hub origin.
+	hubView := hostRequest(srv, http.MethodGet, loTestHubHost, first.URL, nil, nil)
+	require.Equal(t, http.StatusOK, hubView.Code, hubView.Body.String())
+	assert.Contains(t, hubView.Header().Get("Content-Security-Policy"), "script-src "+loTestHubHost+artifacts.RouteView)
+
+	// Live update to a second content host updates viewUrl immediately; the
+	// earlier capability still validates on the new content host.
+	const secondOrigin = "https://share.example.org"
+	ApplySnapshot(srv, Layer1Snapshot{ContentURL: secondOrigin})
+	second, _ := mint(t)
+	assert.Equal(t, secondOrigin+second.URL, second.ViewURL)
+	earlierOnSecond := hostRequest(srv, http.MethodGet, "share.example.org", first.URL, nil, nil)
+	require.Equal(t, http.StatusOK, earlierOnSecond.Code, earlierOnSecond.Body.String())
+	assert.Contains(t, earlierOnSecond.Header().Get("Content-Security-Policy"), "script-src share.example.org"+artifacts.RouteView)
+
+	// Same-site content_url is ignored without the override (viewUrl omitted),
+	// and accepted with content_url_allow_same_site enabled.
+	const sameSite = "https://links.example.com"
+	ApplySnapshot(srv, Layer1Snapshot{ContentURL: sameSite})
+	ssOff, rawOff := mint(t)
+	assert.Empty(t, ssOff.ViewURL)
+	assert.NotContains(t, rawOff, `"viewUrl"`)
+
+	ApplySnapshot(srv, Layer1Snapshot{ContentURL: sameSite, ContentURLAllowSameSite: true})
+	ssOn, _ := mint(t)
+	assert.Equal(t, sameSite+ssOn.URL, ssOn.ViewURL)
+
+	// Clearing content_url live immediately omits viewUrl.
+	ApplySnapshot(srv, Layer1Snapshot{})
+	cleared, rawCleared := mint(t)
+	assert.Empty(t, cleared.ViewURL)
+	assert.NotContains(t, rawCleared, `"viewUrl"`)
+}

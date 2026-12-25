@@ -546,7 +546,7 @@ func (s *Service) handleCreateLink(w http.ResponseWriter, r *http.Request, id st
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	rel := RouteShared + token
 	writeJSON(w, http.StatusCreated, CreateLinkResponse{
-		Link: linkInfoFor(g, actor, b.linkTokenCipher != nil), URL: rel, ShareURL: shareURL(b.currentLimits(r.Context()), rel),
+		Link: linkInfoFor(g, actor, b.linkTokenCipher != nil), URL: rel, ShareURL: contentHostURL(b.currentLimits(r.Context()), rel),
 		ClampedToArtifactExpiry: clamped,
 	})
 }
@@ -702,7 +702,7 @@ func (s *Service) handleRevealLink(w http.ResponseWriter, r *http.Request, id, l
 	writeJSON(w, http.StatusOK, RevealLinkResponse{
 		Link:     linkInfoFor(g, actor, b.linkTokenCipher != nil),
 		URL:      rel,
-		ShareURL: shareURL(b.currentLimits(r.Context()), rel),
+		ShareURL: contentHostURL(b.currentLimits(r.Context()), rel),
 	})
 }
 
