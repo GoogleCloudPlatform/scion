@@ -1033,6 +1033,11 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Classification: RoutePolicy,
 		Permission:     "project.read", Resource: "project", Action: "read",
 	},
+	"/api/v1/desktops/": {
+		Pattern: "/api/v1/desktops/", RouteID: "desktops.byId",
+		Classification: RoutePolicy,
+		Permission:     "project.read", Resource: "project", Action: "read",
+	},
 	"/api/v1/secret-requests/": {
 		Pattern: "/api/v1/secret-requests/", RouteID: "secretrequests.byMessageId",
 		Classification: RoutePolicy,

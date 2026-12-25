@@ -17,7 +17,11 @@ package hub
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
@@ -257,4 +261,56 @@ func (baseDeps) AgentToken(subject, projectID string, ancestry []string, scopes 
 		Ancestry:  ancestry,
 		Scopes:    scopes,
 	}}
+}
+
+// desktopDeps implements desktops.Deps as a live view over *Server without
+// adding top-level files or (*Server) methods.
+type desktopDeps struct {
+	s *Server
+}
+
+var _ desktops.Deps = desktopDeps{}
+
+func (d desktopDeps) Store() store.Store { return d.s.store }
+
+func (d desktopDeps) Now() time.Time { return timeNow() }
+
+func (d desktopDeps) GlobalDesktopsExperimentEnabled() bool {
+	return d.s.experimentEnabled(experiments.Desktops)
+}
+
+func (d desktopDeps) CallerIdentity(ctx context.Context) (desktops.Caller, bool) {
+	if user := GetUserIdentityFromContext(ctx); user != nil {
+		return desktops.Caller{
+			PrincipalID:   user.ID(),
+			PrincipalKind: store.DesktopPrincipalHuman,
+		}, true
+	}
+	if ag := GetAgentIdentityFromContext(ctx); ag != nil {
+		return desktops.Caller{
+			PrincipalID:   ag.ID(),
+			PrincipalKind: store.DesktopPrincipalAgent,
+		}, true
+	}
+	return desktops.Caller{}, false
+}
+
+func (d desktopDeps) AuthorizeProjectAccess(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool {
+	action := ActionRead
+	if mutate {
+		action = ActionUpdate
+	}
+	return d.s.authorize(w, r, projectResource(project), action)
+}
+
+func (d desktopDeps) CheckOrigin(r *http.Request) bool {
+	return checkVoiceOrigin(r)
+}
+
+func (d desktopDeps) BrokerAdapter() desktops.BrokerAdapter {
+	return d.s.desktopBrokerAdapter
+}
+
+func desktopsArea(s *Server) *desktops.Handlers {
+	return desktops.NewHandlers(desktopDeps{s: s})
 }

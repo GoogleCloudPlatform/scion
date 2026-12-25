@@ -1,0 +1,265 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package desktopse2e_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+	"github.com/knadh/koanf/v2"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
+)
+
+func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	// Enable hub.desktops Hub-wide in operational settings.
+	expPayload, err := json.Marshal(map[string]any{
+		"overrides": map[string]bool{
+			experiments.Desktops: true,
+		},
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertHubSetting(ctx, "experiments", expPayload, "test", 0, "managed")
+	require.NoError(t, err)
+
+	// 0. Default Server with no registered desktop broker MUST fail closed
+	// rather than fabricating a synthetic desktop.
+	defaultCfg := hub.DefaultServerConfig()
+	defaultCfg.DevAuthToken = "scion_dev_0123456789abcdef0123456789abcdef"
+	defaultCfg.Debug = true
+	defaultSrv, err := hub.New(defaultCfg, st)
+	require.NoError(t, err)
+	defaultOps := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	_, err = defaultOps.Refresh(ctx)
+	require.NoError(t, err)
+	defaultSrv.SetOperationalSettings(defaultOps)
+	t.Cleanup(func() { _ = defaultSrv.Shutdown(context.Background()) })
+	defaultHTTPSrv := httptest.NewServer(defaultSrv.Handler())
+	t.Cleanup(defaultHTTPSrv.Close)
+
+	// Seed an eligible project and an opted-in desktop-only flat broker.
+	proj := &store.Project{
+		ID:     uuid.NewString(),
+		Name:   "real-hub-desktops",
+		Slug:   "real-hub-desktops",
+		Labels: map[string]string{desktops.ProjectExperimentOptInLabel: "true"},
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	broker := &store.RuntimeBroker{
+		ID:     uuid.NewString(),
+		Name:   "flat-linux-desktop",
+		Slug:   "flat-linux-desktop",
+		Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+			EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		},
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  proj.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	// Unregistered broker on default Hub fails closed (502, never 201 fake desktop).
+	failBody, _ := json.Marshal(desktops.CreateDesktopRequest{Name: "Unregistered Fail Closed"})
+	failReq, err := http.NewRequest(http.MethodPost, defaultHTTPSrv.URL+"/api/v1/projects/"+proj.ID+"/desktops", bytes.NewReader(failBody))
+	require.NoError(t, err)
+	failReq.Header.Set("Authorization", "Bearer "+defaultCfg.DevAuthToken)
+	failReq.Header.Set("Content-Type", "application/json")
+	failResp, err := http.DefaultClient.Do(failReq)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusBadGateway, failResp.StatusCode)
+	_ = failResp.Body.Close()
+
+	// Now start a Hub Server with an explicitly registered BrokerDesktopManager.
+	adapter := desktops.NewLocalBrokerAdapter()
+	adapter.RegisterBroker(broker.ID, desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           broker.ID,
+		TargetID:           "linux:" + broker.ID,
+		SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+		EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		MaxDesktops:        2,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(1024, 768, 1, 0x42)), nil
+		},
+	}))
+
+	cfg := hub.DefaultServerConfig()
+	cfg.DevAuthToken = "scion_dev_0123456789abcdef0123456789abcdef"
+	cfg.Debug = true
+	cfg.DesktopBrokerAdapter = adapter
+	srv, err := hub.New(cfg, st)
+	require.NoError(t, err)
+	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	_, err = ops.Refresh(ctx)
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	doReq := func(method, path string, body any) *http.Response {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			require.NoError(t, json.NewEncoder(&buf).Encode(body))
+		}
+		req, reqErr := http.NewRequest(method, httpSrv.URL+path, &buf)
+		require.NoError(t, reqErr)
+		req.Header.Set("Authorization", "Bearer "+cfg.DevAuthToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, doErr := http.DefaultClient.Do(req)
+		require.NoError(t, doErr)
+		return resp
+	}
+
+	// 1. Create desktop via real Hub Server route (no 503 broker_unavailable).
+	resp := doReq(http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+		Name: "Real Hub Linux Desktop",
+	})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var created desktops.DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&created))
+	_ = resp.Body.Close()
+	assert.Equal(t, broker.ID, created.BrokerID)
+	assert.True(t, created.ControlPaused)
+
+	// 2. Foreign Origin on real Hub /stream MUST be rejected with 403.
+	wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/api/v1/desktops/" + created.ID + "/stream"
+	foreignHdr := http.Header{
+		"Authorization": []string{"Bearer " + cfg.DevAuthToken},
+		"Origin":        []string{"https://evil.example"},
+	}
+	_, badResp, dialErr := websocket.DefaultDialer.Dial(wsURL, foreignHdr)
+	assert.Error(t, dialErr)
+	require.NotNil(t, badResp)
+	assert.Equal(t, http.StatusForbidden, badResp.StatusCode)
+
+	// 3. Authenticated Bearer stream negotiates correlation markers and completes RFB 3.8 handshake.
+	goodHdr := http.Header{
+		"Authorization":                 []string{"Bearer " + cfg.DevAuthToken},
+		desktop.ObservationMarkerHeader: []string{"1"},
+	}
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, goodHdr)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ws.Close() })
+
+	_, ver, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, desktop.RFBProtocolVersion38, string(ver))
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte(desktop.RFBProtocolVersion38)))
+	_, _, err = ws.ReadMessage()
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte{desktop.RFBSecurityNone}))
+	_, secRes, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, uint32(0), binary.BigEndian.Uint32(secRes))
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte{1}))
+	_, _, err = ws.ReadMessage() // ServerInit
+	require.NoError(t, err)
+	mt, frame, err := ws.ReadMessage() // Initial FramebufferUpdate
+	require.NoError(t, err)
+	require.Equal(t, websocket.BinaryMessage, mt)
+	require.Equal(t, desktop.RFBMsgFramebufferUpdate, frame[0])
+	mt, _, err = ws.ReadMessage() // Initial ObservationMarker text frame
+	require.NoError(t, err)
+	require.Equal(t, websocket.TextMessage, mt)
+
+	// 4. Take control -> read renewed full frame + correlation marker directly
+	// from WS stream -> ack-observation -> confirm target via real Hub routes.
+	// Also verify GET /api/v1/desktops/{id} excludes all observation/marker fields.
+	resp = doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	// Verify GET response never leaks observation or correlation marker material.
+	getResp := doReq(http.MethodGet, "/api/v1/desktops/"+created.ID, nil)
+	require.Equal(t, http.StatusOK, getResp.StatusCode)
+	var rawGet map[string]any
+	require.NoError(t, json.NewDecoder(getResp.Body).Decode(&rawGet))
+	_ = getResp.Body.Close()
+	assert.Equal(t, desktops.ControlStateActive, rawGet["control_state"])
+	assert.NotContains(t, rawGet, "observations")
+	assert.NotContains(t, rawGet, "required_observation_seq")
+	assert.NotContains(t, rawGet, "correlation_token")
+
+	// Read renewed full binary frame + paired ObservationMarker directly from WS.
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	mt, _, err = ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, websocket.BinaryMessage, mt)
+	mt, markerBytes, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, websocket.TextMessage, mt)
+	_ = ws.SetReadDeadline(time.Time{})
+
+	var marker desktop.ObservationMarker
+	require.NoError(t, json.Unmarshal(markerBytes, &marker))
+	require.Equal(t, desktop.ObservationMarkerMessageType, marker.Type)
+	require.NotEmpty(t, marker.CorrelationToken)
+
+	ackR := doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/ack-observation", desktops.AckObservationRequest{
+		ConnectionID:      marker.ConnectionID,
+		CorrelationToken:  marker.CorrelationToken,
+		ObservationSeq:    marker.ObservationSeq,
+		SessionGeneration: marker.SessionGeneration,
+		ControlGeneration: marker.ControlGeneration,
+		Width:             marker.Width,
+		Height:            marker.Height,
+	})
+	require.Equal(t, http.StatusOK, ackR.StatusCode)
+	_ = ackR.Body.Close()
+
+	confirmResp := doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/confirm-target", desktops.ConfirmTargetRequest{TargetID: "editor-main"})
+	assert.Equal(t, http.StatusOK, confirmResp.StatusCode)
+	_ = confirmResp.Body.Close()
+
+	// 5. Delete desktop via real Hub route -> closes stream & succeeds idempotently.
+	resp = doReq(http.MethodDelete, "/api/v1/desktops/"+created.ID, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, wsErr := ws.ReadMessage()
+	assert.Error(t, wsErr, "delete through real Hub server must close live stream")
+}
