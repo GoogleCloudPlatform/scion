@@ -22,7 +22,7 @@ Each artifact has numbered **versions**. A version is an immutable snapshot of t
 
 ## `scion artifact`
 
-`publish`, `get`, `versions`, `comments`, `list` and `view` are available in every CLI mode, including agent mode. `share`, `grants`, `transfer` and `delete` are available in human mode only.
+`publish`, `get`, `versions`, `comments`, `list`, `view` and `transfer` are available in every CLI mode, including agent mode. `share`, `grants` and `delete` are available in human mode only.
 
 ### `scion artifact publish <file|folder|scion://attachment/<id>>`
 
@@ -307,14 +307,15 @@ An agent cannot share its own artifacts. On an artifact **owned by an agent**, t
 
 ## Ownership transfer
 
-Behind the `hub.artifacts_transfer` experiment (alpha, on by default), a steward of an agent-owned artifact can transfer ownership to another agent they control in the same project.
+Behind the `hub.artifacts_transfer` experiment (alpha, on by default), ownership of an agent-owned artifact can be transferred to another eligible agent in the same project.
 
-- **Who may transfer.** A user with an interactive session or dev credential (user access tokens and agents are refused) holding a steward clause on the artifact: a home-project owner (`artifact.steward`, held by `project-owner` and `super-admin`) or the owning agent's delegating user (`sponsor_ref`). Admin grantees and custodians cannot transfer ownership.
-- **Live-owner rule.** When the current owning agent is deleted, any steward may transfer. When the current owning agent is still live, the caller must also control it.
-- **Target eligibility.** The target agent must be live, belong to the artifact's current home project, be controlled by the caller, be in good standing (not held or reincarnating), and have a resolvable provenance root (which becomes the artifact's new `sponsor_ref`). Suspended targets are allowed.
+- **Who may transfer.**
+  - **A steward (human user):** A user with an interactive session or dev credential (user access tokens are refused) holding a steward clause on the artifact: a home-project owner (`artifact.steward`, held by `project-owner` and `super-admin`) or the owning agent's delegating user (`sponsor_ref`). Admin grantees and custodians cannot transfer ownership. When the current owning agent is deleted, any steward may transfer; when it is still live, the steward must also control it (`403 owner_live` otherwise).
+  - **The owning agent:** A live agent that owns the artifact and holds `project:artifact:write` (`artifact.create`) in the artifact's home project may transfer it to one of its **direct delegation children** (an agent it created directly, matching `CreatedBy`, with an active delegation edge from the caller). Grandchildren and deeper descendants, siblings, parents, and self are refused with `403 target_ineligible`; non-owning agents or agents without create permission are refused with `403 transfer_not_allowed`.
+- **Target eligibility.** The target agent must be live, belong to the artifact's current home project, be controlled by the caller (for steward transfers) or be a direct delegation child of the caller (for owning-agent transfers), be in good standing (not held, not being deleted, and not reincarnating), and have a resolvable provenance root (which becomes the artifact's new `sponsor_ref`). Suspended targets are allowed.
 - **Preservation and keys.** Version history, authorship, grants (except any redundant principal grant on the new owner), share links, and review state are preserved. `orphaned_at` is cleared immediately. If the target agent already owns a live artifact with the same `--key` in the same project, the transfer returns `409 key_conflict` unless `clearKey` (`--clear-key`) is set, which moves the old key to `former_key` and clears `key`.
-- **Notices.** After a committed transfer, the hub sends a best-effort `system` message with category `artifact-ownership-transferred` (event type `artifact.ownership-transferred`) to the new owner agent and, when live, to the former owner agent (auto-waking only system-suspended agents, never waking user-suspended agents, and withholding notices from held agents).
-- **CLI.** `scion artifact transfer <ref> --to <agent> [--clear-key] [--yes] [--format json]` (human mode only). `--to` resolves only against `GET /api/v1/artifacts/{id}/transfer-targets`.
+- **Notices.** After a committed transfer, the hub sends a best-effort `system` message with category `artifact-ownership-transferred` (event type `artifact.ownership-transferred`) to the new owner agent and, when live and not the initiating agent itself, to the former owner agent (auto-waking only system-suspended agents, never waking user-suspended agents, and withholding notices from held agents).
+- **CLI.** `scion artifact transfer <ref> --to <agent> [--clear-key] [--yes] [--format json]` (available in human and agent modes; `--yes` or `--non-interactive` is required when stdin is not a terminal). `--to` resolves only against `GET /api/v1/artifacts/{id}/transfer-targets`.
 - **Routes.** `POST /api/v1/artifacts/{id}/transfer` and `GET /api/v1/artifacts/{id}/transfer-targets`. Both answer `404` while `hub.artifacts_transfer` is off or when the caller cannot read the artifact.
 
 ## Expiry, moving and deletion

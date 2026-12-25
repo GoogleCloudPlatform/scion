@@ -93,3 +93,12 @@ The microphone is turned off, with a visible reason, and you start it again with
 - Short noises (a cough or a click) are discarded locally.
 - Turn boundaries are decided in your browser from sound level, not from what you say. A long pause mid-sentence can end a turn early.
 - If the connection is lost with sends in flight, they are shown as **Delivery unconfirmed** and are never re-sent automatically.
+
+## Other Voice Mode capabilities (`hub.voice_mode`)
+
+All shipped Voice Mode capabilities are consolidated under `hub.voice_mode` (only the opt-in `hub.voice_debug_transcript` debug log remains separate; see [Experiments](/scion/reference/experiments/#server-experiments-with-notes)):
+
+- **Personal memory:** Sparse, user-confirmed personal memory with bounded startup hydration and voice-confirmed proposals. Manage, pause, edit, forget, or clear stored entries under **Profile → Voice → Memory**.
+- **Proactive updates:** Opted-in users can receive structured updates (`blocker`, `completion`, or `decision`) from agents via `scion message voice-delegate:<user-id> --proactive-kind <kind>` without a prior Voice exchange. Updates appear as cards in Voice Mode and can be spoken automatically.
+- **Ask for an update:** On recall items, the guarded **Ask for an update** action sends a single update request to the Hub-held agent destination without duplicating sends.
+- **Grouped spoken catch-up and continuity:** Missed replies are summarized as a grouped **Catch-up summary** with source cards while keeping the full replies unplayed below. Session state and playback persist across reconnects and Hub replicas, and played state syncs across browser tabs (**Previously played** / **Clear played**).
