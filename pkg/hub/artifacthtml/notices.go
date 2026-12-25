@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/artifactsse"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/plaintext"
 )
 
@@ -67,6 +68,9 @@ type NoticeDeps struct {
 	// stream, drawn fresh per connection. When nil, Coordinator uses
 	// config.SSEDefaultMaxConnectionAge with +/-20% jitter.
 	MaxConnectionAge func() time.Duration
+	// SSEHub, when non-nil, shares the local watcher and per-principal
+	// connection cap pool with other artifact SSE endpoints.
+	SSEHub *artifactsse.Hub
 }
 
 // FormatOwnerNoticeText builds the privileged owner notification text for an

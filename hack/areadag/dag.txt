@@ -34,6 +34,7 @@ leaf        hostguard
 leaf        hubfire                 # imports internal/principal
 leaf        imagecheck
 leaf        internal/agentrole      # A3-p0a; imports internal/principal
+leaf        internal/artifactsse    # shared artifact SSE watcher/limiter/loop
 leaf        internal/authzkernel
 leaf        internal/dryrun
 leaf        internal/firepayload    # imports hubfire

@@ -53,6 +53,7 @@
         "experiments.hub.artifact_archive:boolean",
         "experiments.hub.artifacts_apps:boolean",
         "experiments.hub.artifacts_html_reviews:boolean",
+        "experiments.hub.artifacts_live_refresh:boolean",
         "experiments.hub.artifacts_open_review_check:boolean",
         "experiments.hub.artifacts_review_drafts:boolean",
         "experiments.hub.artifacts_review_mentions:boolean",

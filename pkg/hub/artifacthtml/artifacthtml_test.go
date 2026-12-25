@@ -69,6 +69,7 @@ func TestServeChangesImmediateGapLocalSignalAndRevocation(t *testing.T) {
 		defer close(done)
 		coord.ServeChanges(rec, req, artifacts.HTMLChangesStreamRequest{
 			Artifact:      &artifacts.Artifact{ID: "a1"},
+			PrincipalKey:  "user:a1",
 			AfterRevision: 1,
 			InitialRev:    2,
 			InitialSeq:    1,
@@ -669,10 +670,7 @@ func TestServeChangesMaxConnectionAgeJitterAndPerPrincipalCap(t *testing.T) {
 		}
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
-			coord.mu.Lock()
-			n := coord.principalStreams["user:cap-test"]
-			coord.mu.Unlock()
-			if n == MaxStreamsPerPrincipal {
+			if coord.sseHub.ActiveStreams("user:cap-test") == MaxStreamsPerPrincipal {
 				break
 			}
 			time.Sleep(5 * time.Millisecond)

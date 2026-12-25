@@ -1004,6 +1004,7 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 	}
 	// The version is committed: log it before the read-back, which may fail.
 	s.logVersion(r, logActionVersionFinalized, updated, seq, access)
+	s.notifyVersionFinalized(ctx, updated.ID, updated.CurrentSeq)
 	ready, err := b.store.GetVersion(ctx, a.ID, seq)
 	if err == nil {
 		files, err = b.store.ListFiles(ctx, ready.ID)

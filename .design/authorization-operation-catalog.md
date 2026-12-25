@@ -162,6 +162,7 @@
 - [artifact.app.state.write](#artifactappstatewrite) — Write the shared Hub-managed schema-validated state snapshot for an opted-in interactive artifact app (ptone/scion#12473); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only (403 to humans, UATs, brokers, delegates, and sibling agents; 409 for viewer-scoped or non-stateful apps)
 - [artifact.htmldiscussion.read](#artifacthtmldiscussionread) — Read HTML artifact interactive discussion threads, thread details, and comments by ID (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off, non-project scoped, or caller cannot read
 - [artifact.htmldiscussion.changes](#artifacthtmldiscussionchanges) — Authenticated SSE stream of HTML artifact discussion revision and publication invalidations (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or caller cannot read; capped at 6 concurrent streams per principal per replica with periodic reauthorization and SSEMaxConnectionAge
+- [artifact.changes](#artifactchanges) — Authenticated SSE stream of versioned artifact currentSeq advancements (ptone/scion#12794); 404 while hub.artifacts_live_refresh is off or caller cannot read; shares the 6-stream-per-principal cap pool with artifact.htmldiscussion.changes, with periodic reauthorization, keepalive heartbeat, and SSEMaxConnectionAge
 - [artifact.htmldiscussion.write](#artifacthtmldiscussionwrite) — Manage caller's own private pending HTML review comments and atomically submit them to the shared discussion (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or pending item belongs to another principal; requires review write access and rate limited per principal
 - [artifact.htmldiscussion.presence](#artifacthtmldiscussionpresence) — Renew or remove the caller's own ephemeral HTML review tab presence lease (ptone/scion#11947); 404 while hub.artifacts_html_reviews is off or caller cannot read; requires interactive browser session (403 for agent tokens or PATs/UATs), sessionIDPattern tabID, and dedicated per-principal rate limit
 - [artifact.version.upload](#artifactversionupload) — Upload one manifest file of a pending version; only the principal that started the version may upload to it
@@ -6909,6 +6910,39 @@
 ### Tests
 
 - `pkg/hub/artifacthtml:TestServeChangesImmediateGapLocalSignalAndRevocation`
+
+---
+
+## artifact.changes
+
+**Domain:** artifact
+
+**Description:** Authenticated SSE stream of versioned artifact currentSeq advancements (ptone/scion#12794); 404 while hub.artifacts_live_refresh is off or caller cannot read; shares the 6-stream-per-principal cap pool with artifact.htmldiscussion.changes, with periodic reauthorization, keepalive heartbeat, and SSEMaxConnectionAge
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| sse | GET | `/api/v1/artifacts/{id}/changes` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsManageAndVersionRoutesUserAccessTokensAreBounded`)
+
+**Base Permission:** `artifact.read`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `read-one`
+
+**Denial Codes:** `not_found`, `experiment_disabled`, `rate_limited`
+
+### Tests
+
+- `pkg/hub/internal/artifactsse:TestServeVersionChanges_InitGapSignalPollHeartbeatAndRevocation`
+- `pkg/hub:TestArtifactChangesStream_EndToEnd`
 
 ---
 
