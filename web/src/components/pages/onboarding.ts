@@ -34,6 +34,9 @@ import { isFeatureEnabled, WELCOME_PROJECT_FLAG } from '../../utils/feature-flag
 import '../shared/dir-browser.js';
 
 const ONBOARDING_STATUS_KEY = 'onboardingStatus';
+const ONBOARDING_IMAGE_PULL_KEY = 'onboardingImagePull';
+const IMAGE_PULL_POLL_INTERVAL_MS = 10_000;
+const IMAGE_PULL_MAX_DURATION_MS = 30 * 60_000;
 const TOTAL_STEPS = 6;
 
 /**
@@ -169,6 +172,17 @@ export function welcomeResultNote(result: WelcomeResult | null): string {
   }
 }
 
+export interface ImagePullState {
+  status: 'queued' | 'pulling' | 'done' | 'exists' | 'error';
+  error?: string;
+}
+
+interface PersistedImagePull {
+  jobId?: string;
+  harnessIds: string[];
+  startedAt: number;
+}
+
 export interface ImageStatusPill {
   cssClass: 'done' | 'pulling' | 'error' | 'queued';
   label: string;
@@ -176,13 +190,28 @@ export interface ImageStatusPill {
 }
 
 /**
- * Maps a harness image's status and source to the Step 5 pill presentation
- * and whether the image still needs a pull.
+ * Maps a harness image's status, source, and optional active pull state to the
+ * Step 5 pill presentation and whether the image still needs a pull.
  */
 export function resolveImageStatusPill(
   imageStatus: string | undefined,
-  source?: string
+  source?: string,
+  pullState?: ImagePullState
 ): ImageStatusPill {
+  if (pullState) {
+    if (pullState.status === 'pulling') {
+      return { cssClass: 'pulling', label: 'pulling', needsPull: true };
+    }
+    if (pullState.status === 'queued') {
+      return { cssClass: 'queued', label: 'queued', needsPull: true };
+    }
+    if (pullState.status === 'done' || pullState.status === 'exists') {
+      return { cssClass: 'done', label: '✓ ready', needsPull: false };
+    }
+    if (pullState.status === 'error') {
+      return { cssClass: 'error', label: '⚠ error', needsPull: true };
+    }
+  }
   if (imageStatus === 'valid') {
     if (source === 'local') {
       return { cssClass: 'done', label: '✓ ready', needsPull: false };
@@ -196,6 +225,40 @@ export function resolveImageStatusPill(
     return { cssClass: 'error', label: '⚠ error', needsPull: true };
   }
   return { cssClass: 'queued', label: '? unknown', needsPull: true };
+}
+
+function imageRepoName(ref: string): string {
+  const lastSlash = ref.lastIndexOf('/');
+  const tail = lastSlash >= 0 ? ref.slice(lastSlash + 1) : ref;
+  const atIdx = tail.indexOf('@');
+  const withoutDigest = atIdx >= 0 ? tail.slice(0, atIdx) : tail;
+  const colonIdx = withoutDigest.indexOf(':');
+  return colonIdx >= 0 ? withoutDigest.slice(0, colonIdx) : withoutDigest;
+}
+
+/**
+ * Matches a fully qualified image name from a pull SSE event (e.g.
+ * `ghcr.io/homebrew-scion/scion-claude:v0.4.0`) back to its HarnessConfig.
+ */
+export function matchHarnessForPullImage(
+  image: string,
+  candidates: HarnessConfig[]
+): HarnessConfig | undefined {
+  const exact = candidates.find((hc) => hc.config?.image === image);
+  if (exact) return exact;
+
+  const targetRepo = imageRepoName(image);
+  if (!targetRepo) return undefined;
+
+  const byRepo = candidates.find((hc) => {
+    const cfgImg = hc.config?.image;
+    return cfgImg ? imageRepoName(cfgImg) === targetRepo : false;
+  });
+  if (byRepo) return byRepo;
+
+  return candidates.find(
+    (hc) => targetRepo === `scion-${hc.slug}` || targetRepo === `scion-${hc.harness}`
+  );
 }
 
 interface DiagnosticResult {
@@ -261,6 +324,7 @@ export class ScionPageOnboarding extends LitElement {
     string,
     { imageStatus: string; source?: string | undefined; checking?: boolean | undefined }
   >();
+  @state() private imagePullStates = new Map<string, ImagePullState>();
   @state() private imagePulling = false;
   @state() private imageRechecking = false;
   @state() private pullIndex = 0;
@@ -270,7 +334,12 @@ export class ScionPageOnboarding extends LitElement {
   @state() private gcloudADCAvailable = false;
   @state() private autoInjectGcloudADC = false;
   private imageEventSource: EventSource | null = null;
-  private imageJobTimeoutId: number | null = null;
+  private imagePullPollId: number | null = null;
+  private imagePullTrackedIds = new Set<string>();
+  private imagePullStartedAt = 0;
+  private imagePullGeneration = 0;
+  private imagePullPollPromise: Promise<void> | null = null;
+  private imagePullPollStopOnError = false;
 
   // Step 5: Welcome project (hub.welcome_project), shown before the workspace
   @state() private welcomePhase: WelcomePhase = 'off';
@@ -612,6 +681,13 @@ export class ScionPageOnboarding extends LitElement {
       font-size: 0.75rem;
     }
 
+    .image-pull-error {
+      flex-basis: 100%;
+      font-size: 0.8125rem;
+      color: var(--sl-color-danger-700, #b91c1c);
+      margin-top: 0.25rem;
+    }
+
     .image-actions {
       display: flex;
       gap: 0.5rem;
@@ -695,7 +771,7 @@ export class ScionPageOnboarding extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.cleanupImageEvents();
+    this.detachImagePullWatch();
   }
 
   private async initialize(): Promise<void> {
@@ -1229,7 +1305,7 @@ export class ScionPageOnboarding extends LitElement {
       const cs = this.imageCheckStatuses.get(hc.id);
       const status = cs?.imageStatus ?? hc.imageStatus ?? 'unknown';
       const source = cs?.source;
-      return resolveImageStatusPill(status, source).needsPull;
+      return resolveImageStatusPill(status, source, this.imagePullStates.get(hc.id)).needsPull;
     });
     return html`
       <h2>AI Harnesses</h2>
@@ -1272,10 +1348,11 @@ export class ScionPageOnboarding extends LitElement {
             <div class="harness-list">
               ${this.harnessConfigs.map((hc) => {
                 const cs = this.imageCheckStatuses.get(hc.id);
+                const pullState = this.imagePullStates.get(hc.id);
                 const imageStatus = cs?.imageStatus ?? hc.imageStatus ?? 'unknown';
                 const source = cs?.source;
                 const checking = cs?.checking ?? false;
-                const pill = resolveImageStatusPill(imageStatus, source);
+                const pill = resolveImageStatusPill(imageStatus, source, pullState);
                 const imageName = hc.config?.image ?? '';
                 const displayName = hc.displayName || hc.name;
 
@@ -1301,11 +1378,18 @@ export class ScionPageOnboarding extends LitElement {
                     >
                       ${imageName}
                     </span>
-                    ${checking
+                    ${pullState?.status === 'pulling'
                       ? html`<span class="image-status pulling"
-                          ><sl-spinner></sl-spinner> checking</span
+                          ><sl-spinner></sl-spinner> pulling</span
                         >`
-                      : html`<span class="image-status ${pill.cssClass}">${pill.label}</span>`}
+                      : checking
+                        ? html`<span class="image-status pulling"
+                            ><sl-spinner></sl-spinner> checking</span
+                          >`
+                        : html`<span class="image-status ${pill.cssClass}">${pill.label}</span>`}
+                    ${pullState?.status === 'error' && pullState.error
+                      ? html`<div class="image-pull-error">${pullState.error}</div>`
+                      : nothing}
                   </div>
                 `;
               })}
@@ -1369,6 +1453,7 @@ export class ScionPageOnboarding extends LitElement {
         <sl-button
           variant="text"
           @click=${() => {
+            this.detachImagePullWatch();
             this.currentStep = 3;
           }}
           >Back</sl-button
@@ -1377,7 +1462,7 @@ export class ScionPageOnboarding extends LitElement {
           <sl-button
             variant="default"
             @click=${() => {
-              this.cleanupImageEvents();
+              this.detachImagePullWatch();
               void this.enterStepAfterHarnesses();
             }}
           >
@@ -1422,6 +1507,7 @@ export class ScionPageOnboarding extends LitElement {
         if (this.selectedHarnesses.size === 0) {
           this.selectedHarnesses = preselected;
         }
+        this.resumePersistedImagePull();
         void this.checkStaleImageStatuses();
       } else {
         this.harnessLoadFailed = true;
@@ -1439,6 +1525,7 @@ export class ScionPageOnboarding extends LitElement {
   private async checkStaleImageStatuses(): Promise<void> {
     const staleConfigs = this.harnessConfigs.filter((hc) => {
       if (!hc.config?.image) return false;
+      if (this.imagePullTrackedIds.has(hc.id)) return false;
       if (this.imageCheckStatuses.get(hc.id)?.checking) return false;
       if (hc.imageStatus === 'unknown' || !hc.imageStatus) return true;
       // Persisted harness-config rows omit image source (local vs registry),
@@ -1524,7 +1611,7 @@ export class ScionPageOnboarding extends LitElement {
           return;
         }
       }
-      this.cleanupImageEvents();
+      this.detachImagePullWatch();
       await this.enterStepAfterHarnesses();
     } finally {
       this.stepLoading = false;
@@ -1685,69 +1772,119 @@ export class ScionPageOnboarding extends LitElement {
   }
 
   private async handlePullSelected(): Promise<void> {
+    if (this.imagePulling) return;
     this.error = null;
-    this.imagePulling = true;
     const selectedList = this.harnessConfigs.filter((hc) => this.selectedHarnesses.has(hc.slug));
-    const harnesses = selectedList
-      .filter((hc) => {
-        const cs = this.imageCheckStatuses.get(hc.id);
-        const status = cs?.imageStatus ?? hc.imageStatus ?? 'unknown';
-        const source = cs?.source;
-        return resolveImageStatusPill(status, source).needsPull;
-      })
-      .map((hc) => hc.slug);
+    const targets = selectedList.filter((hc) => {
+      const cs = this.imageCheckStatuses.get(hc.id);
+      const status = cs?.imageStatus ?? hc.imageStatus ?? 'unknown';
+      const source = cs?.source;
+      return resolveImageStatusPill(status, source, this.imagePullStates.get(hc.id)).needsPull;
+    });
 
-    if (harnesses.length === 0) {
+    if (targets.length === 0) {
       this.imagePulling = false;
       return;
     }
+
+    this.imagePulling = true;
+    const nextPullStates = new Map(this.imagePullStates);
+    for (const hc of targets) {
+      nextPullStates.set(hc.id, { status: 'pulling' });
+    }
+    this.imagePullStates = nextPullStates;
+
+    const clearPendingPullStates = () => {
+      const cleared = new Map(this.imagePullStates);
+      for (const hc of targets) {
+        if (cleared.get(hc.id)?.status === 'pulling') {
+          cleared.delete(hc.id);
+        }
+      }
+      this.imagePullStates = cleared;
+    };
 
     try {
       const res = await apiFetch('/api/v1/system/images/pull', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ harnesses }),
+        body: JSON.stringify({ harnesses: targets.map((hc) => hc.slug) }),
       });
+      if (res.status === 409) {
+        // A pull is already running on the hub — attach to it instead of
+        // surfacing a bare 409 error.
+        const persisted = this.readPersistedImagePull();
+        this.attachToImagePull(persisted?.jobId ?? null, targets, persisted?.startedAt);
+        return;
+      }
       if (!res.ok) {
         this.error = await extractApiError(res, 'Failed to start image pull');
+        clearPendingPullStates();
         this.imagePulling = false;
         return;
       }
       const data = (await res.json()) as { jobId: string };
-      this.subscribeToImageJob(data.jobId);
+      this.attachToImagePull(data.jobId, targets);
     } catch {
       this.error = 'Failed to connect to the server.';
+      clearPendingPullStates();
       this.imagePulling = false;
     }
   }
 
-  private subscribeToImageJob(jobId: string): void {
+  private attachToImagePull(
+    jobId: string | null,
+    targets: HarnessConfig[],
+    startedAt = Date.now()
+  ): void {
     this.cleanupImageEvents();
+    this.imagePullGeneration++;
+    this.imagePullPollPromise = null;
+    this.imagePullPollStopOnError = false;
 
+    this.imagePulling = true;
+    this.imagePullStartedAt = startedAt;
+    this.imagePullTrackedIds = new Set(targets.map((hc) => hc.id));
+
+    const nextPullStates = new Map(this.imagePullStates);
+    for (const hc of targets) {
+      const existing = nextPullStates.get(hc.id);
+      if (existing?.status !== 'done' && existing?.status !== 'exists') {
+        nextPullStates.set(hc.id, { status: 'pulling' });
+      }
+    }
+    this.imagePullStates = nextPullStates;
+
+    this.writePersistedImagePull({
+      ...(jobId ? { jobId } : {}),
+      harnessIds: [...this.imagePullTrackedIds],
+      startedAt,
+    });
+
+    if (jobId) {
+      this.subscribeToImageJob(jobId);
+    }
+
+    // Immediately re-check statuses after subscribing to catch events that
+    // completed before the SSE stream opened (or before a reload/409 attach).
+    void this.pollPullStatuses({ stopOnError: false });
+
+    this.imagePullPollId = window.setInterval(() => {
+      if (Date.now() - this.imagePullStartedAt >= IMAGE_PULL_MAX_DURATION_MS) {
+        void this.handlePullMaxDurationExceeded();
+        return;
+      }
+      void this.pollPullStatuses({ stopOnError: false });
+    }, IMAGE_PULL_POLL_INTERVAL_MS);
+  }
+
+  private subscribeToImageJob(jobId: string): void {
     const url = `/events?sub=${encodeURIComponent('system.images.' + jobId)}`;
     const es = new EventSource(url);
     this.imageEventSource = es;
 
-    const completedImages = new Set<string>();
-
-    const finishPull = () => {
-      this.imagePulling = false;
-      this.pullIndex = 0;
-      this.pullTotal = 0;
-      this.cleanupImageEvents();
-      void this.recheckAllImageStatuses();
-    };
-
-    let lastEventTime = Date.now();
-    const timeoutId = window.setInterval(() => {
-      if (Date.now() - lastEventTime >= 60_000) {
-        finishPull();
-      }
-    }, 10_000);
-    this.imageJobTimeoutId = timeoutId;
-
     es.addEventListener('update', (event: Event) => {
-      lastEventTime = Date.now();
+      if (this.imageEventSource !== es) return;
       try {
         const wrapper = JSON.parse((event as MessageEvent<string>).data) as {
           subject: string;
@@ -1769,30 +1906,281 @@ export class ScionPageOnboarding extends LitElement {
             this.pullTotal = d['total'];
           }
 
-          if (status === 'done' || status === 'exists' || status === 'error') {
-            completedImages.add(fullImageName);
-            if (this.pullTotal > 0 && completedImages.size >= this.pullTotal) {
-              finishPull();
+          const trackedConfigs = this.harnessConfigs.filter((hc) =>
+            this.imagePullTrackedIds.has(hc.id)
+          );
+          const matched =
+            matchHarnessForPullImage(fullImageName, trackedConfigs) ??
+            matchHarnessForPullImage(fullImageName, this.harnessConfigs);
+
+          if (matched) {
+            const nextPull = new Map(this.imagePullStates);
+            if (status === 'queued') {
+              nextPull.set(matched.id, { status: 'queued' });
+            } else if (status === 'pulling') {
+              nextPull.set(matched.id, { status: 'pulling' });
+            } else if (status === 'done' || status === 'exists') {
+              nextPull.set(matched.id, { status });
+              const nextCheck = new Map(this.imageCheckStatuses);
+              nextCheck.set(matched.id, {
+                imageStatus: 'valid',
+                source: 'local',
+                checking: false,
+              });
+              this.imageCheckStatuses = nextCheck;
+            } else if (status === 'error') {
+              const errMsg = (d['error'] as string) || 'Failed to pull image.';
+              nextPull.set(matched.id, { status: 'error', error: errMsg });
             }
+            this.imagePullStates = nextPull;
+          }
+
+          if (
+            (status === 'done' || status === 'exists' || status === 'error') &&
+            this.checkIfTrackedPullsComplete()
+          ) {
+            this.finishPull();
           }
         } else if (d['status'] === 'error') {
           this.error = (d['error'] as string) || 'An error occurred during image pull.';
-          this.imagePulling = false;
-          this.cleanupImageEvents();
+          const nextPull = new Map(this.imagePullStates);
+          for (const id of this.imagePullTrackedIds) {
+            const st = nextPull.get(id)?.status;
+            if (st === 'pulling' || st === 'queued') {
+              nextPull.delete(id);
+            }
+          }
+          this.imagePullStates = nextPull;
+          this.finishPull();
         }
       } catch (err) {
         console.error('[Onboarding] Failed to parse image event:', err);
       }
     });
 
+    // Heartbeats confirm the SSE stream is alive during long downloads.
+    es.addEventListener('heartbeat', () => {
+      /* keep stream open */
+    });
+
     es.onerror = () => {
-      this.imagePulling = false;
-      this.cleanupImageEvents();
+      if (this.imageEventSource !== es) return;
+      es.close();
+      this.imageEventSource = null;
+      // Stream dropped — immediately re-check image statuses so the UI reflects
+      // real local state (and keep polling if images are still downloading).
+      void this.pollPullStatuses({ stopOnError: true });
     };
+  }
+
+  private isStalePollFor(gen: number, harnessId: string): boolean {
+    if (gen !== this.imagePullGeneration || !this.imagePulling) return true;
+    if (!this.imagePullTrackedIds.has(harnessId)) return true;
+    const st = this.imagePullStates.get(harnessId)?.status;
+    return st === 'done' || st === 'exists' || st === 'error';
+  }
+
+  private async pollPullStatuses(opts: { stopOnError: boolean }): Promise<void> {
+    if (!this.imagePulling || this.imagePullTrackedIds.size === 0) return;
+    const gen = this.imagePullGeneration;
+    if (this.imagePullPollPromise) {
+      if (!opts.stopOnError) return;
+      if (this.imagePullPollStopOnError) {
+        return this.imagePullPollPromise;
+      }
+      await this.imagePullPollPromise;
+      if (gen !== this.imagePullGeneration || !this.imagePulling) return;
+      return this.pollPullStatuses(opts);
+    }
+
+    this.imagePullPollStopOnError = opts.stopOnError;
+    const run = this.runPollPullStatuses(gen, opts);
+    this.imagePullPollPromise = run;
+    try {
+      await run;
+    } finally {
+      if (this.imagePullPollPromise === run) {
+        this.imagePullPollPromise = null;
+        this.imagePullPollStopOnError = false;
+      }
+    }
+  }
+
+  private async runPollPullStatuses(gen: number, opts: { stopOnError: boolean }): Promise<void> {
+    const pending = this.harnessConfigs.filter((hc) => !this.isStalePollFor(gen, hc.id));
+
+    await Promise.all(
+      pending.map(async (hc) => {
+        try {
+          const res = await apiFetch(`/api/v1/harness-configs/${hc.id}/check-image`, {
+            method: 'POST',
+          });
+          if (this.isStalePollFor(gen, hc.id)) return;
+          if (!res.ok) {
+            if (opts.stopOnError) {
+              this.markPullCheckError(hc.id, 'Failed to check image status.');
+            }
+            return;
+          }
+          const data = (await res.json()) as {
+            image_status: string;
+            source?: string;
+            error?: string;
+          };
+          if (this.isStalePollFor(gen, hc.id)) return;
+
+          const updatedCheck = new Map(this.imageCheckStatuses);
+          updatedCheck.set(hc.id, {
+            imageStatus: data.image_status,
+            source: data.source,
+            checking: false,
+          });
+          this.imageCheckStatuses = updatedCheck;
+
+          if (data.image_status === 'valid' && data.source === 'local') {
+            const nextPull = new Map(this.imagePullStates);
+            nextPull.set(hc.id, { status: 'done' });
+            this.imagePullStates = nextPull;
+          } else if (
+            data.image_status === 'error' ||
+            data.image_status === 'invalid' ||
+            data.image_status === 'missing'
+          ) {
+            const nextPull = new Map(this.imagePullStates);
+            nextPull.set(hc.id, {
+              status: 'error',
+              error: data.error || 'Image pull failed or image not found.',
+            });
+            this.imagePullStates = nextPull;
+          }
+        } catch {
+          if (this.isStalePollFor(gen, hc.id)) return;
+          if (opts.stopOnError) {
+            this.markPullCheckError(hc.id, 'Connection lost while checking image status.');
+          }
+        }
+      })
+    );
+
+    if (
+      gen === this.imagePullGeneration &&
+      this.imagePulling &&
+      this.checkIfTrackedPullsComplete()
+    ) {
+      this.finishPull();
+    }
+  }
+
+  private markPullCheckError(harnessId: string, message: string): void {
+    const updatedCheck = new Map(this.imageCheckStatuses);
+    updatedCheck.set(harnessId, { imageStatus: 'error', checking: false });
+    this.imageCheckStatuses = updatedCheck;
+
+    const nextPull = new Map(this.imagePullStates);
+    nextPull.set(harnessId, { status: 'error', error: message });
+    this.imagePullStates = nextPull;
+  }
+
+  private async handlePullMaxDurationExceeded(): Promise<void> {
+    const gen = this.imagePullGeneration;
+    await this.pollPullStatuses({ stopOnError: true });
+    if (gen !== this.imagePullGeneration || !this.imagePulling) return;
+    this.error = 'Image pull timed out. Click Re-check to verify image status.';
+    const nextPull = new Map(this.imagePullStates);
+    for (const id of this.imagePullTrackedIds) {
+      const st = nextPull.get(id)?.status;
+      if (st === 'pulling' || st === 'queued') {
+        nextPull.delete(id);
+      }
+    }
+    this.imagePullStates = nextPull;
+    this.finishPull();
+  }
+
+  private checkIfTrackedPullsComplete(): boolean {
+    if (this.imagePullTrackedIds.size === 0) return true;
+    for (const id of this.imagePullTrackedIds) {
+      const st = this.imagePullStates.get(id)?.status;
+      if (st !== 'done' && st !== 'exists' && st !== 'error') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private detachImagePullWatch(): void {
+    this.imagePullGeneration++;
+    this.imagePulling = false;
+    this.pullIndex = 0;
+    this.pullTotal = 0;
+    this.imagePullTrackedIds.clear();
+    this.imagePullPollPromise = null;
+    this.imagePullPollStopOnError = false;
+    this.cleanupImageEvents();
+  }
+
+  private finishPull(): void {
+    this.clearPersistedImagePull();
+    this.detachImagePullWatch();
+  }
+
+  private resumePersistedImagePull(): void {
+    if (this.imagePulling) return;
+    const persisted = this.readPersistedImagePull();
+    if (!persisted) return;
+
+    if (Date.now() - persisted.startedAt >= IMAGE_PULL_MAX_DURATION_MS) {
+      this.clearPersistedImagePull();
+      return;
+    }
+
+    const targets = this.harnessConfigs.filter((hc) => persisted.harnessIds.includes(hc.id));
+    if (targets.length === 0) {
+      this.clearPersistedImagePull();
+      return;
+    }
+
+    const nextSelected = new Set(this.selectedHarnesses);
+    for (const hc of targets) {
+      nextSelected.add(hc.slug);
+    }
+    this.selectedHarnesses = nextSelected;
+    this.attachToImagePull(persisted.jobId ?? null, targets, persisted.startedAt);
+  }
+
+  private readPersistedImagePull(): PersistedImagePull | null {
+    const raw = sessionStorage.getItem(ONBOARDING_IMAGE_PULL_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<PersistedImagePull>;
+      if (!Array.isArray(parsed.harnessIds) || typeof parsed.startedAt !== 'number') {
+        return null;
+      }
+      return {
+        ...(typeof parsed.jobId === 'string' && parsed.jobId ? { jobId: parsed.jobId } : {}),
+        harnessIds: parsed.harnessIds.filter((id): id is string => typeof id === 'string'),
+        startedAt: parsed.startedAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private writePersistedImagePull(pull: PersistedImagePull): void {
+    try {
+      sessionStorage.setItem(ONBOARDING_IMAGE_PULL_KEY, JSON.stringify(pull));
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+
+  private clearPersistedImagePull(): void {
+    sessionStorage.removeItem(ONBOARDING_IMAGE_PULL_KEY);
   }
 
   private async handleRecheckImages(): Promise<void> {
     this.imageRechecking = true;
+    this.imagePullStates = new Map();
     try {
       await this.recheckAllImageStatuses();
     } finally {
@@ -1809,9 +2197,9 @@ export class ScionPageOnboarding extends LitElement {
   }
 
   private cleanupImageEvents(): void {
-    if (this.imageJobTimeoutId != null) {
-      window.clearInterval(this.imageJobTimeoutId);
-      this.imageJobTimeoutId = null;
+    if (this.imagePullPollId != null) {
+      window.clearInterval(this.imagePullPollId);
+      this.imagePullPollId = null;
     }
     if (this.imageEventSource) {
       this.imageEventSource.close();
@@ -1834,6 +2222,8 @@ export class ScionPageOnboarding extends LitElement {
       }
       this.imageRegistry = this.registryInput.trim();
       this.imageCheckStatuses = new Map();
+      this.imagePullStates = new Map();
+      this.finishPull();
       await this.checkBrokerAfterRegistrySave();
     } catch {
       this.error = 'Failed to connect to the server.';
