@@ -48,13 +48,17 @@ import {
   CONTAINER_PATH_PATTERN,
   GITHUB_REF_REGEX,
   extensionOf,
+  isContainerPathPrefix,
   isRecognizedFilePath,
+  isSafeInlineRasterImage,
   isMarkdownFileName,
   formatFileSize,
   GCS_URI_PATTERN,
   buildAttachmentDownloadUrl,
+  buildFileApiUrl,
   buildGcsLinkElement,
   parseGcsUri,
+  parseRecognizedContainerPath,
   resolveGcsMatch,
   ARTIFACT_REF_PATTERN,
   buildArtifactLinkElement,
@@ -1402,6 +1406,80 @@ function promoteCodeSpanMentions(
 }
 
 /**
+ * Rewrite Markdown `<a href>` and `<img src>` elements targeting recognized
+ * container file paths (`/scion-volumes/<dir>/...` or `/workspace/...`) while
+ * the fragment is still inert (before `document.adoptNode`), so the browser
+ * never requests the Hub origin for those paths.
+ *
+ * - Links to recognized safe container files become `.entity-link.path-link`
+ *   anchors opening the in-chat viewer while preserving the link label.
+ * - Images to recognized safe raster container files resolve through the
+ *   existing authenticated file-preview API (`buildFileApiUrl` + `?view=true`)
+ *   when `projectId` is available and valid; otherwise (missing/unsafe
+ *   `projectId`, or non-raster extensions like `.svg`) they degrade gracefully
+ *   to a `.path-link` (or plain text if already inside an anchor).
+ * - Unrecognized/invalid `/scion-volumes/` or `/workspace/` image sources
+ *   (e.g. directories, traversal, encoded variants) degrade to plain alt text
+ *   without linking to the viewer or hitting the Hub origin.
+ */
+function rewriteContainerPathElements(root: DocumentFragment, projectId: string): void {
+  const doc = root.ownerDocument;
+  for (const a of Array.from(root.querySelectorAll('a[href]'))) {
+    const parsed = parseRecognizedContainerPath(a.getAttribute('href') ?? '');
+    if (!parsed) continue;
+    a.setAttribute('href', '#');
+    a.removeAttribute('target');
+    a.removeAttribute('rel');
+    a.classList.add('entity-link', 'path-link');
+    a.setAttribute('data-file-path', parsed.path);
+    if (!a.getAttribute('title')) {
+      a.setAttribute('title', `Open ${parsed.path}`);
+    }
+  }
+
+  for (const img of Array.from(root.querySelectorAll('img'))) {
+    const rawSrc = img.getAttribute('src') ?? '';
+    const parsed = parseRecognizedContainerPath(rawSrc);
+    if (!parsed) {
+      if (isContainerPathPrefix(rawSrc)) {
+        img.replaceWith(doc.createTextNode(img.getAttribute('alt') ?? ''));
+      }
+      continue;
+    }
+
+    const fileName = parsed.path.split('/').pop() ?? '';
+    if (projectId && isSafeInlineRasterImage(fileName)) {
+      try {
+        const apiUrl = `${buildFileApiUrl(projectId, parsed.target)}?view=true`;
+        img.setAttribute('src', apiUrl);
+        img.setAttribute('loading', 'lazy');
+        if (img.closest('a') === null) {
+          img.classList.add('path-image');
+          img.setAttribute('data-file-path', parsed.path);
+        }
+        continue;
+      } catch {
+        // Unsafe projectId or target — fall through to graceful degradation.
+      }
+    }
+
+    const alt = (img.getAttribute('alt') ?? '').trim();
+    const label = alt || parsed.path;
+    if (img.closest('a') === null) {
+      const link = doc.createElement('a');
+      link.setAttribute('class', 'entity-link path-link');
+      link.setAttribute('data-file-path', parsed.path);
+      link.setAttribute('href', '#');
+      link.setAttribute('title', `Open ${parsed.path}`);
+      link.textContent = label;
+      img.replaceWith(link);
+    } else {
+      img.replaceWith(doc.createTextNode(label));
+    }
+  }
+}
+
+/**
  * Turn references in rendered, sanitized markdown into links, in this
  * order: artifact references (when `artifacts`), `gs://` object references
  * (when `gcs`), @mentions, entity references, then GitHub shortform refs.
@@ -1667,6 +1745,10 @@ export class ScionChatMessage extends LitElement {
   /** Resolved agent avatar from cached member data (when Hub avatars are enabled). */
   @property({ attribute: false })
   senderAvatar?: ResolvedAgentAvatar;
+
+  /** Resolved project ID for this message, used to preview inline shared-path images. */
+  @property({ type: String })
+  projectId = '';
 
   /** Profile image URL for human senders from the thread's members list. */
   @property()
@@ -3389,6 +3471,11 @@ export class ScionChatMessage extends LitElement {
       text-decoration-style: solid;
     }
 
+    .md-content .path-image {
+      cursor: pointer;
+      max-width: 100%;
+    }
+
     /* ---- Rich output: diff blocks (#1060) ---- */
     .diff-block {
       font-family: var(--scion-font-mono, 'SF Mono', 'Fira Code', monospace);
@@ -3803,6 +3890,9 @@ export class ScionChatMessage extends LitElement {
       changed.has('secretRequestCard') ||
       changed.has('secretRequestError') ||
       changed.has('commandRequestDetail') ||
+      (changed.has('projectId') &&
+        (this.displayBody.includes('/scion-volumes/') ||
+          this.displayBody.includes('/workspace/'))) ||
       knownUsersKey !== this.renderedKnownUsersKey ||
       codeSpans !== this.renderedCodeSpanMentions ||
       knownMentionSlugsKeyNow !== this.renderedKnownMentionSlugsKey ||
@@ -4535,10 +4625,16 @@ export class ScionChatMessage extends LitElement {
     try {
       const renderer = await getMarkdownRenderer();
       if (taskId !== this.renderTaskId) return;
-      const fragment = renderer.renderFragment(body, {
+      const renderOpts = {
         sameOriginImagesOnly: true,
         breaks: this.senderIsAgent,
-      });
+      };
+      const inert =
+        typeof renderer.renderInertFragment === 'function'
+          ? renderer.renderInertFragment(body, renderOpts)
+          : renderer.renderFragment(body, renderOpts);
+      rewriteContainerPathElements(inert, this.projectId);
+      const fragment = inert.ownerDocument === document ? inert : document.adoptNode(inert);
       // gs:// links are gated on the message being agent-sent — a user-sent
       // message never links, however the body happens to be spelled.
       const codeSpans = codeSpanMentionsEnabled();
@@ -4717,7 +4813,9 @@ export class ScionChatMessage extends LitElement {
       this.handleGcsLinkClick(e, gcsTarget as HTMLElement);
       return;
     }
-    const pathTarget = (e.target as HTMLElement | null)?.closest('.path-link[data-file-path]');
+    const pathTarget = (e.target as HTMLElement | null)?.closest(
+      '.path-link[data-file-path], .path-image[data-file-path]'
+    );
     if (pathTarget) {
       this.handlePathLinkClick(e, pathTarget as HTMLElement);
       return;

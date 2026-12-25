@@ -2016,3 +2016,67 @@ describe('artifact references', () => {
     expect(odd.hasAttribute('data-artifact-seq')).toBe(false);
   });
 });
+
+describe('parseRecognizedContainerPath / isContainerPathPrefix / isSafeInlineRasterImage', () => {
+  it('accepts recognized /scion-volumes, /workspace, and known extensionless paths', async () => {
+    const { parseRecognizedContainerPath } = await import('./chat-file-links.js');
+    expect(parseRecognizedContainerPath('/scion-volumes/demo/evidence/menu.png')).toEqual({
+      path: '/scion-volumes/demo/evidence/menu.png',
+      target: { kind: 'shared-dir', dirName: 'demo', filePath: 'evidence/menu.png' },
+    });
+    expect(parseRecognizedContainerPath('/workspace/src/main.go')).toEqual({
+      path: '/workspace/src/main.go',
+      target: { kind: 'workspace', filePath: 'src/main.go' },
+    });
+    expect(parseRecognizedContainerPath('/workspace/.scion-volumes/demo/README')).toEqual({
+      path: '/workspace/.scion-volumes/demo/README',
+      target: { kind: 'shared-dir', dirName: 'demo', filePath: 'README' },
+    });
+    expect(parseRecognizedContainerPath('/workspace/Makefile')).toEqual({
+      path: '/workspace/Makefile',
+      target: { kind: 'workspace', filePath: 'Makefile' },
+    });
+  });
+
+  it('rejects directories, unknown extensionless files, traversal, encoded variants, schemes, and outside prefixes', async () => {
+    const { parseRecognizedContainerPath } = await import('./chat-file-links.js');
+    for (const bad of [
+      '/scion-volumes/demo',
+      '/scion-volumes/demo/',
+      '/scion-volumes/demo/subdir',
+      '/workspace',
+      '/workspace/',
+      '/workspace/unknownfile',
+      '/scion-volumes/demo/../../etc/passwd.txt',
+      '/scion-volumes/../etc/passwd.txt',
+      '/workspace/../secret.txt',
+      '/scion-volumes/demo/%2e%2e/secret.txt',
+      '/workspace/%2E%2E/secret.txt',
+      '/scion-volumes/demo/a%2fb.png',
+      '/scion-volumes/demo/a%5cb.png',
+      '/scion-volumes/demo/x.png?download=1',
+      '/scion-volumes/demo/x.png#frag',
+      'https://example.com/scion-volumes/demo/x.png',
+      'javascript:alert(1)',
+      'data:image/png;base64,AA==',
+      '/etc/passwd.txt',
+      '/tmp/report.md',
+    ]) {
+      expect(parseRecognizedContainerPath(bad), bad).toBeNull();
+    }
+  });
+
+  it('detects container-path prefixes and safe inline raster extensions (excluding svg)', async () => {
+    const { isContainerPathPrefix, isSafeInlineRasterImage } = await import('./chat-file-links.js');
+    expect(isContainerPathPrefix('/scion-volumes/demo/x.png')).toBe(true);
+    expect(isContainerPathPrefix('/workspace/x.png')).toBe(true);
+    expect(isContainerPathPrefix('/etc/x.png')).toBe(false);
+    expect(isContainerPathPrefix('/i.png')).toBe(false);
+
+    expect(isSafeInlineRasterImage('menu.png')).toBe(true);
+    expect(isSafeInlineRasterImage('photo.JPG')).toBe(true);
+    expect(isSafeInlineRasterImage('anim.webp')).toBe(true);
+    expect(isSafeInlineRasterImage('logo.svg')).toBe(false);
+    expect(isSafeInlineRasterImage('notes.md')).toBe(false);
+  });
+});

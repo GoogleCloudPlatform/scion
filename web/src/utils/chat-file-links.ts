@@ -53,6 +53,41 @@ export {
   type PathLinkTarget,
 };
 
+const EXACT_CONTAINER_PATH_PATTERN = new RegExp(`^(?:${CONTAINER_PATH_PATTERN.source})$`);
+
+/**
+ * Parse a whole Markdown link `href` or image `src` as a recognized container
+ * file path using the exact same rules as bare-path auto-linking: must match
+ * `CONTAINER_PATH_PATTERN` in full (no trailing query/fragment/extra text),
+ * pass `isRecognizedFilePath` (extension or known extensionless filename),
+ * and pass `parseContainerPath` (safe segments, no traversal or encoded
+ * separators). Returns null for everything else.
+ */
+export function parseRecognizedContainerPath(
+  raw: string
+): { path: string; target: PathLinkTarget } | null {
+  const path = raw.trim();
+  if (!EXACT_CONTAINER_PATH_PATTERN.test(path)) return null;
+  if (!isRecognizedFilePath(path)) return null;
+  const target = parseContainerPath(path);
+  if (!target) return null;
+  return { path, target };
+}
+
+/**
+ * True when `raw` targets one of the container-path prefixes (`/scion-volumes`
+ * or `/workspace`), regardless of whether it is a valid recognized file.
+ */
+export function isContainerPathPrefix(raw: string): boolean {
+  const value = raw.trim();
+  return (
+    value === '/scion-volumes' ||
+    value.startsWith('/scion-volumes/') ||
+    value === '/workspace' ||
+    value.startsWith('/workspace/')
+  );
+}
+
 /** Matches an `http(s)://` destination, stopping at whitespace or common delimiters. */
 const HTTP_URL_PATTERN = /https?:\/\/[^\s<>"')]+/gi;
 
@@ -504,6 +539,14 @@ const GCS_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
 
 /** True when a `gcs` preview target's extension is one of the four hub-sniffed raster image types. */
 export function isGcsImageExtension(name: string): boolean {
+  return GCS_IMAGE_EXTENSIONS.has(extensionOf(name));
+}
+
+/**
+ * True when a file name's extension is a safe inline raster image type
+ * (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` — explicitly excluding `.svg`).
+ */
+export function isSafeInlineRasterImage(name: string): boolean {
   return GCS_IMAGE_EXTENSIONS.has(extensionOf(name));
 }
 
