@@ -162,6 +162,47 @@ func sortDeniedRuntimeFieldKeys(keys []deniedRuntimeFieldKey) {
 	})
 }
 
+// deniedCLIFieldKey identifies a global-only field under cli (cli.update)
+// directly in k.Raw(), preserving exact map keys and case variants.
+type deniedCLIFieldKey struct {
+	root  string
+	field string
+}
+
+func (k deniedCLIFieldKey) path() string {
+	return k.root + "." + k.field
+}
+
+func collectDeniedCLIFields(raw map[string]any) map[deniedCLIFieldKey]any {
+	found := make(map[deniedCLIFieldKey]any)
+	for root, rootVal := range raw {
+		if !strings.EqualFold(root, "cli") {
+			continue
+		}
+		cliMap, ok := rootVal.(map[string]any)
+		if !ok {
+			continue
+		}
+		for field, fieldVal := range cliMap {
+			if !strings.EqualFold(field, "update") {
+				continue
+			}
+			fk := deniedCLIFieldKey{root: root, field: field}
+			found[fk] = deepCopyKoanfValue(fieldVal)
+		}
+	}
+	return found
+}
+
+func sortDeniedCLIFieldKeys(keys []deniedCLIFieldKey) {
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].root != keys[j].root {
+			return keys[i].root < keys[j].root
+		}
+		return keys[i].field < keys[j].field
+	})
+}
+
 func matchesPathPrefix(key, prefix string) bool {
 	return key == prefix || strings.HasPrefix(key, prefix+".")
 }
@@ -187,6 +228,12 @@ type projectLayerGuard struct {
 	// snapRuntimeSources holds source attributions of operator-only runtime
 	// fields before project layers loaded.
 	snapRuntimeSources map[string]string
+	// snapCLIFields holds deep-copied values of global-only cli fields
+	// (cli.update) present before project layers loaded.
+	snapCLIFields map[deniedCLIFieldKey]any
+	// snapCLISources holds source attributions of global-only cli fields
+	// before project layers loaded.
+	snapCLISources map[string]string
 	// restoreRootFn defaults to defaultRestoreProjectRoot and may be
 	// overridden in tests to exercise restore-failure handling.
 	restoreRootFn func(k *koanf.Koanf, root string, val any) error
@@ -201,6 +248,7 @@ func guardProjectLayers(k *koanf.Koanf, sources map[string]string) *projectLayer
 		snapLeaves:         make(map[string]any),
 		snapSources:        make(map[string]string),
 		snapRuntimeSources: make(map[string]string),
+		snapCLISources:     make(map[string]string),
 	}
 	raw := k.Raw()
 	for root := range topLevelRoots(k, raw) {
@@ -212,6 +260,7 @@ func guardProjectLayers(k *koanf.Koanf, sources map[string]string) *projectLayer
 		}
 	}
 	g.snapRuntimeFields = collectDeniedRuntimeFields(raw)
+	g.snapCLIFields = collectDeniedCLIFields(raw)
 	for _, key := range k.Keys() {
 		root := rootOfKey(key)
 		if !projectTierAllowed(root) {
@@ -226,6 +275,12 @@ func guardProjectLayers(k *koanf.Koanf, sources map[string]string) *projectLayer
 		for fk := range g.snapRuntimeFields {
 			if matchesPathPrefix(key, fk.path()) {
 				g.snapRuntimeSources[key] = src
+				break
+			}
+		}
+		for fk := range g.snapCLIFields {
+			if matchesPathPrefix(key, fk.path()) {
+				g.snapCLISources[key] = src
 				break
 			}
 		}
@@ -375,6 +430,58 @@ func (g *projectLayerGuard) restore(k *koanf.Koanf, sources map[string]string, f
 		}
 	}
 
+	// Strip and restore global-only CLI fields (cli.update).
+	curCLIFields := collectDeniedCLIFields(raw)
+	cliFieldSet := make(map[deniedCLIFieldKey]struct{}, len(curCLIFields)+len(g.snapCLIFields))
+	for fk := range curCLIFields {
+		cliFieldSet[fk] = struct{}{}
+	}
+	for fk := range g.snapCLIFields {
+		cliFieldSet[fk] = struct{}{}
+	}
+	sortedCLIFields := make([]deniedCLIFieldKey, 0, len(cliFieldSet))
+	for fk := range cliFieldSet {
+		sortedCLIFields = append(sortedCLIFields, fk)
+	}
+	sortDeniedCLIFieldKeys(sortedCLIFields)
+
+	for _, fk := range sortedCLIFields {
+		curVal, hasCur := curCLIFields[fk]
+		snapVal, hasSnap := g.snapCLIFields[fk]
+		path := fk.path()
+		if hasCur && (!hasSnap || !reflect.DeepEqual(curVal, snapVal)) {
+			droppedKeys = append(droppedKeys, path)
+		}
+		for src := range sources {
+			if matchesPathPrefix(src, path) {
+				delete(sources, src)
+			}
+		}
+		if hasSnap {
+			if hasCur && reflect.DeepEqual(curVal, snapVal) {
+				continue
+			}
+			cliMap, ok := raw[fk.root].(map[string]any)
+			if !ok {
+				cliMap = make(map[string]any)
+				raw[fk.root] = cliMap
+			}
+			cliMap[fk.field] = deepCopyKoanfValue(snapVal)
+			dirtyRoots[fk.root] = struct{}{}
+			continue
+		}
+		if cliMap, ok := raw[fk.root].(map[string]any); ok {
+			delete(cliMap, fk.field)
+		}
+		dirtyRoots[fk.root] = struct{}{}
+	}
+
+	if sources != nil {
+		for key, src := range g.snapCLISources {
+			sources[key] = src
+		}
+	}
+
 	sortedDirtyRoots := make([]string, 0, len(dirtyRoots))
 	for rtRoot := range dirtyRoots {
 		sortedDirtyRoots = append(sortedDirtyRoots, rtRoot)
@@ -444,6 +551,20 @@ func stripDeniedProjectRoots(k *koanf.Koanf, files []string) {
 					delete(rtMap, fk.runtime)
 				}
 			}
+		}
+		dirtyRoots[fk.root] = struct{}{}
+	}
+
+	curCLIFields := collectDeniedCLIFields(raw)
+	sortedCLIFields := make([]deniedCLIFieldKey, 0, len(curCLIFields))
+	for fk := range curCLIFields {
+		sortedCLIFields = append(sortedCLIFields, fk)
+	}
+	sortDeniedCLIFieldKeys(sortedCLIFields)
+	for _, fk := range sortedCLIFields {
+		droppedKeys = append(droppedKeys, fk.path())
+		if cliMap, ok := raw[fk.root].(map[string]any); ok {
+			delete(cliMap, fk.field)
 		}
 		dirtyRoots[fk.root] = struct{}{}
 	}

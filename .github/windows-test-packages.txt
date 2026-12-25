@@ -53,6 +53,7 @@
 ./pkg/artifacts/remotefetch
 ./pkg/brokerclient
 ./pkg/brokerownership
+./pkg/cliupdate
 ./pkg/clitime
 ./pkg/conduit
 ./pkg/conduit/clock

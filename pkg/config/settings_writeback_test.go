@@ -409,7 +409,10 @@ func TestUpdateVersionedSetting_EdgeCases(t *testing.T) {
 // TestUpdateVersionedSetting_RejectsNotStoredKeys instead.
 var updateVersionedSettingKeys = []string{
 	"active_profile", "default_template", "default_harness_config", "workspace_path",
-	"image_registry", "image_tag", "cli.autohelp", "cli.mode", "hub.enabled", "hub.linked",
+	"image_registry", "image_tag", "cli.autohelp", "cli.mode",
+	"cli.update.source", "cli.update.channel", "cli.update.pin",
+	"cli.update.auto_check", "cli.update.auto_apply", "cli.update.github_repo", "cli.update.hub",
+	"hub.enabled", "hub.linked",
 	"hub.endpoint", "hub.local_only", "hub.brokerId", "hub.brokerToken", "hub.brokerNickname",
 	"server.auth.display_name", "server.auth.email", "server.auth.username",
 	"use_host_credentials",

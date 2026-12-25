@@ -126,6 +126,8 @@ var namedEntries = []namedEntry{
 	{"global-project-id", File, ClassHostState},
 	// Executables the host runs.
 	{"plugins", Dir, ClassHostPlugins},
+	// CLI self-update state, lock, staging, and rollback backup binaries.
+	{"update", Dir, ClassHostState},
 	// The co-located Hub's default database and its SQLite side files.
 	{"hub-id", File, ClassHubState},
 	{"hub.db", File, ClassHubState},

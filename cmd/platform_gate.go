@@ -493,6 +493,10 @@ var windowsAllowed = map[string]bool{
 	"admin.attachments":          true,
 	"admin.attachments.backfill": true,
 
+	// CLI self-update (ptone/scion#12743): client-side only; local state, lock,
+	// staging, and backup writes use privatefs, pathcanon, and filelock.
+	"update": true,
+
 	"version":    true,
 	"help":       true,
 	"completion": true,
