@@ -155,7 +155,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		hubSrc, err := resolveUpdateHubSource(cfg, updateHubEndpoint)
 		if err != nil {
 			if updateCheck {
-				_, _ = cliupdate.RecordCheckResult(updateDir, nil, err, time.Now().UTC())
+				_, _ = cliupdate.RecordCheckResult(updateDir, cfg.Source, nil, err, time.Now().UTC())
 			}
 			return err
 		}
@@ -191,7 +191,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 	res, err := cliupdate.Run(runCtx, opts)
 	if err != nil {
 		if updateCheck {
-			_, _ = cliupdate.RecordCheckResult(updateDir, nil, err, time.Now().UTC())
+			_, _ = cliupdate.RecordCheckResult(updateDir, cfg.Source, nil, err, time.Now().UTC())
 		} else if isBackground && !updateDryRun {
 			failedTag := cfg.Version
 			if failedTag == "" {
@@ -204,7 +204,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if updateCheck {
-		_, _ = cliupdate.RecordCheckResult(updateDir, res, nil, time.Now().UTC())
+		_, _ = cliupdate.RecordCheckResult(updateDir, cfg.Source, res, nil, time.Now().UTC())
 	}
 	res.Warnings = warnings
 	return printUpdateResult(res)

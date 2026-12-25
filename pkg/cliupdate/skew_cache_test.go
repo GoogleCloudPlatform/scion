@@ -165,7 +165,7 @@ func TestPassiveCheckCacheAndAutoApplySuppression(t *testing.T) {
 	assert.Empty(t, dec.Notice)
 
 	// Record fresh check result -> prints notice and enables auto_apply.
-	_, err := RecordCheckResult(updateDir, &Result{
+	_, err := RecordCheckResult(updateDir, SourceHub, &Result{
 		Source:        SourceHub,
 		Channel:       "stable",
 		TargetVersion: "v0.12.1",
@@ -227,4 +227,46 @@ func TestPassiveCheckCacheAndAutoApplySuppression(t *testing.T) {
 	pinnedCfg.Pin = "v0.12.0"
 	_, ok = ShouldAutoApply(&pinnedCfg, &CheckCache{LatestVersion: "v0.12.1"}, "v0.12.0", "/usr/local/bin/scion", "linux")
 	assert.False(t, ok, "pinned at current version must not auto_apply")
+}
+
+func TestPassiveCheck_SourceSwitchErrorPersistsSourceAndClearsStaleVersion(t *testing.T) {
+	updateDir := filepath.Join(t.TempDir(), "update")
+	t0 := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	// 1. Seed cache with a successful github check showing an upgrade.
+	_, err := RecordCheckResult(updateDir, SourceGitHub, &Result{
+		Source:        SourceGitHub,
+		Channel:       "stable",
+		TargetVersion: "v0.12.5",
+	}, nil, t0)
+	require.NoError(t, err)
+
+	// 2. Switch to hub and record a failed check.
+	cache, err := RecordCheckResult(updateDir, SourceHub, nil, errors.New("hub unreachable"), t0.Add(10*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, SourceHub, cache.Source)
+	assert.Empty(t, cache.LatestVersion, "stale version from previous source must be cleared")
+	assert.Empty(t, cache.Channel, "stale channel from previous source must be cleared")
+	assert.Contains(t, cache.LastError, "hub unreachable")
+
+	// 3. Subsequent interactive check within check_interval_hours must honor TTL
+	// (no refresh storm) and must not display or auto-apply the stale github version.
+	dec := EvaluatePassiveCheck(PassiveCheckOptions{
+		CurrentVersion: "v0.12.0",
+		Config: &EffectiveConfig{
+			Source:             SourceHub,
+			Channel:            "stable",
+			AutoCheck:          true,
+			AutoApply:          true,
+			CheckIntervalHours: 24,
+		},
+		UpdateDir:   updateDir,
+		TargetPath:  "/usr/local/bin/scion",
+		GOOS:        "linux",
+		Interactive: true,
+		Now:         t0.Add(1 * time.Hour),
+	})
+	assert.False(t, dec.SpawnRefresh, "failed check for new source must respect check_interval_hours")
+	assert.Empty(t, dec.Notice, "stale version from previous source must not be shown")
+	assert.False(t, dec.SpawnAutoApply)
 }

@@ -72,10 +72,21 @@ type Deps interface {
 	Now() time.Time
 }
 
+// hostingEnabledCacheTTL bounds how long IsHostingEnabled caches
+// system.cli_releases_config.enabled in memory so authenticated API requests
+// do not query hub_settings on every call. UpdateConfig invalidates it
+// immediately.
+const hostingEnabledCacheTTL = 5 * time.Second
+
 // Service manages Hub-hosted CLI release configuration, catalog, mirroring,
 // admin uploads, downloads, and retention GC.
 type Service struct {
 	deps Deps
+
+	hostingCacheMu  sync.RWMutex
+	hostingCached   bool
+	hostingEnabled  bool
+	hostingCachedAt time.Time
 }
 
 // releaseWriteMu serializes in-process storage writes and catalog CAS commits
@@ -161,7 +172,9 @@ func (s *Service) requireStorage() (storage.Storage, error) {
 }
 
 // IsHostingEnabled reports whether both the hub.cli_releases experiment and
-// system.cli_releases_config.enabled are currently enabled.
+// system.cli_releases_config.enabled are currently enabled. The config lookup
+// is cached in memory for hostingEnabledCacheTTL and invalidated immediately
+// on UpdateConfig.
 func (s *Service) IsHostingEnabled(ctx context.Context) bool {
 	if s == nil || s.deps == nil || !s.deps.ExperimentEnabled(experiments.HubCLIReleases) {
 		return false
@@ -169,8 +182,34 @@ func (s *Service) IsHostingEnabled(ctx context.Context) bool {
 	if s.deps.Store() == nil {
 		return false
 	}
+	now := s.now()
+	s.hostingCacheMu.RLock()
+	if s.hostingCached && now.Sub(s.hostingCachedAt) < hostingEnabledCacheTTL && now.Sub(s.hostingCachedAt) >= 0 {
+		val := s.hostingEnabled
+		s.hostingCacheMu.RUnlock()
+		return val
+	}
+	s.hostingCacheMu.RUnlock()
+
 	cfg, _, err := s.GetConfig(ctx)
-	return err == nil && cfg.Enabled
+	if err != nil {
+		return false
+	}
+	s.hostingCacheMu.Lock()
+	s.hostingCached = true
+	s.hostingEnabled = cfg.Enabled
+	s.hostingCachedAt = now
+	s.hostingCacheMu.Unlock()
+	return cfg.Enabled
+}
+
+// invalidateHostingCache clears the in-memory IsHostingEnabled TTL cache.
+func (s *Service) invalidateHostingCache() {
+	s.hostingCacheMu.Lock()
+	s.hostingCached = false
+	s.hostingEnabled = false
+	s.hostingCachedAt = time.Time{}
+	s.hostingCacheMu.Unlock()
 }
 
 // GetConfig reads system.cli_releases_config and its CAS revision.
@@ -248,6 +287,8 @@ func (s *Service) UpdateConfig(ctx context.Context, req UpdateConfigRequest, act
 		}
 		return Config{}, 0, err
 	}
+
+	s.invalidateHostingCache()
 
 	s.audit(ctx, &AuditEvent{
 		Kind:      AuditKindConfigChanged,
@@ -593,6 +634,8 @@ func (s *Service) UploadAsset(ctx context.Context, tag, goos, goarch string, bod
 		return nil, AssetRecord{}, err
 	}
 
+	s.invalidateHostingCache()
+
 	s.audit(ctx, &AuditEvent{
 		Kind:      AuditKindAssetUploaded,
 		Actor:     actor,
@@ -645,6 +688,8 @@ func (s *Service) MirrorRelease(ctx context.Context, tag, actor, updatedBy strin
 		return nil, fmt.Errorf("release source is not configured")
 	}
 
+	s.invalidateHostingCache()
+
 	s.audit(ctx, &AuditEvent{
 		Kind:      AuditKindMirrorStarted,
 		Actor:     actor,
@@ -656,6 +701,8 @@ func (s *Service) MirrorRelease(ctx context.Context, tag, actor, updatedBy strin
 
 	rec, err := s.mirrorReleaseInner(ctx, st, relSrc, tag, checksumsKey, actor, updatedBy)
 	if err != nil {
+		s.invalidateHostingCache()
+
 		s.audit(ctx, &AuditEvent{
 			Kind:      AuditKindMirrorFailed,
 			Actor:     actor,
@@ -667,6 +714,8 @@ func (s *Service) MirrorRelease(ctx context.Context, tag, actor, updatedBy strin
 		})
 		return nil, err
 	}
+
+	s.invalidateHostingCache()
 
 	s.audit(ctx, &AuditEvent{
 		Kind:      AuditKindMirrorCompleted,
@@ -903,6 +952,8 @@ func (s *Service) DeleteRelease(ctx context.Context, tag string, force bool, act
 		return err
 	}
 
+	s.invalidateHostingCache()
+
 	s.audit(ctx, &AuditEvent{
 		Kind:      AuditKindReleaseDeleted,
 		Actor:     actor,
@@ -1023,6 +1074,8 @@ func (s *Service) RunRetentionGC(ctx context.Context, updatedBy string) error {
 	}
 	now := s.now()
 	for _, tag := range toDelete {
+		s.invalidateHostingCache()
+
 		s.audit(ctx, &AuditEvent{
 			Kind:      AuditKindReleaseDeleted,
 			Actor:     actor,

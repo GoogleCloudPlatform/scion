@@ -16,7 +16,6 @@ package cmd
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/cliupdate"
@@ -90,9 +89,9 @@ func resolveUpdateHubSource(cfg *cliupdate.EffectiveConfig, hubEndpointFlag stri
 		}
 	}
 
-	// 4. SCION_HUB_ENDPOINT environment variable fallback.
-	if envEP := strings.TrimSpace(os.Getenv("SCION_HUB_ENDPOINT")); envEP != "" {
-		return buildHubUpdateSource(envEP)
+	// 4. Environment variable fallback (SCION_HUB_ENDPOINT / SCION_HUB_URL).
+	if envEP, _ := envHubEndpoint(); strings.TrimSpace(envEP) != "" {
+		return buildHubUpdateSource(strings.TrimSpace(envEP))
 	}
 
 	return nil, fmt.Errorf("update source: hub: no Hub endpoint is configured (pass --hub-endpoint, set cli.update.hub, run 'scion hub auth login', or pass --source github; %s)", overrideHint)

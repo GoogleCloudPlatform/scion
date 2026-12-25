@@ -551,8 +551,8 @@ export function githubTriggersEnabled(): boolean {
 
 /**
  * Hub-hosted CLI binary releases (hub.cli_releases, ptone/scion#12743):
- * shows the authenticated "Download CLI" dialog in the header user menu when
- * hosting is active, and the CLI Releases section on Admin Maintenance.
+ * shows the authenticated "Download CLI" dialog in the profile navigation
+ * when hosting is active, and the CLI Releases section on Admin Maintenance.
  * Presentation only: the hub enforces the experiment on /api/v1/cli-releases/*
  * and /api/v1/admin/maintenance/cli-releases* (404 while off). Default OFF.
  */

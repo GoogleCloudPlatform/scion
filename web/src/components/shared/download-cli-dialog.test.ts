@@ -18,6 +18,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import './download-cli-dialog.js';
 import {
   detectLikelyPlatform,
+  fetchActiveCLIManifest,
+  resetActiveCLIManifestCache,
   type CLIReleaseManifest,
   type ScionDownloadCLIDialog,
 } from './download-cli-dialog.js';
@@ -151,5 +153,42 @@ describe('scion-download-cli-dialog', () => {
     inner.dispatchEvent(new CustomEvent('sl-hide', { bubbles: true, composed: true }));
     await el.updateComplete;
     expect(el.open).toBe(true);
+  });
+
+  it('does not memoize failed or disabled manifest responses', async () => {
+    resetActiveCLIManifestCache();
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            schema_version: 1,
+            hub_version: 'v0.12.0',
+            version: 'v0.12.0',
+            channel: 'stable',
+            origin: 'github_mirror',
+            checksums_url: '/api/v1/cli-releases/v0.12.0/SHA256SUMS',
+            assets: {
+              'linux/amd64': {
+                filename: 'scion-linux-amd64.tar.gz',
+                size: 1024,
+                sha256: 'a'.repeat(64),
+                url: '/api/v1/cli-releases/v0.12.0/assets/linux/amd64',
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+    expect(await fetchActiveCLIManifest()).toBeNull();
+    const second = await fetchActiveCLIManifest();
+    expect(second?.version).toBe('v0.12.0');
+    // Third call reuses the memoized non-null manifest without another fetch.
+    const third = await fetchActiveCLIManifest();
+    expect(third?.version).toBe('v0.12.0');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    resetActiveCLIManifestCache();
   });
 });

@@ -103,22 +103,40 @@ function formatBytes(bytes: number): string {
   return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
 }
 
-let cachedManifestPromise: Promise<CLIReleaseManifest | null> | null = null;
+let cachedManifest: CLIReleaseManifest | null = null;
+let inflightManifestPromise: Promise<CLIReleaseManifest | null> | null = null;
+
+/** Resets the cached active CLI manifest (for tests). */
+export function resetActiveCLIManifestCache(): void {
+  cachedManifest = null;
+  inflightManifestPromise = null;
+}
 
 /**
- * Fetches GET /api/v1/cli-releases/manifest once per page load and returns
- * the active manifest when Hub CLI hosting is enabled with at least one asset,
- * or null otherwise.
+ * Fetches GET /api/v1/cli-releases/manifest and returns the active manifest
+ * when Hub CLI hosting is enabled with at least one asset, or null otherwise.
+ * Only non-null manifests are memoized so enabling CLI hosting in Admin
+ * Maintenance takes effect on subsequent navigation without a full reload.
  */
 export function fetchActiveCLIManifest(): Promise<CLIReleaseManifest | null> {
-  cachedManifestPromise ??= apiFetch('/api/v1/cli-releases/manifest')
+  if (cachedManifest) {
+    return Promise.resolve(cachedManifest);
+  }
+  inflightManifestPromise ??= apiFetch('/api/v1/cli-releases/manifest')
     .then(async (resp) => {
       if (!resp.ok) return null;
       const data = (await resp.json()) as CLIReleaseManifest;
-      return data?.version && data.assets && Object.keys(data.assets).length > 0 ? data : null;
+      if (data?.version && data.assets && Object.keys(data.assets).length > 0) {
+        cachedManifest = data;
+        return data;
+      }
+      return null;
     })
-    .catch(() => null);
-  return cachedManifestPromise;
+    .catch(() => null)
+    .finally(() => {
+      inflightManifestPromise = null;
+    });
+  return inflightManifestPromise;
 }
 
 /**

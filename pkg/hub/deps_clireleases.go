@@ -148,16 +148,19 @@ func (d cliReleasesDeps) AdminCaller(r *http.Request) clireleases.Caller {
 }
 
 func (s *Server) cliReleasesService() *clireleases.Service {
-	return clireleases.NewService(cliReleasesDeps{s})
+	s.cliReleasesOnce.Do(func() {
+		s.cliReleasesSvc = clireleases.NewService(cliReleasesDeps{s})
+	})
+	return s.cliReleasesSvc
 }
 
 func (s *Server) cliReleasesHandlers() *clireleases.Handlers {
 	d := cliReleasesDeps{s}
-	return clireleases.NewHandlers(clireleases.NewService(d), d)
+	return clireleases.NewHandlers(s.cliReleasesService(), d)
 }
 
 func cliReleaseVersionHeadersMiddleware(s *Server) func(http.Handler) http.Handler {
-	svc := clireleases.NewService(cliReleasesDeps{s})
+	svc := s.cliReleasesService()
 	return clireleases.VersionHeadersMiddleware(
 		func(r *http.Request) bool { return GetIdentityFromContext(r.Context()) != nil },
 		version.Short,

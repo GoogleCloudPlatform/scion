@@ -118,14 +118,28 @@ func UpdateCheckCache(updateDir string, mutate func(*CheckCache)) (*CheckCache, 
 }
 
 // RecordCheckResult persists the outcome of a check (or failed check) into
-// check-cache.json.
-func RecordCheckResult(updateDir string, res *Result, checkErr error, now time.Time) (*CheckCache, error) {
+// check-cache.json. The attempted source is always persisted even on error;
+// when an error occurs after switching sources, stale LatestVersion and
+// Channel values from the previous source are cleared so they are never
+// displayed or auto-applied.
+func RecordCheckResult(updateDir, source string, res *Result, checkErr error, now time.Time) (*CheckCache, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
+	}
+	attemptedSource := strings.TrimSpace(source)
+	if attemptedSource == "" && res != nil {
+		attemptedSource = strings.TrimSpace(res.Source)
 	}
 	return UpdateCheckCache(updateDir, func(c *CheckCache) {
 		c.CheckedAt = now.UTC()
 		if checkErr != nil {
+			if attemptedSource != "" {
+				if c.Source != attemptedSource {
+					c.LatestVersion = ""
+					c.Channel = ""
+				}
+				c.Source = attemptedSource
+			}
 			c.LastError = StripControlChars(RedactURLInText(checkErr.Error()))
 			return
 		}
@@ -133,6 +147,9 @@ func RecordCheckResult(updateDir string, res *Result, checkErr error, now time.T
 			c.Source = res.Source
 			c.Channel = res.Channel
 			c.LatestVersion = SanitizeVersionForDisplay(res.TargetVersion)
+			c.LastError = ""
+		} else if attemptedSource != "" {
+			c.Source = attemptedSource
 			c.LastError = ""
 		}
 	})

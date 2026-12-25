@@ -28,6 +28,7 @@ func TestResolveUpdateHubSource_Precedence(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("SCION_HUB_PROFILE", "")
 	t.Setenv("SCION_HUB_ENDPOINT", "")
+	t.Setenv("SCION_HUB_URL", "")
 
 	origHubEndpoint := hubEndpoint
 	origHubProfile := hubProfileFlag
@@ -44,16 +45,21 @@ func TestResolveUpdateHubSource_Precedence(t *testing.T) {
 	assert.Contains(t, err.Error(), "source: hub")
 	assert.Contains(t, err.Error(), "--source github")
 
-	// 2. SCION_HUB_ENDPOINT works as fallback when context.yaml has no current_hub.
-	t.Setenv("SCION_HUB_ENDPOINT", "http://127.0.0.1:9101")
-
+	// 2. Environment variable fallback (SCION_HUB_URL and SCION_HUB_ENDPOINT)
+	// works when context.yaml has no current_hub.
+	t.Setenv("SCION_HUB_URL", "http://127.0.0.1:9100")
 	src, err := resolveUpdateHubSource(&cliupdate.EffectiveConfig{Source: cliupdate.SourceHub}, "")
+	require.NoError(t, err)
+	assert.Equal(t, "http://127.0.0.1:9100", src.(*cliupdate.HubSource).BaseURL)
+
+	t.Setenv("SCION_HUB_ENDPOINT", "http://127.0.0.1:9101")
+	src, err = resolveUpdateHubSource(&cliupdate.EffectiveConfig{Source: cliupdate.SourceHub}, "")
 	require.NoError(t, err)
 	hubSrc, ok := src.(*cliupdate.HubSource)
 	require.True(t, ok)
 	assert.Equal(t, "http://127.0.0.1:9101", hubSrc.BaseURL)
 
-	// 3. context.yaml current_hub overrides global hub.endpoint.
+	// 3. context.yaml current_hub overrides SCION_HUB_ENDPOINT.
 	require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
 		c.CurrentHub = "primary"
 		c.Hubs = map[string]*config.HubEntry{

@@ -3515,6 +3515,8 @@ type Server struct {
 	envSecretLog      *slog.Logger
 	groupsLog         *slog.Logger
 	maintenanceLog    *slog.Logger
+	cliReleasesOnce   sync.Once
+	cliReleasesSvc    *CLIReleasesService
 	messageLog        *slog.Logger
 	projectsLog       *slog.Logger
 	resourceLog       *slog.Logger
