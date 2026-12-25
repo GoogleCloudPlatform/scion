@@ -1147,13 +1147,16 @@ func (s *UserMergeStore) mergeRolesAndGroupsTx(ctx context.Context, srcUID, tgtU
 	}
 	for _, ac := range srcACs {
 		upd := s.client.AccessConstraint.UpdateOneID(ac.ID).SetSubjectPrincipalID(tgtID)
-		exists, _ := s.client.AccessConstraint.Query().
+		exists, err := s.client.AccessConstraint.Query().
 			Where(
 				accessconstraint.IDNEQ(ac.ID),
 				accessconstraint.NameEQ(ac.Name),
 				accessconstraint.ScopeTypeEQ(ac.ScopeType),
 				accessconstraint.ScopeIDEQ(ac.ScopeID),
 			).Exist(ctx)
+		if err != nil {
+			return err
+		}
 		if exists {
 			upd.SetName(ac.Name + "-merged-" + shortID)
 		}
