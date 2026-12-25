@@ -231,7 +231,8 @@ describe('scion-artifact-standalone-view', () => {
     await vi.waitFor(() => {
       const toggle = el.shadowRoot!.querySelector('.app-mode-toggle');
       expect(toggle).not.toBeNull();
-      expect(toggle!.textContent).toContain('Use · App');
+      expect(toggle!.textContent).toContain('App panel');
+      expect(toggle!.getAttribute('aria-expanded')).toBe('true');
     });
 
     // Complete bridge handshake and verify panel + confirm dialog chrome.

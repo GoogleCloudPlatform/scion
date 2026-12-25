@@ -1013,7 +1013,7 @@ describe('scion-chat-file-preview artifact target', () => {
         );
         await vi.waitFor(() => {
           expect(el.shadowRoot!.querySelector('.app-mode-toggle')?.textContent).toContain(
-            'Use · App'
+            'App panel'
           );
         });
 
@@ -1041,7 +1041,7 @@ describe('scion-chat-file-preview artifact target', () => {
         });
         await vi.waitFor(() => {
           expect(viewer.shadowRoot!.querySelector('.app-mode-toggle')?.textContent).toContain(
-            'Use · App'
+            'App panel'
           );
         });
 

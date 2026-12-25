@@ -703,10 +703,6 @@ const BARE_COLOR_ALLOWLIST: Record<string, { max: number; reason: string }> = {
     max: 1,
     reason: 'Avatar initials (#ffffff) on deterministic avatar background',
   },
-  'components/shared/untrusted-view-frame.ts': {
-    max: 1,
-    reason: 'Sandboxed artifact iframe canvas background (white)',
-  },
   'components/terminal/terminal-pane.ts': {
     max: 35,
     reason: 'xterm.js ANSI color palette and terminal viewport chrome',

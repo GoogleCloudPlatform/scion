@@ -345,7 +345,8 @@ describe('ScionPageArtifactDetail interactive app shell & fullscreen (ptone/scio
       await vi.waitFor(() => {
         const toggle = el.shadowRoot!.querySelector('.app-mode-toggle');
         expect(toggle).not.toBeNull();
-        expect(toggle!.textContent).toContain('Use · App');
+        expect(toggle!.textContent).toContain('App panel');
+        expect(toggle!.getAttribute('aria-expanded')).toBe('true');
       });
 
       // Open the trusted app panel from the expanded toolbar.

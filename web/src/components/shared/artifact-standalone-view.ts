@@ -175,10 +175,9 @@ export class ScionArtifactStandaloneView extends LitElement {
         line-height: 1.25;
       }
 
-      .app-mode-toggle[aria-pressed='true'] {
-        border-color: var(--scion-primary);
-        color: var(--scion-primary);
-        background: var(--scion-primary-tint);
+      .app-mode-toggle:hover {
+        border-color: var(--scion-border-hover);
+        background: var(--scion-action-hover-primary-bg);
       }
 
       .app-mode-toggle:focus-visible {
@@ -186,14 +185,33 @@ export class ScionArtifactStandaloneView extends LitElement {
         outline-offset: 2px;
       }
 
-      .app-mode-toggle.mode-use {
-        border-color: var(--scion-primary);
-        color: var(--scion-primary);
-      }
-
       .app-mode-toggle.mode-unavailable {
         border-color: var(--scion-border);
         color: var(--scion-text-muted);
+      }
+
+      .app-mode-toggle[aria-expanded='true'] {
+        border-color: var(--scion-primary);
+        background: var(--scion-primary);
+        color: var(--scion-primary-text);
+      }
+
+      .app-mode-toggle[aria-expanded='true']:hover {
+        border-color: var(--scion-primary-hover);
+        background: var(--scion-primary-hover);
+      }
+
+      .app-autoconfirm-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.05rem 0.35rem;
+        border-radius: var(--scion-radius-full);
+        border: 1px solid var(--scion-warning-border);
+        background: var(--scion-warning-bg);
+        color: var(--scion-warning-text);
+        font-size: 0.6875rem;
+        font-weight: 600;
+        line-height: 1.2;
       }
 
       .standalone-app-panel {
@@ -391,6 +409,12 @@ export class ScionArtifactStandaloneView extends LitElement {
       this.appController.closePanel();
     } else {
       this.appController.openPanel();
+      void this.updateComplete.then(() => {
+        const panel = this.shadowRoot?.querySelector('scion-app-panel') as HTMLElement | null;
+        if (panel && typeof panel.scrollIntoView === 'function') {
+          panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
     }
   };
 
@@ -408,29 +432,39 @@ export class ScionArtifactStandaloneView extends LitElement {
     }
     let modeState = 'use';
     let modeClass = 'mode-use';
-    let label = 'Use · App';
+    let label = 'App panel';
     if (app.bridgeTimedOut || app.diagnostic) {
       modeState = 'unavailable';
       modeClass = 'mode-unavailable';
-      label = 'App · Unavailable';
+      label = 'App panel · Unavailable';
     } else if (!app.isCurrentVersion) {
       modeState = 'history-only';
       modeClass = 'mode-unavailable';
-      label = `App · History (v${seq})`;
+      label = `App panel · History (v${seq})`;
     } else if (!app.appEnabled) {
       modeState = 'unavailable';
       modeClass = 'mode-unavailable';
-      label = 'App';
+      label = 'App panel';
     }
+    const title = app.panelOpen
+      ? app.autoConfirm
+        ? 'Hide Scion app panel (re-enables action confirmation)'
+        : 'Hide Scion app panel'
+      : 'Show Scion app panel';
     return html`<button
       type="button"
       class="app-mode-toggle ${modeClass}"
-      aria-pressed=${app.panelOpen ? 'true' : 'false'}
+      aria-expanded=${app.panelOpen ? 'true' : 'false'}
+      title=${title}
       data-app-mode-indicator=${modeState}
       @click=${this.onToggleAppPanel}
     >
-      <sl-icon name="lightning-charge"></sl-icon>
-      ${label}
+      <sl-icon name="sliders"></sl-icon>
+      <span>${label}</span>
+      ${app.autoConfirm
+        ? html`<span class="app-autoconfirm-pill" data-app-toolbar-autoconfirm>Auto-confirm</span>`
+        : nothing}
+      <sl-icon name=${app.panelOpen ? 'chevron-up' : 'chevron-down'}></sl-icon>
     </button>`;
   }
 
@@ -552,6 +586,7 @@ export class ScionArtifactStandaloneView extends LitElement {
                 .activeRequest=${this.appState.activeRequest}
                 .polling=${this.appState.polling}
                 .statusError=${this.appState.statusError}
+                .stateDeclared=${this.appState.stateDeclared}
                 .autoConfirm=${this.appState.autoConfirm}
                 .autoConfirmPausedReason=${this.appState.autoConfirmPausedReason}
                 @app-panel-close=${this.onAppPanelClose}
