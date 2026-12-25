@@ -25,7 +25,7 @@ import (
 // reFocusOrdinal matches a positional reference to one item of the last
 // spoken multi-item answer, e.g. "the second one" or "the last message".
 var reFocusOrdinal = regexp.MustCompile(
-	`\b(first|second|third|fourth|fifth|last)\s+(?:one|item|message|reply|update|card|thing)\b`,
+	`\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|last)\s+(?:one|item|message|reply|update|card|thing)\b`,
 )
 
 // reDetailFollowUp matches a conversational request for more depth about
@@ -37,6 +37,8 @@ var reDetailFollowUp = regexp.MustCompile(
 
 var focusOrdinalIndex = map[string]int{
 	"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4,
+	"sixth": 5, "seventh": 6, "eighth": 7, "ninth": 8, "tenth": 9,
+	"eleventh": 10, "twelfth": 11, // maxCatchupRecapItems bounds the ledger
 }
 
 // focusOrdinal resolves a positional reference in the utterance against n
