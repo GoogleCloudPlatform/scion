@@ -98,6 +98,8 @@ var namedEntries = []namedEntry{
 	{brokercredentials.DefaultFileName, File, ClassCredentials},
 	{brokercredentials.DefaultMultiDirName, Dir, ClassCredentials},
 	{"dev-token", File, ClassCredentials},
+	{"session-secret", File, ClassCredentials},
+	{".session-secret.lock", File, ClassCredentials},
 	{"hub-profiles", Dir, ClassCredentials},
 	{"transport-token", File, ClassCredentials},
 	{"scion-token", File, ClassCredentials},
