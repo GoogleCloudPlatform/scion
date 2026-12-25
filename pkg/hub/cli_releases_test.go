@@ -31,7 +31,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -77,7 +79,7 @@ func cliReleasesTestServer(t *testing.T, enableExperiment bool) (*Server, store.
 	require.NoError(t, err)
 
 	member := &store.User{
-		ID:          "cli-rel-member",
+		ID:          api.NewUUID(),
 		Email:       "cli-rel-member@example.com",
 		DisplayName: "Member",
 		Role:        store.UserRoleMember,
@@ -119,19 +121,29 @@ func TestCLIReleases_ExperimentDisabled_Returns404(t *testing.T) {
 }
 
 func TestCLIReleases_NotPublicOrBypassRoutes(t *testing.T) {
-	paths := []string{
-		"/api/v1/cli-releases/manifest",
-		"/api/v1/cli-releases/v0.12.0/SHA256SUMS",
-		"/api/v1/cli-releases/v0.12.0/assets/linux/amd64",
-		"/api/v1/admin/maintenance/cli-releases",
-		"/api/v1/admin/maintenance/cli-releases/config",
-		"/api/v1/admin/maintenance/cli-releases/mirror",
-		"/api/v1/admin/maintenance/cli-releases/v0.12.0/assets/linux/amd64",
-		"/api/v1/admin/maintenance/cli-releases/v0.12.0",
+	clientPatterns := []string{
+		"GET /api/v1/cli-releases/manifest",
+		"GET /api/v1/cli-releases/{tag}/SHA256SUMS",
+		"GET /api/v1/cli-releases/{tag}/assets/{os}/{arch}",
 	}
-	for _, p := range paths {
-		assert.False(t, isPublicRoute(p), "isPublicRoute(%q) must be false", p)
-		assert.False(t, isMaintenanceBypassRoute(p), "isMaintenanceBypassRoute(%q) must be false", p)
+	for _, pat := range clientPatterns {
+		meta, ok := routeMetadataTable[pat]
+		require.True(t, ok, "routeMetadataTable missing %q", pat)
+		assert.Equal(t, RouteAuthenticated, meta.Classification, "%q must be RouteAuthenticated, never RoutePublic", pat)
+	}
+	adminPatterns := []string{
+		"GET /api/v1/admin/maintenance/cli-releases",
+		"PUT /api/v1/admin/maintenance/cli-releases/config",
+		"POST /api/v1/admin/maintenance/cli-releases/mirror",
+		"POST /api/v1/admin/maintenance/cli-releases/{tag}/assets/{os}/{arch}",
+		"DELETE /api/v1/admin/maintenance/cli-releases/{tag}",
+	}
+	for _, pat := range adminPatterns {
+		meta, ok := routeMetadataTable[pat]
+		require.True(t, ok, "routeMetadataTable missing %q", pat)
+		assert.Equal(t, RouteHubAdmin, meta.Classification, "%q must be RouteHubAdmin", pat)
+		assert.Equal(t, "hub.maintenance.execute", meta.Permission, "%q must require hub.maintenance.execute", pat)
+		assert.Equal(t, authzop.ReasonHostOperations, meta.SessionOnly, "%q must enforce SessionOnly(ReasonHostOperations)", pat)
 	}
 	for _, rt := range publicIngressRoutes {
 		assert.False(t, strings.HasPrefix(rt.RouteID, "cliReleases.") || strings.HasPrefix(rt.RouteID, "admin.maintenance.cliReleases."),
@@ -181,7 +193,7 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 	agentToken := srv.generateRecordedAgentToken(t, "cli-rel-agent-1", "proj-1", []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
 	// 4. Test-admin user (test_hub_admin holding hub-admin role)
 	testAdmin := &store.User{
-		ID:          "cli-rel-test-admin",
+		ID:          api.NewUUID(),
 		Email:       "cli-rel-test-admin@example.com",
 		DisplayName: "Test Admin",
 		Role:        store.UserRoleAdmin,
