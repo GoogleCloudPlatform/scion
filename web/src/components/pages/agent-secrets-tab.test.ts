@@ -54,7 +54,7 @@ function stubFetch(agent: Agent): void {
           })
         );
       }
-      if (url === `/api/v1/agents/${agent.id}`) {
+      if (url === `/api/v1/agents/${agent.id}` || url === `/api/v1/agents/${agent.id}?view=edit`) {
         return Promise.resolve(
           new Response(JSON.stringify(agent), {
             status: 200,

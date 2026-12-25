@@ -33,6 +33,7 @@ import type {
   AgentInlineConfig,
   AgentMCPServerConfig,
   AgentKubernetesIdentity,
+  AgentResourceSpec,
   TelemetryConfig,
   GCPIdentityConfig,
   GCPServiceAccount,
@@ -157,17 +158,19 @@ import type { ScionAgentTrajectoryPanel } from '../shared/agent-trajectory-panel
 import '../shared/agent-suspend-screen.js';
 import { conversationChatPath } from '../../client/chat-routes.js';
 import {
+  AGENT_EDIT_FLAG,
+  agentEditHeldEnabled,
   AGENT_SECRETS_FLAG,
   execContainersEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
   idleSuspendEnabled,
-  AGENT_EDIT_FLAG,
   isFeatureEnabled,
   mcpClientAuthEnabled,
   neverSuspendEnabled,
   trajectoryCaptureEnabled,
   usageLedgerEnabled,
 } from '../../utils/feature-flags.js';
+import { buildHeldEditRows } from '../../shared/agent-pending-config.js';
 import { mcpAuthHref } from '../../client/mcp-auth.js';
 import {
   formatTrajectoryCaptureNotice,
@@ -457,6 +460,12 @@ export class ScionPageAgentDetail extends LitElement {
   /** True while the record above is being fetched. */
   @state()
   private gcpServiceAccountLoading = false;
+
+  @state()
+  private discardingPending = false;
+
+  @state()
+  private discardPendingError: string | null = null;
 
   /** `projectId/serviceAccountId` the record above was requested for; '' for none. */
   private gcpServiceAccountKey = '';
@@ -1246,6 +1255,104 @@ export class ScionPageAgentDetail extends LitElement {
       .port-link:hover {
         text-decoration: underline;
         color: var(--sl-color-success-700, #15803d);
+      }
+
+      /* ---- Held edits card ---- */
+      .held-edits-card {
+        border-left: 3px solid var(--sl-color-warning-500);
+      }
+
+      .held-edits-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        flex-wrap: wrap;
+        margin-bottom: 0.5rem;
+      }
+
+      .held-edits-header .card-title {
+        margin-bottom: 0;
+      }
+
+      .held-edits-meta {
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted);
+        margin-bottom: 0.75rem;
+      }
+
+      .held-edits-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.875rem;
+        margin-bottom: 0.75rem;
+      }
+
+      .held-edits-table th,
+      .held-edits-table td {
+        text-align: left;
+        padding: 0.5rem 0.625rem;
+        border-bottom: 1px solid var(--scion-border);
+        vertical-align: top;
+      }
+
+      .held-edits-table th {
+        font-size: 0.75rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--scion-text-muted);
+      }
+
+      .held-edits-field {
+        font-weight: 500;
+        color: var(--scion-text);
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        flex-wrap: wrap;
+      }
+
+      .held-edits-value {
+        font-family: var(--scion-font-mono, monospace);
+        font-size: 0.8125rem;
+        word-break: break-word;
+      }
+
+      .held-edits-current {
+        color: var(--scion-text-muted);
+      }
+
+      .held-edits-arrow {
+        color: var(--scion-text-muted);
+        padding: 0 0.25rem;
+      }
+
+      .held-edits-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        flex-wrap: wrap;
+      }
+
+      .held-edits-error {
+        margin-bottom: 0.75rem;
+      }
+
+      .prompts-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+
+      .prompt-preview {
+        margin: 0;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-family: var(--scion-font-mono, monospace);
+        font-size: 0.8125rem;
+        line-height: 1.5;
+        color: var(--scion-text);
       }
     `,
   ];
@@ -3659,7 +3766,8 @@ export class ScionPageAgentDetail extends LitElement {
     const inline = cfg?.inlineConfig;
 
     return html`
-      ${this.renderIdentityCard(agent)} ${this.renderReincarnateCard(agent)}
+      ${this.renderHeldEditsCard(agent)} ${this.renderIdentityCard(agent)}
+      ${this.renderReincarnateCard(agent)}
       <scion-effective-role-provenance
         principalType="agent"
         principalId=${this.agentId}
@@ -3671,7 +3779,8 @@ export class ScionPageAgentDetail extends LitElement {
         contextId=${this.agentId}
       ></scion-effective-access-boundary-notice>
       ${this.renderMessagingCard()} ${this.renderHarnessModelCard(agent, cfg, inline)}
-      ${this.renderRuntimeCard(agent, inline)} ${this.renderMCPServersCard(agent, inline)}
+      ${this.renderRuntimeCard(agent, inline)} ${this.renderResourcesCard(inline?.resources)}
+      ${this.renderMCPServersCard(agent, inline)}
       ${this.renderGCPIdentityCard(
         cfg?.gcpIdentity,
         this.gcpServiceAccount,
@@ -3679,8 +3788,229 @@ export class ScionPageAgentDetail extends LitElement {
         agent.effectiveConfig?.kubernetesIdentity
       )}
       ${this.renderConfigLimitsCard(inline, agent.effectiveConfig)}
-      ${this.renderTelemetryCard(inline?.telemetry)} ${this.renderInitialTaskCard(cfg)}
+      ${this.renderTelemetryCard(inline?.telemetry)} ${this.renderPromptsCard(inline)}
+      ${this.renderInitialTaskCard(cfg)}
     `;
+  }
+
+  private renderHeldEditsCard(agent: Agent): TemplateResult | typeof nothing {
+    if (!agentEditHeldEnabled()) return nothing;
+    const rows = buildHeldEditRows(agent);
+    if (rows.length === 0) return nothing;
+
+    const pending = agent.pendingConfig!;
+    const saver = pending.savedByName || pending.savedBy || '';
+    const hasSavedAt = Boolean(pending.savedAt && !this.isZeroDate(pending.savedAt));
+    const isDeleting = this.deletionLease.isDeleting(agent);
+    const canUpdate = can(agent._capabilities, 'update') && !isDeleting;
+    const canAct = canLifecycle(agent._capabilities) && !isDeleting;
+
+    const hasReincarnateEdit = rows.some((r) => r.needsReincarnation);
+    const hasStartEdit = rows.some((r) => !r.needsReincarnation);
+    const phase = agent.phase;
+    const isRunning = phase === 'running';
+    const isSuspended = phase === 'suspended';
+    const isStartable = phase === 'stopped' || phase === 'error' || phase === 'created';
+
+    return html`
+      <div class="card held-edits-card" data-testid="held-edits-card">
+        <div class="held-edits-header">
+          <h3 class="card-title">Held edits</h3>
+          <sl-badge variant="warning">${rows.length} pending</sl-badge>
+        </div>
+        ${saver || hasSavedAt
+          ? html`
+              <div class="held-edits-meta" data-testid="held-edits-meta">
+                ${saver ? html`Saved by <strong>${saver}</strong>` : nothing}${saver && hasSavedAt
+                  ? ' · '
+                  : nothing}${hasSavedAt ? this.renderTimestampValue(pending.savedAt, '') : nothing}
+              </div>
+            `
+          : nothing}
+        ${this.discardPendingError
+          ? html`<sl-alert
+              variant="danger"
+              open
+              class="held-edits-error"
+              data-testid="held-edits-error"
+            >
+              <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+              ${this.discardPendingError}
+            </sl-alert>`
+          : nothing}
+        <table class="held-edits-table">
+          <thead>
+            <tr>
+              <th>Field</th>
+              <th>Current</th>
+              <th></th>
+              <th>Pending</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(
+              (row) => html`
+                <tr data-testid="held-edit-row" data-key=${row.wireKey}>
+                  <td>
+                    <div class="held-edits-field">
+                      <span>${row.label}</span>
+                      ${row.needsReincarnation
+                        ? html`<sl-badge
+                            variant="warning"
+                            data-testid="held-edit-needs-reincarnation"
+                            >needs reincarnation</sl-badge
+                          >`
+                        : nothing}
+                    </div>
+                  </td>
+                  <td class="held-edits-value held-edits-current" data-testid="held-edit-current">
+                    ${row.currentValue}
+                  </td>
+                  <td class="held-edits-arrow" aria-hidden="true">→</td>
+                  <td class="held-edits-value" data-testid="held-edit-pending">
+                    ${row.pendingValue}
+                  </td>
+                </tr>
+              `
+            )}
+          </tbody>
+        </table>
+        <div class="held-edits-actions">
+          ${canUpdate
+            ? html`
+                <a
+                  href="/agents/${encodeURIComponent(this.agentId)}/edit"
+                  style="text-decoration: none;"
+                  data-testid="held-edits-edit"
+                >
+                  <sl-button size="small" variant="default">
+                    <sl-icon slot="prefix" name="pencil-square"></sl-icon>
+                    Edit
+                  </sl-button>
+                </a>
+                <sl-button
+                  size="small"
+                  variant="danger"
+                  outline
+                  ?loading=${this.discardingPending}
+                  ?disabled=${this.discardingPending}
+                  data-testid="held-edits-discard"
+                  @click=${() => void this.handleDiscardPendingConfig()}
+                >
+                  <sl-icon slot="prefix" name="trash"></sl-icon>
+                  Discard
+                </sl-button>
+              `
+            : nothing}
+          ${canAct && hasStartEdit && isRunning
+            ? html`
+                <sl-button
+                  size="small"
+                  variant="default"
+                  ?disabled=${this.actionLoading !== null}
+                  data-testid="held-edits-phase-action"
+                  @click=${() => void this.handleAction('stop')}
+                >
+                  <sl-icon slot="prefix" name="stop-circle"></sl-icon>
+                  Stop
+                </sl-button>
+              `
+            : nothing}
+          ${canAct && hasStartEdit && isStartable
+            ? html`
+                <sl-button
+                  size="small"
+                  variant="primary"
+                  ?disabled=${this.actionLoading !== null}
+                  data-testid="held-edits-phase-action"
+                  @click=${() => void this.handleAction('start')}
+                >
+                  <sl-icon slot="prefix" name="play-circle"></sl-icon>
+                  Start
+                </sl-button>
+              `
+            : nothing}
+          ${canAct && hasStartEdit && isSuspended
+            ? html`
+                <sl-button
+                  size="small"
+                  variant="primary"
+                  ?disabled=${this.actionLoading !== null}
+                  data-testid="held-edits-phase-action"
+                  @click=${() => void this.handleAction('resume')}
+                >
+                  <sl-icon slot="prefix" name="play-circle"></sl-icon>
+                  Resume
+                </sl-button>
+              `
+            : nothing}
+          ${canAct && hasReincarnateEdit
+            ? html`
+                <sl-button
+                  size="small"
+                  variant=${hasStartEdit ? 'default' : 'primary'}
+                  ?loading=${this.reincarnating}
+                  ?disabled=${this.reincarnating}
+                  data-testid="held-edits-reincarnate"
+                  @click=${() => this.openReincarnateDialog()}
+                >
+                  <sl-icon slot="prefix" name="arrow-repeat"></sl-icon>
+                  Reincarnate
+                </sl-button>
+              `
+            : nothing}
+        </div>
+      </div>
+    `;
+  }
+
+  private async handleDiscardPendingConfig(): Promise<void> {
+    if (!this.agent || this.discardingPending) return;
+    this.discardingPending = true;
+    this.discardPendingError = null;
+    try {
+      const qs =
+        this.agent.stateVersion != null
+          ? `?stateVersion=${encodeURIComponent(String(this.agent.stateVersion))}`
+          : '';
+      const response = await apiFetch(
+        `/api/v1/agents/${encodeURIComponent(this.agentId)}/pending-config${qs}`,
+        { method: 'DELETE' }
+      );
+      if (response.status === 409) {
+        this.discardPendingError = await extractApiError(
+          response,
+          'This agent changed since the page loaded. Refreshing…'
+        );
+        this.backgroundRefresh();
+        return;
+      }
+      if (!response.ok) {
+        this.discardPendingError = await extractApiError(response, 'Failed to discard held edits.');
+        return;
+      }
+      let nextStateVersion = this.agent.stateVersion;
+      try {
+        const body = (await response.json()) as { stateVersion?: number };
+        if (typeof body.stateVersion === 'number') {
+          nextStateVersion = body.stateVersion;
+        }
+      } catch {
+        // Ignore empty or non-JSON body on 200 OK.
+      }
+      this.agent = {
+        ...this.agent,
+        pendingConfig: null,
+        ...(nextStateVersion !== undefined ? { stateVersion: nextStateVersion } : {}),
+      };
+      showToast('Held edits discarded.', 'success');
+      this.backgroundRefresh();
+    } catch (err) {
+      this.discardPendingError =
+        err instanceof Error ? err.message : 'Failed to discard held edits.';
+    } finally {
+      this.discardingPending = false;
+    }
   }
 
   /**
@@ -4132,6 +4462,7 @@ export class ScionPageAgentDetail extends LitElement {
     const harness = agent.harnessConfig || cfg?.harnessConfig;
     const auth = agent.harnessAuth || cfg?.harnessAuth;
     const model = inline?.model || cfg?.model;
+    const thinkingLevel = inline?.thinking_level ?? cfg?.thinkingLevel;
 
     return html`
       <div class="card">
@@ -4186,14 +4517,51 @@ export class ScionPageAgentDetail extends LitElement {
                 </div>
               `
             : ''}
+          ${typeof thinkingLevel === 'number'
+            ? html`
+                <div class="info-item" data-testid="config-thinking-level">
+                  <span class="info-label">Thinking Level</span>
+                  <span class="info-value mono">${thinkingLevel}</span>
+                </div>
+              `
+            : nothing}
         </div>
       </div>
     `;
   }
 
+  private formatConfiguredTimezone(agent: Agent): string | null {
+    const explicit = agent.appliedConfig?.explicitTimezone;
+    if (explicit) {
+      return agent.appliedConfig?.explicitTimezoneLegacy
+        ? `${explicit} (pinned — legacy env)`
+        : `${explicit} (pinned)`;
+    }
+    const sourceLabels: Record<string, string> = {
+      user: 'user TZ setting',
+      project: 'project TZ setting',
+      hub: 'hub TZ setting',
+      broker: 'broker TZ setting',
+      progeny: 'ancestor TZ setting',
+      'hub-default': 'hub default',
+      none: 'image default',
+    };
+    const src = agent.timezoneSource;
+    const srcLabel = src && Object.hasOwn(sourceLabels, src) ? sourceLabels[src] : src;
+    if (agent.resolvedTimezone) {
+      return srcLabel ? `${agent.resolvedTimezone} (${srcLabel})` : agent.resolvedTimezone;
+    }
+    if (src === 'none') {
+      return `UTC (${sourceLabels.none})`;
+    }
+    return null;
+  }
+
   private renderRuntimeCard(agent: Agent, inline: AgentInlineConfig | undefined) {
     const image = agent.image || inline?.image || agent.appliedConfig?.image;
     const branch = inline?.branch;
+    const containerUser = inline?.user;
+    const timezone = this.formatConfiguredTimezone(agent);
     // A pinned (flat) agent has no Runtime Broker Profile; its placement
     // card shows the runtime target instead.
     const profile = agent.pinnedRuntimeTarget ? undefined : agent.appliedConfig?.profile;
@@ -4250,6 +4618,109 @@ export class ScionPageAgentDetail extends LitElement {
                 </div>
               `
             : ''}
+          ${containerUser
+            ? html`
+                <div class="info-item" data-testid="config-container-user">
+                  <span class="info-label">Container User</span>
+                  <span class="info-value mono">${containerUser}</span>
+                </div>
+              `
+            : nothing}
+          ${timezone
+            ? html`
+                <div class="info-item" data-testid="config-timezone">
+                  <span class="info-label">Timezone</span>
+                  <span class="info-value">${timezone}</span>
+                </div>
+              `
+            : nothing}
+        </div>
+      </div>
+    `;
+  }
+
+  private renderResourcesCard(resources: AgentResourceSpec | undefined) {
+    if (!resources) return nothing;
+    const reqCpu = resources.requests?.cpu?.trim();
+    const reqMem = resources.requests?.memory?.trim();
+    const limCpu = resources.limits?.cpu?.trim();
+    const limMem = resources.limits?.memory?.trim();
+    const disk = resources.disk?.trim();
+    if (!reqCpu && !reqMem && !limCpu && !limMem && !disk) return nothing;
+
+    return html`
+      <div class="card" data-testid="config-resources-card">
+        <h3 class="card-title">Resources</h3>
+        <div class="info-grid">
+          ${reqCpu
+            ? html`
+                <div class="info-item">
+                  <span class="info-label">CPU Request</span>
+                  <span class="info-value mono">${reqCpu}</span>
+                </div>
+              `
+            : nothing}
+          ${reqMem
+            ? html`
+                <div class="info-item">
+                  <span class="info-label">Memory Request</span>
+                  <span class="info-value mono">${reqMem}</span>
+                </div>
+              `
+            : nothing}
+          ${limCpu
+            ? html`
+                <div class="info-item">
+                  <span class="info-label">CPU Limit</span>
+                  <span class="info-value mono">${limCpu}</span>
+                </div>
+              `
+            : nothing}
+          ${limMem
+            ? html`
+                <div class="info-item">
+                  <span class="info-label">Memory Limit</span>
+                  <span class="info-value mono">${limMem}</span>
+                </div>
+              `
+            : nothing}
+          ${disk
+            ? html`
+                <div class="info-item">
+                  <span class="info-label">Disk</span>
+                  <span class="info-value mono">${disk}</span>
+                </div>
+              `
+            : nothing}
+        </div>
+      </div>
+    `;
+  }
+
+  private renderPromptsCard(inline: AgentInlineConfig | undefined) {
+    if (this.isShellAgent(this.agent)) return nothing;
+    const systemPrompt = inline?.system_prompt;
+    const agentInstructions = inline?.agent_instructions;
+    if (!systemPrompt && !agentInstructions) return nothing;
+
+    return html`
+      <div class="card" data-testid="config-prompts-card">
+        <h3 class="card-title">Prompts</h3>
+        <div class="prompts-list">
+          ${systemPrompt
+            ? html`
+                <sl-details summary="System Prompt" data-testid="config-system-prompt">
+                  <pre class="prompt-preview">${systemPrompt}</pre>
+                </sl-details>
+              `
+            : nothing}
+          ${agentInstructions
+            ? html`
+                <sl-details summary="Agent Instructions" data-testid="config-agent-instructions">
+                  <pre class="prompt-preview">${agentInstructions}</pre>
+                </sl-details>
+              `
+            : nothing}
         </div>
       </div>
     `;

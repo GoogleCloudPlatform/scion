@@ -244,9 +244,9 @@ describe('every field shows a mutability indicator in every phase', () => {
   });
 });
 
-describe('held and reincarnate-only edits stay disabled (one switch)', () => {
-  it('only now and immediate can be saved', () => {
-    expect([...mod.SAVEABLE_DISPOSITIONS].sort()).toEqual(['immediate', 'now']);
+describe('reincarnate-only edits stay disabled while held edits are saveable', () => {
+  it('held, immediate and now can be saved; reincarnate cannot', () => {
+    expect([...mod.SAVEABLE_DISPOSITIONS].sort()).toEqual(['held', 'immediate', 'now']);
   });
 
   it.each(['stopped', 'suspended', 'error'])(
@@ -277,7 +277,7 @@ describe('held and reincarnate-only edits stay disabled (one switch)', () => {
     }
   );
 
-  it('a held disposition renders its badge, disabled, and is never sent', async () => {
+  it('a held disposition renders its badge, is editable, and emits on save', async () => {
     const el = await mount(
       'running',
       {},
@@ -286,10 +286,12 @@ describe('held and reincarnate-only edits stay disabled (one switch)', () => {
       })
     );
     const f = field(el, 'config.max_turns');
+    expect(f.dataset.disposition).toBe('held');
     expect(f.textContent).toContain('Held — applies at next start');
-    expect(f.querySelector('[data-testid="not-saveable"]')).not.toBeNull();
+    expect(f.querySelector('[data-testid="not-saveable"]')).toBeNull();
+    expect(f.querySelector('sl-input')!.hasAttribute('disabled')).toBe(false);
     await typeInto(el, 'config.max_turns', '9');
-    expect(el.collectConfigPatch()).toEqual({});
+    expect(el.collectConfigPatch()).toEqual({ max_turns: 9 });
   });
 
   it('running: container fields are locked with the reason; name stays editable', async () => {
