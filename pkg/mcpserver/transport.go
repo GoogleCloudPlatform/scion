@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
@@ -68,7 +69,10 @@ func (t *InProcessTransport) RoundTrip(req *http.Request) (*http.Response, error
 		return nil, errors.New("mcpserver: in-process transport has nil handler")
 	}
 
-	serverReq := req.Clone(req.Context())
+	// Stamp the server-derived MCP app surface in internal request context so
+	// the Hub independently enforces surface="mcp" on load and create without
+	// trusting client headers or request bodies.
+	serverReq := req.Clone(artifacts.WithExpectedAppSurface(req.Context(), artifacts.AppSurfaceMCP))
 	if serverReq.Body == nil {
 		serverReq.Body = http.NoBody
 	}

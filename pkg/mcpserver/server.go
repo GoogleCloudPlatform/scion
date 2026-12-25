@@ -88,6 +88,14 @@ type Options struct {
 	// use DefaultFrontDoorLogBurst and DefaultFrontDoorLogInterval.
 	FrontDoorLogBurst    int
 	FrontDoorLogInterval time.Duration
+	// VerifyInteractiveHost, when non-nil, is called on the server side to
+	// establish whether the current MCP caller comes from an explicitly
+	// trusted, server-verified interactive host integration. When nil (the
+	// default until a verifiable host mechanism is established), open_app
+	// withholds the private interactiveEligible hint and stays preview-only.
+	// When non-nil and returning false, open_app stays preview-only and
+	// app_load/app_action/app_recent_checks/app_wait refuse execution.
+	VerifyInteractiveHost func(ctx context.Context, req *mcp.CallToolRequest) bool
 }
 
 // Server serves the Scion MCP endpoint on its own HTTP listener alongside

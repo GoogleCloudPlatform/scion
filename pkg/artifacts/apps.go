@@ -445,9 +445,10 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 		writeError(w, http.StatusBadRequest, "bad_request", "mountId is required")
 		return
 	}
+	expectedSurface := ExpectedAppSurfaceFromContext(ctx)
 	surface, ok := obj["surface"].(string)
-	if !ok || surface != AppSurfaceWeb {
-		writeError(w, http.StatusBadRequest, "bad_request", "surface must be \"web\"")
+	if !ok || surface != expectedSurface {
+		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("surface must be %q", expectedSurface))
 		return
 	}
 
@@ -757,8 +758,9 @@ func (s *Service) handleAppCreateRequest(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusForbidden, "invalid_binding", "app binding is invalid")
 		return
 	}
+	expectedSurface := ExpectedAppSurfaceFromContext(ctx)
 	if claims.ViewerID != ref || claims.ArtifactID != a.ID || claims.ProjectID != a.ScopeRef ||
-		claims.OwnerAgentID != a.OwnerRef || claims.MountID != mountID || claims.Surface != AppSurfaceWeb {
+		claims.OwnerAgentID != a.OwnerRef || claims.MountID != mountID || claims.Surface != expectedSurface {
 		writeError(w, http.StatusForbidden, "invalid_binding", "app binding does not match current viewer, mount, or artifact")
 		return
 	}
