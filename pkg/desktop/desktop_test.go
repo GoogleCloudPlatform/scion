@@ -1222,7 +1222,7 @@ func TestSimulation_ExclusiveDrivingConnectionAcrossTabs(t *testing.T) {
 	ok, reason = gate.SubmitInput("c2", InputEvent{Kind: InputKindKey, Keysym: 'B', KeyDown: true, ControlGeneration: 1})
 	assert.False(t, ok)
 	assert.Equal(t, RejectNotDrivingConnection, reason)
-	ok, reason = gate.SubmitInput("c1", InputEvent{Kind: InputKindKey, Keysym: 'C', KeyDown: true, ControlGeneration: 1})
+	ok, _ = gate.SubmitInput("c1", InputEvent{Kind: InputKindKey, Keysym: 'C', KeyDown: true, ControlGeneration: 1})
 	assert.True(t, ok)
 
 	// Closing driving tab c1 MUST pause control and leave sibling tab c2
