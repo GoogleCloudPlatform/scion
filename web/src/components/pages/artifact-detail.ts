@@ -134,6 +134,7 @@ import {
   listReviewRequests,
   listVersions,
   mintView,
+  newTabViewUrl,
   parseArtifactPagePath,
   PublishError,
   publishErrorMessage,
@@ -5750,7 +5751,7 @@ export class ScionPageArtifactDetail extends LitElement {
 
   private htmlOpenInNewTabHref(v: ArtifactVersion): string {
     if (!this.data) {
-      return this.view?.url ?? '';
+      return newTabViewUrl(this.view);
     }
     if (this.htmlReviewOpen) {
       const base = artifactPagePath(this.data.artifact, v.seq, this.origin);
@@ -5779,7 +5780,7 @@ export class ScionPageArtifactDetail extends LitElement {
       }
       return `${base}?${params.toString()}`;
     }
-    return this.view?.url ?? '';
+    return newTabViewUrl(this.view);
   }
 
   private get isImmersiveExpanded(): boolean {

@@ -33,6 +33,7 @@ import {
   findGlobalProject,
   listReadableProjects,
   listProjectArtifacts,
+  newTabViewUrl,
   orderArtifactRefs,
   parseArtifactPagePath,
   PublishError,
@@ -660,6 +661,32 @@ describe('sharing helpers', () => {
     expect(createdLinkUrl({ url, shareUrl: '' }, 'https://hub.example.com')).toBe(
       'https://hub.example.com/api/v1/artifacts/shared/abc'
     );
+  });
+
+  it('prefers an http(s) content-host viewUrl for new-tab views and falls back to the hub-relative url', () => {
+    const url = '/api/v1/artifacts/view/cap/index.html';
+    const contentUrl = 'https://content.example.net/api/v1/artifacts/view/cap/index.html';
+    expect(newTabViewUrl({ url, viewUrl: contentUrl })).toBe(contentUrl);
+    expect(
+      newTabViewUrl({ url, viewUrl: 'http://127.0.0.1:8080/api/v1/artifacts/view/cap/index.html' })
+    ).toBe('http://127.0.0.1:8080/api/v1/artifacts/view/cap/index.html');
+    expect(newTabViewUrl({ url })).toBe(url);
+    expect(newTabViewUrl({ url, viewUrl: '' })).toBe(url);
+    expect(newTabViewUrl(null)).toBe('');
+    expect(newTabViewUrl(undefined)).toBe('');
+    for (const bad of [
+      'javascript:alert(1)',
+      'JAVASCRIPT:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'blob:https://content.example.net/123',
+      '//evil.example.net/api/v1/artifacts/view/cap/index.html',
+      '/api/v1/artifacts/view/other/index.html',
+      'http:evil.example.net',
+      'https://',
+      ' https://content.example.net/api/v1/artifacts/view/cap/index.html',
+    ]) {
+      expect(newTabViewUrl({ url, viewUrl: bad })).toBe(url);
+    }
   });
 
   it('counts what an expiry cuts like the hub does', () => {

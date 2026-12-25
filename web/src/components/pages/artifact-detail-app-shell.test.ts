@@ -95,6 +95,7 @@ function mockAppHub(
     seq?: number;
     isApp?: boolean;
     versionStatus?: number;
+    viewUrl?: string;
     onAppLoad?: () => void;
   } = {}
 ): void {
@@ -125,6 +126,7 @@ function mockAppHub(
           new Response(
             JSON.stringify({
               url: VIEW_URL,
+              ...(opts.viewUrl !== undefined ? { viewUrl: opts.viewUrl } : {}),
               expiresAt: new Date(Date.now() + 300_000).toISOString(),
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -310,6 +312,36 @@ describe('ScionPageArtifactDetail interactive app shell & fullscreen (ptone/scio
     mockAppHub({ seq: 2, isApp: true });
     const disabledEl = await mountPage(`/projects/proj-1/artifacts/${ID}/v/2`);
     expect(disabledEl.shadowRoot!.querySelector('.html-open-new-tab')?.getAttribute('href')).toBe(
+      VIEW_URL
+    );
+  });
+
+  it('keeps ?app=expanded and ?review=expanded on the Hub origin even when viewUrl is returned, while non-app HTML uses viewUrl', async () => {
+    const contentViewUrl = `https://content.example.net${VIEW_URL}`;
+    mockAppHub({ seq: 2, isApp: true, viewUrl: contentViewUrl });
+    const appEl = await mountPage(`/projects/proj-1/artifacts/${ID}/v/2`);
+    expect(appEl.shadowRoot!.querySelector('.html-open-new-tab')?.getAttribute('href')).toBe(
+      `/projects/proj-1/artifacts/${ID}/v/2?app=expanded`
+    );
+    expect(appEl.shadowRoot!.querySelector('.untrusted iframe')?.getAttribute('src')).toBe(
+      VIEW_URL
+    );
+
+    (appEl.shadowRoot!.querySelector('.html-review-toggle') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(appEl.shadowRoot!.querySelector('scion-html-review-panel')).not.toBeNull();
+    });
+    expect(appEl.shadowRoot!.querySelector('.html-open-new-tab')?.getAttribute('href')).toBe(
+      `/projects/proj-1/artifacts/${ID}/v/2?review=expanded`
+    );
+    appEl.remove();
+
+    mockAppHub({ seq: 2, isApp: false, viewUrl: contentViewUrl });
+    const plainEl = await mountPage(`/projects/proj-1/artifacts/${ID}/v/2`);
+    expect(plainEl.shadowRoot!.querySelector('.html-open-new-tab')?.getAttribute('href')).toBe(
+      contentViewUrl
+    );
+    expect(plainEl.shadowRoot!.querySelector('.untrusted iframe')?.getAttribute('src')).toBe(
       VIEW_URL
     );
   });

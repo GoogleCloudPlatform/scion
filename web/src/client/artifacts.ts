@@ -353,6 +353,11 @@ export function discardReasonText(reason: string): string {
 /** POST /api/v1/artifacts/{id}/versions/{seq}/view. */
 export interface ViewResponse {
   url: string;
+  /**
+   * Absolute view URL on the hub's content host, present only when
+   * server.hub.content_url is configured and in effect.
+   */
+  viewUrl?: string;
   expiresAt: string;
   remoteImages?: boolean;
 }
@@ -2130,6 +2135,28 @@ export function createdLinkUrl(
   origin: string
 ): string {
   return created.shareUrl || shareLinkUrl(created.url, origin);
+}
+
+/**
+ * The URL to open in a new tab for an HTML artifact view: the hub's
+ * content-host viewUrl when it is a valid http(s) URL, otherwise the
+ * hub-relative url.
+ */
+export function newTabViewUrl(
+  view: Pick<ViewResponse, 'url' | 'viewUrl'> | null | undefined
+): string {
+  if (!view) return '';
+  if (view.viewUrl && /^https?:\/\//i.test(view.viewUrl)) {
+    try {
+      const parsed = new URL(view.viewUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return view.viewUrl;
+      }
+    } catch {
+      // Fall back to the hub-relative view URL.
+    }
+  }
+  return view.url;
 }
 
 /**

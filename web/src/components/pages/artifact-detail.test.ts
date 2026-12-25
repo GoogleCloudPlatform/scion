@@ -90,6 +90,8 @@ interface MockOptions {
   versionPageGates?: Record<string, Promise<void>>;
   /** expiresAt of a minted view (default: far in the future). */
   viewExpiresAt?: string;
+  /** Optional content-host viewUrl returned by POST .../view. */
+  viewUrl?: string;
   /** Answers POST/PUT requests other than the view mint. */
   write?: (method: string, url: string) => Response;
   /** File body at the time of the read (overrides body). */
@@ -135,6 +137,7 @@ function mockFetch(
           new Response(
             JSON.stringify({
               url: VIEW_URL,
+              ...(opts.viewUrl !== undefined ? { viewUrl: opts.viewUrl } : {}),
               expiresAt: opts.viewExpiresAt ?? '2999-01-01T00:00:00Z',
             }),
             {
@@ -268,6 +271,32 @@ describe('artifact page', () => {
     )!;
     expect(open.getAttribute('href')).toBe(VIEW_URL);
     expect(open.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('opens ordinary HTML artifacts on content-host viewUrl in new tab while keeping the in-UI iframe on hub-relative url', async () => {
+    const contentViewUrl = `https://content.example.net${VIEW_URL}`;
+    mockFetch(artifact('page.html', 'text/html'), '', { viewUrl: contentViewUrl });
+    const el = await mount(true);
+    const frame = el.shadowRoot!.querySelector('.untrusted iframe')!;
+    expect(frame.getAttribute('src')).toBe(VIEW_URL);
+    const open = Array.from(el.shadowRoot!.querySelectorAll('.entry-bar sl-button')).find((b) =>
+      b.textContent!.includes('Open in new tab')
+    )!;
+    expect(open.getAttribute('href')).toBe(contentViewUrl);
+    expect(open.getAttribute('target')).toBe('_blank');
+    expect(open.getAttribute('rel')).toBe('noopener noreferrer');
+    document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+
+    // Non-http(s) viewUrl is rejected and falls back to the hub-relative url.
+    mockFetch(artifact('page.html', 'text/html'), '', { viewUrl: 'javascript:alert(1)' });
+    const fallbackEl = await mount(true);
+    const fallbackFrame = fallbackEl.shadowRoot!.querySelector('.untrusted iframe')!;
+    expect(fallbackFrame.getAttribute('src')).toBe(VIEW_URL);
+    const fallbackOpen = Array.from(
+      fallbackEl.shadowRoot!.querySelectorAll('.entry-bar sl-button')
+    ).find((b) => b.textContent!.includes('Open in new tab'))!;
+    expect(fallbackOpen.getAttribute('href')).toBe(VIEW_URL);
   });
 
   it('offers Move… only while cross-project sharing is on, and opens the moved artifact', async () => {
