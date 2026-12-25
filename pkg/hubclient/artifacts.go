@@ -325,10 +325,13 @@ type ArtifactListItem struct {
 	ScopeDeleted bool `json:"scopeDeleted,omitempty"`
 }
 
-// ArtifactView is a minted view capability: URL is the hub path of the
-// version's entry under the capability, valid until ExpiresAt.
+// ArtifactView is a minted view capability: URL is the hub-relative path of
+// the version's entry under the capability, valid until ExpiresAt. ViewURL,
+// present only when the hub has a content host (server.hub.content_url), is
+// the absolute view URL on it.
 type ArtifactView struct {
 	URL       string    `json:"url"`
+	ViewURL   string    `json:"viewUrl,omitempty"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	// RemoteImages is true when the entry references absolute http(s)
 	// images, which the view does not load.

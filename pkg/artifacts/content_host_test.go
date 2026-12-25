@@ -540,6 +540,105 @@ func TestShareURL(t *testing.T) {
 	}
 }
 
+// TestViewURL: viewUrl on POST /versions/{seq}/view is present only with a
+// valid content URL, equals the configured origin plus the hub-relative view
+// path, ignores the request Host and X-Forwarded-* headers, carries
+// no-store/no-referrer headers, and serves on both the content host and the
+// hub origin.
+func TestViewURL(t *testing.T) {
+	f := newFixture(t, false)
+	f.svc.SetViewKey(testViewKey)
+	pub := f.publishBundle(agentA, "/api/v1/artifacts", htmlSite.manifest("index.html"), htmlSite)
+	id := pub.Artifact.ID
+	viewMintPath := "/api/v1/artifacts/" + id + "/versions/1/view"
+
+	mint := func(host string, hdr map[string]string) (ViewResponse, string) {
+		t.Helper()
+		r := withPrincipal(requestOn(http.MethodPost, host, viewMintPath, hdr), agentA)
+		rec := httptest.NewRecorder()
+		f.svc.ServeHTTP(rec, r)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("mint view on %s: %d %s", host, rec.Code, rec.Body.String())
+		}
+		for k, want := range map[string]string{
+			"Cache-Control":   "private, no-store",
+			"Pragma":          "no-cache",
+			"Referrer-Policy": "no-referrer",
+		} {
+			if got := rec.Header().Get(k); got != want {
+				t.Errorf("mint view on %s: %s = %q, want %q", host, k, got, want)
+			}
+		}
+		return decodeInto[ViewResponse](t, rec), rec.Body.String()
+	}
+
+	for _, lo := range []string{"", "https://links.example.net/x", "ftp://links.example.net", "https://u@links.example.net"} {
+		f.svc.SetLimits(contentURLLimits(lo))
+		resp, raw := mint(testHubHost, nil)
+		if resp.ViewURL != "" || strings.Contains(raw, `"viewUrl"`) {
+			t.Errorf("content URL %q: viewUrl %q (raw %s), want omitted", lo, resp.ViewURL, raw)
+		}
+		if !strings.HasPrefix(resp.URL, RouteView) || !strings.HasSuffix(resp.URL, "/index.html") {
+			t.Errorf("content URL %q: url %q, want hub-relative view path", lo, resp.URL)
+		}
+	}
+
+	for _, lo := range []string{testContentURL, testContentURL + "/", "https://links.example.net:8443"} {
+		f.svc.SetLimits(contentURLLimits(lo))
+		wantOrigin := strings.TrimSuffix(lo, "/")
+		for _, tc := range []struct {
+			host string
+			hdr  map[string]string
+		}{
+			{testHubHost, nil},
+			{"evil.example.org", nil},
+			{testHubHost, map[string]string{"X-Forwarded-Host": "evil.example.org", "X-Forwarded-Proto": "http", "Forwarded": "host=evil.example.org"}},
+		} {
+			resp, _ := mint(tc.host, tc.hdr)
+			if !strings.HasPrefix(resp.URL, RouteView) || strings.Contains(resp.URL, "://") {
+				t.Errorf("url %q, want hub-relative", resp.URL)
+			}
+			if resp.ViewURL != wantOrigin+resp.URL {
+				t.Errorf("Host %q %v: viewUrl %q, want %q", tc.host, tc.hdr, resp.ViewURL, wantOrigin+resp.URL)
+			}
+		}
+	}
+
+	// A session-minted view capability (linkID == "") serves on the content
+	// host with content-host CSP and fixed response headers, and continues
+	// serving on the hub origin with hub-origin CSP.
+	f.svc.SetLimits(contentURLLimits(testContentURL))
+	resp, _ := mint(testHubHost, nil)
+	chView := f.guarded(testContentURL, requestOn(http.MethodGet, testContentHost, resp.URL, map[string]string{
+		"Cookie":        "scion_sess=valid-session",
+		"Authorization": "Bearer user-token",
+		testAgentHeader: "agent-token",
+	}))
+	if chView.Code != http.StatusOK {
+		t.Fatalf("content-host view: %d %s", chView.Code, chView.Body.String())
+	}
+	if src := cspSource(t, chView.Header().Get("Content-Security-Policy")); !strings.HasPrefix(src, testContentHost+RouteView) {
+		t.Errorf("content-host view CSP source %q, want %s", src, testContentHost)
+	}
+	if got := chView.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("content-host view Cache-Control = %q, want no-store", got)
+	}
+	if got := chView.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("content-host view Referrer-Policy = %q, want no-referrer", got)
+	}
+	if got := chView.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("content-host view ACAO = %q, want *", got)
+	}
+
+	hubView := f.guarded(testContentURL, requestOn(http.MethodGet, testHubHost, resp.URL, nil))
+	if hubView.Code != http.StatusOK {
+		t.Fatalf("hub-origin view: %d %s", hubView.Code, hubView.Body.String())
+	}
+	if src := cspSource(t, hubView.Header().Get("Content-Security-Policy")); !strings.HasPrefix(src, testHubHost+RouteView) {
+		t.Errorf("hub-origin view CSP source %q, want %s", src, testHubHost)
+	}
+}
+
 // TestContentHostGuardAlwaysDropsCookieAndAuthorization: the Cookie and
 // Authorization headers are removed on the content host even when the
 // host passes no stripper of its own. C3, K6.

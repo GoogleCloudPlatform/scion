@@ -216,3 +216,69 @@ func TestArtifactViewCommandModes(t *testing.T) {
 		assert.Equal(t, tc.wantLink, strings.Contains(got, "https://hub.example/api/v1/artifacts/view/"), "link printed: mode=%s show-link=%s\n%s", tc.mode, tc.showLink, got)
 	}
 }
+
+// TestViewLinkText: the CLI prints the hub's viewUrl when the hub has a
+// content host, and the hub-relative url on the hub endpoint otherwise.
+func TestViewLinkText(t *testing.T) {
+	rel := artifacts.RouteView + "cap/index.html"
+	for _, tc := range []struct {
+		view     hubclient.ArtifactView
+		endpoint string
+		want     string
+	}{
+		{hubclient.ArtifactView{URL: rel, ViewURL: "https://links.example.net" + rel}, "https://hub.example.com/", "https://links.example.net" + rel},
+		{hubclient.ArtifactView{URL: rel, ViewURL: "https://links.example.net" + rel}, "", "https://links.example.net" + rel},
+		{hubclient.ArtifactView{URL: rel}, "https://hub.example.com/", "https://hub.example.com" + rel},
+		{hubclient.ArtifactView{URL: rel}, "https://hub.example.com", "https://hub.example.com" + rel},
+		{hubclient.ArtifactView{URL: rel}, "", rel},
+	} {
+		if got := viewLinkText(&tc.view, tc.endpoint); got != tc.want {
+			t.Errorf("viewLinkText(%+v, %q) = %q, want %q", tc.view, tc.endpoint, got, tc.want)
+		}
+	}
+}
+
+// TestArtifactViewPrintsViewURL: with a content host on the hub, scion
+// artifact view prints the viewUrl on it in text and JSON modes, while
+// HideLink still suppresses the link completely.
+func TestArtifactViewPrintsViewURL(t *testing.T) {
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "a.db")+"?_pragma=busy_timeout(5000)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	st := artifacts.NewStore(db, "sqlite")
+	require.NoError(t, st.Init(context.Background()))
+	blobs, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "b", LocalPath: t.TempDir()})
+	require.NoError(t, err)
+	svc := artifacts.NewService(oneAgentHost{})
+	svc.SetStore(st)
+	svc.SetBlobStorage(blobs, "hub-1")
+	svc.SetViewKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc.SetLimits(func(context.Context) artifacts.Limits {
+		return artifacts.Limits{ContentURL: "https://links.example.net"}
+	})
+	srv := httptest.NewServer(svc)
+	t.Cleanup(srv.Close)
+	c, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+	client := c.Artifacts()
+
+	ref := publishSite(t, client, map[string]string{"index.html": "<p>hi</p>"})
+
+	var out bytes.Buffer
+	require.NoError(t, viewArtifact(context.Background(), client, &out, "https://hub.example/", ref, viewOptions{}))
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.GreaterOrEqual(t, len(lines), 2, out.String())
+	assert.True(t, strings.HasPrefix(lines[0], "https://links.example.net/api/v1/artifacts/view/"), lines[0])
+	assert.True(t, strings.HasSuffix(lines[0], "/index.html"), lines[0])
+
+	out.Reset()
+	require.NoError(t, viewArtifact(context.Background(), client, &out, "https://hub.example/", ref, viewOptions{JSON: true}))
+	var res viewResult
+	require.NoError(t, json.Unmarshal(out.Bytes(), &res))
+	assert.True(t, strings.HasPrefix(res.URL, "https://links.example.net/api/v1/artifacts/view/"), res.URL)
+
+	out.Reset()
+	require.NoError(t, viewArtifact(context.Background(), client, &out, "https://hub.example/", ref, viewOptions{HideLink: true}))
+	assert.NotContains(t, out.String(), "links.example.net")
+	assert.NotContains(t, out.String(), "/api/v1/artifacts/view/")
+}

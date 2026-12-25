@@ -237,10 +237,10 @@ func (w *contentHostWriter) Flush() {
 // Unwrap gives http.ResponseController the wrapped writer.
 func (w *contentHostWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// shareURL returns the absolute share link on the content host for the
-// hub-relative link path rel, or "" when limits carry no valid content URL.
+// contentHostURL returns the absolute URL on the content host for the
+// hub-relative path rel, or "" when limits carry no valid content URL.
 // It is built from the configured value only.
-func shareURL(l Limits, rel string) string {
+func contentHostURL(l Limits, rel string) string {
 	if _, ok := ParseContentHost(l.ContentURL); !ok {
 		return ""
 	}

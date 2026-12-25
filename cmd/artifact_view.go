@@ -162,7 +162,7 @@ func viewArtifact(ctx context.Context, svc hubclient.ArtifactService, out io.Wri
 	}
 	res := viewResult{
 		Ref:          artifacts.FormatRef(id, v.Seq),
-		URL:          absoluteHubURL(hubEndpoint, view.URL),
+		URL:          viewLinkText(view, hubEndpoint),
 		ExpiresAt:    view.ExpiresAt,
 		RemoteImages: view.RemoteImages,
 		Checked:      opts.Check,
@@ -217,6 +217,16 @@ func printViewResult(out io.Writer, res viewResult) {
 	for _, b := range res.Broken {
 		_, _ = fmt.Fprintf(out, "  %s: %s=%q\n", safeText(b.File), b.Attribute, b.Target)
 	}
+}
+
+// viewLinkText returns the link to print for a minted view capability: the
+// hub's absolute viewUrl on its content host when it sent one, otherwise
+// the hub-relative url on hubEndpoint (or as is, without one).
+func viewLinkText(view *hubclient.ArtifactView, hubEndpoint string) string {
+	if view.ViewURL != "" {
+		return view.ViewURL
+	}
+	return absoluteHubURL(hubEndpoint, view.URL)
 }
 
 // absoluteHubURL joins the hub endpoint and a hub path. Without an
