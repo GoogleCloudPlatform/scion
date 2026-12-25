@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -372,12 +373,17 @@ func TestSimulation_SingleCaptureFanOut_BothConnectionOrdersAndReconnect(t *test
 			mux.Start(context.Background())
 			t.Cleanup(func() { _ = mux.Close() })
 
-			require.NoError(t, mux.Gate().ActivateOperator(allocID, 1, "driver", "human", ""))
+			require.NoError(t, mux.Gate().ActivateOperator(allocID, 1, "driver", "human", "driver-conn"))
 
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				role := r.URL.Query().Get("role")
 				principal := r.URL.Query().Get("principal")
+				viewerID := ""
+				if principal == "driver" {
+					viewerID = "driver-conn"
+				}
 				_ = mux.ServeViewerWS(w, r, ViewerIdentity{
+					ViewerID:      viewerID,
 					PrincipalID:   principal,
 					PrincipalKind: "human",
 					Role:          role,
@@ -493,6 +499,9 @@ func TestComponent_RFBCaptureSource_RealTCPLoopbackFanOut(t *testing.T) {
 				return
 			}
 			switch msgType {
+			case RFBMsgSetPixelFormat:
+				var pf [19]byte
+				_, _ = io.ReadFull(br, pf[:])
 			case RFBMsgSetEncodings:
 				var hdr [3]byte
 				_, _ = br.Read(hdr[:])
@@ -707,6 +716,9 @@ func TestComponent_RFBCaptureSource_IdleLivenessAndStalledServer(t *testing.T) {
 					return
 				}
 				switch msgType {
+				case RFBMsgSetPixelFormat:
+					var pf [19]byte
+					_, _ = io.ReadFull(br, pf[:])
 				case RFBMsgSetEncodings:
 					var hdr [3]byte
 					_, _ = br.Read(hdr[:])
@@ -787,6 +799,9 @@ func TestComponent_RFBCaptureSource_IdleLivenessAndStalledServer(t *testing.T) {
 					return
 				}
 				switch msgType {
+				case RFBMsgSetPixelFormat:
+					var pf [19]byte
+					_, _ = io.ReadFull(br, pf[:])
 				case RFBMsgSetEncodings:
 					var hdr [3]byte
 					_, _ = br.Read(hdr[:])
@@ -1204,39 +1219,191 @@ func TestSimulation_ExclusiveDrivingConnectionAcrossTabs(t *testing.T) {
 	gate.RegisterViewer("c1", "op-1", "human", "owner")
 	gate.RegisterViewer("c2", "op-1", "human", "owner")
 
-	// Explicitly designate c1 as the driving connection on activation (NOT first-to-ack).
-	require.NoError(t, gate.ActivateOperator("alloc-tabs", 1, "op-1", "human", "c1"))
-	assert.Equal(t, "c1", gate.Status().DrivingConnID)
+	// Reject empty drivingConnID (no first-to-ack fallback).
+	assert.Error(t, gate.ActivateOperator("alloc-tabs", 1, "op-1", "human", ""), "empty driving_conn_id must be rejected")
 
-	// Have sibling tab c2 ack FIRST (before c1). c2 MUST still NOT become driver!
-	deliverAndAckForUnitTest(t, gate, "alloc-tabs", "c2", "op-1", live)
-	ok, reason := gate.SubmitInput("c2", InputEvent{Kind: InputKindKey, Keysym: '2', KeyDown: true, ControlGeneration: 1})
+	// Explicitly designate c2 as the driving connection on activation (NOT first-to-ack).
+	require.NoError(t, gate.ActivateOperator("alloc-tabs", 1, "op-1", "human", "c2"))
+	assert.Equal(t, "c2", gate.Status().DrivingConnID)
+
+	// Have sibling tab c1 ack FIRST (before c2). c1 MUST still NOT become driver!
+	deliverAndAckForUnitTest(t, gate, "alloc-tabs", "c1", "op-1", live)
+	ok, reason := gate.SubmitInput("c1", InputEvent{Kind: InputKindKey, Keysym: '1', KeyDown: true, ControlGeneration: 1})
 	assert.False(t, ok, "non-driving sibling tab must be rejected even if it acked first")
 	assert.Equal(t, RejectNotDrivingConnection, reason)
 
-	// Now designated driving tab c1 acks. Interleave input from c1 and c2:
-	// ONLY c1 is accepted; c2 is rejected with RejectNotDrivingConnection.
-	deliverAndAckForUnitTest(t, gate, "alloc-tabs", "c1", "op-1", live)
-	ok, reason = gate.SubmitInput("c1", InputEvent{Kind: InputKindKey, Keysym: 'A', KeyDown: true, ControlGeneration: 1})
-	assert.True(t, ok, "designated driving tab c1 must be accepted (reason=%s)", reason)
-	ok, reason = gate.SubmitInput("c2", InputEvent{Kind: InputKindKey, Keysym: 'B', KeyDown: true, ControlGeneration: 1})
+	// Now designated driving tab c2 acks. Interleave input from c2 and c1:
+	// ONLY c2 is accepted; c1 is rejected with RejectNotDrivingConnection.
+	deliverAndAckForUnitTest(t, gate, "alloc-tabs", "c2", "op-1", live)
+	ok, reason = gate.SubmitInput("c2", InputEvent{Kind: InputKindKey, Keysym: 'A', KeyDown: true, ControlGeneration: 1})
+	assert.True(t, ok, "designated driving tab c2 must be accepted (reason=%s)", reason)
+	ok, reason = gate.SubmitInput("c1", InputEvent{Kind: InputKindKey, Keysym: 'B', KeyDown: true, ControlGeneration: 1})
 	assert.False(t, ok)
 	assert.Equal(t, RejectNotDrivingConnection, reason)
-	ok, _ = gate.SubmitInput("c1", InputEvent{Kind: InputKindKey, Keysym: 'C', KeyDown: true, ControlGeneration: 1})
+	ok, _ = gate.SubmitInput("c2", InputEvent{Kind: InputKindKey, Keysym: 'C', KeyDown: true, ControlGeneration: 1})
 	assert.True(t, ok)
 
-	// Closing driving tab c1 MUST pause control and leave sibling tab c2
-	// strictly read-only (never silently transferring drive to c2).
-	ack := gate.UnregisterViewer("c1")
+	// Closing driving tab c2 MUST pause control and leave sibling tab c1
+	// strictly read-only (never silently transferring drive to c1).
+	ack := gate.UnregisterViewer("c2")
 	require.NotNil(t, ack)
 	assert.True(t, ack.Paused)
 	assert.True(t, gate.Status().ControlPaused)
 	assert.Empty(t, gate.Status().DrivingConnID)
 	assert.Equal(t, 1, hostPauses)
 
-	ok, reason = gate.SubmitInput("c2", InputEvent{Kind: InputKindKey, Keysym: 'D', KeyDown: true, ControlGeneration: ack.ControlGeneration})
-	assert.False(t, ok, "sibling tab c2 must stay read-only after driving tab closes")
+	ok, reason = gate.SubmitInput("c1", InputEvent{Kind: InputKindKey, Keysym: 'D', KeyDown: true, ControlGeneration: ack.ControlGeneration})
+	assert.False(t, ok, "sibling tab c1 must stay read-only after driving tab closes")
 	assert.Equal(t, RejectControlPaused, reason)
+}
+
+func TestSimulation_HeldPointerButtonsReleasedOnPauseAndDisconnect(t *testing.T) {
+	live := MakeLiveTestFrame(64, 48, 1, 0x82)
+	src := NewSyntheticCaptureSource(live)
+	gate := NewInputGate(1, 1, src)
+	gate.SetInstanceID("alloc-ptr")
+	gate.UpdateFrame(live)
+
+	gate.RegisterViewer("cA", "op-A", "human", "owner")
+	gate.RegisterViewer("cB", "op-B", "human", "operator")
+
+	// 1. Driver A presses pointer button (mask=0x01) at (120, 80); pause via
+	// PauseAndAcknowledge MUST inject ButtonMask=0 at (120, 80) before driver B's
+	// first accepted event.
+	require.NoError(t, gate.ActivateOperator("alloc-ptr", 1, "op-A", "human", "cA"))
+	deliverAndAckForUnitTest(t, gate, "alloc-ptr", "cA", "op-A", live)
+
+	ok, reason := gate.SubmitInput("cA", InputEvent{
+		Kind: InputKindPointer, ButtonMask: 0x01, X: 120, Y: 80, ControlGeneration: 1,
+	})
+	require.True(t, ok, "driver A pointer press must succeed (reason=%s)", reason)
+
+	ack2, err := gate.PauseAndAcknowledge("alloc-ptr", 2)
+	require.NoError(t, err)
+	assert.Equal(t, uint8(0x01), ack2.ReleasedButtons)
+
+	evs := src.InjectedEvents()
+	require.Len(t, evs, 2)
+	assert.Equal(t, InputKindPointer, evs[1].Kind)
+	assert.Equal(t, uint8(0), evs[1].ButtonMask, "pause must release held pointer buttons")
+	assert.Equal(t, uint16(120), evs[1].X)
+	assert.Equal(t, uint16(80), evs[1].Y)
+
+	// 2. Driver B takes control, presses button mask 0x04 at (200, 150), and
+	// disconnects via UnregisterViewer -> MUST inject ButtonMask=0 at (200, 150).
+	require.NoError(t, gate.ActivateOperator("alloc-ptr", 2, "op-B", "human", "cB"))
+	deliverAndAckForUnitTest(t, gate, "alloc-ptr", "cB", "op-B", live)
+
+	ok, reason = gate.SubmitInput("cB", InputEvent{
+		Kind: InputKindPointer, ButtonMask: 0x04, X: 200, Y: 150, ControlGeneration: 2,
+	})
+	require.True(t, ok, "driver B pointer press must succeed (reason=%s)", reason)
+
+	ackDisc := gate.UnregisterViewer("cB")
+	require.NotNil(t, ackDisc)
+	assert.Equal(t, uint8(0x04), ackDisc.ReleasedButtons)
+
+	evs = src.InjectedEvents()
+	require.Len(t, evs, 4)
+	assert.Equal(t, InputKindPointer, evs[3].Kind)
+	assert.Equal(t, uint8(0), evs[3].ButtonMask, "disconnect must release held pointer buttons")
+	assert.Equal(t, uint16(200), evs[3].X)
+	assert.Equal(t, uint16(150), evs[3].Y)
+}
+
+func TestComponent_RFBCaptureSource_SetPixelFormatNegotiated(t *testing.T) {
+	cases := []struct {
+		name      string
+		bpp       byte
+		depth     byte
+		redShift  byte
+		blueShift byte
+	}{
+		{name: "bgrx-32bpp-upstream", bpp: 32, depth: 24, redShift: 16, blueShift: 0},
+		{name: "16bpp-upstream", bpp: 16, depth: 16, redShift: 11, blueShift: 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = ln.Close() })
+
+			var gotPF []byte
+			var pfMu sync.Mutex
+			frame := MakeLiveTestFrame(16, 16, 1, 0xAB)
+
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				br := bufio.NewReader(conn)
+				_, _ = conn.Write([]byte(RFBProtocolVersion38))
+				ver := make([]byte, 12)
+				if _, err := io.ReadFull(br, ver); err != nil {
+					return
+				}
+				_, _ = conn.Write([]byte{1, RFBSecurityNone})
+				_, _ = br.ReadByte()
+				_, _ = conn.Write([]byte{0, 0, 0, 0})
+				_, _ = br.ReadByte()
+
+				// Advertise non-RGBX ServerInit pixel format.
+				srvInit := EncodeRFBServerInit(16, 16, tc.name)
+				srvInit[4] = tc.bpp
+				srvInit[5] = tc.depth
+				srvInit[14] = tc.redShift
+				srvInit[16] = tc.blueShift
+				_, _ = conn.Write(srvInit)
+
+				for {
+					msgType, err := br.ReadByte()
+					if err != nil {
+						return
+					}
+					switch msgType {
+					case RFBMsgSetPixelFormat:
+						var pf [19]byte
+						if _, err := io.ReadFull(br, pf[:]); err != nil {
+							return
+						}
+						pfMu.Lock()
+						gotPF = append([]byte{msgType}, pf[:]...)
+						pfMu.Unlock()
+					case RFBMsgSetEncodings:
+						var hdr [3]byte
+						_, _ = io.ReadFull(br, hdr[:])
+						n := int(binary.BigEndian.Uint16(hdr[1:3]))
+						_, _ = io.ReadFull(br, make([]byte, n*4))
+					case RFBMsgFramebufferUpdateRequest:
+						var req [9]byte
+						_, _ = io.ReadFull(br, req[:])
+						if req[0] == 0 {
+							_, _ = conn.Write(EncodeRFBFramebufferUpdateRaw(frame))
+						}
+					}
+				}
+			}()
+
+			src := NewRFBCaptureSource(ln.Addr().String(), 1)
+			mux := NewSessionMultiplexer("alloc-pf-"+tc.name, tc.name, 1, 1, src)
+			mux.Start(context.Background())
+			t.Cleanup(func() { _ = mux.Close() })
+
+			require.Eventually(t, func() bool {
+				return mux.Status().FrameReady && src.LatestFrame() != nil
+			}, 3*time.Second, 20*time.Millisecond)
+
+			pfMu.Lock()
+			pf := append([]byte(nil), gotPF...)
+			pfMu.Unlock()
+			require.Len(t, pf, 20, "RFBCaptureSource must send SetPixelFormat after ServerInit")
+			assert.Equal(t, EncodeRFBSetPixelFormatRGBX32(), pf)
+			assert.Equal(t, byte(0xAB), src.LatestFrame().Pixels[0], "RGBX pixel marker must decode accurately after SetPixelFormat")
+		})
+	}
 }
 
 func TestComponent_ContinuousBusyScreenFrames_NoAckStarvation(t *testing.T) {

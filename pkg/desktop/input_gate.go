@@ -121,6 +121,7 @@ type ControlAck struct {
 	Applied           bool      `json:"applied"`
 	ReleasedModifiers []string  `json:"released_modifiers,omitempty"`
 	ReleasedKeysyms   []uint32  `json:"released_keysyms,omitempty"`
+	ReleasedButtons   uint8     `json:"released_buttons,omitempty"`
 	DiscardedQueued   int       `json:"discarded_queued"`
 	AckedAt           time.Time `json:"acked_at"`
 }
@@ -192,9 +193,12 @@ type InputGate struct {
 	frameHeight         uint16
 	frameSeq            uint64
 
-	// Currently held keysyms (modifiers and ordinary keys) on the upstream
-	// desktop, synthesized as key-up on pause/handoff.
-	heldKeysyms map[uint32]bool
+	// Currently held keysyms (modifiers and ordinary keys) and pointer buttons
+	// on the upstream desktop, synthesized as releases on pause/handoff.
+	heldKeysyms     map[uint32]bool
+	heldPointerMask uint8
+	lastPointerX    uint16
+	lastPointerY    uint16
 
 	// Pending queued events discarded on generation advance.
 	queued []queuedInput
@@ -590,16 +594,7 @@ func (g *InputGate) AckViewerObservationCorrelated(allocationID, connectionID, p
 	if v.PrincipalID != principalID {
 		return fmt.Errorf("viewer connection %q does not belong to principal %q", connectionID, principalID)
 	}
-	if err := g.ackViewerLocked(v, correlationToken, obsSeq, sessionGen, controlGen, width, height); err != nil {
-		return err
-	}
-	// If control was activated without a pre-designated driving tab (e.g.
-	// activated before the operator opened a viewer stream), bind the sole
-	// active driving connection here so any later sibling tab stays read-only.
-	if !g.controlPaused && v.PrincipalID == g.activeOperatorID && g.drivingConnID == "" {
-		g.drivingConnID = v.ViewerID
-	}
-	return nil
+	return g.ackViewerLocked(v, correlationToken, obsSeq, sessionGen, controlGen, width, height)
 }
 
 func (g *InputGate) ackViewerLocked(v *ViewerSession, correlationToken string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error {
@@ -787,6 +782,20 @@ func (g *InputGate) pauseLocked(newControlGen int64) ControlAck {
 		delete(g.heldKeysyms, ks)
 	}
 
+	releasedButtons := g.heldPointerMask
+	if g.heldPointerMask != 0 {
+		if g.sink != nil {
+			_ = g.sink.InjectInput(InputEvent{
+				Kind:              InputKindPointer,
+				ButtonMask:        0,
+				X:                 g.lastPointerX,
+				Y:                 g.lastPointerY,
+				ControlGeneration: g.controlGen,
+			})
+		}
+		g.heldPointerMask = 0
+	}
+
 	g.invalidateAllViewersLocked()
 
 	now := g.now().UTC()
@@ -799,6 +808,7 @@ func (g *InputGate) pauseLocked(newControlGen int64) ControlAck {
 		Applied:           true,
 		ReleasedModifiers: releasedMods,
 		ReleasedKeysyms:   releasedKeysyms,
+		ReleasedButtons:   releasedButtons,
 		DiscardedQueued:   discarded,
 		AckedAt:           now,
 	}
@@ -823,10 +833,11 @@ func (g *InputGate) ActivateOperator(allocationID string, expectedControlGen int
 	if principalID == "" {
 		return fmt.Errorf("principal_id is required to activate operator")
 	}
-	if drivingConnID != "" {
-		if v, ok := g.viewers[drivingConnID]; ok && v.PrincipalID != principalID {
-			return fmt.Errorf("driving connection %q belongs to principal %q, not %q", drivingConnID, v.PrincipalID, principalID)
-		}
+	if drivingConnID == "" {
+		return fmt.Errorf("driving_conn_id is required to activate operator")
+	}
+	if v, ok := g.viewers[drivingConnID]; ok && v.PrincipalID != principalID {
+		return fmt.Errorf("driving connection %q belongs to principal %q, not %q", drivingConnID, v.PrincipalID, principalID)
 	}
 	if g.activatedGen == expectedControlGen {
 		if !g.controlPaused &&
@@ -959,6 +970,11 @@ func (g *InputGate) SubmitInput(viewerID string, ev InputEvent) (bool, Rejection
 		} else {
 			delete(g.heldKeysyms, ev.Keysym)
 		}
+	}
+	if ev.Kind == InputKindPointer {
+		g.heldPointerMask = ev.ButtonMask
+		g.lastPointerX = ev.X
+		g.lastPointerY = ev.Y
 	}
 
 	ev.ControlGeneration = g.controlGen

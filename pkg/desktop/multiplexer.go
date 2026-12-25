@@ -952,7 +952,14 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 		}
 	}
 
-	// Request Raw encoding and 32-bpp RGBX pixel format.
+	// Negotiate exact 32-bpp little-endian RGBX pixel format (R-shift 0,
+	// G-shift 8, B-shift 16) matching EncodeRFBServerInit so upstream servers
+	// advertising BGRX or 16-bpp convert to our wire format.
+	if _, err := conn.Write(EncodeRFBSetPixelFormatRGBX32()); err != nil {
+		return err
+	}
+
+	// Request Raw encoding.
 	setEnc := make([]byte, 8)
 	setEnc[0] = RFBMsgSetEncodings
 	binary.BigEndian.PutUint16(setEnc[2:4], 1)

@@ -298,6 +298,26 @@ func diffU8(a, b byte) byte {
 	return b - a
 }
 
+// EncodeRFBSetPixelFormatRGBX32 encodes an RFB 3.8 SetPixelFormat message
+// (20 bytes) requesting 32-bpp, depth 24, little-endian, true-color,
+// R-shift 0, G-shift 8, B-shift 16 (matching EncodeRFBServerInit).
+func EncodeRFBSetPixelFormatRGBX32() []byte {
+	buf := make([]byte, 20)
+	buf[0] = RFBMsgSetPixelFormat
+	// buf[1:4] padding
+	buf[4] = 32 // bits-per-pixel
+	buf[5] = 24 // depth
+	buf[6] = 0  // big-endian-flag = false
+	buf[7] = 1  // true-colour-flag = true
+	binary.BigEndian.PutUint16(buf[8:10], 255)
+	binary.BigEndian.PutUint16(buf[10:12], 255)
+	binary.BigEndian.PutUint16(buf[12:14], 255)
+	buf[14] = 0  // red-shift
+	buf[15] = 8  // green-shift
+	buf[16] = 16 // blue-shift
+	return buf
+}
+
 // EncodeRFBServerInit encodes an RFB 3.8 ServerInit message for a 32-bpp true-color
 // framebuffer with the given dimensions and desktop name.
 func EncodeRFBServerInit(width, height uint16, name string) []byte {
