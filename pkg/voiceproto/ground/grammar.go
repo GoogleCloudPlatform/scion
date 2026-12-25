@@ -175,7 +175,7 @@ func parseClosedGrammar(raw string, resolved ResolvedTarget, projectHint string,
 			return parsedGrammar{}, grammarFailRecipientMismatch
 		}
 		projectMatched := prefixProjectMatched || addrProjMatched
-		if strings.TrimSpace(projectHint) != "" && !projectMatched {
+		if hintNeedsSpokenProject(projectHint, projectMatched, resolved, projVariants, directory) {
 			return parsedGrammar{}, grammarFailRecipientNotGrounded
 		}
 		bodyPos := addrEnd
@@ -225,7 +225,7 @@ func parseClosedGrammar(raw string, resolved ResolvedTarget, projectHint string,
 				return parsedGrammar{}, grammarFailTrailingText
 			}
 			projectMatched := prefixProjectMatched || tailProjMatched
-			if strings.TrimSpace(projectHint) != "" && !projectMatched {
+			if hintNeedsSpokenProject(projectHint, projectMatched, resolved, projVariants, directory) {
 				return parsedGrammar{}, grammarFailRecipientNotGrounded
 			}
 			return validateGrammarBody(raw, ws[verbEnd].start, ws[i-1].end, projectMatched, resolved, directory)
@@ -238,6 +238,33 @@ func parseClosedGrammar(raw string, resolved ResolvedTarget, projectHint string,
 		return parsedGrammar{}, grammarFailRecipientMismatch
 	}
 	return parsedGrammar{}, grammarFailRecipientNotGrounded
+}
+
+// hintNeedsSpokenProject reports whether a model-supplied project hint must be
+// rejected because the user never spoke the project. An unspoken hint is
+// tolerated only when the target is an exact match, the hint names the
+// resolved target's own project, and no other allowed directory agent shares
+// the target's name. Wrong-project hints and name collisions still fail.
+func hintNeedsSpokenProject(projectHint string, projectMatched bool, resolved ResolvedTarget, projVariants [][]string, directory []DirectoryEntry) bool {
+	if strings.TrimSpace(projectHint) == "" || projectMatched {
+		return false
+	}
+	if resolved.MatchKind != MatchExact {
+		return true
+	}
+	if len(collidingDirectoryCandidates(directory, resolved)) >= 2 {
+		return true
+	}
+	hint := strings.Join(tokenize(projectHint), " ")
+	if hint == "" {
+		return true
+	}
+	for _, v := range projVariants {
+		if strings.Join(v, " ") == hint {
+			return false
+		}
+	}
+	return true
 }
 
 func matchPolitePrefixWS(ws []wsToken, pos int) (int, bool) {

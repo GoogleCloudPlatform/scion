@@ -316,3 +316,53 @@ func TestClassifySourceMismatchWithPending(t *testing.T) {
 		t.Errorf("empty transcript got %q", act)
 	}
 }
+
+func TestClassifySourceMismatch_SendShapedInbox(t *testing.T) {
+	snap := Resolve(SessionFacts{
+		RecallEnabled:           true,
+		InboxReadAvailable:      true,
+		VoiceQueueReadAvailable: true,
+		ProviderSupportsRecall:  true,
+		ClientSupportsRecall:    true,
+	})
+	inboxReq := []recall.FactRequest{{Kind: recall.KindInbox}}
+
+	for _, q := range []string{
+		"Send agent Build a message",
+		"Ask Build to tell me a color",
+		"Please tell Deploy to start",
+		"Let Build know the tests pass",
+	} {
+		act, text := ClassifySourceMismatchWithPending(q, inboxReq, snap, 0)
+		if act != SourceMismatchRejectInboxForSend || text != CanonicalInboxSendShapedText {
+			t.Errorf("%q: got (%q, %q), want send-shaped rejection", q, act, text)
+		}
+	}
+
+	// Legitimate Inbox reads, addressing the assistant, and absent input are untouched.
+	for _, q := range []string{
+		"What's in my inbox?",
+		"Tell me what needs my attention",
+		"Send me my inbox summary",
+		"Ask me what's in my inbox",
+		"Tell us what needs attention",
+		"Send us the summary",
+		"Check my inbox",
+		"",
+	} {
+		if act, _ := ClassifySourceMismatchWithPending(q, inboxReq, snap, 0); act != SourceMismatchNone {
+			t.Errorf("%q: got %q, want none", q, act)
+		}
+	}
+
+	// A quoted send phrase is data, not a send request.
+	if act, _ := ClassifySourceMismatchWithPending(`Read my inbox "send Build a message"`, inboxReq, snap, 0); act == SourceMismatchRejectInboxForSend {
+		t.Errorf("quoted send phrase must not trigger send rejection")
+	}
+
+	// Only Inbox proposals are intercepted.
+	repliesReq := []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build"}}
+	if act, _ := ClassifySourceMismatchWithPending("Ask Build to tell me a color", repliesReq, snap, 0); act != SourceMismatchNone {
+		t.Errorf("replies proposal: got %q, want none", act)
+	}
+}
