@@ -50,6 +50,8 @@ const (
 	appSurfaceWeb = "web"
 
 	maxMountIDLength = 128
+
+	appRecentChecksLimit = 5
 )
 
 // appShellHTML is the static, immutable MCP Apps UI shell stub served at
@@ -223,6 +225,22 @@ type AppActionToolSummary struct {
 	Deadline  string `json:"deadline"`
 }
 
+// AppRecentChecksToolInput is the input schema for the app-only app_recent_checks tool.
+type AppRecentChecksToolInput struct {
+	ArtifactID string `json:"artifact_id" jsonschema:"Artifact ID (UUID) of the app."`
+	Seq        int    `json:"seq" jsonschema:"Positive artifact version sequence number to list recent checks for."`
+}
+
+// AppRecentChecksToolSummary is the constant non-sensitive summary returned in
+// StructuredContent by app_recent_checks. Its fields do not vary between empty
+// and populated results; private request rows are carried only in
+// CallToolResult.Meta["scion/app"].requests.
+type AppRecentChecksToolSummary struct {
+	ArtifactID string `json:"artifact_id"`
+	Seq        int    `json:"seq"`
+	Limit      int    `json:"limit"`
+}
+
 // AppWaitToolInput is the input schema for the app-only app_wait tool.
 type AppWaitToolInput struct {
 	ArtifactID string `json:"artifact_id" jsonschema:"Artifact ID (UUID) of the app."`
@@ -270,8 +288,9 @@ func (s *Server) artifactsAppsEnabled(ctx context.Context, cred Credential) bool
 }
 
 // registerApps registers the static ui://scion/app-shell resource and the
-// interactive app tools (open_app, app_load, app_action, app_wait). It does
-// NOT register list_apps (deferred until discovery rules are specified).
+// interactive app tools (open_app, app_load, app_action, app_recent_checks,
+// app_wait). It does NOT register list_apps (deferred until discovery rules are
+// specified).
 func (s *Server) registerApps(mcpSrv *mcp.Server) {
 	openWorldTrue := true
 
@@ -332,6 +351,17 @@ func (s *Server) registerApps(mcpSrv *mcp.Server) {
 			OpenWorldHint: &openWorldTrue,
 		},
 	}, s.handleAppAction)
+
+	mcp.AddTool(mcpSrv, &mcp.Tool{
+		Name: "app_recent_checks",
+		Description: "App-only: list up to 5 recent viewer-scoped interactive app checks for a pinned version " +
+			"via GET /api/v1/artifacts/{id}/app/requests?version={seq}&limit=5. Not callable by the model.",
+		Meta: appOnlyToolMeta(),
+		Annotations: &mcp.ToolAnnotations{
+			Title:        "List recent interactive app checks",
+			ReadOnlyHint: true,
+		},
+	}, s.handleAppRecentChecks)
 
 	mcp.AddTool(mcpSrv, &mcp.Tool{
 		Name: "app_wait",
@@ -570,6 +600,49 @@ func (s *Server) handleAppAction(ctx context.Context, req *mcp.CallToolRequest, 
 		Content: []mcp.Content{&mcp.TextContent{Text: text}},
 		Meta: mcp.Meta{
 			mcpAppMetaKey: created,
+		},
+	}, summary, nil
+}
+
+func (s *Server) handleAppRecentChecks(ctx context.Context, req *mcp.CallToolRequest, in AppRecentChecksToolInput) (*mcp.CallToolResult, AppRecentChecksToolSummary, error) {
+	start := time.Now()
+	auth, ok := requestAuthFromContext(ctx)
+	if !ok {
+		return toolErrorResult("missing request authentication context"), AppRecentChecksToolSummary{}, nil
+	}
+	if !s.artifactsAppsEnabled(ctx, auth.Credential) {
+		s.auditToolCall(req, auth, "app_recent_checks", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
+		return toolErrorResult("interactive artifact apps are not enabled"), AppRecentChecksToolSummary{}, nil
+	}
+
+	in.ArtifactID = strings.TrimSpace(in.ArtifactID)
+	if err := validatePathSegment("artifact_id", in.ArtifactID); err != nil {
+		s.auditToolCall(req, auth, "app_recent_checks", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult(err.Error()), AppRecentChecksToolSummary{}, nil
+	}
+	if in.Seq <= 0 {
+		s.auditToolCall(req, auth, "app_recent_checks", "", "invalid_input", http.StatusBadRequest, time.Since(start))
+		return toolErrorResult("seq must be a positive integer"), AppRecentChecksToolSummary{}, nil
+	}
+
+	ctx = withClientNameFromRequest(ctx, req, auth.UserAgent)
+	recent, err := s.backend.AppListRequests(ctx, auth.Credential, in.ArtifactID, in.Seq, appRecentChecksLimit)
+	if err != nil {
+		status := hubStatusCode(err)
+		s.auditToolCall(req, auth, "app_recent_checks", "", "error", status, time.Since(start))
+		return toolErrorResult(formatHubToolError(err)), AppRecentChecksToolSummary{}, nil
+	}
+
+	summary := AppRecentChecksToolSummary{
+		ArtifactID: in.ArtifactID,
+		Seq:        in.Seq,
+		Limit:      appRecentChecksLimit,
+	}
+	s.auditToolCall(req, auth, "app_recent_checks", "", "ok", http.StatusOK, time.Since(start))
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: "Recent checks metadata delivered to UI shell."}},
+		Meta: mcp.Meta{
+			mcpAppMetaKey: recent,
 		},
 	}, summary, nil
 }

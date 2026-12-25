@@ -49,15 +49,16 @@ type AppLoadRequest struct {
 }
 
 // AppLoadResult is the response body returned by POST /api/v1/artifacts/{id}/app/load.
-// Binding is kept out of model-visible tool text and logs.
+// Binding and ownerAvailability are kept out of model-visible tool text and logs.
 type AppLoadResult struct {
-	Seq              int             `json:"seq"`
-	OwnerDisplayName string          `json:"ownerDisplayName,omitempty"`
-	Digest           string          `json:"digest,omitempty"`
-	Actions          json.RawMessage `json:"actions"`
-	Enabled          bool            `json:"enabled"`
-	Binding          string          `json:"binding,omitempty"`
-	ExpiresAt        string          `json:"expiresAt,omitempty"`
+	Seq               int             `json:"seq"`
+	OwnerDisplayName  string          `json:"ownerDisplayName,omitempty"`
+	OwnerAvailability string          `json:"ownerAvailability,omitempty"`
+	Digest            string          `json:"digest,omitempty"`
+	Actions           json.RawMessage `json:"actions"`
+	Enabled           bool            `json:"enabled"`
+	Binding           string          `json:"binding,omitempty"`
+	ExpiresAt         string          `json:"expiresAt,omitempty"`
 }
 
 // AppCreateRequestInput is the request body sent to POST /api/v1/artifacts/{id}/app/requests.
@@ -76,6 +77,25 @@ type AppCreateRequestResult struct {
 	State    string `json:"state"`
 	Revision int    `json:"revision"`
 	Deadline string `json:"deadline"`
+}
+
+// AppRecentChecksItem is the minimal private metadata projection for a single
+// viewer request returned under _meta["scion/app"].requests by app_recent_checks.
+// It intentionally omits result payloads, raw errors, deadlines, completion
+// timestamps, inputs, cursors, and viewer identities.
+type AppRecentChecksItem struct {
+	ID        string `json:"id"`
+	Seq       int    `json:"seq"`
+	Action    string `json:"action"`
+	State     string `json:"state"`
+	Revision  int    `json:"revision"`
+	CreatedAt string `json:"createdAt"`
+}
+
+// AppRecentChecksResult is the private metadata payload delivered under
+// _meta["scion/app"] by app_recent_checks.
+type AppRecentChecksResult struct {
+	Requests []AppRecentChecksItem `json:"requests"`
 }
 
 // AppWaitResult is the response body returned by GET /api/v1/artifacts/{id}/app/requests/{reqID}/wait
@@ -175,6 +195,48 @@ func (b *hubBackend) AppCreateRequest(ctx context.Context, c Credential, artifac
 		return nil, err
 	}
 	return decoded, nil
+}
+
+func (b *hubBackend) AppListRequests(ctx context.Context, c Credential, artifactID string, seq, limit int) (*AppRecentChecksResult, error) {
+	if err := validatePathSegment("artifact_id", artifactID); err != nil {
+		return nil, err
+	}
+	if seq <= 0 {
+		return nil, fmt.Errorf("invalid seq: must be a positive integer")
+	}
+	if limit <= 0 || limit > 50 {
+		return nil, fmt.Errorf("invalid limit: must be between 1 and 50")
+	}
+	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/app/requests?version=" + strconv.Itoa(seq) + "&limit=" + strconv.Itoa(limit)
+	resp, err := b.doAuthenticatedHubRequest(ctx, c, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	type wireHistoryResponse struct {
+		Requests []AppRecentChecksItem `json:"requests"`
+	}
+	decoded, err := apiclient.DecodeRequired[wireHistoryResponse](resp)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]AppRecentChecksItem, 0, min(len(decoded.Requests), limit))
+	for _, r := range decoded.Requests {
+		if r.Seq != seq {
+			continue
+		}
+		items = append(items, AppRecentChecksItem{
+			ID:        r.ID,
+			Seq:       r.Seq,
+			Action:    r.Action,
+			State:     r.State,
+			Revision:  r.Revision,
+			CreatedAt: r.CreatedAt,
+		})
+		if len(items) >= limit {
+			break
+		}
+	}
+	return &AppRecentChecksResult{Requests: items}, nil
 }
 
 func (b *hubBackend) AppWaitRequest(ctx context.Context, c Credential, artifactID, requestID string, after int) (*AppWaitResult, bool, error) {
