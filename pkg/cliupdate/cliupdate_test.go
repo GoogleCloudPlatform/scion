@@ -554,34 +554,47 @@ func TestExtractTarGzSingleBinary_BoundsTrailingDecompression(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = tree.Close() }()
 
-	// Build a tar.gz with a valid "scion" entry followed by >maxBytes+1MiB of
-	// compressed trailing bytes (a huge second entry body that tar reads while
-	// scanning after the first entry) so the gzip LimitReader bounds reads.
+	// Build a valid tar.gz with 3 well-formed PAX extended headers
+	// (tar.TypeXHeader, ~512 KiB each, totaling ~1.5 MiB > maxBytes + 1 MiB)
+	// preceding a single regular "scion" entry. tar.NewReader.Next() consumes
+	// consecutive TypeXHeader blocks internally and yields only the regular
+	// "scion" entry, so without the gzip LimitReader extraction decompresses
+	// all 1.5 MiB and returns nil.
 	const maxBytes int64 = 1024
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
 	body := []byte("valid-binary")
+	var singleTar bytes.Buffer
+	tw := tar.NewWriter(&singleTar)
 	require.NoError(t, tw.WriteHeader(&tar.Header{
-		Name:     "scion",
-		Typeflag: tar.TypeReg,
-		Mode:     0o755,
-		Size:     int64(len(body)),
+		Name:       "scion",
+		Typeflag:   tar.TypeReg,
+		Mode:       0o755,
+		Size:       int64(len(body)),
+		Format:     tar.FormatPAX,
+		PAXRecords: map[string]string{"SCHILY.xattr.pad": strings.Repeat("a", 512*1024)},
 	}))
 	_, err = tw.Write(body)
 	require.NoError(t, err)
-	require.NoError(t, tw.Flush())
-	// Write > maxBytes + 1 MiB of non-zero bytes directly to gzip stream before
-	// closing (no tar EOF zero blocks), simulating a trailing decompression bomb.
-	chunk := bytes.Repeat([]byte("A"), 64*1024)
-	for written := int64(0); written < maxBytes+(2<<20); written += int64(len(chunk)) {
-		_, err = gz.Write(chunk)
+	require.NoError(t, tw.Close())
+
+	// singleTar layout: [TypeXHeader block(s)] [512B scion hdr] [512B scion body] [1024B EOF]
+	raw := singleTar.Bytes()
+	const tailLen = 512 + 512 + 1024
+	require.Greater(t, len(raw), tailLen)
+	paxBlocks := raw[:len(raw)-tailLen]
+	scionAndEOF := raw[len(raw)-tailLen:]
+
+	var gzBuf bytes.Buffer
+	gz := gzip.NewWriter(&gzBuf)
+	for i := 0; i < 3; i++ {
+		_, err = gz.Write(paxBlocks)
 		require.NoError(t, err)
 	}
+	_, err = gz.Write(scionAndEOF)
+	require.NoError(t, err)
 	require.NoError(t, gz.Close())
 
-	archivePath := filepath.Join(t.TempDir(), "trailing-bomb.tar.gz")
-	require.NoError(t, os.WriteFile(archivePath, buf.Bytes(), 0o600))
+	archivePath := filepath.Join(t.TempDir(), "pax-bomb.tar.gz")
+	require.NoError(t, os.WriteFile(archivePath, gzBuf.Bytes(), 0o600))
 
 	err = extractTarGzSingleBinary(archivePath, tree, "scion-out", "scion", maxBytes)
 	require.Error(t, err)

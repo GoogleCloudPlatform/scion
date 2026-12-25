@@ -141,6 +141,7 @@ func TestValidateCLIUpdateRemoteURL(t *testing.T) {
 		"https://%67ithub.com/repo",
 		"https://example%2ecom/repo",
 		"http://[::1%25eth0]:8080/manifest",
+		"https://[fe80::1%25eth0]/manifest",
 		"",
 	}
 	for _, raw := range rejected {
