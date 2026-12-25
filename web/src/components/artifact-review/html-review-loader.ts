@@ -101,6 +101,7 @@ export interface HTMLReviewPanelStateSnapshot {
   validTargets: HTMLReviewTarget[];
   pendingItems: HTMLPendingItem[];
   activeThreadId: string | null;
+  hasPendingWork?: boolean;
 }
 
 export interface HTMLHighlightRect {

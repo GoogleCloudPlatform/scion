@@ -567,4 +567,52 @@ describe('scion-artifact-standalone-view', () => {
       PanelCtor!.prototype.scrollIntoView = origScrollIntoView;
     }
   });
+
+  it('renders native Live toggle and available/queued indicator and dispatches events without opening EventSource', async () => {
+    const eventSourceSpy = vi.fn();
+    vi.stubGlobal('EventSource', eventSourceSpy);
+
+    const el = mount({
+      kind: 'html',
+      title: 'Live Dashboard',
+      path: 'index.html',
+      url: 'https://view.example.test/api/v1/artifacts/view/cap-live/index.html',
+      owner: 'Owner',
+    });
+    el.liveRefreshEnabled = true;
+    el.liveRefreshActive = false;
+    el.availableSeq = 4;
+    el.deferredReload = false;
+    await el.updateComplete;
+
+    expect(eventSourceSpy).not.toHaveBeenCalled();
+
+    const toggleBtn = el.shadowRoot!.querySelector(
+      '[data-testid="standalone-live-toggle"]'
+    ) as HTMLButtonElement | null;
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn!.tagName).toBe('BUTTON');
+    expect(toggleBtn!.getAttribute('aria-pressed')).toBe('false');
+
+    const availBtn = el.shadowRoot!.querySelector(
+      '[data-testid="standalone-live-available"]'
+    ) as HTMLButtonElement | null;
+    expect(availBtn).not.toBeNull();
+    expect(availBtn!.textContent?.trim()).toBe('v4 available');
+
+    let toggled = 0;
+    let reloaded = 0;
+    el.addEventListener('live-toggle', () => toggled++);
+    el.addEventListener('live-reload', () => reloaded++);
+    toggleBtn!.click();
+    availBtn!.click();
+    expect(toggled).toBe(1);
+    expect(reloaded).toBe(1);
+
+    el.liveRefreshActive = true;
+    el.deferredReload = true;
+    await el.updateComplete;
+    expect(toggleBtn!.getAttribute('aria-pressed')).toBe('true');
+    expect(availBtn!.textContent?.trim()).toBe('v4 queued');
+  });
 });

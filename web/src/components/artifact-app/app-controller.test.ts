@@ -1526,4 +1526,166 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     expect(dialogCss).toContain('var(--scion-warning-border)');
     expect(dialogCss).toContain('var(--scion-warning-text)');
   });
+
+  it('resets autoConfirm, clears old-version storage, bumps mountId/generation, and fences stale v1 frames on v1 -> v2 remount (SEC-12472-2)', async () => {
+    const loadPayloads: Array<{ seq: number; mountId: string }> = [];
+    let activeDigest = 'digest-v1';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        if (url.endsWith('/app/load')) {
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          const body = JSON.parse(rawBody) as { seq: number; mountId: string };
+          loadPayloads.push(body);
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: body.seq,
+              ownerDisplayName: 'Todo Agent',
+              digest: activeDigest,
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: `binding-v${body.seq}-${body.mountId}`,
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            })
+          );
+        }
+        return Promise.resolve(makeJsonResponse({ error: 'unexpected' }, 404));
+      })
+    );
+
+    const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-live', seq: 1 });
+    h.ctrl.setAutoConfirm(true);
+    expect(h.getSnap().autoConfirm).toBe(true);
+    const v1Key = 'scion:app:autoconfirm:v1:user-ada:art-live:1:digest-v1';
+    expect(window.sessionStorage.getItem(v1Key)).toBe('1');
+
+    // Pre-seed a stale v2 key to prove version-transition remount unconditionally resets autoConfirm.
+    const v2Key = 'scion:app:autoconfirm:v1:user-ada:art-live:2:digest-v2';
+    window.sessionStorage.setItem(v2Key, '1');
+
+    const v1Port = h.framePort;
+    const v1MountId = loadPayloads[0].mountId;
+
+    // Remount controller onto v2 with a fresh iframe.
+    activeDigest = 'digest-v2';
+    const iframe2 = document.createElement('iframe');
+    let v2FramePort: MessagePort | null = null;
+    let v2MountId = '';
+    Object.defineProperty(iframe2, 'contentWindow', {
+      configurable: true,
+      value: {
+        postMessage(msg: unknown, _origin: string, transfer?: Transferable[]) {
+          const m = msg as Record<string, unknown>;
+          if (m.type === 'scion.app.v1:bootstrap' && transfer?.[0]) {
+            v2MountId = String(m.mountId);
+            v2FramePort = transfer[0] as MessagePort;
+            v2FramePort.start();
+            v2FramePort.postMessage({
+              protocol: 'scion.app.v1',
+              type: 'ready',
+              mountId: v2MountId,
+              generation: m.generation,
+              correlationId: 'frame:ready',
+              payload: { channels: ['app'], file: 'index.html' },
+            });
+          }
+        },
+      },
+    });
+    document.body.appendChild(iframe2);
+
+    await h.ctrl.mount(iframe2, {
+      artifactId: 'art-live',
+      seq: 2,
+      isCurrentVersion: true,
+      viewerId: 'user-ada',
+      allowedFiles: ['index.html'],
+      previousSeq: 1,
+      autoConfirmResetReason: 'Auto-confirm reset after update to v2.',
+    });
+    await flush();
+
+    // Fresh mountId & bumped generation minted a fresh binding.
+    expect(loadPayloads).toHaveLength(2);
+    expect(loadPayloads[1].seq).toBe(2);
+    expect(v2MountId).not.toBe('');
+    expect(v2MountId).not.toBe(v1MountId);
+
+    // autoConfirm unconditionally reset to false; old & pre-seeded keys cleared; reason surfaced.
+    expect(h.getSnap().autoConfirm).toBe(false);
+    expect(h.getSnap().autoConfirmPausedReason).toBe('Auto-confirm reset after update to v2.');
+    expect(window.sessionStorage.getItem(v1Key)).toBeNull();
+    expect(window.sessionStorage.getItem(v2Key)).toBeNull();
+
+    // Late message from v1 port is fenced and cannot open a proposal on v2.
+    v1Port.postMessage({
+      protocol: 'scion.app.v1',
+      type: 'propose',
+      mountId: v1MountId,
+      generation: 1,
+      correlationId: 'late-v1-msg',
+      payload: { action: 'add_item', input: { title: 'stale' } },
+    });
+    await flush();
+    expect(h.getSnap().pendingProposal).toBeNull();
+
+    // closePanel() and setAutoConfirm(true) invariants remain intact.
+    h.ctrl.closePanel();
+    expect(h.getSnap().panelOpen).toBe(false);
+    h.ctrl.setAutoConfirm(true);
+    expect(h.getSnap().autoConfirm).toBe(false);
+
+    h.ctrl.destroy();
+    iframe2.remove();
+  });
+
+  it('resets autoConfirm on manifestDigest change and exposes reviewGestureBlocking on snapshot', async () => {
+    let digest = 'digest-a';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = reqUrl(input);
+        if (url.endsWith('/app/load')) {
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Todo Agent',
+              digest,
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-token-1',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            })
+          );
+        }
+        return Promise.resolve(makeJsonResponse({ error: 'unexpected' }, 404));
+      })
+    );
+
+    const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-dig', seq: 1 });
+    h.ctrl.setAutoConfirm(true);
+    expect(h.getSnap().autoConfirm).toBe(true);
+    expect(
+      window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-dig:1:digest-a')
+    ).toBe('1');
+
+    // Refresh binding with a changed manifestDigest -> autoConfirm resets unconditionally.
+    digest = 'digest-b';
+    await h.ctrl.refreshBinding();
+    expect(h.getSnap().autoConfirm).toBe(false);
+    expect(h.getSnap().autoConfirmPausedReason).toContain('manifest changed');
+    expect(
+      window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-dig:1:digest-a')
+    ).toBeNull();
+
+    // reviewGestureBlocking is exposed on snapshot and updates when toggled.
+    expect(h.getSnap().reviewGestureBlocking).toBe(false);
+    h.ctrl.setReviewGestureBlocking(true, 'review_arm');
+    expect(h.getSnap().reviewGestureBlocking).toBe(true);
+    h.ctrl.setReviewGestureBlocking(false);
+    expect(h.getSnap().reviewGestureBlocking).toBe(false);
+
+    h.ctrl.destroy();
+  });
 });

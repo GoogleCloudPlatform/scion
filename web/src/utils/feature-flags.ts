@@ -310,6 +310,21 @@ export function artifactsAppsEnabled(): boolean {
 export const ARTIFACTS_HTML_REVIEWS_FLAG = 'hub.artifacts_html_reviews';
 
 /**
+ * Live artifact version detection and safe in-place hot reload
+ * (hub.artifacts_live_refresh, ptone/scion#12794): enables the viewer-controlled
+ * Live toggle, visibility-gated SSE subscription to /api/v1/artifacts/{id}/changes,
+ * quiet vN available indicators, and deferred in-place reload with interactive-app
+ * remount and autoConfirm reset. Presentation only: the hub enforces the
+ * experiment on GET /api/v1/artifacts/{id}/changes (404 while off). Default OFF.
+ */
+export const ARTIFACTS_LIVE_REFRESH_FLAG = 'hub.artifacts_live_refresh';
+
+/** Whether live artifact version detection and hot-reload UI is enabled in this session. */
+export function artifactsLiveRefreshEnabled(): boolean {
+  return isFeatureEnabled(ARTIFACTS_LIVE_REFRESH_FLAG);
+}
+
+/**
  * Open review check (ptone/scion#6849): Review mode on the artifact page
  * reports that a review is open, and an edit publish the hub refuses with
  * 409 review_open shows a dialog with Wait and Publish anyway. Presentation

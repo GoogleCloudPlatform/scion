@@ -52,6 +52,8 @@ export interface StandaloneArtifactAppContext {
   allowedFiles: string[];
   viewerId?: string | undefined;
   themeChoice?: HTMLReviewThemeChoice | undefined;
+  previousSeq?: number | undefined;
+  autoConfirmResetReason?: string | undefined;
 }
 
 export type StandaloneArtifactViewTarget =
@@ -79,11 +81,20 @@ export type StandaloneArtifactViewTarget =
 @customElement('scion-artifact-standalone-view')
 export class ScionArtifactStandaloneView extends LitElement {
   @property({ attribute: false }) target: StandaloneArtifactViewTarget | null = null;
+  @property({ type: Boolean }) liveRefreshEnabled = false;
+  @property({ type: Boolean }) liveRefreshActive = false;
+  @property({ type: Number }) availableSeq = 0;
+  @property({ type: Boolean }) deferredReload = false;
+  @property({ type: Boolean }) refreshing = false;
 
   @state() private loading = false;
   @state() private rawText: string | null = null;
   @state() private loadError: string | null = null;
   @state() private appState: ArtifactAppStateSnapshot | null = null;
+
+  get currentAppState(): ArtifactAppStateSnapshot | null {
+    return this.appState;
+  }
 
   private abortController: AbortController | null = null;
   private loadGen = 0;
@@ -212,6 +223,59 @@ export class ScionArtifactStandaloneView extends LitElement {
         font-size: 0.6875rem;
         font-weight: 600;
         line-height: 1.2;
+      }
+
+      .live-toggle,
+      .live-available-btn {
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        font: inherit;
+        font-size: 0.75rem;
+        font-weight: 500;
+        padding: 0.28rem 0.6rem;
+        border-radius: var(--scion-radius-sm);
+        border: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        color: var(--scion-text);
+        cursor: pointer;
+        line-height: 1.25;
+      }
+
+      .live-toggle[aria-pressed='true'] {
+        border-color: var(--scion-status-success);
+        color: var(--scion-text);
+        background: var(--scion-success-50);
+      }
+
+      .live-toggle:focus-visible,
+      .live-available-btn:focus-visible {
+        outline: 2px solid var(--scion-primary);
+        outline-offset: 2px;
+      }
+
+      .live-dot {
+        width: 0.45rem;
+        height: 0.45rem;
+        border-radius: 50%;
+        background: var(--scion-text-muted);
+        flex-shrink: 0;
+      }
+
+      .live-toggle[aria-pressed='true'] .live-dot {
+        background: var(--scion-status-success);
+      }
+
+      .live-available-btn {
+        border-color: var(--scion-primary);
+        color: var(--scion-primary);
+        background: var(--scion-primary-tint);
+      }
+
+      .live-available-btn:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
       }
 
       .standalone-app-panel {
@@ -374,6 +438,7 @@ export class ScionArtifactStandaloneView extends LitElement {
     if (!this.appController) {
       this.appController = loaded.createController((snap) => {
         this.appState = snap;
+        this.emitAppStateChange(snap);
       });
     }
     await this.appController.mount(iframe, {
@@ -385,6 +450,8 @@ export class ScionArtifactStandaloneView extends LitElement {
       themeChoice: app.themeChoice,
       reviewBridge: null,
       reviewEnabled: false,
+      ...(app.previousSeq ? { previousSeq: app.previousSeq } : {}),
+      ...(app.autoConfirmResetReason ? { autoConfirmResetReason: app.autoConfirmResetReason } : {}),
     });
   }
 
@@ -393,7 +460,59 @@ export class ScionArtifactStandaloneView extends LitElement {
     if (this.appController) {
       this.appController.invalidate(reason);
     }
-    this.appState = null;
+    if (this.appState !== null) {
+      this.appState = null;
+      this.emitAppStateChange(null);
+    }
+  }
+
+  private emitAppStateChange(state: ArtifactAppStateSnapshot | null): void {
+    this.dispatchEvent(
+      new CustomEvent<{ state: ArtifactAppStateSnapshot | null }>('standalone-app-state-change', {
+        detail: { state },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private onLiveToggle = (): void => {
+    this.dispatchEvent(new CustomEvent('live-toggle', { bubbles: true, composed: true }));
+  };
+
+  private onLiveReload = (): void => {
+    this.dispatchEvent(new CustomEvent('live-reload', { bubbles: true, composed: true }));
+  };
+
+  private renderLiveControls(): TemplateResult | typeof nothing {
+    if (!this.liveRefreshEnabled && this.availableSeq <= 0) return nothing;
+    return html`
+      ${this.liveRefreshEnabled
+        ? html`<button
+            type="button"
+            class="live-toggle"
+            aria-pressed=${this.liveRefreshActive ? 'true' : 'false'}
+            data-testid="standalone-live-toggle"
+            @click=${this.onLiveToggle}
+          >
+            <span class="live-dot" aria-hidden="true"></span>
+            Live
+          </button>`
+        : nothing}
+      ${this.availableSeq > 0
+        ? html`<button
+            type="button"
+            class="live-available-btn"
+            data-testid="standalone-live-available"
+            ?disabled=${this.refreshing}
+            @click=${this.onLiveReload}
+          >
+            ${this.deferredReload
+              ? `v${this.availableSeq} queued`
+              : `v${this.availableSeq} available`}
+          </button>`
+        : nothing}
+    `;
   }
 
   private getAppFocusReturnTarget(): HTMLElement | null {
@@ -565,6 +684,7 @@ export class ScionArtifactStandaloneView extends LitElement {
             Back to Scion
           </sl-button>
           <span class="standalone-title" title=${t.path}>${t.path}</span>
+          ${this.renderLiveControls()}
           ${t.kind === 'html' && t.app ? this.renderAppModeControl(t.app.seq) : nothing}
           <sl-icon-button
             class="close-btn"

@@ -71,6 +71,8 @@ import {
   ARTIFACTS_REVIEW_MENTIONS_FLAG,
   ARTIFACTS_REVIEW_REQUESTS_FLAG,
   CODE_SPAN_MENTIONS_FLAG,
+  FEATURE_FLAGS_CHANGED_EVENT,
+  artifactsLiveRefreshEnabled,
   isFeatureEnabled,
 } from '../../utils/feature-flags.js';
 import {
@@ -140,11 +142,14 @@ import {
   ReviewOpenError,
   ReviewWakeOfferError,
   safeReviewDownloadName,
+  subscribeArtifactChanges,
   withdrawReviewRequest,
   WithdrawReviewRequestError,
 } from '../../client/artifacts.js';
 import type {
   Artifact,
+  ArtifactChangeEvent,
+  ArtifactChangesSubscription,
   ArtifactFile,
   ArtifactOrigin,
   ArtifactResponse,
@@ -222,6 +227,42 @@ type Tab = 'preview' | 'files' | 'history';
 
 /** How often a return to the tab may re-read the version list (ptone/scion#6851). */
 const VERSIONS_RECHECK_MS = 30_000;
+
+/** Per-artifact sessionStorage prefix for the Live toggle preference (ptone/scion#12794). */
+const LIVE_STORAGE_KEY_PREFIX = 'scion:artifact:live:v1:';
+/** Settle delay after all deferral guards clear before applying a queued live reload. */
+const LIVE_SETTLE_DELAY_MS = 300;
+const LIVE_RECONNECT_INITIAL_MS = 1000;
+const LIVE_RECONNECT_MAX_MS = 30_000;
+const LIVE_MAX_AGE_RECONNECT_MIN_MS = 250;
+const LIVE_MAX_AGE_RECONNECT_MAX_MS = 750;
+
+function readLiveRefreshPref(artifactId: string): boolean {
+  if (!artifactId) return false;
+  try {
+    return window.sessionStorage.getItem(`${LIVE_STORAGE_KEY_PREFIX}${artifactId}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeLiveRefreshPref(artifactId: string, enabled: boolean): void {
+  if (!artifactId) return;
+  try {
+    const key = `${LIVE_STORAGE_KEY_PREFIX}${artifactId}`;
+    if (enabled) {
+      window.sessionStorage.setItem(key, '1');
+    } else {
+      window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // sessionStorage unavailable; preference remains in-memory for this mount.
+  }
+}
+
+function isTerminalAppRequest(state: string): boolean {
+  return state === 'completed' || state === 'failed' || state === 'expired' || state === 'canceled';
+}
 
 /** A version kind as the page shows it (ptone/scion#6852). */
 export function versionKindLabel(kind: string): string {
@@ -603,6 +644,23 @@ export class ScionPageArtifactDetail extends LitElement {
   private origin: ArtifactOrigin = 'project';
   /** A Refresh is reloading the page in place (ptone/scion#6851). */
   @state() private refreshing = false;
+  /** Viewer-controlled Live hot-reload toggle (ptone/scion#12794; default Off). */
+  @state() private liveEnabled = false;
+  /** Coalesced max(seq) waiting to reload once deferral guards clear. */
+  @state() private pendingLiveReloadSeq = 0;
+  /** Mirrored interactive-app state from <scion-artifact-standalone-view> when open. */
+  @state() private standaloneAppState: ArtifactAppStateSnapshot | null = null;
+  private liveSub: ArtifactChangesSubscription | null = null;
+  private liveSubArtifactId = '';
+  private liveRevoked = false;
+  private liveReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveReconnectAttempt = 0;
+  private liveSettleTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingAppVersionTransition: {
+    prevSeq: number;
+    nextSeq: number;
+    resetReason: string;
+  } | null = null;
   /**
    * The newest version seq the page has seen (ptone/scion#6851): the one
    * page property every source feeds through noteSeq (an artifact load, a
@@ -1137,6 +1195,52 @@ export class ScionPageArtifactDetail extends LitElement {
       .app-mode-toggle:hover {
         border-color: var(--scion-border-hover);
         background: var(--scion-action-hover-primary-bg);
+      }
+      .live-toggle,
+      .live-available-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        font: inherit;
+        font-size: 0.8125rem;
+        font-weight: 500;
+        padding: 0.25rem 0.6rem;
+        min-height: 1.875rem;
+        border-radius: var(--scion-radius-sm);
+        border: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        color: var(--scion-text);
+        cursor: pointer;
+        line-height: 1.25;
+      }
+      .live-toggle[aria-pressed='true'] {
+        border-color: var(--scion-status-success);
+        background: var(--scion-success-50);
+        color: var(--scion-text);
+      }
+      .live-toggle:focus-visible,
+      .live-available-btn:focus-visible {
+        outline: 2px solid var(--scion-primary);
+        outline-offset: 2px;
+      }
+      .live-dot {
+        width: 0.45rem;
+        height: 0.45rem;
+        border-radius: 50%;
+        background: var(--scion-text-muted);
+        flex-shrink: 0;
+      }
+      .live-toggle[aria-pressed='true'] .live-dot {
+        background: var(--scion-status-success);
+      }
+      .live-available-btn {
+        border-color: var(--scion-primary);
+        color: var(--scion-primary);
+        background: var(--scion-primary-tint);
+      }
+      .live-available-btn:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
       }
       .app-mode-toggle.mode-comment-paused {
         border-color: var(--scion-border);
@@ -2231,7 +2335,9 @@ export class ScionPageArtifactDetail extends LitElement {
     document.addEventListener('visibilitychange', this.onVisibility);
     document.addEventListener('fullscreenchange', this.onFullscreenChange);
     window.addEventListener(ACCOUNT_TEARDOWN_EVENT, this.onAccountTeardown);
+    window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
     this.removeLeaveGuard = addLeaveGuard(() => this.onLeaveGuard());
+    this.liveEnabled = readLiveRefreshPref(this.artifactId);
     this.versionsCheckedAt = Date.now();
     this.syncProjectLabel();
     void this.load();
@@ -2291,6 +2397,13 @@ export class ScionPageArtifactDetail extends LitElement {
     this.previewFile = null;
     this.standaloneOpenGen++;
     this.standaloneView = null;
+    this.standaloneAppState = null;
+    this.liveRevoked = false;
+    this.pendingLiveReloadSeq = 0;
+    this.pendingAppVersionTransition = null;
+    this.cancelLiveSettleTimer();
+    this.closeLiveSubscription();
+    this.liveEnabled = readLiveRefreshPref(this.artifactId);
     this.crossProjectSharing = false;
     this.savedDraft = null;
     if (this.viewTimer) clearTimeout(this.viewTimer);
@@ -2309,6 +2422,7 @@ export class ScionPageArtifactDetail extends LitElement {
       if (gen !== this.loadGen) return;
       this.data = data;
       this.noteSeq(data.artifact.currentSeq);
+      this.syncLiveSubscription();
       dispatchPageTitle(this, data.artifact.title, 'Artifacts');
       const version = data.version;
       this.entry = version?.files.find((f) => f.path === version.entryPath) ?? null;
@@ -2433,6 +2547,7 @@ export class ScionPageArtifactDetail extends LitElement {
   /** Reloads the artifact and its versions in place (ptone/scion#6851). */
   private refresh = (): void => {
     if (this.refreshing || this.editing || this.reviewing || this.publishOpen) return;
+    this.cancelLiveSettleTimer();
     this.refreshing = true;
     this.versionsCheckedAt = Date.now();
     void this.refreshInPlace().finally(() => {
@@ -2446,14 +2561,26 @@ export class ScionPageArtifactDetail extends LitElement {
    * together, so the version shown and its text never come from different
    * loads. The result is dropped when an edit, a review or an upload started
    * while it ran (their buttons are disabled meanwhile), or a newer load
-   * began. A
-   * failure is reported in a toast; the page keeps what it showed.
+   * began. When invoked by automatic Live reload (`auto: true`), interactive-app
+   * and HTML-review deferral guards are also re-checked so a dialog or gesture
+   * opened mid-flight safely re-queues the reload. A failure is reported in a
+   * toast; the page keeps what it showed.
    */
-  private async refreshInPlace(): Promise<void> {
+  private async refreshInPlace(opts: { auto?: boolean } = {}): Promise<void> {
+    const auto = Boolean(opts.auto);
     const gen = ++this.loadGen;
+    const prevSeq = this.data?.version?.seq ?? 0;
     // Dropped once anything that publishes from the shown version started.
-    const stale = (): boolean =>
-      gen !== this.loadGen || this.editing || this.reviewing || this.publishOpen;
+    const stale = (): boolean => {
+      if (gen !== this.loadGen || this.editing || this.reviewing || this.publishOpen) {
+        return true;
+      }
+      if (auto && this.isLiveReloadDeferred({ ignoreRefreshing: true })) {
+        this.pendingLiveReloadSeq = Math.max(this.pendingLiveReloadSeq, this.latestSeq);
+        return true;
+      }
+      return false;
+    };
     try {
       const res = await apiFetch(this.versionPath);
       if (stale()) return;
@@ -2475,9 +2602,26 @@ export class ScionPageArtifactDetail extends LitElement {
         text = await r.text();
         if (stale()) return;
       }
+      const nextSeq = version?.seq ?? 0;
+      const versionChanged = prevSeq > 0 && nextSeq > 0 && nextSeq !== prevSeq;
+      if (versionChanged && kind === 'html' && version && this.isAppBundleCandidate(version)) {
+        const wasAutoConfirm = Boolean(
+          this.appState?.autoConfirm || this.standaloneAppState?.autoConfirm
+        );
+        const resetReason = wasAutoConfirm ? `Auto-confirm reset after update to v${nextSeq}.` : '';
+        this.pendingAppVersionTransition = { prevSeq, nextSeq, resetReason };
+        this.appController?.invalidate('version_reload');
+      } else if (versionChanged) {
+        this.pendingAppVersionTransition = null;
+        this.teardownArtifactApp('version_reload');
+      }
       // Apply the version, its entry and its text together.
       this.data = data;
       this.noteSeq(data.artifact.currentSeq);
+      if (this.pendingLiveReloadSeq > 0 && nextSeq >= this.pendingLiveReloadSeq) {
+        this.pendingLiveReloadSeq = 0;
+      }
+      this.syncLiveSubscription();
       dispatchPageTitle(this, data.artifact.title, 'Artifacts');
       this.entry = entry;
       this.text = text;
@@ -2504,6 +2648,16 @@ export class ScionPageArtifactDetail extends LitElement {
         this.view = null;
         this.viewError = null;
         this.viewExpired = false;
+        if (this.standaloneView?.kind === 'raw' && version && entry) {
+          this.standaloneView = {
+            kind: 'raw',
+            title: data.artifact.title,
+            path: entry.path,
+            rawUrl: artifactFileUrl(this.artifactId, version.seq, entry.path),
+            streamUrl: artifactFileUrl(this.artifactId, version.seq, entry.path, true),
+            mediaType: entry.mediaType,
+          };
+        }
       }
     } catch (err) {
       if (gen !== this.loadGen) return;
@@ -2517,13 +2671,21 @@ export class ScionPageArtifactDetail extends LitElement {
   private versionsCheckedAt = 0;
 
   /**
-   * A return to the tab re-reads the version list (at most every 30 s), so
-   * a version published meanwhile shows in the list and the Review on latest
-   * badge (ptone/scion#6851) without reloading the page. Nothing is re-read
-   * while editing or reviewing.
+   * Visibility lifecycle (ptone/scion#6851, #12794):
+   * - Going hidden immediately closes the live SSE stream and cancels any
+   *   pending reconnect/settle timers.
+   * - Returning to visible reopens the live SSE stream (catching up missed
+   *   versions via ?afterSeq) and re-reads the version list at most every 30 s.
    */
   private onVisibility = (): void => {
+    if (document.visibilityState === 'hidden') {
+      this.closeLiveSubscription();
+      this.cancelLiveSettleTimer();
+      return;
+    }
     if (document.visibilityState !== 'visible' || !this.data || this.loading) return;
+    this.syncLiveSubscription();
+    this.syncDeferredLiveReloadTimer();
     if (this.editing || this.reviewing || this.refreshing) return;
     if (Date.now() - this.versionsCheckedAt < VERSIONS_RECHECK_MS) return;
     this.versionsCheckedAt = Date.now();
@@ -2535,6 +2697,309 @@ export class ScionPageArtifactDetail extends LitElement {
       void this.loadReviewRequests(this.loadGen);
     }
   };
+
+  private onFeatureFlagsChanged = (): void => {
+    this.syncLiveSubscription();
+    this.requestUpdate();
+  };
+
+  private get canShowLiveToggle(): boolean {
+    return (
+      artifactsLiveRefreshEnabled() &&
+      Boolean(this.data?.artifact.id) &&
+      this.seq === 0 &&
+      this.data?.artifact.scopeKind !== 'attachment'
+    );
+  }
+
+  private get liveAvailableSeq(): number {
+    if (!artifactsLiveRefreshEnabled()) return 0;
+    if (!this.data || this.data.artifact.scopeKind === 'attachment') return 0;
+    const viewedSeq = this.data.version?.seq ?? 0;
+    return viewedSeq > 0 && this.latestSeq > viewedSeq ? this.latestSeq : 0;
+  }
+
+  private canStreamLiveChanges(): boolean {
+    return (
+      this.isConnected &&
+      this.canShowLiveToggle &&
+      !this.liveRevoked &&
+      (this.data?.artifact.id ?? '') === this.artifactId &&
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible'
+    );
+  }
+
+  private syncLiveSubscription(): void {
+    if (!this.canStreamLiveChanges()) {
+      this.closeLiveSubscription();
+      return;
+    }
+    const artifactId = this.data!.artifact.id;
+    if (this.liveSub && this.liveSubArtifactId === artifactId) {
+      return;
+    }
+    this.closeLiveSubscription();
+    const afterSeq = this.latestSeq;
+    this.liveSubArtifactId = artifactId;
+    this.liveSub = subscribeArtifactChanges(
+      artifactId,
+      afterSeq,
+      (ev) => this.handleLiveChangeEvent(artifactId, ev),
+      () => this.handleLiveStreamError(artifactId)
+    );
+  }
+
+  private closeLiveSubscription(): void {
+    if (this.liveReconnectTimer !== null) {
+      clearTimeout(this.liveReconnectTimer);
+      this.liveReconnectTimer = null;
+    }
+    if (this.liveSub) {
+      const sub = this.liveSub;
+      this.liveSub = null;
+      this.liveSubArtifactId = '';
+      sub.close();
+    }
+  }
+
+  private handleLiveChangeEvent(artifactId: string, ev: ArtifactChangeEvent): void {
+    if (!this.isConnected || artifactId !== this.artifactId) return;
+    if (ev.type === 'init') {
+      this.liveReconnectAttempt = 0;
+      if (typeof ev.currentSeq === 'number' && ev.currentSeq > 0) {
+        this.noteSeq(ev.currentSeq);
+        this.onLiveSeqObserved(ev.currentSeq);
+      }
+      return;
+    }
+    if (ev.type === 'version') {
+      this.liveReconnectAttempt = 0;
+      if (typeof ev.currentSeq === 'number' && ev.currentSeq > 0) {
+        this.noteSeq(ev.currentSeq);
+        this.onLiveSeqObserved(ev.currentSeq);
+      }
+      return;
+    }
+    if (ev.type === 'reconnect') {
+      this.closeLiveSubscription();
+      if (!this.canStreamLiveChanges()) return;
+      const jitter =
+        LIVE_MAX_AGE_RECONNECT_MIN_MS +
+        Math.floor(Math.random() * (LIVE_MAX_AGE_RECONNECT_MAX_MS - LIVE_MAX_AGE_RECONNECT_MIN_MS));
+      this.liveReconnectTimer = setTimeout(() => {
+        this.liveReconnectTimer = null;
+        this.syncLiveSubscription();
+      }, jitter);
+      return;
+    }
+    if (ev.type === 'revoked') {
+      this.liveRevoked = true;
+      this.closeLiveSubscription();
+    }
+  }
+
+  private handleLiveStreamError(artifactId: string): void {
+    if (!this.isConnected || artifactId !== this.artifactId || this.liveRevoked) return;
+    this.closeLiveSubscription();
+    if (!this.canStreamLiveChanges()) return;
+    const delay = Math.min(
+      LIVE_RECONNECT_MAX_MS,
+      LIVE_RECONNECT_INITIAL_MS * Math.pow(2, this.liveReconnectAttempt)
+    );
+    this.liveReconnectAttempt++;
+    this.liveReconnectTimer = setTimeout(() => {
+      this.liveReconnectTimer = null;
+      this.syncLiveSubscription();
+    }, delay);
+  }
+
+  private isAppStateBlockingLiveReload(app: ArtifactAppStateSnapshot | null): boolean {
+    if (!app) return false;
+    if (app.pendingProposal !== null) return true;
+    if (app.submitting) return true;
+    if (app.activeRequest !== null && !isTerminalAppRequest(app.activeRequest.state)) {
+      return true;
+    }
+    if (app.reviewGestureBlocking) return true;
+    return false;
+  }
+
+  private isHtmlReviewDraftBlocking(): boolean {
+    const panel = this.shadowRoot?.querySelector(
+      'scion-html-review-panel'
+    ) as HTMLReviewPanelElement | null;
+    if (panel?.hasPendingWork) return true;
+    if (this.htmlPanelState.hasPendingWork) return true;
+    if (this.htmlPanelState.pendingItems.length > 0) return true;
+    return false;
+  }
+
+  private isLiveReloadDeferred(opts: { ignoreRefreshing?: boolean } = {}): boolean {
+    if (
+      (!opts.ignoreRefreshing && this.refreshing) ||
+      this.editing ||
+      this.reviewing ||
+      this.publishOpen
+    ) {
+      return true;
+    }
+    if (this.htmlReviewArmed || Boolean(this.htmlTextSelection)) {
+      return true;
+    }
+    if (this.isHtmlReviewDraftBlocking()) {
+      return true;
+    }
+    if (this.isAppStateBlockingLiveReload(this.appState)) {
+      return true;
+    }
+    if (this.isAppStateBlockingLiveReload(this.standaloneAppState)) {
+      return true;
+    }
+    return false;
+  }
+
+  private onLiveSeqObserved(seq: number): void {
+    const viewedSeq = this.data?.version?.seq ?? 0;
+    if (seq <= viewedSeq) return;
+    if (this.seq > 0) return;
+    if (!this.liveEnabled) return;
+    // Coalesce pending versions directly to the latest seq (never step sequentially).
+    this.pendingLiveReloadSeq = Math.max(this.pendingLiveReloadSeq, seq);
+    if (this.isLiveReloadDeferred()) {
+      this.cancelLiveSettleTimer();
+      return;
+    }
+    if (this.liveSettleTimer !== null) {
+      this.scheduleLiveSettleReload();
+      return;
+    }
+    void this.triggerAutoLiveReload();
+  }
+
+  private cancelLiveSettleTimer(): void {
+    if (this.liveSettleTimer !== null) {
+      clearTimeout(this.liveSettleTimer);
+      this.liveSettleTimer = null;
+    }
+  }
+
+  private scheduleLiveSettleReload(): void {
+    this.cancelLiveSettleTimer();
+    this.liveSettleTimer = setTimeout(() => {
+      this.liveSettleTimer = null;
+      const viewedSeq = this.data?.version?.seq ?? 0;
+      if (
+        !this.isConnected ||
+        !this.liveEnabled ||
+        this.seq > 0 ||
+        this.pendingLiveReloadSeq <= viewedSeq ||
+        this.isLiveReloadDeferred() ||
+        (typeof document !== 'undefined' && document.visibilityState !== 'visible')
+      ) {
+        return;
+      }
+      void this.triggerAutoLiveReload();
+    }, LIVE_SETTLE_DELAY_MS);
+  }
+
+  private syncDeferredLiveReloadTimer(): void {
+    const viewedSeq = this.data?.version?.seq ?? 0;
+    if (!this.liveEnabled || this.seq > 0 || this.pendingLiveReloadSeq <= viewedSeq) {
+      if (this.pendingLiveReloadSeq > 0 && this.pendingLiveReloadSeq <= viewedSeq) {
+        this.pendingLiveReloadSeq = 0;
+      }
+      this.cancelLiveSettleTimer();
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      this.cancelLiveSettleTimer();
+      return;
+    }
+    if (this.isLiveReloadDeferred()) {
+      this.cancelLiveSettleTimer();
+      return;
+    }
+    if (this.liveSettleTimer === null) {
+      this.scheduleLiveSettleReload();
+    }
+  }
+
+  private async triggerAutoLiveReload(): Promise<void> {
+    if (this.isLiveReloadDeferred()) return;
+    this.cancelLiveSettleTimer();
+    this.refreshing = true;
+    this.versionsCheckedAt = Date.now();
+    try {
+      await this.refreshInPlace({ auto: true });
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  private onToggleLive = (): void => {
+    if (!this.canShowLiveToggle) return;
+    this.liveEnabled = !this.liveEnabled;
+    writeLiveRefreshPref(this.artifactId, this.liveEnabled);
+    if (this.liveEnabled) {
+      const viewedSeq = this.data?.version?.seq ?? 0;
+      if (this.latestSeq > viewedSeq) {
+        this.onLiveSeqObserved(this.latestSeq);
+      }
+    } else {
+      this.pendingLiveReloadSeq = 0;
+      this.cancelLiveSettleTimer();
+    }
+  };
+
+  private onLiveReloadClick = (): void => {
+    if (this.seq > 0) {
+      const available = this.liveAvailableSeq;
+      if (available > 0) this.goToVersion(available);
+      return;
+    }
+    this.refresh();
+  };
+
+  private onStandaloneAppStateChange = (
+    e: CustomEvent<{ state: ArtifactAppStateSnapshot | null }>
+  ): void => {
+    this.standaloneAppState = e.detail?.state ?? null;
+  };
+
+  private renderLiveControls(): TemplateResult | typeof nothing {
+    if (!artifactsLiveRefreshEnabled()) return nothing;
+    if (!this.data || this.data.artifact.scopeKind === 'attachment') return nothing;
+    const availableSeq = this.liveAvailableSeq;
+    const viewedSeq = this.data.version?.seq ?? 0;
+    const isQueued = this.liveEnabled && this.seq === 0 && this.pendingLiveReloadSeq > viewedSeq;
+    if (!this.canShowLiveToggle && availableSeq <= 0) return nothing;
+    return html`
+      ${this.canShowLiveToggle
+        ? html`<button
+            type="button"
+            class="live-toggle"
+            aria-pressed=${this.liveEnabled ? 'true' : 'false'}
+            data-testid="artifact-live-toggle"
+            @click=${this.onToggleLive}
+          >
+            <span class="live-dot" aria-hidden="true"></span>
+            Live
+          </button>`
+        : nothing}
+      ${availableSeq > 0
+        ? html`<button
+            type="button"
+            class="live-available-btn"
+            data-testid="artifact-live-available"
+            ?disabled=${this.seq === 0 && this.refreshing}
+            @click=${this.onLiveReloadClick}
+          >
+            ${isQueued ? `v${availableSeq} queued` : `v${availableSeq} available`}
+          </button>`
+        : nothing}
+    `;
+  }
 
   /** Loads the caller's private review draft for this artifact (Phase 3). */
   private async loadSavedDraft(gen: number): Promise<void> {
@@ -2570,7 +3035,41 @@ export class ScionPageArtifactDetail extends LitElement {
       this.view = view;
       this.viewExpired = false;
       this.viewError = null;
-      if (this.entry && this.wantsStandaloneFullscreen()) {
+      if (this.standaloneView?.kind === 'html' && this.data && this.entry) {
+        const owner = this.label(this.data.artifact.ownerKind, this.data.artifact.ownerRef);
+        const v = this.data.version;
+        const transition =
+          v && this.pendingAppVersionTransition?.nextSeq === v.seq
+            ? this.pendingAppVersionTransition
+            : null;
+        const app =
+          v && this.isAppBundleCandidate(v)
+            ? {
+                artifactId: this.data.artifact.id,
+                seq: v.seq,
+                isCurrentVersion: v.seq === this.data.artifact.currentSeq,
+                viewerId: this.pageData?.user?.id ?? '',
+                allowedFiles: v.files
+                  .filter((x) => !isRemoteFile(x) && x.mediaType.toLowerCase() === 'text/html')
+                  .map((x) => x.path),
+                themeChoice: this.htmlReviewTheme,
+                ...(transition
+                  ? {
+                      previousSeq: transition.prevSeq,
+                      autoConfirmResetReason: transition.resetReason,
+                    }
+                  : {}),
+              }
+            : undefined;
+        this.standaloneView = {
+          kind: 'html',
+          title: this.data.artifact.title,
+          path: this.entry.path,
+          url: view.url,
+          owner,
+          ...(app ? { app } : {}),
+        };
+      } else if (this.entry && this.wantsStandaloneFullscreen()) {
         this.openStandaloneHtml(this.entry);
       }
       // The view URL stops working when it expires: say so then, and mint a
@@ -2607,6 +3106,10 @@ export class ScionPageArtifactDetail extends LitElement {
     document.removeEventListener('fullscreenchange', this.onFullscreenChange);
     this.htmlFullscreen = false;
     window.removeEventListener(ACCOUNT_TEARDOWN_EVENT, this.onAccountTeardown);
+    window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
+    this.closeLiveSubscription();
+    this.cancelLiveSettleTimer();
+    this.standaloneAppState = null;
     this.removeLeaveGuard?.();
     this.removeLeaveGuard = null;
     this.loadGen++;
@@ -2643,6 +3146,22 @@ export class ScionPageArtifactDetail extends LitElement {
     // PropertyValues<this>. A new artifactId moves a running heartbeat.
     const c = changed as PropertyValues;
     if (c.has('reviewing') || c.has('artifactId')) this.syncHeartbeat();
+    if (
+      c.has('refreshing') ||
+      c.has('editing') ||
+      c.has('reviewing') ||
+      c.has('publishOpen') ||
+      c.has('htmlReviewArmed') ||
+      c.has('htmlTextSelection') ||
+      c.has('htmlPanelState') ||
+      c.has('appState') ||
+      c.has('standaloneAppState') ||
+      c.has('liveEnabled') ||
+      c.has('pendingLiveReloadSeq') ||
+      c.has('data')
+    ) {
+      this.syncDeferredLiveReloadTimer();
+    }
   }
 
   /**
@@ -4578,6 +5097,16 @@ export class ScionPageArtifactDetail extends LitElement {
       ></scion-chat-file-preview>
       <scion-artifact-standalone-view
         .target=${this.standaloneView}
+        .liveRefreshEnabled=${this.canShowLiveToggle}
+        .liveRefreshActive=${this.liveEnabled}
+        .availableSeq=${this.liveAvailableSeq}
+        .deferredReload=${this.liveEnabled &&
+        this.seq === 0 &&
+        this.pendingLiveReloadSeq > (this.data?.version?.seq ?? 0)}
+        .refreshing=${this.refreshing}
+        @live-toggle=${this.onToggleLive}
+        @live-reload=${this.onLiveReloadClick}
+        @standalone-app-state-change=${this.onStandaloneAppStateChange}
         @artifact-open-preview=${(e: CustomEvent<ArtifactPreviewOpenDetail>): void => {
           this.closeStandaloneView();
           this.onArtifactOpenPreview(e.detail);
@@ -4820,7 +5349,7 @@ export class ScionPageArtifactDetail extends LitElement {
                     Refresh
                   </sl-button>
                 </sl-tooltip>
-                ${v ? this.renderVersionMenu() : nothing}
+                ${this.renderLiveControls()} ${v ? this.renderVersionMenu() : nothing}
                 ${this.canEdit
                   ? html`<sl-button
                       size="small"
@@ -5041,6 +5570,7 @@ export class ScionPageArtifactDetail extends LitElement {
     this.standaloneFullscreenConsumed = true;
     this.standaloneOpenGen++;
     this.standaloneView = null;
+    this.standaloneAppState = null;
     if (window.location.search) {
       const params = new URLSearchParams(window.location.search);
       if (params.has('fullscreen')) {
@@ -5218,7 +5748,7 @@ export class ScionPageArtifactDetail extends LitElement {
       return `${base}?${params.toString()}`;
     }
     if (this.isAppBundleCandidate(v)) {
-      const base = artifactPagePath(this.data.artifact, v.seq, this.origin);
+      const base = artifactPagePath(this.data.artifact, this.seq > 0 ? v.seq : 0, this.origin);
       const params = new URLSearchParams();
       params.set('app', 'expanded');
       const activeFile = this.htmlCurrentFile || this.htmlTargetFile?.path || v.entryPath;
@@ -5905,7 +6435,7 @@ export class ScionPageArtifactDetail extends LitElement {
                     </span>
                   </div>
                   <div class="html-expanded-actions">
-                    ${this.renderAppModeControl(v)}
+                    ${this.renderLiveControls()} ${this.renderAppModeControl(v)}
                     ${!this.standaloneMode
                       ? html`<sl-button
                           size="small"
@@ -6646,6 +7176,11 @@ export class ScionPageArtifactDetail extends LitElement {
         }
       });
     }
+    const transition =
+      this.pendingAppVersionTransition?.nextSeq === v.seq ? this.pendingAppVersionTransition : null;
+    if (transition && !this.standaloneView) {
+      this.pendingAppVersionTransition = null;
+    }
     await this.appController.mount(iframe, {
       artifactId,
       seq: v.seq,
@@ -6657,6 +7192,12 @@ export class ScionPageArtifactDetail extends LitElement {
       themeChoice: this.htmlReviewTheme,
       reviewBridge: this.htmlReviewOpen ? this.htmlBridge : null,
       reviewEnabled: this.htmlReviewOpen,
+      ...(transition
+        ? {
+            previousSeq: transition.prevSeq,
+            autoConfirmResetReason: transition.resetReason,
+          }
+        : {}),
     });
   }
 

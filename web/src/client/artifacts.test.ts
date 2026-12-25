@@ -42,7 +42,9 @@ import {
   READABLE_PROJECTS_CAP,
   rendererFor,
   sha256Hex,
+  subscribeArtifactChanges,
   createdLinkUrl,
+  type ArtifactChangeEvent,
   shareLinkUrl,
   sortProjectChoices,
   type ArtifactGrant,
@@ -900,5 +902,93 @@ describe('where the caller may publish (ptone/scion#5477)', () => {
     expect(out.projects).toHaveLength(READABLE_PROJECTS_CAP);
     expect(out.truncated).toBe(true);
     expect(n).toBe(READABLE_PROJECTS_CAP / 200);
+  });
+});
+
+describe('subscribeArtifactChanges', () => {
+  it('connects with credentials, parses lifecycle events, clamps negative afterSeq, and stops on close', () => {
+    const listeners = new Map<string, Array<(e: Event) => void>>();
+    const closedUrls: string[] = [];
+    let lastUrl = '';
+    let lastInit: EventSourceInit | undefined;
+    let errorHandler: (() => void) | null = null;
+
+    class FakeEventSource {
+      url: string;
+      onerror: (() => void) | null = null;
+      constructor(url: string, init?: EventSourceInit) {
+        this.url = url;
+        lastUrl = url;
+        lastInit = init;
+      }
+      addEventListener(type: string, fn: (e: Event) => void): void {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      }
+      close(): void {
+        closedUrls.push(this.url);
+      }
+      triggerError(): void {
+        errorHandler = this.onerror;
+        this.onerror?.();
+      }
+    }
+
+    const instances: FakeEventSource[] = [];
+    vi.stubGlobal(
+      'EventSource',
+      class extends FakeEventSource {
+        constructor(url: string, init?: EventSourceInit) {
+          super(url, init);
+          instances.push(this);
+        }
+      }
+    );
+
+    const events: ArtifactChangeEvent[] = [];
+    const errors: number[] = [];
+    const sub = subscribeArtifactChanges(
+      'art/123',
+      -5,
+      (ev) => events.push(ev),
+      () => errors.push(1)
+    );
+    const instance = instances[0] ?? null;
+
+    expect(lastUrl).toBe('/api/v1/artifacts/art%2F123/changes?afterSeq=0');
+    expect(lastInit).toEqual({ withCredentials: true });
+
+    const emit = (type: string, data: string): void => {
+      for (const fn of listeners.get(type) ?? []) {
+        fn(new MessageEvent(type, { data }));
+      }
+    };
+
+    emit('init', JSON.stringify({ currentSeq: 3 }));
+    emit('version', JSON.stringify({ currentSeq: 4 }));
+    emit('version', '{not-json');
+    emit('reconnect', JSON.stringify({ reason: 'max_age' }));
+    emit('revoked', JSON.stringify({ reason: 'unauthorized' }));
+
+    expect(events).toEqual([
+      { type: 'init', currentSeq: 3, reason: undefined },
+      { type: 'version', currentSeq: 4, reason: undefined },
+      { type: 'reconnect', currentSeq: undefined, reason: 'max_age' },
+      { type: 'revoked', currentSeq: undefined, reason: 'unauthorized' },
+    ]);
+
+    instance!.triggerError();
+    expect(errorHandler).not.toBeNull();
+    expect(errors).toHaveLength(1);
+
+    sub.close();
+    expect(closedUrls).toEqual(['/api/v1/artifacts/art%2F123/changes?afterSeq=0']);
+
+    // Events and errors after close are ignored.
+    emit('version', JSON.stringify({ currentSeq: 5 }));
+    instance!.triggerError();
+    expect(events).toHaveLength(4);
+    expect(errors).toHaveLength(1);
   });
 });
