@@ -172,6 +172,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usermerge"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/userpresencelease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/userpresencestate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
@@ -503,6 +505,10 @@ type Client struct {
 	UserExecContainer *UserExecContainerClient
 	// UserMerge is the client for interacting with the UserMerge builders.
 	UserMerge *UserMergeClient
+	// UserPresenceLease is the client for interacting with the UserPresenceLease builders.
+	UserPresenceLease *UserPresenceLeaseClient
+	// UserPresenceState is the client for interacting with the UserPresenceState builders.
+	UserPresenceState *UserPresenceStateClient
 	// UserTerminalWorkspace is the client for interacting with the UserTerminalWorkspace builders.
 	UserTerminalWorkspace *UserTerminalWorkspaceClient
 	// VoiceContinuation is the client for interacting with the VoiceContinuation builders.
@@ -694,6 +700,8 @@ func (c *Client) init() {
 	c.UserDeletionAgent = NewUserDeletionAgentClient(c.config)
 	c.UserExecContainer = NewUserExecContainerClient(c.config)
 	c.UserMerge = NewUserMergeClient(c.config)
+	c.UserPresenceLease = NewUserPresenceLeaseClient(c.config)
+	c.UserPresenceState = NewUserPresenceStateClient(c.config)
 	c.UserTerminalWorkspace = NewUserTerminalWorkspaceClient(c.config)
 	c.VoiceContinuation = NewVoiceContinuationClient(c.config)
 	c.VoiceDevicePermission = NewVoiceDevicePermissionClient(c.config)
@@ -954,6 +962,8 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		UserDeletionAgent:             NewUserDeletionAgentClient(cfg),
 		UserExecContainer:             NewUserExecContainerClient(cfg),
 		UserMerge:                     NewUserMergeClient(cfg),
+		UserPresenceLease:             NewUserPresenceLeaseClient(cfg),
+		UserPresenceState:             NewUserPresenceStateClient(cfg),
 		UserTerminalWorkspace:         NewUserTerminalWorkspaceClient(cfg),
 		VoiceContinuation:             NewVoiceContinuationClient(cfg),
 		VoiceDevicePermission:         NewVoiceDevicePermissionClient(cfg),
@@ -1141,6 +1151,8 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		UserDeletionAgent:             NewUserDeletionAgentClient(cfg),
 		UserExecContainer:             NewUserExecContainerClient(cfg),
 		UserMerge:                     NewUserMergeClient(cfg),
+		UserPresenceLease:             NewUserPresenceLeaseClient(cfg),
+		UserPresenceState:             NewUserPresenceStateClient(cfg),
 		UserTerminalWorkspace:         NewUserTerminalWorkspaceClient(cfg),
 		VoiceContinuation:             NewVoiceContinuationClient(cfg),
 		VoiceDevicePermission:         NewVoiceDevicePermissionClient(cfg),
@@ -1225,11 +1237,11 @@ func (c *Client) Use(hooks ...Hook) {
 		c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily, c.UsageReservation,
 		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
 		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
-		c.UserMerge, c.UserTerminalWorkspace, c.VoiceContinuation,
-		c.VoiceDevicePermission, c.VoiceMemoryEntry, c.VoiceMemoryState,
-		c.VoicePlaybackAttempt, c.VoicePlaybackLease, c.VoiceProactivePreference,
-		c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate, c.VoiceSendIntent,
-		c.WebhookEndpoint,
+		c.UserMerge, c.UserPresenceLease, c.UserPresenceState, c.UserTerminalWorkspace,
+		c.VoiceContinuation, c.VoiceDevicePermission, c.VoiceMemoryEntry,
+		c.VoiceMemoryState, c.VoicePlaybackAttempt, c.VoicePlaybackLease,
+		c.VoiceProactivePreference, c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate,
+		c.VoiceSendIntent, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
 	}
@@ -1282,11 +1294,11 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily, c.UsageReservation,
 		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
 		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
-		c.UserMerge, c.UserTerminalWorkspace, c.VoiceContinuation,
-		c.VoiceDevicePermission, c.VoiceMemoryEntry, c.VoiceMemoryState,
-		c.VoicePlaybackAttempt, c.VoicePlaybackLease, c.VoiceProactivePreference,
-		c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate, c.VoiceSendIntent,
-		c.WebhookEndpoint,
+		c.UserMerge, c.UserPresenceLease, c.UserPresenceState, c.UserTerminalWorkspace,
+		c.VoiceContinuation, c.VoiceDevicePermission, c.VoiceMemoryEntry,
+		c.VoiceMemoryState, c.VoicePlaybackAttempt, c.VoicePlaybackLease,
+		c.VoiceProactivePreference, c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate,
+		c.VoiceSendIntent, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -1607,6 +1619,10 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.UserExecContainer.mutate(ctx, m)
 	case *UserMergeMutation:
 		return c.UserMerge.mutate(ctx, m)
+	case *UserPresenceLeaseMutation:
+		return c.UserPresenceLease.mutate(ctx, m)
+	case *UserPresenceStateMutation:
+		return c.UserPresenceState.mutate(ctx, m)
 	case *UserTerminalWorkspaceMutation:
 		return c.UserTerminalWorkspace.mutate(ctx, m)
 	case *VoiceContinuationMutation:
@@ -23408,6 +23424,272 @@ func (c *UserMergeClient) mutate(ctx context.Context, m *UserMergeMutation) (Val
 	}
 }
 
+// UserPresenceLeaseClient is a client for the UserPresenceLease schema.
+type UserPresenceLeaseClient struct {
+	config
+}
+
+// NewUserPresenceLeaseClient returns a client for the UserPresenceLease from the given config.
+func NewUserPresenceLeaseClient(c config) *UserPresenceLeaseClient {
+	return &UserPresenceLeaseClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `userpresencelease.Hooks(f(g(h())))`.
+func (c *UserPresenceLeaseClient) Use(hooks ...Hook) {
+	c.hooks.UserPresenceLease = append(c.hooks.UserPresenceLease, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `userpresencelease.Intercept(f(g(h())))`.
+func (c *UserPresenceLeaseClient) Intercept(interceptors ...Interceptor) {
+	c.inters.UserPresenceLease = append(c.inters.UserPresenceLease, interceptors...)
+}
+
+// Create returns a builder for creating a UserPresenceLease entity.
+func (c *UserPresenceLeaseClient) Create() *UserPresenceLeaseCreate {
+	mutation := newUserPresenceLeaseMutation(c.config, OpCreate)
+	return &UserPresenceLeaseCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of UserPresenceLease entities.
+func (c *UserPresenceLeaseClient) CreateBulk(builders ...*UserPresenceLeaseCreate) *UserPresenceLeaseCreateBulk {
+	return &UserPresenceLeaseCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *UserPresenceLeaseClient) MapCreateBulk(slice any, setFunc func(*UserPresenceLeaseCreate, int)) *UserPresenceLeaseCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &UserPresenceLeaseCreateBulk{err: fmt.Errorf("calling to UserPresenceLeaseClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*UserPresenceLeaseCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &UserPresenceLeaseCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for UserPresenceLease.
+func (c *UserPresenceLeaseClient) Update() *UserPresenceLeaseUpdate {
+	mutation := newUserPresenceLeaseMutation(c.config, OpUpdate)
+	return &UserPresenceLeaseUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *UserPresenceLeaseClient) UpdateOne(_m *UserPresenceLease) *UserPresenceLeaseUpdateOne {
+	mutation := newUserPresenceLeaseMutation(c.config, OpUpdateOne, withUserPresenceLease(_m))
+	return &UserPresenceLeaseUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *UserPresenceLeaseClient) UpdateOneID(id uuid.UUID) *UserPresenceLeaseUpdateOne {
+	mutation := newUserPresenceLeaseMutation(c.config, OpUpdateOne, withUserPresenceLeaseID(id))
+	return &UserPresenceLeaseUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for UserPresenceLease.
+func (c *UserPresenceLeaseClient) Delete() *UserPresenceLeaseDelete {
+	mutation := newUserPresenceLeaseMutation(c.config, OpDelete)
+	return &UserPresenceLeaseDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *UserPresenceLeaseClient) DeleteOne(_m *UserPresenceLease) *UserPresenceLeaseDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *UserPresenceLeaseClient) DeleteOneID(id uuid.UUID) *UserPresenceLeaseDeleteOne {
+	builder := c.Delete().Where(userpresencelease.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &UserPresenceLeaseDeleteOne{builder}
+}
+
+// Query returns a query builder for UserPresenceLease.
+func (c *UserPresenceLeaseClient) Query() *UserPresenceLeaseQuery {
+	return &UserPresenceLeaseQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeUserPresenceLease},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a UserPresenceLease entity by its id.
+func (c *UserPresenceLeaseClient) Get(ctx context.Context, id uuid.UUID) (*UserPresenceLease, error) {
+	return c.Query().Where(userpresencelease.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *UserPresenceLeaseClient) GetX(ctx context.Context, id uuid.UUID) *UserPresenceLease {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *UserPresenceLeaseClient) Hooks() []Hook {
+	return c.hooks.UserPresenceLease
+}
+
+// Interceptors returns the client interceptors.
+func (c *UserPresenceLeaseClient) Interceptors() []Interceptor {
+	return c.inters.UserPresenceLease
+}
+
+func (c *UserPresenceLeaseClient) mutate(ctx context.Context, m *UserPresenceLeaseMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&UserPresenceLeaseCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&UserPresenceLeaseUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&UserPresenceLeaseUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&UserPresenceLeaseDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown UserPresenceLease mutation op: %q", m.Op())
+	}
+}
+
+// UserPresenceStateClient is a client for the UserPresenceState schema.
+type UserPresenceStateClient struct {
+	config
+}
+
+// NewUserPresenceStateClient returns a client for the UserPresenceState from the given config.
+func NewUserPresenceStateClient(c config) *UserPresenceStateClient {
+	return &UserPresenceStateClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `userpresencestate.Hooks(f(g(h())))`.
+func (c *UserPresenceStateClient) Use(hooks ...Hook) {
+	c.hooks.UserPresenceState = append(c.hooks.UserPresenceState, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `userpresencestate.Intercept(f(g(h())))`.
+func (c *UserPresenceStateClient) Intercept(interceptors ...Interceptor) {
+	c.inters.UserPresenceState = append(c.inters.UserPresenceState, interceptors...)
+}
+
+// Create returns a builder for creating a UserPresenceState entity.
+func (c *UserPresenceStateClient) Create() *UserPresenceStateCreate {
+	mutation := newUserPresenceStateMutation(c.config, OpCreate)
+	return &UserPresenceStateCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of UserPresenceState entities.
+func (c *UserPresenceStateClient) CreateBulk(builders ...*UserPresenceStateCreate) *UserPresenceStateCreateBulk {
+	return &UserPresenceStateCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *UserPresenceStateClient) MapCreateBulk(slice any, setFunc func(*UserPresenceStateCreate, int)) *UserPresenceStateCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &UserPresenceStateCreateBulk{err: fmt.Errorf("calling to UserPresenceStateClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*UserPresenceStateCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &UserPresenceStateCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for UserPresenceState.
+func (c *UserPresenceStateClient) Update() *UserPresenceStateUpdate {
+	mutation := newUserPresenceStateMutation(c.config, OpUpdate)
+	return &UserPresenceStateUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *UserPresenceStateClient) UpdateOne(_m *UserPresenceState) *UserPresenceStateUpdateOne {
+	mutation := newUserPresenceStateMutation(c.config, OpUpdateOne, withUserPresenceState(_m))
+	return &UserPresenceStateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *UserPresenceStateClient) UpdateOneID(id uuid.UUID) *UserPresenceStateUpdateOne {
+	mutation := newUserPresenceStateMutation(c.config, OpUpdateOne, withUserPresenceStateID(id))
+	return &UserPresenceStateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for UserPresenceState.
+func (c *UserPresenceStateClient) Delete() *UserPresenceStateDelete {
+	mutation := newUserPresenceStateMutation(c.config, OpDelete)
+	return &UserPresenceStateDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *UserPresenceStateClient) DeleteOne(_m *UserPresenceState) *UserPresenceStateDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *UserPresenceStateClient) DeleteOneID(id uuid.UUID) *UserPresenceStateDeleteOne {
+	builder := c.Delete().Where(userpresencestate.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &UserPresenceStateDeleteOne{builder}
+}
+
+// Query returns a query builder for UserPresenceState.
+func (c *UserPresenceStateClient) Query() *UserPresenceStateQuery {
+	return &UserPresenceStateQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeUserPresenceState},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a UserPresenceState entity by its id.
+func (c *UserPresenceStateClient) Get(ctx context.Context, id uuid.UUID) (*UserPresenceState, error) {
+	return c.Query().Where(userpresencestate.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *UserPresenceStateClient) GetX(ctx context.Context, id uuid.UUID) *UserPresenceState {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *UserPresenceStateClient) Hooks() []Hook {
+	return c.hooks.UserPresenceState
+}
+
+// Interceptors returns the client interceptors.
+func (c *UserPresenceStateClient) Interceptors() []Interceptor {
+	return c.inters.UserPresenceState
+}
+
+func (c *UserPresenceStateClient) mutate(ctx context.Context, m *UserPresenceStateMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&UserPresenceStateCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&UserPresenceStateUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&UserPresenceStateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&UserPresenceStateDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown UserPresenceState mutation op: %q", m.Op())
+	}
+}
+
 // UserTerminalWorkspaceClient is a client for the UserTerminalWorkspace schema.
 type UserTerminalWorkspaceClient struct {
 	config
@@ -25109,10 +25391,11 @@ type (
 		UsageGroupMemberRollupDaily, UsageGroupRollupDaily, UsageReservation,
 		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
 		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer, UserMerge,
-		UserTerminalWorkspace, VoiceContinuation, VoiceDevicePermission,
-		VoiceMemoryEntry, VoiceMemoryState, VoicePlaybackAttempt, VoicePlaybackLease,
-		VoiceProactivePreference, VoiceProactiveRateEvent, VoiceProactiveUpdate,
-		VoiceSendIntent, WebhookEndpoint []ent.Hook
+		UserPresenceLease, UserPresenceState, UserTerminalWorkspace, VoiceContinuation,
+		VoiceDevicePermission, VoiceMemoryEntry, VoiceMemoryState,
+		VoicePlaybackAttempt, VoicePlaybackLease, VoiceProactivePreference,
+		VoiceProactiveRateEvent, VoiceProactiveUpdate, VoiceSendIntent,
+		WebhookEndpoint []ent.Hook
 	}
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentAvatar,
@@ -25153,9 +25436,10 @@ type (
 		UsageGroupMemberRollupDaily, UsageGroupRollupDaily, UsageReservation,
 		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
 		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer, UserMerge,
-		UserTerminalWorkspace, VoiceContinuation, VoiceDevicePermission,
-		VoiceMemoryEntry, VoiceMemoryState, VoicePlaybackAttempt, VoicePlaybackLease,
-		VoiceProactivePreference, VoiceProactiveRateEvent, VoiceProactiveUpdate,
-		VoiceSendIntent, WebhookEndpoint []ent.Interceptor
+		UserPresenceLease, UserPresenceState, UserTerminalWorkspace, VoiceContinuation,
+		VoiceDevicePermission, VoiceMemoryEntry, VoiceMemoryState,
+		VoicePlaybackAttempt, VoicePlaybackLease, VoiceProactivePreference,
+		VoiceProactiveRateEvent, VoiceProactiveUpdate, VoiceSendIntent,
+		WebhookEndpoint []ent.Interceptor
 	}
 )

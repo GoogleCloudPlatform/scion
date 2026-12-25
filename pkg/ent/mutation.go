@@ -171,6 +171,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usermerge"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/userpresencelease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/userpresencestate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
@@ -353,6 +355,8 @@ const (
 	TypeUserDeletionAgent             = "UserDeletionAgent"
 	TypeUserExecContainer             = "UserExecContainer"
 	TypeUserMerge                     = "UserMerge"
+	TypeUserPresenceLease             = "UserPresenceLease"
+	TypeUserPresenceState             = "UserPresenceState"
 	TypeUserTerminalWorkspace         = "UserTerminalWorkspace"
 	TypeVoiceContinuation             = "VoiceContinuation"
 	TypeVoiceDevicePermission         = "VoiceDevicePermission"
@@ -199583,6 +199587,1304 @@ func (m *UserMergeMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *UserMergeMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown UserMerge edge %s", name)
+}
+
+// UserPresenceLeaseMutation represents an operation that mutates the UserPresenceLease nodes in the graph.
+type UserPresenceLeaseMutation struct {
+	config
+	op                    Op
+	typ                   string
+	id                    *uuid.UUID
+	user_id               *uuid.UUID
+	client_id             *string
+	state                 *userpresencelease.State
+	session_generation    *int64
+	addsession_generation *int64
+	updated_at            *time.Time
+	expires_at            *time.Time
+	clearedFields         map[string]struct{}
+	done                  bool
+	oldValue              func(context.Context) (*UserPresenceLease, error)
+	predicates            []predicate.UserPresenceLease
+}
+
+var _ ent.Mutation = (*UserPresenceLeaseMutation)(nil)
+
+// userpresenceleaseOption allows management of the mutation configuration using functional options.
+type userpresenceleaseOption func(*UserPresenceLeaseMutation)
+
+// newUserPresenceLeaseMutation creates new mutation for the UserPresenceLease entity.
+func newUserPresenceLeaseMutation(c config, op Op, opts ...userpresenceleaseOption) *UserPresenceLeaseMutation {
+	m := &UserPresenceLeaseMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeUserPresenceLease,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withUserPresenceLeaseID sets the ID field of the mutation.
+func withUserPresenceLeaseID(id uuid.UUID) userpresenceleaseOption {
+	return func(m *UserPresenceLeaseMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *UserPresenceLease
+		)
+		m.oldValue = func(ctx context.Context) (*UserPresenceLease, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().UserPresenceLease.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withUserPresenceLease sets the old UserPresenceLease of the mutation.
+func withUserPresenceLease(node *UserPresenceLease) userpresenceleaseOption {
+	return func(m *UserPresenceLeaseMutation) {
+		m.oldValue = func(context.Context) (*UserPresenceLease, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m UserPresenceLeaseMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m UserPresenceLeaseMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of UserPresenceLease entities.
+func (m *UserPresenceLeaseMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *UserPresenceLeaseMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *UserPresenceLeaseMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().UserPresenceLease.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetUserID sets the "user_id" field.
+func (m *UserPresenceLeaseMutation) SetUserID(u uuid.UUID) {
+	m.user_id = &u
+}
+
+// UserID returns the value of the "user_id" field in the mutation.
+func (m *UserPresenceLeaseMutation) UserID() (r uuid.UUID, exists bool) {
+	v := m.user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUserID returns the old "user_id" field's value of the UserPresenceLease entity.
+// If the UserPresenceLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceLeaseMutation) OldUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUserID: %w", err)
+	}
+	return oldValue.UserID, nil
+}
+
+// ResetUserID resets all changes to the "user_id" field.
+func (m *UserPresenceLeaseMutation) ResetUserID() {
+	m.user_id = nil
+}
+
+// SetClientID sets the "client_id" field.
+func (m *UserPresenceLeaseMutation) SetClientID(s string) {
+	m.client_id = &s
+}
+
+// ClientID returns the value of the "client_id" field in the mutation.
+func (m *UserPresenceLeaseMutation) ClientID() (r string, exists bool) {
+	v := m.client_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientID returns the old "client_id" field's value of the UserPresenceLease entity.
+// If the UserPresenceLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceLeaseMutation) OldClientID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientID: %w", err)
+	}
+	return oldValue.ClientID, nil
+}
+
+// ResetClientID resets all changes to the "client_id" field.
+func (m *UserPresenceLeaseMutation) ResetClientID() {
+	m.client_id = nil
+}
+
+// SetState sets the "state" field.
+func (m *UserPresenceLeaseMutation) SetState(u userpresencelease.State) {
+	m.state = &u
+}
+
+// State returns the value of the "state" field in the mutation.
+func (m *UserPresenceLeaseMutation) State() (r userpresencelease.State, exists bool) {
+	v := m.state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldState returns the old "state" field's value of the UserPresenceLease entity.
+// If the UserPresenceLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceLeaseMutation) OldState(ctx context.Context) (v userpresencelease.State, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldState: %w", err)
+	}
+	return oldValue.State, nil
+}
+
+// ResetState resets all changes to the "state" field.
+func (m *UserPresenceLeaseMutation) ResetState() {
+	m.state = nil
+}
+
+// SetSessionGeneration sets the "session_generation" field.
+func (m *UserPresenceLeaseMutation) SetSessionGeneration(i int64) {
+	m.session_generation = &i
+	m.addsession_generation = nil
+}
+
+// SessionGeneration returns the value of the "session_generation" field in the mutation.
+func (m *UserPresenceLeaseMutation) SessionGeneration() (r int64, exists bool) {
+	v := m.session_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSessionGeneration returns the old "session_generation" field's value of the UserPresenceLease entity.
+// If the UserPresenceLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceLeaseMutation) OldSessionGeneration(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSessionGeneration is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSessionGeneration requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSessionGeneration: %w", err)
+	}
+	return oldValue.SessionGeneration, nil
+}
+
+// AddSessionGeneration adds i to the "session_generation" field.
+func (m *UserPresenceLeaseMutation) AddSessionGeneration(i int64) {
+	if m.addsession_generation != nil {
+		*m.addsession_generation += i
+	} else {
+		m.addsession_generation = &i
+	}
+}
+
+// AddedSessionGeneration returns the value that was added to the "session_generation" field in this mutation.
+func (m *UserPresenceLeaseMutation) AddedSessionGeneration() (r int64, exists bool) {
+	v := m.addsession_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSessionGeneration resets all changes to the "session_generation" field.
+func (m *UserPresenceLeaseMutation) ResetSessionGeneration() {
+	m.session_generation = nil
+	m.addsession_generation = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *UserPresenceLeaseMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *UserPresenceLeaseMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the UserPresenceLease entity.
+// If the UserPresenceLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceLeaseMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *UserPresenceLeaseMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *UserPresenceLeaseMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *UserPresenceLeaseMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the UserPresenceLease entity.
+// If the UserPresenceLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceLeaseMutation) OldExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *UserPresenceLeaseMutation) ResetExpiresAt() {
+	m.expires_at = nil
+}
+
+// Where appends a list predicates to the UserPresenceLeaseMutation builder.
+func (m *UserPresenceLeaseMutation) Where(ps ...predicate.UserPresenceLease) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the UserPresenceLeaseMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *UserPresenceLeaseMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.UserPresenceLease, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *UserPresenceLeaseMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *UserPresenceLeaseMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (UserPresenceLease).
+func (m *UserPresenceLeaseMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *UserPresenceLeaseMutation) Fields() []string {
+	fields := make([]string, 0, 6)
+	if m.user_id != nil {
+		fields = append(fields, userpresencelease.FieldUserID)
+	}
+	if m.client_id != nil {
+		fields = append(fields, userpresencelease.FieldClientID)
+	}
+	if m.state != nil {
+		fields = append(fields, userpresencelease.FieldState)
+	}
+	if m.session_generation != nil {
+		fields = append(fields, userpresencelease.FieldSessionGeneration)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, userpresencelease.FieldUpdatedAt)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, userpresencelease.FieldExpiresAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *UserPresenceLeaseMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case userpresencelease.FieldUserID:
+		return m.UserID()
+	case userpresencelease.FieldClientID:
+		return m.ClientID()
+	case userpresencelease.FieldState:
+		return m.State()
+	case userpresencelease.FieldSessionGeneration:
+		return m.SessionGeneration()
+	case userpresencelease.FieldUpdatedAt:
+		return m.UpdatedAt()
+	case userpresencelease.FieldExpiresAt:
+		return m.ExpiresAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *UserPresenceLeaseMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case userpresencelease.FieldUserID:
+		return m.OldUserID(ctx)
+	case userpresencelease.FieldClientID:
+		return m.OldClientID(ctx)
+	case userpresencelease.FieldState:
+		return m.OldState(ctx)
+	case userpresencelease.FieldSessionGeneration:
+		return m.OldSessionGeneration(ctx)
+	case userpresencelease.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	case userpresencelease.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown UserPresenceLease field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *UserPresenceLeaseMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case userpresencelease.FieldUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUserID(v)
+		return nil
+	case userpresencelease.FieldClientID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientID(v)
+		return nil
+	case userpresencelease.FieldState:
+		v, ok := value.(userpresencelease.State)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetState(v)
+		return nil
+	case userpresencelease.FieldSessionGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSessionGeneration(v)
+		return nil
+	case userpresencelease.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	case userpresencelease.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown UserPresenceLease field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *UserPresenceLeaseMutation) AddedFields() []string {
+	var fields []string
+	if m.addsession_generation != nil {
+		fields = append(fields, userpresencelease.FieldSessionGeneration)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *UserPresenceLeaseMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case userpresencelease.FieldSessionGeneration:
+		return m.AddedSessionGeneration()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *UserPresenceLeaseMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case userpresencelease.FieldSessionGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSessionGeneration(v)
+		return nil
+	}
+	return fmt.Errorf("unknown UserPresenceLease numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *UserPresenceLeaseMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *UserPresenceLeaseMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *UserPresenceLeaseMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown UserPresenceLease nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *UserPresenceLeaseMutation) ResetField(name string) error {
+	switch name {
+	case userpresencelease.FieldUserID:
+		m.ResetUserID()
+		return nil
+	case userpresencelease.FieldClientID:
+		m.ResetClientID()
+		return nil
+	case userpresencelease.FieldState:
+		m.ResetState()
+		return nil
+	case userpresencelease.FieldSessionGeneration:
+		m.ResetSessionGeneration()
+		return nil
+	case userpresencelease.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	case userpresencelease.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	}
+	return fmt.Errorf("unknown UserPresenceLease field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *UserPresenceLeaseMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *UserPresenceLeaseMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *UserPresenceLeaseMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *UserPresenceLeaseMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *UserPresenceLeaseMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *UserPresenceLeaseMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *UserPresenceLeaseMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown UserPresenceLease unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *UserPresenceLeaseMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown UserPresenceLease edge %s", name)
+}
+
+// UserPresenceStateMutation represents an operation that mutates the UserPresenceState nodes in the graph.
+type UserPresenceStateMutation struct {
+	config
+	op                 Op
+	typ                string
+	id                 *uuid.UUID
+	state              *userpresencestate.State
+	state_changed_at   *time.Time
+	debounced_online   *bool
+	pending_offline_at *time.Time
+	edge_seq           *int64
+	addedge_seq        *int64
+	updated_at         *time.Time
+	clearedFields      map[string]struct{}
+	done               bool
+	oldValue           func(context.Context) (*UserPresenceState, error)
+	predicates         []predicate.UserPresenceState
+}
+
+var _ ent.Mutation = (*UserPresenceStateMutation)(nil)
+
+// userpresencestateOption allows management of the mutation configuration using functional options.
+type userpresencestateOption func(*UserPresenceStateMutation)
+
+// newUserPresenceStateMutation creates new mutation for the UserPresenceState entity.
+func newUserPresenceStateMutation(c config, op Op, opts ...userpresencestateOption) *UserPresenceStateMutation {
+	m := &UserPresenceStateMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeUserPresenceState,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withUserPresenceStateID sets the ID field of the mutation.
+func withUserPresenceStateID(id uuid.UUID) userpresencestateOption {
+	return func(m *UserPresenceStateMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *UserPresenceState
+		)
+		m.oldValue = func(ctx context.Context) (*UserPresenceState, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().UserPresenceState.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withUserPresenceState sets the old UserPresenceState of the mutation.
+func withUserPresenceState(node *UserPresenceState) userpresencestateOption {
+	return func(m *UserPresenceStateMutation) {
+		m.oldValue = func(context.Context) (*UserPresenceState, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m UserPresenceStateMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m UserPresenceStateMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of UserPresenceState entities.
+func (m *UserPresenceStateMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *UserPresenceStateMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *UserPresenceStateMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().UserPresenceState.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetState sets the "state" field.
+func (m *UserPresenceStateMutation) SetState(u userpresencestate.State) {
+	m.state = &u
+}
+
+// State returns the value of the "state" field in the mutation.
+func (m *UserPresenceStateMutation) State() (r userpresencestate.State, exists bool) {
+	v := m.state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldState returns the old "state" field's value of the UserPresenceState entity.
+// If the UserPresenceState object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceStateMutation) OldState(ctx context.Context) (v userpresencestate.State, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldState: %w", err)
+	}
+	return oldValue.State, nil
+}
+
+// ResetState resets all changes to the "state" field.
+func (m *UserPresenceStateMutation) ResetState() {
+	m.state = nil
+}
+
+// SetStateChangedAt sets the "state_changed_at" field.
+func (m *UserPresenceStateMutation) SetStateChangedAt(t time.Time) {
+	m.state_changed_at = &t
+}
+
+// StateChangedAt returns the value of the "state_changed_at" field in the mutation.
+func (m *UserPresenceStateMutation) StateChangedAt() (r time.Time, exists bool) {
+	v := m.state_changed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStateChangedAt returns the old "state_changed_at" field's value of the UserPresenceState entity.
+// If the UserPresenceState object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceStateMutation) OldStateChangedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStateChangedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStateChangedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStateChangedAt: %w", err)
+	}
+	return oldValue.StateChangedAt, nil
+}
+
+// ResetStateChangedAt resets all changes to the "state_changed_at" field.
+func (m *UserPresenceStateMutation) ResetStateChangedAt() {
+	m.state_changed_at = nil
+}
+
+// SetDebouncedOnline sets the "debounced_online" field.
+func (m *UserPresenceStateMutation) SetDebouncedOnline(b bool) {
+	m.debounced_online = &b
+}
+
+// DebouncedOnline returns the value of the "debounced_online" field in the mutation.
+func (m *UserPresenceStateMutation) DebouncedOnline() (r bool, exists bool) {
+	v := m.debounced_online
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDebouncedOnline returns the old "debounced_online" field's value of the UserPresenceState entity.
+// If the UserPresenceState object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceStateMutation) OldDebouncedOnline(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDebouncedOnline is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDebouncedOnline requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDebouncedOnline: %w", err)
+	}
+	return oldValue.DebouncedOnline, nil
+}
+
+// ResetDebouncedOnline resets all changes to the "debounced_online" field.
+func (m *UserPresenceStateMutation) ResetDebouncedOnline() {
+	m.debounced_online = nil
+}
+
+// SetPendingOfflineAt sets the "pending_offline_at" field.
+func (m *UserPresenceStateMutation) SetPendingOfflineAt(t time.Time) {
+	m.pending_offline_at = &t
+}
+
+// PendingOfflineAt returns the value of the "pending_offline_at" field in the mutation.
+func (m *UserPresenceStateMutation) PendingOfflineAt() (r time.Time, exists bool) {
+	v := m.pending_offline_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPendingOfflineAt returns the old "pending_offline_at" field's value of the UserPresenceState entity.
+// If the UserPresenceState object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceStateMutation) OldPendingOfflineAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPendingOfflineAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPendingOfflineAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPendingOfflineAt: %w", err)
+	}
+	return oldValue.PendingOfflineAt, nil
+}
+
+// ClearPendingOfflineAt clears the value of the "pending_offline_at" field.
+func (m *UserPresenceStateMutation) ClearPendingOfflineAt() {
+	m.pending_offline_at = nil
+	m.clearedFields[userpresencestate.FieldPendingOfflineAt] = struct{}{}
+}
+
+// PendingOfflineAtCleared returns if the "pending_offline_at" field was cleared in this mutation.
+func (m *UserPresenceStateMutation) PendingOfflineAtCleared() bool {
+	_, ok := m.clearedFields[userpresencestate.FieldPendingOfflineAt]
+	return ok
+}
+
+// ResetPendingOfflineAt resets all changes to the "pending_offline_at" field.
+func (m *UserPresenceStateMutation) ResetPendingOfflineAt() {
+	m.pending_offline_at = nil
+	delete(m.clearedFields, userpresencestate.FieldPendingOfflineAt)
+}
+
+// SetEdgeSeq sets the "edge_seq" field.
+func (m *UserPresenceStateMutation) SetEdgeSeq(i int64) {
+	m.edge_seq = &i
+	m.addedge_seq = nil
+}
+
+// EdgeSeq returns the value of the "edge_seq" field in the mutation.
+func (m *UserPresenceStateMutation) EdgeSeq() (r int64, exists bool) {
+	v := m.edge_seq
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEdgeSeq returns the old "edge_seq" field's value of the UserPresenceState entity.
+// If the UserPresenceState object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceStateMutation) OldEdgeSeq(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEdgeSeq is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEdgeSeq requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEdgeSeq: %w", err)
+	}
+	return oldValue.EdgeSeq, nil
+}
+
+// AddEdgeSeq adds i to the "edge_seq" field.
+func (m *UserPresenceStateMutation) AddEdgeSeq(i int64) {
+	if m.addedge_seq != nil {
+		*m.addedge_seq += i
+	} else {
+		m.addedge_seq = &i
+	}
+}
+
+// AddedEdgeSeq returns the value that was added to the "edge_seq" field in this mutation.
+func (m *UserPresenceStateMutation) AddedEdgeSeq() (r int64, exists bool) {
+	v := m.addedge_seq
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetEdgeSeq resets all changes to the "edge_seq" field.
+func (m *UserPresenceStateMutation) ResetEdgeSeq() {
+	m.edge_seq = nil
+	m.addedge_seq = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *UserPresenceStateMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *UserPresenceStateMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the UserPresenceState entity.
+// If the UserPresenceState object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserPresenceStateMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *UserPresenceStateMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the UserPresenceStateMutation builder.
+func (m *UserPresenceStateMutation) Where(ps ...predicate.UserPresenceState) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the UserPresenceStateMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *UserPresenceStateMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.UserPresenceState, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *UserPresenceStateMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *UserPresenceStateMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (UserPresenceState).
+func (m *UserPresenceStateMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *UserPresenceStateMutation) Fields() []string {
+	fields := make([]string, 0, 6)
+	if m.state != nil {
+		fields = append(fields, userpresencestate.FieldState)
+	}
+	if m.state_changed_at != nil {
+		fields = append(fields, userpresencestate.FieldStateChangedAt)
+	}
+	if m.debounced_online != nil {
+		fields = append(fields, userpresencestate.FieldDebouncedOnline)
+	}
+	if m.pending_offline_at != nil {
+		fields = append(fields, userpresencestate.FieldPendingOfflineAt)
+	}
+	if m.edge_seq != nil {
+		fields = append(fields, userpresencestate.FieldEdgeSeq)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, userpresencestate.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *UserPresenceStateMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case userpresencestate.FieldState:
+		return m.State()
+	case userpresencestate.FieldStateChangedAt:
+		return m.StateChangedAt()
+	case userpresencestate.FieldDebouncedOnline:
+		return m.DebouncedOnline()
+	case userpresencestate.FieldPendingOfflineAt:
+		return m.PendingOfflineAt()
+	case userpresencestate.FieldEdgeSeq:
+		return m.EdgeSeq()
+	case userpresencestate.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *UserPresenceStateMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case userpresencestate.FieldState:
+		return m.OldState(ctx)
+	case userpresencestate.FieldStateChangedAt:
+		return m.OldStateChangedAt(ctx)
+	case userpresencestate.FieldDebouncedOnline:
+		return m.OldDebouncedOnline(ctx)
+	case userpresencestate.FieldPendingOfflineAt:
+		return m.OldPendingOfflineAt(ctx)
+	case userpresencestate.FieldEdgeSeq:
+		return m.OldEdgeSeq(ctx)
+	case userpresencestate.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown UserPresenceState field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *UserPresenceStateMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case userpresencestate.FieldState:
+		v, ok := value.(userpresencestate.State)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetState(v)
+		return nil
+	case userpresencestate.FieldStateChangedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStateChangedAt(v)
+		return nil
+	case userpresencestate.FieldDebouncedOnline:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDebouncedOnline(v)
+		return nil
+	case userpresencestate.FieldPendingOfflineAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPendingOfflineAt(v)
+		return nil
+	case userpresencestate.FieldEdgeSeq:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEdgeSeq(v)
+		return nil
+	case userpresencestate.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown UserPresenceState field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *UserPresenceStateMutation) AddedFields() []string {
+	var fields []string
+	if m.addedge_seq != nil {
+		fields = append(fields, userpresencestate.FieldEdgeSeq)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *UserPresenceStateMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case userpresencestate.FieldEdgeSeq:
+		return m.AddedEdgeSeq()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *UserPresenceStateMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case userpresencestate.FieldEdgeSeq:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddEdgeSeq(v)
+		return nil
+	}
+	return fmt.Errorf("unknown UserPresenceState numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *UserPresenceStateMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(userpresencestate.FieldPendingOfflineAt) {
+		fields = append(fields, userpresencestate.FieldPendingOfflineAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *UserPresenceStateMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *UserPresenceStateMutation) ClearField(name string) error {
+	switch name {
+	case userpresencestate.FieldPendingOfflineAt:
+		m.ClearPendingOfflineAt()
+		return nil
+	}
+	return fmt.Errorf("unknown UserPresenceState nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *UserPresenceStateMutation) ResetField(name string) error {
+	switch name {
+	case userpresencestate.FieldState:
+		m.ResetState()
+		return nil
+	case userpresencestate.FieldStateChangedAt:
+		m.ResetStateChangedAt()
+		return nil
+	case userpresencestate.FieldDebouncedOnline:
+		m.ResetDebouncedOnline()
+		return nil
+	case userpresencestate.FieldPendingOfflineAt:
+		m.ResetPendingOfflineAt()
+		return nil
+	case userpresencestate.FieldEdgeSeq:
+		m.ResetEdgeSeq()
+		return nil
+	case userpresencestate.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown UserPresenceState field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *UserPresenceStateMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *UserPresenceStateMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *UserPresenceStateMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *UserPresenceStateMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *UserPresenceStateMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *UserPresenceStateMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *UserPresenceStateMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown UserPresenceState unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *UserPresenceStateMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown UserPresenceState edge %s", name)
 }
 
 // UserTerminalWorkspaceMutation represents an operation that mutates the UserTerminalWorkspace nodes in the graph.
