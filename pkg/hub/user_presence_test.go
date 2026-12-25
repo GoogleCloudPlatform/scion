@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -142,7 +143,7 @@ func TestUserPresence_EndToEndAndSecurityInvariants(t *testing.T) {
 	userAIdent := NewAuthenticatedUser(userA.ID, userA.Email, userA.DisplayName, store.UserRoleMember, "")
 	userBIdent := NewAuthenticatedUser(userB.ID, userB.Email, userB.DisplayName, store.UserRoleMember, "")
 	userCIdent := NewAuthenticatedUser(userC.ID, userC.Email, userC.DisplayName, store.UserRoleMember, "")
-	sessionCred := CredentialContext{Kind: CredentialKindSession}
+	sessionCred := CredentialContext{Kind: CredentialKindInteractive}
 	sameOrigin := map[string]string{"Origin": "http://hub.test"}
 
 	// 1. Default OFF: routes fail closed with 404 experiment_disabled.
@@ -172,7 +173,7 @@ func TestUserPresence_EndToEndAndSecurityInvariants(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 
 	// 3. SessionOnly check (SEC-5, POL-3): scoped UAT rejected on write and human read.
-	uatCred := CredentialContext{Kind: CredentialKindScopedUAT}
+	uatCred := CredentialContext{Kind: CredentialKindUAT}
 	rec = doPresenceRequest(t, srv, userAIdent, uatCred, http.MethodPost, "/api/v1/presence",
 		map[string]string{"clientId": "browser-a1", "state": "active"}, sameOrigin)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
@@ -203,7 +204,11 @@ func TestUserPresence_EndToEndAndSecurityInvariants(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
 	// 5. Agent caller: rejected on write; allowed on home project (shared_projects only); denied on other project.
-	agentIdent := NewAgentTokenIdentity(uuid.NewString(), proj1.ID, []string{"project:read"}, nil)
+	agentIdent := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: uuid.NewString()},
+		ProjectID: proj1.ID,
+		Scopes:    []AgentTokenScope{ScopeProjectRead},
+	}}
 	agentCred := CredentialContext{Kind: CredentialKindAgentJWT}
 	rec = doPresenceRequest(t, srv, agentIdent, agentCred, http.MethodPost, "/api/v1/presence",
 		map[string]string{"clientId": "agent-c", "state": "active"}, sameOrigin)
