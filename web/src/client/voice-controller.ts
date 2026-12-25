@@ -5706,6 +5706,9 @@ export class VoiceController {
       ...(resolvedRendition !== undefined ? { rendition: resolvedRendition } : {}),
       ...(resolvedAttemptId !== undefined ? { attemptId: resolvedAttemptId } : {}),
       ...(outcomeKind !== undefined ? { outcomeKind } : {}),
+      ...((msg.turn_ref ?? prev?.turnRef) !== undefined
+        ? { turnRef: (msg.turn_ref ?? prev?.turnRef) as string }
+        : {}),
     };
     const next = [...this.captions];
     if (idx >= 0) {

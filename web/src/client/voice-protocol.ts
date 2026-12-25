@@ -765,6 +765,8 @@ export interface ToolResultMessage {
   project?: string;
   candidates?: RecipientCandidate[];
   reason?: string;
+  /** Opaque diagnostics reference of the producing turn (diag_v1 only). */
+  turn_ref?: string;
 }
 
 export interface ReplyCardMessage {
@@ -796,6 +798,10 @@ export interface ReplyCardMessage {
   revision?: number;
   /** Per-delegate revision at which this pending reply was created. */
   created_revision?: number;
+  /** Opaque diagnostics references (diag_v1 only); never grant access. */
+  reply_ref?: string;
+  linked_turn_ref?: string;
+  play_ref?: string;
 }
 
 export interface ReplyStateChangedMessage {
@@ -988,6 +994,8 @@ export interface CaptionUpdateMessage {
   attempt_id?: string;
   /** Present only when direct_answers is negotiated on non-dispatch assistant captions. */
   outcome_kind?: DirectOutcomeKind;
+  /** Opaque diagnostics reference of the turn this caption belongs to (diag_v1 only). */
+  turn_ref?: string;
 }
 
 export interface SessionErrorMessage {
@@ -1005,6 +1013,8 @@ export interface SessionErrorMessage {
   message_id?: string;
   /** Echoes CardActionMessage.attempt_id; emitted only when play_retry_v1 is negotiated. */
   attempt_id?: string;
+  /** Opaque diagnostics reference of the admitted turn (diag_v1 only). */
+  turn_ref?: string;
   /** Short-lived opaque support reference; emitted only when diag_v1 is negotiated. */
   support_ref?: string;
   /** External safe close_reason enum; emitted only when diag_v1 is negotiated. */

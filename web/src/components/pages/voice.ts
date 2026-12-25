@@ -81,6 +81,11 @@ import {
   type VoiceDiagnosticsAttempt,
   type VoiceDiagnosticsSnapshot,
 } from '../../client/voice-diagnostics.js';
+import {
+  interactionRefSuffix,
+  replyInteractionRef,
+  validInteractionRef,
+} from '../../client/voice-interaction-ref.js';
 import type {
   AnswerSourceEntry,
   AnswerSourceMessage,
@@ -313,6 +318,10 @@ export class ScionPageVoice extends LitElement {
   /** Text of the dedicated polite live region for diagnostics copy feedback. */
   @state()
   private diagLiveText = '';
+
+  /** Complete reference whose Copy interaction ID button just succeeded (brief feedback). */
+  @state()
+  private copiedInteractionRef: string | null = null;
 
   /** Brief visual confirmation state on the Copy diagnostics button. */
   @state()
@@ -1233,6 +1242,19 @@ export class ScionPageVoice extends LitElement {
     }
 
     .feed-group,
+    .interaction-diag {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .interaction-diag code {
+      font-family: var(--scion-font-mono, monospace);
+    }
+
     .feed-standalone {
       padding: 0.875rem;
       border-radius: var(--scion-radius);
@@ -4060,8 +4082,55 @@ export class ScionPageVoice extends LitElement {
           ${this.renderDiscussButton(card.message_id)}
           ${safeLink ? html`<a class="card-link" href=${safeLink}>Open thread</a>` : nothing}
         </div>
+        ${this.renderInteractionDiag(replyInteractionRef(card))}
       </div>
     `;
+  }
+
+  /**
+   * Diagnostics row for one Live activity item: short suffix plus a plain button
+   * that copies the item's own complete reference. Renders nothing when the Hub
+   * sent no (valid) reference, e.g. a legacy session without diag_v1.
+   */
+  private renderInteractionDiag(rawRef: string | undefined): TemplateResult | typeof nothing {
+    const ref = validInteractionRef(rawRef);
+    if (!ref) return nothing;
+    const copied = this.copiedInteractionRef === ref;
+    return html`
+      <div class="interaction-diag" data-interaction-diag>
+        <span>Diagnostics</span>
+        <code data-interaction-suffix title="Interaction ID ending"
+          >…${interactionRefSuffix(ref)}</code
+        >
+        <button
+          type="button"
+          class="secondary-button"
+          data-copy-interaction-id=${ref}
+          @click=${(): void => {
+            void this.handleCopyInteractionId(ref);
+          }}
+        >
+          ${copied ? 'Copied' : 'Copy interaction ID'}
+        </button>
+      </div>
+    `;
+  }
+
+  private async handleCopyInteractionId(ref: string): Promise<void> {
+    const clipboard =
+      typeof navigator !== 'undefined' && navigator.clipboard ? navigator.clipboard : null;
+    try {
+      if (!clipboard || typeof clipboard.writeText !== 'function') throw new Error('no clipboard');
+      await clipboard.writeText(ref);
+    } catch {
+      this.diagLiveText = 'Clipboard unavailable. Interaction ID was not copied.';
+      return;
+    }
+    this.copiedInteractionRef = ref;
+    this.diagLiveText = 'Interaction ID copied.';
+    setTimeout(() => {
+      if (this.copiedInteractionRef === ref) this.copiedInteractionRef = null;
+    }, 2000);
   }
 
   private renderDiscussButton(messageId: string): TemplateResult | typeof nothing {
@@ -4287,7 +4356,7 @@ export class ScionPageVoice extends LitElement {
                   : item.reason || `Dispatch ${item.outcome}`}
           </p>
         </div>
-
+        ${this.renderInteractionDiag(item.interactionRef)}
         ${item.warning
           ? html`
               <div
@@ -4557,7 +4626,7 @@ export class ScionPageVoice extends LitElement {
         ${item.memoryUsed && item.memoryUsed.length > 0
           ? this.renderMemoryUsedBlock(item.memoryUsed)
           : nothing}
-        ${this.renderAnswerBlock(item)}
+        ${this.renderAnswerBlock(item)} ${this.renderInteractionDiag(item.interactionRef)}
       </li>
     `;
   }
