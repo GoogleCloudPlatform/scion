@@ -425,6 +425,161 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
     }
   });
 
+  test('[COMPONENT] Delayed-render ack recovery: incremental RFB updates while beforeCanvasPaintHook is held do not starve post-paint ack', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB } = await openParticipantContexts(browser);
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Delayed Render Ack Recovery');
+      await pageA.goto(`/projects/${state.eligibleProjectId}/desktops/${desktop.id}`, {
+        waitUntil: 'domcontentloaded',
+      });
+      await expect.poll(() => readViewerConnectionId(pageA)).not.toBe('');
+      await expect
+        .poll(async () =>
+          Number(
+            (await pageA.getByTestId('desktop-canvas').getAttribute('data-last-painted-seq')) ?? '0'
+          )
+        )
+        .toBeGreaterThanOrEqual(1);
+
+      const baselineSeq = Number(
+        (await pageA.getByTestId('desktop-canvas').getAttribute('data-last-painted-seq')) ?? '0'
+      );
+
+      // Install a before-canvas-paint barrier that holds the post-Take correlated refresh.
+      await pageA.evaluate(() => {
+        const w = window as unknown as Record<string, unknown>;
+        w.__renderGateArrived = false;
+        w.__releaseRenderGate = null;
+        const outer = document.querySelector('scion-page-project-desktops');
+        const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
+          | (HTMLElement & {
+              setBeforeCanvasPaintHook?: (fn: (() => Promise<void>) | null) => void;
+            })
+          | null;
+        viewer?.setBeforeCanvasPaintHook?.(() => {
+          w.__renderGateArrived = true;
+          return new Promise<void>((resolve) => {
+            w.__releaseRenderGate = resolve;
+          });
+        });
+      });
+
+      let held = true;
+      let newGenAcksWhileHeld = 0;
+      let matchingPostReleaseAck = false;
+      await pageA.route('**/control/ack-observation', async (route) => {
+        const req = route.request();
+        if (req.method() === 'POST') {
+          const body = req.postDataJSON() as { observation_seq?: number };
+          const reqSeq = body.observation_seq ?? 0;
+          if (reqSeq > baselineSeq) {
+            if (held) {
+              newGenAcksWhileHeld += 1;
+            } else {
+              const paintedSeq = await pageA.evaluate(() => {
+                const outer = document.querySelector('scion-page-project-desktops');
+                const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer');
+                const canvas = viewer?.shadowRoot?.querySelector(
+                  'canvas[data-testid="desktop-canvas"]'
+                ) as HTMLCanvasElement | null;
+                return Number(canvas?.getAttribute('data-last-painted-seq') ?? '0');
+              });
+              if (paintedSeq === reqSeq) {
+                matchingPostReleaseAck = true;
+              }
+            }
+          }
+        }
+        await route.continue();
+      });
+
+      // Take control -> server sends correlated full refresh + observation marker.
+      await pageA.getByTestId('desktop-take-control-btn').click();
+      await expect
+        .poll(() =>
+          pageA.evaluate(() =>
+            Boolean((window as unknown as Record<string, unknown>).__renderGateArrived)
+          )
+        )
+        .toBe(true);
+
+      // Push multiple unmarked incremental RFB updates while the render barrier is held.
+      await pushFrame(desktop.id, 'live', 0x61);
+      await pushFrame(desktop.id, 'live', 0x77);
+      await pageA.waitForTimeout(150);
+
+      // While held: zero new-gen acks, blind input blocked (both UI and server Host Input Gate).
+      expect(newGenAcksWhileHeld).toBe(0);
+      await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'blocked'
+      );
+      await pageA.evaluate(() => {
+        const outer = document.querySelector('scion-page-project-desktops');
+        const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
+          | (HTMLElement & { sendRawKeyEvent?: (down: boolean, keysym: number) => boolean })
+          | null;
+        viewer?.sendRawKeyEvent?.(true, 0x61);
+        viewer?.sendRawKeyEvent?.(false, 0x61);
+      });
+      await pageA.waitForTimeout(150);
+      expect((await readControlState(desktop.id)).injected ?? []).toHaveLength(0);
+
+      // Release render barrier and clear hook (matching integrated I-4 flow).
+      held = false;
+      await pageA.evaluate(() => {
+        const w = window as unknown as Record<string, unknown>;
+        const outer = document.querySelector('scion-page-project-desktops');
+        const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
+          | (HTMLElement & {
+              setBeforeCanvasPaintHook?: (fn: (() => Promise<void>) | null) => void;
+            })
+          | null;
+        viewer?.setBeforeCanvasPaintHook?.(null);
+        const release = w.__releaseRenderGate as (() => void) | null;
+        release?.();
+      });
+
+      // Post-paint ack must fire, lastPaintedSeq must advance, input must enable, and fresh edit must land.
+      await expect.poll(() => matchingPostReleaseAck).toBe(true);
+      await expect
+        .poll(async () =>
+          Number(
+            (await pageA.getByTestId('desktop-canvas').getAttribute('data-last-painted-seq')) ?? '0'
+          )
+        )
+        .toBeGreaterThan(baselineSeq);
+      await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'enabled'
+      );
+
+      // Buffered newer unmarked frame (0x77) is also reflected on <canvas>.
+      await expect.poll(() => readCanvasTopLeftPixel(pageA)).toEqual([0x77, 0xee, 0x11, 0xff]);
+
+      // Send ONE fresh edit ('b' = 0x62) via real keyboard focus on <canvas>.
+      const canvas = pageA.getByTestId('desktop-canvas');
+      await canvas.focus();
+      await pageA.keyboard.press('b');
+
+      await expect
+        .poll(async () => {
+          const st = await readControlState(desktop.id);
+          return (st.injected ?? [])
+            .filter((ev) => ev.kind === 'key' && ev.key_down)
+            .map((ev) => ev.keysym);
+        })
+        .toEqual([0x62]);
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
   test('[COMPONENT] Gray-screen / unready negative control & stalled capture state rendered cleanly, blind input blocked', async ({
     browser,
   }) => {

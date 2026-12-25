@@ -121,6 +121,9 @@ export class ScionPageDesktopViewer extends LitElement {
   private beforeCanvasPaintHook: BeforeCanvasPaintHook | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pendingUnmarkedPaintTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingUnmarkedFrame: DecodedRfbFrame | null = null;
+  private bufferedUnmarkedFrames: DecodedRfbFrame[] = [];
+  private pendingCorrelatedPaintEpoch = 0;
   private bootGeneration = 0;
 
   private readonly boundOnFlagsChanged = (): void => {
@@ -480,6 +483,9 @@ export class ScionPageDesktopViewer extends LitElement {
       clearTimeout(this.pendingUnmarkedPaintTimer);
       this.pendingUnmarkedPaintTimer = null;
     }
+    this.pendingUnmarkedFrame = null;
+    this.bufferedUnmarkedFrames = [];
+    this.pendingCorrelatedPaintEpoch = 0;
     this.isDrivingConnection = false;
     this.rfbClient?.disconnect();
     this.rfbClient = null;
@@ -550,6 +556,9 @@ export class ScionPageDesktopViewer extends LitElement {
       clearTimeout(this.pendingUnmarkedPaintTimer);
       this.pendingUnmarkedPaintTimer = null;
     }
+    this.pendingUnmarkedFrame = null;
+    this.bufferedUnmarkedFrames = [];
+    this.pendingCorrelatedPaintEpoch = 0;
 
     const origin =
       window.location.origin && window.location.origin !== 'null'
@@ -576,17 +585,31 @@ export class ScionPageDesktopViewer extends LitElement {
       onConnectionId: (connId): void => {
         this.connectionId = connId;
       },
-      onFrameDecoded: (frame, epoch): void => {
-        // Schedule paint for unmarked (e.g., unhealthy/gray) frames only if a
-        // correlated observation marker does not immediately follow.
+      onFrameDecoded: (frame, frameEpoch): void => {
+        // Schedule paint for unmarked frames only if a correlated observation
+        // marker does not immediately follow. Preserve any prior unmarked
+        // frame in the post-paint buffer while a correlated refresh is pending
+        // canvas paint so incremental updates are applied in order after the
+        // correlated full refresh paints.
         if (this.pendingUnmarkedPaintTimer !== null) {
           clearTimeout(this.pendingUnmarkedPaintTimer);
+          this.pendingUnmarkedPaintTimer = null;
+          if (this.pendingCorrelatedPaintEpoch !== 0 && this.pendingUnmarkedFrame) {
+            this.bufferUnmarkedFrame(this.pendingUnmarkedFrame);
+          }
         }
+        this.pendingUnmarkedFrame = frame;
         this.pendingUnmarkedPaintTimer = setTimeout(() => {
           this.pendingUnmarkedPaintTimer = null;
-          if (!this.rfbClient?.isRenderEpochCurrent(epoch)) return;
+          const pending = this.pendingUnmarkedFrame;
+          this.pendingUnmarkedFrame = null;
+          if (!pending || !this.rfbClient?.isFrameEpochCurrent(frameEpoch)) return;
+          if (this.pendingCorrelatedPaintEpoch !== 0) {
+            this.bufferUnmarkedFrame(pending);
+            return;
+          }
           if (this.beforeCanvasPaintHook) return;
-          this.paintFrameToCanvas(frame);
+          this.paintFrameToCanvas(pending);
         }, 0);
       },
       onCorrelatedRefresh: (frame, marker, epoch): void => {
@@ -594,10 +617,30 @@ export class ScionPageDesktopViewer extends LitElement {
           clearTimeout(this.pendingUnmarkedPaintTimer);
           this.pendingUnmarkedPaintTimer = null;
         }
+        this.pendingUnmarkedFrame = null;
+        this.bufferedUnmarkedFrames = [];
+        this.pendingCorrelatedPaintEpoch = epoch;
         void this.paintAndAcknowledge(frame, marker, epoch);
       },
     });
     this.rfbClient.connect(streamUrl);
+  }
+
+  private bufferUnmarkedFrame(frame: DecodedRfbFrame): void {
+    const isFullFrame =
+      frame.rects.length === 1 &&
+      frame.rects[0].x === 0 &&
+      frame.rects[0].y === 0 &&
+      frame.rects[0].width === frame.width &&
+      frame.rects[0].height === frame.height;
+    if (isFullFrame) {
+      this.bufferedUnmarkedFrames = [frame];
+      return;
+    }
+    if (this.bufferedUnmarkedFrames.length >= 64) {
+      this.bufferedUnmarkedFrames.shift();
+    }
+    this.bufferedUnmarkedFrames.push(frame);
   }
 
   private paintFrameToCanvas(frame: DecodedRfbFrame): void {
@@ -646,6 +689,16 @@ export class ScionPageDesktopViewer extends LitElement {
       }
 
       this.paintFrameToCanvas(frame);
+      const buffered = this.bufferedUnmarkedFrames;
+      this.bufferedUnmarkedFrames = [];
+      if (this.pendingCorrelatedPaintEpoch === epoch) {
+        this.pendingCorrelatedPaintEpoch = 0;
+      }
+      for (const extra of buffered) {
+        if (extra.width === frame.width && extra.height === frame.height) {
+          this.paintFrameToCanvas(extra);
+        }
+      }
       this.lastPaintedMarker = marker;
       this.hadHealthyFrame = true;
 
@@ -696,6 +749,11 @@ export class ScionPageDesktopViewer extends LitElement {
     } catch {
       if (this.rfbClient?.isRenderEpochCurrent(epoch)) {
         this.awaitingObservationAck = false;
+      }
+    } finally {
+      if (this.pendingCorrelatedPaintEpoch === epoch) {
+        this.pendingCorrelatedPaintEpoch = 0;
+        this.bufferedUnmarkedFrames = [];
       }
     }
   }

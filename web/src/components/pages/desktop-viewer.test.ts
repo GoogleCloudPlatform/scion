@@ -275,4 +275,414 @@ describe('scion-page-desktop-viewer', () => {
       vi.useRealTimers();
     }
   });
+
+  it('acknowledges post-Take correlated refresh when incremental unmarked RFB updates arrive during held beforeCanvasPaintHook', async () => {
+    setFeatureFlag(DESKTOPS_FLAG, true);
+    const OrigWS = globalThis.WebSocket;
+    const enc = new TextEncoder();
+
+    const makeRawFrame = (
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      markerR: number
+    ): Uint8Array => {
+      const buf = new Uint8Array(16 + w * h * 4);
+      const view = new DataView(buf.buffer);
+      buf[0] = 0; // FramebufferUpdate
+      view.setUint16(2, 1, false);
+      view.setUint16(4, x, false);
+      view.setUint16(6, y, false);
+      view.setUint16(8, w, false);
+      view.setUint16(10, h, false);
+      view.setInt32(12, 0, false); // Raw encoding
+      for (let i = 16; i < buf.length; i += 4) {
+        buf[i] = markerR;
+        buf[i + 1] = 0xee;
+        buf[i + 2] = 0x11;
+        buf[i + 3] = 0x00;
+      }
+      return buf;
+    };
+
+    let activeWs: ControllableWS | null = null;
+    class ControllableWS {
+      static readonly OPEN = 1;
+      readyState = 1;
+      binaryType = 'arraybuffer';
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      private step = 0;
+      constructor() {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        activeWs = this;
+        queueMicrotask(() => {
+          this.onopen?.();
+          this.emitBinary(enc.encode('RFB 003.008\n'));
+        });
+      }
+      emitBinary(bytes: Uint8Array): void {
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        this.onmessage?.(new MessageEvent('message', { data: ab }));
+      }
+      emitText(text: string): void {
+        this.onmessage?.(new MessageEvent('message', { data: text }));
+      }
+      close(): void {
+        this.readyState = 3;
+      }
+      send(): void {
+        this.step += 1;
+        if (this.step === 1) {
+          this.emitBinary(new Uint8Array([1, 1]));
+        } else if (this.step === 2) {
+          this.emitBinary(new Uint8Array([0, 0, 0, 0]));
+        } else if (this.step === 3) {
+          const init = new Uint8Array(24);
+          const v = new DataView(init.buffer);
+          v.setUint16(0, 16, false);
+          v.setUint16(2, 12, false);
+          this.emitBinary(init);
+        }
+      }
+    }
+    vi.stubGlobal('WebSocket', ControllableWS);
+
+    let currentControlGen = 10;
+    let currentControlState: 'paused' | 'active' = 'paused';
+    const ackPayloads: Array<{ observation_seq: number; control_generation: number }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/control/ack-observation')) {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+          observation_seq: number;
+          control_generation: number;
+        };
+        ackPayloads.push(body);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              acknowledged: true,
+              is_driving_connection: body.control_generation === 11,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (url.includes('/api/v1/desktops/desk-ack-recovery')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'desk-ack-recovery',
+              project_id: 'proj-1',
+              name: 'Ack Recovery Desktop',
+              status: currentControlState,
+              control_state: currentControlState,
+              active_operator_id: currentControlState === 'active' ? 'user-a' : undefined,
+              session_generation: 1,
+              control_generation: currentControlGen,
+              control_paused: currentControlState !== 'active',
+              frame_ready: true,
+              gray_screen_detected: false,
+              viewer_count: 1,
+              stream_path: '/api/v1/desktops/desk-ack-recovery/stream',
+              participants: [{ principal_id: 'user-a', principal_kind: 'human', role: 'owner' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: 'proj-1', name: 'Demo' }), { status: 200 })
+      );
+    });
+
+    try {
+      const el = document.createElement('scion-page-desktop-viewer') as ScionPageDesktopViewer;
+      el.projectId = 'proj-1';
+      el.desktopId = 'desk-ack-recovery';
+      el.pageData = {
+        path: '/projects/proj-1/desktops/desk-ack-recovery',
+        title: 'Desktop',
+        user: { id: 'user-a', email: 'a@example.com', name: 'User A' },
+      };
+      document.body.appendChild(el);
+
+      await vi.waitFor(() => {
+        expect(activeWs).not.toBeNull();
+      });
+
+      // Baseline correlated refresh (Gen 10, seq 2) paints and acks cleanly.
+      activeWs!.emitBinary(makeRawFrame(0, 0, 16, 12, 0x42));
+      activeWs!.emitText(
+        JSON.stringify({
+          type: 'scion.observation_marker',
+          allocation_id: 'alloc-1',
+          connection_id: 'v-1',
+          observation_seq: 2,
+          session_generation: 1,
+          control_generation: 10,
+          width: 16,
+          height: 12,
+          correlation_token: 'tok-gen10',
+        })
+      );
+
+      await vi.waitFor(() => {
+        expect(ackPayloads).toHaveLength(1);
+        expect(
+          el.shadowRoot
+            ?.querySelector('[data-testid="desktop-canvas"]')
+            ?.getAttribute('data-last-painted-seq')
+        ).toBe('2');
+      });
+
+      // Install beforeCanvasPaintHook with a release barrier.
+      let hookEntered = false;
+      let releaseHook: (() => void) | null = null;
+      el.setBeforeCanvasPaintHook(() => {
+        hookEntered = true;
+        return new Promise<void>((resolve) => {
+          releaseHook = resolve;
+        });
+      });
+
+      // Simulate Take control -> Gen 11 active, server sends correlated full refresh (seq 3).
+      currentControlGen = 11;
+      currentControlState = 'active';
+      await el.refreshStatus();
+
+      activeWs!.emitBinary(makeRawFrame(0, 0, 16, 12, 0x51));
+      activeWs!.emitText(
+        JSON.stringify({
+          type: 'scion.observation_marker',
+          allocation_id: 'alloc-1',
+          connection_id: 'v-1',
+          observation_seq: 3,
+          session_generation: 1,
+          control_generation: 11,
+          width: 16,
+          height: 12,
+          correlation_token: 'tok-gen11',
+        })
+      );
+
+      await vi.waitFor(() => {
+        expect(hookEntered).toBe(true);
+      });
+
+      // While hook is held: live WayVNC delivers unmarked incremental RFB updates!
+      activeWs!.emitBinary(makeRawFrame(2, 2, 4, 4, 0x62));
+      activeWs!.emitBinary(makeRawFrame(0, 0, 16, 12, 0x73));
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Still held: zero Gen 11 ack sent, lastPaintedSeq still 2, input blocked.
+      expect(ackPayloads).toHaveLength(1);
+      const canvas = el.shadowRoot?.querySelector('[data-testid="desktop-canvas"]');
+      expect(canvas?.getAttribute('data-last-painted-seq')).toBe('2');
+      expect(canvas?.getAttribute('data-input-state')).toBe('blocked');
+
+      // Release barrier and clear hook.
+      el.setBeforeCanvasPaintHook(null);
+      releaseHook!();
+
+      // Must paint correlated refresh, send Gen 11 ack, advance lastPaintedSeq to 3, and enable input!
+      await vi.waitFor(() => {
+        expect(ackPayloads).toHaveLength(2);
+        expect(ackPayloads[1]).toMatchObject({ observation_seq: 3, control_generation: 11 });
+        expect(canvas?.getAttribute('data-last-painted-seq')).toBe('3');
+        expect(canvas?.getAttribute('data-acked-seq')).toBe('3');
+        expect(canvas?.getAttribute('data-input-state')).toBe('enabled');
+      });
+    } finally {
+      vi.stubGlobal('WebSocket', OrigWS);
+    }
+  });
+
+  it('drops a held correlated marker when superseded by a newer correlated observation_marker', async () => {
+    setFeatureFlag(DESKTOPS_FLAG, true);
+    const OrigWS = globalThis.WebSocket;
+    const enc = new TextEncoder();
+
+    const makeRawFrame = (w: number, h: number, markerR: number): Uint8Array => {
+      const buf = new Uint8Array(16 + w * h * 4);
+      const view = new DataView(buf.buffer);
+      buf[0] = 0;
+      view.setUint16(2, 1, false);
+      view.setUint16(4, 0, false);
+      view.setUint16(6, 0, false);
+      view.setUint16(8, w, false);
+      view.setUint16(10, h, false);
+      view.setInt32(12, 0, false);
+      for (let i = 16; i < buf.length; i += 4) {
+        buf[i] = markerR;
+        buf[i + 1] = 0xee;
+        buf[i + 2] = 0x11;
+        buf[i + 3] = 0x00;
+      }
+      return buf;
+    };
+
+    let activeWs: ControllableWS | null = null;
+    class ControllableWS {
+      static readonly OPEN = 1;
+      readyState = 1;
+      binaryType = 'arraybuffer';
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      private step = 0;
+      constructor() {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        activeWs = this;
+        queueMicrotask(() => {
+          this.onopen?.();
+          this.emitBinary(enc.encode('RFB 003.008\n'));
+        });
+      }
+      emitBinary(bytes: Uint8Array): void {
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        this.onmessage?.(new MessageEvent('message', { data: ab }));
+      }
+      emitText(text: string): void {
+        this.onmessage?.(new MessageEvent('message', { data: text }));
+      }
+      close(): void {
+        this.readyState = 3;
+      }
+      send(): void {
+        this.step += 1;
+        if (this.step === 1) {
+          this.emitBinary(new Uint8Array([1, 1]));
+        } else if (this.step === 2) {
+          this.emitBinary(new Uint8Array([0, 0, 0, 0]));
+        } else if (this.step === 3) {
+          const init = new Uint8Array(24);
+          const v = new DataView(init.buffer);
+          v.setUint16(0, 16, false);
+          v.setUint16(2, 12, false);
+          this.emitBinary(init);
+        }
+      }
+    }
+    vi.stubGlobal('WebSocket', ControllableWS);
+
+    const ackSeqs: number[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/control/ack-observation')) {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+          observation_seq: number;
+        };
+        ackSeqs.push(body.observation_seq);
+        return Promise.resolve(
+          new Response(JSON.stringify({ acknowledged: true, is_driving_connection: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.includes('/api/v1/desktops/desk-supersede')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'desk-supersede',
+              project_id: 'proj-1',
+              name: 'Supersede Desktop',
+              status: 'active',
+              control_state: 'active',
+              active_operator_id: 'user-a',
+              session_generation: 1,
+              control_generation: 12,
+              control_paused: false,
+              frame_ready: true,
+              gray_screen_detected: false,
+              viewer_count: 1,
+              stream_path: '/api/v1/desktops/desk-supersede/stream',
+              participants: [{ principal_id: 'user-a', principal_kind: 'human', role: 'owner' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: 'proj-1', name: 'Demo' }), { status: 200 })
+      );
+    });
+
+    try {
+      const el = document.createElement('scion-page-desktop-viewer') as ScionPageDesktopViewer;
+      el.projectId = 'proj-1';
+      el.desktopId = 'desk-supersede';
+      el.pageData = {
+        path: '/projects/proj-1/desktops/desk-supersede',
+        title: 'Desktop',
+        user: { id: 'user-a', email: 'a@example.com', name: 'User A' },
+      };
+      document.body.appendChild(el);
+
+      await vi.waitFor(() => {
+        expect(activeWs).not.toBeNull();
+      });
+
+      const resolvers = new Map<number, () => void>();
+      el.setBeforeCanvasPaintHook((marker) => {
+        return new Promise<void>((resolve) => {
+          resolvers.set(marker.observation_seq, resolve);
+        });
+      });
+
+      // Emit seq 1 (held), then supersede with seq 2 (held).
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x31));
+      activeWs!.emitText(
+        JSON.stringify({
+          type: 'scion.observation_marker',
+          allocation_id: 'alloc-1',
+          connection_id: 'v-1',
+          observation_seq: 1,
+          session_generation: 1,
+          control_generation: 11,
+          width: 16,
+          height: 12,
+          correlation_token: 'tok-1',
+        })
+      );
+      await vi.waitFor(() => expect(resolvers.has(1)).toBe(true));
+
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x32));
+      activeWs!.emitText(
+        JSON.stringify({
+          type: 'scion.observation_marker',
+          allocation_id: 'alloc-1',
+          connection_id: 'v-1',
+          observation_seq: 2,
+          session_generation: 1,
+          control_generation: 12,
+          width: 16,
+          height: 12,
+          correlation_token: 'tok-2',
+        })
+      );
+      await vi.waitFor(() => expect(resolvers.has(2)).toBe(true));
+
+      // Release superseded seq 1 first -> must NOT send ack for seq 1!
+      resolvers.get(1)!();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(ackSeqs).toEqual([]);
+
+      // Release current seq 2 -> acks seq 2 only.
+      el.setBeforeCanvasPaintHook(null);
+      resolvers.get(2)!();
+      await vi.waitFor(() => {
+        expect(ackSeqs).toEqual([2]);
+      });
+    } finally {
+      vi.stubGlobal('WebSocket', OrigWS);
+    }
+  });
 });

@@ -188,8 +188,83 @@ describe('DesktopRfbClient & codecs', () => {
     );
     expect(onCorrelatedRefresh).toHaveBeenCalledTimes(1);
 
-    // 7. A superseding refresh invalidates epoch1 so delayed ack cannot fire.
+    // 7. A superseding correlated refresh invalidates epoch1 so delayed ack cannot fire.
     ws.emitBinary(makeRawUpdate(16, 12, 0x99));
+    ws.emitText(
+      JSON.stringify({
+        ...parseObservationMarker(markerJson)!,
+        observation_seq: 2,
+        control_generation: 3,
+        correlation_token: 'tok-def',
+      })
+    );
     expect(client.isRenderEpochCurrent(epoch1)).toBe(false);
+  });
+
+  it('preserves correlated render epoch across unmarked same-geometry updates and invalidates on newer marker, geometry change, or disconnect', () => {
+    let fakeWs: FakeWebSocket | null = null;
+    const onCorrelatedRefresh = vi.fn();
+
+    const client = new DesktopRfbClient({ onCorrelatedRefresh }, () => {
+      fakeWs = new FakeWebSocket();
+      return fakeWs as unknown as WebSocket;
+    });
+
+    client.connect('ws://127.0.0.1:8080/api/v1/desktops/d1/stream?scion_obs_marker=1');
+    const ws = fakeWs!;
+    ws.emitOpen();
+    ws.emitBinary(new TextEncoder().encode(RFB_VERSION_38));
+    ws.emitBinary(new Uint8Array([1, RFB_SECURITY_NONE]));
+    ws.emitBinary(new Uint8Array([0, 0, 0, 0]));
+    ws.emitBinary(makeServerInit(16, 12, 'Linux QA'));
+
+    // Correlated refresh #1 arrives.
+    ws.emitBinary(makeRawUpdate(16, 12, 0x42));
+    ws.emitText(
+      JSON.stringify({
+        type: 'scion.observation_marker',
+        allocation_id: 'alloc-1',
+        connection_id: 'v-1',
+        observation_seq: 1,
+        session_generation: 1,
+        control_generation: 2,
+        width: 16,
+        height: 12,
+        correlation_token: 'tok-1',
+      })
+    );
+    expect(onCorrelatedRefresh).toHaveBeenCalledTimes(1);
+    const epoch1 = onCorrelatedRefresh.mock.calls[0][2] as number;
+    expect(client.isRenderEpochCurrent(epoch1)).toBe(true);
+
+    // Unmarked same-geometry incremental RFB updates arrive while #1 is held:
+    // correlated render epoch MUST remain current.
+    ws.emitBinary(makeRawUpdate(16, 12, 0x55));
+    ws.emitBinary(makeRawUpdate(16, 12, 0x66));
+    expect(client.isRenderEpochCurrent(epoch1)).toBe(true);
+
+    // A newer correlated observation_marker supersedes epoch1.
+    ws.emitBinary(makeRawUpdate(16, 12, 0x77));
+    ws.emitText(
+      JSON.stringify({
+        type: 'scion.observation_marker',
+        allocation_id: 'alloc-1',
+        connection_id: 'v-1',
+        observation_seq: 2,
+        session_generation: 1,
+        control_generation: 3,
+        width: 16,
+        height: 12,
+        correlation_token: 'tok-2',
+      })
+    );
+    expect(onCorrelatedRefresh).toHaveBeenCalledTimes(2);
+    const epoch2 = onCorrelatedRefresh.mock.calls[1][2] as number;
+    expect(client.isRenderEpochCurrent(epoch1)).toBe(false);
+    expect(client.isRenderEpochCurrent(epoch2)).toBe(true);
+
+    // A geometry change on an incoming frame invalidates epoch2 fail-closed.
+    ws.emitBinary(makeRawUpdate(32, 24, 0x88));
+    expect(client.isRenderEpochCurrent(epoch2)).toBe(false);
   });
 });

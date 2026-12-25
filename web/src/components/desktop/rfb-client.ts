@@ -243,6 +243,8 @@ export class DesktopRfbClient {
   private fbHeight = 0;
   private connectionId: string | null = null;
   private renderEpoch = 0;
+  private frameEpoch = 0;
+  private lastObservationSeq = 0;
   private lastDecodedFrame: DecodedRfbFrame | null = null;
   private lastDecodedEpoch = 0;
   private readonly callbacks: RfbClientCallbacks;
@@ -266,11 +268,20 @@ export class DesktopRfbClient {
   }
 
   /**
-   * Returns true only while `epoch` is still the active render epoch (not
-   * superseded by a newer refresh, explicit reset, or disconnect).
+   * Returns true only while `epoch` is still the active correlated observation
+   * epoch (not superseded by a newer correlated `scion.observation_marker`,
+   * framebuffer geometry change, explicit reset, or disconnect).
    */
   isRenderEpochCurrent(epoch: number): boolean {
     return epoch > 0 && epoch === this.renderEpoch && this.state === 'connected';
+  }
+
+  /**
+   * Returns true only while `epoch` is still the latest decoded binary RFB
+   * frame epoch on an active connection.
+   */
+  isFrameEpochCurrent(epoch: number): boolean {
+    return epoch > 0 && epoch === this.frameEpoch && this.state === 'connected';
   }
 
   /**
@@ -279,6 +290,7 @@ export class DesktopRfbClient {
    */
   invalidatePendingRender(): void {
     this.renderEpoch += 1;
+    this.frameEpoch += 1;
     this.lastDecodedFrame = null;
     this.lastDecodedEpoch = 0;
   }
@@ -286,8 +298,12 @@ export class DesktopRfbClient {
   connect(streamUrl: string): void {
     this.disconnect();
     this.renderEpoch += 1;
+    this.frameEpoch += 1;
     this.stage = 'await-version';
+    this.fbWidth = 0;
+    this.fbHeight = 0;
     this.connectionId = null;
+    this.lastObservationSeq = 0;
     this.lastDecodedFrame = null;
     this.lastDecodedEpoch = 0;
     this.setState('connecting');
@@ -328,6 +344,8 @@ export class DesktopRfbClient {
       if (this.ws !== ws) return;
       this.ws = null;
       this.renderEpoch += 1;
+      this.frameEpoch += 1;
+      this.lastObservationSeq = 0;
       this.lastDecodedFrame = null;
       this.lastDecodedEpoch = 0;
       if (this.state !== 'disconnected') {
@@ -341,7 +359,9 @@ export class DesktopRfbClient {
     const existing = this.ws;
     this.ws = null;
     this.renderEpoch += 1;
+    this.frameEpoch += 1;
     this.connectionId = null;
+    this.lastObservationSeq = 0;
     this.lastDecodedFrame = null;
     this.lastDecodedEpoch = 0;
     if (existing) {
@@ -461,15 +481,26 @@ export class DesktopRfbClient {
       case 'ready': {
         if (bytes.length === 0) return;
         if (bytes[0] === RFB_MSG_FRAMEBUFFER_UPDATE) {
+          const prevWidth = this.fbWidth;
+          const prevHeight = this.fbHeight;
           const decoded = decodeRfbFramebufferUpdate(bytes, this.fbWidth, this.fbHeight);
           if (!decoded) return;
+          const geometryChanged =
+            prevWidth > 0 &&
+            prevHeight > 0 &&
+            (decoded.width !== prevWidth || decoded.height !== prevHeight);
           this.fbWidth = decoded.width;
           this.fbHeight = decoded.height;
-          this.renderEpoch += 1;
-          const epoch = this.renderEpoch;
+          this.frameEpoch += 1;
+          const frameEpoch = this.frameEpoch;
+          if (geometryChanged) {
+            // Geometry change invalidates any in-flight correlated observation
+            // for the prior dimensions (fail-closed).
+            this.renderEpoch += 1;
+          }
           this.lastDecodedFrame = decoded;
-          this.lastDecodedEpoch = epoch;
-          this.callbacks.onFrameDecoded?.(decoded, epoch);
+          this.lastDecodedEpoch = frameEpoch;
+          this.callbacks.onFrameDecoded?.(decoded, frameEpoch);
         }
       }
     }
@@ -481,12 +512,18 @@ export class DesktopRfbClient {
 
     if (marker.connection_id && marker.connection_id !== this.connectionId) {
       this.connectionId = marker.connection_id;
+      this.lastObservationSeq = 0;
       this.callbacks.onConnectionId?.(marker.connection_id);
     }
 
+    if (marker.observation_seq <= this.lastObservationSeq) {
+      // Stale or duplicate observation sequence on this connection; ignore.
+      return;
+    }
+
     const frame = this.lastDecodedFrame;
-    const epoch = this.lastDecodedEpoch;
-    if (!frame || epoch !== this.renderEpoch) {
+    const frameEpoch = this.lastDecodedEpoch;
+    if (!frame || frameEpoch !== this.frameEpoch) {
       // No matching decoded binary frame for this marker; do not acknowledge.
       return;
     }
@@ -494,7 +531,12 @@ export class DesktopRfbClient {
       // Geometry mismatch between decoded frame and marker; fail closed.
       return;
     }
-    this.callbacks.onCorrelatedRefresh?.(frame, marker, epoch);
+    this.lastObservationSeq = marker.observation_seq;
+    this.lastDecodedFrame = null;
+    this.lastDecodedEpoch = 0;
+    this.renderEpoch += 1;
+    const correlatedEpoch = this.renderEpoch;
+    this.callbacks.onCorrelatedRefresh?.(frame, marker, correlatedEpoch);
   }
 
   private failHandshake(reason: string): void {
