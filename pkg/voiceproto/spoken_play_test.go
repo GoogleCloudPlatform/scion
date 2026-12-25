@@ -36,6 +36,8 @@ func TestMatchSpokenPlayIntent(t *testing.T) {
 		{"play the second one", SpokenPlayIntent{Kind: SpokenPlayOrdinal, Ordinal: 2}, true},
 		{"play the last one", SpokenPlayIntent{Kind: SpokenPlayOrdinal, Ordinal: -1}, true},
 		{"play the one from Scout", SpokenPlayIntent{Kind: SpokenPlaySender, Sender: "scout"}, true},
+		{"play the one from José", SpokenPlayIntent{Kind: SpokenPlaySender, Sender: "josé"}, true},
+		{"read Zoë's reply", SpokenPlayIntent{Kind: SpokenPlaySender, Sender: "zoë"}, true},
 		{"read Ada's reply", SpokenPlayIntent{Kind: SpokenPlaySender, Sender: "ada"}, true},
 		// Quoted data and unrelated speech never match.
 		{`He said "play it"`, SpokenPlayIntent{}, false},

@@ -206,7 +206,13 @@ func (s *Session) handleSpokenPlayLocked(turnCtx context.Context, provider Provi
 
 	case SpokenPlayPending:
 		all := s.authorizedPendingEntriesLocked(turnCtx)
-		if len(all) == 1 && s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			discardLocalSpeech(provider, in.UtteranceID)
+			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_play")
+			s.mu.Unlock()
+			return nil
+		}
+		if len(all) == 1 {
 			s.spokenPresented = spokenPresentation{Epoch: s.epoch, Entries: all}
 			return s.playSpokenEntryLocked(turnCtx, provider, in, turnEpoch, turnID, all[0], intent.Full)
 		}

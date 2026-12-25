@@ -65,8 +65,8 @@ var (
 	spokenItRe      = regexp.MustCompile(`^(?:play|read) (?:it|that|that one|this one)(?: to me| out loud| out)?$|^read it (?:out )?to me$`)
 	spokenFullRe    = regexp.MustCompile(`^(?:read|play) (?:it|that|the (?:reply|one|thing|message)) (?:all|in full)$|^(?:read|play) (?:me )?the (?:full|whole|entire) (?:reply|one|thing|message)$|^read (?:it|that) all$`)
 	spokenOrdRe     = regexp.MustCompile(`^(?:play|read) (?:me )?the (first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th) (?:one|reply)(?: to me)?$`)
-	spokenFromRe    = regexp.MustCompile(`^(?:play|read) (?:me )?the (?:one|reply) from ([a-z0-9][a-z0-9 ._-]*?)(?: to me)?$`)
-	spokenPossRe    = regexp.MustCompile(`^(?:play|read) ([a-z0-9][a-z0-9 ._-]*?)'s (?:one|reply)(?: to me)?$`)
+	spokenFromRe    = regexp.MustCompile(`^(?:play|read) (?:me )?the (?:one|reply) from ([\p{L}\p{N}][\p{L}\p{N} ._-]*?)(?: to me)?$`)
+	spokenPossRe    = regexp.MustCompile(`^(?:play|read) ([\p{L}\p{N}][\p{L}\p{N} ._-]*?)'s (?:one|reply)(?: to me)?$`)
 
 	spokenOrdinals = map[string]int{
 		"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3,
