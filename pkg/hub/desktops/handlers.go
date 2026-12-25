@@ -711,12 +711,17 @@ func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, d *
 		writeErr(w, http.StatusForbidden, "viewer_cannot_operate", "viewers cannot hold active control")
 		return
 	}
+	connID := strings.TrimSpace(req.ConnectionID)
+	if connID == "" {
+		writeErr(w, http.StatusBadRequest, "invalid_input", "connection_id is required to take control")
+		return
+	}
 
 	expectedGen := d.ControlGeneration
 	if req.ExpectedGeneration != nil {
 		expectedGen = *req.ExpectedGeneration
 	}
-	h.executeControlTransition(w, r, d, expectedGen, part.PrincipalID, part.PrincipalKind, strings.TrimSpace(req.ConnectionID), false)
+	h.executeControlTransition(w, r, d, expectedGen, part.PrincipalID, part.PrincipalKind, connID, false)
 }
 
 func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
@@ -744,12 +749,17 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, d *
 		writeErr(w, http.StatusForbidden, "viewer_cannot_operate", "cannot pass control to a viewer")
 		return
 	}
+	connID := strings.TrimSpace(req.ConnectionID)
+	if connID == "" {
+		writeErr(w, http.StatusBadRequest, "invalid_input", "connection_id is required to pass control")
+		return
+	}
 
 	expectedGen := d.ControlGeneration
 	if req.ExpectedGeneration != nil {
 		expectedGen = *req.ExpectedGeneration
 	}
-	h.executeControlTransition(w, r, d, expectedGen, targetPart.PrincipalID, targetPart.PrincipalKind, strings.TrimSpace(req.ConnectionID), false)
+	h.executeControlTransition(w, r, d, expectedGen, targetPart.PrincipalID, targetPart.PrincipalKind, connID, false)
 }
 
 func (h *Handlers) handleControlPause(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {

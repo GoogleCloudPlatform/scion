@@ -201,14 +201,20 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 	require.NoError(t, err)
 	require.Equal(t, websocket.BinaryMessage, mt)
 	require.Equal(t, desktop.RFBMsgFramebufferUpdate, frame[0])
-	mt, _, err = ws.ReadMessage() // Initial ObservationMarker text frame
+	mt, initMarkerBytes, err := ws.ReadMessage() // Initial ObservationMarker text frame
 	require.NoError(t, err)
 	require.Equal(t, websocket.TextMessage, mt)
+	var initMarker desktop.ObservationMarker
+	require.NoError(t, json.Unmarshal(initMarkerBytes, &initMarker))
+	require.NotEmpty(t, initMarker.ConnectionID)
 
-	// 4. Take control -> read renewed full frame + correlation marker directly
-	// from WS stream -> ack-observation -> confirm target via real Hub routes.
-	// Also verify GET /api/v1/desktops/{id} excludes all observation/marker fields.
-	resp = doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", nil)
+	// 4. Take control with explicit connection_id -> read renewed full frame +
+	// correlation marker directly from WS stream -> ack-observation -> confirm
+	// target via real Hub routes. Also verify GET /api/v1/desktops/{id} excludes
+	// all observation/marker fields.
+	resp = doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: initMarker.ConnectionID,
+	})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
 

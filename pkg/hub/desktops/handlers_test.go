@@ -365,21 +365,30 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
 	_ = resp.Body.Close()
 
+	// Missing connection_id on take and pass MUST fail closed with 400 Bad Request.
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "owner-1", store.DesktopPrincipalHuman, nil)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "take without connection_id must fail with 400")
+	_ = resp.Body.Close()
+
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "agent-qa"})
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "pass without connection_id must fail with 400")
+	_ = resp.Body.Close()
+
 	// Competing concurrent take requests against gen=1: strictly ONE wins!
 	gen1 := int64(1)
 	var wg sync.WaitGroup
 	results := make(chan int, 2)
-	for _, p := range []struct{ id, kind string }{
-		{"owner-1", store.DesktopPrincipalHuman},
-		{"agent-qa", store.DesktopPrincipalAgent},
+	for _, p := range []struct{ id, kind, conn string }{
+		{"owner-1", store.DesktopPrincipalHuman, "conn-owner-1"},
+		{"agent-qa", store.DesktopPrincipalAgent, "conn-agent-qa"},
 	} {
 		wg.Add(1)
-		go func(pid, pkind string) {
+		go func(pid, pkind, cid string) {
 			defer wg.Done()
-			r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", pid, pkind, ControlRequest{ExpectedGeneration: &gen1})
+			r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", pid, pkind, ControlRequest{ExpectedGeneration: &gen1, ConnectionID: cid})
 			results <- r.StatusCode
 			_ = r.Body.Close()
-		}(p.id, p.kind)
+		}(p.id, p.kind, p.conn)
 	}
 	wg.Wait()
 	close(results)
@@ -397,7 +406,7 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 
 	// Simulate host unreachable during pass: state MUST remain control_paused=true with zero active operator.
 	env.adapter.SetBrokerUnreachable(broker.ID, true)
-	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "agent-qa"})
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "agent-qa", ConnectionID: "conn-agent-qa"})
 	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 	_ = resp.Body.Close()
 
@@ -408,7 +417,7 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 
 	// Restore host -> pass succeeds with host acknowledgment.
 	env.adapter.SetBrokerUnreachable(broker.ID, false)
-	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "agent-qa"})
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "agent-qa", ConnectionID: "conn-agent-qa"})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	var passed DesktopResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&passed))
@@ -482,7 +491,7 @@ func TestComponent_ConditionalControlCommit_RaceWithPauseAndDelete(t *testing.T)
 			})
 		})
 
-		takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "owner-1", store.DesktopPrincipalHuman, nil)
+		takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "owner-1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: "conn-owner-1"})
 		assert.Equal(t, http.StatusConflict, takeResp.StatusCode, "superseded take must fail with 409")
 		_ = takeResp.Body.Close()
 
@@ -516,7 +525,7 @@ func TestComponent_ConditionalControlCommit_RaceWithPauseAndDelete(t *testing.T)
 			})
 		})
 
-		takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "owner-1", store.DesktopPrincipalHuman, nil)
+		takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "owner-1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: "conn-owner-1"})
 		assert.Equal(t, http.StatusGone, takeResp.StatusCode)
 		_ = takeResp.Body.Close()
 
@@ -593,12 +602,15 @@ func TestComponent_RoleDowngradeAndHostPauseSyncAndTargetConfirm(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	// Agent takes control, opens stream, observes frame, confirms target via Hub route!
-	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "agent-1", store.DesktopPrincipalAgent, nil)
+	// Agent opens stream, takes control with explicit connection_id, observes renewed frame, confirms target via Hub route!
+	agentWS, _, agentInitMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "agent-1", store.DesktopPrincipalAgent)
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "agent-1", store.DesktopPrincipalAgent, ControlRequest{
+		ConnectionID: agentInitMarker.ConnectionID,
+	})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	agentWS, _, agentMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "agent-1", store.DesktopPrincipalAgent)
+	_, agentMarker := readStreamFrameAndMarker(t, agentWS)
 	// Confirm target BEFORE observation ack -> 409 Conflict.
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/confirm-target", "agent-1", store.DesktopPrincipalAgent, ConfirmTargetRequest{TargetID: "editor-orchid"})
 	assert.Equal(t, http.StatusConflict, resp.StatusCode)
@@ -631,14 +643,17 @@ func TestComponent_RoleDowngradeAndHostPauseSyncAndTargetConfirm(t *testing.T) {
 	require.True(t, ok)
 	assert.True(t, alloc.Mux.Status().ControlPaused)
 
-	// 2. Host-initiated pause sync on disconnect: owner takes control, connects,
-	// disconnects twice, and GET + subsequent take both succeed on the first try!
+	// 2. Host-initiated pause sync on disconnect: owner connects, takes control
+	// with explicit connection_id, disconnects twice, and GET + subsequent take
+	// both succeed on the first try!
 	for attempt := 0; attempt < 2; attempt++ {
-		takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "owner-1", store.DesktopPrincipalHuman, nil)
+		ownerWS, _, ownerMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "owner-1", store.DesktopPrincipalHuman)
+		takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "owner-1", store.DesktopPrincipalHuman, ControlRequest{
+			ConnectionID: ownerMarker.ConnectionID,
+		})
 		require.Equal(t, http.StatusOK, takeResp.StatusCode, "take attempt %d must succeed on first try", attempt)
 		_ = takeResp.Body.Close()
 
-		ownerWS, _ := dialAuthenticatedStream(t, env.srv.URL, d.ID, "owner-1", store.DesktopPrincipalHuman)
 		require.NoError(t, ownerWS.Close())
 
 		// Wait for host-initiated pause to sync back to Hub DB.
@@ -654,7 +669,9 @@ func TestComponent_RoleDowngradeAndHostPauseSyncAndTargetConfirm(t *testing.T) {
 	}
 
 	// Final take after two disconnects succeeds on first try and broker matches DB.
-	takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "owner-1", store.DesktopPrincipalHuman, nil)
+	takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "owner-1", store.DesktopPrincipalHuman, ControlRequest{
+		ConnectionID: "conn-owner-final",
+	})
 	require.Equal(t, http.StatusOK, takeResp.StatusCode)
 	_ = takeResp.Body.Close()
 	st, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
@@ -680,8 +697,13 @@ func TestComponent_SyncHostPause_StaleIgnoredAndHostAheadConverges(t *testing.T)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	// o2 takes control at gen N=2.
-	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, nil)
+	wsO1, _, _ := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
+	wsO2, _, mO2Init := dialCorrelatedStream(t, env.srv.URL, d.ID, "o2", store.DesktopPrincipalHuman)
+
+	// o2 takes control at gen N=2 with explicit connection_id.
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, ControlRequest{
+		ConnectionID: mO2Init.ConnectionID,
+	})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	var taken DesktopResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&taken))
@@ -706,8 +728,8 @@ func TestComponent_SyncHostPause_StaleIgnoredAndHostAheadConverges(t *testing.T)
 	assert.Equal(t, stored.ControlPaused, st.ControlPaused)
 
 	// Verify actual input behavior after stale acks using real WS streams: o2 accepted, o1 rejected.
-	wsO1, _, mO1 := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
-	wsO2, _, mO2 := dialCorrelatedStream(t, env.srv.URL, d.ID, "o2", store.DesktopPrincipalHuman)
+	_, mO1 := readStreamFrameAndMarker(t, wsO1)
+	_, mO2 := readStreamFrameAndMarker(t, wsO2)
 	ack1 := ackStreamMarker(t, env, d.ID, "o1", store.DesktopPrincipalHuman, mO1)
 	require.Equal(t, http.StatusOK, ack1.StatusCode)
 	_ = ack1.Body.Close()
@@ -768,19 +790,26 @@ func TestComponent_ConditionalControlCommit_TakeRacedWithTakePreservesWinner(t *
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
 
+	wsO1, _, mO1Init := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
+	wsO2, _, mO2Init := dialCorrelatedStream(t, env.srv.URL, d.ID, "o2", store.DesktopPrincipalHuman)
+
 	// Park T1 (o1 take) in beforeCommitHook, run T2 (o2 take) to completion inside
 	// the hook, then let T1 fail with 409. T1 MUST NOT pause winner o2 on host!
 	var once sync.Once
 	env.handler.SetBeforeControlCommitHook(func() {
 		once.Do(func() {
 			env.handler.SetBeforeControlCommitHook(nil)
-			r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, nil)
+			r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, ControlRequest{
+				ConnectionID: mO2Init.ConnectionID,
+			})
 			assert.Equal(t, http.StatusOK, r.StatusCode)
 			_ = r.Body.Close()
 		})
 	})
 
-	t1Resp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+	t1Resp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{
+		ConnectionID: mO1Init.ConnectionID,
+	})
 	assert.Equal(t, http.StatusConflict, t1Resp.StatusCode)
 	_ = t1Resp.Body.Close()
 
@@ -798,8 +827,8 @@ func TestComponent_ConditionalControlCommit_TakeRacedWithTakePreservesWinner(t *
 
 	// Confirm actual input behavior for BOTH participants over real WS streams:
 	// winning operator o2 is accepted while losing participant o1 is rejected.
-	wsO1, _, mO1 := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
-	wsO2, _, mO2 := dialCorrelatedStream(t, env.srv.URL, d.ID, "o2", store.DesktopPrincipalHuman)
+	_, mO1 := readStreamFrameAndMarker(t, wsO1)
+	_, mO2 := readStreamFrameAndMarker(t, wsO2)
 	ack1 := ackStreamMarker(t, env, d.ID, "o1", store.DesktopPrincipalHuman, mO1)
 	require.Equal(t, http.StatusOK, ack1.StatusCode)
 	_ = ack1.Body.Close()
@@ -868,8 +897,8 @@ func TestComponent_ControlPrecedence_PendingWinnerResumedStaleLoser_AndDelayedHe
 	_ = resp.Body.Close()
 
 	// Connect real WS viewers for both o1 and o2 (no direct RecordFrameDeliveredToViewer).
-	wsO1, _ := dialAuthenticatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
-	wsO2, _ := dialAuthenticatedStream(t, env.srv.URL, d.ID, "o2", store.DesktopPrincipalHuman)
+	wsO1, _, mO1Init := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
+	wsO2, _, mO2Init := dialCorrelatedStream(t, env.srv.URL, d.ID, "o2", store.DesktopPrincipalHuman)
 
 	// Synchronize:
 	//  1. T1 (o1 take) reserves gen 2 and parks before CommitDesktopControl.
@@ -902,7 +931,9 @@ func TestComponent_ControlPrecedence_PendingWinnerResumedStaleLoser_AndDelayedHe
 
 	t1Code := make(chan int, 1)
 	go func() {
-		r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+		r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{
+			ConnectionID: mO1Init.ConnectionID,
+		})
 		t1Code <- r.StatusCode
 		_ = r.Body.Close()
 	}()
@@ -910,7 +941,9 @@ func TestComponent_ControlPrecedence_PendingWinnerResumedStaleLoser_AndDelayedHe
 
 	t2Code := make(chan int, 1)
 	go func() {
-		r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, nil)
+		r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, ControlRequest{
+			ConnectionID: mO2Init.ConnectionID,
+		})
 		t2Code <- r.StatusCode
 		_ = r.Body.Close()
 	}()
@@ -1040,7 +1073,7 @@ func TestComponent_PostCommitActivationFailure_NoOptimisticActiveBadgeAndCleanCo
 		}
 	}
 
-	takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+	takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: "conn-o1"})
 	assert.Equal(t, http.StatusServiceUnavailable, takeResp.StatusCode)
 	_ = takeResp.Body.Close()
 	assert.True(t, checkedMidFailure.Load())
@@ -1083,7 +1116,7 @@ func TestComponent_PostCommitActivationFailure_NoOptimisticActiveBadgeAndCleanCo
 	env.adapter.SetBrokerUnreachable(broker.ID, false)
 	fault.failActivate.Store(false)
 	fault.onActivateEnter = nil
-	takeOK := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+	takeOK := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: "conn-o1"})
 	require.Equal(t, http.StatusOK, takeOK.StatusCode)
 	var okResp DesktopResponse
 	require.NoError(t, json.NewDecoder(takeOK.Body).Decode(&okResp))
@@ -1135,7 +1168,7 @@ func TestComponent_AmbiguousCommit_IdempotentOutcomeAndDifferentWinnerConflict(t
 	env.deps.st = ambStore
 	defer func() { env.deps.st = origStore }()
 
-	takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+	takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: "conn-o1"})
 	require.Equal(t, http.StatusOK, takeResp.StatusCode, "ambiguous commit that actually committed for caller must return 200")
 	var won DesktopResponse
 	require.NoError(t, json.NewDecoder(takeResp.Body).Decode(&won))
@@ -1247,7 +1280,7 @@ func TestComponent_AbandonedPendingGrant_SupersededCleanlyAndNewerWinnerUntouche
 			})
 		})
 
-		takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, nil)
+		takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: "conn-o2"})
 		assert.Equal(t, http.StatusForbidden, takeResp.StatusCode)
 		_ = takeResp.Body.Close()
 
@@ -1291,7 +1324,7 @@ func TestComponent_AbandonedPendingGrant_SupersededCleanlyAndNewerWinnerUntouche
 		// Inject failure on the first PauseAndAckControl; supersedeAbandonedPending
 		// then advances G=2 -> G=3 paused and acknowledges pause at G=3.
 		fault.failPauseOnce.Store(true)
-		takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+		takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: "conn-o1"})
 		assert.Equal(t, http.StatusServiceUnavailable, takeResp.StatusCode)
 		_ = takeResp.Body.Close()
 
@@ -1343,13 +1376,13 @@ func TestComponent_AbandonedPendingGrant_SupersededCleanlyAndNewerWinnerUntouche
 				require.NoError(t, env.st.UpsertDesktopParticipant(context.Background(), &store.DesktopParticipant{
 					DesktopID: d.ID, PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
 				}))
-				winR := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, nil)
+				winR := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: "conn-o1"})
 				assert.Equal(t, http.StatusOK, winR.StatusCode)
 				_ = winR.Body.Close()
 			})
 		})
 
-		o2Resp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, nil)
+		o2Resp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o2", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: "conn-o2"})
 		assert.Equal(t, http.StatusForbidden, o2Resp.StatusCode)
 		_ = o2Resp.Body.Close()
 
