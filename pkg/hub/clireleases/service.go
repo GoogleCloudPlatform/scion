@@ -222,7 +222,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req UpdateConfigRequest, act
 
 	now := s.now()
 	next.UpdatedBy = actor
-	next.UpdatedAt = now.Format(time.RFC3339)
+	next.UpdatedAt = now.UTC().Format(time.RFC3339)
 
 	raw, err := json.Marshal(next)
 	if err != nil {
@@ -524,7 +524,7 @@ func (s *Service) UploadAsset(ctx context.Context, tag, goos, goarch string, bod
 		if rec.Tag == "" {
 			rec.Tag = tag
 			rec.Channel = update.DetectChannel(tag)
-			rec.PublishedAt = now.Format(time.RFC3339)
+			rec.PublishedAt = now.UTC().Format(time.RFC3339)
 		}
 		rec.Origin = OriginAdminUpload
 		if rec.Assets == nil {
@@ -549,7 +549,7 @@ func (s *Service) UploadAsset(ctx context.Context, tag, goos, goarch string, bod
 			SHA256:     sum,
 			StorageKey: assetKey,
 			UploadedBy: actor,
-			UploadedAt: now.Format(time.RFC3339),
+			UploadedAt: now.UTC().Format(time.RFC3339),
 		}
 		rec.Assets[target.Key()] = assetRec
 		cat.Releases[tag] = rec
@@ -708,7 +708,7 @@ func (s *Service) mirrorReleaseInner(
 	sumsBytes := sumsBuf.Bytes()
 
 	now := s.now()
-	publishedAt := now.Format(time.RFC3339)
+	publishedAt := now.UTC().Format(time.RFC3339)
 	if !rel.PublishedAt.IsZero() {
 		publishedAt = rel.PublishedAt.UTC().Format(time.RFC3339)
 	}
@@ -815,7 +815,7 @@ func (s *Service) mirrorReleaseInner(
 				SHA256:     sa.sha256,
 				StorageKey: sa.assetKey,
 				UploadedBy: actor,
-				UploadedAt: now.Format(time.RFC3339),
+				UploadedAt: now.UTC().Format(time.RFC3339),
 			}
 		}
 
