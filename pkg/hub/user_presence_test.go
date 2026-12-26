@@ -443,31 +443,35 @@ func TestUserPresence_ChatMembersAndLegacyEndpointAndDeleteOffline(t *testing.T)
 		require.NoError(t, st.CreateUser(ctx, u))
 	}
 
-	proj := &store.Project{ID: uuid.NewString(), Name: "Chat Presence Project", Slug: "chat-pres-proj"}
+	proj := &store.Project{
+		ID:      uuid.NewString(),
+		Name:    "Chat Presence Project",
+		Slug:    "chat-pres-proj-" + uuid.NewString()[:6],
+		OwnerID: adminUser.ID,
+	}
 	require.NoError(t, st.CreateProject(ctx, proj))
+	memberRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
 	for _, uid := range []string{adminUser.ID, userA.ID, userB.ID} {
-		require.NoError(t, st.CreateRoleBinding(ctx, &store.RoleBinding{
-			ID:            uuid.NewString(),
-			ScopeType:     store.ScopeTypeProject,
-			ScopeID:       proj.ID,
-			PrincipalType: store.PrincipalTypeUser,
-			PrincipalID:   uid,
-			RoleID:        "member",
-			CreatedAt:     time.Now().UTC(),
-		}))
+		_, err := st.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               uuid.NewString(),
+			RoleDefinitionID: memberRole.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      uid,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          proj.ID,
+		})
+		require.NoError(t, err)
 	}
 
 	// Enable hub.user_presence.
-	enableTrue := true
-	srv.experimentStore.SetOverrides(map[string]experiments.ExperimentOverride{
-		experiments.UserPresence: {Enabled: &enableTrue},
-	})
+	setServerExperimentDefault(t, srv, experiments.UserPresence, true)
 
-	sessionCred := CredentialContext{Kind: CredentialKindSession}
+	sessionCred := CredentialContext{Kind: CredentialKindInteractive}
 	sameOrigin := map[string]string{"Origin": "http://hub.test"}
-	adminIdent := NewAuthenticatedUser(adminUser.ID, adminUser.Email, adminUser.DisplayName, adminUser.Role, ClientTypeWeb)
-	userAIdent := NewAuthenticatedUser(userA.ID, userA.Email, userA.DisplayName, userA.Role, ClientTypeWeb)
-	userBIdent := NewAuthenticatedUser(userB.ID, userB.Email, userB.DisplayName, userB.Role, ClientTypeWeb)
+	adminIdent := NewAuthenticatedUser(adminUser.ID, adminUser.Email, adminUser.DisplayName, store.UserRoleAdmin, "")
+	userAIdent := NewAuthenticatedUser(userA.ID, userA.Email, userA.DisplayName, store.UserRoleMember, "")
+	userBIdent := NewAuthenticatedUser(userB.ID, userB.Email, userB.DisplayName, store.UserRoleMember, "")
 
 	// 1. userA reports "away" via /api/v1/presence; userB reports via legacy POST /api/v1/chat/presence.
 	rec := doPresenceRequest(t, srv, userAIdent, sessionCred, http.MethodPost, "/api/v1/presence",
