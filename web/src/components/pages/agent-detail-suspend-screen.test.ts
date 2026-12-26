@@ -325,6 +325,117 @@ describe('scion-agent-suspend-screen component', () => {
     expect(xtermMock.instances).toHaveLength(0);
     expect(el.shadowRoot?.querySelector('[data-testid="agent-last-screen-card"]')).toBeNull();
   });
+
+  it('renders a dimmed, non-interactive underlay with a caption when variant="underlay"', async () => {
+    const payload = makeScreenPayload();
+    apiFetch.mockResolvedValue(jsonResponse(200, payload));
+
+    const el = document.createElement('scion-agent-suspend-screen') as ScionAgentSuspendScreen;
+    el.agentId = AGENT_ID;
+    el.projectId = PROJECT_ID;
+    el.phase = 'suspended';
+    el.variant = 'underlay';
+    document.body.appendChild(el);
+    mounted.push(el);
+
+    await el.updateComplete;
+    await flushAsync();
+    await el.updateComplete;
+
+    await vi.waitFor(() => {
+      expect(xtermMock.instances).toHaveLength(1);
+    });
+
+    // No card chrome in underlay mode.
+    expect(el.shadowRoot?.querySelector('[data-testid="agent-last-screen-card"]')).toBeNull();
+
+    const underlay = el.shadowRoot?.querySelector('[data-testid="suspend-screen-underlay"]');
+    expect(underlay).not.toBeNull();
+
+    const viewport = el.shadowRoot?.querySelector<HTMLElement>(
+      '[data-testid="suspend-screen-viewport"]'
+    );
+    expect(viewport).not.toBeNull();
+    expect(viewport?.getAttribute('aria-hidden')).toBe('true');
+    expect(viewport?.hasAttribute('inert')).toBe(true);
+
+    // Caption is outside aria-hidden so assistive tech can announce it sensibly,
+    // and contains no focusable controls.
+    const caption = el.shadowRoot?.querySelector<HTMLElement>(
+      '[data-testid="suspend-screen-caption"]'
+    );
+    expect(caption).not.toBeNull();
+    expect(caption?.closest('[aria-hidden="true"]')).toBeNull();
+    expect(caption?.textContent?.trim()).toMatch(/^Last seen before suspend/);
+    expect(caption?.getAttribute('title')).toBeTruthy();
+    expect(
+      el.shadowRoot?.querySelectorAll('a, button, input, select, textarea, [tabindex]')
+    ).toHaveLength(0);
+  });
+
+  it('renders nothing in underlay mode when loading, 404, empty, or error', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    for (const res of [
+      jsonResponse(404, { error: { code: 'not_found' } }),
+      jsonResponse(500, { error: { code: 'internal' } }),
+      jsonResponse(200, makeScreenPayload({ content: '' })),
+    ]) {
+      apiFetch.mockResolvedValueOnce(res);
+      const el = document.createElement('scion-agent-suspend-screen') as ScionAgentSuspendScreen;
+      el.agentId = AGENT_ID;
+      el.projectId = PROJECT_ID;
+      el.phase = 'suspended';
+      el.variant = 'underlay';
+      document.body.appendChild(el);
+      mounted.push(el);
+
+      await el.updateComplete;
+      await flushAsync();
+      await el.updateComplete;
+
+      expect(el.shadowRoot?.querySelector('[data-testid="suspend-screen-underlay"]')).toBeNull();
+      expect(el.shadowRoot?.querySelector('[data-testid="suspend-screen-empty"]')).toBeNull();
+      expect(el.shadowRoot?.querySelector('[data-testid="suspend-screen-loading"]')).toBeNull();
+      expect(el.shadowRoot?.textContent?.trim()).toBe('');
+      el.remove();
+    }
+
+    expect(warnSpy).toHaveBeenCalled();
+  });
+
+  it('renders capture text as inert text without HTML injection in underlay fallback mode', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const malicious = '<img src=x onerror=alert(1)><script>window.__xss=1</script>hello';
+    apiFetch.mockResolvedValue(jsonResponse(200, makeScreenPayload({ content: malicious })));
+
+    // Force xterm open() to throw so the plain-text fallback path is exercised.
+    const el = document.createElement('scion-agent-suspend-screen') as ScionAgentSuspendScreen;
+    el.agentId = AGENT_ID;
+    el.projectId = PROJECT_ID;
+    el.phase = 'suspended';
+    el.variant = 'underlay';
+    document.body.appendChild(el);
+    mounted.push(el);
+
+    await vi.waitFor(() => expect(xtermMock.instances).toHaveLength(1));
+    // Verify xterm received raw string via write() and no HTML elements were injected.
+    expect(xtermMock.instances[0].write).toHaveBeenCalledWith(malicious);
+    expect(el.shadowRoot?.querySelector('img')).toBeNull();
+    expect(el.shadowRoot?.querySelector('script')).toBeNull();
+
+    // Now test fallback <pre> path directly by forcing xtermFallback.
+    (el as unknown as { xtermFallback: boolean }).xtermFallback = true;
+    await el.updateComplete;
+
+    const fallback = el.shadowRoot?.querySelector('[data-testid="suspend-screen-fallback"]');
+    expect(fallback).not.toBeNull();
+    expect(fallback?.textContent).toContain('<img src=x onerror=alert(1)>');
+    expect(fallback?.textContent).toContain('<script>window.__xss=1</script>hello');
+    expect(el.shadowRoot?.querySelector('img')).toBeNull();
+    expect(el.shadowRoot?.querySelector('script')).toBeNull();
+    warnSpy.mockRestore();
+  });
 });
 
 describe('agent-detail Last screen card visibility and SSE transitions', () => {
