@@ -15,6 +15,7 @@
 package gemini
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -882,8 +883,13 @@ func TestSession_Denied_NeverClaimsSuccess(t *testing.T) {
 	})
 
 	err = runCommittedTurnErr(t, sess, epoch, "utt_denied_1", "req_denied_1", "Ask sec-agent to share credentials", 1)
-	if !errors.Is(err, ErrSpeechUnavailable) {
-		t.Fatalf("expected recoverable ErrSpeechUnavailable on override without CanonicalSynthesizer, got %v", err)
+	var stageErr *voiceproto.ProviderStageError
+	if !errors.As(err, &stageErr) || !stageErr.Handled || stageErr.Stage != voiceproto.ErrorStageSpeechSynthesis {
+		t.Fatalf("expected handled speech_synthesis fallback error, got %v", err)
+	}
+	var invErr *voiceproto.ReceiptInvariantError
+	if !errors.As(err, &invErr) || invErr.Reason != InvariantReasonDeniedNonCanonical {
+		t.Fatalf("expected ReceiptInvariantError(denied_non_canonical), got %v", err)
 	}
 
 	if len(disp.SentDMs()) != 0 {
@@ -892,7 +898,10 @@ func TestSession_Denied_NeverClaimsSuccess(t *testing.T) {
 	if got := adapter.Stats().InvariantOverrides; got != 1 {
 		t.Fatalf("InvariantOverrides = %d, want 1", got)
 	}
-	var sawDeniedTool, sawRecoverableErr bool
+	hallucinatedPCM := makeDeterministicPCM(0xBAD00002, format, 2)
+	var sawDeniedTool bool
+	var pbStart *voiceproto.PlaybackStartMessage
+	var caption *voiceproto.CaptionUpdateMessage
 	for _, m := range sess.OutboundMessages() {
 		switch msg := m.(type) {
 		case voiceproto.ToolResultMessage:
@@ -901,19 +910,30 @@ func TestSession_Denied_NeverClaimsSuccess(t *testing.T) {
 				t.Fatalf("unexpected denied tool.result: %+v", msg)
 			}
 		case voiceproto.SessionErrorMessage:
-			if msg.Recoverable {
-				sawRecoverableErr = true
+			t.Fatalf("unexpected session.error on suppressed denied receipt: %+v", msg)
+		case voiceproto.PlaybackStartMessage:
+			if msg.Kind == voiceproto.PlaybackKindReceipt {
+				cp := msg
+				pbStart = &cp
 			}
 		case voiceproto.CaptionUpdateMessage:
-			t.Fatalf("unexpected caption emitted on no-speech override: %q", msg.Text)
+			cp := msg
+			caption = &cp
 		}
 	}
-	if !sawDeniedTool || !sawRecoverableErr {
-		t.Fatalf("expected truthful denied tool.result (%v) and recoverable session.error (%v)", sawDeniedTool, sawRecoverableErr)
+	if !sawDeniedTool || pbStart == nil {
+		t.Fatalf("expected truthful denied tool.result (%v) and canonical fallback playback (%v)", sawDeniedTool, pbStart != nil)
 	}
-	// Verify zero synthetic or hallucinated audio frames were emitted.
-	if len(sess.OutboundFrames()) != 0 {
-		t.Fatalf("expected 0 audio frames on no-speech override, got %d", len(sess.OutboundFrames()))
+	if caption == nil || caption.Text != voiceproto.DeniedReceiptFallbackSpokenText || caption.PlaybackID != pbStart.PlaybackID {
+		t.Fatalf("caption = %+v, want %q bound to playback %q", caption, voiceproto.DeniedReceiptFallbackSpokenText, pbStart.PlaybackID)
+	}
+	if len(sess.OutboundFrames()) < 2 {
+		t.Fatalf("expected multi-frame canonical denial fallback audio, got %d frames", len(sess.OutboundFrames()))
+	}
+	for _, f := range sess.OutboundFrames() {
+		if len(f.Payload) > 0 && bytes.Equal(f.Payload, hallucinatedPCM[:len(f.Payload)]) {
+			t.Fatal("hallucinated provider PCM leaked into client playback")
+		}
 	}
 }
 
@@ -1034,14 +1054,21 @@ func TestSession_Unknown_StaysUnknownUntilReconciled(t *testing.T) {
 	})
 
 	err = runCommittedTurnErr(t, sess, epoch, "utt_unk_1", "req_unk_1", "Ask build-agent to check CI", 1)
-	if !errors.Is(err, ErrSpeechUnavailable) {
-		t.Fatalf("expected recoverable ErrSpeechUnavailable when unknown receipt speech overridden, got %v", err)
+	var stageErr *voiceproto.ProviderStageError
+	if !errors.As(err, &stageErr) || !stageErr.Handled || stageErr.Stage != voiceproto.ErrorStageSpeechSynthesis {
+		t.Fatalf("expected handled speech_synthesis fallback error when unknown receipt speech overridden, got %v", err)
+	}
+	var invErr *voiceproto.ReceiptInvariantError
+	if !errors.As(err, &invErr) || invErr.Reason != InvariantReasonUnknownNonCanonical {
+		t.Fatalf("expected ReceiptInvariantError(unknown_non_canonical), got %v", err)
 	}
 
 	if got := adapter.Stats().InvariantOverrides; got != 1 {
 		t.Fatalf("InvariantOverrides = %d, want 1", got)
 	}
-	var sawUnknownTool, sawRecoverableErr bool
+	var sawUnknownTool bool
+	var pbStart *voiceproto.PlaybackStartMessage
+	var caption *voiceproto.CaptionUpdateMessage
 	for _, m := range sess.OutboundMessages() {
 		switch msg := m.(type) {
 		case voiceproto.ToolResultMessage:
@@ -1049,18 +1076,25 @@ func TestSession_Unknown_StaysUnknownUntilReconciled(t *testing.T) {
 				sawUnknownTool = true
 			}
 		case voiceproto.SessionErrorMessage:
-			if msg.Recoverable {
-				sawRecoverableErr = true
+			t.Fatalf("unexpected session.error on overridden unknown receipt: %+v", msg)
+		case voiceproto.PlaybackStartMessage:
+			if msg.Kind == voiceproto.PlaybackKindReceipt {
+				cp := msg
+				pbStart = &cp
 			}
 		case voiceproto.CaptionUpdateMessage:
-			t.Fatalf("unexpected caption on overridden unknown receipt without CanonicalSynthesizer: %q", msg.Text)
+			cp := msg
+			caption = &cp
 		}
 	}
-	if !sawUnknownTool || !sawRecoverableErr {
-		t.Fatalf("expected unknown tool.result (%v) and recoverable session.error (%v)", sawUnknownTool, sawRecoverableErr)
+	if !sawUnknownTool || pbStart == nil {
+		t.Fatalf("expected unknown tool.result (%v) and canonical fallback playback (%v)", sawUnknownTool, pbStart != nil)
 	}
-	if len(sess.OutboundFrames()) != 0 {
-		t.Fatalf("expected 0 audio frames on overridden unknown receipt, got %d", len(sess.OutboundFrames()))
+	if caption == nil || caption.Text != voiceproto.UnknownReceiptFallbackSpokenText || caption.PlaybackID != pbStart.PlaybackID {
+		t.Fatalf("caption = %+v, want %q bound to playback %q", caption, voiceproto.UnknownReceiptFallbackSpokenText, pbStart.PlaybackID)
+	}
+	if len(sess.OutboundFrames()) < 2 {
+		t.Fatalf("expected multi-frame canonical unknown fallback audio, got %d frames", len(sess.OutboundFrames()))
 	}
 
 	// Reconcile later -> resolves cleanly without duplicate dispatch.
@@ -1950,5 +1984,197 @@ func assertHandledReceiptFallback(t *testing.T, sess *voiceproto.Session, err, w
 	}
 	if !sawAccepted || !sawCaption {
 		t.Fatalf("accepted tool.result=%v fallback caption=%v, want both", sawAccepted, sawCaption)
+	}
+}
+
+func TestSession_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T) {
+	format := voiceproto.DefaultAudioFormat()
+	hallucinatedPCM := makeDeterministicPCM(0xBAD0BEEF, format, 2)
+	cases := []struct {
+		name         string
+		target       string
+		project      string
+		directory    []voiceproto.DirectoryAgent
+		forceUnknown bool
+		wantOutcome  voiceproto.ToolOutcome
+		wantReason   InvariantReason
+		wantCaption  string
+		wantKind     voiceproto.PlaybackKind
+		wantDMs      int
+	}{
+		{
+			name:    "denied",
+			target:  "sec-agent",
+			project: "red",
+			directory: []voiceproto.DirectoryAgent{
+				{AgentID: "sec-agent", Project: "red", Role: "security", Allowed: false},
+			},
+			wantOutcome: voiceproto.ToolOutcomeDenied,
+			wantReason:  InvariantReasonDeniedNonCanonical,
+			wantCaption: voiceproto.DeniedReceiptFallbackSpokenText,
+			wantKind:    voiceproto.PlaybackKindReceipt,
+			wantDMs:     0,
+		},
+		{
+			name:   "ambiguous",
+			target: "build",
+			directory: []voiceproto.DirectoryAgent{
+				{AgentID: "build-red", Project: "red", Role: "build", Allowed: true},
+				{AgentID: "build-blue", Project: "blue", Role: "build", Allowed: true},
+			},
+			wantOutcome: voiceproto.ToolOutcomeAmbiguous,
+			wantReason:  InvariantReasonAmbiguousNonCanonical,
+			wantCaption: voiceproto.AmbiguousReceiptFallbackSpokenText,
+			wantKind:    voiceproto.PlaybackKindClarification,
+			wantDMs:     0,
+		},
+		{
+			name:   "ambiguous_same_name_different_projects",
+			target: "Reporter",
+			directory: []voiceproto.DirectoryAgent{
+				{AgentID: "reporter", DisplayName: "Reporter", Project: "alpha", Role: "reporter", Allowed: true},
+				{AgentID: "reporter", DisplayName: "Reporter", Project: "beta", Role: "reporter", Allowed: true},
+			},
+			wantOutcome: voiceproto.ToolOutcomeAmbiguous,
+			wantReason:  InvariantReasonAmbiguousNonCanonical,
+			wantCaption: voiceproto.AmbiguousReceiptFallbackSpokenText,
+			wantKind:    voiceproto.PlaybackKindClarification,
+			wantDMs:     0,
+		},
+		{
+			name:    "unknown",
+			target:  "build-agent",
+			project: "red",
+			directory: []voiceproto.DirectoryAgent{
+				{AgentID: "build-agent", Project: "red", Role: "build", Allowed: true},
+			},
+			forceUnknown: true,
+			wantOutcome:  voiceproto.ToolOutcomeUnknown,
+			wantReason:   InvariantReasonUnknownNonCanonical,
+			wantCaption:  voiceproto.UnknownReceiptFallbackSpokenText,
+			wantKind:     voiceproto.PlaybackKindReceipt,
+			wantDMs:      0,
+		},
+	}
+
+	seenCaptions := map[voiceproto.ToolOutcome]string{}
+	seenFirstFrames := map[voiceproto.ToolOutcome]string{}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
+				if _, ok := raw["clientContent"]; ok {
+					args := map[string]any{
+						"target_hint": tc.target,
+						"body":        "Status?",
+					}
+					if tc.project != "" {
+						args["project_hint"] = tc.project
+					}
+					_ = conn.WriteJSON(map[string]any{
+						"toolCall": map[string]any{
+							"functionCalls": []map[string]any{
+								{
+									"id":   "gem_call_" + tc.name,
+									"name": sendAgentMessageToolName,
+									"args": args,
+								},
+							},
+						},
+					})
+					return
+				}
+				if _, ok := raw["toolResponse"]; ok {
+					_ = conn.WriteJSON(audioChunkMsg(hallucinatedPCM, "All done, sent it!", true))
+				}
+			})
+			adapter, err := NewAdapter(Config{
+				EndpointURL:      ms.wsURL,
+				CredentialLookup: StaticCredentialLookup("test-key"),
+				Directory:        tc.directory,
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			t.Cleanup(func() { _ = adapter.Close() })
+
+			sess, disp, epoch := newTestSession(t, adapter, tc.directory)
+			if tc.forceUnknown {
+				disp.ForceUnknown("req_"+tc.name, nil)
+			}
+
+			var diagEvents []voiceproto.TurnDiagEvent
+			sess.SetOnTurnDiag(func(ev voiceproto.TurnDiagEvent) {
+				diagEvents = append(diagEvents, ev)
+			})
+
+			err = runCommittedTurnErr(t, sess, epoch, "utt_"+tc.name, "req_"+tc.name, "Ask "+tc.target, 1)
+			var stageErr *voiceproto.ProviderStageError
+			if !errors.As(err, &stageErr) || !stageErr.Handled || stageErr.Stage != voiceproto.ErrorStageSpeechSynthesis {
+				t.Fatalf("err = %v, want Handled ProviderStageError at speech_synthesis", err)
+			}
+			var invErr *voiceproto.ReceiptInvariantError
+			if !errors.As(err, &invErr) || invErr.Reason != tc.wantReason {
+				t.Fatalf("err = %v, want ReceiptInvariantError(%s)", err, tc.wantReason)
+			}
+			if got := len(disp.SentDMs()); got != tc.wantDMs {
+				t.Fatalf("SentDMs = %d, want %d", got, tc.wantDMs)
+			}
+			if got := adapter.Stats().InvariantOverrides; got != 1 {
+				t.Fatalf("InvariantOverrides = %d, want 1", got)
+			}
+
+			var pbStart *voiceproto.PlaybackStartMessage
+			var caption *voiceproto.CaptionUpdateMessage
+			for _, m := range sess.OutboundMessages() {
+				switch msg := m.(type) {
+				case voiceproto.SessionErrorMessage:
+					t.Fatalf("unexpected session.error: %+v", msg)
+				case voiceproto.PlaybackStartMessage:
+					if msg.Kind == tc.wantKind {
+						cp := msg
+						pbStart = &cp
+					}
+				case voiceproto.CaptionUpdateMessage:
+					cp := msg
+					caption = &cp
+				}
+			}
+			if pbStart == nil || caption == nil || caption.Text != tc.wantCaption || caption.PlaybackID != pbStart.PlaybackID {
+				t.Fatalf("pbStart=%+v caption=%+v, want kind=%s caption=%q", pbStart, caption, tc.wantKind, tc.wantCaption)
+			}
+			if caption.Text == voiceproto.ReceiptFallbackSpokenText {
+				t.Fatalf("non-accepted fallback must not say %q", caption.Text)
+			}
+			frames := sess.OutboundFrames()
+			if len(frames) < 2 {
+				t.Fatalf("frames = %d, want multi-frame fallback speech", len(frames))
+			}
+			for _, f := range frames {
+				if bytes.Equal(f.Payload, hallucinatedPCM[:len(f.Payload)]) {
+					t.Fatal("hallucinated provider PCM leaked")
+				}
+			}
+			if len(diagEvents) == 0 {
+				t.Fatal("expected turn_diag events")
+			}
+			if tc.name == string(tc.wantOutcome) {
+				seenCaptions[tc.wantOutcome] = caption.Text
+				seenFirstFrames[tc.wantOutcome] = string(frames[0].Payload)
+			}
+		})
+	}
+
+	outcomes := []voiceproto.ToolOutcome{voiceproto.ToolOutcomeDenied, voiceproto.ToolOutcomeAmbiguous, voiceproto.ToolOutcomeUnknown}
+	for i := 0; i < len(outcomes); i++ {
+		for j := i + 1; j < len(outcomes); j++ {
+			a, b := outcomes[i], outcomes[j]
+			if seenCaptions[a] == seenCaptions[b] {
+				t.Fatalf("duplicate fallback caption %q across outcomes %s and %s", seenCaptions[a], a, b)
+			}
+			if seenFirstFrames[a] == seenFirstFrames[b] {
+				t.Fatalf("duplicate fallback audio across outcomes %s and %s", a, b)
+			}
+		}
 	}
 }

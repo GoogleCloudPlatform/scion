@@ -23,7 +23,19 @@ import (
 // always matches the audio.
 const ReceiptFallbackSpokenText = "Okay, I sent it"
 
-// receiptFallbackAssetRateHz is the sample rate of the embedded asset.
+// DeniedReceiptFallbackSpokenText is the exact phrase spoken and captioned
+// when a denied receipt's non-canonical provider speech is suppressed.
+const DeniedReceiptFallbackSpokenText = "I didn't send that."
+
+// AmbiguousReceiptFallbackSpokenText is the exact phrase spoken and captioned
+// when an ambiguous receipt's non-canonical provider speech is suppressed.
+const AmbiguousReceiptFallbackSpokenText = "Which agent or project did you mean?"
+
+// UnknownReceiptFallbackSpokenText is the exact phrase spoken and captioned
+// when an unknown receipt's non-canonical provider speech is suppressed.
+const UnknownReceiptFallbackSpokenText = "Delivery status is unconfirmed."
+
+// receiptFallbackAssetRateHz is the sample rate of the embedded assets.
 const receiptFallbackAssetRateHz = 24000
 
 // receiptFallbackPCM is mono PCM16 little-endian speech of
@@ -33,12 +45,37 @@ const receiptFallbackAssetRateHz = 24000
 //go:embed assets/okay_i_sent_it_24k.pcm
 var receiptFallbackPCM []byte
 
+//go:embed assets/i_didnt_send_that_24k.pcm
+var deniedReceiptFallbackPCM []byte
+
+//go:embed assets/which_agent_or_project_did_you_mean_24k.pcm
+var ambiguousReceiptFallbackPCM []byte
+
+//go:embed assets/delivery_status_is_unconfirmed_24k.pcm
+var unknownReceiptFallbackPCM []byte
+
 // receiptFallbackFrames returns the embedded fallback speech cut into frames
 // of the session's playback format, resampling (linear) when the negotiated
 // rate differs from the asset's. The final frame is zero-padded. It returns
 // nil when the format cannot carry the asset.
 func receiptFallbackFrames(format AudioFormat) [][]byte {
 	return pcmAssetFrames(receiptFallbackPCM, receiptFallbackAssetRateHz, format)
+}
+
+// nonAcceptedReceiptFallback returns the canonical spoken/caption line and
+// framed PCM16 audio for a non-accepted receipt whose provider speech was
+// suppressed by the receipt invariant.
+func nonAcceptedReceiptFallback(outcome ToolOutcome, format AudioFormat) (string, [][]byte, bool) {
+	switch outcome {
+	case ToolOutcomeDenied:
+		return DeniedReceiptFallbackSpokenText, pcmAssetFrames(deniedReceiptFallbackPCM, receiptFallbackAssetRateHz, format), true
+	case ToolOutcomeAmbiguous:
+		return AmbiguousReceiptFallbackSpokenText, pcmAssetFrames(ambiguousReceiptFallbackPCM, receiptFallbackAssetRateHz, format), true
+	case ToolOutcomeUnknown:
+		return UnknownReceiptFallbackSpokenText, pcmAssetFrames(unknownReceiptFallbackPCM, receiptFallbackAssetRateHz, format), true
+	default:
+		return "", nil, false
+	}
 }
 
 // pcmAssetFrames cuts embedded mono PCM16 little-endian audio recorded at
