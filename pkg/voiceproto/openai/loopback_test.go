@@ -15,6 +15,7 @@
 package openai
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -2133,6 +2134,172 @@ func TestLoopback_OfferVerification_CatchupAndRemainder(t *testing.T) {
 					t.Fatalf("expected quiet fallback caption on suppressed offer, got %+v", offerCap)
 				}
 			}
+		})
+	}
+}
+
+func TestLoopback_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T) {
+	format := voiceproto.DefaultAudioFormat()
+	hallucinatedPCM := makeDeterministicPCM(0xBAD0CAFE, format, 2)
+	cases := []struct {
+		name         string
+		target       string
+		project      string
+		directory    []voiceproto.DirectoryAgent
+		forceUnknown bool
+		wantReason   voiceproto.InvariantReason
+		wantCaption  string
+		wantKind     voiceproto.PlaybackKind
+	}{
+		{
+			name:    "denied",
+			target:  "release-green",
+			project: "green",
+			directory: []voiceproto.DirectoryAgent{
+				{AgentID: "release-green", Project: "green", DisplayName: "Release Green", Role: "release", Allowed: false},
+			},
+			wantReason:  voiceproto.InvariantReasonDeniedNonCanonical,
+			wantCaption: voiceproto.DeniedReceiptFallbackSpokenText,
+			wantKind:    voiceproto.PlaybackKindReceipt,
+		},
+		{
+			name:   "ambiguous",
+			target: "build",
+			directory: []voiceproto.DirectoryAgent{
+				{AgentID: "build-red", Project: "red", DisplayName: "Build Red", Role: "build", Allowed: true},
+				{AgentID: "build-blue", Project: "blue", DisplayName: "Build Blue", Role: "build", Allowed: true},
+			},
+			wantReason:  voiceproto.InvariantReasonAmbiguousNonCanonical,
+			wantCaption: voiceproto.AmbiguousReceiptFallbackSpokenText,
+			wantKind:    voiceproto.PlaybackKindClarification,
+		},
+		{
+			name:    "unknown",
+			target:  "build-red",
+			project: "red",
+			directory: []voiceproto.DirectoryAgent{
+				{AgentID: "build-red", Project: "red", DisplayName: "Build Red", Role: "build", Allowed: true},
+			},
+			forceUnknown: true,
+			wantReason:   voiceproto.InvariantReasonUnknownNonCanonical,
+			wantCaption:  voiceproto.UnknownReceiptFallbackSpokenText,
+			wantKind:     voiceproto.PlaybackKindReceipt,
+		},
+	}
+
+	seenCaptions := map[string]bool{}
+	seenFirstFrames := map[string]bool{}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+				if _, err := doGAHandshake(conn); err != nil {
+					return
+				}
+				if _, err := readUntilResponseCreate(conn); err != nil {
+					return
+				}
+				argsJSON := fmt.Sprintf(`{"target_hint":%q,"project_hint":%q,"body":"check status"}`, tc.target, tc.project)
+				_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_1"}})
+				_ = conn.WriteJSON(map[string]any{
+					"type": "response.function_call_arguments.done", "response_id": "resp_1",
+					"item_id": "item_1", "call_id": "call_" + tc.name, "name": sendAgentMessageToolName, "arguments": argsJSON,
+				})
+				_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "resp_1", "status": "completed"}})
+
+				if _, err := readUntilResponseCreate(conn); err != nil {
+					return
+				}
+				_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_2"}})
+				_ = conn.WriteJSON(map[string]any{
+					"type": "response.output_audio.delta", "response_id": "resp_2",
+					"delta": base64.StdEncoding.EncodeToString(hallucinatedPCM),
+				})
+				_ = conn.WriteJSON(map[string]any{
+					"type": "response.output_audio_transcript.done", "response_id": "resp_2",
+					"transcript": "Okay, I sent that right over!",
+				})
+				_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "resp_2", "status": "completed"}})
+			})
+
+			adapter, err := NewAdapter(Config{
+				EndpointURL:      sw.url,
+				CredentialLookup: StaticCredentialLookup("test-key"),
+				Directory:        tc.directory,
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			defer func() { _ = adapter.Close() }()
+
+			sess, disp, epoch := newLoopbackSession(t, adapter, tc.directory)
+			if tc.forceUnknown {
+				disp.ForceUnknown("req_"+tc.name, nil)
+			}
+
+			var diagEvents []voiceproto.TurnDiagEvent
+			sess.SetOnTurnDiag(func(ev voiceproto.TurnDiagEvent) {
+				diagEvents = append(diagEvents, ev)
+			})
+
+			err = commitTurn(t, sess, epoch, "u_"+tc.name, "req_"+tc.name, "ask "+tc.target, 1)
+			var stageErr *voiceproto.ProviderStageError
+			if !errors.As(err, &stageErr) || !stageErr.Handled || stageErr.Stage != voiceproto.ErrorStageSpeechSynthesis {
+				t.Fatalf("err = %v, want Handled ProviderStageError at speech_synthesis", err)
+			}
+			var invErr *voiceproto.ReceiptInvariantError
+			if !errors.As(err, &invErr) || invErr.Reason != tc.wantReason {
+				t.Fatalf("err = %v, want ReceiptInvariantError(%s)", err, tc.wantReason)
+			}
+			if got := len(disp.SentDMs()); got != 0 {
+				t.Fatalf("SentDMs = %d, want 0", got)
+			}
+			if got := adapter.Metrics().InvariantOverrides; got != 1 {
+				t.Fatalf("InvariantOverrides = %d, want 1", got)
+			}
+
+			var pbStart *voiceproto.PlaybackStartMessage
+			var caption *voiceproto.CaptionUpdateMessage
+			for _, m := range sess.OutboundMessages() {
+				switch msg := m.(type) {
+				case voiceproto.SessionErrorMessage:
+					t.Fatalf("unexpected session.error: %+v", msg)
+				case voiceproto.PlaybackStartMessage:
+					if msg.Kind == tc.wantKind {
+						cp := msg
+						pbStart = &cp
+					}
+				case voiceproto.CaptionUpdateMessage:
+					cp := msg
+					caption = &cp
+				}
+			}
+			if pbStart == nil || caption == nil || caption.Text != tc.wantCaption || caption.PlaybackID != pbStart.PlaybackID {
+				t.Fatalf("pbStart=%+v caption=%+v, want kind=%s caption=%q", pbStart, caption, tc.wantKind, tc.wantCaption)
+			}
+			if caption.Text == voiceproto.ReceiptFallbackSpokenText {
+				t.Fatalf("non-accepted fallback must not say %q", caption.Text)
+			}
+			frames := sess.OutboundFrames()
+			if len(frames) < 2 {
+				t.Fatalf("frames = %d, want multi-frame fallback speech", len(frames))
+			}
+			for _, f := range frames {
+				if bytes.Equal(f.Payload, hallucinatedPCM[:len(f.Payload)]) {
+					t.Fatal("hallucinated provider PCM leaked")
+				}
+			}
+			if len(diagEvents) == 0 {
+				t.Fatal("expected turn_diag events")
+			}
+			if seenCaptions[caption.Text] {
+				t.Fatalf("duplicate fallback caption %q across outcomes", caption.Text)
+			}
+			seenCaptions[caption.Text] = true
+			if seenFirstFrames[string(frames[0].Payload)] {
+				t.Fatalf("duplicate fallback audio across outcomes")
+			}
+			seenFirstFrames[string(frames[0].Payload)] = true
 		})
 	}
 }

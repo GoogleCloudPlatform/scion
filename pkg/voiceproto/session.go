@@ -1992,6 +1992,12 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 				s.recordDebugTextTurnLocked(DebugEntryOrdinaryTurn, turnID, reqID, in.UtteranceID, spoken.Text, spoken.RawProviderTranscript, spoken.InvariantOverridden, DebugReasonTextOnlyFallback)
 				return s.finishReceiptFallbackLocked(turnCtx, reqID, in.UtteranceID, ErrorStageSpeechSynthesis, err)
 			}
+			if errors.Is(err, ErrReceiptInvariantSuppressed) {
+				if fallbackText, fallbackFrames, ok := nonAcceptedReceiptFallback(rec.Outcome, s.audioFormat); ok {
+					s.recordDebugTextTurnLocked(DebugEntryOrdinaryTurn, turnID, reqID, in.UtteranceID, fallbackText, spoken.RawProviderTranscript, spoken.InvariantOverridden, DebugReasonTextOnlyFallback)
+					return s.finishNonAcceptedReceiptFallbackLocked(turnCtx, kind, reqID, in.UtteranceID, fallbackText, fallbackFrames, ErrorStageSpeechSynthesis, err)
+				}
+			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, reqID)
 			s.mu.Unlock()
 			return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
@@ -4012,6 +4018,51 @@ func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, uttera
 		}
 		if err := s.emitMessageLocked(captionMsg); err == nil {
 			s.recordVisibleAnswerLocked(utteranceID, captionMsg.SpanID, "", ReceiptFallbackCaption, VisibleAnswerReceipt)
+		}
+	}
+	s.mu.Unlock()
+	return &ProviderStageError{Stage: stage, Err: cause, Handled: true}
+}
+
+// finishNonAcceptedReceiptFallbackLocked recovers a denied, ambiguous, or
+// unknown receipt whose non-canonical provider speech was suppressed by the
+// receipt invariant. When output is idle it plays the outcome's embedded
+// neutral canonical speech through the normal playback pipeline, captioned
+// with the exact same words. Otherwise it emits only that canonical caption.
+// It never emits a session.error frame, provider call, or dispatch retry.
+// The returned error is marked Handled so the Hub still logs the sanitized
+// invariant_suppressed / invariant_reason diagnostic. s.mu is held on entry
+// and released before return.
+func (s *Session) finishNonAcceptedReceiptFallbackLocked(ctx context.Context, kind PlaybackKind, reqID, utteranceID, spokenText string, frames [][]byte, stage ErrorStage, cause error) error {
+	if s.inFlightReceiptRequest == reqID {
+		s.inFlightReceiptRequest = ""
+	}
+	corr := captionCorrelation{RequestID: reqID, UtteranceID: utteranceID}
+	spoke := false
+	if s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 && len(frames) > 0 {
+		spoke = s.beginPlaybackWithFramesLocked(kind, nil, spokenText, frames, corr) == nil
+		if spoke && s.activePlayback != nil {
+			s.activePlayback.LocalFallback = true
+		}
+	}
+	if !spoke {
+		s.nextCaptionSeq++
+		captionMsg := CaptionUpdateMessage{
+			V:       ProtocolVersion,
+			Type:    TypeCaptionUpdate,
+			Epoch:   s.epoch,
+			Speaker: CaptionSpeakerAssistant,
+			SpanID:  fmt.Sprintf("cap_%04d", s.nextCaptionSeq),
+			Seq:     s.nextCaptionSeq,
+			Text:    spokenText,
+			Final:   true,
+		}
+		if s.feedCorrelation {
+			captionMsg.RequestID = reqID
+			captionMsg.UtteranceID = utteranceID
+		}
+		if err := s.emitMessageLocked(captionMsg); err == nil {
+			s.recordVisibleAnswerLocked(utteranceID, captionMsg.SpanID, "", spokenText, visibleAnswerKindForPlayback(kind, corr))
 		}
 	}
 	s.mu.Unlock()
