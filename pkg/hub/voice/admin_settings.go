@@ -383,6 +383,7 @@ type AdminVoiceResponse struct {
 	ReplyRendererOpenAICredentialConfigured   bool     `json:"reply_renderer_openai_credential_configured,omitempty"`
 	ReplyRendererOpenAISystemSecretConfigured bool     `json:"reply_renderer_openai_system_secret_configured,omitempty"`
 	ReplyRendererOpenAICredentialSource       string   `json:"reply_renderer_openai_credential_source,omitempty"`
+	RequireConfirmation                       bool     `json:"require_confirmation"`
 	Revision                                  int64    `json:"revision"`
 	RestartRequired                           bool     `json:"restart_required"`
 	StartupOnlyNotes                          []string `json:"startup_only_notes"`
@@ -407,6 +408,7 @@ type AdminVoicePutRequest struct {
 	ReplyRendererOpenAIModel       *string `json:"reply_renderer_openai_model,omitempty"`
 	ReplyRendererOpenAIAPIKey      *string `json:"reply_renderer_openai_api_key,omitempty"`
 	ClearReplyRendererOpenAIAPIKey bool    `json:"clear_reply_renderer_openai_api_key,omitempty"`
+	RequireConfirmation            *bool   `json:"require_confirmation,omitempty"`
 	ConfirmSecretChange            bool    `json:"confirm_secret_change,omitempty"`
 	ExpectedRevision               *int64  `json:"expected_revision"`
 }
@@ -420,7 +422,7 @@ type AdminVoiceDeleteRequest struct {
 // durable mutation audit records (never secret values, prefixes, suffixes, or hashes).
 func VoiceSettingsAuditSummary(snap EffectiveVoiceSnapshot, action string) string {
 	return fmt.Sprintf(
-		"provider=%q,gemini_model=%q,gemini_voice=%q,openai_model=%q,openai_voice=%q,reply_renderer_provider=%q,reply_renderer_gemini_model=%q,reply_renderer_openai_model=%q,action=%q,credential_status=%q,credential_source=%q,system_secret_configured=%t,openai_credential_status=%q,openai_credential_source=%q,openai_system_secret_configured=%t,reply_renderer_gemini_credential_source=%q,reply_renderer_gemini_system_secret_configured=%t,reply_renderer_openai_credential_source=%q,reply_renderer_openai_system_secret_configured=%t,credential_version=%d",
+		"provider=%q,gemini_model=%q,gemini_voice=%q,openai_model=%q,openai_voice=%q,reply_renderer_provider=%q,reply_renderer_gemini_model=%q,reply_renderer_openai_model=%q,action=%q,credential_status=%q,credential_source=%q,system_secret_configured=%t,openai_credential_status=%q,openai_credential_source=%q,openai_system_secret_configured=%t,reply_renderer_gemini_credential_source=%q,reply_renderer_gemini_system_secret_configured=%t,reply_renderer_openai_credential_source=%q,reply_renderer_openai_system_secret_configured=%t,credential_version=%d,require_confirmation=%t",
 		snap.Stored.Provider,
 		snap.Stored.GeminiModel,
 		snap.Stored.GeminiVoice,
@@ -441,6 +443,7 @@ func VoiceSettingsAuditSummary(snap EffectiveVoiceSnapshot, action string) strin
 		snap.ReplyRenderer.OpenAICredentialSource,
 		snap.ReplyRenderer.OpenAISystemSecretConfigured,
 		snap.Stored.CredentialVersion,
+		snap.Stored.RequireConfirmation,
 	)
 }
 
@@ -472,6 +475,7 @@ func (h *AdminSettingsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 func (h *AdminSettingsHandler) buildResponse(ctx context.Context, stored opsettings.VoiceSettings, rev int64) AdminVoiceResponse {
 	snap := ResolveEffectiveVoiceSnapshot(ctx, stored, h.deps.HasVoiceSystemSecret, h.deps.HasHubCredentialRef)
 	resp := AdminVoiceResponse{
+		RequireConfirmation:          stored.RequireConfirmation,
 		Provider:                     stored.Provider,
 		EffectiveProvider:            string(snap.EffectiveProvider),
 		ProviderSource:               snap.ProviderSource,
@@ -633,6 +637,12 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		next.ReplyRendererOpenAIModel = *body.ReplyRendererOpenAIModel
 	} else if _, ok := presence["reply_renderer_openai_model"]; ok {
 		next.ReplyRendererOpenAIModel = ""
+	}
+
+	if body.RequireConfirmation != nil {
+		next.RequireConfirmation = *body.RequireConfirmation
+	} else if _, ok := presence["require_confirmation"]; ok {
+		next.RequireConfirmation = false
 	}
 
 	validated, err := next.Validate()
@@ -940,6 +950,7 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		validated.ReplyRendererProvider != cur.ReplyRendererProvider ||
 		validated.ReplyRendererGeminiModel != cur.ReplyRendererGeminiModel ||
 		validated.ReplyRendererOpenAIModel != cur.ReplyRendererOpenAIModel ||
+		validated.RequireConfirmation != cur.RequireConfirmation ||
 		secretAction != "none"
 	if egressOrCredentialChanged {
 		h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeConfigChanged),

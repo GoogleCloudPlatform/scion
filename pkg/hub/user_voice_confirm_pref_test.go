@@ -150,7 +150,7 @@ func TestVoiceConfirmPref_TokenAndNonSelfDenied_AuditBounded(t *testing.T) {
 	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
 	voiceConfirmDeniedAudit = voice.NewDeniedWriteAuditLimiter(2, 1<<40, 3, 8)
 
-	memberUAT := mintHubConfigToken(t, srv, member.ID, hubBoundary(), "user:read", "user:update")
+	memberUAT := mintHubConfigToken(t, srv, member.ID, hubBoundary(), "user:read")
 	rec := doRequestWithToken(t, srv, memberUAT, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
 		"preferences": map[string]any{"voiceConfirmBeforeSending": false, "voiceConfirmExpectedRevision": 0, "voiceConfirmOptOutAck": voice.OptOutAckToken}})
 	assert.Equal(t, http.StatusForbidden, rec.Code)

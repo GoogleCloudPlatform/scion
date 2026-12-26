@@ -7133,3 +7133,21 @@ type PresenceStore interface {
 	// ListUserPresenceLeases returns all stored leases for userID.
 	ListUserPresenceLeases(ctx context.Context, userID string) ([]*UserPresenceLease, error)
 }
+
+// VoiceConfirmAuthority is one consistent read of a user's saved spoken-send
+// confirmation preference and revision together with the Hub voice policy and
+// its revision (ptone/scion#12763). Preference is nil when unset, which
+// resolves to confirmation on.
+type VoiceConfirmAuthority struct {
+	Preference              *bool
+	PrefRevision            int64
+	HubRequiresConfirmation bool
+	PolicyRevision          int64
+}
+
+// VoiceConfirmAuthorityReader is an optional store capability. A store that
+// cannot provide the consistent read must not implement it; callers then fail
+// closed.
+type VoiceConfirmAuthorityReader interface {
+	ReadVoiceConfirmAuthority(ctx context.Context, userID string) (VoiceConfirmAuthority, error)
+}

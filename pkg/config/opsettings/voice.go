@@ -55,6 +55,11 @@ type VoiceSettings struct {
 	ReplyRendererGeminiModel string `json:"reply_renderer_gemini_model,omitempty"`
 	ReplyRendererOpenAIModel string `json:"reply_renderer_openai_model,omitempty"`
 	CredentialVersion        int64  `json:"credential_version,omitempty"`
+	// RequireConfirmation is the Hub policy restriction for spoken sends: when
+	// true every Live send needs spoken readback and confirmation regardless
+	// of any user's saved preference. It can only require confirmation, never
+	// force immediate delivery.
+	RequireConfirmation bool `json:"require_confirmation,omitempty"`
 }
 
 // DefaultVoiceSettings returns the fail-closed zero configuration.
@@ -161,6 +166,7 @@ func (s VoiceSettings) Validate() (VoiceSettings, error) {
 		ReplyRendererGeminiModel: strings.TrimSpace(s.ReplyRendererGeminiModel),
 		ReplyRendererOpenAIModel: strings.TrimSpace(s.ReplyRendererOpenAIModel),
 		CredentialVersion:        s.CredentialVersion,
+		RequireConfirmation:      s.RequireConfirmation,
 	}
 	if out.CredentialVersion < 0 {
 		return VoiceSettings{}, fmt.Errorf("invalid credential_version: must be non-negative")
@@ -260,6 +266,9 @@ func voiceSchema() map[string]interface{} {
 			"credential_version": map[string]interface{}{
 				"type":    "integer",
 				"minimum": 0,
+			},
+			"require_confirmation": map[string]interface{}{
+				"type": "boolean",
 			},
 		},
 		"additionalProperties": false,
