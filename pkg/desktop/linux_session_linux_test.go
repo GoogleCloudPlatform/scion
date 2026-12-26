@@ -581,10 +581,10 @@ func TestBrokerDesktopManager_ShutdownCleansUpAllAllocations(t *testing.T) {
 		SourceFactory:      factory,
 	})
 
-	alloc1, err := mgr.ReserveAndCreate(context.Background(), "d-1", "Desktop 1", 1, 1)
+	alloc1, err := mgr.ReserveAndCreate(context.Background(), "proj-1", "d-1", "Desktop 1", 1, 1)
 	require.NoError(t, err)
 	require.NotNil(t, alloc1)
-	alloc2, err := mgr.ReserveAndCreate(context.Background(), "d-2", "Desktop 2", 1, 1)
+	alloc2, err := mgr.ReserveAndCreate(context.Background(), "proj-1", "d-2", "Desktop 2", 1, 1)
 	require.NoError(t, err)
 	require.NotNil(t, alloc2)
 
@@ -621,7 +621,7 @@ func TestBrokerDesktopManager_ShutdownCleansUpAllAllocations(t *testing.T) {
 	}
 
 	// New allocations must be refused after Shutdown.
-	_, err = mgr.ReserveAndCreate(context.Background(), "d-3", "Desktop 3", 1, 1)
+	_, err = mgr.ReserveAndCreate(context.Background(), "proj-1", "d-3", "Desktop 3", 1, 1)
 	assert.ErrorIs(t, err, ErrBrokerDesktopManagerClosed)
 }
 

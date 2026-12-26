@@ -51,7 +51,7 @@ func TestDesktopBrokerStartupWiring_FlatOptInAndDefaultAgentOnly(t *testing.T) {
 	})
 	require.NotNil(t, defaultMgr)
 	assert.ErrorIs(t, defaultMgr.CheckEligibility(), desktop.ErrDesktopWorkloadUnsupported)
-	_, err := adapter.CreateDesktop(context.Background(), "broker-default", "docker:broker-default", "dt-1", "Blocked", 1, 1)
+	_, err := adapter.CreateDesktop(context.Background(), "broker-default", "docker:broker-default", "proj-1", "dt-1", "Blocked", 1, 1)
 	assert.ErrorIs(t, err, desktop.ErrDesktopWorkloadUnsupported)
 	assert.Equal(t, int32(0), defaultFactoryCalls.Load(), "agent-only broker must spawn zero desktop sessions")
 
@@ -75,7 +75,7 @@ func TestDesktopBrokerStartupWiring_FlatOptInAndDefaultAgentOnly(t *testing.T) {
 	})
 	require.NotNil(t, disabledMgr)
 	assert.ErrorIs(t, disabledMgr.CheckEligibility(), desktop.ErrDesktopWorkloadDisabled)
-	_, err = adapter.CreateDesktop(context.Background(), "broker-disabled", "docker:broker-disabled", "dt-2", "Blocked", 1, 1)
+	_, err = adapter.CreateDesktop(context.Background(), "broker-disabled", "docker:broker-disabled", "proj-1", "dt-2", "Blocked", 1, 1)
 	assert.ErrorIs(t, err, desktop.ErrDesktopWorkloadDisabled)
 	assert.Equal(t, int32(0), disabledFactoryCalls.Load())
 
@@ -116,7 +116,7 @@ func TestDesktopBrokerStartupWiring_FlatOptInAndDefaultAgentOnly(t *testing.T) {
 	shutdownSvc.Add(disabledMgr)
 	shutdownSvc.Add(optedInMgr)
 
-	allocID, err := adapter.CreateDesktop(context.Background(), "broker-opted-in", "docker:broker-opted-in", "dt-live", "Live", 1, 1)
+	allocID, err := adapter.CreateDesktop(context.Background(), "broker-opted-in", "docker:broker-opted-in", "proj-1", "dt-live", "Live", 1, 1)
 	require.NoError(t, err)
 	assert.NotEmpty(t, allocID)
 	assert.Equal(t, int32(1), optedInFactoryCalls.Load())
@@ -131,7 +131,7 @@ func TestDesktopBrokerStartupWiring_FlatOptInAndDefaultAgentOnly(t *testing.T) {
 	assert.Equal(t, 0, used)
 	assert.Equal(t, 1, releases)
 
-	_, err = adapter.CreateDesktop(context.Background(), "broker-opted-in", "docker:broker-opted-in", "dt-after-stop", "After Stop", 1, 1)
+	_, err = adapter.CreateDesktop(context.Background(), "broker-opted-in", "docker:broker-opted-in", "proj-1", "dt-after-stop", "After Stop", 1, 1)
 	assert.ErrorIs(t, err, desktop.ErrBrokerDesktopManagerClosed)
 }
 
@@ -140,7 +140,7 @@ func TestDesktopBrokerStartupWiring_LegacyAgentOnlyFailsClosed(t *testing.T) {
 	mgr := registerLegacyAgentOnlyDesktopBroker(adapter, "legacy-broker")
 	require.NotNil(t, mgr)
 	assert.ErrorIs(t, mgr.CheckEligibility(), desktop.ErrDesktopWorkloadUnsupported)
-	_, err := adapter.CreateDesktop(context.Background(), "legacy-broker", "legacy-broker", "dt-legacy", "Legacy", 1, 1)
+	_, err := adapter.CreateDesktop(context.Background(), "legacy-broker", "legacy-broker", "proj-1", "dt-legacy", "Legacy", 1, 1)
 	assert.ErrorIs(t, err, desktop.ErrDesktopWorkloadUnsupported)
 }
 

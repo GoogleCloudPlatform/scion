@@ -519,7 +519,7 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		targetID = broker.RuntimeTarget.Type + ":" + broker.ID
 	}
 
-	allocationID, err := adapter.CreateDesktop(r.Context(), broker.ID, targetID, desktopID, req.Name, 1, 1)
+	allocationID, err := adapter.CreateDesktop(r.Context(), broker.ID, targetID, project.ID, desktopID, req.Name, 1, 1)
 	if err != nil {
 		switch {
 		case errors.Is(err, desktop.ErrDesktopWorkloadUnsupported):
@@ -528,6 +528,10 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 			writeErr(w, http.StatusUnprocessableEntity, "desktop_workload_disabled", "runtime broker has not locally opted in to desktops workload")
 		case errors.Is(err, desktop.ErrDesktopCapacityExhausted):
 			writeErr(w, http.StatusConflict, "desktop_capacity_exhausted", "runtime broker desktop capacity exhausted")
+		case errors.Is(err, desktop.ErrProjectBindingMismatch):
+			writeErr(w, http.StatusForbidden, "project_binding_mismatch", "runtime broker desktop source is bound to a different project")
+		case errors.Is(err, desktop.ErrBindingRetired):
+			writeErr(w, http.StatusConflict, "binding_retired", "runtime broker desktop source binding is retired; the operator must reprovision it")
 		default:
 			writeErr(w, http.StatusBadGateway, "broker_create_failed", "failed to provision desktop on runtime broker")
 		}
@@ -609,7 +613,13 @@ func (h *Handlers) resolveEligibleBroker(ctx context.Context, projectID, explici
 
 	var firstReasonCode, firstReasonMsg string
 	var firstReasonStatus int
+	policy, _ := h.deps.BrokerAdapter().(PlacementPolicy)
 	for _, p := range providers {
+		// A broker whose source is bound to one project is reachable only by
+		// explicit placement, never by generic selection.
+		if policy != nil && policy.ExcludedFromAutoPlacement(p.BrokerID) {
+			continue
+		}
 		b, err := h.deps.Store().GetRuntimeBroker(ctx, p.BrokerID)
 		if err != nil {
 			continue
@@ -806,6 +816,18 @@ type controlTransitionOpts struct {
 	requireActiveOperatorID string
 }
 
+// rejectIfWatchOnly answers an otherwise authorized Take or Pass on a Watch
+// only desktop with 409 watch_only. It runs before any durable reservation,
+// so control_generation never changes.
+func (h *Handlers) rejectIfWatchOnly(w http.ResponseWriter, r *http.Request, d *store.Desktop) bool {
+	rep, ok := h.deps.BrokerAdapter().(WatchOnlyReporter)
+	if !ok || !rep.DesktopWatchOnly(r.Context(), d.BrokerID, d.ID) {
+		return false
+	}
+	writeErr(w, http.StatusConflict, "watch_only", "this desktop is watch only; control cannot be taken or passed")
+	return true
+}
+
 func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) {
 	var req ControlRequest
 	if err := decodeBoundedJSON(w, r, &req, true); err != nil {
@@ -820,6 +842,9 @@ func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, pro
 	}
 	if !store.DesktopRoleCanOperate(part.Role) {
 		writeErr(w, http.StatusForbidden, "viewer_cannot_operate", "viewers cannot hold active control")
+		return
+	}
+	if h.rejectIfWatchOnly(w, r, d) {
 		return
 	}
 	connID := strings.TrimSpace(req.ConnectionID)
@@ -856,6 +881,9 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 	}
 	if _, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID); err != nil {
 		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
+		return
+	}
+	if h.rejectIfWatchOnly(w, r, d) {
 		return
 	}
 	if d.ControlPaused || d.ActiveOperatorID != caller.PrincipalID || d.PendingOperatorID != "" {

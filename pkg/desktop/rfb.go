@@ -29,7 +29,8 @@ const (
 	RFBProtocolVersion38 = "RFB 003.008\n"
 
 	// Security types.
-	RFBSecurityNone byte = 1
+	RFBSecurityNone    byte = 1
+	RFBSecurityVNCAuth byte = 2
 
 	// Client-to-server message types.
 	RFBMsgSetPixelFormat           byte = 0
@@ -47,6 +48,8 @@ const (
 
 	// Encodings.
 	RFBEncodingRaw int32 = 0
+	// RFBEncodingDesktopSize is the DesktopSize pseudo-encoding (RFC 6143 §7.8.2).
+	RFBEncodingDesktopSize int32 = -223
 
 	// MaxClientCutTextBytes bounds clipboard payloads accepted from RFB viewers.
 	MaxClientCutTextBytes uint32 = 32 * 1024

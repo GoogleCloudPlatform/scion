@@ -35,6 +35,10 @@ var ErrInstanceMismatch = errors.New("desktop instance allocation_id mismatch")
 // to a different principal on this desktop allocation.
 var ErrTargetConnectionUnavailable = errors.New("target viewer connection is unavailable")
 
+// ErrWatchOnly is returned when control activation or input injection is
+// attempted on a desktop whose capability is Watch only.
+var ErrWatchOnly = errors.New("desktop is watch only")
+
 // Observation marker negotiation constants for correlated WebSocket RFB streams.
 const (
 	ObservationMarkerMessageType = "scion.observation_marker"
@@ -89,6 +93,7 @@ const (
 	RejectCaptureStalled       RejectionReason = "capture_stalled"
 	RejectGrayScreen           RejectionReason = "gray_screen_detected"
 	RejectUnknownViewer        RejectionReason = "unknown_viewer"
+	RejectWatchOnly            RejectionReason = "watch_only"
 )
 
 // InputEventRecord is a structured event-level audit entry keyed by
@@ -172,6 +177,10 @@ type ViewerSession struct {
 // and modifier key-up release.
 type InputGate struct {
 	mu sync.Mutex
+
+	// watchOnly is a one-way capability: once set no operator can be
+	// activated and no input event can be accepted.
+	watchOnly bool
 
 	instanceID             string
 	sessionGen             int64
@@ -464,6 +473,21 @@ func (g *InputGate) UnregisterViewer(viewerID string) *ControlAck {
 	}
 	g.mu.Unlock()
 	return nil
+}
+
+// EnableWatchOnly permanently marks the gate Watch only. There is no way to
+// clear it: control capability requires a different source configuration.
+func (g *InputGate) EnableWatchOnly() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.watchOnly = true
+}
+
+// WatchOnly reports whether the gate refuses all control and input.
+func (g *InputGate) WatchOnly() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.watchOnly
 }
 
 // UpdateFrame updates the gate's view of upstream capture health and geometry.
@@ -898,6 +922,9 @@ func (g *InputGate) CheckLiveViewer(allocationID, connectionID, principalID stri
 func (g *InputGate) ActivateOperator(allocationID string, expectedControlGen int64, principalID, principalKind, drivingConnID string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.watchOnly {
+		return ErrWatchOnly
+	}
 	if err := g.checkInstanceLocked(allocationID); err != nil {
 		return err
 	}
@@ -1004,6 +1031,9 @@ func (g *InputGate) SubmitInput(viewerID string, ev InputEvent) (bool, Rejection
 	v, ok := g.viewers[viewerID]
 	if !ok {
 		return record("", false, RejectUnknownViewer)
+	}
+	if g.watchOnly {
+		return record(v.PrincipalID, false, RejectWatchOnly)
 	}
 	if v.Role != "owner" && v.Role != "operator" {
 		return record(v.PrincipalID, false, RejectViewerRole)

@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -210,6 +211,11 @@ func NewSessionMultiplexer(allocationID, desktopName string, sessionGen, control
 	}
 	gate := NewInputGate(sessionGen, controlGen, source)
 	gate.SetInstanceID(allocationID)
+	// A Watch-only source fixes the capability before the allocation can be
+	// published, so no later path can activate an operator on it.
+	if wo, ok := source.(interface{ WatchOnly() bool }); ok && wo.WatchOnly() {
+		gate.EnableWatchOnly()
+	}
 	m := &SessionMultiplexer{
 		allocationID: allocationID,
 		desktopName:  desktopName,
@@ -428,6 +434,22 @@ func (m *SessionMultiplexer) DisconnectPrincipal(principalID string) {
 	}
 }
 
+// closeAllViewers ends every live viewer stream without closing the source.
+func (m *SessionMultiplexer) closeAllViewers() {
+	m.mu.Lock()
+	m.revocationEpoch++
+	viewers := make([]*viewerConn, 0, len(m.viewers))
+	for id, v := range m.viewers {
+		viewers = append(viewers, v)
+		delete(m.viewers, id)
+	}
+	m.mu.Unlock()
+	for _, v := range viewers {
+		m.gate.UnregisterViewer(v.id)
+		v.close()
+	}
+}
+
 // Close tears down the upstream capture and closes all connected viewer
 // streams (used on Desktop deletion). Safe to call multiple times.
 func (m *SessionMultiplexer) Close() error {
@@ -477,6 +499,11 @@ func (m *SessionMultiplexer) onUpstreamFrame(fb *Framebuffer) {
 	m.mu.Unlock()
 
 	if fb == nil || fb.OutputPowerOff || fb.Width == 0 || fb.Height == 0 {
+		if m.gate.WatchOnly() {
+			// Upstream loss on a Watch-only console: end every viewer stream
+			// so no stale image stays painted. Viewers see unavailability.
+			m.closeAllViewers()
+		}
 		return
 	}
 	encoded := EncodeRFBFramebufferUpdateRaw(fb)
@@ -1077,6 +1104,12 @@ type RFBCaptureSource struct {
 	// from a declared stall is only attempted when it succeeds.
 	consumerFence func(ctx context.Context) error
 
+	// requireSecurity selects the only acceptable upstream security type
+	// (RFBSecurityNone by default). There is no fallback to another type.
+	requireSecurity byte
+	password        rfbSecret
+	watchOnly       bool
+
 	mu     sync.Mutex
 	conn   net.Conn
 	latest *Framebuffer
@@ -1122,7 +1155,43 @@ func NewRFBCaptureSource(addr string, sessionGen int64) *RFBCaptureSource {
 		livenessInterval: DefaultRFBLivenessInterval,
 		livenessTimeout:  DefaultRFBLivenessTimeout,
 		writeTimeout:     1 * time.Second,
+		requireSecurity:  RFBSecurityNone,
 	}
+}
+
+// rfbSecret holds an upstream credential and never renders its contents.
+type rfbSecret []byte
+
+func (rfbSecret) String() string   { return "[redacted]" }
+func (rfbSecret) GoString() string { return "[redacted]" }
+
+// RequireVNCAuth makes the source accept ONLY RFB VNC Authentication
+// (security type 2) using password. When the upstream does not offer type 2
+// the handshake fails; the source never falls back to security type None.
+func (r *RFBCaptureSource) RequireVNCAuth(password []byte) error {
+	if len(password) == 0 {
+		return errVNCAuthEmptyPassword
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.requireSecurity = RFBSecurityVNCAuth
+	r.password = append(rfbSecret(nil), password...)
+	return nil
+}
+
+// SetWatchOnly marks the source view-only: InjectInput refuses every event
+// without writing to the upstream connection. The flag cannot be cleared.
+func (r *RFBCaptureSource) SetWatchOnly() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.watchOnly = true
+}
+
+// WatchOnly reports whether the source refuses all input.
+func (r *RFBCaptureSource) WatchOnly() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.watchOnly
 }
 
 // SetWriteTimeout overrides the bounded TCP write deadline applied to upstream
@@ -1262,6 +1331,11 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 
 	defer func() {
 		_ = conn.Close()
+		// Upstream loss: drop the cached frame so nothing stale can be
+		// replayed, then report the loss so the gate fails closed.
+		r.mu.Lock()
+		r.latest = nil
+		r.mu.Unlock()
 		if onFrame != nil {
 			onFrame(&Framebuffer{OutputPowerOff: true, SessionGeneration: sessionGen})
 		}
@@ -1310,27 +1384,15 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 	if err := readExact(br, ver); err != nil {
 		return err
 	}
+	if !upstreamSpeaksRFB38(ver) {
+		return errors.New("upstream RFB server does not offer protocol 3.8")
+	}
 	if err := r.writeWithDeadline(conn, []byte(RFBProtocolVersion38)); err != nil {
 		return err
 	}
-	// 2. Security negotiation (expect None=1).
-	nSec, err := br.ReadByte()
-	if err != nil || nSec == 0 {
-		return fmt.Errorf("RFB upstream offered no security types: %w", err)
-	}
-	secTypes := make([]byte, nSec)
-	if err := readExact(br, secTypes); err != nil {
+	// 2. Security negotiation.
+	if err := r.negotiateSecurity(conn, br); err != nil {
 		return err
-	}
-	if err := r.writeWithDeadline(conn, []byte{RFBSecurityNone}); err != nil {
-		return err
-	}
-	var secResult [4]byte
-	if err := readExact(br, secResult[:]); err != nil {
-		return err
-	}
-	if binary.BigEndian.Uint32(secResult[:]) != 0 {
-		return errors.New("RFB upstream security failed")
 	}
 	// 3. ClientInit (shared=1).
 	if err := r.writeWithDeadline(conn, []byte{1}); err != nil {
@@ -1341,14 +1403,9 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 	if err := readExact(br, initHdr[:]); err != nil {
 		return err
 	}
-	width := binary.BigEndian.Uint16(initHdr[0:2])
-	height := binary.BigEndian.Uint16(initHdr[2:4])
-	if width == 0 || height == 0 || width > MaxRFBDimension || height > MaxRFBDimension {
-		return fmt.Errorf("invalid upstream RFB dimensions %dx%d", width, height)
-	}
-	totalBytes := uint64(width) * uint64(height) * 4
-	if totalBytes > MaxRFBFramebufferBytes {
-		return fmt.Errorf("upstream RFB framebuffer size %d exceeds cap %d", totalBytes, MaxRFBFramebufferBytes)
+	width, height, err := validateUpstreamDimensions(int(binary.BigEndian.Uint16(initHdr[0:2])), int(binary.BigEndian.Uint16(initHdr[2:4])))
+	if err != nil {
+		return err
 	}
 	nameLen := binary.BigEndian.Uint32(initHdr[20:24])
 	if nameLen > MaxRFBDesktopNameBytes {
@@ -1367,11 +1424,13 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 		return err
 	}
 
-	// Request Raw encoding.
-	setEnc := make([]byte, 8)
+	// Request Raw encoding plus DesktopSize so the upstream can resize live.
+	setEnc := make([]byte, 12)
 	setEnc[0] = RFBMsgSetEncodings
-	binary.BigEndian.PutUint16(setEnc[2:4], 1)
+	binary.BigEndian.PutUint16(setEnc[2:4], 2)
 	binary.BigEndian.PutUint32(setEnc[4:8], uint32(RFBEncodingRaw))
+	desktopSizeEnc := RFBEncodingDesktopSize
+	binary.BigEndian.PutUint32(setEnc[8:12], uint32(desktopSizeEnc))
 	if err := r.writeWithDeadline(conn, setEnc); err != nil {
 		return err
 	}
@@ -1479,6 +1538,7 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 		if numRects > MaxRFBRectsPerUpdate {
 			return fmt.Errorf("upstream RFB rectangle count %d exceeds cap %d", numRects, MaxRFBRectsPerUpdate)
 		}
+		resized := false
 		for i := uint16(0); i < numRects; i++ {
 			var rect [12]byte
 			if err := readExact(br, rect[:]); err != nil {
@@ -1489,6 +1549,18 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 			rw := int(binary.BigEndian.Uint16(rect[4:6]))
 			rh := int(binary.BigEndian.Uint16(rect[6:8]))
 			enc := int32(binary.BigEndian.Uint32(rect[8:12]))
+			if enc == RFBEncodingDesktopSize {
+				// The rectangle's width and height are the new framebuffer
+				// size; the encoding carries no payload.
+				nw, nh, err := validateUpstreamDimensions(rw, rh)
+				if err != nil {
+					return err
+				}
+				width, height = nw, nh
+				pixels = make([]byte, int(width)*int(height)*4)
+				resized = true
+				continue
+			}
 			if enc != RFBEncodingRaw {
 				return fmt.Errorf("unexpected RFB encoding %d", enc)
 			}
@@ -1541,8 +1613,9 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 			onFrame(fb)
 		}
 
-		// Request next incremental update.
-		incReq := EncodeRFBFramebufferUpdateRequest(true, 0, 0, width, height)
+		// Request the next update: a resize needs the whole new surface, so
+		// ask non-incrementally; otherwise ask for changes only.
+		incReq := EncodeRFBFramebufferUpdateRequest(!resized, 0, 0, width, height)
 		if err := r.writeWithDeadline(conn, incReq); err != nil {
 			return err
 		}
@@ -1562,7 +1635,11 @@ func (r *RFBCaptureSource) InjectInput(ev InputEvent) error {
 	conn := r.conn
 	timeout := r.writeTimeout
 	onStalled := r.onStalled
+	watchOnly := r.watchOnly
 	r.mu.Unlock()
+	if watchOnly {
+		return ErrWatchOnly
+	}
 	if conn == nil {
 		return errors.New("upstream RFB not connected")
 	}
@@ -1616,6 +1693,97 @@ func (r *RFBCaptureSource) Close() error {
 		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			return err
 		}
+	}
+	return nil
+}
+
+// validateUpstreamDimensions bounds an upstream-announced framebuffer size.
+func validateUpstreamDimensions(w, h int) (uint16, uint16, error) {
+	if w <= 0 || h <= 0 || w > int(MaxRFBDimension) || h > int(MaxRFBDimension) {
+		return 0, 0, fmt.Errorf("invalid upstream RFB dimensions %dx%d", w, h)
+	}
+	if total := uint64(w) * uint64(h) * 4; total > MaxRFBFramebufferBytes {
+		return 0, 0, fmt.Errorf("upstream RFB framebuffer size %d exceeds cap %d", total, MaxRFBFramebufferBytes)
+	}
+	return uint16(w), uint16(h), nil
+}
+
+// upstreamSpeaksRFB38 reports whether the 12-byte ProtocolVersion message
+// announces major 3, minor >= 8 (the only handshake this client answers).
+func upstreamSpeaksRFB38(ver []byte) bool {
+	if len(ver) != 12 || string(ver[:8]) != "RFB 003." || ver[11] != '\n' {
+		return false
+	}
+	for _, c := range ver[8:11] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return (int(ver[8]-'0')*100 + int(ver[9]-'0')*10 + int(ver[10]-'0')) >= 8
+}
+
+// maxRFBSecurityReasonBytes bounds the failure reason an upstream may send.
+const maxRFBSecurityReasonBytes = 256
+
+// negotiateSecurity runs the RFB 3.8 security handshake with a strict policy:
+// only the configured security type is ever selected, and a server that does
+// not offer it is refused (never downgraded). Errors are fixed strings; they
+// never carry the server's reason text or any credential.
+func (r *RFBCaptureSource) negotiateSecurity(conn net.Conn, br *bufio.Reader) error {
+	r.mu.Lock()
+	require := r.requireSecurity
+	password := append([]byte(nil), r.password...)
+	r.mu.Unlock()
+	defer func() {
+		for i := range password {
+			password[i] = 0
+		}
+	}()
+
+	nSec, err := br.ReadByte()
+	if err != nil {
+		return err
+	}
+	if nSec == 0 {
+		return errors.New("RFB upstream offered no security types")
+	}
+	secTypes := make([]byte, nSec)
+	if err := readExact(br, secTypes); err != nil {
+		return err
+	}
+	if !slices.Contains(secTypes, require) {
+		return fmt.Errorf("RFB upstream does not offer required security type %d", require)
+	}
+	if err := r.writeWithDeadline(conn, []byte{require}); err != nil {
+		return err
+	}
+	if require == RFBSecurityVNCAuth {
+		var challenge [vncAuthChallengeLen]byte
+		if err := readExact(br, challenge[:]); err != nil {
+			return err
+		}
+		resp, err := vncAuthResponse(challenge, password)
+		if err != nil {
+			return err
+		}
+		if err := r.writeWithDeadline(conn, resp[:]); err != nil {
+			return err
+		}
+	}
+	var secResult [4]byte
+	if err := readExact(br, secResult[:]); err != nil {
+		return err
+	}
+	if binary.BigEndian.Uint32(secResult[:]) != 0 {
+		// RFB 3.8 follows a failure with a length-prefixed reason. Consume a
+		// bounded amount for diagnostics hygiene but never surface it.
+		var lenBuf [4]byte
+		if readExact(br, lenBuf[:]) == nil {
+			if n := binary.BigEndian.Uint32(lenBuf[:]); n <= maxRFBSecurityReasonBytes {
+				_, _ = io.CopyN(io.Discard, br, int64(n))
+			}
+		}
+		return errors.New("RFB upstream security failed")
 	}
 	return nil
 }

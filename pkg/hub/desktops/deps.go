@@ -43,7 +43,7 @@ type Caller struct {
 // acknowledgment, and authenticated viewer stream transport.
 type BrokerAdapter interface {
 	EnsureBroker(broker *store.RuntimeBroker)
-	CreateDesktop(ctx context.Context, brokerID, targetID, desktopID, name string, sessionGen, controlGen int64) (allocationID string, err error)
+	CreateDesktop(ctx context.Context, brokerID, targetID, projectID, desktopID, name string, sessionGen, controlGen int64) (allocationID string, err error)
 	DeleteDesktop(ctx context.Context, brokerID, allocationID string) (released bool, err error)
 	PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error)
 	CheckLiveViewer(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID string) error
@@ -57,6 +57,19 @@ type BrokerAdapter interface {
 	ServeStreamAuthorized(w http.ResponseWriter, r *http.Request, brokerID, desktopID string, ident desktop.ViewerIdentity, checkOrigin func(*http.Request) bool, recheck func() (string, bool)) error
 	SetOnHostPause(fn func(desktopID string, ack desktop.ControlAck))
 	SetOnSessionGeneration(fn func(desktopID, allocationID string, sessionGen int64))
+}
+
+// PlacementPolicy is an optional BrokerAdapter capability. A broker whose
+// desktop source is bound to one project is never chosen by generic
+// placement; only an explicit broker_id naming it can attach.
+type PlacementPolicy interface {
+	ExcludedFromAutoPlacement(brokerID string) bool
+}
+
+// WatchOnlyReporter is an optional BrokerAdapter capability reporting that a
+// live desktop is immutably Watch only (no Take, Pass or input).
+type WatchOnlyReporter interface {
+	DesktopWatchOnly(ctx context.Context, brokerID, desktopID string) bool
 }
 
 // Deps supplies the Hub server capabilities required by pkg/hub/desktops

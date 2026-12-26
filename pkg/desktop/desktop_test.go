@@ -559,7 +559,7 @@ func TestComponent_BrokerDesktopManager_EligibilityCapacityAndIdempotentDelete(t
 		BrokerID: "broker-agents-only",
 		TargetID: "docker-1",
 	})
-	_, err := agentOnly.ReserveAndCreate(context.Background(), "d1", "Desktop 1", 1, 1)
+	_, err := agentOnly.ReserveAndCreate(context.Background(), "proj-1", "d1", "Desktop 1", 1, 1)
 	assert.ErrorIs(t, err, ErrDesktopWorkloadUnsupported)
 
 	// 2. Supported but not locally opted-in MUST reject.
@@ -569,7 +569,7 @@ func TestComponent_BrokerDesktopManager_EligibilityCapacityAndIdempotentDelete(t
 		SupportedWorkloads: []string{"agents", "desktops"},
 		EnabledWorkloads:   []string{"agents"},
 	})
-	_, err = disabled.ReserveAndCreate(context.Background(), "d2", "Desktop 2", 1, 1)
+	_, err = disabled.ReserveAndCreate(context.Background(), "proj-1", "d2", "Desktop 2", 1, 1)
 	assert.ErrorIs(t, err, ErrDesktopWorkloadDisabled)
 
 	// 3. Desktop-only broker admits desktop with zero agents, enforces atomic
@@ -590,7 +590,7 @@ func TestComponent_BrokerDesktopManager_EligibilityCapacityAndIdempotentDelete(t
 		go func(idx int) {
 			defer wg.Done()
 			id := "desk-" + string(rune('a'+idx))
-			alloc, err := desktopOnly.ReserveAndCreate(context.Background(), id, id, 1, 1)
+			alloc, err := desktopOnly.ReserveAndCreate(context.Background(), "proj-1", id, id, 1, 1)
 			if err == nil {
 				winMu.Lock()
 				wins++
@@ -1668,7 +1668,7 @@ func TestComponent_BrokerDesktopManager_ConcurrentReserveAndCreateIdempotent(t *
 		go func(idx int) {
 			defer wg.Done()
 			<-startCh
-			results[idx], errs[idx] = mgr.ReserveAndCreate(context.Background(), "same-desktop-id", "Shared Desk", 1, 1)
+			results[idx], errs[idx] = mgr.ReserveAndCreate(context.Background(), "proj-1", "same-desktop-id", "Shared Desk", 1, 1)
 		}(i)
 	}
 	close(startCh)
@@ -2035,7 +2035,7 @@ func TestBrokerDesktopManager_AllocationReleaseCount(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = mgr.Close() })
 
-	alloc, err := mgr.ReserveAndCreate(context.Background(), "desk-rel-1", "ReleaseTest", 1, 1)
+	alloc, err := mgr.ReserveAndCreate(context.Background(), "proj-1", "desk-rel-1", "ReleaseTest", 1, 1)
 	require.NoError(t, err)
 	assert.Equal(t, 0, mgr.AllocationReleaseCount(alloc.AllocationID))
 
