@@ -364,6 +364,11 @@ function isLoopbackHost(hostHeader) {
   return /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(hostHeader || ''));
 }
 
+function isAllowedLoopbackOrigin(originHeader) {
+  if (!originHeader) return true;
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(originHeader));
+}
+
 async function main() {
   const webRoot = path.resolve(import.meta.dirname, '../..');
   const vite = await createViteServer({
@@ -376,6 +381,11 @@ async function main() {
   });
 
   const server = http.createServer((req, res) => {
+    if (!isLoopbackHost(req.headers.host)) {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
+    }
     const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
     if (url.pathname === '/__health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -389,11 +399,6 @@ async function main() {
       return;
     }
     if (url.pathname === '/__mock/stats') {
-      if (!isLoopbackHost(req.headers.host)) {
-        res.writeHead(403);
-        res.end('Forbidden');
-        return;
-      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -414,7 +419,7 @@ async function main() {
       return;
     }
     if (url.pathname === '/__mock/reset' && req.method === 'POST') {
-      if (!isLoopbackHost(req.headers.host)) {
+      if (!isAllowedLoopbackOrigin(req.headers.origin)) {
         res.writeHead(403);
         res.end('Forbidden');
         return;
@@ -479,6 +484,10 @@ async function main() {
   });
 
   server.on('upgrade', (req, socket, head) => {
+    if (!isLoopbackHost(req.headers.host) || !isAllowedLoopbackOrigin(req.headers.origin)) {
+      socket.destroy();
+      return;
+    }
     const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
     if (url.pathname !== '/api/v1/voice/ws') {
       socket.destroy();

@@ -192,11 +192,68 @@ class ScriptedDetector implements HotwordDetector {
   }
 }
 
+/** Deterministic async Web Locks double for unit tests (HappyDOM lacks navigator.locks). */
+class TestExclusiveLockManager implements HotwordLockManagerLike {
+  private held = new Set<string>();
+  deferNextGrant = false;
+  private deferredGrants: Array<() => void> = [];
+
+  flushDeferred(): void {
+    const list = this.deferredGrants.splice(0, this.deferredGrants.length);
+    for (const fn of list) fn();
+  }
+
+  isHeld(name: string): boolean {
+    return this.held.has(name);
+  }
+
+  /** Simulates another tab holding the exclusive lock until the returned releaser is called. */
+  holdExternally(name: string): () => void {
+    this.held.add(name);
+    return () => {
+      this.held.delete(name);
+    };
+  }
+
+  request<T>(
+    name: string,
+    options: { ifAvailable?: boolean; mode?: 'exclusive' | 'shared' },
+    callback: (lock: { name: string } | null) => Promise<T> | T
+  ): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const run = (): void => {
+        if (options.ifAvailable && this.held.has(name)) {
+          Promise.resolve(callback(null)).then(resolve, reject);
+          return;
+        }
+        this.held.add(name);
+        Promise.resolve(callback({ name })).then(
+          (val) => {
+            this.held.delete(name);
+            resolve(val);
+          },
+          (err: unknown) => {
+            this.held.delete(name);
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        );
+      };
+      if (this.deferNextGrant) {
+        this.deferNextGrant = false;
+        this.deferredGrants.push(run);
+      } else {
+        queueMicrotask(run);
+      }
+    });
+  }
+}
+
 function createHotwordHarness(
   options: {
     detector?: HotwordDetector;
     connected?: boolean;
     trace?: VoiceHotwordTraceEvent[];
+    locks?: HotwordLockManagerLike | null;
   } = {}
 ) {
   setVoiceCapabilities({ hotwordAvailable: true, toggleTalkAvailable: true });
@@ -206,10 +263,12 @@ function createHotwordHarness(
   const sockets: RecordingSocket[] = [];
   const trace = options.trace ?? [];
   const detector = options.detector ?? new ScriptedDetector([8000]);
+  const locks = options.locks !== undefined ? options.locks : new TestExclusiveLockManager();
 
   const controller = new VoiceController({
     audioEngine: audio,
     hotwordDetectorFactory: () => detector,
+    hotwordLocks: locks,
     onHotwordTrace: (ev) => trace.push(ev),
     wsOptions: {
       url: 'ws://localhost:8080/api/v1/voice/ws',
@@ -228,6 +287,7 @@ function createHotwordHarness(
     sockets,
     socket: () => sockets[sockets.length - 1],
     detector,
+    locks,
     trace,
     async feedFrames(frames: readonly Uint8Array[]) {
       for (const f of frames) {
@@ -931,6 +991,93 @@ describe('VM-3C-hotword Slice 1 — Evidence 1 (Manual vs. Wake Matrix) & Eviden
     expect(h.controller.getState().hotwordArmed).toBe(false);
     expect(h.controller.getState().hotwordState).toBe('unavailable');
     expect(h.audio.allTracksStopped).toBe(true);
+  });
+
+  it('fails closed before acquiring mic when Web Locks is unavailable (with and without BroadcastChannel)', async () => {
+    // 1. Direct HotwordTabFence with { locks: null } returns [false, false] even with BroadcastChannel present.
+    const fenceA = new HotwordTabFence(1500, { locks: null });
+    const fenceB = new HotwordTabFence(1500, { locks: null });
+    expect(fenceA.isSupported).toBe(false);
+    expect(
+      await Promise.all([fenceA.tryAcquireExclusive(1000), fenceB.tryAcquireExclusive(1000)])
+    ).toEqual([false, false]);
+    fenceA.dispose();
+    fenceB.dispose();
+
+    // 2. VoiceController.armHotword() with missing Web Locks fails closed -> unavailable, 0 mic, 0 starts, 0 chime.
+    const origBC = globalThis.BroadcastChannel;
+    for (const withBC of [true, false]) {
+      if (!withBC) {
+        (globalThis as unknown as { BroadcastChannel: unknown }).BroadcastChannel = undefined;
+      }
+      try {
+        const trace: VoiceHotwordTraceEvent[] = [];
+        const h = createHotwordHarness({ locks: null, trace });
+        await h.controller.armHotword();
+        expect(h.controller.getState().hotwordState).toBe('unavailable');
+        expect(h.controller.getState().hotwordArmed).toBe(false);
+        expect(h.audio.acquireCalls).toBe(0);
+        expect(trace.filter((t) => t.kind === 'wake' || t.kind === 'chime')).toHaveLength(0);
+      } finally {
+        (globalThis as unknown as { BroadcastChannel: unknown }).BroadcastChannel = origBC;
+      }
+    }
+  });
+
+  it('resets an inert detector when the cross-tab fence denies a wake so a subsequent wake succeeds', async () => {
+    // Detector mirrors sherpa-onnx: after firing a hit it goes inert until reset() is called.
+    class OneShotUntilResetDetector implements HotwordDetector {
+      private inert = false;
+      private fed = 0;
+      resets = 0;
+      init(): Promise<void> {
+        return Promise.resolve();
+      }
+      reset(): Promise<void> {
+        this.inert = false;
+        this.fed = 0;
+        this.resets++;
+        return Promise.resolve();
+      }
+      process(samples16k: Float32Array): HotwordDetection | null {
+        if (this.inert) return null;
+        const prev = this.fed;
+        this.fed += samples16k.length;
+        if (prev < 4800 && this.fed >= 4800) {
+          this.inert = true;
+          return { keyword: DEFAULT_HOTWORD_PHRASE, sampleIndex: this.fed };
+        }
+        return null;
+      }
+      stop(): void {}
+      dispose(): void {}
+    }
+
+    const lockMgr = new TestExclusiveLockManager();
+    const detector = new OneShotUntilResetDetector();
+    const trace: VoiceHotwordTraceEvent[] = [];
+    const h = createHotwordHarness({ detector, locks: lockMgr, trace });
+    await h.controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    await h.controller.armHotword();
+
+    // Another tab holds the exclusive lock when Hit #1 arrives -> fence denies!
+    const releaseOtherTab = lockMgr.holdExternally('scion-voice-hotword-exclusive');
+    await h.feedFrames(toFrames(renderScript([silence(320)])));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Hit #1 was suppressed by cross_tab_fence, stayed waiting, and MUST have reset the inert detector!
+    expect(h.controller.getState().hotwordState).toBe('waiting');
+    expect(h.socket().inputStarts).toHaveLength(0);
+    expect(detector.resets).toBeGreaterThanOrEqual(1);
+    expect(trace.some((t) => t.kind === 'suppressed' && t.reason === 'cross_tab_fence')).toBe(true);
+
+    // Other tab releases lock -> Hit #2 fires and commits cleanly!
+    releaseOtherTab();
+    await h.feedFrames(toFrames(renderScript([silence(320), tone(-14, 1000, 340), silence(1400)])));
+    expect(h.socket().inputStarts).toHaveLength(1);
+    expect(h.socket().inputEnds).toHaveLength(1);
+    expect(h.socket().inputEnds[0].disposition).toBe('commit');
   });
 });
 

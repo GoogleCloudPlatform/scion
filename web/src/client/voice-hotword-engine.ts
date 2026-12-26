@@ -309,7 +309,6 @@ export class HotwordSuppressionGate {
 }
 
 const HOTWORD_FENCE_LOCK = 'scion-voice-hotword-exclusive';
-const HOTWORD_FENCE_CHANNEL = 'scion-voice-hotword-fence';
 
 /** Minimal subset of the standard Web Locks API (`navigator.locks`) for DI/testing. */
 export interface HotwordLockManagerLike {
@@ -323,32 +322,26 @@ export interface HotwordLockManagerLike {
 /**
  * Cross-tab exclusive ownership fence for local hotword capture.
  *
- * Uses the Web Locks API (`navigator.locks.request(..., { ifAvailable: true })`)
- * when available so two visible tabs detecting the same spoken wake phrase in
- * the same tick cannot both win (unlike BroadcastChannel alone, whose async
- * delivery leaves a double-claim race window). Releases the lock cleanly on
- * Stop, turn completion, disarm, or if a lock grant arrives after release/dispose.
+ * Requires the Web Locks API (`navigator.locks.request(..., { ifAvailable: true })`)
+ * so two visible tabs detecting the same spoken wake phrase in the same tick
+ * cannot both win. Fails closed (`isSupported === false`, `tryAcquireExclusive()`
+ * returns `false`) whenever exclusive lock support is unavailable rather than
+ * falling back to racy BroadcastChannel-only claiming.
  */
 export class HotwordTabFence {
-  private readonly tabId: string;
-  private readonly dedupeWindowMs: number;
   private readonly lockName: string;
   private readonly locks: HotwordLockManagerLike | null;
-  private channel: BroadcastChannel | null = null;
-  private lastRemoteClaimMs = -Infinity;
   private heldRelease: (() => void) | null = null;
   private attemptToken = 0;
   private disposed = false;
 
   constructor(
-    dedupeWindowMs = 1500,
+    _dedupeWindowMs = 1500,
     options: {
       readonly lockName?: string;
       readonly locks?: HotwordLockManagerLike | null;
     } = {}
   ) {
-    this.tabId = `hw_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
-    this.dedupeWindowMs = dedupeWindowMs;
     this.lockName = options.lockName ?? HOTWORD_FENCE_LOCK;
     if (options.locks !== undefined) {
       this.locks = options.locks;
@@ -361,21 +354,11 @@ export class HotwordTabFence {
     } else {
       this.locks = null;
     }
+  }
 
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        this.channel = new BroadcastChannel(HOTWORD_FENCE_CHANNEL);
-        this.channel.onmessage = (event: MessageEvent) => {
-          const msg = event.data as { type?: string; tabId?: string; atMs?: number } | null;
-          if (msg?.type === 'wake_claimed' && msg.tabId && msg.tabId !== this.tabId) {
-            const atMs = typeof msg.atMs === 'number' ? msg.atMs : Date.now();
-            this.lastRemoteClaimMs = Math.max(this.lastRemoteClaimMs, atMs);
-          }
-        };
-      } catch {
-        this.channel = null;
-      }
-    }
+  /** True only when an exclusive Web Locks provider is available. */
+  get isSupported(): boolean {
+    return this.locks !== null;
   }
 
   /** True while this tab currently holds the exclusive hotword capture lock. */
@@ -386,77 +369,46 @@ export class HotwordTabFence {
   /**
    * Acquires exclusive cross-tab ownership before starting Live capture.
    *
-   * - When Web Locks is available, requests an exclusive lock with
-   *   `ifAvailable: true` and holds it until `release()` or `dispose()`.
-   *   Concurrent callers across tabs get `false` immediately.
+   * - Fails closed (`false`) if exclusive Web Locks support is unavailable or disposed.
+   * - Requests an exclusive lock with `ifAvailable: true` and holds it until
+   *   `release()` or `dispose()`. Concurrent callers across tabs get `false`.
    * - If `release()` or `dispose()` occurs while the lock request is in flight,
    *   any late grant immediately releases the lock and resolves `false`.
-   * - When Web Locks is unavailable, falls back safely to the BroadcastChannel
-   *   deduplication window.
    */
-  async tryAcquireExclusive(nowMs = Date.now()): Promise<boolean> {
-    if (this.disposed) return false;
+  async tryAcquireExclusive(_nowMs = Date.now()): Promise<boolean> {
+    if (this.disposed || !this.locks) return false;
     if (this.heldRelease !== null) return true;
     const token = ++this.attemptToken;
 
-    if (this.locks) {
-      return await new Promise<boolean>((resolveAcquire) => {
-        let settled = false;
-        const finish = (granted: boolean): void => {
-          if (settled) return;
-          settled = true;
-          resolveAcquire(granted);
-        };
+    return await new Promise<boolean>((resolveAcquire) => {
+      let settled = false;
+      const finish = (granted: boolean): void => {
+        if (settled) return;
+        settled = true;
+        resolveAcquire(granted);
+      };
 
-        void this.locks!.request(
-          this.lockName,
-          { mode: 'exclusive', ifAvailable: true },
-          (lock) => {
-            if (!lock) {
-              finish(false);
-              return;
-            }
-            // Guard against late grant arriving after release() or dispose().
-            if (this.disposed || token !== this.attemptToken) {
-              finish(false);
-              return;
-            }
-            return new Promise<void>((releaseLock) => {
-              this.heldRelease = () => {
-                this.heldRelease = null;
-                releaseLock();
-              };
-              try {
-                this.channel?.postMessage({
-                  type: 'wake_claimed',
-                  tabId: this.tabId,
-                  atMs: nowMs,
-                });
-              } catch {
-                // Ignore closed channel.
-              }
-              finish(true);
-            });
-          }
-        ).catch(() => {
+      void this.locks!.request(this.lockName, { mode: 'exclusive', ifAvailable: true }, (lock) => {
+        if (!lock) {
           finish(false);
+          return;
+        }
+        // Guard against late grant arriving after release() or dispose().
+        if (this.disposed || token !== this.attemptToken) {
+          finish(false);
+          return;
+        }
+        return new Promise<void>((releaseLock) => {
+          this.heldRelease = () => {
+            this.heldRelease = null;
+            releaseLock();
+          };
+          finish(true);
         });
+      }).catch(() => {
+        finish(false);
       });
-    }
-
-    // Fallback when Web Locks is unavailable in the runtime environment.
-    if (nowMs - this.lastRemoteClaimMs < this.dedupeWindowMs) {
-      return false;
-    }
-    this.heldRelease = () => {
-      this.heldRelease = null;
-    };
-    try {
-      this.channel?.postMessage({ type: 'wake_claimed', tabId: this.tabId, atMs: nowMs });
-    } catch {
-      // Ignore closed channel.
-    }
-    return true;
+    });
   }
 
   /** Releases any held exclusive lock and invalidates any in-flight lock request. */
@@ -470,12 +422,6 @@ export class HotwordTabFence {
   dispose(): void {
     this.disposed = true;
     this.release();
-    try {
-      this.channel?.close();
-    } catch {
-      // Ignore close error.
-    }
-    this.channel = null;
   }
 }
 
