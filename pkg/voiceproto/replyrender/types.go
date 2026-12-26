@@ -91,6 +91,9 @@ type Mode string
 const (
 	// ModeLinkedSummary renders a spoken summary for a single reply with a verified linked question.
 	ModeLinkedSummary Mode = "linked_summary"
+	// ModeProactiveSummary renders a spoken summary for a single confirmed proactive
+	// message that has no parent question.
+	ModeProactiveSummary Mode = "proactive_summary"
 	// ModeFullRead requests the sanitized full reply and MUST bypass the text model.
 	ModeFullRead Mode = "full_read"
 )
@@ -103,7 +106,8 @@ type Request struct {
 	SenderCollides bool
 
 	// Verified originating question snippet (bounded <= 400 runes, ID-scrubbed).
-	// Empty means no verified link -> renderer MUST NOT be invoked.
+	// Empty means no verified link -> ModeLinkedSummary MUST NOT invoke the model.
+	// Always empty for ModeProactiveSummary (never invent a parent question).
 	ParentQuestion string
 
 	// Raw written reply body (treated strictly as untrusted data; never mutated).

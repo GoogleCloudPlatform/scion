@@ -297,7 +297,7 @@ func (s *Session) recordFocusedReplyLocked(rec *ReplyRecord) {
 			Speaker:   rec.Sender,
 			Project:   rec.Project,
 			Kind:      recall.FactReply,
-			Verified:  rec.ParentVerified,
+			Verified:  rec.ParentVerified || rec.isConfirmedProactive(),
 		}},
 	}
 	s.noteForegroundPrimaryFocusLocked(rec.SenderAgentID, rec.Sender, rec.Project, "")
