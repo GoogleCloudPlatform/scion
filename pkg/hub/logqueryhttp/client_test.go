@@ -19,11 +19,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const testToken = "s3cret-token"
@@ -144,6 +146,11 @@ func TestFilterPermits(t *testing.T) {
 		"a party is not agent_id elsewhere": {Filter{AgentID: "a1"}, sent, false},
 		"participant":                       {Filter{ParticipantID: "u1"}, sent, true},
 		"other participant":                 {Filter{Log: "scion-messages", AgentID: "a1", ParticipantID: "u2"}, sent, false},
+		"message log is not an agent log":   {Filter{AgentID: "a1"}, Entry{LogName: "projects/p/logs/scion-messages", Labels: map[string]string{"agent_id": "a1"}}, false},
+		"agent log":                         {Filter{AgentID: "a1"}, Entry{LogName: "scion-agents", Labels: map[string]string{"agent_id": "a1"}}, true},
+		"hub":                               {Filter{Hub: "h1"}, entry("h", map[string]string{"hub": "h1"}), true},
+		"other hub":                         {Filter{Hub: "h1"}, entry("h", map[string]string{"hub": "h2"}), false},
+		"no hub label":                      {Filter{Hub: "h1"}, sent, false},
 		"participant on any log":            {Filter{ParticipantID: "u2"}, entry("s", map[string]string{"agent_id": "u2"}), false},
 	} {
 		if got := tc.f.permits(tc.e); got != tc.want {
@@ -191,6 +198,9 @@ func TestCapabilities(t *testing.T) {
 	if _, _, err := c.Tail(ctx, Filter{AgentID: "a"}); !errors.Is(err, ErrTailUnsupported) {
 		t.Errorf("tail: err = %v", err)
 	}
+	if _, err := c.Query(ctx, QueryRequest{Filter: Filter{AgentID: "a"}}); err != nil {
+		t.Errorf("supported filter: err = %v", err)
+	}
 	// Refused requests reuse the capabilities for capabilitiesRetry.
 	if a.capsCalls != 2 {
 		t.Errorf("capabilities read %d times, want 2", a.capsCalls)
@@ -200,6 +210,17 @@ func TestCapabilities(t *testing.T) {
 	now = now.Add(capabilitiesRetry)
 	if _, err := c.Query(ctx, QueryRequest{Filter: Filter{ParticipantID: "u"}}); err != nil {
 		t.Errorf("after upgrade: %v", err)
+	}
+	// So is one that adds a feature.
+	a.caps = Capabilities{Version: Version, Filters: allFilters}
+	now = now.Add(capabilitiesTTL)
+	if _, _, err := c.Tail(ctx, Filter{}); !errors.Is(err, ErrTailUnsupported) {
+		t.Errorf("tail after the feature was removed: err = %v", err)
+	}
+	a.caps = fullCaps()
+	now = now.Add(capabilitiesRetry)
+	if err := c.checkCapabilities(ctx, nil, true); err != nil {
+		t.Errorf("tail after upgrade: %v", err)
 	}
 	calls := a.capsCalls
 	now = now.Add(capabilitiesTTL)
@@ -216,8 +237,97 @@ func TestNew_ReplacedDefaultTransport(t *testing.T) {
 	saved := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = saved })
 	http.DefaultTransport = otherTransport{saved}
-	if _, err := New(Config{URL: "http://adapter", Token: "t"}); err != nil {
-		t.Errorf("New: %v", err)
+	c, err := New(Config{URL: "http://adapter", Token: "t"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	tr := c.http.Transport.(*http.Transport)
+	if tr.DialContext == nil || tr.TLSHandshakeTimeout == 0 || tr.IdleConnTimeout == 0 || tr.MaxIdleConns == 0 || !tr.ForceAttemptHTTP2 {
+		t.Errorf("fallback transport lacks a timeout or limit: %+v", tr)
+	}
+}
+
+// TestTail_OpeningIsBounded checks that an adapter that stalls while a tail
+// opens cannot hold the caller, with either transport.
+func TestTail_OpeningIsBounded(t *testing.T) {
+	stalls := map[string]http.HandlerFunc{
+		"headers": func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body) // lets the server notice the client leaving
+			<-r.Context().Done()
+		},
+		"error body": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("partial"))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		},
+	}
+	saved := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = saved })
+	for transport, rt := range map[string]http.RoundTripper{"default": saved, "wrapped": otherTransport{saved}} {
+		for name, handle := range stalls {
+			t.Run(transport+"/"+name, func(t *testing.T) {
+				http.DefaultTransport = rt
+				c := (&adapter{caps: fullCaps(), handle: handle}).start(t)
+				// Read the capabilities before the timeout is shortened.
+				if err := c.checkCapabilities(context.Background(), nil, true); err != nil {
+					t.Fatal(err)
+				}
+				c.timeout = 100 * time.Millisecond
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_, _, err := c.Tail(ctx, Filter{})
+				if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+					t.Errorf("Tail = %v (caller's context: %v), want the client's own deadline", err, ctx.Err())
+				}
+				if name == "error body" && (err == nil || !strings.Contains(err.Error(), "HTTP 502")) {
+					t.Errorf("Tail = %v, want the status kept", err)
+				}
+			})
+		}
+	}
+}
+
+// TestTail_OutlivesOpeningTimeout checks that the bound on opening a tail
+// does not cut the stream.
+func TestTail_OutlivesOpeningTimeout(t *testing.T) {
+	const timeout = 500 * time.Millisecond
+	c := (&adapter{caps: fullCaps(), handle: func(w http.ResponseWriter, _ *http.Request) {
+		w.(http.Flusher).Flush()
+		time.Sleep(2 * timeout)
+		_ = json.NewEncoder(w).Encode(TailLine{Entry: &Entry{InsertID: "late"}})
+	}}).start(t)
+	c.timeout = timeout
+	ch, stop, err := c.Tail(context.Background(), Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if e := <-ch; e.InsertID != "late" {
+		t.Errorf("entry = %q, want late", e.InsertID)
+	}
+}
+
+func TestQuery_EmptyRange(t *testing.T) {
+	a := &adapter{caps: fullCaps(), handle: func(http.ResponseWriter, *http.Request) { t.Error("the adapter was queried") }}
+	c := a.start(t)
+	at := time.Now()
+	before := at.Add(-time.Second)
+	for _, until := range []time.Time{at, before} {
+		entries, err := c.Query(context.Background(), QueryRequest{Since: &at, Until: &until})
+		if err != nil || entries == nil || len(entries) != 0 {
+			t.Errorf("Query = %v, %v; want an empty list", entries, err)
+		}
+	}
+}
+
+func TestAdapterError_Truncated(t *testing.T) {
+	for _, msg := range []string{strings.Repeat("x", maxTailLineBytes), strings.Repeat("é", maxErrorText), "x" + strings.Repeat("é", maxErrorText)} {
+		got := adapterError(ErrorBody{Code: "backend", Message: msg}).Error()
+		if len(got) > len("adapter error ")+maxErrorText+len("...") || !utf8.ValidString(got) || !strings.HasSuffix(got, "...") {
+			t.Errorf("adapterError: %d bytes, valid UTF-8 %v", len(got), utf8.ValidString(got))
+		}
 	}
 }
 

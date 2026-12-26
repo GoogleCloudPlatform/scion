@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -116,7 +117,7 @@ type ErrorBody struct {
 
 // Entry is one log entry, in the JSON shape of the hub's CloudLogEntry.
 // Labels carry identities under their canonical names (agent_id,
-// project_id, broker_id, sender_id, recipient_id).
+// project_id, broker_id, sender_id, recipient_id, hub).
 type Entry struct {
 	Timestamp      time.Time              `json:"timestamp"`
 	Severity       string                 `json:"severity"`
@@ -169,8 +170,11 @@ func (r QueryRequest) names() []string {
 	return out
 }
 
+// labelHub is the label that names the hub an entry comes from.
+const labelHub = "hub"
+
 // permits reports whether e satisfies the filters that limit what the
-// caller may read: agent, project and participant. The hub applies it to
+// caller may read: agent, project, participant and hub. The hub applies it to
 // every entry an adapter returns, so an adapter that gets one of them wrong
 // shows too little rather than another caller's logs.
 func (f Filter) permits(e Entry) bool {
@@ -182,19 +186,25 @@ func (f Filter) permits(e Entry) bool {
 			if !party(f.AgentID) {
 				return false
 			}
-		} else if e.Labels[logging.AttrAgentID] != f.AgentID {
+		} else if e.Labels[logging.AttrAgentID] != f.AgentID || strings.Contains(e.LogName, logging.MessageLogID) {
+			// Reading an agent's logs does not include its messages, and
+			// message log entries can carry both an agent_id label and the
+			// message text.
 			return false
 		}
 	}
 	if f.ProjectID != "" && e.Labels[logging.AttrProjectID] != f.ProjectID {
 		return false
 	}
+	if f.Hub != "" && e.Labels[labelHub] != f.Hub {
+		return false
+	}
 	return f.ParticipantID == "" || party(f.ParticipantID)
 }
 
 // check returns an error unless c speaks this contract version and supports
-// every filter in names.
-func (c Capabilities) check(names []string) error {
+// every filter in names, and the tail feature if tail is set.
+func (c Capabilities) check(names []string, tail bool) error {
 	if c.Version != Version {
 		return fmt.Errorf("logqueryhttp: adapter speaks contract version %d, want %d", c.Version, Version)
 	}
@@ -202,6 +212,9 @@ func (c Capabilities) check(names []string) error {
 		if !slices.Contains(c.Filters, name) {
 			return fmt.Errorf("%w: %s", ErrUnsupportedFilter, name)
 		}
+	}
+	if tail && !slices.Contains(c.Features, FeatureTail) {
+		return ErrTailUnsupported
 	}
 	return nil
 }

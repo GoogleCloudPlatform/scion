@@ -23,18 +23,20 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
-	// requestTimeout bounds a query or capabilities request, and the wait
-	// for a tail's response headers.
+	// requestTimeout bounds a query or capabilities request, and opening a
+	// tail: connecting, the response headers and the body of an error
+	// response.
 	requestTimeout = 10 * time.Second
 	// capabilitiesTTL is how long a capabilities response is reused.
 	capabilitiesTTL = 5 * time.Minute
@@ -51,6 +53,8 @@ const (
 	// maxErrorSnippet bounds the part of a response without a contract error
 	// that is quoted in the returned error.
 	maxErrorSnippet = 200
+	// maxErrorText bounds the text of a contract error in the returned error.
+	maxErrorText = 512
 	// tailBuffer is the size of the channel Tail returns.
 	tailBuffer = 64
 )
@@ -69,6 +73,8 @@ type Client struct {
 	token string
 	http  *http.Client
 	now   func() time.Time
+	// timeout is requestTimeout; tests shorten it.
+	timeout time.Duration
 
 	mu     sync.Mutex
 	caps   Capabilities
@@ -93,10 +99,7 @@ func New(cfg Config) (*Client, error) {
 	if token == "" {
 		return nil, errors.New("logqueryhttp: a token is required")
 	}
-	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
-	if t, ok := http.DefaultTransport.(*http.Transport); ok {
-		transport = t.Clone()
-	}
+	transport := newTransport()
 	transport.ResponseHeaderTimeout = requestTimeout
 	return &Client{
 		base:  u,
@@ -107,8 +110,27 @@ func New(cfg Config) (*Client, error) {
 			Transport:     transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		now: time.Now,
+		now:     time.Now,
+		timeout: requestTimeout,
 	}, nil
+}
+
+// newTransport returns a clone of http.DefaultTransport. When another
+// package has replaced that with a different type, it returns a transport
+// with the standard library's default settings.
+func newTransport() *http.Transport {
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		return t.Clone()
+	}
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: requestTimeout, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   requestTimeout,
+		ExpectContinueTimeout: time.Second,
+	}
 }
 
 // URL returns the adapter's base URL.
@@ -119,16 +141,20 @@ func (c *Client) Close() { c.http.CloseIdleConnections() }
 
 // Query returns the entries req selects, newest first. A limit that is not
 // positive means DefaultLimit, and it is capped at MaxLimit. Entries outside
-// the request's agent, project or participant are dropped.
+// the request's agent, project, participant or hub are dropped. An empty time
+// range has no entries, and the adapter is not asked.
 func (c *Client) Query(ctx context.Context, req QueryRequest) ([]Entry, error) {
 	if req.Limit <= 0 {
 		req.Limit = DefaultLimit
 	}
 	req.Limit = min(req.Limit, MaxLimit)
+	if req.Since != nil && req.Until != nil && !req.Since.Before(*req.Until) {
+		return []Entry{}, nil
+	}
 
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	if _, err := c.capabilities(ctx, req.names()); err != nil {
+	if err := c.checkCapabilities(ctx, req.names(), false); err != nil {
 		return nil, err
 	}
 	resp, err := c.do(ctx, http.MethodPost, PathQuery, req)
@@ -164,22 +190,29 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) ([]Entry, error) {
 // errNoInsertID reports an entry without the ID viewers tell entries apart by.
 var errNoInsertID = errors.New("logqueryhttp: adapter returned an entry without insertId")
 
-// Tail streams new entries f selects. Entries outside f's agent, project or
-// participant are dropped. The channel closes when the stream ends, ctx is
+// Tail streams new entries f selects. Entries outside f's agent, project,
+// participant or hub are dropped. The channel closes when the stream ends, ctx is
 // done or the returned function is called; the caller must call it.
 func (c *Client) Tail(ctx context.Context, f Filter) (<-chan Entry, func(), error) {
-	capsCtx, capsCancel := context.WithTimeout(ctx, requestTimeout)
-	caps, err := c.capabilities(capsCtx, f.names())
+	capsCtx, capsCancel := context.WithTimeout(ctx, c.timeout)
+	err := c.checkCapabilities(capsCtx, f.names(), true)
 	capsCancel()
 	if err != nil {
 		return nil, nil, err
 	}
-	if !slices.Contains(caps.Features, FeatureTail) {
-		return nil, nil, ErrTailUnsupported
-	}
 
 	ctx, cancel := context.WithCancel(ctx)
+	// The stream has no deadline, but opening it does.
+	timer := time.AfterFunc(c.timeout, cancel)
 	resp, err := c.do(ctx, http.MethodPost, PathTail, f)
+	if !timer.Stop() {
+		cancel()
+		if err == nil {
+			_ = resp.Body.Close()
+			return nil, nil, fmt.Errorf("logqueryhttp: opening the tail: %w", context.DeadlineExceeded)
+		}
+		return nil, nil, fmt.Errorf("logqueryhttp: opening the tail: %w: %w", context.DeadlineExceeded, err)
+	}
 	if err != nil {
 		cancel()
 		return nil, nil, err
@@ -234,33 +267,34 @@ func readTail(ctx context.Context, body io.Reader, f Filter, ch chan<- Entry) er
 	return lines.Err()
 }
 
-// capabilities returns the adapter's capabilities after checking that they
-// cover the filters in names. They are read again after capabilitiesTTL, or
-// after capabilitiesRetry when they do not cover names.
-func (c *Client) capabilities(ctx context.Context, names []string) (Capabilities, error) {
+// checkCapabilities returns an error unless the adapter supports the filters
+// in names, and tail if set. The capabilities are read again after
+// capabilitiesTTL, or after capabilitiesRetry when they do not cover the
+// request.
+func (c *Client) checkCapabilities(ctx context.Context, names []string, tail bool) error {
 	c.mu.Lock()
 	caps, at := c.caps, c.capsAt
 	c.mu.Unlock()
 	if !at.IsZero() {
-		age, err := c.now().Sub(at), caps.check(names)
+		age, err := c.now().Sub(at), caps.check(names, tail)
 		if age < capabilitiesRetry || (err == nil && age < capabilitiesTTL) {
-			return caps, err
+			return err
 		}
 	}
 
 	resp, err := c.do(ctx, http.MethodGet, PathCapabilities, nil)
 	if err != nil {
-		return Capabilities{}, err
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	caps = Capabilities{}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&caps); err != nil {
-		return Capabilities{}, fmt.Errorf("logqueryhttp: decoding capabilities: %w", err)
+		return fmt.Errorf("logqueryhttp: decoding capabilities: %w", err)
 	}
 	c.mu.Lock()
 	c.caps, c.capsAt = caps, c.now()
 	c.mu.Unlock()
-	return caps, caps.check(names)
+	return caps.check(names, tail)
 }
 
 // do sends a request with body as JSON (none when nil) and returns the
@@ -303,7 +337,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (*http.R
 }
 
 // adapterError converts an adapter's error. Control characters are replaced,
-// so its text cannot break log lines.
+// so its text cannot break log lines, and text over maxErrorText is cut.
 func adapterError(e ErrorBody) error {
 	text := strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -311,5 +345,12 @@ func adapterError(e ErrorBody) error {
 		}
 		return r
 	}, e.Code+": "+e.Message)
+	if len(text) > maxErrorText {
+		end := maxErrorText
+		for !utf8.RuneStart(text[end]) {
+			end--
+		}
+		text = text[:end] + "..."
+	}
 	return errors.New("adapter error " + text)
 }
