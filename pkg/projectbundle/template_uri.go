@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
@@ -67,11 +68,21 @@ type ParsedTemplateURI struct {
 // case. Both gh:// and https://github.com/.../tree/... references pointing to
 // the same (owner, repo, ref, path) produce the same key.
 func CanonicalTemplateURIKey(owner, repo, ref, relPath string) string {
-	key := "gh://" + strings.ToLower(owner) + "/" + strings.ToLower(repo) + "/" + strings.Trim(relPath, "/")
+	key := "gh://" + strings.ToLower(owner) + "/" + strings.ToLower(trimGitRepoSuffix(repo)) + "/" + strings.Trim(relPath, "/")
 	if ref != "" {
 		key += "@" + ref
 	}
 	return key
+}
+
+// trimGitRepoSuffix strips a trailing case-insensitive ".git" suffix from a
+// GitHub repository name so gh://o/r.git/... and https://github.com/o/r.git/...
+// normalize identically to gh://o/r/...
+func trimGitRepoSuffix(repo string) string {
+	if len(repo) >= 4 && strings.EqualFold(repo[len(repo)-4:], ".git") {
+		return repo[:len(repo)-4]
+	}
+	return repo
 }
 
 // DedupKey returns the canonical deduplication key for p.
@@ -100,8 +111,8 @@ func ParseTemplateURI(raw string) (ParsedTemplateURI, error) {
 	if strings.TrimSpace(raw) != raw {
 		return ParsedTemplateURI{}, fmt.Errorf("template uri must not have leading or trailing whitespace")
 	}
-	if hasASCIIControlChar(raw) {
-		return ParsedTemplateURI{}, fmt.Errorf("template uri must not contain control characters")
+	if hasControlOrFormatChar(raw) {
+		return ParsedTemplateURI{}, fmt.Errorf("template uri must not contain control or format characters")
 	}
 	if strings.ContainsAny(raw, "?#") {
 		return ParsedTemplateURI{}, fmt.Errorf("template uri must not contain query parameters or fragments")
@@ -153,7 +164,7 @@ func parseGHTemplateURI(raw string) (ParsedTemplateURI, error) {
 	}
 
 	owner := parts[0]
-	repo := parts[1]
+	repo := trimGitRepoSuffix(parts[1])
 	if err := validateGitHubOwnerRepo(owner, repo); err != nil {
 		return ParsedTemplateURI{}, fmt.Errorf("invalid gh:// template uri: %w", err)
 	}
@@ -219,6 +230,7 @@ func parseHTTPSTemplateURI(raw string) (ParsedTemplateURI, error) {
 	if src.Ref == "" || src.Path == "" {
 		return ParsedTemplateURI{}, fmt.Errorf("invalid GitHub template uri: must include both ref and folder path after /tree/")
 	}
+	src.Repo = trimGitRepoSuffix(src.Repo)
 	if err := validateGitHubOwnerRepo(src.Owner, src.Repo); err != nil {
 		return ParsedTemplateURI{}, fmt.Errorf("invalid GitHub template uri: %w", err)
 	}
@@ -250,7 +262,8 @@ func validateGitHubOwnerRepo(owner, repo string) error {
 	if !scm.ValidSegment(owner) || !templateURIGithubOwnerRe.MatchString(owner) {
 		return fmt.Errorf("invalid owner")
 	}
-	if !scm.ValidSegment(repo) || !templateURIGithubRepoRe.MatchString(repo) || strings.EqualFold(repo, ".git") {
+	if !scm.ValidSegment(repo) || !templateURIGithubRepoRe.MatchString(repo) ||
+		strings.Contains(repo, "..") || strings.EqualFold(repo, ".git") {
 		return fmt.Errorf("invalid repository name")
 	}
 	return nil
@@ -282,8 +295,8 @@ func validateTemplateURISegment(seg string) error {
 	if len(seg) > MaxTemplateURISegmentBytes {
 		return fmt.Errorf("path segment exceeds maximum length of %d bytes", MaxTemplateURISegmentBytes)
 	}
-	if strings.TrimSpace(seg) != seg {
-		return fmt.Errorf("path segment must not have leading or trailing whitespace")
+	if hasWhitespace(seg) {
+		return fmt.Errorf("path segment must not contain whitespace")
 	}
 	if seg == "." || seg == ".." || strings.Contains(seg, "..") {
 		return fmt.Errorf("path segment must not contain dot traversal")
@@ -291,7 +304,7 @@ func validateTemplateURISegment(seg string) error {
 	if strings.EqualFold(seg, ".git") {
 		return fmt.Errorf("path must not contain .git segment")
 	}
-	if strings.ContainsAny(seg, "@:?#&\\") || hasASCIIControlChar(seg) {
+	if strings.ContainsAny(seg, "@:?#&\\%") || hasControlOrFormatChar(seg) {
 		return fmt.Errorf("path segment contains forbidden characters")
 	}
 	return nil
@@ -304,7 +317,7 @@ func validTemplateURIRef(ref string) bool {
 	if strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") {
 		return false
 	}
-	if strings.ContainsAny(ref, "@:?#\\\x00 \t\r\n") || hasASCIIControlChar(ref) {
+	if strings.ContainsAny(ref, "@:?#&\\%") || hasWhitespace(ref) || hasControlOrFormatChar(ref) {
 		return false
 	}
 	for _, seg := range strings.Split(ref, "/") {
@@ -315,9 +328,18 @@ func validTemplateURIRef(ref string) bool {
 	return true
 }
 
-func hasASCIIControlChar(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] == 0x7f {
+func hasWhitespace(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasControlOrFormatChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return true
 		}
 	}

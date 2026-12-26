@@ -227,6 +227,24 @@ func mapSCMImportError(err error, defaultProvider scm.Provider) error {
 	}
 }
 
+// mapTemplateURIFetchError maps a GitHub fetch error for a templates[].uri
+// entry through mapSCMImportError and prefixes the caller-safe message with
+// the failing template slug and normalized URI (never echoing tokens or query
+// strings).
+func mapTemplateURIFetchError(slug, normalizedURI string, err error) error {
+	mapped := mapSCMImportError(err, scm.GitHub)
+	var ife *importFetchError
+	if errors.As(mapped, &ife) {
+		return &importFetchError{
+			Kind:       ife.Kind,
+			RetryAfter: ife.RetryAfter,
+			Message:    fmt.Sprintf("template %q (%s): %s", slug, normalizedURI, ife.Message),
+			wrapped:    ife.wrapped,
+		}
+	}
+	return fmt.Errorf("template %q (%s): %w", slug, normalizedURI, mapped)
+}
+
 // writeImportRateLimitError writes a 429 rate_limited response with Retry-After
 // and returns true when err is a rate-limited GitHub fetch error.
 func writeImportRateLimitError(w http.ResponseWriter, err error) bool {

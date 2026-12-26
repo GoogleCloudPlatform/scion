@@ -90,12 +90,13 @@ type ProjectAppSyncRequest struct {
 
 // ProjectAppUpgradeResponse is the JSON response for upgrade, rollback, and sync.
 type ProjectAppUpgradeResponse struct {
-	DryRun         bool                         `json:"dryRun,omitempty"`
-	Unchanged      bool                         `json:"unchanged,omitempty"`
-	SnapshotDigest string                       `json:"snapshotDigest"`
-	SourceCommit   string                       `json:"sourceCommit,omitempty"`
-	Plan           *projecttransfer.UpgradePlan `json:"plan"`
-	Binding        *store.ProjectAppBinding     `json:"binding,omitempty"`
+	DryRun            bool                           `json:"dryRun,omitempty"`
+	Unchanged         bool                           `json:"unchanged,omitempty"`
+	SnapshotDigest    string                         `json:"snapshotDigest"`
+	SourceCommit      string                         `json:"sourceCommit,omitempty"`
+	ResolvedTemplates []appsnapshot.ResolvedTemplate `json:"resolvedTemplates,omitempty"`
+	Plan              *projecttransfer.UpgradePlan   `json:"plan"`
+	Binding           *store.ProjectAppBinding       `json:"binding,omitempty"`
 }
 
 // ProjectAppDetachResponse is the JSON response for detach.
@@ -247,7 +248,7 @@ func (s *Server) handleProjectAppUpgrade(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	newBundle, newIdx, readErr := projectbundle.ReadSourceDir(fetched.Path, projectbundle.DefaultSourceLimits())
+	rawBundle, rawIdx, readErr := projectbundle.ReadSourceDir(fetched.Path, projectbundle.DefaultSourceLimits())
 	if readErr != nil {
 		if writeBundleError(w, readErr) {
 			return
@@ -255,13 +256,24 @@ func (s *Server) handleProjectAppUpgrade(w http.ResponseWriter, r *http.Request,
 		BadRequest(w, "Failed to read application source from remote repository")
 		return
 	}
-	if newBundle.Manifest.Application == nil {
+	defer func() { _ = rawBundle.Close() }()
+	if rawBundle.Manifest.Application == nil {
 		writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
 			"Target source does not declare a v1alpha2 application section", nil)
 		return
 	}
 
-	newSnap, snapErr := s.appBindingService().PlanSnapshot(newBundle, newIdx)
+	staged, stageErr := resolveURITemplatesForApp(s, ctx, fetched.Path, rawBundle, rawIdx, projectURITemplateCredFor(s, project.ID))
+	if stageErr != nil {
+		writeURITemplateStageError(s, w, stageErr)
+		return
+	}
+	defer staged.Cleanup()
+	newBundle := staged.Bundle
+	newIdx := staged.Index
+	newResolved := staged.ResolvedTemplates
+
+	newSnap, snapErr := s.appBindingService().PlanSnapshotWithResolvedTemplates(newBundle, newIdx, newResolved)
 	if snapErr != nil {
 		slog.Error("app upgrade: failed to plan target snapshot", "project_id", project.ID, "error", snapErr)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to build target snapshot", nil)
@@ -269,7 +281,7 @@ func (s *Server) handleProjectAppUpgrade(w http.ResponseWriter, r *http.Request,
 	}
 
 	// Reconstruct the currently-bound snapshot from Hub storage (no network fetch).
-	oldBundle, oldIdx, oldCleanup, err := s.loadRetainedSnapshotBundle(ctx, binding.Digest)
+	oldBundle, oldIdx, oldResolved, oldCleanup, err := s.loadRetainedSnapshotBundle(ctx, binding.Digest)
 	if err != nil {
 		slog.Error("app upgrade: failed to load current snapshot", "project_id", project.ID, "digest", binding.Digest, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to load current application snapshot", nil)
@@ -306,10 +318,11 @@ func (s *Server) handleProjectAppUpgrade(w http.ResponseWriter, r *http.Request,
 
 	if req.DryRun {
 		writeJSON(w, http.StatusOK, ProjectAppUpgradeResponse{
-			DryRun:         true,
-			SnapshotDigest: newSnap.Digest,
-			SourceCommit:   fetched.Commit,
-			Plan:           plan,
+			DryRun:            true,
+			SnapshotDigest:    newSnap.Digest,
+			SourceCommit:      fetched.Commit,
+			ResolvedTemplates: newResolved,
+			Plan:              plan,
 		})
 		return
 	}
@@ -356,7 +369,7 @@ func (s *Server) handleProjectAppUpgrade(w http.ResponseWriter, r *http.Request,
 	nextBinding.DefaultsDigest = projecttransfer.ComputeDefaultsDigest(newBundle.Manifest)
 
 	s.executeAppUpgrade(w, ctx, project, userIdent.ID(), binding, &nextBinding,
-		req.ExpectedRevision, oldBundle, oldIdx, newBundle, newIdx, plan, "project.app.upgrade")
+		req.ExpectedRevision, oldBundle, oldIdx, oldResolved, newBundle, newIdx, newResolved, plan, "project.app.upgrade")
 }
 
 // handleProjectAppSync serves POST /api/v1/projects/{id}/app/sync.
@@ -390,7 +403,7 @@ func (s *Server) handleProjectAppSync(w http.ResponseWriter, r *http.Request, pr
 		return
 	}
 
-	newBundle, newIdx, readErr := projectbundle.ReadSourceDir(localDir, projectbundle.DefaultSourceLimits())
+	rawBundle, rawIdx, readErr := projectbundle.ReadSourceDir(localDir, projectbundle.DefaultSourceLimits())
 	if readErr != nil {
 		if writeBundleError(w, readErr) {
 			return
@@ -398,23 +411,33 @@ func (s *Server) handleProjectAppSync(w http.ResponseWriter, r *http.Request, pr
 		BadRequest(w, "Failed to read application source from local directory")
 		return
 	}
-	defer func() { _ = newBundle.Close() }()
+	defer func() { _ = rawBundle.Close() }()
 
-	if newBundle.Manifest.Application == nil {
+	if rawBundle.Manifest.Application == nil {
 		writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
 			"Local source directory does not declare a v1alpha2 application section", nil)
 		return
 	}
 
-	newSnap, snapErr := s.appBindingService().PlanSnapshot(newBundle, newIdx)
+	ctx := r.Context()
+	staged, stageErr := resolveURITemplatesForApp(s, ctx, localDir, rawBundle, rawIdx, projectURITemplateCredFor(s, project.ID))
+	if stageErr != nil {
+		writeURITemplateStageError(s, w, stageErr)
+		return
+	}
+	defer staged.Cleanup()
+	newBundle := staged.Bundle
+	newIdx := staged.Index
+	newResolved := staged.ResolvedTemplates
+
+	newSnap, snapErr := s.appBindingService().PlanSnapshotWithResolvedTemplates(newBundle, newIdx, newResolved)
 	if snapErr != nil {
 		slog.Error("app sync: failed to plan target snapshot", "project_id", project.ID, "error", snapErr)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to build target snapshot", nil)
 		return
 	}
 
-	ctx := r.Context()
-	oldBundle, oldIdx, oldCleanup, err := s.loadRetainedSnapshotBundle(ctx, binding.Digest)
+	oldBundle, oldIdx, oldResolved, oldCleanup, err := s.loadRetainedSnapshotBundle(ctx, binding.Digest)
 	if err != nil {
 		slog.Error("app sync: failed to load current snapshot", "project_id", project.ID, "digest", binding.Digest, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to load current application snapshot", nil)
@@ -452,10 +475,11 @@ func (s *Server) handleProjectAppSync(w http.ResponseWriter, r *http.Request, pr
 
 	if req.DryRun {
 		writeJSON(w, http.StatusOK, ProjectAppUpgradeResponse{
-			DryRun:         true,
-			Unchanged:      unchanged,
-			SnapshotDigest: newSnap.Digest,
-			Plan:           plan,
+			DryRun:            true,
+			Unchanged:         unchanged,
+			SnapshotDigest:    newSnap.Digest,
+			ResolvedTemplates: newResolved,
+			Plan:              plan,
 		})
 		return
 	}
@@ -518,7 +542,7 @@ func (s *Server) handleProjectAppSync(w http.ResponseWriter, r *http.Request, pr
 	nextBinding.DefaultsDigest = projecttransfer.ComputeDefaultsDigest(newBundle.Manifest)
 
 	s.executeAppUpgrade(w, ctx, project, userIdent.ID(), binding, &nextBinding,
-		req.ExpectedRevision, oldBundle, oldIdx, newBundle, newIdx, plan, "project.app.sync")
+		req.ExpectedRevision, oldBundle, oldIdx, oldResolved, newBundle, newIdx, newResolved, plan, "project.app.sync")
 }
 
 // handleProjectAppRollback serves POST /api/v1/projects/{id}/app/rollback.
@@ -570,7 +594,7 @@ func (s *Server) handleProjectAppRollback(w http.ResponseWriter, r *http.Request
 
 	ctx := r.Context()
 	// Load both current and target snapshots from Hub blob storage — NO network fetch.
-	oldBundle, oldIdx, oldCleanup, err := s.loadRetainedSnapshotBundle(ctx, binding.Digest)
+	oldBundle, oldIdx, oldResolved, oldCleanup, err := s.loadRetainedSnapshotBundle(ctx, binding.Digest)
 	if err != nil {
 		slog.Error("app rollback: failed to load current snapshot", "project_id", project.ID, "digest", binding.Digest, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to load current application snapshot", nil)
@@ -578,7 +602,7 @@ func (s *Server) handleProjectAppRollback(w http.ResponseWriter, r *http.Request
 	}
 	defer oldCleanup()
 
-	targetBundle, targetIdx, targetCleanup, err := s.loadRetainedSnapshotBundle(ctx, targetHist.Digest)
+	targetBundle, targetIdx, targetResolved, targetCleanup, err := s.loadRetainedSnapshotBundle(ctx, targetHist.Digest)
 	if err != nil {
 		slog.Error("app rollback: failed to load target snapshot", "project_id", project.ID, "digest", targetHist.Digest, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to load target rollback snapshot", nil)
@@ -586,7 +610,7 @@ func (s *Server) handleProjectAppRollback(w http.ResponseWriter, r *http.Request
 	}
 	defer targetCleanup()
 
-	targetSnap, snapErr := s.appBindingService().PlanSnapshot(targetBundle, targetIdx)
+	targetSnap, snapErr := s.appBindingService().PlanSnapshotWithResolvedTemplates(targetBundle, targetIdx, targetResolved)
 	if snapErr != nil {
 		slog.Error("app rollback: failed to plan target snapshot", "project_id", project.ID, "error", snapErr)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to verify rollback snapshot", nil)
@@ -622,10 +646,11 @@ func (s *Server) handleProjectAppRollback(w http.ResponseWriter, r *http.Request
 
 	if req.DryRun {
 		writeJSON(w, http.StatusOK, ProjectAppUpgradeResponse{
-			DryRun:         true,
-			SnapshotDigest: targetHist.Digest,
-			SourceCommit:   targetHist.Commit,
-			Plan:           plan,
+			DryRun:            true,
+			SnapshotDigest:    targetHist.Digest,
+			SourceCommit:      targetHist.Commit,
+			ResolvedTemplates: targetResolved,
+			Plan:              plan,
 		})
 		return
 	}
@@ -654,7 +679,7 @@ func (s *Server) handleProjectAppRollback(w http.ResponseWriter, r *http.Request
 	nextBinding.DefaultsDigest = projecttransfer.ComputeDefaultsDigest(targetBundle.Manifest)
 
 	s.executeAppUpgrade(w, ctx, project, userIdent.ID(), binding, &nextBinding,
-		req.ExpectedRevision, oldBundle, oldIdx, targetBundle, targetIdx, plan, "project.app.rollback")
+		req.ExpectedRevision, oldBundle, oldIdx, oldResolved, targetBundle, targetIdx, targetResolved, plan, "project.app.rollback")
 }
 
 // handleProjectAppDetach serves POST /api/v1/projects/{id}/app/detach.
@@ -791,26 +816,34 @@ func (s *Server) validateUpgradeApplyPreconditions(
 	return true
 }
 
-func (s *Server) loadRetainedSnapshotBundle(ctx context.Context, digest string) (*projectbundle.Bundle, projectbundle.Index, func(), error) {
+func (s *Server) loadRetainedSnapshotBundle(ctx context.Context, digest string) (*projectbundle.Bundle, projectbundle.Index, []appsnapshot.ResolvedTemplate, func(), error) {
 	stor := s.GetStorage()
 	if stor == nil {
-		return nil, projectbundle.Index{}, func() {}, fmt.Errorf("blob storage is not configured")
+		return nil, projectbundle.Index{}, nil, func() {}, fmt.Errorf("blob storage is not configured")
 	}
 	tmpDir, err := os.MkdirTemp("", "scion-app-snap-*")
 	if err != nil {
-		return nil, projectbundle.Index{}, func() {}, err
+		return nil, projectbundle.Index{}, nil, func() {}, err
 	}
 	cleanup := func() { _ = os.RemoveAll(tmpDir) }
-	if _, err := appsnapshot.ExtractToDir(ctx, stor, s.HubID(), digest, tmpDir); err != nil {
-		cleanup()
-		return nil, projectbundle.Index{}, func() {}, err
-	}
-	b, idx, err := projectbundle.ReadSourceDir(tmpDir, projectbundle.DefaultSourceLimits())
+	manifest, err := appsnapshot.ExtractToDir(ctx, stor, s.HubID(), digest, tmpDir)
 	if err != nil {
 		cleanup()
-		return nil, projectbundle.Index{}, func() {}, err
+		return nil, projectbundle.Index{}, nil, func() {}, err
 	}
-	return b, idx, cleanup, nil
+	b, idx, err := projectbundle.ReadSourceDirWithOptions(
+		tmpDir,
+		projectbundle.DefaultSourceLimits(),
+		projectbundle.SourceReadOptions{MaterializedURITemplates: true},
+	)
+	if err != nil {
+		cleanup()
+		return nil, projectbundle.Index{}, nil, func() {}, err
+	}
+	return b, idx, manifest.ResolvedTemplates, func() {
+		_ = b.Close()
+		cleanup()
+	}, nil
 }
 
 func (s *Server) buildUpgradeFacts(
@@ -984,8 +1017,10 @@ func (s *Server) executeAppUpgrade(
 	expectedRevision int64,
 	oldBundle *projectbundle.Bundle,
 	oldIdx projectbundle.Index,
+	oldResolved []appsnapshot.ResolvedTemplate,
 	targetBundle *projectbundle.Bundle,
 	targetIdx projectbundle.Index,
+	targetResolved []appsnapshot.ResolvedTemplate,
 	plan *projecttransfer.UpgradePlan,
 	eventName string,
 ) {
@@ -1005,14 +1040,14 @@ func (s *Server) executeAppUpgrade(
 	}
 	currentRev := locked.Revision
 
-	applyErr := s.applyAppSnapshotToProject(ctx, project, targetBundle, plan, callerID)
+	applyErr := s.applyAppSnapshotToProject(ctx, project, targetBundle, plan, targetResolved, callerID)
 	if applyErr != nil {
 		slog.Error("app upgrade: apply failed; starting re-apply compensation",
 			"project_id", project.ID, "from_digest", oldBinding.Digest, "to_digest", nextBinding.Digest, "error", applyErr)
 
 		// Compensation: re-apply the retained old snapshot through the same code path.
 		compCtx := context.WithoutCancel(ctx)
-		compErr := s.compensateAppUpgrade(compCtx, project.ID, callerID, oldBinding, targetBundle, targetIdx, oldBundle, oldIdx)
+		compErr := s.compensateAppUpgrade(compCtx, project.ID, callerID, oldBinding, targetBundle, targetIdx, oldBundle, oldIdx, oldResolved)
 
 		settled := *oldBinding
 		settled.UpdatedBy = callerID
@@ -1087,11 +1122,12 @@ func (s *Server) executeAppUpgrade(
 	)
 
 	writeJSON(w, http.StatusOK, ProjectAppUpgradeResponse{
-		DryRun:         false,
-		SnapshotDigest: finalBinding.Digest,
-		SourceCommit:   finalBinding.Commit,
-		Plan:           plan,
-		Binding:        finalBinding,
+		DryRun:            false,
+		SnapshotDigest:    finalBinding.Digest,
+		SourceCommit:      finalBinding.Commit,
+		ResolvedTemplates: targetResolved,
+		Plan:              plan,
+		Binding:           finalBinding,
 	})
 }
 
@@ -1103,6 +1139,7 @@ func (s *Server) compensateAppUpgrade(
 	failedIdx projectbundle.Index,
 	oldBundle *projectbundle.Bundle,
 	oldIdx projectbundle.Index,
+	oldResolved []appsnapshot.ResolvedTemplate,
 ) error {
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
@@ -1121,7 +1158,7 @@ func (s *Server) compensateAppUpgrade(
 	if err != nil {
 		return err
 	}
-	return s.applyAppSnapshotToProject(ctx, project, oldBundle, compPlan, callerID)
+	return s.applyAppSnapshotToProject(ctx, project, oldBundle, compPlan, oldResolved, callerID)
 }
 
 // applyAppSnapshotToProject applies all six resource kinds + three-way merged
@@ -1131,6 +1168,7 @@ func (s *Server) applyAppSnapshotToProject(
 	project *store.Project,
 	bundle *projectbundle.Bundle,
 	plan *projecttransfer.UpgradePlan,
+	resolvedTemplates []appsnapshot.ResolvedTemplate,
 	callerID string,
 ) error {
 	ip := plan.ImportPlan
@@ -1144,7 +1182,7 @@ func (s *Server) applyAppSnapshotToProject(
 	}
 
 	// 2. Templates
-	if err := s.upgradeProjectTemplates(ctx, project, bundle, ip.Templates, callerID); err != nil {
+	if err := s.upgradeProjectTemplates(ctx, project, bundle, ip.Templates, resolvedTemplates, callerID); err != nil {
 		return fmt.Errorf("templates: %w", err)
 	}
 
@@ -1303,8 +1341,10 @@ func (s *Server) upgradeProjectTemplates(
 	project *store.Project,
 	bundle *projectbundle.Bundle,
 	planned []projecttransfer.PlannedTemplate,
+	resolvedTemplates []appsnapshot.ResolvedTemplate,
 	callerID string,
 ) error {
+	resolvedBySlug := resolvedTemplateBySlug(resolvedTemplates)
 	existingRes, err := s.store.ListTemplates(ctx, store.TemplateFilter{
 		Scope:   store.TemplateScopeProject,
 		ScopeID: project.ID,
@@ -1375,6 +1415,14 @@ func (s *Server) upgradeProjectTemplates(
 			target.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 		}
 
+		sourceCommit := ""
+		if rt, ok := resolvedBySlug[origSlug]; ok {
+			target.SourceURL = rt.URI
+			sourceCommit = rt.Commit
+		} else {
+			target.SourceURL = ""
+		}
+
 		prefix := pt.Entry.EffectivePath() + "/"
 		nextFiles := make([]store.TemplateFile, 0, len(pt.Files))
 		written := make(map[string]bool, len(pt.Files))
@@ -1414,8 +1462,10 @@ func (s *Server) upgradeProjectTemplates(
 		}
 
 		if err := s.commitTemplateFiles(ctx, target, nextFiles, commitOpts{
-			create:  !isUpdate,
-			written: written,
+			create:          !isUpdate,
+			written:         written,
+			setSourceCommit: true,
+			sourceCommit:    sourceCommit,
 		}); err != nil {
 			return err
 		}

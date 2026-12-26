@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/templateoverrides"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -234,30 +235,31 @@ type PlanViolation struct {
 
 // ImportPlan is the pure output of Plan(bundle, req, facts).
 type ImportPlan struct {
-	Digest           string                              `json:"digest"`
-	SnapshotDigest   string                              `json:"snapshotDigest,omitempty"`
-	SourceCommit     string                              `json:"sourceCommit,omitempty"`
-	Name             string                              `json:"name"`
-	Slug             string                              `json:"slug"`
-	Manifest         ManifestSummary                     `json:"manifest"`
-	Application      *PlannedApplication                 `json:"application,omitempty"`
-	Readme           string                              `json:"readme,omitempty"`
-	Project          *projectbundle.ProjectSpec          `json:"project,omitempty"`
-	Settings         map[string]any                      `json:"settings,omitempty"`
-	Requirements     *projectbundle.Requirements         `json:"requirements,omitempty"`
-	Items            []PlanItem                          `json:"items"`
-	Templates        []PlannedTemplate                   `json:"-"`
-	HarnessConfigs   []PlannedHarnessConfig              `json:"-"`
-	Skills           []PlannedSkill                      `json:"-"`
-	SkillInjections  []projectbundle.SkillInjectionEntry `json:"-"`
-	EnvVars          []projectbundle.EnvVarEntry         `json:"-"`
-	RequiredSecrets  []api.RequiredSecret                `json:"-"`
-	PreStartHook     *PlannedPreStartHook                `json:"-"`
-	Acknowledgements []PlanAcknowledgement               `json:"acknowledgements,omitempty"`
-	Checklist        []ChecklistItem                     `json:"checklist,omitempty"`
-	Conflicts        []PlanConflict                      `json:"conflicts,omitempty"`
-	Warnings         []string                            `json:"warnings,omitempty"`
-	Violations       []PlanViolation                     `json:"violations,omitempty"`
+	Digest            string                              `json:"digest"`
+	SnapshotDigest    string                              `json:"snapshotDigest,omitempty"`
+	SourceCommit      string                              `json:"sourceCommit,omitempty"`
+	ResolvedTemplates []appsnapshot.ResolvedTemplate      `json:"resolvedTemplates,omitempty"`
+	Name              string                              `json:"name"`
+	Slug              string                              `json:"slug"`
+	Manifest          ManifestSummary                     `json:"manifest"`
+	Application       *PlannedApplication                 `json:"application,omitempty"`
+	Readme            string                              `json:"readme,omitempty"`
+	Project           *projectbundle.ProjectSpec          `json:"project,omitempty"`
+	Settings          map[string]any                      `json:"settings,omitempty"`
+	Requirements      *projectbundle.Requirements         `json:"requirements,omitempty"`
+	Items             []PlanItem                          `json:"items"`
+	Templates         []PlannedTemplate                   `json:"-"`
+	HarnessConfigs    []PlannedHarnessConfig              `json:"-"`
+	Skills            []PlannedSkill                      `json:"-"`
+	SkillInjections   []projectbundle.SkillInjectionEntry `json:"-"`
+	EnvVars           []projectbundle.EnvVarEntry         `json:"-"`
+	RequiredSecrets   []api.RequiredSecret                `json:"-"`
+	PreStartHook      *PlannedPreStartHook                `json:"-"`
+	Acknowledgements  []PlanAcknowledgement               `json:"acknowledgements,omitempty"`
+	Checklist         []ChecklistItem                     `json:"checklist,omitempty"`
+	Conflicts         []PlanConflict                      `json:"conflicts,omitempty"`
+	Warnings          []string                            `json:"warnings,omitempty"`
+	Violations        []PlanViolation                     `json:"violations,omitempty"`
 }
 
 // Plan produces a deterministic ImportPlan from a verified Bundle, caller

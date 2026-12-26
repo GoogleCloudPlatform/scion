@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
@@ -143,20 +144,29 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		req          projecttransfer.ImportRequest
-		bundle       *projectbundle.Bundle
-		refBundle    *projectbundle.Bundle
-		refFetched   string
-		sourceIdx    projectbundle.Index
-		hasSourceIdx bool
-		fetchedDir   string
-		sourceCommit string
-		sanitizedURL string
-		sourceRef    string
-		appSrcKind   = store.AppSourceKindSCM
-		bundleSource = "upload"
+		req               projecttransfer.ImportRequest
+		bundle            *projectbundle.Bundle
+		refBundle         *projectbundle.Bundle
+		refFetched        string
+		sourceIdx         projectbundle.Index
+		hasSourceIdx      bool
+		resolvedTemplates []appsnapshot.ResolvedTemplate
+		stageCleanup      func()
+		refStageCleanup   func()
+		fetchedDir        string
+		sourceCommit      string
+		sanitizedURL      string
+		sourceRef         string
+		appSrcKind        = store.AppSourceKindSCM
+		bundleSource      = "upload"
 	)
 	defer func() {
+		if stageCleanup != nil {
+			stageCleanup()
+		}
+		if refStageCleanup != nil {
+			refStageCleanup()
+		}
 		if bundle != nil {
 			_ = bundle.Close()
 		}
@@ -258,8 +268,23 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 					"Local source directory does not declare a v1alpha2 application section", nil)
 				return
 			}
-			bundle = b
-			sourceIdx = idx
+			staged, stageErr := resolveURITemplatesForApp(s, ctx, localDir, b, idx, preProjectURITemplateCredFor(s, userIdent))
+			if stageErr != nil {
+				_ = b.Close()
+				writeURITemplateStageError(s, w, stageErr)
+				return
+			}
+			if staged.Bundle != b {
+				_ = b.Close()
+				cleanup := staged.Cleanup
+				stageCleanup = func() {
+					cleanup()
+					bundle = nil
+				}
+			}
+			bundle = staged.Bundle
+			sourceIdx = staged.Index
+			resolvedTemplates = staged.ResolvedTemplates
 			hasSourceIdx = true
 			appSrcKind = store.AppSourceKindLocal
 			sanitizedURL = localDir
@@ -275,7 +300,7 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			fetched, fetchErr := s.fetchRemoteForImportWithResult(ctx, store.TemplateScopeProject, "", sourceURL)
+			fetched, fetchErr := s.fetchRemoteForImportWithResult(ctx, scmScopeUserThenHub, userIdent.ID(), sourceURL)
 			if fetchErr != nil {
 				s.writeRemoteProjectImportFetchError(w, fetchErr)
 				return
@@ -303,8 +328,23 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 					BadRequest(w, "Failed to read application source from remote repository")
 					return
 				}
-				bundle = b
-				sourceIdx = idx
+				staged, stageErr := resolveURITemplatesForApp(s, ctx, fetchedDir, b, idx, preProjectURITemplateCredFor(s, userIdent))
+				if stageErr != nil {
+					_ = b.Close()
+					writeURITemplateStageError(s, w, stageErr)
+					return
+				}
+				if staged.Bundle != b {
+					_ = b.Close()
+					cleanup := staged.Cleanup
+					stageCleanup = func() {
+						cleanup()
+						bundle = nil
+					}
+				}
+				bundle = staged.Bundle
+				sourceIdx = staged.Index
+				resolvedTemplates = staged.ResolvedTemplates
 				hasSourceIdx = true
 			} else {
 				b, readErr := projectbundle.ReadDir(fetchedDir, limits)
@@ -450,7 +490,7 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		}
 		// Planning only: blobs and the app_snapshots row are written by the
 		// executor after every validation and authorization check has passed.
-		snapRes, snapErr := s.appBindingService().PlanSnapshot(bundle, sourceIdx)
+		snapRes, snapErr := s.appBindingService().PlanSnapshotWithResolvedTemplates(bundle, sourceIdx, resolvedTemplates)
 		if snapErr != nil {
 			slog.Error("project import: failed to plan application snapshot", "error", snapErr)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
@@ -458,6 +498,7 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		plan.SnapshotDigest = snapRes.Digest
+		plan.ResolvedTemplates = resolvedTemplates
 		if plan.Application != nil {
 			plan.Application.BinaryPaths = snapRes.BinaryPaths
 			plan.Application.HasBinaries = snapRes.HasBinaries
@@ -465,14 +506,15 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 			plan.Application.TotalBytes = snapRes.TotalBytes
 		}
 		appInstall = &appInstallOptions{
-			ManagedBy:    store.ManagedByApp,
-			SourceKind:   appSrcKind,
-			Snapshot:     snapRes,
-			SourceURL:    sanitizedURL,
-			SourceRef:    sourceRef,
-			SourceCommit: sourceCommit,
-			MountName:    mountName,
-			PathOnPATH:   bundle.Manifest.Application.PathEnabled(),
+			ManagedBy:         store.ManagedByApp,
+			SourceKind:        appSrcKind,
+			Snapshot:          snapRes,
+			SourceURL:         sanitizedURL,
+			SourceRef:         sourceRef,
+			SourceCommit:      sourceCommit,
+			MountName:         mountName,
+			PathOnPATH:        bundle.Manifest.Application.PathEnabled(),
+			ResolvedTemplates: resolvedTemplates,
 		}
 	} else if bundle.Manifest.Application != nil && bundle.Manifest.Application.Source != nil {
 		// Reference-exported bundle (design-app.md §4.9): fetch the referenced
@@ -497,7 +539,7 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 			ValidationError(w, urlErr.Error(), map[string]interface{}{"field": "application.source.url"})
 			return
 		}
-		fetched, fetchErr := s.fetchSCMForAppUpgrade(ctx, store.TemplateScopeProject, "", refURL, appSrc.Ref, appSrc.Commit, fetchURL)
+		fetched, fetchErr := s.fetchSCMForAppUpgrade(ctx, scmScopeUserThenHub, userIdent.ID(), refURL, appSrc.Ref, appSrc.Commit, fetchURL)
 		if fetchErr != nil {
 			s.writeRemoteProjectImportFetchError(w, fetchErr)
 			return
@@ -520,13 +562,29 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 			BadRequest(w, "Failed to read referenced application source from remote repository")
 			return
 		}
-		refBundle = rb
+		refStaged, refStageErr := resolveURITemplatesForApp(s, ctx, refFetched, rb, rIdx, preProjectURITemplateCredFor(s, userIdent))
+		if refStageErr != nil {
+			_ = rb.Close()
+			writeURITemplateStageError(s, w, refStageErr)
+			return
+		}
+		if refStaged.Bundle != rb {
+			_ = rb.Close()
+			cleanup := refStaged.Cleanup
+			refStageCleanup = func() {
+				cleanup()
+				refBundle = nil
+			}
+		}
+		refBundle = refStaged.Bundle
+		rIdx = refStaged.Index
+		refResolvedTemplates := refStaged.ResolvedTemplates
 		if refBundle.Manifest.Application == nil {
 			writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
 				"Referenced application source does not declare a v1alpha2 application section", nil)
 			return
 		}
-		snapRes, snapErr := s.appBindingService().PlanSnapshot(refBundle, rIdx)
+		snapRes, snapErr := s.appBindingService().PlanSnapshotWithResolvedTemplates(refBundle, rIdx, refResolvedTemplates)
 		if snapErr != nil {
 			slog.Error("project import: failed to plan referenced application snapshot", "error", snapErr)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
@@ -604,17 +662,19 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		}
 
 		appInstall = &appInstallOptions{
-			ManagedBy:       store.ManagedByApp,
-			SourceKind:      store.AppSourceKindSCM,
-			Snapshot:        snapRes,
-			SourceURL:       util.StripGitURLCredentials(refURL),
-			SourceRef:       appSrc.Ref,
-			SourceCommit:    fetched.Commit,
-			MountName:       mountName,
-			PathOnPATH:      refBundle.Manifest.Application.PathEnabled(),
-			ReferenceBundle: refBundle,
-			ReferencePlan:   refPlan,
+			ManagedBy:                  store.ManagedByApp,
+			SourceKind:                 store.AppSourceKindSCM,
+			Snapshot:                   snapRes,
+			SourceURL:                  util.StripGitURLCredentials(refURL),
+			SourceRef:                  appSrc.Ref,
+			SourceCommit:               fetched.Commit,
+			MountName:                  mountName,
+			PathOnPATH:                 refBundle.Manifest.Application.PathEnabled(),
+			ReferenceBundle:            refBundle,
+			ReferencePlan:              refPlan,
+			ReferenceResolvedTemplates: refResolvedTemplates,
 		}
+		plan.ResolvedTemplates = refResolvedTemplates
 	}
 
 	if req.DryRun {
