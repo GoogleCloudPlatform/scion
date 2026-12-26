@@ -638,6 +638,20 @@ func TestRenderer_TruncatedOmittedTailReversal_NeutralNoticeNoFullRead(t *testin
 				senderCollides: true,
 				wantSafe:       true,
 			},
+			{
+				name:     "omitted_tail_update_colon_space_rejected",
+				first:    "Build history for this application. ",
+				last:     " Update: revised details are in the appendix.",
+				out:      "Scout says the report covers the build history.",
+				wantSafe: false,
+			},
+			{
+				name:     "omitted_tail_update_colon_newline_rejected",
+				first:    "Build history for this application. ",
+				last:     " Update:\nRevised details are in the appendix.",
+				out:      "Scout says the report covers the build history.",
+				wantSafe: false,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				body := tc.first + strings.Repeat("Additional background information. ", 165) + tc.last

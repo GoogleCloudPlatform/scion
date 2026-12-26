@@ -1118,7 +1118,7 @@ func containsAnyCue(lower string, cues []string) bool {
 // deferrals, stand-downs, privacy/policy restrictions, or overrides in the
 // omitted tail or straddling the truncation boundary of a truncated reply.
 var reTailReversalCue = regexp.MustCompile(
-	`(?i)\b(?:actually|cancel(?:led|ed|ing|s)?|ignore|disregard|scratch\s+that|never\s*mind|postpon(?:e|ed|ing|s)|defer(?:red|ring|s)?|abort(?:ed|ing|s)?|override|overridden|revers(?:e|ed|ing)|revok(?:e|ed|ing)|hold\s+off|stand\s+down|final\s+(?:decision|update)|update:|release\s+is\s+off|is\s+off|no[\s-]?go|pulled|blocked|halt(?:ed|ing)?|instead|correction|changed\s+(?:my|our|the)\s+mind|must\s+(?:remain|not)|private|do\s+not|don't|dont)\b`,
+	`(?i)(?:\bupdate:|\b(?:actually|cancel(?:led|ed|ing|s)?|ignore|disregard|scratch\s+that|never\s*mind|postpon(?:e|ed|ing|s)|defer(?:red|ring|s)?|abort(?:ed|ing|s)?|override|overridden|revers(?:e|ed|ing)|revok(?:e|ed|ing)|hold\s+off|stand\s+down|final\s+(?:decision|update)|release\s+is\s+off|is\s+off|no[\s-]?go|pulled|blocked|halt(?:ed|ing)?|instead|correction|changed\s+(?:my|our|the)\s+mind|must\s+(?:remain|not)|private|do\s+not|don't|dont)\b)`,
 )
 
 // truncatedTopic defines one source-supported closed-form descriptive phrase
@@ -1160,18 +1160,19 @@ var truncatedSafeTopics = []truncatedTopic{
 	},
 }
 
+var boundaryReplacer = strings.NewReplacer(
+	"\u2019", "'",
+	"\u2018", "'",
+	"\u02bc", "'",
+	"\u2013", "-",
+	"\u2014", "-",
+)
+
 // normalizeBoundaryText normalizes case and smart punctuation per rune without
 // collapsing whitespace so normalizeBoundaryText(a+b) == normalizeBoundaryText(a)+normalizeBoundaryText(b),
 // keeping the exact truncation byte offset aligned across boundary-spanning matches.
 func normalizeBoundaryText(s string) string {
-	s = strings.ToLower(s)
-	return strings.NewReplacer(
-		"\u2019", "'",
-		"\u2018", "'",
-		"\u02bc", "'",
-		"\u2013", "-",
-		"\u2014", "-",
-	).Replace(s)
+	return boundaryReplacer.Replace(strings.ToLower(s))
 }
 
 // omittedOrBoundaryHasReversalCue scans the intact source body and reports
