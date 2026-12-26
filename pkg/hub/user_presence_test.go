@@ -469,7 +469,6 @@ func TestUserPresence_ChatMembersAndLegacyEndpointAndDeleteOffline(t *testing.T)
 
 	sessionCred := CredentialContext{Kind: CredentialKindInteractive}
 	sameOrigin := map[string]string{"Origin": "http://hub.test"}
-	adminIdent := NewAuthenticatedUser(adminUser.ID, adminUser.Email, adminUser.DisplayName, store.UserRoleAdmin, "")
 	userAIdent := NewAuthenticatedUser(userA.ID, userA.Email, userA.DisplayName, store.UserRoleMember, "")
 	userBIdent := NewAuthenticatedUser(userB.ID, userB.Email, userB.DisplayName, store.UserRoleMember, "")
 
@@ -530,7 +529,7 @@ func TestUserPresence_ChatMembersAndLegacyEndpointAndDeleteOffline(t *testing.T)
 	presCh, unsubPres := srv.events.Subscribe("project." + proj.ID + ".presence")
 	defer unsubPres()
 
-	rec = doPresenceRequest(t, srv, adminIdent, sessionCred, http.MethodDelete, "/api/v1/users/"+userA.ID, nil, nil)
+	rec = doRequest(t, srv, http.MethodDelete, "/api/v1/users/"+userA.ID, nil)
 	require.Equal(t, http.StatusNoContent, rec.Code)
 
 	select {
