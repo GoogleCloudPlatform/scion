@@ -498,6 +498,15 @@ export function decisionsEnabled(): boolean {
 export const DECISION_RETENTION_FLAG = 'hub.decision_retention';
 
 /**
+ * Project Desktops (hub.desktops, ptone/scion#12795): enables the project
+ * Desktops list and authenticated live RFB viewer/control surface. Presentation
+ * only: the hub enforces both `hub.desktops` (404 when off) and per-project
+ * `scion.dev/desktops=true` eligibility (403 when ineligible) server-side.
+ * Default OFF.
+ */
+export const DESKTOPS_FLAG = 'hub.desktops';
+
+/**
  * Effective permissions viewer (hub.effective_permissions, ptone/scion#8439):
  * shows the two-tab Roles dialog (Effective roles + Effective permissions) on
  * the admin Users page. Presentation only: the hub gates GET/HEAD

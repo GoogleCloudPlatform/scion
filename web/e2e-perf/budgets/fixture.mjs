@@ -201,6 +201,7 @@ export function buildFixture() {
           'hub.conversation_lifecycle': false,
           'hub.custom_default_user_role': false,
           'hub.decision_retention': false,
+          'hub.desktops': false,
           'hub.effective_permissions': false,
           'hub.exec_containers': false,
           'hub.exec_schedules': true,

@@ -50,6 +50,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/envvar"
@@ -468,6 +470,18 @@ var EntityTables = []EntityTable{
 		Table:   delegationedge.Table,
 		PK:      delegationedge.FieldID,
 		Columns: delegationedge.Columns,
+	},
+	{
+		Client:  "Desktop",
+		Table:   desktop.Table,
+		PK:      desktop.FieldID,
+		Columns: desktop.Columns,
+	},
+	{
+		Client:  "DesktopParticipant",
+		Table:   desktopparticipant.Table,
+		PK:      desktopparticipant.FieldID,
+		Columns: desktopparticipant.Columns,
 	},
 	{
 		Client:  "DurableQueueItem",

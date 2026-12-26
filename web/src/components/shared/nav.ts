@@ -52,6 +52,7 @@ import {
   ACCESS_CONSTRAINTS_FLAG,
   DECISIONS_FLAG,
   decisionsEnabled,
+  DESKTOPS_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
   INBOX_DASHBOARD_FLAG,
   isFeatureEnabled,
@@ -915,6 +916,12 @@ export class ScionNav extends LitElement {
         icon: 'signpost-split',
         flag: DECISIONS_FLAG,
         badge: () => (waitingCount > 0 ? String(waitingCount) : null),
+      },
+      {
+        path: `${base}/desktops`,
+        label: 'Desktops',
+        icon: 'window',
+        flag: DESKTOPS_FLAG,
       },
       {
         path: `${base}/triggers`,

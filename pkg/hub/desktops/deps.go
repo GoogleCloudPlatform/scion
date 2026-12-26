@@ -1,0 +1,72 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package desktops implements the Hub HTTP and WebSocket handlers for Project
+// Desktops (ptone/scion#12795): experiment gating, flat Runtime Broker
+// eligibility & capacity lifecycle, participant RBAC, transactional
+// host-acknowledged control handoff, and authenticated viewer stream proxying.
+package desktops
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// ProjectExperimentOptInLabel is the project label that marks a project as
+// eligible for Project Desktops when hub.desktops is enabled Hub-wide.
+const ProjectExperimentOptInLabel = "scion.dev/desktops"
+
+// Caller represents the authenticated human or agent principal invoking a
+// Desktop API or stream route.
+type Caller struct {
+	PrincipalID   string
+	PrincipalKind string // store.DesktopPrincipalHuman or store.DesktopPrincipalAgent
+	IsAdmin       bool
+}
+
+// BrokerAdapter abstracts the Hub-to-Runtime-Broker desktop lifecycle, control
+// acknowledgment, and authenticated viewer stream transport.
+type BrokerAdapter interface {
+	EnsureBroker(broker *store.RuntimeBroker)
+	CreateDesktop(ctx context.Context, brokerID, targetID, desktopID, name string, sessionGen, controlGen int64) (allocationID string, err error)
+	DeleteDesktop(ctx context.Context, brokerID, allocationID string) (released bool, err error)
+	PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error)
+	CheckLiveViewer(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID string) error
+	ActivateControl(ctx context.Context, brokerID, desktopID, allocationID string, controlGen int64, principalID, principalKind, drivingConnID string) error
+	AckObservation(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, correlationToken string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error
+	ConfirmTarget(ctx context.Context, brokerID, desktopID, allocationID, principalID, targetID string) error
+	RequireFreshObservation(ctx context.Context, brokerID, desktopID string) error
+	UpdatePrincipalRole(ctx context.Context, brokerID, desktopID, principalID, newRole string) error
+	DisconnectPrincipal(ctx context.Context, brokerID, desktopID, principalID string) error
+	StreamStatus(ctx context.Context, brokerID, desktopID string) (desktop.GateStatus, bool)
+	ServeStreamAuthorized(w http.ResponseWriter, r *http.Request, brokerID, desktopID string, ident desktop.ViewerIdentity, checkOrigin func(*http.Request) bool, recheck func() (string, bool)) error
+	SetOnHostPause(fn func(desktopID string, ack desktop.ControlAck))
+	SetOnSessionGeneration(fn func(desktopID, allocationID string, sessionGen int64))
+}
+
+// Deps supplies the Hub server capabilities required by pkg/hub/desktops
+// without importing pkg/hub (enforced by hack/check-areadag.sh).
+type Deps interface {
+	Store() store.Store
+	Now() time.Time
+	GlobalDesktopsExperimentEnabled() bool
+	CallerIdentity(ctx context.Context) (Caller, bool)
+	AuthorizeProjectAccess(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool
+	CheckOrigin(r *http.Request) bool
+	BrokerAdapter() BrokerAdapter
+}

@@ -147,6 +147,12 @@ type DelegationAdoption func(*sql.Selector)
 // DelegationEdge is the predicate function for delegationedge builders.
 type DelegationEdge func(*sql.Selector)
 
+// Desktop is the predicate function for desktop builders.
+type Desktop func(*sql.Selector)
+
+// DesktopParticipant is the predicate function for desktopparticipant builders.
+type DesktopParticipant func(*sql.Selector)
+
 // DurableQueueItem is the predicate function for durablequeueitem builders.
 type DurableQueueItem func(*sql.Selector)
 

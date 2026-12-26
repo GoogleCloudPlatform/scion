@@ -38,6 +38,7 @@ const (
 var fc4aRows = map[string]map[string]string{
 	"instance": {
 		"key": fc4AsIs, "name": fc4AsIs, "runtime_target": fc4Partial, "agent_defaults": fc4Partial,
+		"supported_workloads": fc4AsIs, "enabled_workloads": fc4AsIs,
 	},
 	"runtime_target": {
 		"type": fc4AsIs, "display_name": fc4AsIs, "namespace": fc4AsIs,

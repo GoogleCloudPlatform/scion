@@ -1,0 +1,1619 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * Authenticated Live Desktop Viewer & Control Surface
+ * (`/projects/:projectId/desktops/:desktopId`).
+ *
+ * Phase 1.2 contract (ptone/scion#12795, ruling a9fb96a9):
+ * - Gated on `hub.desktops`: renders `<scion-page-404>` and makes zero API or
+ *   WebSocket requests when disabled.
+ * - Connects ONLY via the authenticated same-origin Scion WebSocket route
+ *   (`/api/v1/desktops/{id}/stream?scion_obs_marker=1`).
+ * - Decodes binary RFB 3.8 frames onto `<canvas>` and sends
+ *   `POST /api/v1/desktops/{id}/control/ack-observation` STRICTLY AFTER the
+ *   exact refresh paired with `scion.observation_marker` is decoded and
+ *   painted onto `<canvas>`.
+ * - Clearly distinguishes Active operator, Control paused, Transferring,
+ *   Disconnected/Unavailable, and Capture unready / gray-screen / stalled
+ *   states. Disables blind input client-side as UX while relying on the
+ *   authoritative server-side Host Input Gate.
+ */
+
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
+import { customElement, property, query, state } from 'lit/decorators.js';
+
+import type { PageData } from '../../shared/types.js';
+import { apiFetch } from '../../client/api.js';
+import { current, projectTrail, type Named } from '../../client/crumbs.js';
+import {
+  buildDesktopStreamWebSocketUrl,
+  buildProjectDesktopsPath,
+  parseProjectDesktopsRoute,
+} from '../../client/desktop-routes.js';
+import { fullPageUrl, navigateTo } from '../../client/navigation.js';
+import { dispatchPageTitle } from '../../client/page-title.js';
+import { projectLabelNow } from '../../client/project-label.js';
+import {
+  DESKTOPS_FLAG,
+  FEATURE_FLAGS_CHANGED_EVENT,
+  isFeatureEnabled,
+} from '../../utils/feature-flags.js';
+import { showToast } from '../../utils/toast.js';
+import '../shared/breadcrumb.js';
+import './not-found.js';
+import { keyboardEventToKeysym } from '../desktop/keysym.js';
+import {
+  DesktopRfbClient,
+  copyRfbRectToRgba,
+  type ParsedRfbFrame,
+  type RfbConnectionState,
+} from '../desktop/rfb-client.js';
+import {
+  formatDesktopRole,
+  type AckObservationPayload,
+  type DesktopApiErrorBody,
+  type DesktopParticipant,
+  type DesktopSummary,
+  type ObservationMarker,
+} from '../desktop/types.js';
+
+export type SurfaceMaskReason =
+  | 'connecting'
+  | 'disconnected'
+  | 'unready'
+  | 'resizing'
+  | 'revoked'
+  | 'deleted';
+
+export type BeforeCanvasPaintHook = (marker: ObservationMarker) => Promise<void> | void;
+
+async function readApiErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await res.json()) as DesktopApiErrorBody;
+    return body.error?.message || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+@customElement('scion-page-desktop-viewer')
+export class ScionPageDesktopViewer extends LitElement {
+  @property({ type: Object })
+  pageData: PageData | null = null;
+
+  @property({ type: String })
+  projectId = '';
+
+  @property({ type: String })
+  desktopId = '';
+
+  @query('canvas[data-testid="desktop-canvas"]')
+  private canvasEl?: HTMLCanvasElement;
+
+  @query('[data-testid="desktop-frame-count-value"]')
+  private frameCountValueEl?: HTMLElement;
+
+  @state() private enabled = false;
+  @state() private projectName = '';
+  @state() private desktop: DesktopSummary | null = null;
+  @state() private loading = true;
+  @state() private loadError: string | null = null;
+  @state() private actionError: string | null = null;
+  @state() private actionBusy = false;
+
+  @state() private streamState: RfbConnectionState = 'disconnected';
+  @state() private streamDetail: string | null = null;
+  @state() private connectionId: string | null = null;
+  @state() private canvasWidth = 1024;
+  @state() private canvasHeight = 768;
+
+  private paintedFrameCount = 0;
+  private lastPaintedMarker: ObservationMarker | null = null;
+  @state() private ackedMarker: ObservationMarker | null = null;
+  @state() private isDrivingConnection = false;
+  @state() private awaitingObservationAck = false;
+  @state() private hadHealthyFrame = false;
+  @state() private blockedInputCount = 0;
+
+  private rfbClient: DesktopRfbClient | null = null;
+  private beforeCanvasPaintHook: BeforeCanvasPaintHook | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private unmarkedRafId: number | null = null;
+  private unmarkedFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingUnmarkedFrames: ParsedRfbFrame[] = [];
+  private pendingUnmarkedEpoch = 0;
+  private bufferedUnmarkedFrames: ParsedRfbFrame[] = [];
+  private pendingCorrelatedPaintEpoch = 0;
+  private cachedFullImageData: ImageData | null = null;
+  private bootGeneration = 0;
+
+  /**
+   * Why the desktop surface is hidden behind an opaque mask, or null while the
+   * live picture is revealed. Terminal reasons (`revoked`, `deleted`) are never
+   * revealed again by this element.
+   */
+  @state() private surfaceMask: SurfaceMaskReason | null = null;
+  /** Bumped on every mask/clear; a paint started under an older value is dropped. */
+  private paintGeneration = 0;
+  /** True until a full frame at the current geometry has been painted. */
+  private needsFullFrame = true;
+  private freshFullFramePainted = false;
+  private unreadyRecoveryRequested = false;
+  private sizedCanvas: HTMLCanvasElement | null = null;
+
+  /** Tracks currently held physical keys (`event.code` -> sent RFB keysym). */
+  private readonly pressedKeys = new Map<string, number>();
+  /** Control generation on which `pressedKeys` were pressed. */
+  private pressedKeysGeneration: number | null = null;
+
+  private readonly boundOnWindowBlur = (): void => {
+    this.releaseAllPressedKeys(true);
+  };
+
+  private readonly boundOnVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.releaseAllPressedKeys(true);
+    }
+  };
+
+  private readonly boundOnFlagsChanged = (): void => {
+    const next = isFeatureEnabled(DESKTOPS_FLAG);
+    if (next === this.enabled) return;
+    this.enabled = next;
+    if (next) {
+      void this.bootWhenEnabled();
+    } else {
+      this.teardownStream();
+    }
+  };
+
+  static override styles = css`
+    :host {
+      display: block;
+    }
+
+    .viewer-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+
+    .viewer-title {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .viewer-title h1 {
+      margin: 0;
+      font-size: 1.375rem;
+      color: var(--scion-text);
+    }
+
+    .viewer-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.75rem 1rem;
+      margin-bottom: 1rem;
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-lg);
+    }
+
+    .toolbar-spacer {
+      flex: 1 1 auto;
+    }
+
+    .status-banners {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+    }
+
+    .status-banner {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+      padding: 0.625rem 0.875rem;
+      border-radius: var(--scion-radius);
+      font-size: 0.875rem;
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-text);
+    }
+
+    .status-banner.warning {
+      background: var(--scion-warning-50);
+      border-color: var(--scion-warning-200);
+      color: var(--scion-warning-800);
+    }
+
+    .status-banner.danger {
+      background: var(--scion-danger-50);
+      border-color: var(--scion-danger-200);
+      color: var(--scion-danger-800);
+    }
+
+    .status-banner.info {
+      background: var(--scion-primary-50);
+      border-color: var(--scion-primary-200);
+      color: var(--scion-primary-800);
+    }
+
+    .viewer-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 18rem;
+      gap: 1rem;
+      align-items: start;
+    }
+
+    @media (max-width: 960px) {
+      .viewer-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .stage-card {
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-lg);
+      overflow: hidden;
+    }
+
+    .stage-topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.5rem 0.875rem;
+      border-bottom: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+    }
+
+    .canvas-shell {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 24rem;
+      background: var(--scion-neutral-950);
+    }
+
+    canvas.desktop-canvas {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      outline: none;
+      cursor: default;
+    }
+
+    canvas.desktop-canvas[data-input-state='enabled'] {
+      cursor: crosshair;
+    }
+
+    canvas.desktop-canvas:focus-visible {
+      box-shadow: 0 0 0 2px var(--scion-primary-500);
+    }
+
+    .canvas-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      padding: 1.5rem;
+      text-align: center;
+      background: var(--scion-neutral-900);
+      color: var(--scion-neutral-100);
+      /* Fully opaque: nothing of the desktop may show through. */
+      opacity: 1;
+      pointer-events: none;
+    }
+
+    .canvas-overlay sl-icon {
+      font-size: 2rem;
+    }
+
+    .side-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .panel-card {
+      padding: 0.875rem 1rem;
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-lg);
+    }
+
+    .panel-card h2 {
+      margin: 0 0 0.625rem;
+      font-size: 0.9375rem;
+      color: var(--scion-text);
+    }
+
+    .operator-summary {
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      font-size: 0.875rem;
+      color: var(--scion-text);
+    }
+
+    .muted-label {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .participant-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .participant-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.5rem 0.625rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      font-size: 0.8125rem;
+    }
+
+    .participant-id {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      font-weight: 500;
+      color: var(--scion-text);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .participant-badges {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      flex-shrink: 0;
+    }
+
+    .connection-meta {
+      font-family: var(--scion-font-mono, monospace);
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      word-break: break-all;
+    }
+  `;
+
+  /**
+   * Installs an optional async hook invoked strictly AFTER a correlated RFB
+   * refresh + `scion.observation_marker` arrives on the WebSocket and strictly
+   * BEFORE the frame is painted to `<canvas>` and acknowledged via
+   * `POST /control/ack-observation`. Used by the Phase 1.2 Playwright harness
+   * to prove delayed-render input blocking (vdi-architect ruling a9fb96a9).
+   */
+  public setBeforeCanvasPaintHook(hook: BeforeCanvasPaintHook | null): void {
+    this.beforeCanvasPaintHook = hook;
+  }
+
+  /** Returns the current negotiated WebSocket viewer connection ID, if any. */
+  public getConnectionId(): string | null {
+    return this.connectionId;
+  }
+
+  /**
+   * Sends an RFB KeyEvent directly over the authenticated WebSocket stream.
+   * Exposed for component tests verifying server-side Host Input Gate
+   * enforcement independent of client-side UX gating.
+   */
+  public sendRawKeyEvent(down: boolean, keysym: number): boolean {
+    return this.rfbClient?.sendKeyEvent(down, keysym) ?? false;
+  }
+
+  /**
+   * Sends an RFB PointerEvent directly over the authenticated WebSocket stream.
+   * Exposed for component tests verifying server-side Host Input Gate
+   * enforcement independent of client-side UX gating.
+   */
+  public sendRawPointerEvent(buttonMask: number, x: number, y: number): boolean {
+    return this.rfbClient?.sendPointerEvent(buttonMask, x, y) ?? false;
+  }
+
+  /** Triggers an explicit status refresh from `GET /api/v1/desktops/{id}`. */
+  public async refreshStatus(): Promise<void> {
+    await this.loadDesktop(false);
+  }
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFlagsChanged);
+    window.addEventListener('blur', this.boundOnWindowBlur);
+    document.addEventListener('visibilitychange', this.boundOnVisibilityChange);
+    this.resolveRouteIds();
+    this.enabled = isFeatureEnabled(DESKTOPS_FLAG);
+    if (this.enabled) {
+      void this.bootWhenEnabled();
+    }
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFlagsChanged);
+    window.removeEventListener('blur', this.boundOnWindowBlur);
+    document.removeEventListener('visibilitychange', this.boundOnVisibilityChange);
+    this.teardownStream();
+  }
+
+  private resolveRouteIds(): void {
+    if (this.projectId && this.desktopId) return;
+    const path = this.pageData?.path || window.location.pathname;
+    const parsed = parseProjectDesktopsRoute(path);
+    if (!this.projectId && parsed.projectId) this.projectId = parsed.projectId;
+    if (!this.desktopId && parsed.desktopId) this.desktopId = parsed.desktopId;
+  }
+
+  private async bootWhenEnabled(): Promise<void> {
+    this.bootGeneration += 1;
+    const gen = this.bootGeneration;
+    this.resolveRouteIds();
+    if (!this.desktopId) {
+      this.loading = false;
+      this.loadError = 'Desktop ID could not be resolved from the route.';
+      return;
+    }
+    if (this.projectId) {
+      const cached = projectLabelNow(this.projectId);
+      this.projectName = cached?.label || this.projectId;
+    }
+    await this.loadDesktop(true, gen);
+    if (!this.isConnected || !this.enabled || gen !== this.bootGeneration) {
+      return;
+    }
+    if (this.desktop) {
+      this.connectStream();
+      this.startPolling();
+    }
+  }
+
+  private startPolling(): void {
+    this.stopPolling();
+    this.pollTimer = setInterval(() => {
+      if (this.enabled && this.desktopId) {
+        void this.loadDesktop(false);
+      }
+    }, 3000);
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer !== null) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  private cancelScheduledUnmarkedPaint(): void {
+    if (this.unmarkedRafId !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.unmarkedRafId);
+      }
+      this.unmarkedRafId = null;
+    }
+    if (this.unmarkedFallbackTimer !== null) {
+      clearTimeout(this.unmarkedFallbackTimer);
+      this.unmarkedFallbackTimer = null;
+    }
+  }
+
+  private setCanvasSize(width: number, height: number): void {
+    const canvas = this.canvasEl;
+    if (canvas) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    this.canvasWidth = width;
+    this.canvasHeight = height;
+  }
+
+  /** Zeroes every pixel of the `<canvas>` and the cached RGBA backing buffer. */
+  private clearSurfacePixels(): void {
+    if (this.cachedFullImageData) {
+      this.cachedFullImageData.data.fill(0);
+    }
+    this.cachedFullImageData = null;
+    const canvas = this.canvasEl;
+    const ctx = canvas?.getContext('2d');
+    if (canvas && ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+  }
+
+  /**
+   * Immediately hides the desktop behind an opaque mask, clears the canvas and
+   * all backing/queued frame buffers, and invalidates every queued or delayed
+   * paint so no pixel of the previous picture can reappear. Reveal requires a
+   * fresh full frame at the current geometry (see `tryRevealSurface`).
+   */
+  private maskSurface(reason: SurfaceMaskReason): void {
+    this.paintGeneration += 1;
+    this.cancelScheduledUnmarkedPaint();
+    this.pendingUnmarkedFrames = [];
+    this.pendingUnmarkedEpoch = 0;
+    this.bufferedUnmarkedFrames = [];
+    this.pendingCorrelatedPaintEpoch = 0;
+    this.clearSurfacePixels();
+    this.rfbClient?.invalidatePendingRender();
+    this.needsFullFrame = true;
+    this.freshFullFramePainted = false;
+    this.unreadyRecoveryRequested = false;
+    this.ackedMarker = null;
+    this.awaitingObservationAck = false;
+    this.surfaceMask = reason;
+  }
+
+  private tryRevealSurface(): void {
+    const reason = this.surfaceMask;
+    if (reason === null || reason === 'revoked' || reason === 'deleted') return;
+    if (!this.freshFullFramePainted || this.streamState !== 'connected') return;
+    if (!this.desktop || this.isCaptureUnready()) return;
+    this.surfaceMask = null;
+  }
+
+  private isPaintCurrent(generation: number, client: DesktopRfbClient | null): boolean {
+    return generation === this.paintGeneration && client !== null && client === this.rfbClient;
+  }
+
+  private teardownStream(reason: SurfaceMaskReason = 'disconnected'): void {
+    this.bootGeneration += 1;
+    this.stopPolling();
+    this.maskSurface(reason);
+    this.releaseAllPressedKeys(false);
+    this.isDrivingConnection = false;
+    this.rfbClient?.disconnect();
+    this.rfbClient = null;
+  }
+
+  private async loadDesktop(initial: boolean, expectedGen?: number): Promise<void> {
+    if (!this.isConnected || !this.desktopId || !isFeatureEnabled(DESKTOPS_FLAG)) return;
+    const gen = expectedGen ?? this.bootGeneration;
+    if (initial) {
+      this.loading = true;
+      this.loadError = null;
+    }
+    try {
+      const res = await apiFetch(`/api/v1/desktops/${encodeURIComponent(this.desktopId)}`, {
+        authErrors: 'caller',
+      });
+      if (!this.isConnected || !this.enabled || gen !== this.bootGeneration) {
+        return;
+      }
+      if (!res.ok) {
+        const msg = await readApiErrorMessage(res, `Failed to load desktop (${res.status})`);
+        const gone = res.status === 404 || res.status === 410;
+        const revoked = res.status === 401 || res.status === 403;
+        if (gone || revoked) {
+          // Mask and clear before the page state changes so the last picture
+          // cannot linger for even one render.
+          this.teardownStream(gone ? 'deleted' : 'revoked');
+          this.loadError = msg;
+          this.desktop = null;
+        } else if (initial) {
+          this.loadError = msg;
+        }
+        return;
+      }
+      const data = (await res.json()) as DesktopSummary;
+      if (!this.isConnected || !this.enabled || gen !== this.bootGeneration) {
+        return;
+      }
+      const prevCanSend = this.canSendInput();
+      this.desktop = data;
+      if (
+        this.pressedKeysGeneration !== null &&
+        data.control_generation !== this.pressedKeysGeneration
+      ) {
+        // Generation advanced: clear locally tracked keys without sending stale cross-gen releases.
+        this.releaseAllPressedKeys(false);
+      } else if (prevCanSend && !this.canSendInput()) {
+        // Lost readiness on the same generation: release held keys if still active on that generation.
+        this.releaseAllPressedKeys(true);
+      }
+      this.syncSurfaceWithCaptureReadiness();
+      if (data.frame_ready && !data.gray_screen_detected) {
+        this.hadHealthyFrame = true;
+      }
+      dispatchPageTitle(this, data.name || 'Desktop', this.projectName || this.projectId);
+    } catch (err) {
+      if (!this.isConnected || !this.enabled || gen !== this.bootGeneration) {
+        return;
+      }
+      if (initial) {
+        this.loadError = err instanceof Error ? err.message : 'Failed to load desktop';
+      }
+    } finally {
+      if (initial && this.isConnected && gen === this.bootGeneration) {
+        this.loading = false;
+      }
+    }
+  }
+
+  /**
+   * Masks and clears the surface when capture becomes unready; on recovery
+   * drops anything painted meanwhile and asks for a fresh full frame, and
+   * reveals only once that frame has been painted.
+   */
+  private syncSurfaceWithCaptureReadiness(): void {
+    if (this.surfaceMask === 'revoked' || this.surfaceMask === 'deleted') return;
+    if (this.isCaptureUnready()) {
+      if (this.surfaceMask !== 'unready') {
+        this.maskSurface('unready');
+      }
+      return;
+    }
+    if (this.surfaceMask === 'unready' && !this.unreadyRecoveryRequested) {
+      this.unreadyRecoveryRequested = true;
+      this.paintGeneration += 1;
+      this.clearSurfacePixels();
+      this.needsFullFrame = true;
+      this.freshFullFramePainted = false;
+      this.rfbClient?.requestFullRefresh();
+      return;
+    }
+    this.tryRevealSurface();
+  }
+
+  /**
+   * Opens (or reopens) the authenticated same-origin WebSocket RFB stream as
+   * an observer. Never auto-claims control on connect or reconnect.
+   */
+  public connectStream(): void {
+    if (!this.isConnected || !this.desktopId || !isFeatureEnabled(DESKTOPS_FLAG)) return;
+    this.actionError = null;
+    this.ackedMarker = null;
+    this.isDrivingConnection = false;
+    this.lastPaintedMarker = null;
+    this.awaitingObservationAck = false;
+    this.connectionId = null;
+    this.releaseAllPressedKeys(false);
+
+    this.maskSurface('connecting');
+
+    const origin =
+      window.location.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : 'http://localhost';
+    const basePrefix = new URL(fullPageUrl('/'), origin).pathname.replace(/\/+$/, '');
+    const streamUrl = buildDesktopStreamWebSocketUrl(this.desktopId, origin, basePrefix);
+
+    this.rfbClient?.disconnect();
+    this.rfbClient = new DesktopRfbClient({
+      onStateChange: (nextState, detail): void => {
+        this.streamState = nextState;
+        this.streamDetail = detail ?? null;
+        if (nextState === 'disconnected' || nextState === 'error') {
+          this.releaseAllPressedKeys(false);
+          if (this.surfaceMask !== 'revoked' && this.surfaceMask !== 'deleted') {
+            this.maskSurface('disconnected');
+          }
+          void this.loadDesktop(false);
+        }
+      },
+      onServerInit: (init): void => {
+        this.setCanvasSize(init.width || 1024, init.height || 768);
+      },
+      onGeometryChange: (width, height): void => {
+        // Grow or shrink: drop every old pixel and queued paint now, resize the
+        // surface, and hold reveal until a full frame at the new size paints.
+        this.maskSurface('resizing');
+        this.setCanvasSize(width, height);
+        this.rfbClient?.requestFullRefresh();
+      },
+      onConnectionId: (connId): void => {
+        this.connectionId = connId;
+      },
+      onFrameDecoded: (frame, frameEpoch): void => {
+        // Coalesce unmarked frames into a single requestAnimationFrame paint
+        // pass rather than decoding/painting synchronously on every incoming
+        // WebSocket frame. While a correlated refresh is awaiting paint,
+        // coalesce unmarked updates into the post-paint buffer.
+        if (this.pendingCorrelatedPaintEpoch !== 0) {
+          this.coalesceFrameInto(this.bufferedUnmarkedFrames, frame);
+          return;
+        }
+        this.coalesceFrameInto(this.pendingUnmarkedFrames, frame);
+        this.pendingUnmarkedEpoch = frameEpoch;
+        this.scheduleUnmarkedRafPaint();
+      },
+      onCorrelatedRefresh: (frame, marker, epoch): void => {
+        this.cancelScheduledUnmarkedPaint();
+        this.pendingUnmarkedFrames = [];
+        this.pendingUnmarkedEpoch = 0;
+        this.bufferedUnmarkedFrames = [];
+        this.pendingCorrelatedPaintEpoch = epoch;
+        void this.paintAndAcknowledge(frame, marker, epoch);
+      },
+    });
+    this.rfbClient.connect(streamUrl);
+  }
+
+  private isFullFrame(frame: ParsedRfbFrame): boolean {
+    return (
+      frame.rects.length === 1 &&
+      frame.rects[0].x === 0 &&
+      frame.rects[0].y === 0 &&
+      frame.rects[0].width === frame.width &&
+      frame.rects[0].height === frame.height
+    );
+  }
+
+  private coalesceFrameInto(queue: ParsedRfbFrame[], frame: ParsedRfbFrame): void {
+    if (this.isFullFrame(frame)) {
+      queue.length = 0;
+      queue.push(frame);
+      return;
+    }
+    if (queue.length >= 64) {
+      queue.shift();
+    }
+    queue.push(frame);
+  }
+
+  private scheduleUnmarkedRafPaint(): void {
+    if (this.unmarkedRafId !== null || this.unmarkedFallbackTimer !== null) {
+      return;
+    }
+    const generation = this.paintGeneration;
+    const client = this.rfbClient;
+    const flush = (): void => {
+      this.unmarkedRafId = null;
+      this.unmarkedFallbackTimer = null;
+      if (!this.isPaintCurrent(generation, client)) {
+        return;
+      }
+      const frames = this.pendingUnmarkedFrames;
+      const epoch = this.pendingUnmarkedEpoch;
+      this.pendingUnmarkedFrames = [];
+      this.pendingUnmarkedEpoch = 0;
+      if (frames.length === 0 || !this.rfbClient?.isFrameEpochCurrent(epoch)) {
+        return;
+      }
+      if (this.pendingCorrelatedPaintEpoch !== 0) {
+        for (const f of frames) {
+          this.coalesceFrameInto(this.bufferedUnmarkedFrames, f);
+        }
+        return;
+      }
+      if (this.beforeCanvasPaintHook) {
+        return;
+      }
+      for (const f of frames) {
+        this.paintFrameToCanvas(f);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this.unmarkedRafId = requestAnimationFrame(flush);
+    } else {
+      this.unmarkedFallbackTimer = setTimeout(flush, 0);
+    }
+  }
+
+  override updated(): void {
+    const canvas = this.canvasEl;
+    if (canvas && canvas !== this.sizedCanvas) {
+      // Size a (re)created canvas once. Dimensions are never bound in the
+      // template: re-assigning a canvas dimension resets its bitmap, which
+      // would wipe a frame painted before the re-render.
+      this.sizedCanvas = canvas;
+      canvas.width = this.canvasWidth;
+      canvas.height = this.canvasHeight;
+    }
+    this.syncFrameCounterDom();
+  }
+
+  private syncFrameCounterDom(): void {
+    const el = this.frameCountValueEl;
+    if (!el) return;
+    el.textContent = String(this.paintedFrameCount);
+  }
+
+  /**
+   * Paints `frame` and returns true, or returns false without touching the
+   * canvas when the frame cannot be shown yet: until a full frame at the
+   * current geometry has been painted, partial updates (and updates at an
+   * unannounced different size) are dropped and a full refresh is requested, so
+   * pixels of an earlier geometry can never survive next to new ones.
+   */
+  private paintFrameToCanvas(frame: ParsedRfbFrame): boolean {
+    const canvas = this.canvasEl;
+    if (!canvas) return false;
+    const full = this.isFullFrame(frame);
+    const sizeDiffers = canvas.width !== frame.width || canvas.height !== frame.height;
+    if (!full && (this.needsFullFrame || sizeDiffers)) {
+      if (sizeDiffers && this.surfaceMask === null) {
+        this.maskSurface('resizing');
+      }
+      this.rfbClient?.requestFullRefresh();
+      return false;
+    }
+    if (sizeDiffers) {
+      // A full frame at a new size replaces the whole surface; resizing the
+      // canvas also clears it.
+      this.setCanvasSize(frame.width, frame.height);
+      this.cachedFullImageData = null;
+    }
+    const ctx = canvas.getContext('2d');
+    for (const rect of frame.rects) {
+      if (!ctx) break;
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (rect.width === canvas.width && rect.height === canvas.height) {
+        if (
+          !this.cachedFullImageData ||
+          this.cachedFullImageData.width !== rect.width ||
+          this.cachedFullImageData.height !== rect.height
+        ) {
+          this.cachedFullImageData = ctx.createImageData(rect.width, rect.height);
+        }
+        copyRfbRectToRgba(rect.rawPixels, this.cachedFullImageData.data);
+        ctx.putImageData(this.cachedFullImageData, rect.x, rect.y);
+      } else {
+        const imageData = ctx.createImageData(rect.width, rect.height);
+        copyRfbRectToRgba(rect.rawPixels, imageData.data);
+        ctx.putImageData(imageData, rect.x, rect.y);
+      }
+    }
+    if (full) {
+      this.needsFullFrame = false;
+      this.freshFullFramePainted = true;
+    }
+    this.paintedFrameCount += 1;
+    this.syncFrameCounterDom();
+    this.tryRevealSurface();
+    return true;
+  }
+
+  /**
+   * Decodes & paints `frame` onto `<canvas>` FIRST, and ONLY AFTER canvas
+   * paint completes (and `epoch` is still current) sends the authenticated
+   * correlated acknowledgment to `POST /api/v1/desktops/{id}/control/ack-observation`.
+   */
+  private async paintAndAcknowledge(
+    frame: ParsedRfbFrame,
+    marker: ObservationMarker,
+    epoch: number
+  ): Promise<void> {
+    const generation = this.paintGeneration;
+    const client = this.rfbClient;
+    const isCurrent = (): boolean =>
+      this.isPaintCurrent(generation, client) && !!client?.isRenderEpochCurrent(epoch);
+    this.awaitingObservationAck = true;
+    try {
+      if (this.beforeCanvasPaintHook) {
+        await this.beforeCanvasPaintHook(marker);
+      }
+      if (!isCurrent()) {
+        return;
+      }
+
+      // Ensure `<canvas>` is rendered before painting.
+      await this.updateComplete;
+      if (!isCurrent()) {
+        return;
+      }
+
+      if (!this.paintFrameToCanvas(frame)) {
+        // Not a full frame at the current geometry: nothing was painted, so
+        // nothing is acknowledged; a full refresh was requested.
+        return;
+      }
+      this.lastPaintedMarker = marker;
+      this.canvasEl?.setAttribute('data-last-painted-seq', String(marker.observation_seq));
+      const buffered = this.bufferedUnmarkedFrames;
+      this.bufferedUnmarkedFrames = [];
+      if (this.pendingCorrelatedPaintEpoch === epoch) {
+        this.pendingCorrelatedPaintEpoch = 0;
+      }
+      for (const extra of buffered) {
+        if (extra.width === frame.width && extra.height === frame.height) {
+          this.paintFrameToCanvas(extra);
+        }
+      }
+      this.hadHealthyFrame = true;
+
+      if (!isCurrent()) {
+        return;
+      }
+
+      const payload: AckObservationPayload = {
+        connection_id: marker.connection_id,
+        correlation_token: marker.correlation_token,
+        observation_seq: marker.observation_seq,
+        session_generation: marker.session_generation,
+        control_generation: marker.control_generation,
+        width: marker.width,
+        height: marker.height,
+      };
+      const res = await apiFetch(
+        `/api/v1/desktops/${encodeURIComponent(this.desktopId)}/control/ack-observation`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          authErrors: 'caller',
+        }
+      );
+      if (!isCurrent()) {
+        return;
+      }
+      if (res.ok) {
+        let driving = false;
+        try {
+          const ackBody = (await res.json()) as { is_driving_connection?: boolean };
+          driving = ackBody.is_driving_connection === true;
+        } catch {
+          driving = false;
+        }
+        if (!isCurrent()) {
+          return;
+        }
+        this.ackedMarker = marker;
+        this.isDrivingConnection = driving;
+        this.awaitingObservationAck = false;
+        await this.loadDesktop(false);
+      } else {
+        this.isDrivingConnection = false;
+        this.awaitingObservationAck = false;
+      }
+    } catch {
+      if (isCurrent()) {
+        this.awaitingObservationAck = false;
+      }
+    } finally {
+      if (this.pendingCorrelatedPaintEpoch === epoch) {
+        this.pendingCorrelatedPaintEpoch = 0;
+        this.bufferedUnmarkedFrames = [];
+      }
+    }
+  }
+
+  private isCaptureUnready(): boolean {
+    if (!this.desktop) return true;
+    return !this.desktop.frame_ready || this.desktop.gray_screen_detected;
+  }
+
+  private isObservationAckedForCurrentGeneration(): boolean {
+    if (!this.desktop || !this.ackedMarker || !this.connectionId) return false;
+    return (
+      this.ackedMarker.connection_id === this.connectionId &&
+      this.ackedMarker.control_generation === this.desktop.control_generation &&
+      this.ackedMarker.session_generation === this.desktop.session_generation
+    );
+  }
+
+  private getCurrentUserId(): string {
+    return this.pageData?.user?.id ?? '';
+  }
+
+  private getCurrentUserParticipant(): DesktopParticipant | undefined {
+    const uid = this.getCurrentUserId();
+    if (!uid || !this.desktop?.participants) return undefined;
+    return this.desktop.participants.find((p) => p.principal_id === uid);
+  }
+
+  private isCurrentUserActiveOperator(): boolean {
+    const uid = this.getCurrentUserId();
+    if (
+      !uid ||
+      !this.desktop ||
+      this.desktop.control_state !== 'active' ||
+      !this.desktop.active_operator_id
+    ) {
+      return false;
+    }
+    return this.desktop.active_operator_id === uid;
+  }
+
+  private canSendInput(): boolean {
+    if (this.streamState !== 'connected') return false;
+    if (!this.desktop || this.desktop.control_state !== 'active' || this.desktop.control_paused) {
+      return false;
+    }
+    if (this.desktop.watch_only === true) return false;
+    if (this.isCaptureUnready()) return false;
+    if (!this.isCurrentUserActiveOperator()) return false;
+    if (!this.isDrivingConnection) return false;
+    if (this.awaitingObservationAck) return false;
+    if (!this.isObservationAckedForCurrentGeneration()) return false;
+    return true;
+  }
+
+  private async handleTakeControl(): Promise<void> {
+    if (!this.desktop || this.actionBusy) return;
+    if (!this.connectionId) {
+      this.actionError = 'Stream connection is not yet ready; wait for initial connection.';
+      return;
+    }
+    this.actionBusy = true;
+    this.actionError = null;
+    this.ackedMarker = null;
+    try {
+      const res = await apiFetch(
+        `/api/v1/desktops/${encodeURIComponent(this.desktop.id)}/control/take`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            expected_generation: this.desktop.control_generation,
+            connection_id: this.connectionId,
+          }),
+          authErrors: 'caller',
+        }
+      );
+      if (!res.ok) {
+        this.actionError = await readApiErrorMessage(res, `Failed to take control (${res.status})`);
+        return;
+      }
+      this.desktop = (await res.json()) as DesktopSummary;
+    } catch (err) {
+      this.actionError = err instanceof Error ? err.message : 'Failed to take control';
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private async handlePauseControl(): Promise<void> {
+    if (!this.desktop || this.actionBusy) return;
+    this.releaseAllPressedKeys(true);
+    this.actionBusy = true;
+    this.actionError = null;
+    this.ackedMarker = null;
+    try {
+      const res = await apiFetch(
+        `/api/v1/desktops/${encodeURIComponent(this.desktop.id)}/control/pause`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            expected_generation: this.desktop.control_generation,
+          }),
+          authErrors: 'caller',
+        }
+      );
+      if (!res.ok) {
+        this.actionError = await readApiErrorMessage(
+          res,
+          `Failed to pause control (${res.status})`
+        );
+        return;
+      }
+      this.desktop = (await res.json()) as DesktopSummary;
+      this.releaseAllPressedKeys(false);
+    } catch (err) {
+      this.actionError = err instanceof Error ? err.message : 'Failed to pause control';
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private handleReconnect(): void {
+    // Reconnect reopens the stream strictly as an observer without auto-claiming control.
+    this.connectStream();
+  }
+
+  private async handleDeleteDesktop(): Promise<void> {
+    if (!this.desktop || this.actionBusy) return;
+    this.actionBusy = true;
+    this.actionError = null;
+    try {
+      const res = await apiFetch(`/api/v1/desktops/${encodeURIComponent(this.desktop.id)}`, {
+        method: 'DELETE',
+        authErrors: 'caller',
+      });
+      if (!res.ok && res.status !== 404 && res.status !== 410) {
+        this.actionError = await readApiErrorMessage(
+          res,
+          `Failed to delete desktop (${res.status})`
+        );
+        return;
+      }
+      this.teardownStream();
+      showToast(`Deleted desktop "${this.desktop.name}"`, 'neutral');
+      if (this.projectId) {
+        navigateTo(buildProjectDesktopsPath(this.projectId));
+      }
+    } catch (err) {
+      this.actionError = err instanceof Error ? err.message : 'Failed to delete desktop';
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private getKeyTrackingId(e: Pick<KeyboardEvent, 'code' | 'key'>): string {
+    return e.code || e.key;
+  }
+
+  /**
+   * Returns true only while the connection is still open on the same active
+   * control generation where the key was originally pressed. Deliberately does
+   * not drop `keyup` if `awaitingObservationAck` toggled momentarily, while
+   * never permitting stale releases across a new `control_generation`.
+   */
+  private canSendKeyReleaseOnSameGeneration(pressedGen: number | null): boolean {
+    if (pressedGen === null) return false;
+    if (this.streamState !== 'connected') return false;
+    if (!this.desktop || this.desktop.control_state !== 'active' || this.desktop.control_paused) {
+      return false;
+    }
+    if (this.desktop.control_generation !== pressedGen) return false;
+    if (!this.isCurrentUserActiveOperator()) return false;
+    if (!this.isDrivingConnection) return false;
+    return true;
+  }
+
+  private releaseAllPressedKeys(sendReleases: boolean): void {
+    if (this.pressedKeys.size === 0) return;
+    const heldKeysyms = Array.from(this.pressedKeys.values());
+    const pressedGen = this.pressedKeysGeneration;
+    this.pressedKeys.clear();
+    this.pressedKeysGeneration = null;
+    if (sendReleases && this.canSendKeyReleaseOnSameGeneration(pressedGen)) {
+      for (const keysym of heldKeysyms) {
+        this.rfbClient?.sendKeyEvent(false, keysym);
+      }
+    }
+  }
+
+  private handleCanvasKeyDown(e: KeyboardEvent): void {
+    const keysym = keyboardEventToKeysym(e);
+    if (keysym === null) return;
+    e.preventDefault();
+    if (e.repeat) {
+      return;
+    }
+    if (!this.canSendInput()) {
+      this.blockedInputCount += 1;
+      return;
+    }
+    const gen = this.desktop?.control_generation ?? null;
+    if (this.pressedKeysGeneration !== null && this.pressedKeysGeneration !== gen) {
+      this.pressedKeys.clear();
+      this.pressedKeysGeneration = null;
+    }
+    const trackId = this.getKeyTrackingId(e);
+    if (this.rfbClient?.sendKeyEvent(true, keysym)) {
+      this.pressedKeys.set(trackId, keysym);
+      this.pressedKeysGeneration = gen;
+    }
+  }
+
+  private handleCanvasKeyUp(e: KeyboardEvent): void {
+    const trackId = this.getKeyTrackingId(e);
+    const trackedKeysym = this.pressedKeys.get(trackId);
+    const keysym = trackedKeysym ?? keyboardEventToKeysym(e);
+    if (keysym === null) return;
+    e.preventDefault();
+    if (trackedKeysym !== undefined) {
+      const pressedGen = this.pressedKeysGeneration;
+      this.pressedKeys.delete(trackId);
+      if (this.pressedKeys.size === 0) {
+        this.pressedKeysGeneration = null;
+      }
+      if (this.canSendKeyReleaseOnSameGeneration(pressedGen)) {
+        this.rfbClient?.sendKeyEvent(false, keysym);
+      }
+      return;
+    }
+    if (!this.canSendInput()) {
+      return;
+    }
+    this.rfbClient?.sendKeyEvent(false, keysym);
+  }
+
+  private handleCanvasPointer(e: MouseEvent, buttonsOverride?: number): void {
+    const canvas = this.canvasEl;
+    if (!canvas) return;
+    if (!this.canSendInput()) {
+      if (e.type === 'mousedown') {
+        this.blockedInputCount += 1;
+      }
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const x = Math.round(((e.clientX - rect.left) / rect.width) * canvas.width);
+    const y = Math.round(((e.clientY - rect.top) / rect.height) * canvas.height);
+    const mask = buttonsOverride !== undefined ? buttonsOverride : e.buttons & 0x7;
+    this.rfbClient?.sendPointerEvent(mask, x, y);
+  }
+
+  private renderControlStateBadge(): TemplateResult {
+    if (this.streamState === 'disconnected' || this.streamState === 'error') {
+      return html`
+        <sl-badge variant="danger" data-testid="desktop-control-state">Disconnected</sl-badge>
+      `;
+    }
+    switch (this.desktop?.control_state) {
+      case 'active':
+        return html`
+          <sl-badge variant="success" data-testid="desktop-control-state">Active</sl-badge>
+        `;
+      case 'transferring':
+        return html`
+          <sl-badge variant="warning" data-testid="desktop-control-state">Transferring</sl-badge>
+        `;
+      case 'unavailable':
+        return html`
+          <sl-badge variant="danger" data-testid="desktop-control-state">Unavailable</sl-badge>
+        `;
+      case 'paused':
+      default:
+        return html`
+          <sl-badge variant="neutral" data-testid="desktop-control-state">Control paused</sl-badge>
+        `;
+    }
+  }
+
+  private renderCaptureStatusBanner(): TemplateResult | typeof nothing {
+    if (!this.desktop) return nothing;
+    if (this.streamState === 'disconnected' || this.streamState === 'error') {
+      return html`
+        <div class="status-banner danger" role="status" data-testid="desktop-capture-status">
+          <sl-icon name="wifi-off"></sl-icon>
+          <span>
+            Stream disconnected${this.streamDetail ? ` (${this.streamDetail})` : ''}. Use Reconnect
+            to rejoin as an observer.
+          </span>
+        </div>
+      `;
+    }
+    if (this.isCaptureUnready()) {
+      const stalled = this.hadHealthyFrame && !this.desktop.gray_screen_detected;
+      return html`
+        <div class="status-banner danger" role="alert" data-testid="desktop-capture-status">
+          <sl-icon name="shield-exclamation"></sl-icon>
+          <span>
+            ${stalled
+              ? 'Capture stalled — live frames stopped arriving. Blind input is blocked until capture recovers.'
+              : 'Capture unready / gray screen detected — blind input is blocked until a healthy live frame arrives.'}
+          </span>
+        </div>
+      `;
+    }
+    if (this.desktop.watch_only === true) {
+      return html`
+        <div class="status-banner info" role="status" data-testid="desktop-capture-status">
+          <sl-icon name="eye"></sl-icon>
+          <span>Watch only — this desktop is view-only and cannot be controlled.</span>
+        </div>
+      `;
+    }
+    if (this.desktop.control_state === 'paused' || this.desktop.control_paused) {
+      return html`
+        <div class="status-banner warning" role="status" data-testid="desktop-capture-status">
+          <sl-icon name="pause-circle"></sl-icon>
+          <span>
+            Control paused — no participant is sending input. Take control explicitly to resume.
+          </span>
+        </div>
+      `;
+    }
+    if (
+      this.isCurrentUserActiveOperator() &&
+      (this.awaitingObservationAck || !this.isObservationAckedForCurrentGeneration())
+    ) {
+      return html`
+        <div class="status-banner info" role="status" data-testid="desktop-capture-status">
+          <sl-icon name="info-circle"></sl-icon>
+          <span>
+            Awaiting rendered frame observation acknowledgment — input remains blocked until this
+            tab paints the current refresh.
+          </span>
+        </div>
+      `;
+    }
+    return html`
+      <div class="status-banner" role="status" data-testid="desktop-capture-status">
+        <sl-icon name="check-circle"></sl-icon>
+        <span>Capture ready (${this.canvasWidth}×${this.canvasHeight})</span>
+      </div>
+    `;
+  }
+
+  private renderControlButtons(canOperateRole: boolean): TemplateResult {
+    if (!this.desktop) return html``;
+    return html`
+      <sl-button
+        size="small"
+        variant="primary"
+        data-testid="desktop-take-control-btn"
+        ?loading=${this.actionBusy}
+        ?disabled=${!canOperateRole || !this.connectionId || this.streamState !== 'connected'}
+        @click=${(): void => {
+          void this.handleTakeControl();
+        }}
+      >
+        <sl-icon slot="prefix" name="play-circle"></sl-icon>
+        Take control
+      </sl-button>
+
+      <sl-button
+        size="small"
+        variant="warning"
+        outline
+        data-testid="desktop-pause-control-btn"
+        ?loading=${this.actionBusy}
+        ?disabled=${this.desktop.control_paused || !canOperateRole}
+        @click=${(): void => {
+          void this.handlePauseControl();
+        }}
+      >
+        <sl-icon slot="prefix" name="pause-circle"></sl-icon>
+        Pause control
+      </sl-button>
+    `;
+  }
+
+  override render(): TemplateResult {
+    if (!this.enabled) {
+      return html`<scion-page-404 data-gated-by=${DESKTOPS_FLAG}></scion-page-404>`;
+    }
+
+    const projectCrumb: Named = { id: this.projectId, label: this.projectName || this.projectId };
+    const crumbs = [
+      ...projectTrail(projectCrumb),
+      { label: 'Desktops', href: buildProjectDesktopsPath(this.projectId) },
+      current(this.desktop?.name || this.desktopId),
+    ];
+
+    if (this.loading) {
+      return html`
+        <scion-breadcrumb .items=${crumbs}></scion-breadcrumb>
+        <div class="status-banner" data-testid="desktop-viewer-loading">
+          <sl-spinner></sl-spinner>
+          <span>Loading desktop session…</span>
+        </div>
+      `;
+    }
+
+    if (this.loadError || !this.desktop) {
+      return html`
+        <scion-breadcrumb .items=${crumbs}></scion-breadcrumb>
+        <div class="status-banner danger" role="alert" data-testid="desktop-viewer-error">
+          <sl-icon name="exclamation-triangle"></sl-icon>
+          <span>${this.loadError || 'Desktop not found'}</span>
+        </div>
+      `;
+    }
+
+    const myParticipant = this.getCurrentUserParticipant();
+    const myRole = myParticipant?.role ?? 'viewer';
+    const canOperateRole = myRole === 'owner' || myRole === 'operator';
+    const inputEnabled = this.canSendInput();
+    const watchOnly = this.desktop.watch_only === true;
+    const activeParticipant = this.desktop.participants?.find(
+      (p) => p.principal_id === this.desktop?.active_operator_id
+    );
+
+    return html`
+      <scion-breadcrumb .items=${crumbs}></scion-breadcrumb>
+
+      <div class="viewer-header">
+        <div class="viewer-title">
+          <h1>${this.desktop.name}</h1>
+          ${this.renderControlStateBadge()}
+          <sl-badge variant="neutral" data-testid="desktop-my-role">
+            You: ${formatDesktopRole(myRole)}
+          </sl-badge>
+        </div>
+      </div>
+
+      <div class="viewer-toolbar" data-testid="desktop-toolbar">
+        <sl-button
+          size="small"
+          variant="default"
+          data-testid="desktop-watch-btn"
+          ?disabled=${this.streamState === 'connected' || this.streamState === 'connecting'}
+          @click=${(): void => this.connectStream()}
+        >
+          <sl-icon slot="prefix" name="eye"></sl-icon>
+          Watch
+        </sl-button>
+
+        ${watchOnly
+          ? html`
+              <sl-badge variant="neutral" data-testid="desktop-watch-only-indicator">
+                <sl-icon name="eye"></sl-icon>
+                Watch only
+              </sl-badge>
+            `
+          : html`${this.renderControlButtons(canOperateRole)}`}
+
+        <sl-button
+          size="small"
+          variant="default"
+          data-testid="desktop-reconnect-btn"
+          @click=${(): void => this.handleReconnect()}
+        >
+          <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+          Reconnect
+        </sl-button>
+
+        <div class="toolbar-spacer"></div>
+
+        <sl-button
+          size="small"
+          variant="danger"
+          outline
+          data-testid="desktop-delete-btn"
+          ?loading=${this.actionBusy}
+          @click=${(): void => {
+            void this.handleDeleteDesktop();
+          }}
+        >
+          <sl-icon slot="prefix" name="trash"></sl-icon>
+          Delete
+        </sl-button>
+      </div>
+
+      <div class="status-banners">
+        ${this.actionError
+          ? html`
+              <div class="status-banner danger" role="alert" data-testid="desktop-action-error">
+                <sl-icon name="exclamation-triangle"></sl-icon>
+                <span>${this.actionError}</span>
+              </div>
+            `
+          : nothing}
+        ${this.renderCaptureStatusBanner()}
+      </div>
+
+      <div class="viewer-layout">
+        <div class="stage-card">
+          <div class="stage-topbar">
+            <span
+              data-testid="desktop-input-gate-status"
+              data-input-enabled=${String(inputEnabled)}
+            >
+              <sl-icon name="keyboard"></sl-icon>
+              ${inputEnabled
+                ? 'Input enabled (observation acknowledged)'
+                : 'Input blocked (observer / paused / unready)'}
+            </span>
+            <span data-testid="desktop-frame-counter">
+              Frames painted: <span data-testid="desktop-frame-count-value"></span> · Gen
+              ${this.desktop.control_generation}
+            </span>
+          </div>
+
+          <div class="canvas-shell">
+            <canvas
+              class="desktop-canvas"
+              data-testid="desktop-canvas"
+              data-input-state=${inputEnabled ? 'enabled' : 'blocked'}
+              data-surface-masked=${String(this.surfaceMask !== null)}
+              data-blocked-inputs=${String(this.blockedInputCount)}
+              data-last-painted-seq=${String(this.lastPaintedMarker?.observation_seq ?? 0)}
+              data-acked-seq=${String(this.ackedMarker?.observation_seq ?? 0)}
+              tabindex="0"
+              @keydown=${(e: KeyboardEvent): void => this.handleCanvasKeyDown(e)}
+              @keyup=${(e: KeyboardEvent): void => this.handleCanvasKeyUp(e)}
+              @blur=${(): void => this.releaseAllPressedKeys(true)}
+              @mousedown=${(e: MouseEvent): void => this.handleCanvasPointer(e)}
+              @mouseup=${(e: MouseEvent): void => this.handleCanvasPointer(e, 0)}
+              @mousemove=${(e: MouseEvent): void => {
+                if (e.buttons !== 0) this.handleCanvasPointer(e);
+              }}
+            ></canvas>
+
+            ${this.surfaceMask !== null ||
+            this.isCaptureUnready() ||
+            this.streamState !== 'connected'
+              ? html`
+                  <div
+                    class="canvas-overlay"
+                    data-testid="desktop-canvas-overlay"
+                    data-mask-reason=${this.surfaceMask ?? ''}
+                  >
+                    <sl-icon
+                      name=${this.streamState !== 'connected' ? 'wifi-off' : 'shield-exclamation'}
+                    ></sl-icon>
+                    <strong>
+                      ${this.streamState !== 'connected'
+                        ? 'Stream disconnected'
+                        : this.isCaptureUnready()
+                          ? this.hadHealthyFrame && !this.desktop.gray_screen_detected
+                            ? 'Capture stalled'
+                            : 'Capture unready / gray screen'
+                          : 'Waiting for a fresh frame'}
+                    </strong>
+                    <span>Input is disabled until a healthy live frame is rendered.</span>
+                  </div>
+                `
+              : nothing}
+          </div>
+        </div>
+
+        <aside class="side-panel">
+          <section class="panel-card" data-testid="desktop-active-operator-card">
+            <h2>Active operator</h2>
+            <div class="operator-summary">
+              <strong data-testid="desktop-active-operator">
+                ${this.desktop.active_operator_id
+                  ? `${this.desktop.active_operator_id} (${formatDesktopRole(activeParticipant?.role ?? 'operator')})`
+                  : 'None — Control paused'}
+              </strong>
+              <span class="muted-label">
+                Session gen ${this.desktop.session_generation} · Control gen
+                ${this.desktop.control_generation}
+              </span>
+              <span class="connection-meta" data-testid="desktop-connection-id">
+                Tab connection: ${this.connectionId ?? 'connecting…'}
+              </span>
+            </div>
+          </section>
+
+          <section class="panel-card" data-testid="desktop-participants">
+            <h2>Participants (${this.desktop.participants?.length ?? 0})</h2>
+            <ul class="participant-list">
+              ${(this.desktop.participants ?? []).map((p) => {
+                const isActive =
+                  this.desktop?.control_state === 'active' &&
+                  this.desktop.active_operator_id === p.principal_id;
+                return html`
+                  <li class="participant-row" data-testid="desktop-participant-row">
+                    <span class="participant-id">
+                      <sl-icon name=${p.principal_kind === 'agent' ? 'robot' : 'person'}></sl-icon>
+                      ${p.principal_id}
+                    </span>
+                    <span class="participant-badges">
+                      <sl-badge variant="neutral">${formatDesktopRole(p.role)}</sl-badge>
+                      ${isActive ? html`<sl-badge variant="success">Active</sl-badge>` : nothing}
+                    </span>
+                  </li>
+                `;
+              })}
+            </ul>
+          </section>
+        </aside>
+      </div>
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'scion-page-desktop-viewer': ScionPageDesktopViewer;
+  }
+}

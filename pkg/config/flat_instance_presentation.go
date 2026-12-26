@@ -34,10 +34,12 @@ import (
 // on every heartbeat as api.RuntimeTargetPresentation (API), and the Hub
 // shows it read-only.
 type FlatInstancePresentation struct {
-	Key           string                         `json:"key"`
-	Name          string                         `json:"name"`
-	RuntimeTarget *FlatRuntimeTargetPresentation `json:"runtime_target,omitempty"`
-	AgentDefaults *FlatAgentDefaultsPresentation `json:"agent_defaults,omitempty"`
+	Key                string                         `json:"key"`
+	Name               string                         `json:"name"`
+	RuntimeTarget      *FlatRuntimeTargetPresentation `json:"runtime_target,omitempty"`
+	AgentDefaults      *FlatAgentDefaultsPresentation `json:"agent_defaults,omitempty"`
+	SupportedWorkloads []string                       `json:"supported_workloads,omitempty"`
+	EnabledWorkloads   []string                       `json:"enabled_workloads,omitempty"`
 }
 
 // FlatRuntimeTargetPresentation is the publishable part of an instance's
@@ -118,7 +120,12 @@ type FlatHarnessOverridePresentation struct {
 // redaction as the broker record (RedactImageRegistry); the redaction applies
 // to the published form only, and inst keeps the configured value.
 func PresentInstance(inst V1RuntimeBrokerInstanceConfig) FlatInstancePresentation {
-	out := FlatInstancePresentation{Key: inst.Key, Name: inst.Name}
+	out := FlatInstancePresentation{
+		Key:                inst.Key,
+		Name:               inst.Name,
+		SupportedWorkloads: slices.Clone(inst.SupportedWorkloads),
+		EnabledWorkloads:   slices.Clone(inst.EnabledWorkloads),
+	}
 	if t := inst.RuntimeTarget; t != nil {
 		var region string
 		if t.Type == RuntimeTargetTypeCloudRun {

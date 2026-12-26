@@ -502,7 +502,9 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			// Custody hold on captureHold deletes (ptone/scion#10610).
 			CaptureHold: true,
 			// Live env-gather evaluation on POST /start and POST /restart (ptone/scion#6101, ptone/scion#6109).
-			StartEnvGather: true,
+			StartEnvGather:     true,
+			SupportedWorkloads: []string{"agents"},
+			EnabledWorkloads:   []string{"agents"},
 		},
 		Profiles:         s.buildInfoProfiles(runtimeType),
 		WorkspaceStorage: s.workspaceStorageDescriptor(),

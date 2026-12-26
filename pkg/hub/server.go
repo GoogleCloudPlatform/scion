@@ -66,6 +66,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	hubbranding "github.com/GoogleCloudPlatform/scion/pkg/hub/branding"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
@@ -181,6 +182,10 @@ type ServerConfig struct {
 	// DevAuthToken is the development authentication token.
 	// If non-empty, development auth middleware is enabled.
 	DevAuthToken string
+	// DesktopBrokerAdapter optionally injects a BrokerAdapter for Project
+	// Desktops. When nil, the server uses a fail-closed LocalBrokerAdapter
+	// that rejects unregistered brokers.
+	DesktopBrokerAdapter desktops.BrokerAdapter
 	// AgentTokenConfig holds configuration for agent JWT tokens.
 	// If SigningKey is empty, a random key is generated.
 	AgentTokenConfig AgentTokenConfig
@@ -3924,6 +3929,10 @@ type Server struct {
 	experimentsMu sync.RWMutex
 	experiments   *experiments.Registry
 
+	// desktopBrokerAdapter bridges Hub desktop routes to flat Runtime Broker
+	// desktop providers (ptone/scion#12795).
+	desktopBrokerAdapter desktops.BrokerAdapter
+
 	// reincarnationRequesterResolveTimeout bounds
 	// buildReincarnationRequesterContext's store calls (design Amendment
 	// A26.14/A26.18). Zero means use defaultReincarnationRequesterResolveTimeout;
@@ -4283,6 +4292,12 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		ctxCancel:     srvCancel,
 		portTunnels:   NewPortTunnelManager(),
 		avatarService: avatars.NewService(s, nil),
+		desktopBrokerAdapter: func() desktops.BrokerAdapter {
+			if cfg.DesktopBrokerAdapter != nil {
+				return cfg.DesktopBrokerAdapter
+			}
+			return desktops.NewLocalBrokerAdapter()
+		}(),
 
 		// Subsystem loggers
 		agentLifecycleLog: logging.Subsystem("hub.agent-lifecycle"),
@@ -9743,6 +9758,9 @@ func (s *Server) registerRoutes() {
 	// Project-nested routes: /api/v1/projects/{projectId}/agents, /api/v1/projects/{projectId}/env, etc.
 	// This handler must come before the generic project-by-id handler
 	s.mux.HandleFunc("/api/v1/projects/", s.guarded("/api/v1/projects/", s.handleProjectRoutes))
+
+	// Project Desktops routes (experiment-gated via hub.desktops or project opt-in; ptone/scion#12795).
+	s.mux.HandleFunc("/api/v1/desktops/", s.guarded("/api/v1/desktops/", desktopByIDHandler(s)))
 
 	s.mux.HandleFunc("/api/v1/runtime-brokers", s.guarded("/api/v1/runtime-brokers", s.handleRuntimeBrokers))
 	s.mux.HandleFunc("/api/v1/runtime-brokers/", s.guarded("/api/v1/runtime-brokers/", s.handleRuntimeBrokerRoutes))

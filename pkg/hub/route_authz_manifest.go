@@ -378,6 +378,7 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/chat/search":                "authenticated", // Chat search
 	"/api/v1/decisions/":                 "authenticated", // Decision prompt decisions (read, answer)
 	"/api/v1/decision-prompts/":          "authenticated", // Decision prompt set answers and dismissal
+	"/api/v1/desktops/":                  "authenticated", // Project Desktops by id: get, delete, participants, control, stream (project-access checked in handler)
 	"/api/v1/secret-requests/":           "authenticated", // Secret request card read, fulfill, and dismiss (session-only; agent.read / agent.attach)
 	"/api/v1/command-requests/":          "authenticated", // Command request read, approve, and dismiss (session-only; recipient / named approver; 404 when hub.command_requests is off)
 	"/api/v1/chat/stars":                 "authenticated", // Caller's starred messages in one conversation; 404 when the experiment is off

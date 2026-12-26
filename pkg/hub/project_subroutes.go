@@ -52,6 +52,7 @@ const (
 	projectSubRouteGit               projectSubRouteKind = "git"
 	projectSubRouteApp               projectSubRouteKind = "app"
 	projectSubRoutePresence          projectSubRouteKind = "presence"
+	projectSubRouteDesktops          projectSubRouteKind = "desktops"
 )
 
 // projectSubRouteTable lists every first path segment after
@@ -112,6 +113,7 @@ var projectSubRouteTable = map[string]projectSubRouteKind{
 	"git-remote":               projectSubRouteGit,
 	"app":                      projectSubRouteApp,
 	"presence":                 projectSubRoutePresence,
+	"desktops":                 projectSubRouteDesktops,
 }
 
 // projectSubRouteListed reports whether subPath (the path after

@@ -67,6 +67,7 @@
         "experiments.hub.conversation_lifecycle:boolean",
         "experiments.hub.custom_default_user_role:boolean",
         "experiments.hub.decision_retention:boolean",
+        "experiments.hub.desktops:boolean",
         "experiments.hub.effective_permissions:boolean",
         "experiments.hub.exec_containers:boolean",
         "experiments.hub.exec_schedules:boolean",

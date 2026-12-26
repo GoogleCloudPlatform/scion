@@ -20,6 +20,7 @@
     "./chat-decisions/*.ts",
     "./chat-reactions/*.ts",
     "./decision-retention/*.ts",
+    "./desktops/*.ts",
     "./chat-file-preview/*.ts",
     "./chat-mobile/*.ts",
     "./chat-palette/*.ts",

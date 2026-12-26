@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -23,9 +24,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // heartbeatOnlyCapabilities are the capabilities a heartbeat adds to the
@@ -90,6 +93,10 @@ func TestCapabilities_RegistrationMatchesHeartbeat(t *testing.T) {
 						prefix = runtimebroker.RestartingRuntimeCapabilityPrefix
 					case "SCMSkillProviders":
 						prefix = runtimebroker.SCMSkillProviderCapabilityPrefix
+					case "SupportedWorkloads":
+						prefix = runtimebroker.SupportedWorkloadCapabilityPrefix
+					case "EnabledWorkloads":
+						prefix = runtimebroker.EnabledWorkloadCapabilityPrefix
 					default:
 						t.Fatalf("unhandled slice capability %s: add its registration prefix to this switch", f.Name)
 					}
@@ -114,4 +121,63 @@ func TestCapabilities_RegistrationMatchesHeartbeat(t *testing.T) {
 			assert.Equal(t, reflect.TypeOf(hubclient.BrokerCapabilities{}).NumField()-len(heartbeatOnlyCapabilities), rv.NumField(), "every capability but the heartbeat-only ones has a stored counterpart")
 		})
 	}
+}
+
+func TestCapabilities_ExplicitEmptyWorkloadsWireAndRegistration(t *testing.T) {
+	// 1. Wire-level JSON round-trip across hubclient, runtimebroker, and store
+	// preserves explicit empty EnabledWorkloads: []string{} (never falls back to
+	// legacy default ["agents"]), while nil still defaults to ["agents"].
+	hcEmpty := hubclient.BrokerCapabilities{
+		SupportedWorkloads: []string{store.BrokerWorkloadAgents, store.BrokerWorkloadDesktops},
+		EnabledWorkloads:   []string{},
+	}
+	rawHC, err := json.Marshal(hcEmpty)
+	require.NoError(t, err)
+	assert.Contains(t, string(rawHC), `"enabledWorkloads":[]`)
+
+	var rtDecoded runtimebroker.BrokerCapabilities
+	require.NoError(t, json.Unmarshal(rawHC, &rtDecoded))
+	require.NotNil(t, rtDecoded.EnabledWorkloads)
+	assert.Empty(t, rtDecoded.EnabledWorkloads)
+
+	rawRT, err := json.Marshal(rtDecoded)
+	require.NoError(t, err)
+	var stDecoded store.BrokerCapabilities
+	require.NoError(t, json.Unmarshal(rawRT, &stDecoded))
+	require.NotNil(t, stDecoded.EnabledWorkloads)
+	assert.Empty(t, stDecoded.EnabledWorkloads)
+	assert.False(t, stDecoded.WorkloadEligible(store.BrokerWorkloadAgents), "explicit empty EnabledWorkloads must make agents ineligible")
+	assert.False(t, stDecoded.WorkloadEligible(store.BrokerWorkloadDesktops), "explicit empty EnabledWorkloads must make desktops ineligible")
+
+	// Embedded storeBrokerCapabilities copy must also preserve explicit empty slice.
+	stCopied := storeBrokerCapabilities(&hcEmpty)
+	require.NotNil(t, stCopied.EnabledWorkloads)
+	assert.False(t, stCopied.WorkloadEligible(store.BrokerWorkloadAgents))
+	assert.False(t, stCopied.WorkloadEligible(store.BrokerWorkloadDesktops))
+
+	// Legacy nil JSON round-trip still defaults to ["agents"] only.
+	var legacyDecoded store.BrokerCapabilities
+	require.NoError(t, json.Unmarshal([]byte(`{"webPty":true}`), &legacyDecoded))
+	assert.Nil(t, legacyDecoded.EnabledWorkloads)
+	assert.True(t, legacyDecoded.WorkloadEligible(store.BrokerWorkloadAgents))
+	assert.False(t, legacyDecoded.WorkloadEligible(store.BrokerWorkloadDesktops))
+
+	// 2. Registration capability-names round-trip preserves explicit empty sets
+	// via workloads_declared marker so neither agents nor desktops is eligible.
+	emptyNames := runtimebroker.WorkloadCapabilityNames(
+		[]string{store.BrokerWorkloadAgents, store.BrokerWorkloadDesktops},
+		[]string{},
+	)
+	assert.Contains(t, emptyNames, runtimebroker.WorkloadsDeclaredCapabilityName)
+	parsedEmpty := hub.CapabilitiesFromStrings(emptyNames)
+	require.NotNil(t, parsedEmpty.EnabledWorkloads)
+	assert.Empty(t, parsedEmpty.EnabledWorkloads)
+	assert.False(t, parsedEmpty.WorkloadEligible(store.BrokerWorkloadAgents))
+	assert.False(t, parsedEmpty.WorkloadEligible(store.BrokerWorkloadDesktops))
+
+	// Legacy registration names without workloads_declared default to agent-only.
+	parsedLegacy := hub.CapabilitiesFromStrings([]string{"webPty", "sync"})
+	assert.Nil(t, parsedLegacy.EnabledWorkloads)
+	assert.True(t, parsedLegacy.WorkloadEligible(store.BrokerWorkloadAgents))
+	assert.False(t, parsedLegacy.WorkloadEligible(store.BrokerWorkloadDesktops))
 }

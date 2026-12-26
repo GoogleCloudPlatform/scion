@@ -1,0 +1,333 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package desktops
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sync"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// LocalBrokerAdapter routes Hub desktop operations to in-process
+// *desktop.BrokerDesktopManager instances keyed by brokerID. Unregistered
+// brokers fail closed unless synthetic auto-provisioning is explicitly enabled
+// for testing.
+type LocalBrokerAdapter struct {
+	mu                      sync.RWMutex
+	brokers                 map[string]*desktop.BrokerDesktopManager
+	unreachable             map[string]bool
+	onHostPause             func(desktopID string, ack desktop.ControlAck)
+	onSessionGen            func(desktopID, allocationID string, sessionGen int64)
+	allowSyntheticProvision bool
+}
+
+// NewLocalBrokerAdapter creates an empty fail-closed LocalBrokerAdapter.
+func NewLocalBrokerAdapter() *LocalBrokerAdapter {
+	return &LocalBrokerAdapter{
+		brokers:     make(map[string]*desktop.BrokerDesktopManager),
+		unreachable: make(map[string]bool),
+	}
+}
+
+// WithSyntheticAutoProvision opts this adapter into auto-creating a synthetic
+// in-memory desktop manager for unregistered brokers (for tests only; never
+// enabled by default on production Hub routes).
+func (a *LocalBrokerAdapter) WithSyntheticAutoProvision() *LocalBrokerAdapter {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.allowSyntheticProvision = true
+	return a
+}
+
+// RegisterBroker registers a flat Runtime Broker desktop manager under brokerID.
+func (a *LocalBrokerAdapter) RegisterBroker(brokerID string, mgr *desktop.BrokerDesktopManager) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.brokers[brokerID] = mgr
+}
+
+// EnsureBroker auto-provisions an in-process synthetic BrokerDesktopManager
+// ONLY when WithSyntheticAutoProvision was explicitly enabled. By default,
+// unregistered brokers remain absent and fail closed so production routes
+// never report a synthetic desktop as ready.
+func (a *LocalBrokerAdapter) EnsureBroker(broker *store.RuntimeBroker) {
+	if broker == nil || broker.ID == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.allowSyntheticProvision {
+		return
+	}
+	if _, exists := a.brokers[broker.ID]; exists {
+		return
+	}
+	targetID := broker.ID
+	if broker.RuntimeTarget != nil && broker.RuntimeTarget.Type != "" {
+		targetID = broker.RuntimeTarget.Type + ":" + broker.ID
+	}
+	a.brokers[broker.ID] = desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           broker.ID,
+		TargetID:           targetID,
+		SupportedWorkloads: broker.Capabilities.EffectiveSupportedWorkloads(),
+		EnabledWorkloads:   broker.Capabilities.EffectiveEnabledWorkloads(),
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(1024, 768, 1, 0x42)), nil
+		},
+	})
+}
+
+// SetOnHostPause registers a callback invoked whenever a desktop's host input
+// gate initiates a pause (for example when the active operator's last viewer
+// disconnects).
+func (a *LocalBrokerAdapter) SetOnHostPause(fn func(desktopID string, ack desktop.ControlAck)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.onHostPause = fn
+}
+
+// SetOnSessionGeneration registers a callback invoked synchronously whenever a
+// desktop's capture session advances to a higher session generation, so the
+// Hub persists the broker-authoritative value before viewers observe it.
+func (a *LocalBrokerAdapter) SetOnSessionGeneration(fn func(desktopID, allocationID string, sessionGen int64)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.onSessionGen = fn
+}
+
+// SetBrokerUnreachable simulates a partitioned/unreachable host for testing
+// fail-closed control handoff and recoverable teardown behavior.
+func (a *LocalBrokerAdapter) SetBrokerUnreachable(brokerID string, unreachable bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if unreachable {
+		a.unreachable[brokerID] = true
+	} else {
+		delete(a.unreachable, brokerID)
+	}
+}
+
+func (a *LocalBrokerAdapter) lookup(brokerID string) (*desktop.BrokerDesktopManager, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.unreachable[brokerID] {
+		return nil, fmt.Errorf("runtime broker %q unreachable", brokerID)
+	}
+	mgr, ok := a.brokers[brokerID]
+	if !ok {
+		return nil, fmt.Errorf("runtime broker %q has no registered desktop provider", brokerID)
+	}
+	return mgr, nil
+}
+
+// CreateDesktop reserves capacity and creates a desktop session on brokerID.
+func (a *LocalBrokerAdapter) CreateDesktop(ctx context.Context, brokerID, targetID, desktopID, name string, sessionGen, controlGen int64) (string, error) {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return "", err
+	}
+	alloc, err := mgr.ReserveAndCreate(ctx, desktopID, name, sessionGen, controlGen)
+	if err != nil {
+		return "", err
+	}
+	alloc.Mux.Gate().SetOnHostPause(func(ack desktop.ControlAck) {
+		a.mu.RLock()
+		cb := a.onHostPause
+		a.mu.RUnlock()
+		if cb != nil {
+			cb(desktopID, ack)
+		}
+	})
+	allocationID := alloc.AllocationID
+	alloc.Mux.Gate().SetOnSessionGeneration(func(sessionGen int64) {
+		a.mu.RLock()
+		cb := a.onSessionGen
+		a.mu.RUnlock()
+		if cb != nil {
+			cb(desktopID, allocationID, sessionGen)
+		}
+	})
+	return alloc.AllocationID, nil
+}
+
+// DeleteDesktop idempotently tears down the allocation and releases capacity once.
+func (a *LocalBrokerAdapter) DeleteDesktop(ctx context.Context, brokerID, allocationID string) (bool, error) {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return false, err
+	}
+	return mgr.DeleteAllocation(allocationID)
+}
+
+// PauseAndAckControl pauses control at newControlGen on the host input gate,
+// fenced to allocationID.
+func (a *LocalBrokerAdapter) PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error) {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return desktop.ControlAck{}, err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return desktop.ControlAck{}, fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	return alloc.Mux.Gate().PauseAndAcknowledge(allocationID, newControlGen)
+}
+
+// CheckLiveViewer verifies that connectionID is an active viewer connection on
+// allocationID belonging to principalID before control activation.
+func (a *LocalBrokerAdapter) CheckLiveViewer(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	return alloc.Mux.CheckLiveViewer(allocationID, connectionID, principalID)
+}
+
+// ActivateControl enables principalID on the host input gate for allocationID,
+// controlGen, and explicit live drivingConnID, and schedules full-frame
+// renewal for connected viewers.
+func (a *LocalBrokerAdapter) ActivateControl(ctx context.Context, brokerID, desktopID, allocationID string, controlGen int64, principalID, principalKind, drivingConnID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	return alloc.Mux.ActivateOperator(allocationID, controlGen, principalID, principalKind, drivingConnID)
+}
+
+// AckObservation records an authenticated, correlated viewer observation
+// acknowledgment bound to (allocationID, connectionID, principalID,
+// correlationToken, obsSeq, sessionGen, controlGen, width, height) after the
+// WebSocket writer completed writing that refresh.
+func (a *LocalBrokerAdapter) AckObservation(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, correlationToken string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	return alloc.Mux.Gate().AckViewerObservationCorrelated(allocationID, connectionID, principalID, correlationToken, obsSeq, sessionGen, controlGen, width, height)
+}
+
+// ConfirmTarget records explicit operator/agent target confirmation on the host
+// input gate for allocationID after fresh frame observation.
+func (a *LocalBrokerAdapter) ConfirmTarget(ctx context.Context, brokerID, desktopID, allocationID, principalID, targetID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	return alloc.Mux.Gate().ConfirmViewerTargetByPrincipal(allocationID, principalID, targetID)
+}
+
+// RequireFreshObservation invalidates viewer observation and target confirmation
+// on the host input gate and schedules full-frame renewal.
+func (a *LocalBrokerAdapter) RequireFreshObservation(ctx context.Context, brokerID, desktopID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	alloc.Mux.RequireFreshObservation()
+	return nil
+}
+
+// UpdatePrincipalRole updates the cached role of live viewer connections for
+// principalID atomically under the multiplexer lock.
+func (a *LocalBrokerAdapter) UpdatePrincipalRole(ctx context.Context, brokerID, desktopID, principalID, newRole string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return nil
+	}
+	alloc.Mux.UpdatePrincipalRole(principalID, newRole)
+	return nil
+}
+
+// DisconnectPrincipal immediately closes all live viewer streams for principalID.
+func (a *LocalBrokerAdapter) DisconnectPrincipal(ctx context.Context, brokerID, desktopID, principalID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return nil
+	}
+	alloc.Mux.DisconnectPrincipal(principalID)
+	return nil
+}
+
+// StreamStatus returns the live gate & capture readiness snapshot.
+func (a *LocalBrokerAdapter) StreamStatus(ctx context.Context, brokerID, desktopID string) (desktop.GateStatus, bool) {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return desktop.GateStatus{ControlPaused: true, GrayScreenDetected: true}, false
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return desktop.GateStatus{ControlPaused: true, GrayScreenDetected: true}, false
+	}
+	return alloc.Mux.Status(), true
+}
+
+// ServeStreamAuthorized proxies an authenticated WebSocket viewer connection
+// directly to the broker's single-capture SessionMultiplexer with origin
+// validation and an atomic pre-registration participant recheck.
+func (a *LocalBrokerAdapter) ServeStreamAuthorized(
+	w http.ResponseWriter,
+	r *http.Request,
+	brokerID, desktopID string,
+	ident desktop.ViewerIdentity,
+	checkOrigin func(*http.Request) bool,
+	recheck func() (string, bool),
+) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		http.Error(w, "desktop host unavailable", http.StatusServiceUnavailable)
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		http.Error(w, "desktop session not found", http.StatusNotFound)
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	if checkOrigin != nil {
+		alloc.Mux.SetCheckOrigin(checkOrigin)
+	}
+	return alloc.Mux.ServeViewerWSAuthorized(w, r, ident, recheck)
+}

@@ -2754,6 +2754,18 @@
           "description": "Runtime Broker name registered with the Hub (a mutable label, not identity)."
         },
         "agent_defaults": { "$ref": "#/$defs/instanceAgentDefaults" },
+        "supported_workloads": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["agents", "desktops"] },
+          "uniqueItems": true,
+          "description": "Workload classes technically supported by this flat Runtime Broker target (defaults to [\"agents\"] when omitted)."
+        },
+        "enabled_workloads": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["agents", "desktops"] },
+          "uniqueItems": true,
+          "description": "Workload classes locally opted in on this flat Runtime Broker instance (defaults to [\"agents\"] when omitted; explicit empty list enables none)."
+        },
         "runtime_target": {
           "type": "object",
           "additionalProperties": false,

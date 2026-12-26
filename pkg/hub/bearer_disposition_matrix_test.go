@@ -1951,6 +1951,9 @@ var agentProjectReadFixturePending = map[liveInventoryKey]string{
 	{"chat.reaction.list.group", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}:  "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
 	{"chat.reaction.list.direct", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}: "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
 	{"project.presence.read", http.MethodGet, "/api/v1/projects/{id}/presence"}:                                "answers 404 while hub.user_presence experiment is off in the bearer-matrix fixture; TestUserPresence_EndToEndAndSecurityInvariants enables it and drives agent same-project and cross-project GET",
+	{"desktop.list", http.MethodGet, "/api/v1/projects/{id}/desktops"}:                                         "answers 404 while the hub.desktops experiment is off in the bearer-matrix fixture; TestComponent_ExperimentGating_AndSeparateProjectEligibility (pkg/hub/desktops) drives it with the experiment and project opt-in on",
+	{"desktop.read", http.MethodGet, "/api/v1/desktops/{id}"}:                                                  "answers 404 for the placeholder desktop id (no desktop fixture, hub.desktops off) in the bearer-matrix fixture; TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource (pkg/hub/desktops) drives it with a seeded desktop",
+	{"desktop.stream", http.MethodGet, "/api/v1/desktops/{id}/stream"}:                                         "answers 404 for the placeholder desktop id (no desktop fixture, hub.desktops off) and needs a WebSocket upgrade and a participant row in the bearer-matrix fixture; TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource (pkg/hub/desktops) drives the participant gate",
 }
 
 // agentProjectReadPositiveAdmitted reports whether rec represents a valid

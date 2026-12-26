@@ -2620,6 +2620,14 @@ type V1RuntimeBrokerInstanceConfig struct {
 	// AgentDefaults are the workload defaults of the agents this instance
 	// runs. Local operator policy, read from the global settings file only.
 	AgentDefaults *V1InstanceAgentDefaults `json:"agent_defaults,omitempty" yaml:"agent_defaults,omitempty" koanf:"agent_defaults"`
+	// SupportedWorkloads declares the workload classes this flat instance's
+	// target technically supports ("agents", "desktops"). Unspecified defaults
+	// to ["agents"].
+	SupportedWorkloads []string `json:"supported_workloads,omitempty" yaml:"supported_workloads,omitempty" koanf:"supported_workloads"`
+	// EnabledWorkloads declares the administrator's local opt-in workload
+	// classes ("agents", "desktops"). Unspecified (nil) defaults to ["agents"];
+	// an explicit empty slice enables no workloads.
+	EnabledWorkloads []string `json:"enabled_workloads,omitempty" yaml:"enabled_workloads,omitempty" koanf:"enabled_workloads"`
 }
 
 // V1InstanceAgentDefaults are a flat Runtime Broker instance's workload

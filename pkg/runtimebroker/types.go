@@ -205,6 +205,14 @@ type BrokerCapabilities struct {
 	// (gatherEnv, checkEnvOnly, availableAsNeededKeys) on POST /start and
 	// POST /restart (ptone/scion#6101, ptone/scion#6109).
 	StartEnvGather bool `json:"startEnvGather,omitempty"`
+	// SupportedWorkloads lists the workload classes this broker target
+	// technically supports ("agents", "desktops"). Unspecified defaults to
+	// ["agents"].
+	SupportedWorkloads []string `json:"supportedWorkloads"`
+	// EnabledWorkloads lists the workload classes locally opted in on this
+	// broker ("agents", "desktops"). Unspecified (nil) defaults to ["agents"];
+	// an explicit empty list enables no workloads.
+	EnabledWorkloads []string `json:"enabledWorkloads"`
 }
 
 // ProjectInfo is a summary of a project registered on this broker.

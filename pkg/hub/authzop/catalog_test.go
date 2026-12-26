@@ -1385,6 +1385,7 @@ var domainResourceCompatibility = map[string][]string{
 	"gcp.identity":        {"ResourceGCPServiceAccount"},
 	"agent":               {"ResourceAgent"},
 	"project":             {"ResourceProject", "ResourceGitHubTrigger"},
+	"desktop":             {"ResourceProject"},
 	"agent.message":       {"ResourceAgent"},
 	"user.admin":          {"ResourceUser"},
 	"secret":              {"ResourceProject"},

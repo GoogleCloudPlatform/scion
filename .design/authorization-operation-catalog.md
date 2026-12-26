@@ -635,6 +635,14 @@
 - [voice.memory.clear](#voicememoryclear) — Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_mode is off
 - [voice.memory.pause](#voicememorypause) — Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_mode is off
 - [voice.continuity.read](#voicecontinuityread) — Read owner-scoped Voice Mode continuity status (reconciled unresolved send intents, playback lease state, and replay-offered reply IDs) for the authenticated interactive human user; returns 404 while hub.voice_mode is off
+- [desktop.list](#desktoplist) — List the live desktops of a project with sanitized control state and participants. Needs project read access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.create](#desktopcreate) — Create a desktop on an eligible broker for a project, recording the caller as its owner participant. Needs project update access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.read](#desktopread) — Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.delete](#desktopdelete) — Delete a desktop and release its broker allocation. Needs project update access and the desktop owner role or hub admin. Still allowed when the experiment or project opt-in was turned off, so live allocations are never stranded; repeat deletes are idempotent
+- [desktop.participant.add](#desktopparticipantadd) — Add or update a participant (human or agent principal, role owner, operator or viewer) on a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.participant.remove](#desktopparticipantremove) — Remove a participant from a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.control](#desktopcontrol) — Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.stream](#desktopstream) — Open the desktop frame and input WebSocket stream. Needs project read access and a desktop participant row, rechecked right before the viewer registers; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 
 ---
 
@@ -24249,6 +24257,286 @@
 ### Exemptions
 
 - **authentication_only:** Voice continuity status returns the caller's own reconciled voice send intents, playback lease status, and replay-offered reply IDs for their interactive human session; no project or agent permission applies (scope: caller's own interactive voice continuity state) — waives: `base_permission`
+
+---
+
+## desktop.list
+
+**Domain:** desktop
+
+**Description:** List the live desktops of a project with sanitized control state and participants. Needs project read access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/desktops` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/desktops:TestComponent_ExperimentGating_AndSeparateProjectEligibility`
+
+---
+
+## desktop.create
+
+**Domain:** desktop
+
+**Description:** Create a desktop on an eligible broker for a project, recording the caller as its owner participant. Needs project update access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{id}/desktops` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `create-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/desktops:TestComponent_BrokerEligibility_AgentOnlyRejected_DesktopOnlyZeroAgentsAdmitted`
+- `pkg/hub/desktops:TestComponent_CreateDesktop_OwnerUpsertFailureCompensatesWithoutLeak`
+
+### Exemptions
+
+- **authentication_only:** The desktops handler records no audit event for this mutation; the desktop and participant rows carry created_by_id, timestamps and soft-delete state (scope: Project Desktops handler mutation) — waives: `audit_obligation`
+
+---
+
+## desktop.read
+
+**Domain:** desktop
+
+**Description:** Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/desktops/{id}` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** desktop-project
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/desktops:TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource`
+
+---
+
+## desktop.delete
+
+**Domain:** desktop
+
+**Description:** Delete a desktop and release its broker allocation. Needs project update access and the desktop owner role or hub admin. Still allowed when the experiment or project opt-in was turned off, so live allocations are never stranded; repeat deletes are idempotent
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/desktops/{id}` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** desktop-project
+
+**Effects:** `delete-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/desktops:TestComponent_ParticipantsControlHandoff_AndIdempotentDelete`
+- `pkg/hub/desktops:TestComponent_RecoverableDelete_BrokerUnreachableThenRecovered`
+
+### Exemptions
+
+- **authentication_only:** The desktops handler records no audit event for this mutation; the desktop and participant rows carry created_by_id, timestamps and soft-delete state (scope: Project Desktops handler mutation) — waives: `audit_obligation`
+
+---
+
+## desktop.participant.add
+
+**Domain:** desktop
+
+**Description:** Add or update a participant (human or agent principal, role owner, operator or viewer) on a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/desktops/{id}/participants` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** desktop-project
+
+**Effects:** `create-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/desktops:TestComponent_ParticipantsControlHandoff_AndIdempotentDelete`
+- `pkg/hub/desktops:TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource`
+
+### Exemptions
+
+- **authentication_only:** The desktops handler records no audit event for this mutation; the desktop and participant rows carry created_by_id, timestamps and soft-delete state (scope: Project Desktops handler mutation) — waives: `audit_obligation`
+
+---
+
+## desktop.participant.remove
+
+**Domain:** desktop
+
+**Description:** Remove a participant from a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/desktops/{id}/participants/{principalId}` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** desktop-project
+
+**Effects:** `delete-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/desktops:TestComponent_ParticipantsControlHandoff_AndIdempotentDelete`
+
+### Exemptions
+
+- **authentication_only:** The desktops handler records no audit event for this mutation; the desktop and participant rows carry created_by_id, timestamps and soft-delete state (scope: Project Desktops handler mutation) — waives: `audit_obligation`
+
+---
+
+## desktop.control
+
+**Domain:** desktop
+
+**Description:** Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/desktops/{id}/control/take` |
+| http_route | POST | `/api/v1/desktops/{id}/control/pass` |
+| http_route | POST | `/api/v1/desktops/{id}/control/pause` |
+| http_route | POST | `/api/v1/desktops/{id}/control/confirm-target` |
+| http_route | POST | `/api/v1/desktops/{id}/control/ack-observation` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** desktop-project
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `not_found`, `conflict`
+
+### Tests
+
+- `pkg/hub/desktops:TestComponent_ControlAuthorization_ActionMatrixAndConcurrentTakeWithoutExpectedGen`
+- `pkg/hub/desktops:TestComponent_HTTPAckObservation_StaleAndWrongConnectionRejected`
+
+---
+
+## desktop.stream
+
+**Domain:** desktop
+
+**Description:** Open the desktop frame and input WebSocket stream. Needs project read access and a desktop participant row, rechecked right before the viewer registers; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| websocket | GET | `/api/v1/desktops/{id}/stream` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** desktop-project
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/desktops:TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource`
 
 ---
 

@@ -60,6 +60,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/envvar"
@@ -246,6 +248,8 @@ const (
 	TypeDelegatePendingReply          = "DelegatePendingReply"
 	TypeDelegationAdoption            = "DelegationAdoption"
 	TypeDelegationEdge                = "DelegationEdge"
+	TypeDesktop                       = "Desktop"
+	TypeDesktopParticipant            = "DesktopParticipant"
 	TypeDurableQueueItem              = "DurableQueueItem"
 	TypeEntitlementBinding            = "EntitlementBinding"
 	TypeEnvVar                        = "EnvVar"
@@ -60458,6 +60462,2177 @@ func (m *DelegationEdgeMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *DelegationEdgeMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown DelegationEdge edge %s", name)
+}
+
+// DesktopMutation represents an operation that mutates the Desktop nodes in the graph.
+type DesktopMutation struct {
+	config
+	op                    Op
+	typ                   string
+	id                    *string
+	project_id            *string
+	name                  *string
+	status                *string
+	broker_id             *string
+	target_id             *string
+	allocation_id         *string
+	session_generation    *int64
+	addsession_generation *int64
+	control_generation    *int64
+	addcontrol_generation *int64
+	active_operator_id    *string
+	active_operator_kind  *string
+	pending_operator_id   *string
+	pending_operator_kind *string
+	control_paused        *bool
+	capacity_released     *bool
+	created_by_id         *string
+	created_at            *time.Time
+	updated_at            *time.Time
+	deleted_at            *time.Time
+	clearedFields         map[string]struct{}
+	done                  bool
+	oldValue              func(context.Context) (*Desktop, error)
+	predicates            []predicate.Desktop
+}
+
+var _ ent.Mutation = (*DesktopMutation)(nil)
+
+// desktopOption allows management of the mutation configuration using functional options.
+type desktopOption func(*DesktopMutation)
+
+// newDesktopMutation creates new mutation for the Desktop entity.
+func newDesktopMutation(c config, op Op, opts ...desktopOption) *DesktopMutation {
+	m := &DesktopMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeDesktop,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withDesktopID sets the ID field of the mutation.
+func withDesktopID(id string) desktopOption {
+	return func(m *DesktopMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *Desktop
+		)
+		m.oldValue = func(ctx context.Context) (*Desktop, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().Desktop.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withDesktop sets the old Desktop of the mutation.
+func withDesktop(node *Desktop) desktopOption {
+	return func(m *DesktopMutation) {
+		m.oldValue = func(context.Context) (*Desktop, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m DesktopMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m DesktopMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of Desktop entities.
+func (m *DesktopMutation) SetID(id string) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *DesktopMutation) ID() (id string, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *DesktopMutation) IDs(ctx context.Context) ([]string, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []string{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().Desktop.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *DesktopMutation) SetProjectID(s string) {
+	m.project_id = &s
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *DesktopMutation) ProjectID() (r string, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldProjectID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *DesktopMutation) ResetProjectID() {
+	m.project_id = nil
+}
+
+// SetName sets the "name" field.
+func (m *DesktopMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *DesktopMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *DesktopMutation) ResetName() {
+	m.name = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *DesktopMutation) SetStatus(s string) {
+	m.status = &s
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *DesktopMutation) Status() (r string, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *DesktopMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetBrokerID sets the "broker_id" field.
+func (m *DesktopMutation) SetBrokerID(s string) {
+	m.broker_id = &s
+}
+
+// BrokerID returns the value of the "broker_id" field in the mutation.
+func (m *DesktopMutation) BrokerID() (r string, exists bool) {
+	v := m.broker_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBrokerID returns the old "broker_id" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldBrokerID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBrokerID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBrokerID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBrokerID: %w", err)
+	}
+	return oldValue.BrokerID, nil
+}
+
+// ClearBrokerID clears the value of the "broker_id" field.
+func (m *DesktopMutation) ClearBrokerID() {
+	m.broker_id = nil
+	m.clearedFields[desktop.FieldBrokerID] = struct{}{}
+}
+
+// BrokerIDCleared returns if the "broker_id" field was cleared in this mutation.
+func (m *DesktopMutation) BrokerIDCleared() bool {
+	_, ok := m.clearedFields[desktop.FieldBrokerID]
+	return ok
+}
+
+// ResetBrokerID resets all changes to the "broker_id" field.
+func (m *DesktopMutation) ResetBrokerID() {
+	m.broker_id = nil
+	delete(m.clearedFields, desktop.FieldBrokerID)
+}
+
+// SetTargetID sets the "target_id" field.
+func (m *DesktopMutation) SetTargetID(s string) {
+	m.target_id = &s
+}
+
+// TargetID returns the value of the "target_id" field in the mutation.
+func (m *DesktopMutation) TargetID() (r string, exists bool) {
+	v := m.target_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTargetID returns the old "target_id" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldTargetID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTargetID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTargetID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTargetID: %w", err)
+	}
+	return oldValue.TargetID, nil
+}
+
+// ClearTargetID clears the value of the "target_id" field.
+func (m *DesktopMutation) ClearTargetID() {
+	m.target_id = nil
+	m.clearedFields[desktop.FieldTargetID] = struct{}{}
+}
+
+// TargetIDCleared returns if the "target_id" field was cleared in this mutation.
+func (m *DesktopMutation) TargetIDCleared() bool {
+	_, ok := m.clearedFields[desktop.FieldTargetID]
+	return ok
+}
+
+// ResetTargetID resets all changes to the "target_id" field.
+func (m *DesktopMutation) ResetTargetID() {
+	m.target_id = nil
+	delete(m.clearedFields, desktop.FieldTargetID)
+}
+
+// SetAllocationID sets the "allocation_id" field.
+func (m *DesktopMutation) SetAllocationID(s string) {
+	m.allocation_id = &s
+}
+
+// AllocationID returns the value of the "allocation_id" field in the mutation.
+func (m *DesktopMutation) AllocationID() (r string, exists bool) {
+	v := m.allocation_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAllocationID returns the old "allocation_id" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldAllocationID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAllocationID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAllocationID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAllocationID: %w", err)
+	}
+	return oldValue.AllocationID, nil
+}
+
+// ClearAllocationID clears the value of the "allocation_id" field.
+func (m *DesktopMutation) ClearAllocationID() {
+	m.allocation_id = nil
+	m.clearedFields[desktop.FieldAllocationID] = struct{}{}
+}
+
+// AllocationIDCleared returns if the "allocation_id" field was cleared in this mutation.
+func (m *DesktopMutation) AllocationIDCleared() bool {
+	_, ok := m.clearedFields[desktop.FieldAllocationID]
+	return ok
+}
+
+// ResetAllocationID resets all changes to the "allocation_id" field.
+func (m *DesktopMutation) ResetAllocationID() {
+	m.allocation_id = nil
+	delete(m.clearedFields, desktop.FieldAllocationID)
+}
+
+// SetSessionGeneration sets the "session_generation" field.
+func (m *DesktopMutation) SetSessionGeneration(i int64) {
+	m.session_generation = &i
+	m.addsession_generation = nil
+}
+
+// SessionGeneration returns the value of the "session_generation" field in the mutation.
+func (m *DesktopMutation) SessionGeneration() (r int64, exists bool) {
+	v := m.session_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSessionGeneration returns the old "session_generation" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldSessionGeneration(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSessionGeneration is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSessionGeneration requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSessionGeneration: %w", err)
+	}
+	return oldValue.SessionGeneration, nil
+}
+
+// AddSessionGeneration adds i to the "session_generation" field.
+func (m *DesktopMutation) AddSessionGeneration(i int64) {
+	if m.addsession_generation != nil {
+		*m.addsession_generation += i
+	} else {
+		m.addsession_generation = &i
+	}
+}
+
+// AddedSessionGeneration returns the value that was added to the "session_generation" field in this mutation.
+func (m *DesktopMutation) AddedSessionGeneration() (r int64, exists bool) {
+	v := m.addsession_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSessionGeneration resets all changes to the "session_generation" field.
+func (m *DesktopMutation) ResetSessionGeneration() {
+	m.session_generation = nil
+	m.addsession_generation = nil
+}
+
+// SetControlGeneration sets the "control_generation" field.
+func (m *DesktopMutation) SetControlGeneration(i int64) {
+	m.control_generation = &i
+	m.addcontrol_generation = nil
+}
+
+// ControlGeneration returns the value of the "control_generation" field in the mutation.
+func (m *DesktopMutation) ControlGeneration() (r int64, exists bool) {
+	v := m.control_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldControlGeneration returns the old "control_generation" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldControlGeneration(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldControlGeneration is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldControlGeneration requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldControlGeneration: %w", err)
+	}
+	return oldValue.ControlGeneration, nil
+}
+
+// AddControlGeneration adds i to the "control_generation" field.
+func (m *DesktopMutation) AddControlGeneration(i int64) {
+	if m.addcontrol_generation != nil {
+		*m.addcontrol_generation += i
+	} else {
+		m.addcontrol_generation = &i
+	}
+}
+
+// AddedControlGeneration returns the value that was added to the "control_generation" field in this mutation.
+func (m *DesktopMutation) AddedControlGeneration() (r int64, exists bool) {
+	v := m.addcontrol_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetControlGeneration resets all changes to the "control_generation" field.
+func (m *DesktopMutation) ResetControlGeneration() {
+	m.control_generation = nil
+	m.addcontrol_generation = nil
+}
+
+// SetActiveOperatorID sets the "active_operator_id" field.
+func (m *DesktopMutation) SetActiveOperatorID(s string) {
+	m.active_operator_id = &s
+}
+
+// ActiveOperatorID returns the value of the "active_operator_id" field in the mutation.
+func (m *DesktopMutation) ActiveOperatorID() (r string, exists bool) {
+	v := m.active_operator_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldActiveOperatorID returns the old "active_operator_id" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldActiveOperatorID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldActiveOperatorID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldActiveOperatorID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldActiveOperatorID: %w", err)
+	}
+	return oldValue.ActiveOperatorID, nil
+}
+
+// ClearActiveOperatorID clears the value of the "active_operator_id" field.
+func (m *DesktopMutation) ClearActiveOperatorID() {
+	m.active_operator_id = nil
+	m.clearedFields[desktop.FieldActiveOperatorID] = struct{}{}
+}
+
+// ActiveOperatorIDCleared returns if the "active_operator_id" field was cleared in this mutation.
+func (m *DesktopMutation) ActiveOperatorIDCleared() bool {
+	_, ok := m.clearedFields[desktop.FieldActiveOperatorID]
+	return ok
+}
+
+// ResetActiveOperatorID resets all changes to the "active_operator_id" field.
+func (m *DesktopMutation) ResetActiveOperatorID() {
+	m.active_operator_id = nil
+	delete(m.clearedFields, desktop.FieldActiveOperatorID)
+}
+
+// SetActiveOperatorKind sets the "active_operator_kind" field.
+func (m *DesktopMutation) SetActiveOperatorKind(s string) {
+	m.active_operator_kind = &s
+}
+
+// ActiveOperatorKind returns the value of the "active_operator_kind" field in the mutation.
+func (m *DesktopMutation) ActiveOperatorKind() (r string, exists bool) {
+	v := m.active_operator_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldActiveOperatorKind returns the old "active_operator_kind" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldActiveOperatorKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldActiveOperatorKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldActiveOperatorKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldActiveOperatorKind: %w", err)
+	}
+	return oldValue.ActiveOperatorKind, nil
+}
+
+// ClearActiveOperatorKind clears the value of the "active_operator_kind" field.
+func (m *DesktopMutation) ClearActiveOperatorKind() {
+	m.active_operator_kind = nil
+	m.clearedFields[desktop.FieldActiveOperatorKind] = struct{}{}
+}
+
+// ActiveOperatorKindCleared returns if the "active_operator_kind" field was cleared in this mutation.
+func (m *DesktopMutation) ActiveOperatorKindCleared() bool {
+	_, ok := m.clearedFields[desktop.FieldActiveOperatorKind]
+	return ok
+}
+
+// ResetActiveOperatorKind resets all changes to the "active_operator_kind" field.
+func (m *DesktopMutation) ResetActiveOperatorKind() {
+	m.active_operator_kind = nil
+	delete(m.clearedFields, desktop.FieldActiveOperatorKind)
+}
+
+// SetPendingOperatorID sets the "pending_operator_id" field.
+func (m *DesktopMutation) SetPendingOperatorID(s string) {
+	m.pending_operator_id = &s
+}
+
+// PendingOperatorID returns the value of the "pending_operator_id" field in the mutation.
+func (m *DesktopMutation) PendingOperatorID() (r string, exists bool) {
+	v := m.pending_operator_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPendingOperatorID returns the old "pending_operator_id" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldPendingOperatorID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPendingOperatorID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPendingOperatorID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPendingOperatorID: %w", err)
+	}
+	return oldValue.PendingOperatorID, nil
+}
+
+// ClearPendingOperatorID clears the value of the "pending_operator_id" field.
+func (m *DesktopMutation) ClearPendingOperatorID() {
+	m.pending_operator_id = nil
+	m.clearedFields[desktop.FieldPendingOperatorID] = struct{}{}
+}
+
+// PendingOperatorIDCleared returns if the "pending_operator_id" field was cleared in this mutation.
+func (m *DesktopMutation) PendingOperatorIDCleared() bool {
+	_, ok := m.clearedFields[desktop.FieldPendingOperatorID]
+	return ok
+}
+
+// ResetPendingOperatorID resets all changes to the "pending_operator_id" field.
+func (m *DesktopMutation) ResetPendingOperatorID() {
+	m.pending_operator_id = nil
+	delete(m.clearedFields, desktop.FieldPendingOperatorID)
+}
+
+// SetPendingOperatorKind sets the "pending_operator_kind" field.
+func (m *DesktopMutation) SetPendingOperatorKind(s string) {
+	m.pending_operator_kind = &s
+}
+
+// PendingOperatorKind returns the value of the "pending_operator_kind" field in the mutation.
+func (m *DesktopMutation) PendingOperatorKind() (r string, exists bool) {
+	v := m.pending_operator_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPendingOperatorKind returns the old "pending_operator_kind" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldPendingOperatorKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPendingOperatorKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPendingOperatorKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPendingOperatorKind: %w", err)
+	}
+	return oldValue.PendingOperatorKind, nil
+}
+
+// ClearPendingOperatorKind clears the value of the "pending_operator_kind" field.
+func (m *DesktopMutation) ClearPendingOperatorKind() {
+	m.pending_operator_kind = nil
+	m.clearedFields[desktop.FieldPendingOperatorKind] = struct{}{}
+}
+
+// PendingOperatorKindCleared returns if the "pending_operator_kind" field was cleared in this mutation.
+func (m *DesktopMutation) PendingOperatorKindCleared() bool {
+	_, ok := m.clearedFields[desktop.FieldPendingOperatorKind]
+	return ok
+}
+
+// ResetPendingOperatorKind resets all changes to the "pending_operator_kind" field.
+func (m *DesktopMutation) ResetPendingOperatorKind() {
+	m.pending_operator_kind = nil
+	delete(m.clearedFields, desktop.FieldPendingOperatorKind)
+}
+
+// SetControlPaused sets the "control_paused" field.
+func (m *DesktopMutation) SetControlPaused(b bool) {
+	m.control_paused = &b
+}
+
+// ControlPaused returns the value of the "control_paused" field in the mutation.
+func (m *DesktopMutation) ControlPaused() (r bool, exists bool) {
+	v := m.control_paused
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldControlPaused returns the old "control_paused" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldControlPaused(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldControlPaused is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldControlPaused requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldControlPaused: %w", err)
+	}
+	return oldValue.ControlPaused, nil
+}
+
+// ResetControlPaused resets all changes to the "control_paused" field.
+func (m *DesktopMutation) ResetControlPaused() {
+	m.control_paused = nil
+}
+
+// SetCapacityReleased sets the "capacity_released" field.
+func (m *DesktopMutation) SetCapacityReleased(b bool) {
+	m.capacity_released = &b
+}
+
+// CapacityReleased returns the value of the "capacity_released" field in the mutation.
+func (m *DesktopMutation) CapacityReleased() (r bool, exists bool) {
+	v := m.capacity_released
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCapacityReleased returns the old "capacity_released" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldCapacityReleased(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCapacityReleased is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCapacityReleased requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCapacityReleased: %w", err)
+	}
+	return oldValue.CapacityReleased, nil
+}
+
+// ResetCapacityReleased resets all changes to the "capacity_released" field.
+func (m *DesktopMutation) ResetCapacityReleased() {
+	m.capacity_released = nil
+}
+
+// SetCreatedByID sets the "created_by_id" field.
+func (m *DesktopMutation) SetCreatedByID(s string) {
+	m.created_by_id = &s
+}
+
+// CreatedByID returns the value of the "created_by_id" field in the mutation.
+func (m *DesktopMutation) CreatedByID() (r string, exists bool) {
+	v := m.created_by_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedByID returns the old "created_by_id" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldCreatedByID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedByID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedByID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedByID: %w", err)
+	}
+	return oldValue.CreatedByID, nil
+}
+
+// ClearCreatedByID clears the value of the "created_by_id" field.
+func (m *DesktopMutation) ClearCreatedByID() {
+	m.created_by_id = nil
+	m.clearedFields[desktop.FieldCreatedByID] = struct{}{}
+}
+
+// CreatedByIDCleared returns if the "created_by_id" field was cleared in this mutation.
+func (m *DesktopMutation) CreatedByIDCleared() bool {
+	_, ok := m.clearedFields[desktop.FieldCreatedByID]
+	return ok
+}
+
+// ResetCreatedByID resets all changes to the "created_by_id" field.
+func (m *DesktopMutation) ResetCreatedByID() {
+	m.created_by_id = nil
+	delete(m.clearedFields, desktop.FieldCreatedByID)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *DesktopMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *DesktopMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *DesktopMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *DesktopMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *DesktopMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *DesktopMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetDeletedAt sets the "deleted_at" field.
+func (m *DesktopMutation) SetDeletedAt(t time.Time) {
+	m.deleted_at = &t
+}
+
+// DeletedAt returns the value of the "deleted_at" field in the mutation.
+func (m *DesktopMutation) DeletedAt() (r time.Time, exists bool) {
+	v := m.deleted_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeletedAt returns the old "deleted_at" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldDeletedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeletedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeletedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeletedAt: %w", err)
+	}
+	return oldValue.DeletedAt, nil
+}
+
+// ClearDeletedAt clears the value of the "deleted_at" field.
+func (m *DesktopMutation) ClearDeletedAt() {
+	m.deleted_at = nil
+	m.clearedFields[desktop.FieldDeletedAt] = struct{}{}
+}
+
+// DeletedAtCleared returns if the "deleted_at" field was cleared in this mutation.
+func (m *DesktopMutation) DeletedAtCleared() bool {
+	_, ok := m.clearedFields[desktop.FieldDeletedAt]
+	return ok
+}
+
+// ResetDeletedAt resets all changes to the "deleted_at" field.
+func (m *DesktopMutation) ResetDeletedAt() {
+	m.deleted_at = nil
+	delete(m.clearedFields, desktop.FieldDeletedAt)
+}
+
+// Where appends a list predicates to the DesktopMutation builder.
+func (m *DesktopMutation) Where(ps ...predicate.Desktop) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the DesktopMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *DesktopMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.Desktop, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *DesktopMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *DesktopMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (Desktop).
+func (m *DesktopMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *DesktopMutation) Fields() []string {
+	fields := make([]string, 0, 18)
+	if m.project_id != nil {
+		fields = append(fields, desktop.FieldProjectID)
+	}
+	if m.name != nil {
+		fields = append(fields, desktop.FieldName)
+	}
+	if m.status != nil {
+		fields = append(fields, desktop.FieldStatus)
+	}
+	if m.broker_id != nil {
+		fields = append(fields, desktop.FieldBrokerID)
+	}
+	if m.target_id != nil {
+		fields = append(fields, desktop.FieldTargetID)
+	}
+	if m.allocation_id != nil {
+		fields = append(fields, desktop.FieldAllocationID)
+	}
+	if m.session_generation != nil {
+		fields = append(fields, desktop.FieldSessionGeneration)
+	}
+	if m.control_generation != nil {
+		fields = append(fields, desktop.FieldControlGeneration)
+	}
+	if m.active_operator_id != nil {
+		fields = append(fields, desktop.FieldActiveOperatorID)
+	}
+	if m.active_operator_kind != nil {
+		fields = append(fields, desktop.FieldActiveOperatorKind)
+	}
+	if m.pending_operator_id != nil {
+		fields = append(fields, desktop.FieldPendingOperatorID)
+	}
+	if m.pending_operator_kind != nil {
+		fields = append(fields, desktop.FieldPendingOperatorKind)
+	}
+	if m.control_paused != nil {
+		fields = append(fields, desktop.FieldControlPaused)
+	}
+	if m.capacity_released != nil {
+		fields = append(fields, desktop.FieldCapacityReleased)
+	}
+	if m.created_by_id != nil {
+		fields = append(fields, desktop.FieldCreatedByID)
+	}
+	if m.created_at != nil {
+		fields = append(fields, desktop.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, desktop.FieldUpdatedAt)
+	}
+	if m.deleted_at != nil {
+		fields = append(fields, desktop.FieldDeletedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *DesktopMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case desktop.FieldProjectID:
+		return m.ProjectID()
+	case desktop.FieldName:
+		return m.Name()
+	case desktop.FieldStatus:
+		return m.Status()
+	case desktop.FieldBrokerID:
+		return m.BrokerID()
+	case desktop.FieldTargetID:
+		return m.TargetID()
+	case desktop.FieldAllocationID:
+		return m.AllocationID()
+	case desktop.FieldSessionGeneration:
+		return m.SessionGeneration()
+	case desktop.FieldControlGeneration:
+		return m.ControlGeneration()
+	case desktop.FieldActiveOperatorID:
+		return m.ActiveOperatorID()
+	case desktop.FieldActiveOperatorKind:
+		return m.ActiveOperatorKind()
+	case desktop.FieldPendingOperatorID:
+		return m.PendingOperatorID()
+	case desktop.FieldPendingOperatorKind:
+		return m.PendingOperatorKind()
+	case desktop.FieldControlPaused:
+		return m.ControlPaused()
+	case desktop.FieldCapacityReleased:
+		return m.CapacityReleased()
+	case desktop.FieldCreatedByID:
+		return m.CreatedByID()
+	case desktop.FieldCreatedAt:
+		return m.CreatedAt()
+	case desktop.FieldUpdatedAt:
+		return m.UpdatedAt()
+	case desktop.FieldDeletedAt:
+		return m.DeletedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *DesktopMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case desktop.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case desktop.FieldName:
+		return m.OldName(ctx)
+	case desktop.FieldStatus:
+		return m.OldStatus(ctx)
+	case desktop.FieldBrokerID:
+		return m.OldBrokerID(ctx)
+	case desktop.FieldTargetID:
+		return m.OldTargetID(ctx)
+	case desktop.FieldAllocationID:
+		return m.OldAllocationID(ctx)
+	case desktop.FieldSessionGeneration:
+		return m.OldSessionGeneration(ctx)
+	case desktop.FieldControlGeneration:
+		return m.OldControlGeneration(ctx)
+	case desktop.FieldActiveOperatorID:
+		return m.OldActiveOperatorID(ctx)
+	case desktop.FieldActiveOperatorKind:
+		return m.OldActiveOperatorKind(ctx)
+	case desktop.FieldPendingOperatorID:
+		return m.OldPendingOperatorID(ctx)
+	case desktop.FieldPendingOperatorKind:
+		return m.OldPendingOperatorKind(ctx)
+	case desktop.FieldControlPaused:
+		return m.OldControlPaused(ctx)
+	case desktop.FieldCapacityReleased:
+		return m.OldCapacityReleased(ctx)
+	case desktop.FieldCreatedByID:
+		return m.OldCreatedByID(ctx)
+	case desktop.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case desktop.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	case desktop.FieldDeletedAt:
+		return m.OldDeletedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown Desktop field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *DesktopMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case desktop.FieldProjectID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case desktop.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case desktop.FieldStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case desktop.FieldBrokerID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBrokerID(v)
+		return nil
+	case desktop.FieldTargetID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTargetID(v)
+		return nil
+	case desktop.FieldAllocationID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAllocationID(v)
+		return nil
+	case desktop.FieldSessionGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSessionGeneration(v)
+		return nil
+	case desktop.FieldControlGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetControlGeneration(v)
+		return nil
+	case desktop.FieldActiveOperatorID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetActiveOperatorID(v)
+		return nil
+	case desktop.FieldActiveOperatorKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetActiveOperatorKind(v)
+		return nil
+	case desktop.FieldPendingOperatorID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPendingOperatorID(v)
+		return nil
+	case desktop.FieldPendingOperatorKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPendingOperatorKind(v)
+		return nil
+	case desktop.FieldControlPaused:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetControlPaused(v)
+		return nil
+	case desktop.FieldCapacityReleased:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCapacityReleased(v)
+		return nil
+	case desktop.FieldCreatedByID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedByID(v)
+		return nil
+	case desktop.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case desktop.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	case desktop.FieldDeletedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeletedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown Desktop field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *DesktopMutation) AddedFields() []string {
+	var fields []string
+	if m.addsession_generation != nil {
+		fields = append(fields, desktop.FieldSessionGeneration)
+	}
+	if m.addcontrol_generation != nil {
+		fields = append(fields, desktop.FieldControlGeneration)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *DesktopMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case desktop.FieldSessionGeneration:
+		return m.AddedSessionGeneration()
+	case desktop.FieldControlGeneration:
+		return m.AddedControlGeneration()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *DesktopMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case desktop.FieldSessionGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSessionGeneration(v)
+		return nil
+	case desktop.FieldControlGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddControlGeneration(v)
+		return nil
+	}
+	return fmt.Errorf("unknown Desktop numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *DesktopMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(desktop.FieldBrokerID) {
+		fields = append(fields, desktop.FieldBrokerID)
+	}
+	if m.FieldCleared(desktop.FieldTargetID) {
+		fields = append(fields, desktop.FieldTargetID)
+	}
+	if m.FieldCleared(desktop.FieldAllocationID) {
+		fields = append(fields, desktop.FieldAllocationID)
+	}
+	if m.FieldCleared(desktop.FieldActiveOperatorID) {
+		fields = append(fields, desktop.FieldActiveOperatorID)
+	}
+	if m.FieldCleared(desktop.FieldActiveOperatorKind) {
+		fields = append(fields, desktop.FieldActiveOperatorKind)
+	}
+	if m.FieldCleared(desktop.FieldPendingOperatorID) {
+		fields = append(fields, desktop.FieldPendingOperatorID)
+	}
+	if m.FieldCleared(desktop.FieldPendingOperatorKind) {
+		fields = append(fields, desktop.FieldPendingOperatorKind)
+	}
+	if m.FieldCleared(desktop.FieldCreatedByID) {
+		fields = append(fields, desktop.FieldCreatedByID)
+	}
+	if m.FieldCleared(desktop.FieldDeletedAt) {
+		fields = append(fields, desktop.FieldDeletedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *DesktopMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *DesktopMutation) ClearField(name string) error {
+	switch name {
+	case desktop.FieldBrokerID:
+		m.ClearBrokerID()
+		return nil
+	case desktop.FieldTargetID:
+		m.ClearTargetID()
+		return nil
+	case desktop.FieldAllocationID:
+		m.ClearAllocationID()
+		return nil
+	case desktop.FieldActiveOperatorID:
+		m.ClearActiveOperatorID()
+		return nil
+	case desktop.FieldActiveOperatorKind:
+		m.ClearActiveOperatorKind()
+		return nil
+	case desktop.FieldPendingOperatorID:
+		m.ClearPendingOperatorID()
+		return nil
+	case desktop.FieldPendingOperatorKind:
+		m.ClearPendingOperatorKind()
+		return nil
+	case desktop.FieldCreatedByID:
+		m.ClearCreatedByID()
+		return nil
+	case desktop.FieldDeletedAt:
+		m.ClearDeletedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown Desktop nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *DesktopMutation) ResetField(name string) error {
+	switch name {
+	case desktop.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case desktop.FieldName:
+		m.ResetName()
+		return nil
+	case desktop.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case desktop.FieldBrokerID:
+		m.ResetBrokerID()
+		return nil
+	case desktop.FieldTargetID:
+		m.ResetTargetID()
+		return nil
+	case desktop.FieldAllocationID:
+		m.ResetAllocationID()
+		return nil
+	case desktop.FieldSessionGeneration:
+		m.ResetSessionGeneration()
+		return nil
+	case desktop.FieldControlGeneration:
+		m.ResetControlGeneration()
+		return nil
+	case desktop.FieldActiveOperatorID:
+		m.ResetActiveOperatorID()
+		return nil
+	case desktop.FieldActiveOperatorKind:
+		m.ResetActiveOperatorKind()
+		return nil
+	case desktop.FieldPendingOperatorID:
+		m.ResetPendingOperatorID()
+		return nil
+	case desktop.FieldPendingOperatorKind:
+		m.ResetPendingOperatorKind()
+		return nil
+	case desktop.FieldControlPaused:
+		m.ResetControlPaused()
+		return nil
+	case desktop.FieldCapacityReleased:
+		m.ResetCapacityReleased()
+		return nil
+	case desktop.FieldCreatedByID:
+		m.ResetCreatedByID()
+		return nil
+	case desktop.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case desktop.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	case desktop.FieldDeletedAt:
+		m.ResetDeletedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown Desktop field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *DesktopMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *DesktopMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *DesktopMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *DesktopMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *DesktopMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *DesktopMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *DesktopMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown Desktop unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *DesktopMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown Desktop edge %s", name)
+}
+
+// DesktopParticipantMutation represents an operation that mutates the DesktopParticipant nodes in the graph.
+type DesktopParticipantMutation struct {
+	config
+	op             Op
+	typ            string
+	id             *string
+	desktop_id     *string
+	principal_id   *string
+	principal_kind *string
+	role           *string
+	grant_source   *string
+	created_at     *time.Time
+	updated_at     *time.Time
+	clearedFields  map[string]struct{}
+	done           bool
+	oldValue       func(context.Context) (*DesktopParticipant, error)
+	predicates     []predicate.DesktopParticipant
+}
+
+var _ ent.Mutation = (*DesktopParticipantMutation)(nil)
+
+// desktopparticipantOption allows management of the mutation configuration using functional options.
+type desktopparticipantOption func(*DesktopParticipantMutation)
+
+// newDesktopParticipantMutation creates new mutation for the DesktopParticipant entity.
+func newDesktopParticipantMutation(c config, op Op, opts ...desktopparticipantOption) *DesktopParticipantMutation {
+	m := &DesktopParticipantMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeDesktopParticipant,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withDesktopParticipantID sets the ID field of the mutation.
+func withDesktopParticipantID(id string) desktopparticipantOption {
+	return func(m *DesktopParticipantMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *DesktopParticipant
+		)
+		m.oldValue = func(ctx context.Context) (*DesktopParticipant, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().DesktopParticipant.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withDesktopParticipant sets the old DesktopParticipant of the mutation.
+func withDesktopParticipant(node *DesktopParticipant) desktopparticipantOption {
+	return func(m *DesktopParticipantMutation) {
+		m.oldValue = func(context.Context) (*DesktopParticipant, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m DesktopParticipantMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m DesktopParticipantMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of DesktopParticipant entities.
+func (m *DesktopParticipantMutation) SetID(id string) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *DesktopParticipantMutation) ID() (id string, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *DesktopParticipantMutation) IDs(ctx context.Context) ([]string, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []string{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().DesktopParticipant.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetDesktopID sets the "desktop_id" field.
+func (m *DesktopParticipantMutation) SetDesktopID(s string) {
+	m.desktop_id = &s
+}
+
+// DesktopID returns the value of the "desktop_id" field in the mutation.
+func (m *DesktopParticipantMutation) DesktopID() (r string, exists bool) {
+	v := m.desktop_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDesktopID returns the old "desktop_id" field's value of the DesktopParticipant entity.
+// If the DesktopParticipant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopParticipantMutation) OldDesktopID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDesktopID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDesktopID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDesktopID: %w", err)
+	}
+	return oldValue.DesktopID, nil
+}
+
+// ResetDesktopID resets all changes to the "desktop_id" field.
+func (m *DesktopParticipantMutation) ResetDesktopID() {
+	m.desktop_id = nil
+}
+
+// SetPrincipalID sets the "principal_id" field.
+func (m *DesktopParticipantMutation) SetPrincipalID(s string) {
+	m.principal_id = &s
+}
+
+// PrincipalID returns the value of the "principal_id" field in the mutation.
+func (m *DesktopParticipantMutation) PrincipalID() (r string, exists bool) {
+	v := m.principal_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPrincipalID returns the old "principal_id" field's value of the DesktopParticipant entity.
+// If the DesktopParticipant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopParticipantMutation) OldPrincipalID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPrincipalID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPrincipalID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPrincipalID: %w", err)
+	}
+	return oldValue.PrincipalID, nil
+}
+
+// ResetPrincipalID resets all changes to the "principal_id" field.
+func (m *DesktopParticipantMutation) ResetPrincipalID() {
+	m.principal_id = nil
+}
+
+// SetPrincipalKind sets the "principal_kind" field.
+func (m *DesktopParticipantMutation) SetPrincipalKind(s string) {
+	m.principal_kind = &s
+}
+
+// PrincipalKind returns the value of the "principal_kind" field in the mutation.
+func (m *DesktopParticipantMutation) PrincipalKind() (r string, exists bool) {
+	v := m.principal_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPrincipalKind returns the old "principal_kind" field's value of the DesktopParticipant entity.
+// If the DesktopParticipant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopParticipantMutation) OldPrincipalKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPrincipalKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPrincipalKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPrincipalKind: %w", err)
+	}
+	return oldValue.PrincipalKind, nil
+}
+
+// ResetPrincipalKind resets all changes to the "principal_kind" field.
+func (m *DesktopParticipantMutation) ResetPrincipalKind() {
+	m.principal_kind = nil
+}
+
+// SetRole sets the "role" field.
+func (m *DesktopParticipantMutation) SetRole(s string) {
+	m.role = &s
+}
+
+// Role returns the value of the "role" field in the mutation.
+func (m *DesktopParticipantMutation) Role() (r string, exists bool) {
+	v := m.role
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRole returns the old "role" field's value of the DesktopParticipant entity.
+// If the DesktopParticipant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopParticipantMutation) OldRole(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRole is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRole requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRole: %w", err)
+	}
+	return oldValue.Role, nil
+}
+
+// ResetRole resets all changes to the "role" field.
+func (m *DesktopParticipantMutation) ResetRole() {
+	m.role = nil
+}
+
+// SetGrantSource sets the "grant_source" field.
+func (m *DesktopParticipantMutation) SetGrantSource(s string) {
+	m.grant_source = &s
+}
+
+// GrantSource returns the value of the "grant_source" field in the mutation.
+func (m *DesktopParticipantMutation) GrantSource() (r string, exists bool) {
+	v := m.grant_source
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGrantSource returns the old "grant_source" field's value of the DesktopParticipant entity.
+// If the DesktopParticipant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopParticipantMutation) OldGrantSource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGrantSource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGrantSource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGrantSource: %w", err)
+	}
+	return oldValue.GrantSource, nil
+}
+
+// ClearGrantSource clears the value of the "grant_source" field.
+func (m *DesktopParticipantMutation) ClearGrantSource() {
+	m.grant_source = nil
+	m.clearedFields[desktopparticipant.FieldGrantSource] = struct{}{}
+}
+
+// GrantSourceCleared returns if the "grant_source" field was cleared in this mutation.
+func (m *DesktopParticipantMutation) GrantSourceCleared() bool {
+	_, ok := m.clearedFields[desktopparticipant.FieldGrantSource]
+	return ok
+}
+
+// ResetGrantSource resets all changes to the "grant_source" field.
+func (m *DesktopParticipantMutation) ResetGrantSource() {
+	m.grant_source = nil
+	delete(m.clearedFields, desktopparticipant.FieldGrantSource)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *DesktopParticipantMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *DesktopParticipantMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the DesktopParticipant entity.
+// If the DesktopParticipant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopParticipantMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *DesktopParticipantMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *DesktopParticipantMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *DesktopParticipantMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the DesktopParticipant entity.
+// If the DesktopParticipant object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopParticipantMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *DesktopParticipantMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the DesktopParticipantMutation builder.
+func (m *DesktopParticipantMutation) Where(ps ...predicate.DesktopParticipant) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the DesktopParticipantMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *DesktopParticipantMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.DesktopParticipant, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *DesktopParticipantMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *DesktopParticipantMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (DesktopParticipant).
+func (m *DesktopParticipantMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *DesktopParticipantMutation) Fields() []string {
+	fields := make([]string, 0, 7)
+	if m.desktop_id != nil {
+		fields = append(fields, desktopparticipant.FieldDesktopID)
+	}
+	if m.principal_id != nil {
+		fields = append(fields, desktopparticipant.FieldPrincipalID)
+	}
+	if m.principal_kind != nil {
+		fields = append(fields, desktopparticipant.FieldPrincipalKind)
+	}
+	if m.role != nil {
+		fields = append(fields, desktopparticipant.FieldRole)
+	}
+	if m.grant_source != nil {
+		fields = append(fields, desktopparticipant.FieldGrantSource)
+	}
+	if m.created_at != nil {
+		fields = append(fields, desktopparticipant.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, desktopparticipant.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *DesktopParticipantMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case desktopparticipant.FieldDesktopID:
+		return m.DesktopID()
+	case desktopparticipant.FieldPrincipalID:
+		return m.PrincipalID()
+	case desktopparticipant.FieldPrincipalKind:
+		return m.PrincipalKind()
+	case desktopparticipant.FieldRole:
+		return m.Role()
+	case desktopparticipant.FieldGrantSource:
+		return m.GrantSource()
+	case desktopparticipant.FieldCreatedAt:
+		return m.CreatedAt()
+	case desktopparticipant.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *DesktopParticipantMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case desktopparticipant.FieldDesktopID:
+		return m.OldDesktopID(ctx)
+	case desktopparticipant.FieldPrincipalID:
+		return m.OldPrincipalID(ctx)
+	case desktopparticipant.FieldPrincipalKind:
+		return m.OldPrincipalKind(ctx)
+	case desktopparticipant.FieldRole:
+		return m.OldRole(ctx)
+	case desktopparticipant.FieldGrantSource:
+		return m.OldGrantSource(ctx)
+	case desktopparticipant.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case desktopparticipant.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown DesktopParticipant field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *DesktopParticipantMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case desktopparticipant.FieldDesktopID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDesktopID(v)
+		return nil
+	case desktopparticipant.FieldPrincipalID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPrincipalID(v)
+		return nil
+	case desktopparticipant.FieldPrincipalKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPrincipalKind(v)
+		return nil
+	case desktopparticipant.FieldRole:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRole(v)
+		return nil
+	case desktopparticipant.FieldGrantSource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGrantSource(v)
+		return nil
+	case desktopparticipant.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case desktopparticipant.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown DesktopParticipant field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *DesktopParticipantMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *DesktopParticipantMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *DesktopParticipantMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown DesktopParticipant numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *DesktopParticipantMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(desktopparticipant.FieldGrantSource) {
+		fields = append(fields, desktopparticipant.FieldGrantSource)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *DesktopParticipantMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *DesktopParticipantMutation) ClearField(name string) error {
+	switch name {
+	case desktopparticipant.FieldGrantSource:
+		m.ClearGrantSource()
+		return nil
+	}
+	return fmt.Errorf("unknown DesktopParticipant nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *DesktopParticipantMutation) ResetField(name string) error {
+	switch name {
+	case desktopparticipant.FieldDesktopID:
+		m.ResetDesktopID()
+		return nil
+	case desktopparticipant.FieldPrincipalID:
+		m.ResetPrincipalID()
+		return nil
+	case desktopparticipant.FieldPrincipalKind:
+		m.ResetPrincipalKind()
+		return nil
+	case desktopparticipant.FieldRole:
+		m.ResetRole()
+		return nil
+	case desktopparticipant.FieldGrantSource:
+		m.ResetGrantSource()
+		return nil
+	case desktopparticipant.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case desktopparticipant.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown DesktopParticipant field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *DesktopParticipantMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *DesktopParticipantMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *DesktopParticipantMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *DesktopParticipantMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *DesktopParticipantMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *DesktopParticipantMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *DesktopParticipantMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown DesktopParticipant unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *DesktopParticipantMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown DesktopParticipant edge %s", name)
 }
 
 // DurableQueueItemMutation represents an operation that mutates the DurableQueueItem nodes in the graph.

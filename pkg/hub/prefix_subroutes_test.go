@@ -197,6 +197,17 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	{prefix: "/api/v1/decision-prompts/", pattern: "/api/v1/decision-prompts/{messageId}/answers", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/decision-prompts/", pattern: "/api/v1/decision-prompts/{messageId}/dismiss", methods: []string{http.MethodPost}},
 
+	// /api/v1/desktops/
+	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}", methods: []string{http.MethodGet, http.MethodDelete}},
+	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/participants", methods: []string{http.MethodPost}},
+	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/participants/{principalId}", methods: []string{http.MethodDelete}},
+	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/control/take", methods: []string{http.MethodPost}},
+	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/control/pass", methods: []string{http.MethodPost}},
+	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/control/pause", methods: []string{http.MethodPost}},
+	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/control/confirm-target", methods: []string{http.MethodPost}},
+	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/control/ack-observation", methods: []string{http.MethodPost}},
+	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/stream", methods: []string{http.MethodGet}},
+
 	// /api/v1/decisions/
 	{prefix: "/api/v1/decisions/", pattern: "/api/v1/decisions/{rowId}", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/decisions/", pattern: "/api/v1/decisions/{rowId}/answer", methods: []string{http.MethodPost}},

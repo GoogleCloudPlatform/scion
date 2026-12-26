@@ -35,6 +35,15 @@ var presentationAPIOnlyFields = map[string]bool{
 	"SchemaVersion": true,
 }
 
+// presentationConfigOnlyFields are FlatInstancePresentation fields the wire
+// type does not carry: the workload opt-in lists reach the hub as broker
+// capabilities (supported_workload:* / enabled_workload:*), not through the
+// runtime target presentation.
+var presentationConfigOnlyFields = map[string]bool{
+	"SupportedWorkloads": true,
+	"EnabledWorkloads":   true,
+}
+
 // fieldShapes records, for every field at every depth, its path (renamed
 // through renames, top-level fields in skip left out) and its shape for the
 // reflection comparison:
@@ -88,7 +97,7 @@ func fieldShapes(t reflect.Type, prefix string, renames map[string]string, skip 
 // field that is not an FC4-a field.
 func TestRuntimeTargetPresentation_FieldSetEqualsFC4a(t *testing.T) {
 	cfg := map[string]string{}
-	fieldShapes(reflect.TypeOf(FlatInstancePresentation{}), "", presentationFieldRenames, nil, cfg)
+	fieldShapes(reflect.TypeOf(FlatInstancePresentation{}), "", presentationFieldRenames, presentationConfigOnlyFields, cfg)
 	wire := map[string]string{}
 	fieldShapes(reflect.TypeOf(api.RuntimeTargetPresentation{}), "", nil, presentationAPIOnlyFields, wire)
 	if !reflect.DeepEqual(cfg, wire) {

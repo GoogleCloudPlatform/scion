@@ -453,6 +453,8 @@ var legacyEntryConsumers = map[string]legacyEntryConsumer{
 		"benchmark seeding tool; legacy-mode hub.New"},
 	"deriveSharedSigningKey@perf/bench/seed/main.go:run": {1, consumerLegacyOnly,
 		"benchmark seeding tool; its own copy of the derivation"},
+	"SharedSigningSecret@hack/e2e/desktop-hub/main.go:main": {1, consumerLegacyOnly,
+		"desktop e2e hub harness; legacy-mode hub.New with a fixed session secret"},
 }
 
 // legacyEntrySites counts the references to every tracked name, keyed like

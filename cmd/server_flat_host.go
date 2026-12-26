@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostlimits"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/k8s"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
@@ -490,7 +491,7 @@ func (a *colocatedFlatActivator) Activate(ctx context.Context, c brokerhost.Cand
 	row, err := a.hubSrv.RegisterEmbeddedFlatRuntimeBroker(ctx, c.Identity, c.Instance, hub.EmbeddedFlatRegistrationOptions{
 		Endpoint:         endpoint,
 		AutoProvide:      a.autoProvide,
-		Capabilities:     flatInstanceCapabilities(c.Runtime),
+		Capabilities:     flatInstanceCapabilitiesForInstance(c.Runtime, c.Instance),
 		WorkspaceStorage: loadBrokerRegistrationWorkspaceStorage(),
 		HostIdentity:     hostObservationPtr(detectHostGCPIdentity(ctx)),
 	})
@@ -687,6 +688,7 @@ type flatHostParams struct {
 	cfg            *config.GlobalConfig
 	hubSrv         *hub.Server
 	webSrv         *hub.WebServer
+	desktopAdapter *desktops.LocalBrokerAdapter
 	store          store.Store
 	instances      []config.V1RuntimeBrokerInstanceConfig
 	hubEndpoint    string
@@ -842,6 +844,8 @@ func startFlatRuntimeBrokerHost(ctx context.Context, p flatHostParams) error {
 		containerHub:            containerHub,
 	}
 	var hostServices []brokerhost.Service
+	desktopSvc := &flatDesktopShutdownService{}
+	hostServices = append(hostServices, desktopSvc)
 	if colocatedLocks != nil {
 		hostServices = append(hostServices, colocatedLocks)
 	}
@@ -965,6 +969,16 @@ func startFlatRuntimeBrokerHost(ctx context.Context, p flatHostParams) error {
 				a.Context.Instance, time.Now().UnixNano())
 			startFlatColocatedHeartbeat(ctx, p.wg, p.store, a.Server, a.Context.Identity.RuntimeBrokerID, a.Context.Instance.Name, presenter)
 			registerColocatedFlatSecretRefresh(ctx, p.hubSrv, a.Server, a.Context.Identity.RuntimeBrokerID)
+			if p.desktopAdapter != nil && a.Context.Identity != nil && a.Context.Identity.RuntimeBrokerID != "" {
+				mgr := registerFlatDesktopBroker(
+					p.desktopAdapter,
+					a.Context.Identity.RuntimeBrokerID,
+					a.Context.Identity.RuntimeTarget.ID,
+					a.Context.Instance,
+					nil,
+				)
+				desktopSvc.Add(mgr)
+			}
 		}
 	}
 

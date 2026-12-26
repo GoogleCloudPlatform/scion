@@ -1,0 +1,311 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package desktop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+
+	"github.com/google/uuid"
+)
+
+// Structured broker desktop placement & capacity errors.
+var (
+	ErrDesktopWorkloadUnsupported = errors.New("runtime broker target does not support desktops workload")
+	ErrDesktopWorkloadDisabled    = errors.New("runtime broker has not locally opted in to desktops workload")
+	ErrDesktopCapacityExhausted   = errors.New("runtime broker desktop capacity exhausted")
+	ErrAllocationNotFound         = errors.New("desktop allocation not found")
+	ErrBrokerDesktopManagerClosed = errors.New("runtime broker desktop manager is shutting down")
+)
+
+// SourceFactory creates a CaptureSource for a newly provisioned desktop
+// allocation (e.g. a real RFBCaptureSource pointing at WayVNC, or a
+// SyntheticCaptureSource in simulation/component tests).
+type SourceFactory func(ctx context.Context, desktopID, allocationID string) (CaptureSource, error)
+
+// BrokerDesktopConfig configures a flat Runtime Broker's desktop workload
+// eligibility and capacity limits.
+type BrokerDesktopConfig struct {
+	BrokerID           string
+	TargetID           string
+	SupportedWorkloads []string
+	EnabledWorkloads   []string
+	MaxDesktops        int
+	SourceFactory      SourceFactory
+}
+
+// BrokerAllocation represents one live desktop allocation owned by a flat
+// Runtime Broker.
+type BrokerAllocation struct {
+	AllocationID string
+	DesktopID    string
+	BrokerID     string
+	TargetID     string
+	Mux          *SessionMultiplexer
+	released     bool
+}
+
+type pendingAllocation struct {
+	ready chan struct{}
+	alloc *BrokerAllocation
+	err   error
+}
+
+// BrokerDesktopManager manages desktop allocations on a flat Runtime Broker:
+//   - Enforces target support ∩ local opt-in before admission.
+//   - Reserves capacity atomically on create (idempotent across concurrent
+//     callers for the same desktopID).
+//   - Releases capacity strictly once (idempotently) on delete and closes all
+//     live viewer streams.
+type BrokerDesktopManager struct {
+	mu                 sync.Mutex
+	cfg                BrokerDesktopConfig
+	allocations        map[string]*BrokerAllocation  // keyed by allocationID
+	byDesktopID        map[string]*BrokerAllocation  // keyed by desktopID
+	pending            map[string]*pendingAllocation // in-flight creates keyed by desktopID
+	allocationReleases map[string]int                // per-allocation release count (strictly 0 -> 1)
+	usedSlots          int
+	releaseCount       int // total capacity slots released (for audit/verification)
+	closed             bool
+}
+
+// NewBrokerDesktopManager creates a flat Runtime Broker desktop manager.
+// Unspecified (nil) SupportedWorkloads or EnabledWorkloads default to
+// agent-only (["agents"]).
+func NewBrokerDesktopManager(cfg BrokerDesktopConfig) *BrokerDesktopManager {
+	if cfg.SupportedWorkloads == nil {
+		cfg.SupportedWorkloads = []string{"agents"}
+	}
+	if cfg.EnabledWorkloads == nil {
+		cfg.EnabledWorkloads = []string{"agents"}
+	}
+	if cfg.MaxDesktops <= 0 {
+		cfg.MaxDesktops = 4
+	}
+	return &BrokerDesktopManager{
+		cfg:                cfg,
+		allocations:        make(map[string]*BrokerAllocation),
+		byDesktopID:        make(map[string]*BrokerAllocation),
+		pending:            make(map[string]*pendingAllocation),
+		allocationReleases: make(map[string]int),
+	}
+}
+
+// CheckEligibility verifies target support ∩ local opt-in for desktops.
+func (m *BrokerDesktopManager) CheckEligibility() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.checkEligibilityLocked()
+}
+
+func (m *BrokerDesktopManager) checkEligibilityLocked() error {
+	if !slices.Contains(m.cfg.SupportedWorkloads, "desktops") {
+		return fmt.Errorf("%w (broker=%s, supported=%v)", ErrDesktopWorkloadUnsupported, m.cfg.BrokerID, m.cfg.SupportedWorkloads)
+	}
+	if !slices.Contains(m.cfg.EnabledWorkloads, "desktops") {
+		return fmt.Errorf("%w (broker=%s, enabled=%v)", ErrDesktopWorkloadDisabled, m.cfg.BrokerID, m.cfg.EnabledWorkloads)
+	}
+	return nil
+}
+
+// ReserveAndCreate atomically checks workload eligibility and capacity,
+// reserves one desktop slot (coalescing concurrent creates for the same
+// desktopID onto one allocation and one slot), starts the single-capture
+// multiplexer, and returns the allocation.
+func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, desktopID, desktopName string, sessionGen, controlGen int64) (*BrokerAllocation, error) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, ErrBrokerDesktopManagerClosed
+	}
+	if err := m.checkEligibilityLocked(); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	if existing, ok := m.byDesktopID[desktopID]; ok {
+		m.mu.Unlock()
+		return existing, nil
+	}
+	if pend, ok := m.pending[desktopID]; ok {
+		m.mu.Unlock()
+		<-pend.ready
+		return pend.alloc, pend.err
+	}
+	if m.usedSlots >= m.cfg.MaxDesktops {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("%w (broker=%s, used=%d, max=%d)", ErrDesktopCapacityExhausted, m.cfg.BrokerID, m.usedSlots, m.cfg.MaxDesktops)
+	}
+	// Atomically reserve the slot and insert an in-flight placeholder before
+	// releasing lock for source startup.
+	m.usedSlots++
+	pend := &pendingAllocation{ready: make(chan struct{})}
+	m.pending[desktopID] = pend
+	allocationID := uuid.NewString()
+	factory := m.cfg.SourceFactory
+	brokerID := m.cfg.BrokerID
+	targetID := m.cfg.TargetID
+	m.mu.Unlock()
+
+	var src CaptureSource
+	var err error
+	if factory != nil {
+		src, err = factory(ctx, desktopID, allocationID)
+		if err != nil {
+			wrapped := fmt.Errorf("create desktop capture source: %w", err)
+			m.mu.Lock()
+			m.usedSlots--
+			delete(m.pending, desktopID)
+			pend.err = wrapped
+			close(pend.ready)
+			m.mu.Unlock()
+			return nil, wrapped
+		}
+	} else {
+		src = NewSyntheticCaptureSource(nil)
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		if m.usedSlots > 0 {
+			m.usedSlots--
+		}
+		delete(m.pending, desktopID)
+		pend.err = ErrBrokerDesktopManagerClosed
+		close(pend.ready)
+		m.mu.Unlock()
+		_ = src.Close()
+		return nil, ErrBrokerDesktopManagerClosed
+	}
+	mux := NewSessionMultiplexer(allocationID, desktopName, sessionGen, controlGen, src)
+	mux.Start(context.Background())
+
+	alloc := &BrokerAllocation{
+		AllocationID: allocationID,
+		DesktopID:    desktopID,
+		BrokerID:     brokerID,
+		TargetID:     targetID,
+		Mux:          mux,
+	}
+
+	m.allocations[allocationID] = alloc
+	m.byDesktopID[desktopID] = alloc
+	delete(m.pending, desktopID)
+	pend.alloc = alloc
+	close(pend.ready)
+	m.mu.Unlock()
+	return alloc, nil
+}
+
+// GetByDesktopID looks up an active allocation by Desktop ID.
+func (m *BrokerDesktopManager) GetByDesktopID(desktopID string) (*BrokerAllocation, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	alloc, ok := m.byDesktopID[desktopID]
+	return alloc, ok
+}
+
+// DeleteAllocation tears down the desktop allocation, closes all live viewer
+// streams, and releases the broker capacity slot strictly ONCE. Repeated or
+// concurrent calls for the same allocationID return released=false, err=nil
+// and never double-decrement usedSlots.
+func (m *BrokerDesktopManager) DeleteAllocation(allocationID string) (released bool, err error) {
+	m.mu.Lock()
+	alloc, ok := m.allocations[allocationID]
+	if !ok || alloc.released {
+		m.mu.Unlock()
+		return false, nil
+	}
+	alloc.released = true
+	delete(m.allocations, allocationID)
+	if m.byDesktopID[alloc.DesktopID] == alloc {
+		delete(m.byDesktopID, alloc.DesktopID)
+	}
+	if m.usedSlots > 0 {
+		m.usedSlots--
+	}
+	m.releaseCount++
+	m.allocationReleases[allocationID]++
+	m.mu.Unlock()
+
+	if alloc.Mux != nil {
+		_ = alloc.Mux.Close()
+	}
+	return true, nil
+}
+
+// Close tears down all active desktop allocations and prevents new allocations
+// from being admitted. Safe to call multiple times.
+func (m *BrokerDesktopManager) Close() error {
+	m.mu.Lock()
+	m.closed = true
+	toClose := make([]*BrokerAllocation, 0, len(m.allocations))
+	for id, alloc := range m.allocations {
+		if !alloc.released {
+			alloc.released = true
+			if m.usedSlots > 0 {
+				m.usedSlots--
+			}
+			m.releaseCount++
+			m.allocationReleases[id]++
+			toClose = append(toClose, alloc)
+		}
+		delete(m.allocations, id)
+	}
+	clear(m.byDesktopID)
+	pending := make([]*pendingAllocation, 0, len(m.pending))
+	for _, p := range m.pending {
+		pending = append(pending, p)
+	}
+	m.mu.Unlock()
+
+	var firstErr error
+	for _, alloc := range toClose {
+		if alloc.Mux != nil {
+			if err := alloc.Mux.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	// Wait for any in-flight factory calls so their cleanup finishes before
+	// Close returns.
+	for _, p := range pending {
+		<-p.ready
+	}
+	return firstErr
+}
+
+// Shutdown tears down all active desktop allocations on host exit.
+func (m *BrokerDesktopManager) Shutdown() error {
+	return m.Close()
+}
+
+// CapacitySnapshot returns (usedSlots, maxSlots, totalReleases) for
+// verification of atomic reservation and exactly-once capacity release.
+func (m *BrokerDesktopManager) CapacitySnapshot() (used, max, releases int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.usedSlots, m.cfg.MaxDesktops, m.releaseCount
+}
+
+// AllocationReleaseCount returns the number of times broker capacity has been
+// released for allocationID (0 before release, strictly 1 after).
+func (m *BrokerDesktopManager) AllocationReleaseCount(allocationID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.allocationReleases[allocationID]
+}

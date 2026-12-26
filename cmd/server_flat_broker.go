@@ -159,6 +159,24 @@ func flatInstanceCapabilities(rt runtime.Runtime) *store.BrokerCapabilities {
 	return storeBrokerCapabilities(runtimebroker.StaticCapabilities(rt, config.ImageRegistryFromEnv()))
 }
 
+// flatInstanceCapabilitiesForInstance overlays a flat instance's configured
+// SupportedWorkloads and EnabledWorkloads onto flatInstanceCapabilities while
+// preserving agent-only defaults when unspecified and explicit empty slices
+// when configured.
+func flatInstanceCapabilitiesForInstance(rt runtime.Runtime, inst config.V1RuntimeBrokerInstanceConfig) *store.BrokerCapabilities {
+	caps := flatInstanceCapabilities(rt)
+	if caps == nil {
+		return nil
+	}
+	if inst.SupportedWorkloads != nil {
+		caps.SupportedWorkloads = cloneStringSlicePreserveEmpty(inst.SupportedWorkloads)
+	}
+	if inst.EnabledWorkloads != nil {
+		caps.EnabledWorkloads = cloneStringSlicePreserveEmpty(inst.EnabledWorkloads)
+	}
+	return caps
+}
+
 // storeBrokerCapabilities converts the broker's reported capabilities to
 // the stored form, field for field.
 func storeBrokerCapabilities(c *hubclient.BrokerCapabilities) *store.BrokerCapabilities {
@@ -198,5 +216,16 @@ func storeBrokerCapabilities(c *hubclient.BrokerCapabilities) *store.BrokerCapab
 		StartEnvGather:               c.StartEnvGather,
 		WITargetsV1:                  c.WITargetsV1,
 		NodeImageRegistry:            c.NodeImageRegistry,
+		SupportedWorkloads:           cloneStringSlicePreserveEmpty(c.SupportedWorkloads),
+		EnabledWorkloads:             cloneStringSlicePreserveEmpty(c.EnabledWorkloads),
 	}
+}
+
+func cloneStringSlicePreserveEmpty(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
 }

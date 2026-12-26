@@ -3296,6 +3296,13 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		s.handleProjectApp(w, r, projectID, strings.TrimPrefix(strings.TrimPrefix(subPath, "app"), "/"))
 		return
 	}
+	if subPath == "desktops" {
+		if !desktopSessionOnlyAllowed(w, r) {
+			return
+		}
+		desktopsArea(s).HandleProjectDesktops(w, r, projectID)
+		return
+	}
 
 	// Check for nested /discover-templates path
 	if subPath == "discover-templates" {

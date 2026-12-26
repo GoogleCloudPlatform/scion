@@ -570,6 +570,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.VoiceMode:                  testAdminPolicyDeny,
 	experiments.VoiceDebugTranscript:       testAdminPolicyDeny,
 	experiments.UserPresence:               testAdminPolicyDeny,
+	experiments.Desktops:                   testAdminPolicyDeny,
 }
 
 // testAdminPolicyInputs are the vocabularies the classification must cover.

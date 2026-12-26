@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -802,6 +803,12 @@ func (s *Server) newHeartbeatService(client hubclient.RuntimeBrokerService, brok
 		hb.presentationEpoch = s.startTime.UnixNano()
 		s.mu.RUnlock()
 		hb.nextPresentationSeq = func() int64 { return s.presentationSeq.Add(1) }
+		if fi.Instance.SupportedWorkloads != nil {
+			hb.supportedWorkloads = slices.Clone(fi.Instance.SupportedWorkloads)
+		}
+		if fi.Instance.EnabledWorkloads != nil {
+			hb.enabledWorkloads = slices.Clone(fi.Instance.EnabledWorkloads)
+		}
 	}
 	hb.SetVersion(s.version)
 	hb.SetDefaultRuntime(rt)
