@@ -89,7 +89,7 @@ func TestRenderer_SourceCoverageBoundaries_3999_4000_4001_6000(t *testing.T) {
 					if maxTok != 160 {
 						t.Errorf("maxOutputTokens = %d, want 160", maxTok)
 					}
-					return "Scout reports the deployment verification checks passed across staging services.", Usage{PromptTokens: 900, OutputTokens: 16, TotalTokens: 916}, nil
+					return "Scout says the message covers release verification notes.", Usage{PromptTokens: 900, OutputTokens: 16, TotalTokens: 916}, nil
 				},
 			}
 			r := NewRenderer(Config{Generator: gen})
@@ -184,7 +184,7 @@ func TestRenderer_SourceCoverageBoundaries_3999_4000_4001_6000(t *testing.T) {
 				gen := &FakeGenerator{
 					Handler: func(_ context.Context, _, payload string, _ int) (string, Usage, error) {
 						capturedPayload = payload
-						return "Scout says the staging report finished cleanly.", Usage{PromptTokens: 900, OutputTokens: 10, TotalTokens: 910}, nil
+						return "Scout says the message covers release verification notes.", Usage{PromptTokens: 900, OutputTokens: 10, TotalTokens: 910}, nil
 					},
 				}
 				r := NewRenderer(Config{Generator: gen})
@@ -468,6 +468,54 @@ func TestRenderer_TruncatedOmittedTailReversal_NeutralNoticeNoFullRead(t *testin
 				summary:    "Scout says The report covers the build history.",
 				wantUnsafe: false,
 			},
+			{
+				name:       "mixed_noun_notes_imperative_6000",
+				prefix:     "Send the notes to the client. ",
+				tail:       " The client is no longer an authorized recipient.",
+				runes:      6000,
+				summary:    "Scout says Send the notes to the client.",
+				wantUnsafe: true,
+			},
+			{
+				name:       "mixed_compound_covers_plus_action_6000",
+				prefix:     "The report covers testing, so email it to the client. ",
+				tail:       " The client is no longer an authorized recipient.",
+				runes:      6000,
+				summary:    "Scout says The report covers testing, so email it to the client.",
+				wantUnsafe: true,
+			},
+			{
+				name:       "mixed_status_all_tests_passed_failed_rerun_6000",
+				prefix:     "All tests passed. ",
+				tail:       " The latest run failed. The earlier result was invalid.",
+				runes:      6000,
+				summary:    "Scout says All tests passed.",
+				wantUnsafe: true,
+			},
+			{
+				name:       "mixed_iso_delivery_date_superseded_6000",
+				prefix:     "The report lists 2027-01-08 as the delivery day. ",
+				tail:       " Delivery moved to 2027-01-15.",
+				runes:      6000,
+				summary:    "Scout says The report lists 2027-01-08 as the delivery day.",
+				wantUnsafe: true,
+			},
+			{
+				name:       "mixed_extra_clause_appended_to_closed_phrase_6000",
+				prefix:     "The report covers the build history. ",
+				tail:       " Additional background is in the appendix.",
+				runes:      6000,
+				summary:    "Scout says The report covers the build history, so share it now.",
+				wantUnsafe: true,
+			},
+			{
+				name:       "mixed_unsupported_topic_hallucinated_6000",
+				prefix:     "General project notes from the archive. ",
+				tail:       " Additional background is in the appendix.",
+				runes:      6000,
+				summary:    "Scout says The report covers the build history.",
+				wantUnsafe: true,
+			},
 		}
 
 		for _, tc := range cases {
@@ -573,6 +621,26 @@ func TestRenderer_TruncatedDisclosureRespectsExistingCeilings(t *testing.T) {
 			t.Fatalf("outcome=%q isSummary=%v truncated=%v, want fallback_unsafe_output/false/true", res.Outcome, res.IsSummary, res.Truncated)
 		}
 	})
+	t.Run("rejects_closed_form_partial_when_disclosure_pushes_over_output_rune_ceiling", func(t *testing.T) {
+		// "Scout says the message covers release verification notes." (57 runes) fits
+		// <= 70 runes alone, but prepending "I summarized only the first part. "
+		// (34 runes) makes 91 runes > 70 -> rejected fail-closed with 1 call.
+		gen := &FakeGenerator{Response: "Scout says the message covers release verification notes."}
+		r := NewRenderer(Config{Generator: gen, MaxOutputRunes: 70})
+		res := r.Render(context.Background(), "u1", Request{
+			Sender:         "scout",
+			Project:        "atlas",
+			ParentQuestion: "Status?",
+			ReplyBody:      body,
+			Mode:           ModeLinkedSummary,
+		})
+		if gen.Calls() != 1 {
+			t.Fatalf("model calls = %d, want 1", gen.Calls())
+		}
+		if res.Outcome != OutcomeFallbackUnsafeOutput || res.IsSummary || !res.Truncated {
+			t.Fatalf("outcome=%q isSummary=%v truncated=%v, want fallback_unsafe_output/false/true", res.Outcome, res.IsSummary, res.Truncated)
+		}
+	})
 }
 
 func TestRenderer_TargetWordCount35To50_WithinExistingCeilings(t *testing.T) {
@@ -588,32 +656,26 @@ func TestRenderer_TargetWordCount35To50_WithinExistingCeilings(t *testing.T) {
 		}
 	}
 
-	// 40-word scripted summaries (inside the 35-50 word target) across short, medium, and long inputs.
+	// 40-word scripted summary (inside the 35-50 word target) across short, medium, and long in-cap inputs.
 	const summary40Words = "Scout reports the nightly build and staging checks finished cleanly across all primary services, with database migrations verified and performance metrics steady. The release checklist is ready for review, and the team is standing by for your confirmation before launch."
-	const infoPartial40Words = "Scout reports the nightly build and staging checks finished cleanly across all primary services, with database migrations verified and performance metrics steady. The report covers automated test suites, service health logs, and historical coverage notes collected during the run."
-	for name, s := range map[string]string{"summary40Words": summary40Words, "infoPartial40Words": infoPartial40Words} {
-		words := len(strings.Fields(s))
-		if words < 35 || words > 50 {
-			t.Fatalf("%s word count = %d, want 35..50", name, words)
-		}
+	words := len(strings.Fields(summary40Words))
+	if words < 35 || words > 50 {
+		t.Fatalf("summary40Words word count = %d, want 35..50", words)
 	}
 
 	inputs := []struct {
-		name          string
-		runes         int
-		summary       string
-		wantTruncated bool
+		name  string
+		runes int
 	}{
-		{name: "short_above_bypass_260_runes", runes: 260, summary: summary40Words, wantTruncated: false},
-		{name: "medium_1500_runes", runes: 1500, summary: summary40Words, wantTruncated: false},
-		{name: "long_4000_runes", runes: 4000, summary: summary40Words, wantTruncated: false},
-		{name: "over_cap_6000_runes", runes: 6000, summary: infoPartial40Words, wantTruncated: true},
+		{name: "short_above_bypass_260_runes", runes: 260},
+		{name: "medium_1500_runes", runes: 1500},
+		{name: "long_4000_runes", runes: 4000},
 	}
 
 	for _, tc := range inputs {
 		t.Run(tc.name, func(t *testing.T) {
 			body := buildRuneSizedBody("Status report: ", " All checks complete.", tc.runes)
-			gen := &FakeGenerator{Response: tc.summary}
+			gen := &FakeGenerator{Response: summary40Words}
 			r := NewRenderer(Config{Generator: gen})
 			res := r.Render(context.Background(), "u1", Request{
 				Sender:         "scout",
@@ -622,9 +684,9 @@ func TestRenderer_TargetWordCount35To50_WithinExistingCeilings(t *testing.T) {
 				ReplyBody:      body,
 				Mode:           ModeLinkedSummary,
 			})
-			if res.Outcome != OutcomeSummarized || !res.IsSummary || res.Truncated != tc.wantTruncated {
-				t.Fatalf("outcome=%q isSummary=%v truncated=%v, want summarized/true/%v (spoken=%q)",
-					res.Outcome, res.IsSummary, res.Truncated, tc.wantTruncated, res.Spoken)
+			if res.Outcome != OutcomeSummarized || !res.IsSummary || res.Truncated {
+				t.Fatalf("outcome=%q isSummary=%v truncated=%v, want summarized/true/false (spoken=%q)",
+					res.Outcome, res.IsSummary, res.Truncated, res.Spoken)
 			}
 			gotWords := len(strings.Fields(res.Spoken))
 			if gotWords < 35 || gotWords > 50 {

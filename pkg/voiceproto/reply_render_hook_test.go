@@ -1351,7 +1351,7 @@ func TestSession_ReplyRenderer_PartialCoverageAndNoAutoFullReadOnFailure(t *test
 	t.Run("over_4000_rune_partial_summary_disclosed_in_caption_and_explicit_full_read_preserved", func(t *testing.T) {
 		overCap := buildLong("Status "+uniqueToken+": ", " All services healthy.", 6000)
 		gen := &replyrender.FakeGenerator{
-			Response: "Scout says staging verification checks passed across all services.",
+			Response: "Scout says the message covers release verification notes.",
 		}
 		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
 		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1, CapabilityPlayRetryV1}, renderer, true)
