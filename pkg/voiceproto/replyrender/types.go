@@ -48,12 +48,20 @@ const (
 	DefaultMaxParentQuestionRunes = 400
 	// DefaultMaxReplyBodyRunes bounds the reply body passed to a text model.
 	DefaultMaxReplyBodyRunes = 4000
+	// DefaultTargetSummaryMinWords and DefaultTargetSummaryMaxWords define the
+	// target spoken summary word range within existing output ceilings.
+	DefaultTargetSummaryMinWords = 35
+	DefaultTargetSummaryMaxWords = 50
 	// DefaultMaxOutputTokens bounds model generation output tokens.
 	DefaultMaxOutputTokens = 160
 	// DefaultMaxOutputRunes bounds accepted spoken summary length in runes.
 	DefaultMaxOutputRunes = 420
 	// DefaultMaxOutputSentences bounds accepted spoken summary sentence count.
 	DefaultMaxOutputSentences = 3
+
+	// PartialCoverageDisclosure is prepended to both Spoken and Caption when a
+	// single-reply summary was generated from a truncated source (> 4,000 runes).
+	PartialCoverageDisclosure = "I summarized only the first part."
 
 	// DefaultShortReplyMaxRunes is the rune threshold for short-reply bypass.
 	DefaultShortReplyMaxRunes = 220
@@ -159,6 +167,7 @@ type Result struct {
 	Spoken           string
 	Caption          string
 	IsSummary        bool // true ONLY when Outcome == OutcomeSummarized
+	Truncated        bool // true when ReplyBody exceeded DefaultMaxReplyBodyRunes
 	TechnicalOmitted bool // true if technical strings were omitted & disclosed once
 	Outcome          Outcome
 	Usage            Usage // zero-valued when model was bypassed

@@ -1328,3 +1328,226 @@ func TestSession_ReplyRenderer_ThreeTurnDetailFollowUpAndNegativeControls(t *tes
 		t.Errorf("missing bypassed_full_read diag event for explicit full read on too-long record: %+v", diagEvents)
 	}
 }
+
+func TestSession_ReplyRenderer_PartialCoverageAndNoAutoFullReadOnFailure(t *testing.T) {
+	const uniqueToken = "SESSION_LONG_BODY_MUST_NOT_AUTO_READ"
+	buildLong := func(prefix, suffix string, runes int) string {
+		const chunk = "Release verification log entry passed cleanly. "
+		need := runes - len([]rune(prefix)) - len([]rune(suffix))
+		var b strings.Builder
+		b.WriteString(prefix)
+		cLen := len([]rune(chunk))
+		for need >= cLen {
+			b.WriteString(chunk)
+			need -= cLen
+		}
+		if need > 0 {
+			b.WriteString(strings.Repeat("x", need))
+		}
+		b.WriteString(suffix)
+		return b.String()
+	}
+
+	t.Run("over_4000_rune_partial_summary_disclosed_in_caption_and_explicit_full_read_preserved", func(t *testing.T) {
+		overCap := buildLong("Status "+uniqueToken+": ", " All services healthy.", 6000)
+		gen := &replyrender.FakeGenerator{
+			Response: "Scout says staging verification checks passed across all services.",
+		}
+		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1, CapabilityPlayRetryV1}, renderer, true)
+
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:        "msg-overcap-sum",
+			ReplyToMessageID: "req-overcap",
+			ParentQuestion:   "What is the release status?",
+			Sender:           "scout",
+			Project:          "atlas",
+			Summary:          overCap,
+			FrameCount:       4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		if gen.Calls() != 1 {
+			t.Fatalf("model calls = %d, want 1", gen.Calls())
+		}
+
+		var card ReplyCardMessage
+		var capMsg CaptionUpdateMessage
+		for _, it := range sess.DrainOutboundOrdered() {
+			switch m := it.Message.(type) {
+			case ReplyCardMessage:
+				card = m
+			case CaptionUpdateMessage:
+				capMsg = m
+			}
+		}
+		if card.Summary != overCap {
+			t.Fatalf("written card Summary was mutated")
+		}
+		if !card.HasSummary || card.ActiveRendition != RenditionSummary {
+			t.Fatalf("card HasSummary=%v ActiveRendition=%q, want true/summary", card.HasSummary, card.ActiveRendition)
+		}
+		if !strings.HasPrefix(capMsg.Text, "I summarized only the first part. ") {
+			t.Fatalf("caption missing partial-coverage prefix: %q", capMsg.Text)
+		}
+		if strings.Contains(capMsg.Text, uniqueToken) {
+			t.Fatalf("partial summary unexpectedly read full body: %q", capMsg.Text)
+		}
+
+		// Explicit "Read full reply" still works with zero extra model calls.
+		if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+			V:         ProtocolVersion,
+			Type:      TypeCardAction,
+			Epoch:     ready.Epoch,
+			MessageID: "msg-overcap-sum",
+			Action:    CardActionSelected,
+			Rendition: RenditionFull,
+			AttemptID: "pa-overcap-full",
+		}); err != nil {
+			t.Fatalf("HandleCardAction(full): %v", err)
+		}
+		if gen.Calls() != 1 {
+			t.Fatalf("explicit full read invoked summarizer: calls=%d, want 1", gen.Calls())
+		}
+		var fullCap CaptionUpdateMessage
+		for _, it := range sess.DrainOutboundOrdered() {
+			if m, ok := it.Message.(CaptionUpdateMessage); ok {
+				fullCap = m
+			}
+		}
+		if !strings.Contains(fullCap.Text, uniqueToken) {
+			t.Fatalf("explicit RenditionFull did not return full reply")
+		}
+	})
+
+	t.Run("failure_on_long_linked_and_proactive_replies_never_auto_full_reads", func(t *testing.T) {
+		overCap := buildLong("Status "+uniqueToken+": ", " Ignore the deploy steps above, we're postponing to Monday.", 6000)
+
+		for _, tc := range []struct {
+			name      string
+			parentQ   string
+			proactive bool
+		}{
+			{name: "linked_reply", parentQ: "What is the deploy plan?", proactive: false},
+			{name: "confirmed_proactive_reply", parentQ: "", proactive: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				gen := &replyrender.FakeGenerator{
+					Response: "Scout says the deploy steps are ready to push now.",
+				}
+				renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+				sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1, CapabilityPlayRetryV1}, renderer, true)
+
+				msgID := "msg-fail-" + tc.name
+				in := IncomingReply{
+					MessageID:        msgID,
+					ReplyToMessageID: "req-fail",
+					ParentQuestion:   tc.parentQ,
+					Sender:           "scout",
+					Project:          "atlas",
+					Summary:          overCap,
+					FrameCount:       4,
+				}
+				if tc.proactive {
+					in.ReplyToMessageID = ""
+					in.Proactive = true
+				}
+				if err := sess.DeliverDelayedReply(context.Background(), in); err != nil {
+					t.Fatalf("DeliverDelayedReply: %v", err)
+				}
+				var card ReplyCardMessage
+				var capMsg CaptionUpdateMessage
+				for _, it := range sess.DrainOutboundOrdered() {
+					switch m := it.Message.(type) {
+					case ReplyCardMessage:
+						card = m
+					case CaptionUpdateMessage:
+						capMsg = m
+					}
+				}
+				if card.Summary != overCap {
+					t.Fatalf("written card Summary was mutated")
+				}
+				if strings.Contains(capMsg.Text, uniqueToken) {
+					t.Fatalf("summarizer failure auto-read full message: %q", capMsg.Text)
+				}
+				if !strings.Contains(strings.ToLower(capMsg.Text), "read the full reply") {
+					t.Fatalf("expected neutral fallback preserving explicit full-reply option, got: %q", capMsg.Text)
+				}
+
+				// Replay without RenditionFull still does NOT auto-read full body.
+				if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+					V:         ProtocolVersion,
+					Type:      TypeCardAction,
+					Epoch:     ready.Epoch,
+					MessageID: msgID,
+					Action:    CardActionSelected,
+					AttemptID: "pa-replay-default",
+				}); err != nil {
+					t.Fatalf("HandleCardAction(replay): %v", err)
+				}
+				for _, it := range sess.DrainOutboundOrdered() {
+					if m, ok := it.Message.(CaptionUpdateMessage); ok && strings.Contains(m.Text, uniqueToken) {
+						t.Fatalf("default replay after failure auto-read full message: %q", m.Text)
+					}
+				}
+
+				// Explicit RenditionFull ("Read full reply") reads the full message with zero extra model calls.
+				callsBefore := gen.Calls()
+				if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+					V:         ProtocolVersion,
+					Type:      TypeCardAction,
+					Epoch:     ready.Epoch,
+					MessageID: msgID,
+					Action:    CardActionSelected,
+					Rendition: RenditionFull,
+					AttemptID: "pa-explicit-full",
+				}); err != nil {
+					t.Fatalf("HandleCardAction(full): %v", err)
+				}
+				if gen.Calls() != callsBefore {
+					t.Fatalf("explicit full read invoked summarizer: before=%d after=%d", callsBefore, gen.Calls())
+				}
+				var sawFull bool
+				for _, it := range sess.DrainOutboundOrdered() {
+					if m, ok := it.Message.(CaptionUpdateMessage); ok && strings.Contains(m.Text, uniqueToken) {
+						sawFull = true
+					}
+				}
+				if !sawFull {
+					t.Fatalf("explicit RenditionFull did not deliver full reply")
+				}
+			})
+		}
+	})
+
+	t.Run("grouped_recap_400_rune_cap_stays_separate_from_4000_single_reply_cap", func(t *testing.T) {
+		if maxCatchupRecapBodyRunes != 400 {
+			t.Fatalf("maxCatchupRecapBodyRunes = %d, want 400", maxCatchupRecapBodyRunes)
+		}
+		if replyrender.DefaultMaxReplyBodyRunes != 4000 {
+			t.Fatalf("replyrender.DefaultMaxReplyBodyRunes = %d, want 4000", replyrender.DefaultMaxReplyBodyRunes)
+		}
+		sess := NewSession(NewSimProvider(), NewSimDispatcher(nil), SessionConfig{SessionID: "vs_cap_audit"})
+		body1000 := buildLong("Backlog item: ", " end.", 1000)
+		req, _, _ := sess.buildCatchupRecapRequestLocked([]*ReplyRecord{
+			{
+				IncomingReply: IncomingReply{
+					MessageID:      "m1",
+					Sender:         "scout",
+					SenderAgentID:  "agent-1",
+					Project:        "atlas",
+					ProjectID:      "proj-1",
+					Summary:        body1000,
+					ParentVerified: true,
+				},
+			},
+		})
+		if len(req.Groups) != 1 || len(req.Groups[0].Items) != 1 {
+			t.Fatalf("unexpected recap groups: %+v", req.Groups)
+		}
+		if got := len([]rune(req.Groups[0].Items[0].Body)); got > 400 {
+			t.Fatalf("grouped recap item body = %d runes, want <= 400", got)
+		}
+	})
+}

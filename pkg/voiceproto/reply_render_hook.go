@@ -84,6 +84,10 @@ func (s *Session) resolveReplySpeechLocked(
 			rec.SummaryAttempted = true
 			s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeFallbackUnconfigured, false, replyrender.Usage{})
 			compactBody, _ := speech.CompactBody(rec.Summary)
+			truncated := utf8.RuneCountInString(rec.Summary) > replyrender.DefaultMaxReplyBodyRunes
+			if truncated || utf8.RuneCountInString(compactBody) > replyrender.DefaultMaxExactSpeechRunes {
+				return replyrender.SummaryUnavailableFallback(rec.Sender, rec.Project, s.senderCollidesLocked(rec), truncated), RenditionFull, nil
+			}
 			return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
 		}
 
@@ -126,9 +130,15 @@ func (s *Session) resolveReplySpeechLocked(
 		}
 		// For proactive bypass/fallback outcomes (short reply, unsafe summary,
 		// unconfigured, timeout, etc.), preserve the session's proactive or
-		// neutral intro copy with the sanitized compact body.
+		// neutral intro copy with the sanitized compact body on short/medium
+		// messages, and never automatically full-read long/over-cap messages.
 		if mode == replyrender.ModeProactiveSummary {
 			compactBody, _ := speech.CompactBody(rec.Summary)
+			if res.Outcome != replyrender.OutcomeBypassedShortReply &&
+				(res.Truncated || utf8.RuneCountInString(compactBody) > replyrender.DefaultMaxExactSpeechRunes) &&
+				strings.TrimSpace(res.Spoken) != "" {
+				return res.Spoken, RenditionFull, nil
+			}
 			return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
 		}
 		if strings.TrimSpace(res.Spoken) != "" {
@@ -144,6 +154,11 @@ func (s *Session) resolveReplySpeechLocked(
 	if replyrender.IsVerbatimAsk(parentQ) && utf8.RuneCountInString(compactBody) > replyrender.DefaultMaxExactSpeechRunes {
 		s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeFallbackExactTooLong, false, replyrender.Usage{})
 		return replyrender.ExactTooLongFallback(rec.Sender, rec.Project, s.senderCollidesLocked(rec)), RenditionFull, nil
+	}
+	truncated := utf8.RuneCountInString(rec.Summary) > replyrender.DefaultMaxReplyBodyRunes
+	if (truncated || utf8.RuneCountInString(compactBody) > replyrender.DefaultMaxExactSpeechRunes) &&
+		(parentQ != "" || rec.isConfirmedProactive()) {
+		return replyrender.SummaryUnavailableFallback(rec.Sender, rec.Project, s.senderCollidesLocked(rec), truncated), RenditionFull, nil
 	}
 	return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
 }
