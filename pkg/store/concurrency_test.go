@@ -291,6 +291,8 @@ func TestAdvisoryLockKeys_AllUnique(t *testing.T) {
 		{"LockSecretMutation", LockSecretMutation},
 		{"LockJiraHealthCheck", LockJiraHealthCheck},
 		{"LockLowVolumeRetention", LockLowVolumeRetention},
+		{"LockUserPresenceSweep", LockUserPresenceSweep},
+		{"LockUserPresenceUser", LockUserPresenceUser},
 	}
 
 	// --- Check 1: value uniqueness ---

@@ -1914,6 +1914,7 @@ var agentProjectReadFixturePending = map[liveInventoryKey]string{
 	{"project.triggersources.github.read", http.MethodGet, "/api/v1/projects/{id}/trigger-sources/github"}:     "answers 404 while hub.github_triggers experiment is off in the bearer-matrix fixture; with it on, TestProjectGitHubTriggerSettings_AgentJWT is the positive control (in-scope agent 200, redacted) and pins the end-to-end 403, while TestProjectGitHubTriggerSettings_AgentGetPreLookupGuards pins the handler-level ScopeProjectRead check",
 	{"chat.reaction.list.group", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}:  "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
 	{"chat.reaction.list.direct", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}: "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
+	{"project.presence.read", http.MethodGet, "/api/v1/projects/{id}/presence"}:                                "answers 404 while hub.user_presence experiment is off in the bearer-matrix fixture; TestUserPresence_EndToEndAndSecurityInvariants enables it and drives agent same-project and cross-project GET",
 }
 
 // agentProjectReadPositiveAdmitted reports whether rec represents a valid
