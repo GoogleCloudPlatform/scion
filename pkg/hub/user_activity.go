@@ -66,7 +66,7 @@ func NewUserActivityTracker(s store.Store, interval time.Duration) *UserActivity
 func userActivityMiddleware(tracker *UserActivityTracker) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/api/v1/presence" && r.URL.Path != "/api/v1/presence/offline" {
+			if r.URL.Path != "/api/v1/presence" && r.URL.Path != "/api/v1/presence/offline" && r.URL.Path != "/api/v1/chat/presence" {
 				if user := GetUserIdentityFromContext(r.Context()); user != nil {
 					tracker.Touch(user.ID())
 				}
