@@ -317,6 +317,11 @@ func (d desktopDeps) ProjectAccessAllowed(ctx context.Context, project *store.Pr
 	return d.s.authzService.CheckAccess(ctx, id, projectResource(project), ActionRead).Allowed
 }
 
+func (d desktopDeps) IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error) {
+	res := d.s.CheckEffectiveMembership(ctx, userID, projectID)
+	return res.IsMember, res.Err
+}
+
 func (d desktopDeps) CheckOrigin(r *http.Request) bool {
 	return checkVoiceOrigin(r)
 }

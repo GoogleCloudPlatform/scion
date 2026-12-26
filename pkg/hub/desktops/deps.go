@@ -84,6 +84,10 @@ type Deps interface {
 	// currently holds read access to project. It is the non-HTTP form of
 	// AuthorizeProjectAccess used to re-verify open streams.
 	ProjectAccessAllowed(ctx context.Context, project *store.Project) bool
+	// IsEffectiveProjectMember reports whether userID holds an active
+	// project membership role in projectID (direct or via an effective
+	// group), with no Hub-admin bypass or generic read visibility.
+	IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error)
 	CheckOrigin(r *http.Request) bool
 	BrokerAdapter() BrokerAdapter
 }

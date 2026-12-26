@@ -350,3 +350,119 @@ func TestDesktopStore_AdvanceSessionGenerationLeavesSoftDeletedRowUntouched(t *t
 	require.NotNil(t, row.DeletedAt)
 	assert.EqualValues(t, 1, row.SessionGeneration)
 }
+
+func TestDesktopStore_LastOwnerGuard_SerializesConcurrentDemotionsAndRemovals(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "last-owner-store", Slug: "last-owner-store"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	newDesk := func(name string) *store.Desktop {
+		d := &store.Desktop{
+			ID: uuid.NewString(), ProjectID: proj.ID, Name: name, Status: store.DesktopStatusRunning,
+			SessionGeneration: 1, ControlGeneration: 1, ControlPaused: true, CreatedByID: "o1",
+		}
+		require.NoError(t, st.CreateDesktop(ctx, d))
+		require.NoError(t, st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+			DesktopID: d.ID, PrincipalID: "o1", PrincipalKind: store.DesktopPrincipalHuman,
+			Role: store.DesktopRoleOwner, GrantSource: "creator",
+		}))
+		return d
+	}
+
+	// 1. Sole owner cannot be demoted or removed via guarded path, but CAN be
+	//    removed unconditionally (project access loss / principal deletion).
+	d1 := newDesk("sole-owner")
+	err := st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+		DesktopID: d1.ID, PrincipalID: "o1", PrincipalKind: store.DesktopPrincipalHuman,
+		Role: store.DesktopRoleViewer, GrantSource: "owner_grant",
+	})
+	assert.ErrorIs(t, err, store.ErrLastDesktopOwner)
+	err = st.DeleteDesktopParticipantGuarded(ctx, d1.ID, "o1")
+	assert.ErrorIs(t, err, store.ErrLastDesktopOwner)
+
+	p, err := st.GetDesktopParticipant(ctx, d1.ID, "o1")
+	require.NoError(t, err)
+	assert.Equal(t, store.DesktopRoleOwner, p.Role)
+
+	require.NoError(t, st.DeleteDesktopParticipant(ctx, d1.ID, "o1"))
+	_, err = st.GetDesktopParticipant(ctx, d1.ID, "o1")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// 2. Two owners concurrently demoting each other -> exactly one wins,
+	//    one gets ErrLastDesktopOwner, and one Owner remains.
+	d2 := newDesk("concurrent-demote")
+	require.NoError(t, st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+		DesktopID: d2.ID, PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman,
+		Role: store.DesktopRoleOwner, GrantSource: "owner_grant",
+	}))
+	start := make(chan struct{})
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		errs[0] = st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+			DesktopID: d2.ID, PrincipalID: "o1", PrincipalKind: store.DesktopPrincipalHuman,
+			Role: store.DesktopRoleOperator, GrantSource: "owner_grant",
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		errs[1] = st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+			DesktopID: d2.ID, PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman,
+			Role: store.DesktopRoleOperator, GrantSource: "owner_grant",
+		})
+	}()
+	close(start)
+	wg.Wait()
+
+	var okCnt, guardCnt int
+	for _, e := range errs {
+		if e == nil {
+			okCnt++
+		} else if errors.Is(e, store.ErrLastDesktopOwner) {
+			guardCnt++
+		}
+	}
+	assert.Equal(t, 1, okCnt, "errs=%v", errs)
+	assert.Equal(t, 1, guardCnt, "errs=%v", errs)
+
+	// 3. Two owners concurrently removing each other -> exactly one wins,
+	//    one gets ErrLastDesktopOwner, and one Owner remains.
+	d3 := newDesk("concurrent-remove")
+	require.NoError(t, st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+		DesktopID: d3.ID, PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman,
+		Role: store.DesktopRoleOwner, GrantSource: "owner_grant",
+	}))
+	start3 := make(chan struct{})
+	errs3 := make([]error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start3
+		errs3[0] = st.DeleteDesktopParticipantGuarded(ctx, d3.ID, "o1")
+	}()
+	go func() {
+		defer wg.Done()
+		<-start3
+		errs3[1] = st.DeleteDesktopParticipantGuarded(ctx, d3.ID, "o2")
+	}()
+	close(start3)
+	wg.Wait()
+
+	okCnt, guardCnt = 0, 0
+	for _, e := range errs3 {
+		if e == nil {
+			okCnt++
+		} else if errors.Is(e, store.ErrLastDesktopOwner) {
+			guardCnt++
+		}
+	}
+	assert.Equal(t, 1, okCnt, "errs=%v", errs3)
+	assert.Equal(t, 1, guardCnt, "errs=%v", errs3)
+}

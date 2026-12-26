@@ -50,11 +50,16 @@ type testDeps struct {
 	globalEnabled      bool
 	adapter            BrokerAdapter
 	authzProjectAccess func(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool
+	isEffectiveMember  func(ctx context.Context, userID, projectID string) (bool, error)
 	deniedPrincipals   sync.Map // principal id -> struct{}: simulated project access loss
 }
 
 func (d *testDeps) denyProjectAccess(principalID string) {
 	d.deniedPrincipals.Store(principalID, struct{}{})
+}
+
+func (d *testDeps) allowProjectAccess(principalID string) {
+	d.deniedPrincipals.Delete(principalID)
 }
 
 func (d *testDeps) ProjectAccessAllowed(ctx context.Context, project *store.Project) bool {
@@ -64,6 +69,14 @@ func (d *testDeps) ProjectAccessAllowed(ctx context.Context, project *store.Proj
 	}
 	_, denied := d.deniedPrincipals.Load(c.PrincipalID)
 	return !denied
+}
+
+func (d *testDeps) IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error) {
+	if d.isEffectiveMember != nil {
+		return d.isEffectiveMember(ctx, userID, projectID)
+	}
+	_, denied := d.deniedPrincipals.Load(userID)
+	return !denied, nil
 }
 
 func (d *testDeps) Store() store.Store {
@@ -119,8 +132,41 @@ func (d *testDeps) setAdapter(a BrokerAdapter) {
 	d.adapter = a
 }
 
+// testPrincipalStore wraps store.Store so legacy component tests that use
+// short non-UUID principal IDs ("o1", "op-1", "agent-qa") can still exercise
+// verifyParticipantEligible while valid UUIDs pass straight through to SQLite.
+type testPrincipalStore struct {
+	store.Store
+	mu     sync.RWMutex
+	users  map[string]*store.User
+	agents map[string]*store.Agent
+}
+
+func (s *testPrincipalStore) GetUser(ctx context.Context, id string) (*store.User, error) {
+	s.mu.RLock()
+	u, ok := s.users[id]
+	s.mu.RUnlock()
+	if ok {
+		cp := *u
+		return &cp, nil
+	}
+	return s.Store.GetUser(ctx, id)
+}
+
+func (s *testPrincipalStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
+	s.mu.RLock()
+	a, ok := s.agents[id]
+	s.mu.RUnlock()
+	if ok {
+		cp := *a
+		return &cp, nil
+	}
+	return s.Store.GetAgent(ctx, id)
+}
+
 type testEnv struct {
 	st      store.Store
+	pstore  *testPrincipalStore
 	deps    *testDeps
 	handler *Handlers
 	adapter *LocalBrokerAdapter
@@ -130,10 +176,15 @@ type testEnv struct {
 func newComponentEnv(t *testing.T, globalEnabled bool) *testEnv {
 	t.Helper()
 	client := enttest.NewClient(t)
-	st := entadapter.NewCompositeStore(client)
+	rawSt := entadapter.NewCompositeStore(client)
+	pstore := &testPrincipalStore{
+		Store:  rawSt,
+		users:  map[string]*store.User{},
+		agents: map[string]*store.Agent{},
+	}
 	adapter := NewLocalBrokerAdapter()
 	deps := &testDeps{
-		st:            st,
+		st:            pstore,
 		globalEnabled: globalEnabled,
 		adapter:       adapter,
 	}
@@ -173,7 +224,8 @@ func newComponentEnv(t *testing.T, globalEnabled bool) *testEnv {
 	t.Cleanup(srv.Close)
 
 	return &testEnv{
-		st:      st,
+		st:      pstore,
+		pstore:  pstore,
 		deps:    deps,
 		handler: h,
 		adapter: adapter,
@@ -191,6 +243,50 @@ func (e *testEnv) seedProject(t *testing.T, slug string, labels map[string]strin
 	}
 	require.NoError(t, e.st.CreateProject(context.Background(), p))
 	return p
+}
+
+func (e *testEnv) seedUser(t *testing.T, id string) *store.User {
+	t.Helper()
+	if existing, err := e.st.GetUser(context.Background(), id); err == nil {
+		return existing
+	}
+	u := &store.User{
+		ID:          id,
+		Email:       id + "-" + uuid.NewString()[:8] + "@example.com",
+		DisplayName: id,
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	if _, err := uuid.Parse(id); err == nil {
+		require.NoError(t, e.st.CreateUser(context.Background(), u))
+		return u
+	}
+	e.pstore.mu.Lock()
+	e.pstore.users[id] = u
+	e.pstore.mu.Unlock()
+	return u
+}
+
+func (e *testEnv) seedAgent(t *testing.T, projectID, id string) *store.Agent {
+	t.Helper()
+	if existing, err := e.st.GetAgent(context.Background(), id); err == nil {
+		return existing
+	}
+	ag := &store.Agent{
+		ID:        id,
+		Slug:      id + "-" + uuid.NewString()[:8],
+		Name:      id,
+		ProjectID: projectID,
+		Phase:     "running",
+	}
+	if _, err := uuid.Parse(id); err == nil {
+		require.NoError(t, e.st.CreateAgent(context.Background(), ag))
+		return ag
+	}
+	e.pstore.mu.Lock()
+	e.pstore.agents[id] = ag
+	e.pstore.mu.Unlock()
+	return ag
 }
 
 func (e *testEnv) seedBroker(t *testing.T, projectID, name string, supported, enabled []string, maxDesktops int) (*store.RuntimeBroker, *desktop.BrokerDesktopManager) {
@@ -396,6 +492,8 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 	_ = resp.Body.Close()
 
 	// Add agent Operator and human Viewer.
+	env.seedAgent(t, proj.ID, "agent-qa")
+	env.seedUser(t, "viewer-1")
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: "agent-qa", PrincipalKind: store.DesktopPrincipalAgent, Role: store.DesktopRoleOperator,
 	})
@@ -682,6 +780,7 @@ func TestComponent_RoleDowngradeAndHostPauseSyncAndTargetConfirm(t *testing.T) {
 	_ = resp.Body.Close()
 
 	// Add agent operator.
+	env.seedAgent(t, proj.ID, "agent-1")
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: "agent-1", PrincipalKind: store.DesktopPrincipalAgent, Role: store.DesktopRoleOperator,
 	})
@@ -779,6 +878,7 @@ func TestComponent_SyncHostPause_StaleIgnoredAndHostAheadConverges(t *testing.T)
 	_ = resp.Body.Close()
 
 	// Add second operator o2.
+	env.seedUser(t, "o2")
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
 	})
@@ -872,6 +972,7 @@ func TestComponent_ConditionalControlCommit_TakeRacedWithTakePreservesWinner(t *
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
 	_ = resp.Body.Close()
 
+	env.seedUser(t, "o2")
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
 	})
@@ -984,6 +1085,7 @@ func TestComponent_ControlPrecedence_PendingWinnerResumedStaleLoser_AndDelayedHe
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
 	_ = resp.Body.Close()
 
+	env.seedUser(t, "o2")
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
 	})
@@ -1256,6 +1358,7 @@ func TestComponent_AmbiguousCommit_IdempotentOutcomeAndDifferentWinnerConflict(t
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
 	_ = resp.Body.Close()
 
+	env.seedUser(t, "o2")
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
 	})
@@ -1296,7 +1399,7 @@ func TestComponent_AmbiguousCommit_IdempotentOutcomeAndDifferentWinnerConflict(t
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", nil)
 	origRow := &store.Desktop{ID: d.ID, AllocationID: d.AllocationID, BrokerID: broker.ID}
 	reservedRow := &store.Desktop{ID: d.ID, AllocationID: d.AllocationID, BrokerID: broker.ID, ControlGeneration: 2}
-	env.handler.handleFailedControlCommit(rec, req, origRow, reservedRow, fault, "o2", store.DesktopPrincipalHuman, "", nil, store.ErrVersionConflict)
+	env.handler.handleFailedControlCommit(rec, req, origRow, reservedRow, fault, Caller{PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman}, "o2", store.DesktopPrincipalHuman, "", nil, store.ErrVersionConflict)
 	assert.Equal(t, http.StatusConflict, rec.Code)
 	assert.Equal(t, int64(0), fault.pauseCalls.Load(), "different winner must not trigger host pause")
 
@@ -1340,7 +1443,7 @@ func TestComponent_SettledPauseHelper_HostBehindPausedAndHostAtGNoOp(t *testing.
 	// assists by repeating pause at G=3, host converges to paused at G=3.
 	rec1 := httptest.NewRecorder()
 	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", nil)
-	env.handler.handleFailedControlCommit(rec1, req1, origRow, reservedRow, fault, "o1", store.DesktopPrincipalHuman, "", nil, store.ErrVersionConflict)
+	env.handler.handleFailedControlCommit(rec1, req1, origRow, reservedRow, fault, Caller{PrincipalID: "o1", PrincipalKind: store.DesktopPrincipalHuman}, "o1", store.DesktopPrincipalHuman, "", nil, store.ErrVersionConflict)
 	assert.Equal(t, http.StatusConflict, rec1.Code)
 	assert.Equal(t, int64(1), fault.pauseCalls.Load(), "host behind settled pause must be assisted once at G=3")
 
@@ -1352,7 +1455,7 @@ func TestComponent_SettledPauseHelper_HostBehindPausedAndHostAtGNoOp(t *testing.
 	// Case B: host already at G=3 -> row 4 is a strict no-op (zero extra pause calls).
 	rec2 := httptest.NewRecorder()
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", nil)
-	env.handler.handleFailedControlCommit(rec2, req2, origRow, reservedRow, fault, "o1", store.DesktopPrincipalHuman, "", nil, store.ErrVersionConflict)
+	env.handler.handleFailedControlCommit(rec2, req2, origRow, reservedRow, fault, Caller{PrincipalID: "o1", PrincipalKind: store.DesktopPrincipalHuman}, "o1", store.DesktopPrincipalHuman, "", nil, store.ErrVersionConflict)
 	assert.Equal(t, http.StatusConflict, rec2.Code)
 	assert.Equal(t, int64(1), fault.pauseCalls.Load(), "host already at G=3 must be a no-op")
 }
@@ -1369,6 +1472,7 @@ func TestComponent_AbandonedPendingGrant_SupersededCleanlyAndNewerWinnerUntouche
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
 		_ = resp.Body.Close()
 
+		env.seedUser(t, "o2")
 		resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
 			PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
 		})
@@ -1471,6 +1575,7 @@ func TestComponent_AbandonedPendingGrant_SupersededCleanlyAndNewerWinnerUntouche
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
 		_ = resp.Body.Close()
 
+		env.seedUser(t, "o2")
 		resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
 			PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
 		})
@@ -1534,6 +1639,7 @@ func TestComponent_HTTPAckObservation_StaleAndWrongConnectionRejected(t *testing
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
 	_ = resp.Body.Close()
 
+	env.seedUser(t, "o2")
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
 	})
@@ -1609,6 +1715,8 @@ func TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource(t *testin
 	}
 
 	// Owner spoofing grant_source:"creator" gets server-derived "owner_grant".
+	env.seedUser(t, "op-1")
+	env.seedUser(t, "viewer-1")
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, map[string]any{
 		"principal_id":   "op-1",
 		"principal_kind": store.DesktopPrincipalHuman,
@@ -1695,6 +1803,9 @@ func TestComponent_ControlAuthorization_ActionMatrixAndConcurrentTakeWithoutExpe
 	_ = resp.Body.Close()
 
 	// Enroll human operator op-1, agent operator agent-1, and viewer viewer-1.
+	env.seedUser(t, "op-1")
+	env.seedAgent(t, proj.ID, "agent-1")
+	env.seedUser(t, "viewer-1")
 	for _, p := range []AddParticipantRequest{
 		{PrincipalID: "op-1", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator},
 		{PrincipalID: "agent-1", PrincipalKind: store.DesktopPrincipalAgent, Role: store.DesktopRoleOperator},
@@ -1836,6 +1947,7 @@ func TestComponent_TargetConnectionUnavailable_TakePassAndMidHandoffDisconnect(t
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
 	_ = resp.Body.Close()
 
+	env.seedUser(t, "o2")
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "o1", store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: "o2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
 	})
@@ -2373,6 +2485,8 @@ func TestComponent_EnrolledViewerAndOperatorCannotDeleteDesktop(t *testing.T) {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
 	_ = resp.Body.Close()
 
+	env.seedUser(t, "viewer-1")
+	env.seedUser(t, "op-1")
 	for _, p := range []AddParticipantRequest{
 		{PrincipalID: "viewer-1", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer},
 		{PrincipalID: "op-1", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator},
