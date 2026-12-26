@@ -99,6 +99,7 @@ type SCIMDeps interface {
 	RevokeUserAccessTokensForUserTx(ctx context.Context, tx store.Store, userID string) (int, error)
 	DeleteUserRowCascadeTx(ctx context.Context, tx store.Store, userID string, at time.Time) error
 	AfterUserDeleted(ctx context.Context, userID string)
+	AfterUserDeactivated(ctx context.Context, userID string)
 	PublishConduitAuthzChanged(userID string)
 	RevokeAgentDelegationGrantsForSuspendedUser(ctx context.Context, userID string)
 	InvalidateProxyUserCache(emails ...string)

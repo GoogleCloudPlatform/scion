@@ -20,6 +20,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,12 +36,14 @@ import (
 
 type userAdversarialDeps struct {
 	SCIMDeps
-	st             store.Store
-	deleteMode     string
-	holdsSysBindFn func(ctx context.Context, st store.Store, u *store.User) (bool, error)
-	deleteCascade  error
-	lastSuperErr   error
-	adminLockErr   error
+	st              store.Store
+	deleteMode      string
+	holdsSysBindFn  func(ctx context.Context, st store.Store, u *store.User) (bool, error)
+	deleteCascade   error
+	lastSuperErr    error
+	adminLockErr    error
+	conduitUsers    []string
+	deactivatedUIDs []string
 }
 
 func (d *userAdversarialDeps) Store() store.Store { return d.st }
@@ -82,7 +85,12 @@ func (d *userAdversarialDeps) RevokeUserAccessTokensForUserTx(context.Context, s
 func (d *userAdversarialDeps) DeleteUserRowCascadeTx(context.Context, store.Store, string, time.Time) error {
 	return d.deleteCascade
 }
-func (d *userAdversarialDeps) PublishConduitAuthzChanged(string)                                   {}
+func (d *userAdversarialDeps) PublishConduitAuthzChanged(uid string) {
+	d.conduitUsers = append(d.conduitUsers, uid)
+}
+func (d *userAdversarialDeps) AfterUserDeactivated(_ context.Context, uid string) {
+	d.deactivatedUIDs = append(d.deactivatedUIDs, uid)
+}
 func (d *userAdversarialDeps) RevokeAgentDelegationGrantsForSuspendedUser(context.Context, string) {}
 func (d *userAdversarialDeps) InvalidateProxyUserCache(...string)                                  {}
 
@@ -272,4 +280,95 @@ func TestHandleListUsers_DeduplicatesAcrossPagesAndBatchesGetGroupsByIDs(t *test
 	assert.Len(t, resp.Resources, 2)
 	assert.Equal(t, int32(0), getGroupCalls.Load(), "must not invoke N+1 GetGroup")
 	assert.Equal(t, int32(1), getGroupsByIDsCalls.Load(), "must batch group lookup via single GetGroupsByIDs call")
+}
+
+type scimPatchHookStore struct {
+	*hubstorefakes.HookStore
+}
+
+func (s *scimPatchHookStore) IncrementSessionGeneration(context.Context, string) error { return nil }
+func (s *scimPatchHookStore) RevokeMCPOAuthForUser(context.Context, string, time.Time) (int, error) {
+	return 0, nil
+}
+func (s *scimPatchHookStore) PurgeDelegateRepliesByOwner(context.Context, string) (int, error) {
+	return 0, nil
+}
+
+// TestSCIMUserUpdate_DeactivateOnlyInvokesAfterUserDeactivated verifies that
+// non-deactivating email sync calls PublishConduitAuthzChanged without
+// invoking AfterUserDeactivated, while deactivation invokes AfterUserDeactivated.
+func TestSCIMUserUpdate_DeactivateOnlyInvokesAfterUserDeactivated(t *testing.T) {
+	stored := &store.User{
+		ID:          "u-scim-sync",
+		Email:       "old@example.com",
+		DisplayName: "Sync User",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindHuman,
+		SCIMManaged: true,
+	}
+
+	txStore := &scimPatchHookStore{
+		HookStore: &hubstorefakes.HookStore{
+			OnLockUserRow: func(context.Context, string, bool) error { return nil },
+			OnGetUser: func(_ context.Context, id string) (*store.User, error) {
+				if id != stored.ID {
+					return nil, store.ErrNotFound
+				}
+				cp := *stored
+				return &cp, nil
+			},
+			OnGetUserByEmail: func(_ context.Context, email string) (*store.User, error) {
+				if email == stored.Email {
+					cp := *stored
+					return &cp, nil
+				}
+				return nil, store.ErrNotFound
+			},
+			OnUpdateUser: func(_ context.Context, u *store.User) error {
+				cp := *u
+				stored = &cp
+				return nil
+			},
+			OnCreateMutationAudit: func(_ context.Context, _ *store.MutationAuditRecord) error { return nil },
+		},
+	}
+
+	st := &scimPatchHookStore{
+		HookStore: &hubstorefakes.HookStore{
+			OnWithTx: func(ctx context.Context, fn func(store.Store) error) error {
+				return fn(txStore)
+			},
+			OnGetUser: func(_ context.Context, id string) (*store.User, error) {
+				cp := *stored
+				return &cp, nil
+			},
+			OnGetUserGroups: func(_ context.Context, _ string) ([]store.GroupMember, error) { return nil, nil },
+		},
+	}
+
+	deps := &userAdversarialDeps{st: st}
+	h := NewSCIMHandlers(deps)
+
+	// (a) Non-deactivating email sync: PublishConduitAuthzChanged fires, AfterUserDeactivated does NOT.
+	emailPatch := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"userName","value":"new@example.com"}]}`
+	req := httptest.NewRequest(http.MethodPatch, "/scim/v2/Users/"+stored.ID, strings.NewReader(emailPatch))
+	req.SetPathValue("id", stored.ID)
+	req.Header.Set("Content-Type", "application/scim+json")
+	rec := httptest.NewRecorder()
+	h.HandlePatchUser(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{stored.ID}, deps.conduitUsers)
+	assert.Empty(t, deps.deactivatedUIDs, "non-deactivating email sync must not trigger AfterUserDeactivated")
+
+	// (b) Deactivation: AfterUserDeactivated fires.
+	deps.conduitUsers = nil
+	deactPatch := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"active","value":false}]}`
+	req = httptest.NewRequest(http.MethodPatch, "/scim/v2/Users/"+stored.ID, strings.NewReader(deactPatch))
+	req.SetPathValue("id", stored.ID)
+	req.Header.Set("Content-Type", "application/scim+json")
+	rec = httptest.NewRecorder()
+	h.HandlePatchUser(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{stored.ID}, deps.deactivatedUIDs, "SCIM deactivation must trigger AfterUserDeactivated")
 }

@@ -158,11 +158,17 @@ func (d scimDeps) AfterUserDeleted(ctx context.Context, userID string) {
 	d.s.afterUserDeleted(ctx, userID)
 }
 
+func (d scimDeps) AfterUserDeactivated(ctx context.Context, userID string) {
+	if userID == "" {
+		return
+	}
+	_ = d.s.PresenceService().ClearUser(ctx, userID)
+	d.s.publishUserSessionRevoked(ctx, userID)
+}
+
 func (d scimDeps) PublishConduitAuthzChanged(userID string) {
 	if userID != "" {
 		d.s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: userID})
-		_ = d.s.PresenceService().ClearUser(context.Background(), userID)
-		d.s.publishUserSessionRevoked(context.Background(), userID)
 		return
 	}
 	d.s.publishConduitAuthzChanged(conduitAuthzMatch{})
