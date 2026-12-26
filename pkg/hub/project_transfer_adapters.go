@@ -585,7 +585,7 @@ func (s *Server) validateImportPlan(
 func (s *Server) validatePlannedTemplates(ctx context.Context, b *projectbundle.Bundle, plan *projecttransfer.ImportPlan) {
 	for _, pt := range plan.Templates {
 		itemID := "template/" + pt.Entry.Slug
-		prefix := pt.Entry.Path + "/"
+		prefix := pt.Entry.EffectivePath() + "/"
 
 		manifestFiles := make([]store.TemplateFile, 0, len(pt.Files))
 		for _, fe := range pt.Files {

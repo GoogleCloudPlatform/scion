@@ -656,7 +656,7 @@ func oldTemplateHashes(oldBundle *projectbundle.Bundle, oldFiles map[string]proj
 		return res
 	}
 	for _, t := range oldBundle.Manifest.Templates {
-		res[t.Slug] = dirContentHash(t.Path, oldFiles)
+		res[t.Slug] = dirContentHash(t.EffectivePath(), oldFiles)
 	}
 	return res
 }
@@ -667,7 +667,7 @@ func newTemplateItems(newPlan *ImportPlan, newFiles map[string]projectbundle.Fil
 		out = append(out, targetItemInfo{
 			slug:    pt.Entry.Slug,
 			appSlug: pt.OriginalSlug,
-			hash:    dirContentHash(pt.Entry.Path, newFiles),
+			hash:    dirContentHash(pt.Entry.EffectivePath(), newFiles),
 		})
 	}
 	return out

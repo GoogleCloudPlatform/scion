@@ -1375,7 +1375,7 @@ func (s *Server) upgradeProjectTemplates(
 			target.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 		}
 
-		prefix := pt.Entry.Path + "/"
+		prefix := pt.Entry.EffectivePath() + "/"
 		nextFiles := make([]store.TemplateFile, 0, len(pt.Files))
 		written := make(map[string]bool, len(pt.Files))
 		for _, fe := range pt.Files {

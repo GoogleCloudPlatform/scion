@@ -1379,7 +1379,7 @@ func uploadAndCommitTemplate(
 	pt projecttransfer.PlannedTemplate,
 	create bool,
 ) error {
-	prefix := pt.Entry.Path + "/"
+	prefix := pt.Entry.EffectivePath() + "/"
 	nextFiles := make([]store.TemplateFile, 0, len(pt.Files))
 	written := make(map[string]bool, len(pt.Files))
 	for _, fe := range pt.Files {

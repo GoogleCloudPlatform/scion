@@ -170,13 +170,25 @@ type WorkspaceSpec struct {
 	DefaultBranch string `yaml:"defaultBranch,omitempty" json:"defaultBranch,omitempty"`
 }
 
-// TemplateEntry describes one bundled agent template under templates/<slug>.
+// TemplateEntry describes one bundled or external agent template.
+// Exactly one of Path (bundle-local under templates/<slug>) or URI (external
+// GitHub folder reference in v1alpha2 source mode) must be set.
 type TemplateEntry struct {
 	Slug        string `yaml:"slug" json:"slug"`
 	Name        string `yaml:"name,omitempty" json:"name,omitempty"`
 	DisplayName string `yaml:"displayName,omitempty" json:"displayName,omitempty"`
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
-	Path        string `yaml:"path" json:"path"`
+	Path        string `yaml:"path,omitempty" json:"path,omitempty"`
+	URI         string `yaml:"uri,omitempty" json:"uri,omitempty"`
+}
+
+// EffectivePath returns the bundle-relative template directory ("templates/" + Slug)
+// used for both local path: entries and materialized uri: entries.
+func (t TemplateEntry) EffectivePath() string {
+	if t.Path != "" {
+		return t.Path
+	}
+	return "templates/" + t.Slug
 }
 
 // HarnessConfigEntry describes one bundled harness config under harness-configs/<slug>.

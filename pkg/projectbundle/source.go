@@ -100,14 +100,38 @@ func (b *Bundle) OpenFile(relPath string) (*os.File, os.FileInfo, error) {
 	return rootopen.OpenRegularForRead(b.root, relPath, nil)
 }
 
+// SourceReadOptions controls optional behaviors when reading a source-mode tree.
+type SourceReadOptions struct {
+	// MaterializedURITemplates indicates that external templates[].uri entries
+	// have already been materialized on disk under templates/<slug>/ (for
+	// example in a Hub staging directory or extracted appsnapshot).
+	//
+	// When false (raw source mode, the default):
+	//   - uri: templates do not require files under templates/<slug>/
+	//   - existing local files or directories under templates/<slug>/ fail
+	//     validation with ErrCodeInvalidBundle.
+	//
+	// When true (materialized mode):
+	//   - uri: templates require at least one file under templates/<slug>/
+	//   - those files are indexed into Index.ControlPlane.
+	MaterializedURITemplates bool
+}
+
 // ReadSourceDir opens dir as an *os.Root and reads it in source mode.
 // The returned *Bundle owns the *os.Root (but does not delete dir on Close).
 func ReadSourceDir(dir string, lim SourceLimits) (*Bundle, Index, error) {
+	return ReadSourceDirWithOptions(dir, lim, SourceReadOptions{})
+}
+
+// ReadSourceDirWithOptions opens dir as an *os.Root and reads it in source mode
+// with the given options. The returned *Bundle owns the *os.Root (but does not
+// delete dir on Close).
+func ReadSourceDirWithOptions(dir string, lim SourceLimits, opts SourceReadOptions) (*Bundle, Index, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, Index{}, newError(ErrCodeInvalidBundle, "", "cannot open source directory", err)
 	}
-	b, idx, err := readSourceFromRoot(root, dir, true, lim)
+	b, idx, err := readSourceFromRoot(root, dir, true, lim, opts)
 	if err != nil {
 		_ = root.Close()
 		return nil, Index{}, err
@@ -119,13 +143,20 @@ func ReadSourceDir(dir string, lim SourceLimits) (*Bundle, Index, error) {
 // The caller retains ownership of root; calling Close on the returned *Bundle
 // does not close root.
 func ReadSource(root *os.Root, lim SourceLimits) (*Bundle, Index, error) {
+	return ReadSourceWithOptions(root, lim, SourceReadOptions{})
+}
+
+// ReadSourceWithOptions reads a git-fetched or local tree in source mode from
+// root with the given options. The caller retains ownership of root; calling
+// Close on the returned *Bundle does not close root.
+func ReadSourceWithOptions(root *os.Root, lim SourceLimits, opts SourceReadOptions) (*Bundle, Index, error) {
 	if root == nil {
 		return nil, Index{}, newError(ErrCodeInvalidBundle, "", "source root is nil", nil)
 	}
-	return readSourceFromRoot(root, "", false, lim)
+	return readSourceFromRoot(root, "", false, lim, opts)
 }
 
-func readSourceFromRoot(root *os.Root, dir string, ownsRoot bool, lim SourceLimits) (*Bundle, Index, error) {
+func readSourceFromRoot(root *os.Root, dir string, ownsRoot bool, lim SourceLimits, opts SourceReadOptions) (*Bundle, Index, error) {
 	sl := lim.withDefaults()
 	l := sl.Limits
 
@@ -147,6 +178,13 @@ func readSourceFromRoot(root *os.Root, dir string, ownsRoot bool, lim SourceLimi
 		readme = string(readmeBytes)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, Index{}, err
+	}
+
+	uriTemplateSlugs := make(map[string]bool)
+	for _, tmpl := range manifest.Templates {
+		if tmpl.URI != "" {
+			uriTemplateSlugs[tmpl.Slug] = true
+		}
 	}
 
 	var (
@@ -181,6 +219,12 @@ func readSourceFromRoot(root *os.Root, dir string, ownsRoot bool, lim SourceLimi
 			return newError(ErrCodeInvalidBundle, rel, "source tree must not contain symlinks", nil)
 		}
 		if info.IsDir() {
+			if !opts.MaterializedURITemplates && len(uriTemplateSlugs) > 0 {
+				if slug, ok := strings.CutPrefix(rel, "templates/"); ok && !strings.Contains(slug, "/") && uriTemplateSlugs[slug] {
+					return newError(ErrCodeInvalidBundle, rel,
+						fmt.Sprintf("template %q declares uri but local directory templates/%s/ also exists", slug, slug), nil)
+				}
+			}
 			return nil
 		}
 		if !info.Mode().IsRegular() {
@@ -197,8 +241,17 @@ func readSourceFromRoot(root *os.Root, dir string, ownsRoot bool, lim SourceLimi
 			return nil
 		}
 
+		if !opts.MaterializedURITemplates && len(uriTemplateSlugs) > 0 {
+			if rest, ok := strings.CutPrefix(rel, "templates/"); ok {
+				if slug, _, hasSlash := strings.Cut(rest, "/"); hasSlash && uriTemplateSlugs[slug] {
+					return newError(ErrCodeInvalidBundle, "templates/"+slug,
+						fmt.Sprintf("template %q declares uri but local directory templates/%s/ also exists", slug, slug), nil)
+				}
+			}
+		}
+
 		isDP := IsDataPlanePath(rel)
-		isCP := !isDP && isControlPlaneOwnedByManifest(manifest, rel)
+		isCP := !isDP && isControlPlaneOwnedByManifest(manifest, rel, opts.MaterializedURITemplates)
 		if !isDP && !isCP {
 			// Ignore non-app repo metadata files outside declared control-plane and data-plane trees.
 			return nil
@@ -277,7 +330,7 @@ func readSourceFromRoot(root *os.Root, dir string, ownsRoot bool, lim SourceLimi
 
 	manifest.Files = all
 
-	if err := validateResourceFilesPresent(manifest); err != nil {
+	if err := validateResourceFilesPresentWithOptions(manifest, opts.MaterializedURITemplates); err != nil {
 		return nil, Index{}, err
 	}
 
@@ -424,7 +477,7 @@ func validateSourceManifest(m *Manifest, l Limits) error {
 			}
 		}
 	}
-	err := validateManifest(m, l)
+	err := validateManifestWithOptions(m, l, manifestValidationOptions{allowTemplateURIs: true})
 	for _, s := range saved {
 		m.Skills[s.skillIdx].Versions[s.verIdx].Path = s.orig
 	}
@@ -476,9 +529,12 @@ func extractFrontMatterVersion(data []byte) string {
 	return strings.TrimSpace(fields.Version)
 }
 
-func isControlPlaneOwnedByManifest(m *Manifest, relPath string) bool {
+func isControlPlaneOwnedByManifest(m *Manifest, relPath string, includeURITemplates bool) bool {
 	for _, tmpl := range m.Templates {
-		if strings.HasPrefix(relPath, tmpl.Path+"/") {
+		if tmpl.Path == "" && !includeURITemplates {
+			continue
+		}
+		if strings.HasPrefix(relPath, tmpl.EffectivePath()+"/") {
 			return true
 		}
 	}

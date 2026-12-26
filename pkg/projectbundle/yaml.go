@@ -227,7 +227,15 @@ func sanitizeYAMLError(err error) string {
 	return msg
 }
 
+type manifestValidationOptions struct {
+	allowTemplateURIs bool
+}
+
 func validateManifest(m *Manifest, l Limits) error {
+	return validateManifestWithOptions(m, l, manifestValidationOptions{})
+}
+
+func validateManifestWithOptions(m *Manifest, l Limits, opts manifestValidationOptions) error {
 	if m.Kind != KindProjectTemplateBundle {
 		return newError(ErrCodeInvalidBundle, ManifestFilename,
 			fmt.Sprintf("manifest kind must be %q, got %q", KindProjectTemplateBundle, m.Kind), nil)
@@ -289,10 +297,35 @@ func validateManifest(m *Manifest, l Limits) error {
 				fmt.Sprintf("duplicate template slug %q", tmpl.Slug), nil)
 		}
 		seenTemplates[tmpl.Slug] = true
-		wantPath := "templates/" + tmpl.Slug
-		if tmpl.Path != wantPath {
-			return newError(ErrCodeInvalidBundle, tmpl.Path,
-				fmt.Sprintf("template %q path must be %q", tmpl.Slug, wantPath), nil)
+		hasPath := tmpl.Path != ""
+		hasURI := tmpl.URI != ""
+		if hasPath && hasURI {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("template %q path and uri are mutually exclusive", tmpl.Slug), nil)
+		}
+		if !hasPath && !hasURI {
+			return newError(ErrCodeInvalidBundle, ManifestFilename,
+				fmt.Sprintf("template %q must set exactly one of path or uri", tmpl.Slug), nil)
+		}
+		if hasPath {
+			wantPath := "templates/" + tmpl.Slug
+			if tmpl.Path != wantPath {
+				return newError(ErrCodeInvalidBundle, tmpl.Path,
+					fmt.Sprintf("template %q path must be %q", tmpl.Slug, wantPath), nil)
+			}
+		} else {
+			if !opts.allowTemplateURIs {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("template %q uses uri, which is only supported in v1alpha2 source mode; bundle archives must be self-contained", tmpl.Slug), nil)
+			}
+			if m.APIVersion != APIVersionV1Alpha2 {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("template %q uri requires apiVersion %q, got %q", tmpl.Slug, APIVersionV1Alpha2, m.APIVersion), nil)
+			}
+			if _, err := ParseTemplateURI(tmpl.URI); err != nil {
+				return newError(ErrCodeInvalidBundle, ManifestFilename,
+					fmt.Sprintf("template %q has invalid uri: %v", tmpl.Slug, err), nil)
+			}
 		}
 	}
 
@@ -561,7 +594,7 @@ func ValidateFileSecretTarget(target string) error {
 
 func isFileOwnedByManifest(m *Manifest, relPath string) bool {
 	for _, tmpl := range m.Templates {
-		if strings.HasPrefix(relPath, tmpl.Path+"/") {
+		if strings.HasPrefix(relPath, tmpl.EffectivePath()+"/") {
 			return true
 		}
 	}
@@ -598,8 +631,16 @@ func IsDataPlanePath(relPath string) bool {
 // (templates, harness configs, skill versions, and pre-start hook) has its
 // required files present in m.Files.
 func validateResourceFilesPresent(m *Manifest) error {
+	return validateResourceFilesPresentWithOptions(m, true)
+}
+
+func validateResourceFilesPresentWithOptions(m *Manifest, requireURITemplateFiles bool) error {
 	for _, tmpl := range m.Templates {
-		prefix := tmpl.Path + "/"
+		if tmpl.Path == "" && !requireURITemplateFiles {
+			continue
+		}
+		effectivePath := tmpl.EffectivePath()
+		prefix := effectivePath + "/"
 		hasFile := false
 		for _, fe := range m.Files {
 			if strings.HasPrefix(fe.Path, prefix) {
@@ -608,7 +649,7 @@ func validateResourceFilesPresent(m *Manifest) error {
 			}
 		}
 		if !hasFile {
-			return newError(ErrCodeInvalidBundle, tmpl.Path,
+			return newError(ErrCodeInvalidBundle, effectivePath,
 				fmt.Sprintf("template %q has no files under %s", tmpl.Slug, prefix), nil)
 		}
 	}

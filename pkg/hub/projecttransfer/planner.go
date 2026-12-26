@@ -379,6 +379,10 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 			if resolvedEntry.DisplayName == "" && oldName != "" && oldName != oldSlug {
 				resolvedEntry.DisplayName = oldName
 			}
+			// Preserve the original bundle-relative directory so EffectivePath()
+			// still locates materialized files under templates/<oldSlug>/ after
+			// Slug is rewritten to newSlug (including for uri: entries).
+			resolvedEntry.Path = resolvedEntry.EffectivePath()
 			resolvedEntry.Slug = newSlug
 			resolvedEntry.Name = newSlug
 			renamedTemplateRefs[oldSlug] = newSlug
@@ -396,7 +400,7 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 		}
 		usedTemplateSlugs[resolvedEntry.Slug] = true
 
-		prefix := resolvedEntry.Path + "/"
+		prefix := resolvedEntry.EffectivePath() + "/"
 		var tFiles []projectbundle.FileEntry
 		for _, fe := range m.Files {
 			if strings.HasPrefix(fe.Path, prefix) {
@@ -1288,7 +1292,7 @@ func validateRenameSlug(slug string) error {
 func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate) []PlanAcknowledgement {
 	var acks []PlanAcknowledgement
 	itemID := "template/" + pt.Entry.Slug
-	prefix := pt.Entry.Path + "/"
+	prefix := pt.Entry.EffectivePath() + "/"
 
 	var (
 		instructionFiles []string
@@ -1553,7 +1557,7 @@ func reconcileTemplateHarnessConfigRefs(
 ) {
 	for i := range plan.Templates {
 		pt := &plan.Templates[i]
-		prefix := pt.Entry.Path + "/"
+		prefix := pt.Entry.EffectivePath() + "/"
 		for _, fe := range pt.Files {
 			rel := strings.TrimPrefix(fe.Path, prefix)
 			if rel != "scion-agent.yaml" && rel != "scion-agent.yml" && rel != "scion-agent.json" {

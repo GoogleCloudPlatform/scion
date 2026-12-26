@@ -1569,3 +1569,140 @@ func TestProjectImport_RemoteURL_DryRunConflictAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestRunProjectBundleValidate_SourceMode_TemplateURIs(t *testing.T) {
+	writeSourceTree := func(t *testing.T, manifest string, files map[string]string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, projectbundle.ManifestFilename), []byte(manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for rel, content := range files {
+			full := filepath.Join(dir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	t.Run("valid mixed path gh and https template uris offline", func(t *testing.T) {
+		dir := writeSourceTree(t, `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: uri-validate-app
+  version: 1.0.0
+application:
+  mountName: uri-validate-app
+templates:
+  - slug: local-dev
+    path: templates/local-dev
+  - slug: ext-reviewer
+    uri: gh://acme/shared/templates/reviewer@v1
+  - slug: ext-auditor
+    uri: https://github.com/acme/shared/tree/main/templates/auditor
+`, map[string]string{
+			"templates/local-dev/scion-agent.yaml": "harness: claude\n",
+		})
+
+		// Human-readable output
+		var textOut bytes.Buffer
+		if err := runProjectBundleValidateWithOptions(dir, projectBundleValidateOptions{
+			Source:  true,
+			JSONOut: false,
+			Out:     &textOut,
+		}); err != nil {
+			t.Fatalf("runProjectBundleValidateWithOptions(text): %v", err)
+		}
+		if !strings.Contains(textOut.String(), "3 templates") {
+			t.Fatalf("expected 3 templates in text output, got:\n%s", textOut.String())
+		}
+
+		// JSON output
+		var jsonOut bytes.Buffer
+		if err := runProjectBundleValidateWithOptions(dir, projectBundleValidateOptions{
+			Source:  true,
+			JSONOut: true,
+			Out:     &jsonOut,
+		}); err != nil {
+			t.Fatalf("runProjectBundleValidateWithOptions(json): %v", err)
+		}
+		var res bundleValidateResult
+		if err := json.Unmarshal(jsonOut.Bytes(), &res); err != nil {
+			t.Fatalf("unmarshal json result: %v\nraw: %s", err, jsonOut.String())
+		}
+		if !res.Valid || res.Source != "source-directory" || res.Manifest == nil {
+			t.Fatalf("unexpected json result: %+v", res)
+		}
+		if res.Manifest.TemplateCount != 3 {
+			t.Errorf("TemplateCount = %d, want 3", res.Manifest.TemplateCount)
+		}
+		if res.Manifest.ControlPlaneFileCount == nil || *res.Manifest.ControlPlaneFileCount != 1 {
+			t.Errorf("ControlPlaneFileCount = %v, want 1", res.Manifest.ControlPlaneFileCount)
+		}
+	})
+
+	t.Run("rejects query token without echoing secret", func(t *testing.T) {
+		dir := writeSourceTree(t, `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: uri-secret-app
+templates:
+  - slug: ext-reviewer
+    uri: gh://acme/shared/templates/reviewer?token=TOP_SECRET_PAT
+`, nil)
+
+		var jsonOut bytes.Buffer
+		err := runProjectBundleValidateWithOptions(dir, projectBundleValidateOptions{
+			Source:  true,
+			JSONOut: true,
+			Out:     &jsonOut,
+		})
+		if err == nil {
+			t.Fatal("expected error for ?token= in template uri")
+		}
+		if strings.Contains(jsonOut.String(), "TOP_SECRET_PAT") || strings.Contains(err.Error(), "TOP_SECRET_PAT") {
+			t.Fatalf("secret leaked in validation output: json=%q err=%q", jsonOut.String(), err.Error())
+		}
+		var res bundleValidateResult
+		if uErr := json.Unmarshal(jsonOut.Bytes(), &res); uErr != nil {
+			t.Fatalf("unmarshal json error: %v", uErr)
+		}
+		if res.Valid || res.ErrorCode != projectbundle.ErrCodeInvalidBundle {
+			t.Fatalf("unexpected json error result: %+v", res)
+		}
+	})
+
+	t.Run("rejects local directory conflict with uri", func(t *testing.T) {
+		dir := writeSourceTree(t, `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: uri-conflict-app
+templates:
+  - slug: ext-reviewer
+    uri: gh://acme/shared/templates/reviewer@v1
+`, map[string]string{
+			"templates/ext-reviewer/scion-agent.yaml": "harness: claude\n",
+		})
+
+		var jsonOut bytes.Buffer
+		err := runProjectBundleValidateWithOptions(dir, projectBundleValidateOptions{
+			Source:  true,
+			JSONOut: true,
+			Out:     &jsonOut,
+		})
+		if err == nil {
+			t.Fatal("expected error for local directory conflict with uri")
+		}
+		var res bundleValidateResult
+		if uErr := json.Unmarshal(jsonOut.Bytes(), &res); uErr != nil {
+			t.Fatalf("unmarshal json error: %v", uErr)
+		}
+		if res.Valid || res.ErrorCode != projectbundle.ErrCodeInvalidBundle || !strings.Contains(res.Error, "local directory templates/ext-reviewer/ also exists") {
+			t.Fatalf("unexpected json error result: %+v", res)
+		}
+	})
+}

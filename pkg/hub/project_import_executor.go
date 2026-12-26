@@ -738,7 +738,7 @@ func (s *Server) importProjectTemplates(
 		newTmpl.StorageBucket = stor.Bucket()
 		newTmpl.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 
-		prefix := pt.Entry.Path + "/"
+		prefix := pt.Entry.EffectivePath() + "/"
 		nextFiles := make([]store.TemplateFile, 0, len(pt.Files))
 		written := make(map[string]bool, len(pt.Files))
 
