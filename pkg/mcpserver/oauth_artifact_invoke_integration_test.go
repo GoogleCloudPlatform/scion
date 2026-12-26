@@ -47,7 +47,7 @@ func TestMCPApps_Integration_OAuthInteractiveScopeEndToEnd(t *testing.T) {
 		redirectURI       = "http://127.0.0.1:41239/callback"
 	)
 
-	hubSrv, mcpSrv, st, ops := newOAuthIntegrationStack(t, publicURL, []config.MCPOAuthStaticClientConfig{
+	hubSrv, unverifiedMCPSrv, st, ops := newOAuthIntegrationStack(t, publicURL, []config.MCPOAuthStaticClientConfig{
 		{
 			ClientID:      clientID,
 			ClientName:    "MCP Apps Interactive OAuth Host",
@@ -260,6 +260,30 @@ func TestMCPApps_Integration_OAuthInteractiveScopeEndToEnd(t *testing.T) {
 		t.Fatalf("FinalizeVersionWithApp: %v", err)
 	}
 
+	// Construct an explicitly verified interactive host MCP server alongside the
+	// default fail-closed (nil VerifyInteractiveHost) server from newOAuthIntegrationStack.
+	verifiedBackend := mcpserver.NewBackend(mcpserver.BackendOptions{
+		Transport: &mcpserver.InProcessTransport{Handler: hubSrv.Handler()},
+		ExperimentChecker: func(_ context.Context, _ mcpserver.Credential, name string) (bool, error) {
+			return hubSrv.ExperimentEnabled(name), nil
+		},
+		DisableTransportAuth: true,
+	})
+	mcpSrv, err := mcpserver.New(mcpserver.Options{
+		Path:      "/mcp",
+		PublicURL: publicURL,
+		Backend:   verifiedBackend,
+		VerifyInteractiveHost: func(_ context.Context, _ *mcp.CallToolRequest) bool {
+			return true
+		},
+	})
+	if err != nil {
+		t.Fatalf("mcpserver.New(verified): %v", err)
+	}
+
+	unverifiedMCPHTTP := httptest.NewServer(unverifiedMCPSrv.Handler())
+	t.Cleanup(unverifiedMCPHTTP.Close)
+
 	mcpHTTP := httptest.NewServer(mcpSrv.Handler())
 	t.Cleanup(mcpHTTP.Close)
 	mcpEndpoint := mcpHTTP.URL + "/mcp"
@@ -395,6 +419,36 @@ func TestMCPApps_Integration_OAuthInteractiveScopeEndToEnd(t *testing.T) {
 	hubSrv.Handler().ServeHTTP(directMsgRec, directMsgReq)
 	if directMsgRec.Code != http.StatusForbidden {
 		t.Fatalf("pair-only direct POST /api/v1/agents/{id}/message: got %d, want 403: %s", directMsgRec.Code, directMsgRec.Body.String())
+	}
+
+	// 3a. Fail-closed host trust: even with a valid mcp:artifact:read mcp:artifact:invoke token,
+	//     an MCP server with nil VerifyInteractiveHost stays preview-only on open_app and denies app_load.
+	unverifiedAdaSess := connectIntegrationMCPClient(t, ctx, unverifiedMCPHTTP.URL+"/mcp", adaPairTok.AccessToken, true)
+	unverifiedOpenRes, err := unverifiedAdaSess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_app",
+		Arguments: map[string]any{"artifact_id": artID},
+	})
+	if err != nil || unverifiedOpenRes.IsError {
+		t.Fatalf("unverified-host open_app failed: err=%v res=%+v", err, unverifiedOpenRes)
+	}
+	if appMeta, ok := unverifiedOpenRes.Meta["scion/app"]; ok {
+		t.Fatalf("unverified-host open_app must withhold scion/app interactiveEligible meta, got %+v", appMeta)
+	}
+	unverifiedLoadRes, err := unverifiedAdaSess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_load",
+		Arguments: map[string]any{"artifact_id": artID, "mount_id": "mount-unverified-host", "seq": 1},
+	})
+	if err != nil {
+		t.Fatalf("unverified-host app_load transport err: %v", err)
+	}
+	if !unverifiedLoadRes.IsError {
+		t.Fatalf("unverified-host app_load succeeded with nil VerifyInteractiveHost, want IsError=true")
+	}
+	if len(unverifiedLoadRes.Content) == 0 {
+		t.Fatalf("unverified-host app_load returned empty error content")
+	}
+	if tc, ok := unverifiedLoadRes.Content[0].(*mcp.TextContent); !ok || !strings.Contains(tc.Text, "host trust is not verified") {
+		t.Fatalf("unverified-host app_load error = %+v, want host trust denial", unverifiedLoadRes.Content[0])
 	}
 
 	adaSess := connectIntegrationMCPClient(t, ctx, mcpEndpoint, adaPairTok.AccessToken, true)
