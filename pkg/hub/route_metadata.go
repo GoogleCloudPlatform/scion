@@ -814,6 +814,12 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "POST /api/v1/trigger-presets/compile", RouteID: "triggerPresets.compile",
 		Classification: RouteAuthenticated,
 	},
+	// Built-in message policy presets catalog, gated behind
+	// hub.message_policies (404 when off). Stateless and tenant-free.
+	"GET /api/v1/message-policy-presets": {
+		Pattern: "GET /api/v1/message-policy-presets", RouteID: "messagePolicyPresets.list",
+		Classification: RouteAuthenticated,
+	},
 	// Conduit sessions (WebSocket), behind hub.conduit. Agent principals
 	// authenticate with an agent token carrying agent:port:forward (the
 	// handler reads the agent row); runtime broker principals authenticate
