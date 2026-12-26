@@ -1071,14 +1071,41 @@ type RFBCaptureSource struct {
 	writeTimeout     time.Duration
 	onLiveness       func()
 	onStalled        func()
+	// consumerFence, when set, must make the old upstream input consumer
+	// unable to dispatch any event still queued on the old connection (for a
+	// Linux session: terminate and replace the RFB server process). Recovery
+	// from a declared stall is only attempted when it succeeds.
+	consumerFence func(ctx context.Context) error
 
-	mu      sync.Mutex
-	conn    net.Conn
-	latest  *Framebuffer
-	seq     uint64
-	closed  bool
+	mu     sync.Mutex
+	conn   net.Conn
+	latest *Framebuffer
+	seq    uint64
+	closed bool
+	// probeDeadline is the response deadline of the outstanding liveness
+	// probe (zero when none). It is measured from when the probe was due, not
+	// from when its write completed.
+	probeDeadline time.Time
+	// fenced is set once the capture is declared stalled or overdue; every
+	// later input event is rejected before any byte is written.
+	fenced  bool
 	writeMu sync.Mutex
 }
+
+// Production capture-liveness budget. A frozen peer is declared stalled
+// interval+timeout (2s) after its last complete update, within 2.5s of the
+// freeze under normal scheduling.
+const (
+	DefaultRFBLivenessInterval = 500 * time.Millisecond
+	DefaultRFBLivenessTimeout  = 1500 * time.Millisecond
+)
+
+// ErrCaptureOverdue is returned for input arriving after the liveness probe
+// response deadline has expired or the capture has been declared stalled. No
+// byte is written upstream and the event is never retried.
+var ErrCaptureOverdue = errors.New("upstream RFB capture liveness overdue; input fenced")
+
+var errCaptureStalled = errors.New("upstream RFB capture stalled")
 
 // NewRFBCaptureSource creates a real TCP RFB 3.8 single-capture client.
 func NewRFBCaptureSource(addr string, sessionGen int64) *RFBCaptureSource {
@@ -1088,8 +1115,8 @@ func NewRFBCaptureSource(addr string, sessionGen int64) *RFBCaptureSource {
 	return &RFBCaptureSource{
 		addr:             addr,
 		sessionGen:       sessionGen,
-		livenessInterval: 2 * time.Second,
-		livenessTimeout:  5 * time.Second,
+		livenessInterval: DefaultRFBLivenessInterval,
+		livenessTimeout:  DefaultRFBLivenessTimeout,
 		writeTimeout:     1 * time.Second,
 	}
 }
@@ -1114,9 +1141,18 @@ func (r *RFBCaptureSource) writeWithDeadline(conn net.Conn, wire []byte) error {
 	}
 
 	r.writeMu.Lock()
+	err := r.writeLocked(conn, wire, timeout)
+	r.writeMu.Unlock()
+	return r.finishWrite(conn, err, onStalled)
+}
+
+func (r *RFBCaptureSource) writeLocked(conn net.Conn, wire []byte, timeout time.Duration) error {
 	_ = conn.SetWriteDeadline(time.Now().Add(timeout))
 	_, err := conn.Write(wire)
-	r.writeMu.Unlock()
+	return err
+}
+
+func (r *RFBCaptureSource) finishWrite(conn net.Conn, err error, onStalled func()) error {
 	if err != nil {
 		_ = conn.Close()
 		if onStalled != nil {
@@ -1141,6 +1177,15 @@ func (r *RFBCaptureSource) SetLivenessTiming(interval, timeout time.Duration) {
 	}
 }
 
+// SetConsumerFence installs the recovery hook that guarantees the old upstream
+// input consumer cannot dispatch events queued before the stall. Without it a
+// declared stall is terminal for this source and control stays unavailable.
+func (r *RFBCaptureSource) SetConsumerFence(fn func(ctx context.Context) error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.consumerFence = fn
+}
+
 // SetLivenessCallbacks wires callbacks for idle RFB liveness and stall events.
 func (r *RFBCaptureSource) SetLivenessCallbacks(onLiveness, onStalled func()) {
 	r.mu.Lock()
@@ -1160,15 +1205,43 @@ func parseRFBDialTarget(addr string) (network, target string) {
 }
 
 // Start connects to the upstream RFB server and streams framebuffer updates
-// until ctx is cancelled or the server disconnects.
+// until ctx is cancelled or the server disconnects. After a declared stall it
+// reconnects under a new session generation only when the consumer fence
+// succeeds; otherwise it returns and capture stays unavailable.
 func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)) error {
+	for {
+		err := r.runConnection(ctx, onFrame)
+		if !errors.Is(err, errCaptureStalled) {
+			return err
+		}
+		r.mu.Lock()
+		fence := r.consumerFence
+		closed := r.closed
+		r.mu.Unlock()
+		if fence == nil || closed || ctx.Err() != nil {
+			return err
+		}
+		if fErr := fence(ctx); fErr != nil {
+			return fmt.Errorf("fence stalled upstream consumer: %w", fErr)
+		}
+		r.mu.Lock()
+		r.sessionGen++
+		r.latest = nil
+		r.mu.Unlock()
+	}
+}
+
+func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Framebuffer)) error {
+	r.mu.Lock()
+	sessionGen := r.sessionGen
+	r.mu.Unlock()
 	network, target := parseRFBDialTarget(r.addr)
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	conn, err := dialer.DialContext(ctx, network, target)
 	if err != nil {
 		// Report output power-off / disconnected capture so the gate fails closed.
 		if onFrame != nil {
-			onFrame(&Framebuffer{OutputPowerOff: true, SessionGeneration: r.sessionGen})
+			onFrame(&Framebuffer{OutputPowerOff: true, SessionGeneration: sessionGen})
 		}
 		return err
 	}
@@ -1179,12 +1252,14 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 		return nil
 	}
 	r.conn = conn
+	r.fenced = false
+	r.probeDeadline = time.Time{}
 	r.mu.Unlock()
 
 	defer func() {
 		_ = conn.Close()
 		if onFrame != nil {
-			onFrame(&Framebuffer{OutputPowerOff: true, SessionGeneration: r.sessionGen})
+			onFrame(&Framebuffer{OutputPowerOff: true, SessionGeneration: sessionGen})
 		}
 	}()
 
@@ -1272,33 +1347,47 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 	}
 
 	probePending := false
+	lastUpdate := time.Now()
 	for {
 		r.mu.Lock()
 		interval := r.livenessInterval
 		timeout := r.livenessTimeout
 		onLiveness := r.onLiveness
 		onStalled := r.onStalled
+		probeDeadline := r.probeDeadline
 		r.mu.Unlock()
 
-		waitDur := interval
+		// Idle: the next probe is due one interval after the last complete
+		// update. Probing: the response deadline is fixed when the probe came
+		// due, so a slow write cannot extend it.
+		deadline := lastUpdate.Add(interval)
 		if probePending {
-			waitDur = timeout
+			deadline = probeDeadline
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(waitDur))
+		_ = conn.SetReadDeadline(deadline)
 		msgType, err := br.ReadByte()
 		if err != nil {
 			var netErr net.Error
 			if errors.As(err, &netErr) && netErr.Timeout() {
 				if probePending {
-					// Upstream RFB server stopped answering liveness probes:
-					// mark stalled so input is blocked even with a cached image.
+					// No complete update answered the probe in time. Fence
+					// input first (serialized against dispatch), then publish
+					// the stall; the connection is not trusted any further.
+					r.writeMu.Lock()
+					r.mu.Lock()
+					r.fenced = true
+					r.mu.Unlock()
+					r.writeMu.Unlock()
 					if onStalled != nil {
 						onStalled()
 					}
-					continue
+					return errCaptureStalled
 				}
 				// Idle desktop: send a 1x1 non-incremental update request as a
 				// standards-compliant RFC 6143 liveness probe.
+				r.mu.Lock()
+				r.probeDeadline = deadline.Add(timeout)
+				r.mu.Unlock()
 				probe := EncodeRFBFramebufferUpdateRequest(false, 0, 0, 1, 1)
 				if wErr := r.writeWithDeadline(conn, probe); wErr != nil {
 					return wErr
@@ -1308,11 +1397,9 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 			}
 			return err
 		}
-		probePending = false
+		// Reading the rest of a message must itself finish within the
+		// liveness timeout; a partial message never renews liveness.
 		_ = conn.SetReadDeadline(time.Now().Add(timeout))
-		if onLiveness != nil {
-			onLiveness()
-		}
 		switch msgType {
 		case RFBMsgBell:
 			// Bell has zero payload bytes.
@@ -1384,6 +1471,16 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 				}
 			}
 		}
+		// A complete FramebufferUpdate is the only message that answers the
+		// probe; bells, cut text and partial messages do not.
+		probePending = false
+		lastUpdate = time.Now()
+		r.mu.Lock()
+		r.probeDeadline = time.Time{}
+		r.mu.Unlock()
+		if onLiveness != nil {
+			onLiveness()
+		}
 		snap := make([]byte, len(pixels))
 		copy(snap, pixels)
 		r.mu.Lock()
@@ -1391,7 +1488,7 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 		fb := &Framebuffer{
 			Width:             width,
 			Height:            height,
-			SessionGeneration: r.sessionGen,
+			SessionGeneration: sessionGen,
 			Sequence:          r.seq,
 			CapturedAt:        time.Now().UTC(),
 			CaptureHealthy:    true,
@@ -1422,9 +1519,14 @@ func (r *RFBCaptureSource) LatestFrame() *Framebuffer {
 func (r *RFBCaptureSource) InjectInput(ev InputEvent) error {
 	r.mu.Lock()
 	conn := r.conn
+	timeout := r.writeTimeout
+	onStalled := r.onStalled
 	r.mu.Unlock()
 	if conn == nil {
 		return errors.New("upstream RFB not connected")
+	}
+	if timeout <= 0 {
+		timeout = time.Second
 	}
 	var wire []byte
 	switch ev.Kind {
@@ -1437,7 +1539,23 @@ func (r *RFBCaptureSource) InjectInput(ev InputEvent) error {
 	default:
 		return fmt.Errorf("unknown input event kind %q", ev.Kind)
 	}
-	return r.writeWithDeadline(conn, wire)
+	// Admission and dispatch are serialized with the liveness watchdog: the
+	// overdue check reads the clock itself, so a delayed timer callback cannot
+	// let an event through after the probe deadline.
+	r.writeMu.Lock()
+	r.mu.Lock()
+	overdue := r.fenced || (!r.probeDeadline.IsZero() && !time.Now().Before(r.probeDeadline))
+	if overdue {
+		r.fenced = true
+	}
+	r.mu.Unlock()
+	if overdue {
+		r.writeMu.Unlock()
+		return ErrCaptureOverdue
+	}
+	err := r.writeLocked(conn, wire, timeout)
+	r.writeMu.Unlock()
+	return r.finishWrite(conn, err, onStalled)
 }
 
 // Close closes the upstream TCP connection.

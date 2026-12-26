@@ -624,3 +624,37 @@ func TestBrokerDesktopManager_ShutdownCleansUpAllAllocations(t *testing.T) {
 	_, err = mgr.ReserveAndCreate(context.Background(), "d-3", "Desktop 3", 1, 1)
 	assert.ErrorIs(t, err, ErrBrokerDesktopManagerClosed)
 }
+
+func TestLinuxWaylandSession_FenceReplacesFrozenWayVNCKeepsSwayAndEditor(t *testing.T) {
+	cfg, swayPIDFile, wayvncPIDFile, editorPIDFile, _ := helperSessionConfig(t, "sway", "wayvnc", "editor")
+	src, err := NewLinuxWaylandSourceFactory(cfg)(context.Background(), "desktop-1", "alloc-fence")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = src.Close() })
+	session, ok := src.(*linuxWaylandCaptureSource)
+	require.True(t, ok)
+
+	swayPID := readPIDFile(t, swayPIDFile)
+	editorPID := readPIDFile(t, editorPIDFile)
+	oldWayVNC := readPIDFile(t, wayvncPIDFile)
+
+	// A stopped consumer cannot be asked to exit; SIGKILL still reaps it.
+	require.NoError(t, syscall.Kill(oldWayVNC, syscall.SIGSTOP))
+	require.NoError(t, session.fenceWayVNC(context.Background()))
+
+	assertProcessGone(t, oldWayVNC, "frozen wayvnc")
+	require.NoError(t, syscall.Kill(swayPID, 0), "sway must survive the consumer replacement")
+	require.NoError(t, syscall.Kill(editorPID, 0), "editor must survive the consumer replacement")
+	require.Eventually(t, func() bool { return readPIDFileOnce(wayvncPIDFile) != oldWayVNC }, 3*time.Second, 20*time.Millisecond)
+	c, err := net.DialTimeout("unix", session.wayvncSock, time.Second)
+	require.NoError(t, err, "replacement wayvnc must listen on the same private socket")
+	_ = c.Close()
+}
+
+func readPIDFileOnce(path string) int {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	v, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+	return v
+}

@@ -194,9 +194,14 @@ type InputGate struct {
 	lastFrameCapturedAt time.Time
 	lastLivenessAt      time.Time
 	captureStaleTimeout time.Duration
-	frameWidth          uint16
-	frameHeight         uint16
-	frameSeq            uint64
+	// awaitRecovery is set when a stall is declared. Healthy frames from the
+	// generation that stalled (or an older one) are discarded until a frame
+	// from a newer session generation arrives.
+	awaitRecovery  bool
+	stalledSessGen int64
+	frameWidth     uint16
+	frameHeight    uint16
+	frameSeq       uint64
 
 	// Currently held keysyms (modifiers and ordinary keys) and pointer buttons
 	// on the upstream desktop, synthesized as releases on pause/handoff.
@@ -242,7 +247,7 @@ func NewInputGate(sessionGen, controlGen int64, sink InputSink) *InputGate {
 		captureHealthy:      false,
 		captureStalled:      false,
 		grayScreenDetected:  true,
-		captureStaleTimeout: 10 * time.Second,
+		captureStaleTimeout: 5 * time.Second,
 		heldKeysyms:         make(map[uint32]bool),
 		viewers:             make(map[string]*ViewerSession),
 		sink:                sink,
@@ -332,8 +337,22 @@ func (g *InputGate) invalidateAllViewersLocked() {
 func (g *InputGate) MarkCaptureStalled() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.markCaptureStalledLocked()
+}
+
+// markCaptureStalledLocked fences the capture: readiness, observations and
+// target confirmations are invalidated, queued input is dropped, and the
+// locally tracked held keys and buttons are forgotten without writing
+// anything upstream (the old consumer is fenced by the capture source, and a
+// fresh consumer starts with nothing held).
+func (g *InputGate) markCaptureStalledLocked() {
 	g.captureStalled = true
 	g.frameReady = false
+	g.awaitRecovery = true
+	g.stalledSessGen = g.sessionGen
+	g.queued = nil
+	g.heldKeysyms = make(map[uint32]bool)
+	g.heldPointerMask = 0
 	g.invalidateAllViewersLocked()
 }
 
@@ -343,14 +362,12 @@ func (g *InputGate) MarkCaptureStalled() {
 func (g *InputGate) RecordCaptureLiveness() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.captureHealthy {
+	if !g.captureHealthy || g.captureStalled || g.awaitRecovery {
 		return
 	}
+	// Liveness only refreshes the backstop clock. Readiness is restored
+	// exclusively by a complete healthy frame (UpdateFrame).
 	g.lastLivenessAt = g.now().UTC()
-	g.captureStalled = false
-	if g.frameWidth > 0 && g.frameHeight > 0 {
-		g.frameReady = true
-	}
 }
 
 // UpdateViewerRoles updates the cached role for all live viewer sessions
@@ -468,6 +485,14 @@ func (g *InputGate) UpdateFrame(fb *Framebuffer) {
 		g.lastFrameCapturedAt = capturedAt
 		g.invalidateAllViewersLocked()
 		return
+	}
+
+	if g.awaitRecovery {
+		if fb.SessionGeneration <= g.stalledSessGen {
+			// Late frame from the stalled generation: never restores readiness.
+			return
+		}
+		g.awaitRecovery = false
 	}
 
 	geomChanged := fb.Width != g.frameWidth || fb.Height != g.frameHeight
@@ -994,6 +1019,14 @@ func (g *InputGate) SubmitInput(viewerID string, ev InputEvent) (bool, Rejection
 		return record(v.PrincipalID, false, RejectTargetUnconfirmed)
 	}
 
+	ev.ControlGeneration = g.controlGen
+	if g.sink != nil {
+		if err := g.sink.InjectInput(ev); err != nil {
+			g.markCaptureStalledLocked()
+			return record(v.PrincipalID, false, RejectCaptureStalled)
+		}
+	}
+	// Held state is recorded only for events that were actually dispatched.
 	if ev.Kind == InputKindKey {
 		if ev.KeyDown {
 			g.heldKeysyms[ev.Keysym] = true
@@ -1005,16 +1038,6 @@ func (g *InputGate) SubmitInput(viewerID string, ev InputEvent) (bool, Rejection
 		g.heldPointerMask = ev.ButtonMask
 		g.lastPointerX = ev.X
 		g.lastPointerY = ev.Y
-	}
-
-	ev.ControlGeneration = g.controlGen
-	if g.sink != nil {
-		if err := g.sink.InjectInput(ev); err != nil {
-			g.captureStalled = true
-			g.frameReady = false
-			g.invalidateAllViewersLocked()
-			return record(v.PrincipalID, false, RejectCaptureStalled)
-		}
 	}
 	return record(v.PrincipalID, true, "")
 }

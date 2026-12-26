@@ -84,6 +84,47 @@ type linuxWaylandCaptureSource struct {
 	mu        sync.Mutex
 	children  []managedChild
 	closeOnce sync.Once
+
+	// wayvnc is the current RFB server (the only consumer of RFB input).
+	// fenceWayVNC replaces it; sway, the editor and the allocation persist.
+	wayvncCmd    *exec.Cmd
+	wayvncDone   <-chan error
+	launchWayVNC func(ctx context.Context) (*exec.Cmd, <-chan error, error)
+	wayvncSock   string
+}
+
+// fenceWayVNC kills the current wayvnc process, whose kernel receive buffer
+// (including any input queued while it was frozen) dies with it, and starts a
+// replacement on the same private socket. The sway session, applications and
+// drafts are untouched. Virtual keyboard and pointer devices owned by the old
+// process are destroyed with it, which releases anything it held down.
+func (s *linuxWaylandCaptureSource) fenceWayVNC(ctx context.Context) error {
+	s.mu.Lock()
+	cmd, done, launch, sock := s.wayvncCmd, s.wayvncDone, s.launchWayVNC, s.wayvncSock
+	s.mu.Unlock()
+	if cmd == nil || cmd.Process == nil || launch == nil {
+		return errors.New("wayvnc consumer is not replaceable")
+	}
+	// SIGKILL is delivered to a stopped process as well.
+	_ = cmd.Process.Kill()
+	timer := time.NewTimer(sessionKillWaitCap)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		return errors.New("timed out waiting for stalled wayvnc to exit")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	_ = os.Remove(sock)
+	newCmd, newDone, err := launch(ctx)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.wayvncCmd, s.wayvncDone = newCmd, newDone
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *linuxWaylandCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)) error {
@@ -254,25 +295,36 @@ func startLinuxWaylandSession(ctx context.Context, cfg LinuxWaylandSessionConfig
 	wayvncArgs := make([]string, 0, len(cfg.WayVNCArgs)+2)
 	wayvncArgs = append(wayvncArgs, cfg.WayVNCArgs...)
 	wayvncArgs = append(wayvncArgs, "--unix-socket", wayvncSockPath)
-	wayvncCmd := exec.Command(cfg.WayVNCBin, wayvncArgs...)
-	wayvncCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: session.pgid}
-	wayvncStderr := &limitedBuffer{limit: sessionMaxStderrBytes}
-	wayvncCmd.Stderr = wayvncStderr
-	wayvncCmd.Env = buildSessionEnv(os.Environ(), map[string]string{
-		"XDG_RUNTIME_DIR":     runtimeDir,
-		"WAYLAND_DISPLAY":     waylandDisplay,
-		"SCION_DESKTOP_ID":    desktopID,
-		"SCION_ALLOCATION_ID": allocationID,
-	}, cfg.ExtraEnv)
-
-	if err := wayvncCmd.Start(); err != nil {
-		return nil, fmt.Errorf("start wayvnc (%s): %w", cfg.WayVNCBin, err)
+	launchWayVNC := func(waitCtx context.Context) (*exec.Cmd, <-chan error, error) {
+		wayvncCmd := exec.Command(cfg.WayVNCBin, wayvncArgs...)
+		wayvncCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: session.pgid}
+		wayvncStderr := &limitedBuffer{limit: sessionMaxStderrBytes}
+		wayvncCmd.Stderr = wayvncStderr
+		wayvncCmd.Env = buildSessionEnv(os.Environ(), map[string]string{
+			"XDG_RUNTIME_DIR":     runtimeDir,
+			"WAYLAND_DISPLAY":     waylandDisplay,
+			"SCION_DESKTOP_ID":    desktopID,
+			"SCION_ALLOCATION_ID": allocationID,
+		}, cfg.ExtraEnv)
+		if err := wayvncCmd.Start(); err != nil {
+			return nil, nil, fmt.Errorf("start wayvnc (%s): %w", cfg.WayVNCBin, err)
+		}
+		wayvncDone := session.addChild("wayvnc", wayvncCmd)
+		waitCtx, cancel := context.WithTimeout(waitCtx, cfg.StartupTimeout)
+		defer cancel()
+		if err := waitForWayVNCUnixSocket(waitCtx, runtimeDir, wayvncSockPath, swayDone, swayStderr, wayvncDone, wayvncStderr); err != nil {
+			return nil, nil, err
+		}
+		return wayvncCmd, wayvncDone, nil
 	}
-	wayvncDone := session.addChild("wayvnc", wayvncCmd)
-
-	if err := waitForWayVNCUnixSocket(startCtx, runtimeDir, wayvncSockPath, swayDone, swayStderr, wayvncDone, wayvncStderr); err != nil {
+	firstCmd, firstDone, err := launchWayVNC(startCtx)
+	if err != nil {
 		return nil, err
 	}
+	session.mu.Lock()
+	session.wayvncCmd, session.wayvncDone = firstCmd, firstDone
+	session.launchWayVNC, session.wayvncSock = launchWayVNC, wayvncSockPath
+	session.mu.Unlock()
 
 	// 5. Optionally launch configured GUI editor inside WAYLAND_DISPLAY.
 	if cfg.EditorBin != "" {
@@ -297,6 +349,7 @@ func startLinuxWaylandSession(ctx context.Context, cfg LinuxWaylandSessionConfig
 
 	// 6. Create the single RFBCaptureSource bound to the private Unix socket.
 	session.rfb = NewRFBCaptureSource("unix://"+wayvncSockPath, 1)
+	session.rfb.SetConsumerFence(session.fenceWayVNC)
 	cleanupNeeded = false
 	return session, nil
 }
