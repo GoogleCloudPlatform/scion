@@ -531,3 +531,37 @@ func TestSystemOne_ProjectInstancesAllowlist(t *testing.T) {
 	_, err = c.SystemOne().RemoveProjectInstance(ctx, "", "inst-a")
 	require.Error(t, err)
 }
+
+func TestSystemOne_GetProjectAvailableInstances(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/api/v1/projects/proj-1/system-one/available-instances", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ProjectSystemOneAvailableInstancesResponse{
+			ProjectID: "proj-1",
+			Instances: []ProjectSystemOneAvailableInstanceSummary{
+				{
+					Name:                     "gemini-prod",
+					Adapter:                  "gemini-decisions",
+					Enabled:                  true,
+					QuestionTypes:            []string{"binary", "choice"},
+					DistributionCompleteness: map[string]string{"binary": "complete"},
+				},
+			},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	resp, err := c.SystemOne().GetProjectAvailableInstances(context.Background(), "proj-1")
+	require.NoError(t, err)
+	assert.Equal(t, "proj-1", resp.ProjectID)
+	require.Len(t, resp.Instances, 1)
+	assert.Equal(t, "gemini-prod", resp.Instances[0].Name)
+	assert.Equal(t, "complete", resp.Instances[0].DistributionCompleteness["binary"])
+
+	_, err = c.SystemOne().GetProjectAvailableInstances(context.Background(), "")
+	require.Error(t, err)
+}

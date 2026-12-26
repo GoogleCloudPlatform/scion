@@ -494,3 +494,24 @@ func TestMessagePolicies_InputValidation(t *testing.T) {
 	_, err = svc.ListPolicyDecisions(ctx, "", nil)
 	require.Error(t, err)
 }
+
+func TestMessagePolicies_ListPresets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/api/v1/message-policy-presets", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ListMessagePolicyPresetsResponse{
+			Presets: messagepolicy.Presets(),
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	// Works even without a project ID (Hub-level catalog).
+	resp, err := c.ProjectMessagePolicies("").ListPresets(context.Background())
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.Presets)
+	assert.Equal(t, messagepolicy.PresetIDUseDecisionsForChoices, resp.Presets[0].ID)
+}

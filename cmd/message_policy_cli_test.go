@@ -74,7 +74,7 @@ func runMessagePolicyCLI(t *testing.T, args ...string) (string, error) {
 }
 
 func TestMessagePolicyCLI_WindowsGateAllowsSubtree(t *testing.T) {
-	for _, sub := range []string{"create", "list", "get", "update", "delete", "test", "decisions"} {
+	for _, sub := range []string{"create", "list", "get", "update", "delete", "test", "decisions", "presets"} {
 		path := "message-policy." + sub
 		require.True(t, windowsAllowed[path], "%s must be in windowsAllowed", path)
 
@@ -97,7 +97,7 @@ func TestMessagePolicyCLI_HelpCoverageAndDefaults(t *testing.T) {
 	assert.NotContains(t, strings.ToLower(out), "dry-run", "help must not call policy test a dry-run")
 	assert.NotContains(t, strings.ToLower(out), "dry run", "help must not call policy test a dry run")
 
-	for _, sub := range []string{"create", "list", "get", "update", "delete", "test", "decisions"} {
+	for _, sub := range []string{"create", "list", "get", "update", "delete", "test", "decisions", "presets"} {
 		subHelp, subErr := runMessagePolicyCLI(t, sub, "--help")
 		require.NoError(t, subErr)
 		assert.NotContains(t, subHelp, "M1", "subcommand %s --help must not contain internal milestone labels", sub)

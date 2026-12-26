@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	systemoneprovider "github.com/GoogleCloudPlatform/scion/pkg/systemone/provider"
 	systemoneruntime "github.com/GoogleCloudPlatform/scion/pkg/systemone/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/spec"
 )
@@ -63,6 +64,11 @@ type SystemOneService interface {
 
 	// GetProjectInstances returns the project's System One hub instance allowlist.
 	GetProjectInstances(ctx context.Context, projectID string) (*ProjectSystemOneInstancesResponse, error)
+
+	// GetProjectAvailableInstances returns credential-free capability summaries
+	// for Hub System One provider instances discoverable for a project
+	// (GET /api/v1/projects/{projectId}/system-one/available-instances).
+	GetProjectAvailableInstances(ctx context.Context, projectID string) (*ProjectSystemOneAvailableInstancesResponse, error)
 
 	// SetProjectInstances replaces the project's System One hub instance allowlist.
 	SetProjectInstances(ctx context.Context, projectID string, instances []string) (*ProjectSystemOneInstancesResponse, error)
@@ -370,6 +376,29 @@ type ProjectSystemOneInstancesResponse struct {
 	Instances []string `json:"instances"`
 }
 
+// ProjectSystemOneAvailableInstanceSummary is the credential-free capability
+// projection returned by
+// GET /api/v1/projects/{id}/system-one/available-instances.
+type ProjectSystemOneAvailableInstanceSummary struct {
+	Name                       string                         `json:"name"`
+	Adapter                    string                         `json:"adapter"`
+	Model                      string                         `json:"model,omitempty"`
+	Enabled                    bool                           `json:"enabled"`
+	EvaluationEligible         bool                           `json:"evaluationEligible"`
+	EvaluationIneligibleReason string                         `json:"evaluationIneligibleReason,omitempty"`
+	QuestionTypes              []string                       `json:"questionTypes"`
+	DistributionCompleteness   map[string]string              `json:"distributionCompleteness"`
+	NativeMetrics              []systemoneprovider.MetricDecl `json:"nativeMetrics"`
+	Abstains                   bool                           `json:"abstains"`
+}
+
+// ProjectSystemOneAvailableInstancesResponse is the response body for
+// GET /api/v1/projects/{id}/system-one/available-instances.
+type ProjectSystemOneAvailableInstancesResponse struct {
+	ProjectID string                                     `json:"projectId"`
+	Instances []ProjectSystemOneAvailableInstanceSummary `json:"instances"`
+}
+
 // SetProjectSystemOneInstancesRequest is the request body for
 // PUT /api/v1/projects/{id}/system-one/instances.
 type SetProjectSystemOneInstancesRequest struct {
@@ -476,6 +505,10 @@ func projectSystemOneInstancesPath(projectID string) string {
 	return "/api/v1/projects/" + url.PathEscape(projectID) + "/system-one/instances"
 }
 
+func projectSystemOneAvailableInstancesPath(projectID string) string {
+	return "/api/v1/projects/" + url.PathEscape(projectID) + "/system-one/available-instances"
+}
+
 func (s *systemOneService) GetProjectInstances(ctx context.Context, projectID string) (*ProjectSystemOneInstancesResponse, error) {
 	if projectID == "" {
 		return nil, errors.New("project ID is required")
@@ -485,6 +518,17 @@ func (s *systemOneService) GetProjectInstances(ctx context.Context, projectID st
 		return nil, err
 	}
 	return apiclient.DecodeRequired[ProjectSystemOneInstancesResponse](resp)
+}
+
+func (s *systemOneService) GetProjectAvailableInstances(ctx context.Context, projectID string) (*ProjectSystemOneAvailableInstancesResponse, error) {
+	if projectID == "" {
+		return nil, errors.New("project ID is required")
+	}
+	resp, err := s.c.get(ctx, projectSystemOneAvailableInstancesPath(projectID), nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectSystemOneAvailableInstancesResponse](resp)
 }
 
 func (s *systemOneService) SetProjectInstances(ctx context.Context, projectID string, instances []string) (*ProjectSystemOneInstancesResponse, error) {

@@ -402,10 +402,11 @@ var agentAllowed = map[string]bool{
 	// policies with list and get and dry-run evaluate with test (stores
 	// nothing). Authoring, deletion, and decision log queries (create, update,
 	// delete, decisions) are deliberately absent and remain human-mode only.
-	"message-policy":      true,
-	"message-policy.list": true,
-	"message-policy.get":  true,
-	"message-policy.test": true,
+	"message-policy":         true,
+	"message-policy.list":    true,
+	"message-policy.get":     true,
+	"message-policy.test":    true,
+	"message-policy.presets": true,
 
 	// Standalone System One evaluation (ptone/scion#10138, ptone/scion#10139, D7(a)):
 	// Hub enforces hub.system_one_evaluate, project opt-in, and project isolation.
