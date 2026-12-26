@@ -688,9 +688,9 @@ func runVoiceContinuityScenarios(t *testing.T, c *haCluster) {
 			})
 		}
 
-		// Under default pre-send grounding enforcement, sends commit their
-		// continuity intent inside Session.guardedSend (draft_confirmed or
-		// ui_gesture). Exercise the live ui_gesture compose path.
+		// Manual composer sends are obsolete: sending is spoken only. The
+		// legacy compose frame must be refused and must never reach the
+		// (unavailable) continuity store or persist a message.
 		ws.SendControl(voiceproto.DraftActionMessage{
 			V:        voiceproto.ProtocolVersion,
 			Type:     voiceproto.TypeDraftAction,
@@ -702,14 +702,10 @@ func runVoiceContinuityScenarios(t *testing.T, c *haCluster) {
 		})
 
 		errMsg := ReadUntilType[voiceproto.SessionErrorMessage](t, ws, voiceproto.TypeSessionError, 10*time.Second)
-		assert.Equal(t, voiceproto.ErrCodeStorageUnavailable, errMsg.Code)
-		assert.Equal(t, voiceproto.ErrorStageCommit, errMsg.Stage)
-		assert.True(t, errMsg.Recoverable)
-		assert.Contains(t, errMsg.Message, "temporarily unavailable")
-		assert.NotEmpty(t, errMsg.RequestID)
+		assert.Equal(t, voiceproto.ErrCodeInvalidMessage, errMsg.Code)
+		assert.Contains(t, errMsg.Message, "sending is spoken only")
 
 		// Verify zero messages were persisted.
-		assert.Equal(t, 0, c.countMessagesByRequestKey(delegate.DelegateRequestKey(c.userA.ID, errMsg.RequestID)))
 		var totalMsgsAfter int
 		require.NoError(t, c.sqlDB.QueryRow("SELECT COUNT(*) FROM messages").Scan(&totalMsgsAfter))
 		assert.Equal(t, totalMsgsBefore, totalMsgsAfter, "storage outage must never persist a delegate message")
