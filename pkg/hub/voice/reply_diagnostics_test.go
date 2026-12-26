@@ -673,7 +673,7 @@ func TestReplyDiagnostics_StalledSynthesisBarrierProof(t *testing.T) {
 	barrier := make(chan struct{})
 	prov.enqueueScript(synthScript{
 		hold:       barrier,
-		transcript: "Here's what build bot said. Done.",
+		transcript: "New message from build bot. Done.",
 	})
 
 	var sessMu sync.Mutex
@@ -848,7 +848,7 @@ func TestReplyDiagnostics_PairedSpeechFailedProof_GeminiAndOpenAI(t *testing.T) 
 	const (
 		oneWordSummary     = "Done."
 		twoSentenceSummary = "The build finished cleanly. All unit tests passed."
-		expectedIntro      = "Here's what build bot said. "
+		expectedIntro      = "New message from build bot. "
 	)
 
 	providers := []struct {
@@ -904,7 +904,7 @@ func TestReplyDiagnostics_PairedSpeechFailedProof_GeminiAndOpenAI(t *testing.T) 
 		{
 			name: "split_transcript_partial",
 			behaviorFor: func(_ string) loopbackSynthBehavior {
-				return loopbackSynthBehavior{transcriptChunks: []string{"Here's what ", "build bot"}}
+				return loopbackSynthBehavior{transcriptChunks: []string{"New message from ", "build bot"}}
 			},
 			wantSpeechFailed: SpeechFailedTranscriptPartial,
 		},

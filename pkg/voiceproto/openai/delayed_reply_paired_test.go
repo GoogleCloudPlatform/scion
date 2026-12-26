@@ -17,6 +17,7 @@ package openai
 import (
 	"context"
 	"encoding/base64"
+	"strings"
 	"sync"
 	"testing"
 
@@ -28,7 +29,10 @@ import (
 // (renderer unconfigured, approved text = sender intro + compact body) is
 // delivered automatically and then retried manually through Play.
 func TestLoopback_DelayedReplyUnlinkedReadbackAutoAndManualPlay(t *testing.T) {
-	const approved = "Here's what scout said. Red"
+	const (
+		autoApproved = "New message from scout. Red"
+		approved     = "Here's what scout said. Red"
+	)
 
 	type script struct {
 		name string
@@ -37,22 +41,26 @@ func TestLoopback_DelayedReplyUnlinkedReadbackAutoAndManualPlay(t *testing.T) {
 	delta := func(conn *websocket.Conn, d string) {
 		_ = conn.WriteJSON(map[string]any{"type": "response.output_audio_transcript.delta", "response_id": "resp_p", "delta": d})
 	}
+	// The first (automatic) attempt speaks the proactive intro; a manual retry
+	// speaks the neutral intro.
 	faithful := []script{
 		{"final", func(c *websocket.Conn, text string) {
 			_ = c.WriteJSON(map[string]any{"type": "response.output_audio_transcript.done", "response_id": "resp_p", "transcript": text + "."})
 		}},
 		{"split", func(c *websocket.Conn, text string) {
-			delta(c, "Here's what scout")
-			delta(c, " said. Red.")
+			head, tail, _ := strings.Cut(text, "scout")
+			delta(c, head+"scout")
+			delta(c, tail+".")
 		}},
 		{"final_wins_over_split", func(c *websocket.Conn, text string) {
-			delta(c, "Here's what")
-			delta(c, "scout said.Red.")
-			_ = c.WriteJSON(map[string]any{"type": "response.output_audio_transcript.done", "response_id": "resp_p", "transcript": "Here's what scout said. Red."})
+			head, tail, _ := strings.Cut(text, "scout")
+			delta(c, head)
+			delta(c, "scout"+tail+".")
+			_ = c.WriteJSON(map[string]any{"type": "response.output_audio_transcript.done", "response_id": "resp_p", "transcript": text + "."})
 		}},
 	}
-	changed := script{"changed_color", func(c *websocket.Conn, _ string) {
-		delta(c, "Here's what scout said. Blue.")
+	changed := script{"changed_color", func(c *websocket.Conn, text string) {
+		delta(c, strings.TrimSuffix(text, "Red")+"Blue.")
 	}}
 
 	run := func(t *testing.T, auto, manual script, wantManualPlays bool) {
@@ -128,8 +136,12 @@ func TestLoopback_DelayedReplyUnlinkedReadbackAutoAndManualPlay(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		for i, r := range requests {
-			if r != approved {
-				t.Fatalf("request %d text = %q, want approved %q", i, r, approved)
+			want := approved
+			if i == 0 {
+				want = autoApproved
+			}
+			if r != want {
+				t.Fatalf("request %d text = %q, want approved %q", i, r, want)
 			}
 		}
 	}

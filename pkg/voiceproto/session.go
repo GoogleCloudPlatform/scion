@@ -117,6 +117,11 @@ type ReplyRecord struct {
 	SummaryAttempted bool
 	SummaryOmitted   bool
 	ActiveRendition  RenditionKind
+
+	// FreshProactive marks a live-arrival delivery whose first automatic read
+	// may use the proactive intro copy. It is consumed by the first play attempt.
+	FreshProactive bool
+	introStyle     introStyle
 }
 
 // DefaultMaxUtteranceBytes is the default in-memory PCM16 buffer cap per
@@ -521,6 +526,7 @@ type Session struct {
 	proactiveAllowed     bool
 	proactiveNegotiated  bool
 	activeProactiveSynth bool
+	lastProactive        *lastProactiveRead
 	visible              bool
 	audioReady           bool
 	userHesitating       bool
@@ -2227,6 +2233,12 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 		return nil
 	}
 
+	// Past the hold cases the delivery is live and fresh; the first automatic
+	// read may announce it as new.
+	if !reply.PriorAttempt && !reply.Recapped && !rec.IsBacklog {
+		rec.FreshProactive = true
+	}
+
 	// Case 2: User is talking or active capture is open -> emit card, preserve
 	// turn, wait until safe (zero audio).
 	if s.talking || s.activeInput != nil {
@@ -3243,6 +3255,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 	}
 	// Spoken rendition and caption only; rec.Summary (the written card) is untouched.
 	renderStart := time.Now()
+	s.decideProactiveIntroLocked(rec, manualPlay)
 	summaryText, rendition, rerr := s.resolveReplySpeechLocked(ctx, rec, requestedRendition, manualPlay)
 	if rerr != nil {
 		if errors.Is(rerr, errPlaybackSuperseded) {
