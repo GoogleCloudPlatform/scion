@@ -173,6 +173,9 @@ func TestMCPApps_OwnerAvailabilityAndRecentChecksProjection(t *testing.T) {
 		PublicURL:  "https://scion.example.com/mcp",
 		WebBaseURL: "https://scion.example.com",
 		Logger:     logger,
+		VerifyInteractiveHost: func(_ context.Context, _ *mcp.CallToolRequest) bool {
+			return true
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -417,6 +420,9 @@ func TestMCPApps_ClampUnknownEnums(t *testing.T) {
 		Backend:    backend,
 		PublicURL:  "https://scion.example.com/mcp",
 		WebBaseURL: "https://scion.example.com",
+		VerifyInteractiveHost: func(_ context.Context, _ *mcp.CallToolRequest) bool {
+			return true
+		},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

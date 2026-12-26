@@ -15,6 +15,7 @@
 package artifacts
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -33,11 +34,35 @@ const (
 	AppBindingTTL = 5 * time.Minute
 	// AppBindingVersion is the wire format version of an app binding token.
 	AppBindingVersion = 1
-	// AppSurfaceWeb is the only surface supported in Phase 1.
+	// AppSurfaceWeb identifies interactive app bindings issued for Scion Web.
 	AppSurfaceWeb = "web"
+	// AppSurfaceMCP identifies interactive app bindings issued for the MCP Apps adapter.
+	AppSurfaceMCP = "mcp"
 
 	appBindingDomain = "artifact-app-binding-v1"
 )
+
+type expectedAppSurfaceKey struct{}
+
+// WithExpectedAppSurface attaches the server-derived expected app surface
+// (AppSurfaceWeb or AppSurfaceMCP) to ctx. Only trusted in-process server
+// adapters (such as the embedded MCP InProcessTransport) may call this;
+// the Hub never derives expected surface from client headers or bodies.
+func WithExpectedAppSurface(ctx context.Context, surface string) context.Context {
+	if surface != AppSurfaceWeb && surface != AppSurfaceMCP {
+		return ctx
+	}
+	return context.WithValue(ctx, expectedAppSurfaceKey{}, surface)
+}
+
+// ExpectedAppSurfaceFromContext returns the server-derived expected app
+// surface for ctx, defaulting to AppSurfaceWeb for direct HTTP/Web callers.
+func ExpectedAppSurfaceFromContext(ctx context.Context) string {
+	if s, ok := ctx.Value(expectedAppSurfaceKey{}).(string); ok && (s == AppSurfaceWeb || s == AppSurfaceMCP) {
+		return s
+	}
+	return AppSurfaceWeb
+}
 
 var (
 	// ErrAppBindingUnconfigured is returned when the dedicated app binding

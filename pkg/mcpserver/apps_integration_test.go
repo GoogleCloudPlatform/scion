@@ -411,6 +411,7 @@ func TestMCPApps_Integration_EndToEndTwoViewersAndStatelessReplicas(t *testing.T
 		o.PublicURL = "https://scion.example.com/mcp"
 		o.WebBaseURL = "https://scion.example.com"
 		o.Logger = logger
+		o.VerifyInteractiveHost = func(_ context.Context, _ *mcp.CallToolRequest) bool { return true }
 	})
 	t.Cleanup(cleanup1)
 
@@ -418,6 +419,7 @@ func TestMCPApps_Integration_EndToEndTwoViewersAndStatelessReplicas(t *testing.T
 		o.PublicURL = "https://scion.example.com/mcp"
 		o.WebBaseURL = "https://scion.example.com"
 		o.Logger = logger
+		o.VerifyInteractiveHost = func(_ context.Context, _ *mcp.CallToolRequest) bool { return true }
 	})
 	t.Cleanup(cleanup2)
 
