@@ -574,6 +574,8 @@ Agents are assigned one of four named roles, each mapping to a fixed set of JWT 
 | `baseline` | `project:read`<br>`agent:status:update`<br>`agent:token:refresh`<br>`project:agent:notify`<br>`agent:port:forward` | Standard execution permissions. Allows the agent to report progress, refresh its token, register reverse-proxied port forwards, send notifications, and manage its own notification subscriptions. |
 | `full` | *All baseline scopes* +<br>`project:agent:create`<br>`project:agent:sa_assign`<br>`project:agent:lifecycle`<br>`project:secret:read` | Complete agent control. Allows spawning child (sub) agents, assigning GCP service accounts to agents, managing their lifecycles, and reading project-scoped secrets from the secret backend. |
 
+`baseline` and `full` agent tokens also carry ceiling-optional artifact scopes when the creating credential's delegation ceiling covers them: `project:artifact:read`, `project:artifact:write`, `project:artifact:request_review`, and — for interactive artifact apps (`hub.artifacts_apps`) — `project:artifact:app:publish` (`artifact.app.publish`) and `project:artifact:app:respond` (`artifact.app.respond`). Publishing an interactive app version with `--app` checks `hub.artifacts_apps` and both app scopes up front, returning `403 missing_scope` with the exact missing scope names when absent (see [Artifacts Reference](/scion/reference/artifacts/#scion-artifact-publish-filefolderscionattachmentid)).
+
 #### Creating `full` Agents with a User Access Token
 
 Creating or reincarnating a `full` agent from a [user access token](/scion/hosted/user/personal-access-tokens/) requires the opt-in `project:secret_read` selector (gated by the `hub.uat_secret_read_selector` server experiment, off by default):
