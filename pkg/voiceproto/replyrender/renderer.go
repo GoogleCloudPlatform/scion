@@ -204,7 +204,7 @@ func (r *Renderer) Render(ctx context.Context, userID string, req Request) Resul
 	}
 
 	// Stage 2: Guarded text-model invocation.
-	payload, tail, truncated, err := buildUserPayload(req, parentQ)
+	payload, cleanedBody, truncated, err := buildUserPayload(req, parentQ)
 	if r.gen == nil {
 		return r.summaryFallbackResult(req, compactBody, technicalOmitted, truncated, OutcomeFallbackUnconfigured, Usage{})
 	}
@@ -274,7 +274,7 @@ func (r *Renderer) Render(ctx context.Context, userID string, req Request) Resul
 	}
 
 	// Stage 3: Fail-closed post-validator.
-	validated, ok := r.validateSummary(rawOut, req, truncated, tail)
+	validated, ok := r.validateSummary(rawOut, req, truncated, cleanedBody)
 	if !ok {
 		return r.summaryFallbackResult(req, compactBody, technicalOmitted, truncated, OutcomeFallbackUnsafeOutput, usage)
 	}
@@ -506,7 +506,8 @@ func buildUserPayload(req Request, parentQ string) (string, string, bool, error)
 		focus = "parent"
 	}
 	// Strip private-use/control characters and cap ReplyBody to bounded runes.
-	body, tail, truncated := splitRunesAtCap(stripControl(req.ReplyBody), DefaultMaxReplyBodyRunes)
+	cleanedBody := stripControl(req.ReplyBody)
+	body, _, truncated := splitRunesAtCap(cleanedBody, DefaultMaxReplyBodyRunes)
 
 	var eventTimes []string
 	for _, et := range req.PreformattedEventTimes {
@@ -528,9 +529,9 @@ func buildUserPayload(req Request, parentQ string) (string, string, bool, error)
 	}
 	raw, err := json.Marshal(p)
 	if err != nil {
-		return "", tail, truncated, err
+		return "", cleanedBody, truncated, err
 	}
-	return string(raw), tail, truncated, nil
+	return string(raw), cleanedBody, truncated, nil
 }
 
 func sanitizeParentQuestion(q string) string {
@@ -1114,20 +1115,60 @@ func containsAnyCue(lower string, cues []string) bool {
 }
 
 // reTailReversalCue detects decisive corrections, cancellations, postponements,
-// or overrides in the omitted tail of a truncated (> DefaultMaxReplyBodyRunes)
-// reply so the renderer never announces an unverified partial decision.
+// stand-downs, or overrides in the omitted tail or straddling the truncation
+// boundary of a truncated (> DefaultMaxReplyBodyRunes) reply.
 var reTailReversalCue = regexp.MustCompile(
-	`(?i)\b(?:actually|cancel(?:led|ed|ing|s)?|ignore|disregard|scratch\s+that|never\s*mind|postpon(?:e|ed|ing|s)|abort(?:ed|ing|s)?|override|overridden|revers(?:e|ed|ing)|revok(?:e|ed|ing)|hold\s+off|instead|correction|changed\s+(?:my|our|the)\s+mind|do\s+not|don't|dont)\b`,
+	`(?i)\b(?:actually|cancel(?:led|ed|ing|s)?|ignore|disregard|scratch\s+that|never\s*mind|postpon(?:e|ed|ing|s)|abort(?:ed|ing|s)?|override|overridden|revers(?:e|ed|ing)|revok(?:e|ed|ing)|hold\s+off|stand\s+down|final\s+(?:decision|update)|release\s+is\s+off|is\s+off|no[\s-]?go|pulled|blocked|halt(?:ed|ing)?|instead|correction|changed\s+(?:my|our|the)\s+mind|do\s+not|don't|dont)\b`,
 )
 
-func tailHasReversalCue(tail string) bool {
-	if strings.TrimSpace(tail) == "" {
-		return false
-	}
-	return reTailReversalCue.MatchString(normalizeProtectedText(tail))
+// rePartialUnverifiedDecision detects actionable directives or final/go-no-go
+// decision announcements in a partial summary of a truncated source. When the
+// source is truncated, announcing an unverified decision fails closed to the
+// neutral incomplete-coverage notice even if the omitted tail uses novel phrasing.
+var rePartialUnverifiedDecision = regexp.MustCompile(
+	`(?i)\b(?:promote(?:\s+to\s+production)?|push(?:ing)?\s+(?:the\s+)?(?:canary|build|release|deploy\w*|to\s+prod\w*)|deploy\s+(?:steps\s+are\s+ready|now|immediately|to\s+prod\w*|the\s+\w+)|deploying\s+(?:now|to\s+prod\w*)|ready\s+to\s+(?:push|deploy|promote|merge|ship|launch|release|roll\s*out|proceed|go)|proceed(?:\s+with)?|go\s+ahead|merge\s+(?:the|now|this|it)|ship(?:ping)?\s+(?:it|now|the|to)|launch(?:ing)?\s+(?:it|now|the|to)|roll\s*out|roll\s+back|rollback|final\s+decision|decided\s+to|decision\s+is|approved\s+to|green[\s-]?light(?:ed)?|good\s+to\s+go|go[\s-]?live|no[\s-]?go|stand\s+down|release\s+is\s+off|cancel(?:led|ed|ing)?|postpon(?:e|ed|ing)|abort(?:ed|ing)?|delete\s+the|drop\s+the|purge\s+the|restart\s+the)\b`,
+)
+
+// normalizeBoundaryText normalizes case and smart punctuation per rune without
+// collapsing whitespace so normalizeBoundaryText(a+b) == normalizeBoundaryText(a)+normalizeBoundaryText(b),
+// keeping the exact truncation byte offset aligned across boundary-spanning matches.
+func normalizeBoundaryText(s string) string {
+	s = strings.ToLower(s)
+	return strings.NewReplacer(
+		"\u2019", "'",
+		"\u2018", "'",
+		"\u02bc", "'",
+		"\u2013", "-",
+		"\u2014", "-",
+	).Replace(s)
 }
 
-func (r *Renderer) validateSummary(raw string, req Request, truncated bool, tail string) (string, bool) {
+// omittedOrBoundaryHasReversalCue scans the intact source body and reports
+// whether any reversal/override cue appears in the omitted tail or straddles
+// the maxRunes truncation boundary (preventing split-word blindness like "Can|cel").
+func omittedOrBoundaryHasReversalCue(cleanedBody string, maxRunes int) bool {
+	if maxRunes <= 0 {
+		return reTailReversalCue.MatchString(normalizeBoundaryText(cleanedBody))
+	}
+	runes := []rune(cleanedBody)
+	if len(runes) <= maxRunes {
+		return false
+	}
+	cutByte := len(normalizeBoundaryText(string(runes[:maxRunes])))
+	normFull := normalizeBoundaryText(cleanedBody)
+	for _, loc := range reTailReversalCue.FindAllStringIndex(normFull, -1) {
+		if loc[1] > cutByte {
+			return true
+		}
+	}
+	return false
+}
+
+func summaryAnnouncesUnverifiedDecision(out string) bool {
+	return rePartialUnverifiedDecision.MatchString(normalizeProtectedText(out))
+}
+
+func (r *Renderer) validateSummary(raw string, req Request, truncated bool, cleanedBody string) (string, bool) {
 	out := strings.TrimSpace(reWhitespace.ReplaceAllString(stripControl(raw), " "))
 	if out == "" {
 		return "", false
@@ -1141,8 +1182,10 @@ func (r *Renderer) validateSummary(raw string, req Request, truncated bool, tail
 	if !speech.Speakable(out) {
 		return "", false
 	}
-	if truncated && tailHasReversalCue(tail) {
-		return "", false
+	if truncated {
+		if summaryAnnouncesUnverifiedDecision(out) || omittedOrBoundaryHasReversalCue(cleanedBody, DefaultMaxReplyBodyRunes) {
+			return "", false
+		}
 	}
 
 	// Preserve caveat/exception/uncertainty/action cues from the untruncated

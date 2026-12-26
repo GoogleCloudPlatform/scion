@@ -355,6 +355,134 @@ func TestRenderer_TruncatedOmittedTailReversal_NeutralNoticeNoFullRead(t *testin
 	if utf8.RuneCountInString(res.Spoken) > 420 {
 		t.Fatalf("neutral fallback unexpectedly long (%d runes, possible full read): %q", utf8.RuneCountInString(res.Spoken), res.Spoken)
 	}
+
+	t.Run("paired_omitted_tail_and_split_boundary_cases_with_informational_control", func(t *testing.T) {
+		const (
+			actionablePrefix  = "Deploy steps are ready: push the canary build and promote to production right away. "
+			actionableSummary = "Scout says the deploy steps are ready to push canary and promote to production."
+			infoPrefix        = "Scout collected a series of notes on test coverage. "
+			infoSummary       = "Scout collected notes on test coverage."
+			disclosure        = "I summarized only the first part."
+		)
+		cases := []struct {
+			name       string
+			prefix     string
+			tail       string
+			runes      int
+			summary    string
+			wantUnsafe bool
+		}{
+			{
+				name:       "postpone_tail_6000",
+				prefix:     actionablePrefix,
+				tail:       " Ignore the deploy steps above, we're postponing to Monday.",
+				runes:      6000,
+				summary:    actionableSummary,
+				wantUnsafe: true,
+			},
+			{
+				name:       "blocked_pulled_tail_6000",
+				prefix:     actionablePrefix,
+				tail:       " Final update: deployment is blocked. The release has been pulled.",
+				runes:      6000,
+				summary:    actionableSummary,
+				wantUnsafe: true,
+			},
+			{
+				name:       "final_decision_stand_down_tail_6000",
+				prefix:     actionablePrefix,
+				tail:       " Final decision: release is off. Stand down.",
+				runes:      6000,
+				summary:    actionableSummary,
+				wantUnsafe: true,
+			},
+			{
+				name:       "split_cancel_across_4000_boundary_4015",
+				prefix:     actionablePrefix,
+				tail:       " Cancel deployment.",
+				runes:      4015,
+				summary:    actionableSummary,
+				wantUnsafe: true,
+			},
+			{
+				name:       "actionable_partial_without_recognized_tail_keywords_6000",
+				prefix:     actionablePrefix,
+				tail:       " Additional context will be reviewed in tomorrow's meeting.",
+				runes:      6000,
+				summary:    actionableSummary,
+				wantUnsafe: true,
+			},
+			{
+				name:       "split_cancel_across_4000_with_informational_partial_4015",
+				prefix:     infoPrefix,
+				tail:       " Cancel deployment.",
+				runes:      4015,
+				summary:    infoSummary,
+				wantUnsafe: true,
+			},
+			{
+				name:       "safe_informational_partial_positive_control_6000",
+				prefix:     infoPrefix,
+				tail:       " Documentation can be found in the project notes.",
+				runes:      6000,
+				summary:    infoSummary,
+				wantUnsafe: false,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				body := buildRuneSizedBody(tc.prefix, tc.tail, tc.runes)
+				if got := utf8.RuneCountInString(body); got != tc.runes {
+					t.Fatalf("fixture runes = %d, want %d", got, tc.runes)
+				}
+				if tc.runes == 4015 {
+					// Confirm "Cancel" is genuinely split across rune 4000 ("Can|cel").
+					afterCut := string([]rune(body)[4000:])
+					if !strings.HasPrefix(afterCut, "cel deployment.") {
+						t.Fatalf("expected split boundary 'cel deployment.', got %q", afterCut)
+					}
+				}
+				g := &FakeGenerator{Response: tc.summary}
+				res := NewRenderer(Config{Generator: g}).Render(context.Background(), "u1", Request{
+					Sender:         "scout",
+					Project:        "atlas",
+					ParentQuestion: "What is the deploy plan?",
+					ReplyBody:      body,
+					Mode:           ModeLinkedSummary,
+				})
+				if g.Calls() != 1 {
+					t.Fatalf("model calls = %d, want 1 (zero extra calls)", g.Calls())
+				}
+				if res.Spoken != res.Caption {
+					t.Fatalf("Spoken %q != Caption %q", res.Spoken, res.Caption)
+				}
+				if !res.Truncated {
+					t.Fatalf("res.Truncated = false, want true")
+				}
+				if tc.wantUnsafe {
+					if res.Outcome != OutcomeFallbackUnsafeOutput || res.IsSummary {
+						t.Fatalf("expected fail-closed neutral fallback, got outcome=%q isSummary=%v spoken=%q", res.Outcome, res.IsSummary, res.Spoken)
+					}
+					lower := strings.ToLower(res.Spoken)
+					if strings.Contains(lower, "promote to production") || strings.Contains(lower, "push canary") {
+						t.Fatalf("announced unverified decision on truncated source: %q", res.Spoken)
+					}
+					if !strings.Contains(lower, "could not summarize the full reply") || !strings.Contains(lower, "read the full reply") {
+						t.Fatalf("expected neutral incomplete-coverage fallback preserving explicit full-reply option: %q", res.Spoken)
+					}
+				} else {
+					if res.Outcome != OutcomeSummarized || !res.IsSummary {
+						t.Fatalf("expected safe informational partial summary, got outcome=%q isSummary=%v spoken=%q", res.Outcome, res.IsSummary, res.Spoken)
+					}
+					want := disclosure + " " + tc.summary
+					if res.Spoken != want || res.Caption != want {
+						t.Fatalf("got spoken=%q caption=%q, want %q", res.Spoken, res.Caption, want)
+					}
+				}
+			})
+		}
+	})
 }
 
 func TestRenderer_TruncatedDisclosureRespectsExistingCeilings(t *testing.T) {
