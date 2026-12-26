@@ -798,11 +798,15 @@ export class PresenceController {
       }
     } catch {
       if (!this.running || this.tornDown) return;
-      // Network drop: invalidate stale active state and wait for online/reconnect or retry.
-      this.disconnected = true;
+      // Network drop: invalidate stale active state and schedule a retry on the
+      // next heartbeat cadence so transient request errors self-heal even when
+      // browser online/SSE state never transitions.
       this.lastSentState = null;
       if (!this.disabled) {
         this.updateLocalState('unknown');
+      }
+      if (this.isLeader() && !this.disabled && !this.disconnected) {
+        this.scheduleHeartbeat(this.computeMergedState());
       }
     }
   }

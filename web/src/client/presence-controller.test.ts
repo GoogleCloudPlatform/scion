@@ -903,4 +903,49 @@ describe('PresenceController', () => {
 
     ctrl.stop();
   });
+
+  it('invalidates to unknown on a transient fetch error and automatically recovers on the next heartbeat retry', async () => {
+    const env = createFakeEnv('visible');
+    const observed: LocalPresenceState[] = [];
+    const unsub = onLocalPresenceChange((s) => observed.push(s));
+
+    const upsertFetch = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ state: 'active' }))
+      .mockRejectedValueOnce(new Error('transient proxy reset'))
+      .mockResolvedValueOnce(jsonResponse({ state: 'active' }));
+
+    let monoMs = 1000;
+    startPresenceController({
+      accountId: 'user-a',
+      clientId: 'browser-1',
+      tabId: 'tab-1',
+      doc: env.doc,
+      win: env.win,
+      createBroadcastChannel: () => null,
+      connectionSource: null,
+      upsertFetch,
+      perfNow: () => monoMs,
+      random: () => 0.5,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getLocalPresenceState()).toBe('active');
+    expect(upsertFetch).toHaveBeenCalledTimes(1);
+
+    // Next heartbeat fails transiently -> immediately invalidates to 'unknown'.
+    monoMs += ACTIVE_HEARTBEAT_MS;
+    await vi.advanceTimersByTimeAsync(ACTIVE_HEARTBEAT_MS);
+    expect(upsertFetch).toHaveBeenCalledTimes(2);
+    expect(getLocalPresenceState()).toBe('unknown');
+
+    // Without any online/SSE/pageshow event, the scheduled retry recovers automatically.
+    monoMs += ACTIVE_HEARTBEAT_MS;
+    await vi.advanceTimersByTimeAsync(ACTIVE_HEARTBEAT_MS);
+    expect(upsertFetch).toHaveBeenCalledTimes(3);
+    expect(getLocalPresenceState()).toBe('active');
+    expect(observed).toEqual(['active', 'unknown', 'active']);
+
+    teardownPresenceController('account_teardown');
+    unsub();
+  });
 });
