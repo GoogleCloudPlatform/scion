@@ -34,6 +34,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/autoexpose"
@@ -543,8 +544,26 @@ func RunInit(args []string, opts InitRunOptions) int {
 		log.Info("nfs shared-dir groups granted: umask %04o (was %04o)", current, previous)
 	}
 
+	// Keep Substrate's explicit --require-privilege-drop flag distinct from
+	// hardened Docker's root-drop enforcement: both enforce full privilege
+	// drop across user setup, lifecycle hooks ($HOME/.scion/hooks), sidecar
+	// services, symlink-safe root helpers, Conduit PTY/exec, and the harness
+	// supervisor, while Substrate-only behaviors (redirecting the project
+	// pre-start hook path to hooks.EnforcedHooksDir and hub token-file owner
+	// checks) stay scoped to substratePrivilegeDrop so hardened Docker keeps
+	// its standard $HOME/.scion/hooks/pre-start.d/30-project-custom abort-on-
+	// failure policy and host/staged token compatibility.
+	substratePrivilegeDrop := opts.RequirePrivilegeDrop
+	hardenedActive := applyHardenedContainerSudoHardening()
+	if hardenedActive {
+		defer func() { _ = os.Unsetenv(envpolicy.HardenedEnvVar) }()
+	}
+	hardenedDockerDrop := hardenedActive && runInitGeteuid() == 0
+	enforcePrivilegeDrop := substratePrivilegeDrop || hardenedDockerDrop
+	opts.RequirePrivilegeDrop = enforcePrivilegeDrop
+
 	// Set up scion user UID/GID to match host user
-	targetUID, targetGID, rootless := runSetupHostUser(opts.RequirePrivilegeDrop)
+	targetUID, targetGID, rootless := runSetupHostUser(enforcePrivilegeDrop)
 	euid, egid := runInitGeteuid(), runInitGetegid()
 	log.Info("setupHostUser result: targetUID=%d, targetGID=%d, rootless=%v (now euid=%d, egid=%d)", targetUID, targetGID, rootless, euid, egid)
 
@@ -559,10 +578,11 @@ func RunInit(args []string, opts InitRunOptions) int {
 	}
 
 	// Fail closed rather than start the harness as root (see
-	// InitRunOptions.RequirePrivilegeDrop's doc comment). No secrets in this
-	// error: setupHostUser's own preceding log lines carry the specific
-	// reason (missing capability, unmapped UID, etc.).
-	if err := requirePrivilegeDropOrFail(targetUID, targetGID, opts.RequirePrivilegeDrop); err != nil {
+	// InitRunOptions.RequirePrivilegeDrop's doc comment, plus hardened
+	// container mode when PID 1 is root). No secrets in this error:
+	// setupHostUser's own preceding log lines carry the specific reason
+	// (missing capability, unmapped UID, etc.).
+	if err := requirePrivilegeDropOrFail(targetUID, targetGID, enforcePrivilegeDrop); err != nil {
 		log.Error("%v", err)
 		// Report the failure the same way the git-clone failure path below
 		// does (local agent-info state to PhaseError, plus a best-effort
@@ -814,11 +834,12 @@ func RunInit(args []string, opts InitRunOptions) int {
 		}
 	}
 
-	// Load and unset the runtime-provided withheld-key marker after the
-	// environ-purge re-exec block (so the marker survives re-exec on
-	// hub-connected starts) and before any hook, startup child, or workload
-	// runs.
+	// Load and unset the runtime-provided withheld-key marker and hardened
+	// mode marker after the environ-purge re-exec block (so both markers
+	// survive re-exec on hub-connected starts) and before any hook, scion-env
+	// write, startup child, sidecar service, or workload runs.
 	initEnvPolicy := initenv.Load()
+	_ = os.Unsetenv(envpolicy.HardenedEnvVar)
 
 	// The resolved-auth entries the staging pass carried across the re-exec
 	// are read and their file removed now, before anything else runs; they
@@ -949,9 +970,15 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// sync. Still runs before any ReadTokenFile/ChownTokenFile call in the
 	// rest of RunInit — see EnforceTokenFileOwnerChecks's own doc comment
 	// for why every other caller leaves this at its default.
-	lifecycleManager, enforceTokenOwnerChecks := runNewLifecycleManager(agentHome, targetUID, targetGID, opts.RequirePrivilegeDrop)
+	lifecycleManager, enforceTokenOwnerChecks := runNewLifecycleManager(agentHome, targetUID, targetGID, enforcePrivilegeDrop)
 	if lifecycleManager != nil {
 		lifecycleManager.Withheld = initEnvPolicy.Withheld
+	}
+	if hardenedDockerDrop && !substratePrivilegeDrop {
+		// Token-file owner checks are Substrate-specific (see
+		// hub.EnforceTokenFileOwnerChecks); hardened Docker stages/mounts
+		// tokens under standard Docker ownership and must keep them off.
+		enforceTokenOwnerChecks = false
 	}
 	runEnforceTokenFileOwnerChecks(enforceTokenOwnerChecks)
 
@@ -1010,7 +1037,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// Detect whether a project pre-start hook was staged by the broker.
 	// The presence of this file means the operator explicitly configured a hook
 	// and startup should be aborted if it fails (abort-on-failure policy).
-	projectHookPath := resolveProjectHookPath(agentHome, opts.RequirePrivilegeDrop)
+	// Only Substrate redirects broker-staged hooks into hooks.EnforcedHooksDir;
+	// hardened Docker stages 30-project-custom under $HOME/.scion/hooks/pre-start.d.
+	projectHookPath := resolveProjectHookPath(agentHome, substratePrivilegeDrop)
 	_, projectHookStatErr := os.Stat(projectHookPath)
 	projectHookStaged := projectHookStatErr == nil
 

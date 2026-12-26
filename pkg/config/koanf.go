@@ -212,6 +212,37 @@ func loadVersionedSettingsFileOnly(dir string) (*VersionedSettings, []string, er
 	return settings, warnings, nil
 }
 
+// LoadExplicitOperatorRuntimes returns only the runtime entries explicitly
+// configured by the operator: from the process-wide Hub DB settings overlay
+// when active and supplying runtimes (excluding any retained built-ins), or
+// from the operator's global settings file without merging embedded
+// default_settings.yaml. Returns an empty map with nil error when no global
+// settings file exists; returns an error if the global settings file exists
+// and cannot be read or parsed.
+func LoadExplicitOperatorRuntimes() (map[string]V1RuntimeConfig, error) {
+	if o := globalOverlay; o != nil {
+		if rt := o.Runtimes(); len(rt) > 0 {
+			return rt, nil
+		}
+	}
+	globalDir, err := GetGlobalDir()
+	if err != nil {
+		return nil, fmt.Errorf("resolving global settings directory: %w", err)
+	}
+	k := koanf.New(".")
+	legacy := &legacyLayerState{}
+	if _, err := loadSettingsFileConverting(k, globalDir, legacy, false); err != nil {
+		return nil, fmt.Errorf("loading global settings: %w", err)
+	}
+	settings := &VersionedSettings{
+		Runtimes: make(map[string]V1RuntimeConfig),
+	}
+	if err := unmarshalVersionedSettings(k, settings); err != nil {
+		return nil, fmt.Errorf("parsing global settings: %w", err)
+	}
+	return settings.Runtimes, nil
+}
+
 // loadSettingsFile loads settings from a directory, preferring YAML over
 // JSON. Before loading a YAML file it migrates any legacy hub.grove_id key
 // to hub.project_id in place (see migrateProjectSettingsFile). Whenever that

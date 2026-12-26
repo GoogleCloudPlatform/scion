@@ -106,9 +106,17 @@ func projectTierAllowed(root string) bool {
 	return projectTierRoots[strings.ToLower(root)] == classAllow
 }
 
+// isDeniedRuntimeField reports whether a runtime entry field name is
+// operator-only and must not be read from project-tier settings files.
+func isDeniedRuntimeField(name string) bool {
+	return strings.EqualFold(name, "allowed_namespaces") ||
+		strings.EqualFold(name, "hardened")
+}
+
 // deniedRuntimeFieldKey identifies an operator-only field under a runtime entry
-// (runtimes.<name>.allowed_namespaces) directly in k.Raw(), preserving exact
-// map keys including dotted runtime names (e.g. "prod.k8s") and case variants.
+// (runtimes.<name>.allowed_namespaces or runtimes.<name>.hardened) directly in
+// k.Raw(), preserving exact map keys including dotted runtime names (e.g.
+// "prod.k8s", "docker.prod") and case variants.
 type deniedRuntimeFieldKey struct {
 	root    string
 	runtime string
@@ -120,9 +128,9 @@ func (k deniedRuntimeFieldKey) path() string {
 }
 
 // collectDeniedRuntimeFields walks raw directly (without dot-splitting) and
-// returns every operator-only runtime field (runtimes.<name>.allowed_namespaces,
-// including dotted runtime names, nested maps/slices, and case variants) with
-// deep-copied values.
+// returns every operator-only runtime field (runtimes.<name>.allowed_namespaces
+// and runtimes.<name>.hardened, including dotted runtime names, nested
+// maps/slices, and case variants) with deep-copied values.
 func collectDeniedRuntimeFields(raw map[string]any) map[deniedRuntimeFieldKey]any {
 	found := make(map[deniedRuntimeFieldKey]any)
 	for root, rootVal := range raw {
@@ -139,7 +147,7 @@ func collectDeniedRuntimeFields(raw map[string]any) map[deniedRuntimeFieldKey]an
 				continue
 			}
 			for field, fieldVal := range rtEntry {
-				if !strings.EqualFold(field, "allowed_namespaces") {
+				if !isDeniedRuntimeField(field) {
 					continue
 				}
 				fk := deniedRuntimeFieldKey{root: root, runtime: rtName, field: field}
@@ -222,8 +230,9 @@ type projectLayerGuard struct {
 	// project layers loaded.
 	snapSources map[string]string
 	// snapRuntimeFields holds deep-copied values of operator-only runtime
-	// fields (such as runtimes.<name>.allowed_namespaces, including dotted
-	// runtime names) present before project layers loaded.
+	// fields (such as runtimes.<name>.allowed_namespaces and
+	// runtimes.<name>.hardened, including dotted runtime names) present before
+	// project layers loaded.
 	snapRuntimeFields map[deniedRuntimeFieldKey]any
 	// snapRuntimeSources holds source attributions of operator-only runtime
 	// fields before project layers loaded.
@@ -252,11 +261,10 @@ func guardProjectLayers(k *koanf.Koanf, sources map[string]string) *projectLayer
 	}
 	raw := k.Raw()
 	for root := range topLevelRoots(k, raw) {
-		if projectTierAllowed(root) {
-			continue
-		}
-		if val, ok := raw[root]; ok {
-			g.snapRaw[root] = deepCopyKoanfValue(val)
+		if !projectTierAllowed(root) {
+			if val, ok := raw[root]; ok {
+				g.snapRaw[root] = deepCopyKoanfValue(val)
+			}
 		}
 	}
 	g.snapRuntimeFields = collectDeniedRuntimeFields(raw)
@@ -363,9 +371,9 @@ func (g *projectLayerGuard) restore(k *koanf.Koanf, sources map[string]string, f
 	}
 
 	// Strip and restore operator-only runtime fields directly on k.Raw() so
-	// dotted runtime names (e.g. "prod.k8s"), nested maps, slices, and case
-	// variants are handled uniformly without duplicating child subkeys in
-	// droppedKeys.
+	// dotted runtime names (e.g. "prod.k8s", "docker.prod"), nested maps,
+	// slices, and case variants are handled uniformly without duplicating child
+	// subkeys in droppedKeys.
 	raw = k.Raw()
 	curFields := collectDeniedRuntimeFields(raw)
 	fieldSet := make(map[deniedRuntimeFieldKey]struct{}, len(curFields)+len(g.snapRuntimeFields))

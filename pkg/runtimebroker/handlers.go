@@ -8916,13 +8916,18 @@ func (s *Server) resolveExistingAgentManager(opts api.StartOptions, mode profile
 }
 
 // existingAgentUsesPin reports whether resolveExistingAgentManager returns
-// the pinned runtime for opts: no profile, a pin, and no forced runtime.
+// the pinned runtime for opts: no profile, a pin, no forced runtime, and the
+// pinned runtime is not a stale unhardened DockerRuntime while operator
+// settings enforce hardened Docker.
 func (s *Server) existingAgentUsesPin(opts api.StartOptions, pin pinnedRuntime) bool {
 	if opts.Profile != "" || pin.mgr == nil || pin.name == "" {
 		return false
 	}
 	_, forced := s.forcedRuntime()
-	return !forced
+	if forced {
+		return false
+	}
+	return staleUnhardenedDockerFallbackErr(pin.rt) == nil
 }
 
 // pinnedCloudRunEntry returns, for rejectCloudRunIdentityRuntimeChange, the
@@ -9264,7 +9269,14 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 					errSavedProfileUnresolved, opts.Name, opts.Profile))
 		}
 		if mode == profileCreate && opts.Profile != "" {
-			return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), s.missingSettingsProfileError(opts, projectDir, err)
+			perr := s.missingSettingsProfileError(opts, projectDir, err)
+			if fallbackErr := staleUnhardenedDockerFallbackErr(defRT); fallbackErr != nil {
+				return errorRuntimeResolution(fallbackErr), perr
+			}
+			return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), perr
+		}
+		if fallbackErr := staleUnhardenedDockerFallbackErr(defRT); fallbackErr != nil {
+			return errorRuntimeResolution(fallbackErr), fallbackErr
 		}
 		return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), nil
 	}
@@ -9291,6 +9303,9 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 		// and reconcile paths) are unaffected (ptone/scion#3906). Saved and
 		// provisioned profiles keep the strict handling below.
 		if perr := s.lenientProfileError(opts, mode, projectDir, vs, err); perr != nil {
+			if fallbackErr := staleUnhardenedDockerFallbackErr(defRT); fallbackErr != nil {
+				return errorRuntimeResolution(fallbackErr), perr
+			}
 			return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), perr
 		}
 		if strict {
@@ -9299,7 +9314,11 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 			return s.savedProfileUnresolved(opts, projectDir, mode, err,
 				fmt.Errorf("%w: agent %q: %w", errSavedProfileUnresolved, opts.Name, err))
 		}
-		// Profile or its runtime not found in settings; use default
+		// Profile or its runtime not found in settings; use default unless
+		// falling back would bypass operator-enforced Docker hardening.
+		if fallbackErr := staleUnhardenedDockerFallbackErr(defRT); fallbackErr != nil {
+			return errorRuntimeResolution(fallbackErr), fallbackErr
+		}
 		return defaultResolution(defMgr, defRT, defRec, resolutionDefaultFallback), nil
 	}
 
@@ -9339,7 +9358,7 @@ func (s *Server) resolveManagerForOptsStrict(opts api.StartOptions, mode profile
 	// default runtime's profile identity, so it cannot tell whether the
 	// requested profile is the one the default runtime was built from; it
 	// relies on the capability instead.
-	if s.defaultRuntimeMatchesProfile(runtimeType, rtConfig) && !scionrt.HasPerProfileInstances(defRT) {
+	if runtimeMatchesProfile(defRT, runtimeType, selEntry, rtConfig) && !scionrt.HasPerProfileInstances(defRT) {
 		return fromProfile(defaultResolution(defMgr, defRT, defRec, selHow)), nil
 	}
 
@@ -9451,20 +9470,33 @@ func (s *Server) resolveForcedManagerForOpts(
 	defRec config.RuntimeBuildRecord,
 	forcedFallback runtimeResolution,
 ) (runtimeResolution, error) {
-	if opts.Profile == "" {
+	guardForcedFallback := func() (runtimeResolution, error) {
+		if fallbackErr := staleUnhardenedDockerFallbackErr(forcedFallback.Runtime); fallbackErr != nil {
+			return errorRuntimeResolution(fallbackErr), fallbackErr
+		}
 		return forcedFallback, nil
+	}
+	guardedForcedWithErr := func(err error) (runtimeResolution, error) {
+		if fallbackErr := staleUnhardenedDockerFallbackErr(forcedFallback.Runtime); fallbackErr != nil {
+			return errorRuntimeResolution(fallbackErr), err
+		}
+		return forcedFallback, err
+	}
+
+	if opts.Profile == "" {
+		return guardForcedFallback()
 	}
 
 	projectDir, _ := config.GetResolvedProjectDir(opts.ProjectPath)
 	vs, _, err := s.loadRuntimeSettings(projectDir)
 	if err != nil || vs == nil {
-		return forcedFallback, nil
+		return guardForcedFallback()
 	}
 
 	rtConfig, runtimeType, resolveErr := vs.ResolveRuntime(opts.Profile)
 	if resolveErr != nil {
 		if countProfilesForRuntimeType(vs, s.config.ForceRuntime) <= 1 {
-			return forcedFallback, nil
+			return guardForcedFallback()
 		}
 		strict := mode == profileStrict || mode == profileStrictProvisioned
 		if strict {
@@ -9472,20 +9504,20 @@ func (s *Server) resolveForcedManagerForOpts(
 				fmt.Errorf("%w: agent %q: %w", errSavedProfileUnresolved, opts.Name, resolveErr))
 		}
 		if perr := s.lenientProfileError(opts, profileCreate, projectDir, vs, resolveErr); perr != nil {
-			return forcedFallback, perr
+			return guardedForcedWithErr(perr)
 		}
-		return forcedFallback, fmt.Errorf("%w: agent %q: %w", errProfileUnresolved, opts.Name, resolveErr)
+		return guardedForcedWithErr(fmt.Errorf("%w: agent %q: %w", errProfileUnresolved, opts.Name, resolveErr))
 	}
 
 	if canonicalRuntimeTypeName(runtimeType) != canonicalRuntimeTypeName(s.config.ForceRuntime) {
-		return forcedFallback, nil
-	}
-
-	if s.config.ForceRuntime == defRT.Name() && runtimeMatchesProfile(defRT, runtimeType, rtConfig) && !scionrt.HasPerProfileInstances(defRT) {
-		return forcedFallback, nil
+		return guardForcedFallback()
 	}
 
 	selEntry := vs.Profiles[opts.Profile].Runtime
+	if s.config.ForceRuntime == defRT.Name() && runtimeMatchesProfile(defRT, runtimeType, selEntry, rtConfig) && !scionrt.HasPerProfileInstances(defRT) {
+		return forcedFallback, nil
+	}
+
 	resolver := s.resolveAuxiliaryRuntime
 	if resolver == nil {
 		resolver = agent.ResolveRuntimeWithRecord
@@ -9533,6 +9565,36 @@ func (s *Server) resolveForcedManagerForOpts(
 		Profile:       opts.Profile,
 		DispatchEntry: selEntry,
 	}, nil
+}
+
+// staleUnhardenedDockerFallbackErr refuses falling back to a broker's
+// unhardened default DockerRuntime when operator settings require hardened
+// Docker (or cannot be loaded to prove otherwise). Prevents a malformed or
+// unresolvable project .scion/settings.yaml from downgrading onto a stale
+// unhardened default runtime.
+func staleUnhardenedDockerFallbackErr(defRT scionrt.Runtime) error {
+	defaultDocker, ok := defRT.(*scionrt.DockerRuntime)
+	if !ok || defaultDocker.Hardened {
+		return nil
+	}
+	opHardened, err := scionrt.ResolveOperatorHardened("")
+	if err != nil {
+		return fmt.Errorf("cannot verify operator hardened Docker policy on fallback: %w", err)
+	}
+	if opHardened {
+		return errors.New("refusing fallback to unhardened default Docker runtime while operator hardened Docker policy is enabled")
+	}
+	return nil
+}
+
+func errorRuntimeResolution(err error) runtimeResolution {
+	er := &scionrt.ErrorRuntime{Err: err}
+	return runtimeResolution{
+		Manager:     agent.NewManager(er),
+		Runtime:     er,
+		RuntimeType: er.Name(),
+		How:         resolutionErrorRuntime,
+	}
 }
 
 // savedProfileUnresolved handles a strict resolution failure: it logs

@@ -973,6 +973,26 @@ func (s *Server) RuntimeName() string {
 	return s.runtime.Name()
 }
 
+// RuntimeIdentity returns the canonical identity of the currently active
+// container runtime, including disambiguating policy fields such as Docker
+// hardened mode, Kubernetes context/namespace/allowed_namespaces, and
+// Substrate endpoint.
+func (s *Server) RuntimeIdentity() string {
+	s.mu.RLock()
+	rt := s.runtime
+	s.mu.RUnlock()
+	return RuntimeIdentityOf(rt)
+}
+
+// RuntimeIdentityOf returns the canonical identity of rt, matching
+// Server.RuntimeIdentity.
+func RuntimeIdentityOf(rt scionrt.Runtime) string {
+	if rt == nil {
+		return ""
+	}
+	return auxiliaryRuntimeIdentity(rt)
+}
+
 // defaultPair returns one consistent snapshot of the broker's default
 // manager, runtime and the runtime's build record, read under s.mu:
 // SwapRuntime replaces all three together while requests are in flight. A
@@ -2626,6 +2646,11 @@ func canonicalAllowedNamespaces(namespaces []string) []string {
 
 func auxiliaryRuntimeIdentity(rt scionrt.Runtime) string {
 	switch r := rt.(type) {
+	case *scionrt.DockerRuntime:
+		if r.Hardened {
+			return rt.Name() + "|hardened=true"
+		}
+		return rt.Name()
 	case *scionrt.KubernetesRuntime:
 		ctx := ""
 		if r.Client != nil {
@@ -2663,30 +2688,33 @@ func canonicalRuntimeTypeName(runtimeType string) string {
 	return runtimeType
 }
 
-// defaultRuntimeMatchesProfile reports whether a profile's settings-declared
-// runtime type (and, for Kubernetes, target cluster/namespace; for Substrate,
-// normalized api_endpoint) is the same as the broker's own default runtime —
-// WITHOUT fully resolving the profile
-// (runtime.GetRuntime, which for Kubernetes also calls Client.Verify(), a
-// live API round trip). This lets resolveManagerForOpts return the shared
-// manager for the common case (a start on the broker's own default) at the
-// cost of a settings-string comparison, instead of paying a network call —
-// and risking a start failing on a transient Verify error — for every single
-// agent start.
+// runtimeMatchesProfile reports whether a profile's settings-declared runtime
+// type (and, for Docker, operator-resolved hardened mode; for Kubernetes,
+// target cluster/namespace/allowed_namespaces; for Substrate, normalized
+// api_endpoint) matches the given default runtime snapshot — WITHOUT fully
+// resolving the profile (runtime.GetRuntime, which for Kubernetes also calls
+// Client.Verify(), a live API round trip). This lets resolveManagerForOpts
+// return the shared manager for the common case at the cost of a cheap check.
 //
 // A false result does not mean "this is definitely a different runtime"; it
 // means the cheap check could not prove a match, so the caller should fall
 // back to fully resolving the profile for a conclusive answer.
-func (s *Server) defaultRuntimeMatchesProfile(runtimeType string, rtConfig config.V1RuntimeConfig) bool {
-	return runtimeMatchesProfile(s.currentRuntime(), runtimeType, rtConfig)
-}
-
-// runtimeMatchesProfile is defaultRuntimeMatchesProfile for a given
-// runtime, so a caller that read the default runtime under s.mu can check
-// its own snapshot.
-func runtimeMatchesProfile(def scionrt.Runtime, runtimeType string, rtConfig config.V1RuntimeConfig) bool {
+func runtimeMatchesProfile(def scionrt.Runtime, runtimeType, entryName string, rtConfig config.V1RuntimeConfig) bool {
 	if canonicalRuntimeTypeName(runtimeType) != def.Name() {
 		return false
+	}
+
+	if defaultDocker, isDefaultDocker := def.(*scionrt.DockerRuntime); isDefaultDocker {
+		// Resolve Docker hardening strictly from operator settings (never
+		// trust project-merged rtConfig.Hardened) so a project-only Docker
+		// alias or embedded default cannot short-circuit to an unhardened
+		// default runtime when operator hardening applies. On error, refuse
+		// the shortcut so full resolution fails closed.
+		opHardened, err := scionrt.ResolveOperatorHardened(entryName)
+		if err != nil {
+			return false
+		}
+		return opHardened == defaultDocker.Hardened
 	}
 
 	if defaultSub, isDefaultSub := def.(*scionrt.SubstrateRuntime); isDefaultSub {

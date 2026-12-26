@@ -99,7 +99,9 @@ func newFlatInstanceRuntime(_ context.Context, inst config.V1RuntimeBrokerInstan
 	t := inst.RuntimeTarget
 	switch t.Type {
 	case brokeridentity.TargetTypeDocker:
-		return runtime.NewDockerRuntime(), nil
+		dr := runtime.NewDockerRuntime()
+		dr.Hardened = t.Hardened
+		return dr, nil
 	case brokeridentity.TargetTypeKubernetes:
 		var client *k8s.Client
 		var err error

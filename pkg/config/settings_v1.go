@@ -2648,9 +2648,19 @@ type V1InstanceAgentDefaults struct {
 type V1RuntimeTargetConfig struct {
 	Type        string `json:"type" yaml:"type" koanf:"type"`
 	DisplayName string `json:"display_name,omitempty" yaml:"display_name,omitempty" koanf:"display_name"`
-	Context     string `json:"context,omitempty" yaml:"context,omitempty" koanf:"context"`
-	Namespace   string `json:"namespace,omitempty" yaml:"namespace,omitempty" koanf:"namespace"`
-	Kubeconfig  string `json:"kubeconfig,omitempty" yaml:"kubeconfig,omitempty" koanf:"kubeconfig"`
+	// Hardened opts a Docker Runtime Broker instance into hardened Docker
+	// mode: agent containers run with --security-opt no-new-privileges,
+	// --cap-drop ALL plus only the minimal capabilities sciontool init needs
+	// before dropping privileges, GCS FUSE mounts are refused, and
+	// SCION_HARDENED=1 instructs init to remove /etc/sudoers.d grants, strip
+	// sudo's setuid bit, and fail closed if a root container cannot drop to a
+	// non-zero UID/GID. Default false (existing behavior unchanged). Local
+	// operator policy: never part of the runtime target descriptor, persisted
+	// target identity, or presentation. Docker only.
+	Hardened   bool   `json:"hardened,omitempty" yaml:"hardened,omitempty" koanf:"hardened"`
+	Context    string `json:"context,omitempty" yaml:"context,omitempty" koanf:"context"`
+	Namespace  string `json:"namespace,omitempty" yaml:"namespace,omitempty" koanf:"namespace"`
+	Kubeconfig string `json:"kubeconfig,omitempty" yaml:"kubeconfig,omitempty" koanf:"kubeconfig"`
 	// KubernetesBlockServiceAccount and KubernetesServiceAccountMappings are
 	// this Kubernetes instance's own GCP identity policy (the "block"
 	// ServiceAccount and the "assign" GSA-to-KSA mapping), the flat
@@ -3930,8 +3940,17 @@ type V1SubstrateActorJWTSource struct {
 // Env is parsed and round-tripped but not applied to agent containers; no
 // code reads it.
 type V1RuntimeConfig struct {
-	Type              string            `json:"type,omitempty" yaml:"type,omitempty" koanf:"type"`
-	Host              string            `json:"host,omitempty" yaml:"host,omitempty" koanf:"host"`
+	Type string `json:"type,omitempty" yaml:"type,omitempty" koanf:"type"`
+	Host string `json:"host,omitempty" yaml:"host,omitempty" koanf:"host"`
+	// Hardened opts a local Docker runtime entry into hardened Docker mode:
+	// agent containers run with --security-opt no-new-privileges, --cap-drop ALL
+	// plus only the minimal capabilities sciontool init needs before dropping
+	// privileges, and SCION_HARDENED=1 so init removes /etc/sudoers.d grants and
+	// strips sudo's setuid bit. Default false (existing behavior unchanged).
+	// Operator-only: read from global settings, never from a project's
+	// .scion/settings.yaml. Hosted Runtime Brokers configure
+	// server.broker.instances[].runtime_target.hardened instead.
+	Hardened          bool              `json:"hardened,omitempty" yaml:"hardened,omitempty" koanf:"hardened"`
 	Context           string            `json:"context,omitempty" yaml:"context,omitempty" koanf:"context"`
 	Namespace         string            `json:"namespace,omitempty" yaml:"namespace,omitempty" koanf:"namespace"`
 	Env               map[string]string `json:"env,omitempty" yaml:"env,omitempty" koanf:"env"`

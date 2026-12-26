@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/envpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
@@ -100,23 +101,10 @@ func fixupRootfsForScion(root, home string, uid, gid int) {
 	tmpChanged := fixupWorldWritableTmpDirSticky(filepath.Join(root, "tmp"))
 	varTmpChanged := fixupWorldWritableTmpDirSticky(filepath.Join(root, "var", "tmp"))
 
-	// PRIMARY control (condition (iv)): strip sudo's setuid/setgid/sticky
-	// bits wherever a "sudo" binary is found under one of the fixed system
-	// directories root-context code trusts (see the rootexec package's own
-	// SearchPath) — the same directories, never a PATH search. This is what
-	// checkPrivilegeDropFeasible's own sudo check (init.go) actually
-	// enforces; the sudoers-grant removal below is defense in depth, not
-	// the control that check relies on. Routed through the runStripSudoSetuidBits
-	// var (see its own doc comment) rather than called directly.
-	sudoSetuidChanged := runStripSudoSetuidBits(root)
-
-	// SECONDARY control: remove the passwordless-sudo grants outright. Kept
-	// even though the setuid strip above is what actually closes the
-	// escalation (a non-setuid sudo binary can't do anything a grant alone
-	// would use), because removing the grant costs nothing and a future
-	// setuid restoration would otherwise still be paired with a live grant.
-	// Routed through the runRemoveSudoersGrants var for the same reason.
-	sudoersChanged := runRemoveSudoersGrants(root)
+	// Neutralize passwordless sudo (condition (iv)): strip setuid/setgid/sticky
+	// bits from root-owned sudo binaries under sudoCheckDirs and remove Scion's
+	// /etc/sudoers.d grant files via the shared hardenSudoInRoot helper.
+	sudoSetuidChanged, sudoersChanged := hardenSudoInRoot(root)
 
 	// fixupRootfsForScion is substrate-only (see substrate_serve.go's call
 	// site), so this always exercises chownTreeRootOwned's hardened,
@@ -160,6 +148,57 @@ var runStripSudoSetuidBits = stripSudoSetuidBits
 
 // runRemoveSudoersGrants is the identical seam for removeSudoersGrants.
 var runRemoveSudoersGrants = removeSudoersGrants
+
+// hardenSudoInRoot neutralizes passwordless sudo under root by stripping
+// setuid/setgid/sticky bits from every root-owned sudo binary found in
+// sudoCheckDirs (primary control) and removing Scion's /etc/sudoers.d grant
+// files (defense in depth). Both Substrate's fixupRootfsForScion and
+// hardened container init (SCION_HARDENED=1) invoke this shared helper so
+// neither duplicates the fd-pinned/no-follow implementation.
+func hardenSudoInRoot(root string) (sudoSetuidChanged, sudoersChanged bool) {
+	if testing.Testing() && filepath.Clean(root) == "/" {
+		panic("hardenSudoInRoot: refusing to mutate real \"/\" under go test; pass a temp root or stub runHardenSudoInRoot")
+	}
+	sudoSetuidChanged = runStripSudoSetuidBits(root)
+	sudoersChanged = runRemoveSudoersGrants(root)
+	return sudoSetuidChanged, sudoersChanged
+}
+
+// hardenedSudoRoot is the filesystem root passed to runHardenSudoInRoot when
+// SCION_HARDENED=1 is active in RunInit. Always "/" in production; overridden
+// in tests to a temporary directory.
+var hardenedSudoRoot = "/"
+
+// runHardenSudoInRoot is RunInit's seam onto hardenSudoInRoot so tests can
+// observe hardened-mode sudo neutralization without mutating "/".
+var runHardenSudoInRoot = hardenSudoInRoot
+
+// applyHardenedContainerSudoHardening neutralizes passwordless sudo at
+// container init when the runtime opted into hardened container mode via
+// SCION_HARDENED=1 (envpolicy.HardenedEnvVar). Non-"1" values are unset
+// immediately. When SCION_HARDENED == "1", the marker is intentionally left in
+// the process environment so it survives RunInit's environ-purge re-exec on
+// hub-connected starts; RunInit unsets it right after the re-exec block (and
+// via defer on early returns) before any hook, scion-env write, sidecar
+// service, or child process launches. Idempotent across re-exec passes.
+// Returns whether hardened mode is active (SCION_HARDENED == "1"). When
+// SCION_HARDENED is not "1", no sudo binaries or sudoers grants are modified
+// so default runtimes keep sudo intact.
+func applyHardenedContainerSudoHardening() bool {
+	val := os.Getenv(envpolicy.HardenedEnvVar)
+	if val != "1" {
+		_ = os.Unsetenv(envpolicy.HardenedEnvVar)
+		return false
+	}
+	if runInitGeteuid() != 0 {
+		log.Debug("SCION_HARDENED=1 set but init is not root (euid=%d); skipping sudo binary/sudoers hardening", runInitGeteuid())
+		return true
+	}
+	sudoSetuidChanged, sudoersChanged := runHardenSudoInRoot(hardenedSudoRoot)
+	log.Info("Hardened container mode active: neutralized sudo (setuid stripped: %v, sudoers grants removed: %v)",
+		sudoSetuidChanged, sudoersChanged)
+	return true
+}
 
 // stripSudoSetuidBits strips the setuid, setgid, and sticky special mode
 // bits from every "sudo" binary found under root's copy of sudoCheckDirs.
