@@ -1234,6 +1234,14 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		suspended = false
 		displayNameChanged = false
 		presenceOptedOut = false
+		// A preference write reads, bumps and writes the per-user revision, so
+		// concurrent writers (including on another Hub process) must
+		// serialize on the user row or two commits could reuse a revision.
+		if prefsPatch != nil {
+			if err := tx.LockUserRow(ctx, id, true); err != nil {
+				return fmt.Errorf("lock user row: %w", err)
+			}
+		}
 		// Re-read user inside the transaction for consistency.
 		txUser, err := tx.GetUser(ctx, id)
 		if err != nil {

@@ -203,3 +203,16 @@ func TestVoiceConfirmPref_NotVisibleToOthers(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), "voiceConfirmBeforeSending")
 	assert.NotContains(t, rec.Body.String(), "voicePrefRevision")
 }
+
+// The production Hub store must expose the atomic authority read; otherwise the
+// spoken flow would be permanently "unknown" and never send.
+func TestVoiceConfirmPref_ServerStoreProvidesAuthorityRead(t *testing.T) {
+	srv, _, _, member := voiceAdminTestServer(t)
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+	reader, ok := srv.store.(store.VoiceConfirmAuthorityReader)
+	require.True(t, ok, "server store must implement VoiceConfirmAuthorityReader")
+	a, err := reader.ReadVoiceConfirmAuthority(context.Background(), member.ID)
+	require.NoError(t, err)
+	assert.Zero(t, a.PrefRevision)
+	assert.GreaterOrEqual(t, a.PolicyRevision, int64(0))
+}
