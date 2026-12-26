@@ -61,7 +61,21 @@ type replyIntroInput struct {
 	// SenderCollides reports another known sender with the same name in a
 	// different project.
 	SenderCollides bool
+	// Style selects the unlinked-reply copy for an automatic proactive read.
+	Style introStyle
 }
+
+// introStyle selects the unlinked-reply intro wording.
+type introStyle int
+
+const (
+	// introDefault is the neutral fallback ("Here's what <sender> said.").
+	introDefault introStyle = iota
+	// introNewMessage announces a confirmed fresh proactive delivery.
+	introNewMessage
+	// introContinuation continues an immediately preceding same-sender read.
+	introContinuation
+)
 
 // buildReplyIntro returns exactly one natural introduction sentence for a
 // reply. It never contains message IDs, UUIDs, or links.
@@ -80,6 +94,10 @@ func buildReplyIntro(in replyIntroInput) string {
 		label = in.Request.Label
 	}
 	switch {
+	case label == "" && in.Style == introNewMessage:
+		return "New message from " + sender + "."
+	case label == "" && in.Style == introContinuation:
+		return sender + " says"
 	case label == "":
 		return "Here's what " + sender + " said."
 	case in.OutOfOrder:
@@ -204,7 +222,7 @@ func (s *Session) senderCollidesLocked(rec *ReplyRecord) bool {
 // state. A request link counts only when it matches a request this session
 // dispatched to the same sender. Caller holds s.mu.
 func (s *Session) replyIntroLocked(rec *ReplyRecord) string {
-	in := replyIntroInput{Sender: rec.Sender, Project: rec.Project}
+	in := replyIntroInput{Sender: rec.Sender, Project: rec.Project, Style: rec.introStyle}
 	linkedIdx := -1
 	if rec.ReplyToMessageID != "" {
 		for i, r := range s.sentRequests {
@@ -249,4 +267,32 @@ func (s *Session) requestAnsweredLocked(requestID, exceptReplyID string) bool {
 		}
 	}
 	return false
+}
+
+// lastProactiveRead identifies the most recent automatic proactive read so an
+// immediately following read from the same sender can continue it.
+type lastProactiveRead struct {
+	sender  string
+	project string
+}
+
+// decideProactiveIntroLocked chooses the intro style for one play attempt and
+// records it on rec. Only the first automatic play of a confirmed fresh
+// proactive delivery is eligible; manual Play, retries, catch-up and linked
+// replies never are. Any other play ends a continuation run. Caller holds s.mu.
+func (s *Session) decideProactiveIntroLocked(rec *ReplyRecord, manualPlay bool) {
+	rec.introStyle = introDefault
+	fresh := rec.FreshProactive
+	rec.FreshProactive = false // consumed: a retry or replay is never fresh
+	if manualPlay || !fresh || rec.ReplyToMessageID != "" {
+		s.lastProactive = nil
+		return
+	}
+	if last := s.lastProactive; last != nil &&
+		strings.EqualFold(last.sender, rec.Sender) && strings.EqualFold(last.project, rec.Project) {
+		rec.introStyle = introContinuation
+	} else {
+		rec.introStyle = introNewMessage
+	}
+	s.lastProactive = &lastProactiveRead{sender: rec.Sender, project: rec.Project}
 }

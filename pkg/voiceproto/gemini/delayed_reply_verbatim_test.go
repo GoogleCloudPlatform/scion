@@ -137,7 +137,10 @@ func replyOutcome(sess *voiceproto.Session, id string) (state voiceproto.CardPla
 // the sender intro plus the compact body, with no model call. Automatic
 // (live_wake) delivery and manual Play retry share the same framing.
 func TestAdapter_DelayedReplyVerbatimFramingAutoAndManualPlay(t *testing.T) {
-	const approved = "Here's what scout said. Red"
+	const (
+		autoApproved = "New message from scout. Red"
+		approved     = "Here's what scout said. Red"
+	)
 	faithful := map[string][]string{
 		"final":                {"Here's what scout said. Red."},
 		"split_leading_spaces": {"Here's", " what", " scout", " said.", " Red."},
@@ -150,7 +153,7 @@ func TestAdapter_DelayedReplyVerbatimFramingAutoAndManualPlay(t *testing.T) {
 			// admitted; the retry is faithful.
 			vs := newVerbatimServer(t, func(conn int) []string {
 				if conn == 1 {
-					return []string{"Here's what scout said. Blue."}
+					return []string{"New message from scout. Blue."}
 				}
 				return deltas
 			})
@@ -172,7 +175,7 @@ func TestAdapter_DelayedReplyVerbatimFramingAutoAndManualPlay(t *testing.T) {
 			if state, starts := replyOutcome(sess, "msg_c1"); state != voiceproto.CardPlaybackPlaying || starts != 1 {
 				t.Fatalf("faithful manual retry: state=%q reply starts=%d, want playing/1", state, starts)
 			}
-			assertVerbatimRequest(t, vs, 0, approved)
+			assertVerbatimRequest(t, vs, 0, autoApproved)
 			assertVerbatimRequest(t, vs, 1, approved)
 		})
 	}
@@ -180,7 +183,7 @@ func TestAdapter_DelayedReplyVerbatimFramingAutoAndManualPlay(t *testing.T) {
 	t.Run("auto_faithful_plays", func(t *testing.T) {
 		vs := newVerbatimServer(t, func(conn int) []string {
 			if conn == 1 {
-				return []string{"Here's what scout said. Red."}
+				return []string{"New message from scout. Red."}
 			}
 			return []string{"Here's what scout said. Blue."}
 		})
@@ -193,7 +196,7 @@ func TestAdapter_DelayedReplyVerbatimFramingAutoAndManualPlay(t *testing.T) {
 		if state, starts := replyOutcome(sess, "msg_c2"); state != voiceproto.CardPlaybackPlaying || starts != 1 {
 			t.Fatalf("faithful auto: state=%q reply starts=%d, want playing/1", state, starts)
 		}
-		assertVerbatimRequest(t, vs, 0, approved)
+		assertVerbatimRequest(t, vs, 0, autoApproved)
 	})
 
 	t.Run("manual_changed_color_stays_blocked", func(t *testing.T) {
@@ -211,7 +214,7 @@ func TestAdapter_DelayedReplyVerbatimFramingAutoAndManualPlay(t *testing.T) {
 		if state, starts := replyOutcome(sess, "msg_c3"); state != voiceproto.CardPlaybackSpeechFailed || starts != 0 {
 			t.Fatalf("changed color: state=%q reply starts=%d, want speech_failed/0", state, starts)
 		}
-		assertVerbatimRequest(t, vs, 0, approved)
+		assertVerbatimRequest(t, vs, 0, autoApproved)
 		assertVerbatimRequest(t, vs, 1, approved)
 	})
 }

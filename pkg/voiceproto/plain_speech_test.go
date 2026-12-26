@@ -110,7 +110,7 @@ func TestPlainSpeech0306UTCRegression(t *testing.T) {
 		t.Fatalf("spoken texts = %v", texts)
 	}
 	assertPlain(t, "spoken", texts[0])
-	if want := "Here's what build red said. Job the ID on the card finished at the time on the card with no errors."; texts[0] != want {
+	if want := "New message from build red. Job the ID on the card finished at the time on the card with no errors."; texts[0] != want {
 		t.Errorf("spoken = %q want %q", texts[0], want)
 	}
 	caps := replyCaptions(sess)
@@ -197,8 +197,12 @@ func TestPlainSpeechReplayIdentical(t *testing.T) {
 	if len(texts) != 3 {
 		t.Fatalf("expected 3 playbacks (arrival + 2 replays), got %d: %v", len(texts), texts)
 	}
-	want := "Here's what an agent said. See a file path on the card and commit a hash on the card, id the ID on the card at the time on the card"
+	const body = " See a file path on the card and commit a hash on the card, id the ID on the card at the time on the card"
 	for i, s := range texts {
+		want := "Here's what an agent said." + body
+		if i == 0 {
+			want = "New message from an agent." + body
+		}
 		if s != want {
 			t.Errorf("playback %d = %q want %q", i, s, want)
 		}
