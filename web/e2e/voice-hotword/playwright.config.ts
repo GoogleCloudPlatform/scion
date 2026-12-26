@@ -35,7 +35,7 @@ export default defineConfig({
         ['html', { outputFolder: '../../playwright-report/voice-hotword', open: 'never' }],
       ]
     : 'list',
-  timeout: 120_000,
+  timeout: 240_000,
   use: {
     trace: CI ? 'on-first-retry' : 'off',
     baseURL: `http://127.0.0.1:${PORT}`,

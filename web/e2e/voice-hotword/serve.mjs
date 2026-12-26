@@ -28,7 +28,6 @@
  */
 
 import http from 'node:http';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
@@ -40,6 +39,21 @@ const ENGINE_DIR =
 const FIXTURES_DIR =
   process.env.HOTWORD_FIXTURES_DIR ||
   '/scion-volumes/scratchpad/projects/voice-mode/live/wake-v2/static/fixtures';
+const SYNTHETIC_DIR =
+  process.env.HOTWORD_SYNTHETIC_DIR ||
+  '/scion-volumes/scratchpad/projects/voice-mode/implementation/vm-hotword-12921-s2-evidence/synthetic-corpus';
+
+// Pinned SHA-256 digests for locally served sherpa-onnx WASM/ONNX assets.
+// Missing assets or integrity mismatch leave hotword unavailable (no silent cloud fallback).
+const PINNED_ENGINE_SHA256 = Object.freeze({
+  'decoder.onnx': 'e40ff43297abe815e8898494c17e71bba2152d9d40fa3eb803f75d0f7533329a',
+  'encoder.onnx': '1e721676515bcd42a186979733981213c66c80db680e1cc582dfedf3be76e678',
+  'joiner.onnx': 'eae9da0c7e1e6c6a3f4cc42d167899c388f6c6701b94cb96320e4f55df79624c',
+  'kws.js': '1f136505992ae7b2ae758866869a740670eb0b15fe68ad98e880d24ea6c9f857',
+  'runtime.js': 'b54439c4cfe03d119077262c23e301efd3ba1dd5c75fa48006313d2ce07893f2',
+  'runtime.wasm': '9c3a0caf3091c02b0027c5dfae4253bf9acecee3cd239008a46c0d6afe700b6a',
+  'tokens.txt': 'fd2ded4050a55d2b1578870ba8697d02371980217806b7558bd0a5cc60f3ba53',
+});
 
 const MIME = {
   '.js': 'application/javascript; charset=utf-8',
@@ -53,8 +67,42 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
 };
 
-const WORKER_SCRIPT = `
-importScripts('/hotword-engine/runtime.js', '/hotword-engine/kws.js');
+const WORKER_CSP =
+  "default-src 'none'; connect-src 'self' blob:; script-src 'self' blob: 'wasm-unsafe-eval'";
+
+function buildWorkerScript(tamperAsset = '', boundaryMode = 'now', tamperScript = '') {
+  const pinnedJson = JSON.stringify(PINNED_ENGINE_SHA256);
+  return `
+const PINNED_SHA256 = ${pinnedJson};
+const TAMPER_ASSET = ${JSON.stringify(tamperAsset)};
+const TAMPER_SCRIPT = ${JSON.stringify(tamperScript)};
+const BOUNDARY_MODE = ${JSON.stringify(boundaryMode)};
+async function sha256Hex(buf) {
+  const digest = await crypto.subtle.digest('SHA-256', buf);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function fetchVerifiedAsset(name) {
+  const expected = PINNED_SHA256[name];
+  if (!expected) throw new Error('Unpinned engine asset: ' + name);
+  const qs = TAMPER_SCRIPT === name ? '?tamperSentinel=1' : '';
+  const r = await fetch('/hotword-engine/' + name + qs, { cache: 'no-store' });
+  if (!r.ok) throw new Error('Missing engine asset: ' + name);
+  const buf = await r.arrayBuffer();
+  const actual = await sha256Hex(buf);
+  const effectiveExpected = TAMPER_ASSET === name ? '0'.repeat(64) : expected;
+  if (actual !== effectiveExpected) {
+    throw new Error('Integrity check failed for ' + name);
+  }
+  return new Uint8Array(buf);
+}
+function execVerifiedScript(bytes) {
+  const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'text/javascript' }));
+  try {
+    importScripts(blobUrl);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
 let engine, kws, stream, count = 0;
 let generation = 0, currentMode;
 function reset(mode) {
@@ -87,13 +135,24 @@ function reset(mode) {
   stream = kws.createStream();
 }
 async function init() {
-  engine = await Module({
-    locateFile: () => new URL('/hotword-engine/runtime.wasm', self.location).href,
-  });
+  // Fetch, SHA-256 verify, and execute those exact verified bytes (no top-level
+  // importScripts, no second fetch / TOCTOU).
+  const [rtBytes, kwsBytes, wasmBytes] = await Promise.all([
+    fetchVerifiedAsset('runtime.js'),
+    fetchVerifiedAsset('kws.js'),
+    fetchVerifiedAsset('runtime.wasm'),
+  ]);
+  execVerifiedScript(rtBytes);
+  execVerifiedScript(kwsBytes);
+  const wasmBlobUrl = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }));
+  try {
+    engine = await Module({ locateFile: () => wasmBlobUrl });
+  } finally {
+    URL.revokeObjectURL(wasmBlobUrl);
+  }
   for (const f of ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx']) {
-    const r = await fetch('/hotword-engine/' + f);
-    if (!r.ok) throw new Error('Missing engine asset: ' + f);
-    engine.FS.writeFile('/' + f, new Uint8Array(await r.arrayBuffer()));
+    const bytes = await fetchVerifiedAsset(f);
+    engine.FS.writeFile('/' + f, bytes);
   }
   reset('normal');
   postMessage({ type: 'ready' });
@@ -123,13 +182,37 @@ onmessage = ({ data }) => {
     if (r.keyword) {
       stream.free();
       stream = null;
-      postMessage({ type: 'wake', generation, samples: count });
+      let phraseStartSample;
+      let phraseEndSample;
+      if (
+        BOUNDARY_MODE === 'validated_phrase_end' &&
+        Array.isArray(r.timestamps) &&
+        r.timestamps.length > 0 &&
+        typeof r.start_time === 'number'
+      ) {
+        const firstSec = r.start_time + r.timestamps[0];
+        const lastSec = r.start_time + r.timestamps[r.timestamps.length - 1];
+        if (Number.isFinite(firstSec) && Number.isFinite(lastSec) && lastSec >= firstSec) {
+          phraseStartSample = Math.max(0, Math.round(firstSec * 16000));
+          // Advance 3 Zipformer2 encoder frames (120 ms) past the last emitted BPE token
+          // to clear final-phoneme decay strictly after the wake phrase, clamped to count.
+          phraseEndSample = Math.min(count, Math.max(phraseStartSample, Math.round((lastSec + 0.12) * 16000)));
+        }
+      }
+      postMessage({
+        type: 'wake',
+        generation,
+        samples: count,
+        phraseStartSample,
+        phraseEndSample,
+      });
       return;
     }
   }
 };
 init().catch((e) => postMessage({ type: 'error', message: String(e) }));
 `;
+}
 
 const LAB_HTML = `<!doctype html>
 <html lang="en">
@@ -161,183 +244,104 @@ const LAB_HTML = `<!doctype html>
         max-width: 64rem;
         margin: 0 auto;
         padding: 1rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+      .lab-test-banner,
+      .lab-receipt-card {
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+        background: var(--scion-surface);
+        padding: 0.75rem 1rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
+      }
+      .lab-test-heading {
+        margin: 0;
+        font-size: 0.9375rem;
+        font-weight: 600;
+      }
+      .lab-test-copy {
+        margin: 0;
+        font-size: 0.875rem;
+        color: var(--scion-text-muted);
+        line-height: 1.45;
+      }
+      .lab-receipt-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+      }
+      .lab-receipt-status {
+        margin: 0;
+        font-size: 0.875rem;
+        font-weight: 600;
+      }
+      .lab-replay-actions {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+      .lab-btn {
+        padding: 0.375rem 0.75rem;
+        border-radius: var(--scion-radius);
+        border: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        color: var(--scion-text);
+        font-size: 0.8125rem;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .lab-btn:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
       }
     </style>
   </head>
   <body>
     <header class="lab-header">
-      <span class="lab-brand">Scion Live · Hotword Lab</span>
+      <span class="lab-brand">Hotword test · On this device</span>
       <scion-voice-mic-button id="toolbar-mic"></scion-voice-mic-button>
     </header>
     <main class="lab-main">
-      <scion-page-voice id="voice-page"></scion-page-voice>
+      <section class="lab-test-banner" data-lab-isolation-banner aria-label="Hotword test notice">
+        <p class="lab-test-heading" data-lab-heading>Hotword test · On this device</p>
+        <p class="lab-test-copy" data-lab-promise>
+          Verifying isolated in-page mock transport before enabling hotword…
+        </p>
+        <p class="lab-test-copy" data-lab-replay-disclosure>
+          Optional local replay holds only your latest decoded test request in volatile memory. Kept in this tab until the next attempt or Stop.
+        </p>
+      </section>
+      <section class="lab-receipt-card" data-lab-receipt-panel aria-label="Test request receipt">
+        <div class="lab-receipt-row">
+          <p class="lab-receipt-status" data-lab-receipt-status role="status" aria-live="polite">
+            No test request captured yet.
+          </p>
+          <div class="lab-replay-actions">
+            <button type="button" class="lab-btn" data-lab-play-replay disabled>
+              Play last test request
+            </button>
+            <button type="button" class="lab-btn" data-lab-clear-replay disabled>
+              Clear
+            </button>
+          </div>
+        </div>
+        <p class="lab-test-copy" data-lab-replay-note>
+          Kept in this tab until the next attempt or Stop.
+        </p>
+      </section>
+      <div id="lab-voice-mount"></div>
     </main>
     <script type="module" src="/e2e/voice-hotword/lab-entry.ts"></script>
   </body>
 </html>`;
 
-// Minimal RFC 6455 WebSocket frame encoder/decoder for the local mock Live relay.
-function sendWsText(socket, text) {
-  const payload = Buffer.from(text, 'utf8');
-  let header;
-  if (payload.length < 126) {
-    header = Buffer.from([0x81, payload.length]);
-  } else if (payload.length < 65536) {
-    header = Buffer.alloc(4);
-    header[0] = 0x81;
-    header[1] = 126;
-    header.writeUInt16BE(payload.length, 2);
-  } else {
-    header = Buffer.alloc(10);
-    header[0] = 0x81;
-    header[1] = 127;
-    header.writeBigUInt64BE(BigInt(payload.length), 2);
-  }
-  socket.write(Buffer.concat([header, payload]));
-}
-
-function sendWsClose(socket, code = 1000) {
-  const buf = Buffer.alloc(4);
-  buf[0] = 0x88;
-  buf[1] = 2;
-  buf.writeUInt16BE(code, 2);
-  socket.write(buf);
-}
-
-const mockStats = {
-  preActivationBinaryBytes: 0,
-  utterances: [],
-  activeUtterance: null,
-};
-
-function resetMockStats() {
-  mockStats.preActivationBinaryBytes = 0;
-  mockStats.utterances = [];
-  mockStats.activeUtterance = null;
-}
-
-function handleWsConnection(socket, head) {
-  let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
-
-  const drain = () => {
-    while (buf.length >= 2) {
-      const b0 = buf[0];
-      const b1 = buf[1];
-      const opcode = b0 & 0x0f;
-      const masked = (b1 & 0x80) !== 0;
-      let len = b1 & 0x7f;
-      let offset = 2;
-      if (len === 126) {
-        if (buf.length < 4) return;
-        len = buf.readUInt16BE(2);
-        offset = 4;
-      } else if (len === 127) {
-        if (buf.length < 10) return;
-        len = Number(buf.readBigUInt64BE(2));
-        offset = 10;
-      }
-      const maskLen = masked ? 4 : 0;
-      if (buf.length < offset + maskLen + len) return;
-      const maskKey = masked ? buf.subarray(offset, offset + 4) : null;
-      const payload = Buffer.from(buf.subarray(offset + maskLen, offset + maskLen + len));
-      buf = buf.subarray(offset + maskLen + len);
-      if (maskKey) {
-        for (let i = 0; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
-      }
-
-      if (opcode === 0x08) {
-        sendWsClose(socket, 1000);
-        socket.end();
-        return;
-      }
-      if (opcode === 0x09) {
-        // Pong
-        const pong = Buffer.concat([Buffer.from([0x8a, payload.length]), payload]);
-        socket.write(pong);
-        continue;
-      }
-      if (opcode === 0x01) {
-        const msg = JSON.parse(payload.toString('utf8'));
-        if (msg.type === 'session.hello') {
-          sendWsText(
-            socket,
-            JSON.stringify({
-              v: 1,
-              type: 'session.ready',
-              session_id: 'vs_hotword_lab_1',
-              epoch: 1,
-              audio: {
-                encoding: 'pcm16',
-                sample_rate_hz: 24000,
-                channels: 1,
-                frame_duration_ms: 20,
-              },
-              credit_window_frames: 24,
-              idle_timeout_ms: 120000,
-              pending_count: 0,
-              reconciled: true,
-              auto_turns: true,
-            })
-          );
-        } else if (msg.type === 'input.start') {
-          const rec = {
-            utteranceId: msg.utterance_id,
-            streamId: msg.stream_id,
-            trigger: msg.trigger,
-            frames: 0,
-            pcmBytes: 0,
-            pcmChunks: [],
-            disposition: null,
-            reason: null,
-            ackSummary: null,
-          };
-          mockStats.activeUtterance = rec;
-          mockStats.utterances.push(rec);
-        } else if (msg.type === 'input.end') {
-          const cur = mockStats.activeUtterance;
-          if (cur && cur.utteranceId === msg.utterance_id) {
-            cur.disposition = msg.disposition;
-            cur.reason = msg.reason;
-            mockStats.activeUtterance = null;
-            if (msg.disposition === 'commit') {
-              const ms = Math.round((cur.pcmBytes / 2 / 24000) * 1000);
-              const summary = `Test acknowledgment: received ${ms} ms of audio.`;
-              cur.ackSummary = summary;
-              sendWsText(
-                socket,
-                JSON.stringify({
-                  v: 1,
-                  type: 'tool.result',
-                  utterance_id: msg.utterance_id,
-                  tool: 'mock_test_ack',
-                  status: 'ok',
-                  summary,
-                })
-              );
-            }
-          }
-        }
-      } else if (opcode === 0x02) {
-        const pcmSlice = payload.length > 36 ? payload.subarray(36) : Buffer.alloc(0);
-        const pcmBytes = pcmSlice.length;
-        if (!mockStats.activeUtterance) {
-          mockStats.preActivationBinaryBytes += pcmBytes;
-        } else {
-          mockStats.activeUtterance.frames++;
-          mockStats.activeUtterance.pcmBytes += pcmBytes;
-          mockStats.activeUtterance.pcmChunks.push(Buffer.from(pcmSlice));
-        }
-      }
-    }
-  };
-  socket.on('data', (chunk) => {
-    buf = Buffer.concat([buf, chunk]);
-    drain();
-  });
-  if (buf.length > 0) drain();
-}
-
-function serveStaticFile(res, baseDir, relPath) {
+function serveStaticFile(res, baseDir, relPath, extraHeaders = {}) {
   const resolvedBase = path.resolve(baseDir);
   const fullPath = path.resolve(resolvedBase, relPath);
   const rel = path.relative(resolvedBase, fullPath);
@@ -356,17 +360,13 @@ function serveStaticFile(res, baseDir, relPath) {
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   fs.createReadStream(fullPath).pipe(res);
 }
 
 function isLoopbackHost(hostHeader) {
   return /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(hostHeader || ''));
-}
-
-function isAllowedLoopbackOrigin(originHeader) {
-  if (!originHeader) return true;
-  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(originHeader));
 }
 
 async function main() {
@@ -376,6 +376,7 @@ async function main() {
     server: {
       middlewareMode: true,
       watch: null,
+      hmr: false,
     },
     appType: 'custom',
   });
@@ -394,55 +395,47 @@ async function main() {
           ok: true,
           engineAvailable: fs.existsSync(path.join(ENGINE_DIR, 'runtime.wasm')),
           fixturesAvailable: fs.existsSync(path.join(FIXTURES_DIR, 'p3.pcm')),
+          syntheticAvailable: fs.existsSync(path.join(SYNTHETIC_DIR, 'inbox_normal.pcm')),
+          wsRelayDisabled: true,
         })
       );
-      return;
-    }
-    if (url.pathname === '/__mock/stats') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          preActivationBinaryBytes: mockStats.preActivationBinaryBytes,
-          utterances: mockStats.utterances.map((u) => ({
-            utteranceId: u.utteranceId,
-            streamId: u.streamId,
-            trigger: u.trigger,
-            frames: u.frames,
-            pcmBytes: u.pcmBytes,
-            disposition: u.disposition,
-            reason: u.reason,
-            ackSummary: u.ackSummary,
-            pcmBase64: Buffer.concat(u.pcmChunks).toString('base64'),
-          })),
-        })
-      );
-      return;
-    }
-    if (url.pathname === '/__mock/reset' && req.method === 'POST') {
-      if (!isAllowedLoopbackOrigin(req.headers.origin)) {
-        res.writeHead(403);
-        res.end('Forbidden');
-        return;
-      }
-      resetMockStats();
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end('{"ok":true}');
       return;
     }
     if (url.pathname === '/hotword-worker.js') {
+      const tamper = url.searchParams.get('tamper') || '';
+      const tamperScript = url.searchParams.get('tamperScript') || '';
+      const boundary = url.searchParams.get('boundary') || 'now';
       res.writeHead(200, {
         'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'no-store',
+        'Content-Security-Policy': WORKER_CSP,
       });
-      res.end(WORKER_SCRIPT);
+      res.end(buildWorkerScript(tamper, boundary, tamperScript));
       return;
     }
     if (url.pathname.startsWith('/hotword-engine/')) {
-      serveStaticFile(res, ENGINE_DIR, url.pathname.slice('/hotword-engine/'.length));
+      const assetName = url.pathname.slice('/hotword-engine/'.length);
+      if (url.searchParams.get('tamperSentinel') === '1' && assetName.endsWith('.js')) {
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': WORKER_CSP,
+        });
+        res.end(`postMessage({ type: 'tamper_sentinel', asset: ${JSON.stringify(assetName)} });\n`);
+        return;
+      }
+      const extraHeaders = assetName.endsWith('.js')
+        ? { 'Content-Security-Policy': WORKER_CSP }
+        : {};
+      serveStaticFile(res, ENGINE_DIR, assetName, extraHeaders);
       return;
     }
     if (url.pathname.startsWith('/hotword-fixtures/')) {
       serveStaticFile(res, FIXTURES_DIR, url.pathname.slice('/hotword-fixtures/'.length));
+      return;
+    }
+    if (url.pathname.startsWith('/hotword-synthetic/')) {
+      serveStaticFile(res, SYNTHETIC_DIR, url.pathname.slice('/hotword-synthetic/'.length));
       return;
     }
     if (url.pathname === '/auth/me') {
@@ -471,7 +464,7 @@ async function main() {
         'Content-Type': 'text/html; charset=utf-8',
         'Permissions-Policy': 'microphone=(self)',
         'Content-Security-Policy':
-          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; worker-src 'self'; connect-src 'self' ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:",
+          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:",
       });
       res.end(LAB_HTML);
       return;
@@ -483,37 +476,11 @@ async function main() {
     });
   });
 
-  server.on('upgrade', (req, socket, head) => {
-    if (!isLoopbackHost(req.headers.host) || !isAllowedLoopbackOrigin(req.headers.origin)) {
-      socket.destroy();
-      return;
-    }
-    const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
-    if (url.pathname !== '/api/v1/voice/ws') {
-      socket.destroy();
-      return;
-    }
-    const key = req.headers['sec-websocket-key'];
-    const accept = crypto
-      .createHash('sha1')
-      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
-      .digest('base64');
-    const proto = req.headers['sec-websocket-protocol'];
-    const protoHeader = proto
-      ? [`Sec-WebSocket-Protocol: ${String(proto).split(',')[0].trim()}`]
-      : [];
-    socket.write(
-      [
-        'HTTP/1.1 101 Switching Protocols',
-        'Upgrade: websocket',
-        'Connection: Upgrade',
-        `Sec-WebSocket-Accept: ${accept}`,
-        ...protoHeader,
-        '',
-        '',
-      ].join('\r\n')
-    );
-    handleWsConnection(socket, head);
+  // Network WebSocket relay is disabled in the isolated mic-test shell so no
+  // audio can ever leave the browser over WebSocket.
+  server.on('upgrade', (_req, socket) => {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
   });
 
   server.listen(PORT, '127.0.0.1', () => {

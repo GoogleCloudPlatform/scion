@@ -43,20 +43,26 @@ export interface HotwordDetectorConfig {
 export interface HotwordDetection {
   readonly keyword: string;
   /**
-   * Absolute capture-aligned 16 kHz sample index (monotonically increasing from
-   * arm, NOT reset between turns) at which detection fired.
+   * Coordinate space for `sampleIndex`, `phraseStartSample`, and `phraseEndSample`:
+   * - `'window_relative'`: 16 kHz sample offset since the detector's last `reset()`
+   *   (e.g. `SherpaWorkerHotwordDetector`). `VoiceController` adds
+   *   `hotwordWindowStartSample` to normalize onto the single source sample clock.
+   * - `'capture_absolute'` (default when omitted): 16 kHz sample offset since arm.
+   *   `VoiceController` still clamps against `hotwordWindowStartSample` as a D-09 floor.
+   */
+  readonly sampleClock?: 'window_relative' | 'capture_absolute' | undefined;
+  /**
+   * 16 kHz sample index at which detection fired (in `sampleClock` coordinates).
    */
   readonly sampleIndex?: number | undefined;
   /**
-   * Optional absolute capture-aligned 16 kHz sample index of wake phrase start
-   * (hard D-09 privacy floor). The controller additionally clamps this to the
-   * start of the current detection window so a resetting detector counter can
-   * never flush audio from an earlier window.
+   * Optional 16 kHz sample index of wake phrase start (hard D-09 privacy floor,
+   * in `sampleClock` coordinates).
    */
   readonly phraseStartSample?: number | undefined;
   /**
-   * Optional absolute capture-aligned 16 kHz sample index of wake phrase end
-   * (target slice boundary). When omitted (e.g. sherpa-onnx), outbound audio
+   * Optional locally validated 16 kHz sample index of wake phrase end (target
+   * slice boundary, in `sampleClock` coordinates). When omitted, outbound audio
    * begins strictly at the current capture boundary ("now").
    */
   readonly phraseEndSample?: number | undefined;
@@ -66,6 +72,11 @@ export interface HotwordDetector {
   init(config: HotwordDetectorConfig): Promise<void>;
   reset(config: HotwordDetectorConfig): Promise<void>;
   process(samples16k: Float32Array): Promise<HotwordDetection | null> | HotwordDetection | null;
+  /**
+   * Optional counter of 16 kHz samples dropped by the detector (for example
+   * while an async worker reset was in flight). Consuming resets the counter.
+   */
+  consumeDroppedSamples?(): number;
   stop(): void;
   dispose(): void;
 }
@@ -265,6 +276,8 @@ export class HotwordSuppressionGate {
   private readonly playbackHangoverMs: number;
   private playbackActive = false;
   private playbackHangoverUntilMs = 0;
+  private localReplayActive = false;
+  private localReplayHangoverUntilMs = 0;
   private chimeSuppressUntilMs = 0;
   private refractoryUntilMs = 0;
 
@@ -283,6 +296,18 @@ export class HotwordSuppressionGate {
     }
   }
 
+  /** Suppresses detection while local test replay is playing (+ acoustic tail). */
+  setLocalReplayActive(active: boolean, nowMs = Date.now()): void {
+    if (active === this.localReplayActive) return;
+    this.localReplayActive = active;
+    if (!active) {
+      this.localReplayHangoverUntilMs = Math.max(
+        this.localReplayHangoverUntilMs,
+        nowMs + this.playbackHangoverMs
+      );
+    }
+  }
+
   markChime(suppressUntilMs: number): void {
     this.chimeSuppressUntilMs = Math.max(this.chimeSuppressUntilMs, suppressUntilMs);
   }
@@ -294,7 +319,9 @@ export class HotwordSuppressionGate {
   isSuppressed(nowMs = Date.now()): boolean {
     return (
       this.playbackActive ||
+      this.localReplayActive ||
       nowMs < this.playbackHangoverUntilMs ||
+      nowMs < this.localReplayHangoverUntilMs ||
       nowMs < this.chimeSuppressUntilMs ||
       nowMs < this.refractoryUntilMs
     );
@@ -303,6 +330,8 @@ export class HotwordSuppressionGate {
   reset(): void {
     this.playbackActive = false;
     this.playbackHangoverUntilMs = 0;
+    this.localReplayActive = false;
+    this.localReplayHangoverUntilMs = 0;
     this.chimeSuppressUntilMs = 0;
     this.refractoryUntilMs = 0;
   }
@@ -427,18 +456,24 @@ export class HotwordTabFence {
 
 export interface SherpaWorkerConfig {
   readonly workerUrl: string;
+  /** Maximum in-flight `process()` frames before treating a stalled worker as failed. */
+  readonly maxPendingFrames?: number;
 }
+
+const DEFAULT_MAX_PENDING_WORKER_FRAMES = 64;
 
 /**
  * Web Worker adapter for sherpa-onnx KWS (used inside the isolated loopback
  * test shell; never embedded in production web/dist/client).
  *
  * Uses per-call sequence correlation so overlapping process() calls under
- * worker latency (>1 frame) never clobber or hang pending promises, and any
- * wake arriving during overlap is delivered once.
+ * worker latency (>1 frame) never clobber or hang pending promises, bounds
+ * pending promises so a stalled worker fails closed cleanly, and delivers any
+ * wake arriving during overlap once with window-relative sample coordinates.
  */
 export class SherpaWorkerHotwordDetector implements HotwordDetector {
   private readonly workerUrl: string;
+  private readonly maxPendingFrames: number;
   private worker: Worker | null = null;
   private readyPromise: Promise<void> | null = null;
   private generation = 0;
@@ -447,9 +482,14 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
   private pendingWake: HotwordDetection | null = null;
   private pendingResolvers = new Map<number, () => void>();
   private armedResolve: { gen: number; resolve: () => void } | null = null;
+  private droppedSamples16k = 0;
 
   constructor(config: SherpaWorkerConfig) {
     this.workerUrl = config.workerUrl;
+    this.maxPendingFrames = Math.max(
+      1,
+      config.maxPendingFrames ?? DEFAULT_MAX_PENDING_WORKER_FRAMES
+    );
   }
 
   private mapMode(sensitivity: HotwordSensitivity): 'normal' | 'sensitive' | 'strict' {
@@ -484,6 +524,8 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
             generation?: number;
             seq?: number;
             samples?: number;
+            phraseStartSample?: number;
+            phraseEndSample?: number;
             message?: string;
           };
           if (data.type === 'ready') {
@@ -501,9 +543,25 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
             done();
           } else if (data.type === 'wake' && data.generation === this.generation) {
             if (!this.pendingWake) {
+              const sampleIndex =
+                typeof data.samples === 'number' && Number.isFinite(data.samples)
+                  ? Math.max(0, Math.round(data.samples))
+                  : undefined;
+              const phraseStartSample =
+                typeof data.phraseStartSample === 'number' &&
+                Number.isFinite(data.phraseStartSample)
+                  ? Math.max(0, Math.round(data.phraseStartSample))
+                  : undefined;
+              const phraseEndSample =
+                typeof data.phraseEndSample === 'number' && Number.isFinite(data.phraseEndSample)
+                  ? Math.max(0, Math.round(data.phraseEndSample))
+                  : undefined;
               this.pendingWake = {
                 keyword: this.phrase,
-                sampleIndex: data.samples,
+                sampleClock: 'window_relative',
+                sampleIndex,
+                phraseStartSample,
+                phraseEndSample,
               };
             }
           } else if (data.type === 'done' && data.generation === this.generation) {
@@ -535,11 +593,18 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
     await this.reset(config);
   }
 
+  consumeDroppedSamples(): number {
+    const n = this.droppedSamples16k;
+    this.droppedSamples16k = 0;
+    return n;
+  }
+
   async reset(config: HotwordDetectorConfig): Promise<void> {
     this.phrase = config.phrase;
     if (!this.worker) return;
     this.generation++;
     this.pendingWake = null;
+    this.droppedSamples16k = 0;
     this.drainPendingResolvers();
     if (this.armedResolve) {
       const prev = this.armedResolve.resolve;
@@ -559,10 +624,20 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
 
   async process(samples16k: Float32Array): Promise<HotwordDetection | null> {
     if (!this.worker || samples16k.length === 0) return null;
+    // Drop frames while a worker reset() / model reconfigure is in flight, and
+    // record the dropped sample count so the controller fails closed on alignment.
+    if (this.armedResolve !== null) {
+      this.droppedSamples16k += samples16k.length;
+      return null;
+    }
     if (this.pendingWake) {
       const hit = this.pendingWake;
       this.pendingWake = null;
       return hit;
+    }
+    if (this.pendingResolvers.size >= this.maxPendingFrames) {
+      this.stop();
+      throw new Error('Local hotword detector worker stalled.');
     }
     const seq = this.nextSeq++;
     const copy = new Float32Array(samples16k);

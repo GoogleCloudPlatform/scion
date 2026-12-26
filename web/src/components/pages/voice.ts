@@ -43,11 +43,13 @@ import {
 } from '../../client/voice-events.js';
 import {
   HOTWORD_ENABLE_BUTTON_COPY,
+  HOTWORD_SENSITIVE_HINT,
   hotwordDisarmedExplanationCopy,
   hotwordExplanationCopy,
   hotwordWaitingCopy,
   resolveHotwordPhraseState,
 } from '../../client/voice-hotword-phrases.js';
+import type { HotwordSensitivity } from '../../client/voice-hotword-engine.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import {
   getVoiceProviderStatus,
@@ -198,6 +200,10 @@ export class ScionPageVoice extends LitElement {
   @property({ attribute: false })
   sourceFetcher: DelegateSourceFetcher | null = null;
 
+  /** When true (isolated mock test shell only), avoids claiming audio is sent to Live. */
+  @property({ type: Boolean, attribute: 'hotword-test-mode' })
+  hotwordTestMode = false;
+
   @state()
   private voiceState: VoiceControllerState = {
     micState: 'mic_off',
@@ -206,6 +212,7 @@ export class ScionPageVoice extends LitElement {
     hotwordState: 'disarmed',
     hotwordArmed: false,
     hotwordSensitivity: 'standard',
+    hotwordNotice: null,
     activeTrigger: null,
     sessionId: null,
     epoch: 0,
@@ -909,6 +916,45 @@ export class ScionPageVoice extends LitElement {
       flex-wrap: wrap;
       align-items: center;
       gap: 0.5rem;
+    }
+
+    .hotword-sensitivity {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      margin-top: 0.375rem;
+    }
+
+    .hotword-sensitivity-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      flex-wrap: wrap;
+    }
+
+    .hotword-sensitivity-btn {
+      padding: 0.25rem 0.625rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .hotword-sensitivity-btn[aria-pressed='true'] {
+      border-color: var(--scion-primary);
+      background: color-mix(in srgb, var(--scion-primary) 12%, transparent);
+      color: var(--scion-primary);
+      font-weight: 600;
+    }
+
+    .hotword-sensitivity-hint,
+    .hotword-notice {
+      margin: 0;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
     }
 
     .hotword-primary-btn {
@@ -2489,12 +2535,52 @@ export class ScionPageVoice extends LitElement {
   }
 
   private readonly handleHotwordArmClick = (): void => {
-    void this.controller?.armHotword();
+    void this.activeController().armHotword();
   };
 
   private readonly handleHotwordStopClick = (): void => {
-    this.controller?.disarmHotword('stop');
+    this.activeController().disarmHotword('stop');
   };
+
+  private readonly handleHotwordSensitivityClick = (sensitivity: HotwordSensitivity): void => {
+    this.activeController().setHotwordSensitivity(sensitivity);
+  };
+
+  private renderHotwordSensitivityControl(): TemplateResult {
+    const current = this.voiceState.hotwordSensitivity;
+    return html`
+      <div
+        class="hotword-sensitivity"
+        data-voice-hotword-sensitivity
+        role="group"
+        aria-label="Hotword sensitivity"
+      >
+        <div class="hotword-sensitivity-row">
+          <button
+            type="button"
+            class="hotword-sensitivity-btn"
+            data-hotword-sensitivity="standard"
+            aria-pressed=${current === 'standard' ? 'true' : 'false'}
+            @click=${() => this.handleHotwordSensitivityClick('standard')}
+          >
+            Standard
+          </button>
+          <button
+            type="button"
+            class="hotword-sensitivity-btn"
+            data-hotword-sensitivity="sensitive"
+            aria-pressed=${current === 'sensitive' ? 'true' : 'false'}
+            @click=${() => this.handleHotwordSensitivityClick('sensitive')}
+          >
+            Sensitive
+          </button>
+        </div>
+        <p class="hotword-sensitivity-hint" data-voice-hotword-sensitivity-hint>
+          ${HOTWORD_SENSITIVE_HINT}
+        </p>
+      </div>
+    `;
+  }
 
   private readonly handleUseManualActivationClick = (): void => {
     this.modeSelection = 'push_to_talk';
@@ -2550,6 +2636,47 @@ export class ScionPageVoice extends LitElement {
       `;
     }
 
+    if (hwState === 'preparing') {
+      return html`
+        <section
+          class="hotword-panel"
+          data-voice-hotword-panel
+          data-hotword-state="preparing"
+          aria-label="Hotword status"
+        >
+          <div class="hotword-copy">
+            <p
+              class="hotword-status-line"
+              data-voice-hotword-status="preparing"
+              role="status"
+              aria-live="polite"
+            >
+              <span
+                class="hotword-indicator"
+                data-hotword-state="preparing"
+                aria-hidden="true"
+              ></span>
+              Preparing…
+            </p>
+            <p class="hotword-explanation">
+              Checking local detector and device readiness before opening the microphone.
+            </p>
+          </div>
+          <div class="hotword-actions">
+            <button
+              type="button"
+              class="hotword-stop-btn"
+              data-voice-hotword-cancel
+              aria-label="Cancel hotword setup"
+              @click=${this.handleHotwordStopClick}
+            >
+              Cancel
+            </button>
+          </div>
+        </section>
+      `;
+    }
+
     if (hwState === 'waiting') {
       return html`
         <section
@@ -2572,7 +2699,17 @@ export class ScionPageVoice extends LitElement {
               ></span>
               ${hotwordWaitingCopy(activePhrase)}
             </p>
-            <p class="hotword-explanation">${hotwordExplanationCopy(activePhrase)}</p>
+            <p class="hotword-explanation">
+              ${this.hotwordTestMode
+                ? `Listening locally for '${activePhrase}'. No audio leaves this browser.`
+                : hotwordExplanationCopy(activePhrase)}
+            </p>
+            ${this.voiceState.hotwordNotice
+              ? html`<p class="hotword-notice" data-voice-hotword-notice role="status">
+                  ${this.voiceState.hotwordNotice}
+                </p>`
+              : nothing}
+            ${this.renderHotwordSensitivityControl()}
           </div>
           <div class="hotword-actions">
             <button
@@ -2614,7 +2751,9 @@ export class ScionPageVoice extends LitElement {
               Listening
             </p>
             <p class="hotword-explanation">
-              Sending your request to Live. Pause when finished or select Stop.
+              ${this.hotwordTestMode
+                ? 'Pause when finished or select Stop.'
+                : 'Sending your request to Live. Pause when finished or select Stop.'}
             </p>
           </div>
           <div class="hotword-actions">
@@ -2658,8 +2797,11 @@ export class ScionPageVoice extends LitElement {
               </p>`
             : nothing}
           <p class="hotword-explanation" data-voice-hotword-explanation>
-            ${hotwordDisarmedExplanationCopy(activePhrase)}
+            ${this.hotwordTestMode
+              ? `This test listens for '${activePhrase}' on this device. No audio leaves this browser. Nothing will be sent.`
+              : hotwordDisarmedExplanationCopy(activePhrase)}
           </p>
+          ${this.renderHotwordSensitivityControl()}
         </div>
         <div class="hotword-actions">
           <button
@@ -5732,13 +5874,16 @@ export class ScionPageVoice extends LitElement {
             </div>
           </div>
 
-          ${getVoiceProviderStatus() === 'unconfigured' && connectionState !== 'connected'
+          ${this.hotwordTestMode ||
+          (getVoiceProviderStatus() === 'unconfigured' && connectionState !== 'connected')
             ? nothing
             : html`<p class="hint-text">
                 Use the microphone button in the top toolbar to talk from any view. Connect here to
                 receive replies without turning on the microphone.
               </p>`}
-          ${connectionState === 'connected' && !this.voiceState.draftGranted
+          ${!this.hotwordTestMode &&
+          connectionState === 'connected' &&
+          !this.voiceState.draftGranted
             ? html`
                 <p class="hint-text" data-draft-unsupported-notice role="status">
                   Draft review isn't available here. Spoken requests may send immediately.

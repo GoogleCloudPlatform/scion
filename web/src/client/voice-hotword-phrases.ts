@@ -23,8 +23,17 @@
 
 export const DEFAULT_HOTWORD_PHRASE = 'Hey Scion';
 export const HOTWORD_ENABLE_BUTTON_COPY = 'Enable hotword on this device';
+export const HOTWORD_SENSITIVE_HINT =
+  'Sensitive may hear you more often. Similar words can wake it too.';
+export const HOTWORD_NO_SPEECH_COPY = "I didn't hear a request.";
 
-export type HotwordUiState = 'disarmed' | 'waiting' | 'listening' | 'stopped' | 'unavailable';
+export type HotwordUiState =
+  | 'disarmed'
+  | 'preparing'
+  | 'waiting'
+  | 'listening'
+  | 'stopped'
+  | 'unavailable';
 
 export interface HotwordPhraseResolution {
   /** Phrase to display in UI (either saved first phrase or default "Hey Scion"). */
