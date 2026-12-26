@@ -47,15 +47,15 @@ type fakeRFBServer struct {
 	height    uint16
 	pixelByte byte
 
-	mu          sync.Mutex
-	chosen      []byte // bytes received at the security-type selection point
-	authFailed  bool
-	initRead    bool
-	encodings   []int32
-	requests    []furReq
-	conn        net.Conn
-	inputBytes  atomic.Int64
-	respond     func(s *fakeRFBServer, conn net.Conn, req furReq) // per-request hook
+	mu         sync.Mutex
+	chosen     []byte // bytes received at the security-type selection point
+	authFailed bool
+	initRead   bool
+	encodings  []int32
+	requests   []furReq
+	conn       net.Conn
+	inputBytes atomic.Int64
+	respond    func(s *fakeRFBServer, conn net.Conn, req furReq) // per-request hook
 }
 
 type furReq struct {
