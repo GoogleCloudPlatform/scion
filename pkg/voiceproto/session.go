@@ -828,6 +828,25 @@ type OutboundItem struct {
 func (s *Session) DrainOutboundOrdered() []OutboundItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.drainOutboundOrderedLocked()
+}
+
+// DrainOutboundOrderedIfEpoch atomically removes and returns all queued
+// outbound items only while the session is still at epoch. A superseded
+// connection's flush path uses it so a successor that already completed
+// session.hello (and so advanced the epoch) never has its outbound messages
+// stolen and written to the predecessor's socket. It reports whether the drain
+// ran.
+func (s *Session) DrainOutboundOrderedIfEpoch(epoch uint64) ([]OutboundItem, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.epoch != epoch {
+		return nil, false
+	}
+	return s.drainOutboundOrderedLocked(), true
+}
+
+func (s *Session) drainOutboundOrderedLocked() []OutboundItem {
 	items := make([]OutboundItem, 0, len(s.outboundOrder))
 	mi, fi := 0, 0
 	for _, isFrame := range s.outboundOrder {

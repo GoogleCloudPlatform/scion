@@ -622,7 +622,7 @@ func TestRecallWire_AskUpdate_NoDuplicateErrorWhenConcurrentlyDrained(t *testing
 	// after HandleCardAction enqueues its SessionErrorMessage but before this
 	// worker acquires flushMu.
 	flushMu.Lock()
-	h.handleAskUpdateCardAction(context.Background(), rec, voiceproto.CardActionMessage{
+	h.handleAskUpdateCardAction(context.Background(), rec, sess.Epoch(), voiceproto.CardActionMessage{
 		V:        voiceproto.ProtocolVersion,
 		Type:     voiceproto.TypeCardAction,
 		Epoch:    sess.Epoch(),

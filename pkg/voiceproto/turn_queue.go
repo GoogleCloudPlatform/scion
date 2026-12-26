@@ -228,6 +228,29 @@ func (s *Session) AdmitCommit(ctx context.Context, msg InputEndMessage) (AdmitRe
 func (s *Session) beginRunner() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.beginRunnerLocked()
+}
+
+// beginRunnerIfEpoch claims the single turn runner only while the session is
+// still at epoch. If the session has moved to a newer epoch and turns are
+// queued for it, TurnReady is re-signaled so the successor connection's worker
+// drains them.
+func (s *Session) beginRunnerIfEpoch(epoch uint64) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.epoch != epoch {
+		if len(s.turnQueue) > 0 {
+			select {
+			case s.turnNotify <- struct{}{}:
+			default:
+			}
+		}
+		return 0
+	}
+	return s.beginRunnerLocked()
+}
+
+func (s *Session) beginRunnerLocked() uint64 {
 	if s.runnerActive && s.runnerEpoch == s.epoch {
 		return 0
 	}
@@ -246,6 +269,15 @@ func (s *Session) popTurn(ctx context.Context, token uint64) *CommittedTurn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if token != s.runnerToken {
+		return nil
+	}
+	if s.runnerEpoch != s.epoch {
+		if len(s.turnQueue) > 0 {
+			select {
+			case s.turnNotify <- struct{}{}:
+			default:
+			}
+		}
 		return nil
 	}
 	if ctx.Err() != nil || len(s.turnQueue) == 0 {
@@ -268,6 +300,24 @@ func (s *Session) RunQueuedTurns(ctx context.Context, gate ExecGate, onResult fu
 	if token == 0 {
 		return
 	}
+	s.drainRunnerTurns(ctx, token, gate, onResult)
+}
+
+// RunQueuedTurnsIfEpoch runs admitted turns only while the session is still at
+// epoch. If the session has moved to a newer epoch (a superseded connection's
+// worker woke up on TurnReady), it re-signals TurnReady when turns are queued
+// so the current connection's worker drains them, and returns false without
+// claiming the runner or popping any turn.
+func (s *Session) RunQueuedTurnsIfEpoch(ctx context.Context, epoch uint64, gate ExecGate, onResult func(*CommittedTurn, error)) bool {
+	token := s.beginRunnerIfEpoch(epoch)
+	if token == 0 {
+		return false
+	}
+	s.drainRunnerTurns(ctx, token, gate, onResult)
+	return true
+}
+
+func (s *Session) drainRunnerTurns(ctx context.Context, token uint64, gate ExecGate, onResult func(*CommittedTurn, error)) {
 	for {
 		t := s.popTurn(ctx, token)
 		if t == nil {

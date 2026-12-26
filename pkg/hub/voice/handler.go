@@ -700,14 +700,28 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		}
 	}
 
+	// connEpoch is the epoch this connection's session.hello produced (0 until
+	// then). Outbound flushing, turn execution, and disconnect teardown are
+	// fenced to this epoch so a superseded connection cannot steal a
+	// successor's outbound messages, run its turns, or disconnect it.
+	var connEpoch atomic.Uint64
+
 	flushOutbound := func(rec *SessionRecord) error {
 		flushMu.Lock()
 		defer flushMu.Unlock()
+		epoch := connEpoch.Load()
+		if epoch == 0 {
+			return nil
+		}
+		items, ok := rec.Session.DrainOutboundOrderedIfEpoch(epoch)
+		if !ok {
+			return nil
+		}
 		// Write in emitted order so a cue's binary frames are never reordered
 		// past a following playback.start. Frames are still dropped while the
 		// user is speaking (barge-in) or if playback lease ownership is lost.
 		var leaseLostDrop bool
-		for _, it := range rec.Session.DrainOutboundOrdered() {
+		for _, it := range items {
 			if it.Frame != nil {
 				if rec.Session.HasActiveInput() || leaseLostDrop {
 					continue
@@ -1184,11 +1198,6 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	var monitorWG sync.WaitGroup
 	var workerWG sync.WaitGroup
 	cleanClose := false
-	// connEpoch is the epoch this connection's session.hello produced (0 until
-	// then). Teardown disconnects the session only while that epoch is still
-	// current, so a successor that attached and completed its hello between
-	// this connection's Detach and Disconnect is not torn down.
-	var connEpoch uint64
 	defer func() {
 		unregisterOutbound()
 		unregisterTurnDiag()
@@ -1212,7 +1221,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			rec.Session.Disconnect()
 			h.registry.Evict(rec.SessionID)
 		} else if stillOwner && !cleanClose {
-			rec.Session.DisconnectIfEpoch(connEpoch)
+			rec.Session.DisconnectIfEpoch(connEpoch.Load())
 		}
 		unregisterReplyDiag()
 		_ = conn.Close()
@@ -1239,7 +1248,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		closeWithReason(rec.Session.Epoch(), DiagStageWSHelloValidate, voiceproto.ErrCodeInvalidMessage, "failed to process session.hello", websocket.CloseProtocolError, CloseReasonProtocolError)
 		return
 	}
-	connEpoch = ready.Epoch
+	connEpoch.Store(ready.Epoch)
 	// Record this connection as the session's latest before session.ready is
 	// written: once the client sees ready it may immediately reconnect, and
 	// that successor must observe this connection as its prior_conn_ref.
@@ -1345,9 +1354,14 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			select {
 			case <-connCtx.Done():
 				return
+			case <-handle.supersedeCh:
+				return
 			case <-ready:
 				// Signals coalesce: drain until the queue is empty.
-				rec.Session.RunQueuedTurns(connCtx, execGate, onResult)
+				epoch := connEpoch.Load()
+				if !rec.Session.RunQueuedTurnsIfEpoch(connCtx, epoch, execGate, onResult) && rec.Session.Epoch() != epoch {
+					return
+				}
 			}
 		}
 	}()
@@ -1982,11 +1996,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					return
 				}
 				if m.Action == voiceproto.CardActionAskUpdate {
-					h.handleAskUpdateCardAction(connCtx, rec, m, &workerWG, &flushMu, writeText, writeBinary)
+					h.handleAskUpdateCardAction(connCtx, rec, connEpoch.Load(), m, &workerWG, &flushMu, writeText, writeBinary)
 					continue
 				}
 				if m.Action == voiceproto.CardActionFocus || m.Action == voiceproto.CardActionClearFocus {
-					h.handleFocusCardAction(connCtx, rec, m, &flushMu, writeText, writeBinary)
+					h.handleFocusCardAction(connCtx, rec, connEpoch.Load(), m, &flushMu, writeText, writeBinary)
 					continue
 				}
 				startedDiagPlay := false
@@ -2043,8 +2057,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						}
 					}
 					flushMu.Lock()
+					items, ok := rec.Session.DrainOutboundOrderedIfEpoch(connEpoch.Load())
+					if !ok {
+						flushMu.Unlock()
+						return
+					}
 					hasErr := false
-					for _, it := range rec.Session.DrainOutboundOrdered() {
+					for _, it := range items {
 						var werr error
 						if it.Frame != nil {
 							werr = writeBinary(*it.Frame)

@@ -229,6 +229,7 @@ var (
 func (h *Handler) handleAskUpdateCardAction(
 	connCtx context.Context,
 	rec *SessionRecord,
+	connEpoch uint64,
 	m voiceproto.CardActionMessage,
 	workerWG *sync.WaitGroup,
 	flushMu *sync.Mutex,
@@ -269,7 +270,11 @@ func (h *Handler) handleAskUpdateCardAction(
 		_ = rec.Session.HandleCardAction(connCtx, m)
 		flushMu.Lock()
 		defer flushMu.Unlock()
-		for _, it := range rec.Session.DrainOutboundOrdered() {
+		items, ok := rec.Session.DrainOutboundOrderedIfEpoch(connEpoch)
+		if !ok {
+			return
+		}
+		for _, it := range items {
 			var werr error
 			if it.Frame != nil {
 				werr = writeBinary(*it.Frame)
@@ -289,6 +294,7 @@ func (h *Handler) handleAskUpdateCardAction(
 func (h *Handler) handleFocusCardAction(
 	connCtx context.Context,
 	rec *SessionRecord,
+	connEpoch uint64,
 	m voiceproto.CardActionMessage,
 	flushMu *sync.Mutex,
 	writeText func(voiceproto.Message) error,
@@ -312,7 +318,11 @@ func (h *Handler) handleFocusCardAction(
 	_ = rec.Session.HandleFocusCardAction(connCtx, m)
 	flushMu.Lock()
 	defer flushMu.Unlock()
-	for _, it := range rec.Session.DrainOutboundOrdered() {
+	items, ok := rec.Session.DrainOutboundOrderedIfEpoch(connEpoch)
+	if !ok {
+		return
+	}
+	for _, it := range items {
 		var werr error
 		if it.Frame != nil {
 			werr = writeBinary(*it.Frame)
