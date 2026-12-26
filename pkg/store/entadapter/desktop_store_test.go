@@ -324,3 +324,29 @@ func TestDesktopStore_AdvanceSessionGenerationIsAllocationScopedAndMonotonic(t *
 	assert.ErrorIs(t, err, store.ErrNotFound)
 	assert.False(t, advanced)
 }
+
+func TestDesktopStore_AdvanceSessionGenerationLeavesSoftDeletedRowUntouched(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "sessgen-deleted", Slug: "sessgen-deleted"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	alloc := uuid.NewString()
+	d := &store.Desktop{
+		ID: uuid.NewString(), ProjectID: proj.ID, Name: "d", Status: store.DesktopStatusRunning,
+		AllocationID: alloc, SessionGeneration: 1, ControlGeneration: 1, ControlPaused: true, CreatedByID: "o",
+	}
+	require.NoError(t, st.CreateDesktop(ctx, d))
+	_, err := st.MarkDesktopDeleting(ctx, d.ID, time.Now().UTC())
+	require.NoError(t, err)
+
+	_, advanced, err := st.AdvanceDesktopSessionGeneration(ctx, d.ID, alloc, 7)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.False(t, advanced)
+
+	row, err := client.Desktop.Get(ctx, d.ID)
+	require.NoError(t, err)
+	require.NotNil(t, row.DeletedAt)
+	assert.EqualValues(t, 1, row.SessionGeneration)
+}

@@ -2225,3 +2225,111 @@ func TestComponent_SessionGenerationDisagreementKeepsAckBlocked(t *testing.T) {
 	_ = ack.Body.Close()
 	assert.EqualValues(t, 3, env.getDesktop(t, d.ID, "o1").SessionGeneration)
 }
+
+// statusOverrideAdapter wraps a BrokerAdapter so a test can present a host gate
+// status that differs from the live gate.
+type statusOverrideAdapter struct {
+	BrokerAdapter
+	mu       sync.Mutex
+	override func(desktop.GateStatus) desktop.GateStatus
+}
+
+func (a *statusOverrideAdapter) setOverride(fn func(desktop.GateStatus) desktop.GateStatus) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.override = fn
+}
+
+func (a *statusOverrideAdapter) StreamStatus(ctx context.Context, brokerID, desktopID string) (desktop.GateStatus, bool) {
+	st, ok := a.BrokerAdapter.StreamStatus(ctx, brokerID, desktopID)
+	a.mu.Lock()
+	fn := a.override
+	a.mu.Unlock()
+	if ok && fn != nil {
+		st = fn(st)
+	}
+	return st, ok
+}
+
+func TestComponent_ReconcileSessionGeneration_IgnoresMismatchedAllocation(t *testing.T) {
+	env := newComponentEnv(t, true)
+	wrap := &statusOverrideAdapter{BrokerAdapter: env.adapter}
+	env.deps.setAdapter(wrap)
+	proj := env.seedProject(t, "sessgen-reconcile", map[string]string{ProjectExperimentOptInLabel: "true"})
+	_, _, _ = env.seedCapturingBroker(t, proj.ID)
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Reconcile"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	// Host reports a higher generation for a different allocation instance.
+	wrap.setOverride(func(st desktop.GateStatus) desktop.GateStatus {
+		st.InstanceID = "retired-allocation"
+		st.SessionGeneration = 9
+		return st
+	})
+	got := env.getDesktop(t, d.ID, "o1")
+	assert.EqualValues(t, 1, got.SessionGeneration)
+	stored, err := env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, stored.SessionGeneration)
+	same := env.handler.reconcileSessionGeneration(context.Background(), stored, desktop.GateStatus{InstanceID: "retired-allocation", SessionGeneration: 9})
+	assert.EqualValues(t, 1, same.SessionGeneration)
+	stored, err = env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, stored.SessionGeneration)
+
+	// The same higher report for the matching allocation does converge.
+	wrap.setOverride(func(st desktop.GateStatus) desktop.GateStatus {
+		st.SessionGeneration = 9
+		return st
+	})
+	assert.EqualValues(t, 9, env.getDesktop(t, d.ID, "o1").SessionGeneration)
+}
+
+func TestComponent_AckIsDrivingRequiresMatchingSessionAndControlGeneration(t *testing.T) {
+	env := newComponentEnv(t, true)
+	wrap := &statusOverrideAdapter{BrokerAdapter: env.adapter}
+	env.deps.setAdapter(wrap)
+	proj := env.seedProject(t, "sessgen-driving", map[string]string{ProjectExperimentOptInLabel: "true"})
+	_, _, _ = env.seedCapturingBroker(t, proj.ID)
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Driving"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	ws, _, init := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
+	takeR := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: init.ConnectionID})
+	require.Equal(t, http.StatusOK, takeR.StatusCode)
+	_ = takeR.Body.Close()
+	_, m := readStreamFrameAndMarker(t, ws)
+
+	ackDriving := func() bool {
+		t.Helper()
+		r := ackStreamMarker(t, env, d.ID, "o1", store.DesktopPrincipalHuman, m)
+		defer func() { _ = r.Body.Close() }()
+		require.Equal(t, http.StatusOK, r.StatusCode)
+		var body struct {
+			IsDriving bool `json:"is_driving_connection"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		return body.IsDriving
+	}
+
+	wrap.setOverride(func(st desktop.GateStatus) desktop.GateStatus {
+		st.SessionGeneration = m.SessionGeneration - 1
+		return st
+	})
+	assert.False(t, ackDriving(), "session generation disagreement must not drive")
+
+	wrap.setOverride(func(st desktop.GateStatus) desktop.GateStatus {
+		st.ControlGeneration = m.ControlGeneration + 1
+		return st
+	})
+	assert.False(t, ackDriving(), "control generation disagreement must not drive")
+
+	wrap.setOverride(nil)
+	assert.True(t, ackDriving())
+}
