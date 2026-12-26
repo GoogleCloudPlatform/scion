@@ -93,14 +93,13 @@ describe('<scion-voice-mic-button> proactive toolbar controls', () => {
     return el;
   }
 
-  it('renders update count badge linking to /voice?tab=updates and separate Mute updates button', async () => {
+  it('renders no standalone updates pill and keeps a separate Mute updates button', async () => {
     await mount();
     store.setUnreadPendingCount(3, false);
     await el.updateComplete;
 
-    const badge = el.shadowRoot!.querySelector<HTMLAnchorElement>('[data-voice-updates-badge]')!;
-    expect(badge.getAttribute('href')).toBe('/voice?tab=updates');
-    expect(badge.textContent?.trim()).toContain('3 updates');
+    expect(el.shadowRoot!.querySelector('[data-voice-updates-badge]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.voice-updates-badge')).toBeNull();
 
     const muteBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('[data-voice-mute-updates]')!;
     expect(muteBtn.tagName).toBe('BUTTON');

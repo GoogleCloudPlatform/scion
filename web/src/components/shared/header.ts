@@ -1221,7 +1221,7 @@ export class ScionHeader extends LitElement {
             ? html`
                 <sl-menu-item type="checkbox" value="voice" ?checked=${isVoice}>
                   <sl-icon slot="prefix" name="voice-cadence"></sl-icon>
-                  Live
+                  Live ${this.renderLiveCount()}
                 </sl-menu-item>
               `
             : ''}
@@ -1250,6 +1250,12 @@ export class ScionHeader extends LitElement {
   private chatUnreadPhrase(): string {
     const n = this.chatUnreadShown();
     return `${n} unread conversation${n === 1 ? '' : 's'}`;
+  }
+
+  /** Pending Live count (lazy element; renders nothing at zero). */
+  private renderLiveCount(): TemplateResult {
+    ensureVoiceMicButtonLoaded(); // also registers the count element
+    return html`<scion-voice-live-count slot="suffix"></scion-voice-live-count>`;
   }
 
   /** The chat selector's accessible label and tooltip. */
