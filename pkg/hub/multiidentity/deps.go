@@ -157,7 +157,8 @@ type IdentityView struct {
 
 // ListIdentitiesResponse is the JSON body for listing linked identities.
 type ListIdentitiesResponse struct {
-	Identities []IdentityView `json:"identities"`
+	Identities            []IdentityView `json:"identities"`
+	AllowSelfServiceMerge bool           `json:"allowSelfServiceMerge"`
 }
 
 // LinkStartRequest is the optional JSON body for POST /api/v1/users/me/identities/link/start.

@@ -117,6 +117,7 @@ import {
   MCP_OAUTH_FLAG,
   MCP_SERVER_FLAG,
   isFeatureEnabled,
+  multiIdentityEnabled,
 } from '../../utils/feature-flags.js';
 
 /** GET /api/v1/admin/server-config returns this in place of each secret. */
@@ -313,6 +314,7 @@ interface V1AuthConfig {
   authorized_domains?: string[];
   user_access_mode?: string;
   default_user_role?: string;
+  allow_self_service_merge?: boolean;
 }
 
 interface V1OAuthProviderConfig {
@@ -815,6 +817,7 @@ const KOANF_KEY_LABELS: Record<string, string> = {
   'server.auth.user_access_mode': 'User Access Mode',
   'server.auth.default_user_role': 'Default User Role',
   'server.auth.authorized_domains': 'Authorized Domains',
+  'server.auth.allow_self_service_merge': 'Self-Service Account Merge',
   // lifecycle section
   'server.hub.auto_suspend_stalled': 'Auto-Suspend Stalled Agents',
   'server.hub.stalled_threshold': 'Stalled Threshold',
@@ -1878,7 +1881,11 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
         {
           id: 'auth.access',
           render: (host) => host.renderAuthAccessSection(),
-          payloadKeys: ['server.auth.user_access_mode', 'server.auth.default_user_role'],
+          payloadKeys: [
+            'server.auth.user_access_mode',
+            'server.auth.default_user_role',
+            'server.auth.allow_self_service_merge',
+          ],
           onFlagsChanged: (host, customDefaultRoleTurnedOn) => {
             if (customDefaultRoleTurnedOn) {
               void host.refreshDefaultUserRoles();
@@ -2221,6 +2228,8 @@ export class ScionPageAdminServerConfig extends LitElement {
   private loadedAuthUserAccessMode = 'open';
   @state() private authDefaultUserRole = 'member';
   private loadedAuthDefaultUserRole = 'member';
+  @state() private authAllowSelfServiceMerge: boolean | null = null;
+  private loadedAuthAllowSelfServiceMerge: boolean | null = null;
   @state() private defaultUserRoleWarning: DefaultUserRoleWarning | null = null;
   @state() private eligibleDefaultRoles: EligibleDefaultRole[] = [];
   @state() private ineligibleDefaultRoles: IneligibleDefaultRole[] = [];
@@ -3641,6 +3650,11 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.loadedAuthUserAccessMode = this.authUserAccessMode;
     this.authDefaultUserRole = authBlock.default_user_role || 'member';
     this.loadedAuthDefaultUserRole = this.authDefaultUserRole;
+    this.authAllowSelfServiceMerge =
+      typeof authBlock.allow_self_service_merge === 'boolean'
+        ? authBlock.allow_self_service_merge
+        : null;
+    this.loadedAuthAllowSelfServiceMerge = this.authAllowSelfServiceMerge;
     this.defaultUserRoleWarning = data.default_user_role_warning ?? null;
     this.eligibleDefaultRoles = Array.isArray(data.eligible_default_roles)
       ? data.eligible_default_roles
@@ -4362,6 +4376,14 @@ export class ScionPageAdminServerConfig extends LitElement {
             .filter(Boolean)
         : [];
     }
+    if (ok('server.auth.allow_self_service_merge')) {
+      putTriState(
+        auth,
+        'allow_self_service_merge',
+        this.authAllowSelfServiceMerge,
+        this.loadedAuthAllowSelfServiceMerge
+      );
+    }
     if (Object.keys(auth).length > 0) server.auth = auth;
 
     // Broker, database, storage, secrets, message_broker, native_chat —
@@ -4978,6 +5000,14 @@ export class ScionPageAdminServerConfig extends LitElement {
       this.authDefaultUserRole !== this.loadedAuthDefaultUserRole
     ) {
       auth.default_user_role = this.authDefaultUserRole || '';
+    }
+    if (ok('server.auth.allow_self_service_merge')) {
+      putTriState(
+        auth,
+        'allow_self_service_merge',
+        this.authAllowSelfServiceMerge,
+        this.loadedAuthAllowSelfServiceMerge
+      );
     }
     server.auth = auth;
 
@@ -10700,6 +10730,27 @@ export class ScionPageAdminServerConfig extends LitElement {
             </div>
             ${this.renderDefaultUserRoleControl()}
           </div>
+          ${multiIdentityEnabled()
+            ? html`
+                <div class="form-field full-width" data-testid="allow-self-service-merge-field">
+                  ${this.renderTriStateSwitch({
+                    key: 'server.auth.allow_self_service_merge',
+                    label: 'Allow self-service account merge',
+                    value: this.authAllowSelfServiceMerge,
+                    loaded: this.loadedAuthAllowSelfServiceMerge,
+                    unsetChecked: true,
+                    unsetLabel: 'Not set (default: on)',
+                    set: (v) => (this.authAllowSelfServiceMerge = v),
+                  })}
+                  <span class="hint"
+                    >When on, users can merge duplicate Google profiles from Profile &gt; Settings
+                    after proving control of both accounts. Disabling takes effect immediately and
+                    blocks any in-flight self-service merge tickets; hub administrators can still
+                    merge users from <a href="/admin/users">Admin &gt; Users</a>.</span
+                  >
+                </div>
+              `
+            : nothing}
         </div>
       </div>
     `;
