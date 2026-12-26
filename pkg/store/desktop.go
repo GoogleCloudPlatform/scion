@@ -140,6 +140,15 @@ type DesktopStore interface {
 	// strictly ahead host generation without overwriting newer DB generations.
 	SyncDesktopControlGeneration(ctx context.Context, id string, expectedGen, targetGen int64, update DesktopControlUpdate) (*Desktop, error)
 
+	// AdvanceDesktopSessionGeneration persists a broker-reported capture
+	// session generation for the allocation. It advances session_generation
+	// only when the row is not deleted, allocation_id equals allocationID and
+	// newGen is strictly greater than the stored value. It returns the current
+	// row and whether the value advanced; stale reports, mismatched
+	// allocations and deleted rows are not applied (ErrNotFound for a missing
+	// or deleted desktop). Never moves the generation backward.
+	AdvanceDesktopSessionGeneration(ctx context.Context, id, allocationID string, newGen int64) (*Desktop, bool, error)
+
 	// MarkDesktopDeleting atomically transitions a desktop into deleting state
 	// (setting deleted_at if unset, clearing active/pending operators, and
 	// pausing control) while leaving capacity_released unchanged so broker

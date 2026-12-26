@@ -1264,3 +1264,101 @@ func TestComponent_RealHubServer_ControlAuthAfterDisconnect_AndUnavailableTarget
 	assert.Equal(t, http.StatusForbidden, r.StatusCode, "removed project member must be rejected with 403")
 	_ = r.Body.Close()
 }
+
+func TestComponent_RealHubServer_SessionGenerationConvergesOnCaptureRecovery(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	expPayload, err := json.Marshal(map[string]any{"overrides": map[string]bool{experiments.Desktops: true}})
+	require.NoError(t, err)
+	_, err = st.UpsertHubSetting(ctx, "experiments", expPayload, "test", 0, "managed")
+	require.NoError(t, err)
+
+	proj := &store.Project{
+		ID: uuid.NewString(), Name: "real-hub-sessgen", Slug: "real-hub-sessgen",
+		Labels: map[string]string{desktops.ProjectExperimentOptInLabel: "true"},
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	broker := &store.RuntimeBroker{
+		ID: uuid.NewString(), Name: "flat-sessgen", Slug: "flat-sessgen", Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+			EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		},
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: proj.ID, BrokerID: broker.ID, BrokerName: broker.Name, Status: store.BrokerStatusOnline,
+	}))
+
+	src := desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(1024, 768, 1, 0x42))
+	adapter := desktops.NewLocalBrokerAdapter()
+	adapter.RegisterBroker(broker.ID, desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID: broker.ID, TargetID: "linux:" + broker.ID,
+		SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+		EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		MaxDesktops:        1,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return src, nil
+		},
+	}))
+	cfg := hub.DefaultServerConfig()
+	cfg.DevAuthToken = "scion_dev_0123456789abcdef0123456789abcdef"
+	cfg.Debug = true
+	cfg.DesktopBrokerAdapter = adapter
+	srv, err := hub.New(cfg, st)
+	require.NoError(t, err)
+	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	_, err = ops.Refresh(ctx)
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	doReq := func(method, path string, body any) *http.Response {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			require.NoError(t, json.NewEncoder(&buf).Encode(body))
+		}
+		req, reqErr := http.NewRequest(method, httpSrv.URL+path, &buf)
+		require.NoError(t, reqErr)
+		req.Header.Set("Authorization", "Bearer "+cfg.DevAuthToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, doErr := http.DefaultClient.Do(req)
+		require.NoError(t, doErr)
+		return resp
+	}
+	getGen := func(id string) int64 {
+		t.Helper()
+		resp := doReq(http.MethodGet, "/api/v1/desktops/"+id, nil)
+		defer func() { _ = resp.Body.Close() }()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		var d desktops.DesktopResponse
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+		return d.SessionGeneration
+	}
+
+	resp := doReq(http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{Name: "SessGen"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var created desktops.DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&created))
+	_ = resp.Body.Close()
+	require.EqualValues(t, 1, created.SessionGeneration)
+
+	src.PushFrame(desktop.MakeLiveTestFrame(1024, 768, 2, 0x43))
+	assert.EqualValues(t, 2, getGen(created.ID))
+
+	// A late stale report from the retired generation never regresses the Hub.
+	src.PushFrame(desktop.MakeLiveTestFrame(1024, 768, 1, 0x44))
+	assert.EqualValues(t, 2, getGen(created.ID))
+
+	// An acknowledgment still carrying generation 1 is refused.
+	ack := doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/ack-observation", desktops.AckObservationRequest{
+		ConnectionID: "c", CorrelationToken: "t", ObservationSeq: 1, SessionGeneration: 1, ControlGeneration: created.ControlGeneration, Width: 1024, Height: 768,
+	})
+	defer func() { _ = ack.Body.Close() }()
+	assert.Equal(t, http.StatusConflict, ack.StatusCode)
+}

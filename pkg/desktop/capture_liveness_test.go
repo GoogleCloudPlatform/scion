@@ -821,3 +821,17 @@ func TestLiveness_LateAnswerWithoutInputDeclaresStallAndRecovers(t *testing.T) {
 	assert.Empty(t, h.srv.allEventsBefore(1), "no input was ever submitted to the old consumer")
 	assert.Equal(t, 2, h.srv.connCount())
 }
+
+func TestInputGate_SessionGenerationAdvanceReportedOnceAndNeverRegresses(t *testing.T) {
+	gate := NewInputGate(1, 1, nil)
+	var got []int64
+	gate.SetOnSessionGeneration(func(g int64) { got = append(got, g) })
+
+	gate.UpdateFrame(MakeLiveTestFrame(16, 16, 1, 0x40))
+	gate.UpdateFrame(MakeLiveTestFrame(16, 16, 2, 0x41))
+	gate.UpdateFrame(MakeLiveTestFrame(16, 16, 2, 0x42))
+	gate.UpdateFrame(MakeLiveTestFrame(16, 16, 1, 0x43))
+
+	assert.Equal(t, []int64{2}, got)
+	assert.EqualValues(t, 2, gate.Status().SessionGeneration)
+}

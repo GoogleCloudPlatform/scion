@@ -56,6 +56,7 @@ type BrokerAdapter interface {
 	StreamStatus(ctx context.Context, brokerID, desktopID string) (desktop.GateStatus, bool)
 	ServeStreamAuthorized(w http.ResponseWriter, r *http.Request, brokerID, desktopID string, ident desktop.ViewerIdentity, checkOrigin func(*http.Request) bool, recheck func() (string, bool)) error
 	SetOnHostPause(fn func(desktopID string, ack desktop.ControlAck))
+	SetOnSessionGeneration(fn func(desktopID, allocationID string, sessionGen int64))
 }
 
 // Deps supplies the Hub server capabilities required by pkg/hub/desktops

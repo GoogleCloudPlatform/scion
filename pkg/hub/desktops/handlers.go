@@ -79,6 +79,7 @@ func NewHandlers(deps Deps) *Handlers {
 	h := &Handlers{deps: deps}
 	if adapter := deps.BrokerAdapter(); adapter != nil {
 		adapter.SetOnHostPause(h.syncHostPause)
+		adapter.SetOnSessionGeneration(h.syncSessionGeneration)
 	}
 	return h
 }
@@ -237,6 +238,34 @@ func (h *Handlers) syncHostPause(desktopID string, ack desktop.ControlAck) {
 			return
 		}
 	}
+}
+
+// syncSessionGeneration persists a broker-reported capture session generation
+// for the allocation. The store applies it only for a live row with a matching
+// allocation_id and a strictly higher value, so stale or cross-allocation
+// reports are ignored and deletion wins.
+func (h *Handlers) syncSessionGeneration(desktopID, allocationID string, sessionGen int64) {
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		_, _, err := h.deps.Store().AdvanceDesktopSessionGeneration(ctx, desktopID, allocationID, sessionGen)
+		if err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return
+		}
+	}
+}
+
+// reconcileSessionGeneration converges a stale Hub row to the live broker gate
+// when the broker (never a browser) is ahead for the same allocation. It
+// repairs a missed push and returns the freshest row available.
+func (h *Handlers) reconcileSessionGeneration(ctx context.Context, d *store.Desktop, host desktop.GateStatus) *store.Desktop {
+	if d.DeletedAt != nil || d.AllocationID == "" || host.InstanceID != d.AllocationID || host.SessionGeneration <= d.SessionGeneration {
+		return d
+	}
+	cur, _, err := h.deps.Store().AdvanceDesktopSessionGeneration(ctx, d.ID, d.AllocationID, host.SessionGeneration)
+	if err != nil {
+		return d
+	}
+	return cur
 }
 
 // HandleProjectDesktops handles:
@@ -960,13 +989,23 @@ func (h *Handlers) handleControlAckObservation(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter unavailable")
 		return
 	}
+	if st, ok := adapter.StreamStatus(r.Context(), d.BrokerID, d.ID); ok {
+		d = h.reconcileSessionGeneration(r.Context(), d, st)
+	}
+	if req.SessionGeneration != d.SessionGeneration {
+		writeErr(w, http.StatusConflict, "session_generation_mismatch", "acknowledged session generation does not match the current desktop session generation")
+		return
+	}
 	if err := adapter.AckObservation(r.Context(), d.BrokerID, d.ID, d.AllocationID, req.ConnectionID, caller.PrincipalID, req.CorrelationToken, req.ObservationSeq, req.SessionGeneration, req.ControlGeneration, req.Width, req.Height); err != nil {
 		writeErr(w, http.StatusConflict, "observation_not_ready", "refresh write has not completed or correlation marker does not match current observation state")
 		return
 	}
 	isDriving := false
 	if st, ok := adapter.StreamStatus(r.Context(), d.BrokerID, d.ID); ok {
-		isDriving = !st.ControlPaused && st.DrivingConnID != "" && st.DrivingConnID == req.ConnectionID && st.ActiveOperatorID == caller.PrincipalID
+		isDriving = st.SessionGeneration == req.SessionGeneration &&
+			st.ControlGeneration == req.ControlGeneration &&
+			(d.AllocationID == "" || st.InstanceID == "" || st.InstanceID == d.AllocationID) &&
+			!st.ControlPaused && st.DrivingConnID != "" && st.DrivingConnID == req.ConnectionID && st.ActiveOperatorID == caller.PrincipalID
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"desktop_id":            d.ID,
@@ -1274,6 +1313,7 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, a
 		if st, ok := adapter.StreamStatus(ctx, d.BrokerID, d.ID); ok {
 			hostStatus = st
 			hostReachable = true
+			d = h.reconcileSessionGeneration(ctx, d, st)
 			frameReady = st.FrameReady
 			grayDetected = st.GrayScreenDetected
 			viewerCount = st.ViewerCount

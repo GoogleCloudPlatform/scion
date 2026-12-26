@@ -91,6 +91,10 @@ func (r *ReadOnlyStore) AdvanceDesktopControl(_ context.Context, _ string, _ int
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) AdvanceDesktopSessionGeneration(_ context.Context, _ string, _ string, _ int64) (*store.Desktop, bool, error) {
+	return nil, false, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) AdvanceScheduleNextRun(_ context.Context, _ string, _ time.Time) error {
 	return ErrReadOnly
 }

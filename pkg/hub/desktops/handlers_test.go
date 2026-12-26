@@ -2044,3 +2044,184 @@ func TestComponent_ConcurrentDelete_SlowMuxClose_ExactlyOneCapacityRelease(t *te
 	assert.Equal(t, 0, used, "usedSlots must return to baseline 0")
 	assert.Equal(t, 1, totalReleases)
 }
+
+// seedCapturingBroker registers a desktop broker whose capture sources are
+// retained so a test can drive capture recovery (a session generation bump)
+// through the real source -> gate -> multiplexer path.
+func (e *testEnv) seedCapturingBroker(t *testing.T, projectID string) (*store.RuntimeBroker, *desktop.SyntheticCaptureSource, *desktop.BrokerDesktopManager) {
+	t.Helper()
+	b := &store.RuntimeBroker{
+		ID:     uuid.NewString(),
+		Name:   "capturing",
+		Slug:   "capturing-" + uuid.NewString()[:8],
+		Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			SupportedWorkloads: []string{"desktops"},
+			EnabledWorkloads:   []string{"desktops"},
+		},
+	}
+	require.NoError(t, e.st.CreateRuntimeBroker(context.Background(), b))
+	require.NoError(t, e.st.AddProjectProvider(context.Background(), &store.ProjectProvider{
+		ProjectID: projectID, BrokerID: b.ID, BrokerName: b.Name, Status: store.BrokerStatusOnline,
+	}))
+	src := desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(32, 24, 1, 0x42))
+	mgr := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           b.ID,
+		TargetID:           "linux:" + b.ID,
+		SupportedWorkloads: []string{"desktops"},
+		EnabledWorkloads:   []string{"desktops"},
+		MaxDesktops:        2,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return src, nil
+		},
+	})
+	e.adapter.RegisterBroker(b.ID, mgr)
+	return b, src, mgr
+}
+
+// readMarkerAtSessionGen reads stream messages until a marker carrying the
+// wanted session generation arrives.
+func readMarkerAtSessionGen(t *testing.T, ws *websocket.Conn, want int64) desktop.ObservationMarker {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+		mt, data, err := ws.ReadMessage()
+		_ = ws.SetReadDeadline(time.Time{})
+		require.NoError(t, err)
+		if mt != websocket.TextMessage {
+			continue
+		}
+		var m desktop.ObservationMarker
+		if json.Unmarshal(data, &m) == nil && m.Type == desktop.ObservationMarkerMessageType && m.SessionGeneration == want {
+			return m
+		}
+	}
+	t.Fatalf("no marker at session generation %d", want)
+	return desktop.ObservationMarker{}
+}
+
+func (e *testEnv) getDesktop(t *testing.T, id, principal string) DesktopResponse {
+	t.Helper()
+	resp := e.doJSON(t, http.MethodGet, "/api/v1/desktops/"+id, principal, store.DesktopPrincipalHuman, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	defer func() { _ = resp.Body.Close() }()
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	return d
+}
+
+func TestComponent_SessionGenerationConvergence_DriverAndRejoinedDriver(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "sessgen-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	_, src, mgr := env.seedCapturingBroker(t, proj.ID)
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "SessGen"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+	require.EqualValues(t, 1, d.SessionGeneration)
+
+	ws, _, init := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
+	takeR := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: init.ConnectionID})
+	require.Equal(t, http.StatusOK, takeR.StatusCode)
+	_ = takeR.Body.Close()
+	_, gen1Marker := readStreamFrameAndMarker(t, ws)
+	require.EqualValues(t, 1, gen1Marker.SessionGeneration)
+
+	// Capture recovery bumps the generation: the Hub row converges before any
+	// viewer can observe the new generation.
+	src.PushFrame(desktop.MakeLiveTestFrame(32, 24, 2, 0x43))
+	got := env.getDesktop(t, d.ID, "o1")
+	assert.EqualValues(t, 2, got.SessionGeneration)
+	gen2Marker := readMarkerAtSessionGen(t, ws, 2)
+
+	// Old-generation acknowledgment fails closed and never drives.
+	oldAck := ackStreamMarker(t, env, d.ID, "o1", store.DesktopPrincipalHuman, gen1Marker)
+	assert.Equal(t, http.StatusConflict, oldAck.StatusCode)
+	_ = oldAck.Body.Close()
+
+	// Stale and cross-allocation reports never move the generation.
+	stored, err := env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	env.handler.syncSessionGeneration(d.ID, stored.AllocationID, 1)
+	env.handler.syncSessionGeneration(d.ID, stored.AllocationID, 2)
+	env.handler.syncSessionGeneration(d.ID, "other-allocation", 9)
+	assert.EqualValues(t, 2, env.getDesktop(t, d.ID, "o1").SessionGeneration)
+
+	// Original driver: matching generation-2 acknowledgment drives and one
+	// fresh edit is accepted.
+	okAck := ackStreamMarker(t, env, d.ID, "o1", store.DesktopPrincipalHuman, gen2Marker)
+	require.Equal(t, http.StatusOK, okAck.StatusCode)
+	var ackBody struct {
+		IsDriving bool  `json:"is_driving_connection"`
+		SessGen   int64 `json:"session_generation"`
+	}
+	require.NoError(t, json.NewDecoder(okAck.Body).Decode(&ackBody))
+	_ = okAck.Body.Close()
+	assert.True(t, ackBody.IsDriving)
+	assert.EqualValues(t, 2, ackBody.SessGen)
+	alloc, found := mgr.GetByDesktopID(d.ID)
+	require.True(t, found)
+	assertAcceptedEdit(t, alloc.Mux.Gate(), ws, gen2Marker.ControlGeneration, 'a')
+
+	// Rejoined driver: reconnect after recovery.
+	_ = ws.Close()
+	require.Eventually(t, func() bool {
+		return env.getDesktop(t, d.ID, "o1").ControlPaused
+	}, 3*time.Second, 20*time.Millisecond)
+	ws2, _, init2 := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
+	assert.EqualValues(t, 2, init2.SessionGeneration)
+	assert.EqualValues(t, 2, env.getDesktop(t, d.ID, "o1").SessionGeneration)
+	takeR = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: init2.ConnectionID})
+	require.Equal(t, http.StatusOK, takeR.StatusCode)
+	_ = takeR.Body.Close()
+	_, m2 := readStreamFrameAndMarker(t, ws2)
+	require.EqualValues(t, 2, m2.SessionGeneration)
+	ack2 := ackStreamMarker(t, env, d.ID, "o1", store.DesktopPrincipalHuman, m2)
+	require.Equal(t, http.StatusOK, ack2.StatusCode)
+	require.NoError(t, json.NewDecoder(ack2.Body).Decode(&ackBody))
+	_ = ack2.Body.Close()
+	assert.True(t, ackBody.IsDriving)
+	assertAcceptedEdit(t, alloc.Mux.Gate(), ws2, m2.ControlGeneration, 'b')
+}
+
+func assertAcceptedEdit(t *testing.T, gate *desktop.InputGate, ws *websocket.Conn, controlGen int64, key uint32) {
+	t.Helper()
+	before := gate.MetricsSnapshot()[controlGen].Accepted
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, key)))
+	require.Eventually(t, func() bool {
+		return gate.MetricsSnapshot()[controlGen].Accepted == before+1
+	}, 2*time.Second, 15*time.Millisecond)
+}
+
+func TestComponent_SessionGenerationDisagreementKeepsAckBlocked(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "sessgen-disagree", map[string]string{ProjectExperimentOptInLabel: "true"})
+	_, _, _ = env.seedCapturingBroker(t, proj.ID)
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Disagree"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	ws, _, init := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
+	takeR := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: init.ConnectionID})
+	require.Equal(t, http.StatusOK, takeR.StatusCode)
+	_ = takeR.Body.Close()
+	_, m := readStreamFrameAndMarker(t, ws)
+
+	// Hub ahead of the broker for the allocation: the viewer's marker (1)
+	// disagrees with Hub state (3); acknowledgment is refused and the Hub
+	// response keeps the value the viewer's fail-closed check compares.
+	stored, err := env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	_, advanced, err := env.st.AdvanceDesktopSessionGeneration(context.Background(), d.ID, stored.AllocationID, 3)
+	require.NoError(t, err)
+	require.True(t, advanced)
+	ack := ackStreamMarker(t, env, d.ID, "o1", store.DesktopPrincipalHuman, m)
+	assert.Equal(t, http.StatusConflict, ack.StatusCode)
+	_ = ack.Body.Close()
+	assert.EqualValues(t, 3, env.getDesktop(t, d.ID, "o1").SessionGeneration)
+}

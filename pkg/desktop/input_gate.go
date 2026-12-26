@@ -216,6 +216,9 @@ type InputGate struct {
 	viewers     map[string]*ViewerSession
 	sink        InputSink
 	onHostPause func(ControlAck)
+	// onSessionGen reports each capture session generation advance adopted
+	// from the authoritative capture source (invoked outside the mutex).
+	onSessionGen func(sessionGen int64)
 
 	// Structured per-generation metrics and bounded event trace.
 	metrics  map[int64]*GenerationMetrics
@@ -317,6 +320,16 @@ func (g *InputGate) SetOnHostPause(fn func(ControlAck)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.onHostPause = fn
+}
+
+// SetOnSessionGeneration registers a callback invoked (outside the gate
+// mutex, before UpdateFrame returns) whenever the gate adopts a strictly higher
+// capture session generation from the capture source, allowing the Hub to
+// persist the advance before any viewer observes it.
+func (g *InputGate) SetOnSessionGeneration(fn func(sessionGen int64)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.onSessionGen = fn
 }
 
 // invalidateAllViewersLocked advances RequiredObservationSeq for every
@@ -462,7 +475,17 @@ func (g *InputGate) UnregisterViewer(viewerID string) *ControlAck {
 //     readiness even when holding an old non-gray image.
 func (g *InputGate) UpdateFrame(fb *Framebuffer) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	prev := g.sessionGen
+	g.updateFrameLocked(fb)
+	cur := g.sessionGen
+	cb := g.onSessionGen
+	g.mu.Unlock()
+	if cb != nil && cur > prev {
+		cb(cur)
+	}
+}
+
+func (g *InputGate) updateFrameLocked(fb *Framebuffer) {
 	now := g.now().UTC()
 	if fb == nil || fb.OutputPowerOff || fb.Width == 0 || fb.Height == 0 || len(fb.Pixels) < int(fb.Width)*int(fb.Height)*4 {
 		g.frameReady = false
@@ -496,7 +519,7 @@ func (g *InputGate) UpdateFrame(fb *Framebuffer) {
 	}
 
 	geomChanged := fb.Width != g.frameWidth || fb.Height != g.frameHeight
-	if fb.SessionGeneration > 0 && fb.SessionGeneration != g.sessionGen {
+	if fb.SessionGeneration > g.sessionGen {
 		g.sessionGen = fb.SessionGeneration
 		geomChanged = true
 	}

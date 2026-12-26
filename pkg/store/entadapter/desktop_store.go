@@ -266,6 +266,39 @@ func (s *DesktopStore) SyncDesktopControlGeneration(ctx context.Context, id stri
 	return entDesktopToStore(row), nil
 }
 
+// AdvanceDesktopSessionGeneration atomically raises session_generation to
+// newGen for the matching allocation (see store.DesktopStore).
+func (s *DesktopStore) AdvanceDesktopSessionGeneration(ctx context.Context, id, allocationID string, newGen int64) (*store.Desktop, bool, error) {
+	if id == "" {
+		return nil, false, store.ErrNotFound
+	}
+	if allocationID == "" || newGen <= 0 {
+		return nil, false, fmt.Errorf("%w: allocation id and positive session generation required", store.ErrInvalidInput)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	affected, err := s.client.Desktop.Update().
+		Where(
+			desktop.IDEQ(id),
+			desktop.DeletedAtIsNil(),
+			desktop.AllocationIDEQ(allocationID),
+			desktop.SessionGenerationLT(newGen),
+		).
+		SetSessionGeneration(newGen).
+		SetUpdatedAt(now).
+		Save(ctx)
+	if err != nil {
+		return nil, false, mapError(err)
+	}
+	row, err := s.client.Desktop.Get(ctx, id)
+	if err != nil {
+		return nil, false, mapError(err)
+	}
+	if row.DeletedAt != nil {
+		return nil, false, store.ErrNotFound
+	}
+	return entDesktopToStore(row), affected > 0, nil
+}
+
 // AdvanceDesktopControl performs an atomic conditional compare-and-swap on
 // control_generation == expectedGen, incrementing control_generation by 1.
 // Competing concurrent take/pass/pause requests against the same expectedGen

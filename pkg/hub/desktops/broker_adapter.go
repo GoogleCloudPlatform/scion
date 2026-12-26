@@ -33,6 +33,7 @@ type LocalBrokerAdapter struct {
 	brokers                 map[string]*desktop.BrokerDesktopManager
 	unreachable             map[string]bool
 	onHostPause             func(desktopID string, ack desktop.ControlAck)
+	onSessionGen            func(desktopID, allocationID string, sessionGen int64)
 	allowSyntheticProvision bool
 }
 
@@ -101,6 +102,15 @@ func (a *LocalBrokerAdapter) SetOnHostPause(fn func(desktopID string, ack deskto
 	a.onHostPause = fn
 }
 
+// SetOnSessionGeneration registers a callback invoked synchronously whenever a
+// desktop's capture session advances to a higher session generation, so the
+// Hub persists the broker-authoritative value before viewers observe it.
+func (a *LocalBrokerAdapter) SetOnSessionGeneration(fn func(desktopID, allocationID string, sessionGen int64)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.onSessionGen = fn
+}
+
 // SetBrokerUnreachable simulates a partitioned/unreachable host for testing
 // fail-closed control handoff and recoverable teardown behavior.
 func (a *LocalBrokerAdapter) SetBrokerUnreachable(brokerID string, unreachable bool) {
@@ -142,6 +152,15 @@ func (a *LocalBrokerAdapter) CreateDesktop(ctx context.Context, brokerID, target
 		a.mu.RUnlock()
 		if cb != nil {
 			cb(desktopID, ack)
+		}
+	})
+	allocationID := alloc.AllocationID
+	alloc.Mux.Gate().SetOnSessionGeneration(func(sessionGen int64) {
+		a.mu.RLock()
+		cb := a.onSessionGen
+		a.mu.RUnlock()
+		if cb != nil {
+			cb(desktopID, allocationID, sessionGen)
 		}
 	})
 	return alloc.AllocationID, nil

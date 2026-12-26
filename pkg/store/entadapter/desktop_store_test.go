@@ -282,3 +282,45 @@ func TestDesktopStore_ControlCASConcurrencyCommitSyncDeleteParticipants(t *testi
 	require.NoError(t, err)
 	assert.True(t, pausedAgain.ControlPaused)
 }
+
+func TestDesktopStore_AdvanceSessionGenerationIsAllocationScopedAndMonotonic(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "sessgen-store", Slug: "sessgen-store"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	alloc := uuid.NewString()
+	d := &store.Desktop{
+		ID: uuid.NewString(), ProjectID: proj.ID, Name: "d", Status: store.DesktopStatusRunning,
+		AllocationID: alloc, SessionGeneration: 1, ControlGeneration: 1, ControlPaused: true, CreatedByID: "o",
+	}
+	require.NoError(t, st.CreateDesktop(ctx, d))
+
+	cur, advanced, err := st.AdvanceDesktopSessionGeneration(ctx, d.ID, alloc, 2)
+	require.NoError(t, err)
+	assert.True(t, advanced)
+	assert.EqualValues(t, 2, cur.SessionGeneration)
+
+	for _, stale := range []int64{1, 2} {
+		cur, advanced, err = st.AdvanceDesktopSessionGeneration(ctx, d.ID, alloc, stale)
+		require.NoError(t, err)
+		assert.False(t, advanced)
+		assert.EqualValues(t, 2, cur.SessionGeneration)
+	}
+
+	cur, advanced, err = st.AdvanceDesktopSessionGeneration(ctx, d.ID, uuid.NewString(), 9)
+	require.NoError(t, err)
+	assert.False(t, advanced)
+	assert.EqualValues(t, 2, cur.SessionGeneration)
+
+	_, _, err = st.AdvanceDesktopSessionGeneration(ctx, d.ID, "", 3)
+	assert.ErrorIs(t, err, store.ErrInvalidInput)
+
+	// Delete wins over a later report.
+	_, err = st.MarkDesktopDeleting(ctx, d.ID, time.Now().UTC())
+	require.NoError(t, err)
+	_, advanced, err = st.AdvanceDesktopSessionGeneration(ctx, d.ID, alloc, 5)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.False(t, advanced)
+}
