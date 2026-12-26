@@ -34,9 +34,11 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -93,16 +95,18 @@ type ProjectAppAttachRequest struct {
 // into executeProjectImport when req.Application.Bind is true or when importing
 // a v1alpha2 reference-exported bundle (manifest.Application.Source != nil).
 type appInstallOptions struct {
-	ManagedBy       string
-	SourceKind      string
-	Snapshot        *appsnapshot.BuildResult
-	SourceURL       string // sanitized
-	SourceRef       string
-	SourceCommit    string
-	MountName       string
-	PathOnPATH      bool
-	ReferenceBundle *projectbundle.Bundle
-	ReferencePlan   *projecttransfer.ImportPlan
+	ManagedBy                  string
+	SourceKind                 string
+	Snapshot                   *appsnapshot.BuildResult
+	SourceURL                  string // sanitized
+	SourceRef                  string
+	SourceCommit               string
+	MountName                  string
+	PathOnPATH                 bool
+	ResolvedTemplates          []appsnapshot.ResolvedTemplate
+	ReferenceBundle            *projectbundle.Bundle
+	ReferencePlan              *projecttransfer.ImportPlan
+	ReferenceResolvedTemplates []appsnapshot.ResolvedTemplate
 }
 
 // applicationsEnabled reports whether Scion Applications are enabled on this
@@ -554,11 +558,12 @@ func handleProjectAppAttach(s *Server, w http.ResponseWriter, r *http.Request, p
 	}
 
 	var (
-		newBundle    *projectbundle.Bundle
-		newIdx       projectbundle.Index
-		sourceCommit string
-		storedURL    string
-		effectiveRef string
+		newBundle         *projectbundle.Bundle
+		newIdx            projectbundle.Index
+		resolvedTemplates []appsnapshot.ResolvedTemplate
+		sourceCommit      string
+		storedURL         string
+		effectiveRef      string
 	)
 
 	if resolved.Kind == store.AppSourceKindLocal {
@@ -581,8 +586,15 @@ func handleProjectAppAttach(s *Server, w http.ResponseWriter, r *http.Request, p
 			return
 		}
 		defer func() { _ = b.Close() }()
-		newBundle = b
-		newIdx = idx
+		staged, stageErr := resolveURITemplatesForApp(s, ctx, localDir, b, idx, projectURITemplateCredFor(s, project.ID))
+		if stageErr != nil {
+			writeURITemplateStageError(s, w, stageErr)
+			return
+		}
+		defer staged.Cleanup()
+		newBundle = staged.Bundle
+		newIdx = staged.Index
+		resolvedTemplates = staged.ResolvedTemplates
 		storedURL = localDir
 	} else {
 		if s.workstation {
@@ -619,8 +631,15 @@ func handleProjectAppAttach(s *Server, w http.ResponseWriter, r *http.Request, p
 			return
 		}
 		defer func() { _ = b.Close() }()
-		newBundle = b
-		newIdx = idx
+		staged, stageErr := resolveURITemplatesForApp(s, ctx, fetched.Path, b, idx, projectURITemplateCredFor(s, project.ID))
+		if stageErr != nil {
+			writeURITemplateStageError(s, w, stageErr)
+			return
+		}
+		defer staged.Cleanup()
+		newBundle = staged.Bundle
+		newIdx = staged.Index
+		resolvedTemplates = staged.ResolvedTemplates
 		sourceCommit = fetched.Commit
 		storedURL = resolved.StoredURL
 		effectiveRef = resolved.Ref
@@ -638,7 +657,7 @@ func handleProjectAppAttach(s *Server, w http.ResponseWriter, r *http.Request, p
 		return
 	}
 
-	newSnap, snapErr := s.appBindingService().PlanSnapshot(newBundle, newIdx)
+	newSnap, snapErr := s.appBindingService().PlanSnapshotWithResolvedTemplates(newBundle, newIdx, resolvedTemplates)
 	if snapErr != nil {
 		slog.Error("app attach: failed to plan target snapshot", "project_id", project.ID, "error", snapErr)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to build target snapshot", nil)
@@ -668,10 +687,11 @@ func handleProjectAppAttach(s *Server, w http.ResponseWriter, r *http.Request, p
 
 	if req.DryRun {
 		writeJSON(w, http.StatusOK, ProjectAppUpgradeResponse{
-			DryRun:         true,
-			SnapshotDigest: newSnap.Digest,
-			SourceCommit:   sourceCommit,
-			Plan:           plan,
+			DryRun:            true,
+			SnapshotDigest:    newSnap.Digest,
+			SourceCommit:      sourceCommit,
+			ResolvedTemplates: resolvedTemplates,
+			Plan:              plan,
 		})
 		return
 	}
@@ -756,7 +776,7 @@ func handleProjectAppAttach(s *Server, w http.ResponseWriter, r *http.Request, p
 	}
 
 	// Phase 2: Apply resources with non-destructive-first ordering & LIFO cleanup.
-	partialMutation, applyErr := applyAttachSnapshotToProject(s, ctx, project, newBundle, plan, userIdent.ID())
+	partialMutation, applyErr := applyAttachSnapshotToProject(s, ctx, project, newBundle, plan, resolvedTemplates, userIdent.ID())
 	if applyErr != nil {
 		slog.ErrorContext(ctx, "app attach: apply failed",
 			"project_id", project.ID,
@@ -830,11 +850,12 @@ func handleProjectAppAttach(s *Server, w http.ResponseWriter, r *http.Request, p
 	)
 
 	writeJSON(w, http.StatusOK, ProjectAppUpgradeResponse{
-		DryRun:         false,
-		SnapshotDigest: finalBinding.Digest,
-		SourceCommit:   finalBinding.Commit,
-		Plan:           plan,
-		Binding:        finalBinding,
+		DryRun:            false,
+		SnapshotDigest:    finalBinding.Digest,
+		SourceCommit:      finalBinding.Commit,
+		ResolvedTemplates: resolvedTemplates,
+		Plan:              plan,
+		Binding:           finalBinding,
 	})
 }
 
@@ -854,12 +875,14 @@ func applyAttachSnapshotToProject(
 	project *store.Project,
 	bundle *projectbundle.Bundle,
 	plan *projecttransfer.UpgradePlan,
+	resolvedTemplates []appsnapshot.ResolvedTemplate,
 	callerID string,
 ) (partialMutation bool, retErr error) {
 	ip := plan.ImportPlan
 	if ip == nil {
 		return false, fmt.Errorf("attach plan has no target import plan")
 	}
+	resolvedBySlug := resolvedTemplateBySlug(resolvedTemplates)
 
 	var rollbacks []func(context.Context)
 	defer func() {
@@ -974,12 +997,22 @@ func applyAttachSnapshotToProject(
 
 	var replaceTmpls []projecttransfer.PlannedTemplate
 	for _, pt := range ip.Templates {
+		origSlug := pt.OriginalSlug
+		if origSlug == "" {
+			origSlug = pt.Entry.Slug
+		}
+		rt, hasResolved := resolvedBySlug[origSlug]
 		if existing, ok := tmplBySlug[pt.Entry.Slug]; ok {
 			switch pt.Resolution {
 			case "adopt":
-				provenance = append(provenance, store.AppResourceProvenance{
+				prov := store.AppResourceProvenance{
 					Kind: "template", ID: existing.ID, AppSlug: pt.OriginalSlug,
-				})
+				}
+				if hasResolved {
+					prov.SourceURL = rt.URI
+					prov.SourceCommit = rt.Commit
+				}
+				provenance = append(provenance, prov)
 			case "replace":
 				replaceTmpls = append(replaceTmpls, pt)
 			default:
@@ -1008,11 +1041,16 @@ func applyAttachSnapshotToProject(
 			ManagedBy:   store.ManagedByApp,
 			AppSlug:     pt.OriginalSlug,
 		}
+		sourceCommit := ""
+		if hasResolved {
+			target.SourceURL = rt.URI
+			sourceCommit = rt.Commit
+		}
 		storagePath := s.templateBlobStoragePath(target)
 		target.StoragePath = storagePath
 		target.StorageBucket = stor.Bucket()
 		target.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
-		if err := uploadAndCommitTemplate(s, ctx, stor, bundle, target, pt, true); err != nil {
+		if err := uploadAndCommitTemplate(s, ctx, stor, bundle, target, pt, true, sourceCommit); err != nil {
 			return false, fmt.Errorf("template %q: %w", pt.Entry.Slug, err)
 		}
 		createdID := target.ID
@@ -1164,6 +1202,17 @@ func applyAttachSnapshotToProject(
 		cp.DisplayName = pt.Entry.DisplayName
 		cp.Description = pt.Entry.Description
 		cp.UpdatedBy = callerID
+		origSlug := pt.OriginalSlug
+		if origSlug == "" {
+			origSlug = pt.Entry.Slug
+		}
+		sourceCommit := ""
+		if rt, ok := resolvedBySlug[origSlug]; ok {
+			cp.SourceURL = rt.URI
+			sourceCommit = rt.Commit
+		} else {
+			cp.SourceURL = ""
+		}
 		if cp.StoragePath == "" {
 			storagePath := s.templateBlobStoragePath(&cp)
 			cp.StoragePath = storagePath
@@ -1171,7 +1220,7 @@ func applyAttachSnapshotToProject(
 			cp.StorageURI = storage.StorageURIForPath(storageProviderOf(stor), stor.Bucket(), storagePath)
 		}
 		partialMutation = true
-		if err := uploadAndCommitTemplate(s, ctx, stor, bundle, &cp, pt, false); err != nil {
+		if err := uploadAndCommitTemplate(s, ctx, stor, bundle, &cp, pt, false, sourceCommit); err != nil {
 			return partialMutation, fmt.Errorf("replace template %q: %w", pt.Entry.Slug, err)
 		}
 		provenance = append(provenance, store.AppResourceProvenance{
@@ -1378,6 +1427,7 @@ func uploadAndCommitTemplate(
 	target *store.Template,
 	pt projecttransfer.PlannedTemplate,
 	create bool,
+	sourceCommit string,
 ) error {
 	prefix := pt.Entry.EffectivePath() + "/"
 	nextFiles := make([]store.TemplateFile, 0, len(pt.Files))
@@ -1417,9 +1467,108 @@ func uploadAndCommitTemplate(
 		})
 	}
 	return s.commitTemplateFiles(ctx, target, nextFiles, commitOpts{
-		create:  create,
-		written: written,
+		create:          create,
+		written:         written,
+		setSourceCommit: true,
+		sourceCommit:    sourceCommit,
 	})
+}
+
+// resolveURITemplatesForApp resolves any external templates[].uri entries in
+// rawBundle using the Hub's GitHub fetch client, import source policy, shared
+// import fetch gate, and caller-supplied credential selector. Implemented as a
+// package-level function to keep (*Server) method count unchanged.
+func resolveURITemplatesForApp(
+	s *Server,
+	ctx context.Context,
+	appDir string,
+	rawBundle *projectbundle.Bundle,
+	rawIdx projectbundle.Index,
+	credFor func(ctx context.Context, owner, repo string) githubfetch.Credential,
+) (*appbinding.StageURITemplatesResult, error) {
+	lim := s.templateReimportLimits()
+	return appbinding.ResolveAndStageURITemplates(ctx, appDir, rawBundle, rawIdx, appbinding.URITemplateResolveOptions{
+		Client:       s.getImportGitHubClient(lim),
+		FetchLimits:  lim,
+		SourceLimits: projectbundle.DefaultSourceLimits(),
+		AcquireFetchGate: func(c context.Context) (func(), error) {
+			return s.importFetchGateFor().tryAcquire(c)
+		},
+		CheckImportSource: func(sourceURL string) error {
+			_, err := s.checkImportSource(sourceURL)
+			return err
+		},
+		CredentialFor: credFor,
+		MapFetchError: mapTemplateURIFetchError,
+	})
+}
+
+// preProjectURITemplateCredFor returns the D2 user-then-hub credential selector
+// for pre-project import (POST /api/v1/projects/import).
+func preProjectURITemplateCredFor(s *Server, userIdent UserIdentity) func(ctx context.Context, owner, repo string) githubfetch.Credential {
+	userID := ""
+	if userIdent != nil {
+		userID = userIdent.ID()
+	}
+	return func(ctx context.Context, owner, repo string) githubfetch.Credential {
+		return s.githubCredential(ctx, ghCredRequest{
+			Scope:     scmScopeUserThenHub,
+			ScopeID:   userID,
+			Owner:     owner,
+			Repo:      repo,
+			Requester: userIdent,
+		})
+	}
+}
+
+// projectURITemplateCredFor returns the D3 project-scope credential selector
+// (with AllowExtraRepos: true) for attach, upgrade, and sync.
+func projectURITemplateCredFor(s *Server, projectID string) func(ctx context.Context, owner, repo string) githubfetch.Credential {
+	return func(ctx context.Context, owner, repo string) githubfetch.Credential {
+		return s.githubCredential(ctx, ghCredRequest{
+			Scope:           store.TemplateScopeProject,
+			ScopeID:         projectID,
+			Owner:           owner,
+			Repo:            repo,
+			AllowExtraRepos: true,
+		})
+	}
+}
+
+// mapTemplateURIFetchError maps a GitHub fetch error for a templates[].uri
+// entry through mapSCMImportError and prefixes the caller-safe message with
+// the failing template slug and normalized URI (never echoing tokens or query
+// strings).
+func mapTemplateURIFetchError(slug, normalizedURI string, err error) error {
+	mapped := mapSCMImportError(err, scm.GitHub)
+	var ife *importFetchError
+	if errors.As(mapped, &ife) {
+		return &importFetchError{
+			Kind:       ife.Kind,
+			RetryAfter: ife.RetryAfter,
+			Message:    fmt.Sprintf("template %q (%s): %s", slug, normalizedURI, ife.Message),
+			wrapped:    ife.wrapped,
+		}
+	}
+	return fmt.Errorf("template %q (%s): %w", slug, normalizedURI, mapped)
+}
+
+func writeURITemplateStageError(s *Server, w http.ResponseWriter, err error) {
+	if writeBundleError(w, err) {
+		return
+	}
+	s.writeRemoteProjectImportFetchError(w, err)
+}
+
+func resolvedTemplateBySlug(resolved []appsnapshot.ResolvedTemplate) map[string]appsnapshot.ResolvedTemplate {
+	if len(resolved) == 0 {
+		return nil
+	}
+	m := make(map[string]appsnapshot.ResolvedTemplate, len(resolved))
+	for _, rt := range resolved {
+		m[rt.Slug] = rt
+	}
+	return m
 }
 
 func syncSkillVersionsForAttach(

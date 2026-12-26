@@ -206,6 +206,12 @@ func (s *Server) scmMinterFor(provider scm.Provider, r scmCredRequest) Minter {
 	}
 }
 
+// scmScopeUserThenHub is an internal scope sentinel for pre-project imports
+// (POST /api/v1/projects/import) where no project exists yet. It cascades:
+// (1) importing user's secrets (strict principal binding requester == user),
+// (2) Hub/global secrets, (3) anonymous.
+const scmScopeUserThenHub = "user_then_hub"
+
 // scmCredRequest identifies the resource scope, SCM repository, and caller
 // for unified Hub SCM credential resolution.
 type scmCredRequest struct {
@@ -254,6 +260,27 @@ func (s *Server) scmCredential(ctx context.Context, r scmCredRequest) scmfetch.C
 			return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
 		}
 		return s.scopedSCMCredential(ctx, secret.ScopeUser, r.ScopeID, r.Repo, r.Quiet)
+	case scmScopeUserThenHub:
+		return preProjectSCMCredential(s, ctx, r)
+	}
+	return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
+}
+
+// preProjectSCMCredential implements the D2 user-then-hub credential cascade
+// for pre-project imports: importing user's secrets (only when requester ==
+// user), then Hub/global secrets, then anonymous.
+func preProjectSCMCredential(s *Server, ctx context.Context, r scmCredRequest) scmfetch.Credential {
+	user := r.Requester
+	if user == nil {
+		user = GetUserIdentityFromContext(ctx)
+	}
+	if r.ScopeID != "" && user != nil && user.ID() == r.ScopeID {
+		if cred := s.scopedSCMCredential(ctx, secret.ScopeUser, r.ScopeID, r.Repo, r.Quiet); cred.Kind != scmfetch.CredAnonymous && cred.Token != "" {
+			return cred
+		}
+	}
+	if cred := s.scopedSCMCredential(ctx, secret.ScopeHub, s.HubID(), r.Repo, r.Quiet); cred.Kind != scmfetch.CredAnonymous && cred.Token != "" {
+		return cred
 	}
 	return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
 }

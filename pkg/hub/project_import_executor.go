@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitref"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -310,7 +311,7 @@ func (s *Server) executeProjectImport(
 			writeHarnessConfigCommitError(w, err)
 			return
 		}
-		if err := s.importProjectTemplates(ctx, refB, refP.Templates, project, callerID, store.ManagedByApp, &rollback); err != nil {
+		if err := s.importProjectTemplates(ctx, refB, refP.Templates, project, callerID, store.ManagedByApp, appInstall.ReferenceResolvedTemplates, &rollback); err != nil {
 			slog.Error("project import: referenced app template import failed", "project_id", project.ID, "error", err)
 			if isTemplateCommitRefusal(err) {
 				writeTemplateCommitError(w, err)
@@ -362,7 +363,11 @@ func (s *Server) executeProjectImport(
 	}
 
 	// ── Step 5: Import project-scoped templates ──────────────────────────
-	if err := s.importProjectTemplates(ctx, bundle, plan.Templates, project, callerID, managedBy, &rollback); err != nil {
+	var importResolvedTemplates []appsnapshot.ResolvedTemplate
+	if appInstall != nil && appInstall.ReferenceBundle == nil {
+		importResolvedTemplates = appInstall.ResolvedTemplates
+	}
+	if err := s.importProjectTemplates(ctx, bundle, plan.Templates, project, callerID, managedBy, importResolvedTemplates, &rollback); err != nil {
 		slog.Error("project import: template import failed",
 			"project_id", project.ID, "error", err)
 		if isTemplateCommitRefusal(err) {
@@ -682,11 +687,13 @@ func (s *Server) importProjectTemplates(
 	project *store.Project,
 	callerID string,
 	managedBy string,
+	resolvedTemplates []appsnapshot.ResolvedTemplate,
 	rollback *[]func(),
 ) error {
 	if len(planned) == 0 {
 		return nil
 	}
+	resolvedBySlug := resolvedTemplateBySlug(resolvedTemplates)
 
 	stor := s.GetStorage()
 	if stor == nil {
@@ -732,6 +739,15 @@ func (s *Server) importProjectTemplates(
 		}
 		if managedBy == store.ManagedByApp && pt.OriginalSlug != "" {
 			newTmpl.AppSlug = pt.OriginalSlug
+		}
+		origSlug := pt.OriginalSlug
+		if origSlug == "" {
+			origSlug = pt.Entry.Slug
+		}
+		sourceCommit := ""
+		if rt, ok := resolvedBySlug[origSlug]; ok {
+			newTmpl.SourceURL = rt.URI
+			sourceCommit = rt.Commit
 		}
 		storagePath := s.templateBlobStoragePath(newTmpl)
 		newTmpl.StoragePath = storagePath
@@ -780,8 +796,10 @@ func (s *Server) importProjectTemplates(
 		}
 
 		if err := s.commitTemplateFiles(ctx, newTmpl, nextFiles, commitOpts{
-			create:  true,
-			written: written,
+			create:          true,
+			written:         written,
+			setSourceCommit: true,
+			sourceCommit:    sourceCommit,
 		}); err != nil {
 			_ = stor.DeletePrefix(ctx, templateBlobPrefix(storagePath))
 			return err

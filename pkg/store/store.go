@@ -6789,10 +6789,12 @@ type AppSnapshotStore interface {
 // AppResourceProvenance identifies a project-scoped resource row whose
 // application provenance should be recorded on attach/adopt/replace.
 type AppResourceProvenance struct {
-	Kind    string // "template", "harness-config", "skill", "pre-start-hook", "env-var"
-	ID      string // row UUID (for template/harness-config/skill/pre-start-hook)
-	Key     string // env var key (for env-var)
-	AppSlug string // original app slug (empty if same as row slug)
+	Kind         string // "template", "harness-config", "skill", "pre-start-hook", "env-var"
+	ID           string // row UUID (for template/harness-config/skill/pre-start-hook)
+	Key          string // env var key (for env-var)
+	AppSlug      string // original app slug (empty if same as row slug)
+	SourceURL    string // optional: template URI provenance when adopting a uri: template
+	SourceCommit string // optional: resolved 40-hex commit SHA when adopting a uri: template
 }
 
 // ProjectAppBindingStore persists per-project Scion Application bindings.

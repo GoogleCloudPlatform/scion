@@ -295,6 +295,12 @@ func (s *ProjectAppBindingStore) SetProjectAppResourceProvenance(ctx context.Con
 			} else {
 				q = q.ClearAppSlug()
 			}
+			if item.SourceURL != "" {
+				q = q.SetSourceURL(item.SourceURL)
+			}
+			if item.SourceCommit != "" {
+				q = q.SetSourceCommit(item.SourceCommit)
+			}
 			affected, updErr = q.Save(ctx)
 		case "harness-config":
 			uid, idErr := parseUUID(item.ID)
