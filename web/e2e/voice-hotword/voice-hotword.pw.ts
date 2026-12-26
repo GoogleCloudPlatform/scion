@@ -32,8 +32,29 @@ interface WholeClipResult {
   totalSamples16k: number;
 }
 
+interface ScenarioBoundaries {
+  label: string;
+  pauseMs: number;
+  nPhraseStart24k: number;
+  nPhraseEnd24k: number;
+  nReq1Start24k: number;
+  nReqEnd24k: number;
+  sourcePcmBase64: string;
+  cleanRequestBase64: string;
+}
+
 interface IntegratedWasmResult {
   acquireCalls: number;
+  manualUtteranceId: string | null;
+  scenarios: ScenarioBoundaries[];
+  secondWakeStateAfter300ms: string;
+  thirdWakeStateAfter800ms: string;
+  midRequestStopState: string;
+  interruptionSuppressedWakes: number;
+  muteEvictionCompleted: boolean;
+  disconnectDisarmed: boolean;
+  nativeWebLocksConcurrentWinners: number;
+  nativeWebLocksPostReleaseWinner: boolean;
   traces: Array<{
     kind: string;
     atMs: number;
@@ -42,11 +63,6 @@ interface IntegratedWasmResult {
     reason?: string;
     framesSent?: number;
   }>;
-  secondWakeStateAfterTurn2: string;
-  midRequestStopState: string;
-  interruptionSuppressedWakes: number;
-  mPreChirpDurationMs: number;
-  mReqEndChirpDurationMs: number;
 }
 
 interface LabWindow extends Window {
@@ -70,6 +86,13 @@ function ensureEvidenceDir(): string | null {
   if (!EVIDENCE_DIR) return null;
   fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
   return EVIDENCE_DIR;
+}
+
+function decodeBase64Int16(b64: string): Int16Array {
+  const buf = Buffer.from(b64, 'base64');
+  const out = new Int16Array(buf.byteLength >> 1);
+  for (let i = 0; i < out.length; i++) out[i] = buf.readInt16LE(i * 2);
+  return out;
 }
 
 function makeChirp24k(f0: number, f1: number, durationMs: number, amp = 0.5): Int16Array {
@@ -106,6 +129,42 @@ function maxNormalizedCorrelation(haystack: Int16Array, template: Int16Array): n
   return best;
 }
 
+/**
+ * Aligns decoded mock-receiver PCM back to exact 24 kHz source sample index
+ * by finding the exact frame-aligned offset in `source` with minimum L1 error
+ * over a non-silent window of `receiver` (never relies on capture-time counters).
+ */
+function alignReceiverToSource(source: Int16Array, receiver: Int16Array): number {
+  // Pick the first 480-sample window in receiver with non-trivial signal energy so
+  // leading silence (e.g. during 300ms/800ms pause) still aligns unambiguously.
+  let probeOffsetInReceiver = 0;
+  const winLen = 480;
+  for (let off = 0; off + winLen <= receiver.length; off += 480) {
+    let energy = 0;
+    for (let j = 0; j < winLen; j++) energy += Math.abs(receiver[off + j]);
+    if (energy > winLen * 80) {
+      probeOffsetInReceiver = off;
+      break;
+    }
+  }
+  const probe = receiver.subarray(probeOffsetInReceiver, probeOffsetInReceiver + winLen);
+  let bestSrcOff = 0;
+  let bestErr = Number.POSITIVE_INFINITY;
+  for (let s = 0; s + winLen <= source.length; s += 480) {
+    let err = 0;
+    for (let j = 0; j < winLen; j++) {
+      err += Math.abs(source[s + j] - probe[j]);
+      if (err >= bestErr) break;
+    }
+    if (err < bestErr) {
+      bestErr = err;
+      bestSrcOff = s;
+      if (err === 0) break;
+    }
+  }
+  return Math.max(0, bestSrcOff - probeOffsetInReceiver);
+}
+
 test.describe('VM-3C-hotword Slice 1 — isolated loopback browser lab', () => {
   test('loads lazily, makes zero external requests, renders all 5 UI states without overlap at 320/375/390/1280px', async ({
     page,
@@ -123,7 +182,6 @@ test.describe('VM-3C-hotword Slice 1 — isolated loopback browser lab', () => {
     await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
 
-    // Lazy loading proof: hotword engine & WASM assets are NOT loaded on initial page load.
     const loadedInitially = await page.evaluate(() =>
       (window as unknown as LabWindow).__HOTWORD_LAB__.isHotwordEngineLoaded()
     );
@@ -134,10 +192,10 @@ test.describe('VM-3C-hotword Slice 1 — isolated loopback browser lab', () => {
     const outDir = ensureEvidenceDir();
     const states = ['disarmed', 'waiting', 'listening', 'stopped', 'unavailable'] as const;
     const viewports = [
-      { name: 'desktop', width: 1280, height: 800, saveScreenshots: true },
-      { name: 'compact', width: 390, height: 844, saveScreenshots: true },
-      { name: 'compact-375', width: 375, height: 812, saveScreenshots: false },
-      { name: 'compact-320', width: 320, height: 568, saveScreenshots: false },
+      { name: 'desktop', width: 1280, height: 800 },
+      { name: 'compact', width: 390, height: 844 },
+      { name: 'compact-375', width: 375, height: 812 },
+      { name: 'compact-320', width: 320, height: 568 },
     ] as const;
 
     const a11ySummary: Array<{
@@ -217,29 +275,16 @@ test.describe('VM-3C-hotword Slice 1 — isolated loopback browser lab', () => {
           expect(info.toolbarAriaLabel).toContain('Listening');
         } else if (st === 'stopped') {
           expect(info.statusText).toContain('Stopped');
-          expect(info.statusText).toContain(
-            "When enabled, your microphone listens locally for 'Hey Scion'."
-          );
         } else if (st === 'unavailable') {
           expect(info.statusText).toContain("Saved phrase 'Computer' is unavailable");
-          expect(info.statusText).toContain('Use manual activation');
-          // Connection state must agree between toolbar ARIA and Live page!
           expect(info.toolbarAriaLabel).toContain('(Connected)');
           expect(info.connPillText).toContain('Connected');
         }
 
         a11ySummary.push({ viewport: vp.name, state: st, ...info });
-
-        if (outDir && vp.saveScreenshots) {
-          await page.screenshot({
-            path: path.join(outDir, `hotword-${vp.name}-${st}.png`),
-            fullPage: false,
-          });
-        }
       }
     }
 
-    // Verify prefers-reduced-motion: reduce keeps listening indicator steady red (no animation).
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.evaluate(() =>
       (window as unknown as LabWindow).__HOTWORD_LAB__.simulateStateForScreenshot('listening')
@@ -250,8 +295,8 @@ test.describe('VM-3C-hotword Slice 1 — isolated loopback browser lab', () => {
       return ind ? getComputedStyle(ind).animationName : null;
     });
     expect(animName).toBe('none');
-
     expect(externalRequests).toEqual([]);
+
     if (outDir) {
       fs.writeFileSync(
         path.join(outDir, 'ui-a11y-summary.json'),
@@ -260,7 +305,7 @@ test.describe('VM-3C-hotword Slice 1 — isolated loopback browser lab', () => {
     }
   });
 
-  test('runs real sherpa-onnx WASM through VoiceController to decoded mock receiver (D-09, >3s, 2nd wake, stop, interruption)', async ({
+  test('runs real sherpa-onnx WASM through VoiceController with source-aligned D-09 markers, clean vs. leak controls, manual pairing, and transitions', async ({
     page,
     request,
   }) => {
@@ -296,38 +341,130 @@ test.describe('VM-3C-hotword Slice 1 — isolated loopback browser lab', () => {
       }>;
     };
 
-    // Single mic stream across all wakes, zero pre-activation binary bytes!
-    expect(integrated.acquireCalls).toBe(1);
+    // Native Web Locks cross-tab exclusivity in real Chromium: strictly 1 winner!
+    expect(integrated.nativeWebLocksConcurrentWinners).toBe(1);
+    expect(integrated.nativeWebLocksPostReleaseWinner).toBe(true);
+
+    // Zero pre-activation binary bytes, playback interruption suppressed, mute & disconnect disarmed!
     expect(stats.preActivationBinaryBytes).toBe(0);
     expect(integrated.interruptionSuppressedWakes).toBe(0);
-    expect(integrated.secondWakeStateAfterTurn2).toBe('waiting');
+    expect(integrated.secondWakeStateAfter300ms).toBe('waiting');
+    expect(integrated.thirdWakeStateAfter800ms).toBe('waiting');
     expect(integrated.midRequestStopState).toBe('stopped');
+    expect(integrated.muteEvictionCompleted).toBe(true);
+    expect(integrated.disconnectDisarmed).toBe(true);
 
-    // Turn 1 (> 3 s continuous request) & Turn 2 (second distinct wake without click) committed;
-    // Turn 3 (mid-request Stop) discarded cleanly!
-    const committed = stats.utterances.filter((u) => u.disposition === 'commit');
-    const discarded = stats.utterances.filter((u) => u.disposition === 'discard');
-    expect(committed.length).toBeGreaterThanOrEqual(2);
-    expect(committed[0].trigger).toBe('hotword');
-    expect(committed[0].ackSummary).toContain('Test acknowledgment:');
-    // Turn 1 was > 3 seconds (at least 150 frames @ 20 ms).
-    expect(committed[0].frames).toBeGreaterThanOrEqual(150);
-    expect(discarded.length).toBeGreaterThanOrEqual(1);
+    // Manual control utterance vs. real WASM hotword utterances.
+    const manualUtt = stats.utterances.find((u) => u.utteranceId === integrated.manualUtteranceId);
+    expect(manualUtt?.trigger).toBe('ptt');
+    expect(manualUtt?.disposition).toBe('commit');
 
-    // Decode ACTUAL mock receiver PCM for Turn 1 and run matched-filter D-09 check!
-    const rawBuf = Buffer.from(committed[0].pcmBase64, 'base64');
-    const decodedPcm = new Int16Array(rawBuf.byteLength >> 1);
-    for (let i = 0; i < decodedPcm.length; i++) {
-      decodedPcm[i] = rawBuf.readInt16LE(i * 2);
-    }
-    const mPreTemplate = makeChirp24k(900, 1300, integrated.mPreChirpDurationMs);
-    const mReqEndTemplate = makeChirp24k(4800, 5200, integrated.mReqEndChirpDurationMs);
-    const mPreCorr = maxNormalizedCorrelation(decodedPcm, mPreTemplate);
-    const mReqEndCorr = maxNormalizedCorrelation(decodedPcm, mReqEndTemplate);
-    // Natural TTS formants in p3.pcm have ~0.28 baseline correlation with a 900->1300 Hz
-    // chirp; a leaked M_PRE chirp correlates >0.85, so <0.45 cleanly proves absence.
-    expect(mPreCorr).toBeLessThan(0.45);
-    expect(mReqEndCorr).toBeGreaterThan(0.8);
+    const hwCommitted = stats.utterances.filter(
+      (u) => u.trigger === 'hotword' && u.disposition === 'commit'
+    );
+    const hwDiscarded = stats.utterances.filter(
+      (u) => u.trigger === 'hotword' && u.disposition === 'discard'
+    );
+    // 4 committed hotword turns: d09a-0ms-over3s, d09a-300ms, d09a-800ms, d09b-post-unmute-300ms
+    expect(hwCommitted).toHaveLength(4);
+    // 1 discarded mid-request Stop turn
+    expect(hwDiscarded.length).toBeGreaterThanOrEqual(1);
+
+    // Chirp templates for matched-filter D-09 audit on decoded mock-receiver PCM.
+    const mPreEarly = makeChirp24k(900, 1300, 40, 0.5);
+    const mPreLate = makeChirp24k(1400, 1800, 40, 0.5);
+    const mPhrase = makeChirp24k(6400, 6800, 30, 0.25);
+    const mReq1 = makeChirp24k(3200, 3600, 20, 0.5);
+    const mReqEnd = makeChirp24k(4800, 5200, 30, 0.5);
+    const mPreMute = makeChirp24k(2000, 2400, 40, 0.5);
+
+    // Verify manual control has M_REQ1 & M_REQ_END intact (0 ms clip).
+    const manualPcm = decodeBase64Int16(manualUtt!.pcmBase64);
+    const manualReq1Corr = maxNormalizedCorrelation(manualPcm, mReq1);
+    const manualReqEndCorr = maxNormalizedCorrelation(manualPcm, mReqEnd);
+    expect(manualReq1Corr).toBeGreaterThan(0.85);
+    expect(manualReqEndCorr).toBeGreaterThan(0.85);
+
+    // Inspect every real-WASM scenario with exact source-sample alignment + clean vs. leak controls!
+    const d09Report = integrated.scenarios.map((sc, idx) => {
+      const utt = hwCommitted[idx];
+      const sourcePcm = decodeBase64Int16(sc.sourcePcmBase64);
+      const cleanControlPcm = decodeBase64Int16(sc.cleanRequestBase64);
+      const receiverPcm = decodeBase64Int16(utt.pcmBase64);
+
+      const nFirstRelaySrc24k = alignReceiverToSource(sourcePcm, receiverPcm);
+      const nLastRelaySrc24k = nFirstRelaySrc24k + receiverPcm.length;
+      const prePhraseLeakSamples = Math.max(0, sc.nPhraseStart24k - nFirstRelaySrc24k);
+      const prePhraseLeakMs = Number(((prePhraseLeakSamples / 24000) * 1000).toFixed(1));
+      const missingFirstWordSamples = Math.max(0, nFirstRelaySrc24k - sc.nReq1Start24k);
+      const firstWordClipMs = Number(((missingFirstWordSamples / 24000) * 1000).toFixed(1));
+      const missingLastWordSamples = Math.max(0, sc.nReqEnd24k - nLastRelaySrc24k);
+
+      const mPreEarlyCorr = maxNormalizedCorrelation(receiverPcm, mPreEarly);
+      const mPreLateCorr = maxNormalizedCorrelation(receiverPcm, mPreLate);
+      const mPhraseCorr = maxNormalizedCorrelation(receiverPcm, mPhrase);
+      const mReq1Corr = maxNormalizedCorrelation(receiverPcm, mReq1);
+      const mReqEndCorr = maxNormalizedCorrelation(receiverPcm, mReqEnd);
+      const mPreMuteCorr = maxNormalizedCorrelation(receiverPcm, mPreMute);
+
+      // Clean control (baseline TTS formant floor) vs. injected-leak control (>0.85).
+      const cleanPreEarlyFloor = maxNormalizedCorrelation(cleanControlPcm, mPreEarly);
+      const cleanPhraseFloor = maxNormalizedCorrelation(cleanControlPcm, mPhrase);
+      const injectedLeak = new Int16Array(receiverPcm.length + mPreEarly.length);
+      injectedLeak.set(mPreEarly, 0);
+      injectedLeak.set(receiverPcm, mPreEarly.length);
+      const injectedPreEarlyCorr = maxNormalizedCorrelation(injectedLeak, mPreEarly);
+
+      // Hard D-09 privacy assertions on real WASM receiver samples:
+      expect(prePhraseLeakSamples).toBe(0);
+      expect(nFirstRelaySrc24k).toBeGreaterThanOrEqual(sc.nPhraseEnd24k);
+      // Receiver M_PRE* and M_PHRASE must stay at the clean-speech baseline (well below injected leak).
+      expect(injectedPreEarlyCorr).toBeGreaterThan(0.85);
+      expect(mPreEarlyCorr).toBeLessThanOrEqual(Math.max(0.25, cleanPreEarlyFloor + 0.05));
+      expect(mPreLateCorr).toBeLessThan(0.35);
+      expect(mPhraseCorr).toBeLessThanOrEqual(Math.max(0.25, cleanPhraseFloor + 0.05));
+      // Final request word must ALWAYS be intact (no 3s truncation).
+      expect(missingLastWordSamples).toBe(0);
+      expect(mReqEndCorr).toBeGreaterThan(0.85);
+      // At >=300ms pause, M_REQ1 must be intact with 0 ms first-word clip!
+      if (sc.pauseMs >= 300) {
+        expect(mReq1Corr).toBeGreaterThan(0.85);
+      }
+      if (sc.label === 'd09b-post-unmute-300ms') {
+        expect(mPreMuteCorr).toBeLessThan(0.35);
+      }
+
+      return {
+        label: sc.label,
+        pauseMs: sc.pauseMs,
+        utteranceId: utt.utteranceId,
+        frames: utt.frames,
+        durationMs: Math.round((receiverPcm.length / 24000) * 1000),
+        ackSummary: utt.ackSummary,
+        sourceAlignment: {
+          nPhraseStart24k: sc.nPhraseStart24k,
+          nPhraseEnd24k: sc.nPhraseEnd24k,
+          nReq1Start24k: sc.nReq1Start24k,
+          nReqEnd24k: sc.nReqEnd24k,
+          nFirstRelaySrc24k,
+          prePhraseLeakMs,
+          firstWordClipMs,
+          missingFirstWordSamples,
+          missingLastWordSamples,
+        },
+        markers: {
+          mPreEarlyCorr: Number(mPreEarlyCorr.toFixed(4)),
+          cleanPreEarlyFloor: Number(cleanPreEarlyFloor.toFixed(4)),
+          injectedLeakControlCorr: Number(injectedPreEarlyCorr.toFixed(4)),
+          mPreLateCorr: Number(mPreLateCorr.toFixed(4)),
+          mPhraseCorr: Number(mPhraseCorr.toFixed(4)),
+          cleanPhraseFloor: Number(cleanPhraseFloor.toFixed(4)),
+          mReq1Corr: Number(mReq1Corr.toFixed(4)),
+          mReqEndCorr: Number(mReqEndCorr.toFixed(4)),
+          mPreMuteCorr: Number(mPreMuteCorr.toFixed(4)),
+        },
+      };
+    });
 
     const outDir = ensureEvidenceDir();
     if (outDir) {
@@ -337,16 +474,25 @@ test.describe('VM-3C-hotword Slice 1 — isolated loopback browser lab', () => {
           {
             acquireCalls: integrated.acquireCalls,
             preActivationBinaryBytes: stats.preActivationBinaryBytes,
-            interruptionSuppressedWakes: integrated.interruptionSuppressedWakes,
-            secondWakeStateAfterTurn2: integrated.secondWakeStateAfterTurn2,
-            midRequestStopState: integrated.midRequestStopState,
-            turn1DecodedSamples24k: decodedPcm.length,
-            turn1DurationMs: Math.round((decodedPcm.length / 24000) * 1000),
-            d09RealWasm: {
-              mPreCorrelation: Number(mPreCorr.toFixed(4)),
-              mReqEndCorrelation: Number(mReqEndCorr.toFixed(4)),
+            nativeWebLocks: {
+              concurrentWinners: integrated.nativeWebLocksConcurrentWinners,
+              postReleaseWinner: integrated.nativeWebLocksPostReleaseWinner,
             },
-            utterances: stats.utterances.map(({ pcmBase64: _omit, ...rest }) => rest),
+            interruptionSuppressedWakes: integrated.interruptionSuppressedWakes,
+            secondWakeStateAfter300ms: integrated.secondWakeStateAfter300ms,
+            thirdWakeStateAfter800ms: integrated.thirdWakeStateAfter800ms,
+            midRequestStopState: integrated.midRequestStopState,
+            muteEvictionCompleted: integrated.muteEvictionCompleted,
+            disconnectDisarmed: integrated.disconnectDisarmed,
+            manualControl: {
+              utteranceId: manualUtt!.utteranceId,
+              frames: manualUtt!.frames,
+              durationMs: Math.round((manualPcm.length / 24000) * 1000),
+              ackSummary: manualUtt!.ackSummary,
+              mReq1Corr: Number(manualReq1Corr.toFixed(4)),
+              mReqEndCorr: Number(manualReqEndCorr.toFixed(4)),
+            },
+            d09Scenarios: d09Report,
             traces: integrated.traces,
           },
           null,

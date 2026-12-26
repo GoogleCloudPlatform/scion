@@ -2348,31 +2348,51 @@ export class VoiceController {
     if (!samples16k || samples16k.length === 0 || !this.hotwordDetector) return;
 
     const detector = this.hotwordDetector;
-    const result = detector.process(samples16k);
+    let result: Promise<HotwordDetection | null> | HotwordDetection | null;
+    try {
+      result = detector.process(samples16k);
+    } catch {
+      if (gen === this.hotwordGeneration && token === this.captureToken) {
+        this.disarmHotword('unavailable');
+      }
+      return;
+    }
     if (result && typeof (result as Promise<HotwordDetection | null>).then === 'function') {
-      this.hotwordProcessChain = this.hotwordProcessChain.then(async () => {
-        const hit = await result;
-        if (
-          hit &&
-          gen === this.hotwordGeneration &&
-          token === this.captureToken &&
-          this.hotwordArmed &&
-          this.hotwordState === 'waiting'
-        ) {
-          this.handleHotwordDetected(hit, gen, token, engineMod);
-        }
-      });
+      this.hotwordProcessChain = this.hotwordProcessChain
+        .then(async () => {
+          const hit = await result;
+          if (
+            hit &&
+            gen === this.hotwordGeneration &&
+            token === this.captureToken &&
+            this.hotwordArmed &&
+            this.hotwordState === 'waiting'
+          ) {
+            await this.handleHotwordDetected(hit, gen, token, engineMod);
+          }
+        })
+        .catch(() => {
+          if (gen === this.hotwordGeneration && token === this.captureToken) {
+            this.disarmHotword('unavailable');
+          }
+        });
     } else if (result) {
-      this.handleHotwordDetected(result as HotwordDetection, gen, token, engineMod);
+      void this.handleHotwordDetected(result as HotwordDetection, gen, token, engineMod).catch(
+        () => {
+          if (gen === this.hotwordGeneration && token === this.captureToken) {
+            this.disarmHotword('unavailable');
+          }
+        }
+      );
     }
   }
 
-  private handleHotwordDetected(
+  private async handleHotwordDetected(
     hit: HotwordDetection,
     gen: number,
     token: number,
     engineMod: Awaited<ReturnType<typeof loadVoiceHotwordEngine>>
-  ): void {
+  ): Promise<void> {
     if (
       gen !== this.hotwordGeneration ||
       token !== this.captureToken ||
@@ -2383,11 +2403,29 @@ export class VoiceController {
     }
 
     const nowMs = Date.now();
-    // Re-check suppression & cross-tab single-start fence before firing.
+    // Re-check suppression before acquiring cross-tab exclusive ownership.
     if (this.hotwordSuppressionGate?.isSuppressed(nowMs)) return;
-    if (this.hotwordTabFence && !this.hotwordTabFence.claimWake(nowMs)) {
-      this.onHotwordTrace?.({ kind: 'suppressed', atMs: nowMs, reason: 'cross_tab_fence' });
-      return;
+
+    // Acquire exclusive cross-tab ownership before transitioning into capture.
+    if (this.hotwordTabFence) {
+      const claimed = await this.hotwordTabFence.tryAcquireExclusive(nowMs);
+      if (
+        !claimed ||
+        gen !== this.hotwordGeneration ||
+        token !== this.captureToken ||
+        !this.hotwordArmed ||
+        this.hotwordState !== 'waiting'
+      ) {
+        if (claimed) this.hotwordTabFence.release();
+        if (!claimed) {
+          this.onHotwordTrace?.({
+            kind: 'suppressed',
+            atMs: Date.now(),
+            reason: 'cross_tab_fence',
+          });
+        }
+        return;
+      }
     }
 
     // Transition immediately to Listening + play one short non-blocking local chime together.
@@ -2609,6 +2647,7 @@ export class VoiceController {
     });
 
     // Return to continuous on-device waiting on the SAME mic stream while armed.
+    this.hotwordTabFence?.release();
     if (this.hotwordArmed) {
       this.hotwordRingBuffer?.purge();
       this.hotwordDownsampler?.reset();

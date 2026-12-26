@@ -43,6 +43,7 @@ import {
   SherpaWorkerHotwordDetector,
   type HotwordDetection,
   type HotwordDetector,
+  type HotwordLockManagerLike,
 } from './voice-hotword-engine.js';
 import {
   resetVoiceEventsStateForTests,
@@ -811,34 +812,125 @@ describe('VM-3C-hotword Slice 1 — Evidence 1 (Manual vs. Wake Matrix) & Eviden
       (globalThis as unknown as { Worker: unknown }).Worker = origWorker;
     }
 
-    const origBC = globalThis.BroadcastChannel;
-    const channels: Array<{ onmessage: ((e: MessageEvent) => void) | null }> = [];
-    class FakeBroadcastChannel {
-      onmessage: ((e: MessageEvent) => void) | null = null;
-      constructor() {
-        channels.push(this);
+    // 2. Concurrent tabs with asynchronous Web Locks manager:
+    //    - Same-tick concurrent claims -> strictly 1 winner (never [true, true])
+    //    - Stop / release() -> allows subsequent claim
+    //    - Late lock grant after disarm/dispose -> immediately releases without opening capture
+    class AsyncFakeLockManager implements HotwordLockManagerLike {
+      private held = new Set<string>();
+      deferNextGrant = false;
+      private deferredGrants: Array<() => void> = [];
+
+      flushDeferred(): void {
+        const list = this.deferredGrants.splice(0, this.deferredGrants.length);
+        for (const fn of list) fn();
       }
-      postMessage(data: unknown): void {
-        for (const ch of channels) {
-          if (ch !== this) ch.onmessage?.({ data } as MessageEvent);
-        }
+
+      isHeld(name: string): boolean {
+        return this.held.has(name);
       }
-      close(): void {}
+
+      request<T>(
+        name: string,
+        options: { ifAvailable?: boolean; mode?: 'exclusive' | 'shared' },
+        callback: (lock: { name: string } | null) => Promise<T> | T
+      ): Promise<T> {
+        return new Promise<T>((resolve, reject) => {
+          const run = (): void => {
+            if (options.ifAvailable && this.held.has(name)) {
+              Promise.resolve(callback(null)).then(resolve, reject);
+              return;
+            }
+            this.held.add(name);
+            Promise.resolve(callback({ name })).then(
+              (val) => {
+                this.held.delete(name);
+                resolve(val);
+              },
+              (err: unknown) => {
+                this.held.delete(name);
+                reject(err instanceof Error ? err : new Error(String(err)));
+              }
+            );
+          };
+          if (this.deferNextGrant) {
+            this.deferNextGrant = false;
+            this.deferredGrants.push(run);
+          } else {
+            queueMicrotask(run);
+          }
+        });
+      }
     }
-    (globalThis as unknown as { BroadcastChannel: unknown }).BroadcastChannel =
-      FakeBroadcastChannel;
-    try {
-      const tabA = new HotwordTabFence(1500);
-      const tabB = new HotwordTabFence(1500);
-      let starts = 0;
-      if (tabA.claimWake(1000)) starts++;
-      if (tabB.claimWake(1050)) starts++;
-      expect(starts).toBe(1);
-      tabA.dispose();
-      tabB.dispose();
-    } finally {
-      (globalThis as unknown as { BroadcastChannel: unknown }).BroadcastChannel = origBC;
+
+    const locks = new AsyncFakeLockManager();
+    const tabA = new HotwordTabFence(1500, { locks, lockName: 'test-hotword-lock' });
+    const tabB = new HotwordTabFence(1500, { locks, lockName: 'test-hotword-lock' });
+
+    // Same-tick concurrent claims before async delivery: strictly 1 winner!
+    const [wonA, wonB] = await Promise.all([
+      tabA.tryAcquireExclusive(1000),
+      tabB.tryAcquireExclusive(1000),
+    ]);
+    const concurrentStarts = Number(wonA) + Number(wonB);
+    expect(concurrentStarts).toBe(1);
+    expect(locks.isHeld('test-hotword-lock')).toBe(true);
+
+    // Stop / release on winner allows the other tab to claim cleanly.
+    if (wonA) tabA.release();
+    else tabB.release();
+    await Promise.resolve();
+    expect(locks.isHeld('test-hotword-lock')).toBe(false);
+
+    const secondClaim = await (wonA
+      ? tabB.tryAcquireExclusive(1100)
+      : tabA.tryAcquireExclusive(1100));
+    expect(secondClaim).toBe(true);
+    tabA.release();
+    tabB.release();
+    await Promise.resolve();
+
+    // Late lock grant after disarm/dispose must immediately release without winning.
+    locks.deferNextGrant = true;
+    const tabC = new HotwordTabFence(1500, { locks, lockName: 'test-hotword-lock' });
+    const pendingGrant = tabC.tryAcquireExclusive(1200);
+    tabC.dispose(); // Disarmed before lock callback arrives!
+    locks.flushDeferred();
+    expect(await pendingGrant).toBe(false);
+    await Promise.resolve();
+    expect(locks.isHeld('test-hotword-lock')).toBe(false);
+    expect(await tabA.tryAcquireExclusive(1300)).toBe(true);
+
+    tabA.dispose();
+    tabB.dispose();
+  });
+
+  it('disarms cleanly to unavailable without unhandled rejection when detector.process() rejects', async () => {
+    class RejectingDetector implements HotwordDetector {
+      init(): Promise<void> {
+        return Promise.resolve();
+      }
+      reset(): Promise<void> {
+        return Promise.resolve();
+      }
+      process(): Promise<HotwordDetection | null> {
+        return Promise.reject(new Error('worker crashed mid-frame'));
+      }
+      stop(): void {}
+      dispose(): void {}
     }
+
+    const h = createHotwordHarness({ detector: new RejectingDetector() });
+    await h.controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    await h.controller.armHotword();
+    expect(h.controller.getState().hotwordState).toBe('waiting');
+
+    await h.feedFrames(toFrames(renderScript([silence(60)])));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.controller.getState().hotwordArmed).toBe(false);
+    expect(h.controller.getState().hotwordState).toBe('unavailable');
+    expect(h.audio.allTracksStopped).toBe(true);
   });
 });
 

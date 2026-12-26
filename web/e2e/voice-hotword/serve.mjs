@@ -360,6 +360,10 @@ function serveStaticFile(res, baseDir, relPath) {
   fs.createReadStream(fullPath).pipe(res);
 }
 
+function isLoopbackHost(hostHeader) {
+  return /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(hostHeader || ''));
+}
+
 async function main() {
   const webRoot = path.resolve(import.meta.dirname, '../..');
   const vite = await createViteServer({
@@ -385,6 +389,11 @@ async function main() {
       return;
     }
     if (url.pathname === '/__mock/stats') {
+      if (!isLoopbackHost(req.headers.host)) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -405,6 +414,11 @@ async function main() {
       return;
     }
     if (url.pathname === '/__mock/reset' && req.method === 'POST') {
+      if (!isLoopbackHost(req.headers.host)) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
       resetMockStats();
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end('{"ok":true}');
