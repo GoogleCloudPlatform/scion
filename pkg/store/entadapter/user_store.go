@@ -110,6 +110,8 @@ func storePrefsToEnt(p *store.UserPreferences) *entschema.UserPreferences {
 		VoiceTurnDetection:          p.VoiceTurnDetection,
 		VoicePresets:                presets,
 		Presence:                    presence,
+		VoiceConfirmBeforeSending:   cloneBoolPtr(p.VoiceConfirmBeforeSending),
+		VoicePrefRevision:           p.VoicePrefRevision,
 	}
 }
 
@@ -145,6 +147,8 @@ func entPrefsToStore(p *entschema.UserPreferences) *store.UserPreferences {
 		VoiceTurnDetection:          p.VoiceTurnDetection,
 		VoicePresets:                presets,
 		Presence:                    presence,
+		VoiceConfirmBeforeSending:   cloneBoolPtr(p.VoiceConfirmBeforeSending),
+		VoicePrefRevision:           p.VoicePrefRevision,
 	}
 }
 
@@ -960,4 +964,12 @@ func (s *UserStore) IncrementSessionGeneration(ctx context.Context, userID strin
 	return s.client.User.UpdateOneID(uid).
 		AddSessionGeneration(1).
 		Exec(ctx)
+}
+
+func cloneBoolPtr(b *bool) *bool {
+	if b == nil {
+		return nil
+	}
+	v := *b
+	return &v
 }

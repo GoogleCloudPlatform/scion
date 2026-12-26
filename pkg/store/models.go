@@ -2510,6 +2510,25 @@ type UserPreferences struct {
 	VoicePresets map[string]string `json:"voicePresets,omitempty"`
 	// Presence controls Scion-wide coarse presence visibility (ptone/scion#12774).
 	Presence *PresencePreference `json:"presence,omitempty"`
+	// VoiceConfirmBeforeSending is the nullable explicit opt-in/out for the
+	// spoken readback-and-confirm step before Live sends a message. nil
+	// (absent) means on. Only an explicit stored false means off. Self-only:
+	// never exposed to other viewers (see EffectiveVoiceConfirmBeforeSending).
+	VoiceConfirmBeforeSending *bool `json:"voiceConfirmBeforeSending,omitempty"`
+	// VoicePrefRevision is the single per-user monotonic preference revision.
+	// It increments on every committed preferences write (including unrelated
+	// edits, repeated values and resets) and is never reset or reused.
+	VoicePrefRevision int64 `json:"voicePrefRevision,omitempty"`
+}
+
+// EffectiveVoiceConfirmBeforeSending resolves the effective per-user
+// confirmation preference. Anything other than an explicit stored false
+// (nil prefs, nil value) resolves to true (confirm on).
+func EffectiveVoiceConfirmBeforeSending(p *UserPreferences) bool {
+	if p == nil || p.VoiceConfirmBeforeSending == nil {
+		return true
+	}
+	return *p.VoiceConfirmBeforeSending
 }
 
 // UserRole constants
