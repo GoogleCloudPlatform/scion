@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -151,6 +152,9 @@ func TestInboxEvents_ListPollAndStreamUnit(t *testing.T) {
 	}
 	if inboxDef == nil {
 		t.Fatalf("events/list missing %q: %+v", EventNameInboxMessageCreated, listRes.Events)
+	}
+	if !slices.Equal(inboxDef.Delivery, []string{"push"}) {
+		t.Fatalf("inbox delivery = %v, want [push]", inboxDef.Delivery)
 	}
 	if props, _ := inboxDef.PayloadSchema["properties"].(map[string]any); props["conversation_cursor"] == nil || props["conversation_id"] == nil {
 		t.Fatalf("inbox payloadSchema missing conversation_id or conversation_cursor: %+v", inboxDef.PayloadSchema)
@@ -721,5 +725,107 @@ func TestInboxEvents_StreamReconnect404TerminatesWithEventKind(t *testing.T) {
 	data, _ := errObj["data"].(map[string]any)
 	if got, _ := data["kind"].(string); got != "event" {
 		t.Fatalf("terminated error.data.kind = %q, want %q (params=%v)", got, "event", term)
+	}
+}
+
+func TestEventsList_InboxDeliveryPushOnly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	hubMux := http.NewServeMux()
+	hubMux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":          "user-delivery",
+			"email":       "delivery@example.com",
+			"displayName": "Delivery User",
+		})
+	})
+	hubMux.HandleFunc("/api/v1/users/me/messages/stream", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+	})
+	hubTS := httptest.NewServer(hubMux)
+	defer hubTS.Close()
+
+	backend := NewBackend(BackendOptions{
+		HubBaseURL: hubTS.URL,
+		Transport:  hubTS.Client().Transport,
+		Version:    "test-delivery",
+		ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+			return true, nil
+		},
+		DisableTransportAuth: true,
+	})
+
+	srv, err := New(Options{
+		Version: "test-delivery",
+		Backend: backend,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	mcpTS := httptest.NewServer(srv.Handler())
+	defer mcpTS.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "delivery-test", Version: "0.1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*EventsListParams, *EventsListResult](client, "events/list"); err != nil {
+		t.Fatalf("AddSendingCustomMethod(events/list): %v", err)
+	}
+	if err := mcp.AddSendingCustomMethod[*EventsPollParams, *EventsPollResult](client, "events/poll"); err != nil {
+		t.Fatalf("AddSendingCustomMethod(events/poll): %v", err)
+	}
+	sess, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: mcpTS.URL + "/mcp",
+		HTTPClient: &http.Client{
+			Transport: &staticHeaderTransport{
+				base:    &http.Transport{DisableKeepAlives: true},
+				headers: map[string]string{"Authorization": "Bearer scion_pat_delivery"},
+			},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	listRes, err := mcp.CallCustomMethod[*EventsListParams, *EventsListResult](ctx, sess, "events/list", &EventsListParams{})
+	if err != nil {
+		t.Fatalf("events/list: %v", err)
+	}
+
+	byName := make(map[string]EventDefinition, len(listRes.Events))
+	for _, ev := range listRes.Events {
+		byName[ev.Name] = ev
+	}
+
+	convDef, ok := byName[EventNameConversationMessageCreated]
+	if !ok {
+		t.Fatalf("events/list missing %q: %+v", EventNameConversationMessageCreated, listRes.Events)
+	}
+	if !slices.Equal(convDef.Delivery, []string{"poll", "push"}) {
+		t.Fatalf("%s delivery = %v, want [poll push]", EventNameConversationMessageCreated, convDef.Delivery)
+	}
+
+	inboxDef, ok := byName[EventNameInboxMessageCreated]
+	if !ok {
+		t.Fatalf("events/list missing %q: %+v", EventNameInboxMessageCreated, listRes.Events)
+	}
+	if !slices.Equal(inboxDef.Delivery, []string{"push"}) {
+		t.Fatalf("%s delivery = %v, want [push]", EventNameInboxMessageCreated, inboxDef.Delivery)
+	}
+
+	// Verify events/poll on inbox.message.created still returns an empty list with cursor: null.
+	pollRes, err := mcp.CallCustomMethod[*EventsPollParams, *EventsPollResult](ctx, sess, "events/poll", &EventsPollParams{
+		Name: EventNameInboxMessageCreated,
+	})
+	if err != nil {
+		t.Fatalf("events/poll(inbox): %v", err)
+	}
+	if pollRes.ResultType != "complete" || len(pollRes.Events) != 0 || pollRes.Cursor != nil || pollRes.Truncated || pollRes.HasMore {
+		t.Fatalf("unexpected inbox poll result: %+v", pollRes)
 	}
 }

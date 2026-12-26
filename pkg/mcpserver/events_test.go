@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -275,8 +276,14 @@ func TestEvents_CapabilitiesListPollAndStreamUnit(t *testing.T) {
 	if listRes.Events[0].Name != EventNameConversationMessageCreated {
 		t.Fatalf("event[0] name = %q, want %q", listRes.Events[0].Name, EventNameConversationMessageCreated)
 	}
+	if !slices.Equal(listRes.Events[0].Delivery, []string{"poll", "push"}) {
+		t.Fatalf("event[0] delivery = %v, want [poll push]", listRes.Events[0].Delivery)
+	}
 	if listRes.Events[1].Name != EventNameInboxMessageCreated {
 		t.Fatalf("event[1] name = %q, want %q", listRes.Events[1].Name, EventNameInboxMessageCreated)
+	}
+	if !slices.Equal(listRes.Events[1].Delivery, []string{"push"}) {
+		t.Fatalf("event[1] delivery = %v, want [push]", listRes.Events[1].Delivery)
 	}
 
 	// 3. events/poll: 410 resets to head with truncated:true; 400 -> -32602.
