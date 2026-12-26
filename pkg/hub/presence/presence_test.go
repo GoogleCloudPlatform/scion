@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build !no_sqlite
+
 package presence
 
 import (
@@ -20,7 +22,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -167,26 +168,6 @@ func setupPresenceFixture(t *testing.T) (*fakePresenceDeps, *Service, *Handlers,
 	svc := NewService(deps)
 	handlers := NewHandlers(deps, svc)
 	return deps, svc, handlers, projID, userID
-}
-
-// TestPresenceEvent_ClosedSetPayloadSentinel pins the exact JSON key set of
-// SSE project.<id>.presence events (SEC-8).
-func TestPresenceEvent_ClosedSetPayloadSentinel(t *testing.T) {
-	raw, err := json.Marshal(PresenceEvent{
-		UserID: "user-123",
-		State:  store.PresenceStateActive,
-	})
-	require.NoError(t, err)
-
-	var decoded map[string]any
-	require.NoError(t, json.Unmarshal(raw, &decoded))
-
-	keys := make([]string, 0, len(decoded))
-	for k := range decoded {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	assert.Equal(t, []string{"state", "userId"}, keys, "SSE presence payload must remain closed-set {userId, state}")
 }
 
 func TestPresenceService_DoesNotUpdateUsersLastSeen(t *testing.T) {

@@ -298,7 +298,7 @@ func (s *Service) SweepOnce(ctx context.Context) error {
 		emitState := tr.CurrentState
 		if emitState != store.PresenceStateOffline && st != nil {
 			u, err := st.GetUser(ctx, tr.UserID)
-			if err != nil || u.Status != store.UserStatusActive ||
+			if err != nil || u == nil || u.Status != store.UserStatusActive ||
 				store.EffectivePresenceVisibility(u.Preferences) == store.PresenceVisibilityHidden {
 				emitState = store.PresenceStateOffline
 			}
