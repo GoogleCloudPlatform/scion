@@ -266,18 +266,21 @@ func (s *Server) scmCredential(ctx context.Context, r scmCredRequest) scmfetch.C
 	return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
 }
 
-// preProjectSCMCredential implements the D2 user-then-hub credential cascade
-// for pre-project imports: importing user's secrets (only when requester ==
-// user), then Hub/global secrets, then anonymous.
+// preProjectSCMCredential implements the user-then-hub credential cascade for
+// pre-project imports: importing user's secrets (strict principal binding),
+// then Hub/global secrets, then anonymous. Fails closed to anonymous if no
+// authenticated user identity is present or if ScopeID does not match the
+// requester.
 func preProjectSCMCredential(s *Server, ctx context.Context, r scmCredRequest) scmfetch.Credential {
 	user := r.Requester
 	if user == nil {
 		user = GetUserIdentityFromContext(ctx)
 	}
-	if r.ScopeID != "" && user != nil && user.ID() == r.ScopeID {
-		if cred := s.scopedSCMCredential(ctx, secret.ScopeUser, r.ScopeID, r.Repo, r.Quiet); cred.Kind != scmfetch.CredAnonymous && cred.Token != "" {
-			return cred
-		}
+	if user == nil || user.ID() == "" || (r.ScopeID != "" && user.ID() != r.ScopeID) {
+		return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
+	}
+	if cred := s.scopedSCMCredential(ctx, secret.ScopeUser, user.ID(), r.Repo, r.Quiet); cred.Kind != scmfetch.CredAnonymous && cred.Token != "" {
+		return cred
 	}
 	if cred := s.scopedSCMCredential(ctx, secret.ScopeHub, s.HubID(), r.Repo, r.Quiet); cred.Kind != scmfetch.CredAnonymous && cred.Token != "" {
 		return cred

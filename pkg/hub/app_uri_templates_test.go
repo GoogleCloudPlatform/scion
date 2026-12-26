@@ -36,6 +36,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -728,5 +730,64 @@ templates:
 	}
 	if adopted.SourceURL != "https://github.com/acme/priv-shared/tree/v1/roles/adopt" || adopted.SourceCommit != tmplSHA {
 		t.Fatalf("attach adopt write site #4 mismatch: url=%q commit=%q", adopted.SourceURL, adopted.SourceCommit)
+	}
+}
+
+func TestPreProjectSCMCredential_FailClosedOnMissingOrMismatchedPrincipal(t *testing.T) {
+	gh := &multiRepoFakeGitHub{}
+	srv, _ := setupURITemplateHubServer(t, gh)
+	ctx := context.Background()
+
+	const hubPAT = "ghp_hub_secret_must_not_leak_to_unauthenticated_callers"
+	if _, _, err := srv.secretBackend.Set(ctx, &secret.SetSecretInput{
+		Name:       "GITHUB_TOKEN",
+		Value:      hubPAT,
+		SecretType: store.SecretTypeEnvironment,
+		Scope:      secret.ScopeHub,
+		ScopeID:    srv.HubID(),
+	}); err != nil {
+		t.Fatalf("set hub secret: %v", err)
+	}
+
+	repo := scm.Repo{
+		Provider: scm.GitHub,
+		Host:     githubfetch.DefaultEndpoint().WebHost,
+		Path:     scm.RepoPath{"acme", "shared"},
+	}
+
+	// Nil user (no Requester and no user identity on context) must fail closed
+	// to CredAnonymous and NOT fall through to Hub secrets.
+	credNilUser := srv.scmCredential(ctx, scmCredRequest{
+		Repo:    repo,
+		Scope:   scmScopeUserThenHub,
+		ScopeID: DevUserID,
+	})
+	if credNilUser.Kind != scmfetch.CredAnonymous || credNilUser.Token != "" {
+		t.Fatalf("expected CredAnonymous when user is nil, got kind=%v token_set=%v", credNilUser.Kind, credNilUser.Token != "")
+	}
+
+	// Mismatched requester vs ScopeID must fail closed to CredAnonymous and NOT
+	// fall through to Hub secrets.
+	otherUser := NewAuthenticatedUser(api.NewUUID(), "other@example.com", "Other", "member", "dev")
+	credMismatch := srv.scmCredential(ctx, scmCredRequest{
+		Repo:      repo,
+		Scope:     scmScopeUserThenHub,
+		ScopeID:   DevUserID,
+		Requester: otherUser,
+	})
+	if credMismatch.Kind != scmfetch.CredAnonymous || credMismatch.Token != "" {
+		t.Fatalf("expected CredAnonymous when requester != ScopeID, got kind=%v token_set=%v", credMismatch.Kind, credMismatch.Token != "")
+	}
+
+	// Matching authenticated user with no user secret falls through cleanly to Hub secret.
+	devUser := NewAuthenticatedUser(DevUserID, "dev@example.com", "Dev", "admin", "dev")
+	credValid := srv.scmCredential(ctx, scmCredRequest{
+		Repo:      repo,
+		Scope:     scmScopeUserThenHub,
+		ScopeID:   DevUserID,
+		Requester: devUser,
+	})
+	if credValid.Kind != scmfetch.CredSecret || credValid.Token != hubPAT {
+		t.Fatalf("expected Hub secret fallback for valid matching user, got kind=%v", credValid.Kind)
 	}
 }

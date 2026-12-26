@@ -15,6 +15,7 @@
 package appbinding
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1" //nolint:gosec // git blob object IDs are SHA-1
 	"encoding/hex"
@@ -31,6 +32,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 )
@@ -551,4 +553,133 @@ templates:
 	if !strings.Contains(err.Error(), `template "priv" (gh://acme/private/roles/priv@main)`) {
 		t.Fatalf("error message missing slug/normalized URI context: %v", err)
 	}
+}
+
+func TestResolveAndStageURITemplates_DuplicateURIFanOutRejectedBeforeStaging(t *testing.T) {
+	const sha = "4444444444444444444444444444444444444444"
+	payload := bytes.Repeat([]byte("a"), 1024) // 1 KiB per template
+	gh := &fakeGHServer{
+		filesBySHA: map[string]map[string][]byte{
+			sha: {
+				"roles/shared/scion-agent.yaml": []byte("default_harness_config: claude\n"),
+				"roles/shared/data.txt":         payload,
+			},
+		},
+	}
+
+	var sb strings.Builder
+	sb.WriteString(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: fanout-dup
+  version: 1.0.0
+application:
+  mountName: fanout-dup
+templates:
+`)
+	for i := 0; i < 10; i++ {
+		fmt.Fprintf(&sb, "  - slug: dup-%02d\n    uri: gh://acme/shared/roles/shared@%s\n", i, sha)
+	}
+
+	appDir := writeTestAppDir(t, sb.String(), nil)
+	rawBundle, rawIdx, err := projectbundle.ReadSourceDir(appDir, projectbundle.DefaultSourceLimits())
+	if err != nil {
+		t.Fatalf("ReadSourceDir: %v", err)
+	}
+	defer func() { _ = rawBundle.Close() }()
+
+	t.Run("ByteBudgetExceeded", func(t *testing.T) {
+		lim := projectbundle.DefaultSourceLimits()
+		lim.MaxUnpackedBytes = 5 * 1024 // single fetch is ~1 KiB, but 10 staged copies are >10 KiB
+		_, err := ResolveAndStageURITemplates(context.Background(), appDir, rawBundle, rawIdx, URITemplateResolveOptions{
+			Client:       gh.newClient(t),
+			SourceLimits: lim,
+		})
+		if err == nil || !errors.Is(err, config.ErrRemoteFetchLimit) {
+			t.Fatalf("expected ErrRemoteFetchLimit for duplicate-URI byte amplification, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "staged external templates exceed maximum control-plane size") {
+			t.Fatalf("expected pre-Stage-3 byte limit error, got %v", err)
+		}
+	})
+
+	t.Run("FileCountBudgetExceeded", func(t *testing.T) {
+		lim := projectbundle.DefaultSourceLimits()
+		lim.Limits.MaxFiles = 10 // single fetch is 2 files, but 10 staged copies are 20 files
+		_, err := ResolveAndStageURITemplates(context.Background(), appDir, rawBundle, rawIdx, URITemplateResolveOptions{
+			Client:       gh.newClient(t),
+			SourceLimits: lim,
+		})
+		if err == nil || !errors.Is(err, config.ErrRemoteFetchLimit) {
+			t.Fatalf("expected ErrRemoteFetchLimit for duplicate-URI file count amplification, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "staged external templates exceed maximum control-plane file count") {
+			t.Fatalf("expected pre-Stage-3 file count limit error, got %v", err)
+		}
+	})
+}
+
+func TestResolveAndStageURITemplates_CumulativeStage2BudgetFailsFast(t *testing.T) {
+	const sha = "5555555555555555555555555555555555555555"
+	chunk := bytes.Repeat([]byte("b"), 2048) // 2 KiB per distinct template
+	files := make(map[string][]byte)
+	var sb strings.Builder
+	sb.WriteString(`apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: cumulative-cap
+  version: 1.0.0
+application:
+  mountName: cumulative-cap
+templates:
+`)
+	for i := 0; i < 6; i++ {
+		slug := fmt.Sprintf("ext-%02d", i)
+		fmt.Fprintf(&sb, "  - slug: %s\n    uri: gh://acme/shared/roles/%s@%s\n", slug, slug, sha)
+		files["roles/"+slug+"/scion-agent.yaml"] = []byte("default_harness_config: claude\n")
+		files["roles/"+slug+"/payload.txt"] = chunk
+	}
+
+	gh := &fakeGHServer{
+		filesBySHA: map[string]map[string][]byte{sha: files},
+	}
+
+	appDir := writeTestAppDir(t, sb.String(), nil)
+	rawBundle, rawIdx, err := projectbundle.ReadSourceDir(appDir, projectbundle.DefaultSourceLimits())
+	if err != nil {
+		t.Fatalf("ReadSourceDir: %v", err)
+	}
+	defer func() { _ = rawBundle.Close() }()
+
+	t.Run("CumulativeBytesExceeded", func(t *testing.T) {
+		lim := projectbundle.DefaultSourceLimits()
+		lim.MaxUnpackedBytes = 5 * 1024 // 6 distinct templates * ~2 KiB = ~12 KiB > 5 KiB
+		_, err := ResolveAndStageURITemplates(context.Background(), appDir, rawBundle, rawIdx, URITemplateResolveOptions{
+			Client:       gh.newClient(t),
+			SourceLimits: lim,
+			Concurrency:  1,
+		})
+		if err == nil || !errors.Is(err, config.ErrRemoteFetchLimit) {
+			t.Fatalf("expected ErrRemoteFetchLimit for cumulative Stage 2 bytes, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "external templates exceed maximum control-plane size") {
+			t.Fatalf("expected Stage 2 byte budget error, got %v", err)
+		}
+	})
+
+	t.Run("CumulativeFilesExceeded", func(t *testing.T) {
+		lim := projectbundle.DefaultSourceLimits()
+		lim.Limits.MaxFiles = 5 // 6 distinct templates * 2 files = 12 files > 5
+		_, err := ResolveAndStageURITemplates(context.Background(), appDir, rawBundle, rawIdx, URITemplateResolveOptions{
+			Client:       gh.newClient(t),
+			SourceLimits: lim,
+			Concurrency:  1,
+		})
+		if err == nil || !errors.Is(err, config.ErrRemoteFetchLimit) {
+			t.Fatalf("expected ErrRemoteFetchLimit for cumulative Stage 2 file count, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "external templates exceed maximum control-plane file count") {
+			t.Fatalf("expected Stage 2 file count budget error, got %v", err)
+		}
+	})
 }

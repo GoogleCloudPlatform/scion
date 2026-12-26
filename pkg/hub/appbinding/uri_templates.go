@@ -28,9 +28,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/rootopen"
@@ -216,6 +218,21 @@ func ResolveAndStageURITemplates(
 	if maxTemplateFileBytes <= 0 {
 		maxTemplateFileBytes = projectbundle.HostedLimits().MaxTemplateFileBytes
 	}
+	maxTotalBytes := sourceLimits.MaxUnpackedBytes
+	if maxTotalBytes <= 0 {
+		maxTotalBytes = projectbundle.HostedLimits().MaxUnpackedBytes
+	}
+	maxTotalFiles := sourceLimits.Limits.MaxFiles
+	if maxTotalFiles <= 0 {
+		maxTotalFiles = projectbundle.HostedLimits().MaxFiles
+	}
+
+	var localControlPlaneFiles int64
+	var localControlPlaneBytes int64
+	for _, fe := range rawIdx.ControlPlane {
+		localControlPlaneFiles++
+		localControlPlaneBytes += fe.Size
+	}
 
 	// Memoize credential lookups per (lower(owner), lower(repo)) within this
 	// resolution batch so shared repos only mint/lookup once.
@@ -361,6 +378,8 @@ func ResolveAndStageURITemplates(
 		firstNormalized string
 		destDir         string
 		contentHash     string
+		fileCount       int
+		totalBytes      int64
 	}
 	tasksByKey := make(map[string]*fetchTask)
 	var tasks []*fetchTask
@@ -400,10 +419,14 @@ func ResolveAndStageURITemplates(
 
 		sem := make(chan struct{}, concurrency)
 		var (
-			wg       sync.WaitGroup
-			errMu    sync.Mutex
-			firstErr error
+			wg              sync.WaitGroup
+			errMu           sync.Mutex
+			firstErr        error
+			cumulativeFiles atomic.Int64
+			cumulativeBytes atomic.Int64
 		)
+		cumulativeFiles.Store(localControlPlaneFiles)
+		cumulativeBytes.Store(localControlPlaneBytes)
 		setErr := func(err error) {
 			errMu.Lock()
 			if firstErr == nil {
@@ -455,17 +478,44 @@ func ResolveAndStageURITemplates(
 					return
 				}
 
-				contentHash, valErr := validateAndHashFetchedTemplate(task.destDir, maxTemplateFileBytes)
+				contentHash, fileCount, totalBytes, valErr := validateAndHashFetchedTemplate(task.destDir, maxTemplateFileBytes)
 				if valErr != nil {
 					setErr(fmt.Errorf("template %q (%s): %w", task.firstSlug, task.firstNormalized, valErr))
 					return
 				}
+				if cumulativeFiles.Add(int64(fileCount)) > int64(maxTotalFiles) {
+					setErr(fmt.Errorf("external templates exceed maximum control-plane file count (%d): %w", maxTotalFiles, config.ErrRemoteFetchLimit))
+					return
+				}
+				if cumulativeBytes.Add(totalBytes) > maxTotalBytes {
+					setErr(fmt.Errorf("external templates exceed maximum control-plane size (%d bytes): %w", maxTotalBytes, config.ErrRemoteFetchLimit))
+					return
+				}
 				task.contentHash = contentHash
+				task.fileCount = fileCount
+				task.totalBytes = totalBytes
 			}()
 		}
 		wg.Wait()
 		if firstErr != nil {
 			return nil, firstErr
+		}
+	}
+
+	// Verify aggregate staged file count and byte budget across all manifest
+	// entries (accounting for duplicate-URI fan-out) before creating stagedDir
+	// or copying any files.
+	stagedFiles := localControlPlaneFiles
+	stagedBytes := localControlPlaneBytes
+	for _, it := range items {
+		task := tasksByKey[it.fetchKey]
+		stagedFiles += int64(task.fileCount)
+		if stagedFiles > int64(maxTotalFiles) {
+			return nil, fmt.Errorf("staged external templates exceed maximum control-plane file count (%d): %w", maxTotalFiles, config.ErrRemoteFetchLimit)
+		}
+		stagedBytes += task.totalBytes
+		if stagedBytes > maxTotalBytes {
+			return nil, fmt.Errorf("staged external templates exceed maximum control-plane size (%d bytes): %w", maxTotalBytes, config.ErrRemoteFetchLimit)
 		}
 	}
 
@@ -531,11 +581,12 @@ func ResolveAndStageURITemplates(
 // validateAndHashFetchedTemplate walks dir through an *os.Root, enforcing
 // projectbundle per-template limits (regular files only, no symlinks/hardlinks,
 // no .git segments, <= maxFileBytes per file, >= 1 file) and returns a
-// deterministic "sha256:<hex>" content hash over the template's files.
-func validateAndHashFetchedTemplate(dir string, maxFileBytes int64) (string, error) {
+// deterministic "sha256:<hex>" content hash, regular file count, and total
+// regular file byte size.
+func validateAndHashFetchedTemplate(dir string, maxFileBytes int64) (string, int, int64, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return "", fmt.Errorf("open fetched template dir: %w", err)
+		return "", 0, 0, fmt.Errorf("open fetched template dir: %w", err)
 	}
 	defer func() { _ = root.Close() }()
 
@@ -544,7 +595,10 @@ func validateAndHashFetchedTemplate(dir string, maxFileBytes int64) (string, err
 		mode string
 		sum  string
 	}
-	var files []hashedFile
+	var (
+		files      []hashedFile
+		totalBytes int64
+	)
 
 	walkErr := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -580,6 +634,7 @@ func validateAndHashFetchedTemplate(dir string, maxFileBytes int64) (string, err
 		if n > maxFileBytes {
 			return fmt.Errorf("file %q exceeds maximum template file size (%d bytes)", p, maxFileBytes)
 		}
+		totalBytes += n
 		modeStr := "0644"
 		if projectbundle.NormalizeMode(info.Mode()) == 0o755 {
 			modeStr = "0755"
@@ -592,10 +647,10 @@ func validateAndHashFetchedTemplate(dir string, maxFileBytes int64) (string, err
 		return nil
 	})
 	if walkErr != nil {
-		return "", walkErr
+		return "", 0, 0, walkErr
 	}
 	if len(files) == 0 {
-		return "", errors.New("external template folder contains no files")
+		return "", 0, 0, errors.New("external template folder contains no files")
 	}
 
 	sort.Slice(files, func(i, j int) bool {
@@ -610,7 +665,7 @@ func validateAndHashFetchedTemplate(dir string, maxFileBytes int64) (string, err
 		_, _ = io.WriteString(th, f.sum)
 		_, _ = th.Write([]byte{'\n'})
 	}
-	return "sha256:" + hex.EncodeToString(th.Sum(nil)), nil
+	return "sha256:" + hex.EncodeToString(th.Sum(nil)), len(files), totalBytes, nil
 }
 
 // copyAppTreeRegularFiles copies all regular files from srcDir (skipping .git/)
