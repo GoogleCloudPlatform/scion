@@ -17,60 +17,20 @@
 package stagedsecrets
 
 import (
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 )
 
+// verifyHostEnvSecretsDirForRemoval fails closed on non-Unix platforms: safe
+// removal requires O_DIRECTORY|O_NOFOLLOW and POSIX mode/ownership checks; see
+// env_secrets_unix.go.
 func verifyHostEnvSecretsDirForRemoval(clean string, requireTmpfs bool) bool {
-	fi, err := os.Lstat(clean)
-	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
-		return false
-	}
-	resolved, err := filepath.EvalSymlinks(clean)
-	if err != nil || filepath.Clean(resolved) != clean {
-		return false
-	}
-	if requireTmpfs && checkRootTmpfsFn(clean) != nil {
-		return false
-	}
-	return true
+	return false
 }
 
-func writeEnvSecretsFileBytes(dir string, data []byte) (err error) {
-	if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
-		return fmt.Errorf("staged environment secrets directory %q is not an absolute clean path", dir)
-	}
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		return fmt.Errorf("failed to stat staged environment secrets directory %s: %w", dir, err)
-	}
-	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("staged environment secrets directory %s is not a real directory", dir)
-	}
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil || filepath.Clean(resolved) != dir {
-		return fmt.Errorf("staged environment secrets directory %s contains a symlink component", dir)
-	}
-
-	path := filepath.Join(dir, EnvSecretsFile)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("failed to create %s: %w", path, err)
-	}
-	defer func() {
-		if cerr := f.Close(); cerr != nil && err == nil {
-			err = fmt.Errorf("failed to close %s: %w", path, cerr)
-		}
-		if err != nil {
-			_ = os.Remove(path)
-		}
-	}()
-	if _, err := f.Write(data); err != nil {
-		return fmt.Errorf("failed to write %s: %w", path, err)
-	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("failed to sync %s: %w", path, err)
-	}
-	return nil
+// writeEnvSecretsFileBytes always fails with errors.ErrUnsupported: staging
+// environment secrets requires O_DIRECTORY|O_NOFOLLOW and O_CREAT|O_EXCL via
+// dirfd; see env_secrets_unix.go.
+func writeEnvSecretsFileBytes(dir string, data []byte) error {
+	return fmt.Errorf("write staged environment secrets in %s: %w on this platform", dir, errors.ErrUnsupported)
 }
