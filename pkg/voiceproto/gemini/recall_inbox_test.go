@@ -210,6 +210,7 @@ func startGeminiInboxConfirmServer(t *testing.T, audioActions ...string) (string
 						voiceproto.InboxConfirmPromptText,
 						voiceproto.InboxConfirmDeclinedText,
 						voiceproto.InboxConfirmUnverifiableText,
+						voiceproto.InboxUnverifiedRequestText,
 						inboxSpeech,
 					} {
 						if strings.Contains(text, phrase) {
@@ -271,8 +272,10 @@ func startGeminiInboxConfirmServer(t *testing.T, audioActions ...string) (string
 }
 
 // TestGeminiInboxConfirm_OfflineEvidenceMatrix verifies the offline Gemini
-// adapter evidence matrix: absent audio-only turns ask spoken confirmation
-// (0 reads, 0 access checks, 0 DMs) and read only after explicit confirmation,
+// adapter evidence matrix: absent audio-only Inbox proposals skip the
+// unanswerable confirmation prompt and speak InboxUnverifiedRequestText once
+// with no pending confirmation (0 reads, 0 access checks, 0 DMs,
+// executed_op=none), next unrelated turns and stale "Yes" turns stay clean,
 // verified send_shaped stays refused, explicit Inbox control reads directly,
 // and non-Inbox audio-only turns are not blocked.
 func TestGeminiInboxConfirm_OfflineEvidenceMatrix(t *testing.T) {
@@ -366,7 +369,7 @@ func TestGeminiInboxConfirm_OfflineEvidenceMatrix(t *testing.T) {
 		return out
 	}
 
-	t.Run("absent_audio_only_asks_then_trusted_text_yes_reads", func(t *testing.T) {
+	t.Run("absent_audio_only_skips_prompt_and_speaks_limitation_once", func(t *testing.T) {
 		sess, epoch, rec, disp, diags, sawInput := newSession(t, "inbox")
 		msgs1, frames1 := runTurn(t, sess, epoch, 1, "", true)
 		if *sawInput {
@@ -375,36 +378,26 @@ func TestGeminiInboxConfirm_OfflineEvidenceMatrix(t *testing.T) {
 		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
 			t.Fatalf("turn 1: reads=%d access=%d dms=%d, want 0/0/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
 		}
-		if caps := captions(msgs1); len(caps) != 1 || caps[0] != voiceproto.InboxConfirmPromptText {
-			t.Fatalf("turn 1 captions = %q, want [%q]", caps, voiceproto.InboxConfirmPromptText)
+		if caps := captions(msgs1); len(caps) != 1 || caps[0] != voiceproto.InboxUnverifiedRequestText {
+			t.Fatalf("turn 1 captions = %q, want [%q]", caps, voiceproto.InboxUnverifiedRequestText)
 		}
 		if len(frames1) == 0 {
-			t.Fatal("expected spoken confirmation prompt on Gemini")
+			t.Fatal("expected spoken limitation on Gemini")
 		}
 		if len(*diags) != 1 || (*diags)[0].InputCategory != voiceproto.TurnInputAbsent || (*diags)[0].ExecutedOp != voiceproto.TurnOpNone {
 			t.Fatalf("turn 1 diag = %+v", *diags)
 		}
 
-		// Confirm with "Yes": 1 read, 1 access check, 0 DMs.
-		msgs2, frames2 := runTurn(t, sess, epoch, 2, "Yes", false)
-		if rec.reads != 1 || rec.accessCalls != 1 || len(disp.SentDMs()) != 0 {
-			t.Fatalf("turn 2: reads=%d access=%d dms=%d, want 1/1/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
-		}
-		if len(frames2) == 0 {
-			t.Fatal("expected spoken Inbox answer after confirmation")
-		}
-		wantSpeech := recall.InboxSpeech(seededGeminiInboxFacts().Inbox)
-		if caps := captions(msgs2); len(caps) != 1 || caps[0] != wantSpeech {
-			t.Fatalf("turn 2 captions = %q, want [%q]", caps, wantSpeech)
-		}
-		if len(*diags) != 2 || (*diags)[1].ExecutedOp != voiceproto.TurnOpRead {
-			t.Fatalf("turn 2 diag = %+v", (*diags)[1])
+		// Stale trusted "Yes" after the limitation must NOT read or send because
+		// no pending confirmation was recorded.
+		runTurn(t, sess, epoch, 2, "Yes", false)
+		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
+			t.Fatalf("turn 2 stale yes: reads=%d access=%d dms=%d, want 0/0/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
 		}
 	})
 
-	t.Run("consecutive_audio_only_inbox_proposals_speak_limitation_no_loop", func(t *testing.T) {
-		sess, epoch, rec, disp, diags, sawInput := newSession(t, "inbox", "inbox")
-		// Turn 1: audio-only (no transcript) proposes Inbox read -> asks confirmation.
+	t.Run("next_unrelated_turn_after_limitation_works_normally", func(t *testing.T) {
+		sess, epoch, rec, disp, diags, sawInput := newSession(t, "inbox", "direct:Which agent did you mean?")
 		msgs1, frames1 := runTurn(t, sess, epoch, 1, "", true)
 		if *sawInput {
 			t.Fatal("Gemini must not enable inputAudioTranscription")
@@ -412,70 +405,63 @@ func TestGeminiInboxConfirm_OfflineEvidenceMatrix(t *testing.T) {
 		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
 			t.Fatalf("turn 1: reads=%d access=%d dms=%d, want 0/0/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
 		}
-		if caps := captions(msgs1); len(caps) != 1 || caps[0] != voiceproto.InboxConfirmPromptText {
-			t.Fatalf("turn 1 captions = %q, want [%q]", caps, voiceproto.InboxConfirmPromptText)
+		if caps := captions(msgs1); len(caps) != 1 || caps[0] != voiceproto.InboxUnverifiedRequestText {
+			t.Fatalf("turn 1 captions = %q, want [%q]", caps, voiceproto.InboxUnverifiedRequestText)
 		}
 		if len(frames1) == 0 {
-			t.Fatal("turn 1 expected spoken confirmation prompt")
+			t.Fatal("turn 1 expected spoken limitation")
 		}
 
-		// Turn 2: second consecutive audio-only turn (no injected transcript)
-		// proposing Inbox read again must NOT self-confirm and must NOT loop:
-		// 0 reads, 0 access checks, 0 DMs, clears pending state, and speaks
-		// one truthful limitation.
+		// Turn 2: unrelated audio-only non-Inbox turn works normally (not blocked, 0 reads, 0 DMs).
+		msgs2, _ := runTurn(t, sess, epoch, 2, "", true)
+		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
+			t.Fatalf("turn 2: reads=%d access=%d dms=%d, want 0/0/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
+		}
+		if caps := captions(msgs2); len(caps) != 1 || caps[0] != voiceproto.CanonicalClarificationText(nil) {
+			t.Fatalf("turn 2 captions = %q, want [%q]", caps, voiceproto.CanonicalClarificationText(nil))
+		}
+		if len(*diags) != 2 || (*diags)[0].ExecutedOp != voiceproto.TurnOpNone {
+			t.Fatalf("diags = %+v", *diags)
+		}
+	})
+
+	t.Run("repeated_audio_only_inbox_proposals_speak_limitation_no_pending", func(t *testing.T) {
+		sess, epoch, rec, disp, diags, sawInput := newSession(t, "inbox", "inbox")
+		msgs1, frames1 := runTurn(t, sess, epoch, 1, "", true)
+		if *sawInput {
+			t.Fatal("Gemini must not enable inputAudioTranscription")
+		}
+		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
+			t.Fatalf("turn 1: reads=%d access=%d dms=%d, want 0/0/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
+		}
+		if caps := captions(msgs1); len(caps) != 1 || caps[0] != voiceproto.InboxUnverifiedRequestText {
+			t.Fatalf("turn 1 captions = %q, want [%q]", caps, voiceproto.InboxUnverifiedRequestText)
+		}
+		if len(frames1) == 0 {
+			t.Fatal("turn 1 expected spoken limitation")
+		}
+
+		// Turn 2: repeated audio-only Inbox proposal still speaks the limitation
+		// once with 0 reads, 0 access checks, 0 DMs, and no pending state.
 		msgs2, frames2 := runTurn(t, sess, epoch, 2, "", true)
 		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
 			t.Fatalf("turn 2: reads=%d access=%d dms=%d, want 0/0/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
 		}
-		if caps := captions(msgs2); len(caps) != 1 || caps[0] != voiceproto.InboxConfirmUnverifiableText {
-			t.Fatalf("turn 2 captions = %q, want [%q]", caps, voiceproto.InboxConfirmUnverifiableText)
+		if caps := captions(msgs2); len(caps) != 1 || caps[0] != voiceproto.InboxUnverifiedRequestText {
+			t.Fatalf("turn 2 captions = %q, want [%q]", caps, voiceproto.InboxUnverifiedRequestText)
 		}
 		if len(frames2) == 0 {
-			t.Fatal("turn 2 expected spoken truthful limitation")
+			t.Fatal("turn 2 expected spoken limitation")
 		}
 		if len(*diags) != 2 || (*diags)[0].InputCategory != voiceproto.TurnInputAbsent || (*diags)[0].ExecutedOp != voiceproto.TurnOpNone ||
 			(*diags)[1].InputCategory != voiceproto.TurnInputAbsent || (*diags)[1].ExecutedOp != voiceproto.TurnOpNone {
 			t.Fatalf("diags = %+v", *diags)
 		}
 
-		// Turn 3: pending state is cleared, so a later "Yes" does not read.
+		// Turn 3: stale "Yes" does not read.
 		runTurn(t, sess, epoch, 3, "Yes", false)
 		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
-			t.Fatalf("turn 3 late yes triggered read: reads=%d access=%d dms=%d", rec.reads, rec.accessCalls, len(disp.SentDMs()))
-		}
-	})
-
-	t.Run("consecutive_audio_only_inbox_then_send_proposal_zero_side_effects", func(t *testing.T) {
-		sess, epoch, rec, disp, diags, _ := newSession(t, "inbox", "send")
-		// Turn 1: audio-only Inbox proposal -> asks confirmation.
-		msgs1, _ := runTurn(t, sess, epoch, 1, "", true)
-		if caps := captions(msgs1); len(caps) != 1 || caps[0] != voiceproto.InboxConfirmPromptText {
-			t.Fatalf("turn 1 captions = %q", caps)
-		}
-
-		// Turn 2: second consecutive audio-only turn (no injected transcript)
-		// where the model proposes send_agent_message -> expires pending
-		// confirmation, speaks the truthful limitation, and preserves 0 reads,
-		// 0 access checks, and 0 DMs (never turns "yes" into a send).
-		msgs2, frames2 := runTurn(t, sess, epoch, 2, "", true)
-		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
-			t.Fatalf("turn 2: reads=%d access=%d dms=%d, want 0/0/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
-		}
-		if caps := captions(msgs2); len(caps) != 1 || caps[0] != voiceproto.InboxConfirmUnverifiableText {
-			t.Fatalf("turn 2 captions = %q, want [%q]", caps, voiceproto.InboxConfirmUnverifiableText)
-		}
-		if len(frames2) == 0 {
-			t.Fatal("turn 2 expected spoken truthful limitation")
-		}
-		if len(*diags) != 2 || (*diags)[1].InputCategory != voiceproto.TurnInputAbsent ||
-			(*diags)[1].ProposedOp != voiceproto.TurnOpSend || (*diags)[1].ExecutedOp != voiceproto.TurnOpNone {
-			t.Fatalf("turn 2 diag = %+v", (*diags)[1])
-		}
-
-		// Turn 3: a later "Yes" does not trigger the expired Inbox read.
-		runTurn(t, sess, epoch, 3, "Yes", false)
-		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
-			t.Fatalf("turn 3 late yes triggered expired read: reads=%d access=%d dms=%d", rec.reads, rec.accessCalls, len(disp.SentDMs()))
+			t.Fatalf("turn 3 stale yes triggered read: reads=%d access=%d dms=%d", rec.reads, rec.accessCalls, len(disp.SentDMs()))
 		}
 	})
 

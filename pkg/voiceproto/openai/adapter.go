@@ -43,12 +43,13 @@ import (
 // LocalSpeechDiscarder, TranscriptSynthesizer, memory.MemoryRefreshProvider,
 // and memory.MemoryLifecycleProvider.
 var (
-	_ voiceproto.Provider              = (*Adapter)(nil)
-	_ voiceproto.LocalSpeechDiscarder  = (*Adapter)(nil)
-	_ voiceproto.TranscriptSynthesizer = (*Adapter)(nil)
-	_ voiceproto.CatalogRefresher      = (*Adapter)(nil)
-	_ memory.MemoryRefreshProvider     = (*Adapter)(nil)
-	_ memory.MemoryLifecycleProvider   = (*Adapter)(nil)
+	_ voiceproto.Provider                    = (*Adapter)(nil)
+	_ voiceproto.LocalSpeechDiscarder        = (*Adapter)(nil)
+	_ voiceproto.TranscriptSynthesizer       = (*Adapter)(nil)
+	_ voiceproto.CatalogRefresher            = (*Adapter)(nil)
+	_ voiceproto.VerifiedSpeechInputReporter = (*Adapter)(nil)
+	_ memory.MemoryRefreshProvider           = (*Adapter)(nil)
+	_ memory.MemoryLifecycleProvider         = (*Adapter)(nil)
 )
 
 const defaultMaxSeenReceiptRefs = 128
@@ -266,6 +267,11 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 
 // ProviderFamily implements voiceproto.ProviderFamilyReporter.
 func (*Adapter) ProviderFamily() string { return "openai" }
+
+// HasVerifiedSpeechInput implements voiceproto.VerifiedSpeechInputReporter.
+// OpenAI Realtime enables input audio transcription, so spoken follow-ups
+// can carry independent verified input evidence.
+func (*Adapter) HasVerifiedSpeechInput() bool { return true }
 
 // Metrics returns a point-in-time snapshot of adapter counters.
 func (a *Adapter) Metrics() Metrics {

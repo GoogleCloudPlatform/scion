@@ -42,11 +42,12 @@ import (
 // LocalSpeechDiscarder, memory.MemoryRefreshProvider, and
 // memory.MemoryLifecycleProvider.
 var (
-	_ voiceproto.Provider             = (*Adapter)(nil)
-	_ voiceproto.LocalSpeechDiscarder = (*Adapter)(nil)
-	_ voiceproto.CatalogRefresher     = (*Adapter)(nil)
-	_ memory.MemoryRefreshProvider    = (*Adapter)(nil)
-	_ memory.MemoryLifecycleProvider  = (*Adapter)(nil)
+	_ voiceproto.Provider                    = (*Adapter)(nil)
+	_ voiceproto.LocalSpeechDiscarder        = (*Adapter)(nil)
+	_ voiceproto.CatalogRefresher            = (*Adapter)(nil)
+	_ voiceproto.VerifiedSpeechInputReporter = (*Adapter)(nil)
+	_ memory.MemoryRefreshProvider           = (*Adapter)(nil)
+	_ memory.MemoryLifecycleProvider         = (*Adapter)(nil)
 )
 
 // AdapterStats exposes thread-safe counters for observability and offline verification.
@@ -139,6 +140,11 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 
 // ProviderFamily implements voiceproto.ProviderFamilyReporter.
 func (*Adapter) ProviderFamily() string { return "gemini" }
+
+// HasVerifiedSpeechInput implements voiceproto.VerifiedSpeechInputReporter.
+// Gemini Live audio-only turns do not enable inputAudioTranscription, so
+// spoken follow-ups cannot carry independent verified input evidence.
+func (*Adapter) HasVerifiedSpeechInput() bool { return false }
 
 // Stats returns a point-in-time snapshot of adapter counters.
 func (a *Adapter) Stats() AdapterStats {

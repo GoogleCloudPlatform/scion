@@ -85,4 +85,28 @@ func TestProviderLimiter_RecallForwardingAndBudget(t *testing.T) {
 			t.Fatal("unsupported recall consumed the turn budget")
 		}
 	})
+
+	t.Run("forwards_verified_speech_input_capability", func(t *testing.T) {
+		rlDefault := &rateLimitedProvider{inner: &countingProvider{}, registry: newReg(), userID: "u-def"}
+		if !rlDefault.HasVerifiedSpeechInput() {
+			t.Fatal("non-reporting inner should default to HasVerifiedSpeechInput=true")
+		}
+		rlFalse := &rateLimitedProvider{inner: &verifiedSpeechProvider{verified: false}, registry: newReg(), userID: "u-false"}
+		if rlFalse.HasVerifiedSpeechInput() {
+			t.Fatal("rateLimitedProvider hid HasVerifiedSpeechInput=false")
+		}
+		rlTrue := &rateLimitedProvider{inner: &verifiedSpeechProvider{verified: true}, registry: newReg(), userID: "u-true"}
+		if !rlTrue.HasVerifiedSpeechInput() {
+			t.Fatal("rateLimitedProvider hid HasVerifiedSpeechInput=true")
+		}
+	})
+}
+
+type verifiedSpeechProvider struct {
+	countingProvider
+	verified bool
+}
+
+func (p *verifiedSpeechProvider) HasVerifiedSpeechInput() bool {
+	return p.verified
 }
