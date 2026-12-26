@@ -150,6 +150,55 @@ func expandHostSource(path string, refuse func(string) bool) string {
 	return expanded
 }
 
+// VolumeControlPathError preserves the safe volume index and target of a
+// control-path refusal.
+type VolumeControlPathError struct {
+	index  int
+	target string
+	cause  error
+}
+
+func (e *VolumeControlPathError) Error() string {
+	return fmt.Sprintf("volumes[%d] (target %s): %v", e.index, e.target, e.cause)
+}
+
+func (e *VolumeControlPathError) Unwrap() error { return e.cause }
+
+// ErrInvalidVolumeConfig identifies an invalid image mount or pull policy.
+// The wrapped validation detail is for broker logs only.
+var ErrInvalidVolumeConfig = errors.New("invalid volume configuration")
+
+// checkImageVolumeConfig validates OCI image mounts and pull_policy usage
+// without rejecting legacy mounts that omit unrelated fields.
+func checkImageVolumeConfig(index int, v api.VolumeMount, runtimeKind string) error {
+	if v.IsOCIImage() {
+		if RealizeVolume(v, runtimeKind) != RealizeOCIImage {
+			return unsupportedVolumeTypeError(index, v, runtimeKind)
+		}
+	} else if v.PullPolicy == "" {
+		return nil
+	}
+	if err := v.Validate(); err != nil {
+		return fmt.Errorf("%w: volumes[%d]: %w", ErrInvalidVolumeConfig, index, err)
+	}
+	return nil
+}
+
+// checkImageVolumeLaunch rejects unsupported or invalid OCI image volumes at
+// runtime entry points before creating resources.
+func checkImageVolumeLaunch(vols []api.VolumeMount, runtimeKind string) error {
+	for i, v := range vols {
+		if err := checkImageVolumeConfig(i, v, runtimeKind); err != nil {
+			code := api.LaunchCodeContainerConfig
+			if errors.Is(err, ErrUnsupportedVolumeType) {
+				code = api.LaunchCodeUnsupportedVolumeType
+			}
+			return newLaunchFailure(code, api.LaunchStepLaunching, "", err)
+		}
+	}
+	return nil
+}
+
 // CheckVolumeSources applies the configured-volume control-path check to
 // every host-path volume in vols for the default bind-runtime semantics, with
 // each source expanded as it will be when the agent's container is created.
@@ -174,8 +223,11 @@ func CheckVolumeSourcesForRuntime(vols []api.VolumeMount, runtimeKind string) er
 func CheckVolumeSourcesWithPolicy(vols []api.VolumeMount, runtimeKind string, githubTokenInstallationOnly bool) error {
 	refuse := volumeEnvRefuser(githubTokenInstallationOnly)
 	for i, v := range vols {
+		if err := checkImageVolumeConfig(i, v, runtimeKind); err != nil {
+			return err
+		}
 		switch RealizeVolume(v, runtimeKind) {
-		case RealizeNamed, RealizeFUSE, RealizeCSI:
+		case RealizeNamed, RealizeFUSE, RealizeCSI, RealizeOCIImage:
 			continue
 		case RealizeUnsupported:
 			if !isNonBindRuntime(runtimeKind) {
@@ -191,7 +243,7 @@ func CheckVolumeSourcesWithPolicy(vols []api.VolumeMount, runtimeKind string, gi
 				continue
 			}
 			if err := checkConfiguredVolumeSource(expandHostSource(v.Source, refuse), v.ReadOnly); err != nil {
-				return fmt.Errorf("volumes[%d] (target %s): %w", i, v.Target, err)
+				return &VolumeControlPathError{index: i, target: v.Target, cause: err}
 			}
 		}
 	}
@@ -216,12 +268,15 @@ func CheckWorkspaceVolumeSourcesForRuntime(vols []api.VolumeMount, runtimeKind s
 		if v.Target != "/workspace" {
 			continue
 		}
+		if err := checkImageVolumeConfig(i, v, runtimeKind); err != nil {
+			return err
+		}
 		switch RealizeVolume(v, runtimeKind) {
-		case RealizeNamed, RealizeFUSE, RealizeCSI:
+		case RealizeNamed, RealizeFUSE, RealizeCSI, RealizeOCIImage:
 			continue
 		case RealizeHostBind:
 			if _, err := checkBindSource(expandHostSource(v.Source, nil)); err != nil {
-				return fmt.Errorf("volumes[%d] (target %s): %w", i, v.Target, err)
+				return &VolumeControlPathError{index: i, target: v.Target, cause: err}
 			}
 		case RealizeUnsupported:
 			if !isNonBindRuntime(runtimeKind) {
@@ -232,7 +287,7 @@ func CheckWorkspaceVolumeSourcesForRuntime(vols []api.VolumeMount, runtimeKind s
 			// non-empty sources against broker control paths.
 			if v.Source != "" {
 				if _, err := checkBindSource(expandHostSource(v.Source, nil)); err != nil {
-					return fmt.Errorf("volumes[%d] (target %s): %w", i, v.Target, err)
+					return &VolumeControlPathError{index: i, target: v.Target, cause: err}
 				}
 			}
 		}

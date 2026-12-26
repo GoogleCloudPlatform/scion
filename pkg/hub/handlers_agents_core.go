@@ -8370,6 +8370,22 @@ func relayBrokerRefusalWithDefaultTier(w http.ResponseWriter, err error, tier *d
 	}
 	code := se.brokerErrorCode()
 	switch {
+	case se.StatusCode == http.StatusUnprocessableEntity && (code == api.LaunchCodeContainerConfig || code == api.LaunchCodeVolumeMountFailed):
+		reason, _ := se.brokerErrorDetails()[api.BrokerErrDetailReason].(string)
+		hint := api.ImageVolumeFailureHint(code, reason)
+		if hint == "" {
+			return false
+		}
+		writeError(w, se.StatusCode, code, hint, map[string]any{api.BrokerErrDetailReason: reason})
+		return true
+	case se.StatusCode == http.StatusPreconditionFailed && code == ErrCodeExperimentDisabled &&
+		se.brokerErrorDetails()["experiment"] == experiments.K8sOCIImageVolumes:
+		writeError(w, se.StatusCode, code, "image volumes require the "+experiments.K8sOCIImageVolumes+" experiment on the Hub",
+			map[string]interface{}{"experiment": experiments.K8sOCIImageVolumes})
+		return true
+	case se.StatusCode == http.StatusBadRequest && code == api.LaunchCodeUnsupportedVolumeType:
+		writeError(w, se.StatusCode, code, "an agent volume uses a type not supported by this runtime", nil)
+		return true
 	case se.StatusCode == http.StatusBadRequest && code == ErrCodeValidationError:
 	case se.StatusCode == http.StatusBadRequest && code == hostedguard.ErrorCode:
 		// A hosted broker refused member-written config. The broker's

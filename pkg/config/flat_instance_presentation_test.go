@@ -65,7 +65,7 @@ var fc4aRows = map[string]map[string]string{
 	"volume": {
 		"target": fc4AsIs, "read_only": fc4AsIs, "type": fc4AsIs,
 		"source": fc4Never, "bucket": fc4Never, "prefix": fc4Never, "server": fc4Never,
-		"mode": fc4Never, "volume_name": fc4Never,
+		"mode": fc4Never, "volume_name": fc4Never, "pull_policy": fc4Never,
 	},
 	"secret": {
 		"key": fc4AsIs, "type": fc4AsIs, "description": fc4AsIs,
@@ -150,6 +150,8 @@ func TestPresentInstance_EveryFieldHasAnFC4aRow(t *testing.T) {
 	}
 }
 
+const withheldInstanceValues = 31
+
 // fullyPopulatedInstance sets every field of an instance entry. Each value
 // FC4-a never publishes contains "NEVER-", and so does every env value.
 func fullyPopulatedInstance() V1RuntimeBrokerInstanceConfig {
@@ -157,7 +159,8 @@ func fullyPopulatedInstance() V1RuntimeBrokerInstanceConfig {
 	vol := func(tag string) api.VolumeMount {
 		return api.VolumeMount{Source: "NEVER-source-" + tag, Target: "/mnt/" + tag, ReadOnly: true, Type: "nfs",
 			Bucket: "NEVER-bucket-" + tag, Prefix: "NEVER-prefix-" + tag, Mode: "NEVER-mode-" + tag,
-			Server: "NEVER-server-" + tag, VolumeName: "NEVER-volume-name-" + tag}
+			Server: "NEVER-server-" + tag, VolumeName: "NEVER-volume-name-" + tag,
+			PullPolicy: "NEVER-pull-policy-" + tag}
 	}
 	return V1RuntimeBrokerInstanceConfig{
 		Key:  "k8s-nfs-1",
@@ -247,8 +250,8 @@ func TestPresentInstance_RedactsEveryFC4aRow(t *testing.T) {
 	// The source really holds every never-published value, so the check
 	// above is not vacuous.
 	src, _ := json.Marshal(inst)
-	if n := strings.Count(string(src), "NEVER-"); n != 29 {
-		t.Fatalf("the source holds %d never-published values, want 29: %s", n, src)
+	if n := strings.Count(string(src), "NEVER-"); n != withheldInstanceValues {
+		t.Fatalf("the source holds %d never-published values, want %d: %s", n, withheldInstanceValues, src)
 	}
 }
 

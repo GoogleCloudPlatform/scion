@@ -18,10 +18,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
 )
@@ -300,17 +303,24 @@ type VolumeMount struct {
 	Target   string `json:"target" yaml:"target" koanf:"target"`
 	ReadOnly bool   `json:"read_only,omitempty" yaml:"read_only,omitempty" koanf:"read_only"`
 	// Type discriminates the volume kind:
-	//   "local" (default) — host bind mount; requires Source.
-	//   "gcs"             — GCS FUSE mount; requires Bucket.
-	//   "nfs"             — literal NFS protocol mount; requires Server, Source.
-	//   "cloudrun-volume" — Cloud Run managed volume; requires VolumeName.
+	//   "local" (default)   — host bind mount; requires Source.
+	//   "gcs"               — GCS FUSE mount; requires Bucket.
+	//   "nfs"               — literal NFS protocol mount; requires Server, Source.
+	//   "cloudrun-volume"   — Cloud Run managed volume; requires VolumeName.
 	//   "gke-shared-volume" — GKE-provided shared volume (e.g. Filestore CSI PVC); requires VolumeName.
+	//   "image"             — Kubernetes read-only OCI image volume (KEP-4639); decoded ReadOnly defaults to true.
 	Type       string `json:"type,omitempty" yaml:"type,omitempty" koanf:"type"`
 	Bucket     string `json:"bucket,omitempty" yaml:"bucket,omitempty" koanf:"bucket"`                // GCS bucket name
 	Prefix     string `json:"prefix,omitempty" yaml:"prefix,omitempty" koanf:"prefix"`                // GCS object prefix
 	Mode       string `json:"mode,omitempty" yaml:"mode,omitempty" koanf:"mode"`                      // Mount options
 	Server     string `json:"server,omitempty" yaml:"server,omitempty" koanf:"server"`                // NFS: server host/IP
 	VolumeName string `json:"volume_name,omitempty" yaml:"volume_name,omitempty" koanf:"volume_name"` // Cloud Run / GKE volume name
+	PullPolicy string `json:"pull_policy,omitempty" yaml:"pull_policy,omitempty" koanf:"pull_policy"` // Image: inherits container policy if omitted
+}
+
+// IsOCIImage matches the runtime discriminator without rewriting the volume.
+func (v VolumeMount) IsOCIImage() bool {
+	return strings.ToLower(strings.TrimSpace(v.Type)) == "image"
 }
 
 // Validate checks that a VolumeMount has the required fields and valid values.
@@ -319,8 +329,14 @@ func (v VolumeMount) Validate() error {
 		return fmt.Errorf("volume mount missing required field: target")
 	}
 
-	volumeType := strings.ToLower(v.Type)
-	switch volumeType {
+	if v.IsOCIImage() {
+		return validateOCIImageVolumeMount(v)
+	}
+	if v.PullPolicy != "" {
+		return fmt.Errorf("volume mount for target %q sets pull_policy, which is only supported for type \"image\"", v.Target)
+	}
+
+	switch strings.ToLower(v.Type) {
 	case "", "local":
 		if v.Source == "" {
 			return fmt.Errorf("local volume mount for target %q missing required field: source", v.Target)
@@ -345,9 +361,49 @@ func (v VolumeMount) Validate() error {
 			return fmt.Errorf("gke-shared-volume mount for target %q missing required field: volume_name", v.Target)
 		}
 	default:
-		return fmt.Errorf("volume mount for target %q has invalid type %q (must be \"local\", \"gcs\", \"nfs\", \"cloudrun-volume\", or \"gke-shared-volume\")", v.Target, v.Type)
+		return fmt.Errorf("volume mount for target %q has invalid type %q (must be \"local\", \"gcs\", \"nfs\", \"cloudrun-volume\", \"gke-shared-volume\", or \"image\")", v.Target, v.Type)
 	}
 
+	return nil
+}
+
+// Matches the OCI reference pattern in the v1 JSON schemas.
+var ociImageVolumeSource = regexp.MustCompile(
+	`^((localhost(:[0-9]+)?|[A-Za-z0-9]+([.-][A-Za-z0-9]+)*:[0-9]+|[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\.[A-Za-z0-9]+(-[A-Za-z0-9]+)*)+(:[0-9]+)?)/)?` +
+		`[a-z0-9]+(([/._]|__|-+)[a-z0-9]+)*` +
+		`(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$`)
+
+func validateOCIImageVolumeMount(v VolumeMount) error {
+	if strings.TrimSpace(v.Source) == "" {
+		return fmt.Errorf("image volume mount for target %q missing required field: source (OCI image reference)", v.Target)
+	}
+	if !ociImageVolumeSource.MatchString(v.Source) {
+		return fmt.Errorf("image volume mount for target %q has invalid source: expected an image name with optional tag and optional @sha256:<64 lowercase hex digits>; must not contain whitespace or control characters", v.Target)
+	}
+	if strings.IndexFunc(v.Target, unicode.IsControl) >= 0 {
+		return fmt.Errorf("image volume mount target %q must not contain control characters", v.Target)
+	}
+	if !path.IsAbs(v.Target) {
+		return fmt.Errorf("image volume mount target %q must be an absolute path", v.Target)
+	}
+	if slices.Contains(strings.Split(v.Target, "/"), "..") {
+		return fmt.Errorf("image volume mount target %q must not contain \"..\" segments", v.Target)
+	}
+	cleanTarget := path.Clean(v.Target)
+	if cleanTarget == "/" {
+		return fmt.Errorf("image volume mount target %q cannot mount at filesystem root", v.Target)
+	}
+	if cleanTarget == "/workspace" {
+		return fmt.Errorf("image volume mount target %q cannot mount at /workspace", v.Target)
+	}
+	if !v.ReadOnly {
+		return fmt.Errorf("image volume mount for target %q must set read_only: true (Kubernetes OCI image volumes are always read-only)", v.Target)
+	}
+	switch v.PullPolicy {
+	case "", "Always", "IfNotPresent", "Never":
+	default:
+		return fmt.Errorf("image volume mount for target %q has invalid pull_policy %q (must be \"Always\", \"IfNotPresent\", or \"Never\")", v.Target, v.PullPolicy)
+	}
 	return nil
 }
 

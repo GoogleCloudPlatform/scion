@@ -622,6 +622,7 @@ func instancesFromServerSection(raw map[string]interface{}) ([]V1RuntimeBrokerIn
 	if err := dec.Decode(&instances); err != nil {
 		return nil, fmt.Errorf("server.broker.instances: %w", err)
 	}
+	applyImageVolumeReadOnlyDefaults(instances, instRaw)
 	if errs := ValidateRuntimeBrokerInstances(instances); len(errs) > 0 {
 		return nil, joinValidationErrors(errs)
 	}
@@ -1115,6 +1116,65 @@ func checkAgentDefaultsKeys(path string, dm map[string]interface{}, check func(s
 		}
 	}
 	return nil
+}
+
+// applyImageVolumeReadOnlyDefaults sets ReadOnly=true on decoded type "image"
+// volume mounts whose raw YAML mapping omitted the read_only key (leaving
+// explicit false or null as false for validation).
+func applyImageVolumeReadOnlyDefaults(instances []V1RuntimeBrokerInstanceConfig, instRaw any) {
+	list, ok := instRaw.([]any)
+	if !ok {
+		return
+	}
+	applyList := func(vols []api.VolumeMount, raw any) {
+		rawList, ok := raw.([]any)
+		if !ok {
+			return
+		}
+		for i := 0; i < len(vols) && i < len(rawList); i++ {
+			if !vols[i].IsOCIImage() {
+				continue
+			}
+			m, ok := rawList[i].(map[string]any)
+			if !ok {
+				continue
+			}
+			hasReadOnly := false
+			for key := range m {
+				if strings.EqualFold(key, "read_only") {
+					hasReadOnly = true
+					break
+				}
+			}
+			if !hasReadOnly {
+				vols[i].ReadOnly = true
+			}
+		}
+	}
+	for i := 0; i < len(instances) && i < len(list); i++ {
+		im, ok := list[i].(map[string]any)
+		if !ok || instances[i].AgentDefaults == nil {
+			continue
+		}
+		dm, ok := im["agent_defaults"].(map[string]any)
+		if !ok {
+			continue
+		}
+		applyList(instances[i].AgentDefaults.Volumes, dm["volumes"])
+		if overrides, ok := dm["harness_overrides"].(map[string]any); ok {
+			for name, rawOv := range overrides {
+				om, ok := rawOv.(map[string]any)
+				if !ok {
+					continue
+				}
+				ov, exists := instances[i].AgentDefaults.HarnessOverrides[name]
+				if !exists {
+					continue
+				}
+				applyList(ov.Volumes, om["volumes"])
+			}
+		}
+	}
 }
 
 // v1InstancesToGlobal deep-copies settings instances into server-config form.

@@ -534,6 +534,9 @@ func cloudRunOwnerIDs(cfg RunConfig) (uid, gid int) {
 }
 
 func (r *CloudRunRuntime) Run(ctx context.Context, cfg RunConfig) (string, error) {
+	if err := checkImageVolumeLaunch(cfg.Volumes, r.Name()); err != nil {
+		return "", err
+	}
 	// Project SSH git keys cannot be delivered strictly in-memory on Cloud Run
 	// (the instance API stores env vars in the persistent control-plane spec).
 	// Fail fast with a typed failure before any provisioning or API call.

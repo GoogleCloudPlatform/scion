@@ -555,7 +555,7 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 			})
 			return
 
-		case RealizeUnsupported, RealizeCSI:
+		case RealizeUnsupported, RealizeCSI, RealizeOCIImage:
 			if volumeErr == nil {
 				volumeErr = newLaunchFailure(
 					api.LaunchCodeUnsupportedVolumeType,

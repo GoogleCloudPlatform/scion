@@ -909,7 +909,7 @@ server:
     launch_timeout: "15m"   # default 5m
 ```
 
-`launch_timeout` is read only at Hub startup, so restart the Hub after changing it. It also bounds asynchronous starts of existing agents (see [Asynchronous agent start](/scion/reference/server-config/#asynchronous-agent-start)). The Hub, the Runtime Broker, and the CLI must all run a version that includes asynchronous create. With an older broker the Hub falls back to the synchronous create. `scion start` waits for the agent by default; if the wait ends first, the agent still comes up unless the launch reaches `launch_timeout`. While the agent's Pod is `Pending` (waiting for a node, pulling its image or running init containers), the Runtime Broker reports the agent as `starting`, not `running`, so the launch stays active until the container starts and `launch_timeout` still applies. An image pull failure (`ErrImagePull` or `ImagePullBackOff`) still ends the launch at once with `image_pull_failed`. An NFS volume that cannot be mounted ends it with `volume_mount_failed` (see [NFS volume mount failures](#nfs-volume-mount-failures)). An NFS volume that is mounted but not usable from the agent container ends it with `volume_unhealthy` (see [NFS volume health check](#nfs-volume-health-check)). See [Asynchronous agent create](/scion/reference/server-config/#asynchronous-agent-create) for the details.
+`launch_timeout` is read only at Hub startup, so restart the Hub after changing it. It also bounds asynchronous starts of existing agents (see [Asynchronous agent start](/scion/reference/server-config/#asynchronous-agent-start)). The Hub, the Runtime Broker, and the CLI must all run a version that includes asynchronous create. With an older broker the Hub falls back to the synchronous create. `scion start` waits for the agent by default; if the wait ends first, the agent still comes up unless the launch reaches `launch_timeout`. While the agent's Pod is `Pending` (waiting for a node, pulling its image or running init containers), the Runtime Broker reports the agent as `starting`, not `running`, so the launch stays active until the container starts and `launch_timeout` still applies. A container image pull failure (`ErrImagePull` or `ImagePullBackOff`) ends the launch at once with `image_pull_failed`. A pull failure for an [image volume](#image-volumes) uses `volume_mount_failed` instead. An NFS volume that cannot be mounted ends it with `volume_mount_failed` (see [NFS volume mount failures](#nfs-volume-mount-failures)). An NFS volume that is mounted but not usable from the agent container ends it with `volume_unhealthy` (see [NFS volume health check](#nfs-volume-health-check)). See [Asynchronous agent create](/scion/reference/server-config/#asynchronous-agent-create) for the details.
 
 A broker pod that stops during a launch reports it failed with `broker_restarted`. The [Hub chart](/scion/hosted/ha/helm/) sets `terminationGracePeriodSeconds: 45` on its combined Hub and broker pod so that report fits in the shutdown; set the same on broker pods you deploy another way. The chart keeps the broker home on an `emptyDir`, so after a crash or a pod replacement the Hub ends the launches in progress as `broker_lost` (or `launch_timeout`), and `scion delete` removes what they left behind. To recover those launches instead, point `server.broker.state_dir` at a persistent local volume. See [Broker restarts during a launch](/scion/reference/server-config/#asynchronous-agent-create).
 
@@ -960,9 +960,62 @@ On a node that has just scaled up from zero, such as on GKE Autopilot, the API s
 |---|---|---|
 | EmptyDir (workspace) | Supported | Default workspace volume, always created. Contents are lost when the Pod stops (see [Empty-per-agent workspaces](#empty-per-agent-workspaces)) |
 | GCS FUSE CSI | Supported | Requires `gcsfuse.csi.storage.gke.io` CSI driver; GKE only |
+| OCI image (`type: image`) | Experimental, off by default | Scion generates a read-only `image` volume in the PodSpec. [Check admission and node support](#image-volumes) before use. |
 | Local/bind-mount | Not supported | Logged as warning, skipped. Use tar sync instead |
 | PersistentVolumeClaim | Supported | Used for the NFS-backed shared `project_storage` backend when `nfs.shares[0].pv_name` names a pre-provisioned PV/PVC (for example, Filestore-backed). See [NFS workspace export requirements](#nfs-workspace-export-requirements) |
 | NFS (inline) | Supported | Used for the NFS-backed shared `project_storage` backend when the share has no `pv_name`: one inline `nfs` volume per directory, with no NFS mount options. See [Inline NFS volumes](#inline-nfs-volumes-no-pv_name) |
+
+### Image volumes
+
+Use `type: image` to mount your own OCI bundle in the `agent` container without rebuilding the agent image. Scion does not run the bundle's entrypoint, change `PATH` or verify signatures.
+
+- **Cluster and nodes:** [Kubernetes image volumes](https://kubernetes.io/docs/concepts/storage/volumes/#image) are beta and enabled by default in 1.35, and stable in 1.36. The node's container runtime must also support image volumes.
+- **Admission:** [GKE Autopilot](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/autopilot-security) allows `image` volumes starting at `1.37.2-gke.1042000`. This minimum does not apply to GKE Standard. The documented [Restricted volume allowlist](https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted) omits `image`. Check the policies enforced in the target namespace.
+
+Have a Hub admin enable [the server experiment](/scion/reference/experiments/#server-experiments-with-notes) with `scion hub experiments enable broker.k8s_oci_image_volumes`. The Runtime Broker refuses starts and restarts that request an image volume unless the Hub enables it for that dispatch. On hosted servers, only [operator-controlled sources](/scion/reference/orchestrator-settings/#volumes-in-agent-config-on-a-hosted-server) can declare image volumes, even with the experiment enabled.
+
+This example in global `settings.yaml` puts the mounted CLI directly on the workload's `PATH`. Substitute your own images. If your agent image provides a wrapper, keep the wrapper first on `PATH` instead and have it run the mounted executable by absolute path.
+
+```yaml
+harness_configs:
+  claude-enterprise:
+    harness: claude
+    image: us-docker.pkg.dev/my-org/stacks/go-python-base:2026.12
+    volumes:
+      - type: image
+        source: us-docker.pkg.dev/my-org/cli-bundles/claude-cli:v2.1.x
+        target: /opt/scion-harness
+        read_only: true
+        # Optional: Always | IfNotPresent | Never (defaults to K8s/harness pull policy)
+        pull_policy: IfNotPresent
+    env:
+      PATH: "/opt/scion-harness/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+```
+
+- **Mount:** Set `source` to an image reference and `target` to a unique absolute path. Scion rejects `..` segments, `/` and `/workspace`. `read_only` defaults to `true`; explicit `false` is rejected.
+- **Pull policy:** Only `type: image` accepts `pull_policy`. If omitted, it inherits the [agent container's resolved pull policy](/scion/reference/settings-precedence/#container-image-and-kubernetes-image-pull-policy--a-separate-chain-from-b1), including the harness's `image_pull_policy`. Scion defaults to `IfNotPresent` if neither is set.
+- **Registry:** `source` follows the agent image's digest and tag rules and the operator's [`image_registry`](/scion/reference/settings-precedence/#image-registry-order) rewrite for short names. For a short name without a registry hostname (no `.` or `:` in the first segment, such as `my-org/cli-bundle:v2.1`), `image_registry` rewrites using only the basename (`cli-bundle:v2.1`), matching `container.Image`; use a fully qualified reference to preserve intermediate path segments. Scion preserves pinned digests and checks both resolved references against [`agent_policy.allowed_image_prefixes`](/scion/reference/orchestrator-settings/#agent-policy-agent_policy) when set. For reproducibility, pin the bundle with `@sha256:` and 64 lowercase hex digits. Verify signatures separately.
+- **Private bundles:** Kubernetes uses the Pod's `imagePullSecrets` for both the container and the bundle, including secrets inherited from its ServiceAccount. Scion adds no per-volume credential setting.
+
+#### Verify a harness bundle
+
+Test each harness on each agent image you plan to use. A Pod can be ready even if the harness fails during provisioning.
+
+1. Start an agent through the Hub with the intended authentication method. Check the admitted Pod's image volume reference and read-only mount. Confirm the [pre-start version check](/scion/reference/harness-settings/#cli-discovery-in-pre-start-hooks) succeeds if the harness runs one.
+2. As the non-root agent, read a bundled file and confirm a write fails. A readable mount may be `noexec`. For the example above, compare `command -v claude`, `claude --version` and `/opt/scion-harness/bin/claude --version`. If you use a wrapper, the first command should locate the wrapper and both version commands should agree.
+3. Run a small task through Scion and check its result. For native executables, check the agent image's architecture and shared libraries. For package-based CLIs such as Codex or Gemini CLI, check the interpreter, dependencies and launcher links from the workspace. Keep caches and session files outside the mount.
+4. Keep the first agent running. Change only the bundle digest and start a second agent. Check that the agent image digest is unchanged and each agent reports its expected CLI version. To test rollback, restore the original bundle digest and start a third agent.
+
+**Troubleshooting:** Check the launch code and reason. For kubelet failures, also inspect the Pod's Events.
+
+| Code | Reason | What to check |
+|---|---|---|
+| `unsupported_volume_type` | — | Select Kubernetes or remove the volume. |
+| `container_config` | `ImageVolumeRejected` | The API rejected the volume. Check the cluster version and admission policy. |
+| `volume_mount_failed` | `ImageVolumeMountFailed` | Check node runtime support and the mount target. |
+| `volume_mount_failed` | `ImageVolumePullFailed` | Check the resolved reference, pull policy and registry credentials. |
+
+If mounting or execution is prohibited, use an approved agent image containing the tool instead. Do not relax policy.
 
 ### NFS Workspace Export Requirements
 

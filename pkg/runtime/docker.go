@@ -79,6 +79,9 @@ func (r *DockerRuntime) ExecUser() string {
 }
 
 func (r *DockerRuntime) Run(ctx context.Context, config RunConfig) (string, error) {
+	if err := checkImageVolumeLaunch(config.Volumes, r.Name()); err != nil {
+		return "", err
+	}
 	if err := checkFirewallWithoutMetadataInterception(config); err != nil {
 		return "", err
 	}

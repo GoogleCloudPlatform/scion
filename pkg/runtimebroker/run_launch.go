@@ -1094,6 +1094,9 @@ func classifyStartError(ctx context.Context, err error, templateSlug, lastStep, 
 					text += ": it was " + scionrt.PodDisruptionKind(reason)
 				}
 				text += " (" + reason + ")"
+				if hint := api.ImageVolumeFailureHint(lf.Code, reason); hint != "" {
+					text += ": " + hint
+				}
 			}
 			return lf.Code, step, text
 		}
@@ -1167,8 +1170,16 @@ func classifyStartErrorCode(err error, templateSlug, op string) (code, message s
 	if re, ok := resourceLimitsErrorFrom(err); ok {
 		return api.LaunchCodeContainerConfig, re.PublicMessage()
 	}
-	if !errors.As(err, new(*scionrt.LaunchFailure)) && errors.Is(err, scionrt.ErrUnsupportedVolumeType) {
-		return api.LaunchCodeUnsupportedVolumeType, launchFailureText[api.LaunchCodeUnsupportedVolumeType]
+	if errors.Is(err, agent.ErrOCIImageVolumesDisabled) {
+		return api.LaunchCodeContainerConfig, agent.ErrOCIImageVolumesDisabled.Error()
+	}
+	if !errors.As(err, new(*scionrt.LaunchFailure)) {
+		switch {
+		case errors.Is(err, scionrt.ErrInvalidVolumeConfig):
+			return api.LaunchCodeContainerConfig, invalidVolumeText
+		case errors.Is(err, scionrt.ErrUnsupportedVolumeType):
+			return api.LaunchCodeUnsupportedVolumeType, launchFailureText[api.LaunchCodeUnsupportedVolumeType]
+		}
 	}
 	if !errors.As(err, new(*scionrt.LaunchFailure)) && errors.Is(err, scionrt.ErrSharedDirClaimUnresolved) {
 		return api.LaunchCodeSharedDirStorageUnconfigured, launchFailureText[api.LaunchCodeSharedDirStorageUnconfigured]

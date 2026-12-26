@@ -2340,6 +2340,9 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			}()
 		}
 		span.SetStatus(codes.Error, spanErrorText(err))
+		if writeVolumeStartRefusal(w, err, nil) {
+			return
+		}
 		gitRefusal, isGitRefusal := util.StartRefusalText(err)
 		switch {
 		case isPolicyErr:
@@ -4722,6 +4725,9 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		// agent, so a required skill reference that cannot be resolved gets
 		// the same typed response as on create, with those details added.
 		details := s.startFailureDetails(ctx, mgr, id, projectID, opts.RunID)
+		if writeVolumeStartRefusal(w, err, details) {
+			return
+		}
 		var skillErr *agent.SkillResolutionError
 		ue, unusable := unusableProvisionerFrom(err)
 		hostedErr, isHostedRefusal := hostedConfigRefusalFrom(err)
@@ -5958,6 +5964,9 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		// The stop above and Manager.Start may have acted, so mark the
 		// failure for the hub, and report the run the runtime holds now.
 		details := s.startFailureDetails(ctx, mgr, id, projectID, opts.RunID)
+		if writeVolumeStartRefusal(w, err, details) {
+			return
+		}
 		if ue, ok := unusableProvisionerFrom(err); ok {
 			s.writeUnusableProvisioner(w, ue, "restart agent", id, details)
 			return

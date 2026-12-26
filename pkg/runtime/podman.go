@@ -601,6 +601,9 @@ func (r *PodmanRuntime) ExecUser() string {
 }
 
 func (r *PodmanRuntime) Run(ctx context.Context, config RunConfig) (string, error) {
+	if err := checkImageVolumeLaunch(config.Volumes, r.Name()); err != nil {
+		return "", err
+	}
 	// N1-5: Podman rootless + NFS is unsupported. keep-id subuid ranges
 	// yield no stable on-wire UID, so files on the shared NFS export would
 	// have unpredictable ownership across nodes. Reject early with a clear

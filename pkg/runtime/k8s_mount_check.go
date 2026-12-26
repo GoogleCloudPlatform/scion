@@ -28,16 +28,15 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 )
 
-// The NFS mount check of waitForPodReady: a pod whose NFS volume cannot be
-// mounted never leaves ContainerCreating (or PodInitializing), and its
-// status carries no terminal reason, so without it the start waits for the
+// The mount check of waitForPodReady: a pod can remain in ContainerCreating
+// (or PodInitializing) without a terminal reason. The start would wait for the
 // whole pod-ready budget. The check reads the pod's Events, bounded, and
 // fails the start with volume_mount_failed once a mount failure on one of
-// the pod's NFS volumes has lasted mountFailGrace and recurred. It only
+// the pod's NFS or image volumes has lasted mountFailGrace and recurred. It only
 // reads, and it fails open: when Events cannot be read the wait goes on as
 // it would without the check.
 
-// Defaults of the NFS mount check. defaultMountFailGrace is how long a
+// Defaults of the mount check. defaultMountFailGrace is how long a
 // mount failure must have been seen before the start fails: kubelet
 // retries a failed mount with a backoff from 500ms that doubles, so a
 // transient failure normally clears within about 30s. The check reads
@@ -50,7 +49,7 @@ const (
 	mountEventListLimit           = 100
 )
 
-// Pod Event reasons the NFS mount check acts on.
+// Pod Event reasons for named volume mount failures.
 const (
 	eventReasonFailedMount        = "FailedMount"
 	eventReasonFailedAttachVolume = "FailedAttachVolume"
@@ -70,22 +69,23 @@ type mountSource struct {
 	text   string
 }
 
-// podMountWatch is the set of a start's pod volumes the NFS mount check
-// watches: each pod volume name mapped to its configured share. A zero
-// podMountWatch watches nothing, and the check then reads no Events.
+// podMountWatch is the set of a start's pod volumes the mount check watches:
+// NFS volume names mapped to their configured share, and OCI image volume
+// names mapped to their unambiguous pull references.
 type podMountWatch struct {
 	sources map[string]mountSource
+	images  map[string]string
 }
 
-// newPodMountWatch returns the NFS volumes of pod, built for config: every
-// inline NFS volume, and every volume of a claim that is one of the start's
-// NFS share claims (nfsShareClaims). Any other volume is not watched.
+// newPodMountWatch returns the watched NFS and image volumes of pod, built for config:
+// every inline NFS volume, every volume of a claim that is one of the start's
+// NFS share claims (nfsShareClaims), and every image volume.
 func newPodMountWatch(pod *corev1.Pod, config RunConfig) podMountWatch {
 	if pod == nil {
 		return podMountWatch{}
 	}
 	claims := nfsShareClaims(config)
-	w := podMountWatch{sources: make(map[string]mountSource)}
+	w := podMountWatch{sources: make(map[string]mountSource), images: imageVolumeRefs(pod)}
 	for _, v := range pod.Spec.Volumes {
 		switch {
 		case v.NFS != nil:
@@ -132,7 +132,7 @@ var nfsSharedDirBackends = map[projectfs.Backend]bool{
 
 // empty reports whether w watches no volume.
 func (w podMountWatch) empty() bool {
-	return len(w.sources) == 0
+	return len(w.sources) == 0 && len(w.images) == 0
 }
 
 // Kubelet names a volume in a mount failure message in one of two forms:
@@ -168,12 +168,14 @@ func mountMsgUnmountedVolumes(msg string) []string {
 // pod's volumes timed out, whatever the cause.
 func (w podMountWatch) match(msg string) (name string, namedForm bool, ok bool) {
 	for _, n := range mountMsgNamedVolumes(msg) {
-		if _, watched := w.sources[n]; watched {
+		_, share := w.sources[n]
+		if _, image := w.images[n]; share || image {
 			return n, true, true
 		}
 	}
 	for _, n := range mountMsgUnmountedVolumes(msg) {
-		if _, watched := w.sources[n]; watched {
+		_, share := w.sources[n]
+		if _, image := w.images[n]; share || image {
 			return n, false, true
 		}
 	}
@@ -209,7 +211,7 @@ func mountFailureHint(msg string) string {
 // mountEvidence is what one Events read found about the watched volumes:
 // the volume and reason of the newest matching event, the hint of the
 // newest event that named that same volume in form (a) ("" when none
-// did), and the summed occurrence count of all matching events.
+// did), and the summed occurrence count for that volume.
 type mountEvidence struct {
 	volume string
 	source mountSource
@@ -236,7 +238,7 @@ func mountFailureError(podName string, ev mountEvidence) error {
 			ev.volume, podName, ev.source.text, ev.reason, hint, remedy))
 }
 
-// mountCheck is the NFS mount check's state for one waitForPodReady.
+// mountCheck is the mount check's state for one waitForPodReady.
 type mountCheck struct {
 	watch    podMountWatch
 	grace    time.Duration
@@ -248,6 +250,7 @@ type mountCheck struct {
 	// is none), and countAtFirst its occurrence count then.
 	firstSeen    time.Time
 	countAtFirst int64
+	firstVolume  string
 }
 
 // newMountCheck returns the check of watch, with the runtime's grace and
@@ -268,11 +271,20 @@ func (mc *mountCheck) reset() {
 	mc.firstSeen, mc.countAtFirst = time.Time{}, 0
 }
 
-// mountGateOpen reports whether pod may still be waiting for its volumes:
-// it is scheduled and no container has started. Kubelet mounts every
-// volume before any container starts, so a pod past that point is never
-// failed on a mount event.
+// mountGateOpen reports whether pod may still be waiting for its NFS volumes:
+// it is scheduled and no container has started.
 func mountGateOpen(pod *corev1.Pod) bool {
+	for _, ics := range pod.Status.InitContainerStatuses {
+		if ics.State.Running != nil || ics.State.Terminated != nil {
+			return false
+		}
+	}
+	return waitingForMounts(pod, false)
+}
+
+// waitingForMounts reports whether pod is scheduled and the agent container is
+// still waiting to mount its volumes.
+func waitingForMounts(pod *corev1.Pod, images bool) bool {
 	scheduled := false
 	for _, cond := range pod.Status.Conditions {
 		if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionTrue {
@@ -282,17 +294,15 @@ func mountGateOpen(pod *corev1.Pod) bool {
 	if !scheduled {
 		return false
 	}
-	for _, ics := range pod.Status.InitContainerStatuses {
-		if ics.State.Running != nil || ics.State.Terminated != nil {
-			return false
-		}
-	}
 	for _, cs := range pod.Status.ContainerStatuses {
 		if cs.Name != agentContainerName {
 			continue
 		}
 		if cs.State.Waiting == nil {
 			return false
+		}
+		if images && (cs.State.Waiting.Reason == "CreateContainerError" || cs.State.Waiting.Reason == "ErrImageNeverPull") && !imagePullReference.MatchString(cs.State.Waiting.Message) {
+			continue
 		}
 		if r := cs.State.Waiting.Reason; r != "ContainerCreating" && r != "PodInitializing" {
 			return false
@@ -301,53 +311,58 @@ func mountGateOpen(pod *corev1.Pod) bool {
 	return true
 }
 
-// checkMounts runs the NFS mount check on one poll of pod. It returns the
-// volume_mount_failed *LaunchFailure once matching evidence was first seen
-// at least mc.grace ago and its occurrence count has grown since, else nil.
-// It reads Events at most once per mc.interval, and only while the gate is
-// open; any read failure counts as no evidence.
+// checkMounts runs the mount check on one poll of pod. It returns a
+// volume_mount_failed *LaunchFailure once matching evidence for the same volume
+// was first seen at least mc.grace ago and its occurrence count has grown since,
+// else nil. It reads Events at most once per mc.interval; read failures fail open.
 func (r *KubernetesRuntime) checkMounts(ctx context.Context, namespace string, mc *mountCheck, pod *corev1.Pod) error {
 	if mc == nil || mc.watch.empty() {
 		return nil
 	}
+	watch := mc.watch
 	if !mountGateOpen(pod) {
-		mc.reset()
-		return nil
+		watch.sources = nil
+		if len(watch.images) == 0 || !waitingForMounts(pod, true) {
+			mc.reset()
+			return nil
+		}
 	}
 	now := r.now()
 	if !mc.lastRead.IsZero() && now.Sub(mc.lastRead) < mc.interval {
 		return nil
 	}
 	mc.lastRead = now
-	ev, ok := r.readMountEvidence(ctx, namespace, pod, mc.watch)
+	ev, ok := r.readMountEvidence(ctx, namespace, pod, watch)
 	if !ok {
 		mc.reset()
 		return nil
 	}
-	if mc.firstSeen.IsZero() {
+	if mc.firstSeen.IsZero() || mc.firstVolume != ev.volume {
+		mc.firstVolume = ev.volume
 		mc.firstSeen, mc.countAtFirst = now, ev.count
 		return nil
 	}
 	if now.Sub(mc.firstSeen) < mc.grace || ev.count <= mc.countAtFirst {
 		return nil
 	}
+	if ev.reason == api.ImageVolumeMountFailed || ev.reason == api.ImageVolumePullFailed {
+		return imageMountError(ev.reason)
+	}
 	runtimeLog().Error("NFS volume cannot be mounted", "pod", pod.Name, "namespace", namespace,
 		"volume", ev.volume, "reason", ev.reason, "phase", "volume-mount")
 	return mountFailureError(pod.Name, ev)
 }
 
-// readMountEvidence lists pod's Events once, bounded, and returns the
-// evidence about the watched volumes. ok is false when no matching event
-// was found or the Events could not be read; a read failure is logged once
-// per runtime instance.
-func (r *KubernetesRuntime) readMountEvidence(ctx context.Context, namespace string, pod *corev1.Pod, watch podMountWatch) (ev mountEvidence, ok bool) {
+// podMountEvents lists pod's Events once, bounded and filtered locally by Kind,
+// Name and UID. It returns nil when Events cannot be read.
+func (r *KubernetesRuntime) podMountEvents(ctx context.Context, namespace string, pod *corev1.Pod) []*corev1.Event {
 	if r.Client == nil || r.Client.Clientset == nil {
-		return mountEvidence{}, false
+		return nil
 	}
 	// Events are matched by the pod's UID, so an event of an earlier pod
 	// of the same name never counts; with no UID there is nothing to match.
 	if pod.UID == "" {
-		return mountEvidence{}, false
+		return nil
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, mountEventLookupTimeout)
 	defer cancel()
@@ -361,35 +376,51 @@ func (r *KubernetesRuntime) readMountEvidence(ctx context.Context, namespace str
 	if err != nil {
 		// The wait's own end is not a read failure: the wait reports it.
 		if ctx.Err() == nil && r.mountEventsFallbackLogged.CompareAndSwap(false, true) {
-			runtimeLog().Warn("Cannot read events for agent pods; an NFS volume that cannot be mounted is reported only when the start times out (grant events list to fail such starts early)",
+			runtimeLog().Warn("Cannot read events for agent pods; a volume that cannot be mounted is reported only when the start times out (grant events list to fail such starts early)",
 				"namespace", namespace, "error", err)
 		}
-		return mountEvidence{}, false
+		return nil
 	}
+	var events []*corev1.Event
+	for i := range list.Items {
+		ref := list.Items[i].InvolvedObject
+		if ref.Kind == "Pod" && ref.Name == pod.Name && ref.UID == pod.UID {
+			events = append(events, &list.Items[i])
+		}
+	}
+	return events
+}
+
+// readMountEvidence lists pod's Events once, bounded, and returns the
+// evidence about the watched volumes. ok is false when no matching event
+// was found or the Events could not be read; a read failure is logged once
+// per runtime instance.
+func (r *KubernetesRuntime) readMountEvidence(ctx context.Context, namespace string, pod *corev1.Pod, watch podMountWatch) (ev mountEvidence, ok bool) {
 	// namedByVolume holds, per volume, the newest matching event that named
 	// it in form (a); only the reported volume's own gives the hint.
 	var newest *corev1.Event
 	namedByVolume := make(map[string]*corev1.Event)
-	for i := range list.Items {
-		e := &list.Items[i]
-		// Field selectors are not honoured everywhere (for example by
-		// fake clients); match the pod here too.
-		if e.InvolvedObject.Kind != "Pod" || e.InvolvedObject.Name != pod.Name {
-			continue
+	counts := make(map[string]int64)
+	for _, e := range r.podMountEvents(ctx, namespace, pod) {
+		volume, reason := watch.imageEvent(e)
+		named := false
+		if reason == "" {
+			if e.Reason != eventReasonFailedMount && e.Reason != eventReasonFailedAttachVolume {
+				continue
+			}
+			var matched bool
+			volume, named, matched = watch.match(e.Message)
+			if !matched {
+				continue
+			}
+			reason = e.Reason
+			if _, image := watch.images[volume]; image {
+				reason = api.ImageVolumeMountFailed
+			}
 		}
-		if e.InvolvedObject.UID != pod.UID {
-			continue
-		}
-		if e.Reason != eventReasonFailedMount && e.Reason != eventReasonFailedAttachVolume {
-			continue
-		}
-		volume, named, matched := watch.match(e.Message)
-		if !matched {
-			continue
-		}
-		ev.count += eventCount(e)
+		counts[volume] += eventCount(e)
 		if newest == nil || eventTime(e).After(eventTime(newest)) {
-			newest, ev.volume = e, volume
+			newest, ev.volume, ev.reason = e, volume, reason
 		}
 		if cur := namedByVolume[volume]; named && (cur == nil || eventTime(e).After(eventTime(cur))) {
 			namedByVolume[volume] = e
@@ -399,7 +430,7 @@ func (r *KubernetesRuntime) readMountEvidence(ctx context.Context, namespace str
 		return mountEvidence{}, false
 	}
 	ev.source = watch.sources[ev.volume]
-	ev.reason = newest.Reason
+	ev.count = counts[ev.volume]
 	if named := namedByVolume[ev.volume]; named != nil {
 		ev.hint = mountFailureHint(named.Message)
 	}
