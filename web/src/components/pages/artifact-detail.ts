@@ -2098,19 +2098,29 @@ export class ScionPageArtifactDetail extends LitElement {
           top: -1rem;
         }
         .g-toolbar {
-          flex-wrap: wrap;
-          justify-content: space-between;
+          display: grid;
+          grid-template-columns: repeat(4, minmax(2.75rem, 1fr));
+          align-items: center;
           gap: 0.5rem 0.375rem;
           padding: 0.5rem;
         }
         .g-tools {
-          display: inline-flex;
-          align-items: center;
-          gap: 0.375rem;
+          display: contents;
         }
         .g-toolbar .draft-status-wrap {
+          grid-column: 2;
+          grid-row: 1;
           flex-direction: row-reverse;
-          margin-right: auto;
+          justify-content: center;
+          gap: 0.125rem;
+          width: 100%;
+          min-width: 0;
+        }
+        .g-toolbar.view-source .draft-status-wrap {
+          grid-column: 1 / 3;
+          grid-row: 2;
+          justify-content: flex-end;
+          gap: 0.25rem;
         }
         .g-toolbar .sep,
         .g-toolbar .spacer,
@@ -2124,7 +2134,7 @@ export class ScionPageArtifactDetail extends LitElement {
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          min-width: 1.5rem;
+          min-width: 1rem;
           min-height: 2.75rem;
           font-size: 0.95rem;
           color: var(--sl-color-neutral-500);
@@ -2141,6 +2151,46 @@ export class ScionPageArtifactDetail extends LitElement {
           overflow: hidden;
           clip: rect(0 0 0 0);
           white-space: nowrap;
+        }
+        .g-toolbar .view-toggle {
+          grid-column: 3 / 5;
+          grid-row: 1;
+          width: 100%;
+        }
+        .g-toolbar.view-source .view-toggle {
+          grid-column: 1 / -1;
+          grid-row: 2;
+        }
+        .g-toolbar.view-source .draft-status-wrap:not(.empty) ~ sl-tooltip .view-toggle {
+          grid-column: 3 / 5;
+        }
+        .g-toolbar .view-toggle::part(button-group),
+        .g-toolbar .view-toggle::part(button-group__base) {
+          display: flex;
+          width: 100%;
+        }
+        .g-toolbar .view-toggle sl-radio-button {
+          flex: 1 1 0;
+          min-width: 0;
+        }
+        .g-toolbar .view-toggle sl-radio-button::part(button) {
+          width: 100%;
+        }
+        .g-toolbar .view-toggle sl-radio-button[checked]::part(button) {
+          background-color: var(--sl-color-neutral-100);
+          border-color: var(--sl-color-neutral-400);
+          color: var(--sl-color-neutral-900);
+        }
+        .g-toolbar sl-button,
+        .g-toolbar sl-button::part(base),
+        .g-review-actions sl-dropdown,
+        .g-review-actions sl-icon-button,
+        .g-review-actions sl-icon-button::part(base) {
+          width: 100%;
+        }
+        .g-toolbar .draft-status-wrap sl-button.draft-download-btn {
+          width: auto;
+          flex: 1 1 0;
         }
         .g-toolbar sl-button::part(base) {
           padding-inline: 0.5rem;
@@ -2162,21 +2212,25 @@ export class ScionPageArtifactDetail extends LitElement {
         .g-toolbar sl-radio-button::part(label) {
           padding: 0;
         }
-        /* Deliberately align review actions on a second full-width row on narrow
-           screens so controls never stagger when draft status or source tools
-           are visible (ptone/scion#12648). */
+        /* Align review actions on a matching 4-column grid row on narrow
+           screens so both rows share exact column edges and widths across
+           320-430px viewports (ptone/scion#12648). */
         .g-review-actions {
-          flex: 1 0 100%;
+          grid-column: 1 / -1;
           width: 100%;
           margin-left: 0;
-          display: flex;
+          display: grid;
+          grid-template-columns: repeat(4, minmax(2.75rem, 1fr));
           align-items: center;
           gap: 0.375rem;
           padding-top: 0.5rem;
           border-top: 1px solid var(--scion-border, #e2e8f0);
         }
-        .g-review-actions sl-button.submit-review-btn {
-          margin-left: auto;
+        .g-review-actions.legacy sl-button.cancel-review-btn {
+          grid-column: 1 / 3;
+        }
+        .g-review-actions.legacy sl-button.submit-review-btn {
+          grid-column: 3 / 5;
         }
         .g-review-actions sl-icon-button::part(base) {
           padding: 0;
@@ -2212,11 +2266,6 @@ export class ScionPageArtifactDetail extends LitElement {
           white-space: nowrap;
         }
       }
-      @media (max-width: 400px) {
-        .g-tools {
-          gap: 0.25rem;
-        }
-      }
       /* Review toolbar controls share a consistent 44x44px minimum touch
          target on narrow viewports and touch screens (ptone/scion#11079). */
       @media (max-width: 640px), (pointer: coarse) {
@@ -2235,7 +2284,6 @@ export class ScionPageArtifactDetail extends LitElement {
           justify-content: center;
         }
         .g-toolbar sl-icon-button::part(base) {
-          width: 2.75rem;
           height: 2.75rem;
         }
       }
@@ -8257,7 +8305,11 @@ export class ScionPageArtifactDetail extends LitElement {
       </div>
       <div class="graphical-review" @keydown=${this.onReviewKeydown}>
         <div class="g-sticky">
-          <div class="g-toolbar" role="toolbar" aria-label="Review tools">
+          <div
+            class="g-toolbar ${graphical ? 'view-graphical' : 'view-source'}"
+            role="toolbar"
+            aria-label="Review tools"
+          >
             <div class="g-tools">
               ${graphical
                 ? html`<sl-tooltip content="Comment on the selection (Ctrl+Alt+M)">
@@ -8552,7 +8604,7 @@ export class ScionPageArtifactDetail extends LitElement {
     const { submitDisabled, saveDraftDisabled } = this.reviewActionState(marks, marksOnly);
     return html`
       <span class="sep"></span>
-      <div class="g-review-actions">
+      <div class="g-review-actions ${this.reviewDraftsEnabled ? '' : 'legacy'}">
         <sl-tooltip content="Cancel">
           <sl-button
             size="small"
