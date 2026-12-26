@@ -48,16 +48,27 @@ type Entry struct {
 	SHA256 string      `json:"sha256"`
 }
 
-// Manifest is the canonical description of an immutable application snapshot.
-type Manifest struct {
-	Format    int     `json:"format"`
-	Name      string  `json:"name"`
-	Version   string  `json:"version,omitempty"`
-	MountName string  `json:"mountName"`
-	Entries   []Entry `json:"entries"`
+// ResolvedTemplate records provenance for a templates[].uri entry whose
+// files were materialized into the snapshot at build time.
+type ResolvedTemplate struct {
+	Slug        string `json:"slug"`
+	URI         string `json:"uri"`
+	Commit      string `json:"commit"`
+	ContentHash string `json:"contentHash,omitempty"`
 }
 
-// CanonicalJSON returns the deterministic JSON encoding of m with entries sorted by Path.
+// Manifest is the canonical description of an immutable application snapshot.
+type Manifest struct {
+	Format            int                `json:"format"`
+	Name              string             `json:"name"`
+	Version           string             `json:"version,omitempty"`
+	MountName         string             `json:"mountName"`
+	Entries           []Entry            `json:"entries"`
+	ResolvedTemplates []ResolvedTemplate `json:"resolvedTemplates,omitempty"`
+}
+
+// CanonicalJSON returns the deterministic JSON encoding of m with entries sorted
+// by Path and ResolvedTemplates sorted by Slug.
 func (m *Manifest) CanonicalJSON() ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("snapshot manifest is nil")
@@ -71,6 +82,15 @@ func (m *Manifest) CanonicalJSON() ([]byte, error) {
 		})
 	} else {
 		clone.Entries = []Entry{}
+	}
+	if len(m.ResolvedTemplates) > 0 {
+		clone.ResolvedTemplates = make([]ResolvedTemplate, len(m.ResolvedTemplates))
+		copy(clone.ResolvedTemplates, m.ResolvedTemplates)
+		sort.Slice(clone.ResolvedTemplates, func(i, j int) bool {
+			return clone.ResolvedTemplates[i].Slug < clone.ResolvedTemplates[j].Slug
+		})
+	} else {
+		clone.ResolvedTemplates = nil
 	}
 	return json.Marshal(&clone)
 }
@@ -122,7 +142,36 @@ func (m *Manifest) Validate() error {
 			return fmt.Errorf("snapshot entry %q has invalid sha256 %q", e.Path, e.SHA256)
 		}
 	}
+	seenResolved := make(map[string]bool, len(m.ResolvedTemplates))
+	for i, rt := range m.ResolvedTemplates {
+		if rt.Slug == "" || api.Slugify(rt.Slug) != rt.Slug {
+			return fmt.Errorf("resolved template has invalid slug %q", rt.Slug)
+		}
+		if seenResolved[rt.Slug] {
+			return fmt.Errorf("duplicate resolved template slug %q", rt.Slug)
+		}
+		seenResolved[rt.Slug] = true
+		if i > 0 && m.ResolvedTemplates[i-1].Slug >= rt.Slug {
+			return fmt.Errorf("resolved templates must be sorted by slug (out of order at %q)", rt.Slug)
+		}
+		if strings.TrimSpace(rt.URI) == "" {
+			return fmt.Errorf("resolved template %q has empty uri", rt.Slug)
+		}
+		if !IsValidCommitSHA(rt.Commit) {
+			return fmt.Errorf("resolved template %q has invalid commit %q (must be 40 lowercase hex chars)", rt.Slug, rt.Commit)
+		}
+	}
 	return nil
+}
+
+// IsValidCommitSHA reports whether s is a 40-character lowercase hexadecimal
+// git commit SHA.
+func IsValidCommitSHA(s string) bool {
+	if len(s) != 40 || strings.ToLower(s) != s {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 // ValidateEntryPath verifies that p is a clean, relative, slash-separated path
@@ -284,6 +333,13 @@ func BuildAndStore(ctx context.Context, stor storage.Storage, hubID string, bund
 // source bundle without writing anything to storage. Call Store on the result
 // to persist the manifest and blobs.
 func Build(bundle *projectbundle.Bundle, idx projectbundle.Index) (*BuildResult, error) {
+	return BuildWithResolvedTemplates(bundle, idx, nil)
+}
+
+// BuildWithResolvedTemplates computes the snapshot manifest, digest and summary
+// for a verified source bundle, attaching sorted ResolvedTemplates provenance
+// for any external templates[].uri entries materialized into the bundle.
+func BuildWithResolvedTemplates(bundle *projectbundle.Bundle, idx projectbundle.Index, resolvedTemplates []ResolvedTemplate) (*BuildResult, error) {
 	if bundle == nil || bundle.Manifest == nil {
 		return nil, fmt.Errorf("bundle is nil")
 	}
@@ -340,12 +396,22 @@ func Build(bundle *projectbundle.Bundle, idx projectbundle.Index) (*BuildResult,
 		return entries[i].Path < entries[j].Path
 	})
 
+	var sortedResolved []ResolvedTemplate
+	if len(resolvedTemplates) > 0 {
+		sortedResolved = make([]ResolvedTemplate, len(resolvedTemplates))
+		copy(sortedResolved, resolvedTemplates)
+		sort.Slice(sortedResolved, func(i, j int) bool {
+			return sortedResolved[i].Slug < sortedResolved[j].Slug
+		})
+	}
+
 	manifest := &Manifest{
-		Format:    FormatVersion,
-		Name:      m.Metadata.Name,
-		Version:   m.Metadata.Version,
-		MountName: mountName,
-		Entries:   entries,
+		Format:            FormatVersion,
+		Name:              m.Metadata.Name,
+		Version:           m.Metadata.Version,
+		MountName:         mountName,
+		Entries:           entries,
+		ResolvedTemplates: sortedResolved,
 	}
 	if err := manifest.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid snapshot manifest: %w", err)
