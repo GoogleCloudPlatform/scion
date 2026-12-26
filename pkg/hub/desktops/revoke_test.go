@@ -325,3 +325,155 @@ func TestRevoke_RemoveParticipant_HostDisconnectFailureNotConfirmed(t *testing.T
 	f.addParticipant(t, "owner-1", "viewer-2", store.DesktopRoleViewer)
 	assert.Error(t, f.env.handler.RevokeProjectMember(context.Background(), f.proj.ID, "viewer-2"))
 }
+
+// hostFaultAdapter fails selected host calls on demand.
+type hostFaultAdapter struct {
+	BrokerAdapter
+	failPause      bool
+	failRoleUpdate bool
+}
+
+func (a *hostFaultAdapter) PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error) {
+	if a.failPause {
+		return desktop.ControlAck{}, errors.New("injected host pause failure")
+	}
+	return a.BrokerAdapter.PauseAndAckControl(ctx, brokerID, desktopID, allocationID, newControlGen)
+}
+
+func (a *hostFaultAdapter) UpdatePrincipalRole(ctx context.Context, brokerID, desktopID, principalID, newRole string) error {
+	if a.failRoleUpdate {
+		return errors.New("injected host role update failure")
+	}
+	return a.BrokerAdapter.UpdatePrincipalRole(ctx, brokerID, desktopID, principalID, newRole)
+}
+
+// advanceFailStore fails AdvanceDesktopControl with a non-conflict error.
+type advanceFailStore struct {
+	store.Store
+}
+
+func (advanceFailStore) AdvanceDesktopControl(ctx context.Context, id string, expectedGen int64, update store.DesktopControlUpdate) (*store.Desktop, error) {
+	return nil, errors.New("injected store failure")
+}
+
+type unconfirmedBody struct {
+	Revoked bool `json:"revoked"`
+	Removed bool `json:"removed"`
+	Error   struct {
+		Code string `json:"code"`
+	} `json:"error"`
+}
+
+func decodeUnconfirmed(t *testing.T, resp *http.Response) unconfirmedBody {
+	t.Helper()
+	defer func() { _ = resp.Body.Close() }()
+	var b unconfirmedBody
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&b))
+	return b
+}
+
+func (f *revokeFixture) deleteParticipant(t *testing.T, id string) *http.Response {
+	t.Helper()
+	return f.env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+f.d.ID+"/participants/"+id, "owner-1", store.DesktopPrincipalHuman, nil)
+}
+
+func (f *revokeFixture) setRole(t *testing.T, id, role string) *http.Response {
+	t.Helper()
+	return f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: id, PrincipalKind: store.DesktopPrincipalHuman, Role: role,
+	})
+}
+
+// A host pause acknowledgment failure on revoking an active operator is not
+// reported as a confirmed revocation.
+func TestRevoke_RemoveActiveOperator_HostPauseFailureNotConfirmed(t *testing.T) {
+	f := newRevokeFixture(t, "revoke-pause-fail-delete")
+	f.createDesktop(t, "owner-1")
+	f.addParticipant(t, "owner-1", "op-1", store.DesktopRoleOperator)
+	f.driveAs(t, "op-1")
+	f.env.deps.setAdapter(&hostFaultAdapter{BrokerAdapter: f.env.adapter, failPause: true})
+
+	resp := f.deleteParticipant(t, "op-1")
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	body := decodeUnconfirmed(t, resp)
+	assert.False(t, body.Revoked)
+	assert.True(t, body.Removed)
+	assert.Equal(t, "host_revocation_unconfirmed", body.Error.Code)
+}
+
+// A host pause acknowledgment failure on demoting an active operator answers
+// 502 rather than 200.
+func TestRevoke_DemoteActiveOperator_HostPauseFailureNotConfirmed(t *testing.T) {
+	f := newRevokeFixture(t, "revoke-pause-fail-demote")
+	f.createDesktop(t, "owner-1")
+	f.addParticipant(t, "owner-1", "op-1", store.DesktopRoleOperator)
+	f.driveAs(t, "op-1")
+	f.env.deps.setAdapter(&hostFaultAdapter{BrokerAdapter: f.env.adapter, failPause: true})
+
+	resp := f.setRole(t, "op-1", store.DesktopRoleViewer)
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	body := decodeUnconfirmed(t, resp)
+	assert.Equal(t, "host_revocation_unconfirmed", body.Error.Code)
+}
+
+// activeOperatorWithFailingStorePause returns a fixture whose active operator
+// "op-1" is driving, with the store failing every control advance. Each caller
+// gets a fresh fixture: a revoke closes the stream, and the host pause that
+// follows converges the Hub row, so a second revoke would find nothing active.
+func activeOperatorWithFailingStorePause(t *testing.T, slug string) *revokeFixture {
+	t.Helper()
+	f := newRevokeFixture(t, slug)
+	f.createDesktop(t, "owner-1")
+	f.addParticipant(t, "owner-1", "op-1", store.DesktopRoleOperator)
+	f.driveAs(t, "op-1")
+	orig := f.env.deps.Store()
+	f.env.deps.setStore(advanceFailStore{Store: orig})
+	t.Cleanup(func() { f.env.deps.setStore(orig) })
+	return f
+}
+
+// A non-conflict store failure while pausing control is surfaced on demotion
+// instead of being swallowed.
+func TestRevoke_StorePauseFailure_DemotionNotSwallowed(t *testing.T) {
+	f := activeOperatorWithFailingStorePause(t, "revoke-store-fail-demote")
+	resp := f.setRole(t, "op-1", store.DesktopRoleViewer)
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	body := decodeUnconfirmed(t, resp)
+	assert.Equal(t, "host_revocation_unconfirmed", body.Error.Code)
+}
+
+// ... on participant removal.
+func TestRevoke_StorePauseFailure_RemovalNotSwallowed(t *testing.T) {
+	f := activeOperatorWithFailingStorePause(t, "revoke-store-fail-delete")
+	resp := f.deleteParticipant(t, "op-1")
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	body := decodeUnconfirmed(t, resp)
+	assert.False(t, body.Revoked)
+	assert.True(t, body.Removed)
+	assert.Equal(t, "host_revocation_unconfirmed", body.Error.Code)
+}
+
+// ... and to the Hub's project-member-removal hook.
+func TestRevoke_StorePauseFailure_ProjectMemberRemovalNotSwallowed(t *testing.T) {
+	f := activeOperatorWithFailingStorePause(t, "revoke-store-fail-member")
+	assert.Error(t, f.env.handler.RevokeProjectMember(context.Background(), f.proj.ID, "op-1"))
+}
+
+// A failed host role update fails a demotion closed (502) but does not fail a
+// promotion, whose stale lower host role grants nothing extra.
+func TestRevoke_HostRoleUpdateFailure_DemotionFailsPromotionSucceeds(t *testing.T) {
+	f := newRevokeFixture(t, "revoke-role-update-fail")
+	f.createDesktop(t, "owner-1")
+	f.addParticipant(t, "owner-1", "op-1", store.DesktopRoleOperator)
+	f.addParticipant(t, "owner-1", "viewer-1", store.DesktopRoleViewer)
+	f.env.deps.setAdapter(&hostFaultAdapter{BrokerAdapter: f.env.adapter, failRoleUpdate: true})
+
+	resp := f.setRole(t, "op-1", store.DesktopRoleViewer)
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	body := decodeUnconfirmed(t, resp)
+	assert.Equal(t, "host_revocation_unconfirmed", body.Error.Code)
+
+	resp = f.setRole(t, "viewer-1", store.DesktopRoleOperator)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+}
