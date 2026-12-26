@@ -5691,6 +5691,7 @@ export class VoiceController {
       };
     }
     const outcomeKind = msg.outcome_kind ?? prev?.outcomeKind;
+    const turnRef = msg.turn_ref ?? prev?.turnRef;
     const entry: VoiceCaptionEntry = {
       epoch: msg.epoch,
       spanId: msg.span_id,
@@ -5706,6 +5707,7 @@ export class VoiceController {
       ...(resolvedRendition !== undefined ? { rendition: resolvedRendition } : {}),
       ...(resolvedAttemptId !== undefined ? { attemptId: resolvedAttemptId } : {}),
       ...(outcomeKind !== undefined ? { outcomeKind } : {}),
+      ...(turnRef !== undefined ? { turnRef } : {}),
     };
     const next = [...this.captions];
     if (idx >= 0) {

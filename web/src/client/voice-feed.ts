@@ -30,6 +30,7 @@
  *   chronologically in place (oldest-to-newest) without reordering the group.
  */
 
+import { validInteractionRef } from './voice-interaction-ref.js';
 import type {
   AnswerSourceMessage,
   DirectOutcomeKind,
@@ -102,6 +103,8 @@ export interface VoiceCaptionEntry {
   readonly rendition?: RenditionKind;
   readonly attemptId?: string;
   readonly outcomeKind?: DirectOutcomeKind;
+  /** Opaque diagnostics turn_ref of this caption's turn (diag_v1 only). */
+  readonly turnRef?: string;
   /** True when the client completed audio playback for this caption's playbackId. */
   readonly playbackCompleted?: boolean;
 }
@@ -179,6 +182,8 @@ export interface VoiceDispatchGroupItem {
   readonly messageId?: string;
   readonly requestId?: string;
   readonly utteranceId?: string;
+  /** Complete turn_ref of the receipt's own turn (diag_v1 only). */
+  readonly interactionRef?: string;
   readonly recipient?: string;
   readonly project?: string;
   readonly dispatchedAt?: string;
@@ -208,6 +213,8 @@ export interface VoiceStandaloneTurnItem {
   readonly kind: 'standalone_turn';
   readonly id: string;
   readonly utteranceId?: string;
+  /** turn_ref of the newest caption in this turn only (diag_v1 only). */
+  readonly interactionRef?: string;
   readonly captions: readonly VoiceCaptionEntry[];
   /** Non-dispatch outcome classification when direct_answers is negotiated. */
   readonly outcomeKind?: DirectOutcomeKind;
@@ -352,6 +359,7 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
     messageId?: string;
     requestId?: string;
     utteranceId?: string;
+    interactionRef?: string;
     recipient?: string;
     project?: string;
     dispatchedAt?: string;
@@ -377,6 +385,7 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
       ...(msgId ? { messageId: msgId } : {}),
       requestId: r.request_id,
       ...(r.utterance_id ? { utteranceId: r.utterance_id } : {}),
+      ...(validInteractionRef(r.turn_ref) ? { interactionRef: r.turn_ref as string } : {}),
       ...(r.recipient ? { recipient: r.recipient } : {}),
       ...(r.project ? { project: r.project } : {}),
       dispatchedAt: rec.dispatchedAt,
@@ -504,6 +513,7 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
       ...(group.messageId ? { messageId: group.messageId } : {}),
       ...(group.requestId ? { requestId: group.requestId } : {}),
       ...(group.utteranceId ? { utteranceId: group.utteranceId } : {}),
+      ...(group.interactionRef ? { interactionRef: group.interactionRef } : {}),
       ...(group.recipient ? { recipient: group.recipient } : {}),
       ...(group.project ? { project: group.project } : {}),
       ...(group.dispatchedAt ? { dispatchedAt: group.dispatchedAt } : {}),
@@ -574,6 +584,11 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
       return c;
     });
     let outcomeKind: DirectOutcomeKind | undefined;
+    let interactionRef: string | undefined;
+    for (const c of enrichedCaptions) {
+      // Within this utterance the newest caption carrying a ref wins; other utterances never contribute.
+      interactionRef = validInteractionRef(c.turnRef) ?? interactionRef;
+    }
     for (const c of enrichedCaptions) {
       if (c.speaker === 'assistant' && c.outcomeKind) {
         outcomeKind = c.outcomeKind;
@@ -590,6 +605,7 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
       kind: 'standalone_turn',
       id: turn.id,
       ...(turn.utteranceId ? { utteranceId: turn.utteranceId } : {}),
+      ...(interactionRef ? { interactionRef } : {}),
       captions: enrichedCaptions,
       ...(outcomeKind ? { outcomeKind } : {}),
       ...(answer ? { answer } : {}),
