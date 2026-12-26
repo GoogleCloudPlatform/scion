@@ -47,6 +47,10 @@ type BrokerDesktopConfig struct {
 	EnabledWorkloads   []string
 	MaxDesktops        int
 	SourceFactory      SourceFactory
+	// Binding, when set, binds this broker's source to one project and one
+	// allocation lifetime (fixed console). Such a broker is excluded from
+	// generic auto-placement.
+	Binding ProjectBinding
 }
 
 // BrokerAllocation represents one live desktop allocation owned by a flat
@@ -106,6 +110,12 @@ func NewBrokerDesktopManager(cfg BrokerDesktopConfig) *BrokerDesktopManager {
 	}
 }
 
+// ExcludedFromAutoPlacement reports whether this broker's source is bound to
+// a project and must therefore never be chosen by generic placement.
+func (m *BrokerDesktopManager) ExcludedFromAutoPlacement() bool {
+	return m.cfg.Binding != nil
+}
+
 // CheckEligibility verifies target support ∩ local opt-in for desktops.
 func (m *BrokerDesktopManager) CheckEligibility() error {
 	m.mu.Lock()
@@ -127,11 +137,19 @@ func (m *BrokerDesktopManager) checkEligibilityLocked() error {
 // reserves one desktop slot (coalescing concurrent creates for the same
 // desktopID onto one allocation and one slot), starts the single-capture
 // multiplexer, and returns the allocation.
-func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, desktopID, desktopName string, sessionGen, controlGen int64) (*BrokerAllocation, error) {
+func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, desktopID, desktopName string, sessionGen, controlGen int64) (*BrokerAllocation, error) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return nil, ErrBrokerDesktopManagerClosed
+	}
+	// A bound source admits only its project, and only before it is retired.
+	// This runs before any capacity reservation or attachment.
+	if m.cfg.Binding != nil {
+		if err := m.cfg.Binding.Admit(projectID); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
 	}
 	if err := m.checkEligibilityLocked(); err != nil {
 		m.mu.Unlock()
@@ -224,6 +242,16 @@ func (m *BrokerDesktopManager) GetByDesktopID(desktopID string) (*BrokerAllocati
 // concurrent calls for the same allocationID return released=false, err=nil
 // and never double-decrement usedSlots.
 func (m *BrokerDesktopManager) DeleteAllocation(allocationID string) (released bool, err error) {
+	// Retire a bound source first and for every Delete, known allocation or
+	// not: after a broker restart the allocation is gone from memory but the
+	// console may still hold the deleted desktop's content. A failed marker
+	// write aborts so the Delete is retried rather than leaving the console
+	// reusable.
+	if m.cfg.Binding != nil {
+		if err := m.cfg.Binding.Retire(); err != nil {
+			return false, err
+		}
+	}
 	m.mu.Lock()
 	alloc, ok := m.allocations[allocationID]
 	if !ok || alloc.released {

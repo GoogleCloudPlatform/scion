@@ -16,7 +16,10 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"os"
+	"strings"
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -93,15 +96,37 @@ func registerFlatDesktopBroker(
 	if adapter == nil || brokerID == "" {
 		return nil
 	}
+	var (
+		binding     desktop.ProjectBinding
+		maxDesktops int
+	)
 	if factory == nil {
-		factory = desktop.NewLinuxWaylandSourceFactory(desktop.DefaultLinuxWaylandSessionConfig())
+		if fc, configured, err := fixedConsoleForInstance(inst.Key, os.Getenv); configured {
+			// One fixed console: bound to one project, capacity one, never
+			// auto-placed. A configuration error fails closed and never falls
+			// back to the Linux session source.
+			maxDesktops = 1
+			if err != nil {
+				slog.Error("Fixed desktop console configuration invalid; desktops disabled for this instance",
+					"instance", inst.Key, "error", err)
+				binding = deniedBinding{err: err}
+				factory = func(context.Context, string, string) (desktop.CaptureSource, error) { return nil, err }
+			} else {
+				binding = fc
+				factory = fc.SourceFactory()
+			}
+		} else {
+			factory = desktop.NewLinuxWaylandSourceFactory(desktop.DefaultLinuxWaylandSessionConfig())
+		}
 	}
 	mgr := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
 		BrokerID:           brokerID,
 		TargetID:           targetID,
 		SupportedWorkloads: cloneStringSlicePreserveEmpty(inst.SupportedWorkloads),
 		EnabledWorkloads:   cloneStringSlicePreserveEmpty(inst.EnabledWorkloads),
+		MaxDesktops:        maxDesktops,
 		SourceFactory:      factory,
+		Binding:            binding,
 	})
 	adapter.RegisterBroker(brokerID, mgr)
 	if err := mgr.CheckEligibility(); err == nil {
@@ -131,4 +156,62 @@ func registerLegacyAgentOnlyDesktopBroker(adapter *desktops.LocalBrokerAdapter, 
 	})
 	adapter.RegisterBroker(brokerID, mgr)
 	return mgr
+}
+
+// Broker environment for the fixed-console desktop source. It is read only
+// from the broker process environment; no API request can set any of it.
+const (
+	envFixedInstance     = "SCION_DESKTOP_FIXED_INSTANCE"      // instance key the console belongs to
+	envFixedConsoleID    = "SCION_DESKTOP_FIXED_CONSOLE_ID"    // binding identity for the retirement marker
+	envFixedProjectID    = "SCION_DESKTOP_FIXED_PROJECT_ID"    // the one project allowed to attach
+	envFixedSocket       = "SCION_DESKTOP_FIXED_SOCKET"        // absolute path of the private forward socket
+	envFixedAddr         = "SCION_DESKTOP_FIXED_ADDR"          // loopback host:port alternative
+	envFixedPasswordFile = "SCION_DESKTOP_FIXED_PASSWORD_FILE" // 0600 view-only credential file
+	envFixedPassword     = "SCION_DESKTOP_FIXED_PASSWORD"      // view-only credential (env alternative)
+	envFixedStateDir     = "SCION_DESKTOP_FIXED_STATE_DIR"     // 0700 dir for the retirement marker
+)
+
+// deniedBinding refuses every attach; it stands in for a fixed console whose
+// configuration is invalid so the instance fails closed.
+type deniedBinding struct{ err error }
+
+func (b deniedBinding) Admit(string) error { return b.err }
+func (deniedBinding) Retire() error        { return nil }
+
+// fixedConsoleForInstance reports whether the broker environment designates
+// instanceKey as the fixed-console instance and, if so, builds the console.
+// Error messages never include the credential.
+func fixedConsoleForInstance(instanceKey string, getenv func(string) string) (*desktop.FixedConsole, bool, error) {
+	target := strings.TrimSpace(getenv(envFixedInstance))
+	if target == "" || target != instanceKey {
+		return nil, false, nil
+	}
+	addr := strings.TrimSpace(getenv(envFixedAddr))
+	if sock := strings.TrimSpace(getenv(envFixedSocket)); sock != "" {
+		if addr != "" {
+			return nil, true, errors.New("set only one of the fixed console socket and address")
+		}
+		addr = "unix://" + sock
+	}
+	var password []byte
+	switch file, env := strings.TrimSpace(getenv(envFixedPasswordFile)), getenv(envFixedPassword); {
+	case file != "" && env != "":
+		return nil, true, errors.New("set only one of the fixed console password file and password")
+	case file != "":
+		pw, err := desktop.LoadFixedConsolePassword(file)
+		if err != nil {
+			return nil, true, err
+		}
+		password = pw
+	default:
+		password = []byte(env)
+	}
+	fc, err := desktop.NewFixedConsole(desktop.FixedConsoleConfig{
+		ConsoleID: strings.TrimSpace(getenv(envFixedConsoleID)),
+		ProjectID: strings.TrimSpace(getenv(envFixedProjectID)),
+		Address:   addr,
+		Password:  password,
+		StateDir:  strings.TrimSpace(getenv(envFixedStateDir)),
+	})
+	return fc, true, err
 }

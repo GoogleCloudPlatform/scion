@@ -137,12 +137,12 @@ func (a *LocalBrokerAdapter) lookup(brokerID string) (*desktop.BrokerDesktopMana
 }
 
 // CreateDesktop reserves capacity and creates a desktop session on brokerID.
-func (a *LocalBrokerAdapter) CreateDesktop(ctx context.Context, brokerID, targetID, desktopID, name string, sessionGen, controlGen int64) (string, error) {
+func (a *LocalBrokerAdapter) CreateDesktop(ctx context.Context, brokerID, targetID, projectID, desktopID, name string, sessionGen, controlGen int64) (string, error) {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
 		return "", err
 	}
-	alloc, err := mgr.ReserveAndCreate(ctx, desktopID, name, sessionGen, controlGen)
+	alloc, err := mgr.ReserveAndCreate(ctx, projectID, desktopID, name, sessionGen, controlGen)
 	if err != nil {
 		return "", err
 	}
@@ -330,4 +330,31 @@ func (a *LocalBrokerAdapter) ServeStreamAuthorized(
 		alloc.Mux.SetCheckOrigin(checkOrigin)
 	}
 	return alloc.Mux.ServeViewerWSAuthorized(w, r, ident, recheck)
+}
+
+// ExcludedFromAutoPlacement reports whether brokerID's desktop source is
+// bound to a single project (fixed console) and must be skipped by generic
+// placement. Unknown brokers are not excluded.
+func (a *LocalBrokerAdapter) ExcludedFromAutoPlacement(brokerID string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	mgr, ok := a.brokers[brokerID]
+	return ok && mgr.ExcludedFromAutoPlacement()
+}
+
+// DesktopWatchOnly reports whether the live desktop's host gate is Watch only.
+// A desktop the broker cannot find reports false on a generic broker (the later
+// control step fails on its own), but true on a broker bound to a fixed
+// console: after a restart the allocation is not in memory yet while the
+// console is still Watch only, so the answer fails closed.
+func (a *LocalBrokerAdapter) DesktopWatchOnly(ctx context.Context, brokerID, desktopID string) bool {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return false
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return mgr.ExcludedFromAutoPlacement()
+	}
+	return alloc.Mux.Gate().WatchOnly()
 }
