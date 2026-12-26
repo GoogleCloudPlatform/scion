@@ -70,6 +70,7 @@ var grantShapingCensusExempt = map[string]string{
 	"pkg/ent/entc/migrate_grove_to_project.go:mergeDuplicateGroups":   "one-time pre-project database migration, before any request is served; such databases predate issuance stamps",
 	"pkg/ent/entc/migrate_alpha.go:copyGroupMemberships":              "one-time legacy database migration (migration alpha), before any request is served; legacy rows predate issuance stamps",
 	"pkg/ent/entc/migrate_alpha.go:copyGroupChildEdgesSQL":            "one-time legacy database migration (migration alpha), before any request is served",
+	"pkg/store/entadapter/usermerge_store.go:mergeRolesAndGroupsTx":   "transfers and deduplicates existing role bindings and group memberships on user merge, preserving active-window, expiry, and issuance metadata while keeping the higher-ranked active membership",
 }
 
 var (

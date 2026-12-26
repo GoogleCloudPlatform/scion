@@ -51,6 +51,7 @@ var membershipReadCensusExempt = map[string]string{
 	"pkg/store/entadapter/group_store.go:DeleteGroupMembershipsForAgents":     "reads every membership being deleted, expired ones included, to release its max_members_per_group reservation; confers nothing",
 	"pkg/store/entadapter/issuance_grants_store.go:ListIssuanceStampedGrants": "the purge and residue listing of stamped rows, expired ones included; confers nothing",
 	"pkg/ent/entc/migrate_grove_to_project.go:mergeDuplicateGroups":           "one-time pre-project database migration that copies memberships between groups, before any request is served",
+	"pkg/store/entadapter/usermerge_store.go:loadGroupMembershipDigests":      "reads all group memberships, expired ones included, for merge preview and deduplication without conferring authority",
 }
 
 var (

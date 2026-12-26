@@ -41,16 +41,21 @@ import (
 )
 
 type fakeDeps struct {
-	st                 store.Store
-	now                time.Time
-	experimentEnabled  bool
-	caller             principal.UserIdentity
-	allowSessionCaller bool
-	allowAdminRead     bool
-	allowAdminUnlink   bool
-	webSession         SessionUser
-	hasWebSession      bool
-	baseURL            string
+	st                    store.Store
+	now                   time.Time
+	experimentEnabled     bool
+	caller                principal.UserIdentity
+	allowSessionCaller    bool
+	allowAdminRead        bool
+	allowAdminUnlink      bool
+	allowAdminMerge       bool
+	allowSelfServiceMerge bool
+	allowSelfServiceErr   error
+	domainRestricted      bool
+	adminEmails           map[string]bool
+	webSession            SessionUser
+	hasWebSession         bool
+	baseURL               string
 
 	exchangeIDToken  string
 	exchangeClientID string
@@ -66,6 +71,9 @@ type fakeDeps struct {
 
 	mu                 sync.Mutex
 	unlinkedEvents     [][2]string
+	mergedUserEvents   []string
+	cleanedUpSources   []string
+	cleanedDroppedKeys [][]string
 	conduitAuthzEvents []string
 	groupCacheEvicts   []string
 	auditEvents        []auditevent.EnvelopeV1
@@ -76,17 +84,20 @@ func newFakeDeps(t *testing.T) *fakeDeps {
 	client := enttest.NewClient(t)
 	st := entadapter.NewCompositeStore(client)
 	return &fakeDeps{
-		st:                 st,
-		now:                time.Now().UTC().Truncate(time.Microsecond),
-		experimentEnabled:  true,
-		allowSessionCaller: true,
-		allowAdminRead:     true,
-		allowAdminUnlink:   true,
-		baseURL:            "https://hub.example.com",
-		exchangeClientID:   "web-client-id",
-		exchangeIDToken:    "fake-id-token",
-		reservedEmails:     map[string]bool{},
-		gcpSAEmails:        map[string]bool{},
+		st:                    st,
+		now:                   time.Now().UTC().Truncate(time.Microsecond),
+		experimentEnabled:     true,
+		allowSessionCaller:    true,
+		allowAdminRead:        true,
+		allowAdminUnlink:      true,
+		allowAdminMerge:       true,
+		allowSelfServiceMerge: true,
+		adminEmails:           map[string]bool{},
+		baseURL:               "https://hub.example.com",
+		exchangeClientID:      "web-client-id",
+		exchangeIDToken:       "fake-id-token",
+		reservedEmails:        map[string]bool{},
+		gcpSAEmails:           map[string]bool{},
 	}
 }
 
@@ -151,6 +162,45 @@ func (f *fakeDeps) RequireAdminUnlink(w http.ResponseWriter, _ *http.Request) (p
 		return nil, false
 	}
 	return f.caller, true
+}
+
+func (f *fakeDeps) RequireAdminMerge(w http.ResponseWriter, _ *http.Request) (principal.UserIdentity, bool) {
+	if f.caller == nil || !f.allowAdminMerge {
+		w.WriteHeader(http.StatusForbidden)
+		return nil, false
+	}
+	return f.caller, true
+}
+
+func (f *fakeDeps) AllowSelfServiceMerge(context.Context) (bool, error) {
+	if f.allowSelfServiceErr != nil {
+		return false, f.allowSelfServiceErr
+	}
+	return f.allowSelfServiceMerge, nil
+}
+
+func (f *fakeDeps) IsDomainRestrictedHub() bool {
+	return f.domainRestricted
+}
+
+func (f *fakeDeps) IsAdminEmail(email string) bool {
+	return f.adminEmails[strings.ToLower(strings.TrimSpace(email))]
+}
+
+func (f *fakeDeps) PublishUserMerged(sourceUserID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mergedUserEvents = append(f.mergedUserEvents, sourceUserID)
+}
+
+func (f *fakeDeps) CleanupMergedSourcePostCommit(ctx context.Context, sourceUserID string, droppedSecretKeys []string) {
+	f.mu.Lock()
+	f.cleanedUpSources = append(f.cleanedUpSources, sourceUserID)
+	f.cleanedDroppedKeys = append(f.cleanedDroppedKeys, droppedSecretKeys)
+	f.mu.Unlock()
+	for _, k := range droppedSecretKeys {
+		_ = f.st.DeleteSecret(ctx, k, store.ScopeUser, sourceUserID)
+	}
 }
 
 func (f *fakeDeps) ActiveWebSessionUser(*http.Request) (SessionUser, bool) {

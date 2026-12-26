@@ -248,7 +248,9 @@ func TestBelowFloor_CurrentFloorAgainstReleases(t *testing.T) {
 		target       Ref
 		below, known bool
 	}{
-		{"nightly-20261222 contains guarded migrations", Ref{Version: "nightly-20261222", Date: day("2026-12-22T03:03:00Z")}, false, true},
+		{"nightly-20261226 contains guarded migrations", Ref{Version: "nightly-20261226", Date: day("2026-12-26T03:03:00Z")}, false, true},
+		{"nightly-20261225 predates guarded migrations", Ref{Version: "nightly-20261225", Date: day("2026-12-25T03:03:00Z")}, true, true},
+		{"nightly-20261222 predates guarded migrations", Ref{Version: "nightly-20261222", Date: day("2026-12-22T03:03:00Z")}, true, true},
 		{"nightly-20261221 predates guarded migrations", Ref{Version: "nightly-20261221", Date: day("2026-12-21T03:03:00Z")}, true, true},
 		{"nightly-20261220 predates guarded migrations", Ref{Version: "nightly-20261220", Date: day("2026-12-20T03:03:00Z")}, true, true},
 		{"nightly-20261219 predates guarded migrations", Ref{Version: "nightly-20261219", Date: day("2026-12-19T03:03:00Z")}, true, true},

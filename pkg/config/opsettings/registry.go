@@ -104,7 +104,7 @@ func init() {
 	Registry = []Section{
 		{
 			Name:       "access",
-			KoanfPaths: []string{"server.hub.admin_emails", "server.auth.user_access_mode", "server.auth.default_user_role", "server.auth.authorized_domains"},
+			KoanfPaths: []string{"server.hub.admin_emails", "server.auth.user_access_mode", "server.auth.default_user_role", "server.auth.authorized_domains", "server.auth.allow_self_service_merge"},
 			New:        func() any { return &AccessSettings{} },
 		},
 		{
@@ -624,10 +624,11 @@ func compileSchemas() {
 		"access": {
 			"type": "object",
 			"properties": map[string]interface{}{
-				"admin_emails":       getSchemaProperty(root, "server", "hub", "admin_emails"),
-				"user_access_mode":   getSchemaProperty(root, "server", "auth", "user_access_mode"),
-				"default_user_role":  getSchemaProperty(root, "server", "auth", "default_user_role"),
-				"authorized_domains": getSchemaProperty(root, "server", "auth", "authorized_domains"),
+				"admin_emails":             getSchemaProperty(root, "server", "hub", "admin_emails"),
+				"user_access_mode":         getSchemaProperty(root, "server", "auth", "user_access_mode"),
+				"default_user_role":        getSchemaProperty(root, "server", "auth", "default_user_role"),
+				"authorized_domains":       getSchemaProperty(root, "server", "auth", "authorized_domains"),
+				"allow_self_service_merge": getSchemaProperty(root, "server", "auth", "allow_self_service_merge"),
 			},
 			"additionalProperties": false,
 		},

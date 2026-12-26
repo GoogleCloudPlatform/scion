@@ -793,6 +793,10 @@ func (s *Server) handleAgentMessagesStream(w http.ResponseWriter, r *http.Reques
 		if !membershipChangedNames(mevt, userID) {
 			return false
 		}
+		if membershipChangedReason(mevt) == membershipChangedReasonUserMerged {
+			endStreamForCredential(ctx, w, flusher)
+			return true
+		}
 		if unlinkedID, ok := membershipChangedUnlinkedIdentity(mevt); ok && userIdentityLoginID(user) != "" && userIdentityLoginID(user) == unlinkedID {
 			endStreamForCredential(ctx, w, flusher)
 			return true

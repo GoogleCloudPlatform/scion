@@ -71,6 +71,7 @@ var testAdminMustDenyPermissions = []string{
 	"test_identity.issue_super_admin",
 	"access_constraint.admin",
 	"user.promote",
+	"user.merge",
 	"secret.use",
 	"project.manage_pre_start_hooks",
 }
@@ -154,6 +155,7 @@ var testAdminRoleGatePolicy = map[string]testAdminRoleGate{
 	"admin_delegation_adoption.go:isDelegationAdoptionAdmin":                    {Policy: testAdminPolicyDeny, Reason: "agent authority migration", ViewAsMember: vamEffective()},
 	"admin_delegation_adoption.go:recheckDelegationAdoptionAdmin":               {Policy: testAdminPolicyDeny, Reason: "agent authority migration", ViewAsMember: vamEffective()},
 	"deps_multiidentity.go:RequireAdminUnlink":                                  {Policy: testAdminPolicyDeny, Reason: "admin unlink of human user external identities", ViewAsMember: vamEffective()},
+	"deps_multiidentity.go:RequireAdminMerge":                                   {Policy: testAdminPolicyDeny, Reason: "admin duplicate-user merge", ViewAsMember: vamEffective()},
 	"admin_mode.go:adminModeMiddleware":                                         {Policy: testAdminPolicyAllow, Reason: "admins pass while admin mode is on (the mode itself is hub.admin_mode.update, deny)", ViewAsMember: vamRealByDesign("maintenance admission uses real stored admin status (D4) so an admin in view-as-member stays admitted and can exit")},
 	"admin_mode.go:adminModeWebMiddleware":                                      {Policy: testAdminPolicyAllow, Reason: "admins pass while admin mode is on (web)", ViewAsMember: vamRealByDesign("maintenance admission uses real stored admin status (D4) so an admin in view-as-member stays admitted and can exit")},
 	"agent_pending_config_authz.go:deferDuringMaintenance":                      {Policy: testAdminPolicyAllow, Reason: "a held edit's fold mirrors adminModeMiddleware: an admin saver's keys are not deferred while admin mode is on", ViewAsMember: vamRealByDesign("maintenance deferral mirrors adminModeMiddleware using real stored admin status (D4)")},
@@ -248,6 +250,7 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"server.hub.admin_emails":                          testAdminPolicyDeny,
 	"server.auth.user_access_mode":                     testAdminPolicyDeny,
 	"server.auth.default_user_role":                    testAdminPolicyDeny,
+	"server.auth.allow_self_service_merge":             testAdminPolicyDeny,
 	"server.auth.authorized_domains":                   testAdminPolicyDeny,
 	"server.hub.auto_suspend_stalled":                  testAdminPolicyDeny,
 	"server.hub.stalled_threshold":                     testAdminPolicyDeny,

@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/multiidentity"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -148,6 +149,55 @@ func (d multiIdentityDeps) RequireAdminUnlink(w http.ResponseWriter, r *http.Req
 		return nil, false
 	}
 	return actor, true
+}
+
+func (d multiIdentityDeps) RequireAdminMerge(w http.ResponseWriter, r *http.Request) (principal.UserIdentity, bool) {
+	ctx := r.Context()
+	actor, ok := d.s.requireSessionCredentialFor(w, ctx, authzop.ReasonCredentialManagement)
+	if !ok {
+		return nil, false
+	}
+	if d.s.testAdminPolicyRefuses(ctx, "deps_multiidentity.go:RequireAdminMerge") {
+		Forbidden(w)
+		return nil, false
+	}
+	identity := GetIdentityFromContext(ctx)
+	dec := d.s.authzService.Decide(ctx, AuthzRequest{
+		Principal:  principalContextForIdentity(identity),
+		Credential: credentialContextForIdentity(identity),
+		Resource:   hubScopedResource("user", "*"),
+		Action:     Action("merge"),
+		Permission: "user.merge",
+	})
+	if !dec.Allowed {
+		writeForbiddenStructured(w, "requires user.merge permission", "user", Action("merge"))
+		return nil, false
+	}
+	return actor, true
+}
+
+// AllowSelfServiceMerge reads allow_self_service_merge directly from the live
+// DB "access" hub_settings row without going through any in-memory cache,
+// failing closed on DB errors.
+func (d multiIdentityDeps) AllowSelfServiceMerge(ctx context.Context) (bool, error) {
+	return multiidentity.AllowSelfServiceMergeFromStore(ctx, d.s.store)
+}
+
+func (d multiIdentityDeps) IsDomainRestrictedHub() bool {
+	return d.s.UserAccessMode() == "domain_restricted"
+}
+
+func (d multiIdentityDeps) IsAdminEmail(email string) bool {
+	norm := strings.ToLower(strings.TrimSpace(email))
+	if norm == "" {
+		return false
+	}
+	for _, ae := range d.s.AdminEmails() {
+		if strings.EqualFold(strings.TrimSpace(ae), norm) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d multiIdentityDeps) ActiveWebSessionUser(r *http.Request) (multiidentity.SessionUser, bool) {
@@ -299,6 +349,37 @@ func (d multiIdentityDeps) PublishIdentityUnlinked(userID, unlinkedIdentityID st
 	publishIdentityUnlinked(d.s.getEventPublisher(), userID, unlinkedIdentityID)
 }
 
+func (d multiIdentityDeps) PublishUserMerged(sourceUserID string) {
+	publishUserMerged(d.s.getEventPublisher(), sourceUserID)
+}
+
+func (d multiIdentityDeps) CleanupMergedSourcePostCommit(ctx context.Context, sourceUserID string, droppedSecretKeys []string) {
+	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), userScopedDataCleanupTimeout)
+	defer cancel()
+
+	// Cancel scheduled chat messages and remove stars/reactions of merged source (PR3-SEC-5).
+	d.s.deleteScheduledMessagesOfSender(bgCtx, sourceUserID)
+	d.s.deleteMessageStarsOfUser(bgCtx, sourceUserID)
+	d.s.deleteMessageReactionsOfUser(bgCtx, sourceUserID)
+
+	// Release pending_secrets and delete dropped keep_target source secrets via SecretBackend (PR3-SEC-3).
+	backend := d.s.GetSecretBackend()
+	d.s.removeUserPendingSecrets(bgCtx, backend, sourceUserID)
+	for _, key := range droppedSecretKeys {
+		if backend != nil {
+			if err := backend.Delete(bgCtx, key, secret.ScopeUser, sourceUserID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				d.Logger().Warn("user merge: failed to delete dropped source secret from backend",
+					"source_user_id", sourceUserID, "key", key, "error", err)
+			}
+		} else if d.s.store != nil {
+			if err := d.s.store.DeleteSecret(bgCtx, key, store.ScopeUser, sourceUserID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				d.Logger().Warn("user merge: failed to delete dropped source secret row",
+					"source_user_id", sourceUserID, "key", key, "error", err)
+			}
+		}
+	}
+}
+
 func (d multiIdentityDeps) PublishConduitAuthzChanged(userID string) {
 	d.s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: userID})
 }
@@ -368,6 +449,66 @@ func (s *Server) handleAdminUserIdentities(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleAdminUserIdentityUnlink(w http.ResponseWriter, r *http.Request) {
 	s.multiIdentityArea().HandleAdminUnlinkIdentity(w, r, r.PathValue("userId"), r.PathValue("id"))
+}
+
+func (s *Server) handleAdminUsersMergePreview(w http.ResponseWriter, r *http.Request) {
+	s.multiIdentityArea().HandleAdminMergePreview(w, r)
+}
+
+func (s *Server) handleAdminUsersMergeCommit(w http.ResponseWriter, r *http.Request) {
+	s.multiIdentityArea().HandleAdminMergeCommit(w, r)
+}
+
+func (s *Server) handleAdminUsersMergesList(w http.ResponseWriter, r *http.Request) {
+	s.multiIdentityArea().HandleAdminListMerges(w, r)
+}
+
+func (s *Server) handleUserMeMergeStart(w http.ResponseWriter, r *http.Request) {
+	s.multiIdentityArea().HandleSelfServiceMergeStart(w, r)
+}
+
+func (s *Server) handleUserMeMergePreview(w http.ResponseWriter, r *http.Request) {
+	s.multiIdentityArea().HandleSelfServiceMergePreview(w, r)
+}
+
+func (s *Server) handleUserMeMergeCommit(w http.ResponseWriter, r *http.Request) {
+	s.multiIdentityArea().HandleSelfServiceMergeCommit(w, r)
+}
+
+func readLiveAllowSelfServiceMergeBestEffort(ctx context.Context, st store.HubSettingStore) bool {
+	allowed, err := multiidentity.AllowSelfServiceMergeFromStore(ctx, st)
+	if err != nil {
+		return true
+	}
+	return allowed
+}
+
+func emitSelfServiceMergeSettingAudit(ctx context.Context, s *Server, r *http.Request, op string, prevAllowed, newAllowed bool) {
+	if s == nil {
+		return
+	}
+	actorID := "system"
+	var loginID, loginEmail string
+	if u := GetUserIdentityFromContext(ctx); u != nil {
+		actorID = u.ID()
+		loginID = userIdentityLoginID(u)
+		loginEmail = userIdentityLoginEmail(u)
+	}
+	evt, err := auditevent.BuildSelfServiceMergeSettingChangedEvent(ctx, auditevent.UserIdentityEventInput{
+		TargetUserID: actorID,
+		Principal:    auditevent.IdentityRef{Kind: auditevent.IdentityUser, ID: actorID},
+	}, auditevent.SelfServiceMergeSettingChangedPayload{
+		Operation:       op,
+		PreviousAllowed: prevAllowed,
+		NewAllowed:      newAllowed,
+		LoginIdentityID: loginID,
+		LoginEmail:      loginEmail,
+	})
+	if err != nil {
+		return
+	}
+	multiIdentityDeps{s: s}.EmitAuditEvent(ctx, evt)
+	_ = r
 }
 
 func (s *Server) resolveUserByEmail(ctx context.Context, email string) (*store.User, error) {

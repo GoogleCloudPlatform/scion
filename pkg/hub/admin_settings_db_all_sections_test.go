@@ -46,10 +46,11 @@ import (
 // with a reason), or TestPutServerConfigDB_Layer1RoundTrip fails.
 var layer1RoundTripSamples = map[string]string{
 	// access
-	"server.hub.admin_emails":        `["admin@example.com"]`,
-	"server.auth.user_access_mode":   `"invite"`,
-	"server.auth.default_user_role":  `"viewer"`,
-	"server.auth.authorized_domains": `["example.com"]`,
+	"server.hub.admin_emails":              `["admin@example.com"]`,
+	"server.auth.user_access_mode":         `"invite"`,
+	"server.auth.default_user_role":        `"viewer"`,
+	"server.auth.authorized_domains":       `["example.com"]`,
+	"server.auth.allow_self_service_merge": `false`,
 	// lifecycle
 	"server.hub.auto_suspend_stalled":             `true`,
 	"server.hub.stalled_threshold":                `"10m"`,

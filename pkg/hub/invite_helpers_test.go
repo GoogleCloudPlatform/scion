@@ -65,6 +65,14 @@ func (s *inviteFlowStore) GetUserByEmail(_ context.Context, email string) (*stor
 	return nil, store.ErrNotFound
 }
 
+func (s *inviteFlowStore) GetExternalIdentitiesByEmail(_ context.Context, _ string) ([]*store.ExternalIdentityBinding, error) {
+	return nil, nil
+}
+
+func (s *inviteFlowStore) GetUserMergeBySourceEmail(_ context.Context, _ string) (*store.UserMerge, error) {
+	return nil, store.ErrNotFound
+}
+
 func (s *inviteFlowStore) CreateUser(_ context.Context, user *store.User) error {
 	s.users[user.ID] = user
 	return nil

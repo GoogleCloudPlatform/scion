@@ -248,6 +248,9 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/admin/users/invite":                        "admin",         // User invite
 	"/api/v1/admin/users/{userId}/identities":           "admin",         // Admin list user's linked external identities (hub.multi_identity)
 	"/api/v1/admin/users/{userId}/identities/{id}":      "admin",         // Admin unlink user's external identity (hub.multi_identity, session-only)
+	"/api/v1/admin/users/merge/preview":                 "admin",         // Admin duplicate-user merge preview (hub.multi_identity, user.merge, session-only)
+	"/api/v1/admin/users/merge/commit":                  "admin",         // Admin duplicate-user merge commit (hub.multi_identity, user.merge, session-only)
+	"/api/v1/admin/users/merges":                        "admin",         // Admin list completed user merges (hub.multi_identity)
 	"/api/v1/admin/invites":                             "admin",         // List invites
 	"/api/v1/admin/invites/":                            "admin",         // Invite by ID
 	"/api/v1/admin/server-config/schema":                "admin",         // Server config schema
@@ -515,6 +518,9 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/users/me/identities/link/start":          "authenticated", // Multi-identity: start Google OIDC PKCE link flow (hub.multi_identity, session-only + step-up)
 	"/api/v1/users/me/identities/{id}/primary":        "authenticated", // Multi-identity: promote linked identity to primary (hub.multi_identity, session-only)
 	"/api/v1/users/me/identities/{id}":                "authenticated", // Multi-identity: unlink non-last linked identity (hub.multi_identity, session-only + step-up)
+	"/api/v1/users/me/merge/start":                    "authenticated", // Multi-identity: start self-service merge OIDC verification (hub.multi_identity, session-only + step-up)
+	"/api/v1/users/me/merge/preview":                  "authenticated", // Multi-identity: preview self-service merge via POST ticketId (hub.multi_identity, session-only)
+	"/api/v1/users/me/merge/commit":                   "authenticated", // Multi-identity: commit self-service merge (hub.multi_identity, session-only + step-up)
 
 	// ── Workstation-only system endpoints ──────────────────────────────
 	"/api/v1/system/identity":             "workstation-admin", // System identity

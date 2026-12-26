@@ -142,11 +142,16 @@ package version
 //     and query chat_trigger_bindings, so downgrading below this floor would
 //     recreate an empty bindings table and break chat trigger source resolution.
 //
-// Current floor (nightly-20261222):
+// Earlier guarded migrations (nightly-20261222):
 //   - Destructive drop of legacy agent_session_metrics.tokens_input,
 //     tokens_output, tokens_cached, and tokens_reasoning columns via
 //     dropAgentSessionMetricsLegacyColumns in AutoMigrate (Tokenomics P10.2,
 //     ptone/scion#9270). Older binaries define those fields on the Ent
 //     AgentSessionMetrics schema and select/sum them in Ent queries, failing
 //     once the columns are physically dropped.
-const DowngradeFloor = "nightly-20261222"
+//
+// Current floor (nightly-20261226):
+//   - Duplicate-user merge engine (ptone/scion#12661, PR 3) is the first
+//     release that writes users.status = 'merged'. Older binaries' Ent User
+//     enum scan fails on an unknown status enum value once any merge commits.
+const DowngradeFloor = "nightly-20261226"

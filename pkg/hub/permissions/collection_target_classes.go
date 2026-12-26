@@ -151,7 +151,7 @@ var CollectionTargetClasses = map[string][]TargetClassKind{
 	// user record; listing targets no single user); read/update/suspend/
 	// promote/delete always target an existing user.
 	"user.read": {}, "user.update": {}, "user.invite": {TargetClassKindHubResource},
-	"user.suspend": {}, "user.promote": {}, "user.delete": {},
+	"user.suspend": {}, "user.promote": {}, "user.merge": {}, "user.delete": {},
 	"user.list": {TargetClassKindHubResource},
 
 	// policy.* — create/list are CapabilityScope; read/update/delete

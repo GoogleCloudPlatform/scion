@@ -10289,8 +10289,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/users/me/identities/link/start", s.guarded("/api/v1/users/me/identities/link/start", s.handleUserMeIdentityLinkStart))
 	s.mux.HandleFunc("/api/v1/users/me/identities/{id}/primary", s.guarded("/api/v1/users/me/identities/{id}/primary", s.handleUserMeIdentitySetPrimary))
 	s.mux.HandleFunc("/api/v1/users/me/identities/{id}", s.guarded("/api/v1/users/me/identities/{id}", s.handleUserMeIdentityUnlink))
+	s.mux.HandleFunc("/api/v1/users/me/merge/start", s.guarded("/api/v1/users/me/merge/start", s.handleUserMeMergeStart))
+	s.mux.HandleFunc("/api/v1/users/me/merge/preview", s.guarded("/api/v1/users/me/merge/preview", s.handleUserMeMergePreview))
+	s.mux.HandleFunc("/api/v1/users/me/merge/commit", s.guarded("/api/v1/users/me/merge/commit", s.handleUserMeMergeCommit))
 	s.mux.HandleFunc("/api/v1/admin/users/{userId}/identities", s.guarded("/api/v1/admin/users/{userId}/identities", s.handleAdminUserIdentities))
 	s.mux.HandleFunc("/api/v1/admin/users/{userId}/identities/{id}", s.guarded("/api/v1/admin/users/{userId}/identities/{id}", s.handleAdminUserIdentityUnlink))
+	s.mux.HandleFunc("/api/v1/admin/users/merge/preview", s.guarded("/api/v1/admin/users/merge/preview", s.handleAdminUsersMergePreview))
+	s.mux.HandleFunc("/api/v1/admin/users/merge/commit", s.guarded("/api/v1/admin/users/merge/commit", s.handleAdminUsersMergeCommit))
+	s.mux.HandleFunc("/api/v1/admin/users/merges", s.guarded("/api/v1/admin/users/merges", s.handleAdminUsersMergesList))
 
 	// Generic signed webhook ingress (unauthenticated — scion_v1 HMAC signature,
 	// hub.triggers experiment-gated). Checked per request inside handleWebhookIngress

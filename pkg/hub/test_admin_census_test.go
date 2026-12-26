@@ -354,6 +354,7 @@ var testAdminAdminEmailsCensus = map[string]string{
 	"handlers_auth.go:signInPolicyDeps":                     "sign-in: test identities never sign in",
 	"deps_multiidentity.go:CheckTargetIdentityDomainPolicy": "multi-identity link: target-email-only domain policy check; test identities are refused before linking",
 	"deps_multiidentity.go:SyncUserAdminRoleTx":             "multi-identity link/unlink: target human user admin_emails role sync; test identities are refused",
+	"deps_multiidentity.go:IsAdminEmail":                    "multi-identity merge: checks source identities against admin_emails for SEC-2 anti-escalation and PQ4 preview; test identities are refused",
 	"handlers_users_provision.go:provisionWarnings":         "config: provisioning warning",
 	"operational_settings.go:ApplySnapshot":                 "config: settings plumbing",
 	"operational_settings.go:BuildLayer1SnapshotFromFile":   "config: settings plumbing",

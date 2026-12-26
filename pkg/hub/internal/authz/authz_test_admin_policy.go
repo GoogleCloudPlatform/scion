@@ -208,6 +208,7 @@ var TestAdminPermissionPolicy = map[string]TestAdminPolicy{
 	"user.delete":        TestAdminPolicyAllow,
 	// User role change and promotion.
 	"user.promote":  TestAdminPolicyDeny,
+	"user.merge":    TestAdminPolicyDeny,
 	"policy.create": TestAdminPolicyAllow,
 	"policy.read":   TestAdminPolicyAllow,
 	"policy.update": TestAdminPolicyAllow,

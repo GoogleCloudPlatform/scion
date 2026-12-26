@@ -5,7 +5,8 @@
       "server.hub.admin_emails",
       "server.auth.user_access_mode",
       "server.auth.default_user_role",
-      "server.auth.authorized_domains"
+      "server.auth.authorized_domains",
+      "server.auth.allow_self_service_merge"
     ],
     "agent_defaults": [
       "default_template",

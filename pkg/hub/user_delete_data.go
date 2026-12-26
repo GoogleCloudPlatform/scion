@@ -169,8 +169,22 @@ func checkUserDeleteBlockersModeTx(ctx context.Context, tx store.Store, userID s
 				}
 				return err
 			}
+			if u.Status == store.UserStatusMerged {
+				return store.ErrUserMerged
+			}
 			if u.Status == store.UserStatusDeleting {
 				return userDeletionInProgressFor(ctx, tx, userID)
+			}
+		} else {
+			u, err := tx.GetUser(ctx, userID)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return errDeleteTargetMissing
+				}
+				return err
+			}
+			if u.Status == store.UserStatusMerged {
+				return store.ErrUserMerged
 			}
 		}
 	}
@@ -462,6 +476,9 @@ func lockUserPrincipalTx(ctx context.Context, tx store.Store, principalID string
 		}
 		if u.Status == store.UserStatusDeleting {
 			return true, errAgentOwnerUserDeleting
+		}
+		if u.Status == store.UserStatusMerged {
+			return true, store.ErrUserMerged
 		}
 		return true, nil
 	}

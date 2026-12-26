@@ -28,10 +28,11 @@ import (
 
 // AccessSettings holds Layer-1 access control settings.
 type AccessSettings struct {
-	AdminEmails       []string `json:"admin_emails,omitempty"`
-	UserAccessMode    string   `json:"user_access_mode,omitempty"`
-	DefaultUserRole   string   `json:"default_user_role,omitempty"`
-	AuthorizedDomains []string `json:"authorized_domains,omitempty"`
+	AdminEmails           []string `json:"admin_emails,omitempty"`
+	UserAccessMode        string   `json:"user_access_mode,omitempty"`
+	DefaultUserRole       string   `json:"default_user_role,omitempty"`
+	AuthorizedDomains     []string `json:"authorized_domains,omitempty"`
+	AllowSelfServiceMerge *bool    `json:"allow_self_service_merge,omitempty"`
 }
 
 // LifecycleSettings holds Layer-1 agent lifecycle settings.

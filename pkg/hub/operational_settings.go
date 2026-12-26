@@ -105,10 +105,11 @@ type sectionState struct {
 //     pre-refactor code never touched them on config reload either).
 type Layer1Snapshot struct {
 	// Access
-	AdminEmails       []string
-	UserAccessMode    string
-	DefaultUserRole   string
-	AuthorizedDomains []string
+	AdminEmails           []string
+	UserAccessMode        string
+	DefaultUserRole       string
+	AuthorizedDomains     []string
+	AllowSelfServiceMerge *bool
 
 	// Lifecycle
 	AutoSuspendStalled            bool
@@ -1508,6 +1509,10 @@ func buildSnapshotFromKoanf(k *koanf.Koanf) Layer1Snapshot {
 	snap.UserAccessMode = k.String("server.auth.user_access_mode")
 	snap.DefaultUserRole = k.String("server.auth.default_user_role")
 	snap.AuthorizedDomains = k.Strings("server.auth.authorized_domains")
+	if k.Exists("server.auth.allow_self_service_merge") {
+		v := k.Bool("server.auth.allow_self_service_merge")
+		snap.AllowSelfServiceMerge = &v
+	}
 
 	// Lifecycle
 	snap.AutoSuspendStalled = k.Bool("server.hub.auto_suspend_stalled")

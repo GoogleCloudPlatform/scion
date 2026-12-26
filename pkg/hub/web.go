@@ -47,6 +47,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventstreams"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/multiidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/ssemetrics"
@@ -1179,6 +1180,14 @@ func (ws *WebServer) handleIdentityLinkCallback(w http.ResponseWriter, r *http.R
 	ws.multiIdentityHub.multiIdentityAreaForWeb(ws).HandleLinkCallback(w, r)
 }
 
+func (ws *WebServer) handleIdentityMergeCallback(w http.ResponseWriter, r *http.Request) {
+	if ws.multiIdentityHub == nil {
+		http.NotFound(w, r)
+		return
+	}
+	ws.multiIdentityHub.multiIdentityAreaForWeb(ws).HandleSelfServiceMergeCallback(w, r)
+}
+
 // SetStore sets the data store for user lookup/creation.
 func (ws *WebServer) SetStore(s store.Store) {
 	ws.store = s
@@ -1807,6 +1816,7 @@ func (ws *WebServer) registerRoutes() {
 	ws.mux.HandleFunc("/auth/login/", ws.handleOAuthLogin)
 	ws.mux.HandleFunc("/auth/callback/", ws.handleOAuthCallback)
 	ws.mux.HandleFunc("/auth/link/callback/google", ws.handleIdentityLinkCallback)
+	ws.mux.HandleFunc("/auth/merge/callback/google", ws.handleIdentityMergeCallback)
 	ws.mux.HandleFunc("/auth/logout", ws.handleLogout)
 	ws.mux.HandleFunc("/auth/me", ws.handleAuthMe)
 	ws.mux.HandleFunc("/auth/view-as-member", ws.handleViewAsMember)
@@ -2901,6 +2911,13 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 		// do not rename the reason value without coordinating with the frontend.
 		if membershipChangedReason(evt) == membershipChangedReasonSessionMode {
 			n, _ := fmt.Fprintf(w, "event: reconnect\ndata: {\"reason\":%q}\n\n", membershipChangedReasonSessionMode)
+			flusher.Flush()
+			stream.RecordBytes(n)
+			closeReason = eventstreams.CloseAccessChanged
+			return true
+		}
+		if membershipChangedReason(evt) == membershipChangedReasonUserMerged {
+			n, _ := fmt.Fprintf(w, "event: reconnect\ndata: {\"reason\":%q}\n\n", membershipChangedReasonUserMerged)
 			flusher.Flush()
 			stream.RecordBytes(n)
 			closeReason = eventstreams.CloseAccessChanged
@@ -4433,6 +4450,30 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 			ws.logger().Error("Proxy auth: failed to look up user", "error", err)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			// Check whether this email belongs to a linked identity that moved
+			// to a surviving profile during a merge, or to a merged tombstone
+			// (never re-provision a duplicate profile for a merged source email).
+			if resolved, rErr := multiidentity.ResolveUserByEmail(ctx, ws.store, proxyUser.Email); rErr == nil && resolved != nil {
+				user = resolved
+				err = nil
+			} else if rErr != nil && !errors.Is(rErr, store.ErrNotFound) {
+				ws.logger().Error("Proxy auth: failed to resolve linked identity email", "error", rErr)
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+				return
+			} else {
+				if mergeRec, mErr := ws.store.GetUserMergeBySourceEmail(ctx, proxyUser.Email); mErr == nil && mergeRec != nil {
+					ws.logger().Warn("Proxy auth: refusing login for merged source email",
+						"source_user_id", mergeRec.SourceUserID, "target_user_id", mergeRec.TargetUserID)
+					http.Error(w, "access denied: account has been merged", http.StatusForbidden)
+					return
+				} else if mErr != nil && !errors.Is(mErr, store.ErrNotFound) {
+					ws.logger().Error("Proxy auth: failed to check user merge tombstones", "error", mErr)
+					http.Error(w, "internal server error", http.StatusInternalServerError)
+					return
+				}
+			}
 		}
 		if err != nil {
 			applyDefaultGrants = true

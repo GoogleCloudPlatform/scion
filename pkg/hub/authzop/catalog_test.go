@@ -365,6 +365,7 @@ func TestRegisteredPermissionsConsumed(t *testing.T) {
 		// (Tokenomics P6.2, ptone/scion#9254).
 		"project.trajectory.force_delete": "Checked inline within agent.lifecycle.delete when force=true overrides trajectory capture custody hold, not a route base permission (ptone/scion#9254)",
 		"artifact.app.publish":            "Checked inline within artifact.version.finalize when explicit {\"app\":true} opt-in is requested by the owning agent, not a separate route base permission (ptone/scion#12159)",
+		"user.merge":                      "Admin duplicate-user merge routes are experiment-gated (hub.multi_identity) and pending full catalog onboarding in pending.go (ptone/scion#12661)",
 	}
 
 	var unconsumed []string

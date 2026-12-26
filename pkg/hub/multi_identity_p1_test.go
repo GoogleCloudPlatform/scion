@@ -719,6 +719,16 @@ func TestMultiIdentityP1_SECM1_ProxyHeaderLoginRefusesMergedUser(t *testing.T) {
 	}
 	require.NoError(t, st.CreateUser(ctx, merged))
 	require.NoError(t, st.MarkUserMerged(ctx, merged.ID))
+	require.NoError(t, st.CreateUserMerge(ctx, &store.UserMerge{
+		SourceUserID:        merged.ID,
+		TargetUserID:        uuid.NewString(),
+		InitiatedByUserID:   merged.ID,
+		Mode:                store.UserMergeModeAdmin,
+		SourceEmailSnapshot: "proxy-merged@example.com",
+		TargetEmailSnapshot: "proxy-target@example.com",
+		PreviewHash:         "preview-hash",
+		ManifestJSON:        `{}`,
+	}))
 
 	ws := newTestWebServer(t, WebServerConfig{
 		AuthMode: "proxy",

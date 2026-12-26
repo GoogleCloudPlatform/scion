@@ -57,7 +57,7 @@ func (h *SCIMHandlers) scimProvisionRole() string {
 }
 
 func isSCIMVisibleUser(u *store.User) bool {
-	return u != nil && u.IsHumanKind() && u.ID != principal.DevUserID
+	return u != nil && u.IsHumanKind() && u.ID != principal.DevUserID && u.Status != store.UserStatusMerged
 }
 
 func (h *SCIMHandlers) isTransportIdentity(email string) bool {

@@ -27,9 +27,12 @@ const UserIdentityFamily = "user_identity"
 
 // User identity lifecycle actions.
 const (
-	UserIdentityActionLinked         = "linked"
-	UserIdentityActionUnlinked       = "unlinked"
-	UserIdentityActionPrimaryChanged = "primary_changed"
+	UserIdentityActionLinked                         = "linked"
+	UserIdentityActionUnlinked                       = "unlinked"
+	UserIdentityActionPrimaryChanged                 = "primary_changed"
+	UserIdentityActionMergePreviewed                 = "merge_previewed"
+	UserIdentityActionMergeCommitted                 = "merge_committed"
+	UserIdentityActionSelfServiceMergeSettingChanged = "self_service_merge_setting_changed"
 )
 
 // UserIdentityResourceKind is the resource kind for user-identity audit events.
@@ -189,4 +192,105 @@ func BuildUserIdentityUnlinkedEvent(ctx context.Context, input UserIdentityEvent
 // BuildUserIdentityPrimaryChangedEvent builds and validates a user_identity.primary_changed audit envelope.
 func BuildUserIdentityPrimaryChangedEvent(ctx context.Context, input UserIdentityEventInput, payload UserIdentityPrimaryChangedPayload) (EnvelopeV1, error) {
 	return buildUserIdentityEvent(ctx, UserIdentityActionPrimaryChanged, input, payload)
+}
+
+// UserMergePreviewedPayload is the typed v1 payload for user_identity.merge_previewed.
+type UserMergePreviewedPayload struct {
+	SourceUserID    string
+	TargetUserID    string
+	Mode            string
+	PreviewHash     string
+	ConflictCount   int
+	LoginIdentityID string
+	LoginEmail      string
+}
+
+func (p UserMergePreviewedPayload) auditPayloadLeaves() map[string]any {
+	leaves := map[string]any{
+		"source_user_id": p.SourceUserID,
+		"target_user_id": p.TargetUserID,
+		"mode":           p.Mode,
+		"preview_hash":   p.PreviewHash,
+		"conflict_count": p.ConflictCount,
+	}
+	if p.LoginIdentityID != "" {
+		leaves["login_identity_id"] = p.LoginIdentityID
+	}
+	if p.LoginEmail != "" {
+		leaves["login_email"] = p.LoginEmail
+	}
+	return leaves
+}
+
+// UserMergeCommittedPayload is the typed v1 payload for user_identity.merge_committed.
+type UserMergeCommittedPayload struct {
+	MergeID         string
+	SourceUserID    string
+	TargetUserID    string
+	Mode            string
+	PreviewHash     string
+	ConflictCount   int
+	AdminPromoted   bool
+	LoginIdentityID string
+	LoginEmail      string
+}
+
+func (p UserMergeCommittedPayload) auditPayloadLeaves() map[string]any {
+	leaves := map[string]any{
+		"merge_id":       p.MergeID,
+		"source_user_id": p.SourceUserID,
+		"target_user_id": p.TargetUserID,
+		"mode":           p.Mode,
+		"preview_hash":   p.PreviewHash,
+		"conflict_count": p.ConflictCount,
+		"admin_promoted": p.AdminPromoted,
+	}
+	if p.LoginIdentityID != "" {
+		leaves["login_identity_id"] = p.LoginIdentityID
+	}
+	if p.LoginEmail != "" {
+		leaves["login_email"] = p.LoginEmail
+	}
+	return leaves
+}
+
+// SelfServiceMergeSettingChangedPayload is the typed v1 payload for
+// user_identity.self_service_merge_setting_changed.
+type SelfServiceMergeSettingChangedPayload struct {
+	Operation       string // "update" or "reset"
+	PreviousAllowed bool
+	NewAllowed      bool
+	LoginIdentityID string
+	LoginEmail      string
+}
+
+func (p SelfServiceMergeSettingChangedPayload) auditPayloadLeaves() map[string]any {
+	leaves := map[string]any{
+		"operation":        p.Operation,
+		"previous_allowed": p.PreviousAllowed,
+		"new_allowed":      p.NewAllowed,
+	}
+	if p.LoginIdentityID != "" {
+		leaves["login_identity_id"] = p.LoginIdentityID
+	}
+	if p.LoginEmail != "" {
+		leaves["login_email"] = p.LoginEmail
+	}
+	return leaves
+}
+
+// BuildUserMergePreviewedEvent builds and validates a user_identity.merge_previewed audit envelope.
+func BuildUserMergePreviewedEvent(ctx context.Context, input UserIdentityEventInput, payload UserMergePreviewedPayload) (EnvelopeV1, error) {
+	return buildUserIdentityEvent(ctx, UserIdentityActionMergePreviewed, input, payload)
+}
+
+// BuildUserMergeCommittedEvent builds and validates a user_identity.merge_committed audit envelope.
+func BuildUserMergeCommittedEvent(ctx context.Context, input UserIdentityEventInput, payload UserMergeCommittedPayload) (EnvelopeV1, error) {
+	return buildUserIdentityEvent(ctx, UserIdentityActionMergeCommitted, input, payload)
+}
+
+// BuildSelfServiceMergeSettingChangedEvent builds and validates a
+// user_identity.self_service_merge_setting_changed audit envelope.
+func BuildSelfServiceMergeSettingChangedEvent(ctx context.Context, input UserIdentityEventInput, payload SelfServiceMergeSettingChangedPayload) (EnvelopeV1, error) {
+	return buildUserIdentityEvent(ctx, UserIdentityActionSelfServiceMergeSettingChanged, input, payload)
 }

@@ -3179,6 +3179,13 @@
           "x-env-var": "SCION_SERVER_AUTH_DEFAULTUSERROLE",
           "x-since": "1"
         },
+        "allow_self_service_merge": {
+          "type": "boolean",
+          "description": "Allow users to initiate and complete self-service duplicate-account merges when hub.multi_identity is enabled. Defaults to true.",
+          "default": true,
+          "x-env-var": "SCION_SERVER_AUTH_ALLOWSELFSERVICEMERGE",
+          "x-since": "1"
+        },
         "agent_run_scope": {
           "type": "string",
           "description": "How the hub treats the run an agent token was issued for: 'off' (default) or 'observe' (log and count only).",
