@@ -50,7 +50,7 @@ export class ScionLinkedIdentitiesCard extends LitElement {
   @state() private _identities: LinkedIdentityView[] = [];
   @state() private _loading = true;
   @state() private _loadError: string | null = null;
-  @state() private _allowSelfServiceMerge = true;
+  @state() private _allowSelfServiceMerge = false;
 
   @state() private _actionBusy = false;
   @state() private _feedback: {
@@ -416,10 +416,9 @@ export class ScionLinkedIdentitiesCard extends LitElement {
       }
       const data = (await res.json()) as ListIdentitiesResponse;
       this._identities = Array.isArray(data.identities) ? data.identities : [];
-      if (typeof data.allowSelfServiceMerge === 'boolean') {
-        this._allowSelfServiceMerge = data.allowSelfServiceMerge;
-      }
+      this._allowSelfServiceMerge = data.allowSelfServiceMerge === true;
     } catch {
+      this._allowSelfServiceMerge = false;
       this._loadError = 'Failed to load linked identities';
     } finally {
       this._loading = false;

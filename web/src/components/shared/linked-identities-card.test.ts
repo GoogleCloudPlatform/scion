@@ -439,4 +439,22 @@ describe('Profile Settings Linked Identities card', () => {
     expect(card.shadowRoot?.querySelector('[data-testid="self-service-merge-dialog"]')).toBeNull();
     expect(card.shadowRoot?.textContent).toContain('Merged alice.alt@gmail.com');
   });
+
+  it('keeps Merge Another Account hidden when loading identities fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(jsonResponse({ error: { message: 'boom' } }, 500)))
+    );
+
+    const card = document.createElement(
+      'scion-linked-identities-card'
+    ) as ScionLinkedIdentitiesCard;
+    document.body.appendChild(card);
+    await settle(card);
+
+    expect(card.shadowRoot?.querySelector('[data-testid="merge-another-account-btn"]')).toBeNull();
+    expect(
+      card.shadowRoot?.querySelector('[data-testid="linked-identities-load-error"]')
+    ).not.toBeNull();
+  });
 });

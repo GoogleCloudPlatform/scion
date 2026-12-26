@@ -459,4 +459,49 @@ describe('Admin Users multi-identity UI', () => {
       1
     );
   });
+
+  it('hides Linked Identities action and Merge History tab when viewer lacks user.update', async () => {
+    setFeatureFlag(MULTI_IDENTITY_FLAG, true);
+    const users = [
+      makeUser({ id: 'u-self', email: 'admin@example.com', role: 'admin' }),
+      makeUser({ id: 'u-other', email: 'other@example.com', role: 'member' }),
+    ];
+    const requestedPaths: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request) => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+        requestedPaths.push(path);
+        if (path.includes('/auth/me')) {
+          return Promise.resolve(jsonResponse({ id: 'u-self', role: 'admin' }));
+        }
+        if (path.includes('/api/v1/auth/admin-status')) {
+          return Promise.resolve(
+            jsonResponse({
+              isAdmin: true,
+              isSuperAdmin: false,
+              permissions: ['user.read', 'user.merge'],
+            } satisfies AdminStatus)
+          );
+        }
+        if (path.includes('/api/v1/users')) {
+          return Promise.resolve(jsonResponse({ users, totalCount: users.length }));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const page = document.createElement('scion-page-admin-users') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(page);
+    await settle(page);
+
+    expect(page.shadowRoot?.querySelector('[data-testid="view-identities-menu-item"]')).toBeNull();
+    expect(page.shadowRoot?.querySelector('[data-testid="merge-history-tab"]')).toBeNull();
+    expect(requestedPaths.some((p) => p.includes('/identities') || p.includes('/merges'))).toBe(
+      false
+    );
+  });
 });

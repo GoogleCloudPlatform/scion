@@ -1156,12 +1156,13 @@ export class ScionPageAdminUsers extends LitElement {
     if (!this.canInviteUsers && this.activeTab === 'invites') {
       this.activeTab = 'users';
     }
-    if (!this.canReadUsers && this.activeTab === 'merges') {
+    if (!this.canUpdateUsers && this.activeTab === 'merges') {
       this.activeTab = 'users';
     }
   }
 
   private async loadMerges(): Promise<void> {
+    if (!this.canUpdateUsers) return;
     this.mergesLoading = true;
     this.mergesError = null;
     try {
@@ -2027,7 +2028,7 @@ export class ScionPageAdminUsers extends LitElement {
     const activeTab: AdminTab =
       this.activeTab === 'invites' && this.canInviteUsers
         ? 'invites'
-        : this.activeTab === 'merges' && showMultiIdentity && this.canReadUsers
+        : this.activeTab === 'merges' && showMultiIdentity && this.canUpdateUsers
           ? 'merges'
           : 'users';
 
@@ -2066,7 +2067,7 @@ export class ScionPageAdminUsers extends LitElement {
               </button>
             `
           : nothing}
-        ${showMultiIdentity && this.canReadUsers
+        ${showMultiIdentity && this.canUpdateUsers
           ? html`
               <button
                 role="tab"
@@ -2552,7 +2553,7 @@ export class ScionPageAdminUsers extends LitElement {
 
   private renderUserActions(user: AdminUser, self = false) {
     const canViewRoles = this.canReadRoleBindings;
-    const canViewIdentities = multiIdentityEnabled() && this.canReadUsers;
+    const canViewIdentities = multiIdentityEnabled() && this.canUpdateUsers;
     const canMergeThisUser =
       multiIdentityEnabled() &&
       this.canMergeUsers &&
