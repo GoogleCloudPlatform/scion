@@ -335,6 +335,9 @@ type Config struct {
 	// DraftSink optionally receives grounded Draft verdicts when
 	// EnforcePreSendGround is true (G3b implements this seam).
 	DraftSink voiceproto.DraftSink
+	// SpokenConfirm enables spoken readback and confirmation for speech sends
+	// (ptone/scion#12763). The Hub wiring always sets it.
+	SpokenConfirm *voiceproto.SpokenConfirmConfig
 	// ContinuityStore, when non-nil, enables DB-backed voice continuity
 	// (pre-dispatch send-intent persistence, CAS dispatch fencing, and
 	// reconnect reconciliation).

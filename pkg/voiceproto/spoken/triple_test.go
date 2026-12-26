@@ -48,15 +48,15 @@ func TestEffectiveMode(t *testing.T) {
 }
 
 func TestRecheck(t *testing.T) {
-	bound := Triple{ModeOff, 3, 5}
+	bound := Triple{Mode: ModeOff, PrefRev: 3, PolicyRev: 5}
 	ctx := context.Background()
 	if err := Recheck(ctx, &fakeAuthority{t: bound}, "u", bound); err != nil {
 		t.Fatalf("same triple: %v", err)
 	}
 	for name, cur := range map[string]Triple{
-		"pref rev bumped (changed and changed back)": {ModeOff, 4, 5},
-		"policy rev bumped":                          {ModeOff, 3, 6},
-		"mode flipped":                               {ModeOn, 3, 5},
+		"pref rev bumped (changed and changed back)": {Mode: ModeOff, PrefRev: 4, PolicyRev: 5},
+		"policy rev bumped":                          {Mode: ModeOff, PrefRev: 3, PolicyRev: 6},
+		"mode flipped":                               {Mode: ModeOn, PrefRev: 3, PolicyRev: 5},
 	} {
 		if err := Recheck(ctx, &fakeAuthority{t: cur}, "u", bound); !errors.Is(err, ErrTripleChanged) {
 			t.Errorf("%s: err=%v", name, err)

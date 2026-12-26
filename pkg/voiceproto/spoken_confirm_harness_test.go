@@ -115,6 +115,23 @@ type spokenHarness struct {
 
 func newSpokenHarness(t *testing.T, verified bool, mode spoken.Mode) *spokenHarness {
 	t.Helper()
+	return newSpokenHarnessWith(t, verified, mode, nil)
+}
+
+// unknownDispatcher wraps a dispatcher and answers every dispatch with an
+// unconfirmed delivery, counting attempts.
+type unknownDispatcher struct {
+	Dispatcher
+	attempts int
+}
+
+func (u *unknownDispatcher) Dispatch(_ context.Context, req DispatchRequest) (DispatchReceipt, error) {
+	u.attempts++
+	return DispatchReceipt{RequestID: req.RequestID, Outcome: ToolOutcomeUnknown, Reason: "delivery unconfirmed"}, nil
+}
+
+func newSpokenHarnessWith(t *testing.T, verified bool, mode spoken.Mode, wrap func(Dispatcher) Dispatcher) *spokenHarness {
+	t.Helper()
 	dir := []DirectoryAgent{
 		{AgentID: "scout-atlas", Project: "Atlas", DisplayName: "Scout", Role: "scout", Allowed: true},
 		{AgentID: "scout-orbit", Project: "Orbit", DisplayName: "Scout", Role: "scout", Allowed: true},
@@ -123,7 +140,11 @@ func newSpokenHarness(t *testing.T, verified bool, mode spoken.Mode) *spokenHarn
 	prov := &scriptedSpokenProvider{verified: verified}
 	auth := &fakeTripleAuthority{t: spoken.Triple{Mode: mode, PrefRev: 3, PolicyRev: 7}}
 	clk := newDraftTestClock()
-	sess := NewSession(prov, disp, SessionConfig{
+	var d Dispatcher = disp
+	if wrap != nil {
+		d = wrap(disp)
+	}
+	sess := NewSession(prov, d, SessionConfig{
 		SessionID:     "vs_spoken_0001",
 		UserID:        "user-spoken",
 		Clock:         clk.Now,

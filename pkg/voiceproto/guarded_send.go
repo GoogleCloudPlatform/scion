@@ -680,6 +680,9 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			case spokenActDone:
 				return out, perr
 			case spokenActImmediate:
+				// Dispatch only the user's own grounded words, never the
+				// model's rewrite of them.
+				dispatchBody = verdict.DraftBody
 				verdict.Kind = ground.VerdictSend
 				spokenImmediate = true
 				immTriple := trip
@@ -726,8 +729,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			if res.Target == nil ||
 				strings.TrimSpace(res.Target.AgentID) == "" ||
 				strings.TrimSpace(res.Target.Fingerprint) == "" ||
-				res.Target.AgentID != pinnedID ||
-				res.Target.Fingerprint != pinnedFP {
+				(in.Origin != ground.OriginSpeech && (res.Target.AgentID != pinnedID || res.Target.Fingerprint != pinnedFP)) {
 				settleConsumedDraft(DraftOutcomeFailed, nil, "pinned_target_mismatch")
 				s.mu.Lock()
 				toolMsg, emitErr := s.emitGateToolResultLocked(in.RequestID, in.UtteranceID, in.ActionID, ToolOutcomeDenied, nil, "no accessible agent matched request")

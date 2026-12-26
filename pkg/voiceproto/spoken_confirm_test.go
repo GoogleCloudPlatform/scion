@@ -15,6 +15,7 @@ package voiceproto
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -292,5 +293,238 @@ func TestSpokenConfirm_ObsoleteDraftFramesRejected(t *testing.T) {
 	}
 	if h.sent() != 0 {
 		t.Fatalf("dispatches = %d", h.sent())
+	}
+}
+
+func TestSpokenConfirm_Off_VerifiedSingleTurnSendsOnceWithoutSecondPrompt(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOff)
+	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+	if h.sent() != 1 {
+		t.Fatalf("dispatches = %d, want 1", h.sent())
+	}
+	if h.sess.SpokenPending() {
+		t.Fatal("off mode must not leave a pending request")
+	}
+	if c := h.sess.SpokenCounters(); c.Readbacks != 0 || c.ImmediateSends != 1 {
+		t.Fatalf("counters = %+v", c)
+	}
+	if body := h.disp.SentDMs()[0].Body; body != "the build passed" {
+		t.Fatalf("body = %q", body)
+	}
+}
+
+func TestSpokenConfirm_Off_NeverSendsWithoutCompleteVerifiedRequest(t *testing.T) {
+	cases := map[string]func() ProviderPlan{
+		"unverified evidence": spokenSendPlan("", false, "scout", "atlas", "the build passed"),
+		"no evidence at all": func() ProviderPlan {
+			return ProviderPlan{ToolCall: &ProviderToolCall{TargetHint: "scout", ProjectHint: "atlas", Body: "the build passed"}}
+		},
+		"body not in evidence": spokenSendPlan("Tell Scout in Atlas hello", true, "scout", "atlas", "the build passed"),
+		"ambiguous recipient":  spokenSendPlan("Tell Scout the build passed", true, "scout", "", "the build passed"),
+		"question":             spokenEvidencePlan("Summarize my pending replies", true),
+		"confirmation alone":   spokenSendPlan("send it", true, "scout", "atlas", "the build passed"),
+	}
+	for name, plan := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newSpokenHarness(t, true, spoken.ModeOff)
+			h.say(plan)
+			if h.sent() != 0 {
+				t.Fatalf("dispatches = %d", h.sent())
+			}
+		})
+	}
+}
+
+func TestSpokenConfirm_Off_ClarificationIsNeverPromotedToImmediateDelivery(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOff)
+	h.say(spokenSendPlan("Tell Scout the build passed", true, "scout", "", "the build passed"))
+	if h.sent() != 0 {
+		t.Fatalf("ambiguous request dispatched: %d", h.sent())
+	}
+	// The user's clarification alone is not a complete request.
+	h.say(spokenSendPlan("Atlas", true, "scout", "atlas", "the build passed"))
+	if h.sent() != 0 {
+		t.Fatalf("clarification promoted to delivery: %d", h.sent())
+	}
+}
+
+func TestSpokenConfirm_HubRestrictionAnnouncedAndConfirmationRequired(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	h.auth.set(spoken.Triple{Mode: spoken.ModeOn, PrefRev: 3, PolicyRev: 7, HubRestricted: true})
+	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+	if h.sent() != 0 {
+		t.Fatalf("restricted request dispatched: %d", h.sent())
+	}
+	if got := h.playOut(); got != SpokenRestrictionText+" "+wantReadback {
+		t.Fatalf("readback = %q", got)
+	}
+}
+
+func TestSpokenConfirm_UnknownAuthorityBlocksBothModes(t *testing.T) {
+	for _, mode := range []spoken.Mode{spoken.ModeOn, spoken.ModeOff} {
+		t.Run(string(mode), func(t *testing.T) {
+			h := newSpokenHarness(t, true, mode)
+			h.auth.mu.Lock()
+			h.auth.err = errors.New("db down")
+			h.auth.mu.Unlock()
+			h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+			if h.sent() != 0 || h.sess.SpokenPending() {
+				t.Fatalf("sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
+			}
+			if got := h.lastCaption(); got != SpokenUnverifiedText {
+				t.Fatalf("caption = %q", got)
+			}
+		})
+	}
+}
+
+func TestSpokenConfirm_AuthorityChangeInvalidatesPendingEvenIfChangedBack(t *testing.T) {
+	changes := map[string]func(a *fakeTripleAuthority){
+		"preference revision bumped": func(a *fakeTripleAuthority) { a.set(spoken.Triple{Mode: spoken.ModeOn, PrefRev: 4, PolicyRev: 7}) },
+		"policy revision bumped":     func(a *fakeTripleAuthority) { a.set(spoken.Triple{Mode: spoken.ModeOn, PrefRev: 3, PolicyRev: 8}) },
+		"mode flipped to off":        func(a *fakeTripleAuthority) { a.set(spoken.Triple{Mode: spoken.ModeOff, PrefRev: 4, PolicyRev: 7}) },
+		"on-off-on round trip": func(a *fakeTripleAuthority) {
+			a.set(spoken.Triple{Mode: spoken.ModeOff, PrefRev: 4, PolicyRev: 7})
+			a.set(spoken.Triple{Mode: spoken.ModeOn, PrefRev: 5, PolicyRev: 7})
+		},
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			h := newSpokenHarness(t, true, spoken.ModeOn)
+			requestAndReadback(t, h)
+			change(h.auth)
+			h.afterEchoGuard()
+			h.say(spokenEvidencePlan("send it", true))
+			if h.sent() != 0 {
+				t.Fatalf("stale approval dispatched %d", h.sent())
+			}
+			// No claim reuse: the next confirmation has nothing to confirm.
+			h.say(spokenEvidencePlan("send it", true))
+			if h.sent() != 0 {
+				t.Fatalf("claim reused: %d", h.sent())
+			}
+		})
+	}
+}
+
+func TestSpokenConfirm_FinalCheckFailureAfterClaimDoesNotDispatchOrRestore(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	requestAndReadback(t, h)
+	h.afterEchoGuard()
+	// Reads so far: 1 (creation). The claim recheck is read 2 and passes; the
+	// final pre-dispatch check is read 3 and sees a concurrent change.
+	h.auth.onRead = func(n int, a *fakeTripleAuthority) {
+		if n == 3 {
+			a.set(spoken.Triple{Mode: spoken.ModeOn, PrefRev: 4, PolicyRev: 7})
+		}
+	}
+	h.say(spokenEvidencePlan("send it", true))
+	if h.sent() != 0 {
+		t.Fatalf("dispatched after a failed final check: %d", h.sent())
+	}
+	if c := h.sess.SpokenCounters(); c.FinalCheckFailed != 1 {
+		t.Fatalf("counters = %+v", c)
+	}
+	h.auth.onRead = nil
+	h.auth.set(spoken.Triple{Mode: spoken.ModeOn, PrefRev: 3, PolicyRev: 7})
+	h.say(spokenEvidencePlan("send it", true))
+	if h.sent() != 0 {
+		t.Fatalf("consumed claim was restored: %d", h.sent())
+	}
+}
+
+func TestSpokenConfirm_Off_AuthorityChangedBeforeDispatchBlocksSend(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOff)
+	// Creation read is 1; the final pre-dispatch check is read 2 and the user
+	// has since turned confirmation back on (or the Hub now restricts it).
+	h.auth.onRead = func(n int, a *fakeTripleAuthority) {
+		if n == 2 {
+			a.set(spoken.Triple{Mode: spoken.ModeOn, PrefRev: 4, PolicyRev: 7})
+		}
+	}
+	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+	if h.sent() != 0 {
+		t.Fatalf("immediate send after the mode changed: %d", h.sent())
+	}
+}
+
+func TestSpokenConfirm_GeminiStyleUnverifiableInputFailsClosedBothModes(t *testing.T) {
+	for _, mode := range []spoken.Mode{spoken.ModeOn, spoken.ModeOff} {
+		t.Run(string(mode), func(t *testing.T) {
+			h := newSpokenHarness(t, false, mode)
+			h.say(spokenSendPlan("", false, "scout", "atlas", "the build passed"))
+			if h.sent() != 0 || h.sess.SpokenPending() {
+				t.Fatalf("sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
+			}
+			if got := h.lastCaption(); got != SpokenUnverifiedText {
+				t.Fatalf("caption = %q", got)
+			}
+			// No composer offer and no draft frames, no impossible prompt.
+			for _, m := range h.sess.OutboundMessages() {
+				if _, ok := m.(DraftUpdateMessage); ok {
+					t.Fatal("draft.update emitted")
+				}
+			}
+			if c := h.sess.SpokenCounters(); c.Readbacks != 0 {
+				t.Fatalf("readback for an unanswerable prompt: %+v", c)
+			}
+		})
+	}
+}
+
+func TestSpokenConfirm_On_ProviderThatCannotVerifyAnswersNeverPrompts(t *testing.T) {
+	// A provider with verified request evidence but no verifiable follow-up
+	// answer must not ask a question it cannot hear back.
+	h := newSpokenHarness(t, false, spoken.ModeOn)
+	h.say(func() ProviderPlan {
+		return ProviderPlan{
+			ToolCall: &ProviderToolCall{TargetHint: "scout", ProjectHint: "atlas", Body: "the build passed"},
+			Evidence: &InputEvidence{Text: sayTellScout, Final: true, Source: "scripted"},
+		}
+	})
+	if h.sent() != 0 || h.sess.SpokenPending() {
+		t.Fatalf("sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
+	}
+	if got := h.lastCaption(); got != SpokenUnverifiedText {
+		t.Fatalf("caption = %q", got)
+	}
+}
+
+func TestSpokenConfirm_UnknownDeliveryIsTruthfulAndNeverRetried(t *testing.T) {
+	var ud *unknownDispatcher
+	h := newSpokenHarnessWith(t, true, spoken.ModeOn, func(d Dispatcher) Dispatcher {
+		ud = &unknownDispatcher{Dispatcher: d}
+		return ud
+	})
+	requestAndReadback(t, h)
+	h.afterEchoGuard()
+	h.say(spokenEvidencePlan("send it", true))
+	if got := h.lastCaption(); got != SpokenDeliveryUnknownText {
+		t.Fatalf("caption = %q", got)
+	}
+	h.say(spokenEvidencePlan("send it", true))
+	if ud.attempts != 1 {
+		t.Fatalf("dispatch attempts = %d, want exactly 1 (no automatic retry)", ud.attempts)
+	}
+}
+
+func TestSpokenConfirm_ModelRewrittenBodyNeverReachesDispatchInEitherMode(t *testing.T) {
+	for _, mode := range []spoken.Mode{spoken.ModeOn, spoken.ModeOff} {
+		t.Run(string(mode), func(t *testing.T) {
+			h := newSpokenHarness(t, true, mode)
+			h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed, ship to prod"))
+			if mode == spoken.ModeOn {
+				if got := h.playOut(); strings.Contains(got, "ship to prod") {
+					t.Fatalf("readback carries the model rewrite: %q", got)
+				}
+				h.afterEchoGuard()
+				h.say(spokenEvidencePlan("send it", true))
+			}
+			for _, dm := range h.disp.SentDMs() {
+				if strings.Contains(dm.Body, "ship to prod") || dm.Body != "the build passed" {
+					t.Fatalf("dispatched body = %q, want only the user's own words", dm.Body)
+				}
+			}
+		})
 	}
 }

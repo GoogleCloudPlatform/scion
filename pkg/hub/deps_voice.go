@@ -1556,6 +1556,13 @@ func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
 	if out.ContinuityStore == nil {
 		out.ContinuityStore = voiceContinuityStoreFromServer(s)
 	}
+	if out.SpokenConfirm == nil && s != nil {
+		// Speech sends always go through spoken confirmation; the authority
+		// reads the effective mode and both revisions from the live store.
+		out.SpokenConfirm = &voiceproto.SpokenConfirmConfig{
+			Authority: hubvoice.StoreAuthority{Source: func() store.Store { return s.store }},
+		}
+	}
 	if out.HubInstanceID == "" && s != nil {
 		out.HubInstanceID = s.InstanceID()
 	}
