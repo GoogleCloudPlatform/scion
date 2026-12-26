@@ -811,6 +811,68 @@ func isSendTimeoutError(err error) bool {
 	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
+// messagePolicyRejectionJSON is the structured JSON result written to stdout
+// when a single-recipient `scion message --json` send is rejected by an
+// enforced project message policy (HTTP 422 message_policy_rejected).
+type messagePolicyRejectionJSON struct {
+	Status      string `json:"status"`
+	Delivered   bool   `json:"delivered"`
+	Code        string `json:"code"`
+	Policy      string `json:"policy,omitempty"`
+	Reason      string `json:"reason"`
+	Remediation string `json:"remediation,omitempty"`
+}
+
+// formatMessagePolicyRejectionLine formats the single-line stdout notice for
+// a policy-rejected send so that piped callers (e.g. `| tail -1`) still see
+// that the message was not sent.
+func formatMessagePolicyRejectionLine(policy, reason string) string {
+	policy = strings.TrimSpace(safeTableCell(policy))
+	reason = strings.TrimSpace(safeTableCell(reason))
+	switch {
+	case policy != "" && reason != "":
+		return fmt.Sprintf("NOT SENT (policy %s): %s", policy, reason)
+	case policy != "":
+		return fmt.Sprintf("NOT SENT (policy %s): rejected by message policy", policy)
+	case reason != "":
+		return fmt.Sprintf("NOT SENT (message policy): %s", reason)
+	default:
+		return "NOT SENT: rejected by message policy"
+	}
+}
+
+// emitMessagePolicyRejection writes a policy-rejection notice to out when err
+// represents an HTTP 422 message_policy_rejected response from the Hub.
+// In text mode it prints a single NOT SENT line; in JSON mode it writes a
+// structured messagePolicyRejectionJSON object. Existing stderr error text and
+// non-zero exit status are left unchanged by the caller.
+func emitMessagePolicyRejection(out io.Writer, err error) {
+	var apiErr *apiclient.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != apiclient.ErrCodeMessagePolicyRejected {
+		return
+	}
+	policy, _ := apiErr.Details["policy"].(string)
+	remediation, _ := apiErr.Details["remediation"].(string)
+	reason := strings.TrimSpace(apiErr.Message)
+
+	if isJSONOutput() {
+		if reason == "" {
+			reason = "rejected by message policy"
+		}
+		_ = writeJSONTo(out, messagePolicyRejectionJSON{
+			Status:      "rejected",
+			Delivered:   false,
+			Code:        apiErr.Code,
+			Policy:      policy,
+			Reason:      reason,
+			Remediation: remediation,
+		})
+		return
+	}
+
+	_, _ = fmt.Fprintln(out, formatMessagePolicyRejectionLine(policy, reason))
+}
+
 // outboundMessageSendError formats a failed outbound-message send. When the
 // request timed out on the client, delivery status is unknown because the hub
 // may still finish persisting or delivering the message (ptone/scion#9757).
@@ -969,6 +1031,7 @@ func sendMessageViaHub(hubCtx *HubContext, agentName string, message string, int
 		ClientTimezone: cliClientTimezone(),
 	})
 	if err != nil {
+		emitMessagePolicyRejection(os.Stdout, err)
 		return agentMessageSendErrorWithLookup(context.Background(), agentSvc, agentName, err)
 	}
 
@@ -1031,6 +1094,7 @@ func sendCrossProjectMessage(hubCtx *HubContext, targetProject, agentSlug, messa
 		Interrupt: interrupt, Wake: wake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
 	})
 	if err != nil {
+		emitMessagePolicyRejection(os.Stdout, err)
 		if isSendTimeoutError(err) {
 			return wrapHubError(fmt.Errorf("timed out waiting for Hub confirmation sending cross-project message to agent '%s'; delivery status is unknown (the Hub may still be waking the agent or delivering the message). Check the conversation before resending: %w", agentSlug, err))
 		}
@@ -1114,6 +1178,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 				AttachmentIDs: attachmentIDs,
 			})
 			if err != nil {
+				emitMessagePolicyRejection(os.Stdout, err)
 				return agentMessageSendErrorWithLookup(context.Background(), agentSvc, ref.Value, err)
 			}
 			return finishMessageSend(hubCtx, messageResponseID(resp), resp, false, func() {
@@ -1179,6 +1244,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 		outMsg.AttachmentIDs = ids
 		result, err := agentSvc.SendOutboundMessage(sendCtx, senderAgent, outMsg)
 		if err != nil {
+			emitMessagePolicyRejection(os.Stdout, err)
 			return formatCommandRequestSendError(ref.Raw, err)
 		}
 		// The hub stored the prompt: mark the agent waiting for input before
@@ -1253,6 +1319,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 		Interrupt: interrupt, Wake: wake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
 	})
 	if err != nil {
+		emitMessagePolicyRejection(os.Stdout, err)
 		return agentMessageSendErrorWithLookup(context.Background(), agentSvc, ref.Value, err)
 	}
 	return finishMessageSend(hubCtx, messageResponseID(humanResp), humanResp, false, func() {
@@ -1330,6 +1397,7 @@ func sendOutboundMessageViaHub(hubCtx *HubContext, userRecipient string, message
 	outMsg.AttachmentIDs = attachmentIDs
 	result, err := agentSvc.SendOutboundMessage(sendCtx, senderAgent, outMsg)
 	if err != nil {
+		emitMessagePolicyRejection(os.Stdout, err)
 		return formatCommandRequestSendError(userRecipient, err)
 	}
 	// The hub stored the prompt: mark the agent waiting for input before

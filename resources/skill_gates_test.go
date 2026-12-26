@@ -638,6 +638,29 @@ func TestPlatformSkillsFS_ScionMessagingMessagePolicies(t *testing.T) {
 	}
 }
 
+// TestPlatformSkillsFS_ScionMessagingNotSentGuidance pins that the embedded
+// scion-messaging skill unconditionally warns agents not to pipe or chain
+// scion message and to check for NOT SENT on stdout.
+func TestPlatformSkillsFS_ScionMessagingNotSentGuidance(t *testing.T) {
+	data, err := fs.ReadFile(PlatformSkillsFS(), "scion-messaging/SKILL.md")
+	if err != nil {
+		t.Fatalf("reading embedded scion-messaging/SKILL.md: %v", err)
+	}
+	msg := parseSkillMarkdown("scion-messaging/SKILL.md", string(data))
+	found := false
+	for _, l := range msg.lines {
+		if strings.Contains(l.text, "NOT SENT") {
+			found = true
+			if l.gate != "" {
+				t.Errorf("scion-messaging/SKILL.md:%d mentions NOT SENT inside gate %q, want unconditional", l.n, l.gate)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("embedded scion-messaging/SKILL.md does not tell agents to check for NOT SENT")
+	}
+}
+
 // TestPlatformSkillsFS_ScionMessagingEvents pins Stage 1 §8.3, §8.4, and §16.11
 // coverage in embedded scion-messaging/SKILL.md: webhook.received, trigger.fired
 // (with event.event_type fallback), schedule.fired (with event.schedule
