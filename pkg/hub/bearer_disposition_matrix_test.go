@@ -760,6 +760,18 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 experiment_disabled while the hub.voice_mode experiment is off, as in this fixture; TestDelegate_EndToEndAndSecurityInvariants enables it and drives authz",
 		Pin:    "TestDelegate_EndToEndAndSecurityInvariants",
 	},
+	{OperationID: "presence.update", Method: "POST", Pattern: "/api/v1/presence"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.user_presence experiment is off, as in this fixture; TestUserPresence_EndToEndAndSecurityInvariants enables it and drives authz",
+		Pin:    "TestUserPresence_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "presence.offline", Method: "POST", Pattern: "/api/v1/presence/offline"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.user_presence experiment is off, as in this fixture; TestUserPresence_EndToEndAndSecurityInvariants enables it and drives authz",
+		Pin:    "TestUserPresence_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "project.presence.read", Method: "GET", Pattern: "/api/v1/projects/{id}/presence"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.user_presence experiment is off, as in this fixture; TestUserPresence_EndToEndAndSecurityInvariants enables it and drives authz",
+		Pin:    "TestUserPresence_EndToEndAndSecurityInvariants",
+	},
 	{OperationID: "delegate.message.send", Method: "POST", Pattern: "/api/v1/delegate/messages"}: {
 		Reason: "the route answers 404 experiment_disabled while the hub.voice_mode experiment is off, as in this fixture; TestDelegate_EndToEndAndSecurityInvariants enables it and drives authz",
 		Pin:    "TestDelegate_EndToEndAndSecurityInvariants",
@@ -1902,6 +1914,7 @@ var agentProjectReadFixturePending = map[liveInventoryKey]string{
 	{"project.triggersources.github.read", http.MethodGet, "/api/v1/projects/{id}/trigger-sources/github"}:     "answers 404 while hub.github_triggers experiment is off in the bearer-matrix fixture; with it on, TestProjectGitHubTriggerSettings_AgentJWT is the positive control (in-scope agent 200, redacted) and pins the end-to-end 403, while TestProjectGitHubTriggerSettings_AgentGetPreLookupGuards pins the handler-level ScopeProjectRead check",
 	{"chat.reaction.list.group", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}:  "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
 	{"chat.reaction.list.direct", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}: "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
+	{"project.presence.read", http.MethodGet, "/api/v1/projects/{id}/presence"}:                                "answers 404 while hub.user_presence experiment is off in the bearer-matrix fixture; TestUserPresence_EndToEndAndSecurityInvariants enables it and drives agent same-project and cross-project GET",
 }
 
 // agentProjectReadPositiveAdmitted reports whether rec represents a valid

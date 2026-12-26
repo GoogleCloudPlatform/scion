@@ -681,6 +681,14 @@ const NeverSuspend = "lifecycle.never_suspend"
 // items without affecting agent startup reporting or persistence.
 const AgentVersionSkewVisibility = "hub.agent_version_skew_visibility"
 
+// UserPresence gates Scion-wide user presence endpoints
+// (/api/v1/presence, /api/v1/presence/offline,
+// /api/v1/projects/{projectId}/presence), Profile Settings presence visibility
+// controls, and app-wide presence tracking (ptone/scion#12774). Default off:
+// while off, presence endpoints return 404 (experiment_disabled) and the
+// Profile Settings presence card is hidden.
+const UserPresence = "hub.user_presence"
+
 // VoiceMode gates the shared Hub WebSocket voice endpoint (/api/v1/voice/ws),
 // personal live-agent delegate principal and delegate DM routing, hands-free
 // automatic turn detection (auto_turns session capability), verified reply
@@ -2209,6 +2217,17 @@ var compiled = []Experiment{
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#12661",
 		Owner:       "hub-auth",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        UserPresence,
+		Title:       "Scion-wide user presence",
+		Description: "Enables Scion-wide coarse Active/Away user presence leases, project-scoped presence snapshots and SSE updates, and the Profile Settings presence visibility preference (ptone/scion#12774). While off, presence endpoints fail closed with 404 and the Profile presence card is hidden.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12774",
+		Owner:       "presence",
 		ReviewBy:    "2027-06-30",
 	},
 }

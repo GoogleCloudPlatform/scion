@@ -18,6 +18,11 @@ package schema
 
 import "time"
 
+// PresencePreference stores a user's Scion-wide presence visibility preference.
+type PresencePreference struct {
+	Visibility string `json:"visibility,omitempty"`
+}
+
 // UserPreferences holds user-configurable preferences, stored as JSON.
 type UserPreferences struct {
 	DefaultTemplate string `json:"defaultTemplate,omitempty"`
@@ -34,6 +39,8 @@ type UserPreferences struct {
 	VoiceTurnDetection string `json:"voiceTurnDetection,omitempty"`
 	// VoicePresets: see store.UserPreferences.
 	VoicePresets map[string]string `json:"voicePresets,omitempty"`
+	// Presence: see store.UserPreferences.
+	Presence *PresencePreference `json:"presence,omitempty"`
 }
 
 // DelegatedFromCondition specifies a delegation source for policy matching.

@@ -6618,6 +6618,55 @@ var (
 			},
 		},
 	}
+	// UserPresenceLeasesColumns holds the columns for the "user_presence_leases" table.
+	UserPresenceLeasesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "user_id", Type: field.TypeUUID},
+		{Name: "client_id", Type: field.TypeString, Size: 64},
+		{Name: "state", Type: field.TypeEnum, Enums: []string{"active", "away"}},
+		{Name: "session_generation", Type: field.TypeInt64, Default: 0},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "expires_at", Type: field.TypeTime},
+	}
+	// UserPresenceLeasesTable holds the schema information for the "user_presence_leases" table.
+	UserPresenceLeasesTable = &schema.Table{
+		Name:       "user_presence_leases",
+		Columns:    UserPresenceLeasesColumns,
+		PrimaryKey: []*schema.Column{UserPresenceLeasesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "userpresencelease_user_id_client_id",
+				Unique:  true,
+				Columns: []*schema.Column{UserPresenceLeasesColumns[1], UserPresenceLeasesColumns[2]},
+			},
+			{
+				Name:    "idx_user_presence_leases_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{UserPresenceLeasesColumns[6]},
+			},
+			{
+				Name:    "userpresencelease_user_id_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{UserPresenceLeasesColumns[1], UserPresenceLeasesColumns[5]},
+			},
+		},
+	}
+	// UserPresenceStatesColumns holds the columns for the "user_presence_states" table.
+	UserPresenceStatesColumns = []*schema.Column{
+		{Name: "user_id", Type: field.TypeUUID},
+		{Name: "state", Type: field.TypeEnum, Enums: []string{"active", "away", "offline"}, Default: "offline"},
+		{Name: "state_changed_at", Type: field.TypeTime},
+		{Name: "debounced_online", Type: field.TypeBool, Default: false},
+		{Name: "pending_offline_at", Type: field.TypeTime, Nullable: true},
+		{Name: "edge_seq", Type: field.TypeInt64, Default: 0},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// UserPresenceStatesTable holds the schema information for the "user_presence_states" table.
+	UserPresenceStatesTable = &schema.Table{
+		Name:       "user_presence_states",
+		Columns:    UserPresenceStatesColumns,
+		PrimaryKey: []*schema.Column{UserPresenceStatesColumns[0]},
+	}
 	// UserTerminalWorkspacesColumns holds the columns for the "user_terminal_workspaces" table.
 	UserTerminalWorkspacesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -7280,6 +7329,8 @@ var (
 		UserDeletionAgentsTable,
 		UserExecContainersTable,
 		UserMergesTable,
+		UserPresenceLeasesTable,
+		UserPresenceStatesTable,
 		UserTerminalWorkspacesTable,
 		VoiceContinuationsTable,
 		VoiceDevicePermissionsTable,
@@ -7741,6 +7792,12 @@ func init() {
 	}
 	UserMergesTable.Annotation = &entsql.Annotation{
 		Table: "user_merges",
+	}
+	UserPresenceLeasesTable.Annotation = &entsql.Annotation{
+		Table: "user_presence_leases",
+	}
+	UserPresenceStatesTable.Annotation = &entsql.Annotation{
+		Table: "user_presence_states",
 	}
 	UserTerminalWorkspacesTable.ForeignKeys[0].RefTable = UsersTable
 	UserTerminalWorkspacesTable.Annotation = &entsql.Annotation{

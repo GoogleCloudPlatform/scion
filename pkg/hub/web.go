@@ -394,6 +394,10 @@ type WebServer struct {
 	// viewAsMemberHub is the hub whose policy, audit, and SSE hooks back
 	// POST /auth/view-as-member (SetViewAsMemberHub), or nil.
 	viewAsMemberHub viewAsMemberHub
+
+	// presenceLogoutHub clears the signing-out user's presence lease across
+	// all auth modes including proxy/IAP (ptone/scion#12774, SEC-3).
+	presenceLogoutHub presenceLogoutHub
 	// multiIdentityHub is the hub backing /auth/link/callback/google
 	// (SetMultiIdentityHub), or nil.
 	multiIdentityHub *Server
@@ -2925,6 +2929,13 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 		}
 		if unlinkedID, ok := membershipChangedUnlinkedIdentity(evt); ok && streamLoginIdentityID != "" && streamLoginIdentityID == unlinkedID {
 			n, _ := fmt.Fprintf(w, "event: reconnect\ndata: {\"reason\":%q}\n\n", membershipChangedReasonIdentityUnlinked)
+			flusher.Flush()
+			stream.RecordBytes(n)
+			closeReason = eventstreams.CloseAccessChanged
+			return true
+		}
+		if membershipChangedReason(evt) == membershipChangedReasonSessionRevoked {
+			n, _ := fmt.Fprintf(w, "event: reconnect\ndata: {\"reason\":%q}\n\n", membershipChangedReasonSessionRevoked)
 			flusher.Flush()
 			stream.RecordBytes(n)
 			closeReason = eventstreams.CloseAccessChanged
@@ -5463,11 +5474,59 @@ func rejectNonEligibleOAuthUser(ws *WebServer, w http.ResponseWriter, r *http.Re
 	http.Redirect(w, r, "/login?error=unauthorized_domain", http.StatusFound)
 }
 
+// presenceLogoutHub is the narrow hub hook used by WebServer.handleLogout to
+// clear presence leases on sign-out across all auth modes (SEC-3).
+type presenceLogoutHub interface {
+	ClearPresenceForLogout(ctx context.Context, userID, clientID string)
+}
+
+// SetPresenceLogoutHub wires the hub presence logout hook onto the web server.
+func (ws *WebServer) SetPresenceLogoutHub(h presenceLogoutHub) {
+	ws.presenceLogoutHub = h
+}
+
+func (ws *WebServer) resolveLogoutUserID(r *http.Request) string {
+	if sessUser := getWebSessionUser(r.Context()); sessUser != nil && sessUser.UserID != "" {
+		return sessUser.UserID
+	}
+	if ident := GetIdentityFromContext(r.Context()); ident != nil && ident.ID() != "" {
+		return ident.ID()
+	}
+	if ws.sessionStore != nil {
+		if session, err := ws.sessionStore.Get(r, webSessionName); err == nil {
+			if uid := sessionString(session, sessKeyUserID); uid != "" {
+				return uid
+			}
+		}
+	}
+	if ws.config.AuthMode == "proxy" && ws.config.ProxyAuthenticator != nil && ws.store != nil {
+		if proxyUser, err := ws.config.ProxyAuthenticator.Authenticate(r); err == nil && proxyUser != nil && proxyUser.Email != "" {
+			if !ws.proxyDrivers.contains(proxyUser.Email) &&
+				!ws.isTransportIdentity(proxyUser.Email) &&
+				!isReservedTestIdentityEmail(proxyUser.Email) {
+				if u, uErr := ws.store.GetUserByEmail(r.Context(), proxyUser.Email); uErr == nil && u != nil {
+					return u.ID
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // handleLogout clears the session and redirects to login (or returns JSON for API).
 // In proxy mode, logout is a no-op (the proxy owns the session) — optionally
 // redirect to IAP's clear_login_cookie endpoint.
 // Route: GET /auth/logout, POST /auth/logout
 func (ws *WebServer) handleLogout(w http.ResponseWriter, r *http.Request) {
+	// Resolve authenticated user identity BEFORE the proxy/IAP early return
+	// so presence leases clear deterministically in every auth mode (SEC-3).
+	if ws.presenceLogoutHub != nil {
+		if logoutUID := ws.resolveLogoutUserID(r); logoutUID != "" {
+			clientID := strings.TrimSpace(r.Header.Get("X-Scion-Presence-Client"))
+			ws.presenceLogoutHub.ClearPresenceForLogout(r.Context(), logoutUID, clientID)
+		}
+	}
+
 	// In proxy mode, the hub does not own the session.
 	if ws.config.AuthMode == "proxy" {
 		// A test identity web session is still cleared here; a view-as-member

@@ -2287,6 +2287,11 @@ func (s *Server) deleteRoleBinding(w http.ResponseWriter, r *http.Request, id st
 	}
 
 	s.publishConduitAuthzChanged(conduitAuthzMatchForRoleBinding(binding))
+	if binding.ScopeType == store.RoleScopeProject &&
+		binding.PrincipalType == store.RoleBindingPrincipalUser &&
+		binding.ScopeID != "" && binding.PrincipalID != "" {
+		_ = s.PresenceService().NotifyMemberRemoved(ctx, binding.ScopeID, binding.PrincipalID)
+	}
 	slog.Info("role binding deleted",
 		"binding_id", id, "actor_id", user.ID())
 

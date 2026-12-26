@@ -77,6 +77,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/multiidentity"
+	hubpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/presence"
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/retention"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
@@ -3115,6 +3116,11 @@ type Server struct {
 	// Single-node only; see design §4.5 HA limitation.
 	presenceManager *PresenceManager
 
+	// Scion-wide user presence area (ptone/scion#12774).
+	presenceOnce     sync.Once
+	presenceService  *hubpresence.Service
+	presenceHandlers *hubpresence.Handlers
+
 	// Quota enforcement service (Permissions Phase 2B). Nil-safe — callers
 	// must nil-check before invoking; nil means quota enforcement is disabled.
 	quotaService *QuotaService
@@ -4769,6 +4775,9 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		s, srv.authzService,
 		logging.Subsystem("hub.membership"),
 	)
+	srv.membershipService.onMemberRemoved = func(ctx context.Context, projectID, userID string) {
+		_ = srv.PresenceService().NotifyMemberRemoved(ctx, projectID, userID)
+	}
 	// Process membership loss checks right after the removal commits
 	// (ptone/scion#3433).
 	srv.membershipService.onMembershipLoss = srv.kickMembershipLossChecks
@@ -9508,6 +9517,7 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		if presenceManager != nil {
 			presenceManager.Stop()
 		}
+		s.stopPresenceService()
 		s.stopDecisionBell()
 		if events != nil {
 			events.Close()
@@ -10054,6 +10064,9 @@ func (s *Server) registerRoutes() {
 		s.mux.HandleFunc("/api/v1/chat/unread-count", s.guarded("/api/v1/chat/unread-count", s.chatRoute(s.handleChatUnreadCount)))
 		s.mux.HandleFunc("/api/v1/chat/user-prefs", s.guarded("/api/v1/chat/user-prefs", s.chatRoute(s.handleChatUserPrefs)))
 		s.mux.HandleFunc("/api/v1/chat/presence", s.guarded("/api/v1/chat/presence", s.chatRoute(s.handleChatPresence)))
+		// Scion-wide user presence endpoints (hub.user_presence; 404 while off).
+		s.mux.HandleFunc("/api/v1/presence", s.guarded("/api/v1/presence", s.requireExperiment(experiments.UserPresence, s.handlePresenceUpsert)))
+		s.mux.HandleFunc("/api/v1/presence/offline", s.guarded("/api/v1/presence/offline", s.requireExperiment(experiments.UserPresence, s.handlePresenceOffline)))
 		s.mux.HandleFunc("/api/v1/chat/search", s.guarded("/api/v1/chat/search", s.chatRoute(s.handleChatSearch)))
 		// Starred messages.
 		s.mux.HandleFunc("/api/v1/chat/stars", s.guarded("/api/v1/chat/stars", s.chatRoute(s.handleChatStars)))

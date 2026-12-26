@@ -302,6 +302,9 @@
 - [chat.userprefs.read](#chatuserprefsread) — Read the caller's chat rail preferences, a project-less record. A token needs inbox:read on a hub boundary
 - [chat.userprefs.update](#chatuserprefsupdate) — Write the caller's chat rail preferences, a project-less record. A federated caller is refused. A token needs inbox:write on a hub boundary
 - [chat.presence.update](#chatpresenceupdate) — Publish the caller's presence. It fans out only on the named projects the caller can read (project:read), each once, at most 1000; the others are left out. A federated caller is refused. A token also needs inbox:write
+- [presence.update](#presenceupdate) — Upsert the caller's coarse Scion-wide user presence lease (active/away) for a browser clientId (behind hub.user_presence). Session-only human writer; federated, agent, broker, delegated, and non-active users are refused
+- [presence.offline](#presenceoffline) — Clear one clientId presence lease for the authenticated interactive session user on last-tab unload (behind hub.user_presence)
+- [project.presence.read](#projectpresenceread) — Read coarse active/away presence states for eligible active members of one project (behind hub.user_presence). Human callers require an interactive session plus project:read; project-scoped agents read their home project's shared_projects members only
 - [chat.search.topic](#chatsearchtopic) — Search the messages of one chat thread. Needs project:read on the thread's project
 - [chat.search.project](#chatsearchproject) — Search the messages of one project's chat. Needs project:read on the project; a token keeps a DM row only when the DM rule lets it read the DM under inbox:read
 - [chat.search.unscoped](#chatsearchunscoped) — Search the messages of every project the caller can read. A project token searches only its boundary project; a token keeps a DM row only when the DM rule lets it read the DM under inbox:read
@@ -11825,6 +11828,106 @@
 
 - `pkg/hub:TestChatPresence_EveryProjectRequiresProjectRead`
 - `pkg/hub:TestChatProfileWrites_FederatedUserRefused`
+
+---
+
+## presence.update
+
+**Domain:** presence
+
+**Description:** Upsert the caller's coarse Scion-wide user presence lease (active/away) for a browser clientId (behind hub.user_presence). Session-only human writer; federated, agent, broker, delegated, and non-active users are refused
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/presence` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestUserPresence_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** The path names no user; the lease always belongs to the authenticated interactive session user (scope: caller's own presence lease) — waives: `base_permission`
+
+---
+
+## presence.offline
+
+**Domain:** presence
+
+**Description:** Clear one clientId presence lease for the authenticated interactive session user on last-tab unload (behind hub.user_presence)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/presence/offline` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestUserPresence_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** The path names no user; the lease deletion always targets the authenticated interactive session user (scope: caller's own presence lease) — waives: `base_permission`
+
+---
+
+## project.presence.read
+
+**Domain:** project
+
+**Description:** Read coarse active/away presence states for eligible active members of one project (behind hub.user_presence). Human callers require an interactive session plus project:read; project-scoped agents read their home project's shared_projects members only
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/presence` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** project-from-path
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestUserPresence_EndToEndAndSecurityInvariants`
 
 ---
 

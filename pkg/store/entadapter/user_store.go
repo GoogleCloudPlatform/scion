@@ -94,6 +94,12 @@ func storePrefsToEnt(p *store.UserPreferences) *entschema.UserPreferences {
 			presets[k] = v
 		}
 	}
+	var presence *entschema.PresencePreference
+	if p.Presence != nil && p.Presence.Visibility != "" {
+		presence = &entschema.PresencePreference{
+			Visibility: string(p.Presence.Visibility),
+		}
+	}
 	return &entschema.UserPreferences{
 		DefaultTemplate:             p.DefaultTemplate,
 		Theme:                       p.Theme,
@@ -103,6 +109,7 @@ func storePrefsToEnt(p *store.UserPreferences) *entschema.UserPreferences {
 		VoiceHotwordPhrases:         phrases,
 		VoiceTurnDetection:          p.VoiceTurnDetection,
 		VoicePresets:                presets,
+		Presence:                    presence,
 	}
 }
 
@@ -122,6 +129,12 @@ func entPrefsToStore(p *entschema.UserPreferences) *store.UserPreferences {
 			presets[k] = v
 		}
 	}
+	var presence *store.PresencePreference
+	if p.Presence != nil && p.Presence.Visibility != "" {
+		presence = &store.PresencePreference{
+			Visibility: store.PresenceVisibility(p.Presence.Visibility),
+		}
+	}
 	return &store.UserPreferences{
 		DefaultTemplate:             p.DefaultTemplate,
 		Theme:                       p.Theme,
@@ -131,6 +144,7 @@ func entPrefsToStore(p *entschema.UserPreferences) *store.UserPreferences {
 		VoiceHotwordPhrases:         phrases,
 		VoiceTurnDetection:          p.VoiceTurnDetection,
 		VoicePresets:                presets,
+		Presence:                    presence,
 	}
 }
 
@@ -680,7 +694,8 @@ func (s *UserStore) MarkUserDeleting(ctx context.Context, id string) error {
 // MarkUserMerged atomically CAS-transitions the user to a merged tombstone
 // (ptone/scion#12661): sets status = 'merged', email =
 // "merged+<id>@merged.invalid", and increments session_generation in a single
-// statement guarded on status NOT IN ('merged', 'deleting').
+// statement guarded on status NOT IN ('merged', 'deleting'), and hard-deletes
+// any presence leases/state for the source-merged user.
 func (s *UserStore) MarkUserMerged(ctx context.Context, id string) error {
 	uid, err := parseUUID(id)
 	if err != nil {
@@ -714,6 +729,9 @@ func (s *UserStore) MarkUserMerged(ctx context.Context, id string) error {
 			return store.ErrUserDeleting
 		}
 		return store.ErrNotFound
+	}
+	if err := deleteUserPresenceDataTx(ctx, s.client, uid); err != nil {
+		return err
 	}
 	return nil
 }
@@ -820,6 +838,10 @@ func (s *UserStore) DeleteUser(ctx context.Context, id string) error {
 			return store.ErrUserMerged
 		}
 		return store.ErrNotFound
+	}
+	// Hard-delete ephemeral presence leases and materialized state (ptone/scion#12774).
+	if err := deleteUserPresenceDataTx(ctx, s.client, uid); err != nil {
+		return err
 	}
 	return nil
 }

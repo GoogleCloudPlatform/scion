@@ -227,6 +227,16 @@ func (c *CompositeStore) VoiceProactive() *VoiceProactiveStore {
 	return s
 }
 
+// Presence returns the narrow Ent-backed store for Scion-wide user presence
+// leases and materialized states (ptone/scion#12774). Bound to the same
+// underlying *ent.Client (or transactional client inside WithTx) without
+// adding methods to store.Store.
+func (c *CompositeStore) Presence() *PresenceStore {
+	s := NewPresenceStore(c.client, c.RoleStore)
+	s.inTx = c.inTx
+	return s
+}
+
 // SetRelayRole configures an optional PostgreSQL role name (from
 // server.database.relay_role) that Migrate grants least-privilege conduit
 // relay permissions to immediately after entc.AutoMigrate completes. Hub

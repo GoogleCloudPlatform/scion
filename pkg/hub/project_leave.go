@@ -411,6 +411,7 @@ func (svc *ProjectMembershipService) LeaveProject(ctx context.Context, actor Use
 	if membersGroupChanged {
 		svc.notifyGroupMembershipChanged(store.RoleBindingPrincipalUser, actorID)
 	}
+	svc.notifyMemberRemoved(ctx, projectID, store.RoleBindingPrincipalUser, actorID)
 	svc.logger.Info("project member left via service",
 		"project_id", projectID, "actor", actorID,
 		"removed_roles", result.RemovedRoles, "remaining_access", result.RemainingAccess,

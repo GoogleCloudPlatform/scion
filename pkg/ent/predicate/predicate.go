@@ -474,6 +474,12 @@ type UserExecContainer func(*sql.Selector)
 // UserMerge is the predicate function for usermerge builders.
 type UserMerge func(*sql.Selector)
 
+// UserPresenceLease is the predicate function for userpresencelease builders.
+type UserPresenceLease func(*sql.Selector)
+
+// UserPresenceState is the predicate function for userpresencestate builders.
+type UserPresenceState func(*sql.Selector)
+
 // UserTerminalWorkspace is the predicate function for userterminalworkspace builders.
 type UserTerminalWorkspace func(*sql.Selector)
 

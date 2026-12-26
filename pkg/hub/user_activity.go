@@ -61,12 +61,15 @@ func NewUserActivityTracker(s store.Store, interval time.Duration) *UserActivity
 }
 
 // userActivityMiddleware returns middleware that touches the activity
-// tracker for each authenticated user request.
+// tracker for each authenticated user request, excluding presence lease
+// endpoints so periodic heartbeats do not refresh users.last_seen.
 func userActivityMiddleware(tracker *UserActivityTracker) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if user := GetUserIdentityFromContext(r.Context()); user != nil {
-				tracker.Touch(user.ID())
+			if r.URL.Path != "/api/v1/presence" && r.URL.Path != "/api/v1/presence/offline" {
+				if user := GetUserIdentityFromContext(r.Context()); user != nil {
+					tracker.Touch(user.ID())
+				}
 			}
 			next.ServeHTTP(w, r)
 		})
