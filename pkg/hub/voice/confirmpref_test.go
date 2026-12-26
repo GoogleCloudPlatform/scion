@@ -92,7 +92,8 @@ func TestDeniedWriteAuditLimiter(t *testing.T) {
 	l := NewDeniedWriteAuditLimiter(2, time.Minute, 5, 8)
 	l.now = func() time.Time { return now }
 	// per actor+target cap
-	if !l.Allow("a", "t") || !l.Allow("a", "t") || l.Allow("a", "t") {
+	first, second, third := l.Allow("a", "t"), l.Allow("a", "t"), l.Allow("a", "t")
+	if !first || !second || third {
 		t.Fatal("per-pair cap of 2 not enforced")
 	}
 	// window rolls

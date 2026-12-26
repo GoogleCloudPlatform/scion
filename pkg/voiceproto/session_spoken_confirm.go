@@ -81,7 +81,6 @@ type spokenConfirmState struct {
 	armed    string
 	lastTurn uint64
 	counters SpokenCounters
-	frameDur func(payload []byte) time.Duration
 }
 
 func newSpokenConfirmState(cfg SpokenConfirmConfig) *spokenConfirmState {
