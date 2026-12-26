@@ -295,10 +295,6 @@ func TestHubSource_NoSilentFallbackAndErrorReporting(t *testing.T) {
 }
 
 func TestHubSource_EndToEndUpdateAndDowngradeRefusal(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses POSIX shell script fake binary; Windows replace is tested in replace_windows_test.go")
-	}
-
 	makeFakeBinary := func(ver string) []byte {
 		return []byte(fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  printf '{\"version\":\"%s\"}\\n'\n  exit 0\nfi\nexit 0\n", ver))
 	}
@@ -308,15 +304,46 @@ func TestHubSource_EndToEndUpdateAndDowngradeRefusal(t *testing.T) {
 	assetName, err := AssetNameFor(goos, goarch)
 	require.NoError(t, err)
 
-	archiveBytes := buildTarGz(t, []struct {
-		hdr  tar.Header
-		body []byte
-	}{
-		{
-			hdr:  tar.Header{Name: BinaryNameFor(goos), Mode: 0o755},
-			body: makeFakeBinary(targetTag),
-		},
-	})
+	var archiveBytes []byte
+	var contentType string
+	var verifier *Verifier
+	if goos == "windows" {
+		archiveBytes = buildZip(t, []struct {
+			name string
+			mode os.FileMode
+			body []byte
+		}{
+			{
+				name: BinaryNameFor(goos),
+				mode: 0o755,
+				body: makeFakeBinary(targetTag),
+			},
+		})
+		contentType = "application/zip"
+		verifier = &Verifier{
+			SelfCheckFn: func(_ context.Context, binaryPath, expectedTag string) error {
+				data, rerr := os.ReadFile(binaryPath)
+				if rerr != nil {
+					return rerr
+				}
+				if !bytes.Contains(data, []byte(expectedTag)) {
+					return fmt.Errorf("binary %s missing expected tag %s", binaryPath, expectedTag)
+				}
+				return nil
+			},
+		}
+	} else {
+		archiveBytes = buildTarGz(t, []struct {
+			hdr  tar.Header
+			body []byte
+		}{
+			{
+				hdr:  tar.Header{Name: BinaryNameFor(goos), Mode: 0o755},
+				body: makeFakeBinary(targetTag),
+			},
+		})
+		contentType = "application/gzip"
+	}
 	sumBytes := sha256.Sum256(archiveBytes)
 	archiveSHA := hex.EncodeToString(sumBytes[:])
 	sumsContent := fmt.Sprintf("%s  %s\n", archiveSHA, assetName)
@@ -351,7 +378,7 @@ func TestHubSource_EndToEndUpdateAndDowngradeRefusal(t *testing.T) {
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write([]byte(sumsContent))
 		case fmt.Sprintf("/api/v1/cli-releases/%s/assets/%s/%s", targetTag, goos, goarch):
-			w.Header().Set("Content-Type", "application/gzip")
+			w.Header().Set("Content-Type", contentType)
 			_, _ = w.Write(archiveBytes)
 		default:
 			http.NotFound(w, r)
@@ -370,7 +397,7 @@ func TestHubSource_EndToEndUpdateAndDowngradeRefusal(t *testing.T) {
 	src := &HubSource{BaseURL: hub.URL, HTTPClient: authClient}
 
 	tmpDir := t.TempDir()
-	binPath := filepath.Join(tmpDir, "scion")
+	binPath := filepath.Join(tmpDir, BinaryNameFor(goos))
 	require.NoError(t, os.WriteFile(binPath, makeFakeBinary("v0.12.0"), 0o755))
 	updateDir := filepath.Join(tmpDir, "update")
 
@@ -384,6 +411,7 @@ func TestHubSource_EndToEndUpdateAndDowngradeRefusal(t *testing.T) {
 		GOOS:           goos,
 		GOARCH:         goarch,
 		Yes:            true,
+		Verifier:       verifier,
 	})
 	require.NoError(t, err)
 	assert.True(t, res.Applied)
