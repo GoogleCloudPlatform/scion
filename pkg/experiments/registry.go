@@ -2251,6 +2251,7 @@ var compiled = []Experiment{
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#12774",
 		Owner:       "presence",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        Desktops,
