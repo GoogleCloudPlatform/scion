@@ -101,6 +101,12 @@ func warnRemovedMode(source string) {
 // Deliberately absent: "update" (ptone/scion#12743). Human-mode only: container
 // images are broker/image-managed; agents inside containers must never replace
 // the scion binary. cmd/platform_gate.go allows it on Windows.
+//
+// Deliberately absent: "hub.profile.identities" (list, link, set-primary,
+// unlink) and "hub.users.identities", "hub.users.merge", "hub.users.merges"
+// (ptone/scion#12661). Human-mode only: agents in containers must never
+// inspect, link, unlink, or merge human authentication identities.
+// cmd/platform_gate.go allows them on Windows.
 var agentAllowed = map[string]bool{
 	"create":                      true,
 	"delete":                      true,
