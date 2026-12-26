@@ -65,6 +65,7 @@ import {
   type VoiceProactiveStore,
 } from '../../client/voice-proactive.js';
 import { voiceModeEnabled } from '../../utils/feature-flags.js';
+import './voice-live-count.js';
 
 /**
  * `waiting`: mic open, no speech yet (orange hollow ring). `capturing`: speech
@@ -508,25 +509,6 @@ export class ScionVoiceMicButton extends LitElement {
       border-left: 1px solid var(--scion-border);
     }
 
-    .voice-updates-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.25rem;
-      padding: 0.1875rem 0.5rem;
-      border-radius: var(--scion-radius-full);
-      border: 1px solid var(--scion-primary);
-      background: var(--scion-badge-primary-bg);
-      color: var(--scion-badge-primary-text);
-      font-size: var(--scion-font-size-xs);
-      font-weight: 600;
-      text-decoration: none;
-      white-space: nowrap;
-    }
-
-    .voice-updates-badge:hover {
-      background: var(--scion-bg-subtle);
-    }
-
     .voice-proactive-btn,
     .voice-stop-btn,
     .voice-retry-sync-btn {
@@ -570,7 +552,6 @@ export class ScionVoiceMicButton extends LitElement {
     }
 
     @media (hover: none) and (pointer: coarse) {
-      .voice-updates-badge,
       .voice-proactive-btn,
       .voice-stop-btn,
       .voice-retry-sync-btn {
@@ -1065,8 +1046,6 @@ export class ScionVoiceMicButton extends LitElement {
       proactive.allowAnnouncements &&
       !proactive.muted &&
       proactive.playbackOwnerElsewhere;
-    const updateCountLabel =
-      proactive.unreadPendingCount === 1 ? '1 update' : `${proactive.unreadPendingCount} updates`;
     return html`
       <span class="voice-toolbar-control" data-voice-dot=${p.dotState}>
         <button
@@ -1113,18 +1092,6 @@ export class ScionVoiceMicButton extends LitElement {
         ${showProactiveStrip
           ? html`
               <span class="voice-proactive-controls" data-voice-proactive-toolbar>
-                ${proactive.unreadPendingCount > 0
-                  ? html`
-                      <a
-                        class="voice-updates-badge"
-                        href="/voice?tab=updates"
-                        data-voice-updates-badge
-                      >
-                        <sl-icon name="bell" aria-hidden="true"></sl-icon>
-                        ${updateCountLabel}
-                      </a>
-                    `
-                  : nothing}
                 <button
                   type="button"
                   class="voice-proactive-btn"

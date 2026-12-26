@@ -43,6 +43,7 @@ import {
   type ScionHeader,
 } from './header.js';
 import { CHAT_UNREAD_COUNT_EVENT, chatUnread } from '../../client/chat-unread.js';
+import { getVoiceProactiveStore } from '../../client/voice-proactive.js';
 import {
   TERMINAL_DROPDOWN_SELECT_EVENT,
   TERMINAL_SESSION_COUNT_EVENT,
@@ -2695,5 +2696,124 @@ describe('header wordmark narrow breakpoint', () => {
     const block = /@media \(max-width: 420px\)\s*\{\s*\.logo-text\s*\{([^}]*)\}/.exec(css);
     expect(block?.[1]).toContain('clip-path: inset(50%)');
     expect(block?.[1]).toContain('position: absolute');
+  });
+});
+
+describe('mode dropdown: pending Live updates count', () => {
+  const setPending = (n: number): void => {
+    getVoiceProactiveStore().setUnreadPendingCount(n, false);
+  };
+  const liveHost = (el: ScionHeader): HTMLElement | null | undefined =>
+    el.shadowRoot?.querySelector<HTMLElement>(
+      '.compact-mode-dropdown sl-menu-item[value="voice"] scion-voice-live-count'
+    );
+  const liveBadge = (el: ScionHeader): Element | null | undefined =>
+    liveHost(el)?.shadowRoot?.querySelector('.count-badge');
+  const settle = async (el: ScionHeader): Promise<void> => {
+    await el.updateComplete;
+    await (liveHost(el) as unknown as { updateComplete?: Promise<unknown> } | null)?.updateComplete;
+  };
+  const mountLive = (): Promise<ScionHeader> => mountHeader({ currentPath: '/' });
+  const setChat = (count: number): void => {
+    window.dispatchEvent(new CustomEvent(CHAT_UNREAD_COUNT_EVENT, { detail: { count } }));
+  };
+  const chatBadge = (el: ScionHeader): Element | null | undefined =>
+    el.shadowRoot?.querySelector('.compact-mode-dropdown sl-menu-item[value="chat"] .chat-count');
+
+  beforeEach(() => {
+    // Earlier suites can leave a pinned voice flag behind; start clean.
+    delete window.__SCION_FEATURES__;
+    resetServerFlagStateForTests();
+    setServerFlags({ [VOICE_MODE_FLAG]: true, 'web.native_chat': true });
+  });
+
+  afterEach(() => {
+    setPending(0);
+    setChat(0);
+    document.body.innerHTML = '';
+    delete window.__SCION_FEATURES__;
+    resetServerFlagStateForTests();
+  });
+
+  it('shows a Live-only count beside Live with an accessible label and no click target', async () => {
+    const el = await mountLive();
+    setPending(4);
+    await settle(el);
+    const badge = liveBadge(el)!;
+    expect(badge.textContent?.trim()).toBe('4');
+    expect(liveHost(el)?.getAttribute('slot')).toBe('suffix');
+    expect(badge.getAttribute('aria-label')).toBe('4 pending Live updates');
+    expect(liveHost(el)?.closest('a, button')).toBeNull();
+    expect(badge.closest('a, button')).toBeNull();
+    expect(chatBadge(el)).toBeNull();
+  });
+
+  it('shows a Chat-only count without a Live count', async () => {
+    const el = await mountLive();
+    setChat(2);
+    await settle(el);
+    expect(chatBadge(el)?.textContent?.trim()).toBe('2');
+    expect(liveBadge(el)).toBeNull();
+  });
+
+  it('keeps unequal Chat and Live counts independent', async () => {
+    const el = await mountLive();
+    setChat(2);
+    setPending(7);
+    await settle(el);
+    expect(chatBadge(el)?.textContent?.trim()).toBe('2');
+    expect(liveBadge(el)?.textContent?.trim()).toBe('7');
+  });
+
+  it('shows no badge at zero and removes it when the count clears', async () => {
+    const el = await mountLive();
+    await el.updateComplete;
+    expect(liveBadge(el)).toBeNull();
+    setPending(3);
+    await settle(el);
+    expect(liveBadge(el)).not.toBeNull();
+    setPending(0);
+    await settle(el);
+    expect(liveBadge(el)).toBeNull();
+  });
+
+  it('never shows a Live count on the closed trigger or the persistent tabs', async () => {
+    const el = await mountLive();
+    setPending(5);
+    await settle(el);
+    const root = el.shadowRoot!;
+    expect(
+      root.querySelector('.compact-mode-dropdown .mode-trigger scion-voice-live-count')
+    ).toBeNull();
+    expect(root.querySelector('.mode-trigger')?.textContent).not.toContain('5');
+    for (const tab of root.querySelectorAll('.mode-switch button[data-mode="voice"]')) {
+      expect(tab.textContent).not.toContain('5');
+      expect(
+        tab.querySelector('.count-badge, .chat-unread-badge, scion-voice-live-count')
+      ).toBeNull();
+      expect(tab.getAttribute('aria-label')).toBe('Live Assistant');
+    }
+  });
+
+  it('does not mark anything read when the menu opens', async () => {
+    const store = getVoiceProactiveStore();
+    const spy = vi.spyOn(store, 'setUnreadPendingCount');
+    const el = await mountLive();
+    setPending(3);
+    spy.mockClear();
+    const dropdown = el.shadowRoot!.querySelector('.compact-mode-dropdown')!;
+    dropdown.dispatchEvent(new CustomEvent('sl-show', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(spy).not.toHaveBeenCalled();
+    expect(store.getState().unreadPendingCount).toBe(3);
+    spy.mockRestore();
+  });
+
+  it('shows no Live count when voice mode is off', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: false });
+    const el = await mountHeader({ currentPath: '/' });
+    setPending(3);
+    await settle(el);
+    expect(liveHost(el)).toBeNull();
   });
 });
