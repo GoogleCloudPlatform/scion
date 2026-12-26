@@ -102,13 +102,19 @@ type ProactiveWakeEvent struct {
 }
 
 // SourceAccessResult reports live authorization and source verification for a
-// proactive update row on human read/action.
+// proactive update row on human read/action. FullBodyAuthorized and
+// SourceMessageBody carry json:"-" and must never be logged, placed on cards,
+// or emitted in diagnostics. An unset Sensitive bool is NOT evidence of
+// full-body permission: FullBodyAuthorized must be explicitly true before any
+// source body may be passed to a renderer or speech provider.
 type SourceAccessResult struct {
-	Allowed         bool
-	SenderAgentSlug string
-	ProjectSlug     string
-	DecisionStatus  string
-	Sensitive       bool
+	Allowed            bool
+	SenderAgentSlug    string
+	ProjectSlug        string
+	DecisionStatus     string
+	Sensitive          bool
+	FullBodyAuthorized bool   `json:"-"`
+	SourceMessageBody  string `json:"-"`
 }
 
 // ProactiveDeps bridges Hub server capabilities into the proactive updates

@@ -2445,6 +2445,9 @@ func (d voiceProactiveDeps) VerifyUpdateSourceAccess(ctx context.Context, snap h
 	if !ok || caller == nil {
 		return hubvoice.SourceAccessResult{Allowed: false}, nil
 	}
+	if u.SourceMessageID == "" || u.SourceConversationID == "" || u.ProjectID == "" || u.SenderAgentID == "" {
+		return hubvoice.SourceAccessResult{Allowed: false}, nil
+	}
 	msg, err := d.s.store.GetMessage(ctx, u.SourceMessageID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -2452,7 +2455,11 @@ func (d voiceProactiveDeps) VerifyUpdateSourceAccess(ctx context.Context, snap h
 		}
 		return hubvoice.SourceAccessResult{Allowed: false}, err
 	}
-	if msg.ConversationID != "" && u.SourceConversationID != "" && msg.ConversationID != u.SourceConversationID {
+	if msg == nil ||
+		msg.ConversationID == "" || msg.ConversationID != u.SourceConversationID ||
+		msg.RecipientID != u.OwnerUserID ||
+		msg.SenderID != u.SenderAgentID ||
+		msg.ProjectID != u.ProjectID {
 		return hubvoice.SourceAccessResult{Allowed: false}, nil
 	}
 	proj, err := d.s.store.GetProject(ctx, u.ProjectID)
@@ -2500,6 +2507,14 @@ func (d voiceProactiveDeps) VerifyUpdateSourceAccess(ctx context.Context, snap h
 			return hubvoice.SourceAccessResult{Allowed: false}, decErr
 		}
 		res.DecisionStatus = dec.Status
+	}
+	// Production has no persisted per-message sensitivity or full-body
+	// disclosure policy on store.Message yet; an unset Sensitive bool is not
+	// evidence of full-body permission. Leave FullBodyAuthorized false and
+	// SourceMessageBody empty unless a positive policy explicitly authorizes
+	// full-body use, preserving only the existing authorized preview.
+	if res.FullBodyAuthorized && !res.Sensitive {
+		res.SourceMessageBody = msg.Msg
 	}
 	return res, nil
 }

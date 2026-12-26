@@ -154,9 +154,6 @@ func (t *HubProactiveTriager) CheckAndReadUpdate(ctx context.Context, ref voicep
 					break
 				}
 			}
-			if detail.DetailText == "" && strings.TrimSpace(facts.Facts[0].QuotedText) != "" {
-				detail.DetailText = strings.TrimSpace(facts.Facts[0].QuotedText)
-			}
 		}
 	}
 
@@ -169,6 +166,54 @@ func (t *HubProactiveTriager) CheckAndReadUpdate(ctx context.Context, ref voicep
 	}
 	if strings.TrimSpace(detail.DetailText) == "" {
 		detail.DetailText = row.Summary
+	}
+	return detail, nil
+}
+
+// ReadExactSource performs an explicit exact full-body readback strictly from
+// the reauthorized original source DM for ref. Separated from ordinary triage
+// CheckAndReadUpdate so ordinary triage never reads the whole DM, and never
+// substitutes a different fact or labels a preview as exact. Requires live
+// access plus positive FullBodyAuthorized && !Sensitive.
+func (t *HubProactiveTriager) ReadExactSource(ctx context.Context, ref voiceproto.ProactiveUpdateRef) (voiceproto.ProactiveSourceDetail, error) {
+	if t == nil || t.store == nil || strings.TrimSpace(ref.UpdateID) == "" {
+		return voiceproto.ProactiveSourceDetail{Allowed: false}, nil
+	}
+	row, err := t.store.GetUpdate(ctx, t.userID, ref.UpdateID)
+	if err != nil || row == nil {
+		return voiceproto.ProactiveSourceDetail{Allowed: false}, err
+	}
+	if !row.ExpiresAt.IsZero() && t.now().After(row.ExpiresAt) {
+		return voiceproto.ProactiveSourceDetail{Allowed: false}, nil
+	}
+	snap := t.currentSnap()
+	acc, err := t.checkAccess(ctx, snap, row)
+	if err != nil || !acc.Allowed {
+		return voiceproto.ProactiveSourceDetail{Allowed: false}, err
+	}
+
+	sender := acc.SenderAgentSlug
+	if sender == "" {
+		sender = row.SenderAgentSlug
+	}
+	project := acc.ProjectSlug
+	if project == "" {
+		project = row.ProjectSlug
+	}
+
+	detail := voiceproto.ProactiveSourceDetail{
+		Allowed:         true,
+		Sender:          sender,
+		Project:         project,
+		Category:        row.Category,
+		DecisionPending: row.Category == store.VoiceProactiveCategoryDecision && acc.DecisionStatus == "pending",
+		Sensitive:       acc.Sensitive,
+	}
+	if acc.Sensitive || !acc.FullBodyAuthorized {
+		return detail, nil
+	}
+	if body := strings.TrimSpace(acc.SourceMessageBody); body != "" {
+		detail.DetailText = body
 	}
 	return detail, nil
 }
