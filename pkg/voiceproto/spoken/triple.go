@@ -35,6 +35,11 @@ type Triple struct {
 	Mode      Mode
 	PrefRev   int64
 	PolicyRev int64
+	// HubRestricted is true when the Hub restriction (not the user) is why
+	// the mode is on although the saved preference is off. It is derived from
+	// the same atomic read and compared with the rest, so the restriction
+	// announcement can never be stale.
+	HubRestricted bool
 }
 
 // ErrAuthorityUnknown means the effective mode or a revision could not be

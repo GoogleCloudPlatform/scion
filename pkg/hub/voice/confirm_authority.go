@@ -46,8 +46,9 @@ func (a StoreAuthority) ReadTriple(ctx context.Context, userID string) (spoken.T
 		return spoken.Triple{}, spoken.ErrAuthorityUnknown
 	}
 	return spoken.Triple{
-		Mode:      spoken.EffectiveMode(au.Preference, au.HubRequiresConfirmation),
-		PrefRev:   au.PrefRevision,
-		PolicyRev: au.PolicyRevision,
+		Mode:          spoken.EffectiveMode(au.Preference, au.HubRequiresConfirmation),
+		PrefRev:       au.PrefRevision,
+		PolicyRev:     au.PolicyRevision,
+		HubRestricted: au.HubRequiresConfirmation && au.Preference != nil && !*au.Preference,
 	}, nil
 }

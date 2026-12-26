@@ -75,6 +75,8 @@ type CommittedTurn struct {
 	AudioFormat AudioFormat
 	PCM         []byte
 	AdmittedAt  time.Time
+	// InputStartedAt is when the Hub accepted this turn's input.start.
+	InputStartedAt time.Time
 }
 
 // ExecGate is consulted by RunCommittedTurn before planning and immediately
@@ -211,6 +213,8 @@ func (s *Session) AdmitCommit(ctx context.Context, msg InputEndMessage) (AdmitRe
 		AudioFormat: in.AudioFormat,
 		PCM:         pcm,
 		AdmittedAt:  s.clock(),
+
+		InputStartedAt: in.StartedAt,
 	}
 	s.turnQueue = append(s.turnQueue, turn)
 	s.queuedBytes += int64(len(pcm))

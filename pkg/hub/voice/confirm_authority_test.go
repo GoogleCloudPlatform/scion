@@ -44,8 +44,8 @@ func TestStoreAuthorityReadTriple(t *testing.T) {
 		t.Fatalf("off: %+v %v", got, err)
 	}
 	got, _ = StoreAuthority{Source: src(authStore{au: store.VoiceConfirmAuthority{Preference: &off, HubRequiresConfirmation: true, PrefRevision: 4, PolicyRevision: 9}})}.ReadTriple(ctx, "u")
-	if got.Mode != spoken.ModeOn {
-		t.Fatalf("hub restriction must win: %+v", got)
+	if got.Mode != spoken.ModeOn || !got.HubRestricted {
+		t.Fatalf("hub restriction must win and be announced: %+v", got)
 	}
 	got, _ = StoreAuthority{Source: src(authStore{})}.ReadTriple(ctx, "u")
 	if got.Mode != spoken.ModeOn {
