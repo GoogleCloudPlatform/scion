@@ -836,7 +836,7 @@ describe('U2b: hub.system_one off, missing step_kind admission, and A2 403/404 d
       false
     );
 
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ presets: [] }));
     try {
       const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
       form.projectId = 'proj-1';
@@ -846,7 +846,11 @@ describe('U2b: hub.system_one off, missing step_kind admission, and A2 403/404 d
       await form.updateComplete;
 
       expect(form.shadowRoot!.querySelector('[data-add-judgment-step]')).toBeNull();
-      expect(fetchSpy).not.toHaveBeenCalled();
+      const s1Calls = fetchSpy.mock.calls.filter(([u]) => {
+        const url = typeof u === 'string' ? u : u instanceof URL ? u.toString() : u.url;
+        return url.includes('/system-one/');
+      });
+      expect(s1Calls).toHaveLength(0);
     } finally {
       fetchSpy.mockRestore();
     }

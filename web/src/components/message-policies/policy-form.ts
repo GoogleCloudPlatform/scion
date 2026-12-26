@@ -78,6 +78,7 @@ import {
   type MessagePolicyInlineSpec,
   type MessagePolicyMode,
   type MessagePolicyOutcome,
+  type MessagePolicyPreset,
   type MessagePolicyScope,
   type MessagePolicyStep,
   type MessagePolicyStepRole,
@@ -644,6 +645,9 @@ export class ScionMessagePolicyForm extends LitElement {
 
   @state() private saving = false;
   @state() private reloading = false;
+  @state() private presets: MessagePolicyPreset[] = [];
+  @state() private selectedPresetId = '';
+  private presetsLoaded = false;
   @state() private formError: string | null = null;
   @state() private onUncertainError: string | null = null;
   @state() private rowErrors: Record<number, StepRowError> = {};
@@ -948,6 +952,7 @@ export class ScionMessagePolicyForm extends LitElement {
         this.allowlistedInstances = [];
         this.allowlistLoaded = false;
       }
+      this.autoBindSelectedPresetInstance();
     } catch {
       if (!this.isConnected || this.discoveryLoadKey !== key) return;
       this.discoveredInstances = [];
@@ -1004,6 +1009,9 @@ export class ScionMessagePolicyForm extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     this.syncFromPolicy();
+    if (!this.policy && this.canAuthorChain) {
+      void this.loadPresets();
+    }
     if (this.canAuthorJudgment && this.projectId) {
       void this.loadSystemOneDiscovery();
     }
@@ -1014,6 +1022,9 @@ export class ScionMessagePolicyForm extends LitElement {
       const nextKey = this.policy ? `${this.policy.id}:${this.policy.revision}` : null;
       if (nextKey !== this.initializedForId) {
         this.syncFromPolicy();
+      }
+      if (!this.policy && this.canAuthorChain) {
+        void this.loadPresets();
       }
     }
     // Never silently clamp an existing stored policy when capabilities change (R1).
@@ -1031,6 +1042,135 @@ export class ScionMessagePolicyForm extends LitElement {
     }
   }
 
+  private async loadPresets(): Promise<void> {
+    if (this.policy || !this.canAuthorChain || this.presetsLoaded) return;
+    this.presetsLoaded = true;
+    try {
+      const res = await apiFetch('/api/v1/message-policy-presets', {
+        authErrors: 'caller',
+        suppressAccessDeniedToast: true,
+      });
+      if (!this.isConnected) return;
+      if (!res.ok) {
+        this.presets = [];
+        return;
+      }
+      const data = (await res.json()) as { presets?: MessagePolicyPreset[] };
+      this.presets = Array.isArray(data.presets) ? data.presets : [];
+    } catch {
+      if (!this.isConnected) return;
+      this.presets = [];
+    }
+  }
+
+  private eligibleInstancesForPreset(
+    preset: MessagePolicyPreset
+  ): SystemOneAvailableInstanceMeta[] {
+    const reqs = preset.system_one_requirements;
+    return this.eligibleDiscoveredInstances.filter((inst) => {
+      if (!reqs?.primitives?.length) return true;
+      for (const prim of reqs.primitives) {
+        if (!inst.questionTypes?.includes(prim)) return false;
+        if (reqs.requires_distribution) {
+          const completeness = inst.distributionCompleteness?.[prim];
+          if (completeness !== 'complete' && completeness !== 'partial') {
+            return false;
+          }
+        }
+      }
+      return true;
+    });
+  }
+
+  private autoBindSelectedPresetInstance(): void {
+    if (this.policy || !this.selectedPresetId) return;
+    const preset = this.presets.find((p) => p.id === this.selectedPresetId);
+    if (!preset || !preset.requires_system_one) return;
+    const eligible = this.eligibleInstancesForPreset(preset);
+    if (eligible.length !== 1) return;
+    const soleName = eligible[0].name;
+    let changed = false;
+    const nextSteps = this.steps.map((st) => {
+      if (st.role !== 'judgment' || st.dialect !== 'system_one') return st;
+      const parsed = parseJudgmentSpec(st.system_one);
+      if (parsed.boundInstance) return st;
+      changed = true;
+      return {
+        ...st,
+        system_one: updateSpecBoundInstance(st.system_one, soleName),
+      };
+    });
+    if (changed) {
+      this.steps = nextSteps;
+    }
+  }
+
+  private applyPreset(presetId: string): void {
+    this.selectedPresetId = presetId;
+    if (!presetId) return;
+    const preset = this.presets.find((p) => p.id === presetId);
+    if (!preset) return;
+
+    const pol = preset.policy;
+    this.name = pol.name;
+    this.description = pol.description ?? '';
+    this.enabled = pol.enabled ?? true;
+    this.mode = this.admittedChainModes.includes(pol.mode) ? pol.mode : this.defaultChainMode;
+
+    const admittedSet = new Set(this.admittedChainSurfaces);
+    const filteredSurfaces = (pol.scope?.surfaces ?? []).filter((s) => admittedSet.has(s));
+    this.selectedSurfaces =
+      filteredSurfaces.length > 0
+        ? filteredSurfaces
+        : this.offeredSurfaces.length > 0
+          ? [this.offeredSurfaces[0]]
+          : [];
+    this.allSenders = pol.scope?.sender?.all_agents ?? true;
+    this.senderAgentIds = [...(pol.scope?.sender?.agent_ids ?? [])];
+    this.recipientAgentIds = [];
+
+    this.onUncertain = pol.on_uncertain === 'reject' ? 'reject' : 'admit';
+    this.onFailed = pol.on_failed === 'reject' ? 'reject' : 'admit';
+    this.onFailedReasons = Object.entries(pol.on_failed_reasons ?? {}).map(([reason, outcome]) => ({
+      reason,
+      outcome: outcome === 'reject' ? 'reject' : 'admit',
+    }));
+    this.rejectReason = pol.reject_reason ?? '';
+    this.rejectRemediation = pol.reject_remediation ?? '';
+
+    const eligible = preset.requires_system_one ? this.eligibleInstancesForPreset(preset) : [];
+    const soleInstance = eligible.length === 1 ? eligible[0].name : undefined;
+
+    this.steps = (pol.steps ?? []).map((st) => {
+      const cloned: MessagePolicyStep = {
+        ...st,
+        ...(st.verdict_mapping
+          ? {
+              verdict_mapping: {
+                ...st.verdict_mapping,
+                ...(st.verdict_mapping.answer_match
+                  ? { answer_match: { ...st.verdict_mapping.answer_match } }
+                  : {}),
+                ...(st.verdict_mapping.floor ? { floor: { ...st.verdict_mapping.floor } } : {}),
+              },
+            }
+          : {}),
+      };
+      if (cloned.role === 'judgment' && cloned.dialect === 'system_one') {
+        const formatted = stringifySystemOneSpec(cloned.system_one);
+        cloned.system_one = soleInstance
+          ? updateSpecBoundInstance(formatted, soleInstance)
+          : formatted;
+      }
+      return cloned;
+    });
+
+    this.formError = null;
+    this.onUncertainError = null;
+    this.rowErrors = {};
+    this.verdictFieldErrors = {};
+  }
+
   private syncFromPolicy(): void {
     const p = this.policy;
     this.initializedForId = p ? `${p.id}:${p.revision}` : null;
@@ -1046,6 +1186,7 @@ export class ScionMessagePolicyForm extends LitElement {
 
     if (!p) {
       this.replacingLegacy = false;
+      this.selectedPresetId = '';
       this.name = '';
       this.description = '';
       this.enabled = true;
@@ -1884,6 +2025,81 @@ export class ScionMessagePolicyForm extends LitElement {
     `;
   }
 
+  private renderPresetBar(): TemplateResult {
+    const selectedPreset = this.selectedPresetId
+      ? (this.presets.find((p) => p.id === this.selectedPresetId) ?? null)
+      : null;
+    const eligible =
+      selectedPreset && selectedPreset.requires_system_one
+        ? this.eligibleInstancesForPreset(selectedPreset)
+        : [];
+    const showNoInstanceWarning = Boolean(
+      selectedPreset?.requires_system_one &&
+      (!this.canAuthorJudgment ||
+        (this.discoveryAvailable && this.allowlistLoaded && eligible.length === 0))
+    );
+    const showChooseInstanceHint = Boolean(
+      selectedPreset?.requires_system_one && this.canAuthorJudgment && eligible.length > 1
+    );
+
+    return html`
+      <div class="section" data-preset-bar>
+        <div class="section-header">
+          <h3 class="section-title">Start from preset</h3>
+        </div>
+        <sl-select
+          label="Start from preset"
+          placeholder="Custom policy (blank)"
+          clearable
+          size="small"
+          .value=${this.selectedPresetId}
+          data-preset-select
+          @sl-change=${(e: Event) => {
+            const val = (e.target as HTMLInputElement).value ?? '';
+            this.applyPreset(val);
+          }}
+          @sl-clear=${() => {
+            this.selectedPresetId = '';
+          }}
+        >
+          ${this.presets.map(
+            (p) => html`
+              <sl-option value=${p.id} data-preset-option=${p.id}>
+                ${p.title} — ${p.summary}
+              </sl-option>
+            `
+          )}
+        </sl-select>
+        ${selectedPreset
+          ? html`<div class="help-text" data-preset-summary>${selectedPreset.summary}</div>`
+          : nothing}
+        ${showNoInstanceWarning
+          ? html`
+              <sl-alert variant="warning" open data-preset-no-instance-warning>
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                <div>
+                  <strong>An enabled, allowlisted System One instance is required.</strong>
+                  <div>
+                    This preset uses a System One judgment step. Enable System One and allowlist an
+                    eligible instance for this project before saving.
+                  </div>
+                </div>
+              </sl-alert>
+            `
+          : nothing}
+        ${showChooseInstanceHint
+          ? html`
+              <div class="help-text" data-preset-choose-instance-hint>
+                Multiple eligible System One instances are available
+                (${eligible.map((i) => i.name).join(', ')}). Select one in the judgment step below
+                before saving.
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
   override render() {
     const isEdit = Boolean(this.policy);
 
@@ -2009,6 +2225,7 @@ export class ScionMessagePolicyForm extends LitElement {
               </sl-alert>
             `
           : nothing}
+        ${!isEdit && this.presets.length > 0 ? this.renderPresetBar() : nothing}
 
         <div class="section">
           <div class="section-header">

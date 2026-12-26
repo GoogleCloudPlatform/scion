@@ -187,6 +187,38 @@ export interface ListMessagePoliciesResponse {
   total_count: number;
 }
 
+export interface MessagePolicyPresetSystemOneRequirements {
+  primitives?: string[];
+  requires_distribution?: boolean;
+}
+
+export interface MessagePolicyPresetPolicySpec {
+  name: string;
+  description?: string;
+  mode: MessagePolicyMode;
+  enabled: boolean;
+  scope: MessagePolicyScope;
+  on_uncertain?: MessagePolicyOutcome;
+  on_failed: MessagePolicyOutcome;
+  on_failed_reasons?: Record<string, MessagePolicyOutcome>;
+  reject_reason?: string;
+  reject_remediation?: string;
+  steps: MessagePolicyStep[];
+}
+
+export interface MessagePolicyPreset {
+  id: string;
+  title: string;
+  summary: string;
+  requires_system_one: boolean;
+  system_one_requirements?: MessagePolicyPresetSystemOneRequirements;
+  policy: MessagePolicyPresetPolicySpec;
+}
+
+export interface ListMessagePolicyPresetsResponse {
+  presets: MessagePolicyPreset[];
+}
+
 export interface RuleRefProjection {
   consumer?: string;
   rule_id?: string;
