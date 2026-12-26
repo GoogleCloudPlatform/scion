@@ -159,6 +159,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usermerge"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/userpresencelease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/userpresencestate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
@@ -1120,6 +1122,18 @@ var EntityTables = []EntityTable{
 		Table:   usermerge.Table,
 		PK:      usermerge.FieldID,
 		Columns: usermerge.Columns,
+	},
+	{
+		Client:  "UserPresenceLease",
+		Table:   userpresencelease.Table,
+		PK:      userpresencelease.FieldID,
+		Columns: userpresencelease.Columns,
+	},
+	{
+		Client:  "UserPresenceState",
+		Table:   userpresencestate.Table,
+		PK:      userpresencestate.FieldID,
+		Columns: userpresencestate.Columns,
 	},
 	{
 		Client:  "UserTerminalWorkspace",

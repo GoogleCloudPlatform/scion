@@ -29,6 +29,12 @@ export type UserRole = 'admin' | 'member' | 'viewer';
  * caller's own user object — `GET /auth/me` / `GET /api/v1/auth/me` — never
  * on a listing or another user's record.
  */
+export type PresenceVisibility = 'shared_projects' | 'users_only' | 'hidden';
+
+export interface PresencePreference {
+  visibility?: PresenceVisibility | undefined;
+}
+
 export interface UserPreferences {
   /**
    * IANA display-timezone name, or `''`/absent for Auto (follow the
@@ -55,6 +61,11 @@ export interface UserPreferences {
    * 'auto' only takes effect while hub.voice_mode is enabled.
    */
   voiceTurnDetection?: 'manual' | 'auto' | undefined;
+  /**
+   * Scion-wide coarse presence visibility (ptone/scion#12774). Absent means
+   * 'shared_projects' (opt-out).
+   */
+  presence?: PresencePreference | undefined;
   /**
    * User's preferred preset voice per voice provider (e.g. `{ gemini: 'Aoede', openai: 'alloy' }`).
    * Absent key or empty string means "Use Hub default" (ptone/scion#12373).

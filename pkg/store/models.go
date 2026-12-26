@@ -2341,6 +2341,87 @@ const (
 	VoiceMaxPresetProviders    = 8
 )
 
+// PresenceVisibility controls who can observe a user's Scion-wide coarse
+// presence state (ptone/scion#12774).
+type PresenceVisibility string
+
+const (
+	// PresenceVisibilitySharedProjects shares presence with human users and
+	// authorized agents in shared projects (default when unset).
+	PresenceVisibilitySharedProjects PresenceVisibility = "shared_projects"
+	// PresenceVisibilityUsersOnly shares presence with human users in shared
+	// projects only (no agent or trigger visibility).
+	PresenceVisibilityUsersOnly PresenceVisibility = "users_only"
+	// PresenceVisibilityHidden opts out of presence completely: no leases, no
+	// heartbeats, no events; indistinguishable from offline to peers.
+	PresenceVisibilityHidden PresenceVisibility = "hidden"
+)
+
+// ValidPresenceVisibility reports whether v is a recognized presence
+// visibility setting.
+func ValidPresenceVisibility(v PresenceVisibility) bool {
+	switch v {
+	case PresenceVisibilitySharedProjects, PresenceVisibilityUsersOnly, PresenceVisibilityHidden:
+		return true
+	default:
+		return false
+	}
+}
+
+// EffectivePresenceVisibility resolves the user's effective presence
+// visibility, defaulting to shared_projects when unset.
+func EffectivePresenceVisibility(prefs *UserPreferences) PresenceVisibility {
+	if prefs != nil && prefs.Presence != nil && ValidPresenceVisibility(prefs.Presence.Visibility) {
+		return prefs.Presence.Visibility
+	}
+	return PresenceVisibilitySharedProjects
+}
+
+// PresencePreference holds a user's Scion-wide presence visibility setting.
+type PresencePreference struct {
+	Visibility PresenceVisibility `json:"visibility,omitempty"`
+}
+
+// PresenceState is a canonical coarse user presence state.
+type PresenceState string
+
+const (
+	PresenceStateActive  PresenceState = "active"
+	PresenceStateAway    PresenceState = "away"
+	PresenceStateOffline PresenceState = "offline"
+)
+
+// UserPresenceLease represents an active or away client lease row.
+type UserPresenceLease struct {
+	ID                string        `json:"id"`
+	UserID            string        `json:"userId"`
+	ClientID          string        `json:"clientId"`
+	State             PresenceState `json:"state"`
+	SessionGeneration int64         `json:"sessionGeneration"`
+	UpdatedAt         time.Time     `json:"updatedAt"`
+	ExpiresAt         time.Time     `json:"expiresAt"`
+}
+
+// UserPresenceState represents the materialized presence state for one user.
+type UserPresenceState struct {
+	UserID           string        `json:"userId"`
+	State            PresenceState `json:"state"`
+	StateChangedAt   time.Time     `json:"stateChangedAt"`
+	DebouncedOnline  bool          `json:"debouncedOnline"`
+	PendingOfflineAt *time.Time    `json:"pendingOfflineAt,omitempty"`
+	EdgeSeq          int64         `json:"edgeSeq"`
+	UpdatedAt        time.Time     `json:"updatedAt"`
+}
+
+// PresenceTransition reports the result of a lease mutation or expiry sweep
+// for a single user.
+type PresenceTransition struct {
+	UserID        string        `json:"userId"`
+	PreviousState PresenceState `json:"previousState"`
+	CurrentState  PresenceState `json:"currentState"`
+	Changed       bool          `json:"changed"`
+}
+
 // UserPreferences holds user preferences.
 type UserPreferences struct {
 	DefaultTemplate string `json:"defaultTemplate,omitempty"`
@@ -2364,6 +2445,8 @@ type UserPreferences struct {
 	// "gemini") to the user's preferred preset voice ID for that provider.
 	// Absent key or empty string means "Use Hub default".
 	VoicePresets map[string]string `json:"voicePresets,omitempty"`
+	// Presence controls Scion-wide coarse presence visibility (ptone/scion#12774).
+	Presence *PresencePreference `json:"presence,omitempty"`
 }
 
 // UserRole constants

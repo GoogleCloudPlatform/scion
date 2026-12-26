@@ -2332,5 +2332,27 @@ func Spec() []TableFixture {
 				"updated_at":       baseTime,
 			},
 		}},
+		{Table: "user_presence_leases", Rows: []row{
+			{
+				"id":                 "d3000000-0000-0000-0000-000000000001",
+				"user_id":            userID,
+				"client_id":          "fixture-browser-1",
+				"state":              "active",
+				"session_generation": int64(1),
+				"updated_at":         baseTime,
+				"expires_at":         baseTime.Add(150 * time.Second),
+			},
+		}},
+		{Table: "user_presence_states", Rows: []row{
+			{
+				"user_id":            userID,
+				"state":              "active",
+				"state_changed_at":   baseTime,
+				"debounced_online":   false,
+				"pending_offline_at": nil,
+				"edge_seq":           int64(0),
+				"updated_at":         baseTime,
+			},
+		}},
 	}
 }

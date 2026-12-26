@@ -88,6 +88,12 @@ const membershipChangedReasonIdentityUnlinked = "identity_unlinked"
 // All open SSE streams for the merged source user close unconditionally.
 const membershipChangedReasonUserMerged = "user_merged"
 
+// membershipChangedReasonSessionRevoked is the Reason payload value published
+// when a user's sessions are revoked, the user is suspended, or SCIM
+// deactivates the user (ptone/scion#12774). Open SSE streams for that
+// user close immediately rather than waiting for maxAge.
+const membershipChangedReasonSessionRevoked = "session_revoked"
+
 // membershipChangedEvent is the payload of membershipChangedSubject.
 type membershipChangedEvent struct {
 	UserID             string `json:"userId"`

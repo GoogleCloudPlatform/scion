@@ -613,6 +613,7 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		"UnifiedAuthMiddleware cfg.ProxyAuthenticator",
 		"UnifiedAuthMiddleware fedAuth",
 		"proxyAuthMiddleware ws.config.ProxyAuthenticator",
+		"resolveLogoutUserID ws.config.ProxyAuthenticator",
 		"verifiedProxyAssertion ws.config.ProxyAuthenticator",
 	}, tiPairs(census, "Authenticate"), "every Authenticate call")
 	assert.Equal(t, []string{"handleTestIdentityRedeem ws", "handleTestIdentityRedeem ws", "testIdentityDriverBinding ws"},

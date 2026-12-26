@@ -162,6 +162,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usermerge"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/userpresencelease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/userpresencestate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
@@ -6610,6 +6612,56 @@ func init() {
 	usermergeDescID := usermergeFields[0].Descriptor()
 	// usermerge.DefaultID holds the default value on creation for the id field.
 	usermerge.DefaultID = usermergeDescID.Default.(func() uuid.UUID)
+	userpresenceleaseFields := schema.UserPresenceLease{}.Fields()
+	_ = userpresenceleaseFields
+	// userpresenceleaseDescClientID is the schema descriptor for client_id field.
+	userpresenceleaseDescClientID := userpresenceleaseFields[2].Descriptor()
+	// userpresencelease.ClientIDValidator is a validator for the "client_id" field. It is called by the builders before save.
+	userpresencelease.ClientIDValidator = func() func(string) error {
+		validators := userpresenceleaseDescClientID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(client_id string) error {
+			for _, fn := range fns {
+				if err := fn(client_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// userpresenceleaseDescSessionGeneration is the schema descriptor for session_generation field.
+	userpresenceleaseDescSessionGeneration := userpresenceleaseFields[4].Descriptor()
+	// userpresencelease.DefaultSessionGeneration holds the default value on creation for the session_generation field.
+	userpresencelease.DefaultSessionGeneration = userpresenceleaseDescSessionGeneration.Default.(int64)
+	// userpresenceleaseDescUpdatedAt is the schema descriptor for updated_at field.
+	userpresenceleaseDescUpdatedAt := userpresenceleaseFields[5].Descriptor()
+	// userpresencelease.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	userpresencelease.DefaultUpdatedAt = userpresenceleaseDescUpdatedAt.Default.(func() time.Time)
+	// userpresenceleaseDescID is the schema descriptor for id field.
+	userpresenceleaseDescID := userpresenceleaseFields[0].Descriptor()
+	// userpresencelease.DefaultID holds the default value on creation for the id field.
+	userpresencelease.DefaultID = userpresenceleaseDescID.Default.(func() uuid.UUID)
+	userpresencestateFields := schema.UserPresenceState{}.Fields()
+	_ = userpresencestateFields
+	// userpresencestateDescStateChangedAt is the schema descriptor for state_changed_at field.
+	userpresencestateDescStateChangedAt := userpresencestateFields[2].Descriptor()
+	// userpresencestate.DefaultStateChangedAt holds the default value on creation for the state_changed_at field.
+	userpresencestate.DefaultStateChangedAt = userpresencestateDescStateChangedAt.Default.(func() time.Time)
+	// userpresencestateDescDebouncedOnline is the schema descriptor for debounced_online field.
+	userpresencestateDescDebouncedOnline := userpresencestateFields[3].Descriptor()
+	// userpresencestate.DefaultDebouncedOnline holds the default value on creation for the debounced_online field.
+	userpresencestate.DefaultDebouncedOnline = userpresencestateDescDebouncedOnline.Default.(bool)
+	// userpresencestateDescEdgeSeq is the schema descriptor for edge_seq field.
+	userpresencestateDescEdgeSeq := userpresencestateFields[5].Descriptor()
+	// userpresencestate.DefaultEdgeSeq holds the default value on creation for the edge_seq field.
+	userpresencestate.DefaultEdgeSeq = userpresencestateDescEdgeSeq.Default.(int64)
+	// userpresencestateDescUpdatedAt is the schema descriptor for updated_at field.
+	userpresencestateDescUpdatedAt := userpresencestateFields[6].Descriptor()
+	// userpresencestate.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	userpresencestate.DefaultUpdatedAt = userpresencestateDescUpdatedAt.Default.(func() time.Time)
 	userterminalworkspaceFields := schema.UserTerminalWorkspace{}.Fields()
 	_ = userterminalworkspaceFields
 	// userterminalworkspaceDescSchemaVersion is the schema descriptor for schema_version field.

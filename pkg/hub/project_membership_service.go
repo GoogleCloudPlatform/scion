@@ -71,6 +71,11 @@ type ProjectMembershipService struct {
 	// (ptone/scion#2723). The hub server wires this to
 	// InvalidatePooledGroupCacheForUser.
 	onGroupMembershipChanged func(userID string)
+
+	// onMemberRemoved, when set, is called post-commit when a user's project
+	// membership is removed (ptone/scion#12774, SEC-3) so presence emits an
+	// immediate offline transition to that project.
+	onMemberRemoved func(ctx context.Context, projectID, userID string)
 }
 
 // notifyMembershipLoss runs the post-commit membership loss callback.
@@ -86,6 +91,13 @@ func (svc *ProjectMembershipService) notifyGroupMembershipChanged(principalType,
 	if svc != nil && svc.onGroupMembershipChanged != nil &&
 		principalType == store.RoleBindingPrincipalUser && principalID != "" {
 		svc.onGroupMembershipChanged(principalID)
+	}
+}
+
+func (svc *ProjectMembershipService) notifyMemberRemoved(ctx context.Context, projectID, principalType, principalID string) {
+	if svc != nil && svc.onMemberRemoved != nil &&
+		principalType == store.RoleBindingPrincipalUser && principalID != "" && projectID != "" {
+		svc.onMemberRemoved(ctx, projectID, principalID)
 	}
 }
 
@@ -1649,6 +1661,7 @@ func (svc *ProjectMembershipService) RemoveMember(ctx context.Context, req Membe
 	if membersGroupChanged {
 		svc.notifyGroupMembershipChanged(binding.PrincipalType, binding.PrincipalID)
 	}
+	svc.notifyMemberRemoved(ctx, req.ProjectID, binding.PrincipalType, binding.PrincipalID)
 
 	svc.logger.Info("project member removed via service",
 		"project_id", req.ProjectID, "binding_id", req.BindingID,

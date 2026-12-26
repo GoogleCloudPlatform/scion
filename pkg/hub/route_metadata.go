@@ -565,6 +565,14 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/chat/presence", RouteID: "chat.presence",
 		Classification: RouteAuthenticated,
 	},
+	"/api/v1/presence": {
+		Pattern: "/api/v1/presence", RouteID: "presence.update",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/presence/offline": {
+		Pattern: "/api/v1/presence/offline", RouteID: "presence.offline",
+		Classification: RouteAuthenticated,
+	},
 
 	// -------------------------------------------------------------------------
 	// Authenticated: Account linking

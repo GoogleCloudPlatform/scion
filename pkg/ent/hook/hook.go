@@ -1881,6 +1881,30 @@ func (f UserMergeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, e
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UserMergeMutation", m)
 }
 
+// The UserPresenceLeaseFunc type is an adapter to allow the use of ordinary
+// function as UserPresenceLease mutator.
+type UserPresenceLeaseFunc func(context.Context, *ent.UserPresenceLeaseMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f UserPresenceLeaseFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.UserPresenceLeaseMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UserPresenceLeaseMutation", m)
+}
+
+// The UserPresenceStateFunc type is an adapter to allow the use of ordinary
+// function as UserPresenceState mutator.
+type UserPresenceStateFunc func(context.Context, *ent.UserPresenceStateMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f UserPresenceStateFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.UserPresenceStateMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UserPresenceStateMutation", m)
+}
+
 // The UserTerminalWorkspaceFunc type is an adapter to allow the use of ordinary
 // function as UserTerminalWorkspace mutator.
 type UserTerminalWorkspaceFunc func(context.Context, *ent.UserTerminalWorkspaceMutation) (ent.Value, error)

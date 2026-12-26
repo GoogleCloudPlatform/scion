@@ -1158,6 +1158,7 @@ func (h *SCIMHandlers) revokeUserSessionsAndTokensTx(ctx context.Context, tx sto
 
 func (h *SCIMHandlers) afterUserSuspended(ctx context.Context, userID string, emails ...string) {
 	h.d.PublishConduitAuthzChanged(userID)
+	h.d.AfterUserDeactivated(ctx, userID)
 	h.d.RevokeAgentDelegationGrantsForSuspendedUser(ctx, userID)
 	h.d.InvalidateProxyUserCache(emails...)
 }
