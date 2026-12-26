@@ -39,6 +39,13 @@ import '../shared/effective-permissions-view.js';
 import type { ScionEffectivePermissionsView } from '../shared/effective-permissions-view.js';
 import '../shared/security-review-dialog.js';
 import '../shared/invite-users-dialog.js';
+import '../shared/admin-user-identities-dialog.js';
+import '../shared/admin-user-merge-dialog.js';
+import type {
+  ListUserMergesResponse,
+  MergeCommitResponse,
+  UserMergeRecord,
+} from '../../shared/multi-identity-types.js';
 import type {
   InviteCompletedDetail,
   InviteDialogMode,
@@ -53,14 +60,16 @@ import { stateManager } from '../../client/state.js';
 import { hasAnyPermission } from '../../lib/admin-permissions.js';
 import {
   EFFECTIVE_PERMISSIONS_FLAG,
+  FEATURE_FLAGS_CHANGED_EVENT,
   isFeatureEnabled,
+  multiIdentityEnabled,
   USER_DELETE_FORCE_CASCADE_FLAG,
 } from '../../utils/feature-flags.js';
 import { copyToClipboard, showCopyFailedToast } from '../../utils/clipboard.js';
 
 type SortField = 'name' | 'created';
 type SortDir = 'asc' | 'desc';
-type AdminTab = 'users' | 'invites';
+type AdminTab = 'users' | 'invites' | 'merges';
 type StatusFilter = 'all' | 'invited' | 'active' | 'suspended';
 type RoleFilter = 'all' | UserRole;
 
@@ -356,6 +365,43 @@ export class ScionPageAdminUsers extends LitElement {
    */
   @state()
   private canReadUsers = false;
+
+  @state()
+  private canUpdateUsers = false;
+
+  @state()
+  private canMergeUsers = false;
+
+  /** User for which we are showing the linked identities dialog. */
+  @state()
+  private viewIdentitiesUser: AdminUser | null = null;
+
+  /** Admin two-step duplicate-user merge modal state. */
+  @state()
+  private showMergeDialog = false;
+
+  @state()
+  private mergeInitialSourceUserId = '';
+
+  // Merge history tab state
+  @state()
+  private merges: UserMergeRecord[] = [];
+
+  @state()
+  private mergesLoading = false;
+
+  @state()
+  private mergesError: string | null = null;
+
+  @state()
+  private mergesTotalCount = 0;
+
+  private readonly _onFeatureFlagsChanged = (): void => {
+    if (!multiIdentityEnabled() && this.activeTab === 'merges') {
+      this.activeTab = 'users';
+    }
+    this.requestUpdate();
+  };
 
   @state()
   private confirmAction: ConfirmAction | null = null;
@@ -1052,12 +1098,14 @@ export class ScionPageAdminUsers extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this._onFeatureFlagsChanged);
     void this.loadCurrentUser();
     void this.loadUsers();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this._onFeatureFlagsChanged);
     // Ends the panel session too, so a request in flight that answers
     // after the page is removed neither changes the panel nor polls again.
     this.closeDeletionPanel();
@@ -1080,7 +1128,9 @@ export class ScionPageAdminUsers extends LitElement {
         } else if (!userId) {
           this.canInviteUsers = false;
           this.canReadUsers = false;
-          if (this.activeTab === 'invites') {
+          this.canUpdateUsers = false;
+          this.canMergeUsers = false;
+          if (this.activeTab === 'invites' || this.activeTab === 'merges') {
             this.activeTab = 'users';
           }
         }
@@ -1101,8 +1151,34 @@ export class ScionPageAdminUsers extends LitElement {
     if (!this.isConnected || userId !== this.currentUserId) return;
     this.canInviteUsers = hasAnyPermission(status, ['user.invite']);
     this.canReadUsers = hasAnyPermission(status, ['user.read']);
+    this.canUpdateUsers = hasAnyPermission(status, ['user.update']);
+    this.canMergeUsers = hasAnyPermission(status, ['user.merge']);
     if (!this.canInviteUsers && this.activeTab === 'invites') {
       this.activeTab = 'users';
+    }
+    if (!this.canUpdateUsers && this.activeTab === 'merges') {
+      this.activeTab = 'users';
+    }
+  }
+
+  private async loadMerges(): Promise<void> {
+    if (!this.canUpdateUsers) return;
+    this.mergesLoading = true;
+    this.mergesError = null;
+    try {
+      const response = await apiFetch('/api/v1/admin/users/merges?limit=50');
+      if (!response.ok) {
+        throw new Error(
+          await extractApiError(response, `HTTP ${response.status}: ${response.statusText}`)
+        );
+      }
+      const data = (await response.json()) as ListUserMergesResponse;
+      this.merges = Array.isArray(data.merges) ? data.merges : [];
+      this.mergesTotalCount = data.totalCount ?? this.merges.length;
+    } catch (err) {
+      this.mergesError = err instanceof Error ? err.message : 'Failed to load merge history';
+    } finally {
+      this.mergesLoading = false;
     }
   }
 
@@ -1948,8 +2024,13 @@ export class ScionPageAdminUsers extends LitElement {
   // ==================== Render Methods ====================
 
   override render() {
+    const showMultiIdentity = multiIdentityEnabled();
     const activeTab: AdminTab =
-      this.activeTab === 'invites' && this.canInviteUsers ? 'invites' : 'users';
+      this.activeTab === 'invites' && this.canInviteUsers
+        ? 'invites'
+        : this.activeTab === 'merges' && showMultiIdentity && this.canUpdateUsers
+          ? 'merges'
+          : 'users';
 
     return html`
       <div class="header">
@@ -1986,6 +2067,23 @@ export class ScionPageAdminUsers extends LitElement {
               </button>
             `
           : nothing}
+        ${showMultiIdentity && this.canUpdateUsers
+          ? html`
+              <button
+                role="tab"
+                data-testid="merge-history-tab"
+                aria-selected=${activeTab === 'merges'}
+                aria-controls="panel-merges"
+                class="tab-btn ${activeTab === 'merges' ? 'active' : ''}"
+                @click=${() => {
+                  this.activeTab = 'merges';
+                  void this.loadMerges();
+                }}
+              >
+                Merge History ${this.mergesTotalCount > 0 ? `(${this.mergesTotalCount})` : ''}
+              </button>
+            `
+          : nothing}
       </div>
 
       ${activeTab === 'users'
@@ -1994,7 +2092,9 @@ export class ScionPageAdminUsers extends LitElement {
           : this.error
             ? this.renderError()
             : this.renderUsers()
-        : this.renderInvitesTab()}
+        : activeTab === 'invites'
+          ? this.renderInvitesTab()
+          : this.renderMergesTab()}
       ${this.renderConfirmDialog()} ${this.renderDeletionPanel()}
       ${this.canInviteUsers
         ? html`
@@ -2025,6 +2125,55 @@ export class ScionPageAdminUsers extends LitElement {
         : nothing}
       ${this.renderCreateInviteDialog()} ${this.renderInviteRevealDialog()}
       ${this.renderViewRolesDialog()}
+      ${showMultiIdentity
+        ? html`
+            <scion-admin-user-identities-dialog
+              .user=${this.viewIdentitiesUser}
+              ?canUnlink=${this.canUpdateUsers}
+              @dialog-close=${() => {
+                this.viewIdentitiesUser = null;
+              }}
+              @admin-identities-changed=${(
+                e: CustomEvent<{ userId: string; unlinkedEmail: string }>
+              ) => {
+                this.showFeedback('success', `Unlinked ${e.detail.unlinkedEmail}.`);
+                void this.loadUsers(
+                  this.currentPage > 1
+                    ? this.cursorHistory[this.cursorHistory.length - 1]
+                    : undefined
+                );
+              }}
+            ></scion-admin-user-identities-dialog>
+            <scion-admin-user-merge-dialog
+              ?open=${this.showMergeDialog}
+              .users=${this.users}
+              .initialSourceUserId=${this.mergeInitialSourceUserId}
+              @dialog-close=${() => {
+                this.showMergeDialog = false;
+                this.mergeInitialSourceUserId = '';
+              }}
+              @user-merged=${(
+                e: CustomEvent<{
+                  result: MergeCommitResponse;
+                  sourceEmail: string;
+                  targetEmail: string;
+                }>
+              ) => {
+                this.showMergeDialog = false;
+                this.mergeInitialSourceUserId = '';
+                this.showFeedback(
+                  'success',
+                  `Merged ${e.detail.sourceEmail} into ${e.detail.targetEmail}.`
+                );
+                void this.loadUsers(
+                  this.currentPage > 1
+                    ? this.cursorHistory[this.cursorHistory.length - 1]
+                    : undefined
+                );
+              }}
+            ></scion-admin-user-merge-dialog>
+          `
+        : nothing}
       <scion-security-review-dialog
         ?open=${this.showSecurityReview}
         .detail=${this.securityReviewDetail}
@@ -2144,31 +2293,51 @@ export class ScionPageAdminUsers extends LitElement {
           ${this.renderStatusFilter()} ${this.renderRoleFilter()}
           <span class="meta-text user-count">${this.displayedCount}</span>
         </div>
-        ${this.canInviteUsers
+        ${this.canInviteUsers || (multiIdentityEnabled() && this.canMergeUsers)
           ? html`
               <div class="users-toolbar-right">
-                <sl-button
-                  size="small"
-                  variant="default"
-                  @click=${() => {
-                    this.inviteDialogMode = 'csv';
-                    this.showInviteDialog = true;
-                  }}
-                >
-                  <sl-icon slot="prefix" name="upload"></sl-icon>
-                  Import CSV
-                </sl-button>
-                <sl-button
-                  size="small"
-                  variant="primary"
-                  @click=${() => {
-                    this.inviteDialogMode = 'invite';
-                    this.showInviteDialog = true;
-                  }}
-                >
-                  <sl-icon slot="prefix" name="person-plus"></sl-icon>
-                  Invite User
-                </sl-button>
+                ${multiIdentityEnabled() && this.canMergeUsers
+                  ? html`
+                      <sl-button
+                        size="small"
+                        variant="default"
+                        data-testid="open-merge-users-btn"
+                        @click=${() => {
+                          this.mergeInitialSourceUserId = '';
+                          this.showMergeDialog = true;
+                        }}
+                      >
+                        <sl-icon slot="prefix" name="arrow-left-right"></sl-icon>
+                        Merge Users
+                      </sl-button>
+                    `
+                  : nothing}
+                ${this.canInviteUsers
+                  ? html`
+                      <sl-button
+                        size="small"
+                        variant="default"
+                        @click=${() => {
+                          this.inviteDialogMode = 'csv';
+                          this.showInviteDialog = true;
+                        }}
+                      >
+                        <sl-icon slot="prefix" name="upload"></sl-icon>
+                        Import CSV
+                      </sl-button>
+                      <sl-button
+                        size="small"
+                        variant="primary"
+                        @click=${() => {
+                          this.inviteDialogMode = 'invite';
+                          this.showInviteDialog = true;
+                        }}
+                      >
+                        <sl-icon slot="prefix" name="person-plus"></sl-icon>
+                        Invite User
+                      </sl-button>
+                    `
+                  : nothing}
               </div>
             `
           : nothing}
@@ -2353,17 +2522,55 @@ export class ScionPageAdminUsers extends LitElement {
     `;
   }
 
+  private renderIdentitiesMenuItem(user: AdminUser) {
+    return html`
+      <sl-menu-item
+        data-testid="view-identities-menu-item"
+        @click=${() => {
+          this.viewIdentitiesUser = user;
+        }}
+      >
+        <sl-icon slot="prefix" name="link-45deg"></sl-icon>
+        Linked Identities
+      </sl-menu-item>
+    `;
+  }
+
+  private renderMergeMenuItem(user: AdminUser) {
+    return html`
+      <sl-menu-item
+        data-testid="merge-user-menu-item"
+        @click=${() => {
+          this.mergeInitialSourceUserId = user.id;
+          this.showMergeDialog = true;
+        }}
+      >
+        <sl-icon slot="prefix" name="arrow-left-right"></sl-icon>
+        Merge into another user…
+      </sl-menu-item>
+    `;
+  }
+
   private renderUserActions(user: AdminUser, self = false) {
     const canViewRoles = this.canReadRoleBindings;
+    const canViewIdentities = multiIdentityEnabled() && this.canUpdateUsers;
+    const canMergeThisUser =
+      multiIdentityEnabled() &&
+      this.canMergeUsers &&
+      !self &&
+      (user.status === 'active' || user.status === 'invited');
 
     if (self) {
-      if (!canViewRoles) return nothing;
+      if (!canViewRoles && !canViewIdentities) return nothing;
       return html`
         <sl-dropdown placement="bottom-end" hoist>
           <sl-button slot="trigger" size="small" variant="text" caret>
             <sl-icon name="three-dots-vertical"></sl-icon>
           </sl-button>
-          <sl-menu> ${this.renderRolesMenuItem(user)} </sl-menu>
+          <sl-menu>
+            ${canViewRoles ? this.renderRolesMenuItem(user) : nothing}
+            ${canViewIdentities ? this.renderIdentitiesMenuItem(user) : nothing}
+          </sl-menu>
         </sl-dropdown>
       `;
     }
@@ -2374,9 +2581,10 @@ export class ScionPageAdminUsers extends LitElement {
     const canDelete = can(caps, 'delete');
 
     if (user.status === 'invited') {
-      // Invited users: Roles (when role_binding.read) and Remove (requires delete
+      // Invited users: Roles (when role_binding.read), Linked Identities, Merge, and Remove (requires delete
       // capability). No Change role: the role is assigned at first sign-in (PATCH role → 409).
-      if (!canViewRoles && !canDelete) return nothing;
+      const hasInspectOrMerge = canViewRoles || canViewIdentities || canMergeThisUser;
+      if (!hasInspectOrMerge && !canDelete) return nothing;
       return html`
         <sl-dropdown placement="bottom-end" hoist>
           <sl-button slot="trigger" size="small" variant="text" caret>
@@ -2384,7 +2592,9 @@ export class ScionPageAdminUsers extends LitElement {
           </sl-button>
           <sl-menu>
             ${canViewRoles ? this.renderRolesMenuItem(user) : nothing}
-            ${canViewRoles && canDelete ? html`<sl-divider></sl-divider>` : nothing}
+            ${canViewIdentities ? this.renderIdentitiesMenuItem(user) : nothing}
+            ${canMergeThisUser ? this.renderMergeMenuItem(user) : nothing}
+            ${hasInspectOrMerge && canDelete ? html`<sl-divider></sl-divider>` : nothing}
             ${canDelete
               ? html`<sl-menu-item class="menu-item-danger" @click=${() => this.promptDelete(user)}>
                   <sl-icon slot="prefix" name="trash"></sl-icon>
@@ -2422,8 +2632,9 @@ export class ScionPageAdminUsers extends LitElement {
     }
 
     if (user.status === 'suspended') {
-      // Suspended users: Roles (when role_binding.read), Reactivate (requires suspend), Delete (requires delete)
-      if (!canViewRoles && !canSuspend && !canDelete) return nothing;
+      // Suspended users: Roles, Linked Identities, Reactivate, Delete
+      const hasInspect = canViewRoles || canViewIdentities;
+      if (!hasInspect && !canSuspend && !canDelete) return nothing;
       return html`
         <sl-dropdown placement="bottom-end" hoist>
           <sl-button slot="trigger" size="small" variant="text" caret>
@@ -2431,7 +2642,8 @@ export class ScionPageAdminUsers extends LitElement {
           </sl-button>
           <sl-menu>
             ${canViewRoles ? this.renderRolesMenuItem(user) : nothing}
-            ${canViewRoles && (canSuspend || canDelete) ? html`<sl-divider></sl-divider>` : nothing}
+            ${canViewIdentities ? this.renderIdentitiesMenuItem(user) : nothing}
+            ${hasInspect && (canSuspend || canDelete) ? html`<sl-divider></sl-divider>` : nothing}
             ${canSuspend
               ? this.isReactivateBlockedByScim(user)
                 ? html`<sl-tooltip
@@ -2459,10 +2671,10 @@ export class ScionPageAdminUsers extends LitElement {
       `;
     }
 
-    // Active users: Roles (gated on role_binding.read independently of user.*),
-    // Change role, Suspend, Delete — each gated by its capability.
+    // Active users: Roles, Linked Identities, Merge, Change role, Suspend, Delete
+    const hasInspectOrMerge = canViewRoles || canViewIdentities || canMergeThisUser;
     const hasOtherActions = canPromote || canSuspend || canDelete;
-    if (!canViewRoles && !hasOtherActions) return nothing;
+    if (!hasInspectOrMerge && !hasOtherActions) return nothing;
     return html`
       <sl-dropdown placement="bottom-end" hoist>
         <sl-button slot="trigger" size="small" variant="text" caret>
@@ -2470,7 +2682,9 @@ export class ScionPageAdminUsers extends LitElement {
         </sl-button>
         <sl-menu>
           ${canViewRoles ? this.renderRolesMenuItem(user) : nothing}
-          ${canViewRoles && hasOtherActions ? html`<sl-divider></sl-divider>` : nothing}
+          ${canViewIdentities ? this.renderIdentitiesMenuItem(user) : nothing}
+          ${canMergeThisUser ? this.renderMergeMenuItem(user) : nothing}
+          ${hasInspectOrMerge && hasOtherActions ? html`<sl-divider></sl-divider>` : nothing}
           ${canPromote ? this.renderChangeRoleMenu(user) : nothing}
           ${canSuspend
             ? html`${canPromote ? html`<sl-divider></sl-divider>` : nothing}
@@ -2712,6 +2926,80 @@ export class ScionPageAdminUsers extends LitElement {
         ${blockers.truncated
           ? html`<p class="delete-blockers-more">More are not shown.</p>`
           : nothing}
+      </div>
+    `;
+  }
+
+  // ==================== Merge History Tab Rendering ====================
+
+  private renderMergesTab() {
+    if (this.mergesLoading) {
+      return html`
+        <div class="loading-state">
+          <sl-spinner></sl-spinner>
+          <p>Loading merge history...</p>
+        </div>
+      `;
+    }
+
+    if (this.mergesError) {
+      return html`
+        <div class="error-state">
+          <sl-icon name="exclamation-triangle"></sl-icon>
+          <h2>Failed to Load Merge History</h2>
+          <div class="error-details">${this.mergesError}</div>
+          <sl-button variant="primary" @click=${() => void this.loadMerges()}>
+            <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+            Retry
+          </sl-button>
+        </div>
+      `;
+    }
+
+    if (this.merges.length === 0) {
+      return html`
+        <div class="empty-state" data-testid="merge-history-empty">
+          <sl-icon name="clock-history"></sl-icon>
+          <h2>No Completed Merges</h2>
+          <p>Duplicate-user merges will appear here once committed.</p>
+        </div>
+      `;
+    }
+
+    return html`
+      <div class="table-container" data-testid="merge-history-table">
+        <table>
+          <thead>
+            <tr>
+              <th>Source Account</th>
+              <th>Target Profile</th>
+              <th>Mode</th>
+              <th>Status</th>
+              <th class="hide-mobile">Merged</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${this.merges.map(
+              (m) => html`
+                <tr>
+                  <td>${m.sourceEmailSnapshot || m.sourceUserId}</td>
+                  <td>${m.targetEmailSnapshot || m.targetUserId}</td>
+                  <td>
+                    <sl-badge variant=${m.mode === 'admin' ? 'primary' : 'neutral'} pill>
+                      ${m.mode === 'admin' ? 'Admin' : 'Self-service'}
+                    </sl-badge>
+                  </td>
+                  <td>
+                    <span class="status-badge ${m.status}">${m.status}</span>
+                  </td>
+                  <td class="hide-mobile">
+                    <span class="meta-text">${this.formatRelativeTime(m.mergedAt)}</span>
+                  </td>
+                </tr>
+              `
+            )}
+          </tbody>
+        </table>
       </div>
     `;
   }

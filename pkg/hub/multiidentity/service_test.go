@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -769,4 +770,41 @@ func TestResolveUserByEmail(t *testing.T) {
 	}))
 	_, err = ResolveUserByEmail(ctx, deps.st, "alice+work@gmail.com")
 	require.ErrorIs(t, err, ErrAmbiguousEmailResolution)
+}
+
+func TestHandleListMyIdentities_AllowSelfServiceMerge(t *testing.T) {
+	deps := newFakeDeps(t)
+	alice, id1 := seedUserWithGoogleIdentity(t, deps.st, "alice@corp.example", store.UserRoleMember, "sub-list-1")
+	deps.caller = principal.NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, alice.Role, "web").
+		WithLoginIdentity(id1.ID, id1.Email, id1.HostedDomain, deps.now)
+	svc := New(deps, nil)
+
+	cases := []struct {
+		name        string
+		allow       bool
+		allowErr    error
+		wantAllowed bool
+	}{
+		{name: "enabled", allow: true, wantAllowed: true},
+		{name: "disabled", allow: false, wantAllowed: false},
+		{name: "error fails closed", allow: true, allowErr: errors.New("db unavailable"), wantAllowed: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deps.allowSelfServiceMerge = tc.allow
+			deps.allowSelfServiceErr = tc.allowErr
+
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/users/me/identities", nil)
+			rec := httptest.NewRecorder()
+			svc.HandleListMyIdentities(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code)
+
+			var raw map[string]any
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+			val, present := raw["allowSelfServiceMerge"]
+			require.True(t, present, "allowSelfServiceMerge must always be serialized")
+			assert.Equal(t, tc.wantAllowed, val)
+		})
+	}
 }

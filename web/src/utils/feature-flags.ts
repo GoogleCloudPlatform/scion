@@ -674,6 +674,22 @@ export function messagePoliciesEnabled(): boolean {
 }
 
 /**
+ * Multi-identity user profiles (hub.multi_identity, ptone/scion#12661):
+ * gates the Profile Settings Linked Identities card and self-service merge
+ * flow, the Admin > Access Settings > Sign-in self-service merge toggle, and
+ * the Admin > Users linked-identities inspection, merge modal, and merge
+ * history views. Presentation only: the hub enforces the experiment (404 while
+ * off) on all /api/v1/users/me/identities*, /api/v1/users/me/merge*, and
+ * /api/v1/admin/users/*identities|merge* routes. Default OFF.
+ */
+export const MULTI_IDENTITY_FLAG = 'hub.multi_identity';
+
+/** Whether Multi-Identity UI surfaces are enabled in this session. */
+export function multiIdentityEnabled(): boolean {
+  return isFeatureEnabled(MULTI_IDENTITY_FLAG);
+}
+
+/**
  * Never-suspend agents (lifecycle.never_suspend, ptone/scion#9178):
  * gates the Never suspend create checkbox, badge, edit toggle, force-suspend
  * confirmation dialog, and hub-wide agent list Traits pill. Presentation

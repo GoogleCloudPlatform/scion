@@ -174,8 +174,19 @@ func (s *Service) HandleListMyIdentities(w http.ResponseWriter, r *http.Request)
 		apierr.WriteErrorFromErr(w, err, "")
 		return
 	}
+	allowSelfServiceMerge, allowErr := s.deps.AllowSelfServiceMerge(r.Context())
+	if allowErr != nil {
+		if log := s.deps.Logger(); log != nil {
+			log.ErrorContext(r.Context(), "failed to read allow_self_service_merge setting; failing closed", "error", allowErr)
+		}
+		// Fail closed to false so the UI hides self-service merge on read errors.
+		allowSelfServiceMerge = false
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	apierr.WriteJSON(w, http.StatusOK, ListIdentitiesResponse{Identities: views})
+	apierr.WriteJSON(w, http.StatusOK, ListIdentitiesResponse{
+		Identities:            views,
+		AllowSelfServiceMerge: allowSelfServiceMerge,
+	})
 }
 
 // HandleAdminListIdentities handles GET /api/v1/admin/users/{userId}/identities.

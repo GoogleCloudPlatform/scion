@@ -28,6 +28,11 @@ import {
   ROUTE_PERMISSION_MAP,
   hasAnyPermission,
 } from '../../lib/admin-permissions.js';
+import {
+  MULTI_IDENTITY_FLAG,
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+} from '../../utils/feature-flags.js';
 
 /**
  * Schema fixture matching `pkg/config/opsettings/registry.go`:
@@ -44,6 +49,7 @@ const SCHEMA_RESPONSE = {
         'server.auth.user_access_mode',
         'server.auth.default_user_role',
         'server.auth.authorized_domains',
+        'server.auth.allow_self_service_merge',
       ],
     },
     endpoints: {
@@ -74,6 +80,7 @@ const SCHEMA_RESPONSE = {
     'server.auth.user_access_mode',
     'server.auth.default_user_role',
     'server.auth.authorized_domains',
+    'server.auth.allow_self_service_merge',
     'server.hub.public_url',
     'image_registry',
     'agent_secrets.user_scope_only',
@@ -663,5 +670,47 @@ describe('scion-page-admin-access-settings', () => {
     const scBanner = sc.shadowRoot!.querySelector('.env-override-banner')?.textContent ?? '';
     expect(scBanner).toContain('Public URL');
     expect(scBanner).not.toContain('Admin Emails');
+  });
+
+  it('hides allow_self_service_merge toggle while hub.multi_identity is off and saves when on', async () => {
+    try {
+      setFeatureFlag(MULTI_IDENTITY_FLAG, false);
+      const offEl = await mountAccess(makeConfig());
+      expect(
+        offEl.shadowRoot!.querySelector('[data-testid="allow-self-service-merge-field"]')
+      ).toBeNull();
+      offEl.remove();
+      accessEl = null;
+
+      setFeatureFlag(MULTI_IDENTITY_FLAG, true);
+      let savedBody: Record<string, unknown> | null = null;
+      const onEl = await mountAccess(makeConfig(), {
+        onPut: (body) => {
+          savedBody = body;
+          return { status: 200, body: { status: 'saved' } };
+        },
+      });
+      const field = onEl.shadowRoot!.querySelector(
+        '[data-testid="allow-self-service-merge-field"]'
+      );
+      expect(field).not.toBeNull();
+      const sw = field!.querySelector('sl-switch') as HTMLElement & { checked: boolean };
+      expect(sw).not.toBeNull();
+      // Default is true when unset.
+      expect(sw.hasAttribute('checked')).toBe(true);
+
+      // Toggle off and save.
+      sw.checked = false;
+      sw.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+      await flush(onEl);
+      await (onEl as unknown as { handleSave(): Promise<void> }).handleSave();
+
+      const auth = (savedBody as { server?: { auth?: Record<string, unknown> } } | null)?.server
+        ?.auth;
+      expect(auth?.allow_self_service_merge).toBe(false);
+    } finally {
+      resetServerFlagStateForTests();
+      delete window.__SCION_FEATURES__;
+    }
   });
 });

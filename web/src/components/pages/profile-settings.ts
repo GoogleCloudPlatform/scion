@@ -51,6 +51,7 @@ import {
   decisionsEnabled,
   execContainersEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
+  multiIdentityEnabled,
   profileDisplayNameEnabled,
 } from '../../utils/feature-flags.js';
 import { publishCurrentUserUpdated } from '../../client/current-user.js';
@@ -64,6 +65,7 @@ import {
 import { setPreselectRecommendedChoices } from '../../client/decision-preferences.js';
 import '../shared/subscription-manager.js';
 import '../shared/timezone-picker.js';
+import '../shared/linked-identities-card.js';
 import type { TimezoneChangeDetail } from '../shared/timezone-picker.js';
 
 type ExecContainerState = 'ready' | 'starting' | 'stopped' | 'suspended' | 'unavailable';
@@ -1358,6 +1360,13 @@ export class ScionPageProfileSettings extends LitElement {
       </div>
 
       ${this._renderProfileCard()}
+      ${multiIdentityEnabled()
+        ? html`<scion-linked-identities-card
+            @linked-identities-changed=${(): void => {
+              void this._loadProfile();
+            }}
+          ></scion-linked-identities-card>`
+        : nothing}
 
       <div class="settings-card">
         <h2 class="section-title">
