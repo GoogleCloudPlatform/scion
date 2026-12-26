@@ -623,11 +623,16 @@ func TestConsentCSRF_SchemeEnforcement(t *testing.T) {
 	}))
 	now := time.Date(2026, 12, 18, 2, 0, 0, 0, time.UTC)
 	deps := &fakeDeps{
-		st:            cs,
-		exps:          map[string]bool{experiments.MCPServer: true, experiments.MCPOAuth: true},
-		mcpPublicURL:  "https://mcp.example.com/mcp",
-		mcpPath:       "/mcp",
-		webPublicURL:  "https://hub.example.com",
+		st:           cs,
+		exps:         map[string]bool{experiments.MCPServer: true, experiments.MCPOAuth: true},
+		mcpPublicURL: "https://mcp.example.com/mcp",
+		mcpPath:      "/mcp",
+		webPublicURL: "https://hub.example.com",
+		staticClients: []config.MCPOAuthStaticClientConfig{{
+			ClientID:     "client-a",
+			ClientName:   "Client A",
+			RedirectURIs: []string{"https://app.example.com/cb"},
+		}},
 		activeSession: true,
 		caller:        principal.NewAuthenticatedUser(userID, "csrf@example.com", "CSRF User", "member", "session"),
 		now:           now,

@@ -55,9 +55,10 @@ func TestMCPApps_Integration_OAuthInteractiveScopeEndToEnd(t *testing.T) {
 			AllowedScopes: []string{"mcp:artifact:read", "mcp:artifact:invoke"},
 		},
 		{
-			ClientID:     untrustedClientID,
-			ClientName:   "Unrestricted Static Client (Preview Only)",
-			RedirectURIs: []string{"http://127.0.0.1/callback"},
+			ClientID:      untrustedClientID,
+			ClientName:    "Narrow Static Client (Preview Only)",
+			RedirectURIs:  []string{"http://127.0.0.1/callback"},
+			AllowedScopes: []string{"mcp:messaging", "mcp:artifact:read"},
 		},
 	})
 	setHubExperiments(t, ctx, st, ops, map[string]bool{
@@ -310,7 +311,7 @@ func TestMCPApps_Integration_OAuthInteractiveScopeEndToEnd(t *testing.T) {
 		t.Fatalf("unpaired invoke authorize redirect = %q, want error=invalid_scope", unpairedRec.Header().Get("Location"))
 	}
 
-	// 1b. Unverified clients (unrestricted static client without explicit host trust, and DCR client)
+	// 1b. Narrow static clients whose AllowedScopes omit mcp:artifact:invoke
 	//     cannot obtain mcp:artifact:invoke and remain preview-only.
 	untrustedQ := url.Values{
 		"response_type":         {"code"},
@@ -327,14 +328,14 @@ func TestMCPApps_Integration_OAuthInteractiveScopeEndToEnd(t *testing.T) {
 	untrustedRec := httptest.NewRecorder()
 	hubSrv.Handler().ServeHTTP(untrustedRec, untrustedReq)
 	if untrustedRec.Code != http.StatusFound {
-		t.Fatalf("untrusted static client authorize: status=%d, want 302", untrustedRec.Code)
+		t.Fatalf("narrow static client authorize: status=%d, want 302", untrustedRec.Code)
 	}
 	if u, _ := url.Parse(untrustedRec.Header().Get("Location")); u.Query().Get("error") != "invalid_scope" {
-		t.Fatalf("untrusted static client authorize redirect = %q, want error=invalid_scope", untrustedRec.Header().Get("Location"))
+		t.Fatalf("narrow static client authorize redirect = %q, want error=invalid_scope", untrustedRec.Header().Get("Location"))
 	}
 
-	// DCR registering with read+invoke narrows to preview-only mcp:artifact:read.
-	dcrBody := `{"client_name":"Unverified DCR Host","redirect_uris":["http://127.0.0.1/callback"],"scope":"mcp:artifact:read mcp:artifact:invoke"}`
+	// DCR registering with read+invoke retains both as its upper bound (registration alone grants no access).
+	dcrBody := `{"client_name":"Dynamic DCR Host","redirect_uris":["http://127.0.0.1/callback"],"scope":"mcp:artifact:read mcp:artifact:invoke"}`
 	dcrReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(dcrBody))
 	dcrReq.Header.Set("Content-Type", "application/json")
 	dcrRec := httptest.NewRecorder()
@@ -349,8 +350,8 @@ func TestMCPApps_Integration_OAuthInteractiveScopeEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(dcrRec.Body.Bytes(), &dcrResp); err != nil {
 		t.Fatalf("decode DCR response: %v", err)
 	}
-	if dcrResp.Scope != "mcp:artifact:read" {
-		t.Fatalf("DCR registered scope = %q, want preview-only %q", dcrResp.Scope, "mcp:artifact:read")
+	if dcrResp.Scope != "mcp:artifact:read mcp:artifact:invoke" {
+		t.Fatalf("DCR registered scope = %q, want %q", dcrResp.Scope, "mcp:artifact:read mcp:artifact:invoke")
 	}
 
 	// 2. Preview-only mcp:artifact:read: open_app works; app_load/app_action/app_recent_checks/app_wait get 403 insufficient_scope.
@@ -421,34 +422,49 @@ func TestMCPApps_Integration_OAuthInteractiveScopeEndToEnd(t *testing.T) {
 		t.Fatalf("pair-only direct POST /api/v1/agents/{id}/message: got %d, want 403: %s", directMsgRec.Code, directMsgRec.Body.String())
 	}
 
-	// 3a. Fail-closed host trust: even with a valid mcp:artifact:read mcp:artifact:invoke token,
-	//     an MCP server with nil VerifyInteractiveHost stays preview-only on open_app and denies app_load.
+	// 3a. Delegated OAuth grant satisfies interactive eligibility even on the default
+	//     MCP server with nil VerifyInteractiveHost (open_app emits interactiveEligible
+	//     and app_load succeeds), while non-OAuth credentials (e.g., JWT) still fail closed.
 	unverifiedAdaSess := connectIntegrationMCPClient(t, ctx, unverifiedMCPHTTP.URL+"/mcp", adaPairTok.AccessToken, true)
 	unverifiedOpenRes, err := unverifiedAdaSess.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_app",
 		Arguments: map[string]any{"artifact_id": artID},
 	})
 	if err != nil || unverifiedOpenRes.IsError {
-		t.Fatalf("unverified-host open_app failed: err=%v res=%+v", err, unverifiedOpenRes)
+		t.Fatalf("default-server delegated OAuth open_app failed: err=%v res=%+v", err, unverifiedOpenRes)
 	}
-	if appMeta, ok := unverifiedOpenRes.Meta["scion/app"]; ok {
-		t.Fatalf("unverified-host open_app must withhold scion/app interactiveEligible meta, got %+v", appMeta)
+	if appMeta, ok := unverifiedOpenRes.Meta["scion/app"].(map[string]any); !ok || appMeta["interactiveEligible"] != true {
+		t.Fatalf("default-server delegated OAuth open_app should emit interactiveEligible=true, got %+v", unverifiedOpenRes.Meta["scion/app"])
 	}
 	unverifiedLoadRes, err := unverifiedAdaSess.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "app_load",
-		Arguments: map[string]any{"artifact_id": artID, "mount_id": "mount-unverified-host", "seq": 1},
+		Arguments: map[string]any{"artifact_id": artID, "mount_id": "mount-default-oauth", "seq": 1},
+	})
+	if err != nil || unverifiedLoadRes.IsError {
+		t.Fatalf("default-server delegated OAuth app_load failed: err=%v res=%+v", err, unverifiedLoadRes)
+	}
+
+	// Non-OAuth credential (human JWT) on nil VerifyInteractiveHost still fails closed!
+	nonOAuthSess := connectIntegrationMCPClient(t, ctx, unverifiedMCPHTTP.URL+"/mcp", adaJWT, true)
+	nonOAuthOpenRes, err := nonOAuthSess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_app",
+		Arguments: map[string]any{"artifact_id": artID},
+	})
+	if err != nil || nonOAuthOpenRes.IsError {
+		t.Fatalf("non-OAuth open_app failed: err=%v res=%+v", err, nonOAuthOpenRes)
+	}
+	if appMeta, ok := nonOAuthOpenRes.Meta["scion/app"]; ok {
+		t.Fatalf("non-OAuth open_app on nil VerifyInteractiveHost must withhold scion/app meta, got %+v", appMeta)
+	}
+	nonOAuthLoadRes, err := nonOAuthSess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_load",
+		Arguments: map[string]any{"artifact_id": artID, "mount_id": "mount-non-oauth", "seq": 1},
 	})
 	if err != nil {
-		t.Fatalf("unverified-host app_load transport err: %v", err)
+		t.Fatalf("non-OAuth app_load transport err: %v", err)
 	}
-	if !unverifiedLoadRes.IsError {
-		t.Fatalf("unverified-host app_load succeeded with nil VerifyInteractiveHost, want IsError=true")
-	}
-	if len(unverifiedLoadRes.Content) == 0 {
-		t.Fatalf("unverified-host app_load returned empty error content")
-	}
-	if tc, ok := unverifiedLoadRes.Content[0].(*mcp.TextContent); !ok || !strings.Contains(tc.Text, "host trust is not verified") {
-		t.Fatalf("unverified-host app_load error = %+v, want host trust denial", unverifiedLoadRes.Content[0])
+	if !nonOAuthLoadRes.IsError {
+		t.Fatalf("non-OAuth app_load succeeded with nil VerifyInteractiveHost, want IsError=true")
 	}
 
 	adaSess := connectIntegrationMCPClient(t, ctx, mcpEndpoint, adaPairTok.AccessToken, true)
@@ -716,5 +732,516 @@ func TestMCPApps_Integration_OAuthInteractiveScopeEndToEnd(t *testing.T) {
 	}
 	if !noneLoadRes.IsError {
 		t.Fatalf("app_load with owner MessageModeNone succeeded, want IsError=true")
+	}
+}
+
+func TestMCPApps_Integration_DynamicOAuthInvokeConsentMatrix(t *testing.T) {
+	ctx := context.Background()
+	const (
+		publicURL   = "https://mcp.example.com/mcp"
+		redirectURI = "http://127.0.0.1:41240/callback"
+		allFour     = "mcp:messaging:read mcp:messaging mcp:artifact:read mcp:artifact:invoke"
+		threeScopes = "mcp:messaging:read mcp:messaging mcp:artifact:read"
+	)
+
+	// Use the default MCP server with VerifyInteractiveHost == nil to prove
+	// dynamic OAuth consent works end-to-end without static host verification.
+	hubSrv, mcpSrv, st, ops := newOAuthIntegrationStack(t, publicURL, nil)
+	setHubExperiments(t, ctx, st, ops, map[string]bool{
+		experiments.MCPServer:     true,
+		experiments.MCPOAuth:      true,
+		experiments.ArtifactsApps: true,
+	})
+	artStore := attachArtifactStoreForTest(t, hubSrv)
+
+	projectID := uuid.NewString()
+	agentID := uuid.NewString()
+	adaID := uuid.NewString()
+
+	if err := st.CreateProject(ctx, &store.Project{ID: projectID, Name: "Dynamic OAuth Project", Slug: "dyn-oauth-" + projectID[:8]}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if err := st.CreateAgent(ctx, &store.Agent{
+		ID:              agentID,
+		Slug:            "dyn-owner",
+		Name:            "Dynamic Owner",
+		ProjectID:       projectID,
+		OwnerID:         adaID,
+		CreatedBy:       adaID,
+		RuntimeBrokerID: "broker-1",
+		Phase:           "running",
+		MessageMode:     store.MessageModeProject,
+		RunID:           "run-1",
+	}); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	if err := st.CreateUser(ctx, &store.User{
+		ID:          adaID,
+		Email:       "ada-dyn-" + adaID[:8] + "@example.com",
+		DisplayName: "Ada Dynamic",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindHuman,
+	}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	appRole, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "dyn-oauth-role-" + projectID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read", "project.list", "artifact.read", "artifact.app.invoke", "artifact.app.respond", "agent.read", "agent.list", "agent.message"},
+	})
+	if err != nil {
+		t.Fatalf("CreateRoleDefinition: %v", err)
+	}
+	if _, err := st.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: appRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      adaID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        adaID,
+	}); err != nil {
+		t.Fatalf("CreateRoleBinding(user): %v", err)
+	}
+	if err := st.CreateDelegationEdge(ctx, &store.DelegationEdge{
+		DelegatorType: store.DelegationPrincipalUser,
+		DelegatorID:   adaID,
+		DelegateType:  store.DelegationPrincipalAgent,
+		DelegateID:    agentID,
+		ScopeType:     store.RoleScopeProject,
+		ScopeID:       projectID,
+		Role:          string(hub.AgentRoleFull),
+		Active:        true,
+		EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+		AuthorityProvenance: store.AuthorityProvenance{
+			ProvenanceVersion:    store.ProvenanceVersionV1,
+			SourceCredentialKind: store.SourceCredentialSession,
+		},
+	}); err != nil {
+		t.Fatalf("CreateDelegationEdge: %v", err)
+	}
+	if _, err := st.UpsertHubSetting(ctx, "migration_delegation_edge_backfill_v1", json.RawMessage(`{"completed":true}`), "test", -1, "seeded"); err != nil {
+		t.Fatalf("UpsertHubSetting(backfill): %v", err)
+	}
+	if _, err := st.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: appRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalAgent,
+		PrincipalID:      agentID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        adaID,
+	}); err != nil {
+		t.Fatalf("CreateRoleBinding(agent): %v", err)
+	}
+
+	transport := &countingAppTransport{
+		placement:  artifactapps.TargetPlacement{AgentID: agentID, ProjectID: projectID, RunID: "run-1", BrokerID: "broker-1", Running: true, Compatible: true},
+		dispatched: make(chan artifactapps.AppReferenceDelivery, 16),
+	}
+	hubSrv.SetArtifactAppTransport(transport)
+
+	adaJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      adaID,
+		Email:       "ada-dyn-" + adaID[:8] + "@example.com",
+		DisplayName: "Ada Dynamic",
+		Role:        store.UserRoleMember,
+		ClientType:  hub.ClientTypeCLI,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken: %v", err)
+	}
+	agentToken, agentCred, err := hubSrv.SignAgentToken(hub.AgentTokenGrant{
+		AgentID:   agentID,
+		ProjectID: projectID,
+		Ancestry:  []string{adaID},
+		Scopes: []hub.AgentTokenScope{
+			hub.ScopeProjectRead,
+			hub.ScopeProjectArtifactRead,
+			hub.ScopeProjectArtifactAppRespond,
+		},
+	}, "run-1")
+	if err != nil {
+		t.Fatalf("SignAgentToken: %v", err)
+	}
+	if err := st.CreateAgentCredential(ctx, agentCred); err != nil {
+		t.Fatalf("CreateAgentCredential: %v", err)
+	}
+
+	// Publish v1 of an interactive artifact app.
+	now := time.Now().UTC()
+	artID := uuid.NewString()
+	verID := uuid.NewString()
+	contractJSON := `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"checkStatus","label":"Check status","mode":"typed","input":{},"output":{"receipt":{"kind":"string","type":"string","maxLength":2000}}}]}`
+	if err := artStore.CreatePending(ctx, &artifacts.Artifact{
+		ID:        artID,
+		ScopeKind: artifacts.ScopeKindProject,
+		ScopeRef:  projectID,
+		OwnerKind: artifacts.PrincipalKindAgent,
+		OwnerRef:  agentID,
+		Title:     "Dynamic Consent Status App",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, &artifacts.Version{
+		ID:            verID,
+		ArtifactID:    artID,
+		Seq:           1,
+		Kind:          artifacts.VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: artifacts.PrincipalKindAgent,
+		CreatedByRef:  agentID,
+		CreatedAt:     now,
+		State:         artifacts.VersionStatePending,
+	}, []artifacts.File{{
+		VersionID: verID,
+		Path:      "index.html",
+		Size:      24,
+		SHA256:    strings.Repeat("a", 64),
+		MediaType: "text/html",
+		Origin:    artifacts.FileOriginUpload,
+	}}, nil); err != nil {
+		t.Fatalf("CreatePending: %v", err)
+	}
+	claim, err := artStore.ClaimFinalize(ctx, artID, 1, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("ClaimFinalize: %v", err)
+	}
+	if _, _, err := artStore.FinalizeVersionWithApp(ctx, artID, 1, claim, nil, 0, &artifacts.AppVersionDecl{
+		ProjectID:      projectID,
+		OwnerAgentID:   agentID,
+		ManifestDigest: strings.Repeat("b", 64),
+		ContractJSON:   contractJSON,
+	}); err != nil {
+		t.Fatalf("FinalizeVersionWithApp: %v", err)
+	}
+
+	mcpHTTP := httptest.NewServer(mcpSrv.Handler())
+	t.Cleanup(mcpHTTP.Close)
+	mcpEndpoint := mcpHTTP.URL + "/mcp"
+
+	// 1. Both public discovery documents advertise all 4 scopes when hub.artifacts_apps is enabled.
+	for _, path := range []string{"/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server"} {
+		rec := httptest.NewRecorder()
+		mcpSrv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: got %d, want 200: %s", path, rec.Code, rec.Body.String())
+		}
+		var doc struct {
+			ScopesSupported []string `json:"scopes_supported"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		if got := strings.Join(doc.ScopesSupported, " "); got != allFour {
+			t.Fatalf("GET %s scopes_supported = %q, want %q", path, got, allFour)
+		}
+	}
+
+	registerDCR := func(name, scope string) string {
+		t.Helper()
+		payload := map[string]any{
+			"client_name":   name,
+			"redirect_uris": []string{"http://127.0.0.1/callback"},
+		}
+		if scope != "" {
+			payload["scope"] = scope
+		}
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/oauth/register", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mcpSrv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("DCR %s: got %d, want 201: %s", name, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			ClientID string `json:"client_id"`
+			Scope    string `json:"scope"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode DCR %s: %v", name, err)
+		}
+		if resp.Scope != scope {
+			t.Fatalf("DCR %s scope = %q, want %q", name, resp.Scope, scope)
+		}
+		return resp.ClientID
+	}
+
+	dcrAllID := registerDCR("DCR All 4 Scopes", allFour)
+	dcrOmittedID := registerDCR("DCR Omitted Scope", "")
+	dcrLegacyMsgID := registerDCR("DCR Legacy Messaging Only", "mcp:messaging")
+
+	refreshToken := func(clientID, rt, scope string) (*httptest.ResponseRecorder, oauthTokenBundle) {
+		t.Helper()
+		form := url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {rt},
+			"client_id":     {clientID},
+		}
+		if scope != "" {
+			form.Set("scope", scope)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		mcpSrv.Handler().ServeHTTP(rec, req)
+		var out oauthTokenBundle
+		if rec.Code == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				t.Fatalf("decode refresh response: %v", err)
+			}
+		}
+		return rec, out
+	}
+
+	trueVal, falseVal := true, false
+
+	// 2. Verify both DCR registrations (all-4 listed AND omitted scope) × both checkbox choices!
+	for _, tc := range []struct {
+		name     string
+		clientID string
+	}{
+		{"DCR_all_4_scopes", dcrAllID},
+		{"DCR_omitted_scope", dcrOmittedID},
+	} {
+		t.Run(tc.name+"/checked", func(t *testing.T) {
+			tok := runOAuthFlowWithInvokeChoiceForTest(t, hubSrv, mcpSrv, adaJWT, tc.clientID, redirectURI, publicURL, allFour, "project", projectID, &trueVal)
+			if tok.Scope != allFour {
+				t.Fatalf("checked token scope = %q, want %q", tok.Scope, allFour)
+			}
+
+			sess := connectIntegrationMCPClient(t, ctx, mcpEndpoint, tok.AccessToken, true)
+
+			// open_app emits interactiveEligible=true on default (nil VerifyInteractiveHost) server.
+			openRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "open_app",
+				Arguments: map[string]any{"artifact_id": artID},
+			})
+			if err != nil || openRes.IsError {
+				t.Fatalf("checked open_app failed: err=%v res=%+v", err, openRes)
+			}
+			if appMeta, ok := openRes.Meta["scion/app"].(map[string]any); !ok || appMeta["interactiveEligible"] != true {
+				t.Fatalf("checked open_app missing interactiveEligible=true: %+v", openRes.Meta)
+			}
+
+			// app_load
+			loadRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "app_load",
+				Arguments: map[string]any{"artifact_id": artID, "mount_id": "m-" + tc.name, "seq": 1},
+			})
+			if err != nil || loadRes.IsError {
+				t.Fatalf("checked app_load failed: err=%v res=%+v", err, loadRes)
+			}
+			loadRaw, _ := json.Marshal(loadRes.Meta["scion/app"])
+			var loaded mcpserver.AppLoadResult
+			_ = json.Unmarshal(loadRaw, &loaded)
+			if loaded.Binding == "" || !loaded.Enabled {
+				t.Fatalf("unexpected app_load result: %+v", loaded)
+			}
+
+			// Dedicated surface check: MCP binding rejected on Web surface (and vice versa).
+			webReqBody, _ := json.Marshal(map[string]any{
+				"binding":     loaded.Binding,
+				"mountId":     "m-" + tc.name,
+				"operationId": uuid.NewString(),
+				"action":      "checkStatus",
+				"input":       map[string]any{},
+			})
+			webCrossReq := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+artID+"/app/requests", bytes.NewReader(webReqBody))
+			webCrossReq.Header.Set("Authorization", "Bearer "+adaJWT)
+			webCrossReq.Header.Set("Content-Type", "application/json")
+			webCrossRec := httptest.NewRecorder()
+			hubSrv.Handler().ServeHTTP(webCrossRec, webCrossReq)
+			if webCrossRec.Code != http.StatusForbidden {
+				t.Fatalf("MCP binding on Web route: got %d, want 403: %s", webCrossRec.Code, webCrossRec.Body.String())
+			}
+
+			// app_action -> dispatch -> real owner fetch + respond -> app_wait -> app_recent_checks
+			actRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name: "app_action",
+				Arguments: map[string]any{
+					"artifact_id":  artID,
+					"binding":      loaded.Binding,
+					"mount_id":     "m-" + tc.name,
+					"operation_id": uuid.NewString(),
+					"action":       "checkStatus",
+					"input":        map[string]any{},
+				},
+			})
+			if err != nil || actRes.IsError {
+				t.Fatalf("checked app_action failed: err=%v res=%+v", err, actRes)
+			}
+			actRaw, _ := json.Marshal(actRes.Meta["scion/app"])
+			var created mcpserver.AppCreateRequestResult
+			_ = json.Unmarshal(actRaw, &created)
+
+			if err := hubSrv.ArtifactAppDispatcher().DispatchTargetOnce(ctx, agentID); err != nil {
+				t.Fatalf("DispatchTargetOnce: %v", err)
+			}
+			select {
+			case <-transport.dispatched:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for dispatch")
+			}
+
+			ownerGetReq := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+artID+"/app/requests/"+created.ID, nil)
+			ownerGetReq.Header.Set("X-Scion-Agent-Token", agentToken)
+			ownerGetRec := httptest.NewRecorder()
+			hubSrv.Handler().ServeHTTP(ownerGetRec, ownerGetReq)
+			if ownerGetRec.Code != http.StatusOK {
+				t.Fatalf("owner GET request: got %d, want 200: %s", ownerGetRec.Code, ownerGetRec.Body.String())
+			}
+
+			receipt := "dyn-receipt-" + tc.name
+			respBody, _ := json.Marshal(map[string]any{"result": map[string]any{"receipt": receipt}})
+			ownerRespReq := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+artID+"/app/requests/"+created.ID+"/response", bytes.NewReader(respBody))
+			ownerRespReq.Header.Set("X-Scion-Agent-Token", agentToken)
+			ownerRespReq.Header.Set("Content-Type", "application/json")
+			ownerRespRec := httptest.NewRecorder()
+			hubSrv.Handler().ServeHTTP(ownerRespRec, ownerRespReq)
+			if ownerRespRec.Code != http.StatusOK {
+				t.Fatalf("owner POST response: got %d, want 200: %s", ownerRespRec.Code, ownerRespRec.Body.String())
+			}
+
+			waitRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "app_wait",
+				Arguments: map[string]any{"artifact_id": artID, "request_id": created.ID, "after": 0},
+			})
+			if err != nil || waitRes.IsError {
+				t.Fatalf("checked app_wait failed: err=%v res=%+v", err, waitRes)
+			}
+			waitRaw, _ := json.Marshal(waitRes.Meta["scion/app"])
+			if !strings.Contains(string(waitRaw), receipt) {
+				t.Fatalf("checked app_wait missing receipt %q: %s", receipt, string(waitRaw))
+			}
+
+			recentRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "app_recent_checks",
+				Arguments: map[string]any{"artifact_id": artID, "seq": 1},
+			})
+			if err != nil || recentRes.IsError {
+				t.Fatalf("checked app_recent_checks failed: err=%v res=%+v", err, recentRes)
+			}
+
+			// Refresh token preserves all 4 scopes and interactive tools keep working!
+			refRec, refreshed := refreshToken(tc.clientID, tok.RefreshToken, "")
+			if refRec.Code != http.StatusOK {
+				t.Fatalf("checked refresh failed: %d %s", refRec.Code, refRec.Body.String())
+			}
+			if refreshed.Scope != allFour {
+				t.Fatalf("checked refreshed scope = %q, want %q", refreshed.Scope, allFour)
+			}
+			refSess := connectIntegrationMCPClient(t, ctx, mcpEndpoint, refreshed.AccessToken, true)
+			refLoad, err := refSess.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "app_load",
+				Arguments: map[string]any{"artifact_id": artID, "mount_id": "m-ref-" + tc.name, "seq": 1},
+			})
+			if err != nil || refLoad.IsError {
+				t.Fatalf("refreshed app_load failed: err=%v res=%+v", err, refLoad)
+			}
+			refWait, err := refSess.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "app_wait",
+				Arguments: map[string]any{"artifact_id": artID, "request_id": created.ID, "after": 0},
+			})
+			if err != nil || refWait.IsError {
+				t.Fatalf("refreshed app_wait failed: err=%v res=%+v", err, refWait)
+			}
+		})
+
+		t.Run(tc.name+"/unchecked", func(t *testing.T) {
+			tok := runOAuthFlowWithInvokeChoiceForTest(t, hubSrv, mcpSrv, adaJWT, tc.clientID, redirectURI, publicURL, allFour, "project", projectID, &falseVal)
+			if tok.Scope != threeScopes {
+				t.Fatalf("unchecked token scope = %q, want %q", tok.Scope, threeScopes)
+			}
+
+			sess := connectIntegrationMCPClient(t, ctx, mcpEndpoint, tok.AccessToken, true)
+
+			// Messaging works.
+			listRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "list_agents",
+				Arguments: map[string]any{"project": projectID},
+			})
+			if err != nil || listRes.IsError {
+				t.Fatalf("unchecked list_agents failed: err=%v res=%+v", err, listRes)
+			}
+
+			// Preview open_app works and withholds interactiveEligible.
+			openRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "open_app",
+				Arguments: map[string]any{"artifact_id": artID},
+			})
+			if err != nil || openRes.IsError {
+				t.Fatalf("unchecked open_app failed: err=%v res=%+v", err, openRes)
+			}
+			if appMeta, ok := openRes.Meta["scion/app"]; ok {
+				t.Fatalf("unchecked open_app must withhold interactiveEligible meta, got %+v", appMeta)
+			}
+
+			// All 4 interactive tools fail closed with 403 insufficient_scope.
+			for i, toolName := range []string{"app_load", "app_action", "app_recent_checks", "app_wait"} {
+				rec := postMCPJSONRPC(mcpSrv, tok.AccessToken, map[string]any{
+					"jsonrpc": "2.0", "id": 100 + i, "method": "tools/call",
+					"params": map[string]any{"name": toolName, "arguments": map[string]any{"artifact_id": artID}},
+				})
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("unchecked %s: got HTTP %d, want 403: %s", toolName, rec.Code, rec.Body.String())
+				}
+				if www := rec.Header().Get("WWW-Authenticate"); !strings.Contains(www, `error="insufficient_scope"`) || !strings.Contains(www, `scope="mcp:artifact:read mcp:artifact:invoke"`) {
+					t.Fatalf("unchecked %s: unexpected WWW-Authenticate %q", toolName, www)
+				}
+			}
+
+			// Refresh omitting scope stays at 3 scopes (never widens back to invoke).
+			refRec, refreshed := refreshToken(tc.clientID, tok.RefreshToken, "")
+			if refRec.Code != http.StatusOK {
+				t.Fatalf("unchecked refresh failed: %d %s", refRec.Code, refRec.Body.String())
+			}
+			if refreshed.Scope != threeScopes {
+				t.Fatalf("unchecked refreshed scope = %q, want %q", refreshed.Scope, threeScopes)
+			}
+
+			// Refresh attempting to re-add mcp:artifact:invoke is rejected (frozen ceiling).
+			upRec, _ := refreshToken(tc.clientID, refreshed.RefreshToken, allFour)
+			if upRec.Code != http.StatusBadRequest {
+				t.Fatalf("unchecked up-scope refresh: got HTTP %d, want 400: %s", upRec.Code, upRec.Body.String())
+			}
+		})
+	}
+
+	// 3. Old messaging-only DCR registration keeps working and cannot request invoke.
+	legacyTok := runOAuthFlowWithInvokeChoiceForTest(t, hubSrv, mcpSrv, adaJWT, dcrLegacyMsgID, redirectURI, publicURL, "mcp:messaging", "project", projectID, nil)
+	if legacyTok.Scope != "mcp:messaging" {
+		t.Fatalf("legacy messaging token scope = %q, want mcp:messaging", legacyTok.Scope)
+	}
+	legacySess := connectIntegrationMCPClient(t, ctx, mcpEndpoint, legacyTok.AccessToken, true)
+	if res, err := legacySess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_agents",
+		Arguments: map[string]any{"project": projectID},
+	}); err != nil || res.IsError {
+		t.Fatalf("legacy messaging list_agents failed: err=%v res=%+v", err, res)
+	}
+
+	// 4. Initial challenge scope (preview-only mcp:artifact:read) vs later explicit step-up to all public scopes.
+	initialPreviewTok := runOAuthFlowWithInvokeChoiceForTest(t, hubSrv, mcpSrv, adaJWT, dcrOmittedID, redirectURI, publicURL, "mcp:artifact:read", "project", projectID, nil)
+	if initialPreviewTok.Scope != "mcp:artifact:read" {
+		t.Fatalf("initial challenge scope = %q, want mcp:artifact:read", initialPreviewTok.Scope)
+	}
+	stepUpChallengeRec := postMCPJSONRPC(mcpSrv, initialPreviewTok.AccessToken, map[string]any{
+		"jsonrpc": "2.0", "id": 200, "method": "tools/call",
+		"params": map[string]any{"name": "app_load", "arguments": map[string]any{"artifact_id": artID, "mount_id": "m-stepup", "seq": 1}},
+	})
+	if stepUpChallengeRec.Code != http.StatusForbidden {
+		t.Fatalf("preview-only app_load step-up challenge: got %d, want 403", stepUpChallengeRec.Code)
+	}
+	// Step-up authorization requesting the challenged pair succeeds when user approves invoke.
+	steppedUpTok := runOAuthFlowWithInvokeChoiceForTest(t, hubSrv, mcpSrv, adaJWT, dcrOmittedID, redirectURI, publicURL, "mcp:artifact:read mcp:artifact:invoke", "project", projectID, &trueVal)
+	if steppedUpTok.Scope != "mcp:artifact:read mcp:artifact:invoke" {
+		t.Fatalf("stepped-up token scope = %q, want mcp:artifact:read mcp:artifact:invoke", steppedUpTok.Scope)
+	}
+	steppedUpSess := connectIntegrationMCPClient(t, ctx, mcpEndpoint, steppedUpTok.AccessToken, true)
+	if loadRes, err := steppedUpSess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_load",
+		Arguments: map[string]any{"artifact_id": artID, "mount_id": "m-stepup-ok", "seq": 1},
+	}); err != nil || loadRes.IsError {
+		t.Fatalf("stepped-up app_load failed: err=%v res=%+v", err, loadRes)
 	}
 }

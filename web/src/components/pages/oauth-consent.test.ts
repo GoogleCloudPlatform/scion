@@ -17,6 +17,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   ScionPageOAuthConsent,
+  ARTIFACT_INVOKE_HELP_TEXT,
+  ARTIFACT_INVOKE_TITLE,
   clientKindBadge,
   scopeSummary,
   isSafeRedirectURL,
@@ -50,9 +52,7 @@ describe('oauth-consent helpers', () => {
     expect(scopeSummary('mcp:messaging:read')).toContain('read conversations and messages');
     expect(scopeSummary('mcp:messaging')).toContain('send messages to agents');
     expect(scopeSummary('mcp:artifact:read')).toBe('Preview artifacts you can read.');
-    expect(scopeSummary('mcp:artifact:invoke')).toBe(
-      'Run declared actions in apps you can use and view your own recent requests and results. The connected host can see results and submit actions.'
-    );
+    expect(scopeSummary('mcp:artifact:invoke')).toBe(ARTIFACT_INVOKE_HELP_TEXT);
     expect(scopeSummary('custom:scope')).toBe('custom:scope');
   });
 
@@ -141,10 +141,106 @@ describe('scion-page-oauth-consent', () => {
     expect(scopeText).toContain('send messages to agents');
     expect(scopeText).toContain('Preview artifacts you can read.');
     expect(scopeText).toContain('mcp:artifact:read');
-    expect(scopeText).toContain(
-      'Run declared actions in apps you can use and view your own recent requests and results. The connected host can see results and submit actions.'
-    );
+    expect(scopeText).toContain(ARTIFACT_INVOKE_TITLE);
+    expect(scopeText).toContain(ARTIFACT_INVOKE_HELP_TEXT);
     expect(scopeText).toContain('mcp:artifact:invoke');
+
+    const checkbox = root.querySelector('[data-invoke-checkbox]') as
+      | (HTMLElement & { checked: boolean })
+      | null;
+    expect(checkbox).not.toBeNull();
+    expect(checkbox?.checked).toBe(true);
+  });
+
+  it('submits approve_artifact_invoke=false when user unchecks Interact with MCP apps', async () => {
+    await mountConsent(jsonResponse(sampleConsent));
+
+    fetchMock.mockImplementation((input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/oauth/consent/req-123') && init?.method === 'POST') {
+        return Promise.resolve(
+          jsonResponse({
+            redirect_url: 'https://claude.ai/api/mcp/auth_callback?code=preview-only&state=s1',
+          })
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+
+    const checkbox = el.shadowRoot!.querySelector('[data-invoke-checkbox]') as HTMLElement & {
+      checked: boolean;
+    };
+    expect(checkbox.checked).toBe(true);
+    checkbox.checked = false;
+    checkbox.dispatchEvent(new Event('sl-change', { bubbles: true }));
+    await el.updateComplete;
+
+    const approveBtn = el.shadowRoot!.querySelector('[data-consent-approve]') as HTMLElement;
+    approveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(el.navigateToRedirect).toHaveBeenCalledWith(
+        'https://claude.ai/api/mcp/auth_callback?code=preview-only&state=s1'
+      );
+    });
+
+    const postCall = fetchMock.mock.calls.find(
+      (c) =>
+        typeof c[0] === 'string' &&
+        c[0].includes('/api/v1/oauth/consent/req-123') &&
+        c[1]?.method === 'POST'
+    );
+    expect(postCall).toBeDefined();
+    expect(JSON.parse(postCall![1]?.body as string)).toEqual({
+      decision: 'approve',
+      boundary_kind: 'hub',
+      approve_artifact_invoke: false,
+    });
+  });
+
+  it('omits invoke checkbox and approve_artifact_invoke when invoke is not requested', async () => {
+    await mountConsent(
+      jsonResponse({
+        ...sampleConsent,
+        scopes: ['mcp:messaging', 'mcp:artifact:read'],
+      })
+    );
+
+    expect(el.shadowRoot!.querySelector('[data-invoke-checkbox]')).toBeNull();
+
+    fetchMock.mockImplementation((input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/oauth/consent/req-123') && init?.method === 'POST') {
+        return Promise.resolve(
+          jsonResponse({
+            redirect_url: 'https://claude.ai/api/mcp/auth_callback?code=msg-read&state=s1',
+          })
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+
+    const approveBtn = el.shadowRoot!.querySelector('[data-consent-approve]') as HTMLElement;
+    approveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(el.navigateToRedirect).toHaveBeenCalledWith(
+        'https://claude.ai/api/mcp/auth_callback?code=msg-read&state=s1'
+      );
+    });
+
+    const postCall = fetchMock.mock.calls.find(
+      (c) =>
+        typeof c[0] === 'string' &&
+        c[0].includes('/api/v1/oauth/consent/req-123') &&
+        c[1]?.method === 'POST'
+    );
+    expect(JSON.parse(postCall![1]?.body as string)).toEqual({
+      decision: 'approve',
+      boundary_kind: 'hub',
+    });
   });
 
   it('submits approve with project boundary and navigates to redirect_url', async () => {
@@ -198,6 +294,7 @@ describe('scion-page-oauth-consent', () => {
       decision: 'approve',
       boundary_kind: 'project',
       project_id: 'proj-2',
+      approve_artifact_invoke: true,
     });
   });
 

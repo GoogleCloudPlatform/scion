@@ -129,6 +129,22 @@ func runOAuthFlowForTest(
 	userJWT, clientID, redirectURI, resourceURL, requestedScope, boundaryKind, projectID string,
 ) oauthTokenBundle {
 	t.Helper()
+	var approveInvoke *bool
+	if strings.Contains(requestedScope, "mcp:artifact:invoke") {
+		v := true
+		approveInvoke = &v
+	}
+	return runOAuthFlowWithInvokeChoiceForTest(t, hubSrv, mcpSrv, userJWT, clientID, redirectURI, resourceURL, requestedScope, boundaryKind, projectID, approveInvoke)
+}
+
+func runOAuthFlowWithInvokeChoiceForTest(
+	t *testing.T,
+	hubSrv *hub.Server,
+	mcpSrv *mcpserver.Server,
+	userJWT, clientID, redirectURI, resourceURL, requestedScope, boundaryKind, projectID string,
+	approveInvoke *bool,
+) oauthTokenBundle {
+	t.Helper()
 	verifier := "oauth-artifact-read-verifier-0123456789abcdef-" + uuid.NewString()
 	q := url.Values{
 		"response_type":         {"code"},
@@ -156,12 +172,15 @@ func runOAuthFlowForTest(
 	}
 	reqID := strings.TrimPrefix(loc, "/oauth/consent/")
 
-	decision := map[string]string{
+	decision := map[string]any{
 		"decision":      "approve",
 		"boundary_kind": boundaryKind,
 	}
 	if projectID != "" {
 		decision["project_id"] = projectID
+	}
+	if approveInvoke != nil {
+		decision["approve_artifact_invoke"] = *approveInvoke
 	}
 	bodyBytes, _ := json.Marshal(decision)
 	consentReq := httptest.NewRequest(http.MethodPost, "/api/v1/oauth/consent/"+reqID, bytes.NewReader(bodyBytes))

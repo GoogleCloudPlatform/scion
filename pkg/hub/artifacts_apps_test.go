@@ -1924,53 +1924,51 @@ func TestBuildViewerAuthoritySnapshot_OAuthScopeAndHostTrust(t *testing.T) {
 	_, err = buildViewerAuthoritySnapshot(ctx, srv, invokeOnlyIdent, projectID)
 	assert.ErrorIs(t, err, artifacts.ErrAppViewerIneligible)
 
-	// 2. Host-trust gate: unrestricted static client and DCR client rejected at snapshot AND deferred revalidation.
-	untrustedGrantID, untrustedTokID, untrustedIdent := seedOAuthToken(untrustedStaticID, store.MCPOAuthClientKindStatic, []string{"mcp:artifact:read", "mcp:artifact:invoke"})
-	_, err = buildViewerAuthoritySnapshot(ctx, srv, untrustedIdent, projectID)
-	assert.ErrorIs(t, err, artifacts.ErrAppViewerIneligible)
+	// 2. Dynamic consent eligibility: unrestricted static client and active DCR client
+	//    with valid read+invoke grants pass snapshot & deferred revalidation, while
+	//    narrowed or expired clients fail closed at deferred revalidation.
+	unrestrictedGrantID, unrestrictedTokID, unrestrictedIdent := seedOAuthToken(untrustedStaticID, store.MCPOAuthClientKindStatic, []string{"mcp:artifact:read", "mcp:artifact:invoke"})
+	unrestrictedSnap, err := buildViewerAuthoritySnapshot(ctx, srv, unrestrictedIdent, projectID)
+	require.NoError(t, err)
+	assert.Equal(t, unrestrictedGrantID, unrestrictedSnap.RevocableGrantID)
+	assert.Equal(t, unrestrictedTokID, unrestrictedSnap.OAuthAccessTokenID)
 
-	exp := now.Add(time.Hour)
-	untrustedSnap := artifacts.AppAuthoritySnapshot{
-		PrincipalKind:      artifacts.PrincipalKindUser,
-		PrincipalID:        userID,
-		CredentialKind:     string(CredentialKindOAuth),
-		RevocableGrantID:   untrustedGrantID,
-		OAuthAccessTokenID: untrustedTokID,
-		OAuthClientID:      untrustedStaticID,
-		Audience:           canonicalMCPURL,
-		ExpiresAt:          &exp,
-		ScopeCeiling:       []string{"mcp:artifact:read", "mcp:artifact:invoke"},
-		ProjectID:          projectID,
-	}
-	allowed, tempErr := revalidateDeferredAppViewer(ctx, srv, projectID, agentID, untrustedSnap)
+	allowed, tempErr := revalidateDeferredAppViewer(ctx, srv, projectID, agentID, unrestrictedSnap)
 	require.NoError(t, tempErr)
-	assert.False(t, allowed, "unrestricted static client must be denied at deferred revalidation")
+	assert.True(t, allowed, "unrestricted static client with delegated OAuth grant should pass deferred revalidation")
 
-	dcrGrantID, dcrTokID, dcrIdent := seedOAuthToken(dcrClientID, store.MCPOAuthClientKindDCR, []string{"mcp:artifact:read", "mcp:artifact:invoke"})
-	_, err = buildViewerAuthoritySnapshot(ctx, srv, dcrIdent, projectID)
-	assert.ErrorIs(t, err, artifacts.ErrAppViewerIneligible)
+	// Seed an active DCR client row in the store.
+	dcrExp := now.Add(24 * time.Hour)
+	require.NoError(t, s.CreateMCPOAuthClient(ctx, &store.MCPOAuthClient{
+		ID:            uuid.NewString(),
+		ClientID:      dcrClientID,
+		ClientName:    "Dynamic App Client",
+		RedirectURIs:  []string{"http://127.0.0.1/callback"},
+		AllowedScopes: []string{"mcp:messaging:read", "mcp:messaging", "mcp:artifact:read", "mcp:artifact:invoke"},
+		CreatedAt:     now,
+		ExpiresAt:     &dcrExp,
+	}))
+	_, _, dcrIdent := seedOAuthToken(dcrClientID, store.MCPOAuthClientKindDCR, []string{"mcp:artifact:read", "mcp:artifact:invoke"})
+	dcrSnap, err := buildViewerAuthoritySnapshot(ctx, srv, dcrIdent, projectID)
+	require.NoError(t, err)
 
-	dcrSnap := untrustedSnap
-	dcrSnap.RevocableGrantID = dcrGrantID
-	dcrSnap.OAuthAccessTokenID = dcrTokID
-	dcrSnap.OAuthClientID = dcrClientID
 	allowed, tempErr = revalidateDeferredAppViewer(ctx, srv, projectID, agentID, dcrSnap)
 	require.NoError(t, tempErr)
-	assert.False(t, allowed, "DCR client must be denied at deferred revalidation")
+	assert.True(t, allowed, "active DCR client with delegated OAuth grant should pass deferred revalidation")
 
-	// 3. Explicitly trusted static client succeeds at snapshot + deferred revalidation,
-	//    and revoking its trust denies deferred revalidation.
+	// 3. Static client with explicit AllowedScopes succeeds, and narrowing its ceiling
+	//    to drop mcp:artifact:invoke denies deferred revalidation.
 	_, _, trustedIdent := seedOAuthToken(trustedClientID, store.MCPOAuthClientKindStatic, []string{"mcp:artifact:read", "mcp:artifact:invoke"})
 	trustedSnap, err := buildViewerAuthoritySnapshot(ctx, srv, trustedIdent, projectID)
 	require.NoError(t, err)
 	allowed, tempErr = revalidateDeferredAppViewer(ctx, srv, projectID, agentID, trustedSnap)
 	require.NoError(t, tempErr)
-	assert.True(t, allowed, "operator-trusted static client should pass deferred revalidation")
+	assert.True(t, allowed, "static client allowing read+invoke should pass deferred revalidation")
 
-	srv.config.MCPOAuthStaticClients[0].AllowedScopes = nil
+	srv.config.MCPOAuthStaticClients[0].AllowedScopes = []string{"mcp:artifact:read"}
 	allowed, tempErr = revalidateDeferredAppViewer(ctx, srv, projectID, agentID, trustedSnap)
 	require.NoError(t, tempErr)
-	assert.False(t, allowed, "revoking static client host trust must fail closed on deferred revalidation")
+	assert.False(t, allowed, "narrowing static client allowed scopes to drop invoke must fail closed on deferred revalidation")
 }
 
 func TestAuthorizeAppOwnerContact_OAuthMessageModeNoneAndBounds(t *testing.T) {

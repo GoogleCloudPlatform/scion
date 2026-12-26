@@ -89,11 +89,11 @@ type Options struct {
 	FrontDoorLogBurst    int
 	FrontDoorLogInterval time.Duration
 	// VerifyInteractiveHost, when non-nil, is called on the server side to
-	// establish whether the current MCP caller comes from an explicitly
-	// trusted, server-verified interactive host integration. When nil or
-	// returning false (fail closed), open_app withholds the private
-	// interactiveEligible hint and stays preview-only, and direct calls to
-	// app_load, app_action, app_recent_checks, and app_wait are refused.
+	// establish whether a non-OAuth MCP caller comes from an explicitly
+	// trusted, server-verified interactive host integration. Delegated OAuth
+	// 2.1 tokens carrying explicit user consent for mcp:artifact:read and
+	// mcp:artifact:invoke satisfy interactive eligibility directly; non-OAuth
+	// credentials still require VerifyInteractiveHost and fail closed when nil.
 	VerifyInteractiveHost func(ctx context.Context, req *mcp.CallToolRequest) bool
 }
 

@@ -256,8 +256,18 @@ func (s *Service) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Re
 		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "artifact app scopes are not enabled")
 		return
 	}
-	if (slices.Contains(grant.Scopes, ScopeArtifactInvoke) || slices.Contains(codeRow.Scopes, ScopeArtifactInvoke)) && !s.IsClientTrustedForArtifactInvoke(grant.ClientID) {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "client is not trusted for scope \"mcp:artifact:invoke\"")
+	activeClient, clientErr := s.isActiveClientForScopes(r.Context(), st, grant.ClientKind, grant.ClientID, grant.Scopes)
+	if clientErr != nil {
+		slog.WarnContext(r.Context(), "mcp oauth auth code exchange: failed to verify client",
+			"grant_id", codeRow.GrantID,
+			"client_id", grant.ClientID,
+			"error", clientErr,
+		)
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to verify client registration")
+		return
+	}
+	if !activeClient {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "client is not eligible for the granted scopes")
 		return
 	}
 	if expectedCeiling, ok := CeilingForScopes(grant.Scopes); !ok || !CeilingAllowsAll(grant.NormalizedCeiling(), expectedCeiling) {
@@ -491,8 +501,18 @@ func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request
 		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "artifact app scopes are not enabled")
 		return
 	}
-	if slices.Contains(effectiveScopes, ScopeArtifactInvoke) && !s.IsClientTrustedForArtifactInvoke(grant.ClientID) {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "client is not trusted for scope \"mcp:artifact:invoke\"")
+	activeClient, clientErr := s.isActiveClientForScopes(r.Context(), st, grant.ClientKind, grant.ClientID, effectiveScopes)
+	if clientErr != nil {
+		slog.WarnContext(r.Context(), "mcp oauth refresh token exchange: failed to verify client",
+			"grant_id", grant.ID,
+			"client_id", grant.ClientID,
+			"error", clientErr,
+		)
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to verify client registration")
+		return
+	}
+	if !activeClient {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "client is not eligible for the requested scopes")
 		return
 	}
 	ceiling, ok := CeilingForScopes(effectiveScopes)
@@ -1001,41 +1021,11 @@ func (s *Service) ValidateAccessTokenForDeferred(ctx context.Context, req Deferr
 	return principal.NewOAuthScopedUserIdentityForDeferred(baseUser, v.boundary, v.scopes, tok.ID, v.ceiling, tok.Resource), nil
 }
 
-// IsClientTrustedForArtifactInvoke reports whether clientID is an
-// operator-configured static client whose AllowedScopes explicitly include both
-// mcp:artifact:read and mcp:artifact:invoke. Fail-closed: DCR, CIMD, unknown,
-// and unrestricted static clients (empty AllowedScopes) return false.
-func (s *Service) IsClientTrustedForArtifactInvoke(clientID string) bool {
-	if s == nil || s.deps == nil || strings.TrimSpace(clientID) == "" {
-		return false
-	}
-	for _, sc := range s.deps.StaticClients() {
-		if sc.ClientID == clientID {
-			return len(sc.AllowedScopes) > 0 &&
-				slices.Contains(sc.AllowedScopes, ScopeArtifactRead) &&
-				slices.Contains(sc.AllowedScopes, ScopeArtifactInvoke)
-		}
-	}
-	return false
-}
-
 func (s *Service) isActiveClientForScopes(ctx context.Context, st store.Store, clientKind, clientID string, requiredScopes []string) (bool, error) {
-	requiresInvoke := slices.Contains(requiredScopes, ScopeArtifactInvoke)
 	switch clientKind {
 	case store.MCPOAuthClientKindStatic:
 		for _, sc := range s.deps.StaticClients() {
 			if sc.ClientID == clientID {
-				if requiresInvoke {
-					// Fail closed: interactive app invocation requires explicit
-					// operator host trust (non-empty AllowedScopes naming both
-					// mcp:artifact:read and mcp:artifact:invoke). Unrestricted
-					// static clients remain preview-only.
-					if len(sc.AllowedScopes) == 0 ||
-						!slices.Contains(sc.AllowedScopes, ScopeArtifactRead) ||
-						!slices.Contains(sc.AllowedScopes, ScopeArtifactInvoke) {
-						return false, nil
-					}
-				}
 				if len(sc.AllowedScopes) > 0 {
 					for _, reqScope := range requiredScopes {
 						if !slices.Contains(sc.AllowedScopes, reqScope) {
@@ -1048,9 +1038,6 @@ func (s *Service) isActiveClientForScopes(ctx context.Context, st store.Store, c
 		}
 		return false, nil
 	case store.MCPOAuthClientKindDCR:
-		if requiresInvoke {
-			return false, nil
-		}
 		c, err := st.GetMCPOAuthClientByClientID(ctx, clientID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -1073,9 +1060,6 @@ func (s *Service) isActiveClientForScopes(ctx context.Context, st store.Store, c
 		}
 		return true, nil
 	case store.MCPOAuthClientKindCIMD:
-		if requiresInvoke {
-			return false, nil
-		}
 		resolved, ok := s.resolveCIMDClient(ctx, clientID)
 		if !ok || resolved == nil {
 			return false, nil

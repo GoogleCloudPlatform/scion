@@ -109,10 +109,6 @@ func (s *Service) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		redirectOAuthError(w, r, redirectURI, "invalid_scope", err.Error(), state)
 		return
 	}
-	if slices.Contains(scopes, ScopeArtifactInvoke) && !client.TrustedForArtifactInvoke() {
-		redirectOAuthError(w, r, redirectURI, "invalid_scope", "client is not trusted for scope \"mcp:artifact:invoke\"", state)
-		return
-	}
 
 	st := s.deps.Store()
 	if st == nil {
@@ -165,9 +161,10 @@ type ConsentViewResponse struct {
 
 // ConsentDecisionRequest is the JSON body for POST /api/v1/oauth/consent/{id}.
 type ConsentDecisionRequest struct {
-	Decision     string `json:"decision"`
-	BoundaryKind string `json:"boundary_kind,omitempty"`
-	ProjectID    string `json:"project_id,omitempty"`
+	Decision              string `json:"decision"`
+	BoundaryKind          string `json:"boundary_kind,omitempty"`
+	ProjectID             string `json:"project_id,omitempty"`
+	ApproveArtifactInvoke *bool  `json:"approve_artifact_invoke,omitempty"`
 }
 
 // ConsentDecisionResponse is returned by POST /api/v1/oauth/consent/{id}.
@@ -261,6 +258,7 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 
 	var body ConsentDecisionRequest
 	dec := json.NewDecoder(io.LimitReader(r.Body, maxConsentBodyBytes+1))
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
 		return
@@ -334,25 +332,53 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 		}
 	}
 
-	// Recheck feature eligibility and scope pairing before issuing a pending
-	// grant so disabling hub.artifacts_apps after GET /oauth/authorize cannot
-	// mint artifact read or interactive app invoke grants.
+	ep, ok := s.canonicalEndpoints()
+	if !ok || authReq.Resource != ep.ResourceURL {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "authorization request resource does not match this MCP server")
+		return
+	}
+
+	// Recheck feature eligibility, scope pairing, explicit invoke selection,
+	// and live client ceiling before issuing a pending grant. The original
+	// authReq.Scopes stays immutable; omitting approve_artifact_invoke or
+	// setting it to false drops only mcp:artifact:invoke, and attempts to add
+	// unrequested mcp:artifact:invoke are rejected.
 	if HasUnpairedArtifactInvoke(authReq.Scopes) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "scope \"mcp:artifact:invoke\" requires \"mcp:artifact:read\"")
 		return
 	}
-	if HasArtifactAppsScope(authReq.Scopes) && !s.artifactsAppsEnabled() {
+	requestedInvoke := slices.Contains(authReq.Scopes, ScopeArtifactInvoke)
+	if !requestedInvoke && body.ApproveArtifactInvoke != nil && *body.ApproveArtifactInvoke {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "cannot add unrequested scope \"mcp:artifact:invoke\"")
+		return
+	}
+	approvedScopes := slices.Clone(authReq.Scopes)
+	if requestedInvoke && (body.ApproveArtifactInvoke == nil || !*body.ApproveArtifactInvoke) {
+		approvedScopes = slices.DeleteFunc(approvedScopes, func(sc string) bool {
+			return sc == ScopeArtifactInvoke
+		})
+	}
+	if len(approvedScopes) == 0 {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "no approved scopes remaining")
+		return
+	}
+	if HasArtifactAppsScope(approvedScopes) && !s.artifactsAppsEnabled() {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "artifact app scopes are not enabled")
 		return
 	}
-	if slices.Contains(authReq.Scopes, ScopeArtifactInvoke) && !s.IsClientTrustedForArtifactInvoke(authReq.ClientID) {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "client is not trusted for scope \"mcp:artifact:invoke\"")
+	activeClient, err := s.isActiveClientForScopes(r.Context(), st, authReq.ClientKind, authReq.ClientID, approvedScopes)
+	if err != nil {
+		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to verify client registration")
+		return
+	}
+	if !activeClient {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "client is not eligible for the approved scopes")
 		return
 	}
 
-	ceiling, ok := CeilingForScopes(authReq.Scopes)
+	ceiling, ok := CeilingForScopes(approvedScopes)
 	if !ok {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "failed to compute permission ceiling for requested scopes")
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "failed to compute permission ceiling for approved scopes")
 		return
 	}
 
@@ -372,7 +398,7 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 		Resource:                authReq.Resource,
 		BoundaryKind:            boundaryKind,
 		ProjectID:               projectID,
-		Scopes:                  authReq.Scopes,
+		Scopes:                  approvedScopes,
 		CeilingVersion:          int(ceiling.Version),
 		CeilingPermissionIDs:    ceiling.PermissionIDs,
 		CeilingPermissionIDsSet: true,
@@ -388,7 +414,7 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 		RedirectURI:   authReq.RedirectURI,
 		CodeChallenge: authReq.CodeChallenge,
 		Resource:      authReq.Resource,
-		Scopes:        authReq.Scopes,
+		Scopes:        approvedScopes,
 		ExpiresAt:     now.Add(authCodeTTL),
 		CreatedAt:     now,
 	}
@@ -408,7 +434,7 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 		"client_id":     authReq.ClientID,
 		"boundary_kind": boundaryKind,
 		"project_id":    projectID,
-		"scopes":        append([]string(nil), authReq.Scopes...),
+		"scopes":        append([]string(nil), approvedScopes...),
 	})
 
 	w.Header().Set("Cache-Control", "no-store")

@@ -57,6 +57,12 @@ export function clientKindBadge(kind: string): OAuthClientBadge {
   }
 }
 
+export const ARTIFACT_INVOKE_SCOPE = 'mcp:artifact:invoke';
+export const ARTIFACT_READ_SCOPE = 'mcp:artifact:read';
+export const ARTIFACT_INVOKE_TITLE = 'Interact with MCP apps';
+export const ARTIFACT_INVOKE_HELP_TEXT =
+  "Allow this client to run actions in MCP apps and view your requests and results. It can run actions directly, even if you don't click a button in the app.";
+
 export function scopeSummary(scope: string): string {
   switch (scope) {
     case 'mcp:messaging:read':
@@ -66,7 +72,7 @@ export function scopeSummary(scope: string): string {
     case 'mcp:artifact:read':
       return 'Preview artifacts you can read.';
     case 'mcp:artifact:invoke':
-      return 'Run declared actions in apps you can use and view your own recent requests and results. The connected host can see results and submit actions.';
+      return ARTIFACT_INVOKE_HELP_TEXT;
     default:
       return scope;
   }
@@ -115,6 +121,9 @@ export class ScionPageOAuthConsent extends LitElement {
 
   @state()
   private selectedProjectId = '';
+
+  @state()
+  private approveArtifactInvoke = false;
 
   @state()
   private expiredMessage: string | null = null;
@@ -234,7 +243,25 @@ export class ScionPageOAuthConsent extends LitElement {
       font-size: 0.875rem;
     }
 
-    .scope-item sl-icon {
+    .scope-item-optional {
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .scope-checkbox-title {
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .scope-checkbox-help {
+      display: block;
+      margin-top: 0.25rem;
+      font-size: 0.8125rem;
+      line-height: 1.4;
+      color: var(--scion-text-muted);
+    }
+
+    .scope-item > sl-icon {
       color: var(--scion-primary);
       margin-top: 0.125rem;
       flex-shrink: 0;
@@ -345,6 +372,7 @@ export class ScionPageOAuthConsent extends LitElement {
       }
 
       this.consent = (await consentResp.json()) as OAuthConsentView;
+      this.approveArtifactInvoke = this.hasArtifactInvokePair(this.consent.scopes);
 
       if (projectsResp && projectsResp.ok) {
         const payload = (await projectsResp.json().catch(() => null)) as
@@ -362,6 +390,16 @@ export class ScionPageOAuthConsent extends LitElement {
     } finally {
       this.loading = false;
     }
+  }
+
+  private hasArtifactInvokePair(scopes: string[] | undefined): boolean {
+    if (!scopes) return false;
+    return scopes.includes(ARTIFACT_READ_SCOPE) && scopes.includes(ARTIFACT_INVOKE_SCOPE);
+  }
+
+  private handleInvokeToggle(e: Event): void {
+    const target = e.target as HTMLInputElement & { checked?: boolean };
+    this.approveArtifactInvoke = Boolean(target?.checked);
   }
 
   private handleBoundaryChange(e: Event): void {
@@ -385,11 +423,14 @@ export class ScionPageOAuthConsent extends LitElement {
     this.submitting = true;
     this.errorMessage = null;
 
-    const payload: Record<string, string> = { decision };
+    const payload: Record<string, unknown> = { decision };
     if (decision === 'approve') {
       payload.boundary_kind = this.boundaryKind;
       if (this.boundaryKind === 'project') {
         payload.project_id = this.selectedProjectId;
+      }
+      if (this.hasArtifactInvokePair(this.consent.scopes)) {
+        payload.approve_artifact_invoke = this.approveArtifactInvoke;
       }
     }
 
@@ -511,16 +552,33 @@ export class ScionPageOAuthConsent extends LitElement {
 
         <h2 class="section-title">Requested permissions</h2>
         <ul class="scope-list" data-scope-list>
-          ${this.consent.scopes.map(
-            (scope) => html`
-              <li class="scope-item">
-                <sl-icon name="check-circle"></sl-icon>
-                <div>
-                  <span>${scopeSummary(scope)}</span>
-                  <span class="scope-name">${scope}</span>
-                </div>
-              </li>
-            `
+          ${this.consent.scopes.map((scope) =>
+            scope === ARTIFACT_INVOKE_SCOPE && this.hasArtifactInvokePair(this.consent?.scopes)
+              ? html`
+                  <li class="scope-item scope-item-optional" data-invoke-consent-item>
+                    <sl-checkbox
+                      name="approve_artifact_invoke"
+                      .checked=${this.approveArtifactInvoke}
+                      @sl-change=${this.handleInvokeToggle}
+                      data-invoke-checkbox
+                    >
+                      <span class="scope-checkbox-title">${ARTIFACT_INVOKE_TITLE}</span>
+                      <span slot="help-text" class="scope-checkbox-help">
+                        ${ARTIFACT_INVOKE_HELP_TEXT}
+                      </span>
+                    </sl-checkbox>
+                    <span class="scope-name">${scope}</span>
+                  </li>
+                `
+              : html`
+                  <li class="scope-item">
+                    <sl-icon name="check-circle"></sl-icon>
+                    <div>
+                      <span>${scopeSummary(scope)}</span>
+                      <span class="scope-name">${scope}</span>
+                    </div>
+                  </li>
+                `
           )}
         </ul>
 

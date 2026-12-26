@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -224,16 +225,39 @@ func appOnlyToolMeta() mcp.Meta {
 	}
 }
 
+// hasDelegatedOAuthArtifactInvoke reports whether auth carries a delegated
+// OAuth 2.1 grant explicitly consented for both mcp:artifact:read and
+// mcp:artifact:invoke. A valid delegated OAuth grant satisfies the client
+// authorization requirement for interactive app calls without requiring an
+// additional static host-trust verifier; the Hub still enforces full viewer,
+// ACL, client-ceiling, owner-contact, binding-surface, and pinned-version checks.
+func hasDelegatedOAuthArtifactInvoke(auth requestAuth) bool {
+	return auth.Principal.CredentialKind == "oauth" &&
+		slices.Contains(auth.Principal.OAuthScopes, oauthScopeArtifactRead) &&
+		slices.Contains(auth.Principal.OAuthScopes, oauthScopeArtifactInvoke)
+}
+
 // interactiveHostVerified reports whether an explicit server-side host trust
 // verifier is configured and attests the current MCP request.
 func (s *Server) interactiveHostVerified(ctx context.Context, req *mcp.CallToolRequest) bool {
 	return s.opts.VerifyInteractiveHost != nil && s.opts.VerifyInteractiveHost(ctx, req)
 }
 
-// interactiveHostDenied reports whether the current MCP request lacks
-// server-verified interactive host trust. Unset verifiers fail closed.
-func (s *Server) interactiveHostDenied(ctx context.Context, req *mcp.CallToolRequest) bool {
-	return !s.interactiveHostVerified(ctx, req)
+// interactiveCallerAuthorized reports whether the current MCP caller is
+// authorized to use interactive app controls (either via an explicit delegated
+// OAuth grant carrying mcp:artifact:read + mcp:artifact:invoke, or via a
+// configured VerifyInteractiveHost attestation for non-OAuth credentials).
+func (s *Server) interactiveCallerAuthorized(ctx context.Context, req *mcp.CallToolRequest, auth requestAuth) bool {
+	if hasDelegatedOAuthArtifactInvoke(auth) {
+		return true
+	}
+	return s.interactiveHostVerified(ctx, req)
+}
+
+// interactiveHostDenied reports whether the current MCP request lacks both
+// delegated OAuth interactive authorization and server-verified host trust.
+func (s *Server) interactiveHostDenied(ctx context.Context, req *mcp.CallToolRequest, auth requestAuth) bool {
+	return !s.interactiveCallerAuthorized(ctx, req, auth)
 }
 
 // artifactsAppsEnabled reports whether hub.artifacts_apps is enabled for this
@@ -430,7 +454,7 @@ func (s *Server) handleOpenApp(ctx context.Context, req *mcp.CallToolRequest, in
 	res := &mcp.CallToolResult{
 		Content: []mcp.Content{&mcp.TextContent{Text: text}},
 	}
-	if uiSupported && s.interactiveHostVerified(ctx, req) && seq > 0 {
+	if uiSupported && s.interactiveCallerAuthorized(ctx, req, auth) && seq > 0 {
 		if _, eligErr := s.backend.AppListRequests(ctx, auth.Credential, summary.ID, seq, 1); eligErr == nil {
 			res.Meta = mcp.Meta{
 				mcpAppMetaKey: map[string]any{
@@ -453,7 +477,7 @@ func (s *Server) handleAppLoad(ctx context.Context, req *mcp.CallToolRequest, in
 		s.auditToolCall(req, auth, "app_load", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
 		return toolErrorResult("interactive artifact apps are not enabled"), AppLoadToolSummary{}, nil
 	}
-	if s.interactiveHostDenied(ctx, req) {
+	if s.interactiveHostDenied(ctx, req, auth) {
 		s.auditToolCall(req, auth, "app_load", "", "host_unverified", http.StatusForbidden, time.Since(start))
 		return toolErrorResult("interactive app host trust is not verified"), AppLoadToolSummary{}, nil
 	}
@@ -514,7 +538,7 @@ func (s *Server) handleAppAction(ctx context.Context, req *mcp.CallToolRequest, 
 		s.auditToolCall(req, auth, "app_action", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
 		return toolErrorResult("interactive artifact apps are not enabled"), AppActionToolSummary{}, nil
 	}
-	if s.interactiveHostDenied(ctx, req) {
+	if s.interactiveHostDenied(ctx, req, auth) {
 		s.auditToolCall(req, auth, "app_action", "", "host_unverified", http.StatusForbidden, time.Since(start))
 		return toolErrorResult("interactive app host trust is not verified"), AppActionToolSummary{}, nil
 	}
@@ -591,7 +615,7 @@ func (s *Server) handleAppRecentChecks(ctx context.Context, req *mcp.CallToolReq
 		s.auditToolCall(req, auth, "app_recent_checks", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
 		return toolErrorResult("interactive artifact apps are not enabled"), AppRecentChecksToolSummary{}, nil
 	}
-	if s.interactiveHostDenied(ctx, req) {
+	if s.interactiveHostDenied(ctx, req, auth) {
 		s.auditToolCall(req, auth, "app_recent_checks", "", "host_unverified", http.StatusForbidden, time.Since(start))
 		return toolErrorResult("interactive app host trust is not verified"), AppRecentChecksToolSummary{}, nil
 	}
@@ -638,7 +662,7 @@ func (s *Server) handleAppWait(ctx context.Context, req *mcp.CallToolRequest, in
 		s.auditToolCall(req, auth, "app_wait", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
 		return toolErrorResult("interactive artifact apps are not enabled"), AppWaitToolSummary{}, nil
 	}
-	if s.interactiveHostDenied(ctx, req) {
+	if s.interactiveHostDenied(ctx, req, auth) {
 		s.auditToolCall(req, auth, "app_wait", "", "host_unverified", http.StatusForbidden, time.Since(start))
 		return toolErrorResult("interactive app host trust is not verified"), AppWaitToolSummary{}, nil
 	}
