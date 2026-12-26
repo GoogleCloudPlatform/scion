@@ -368,6 +368,14 @@ type Deps interface {
 	// close unconditionally after a merge commits.
 	PublishUserMerged(sourceUserID string)
 
+	// SnapshotPresenceProjects returns active project IDs for userID if they
+	// currently have active or away presence, prior to merge commit.
+	SnapshotPresenceProjects(ctx context.Context, userID string) []string
+
+	// PublishPresenceOffline publishes an offline presence transition for
+	// userID to projectIDs after merge commit so open UIs clear stale indicators.
+	PublishPresenceOffline(userID string, projectIDs []string)
+
 	// CleanupMergedSourcePostCommit performs best-effort post-commit cleanup
 	// for a merged source user: deletes dropped keep_target secrets via
 	// SecretBackend, releases pending_secrets, and removes scheduled_messages,

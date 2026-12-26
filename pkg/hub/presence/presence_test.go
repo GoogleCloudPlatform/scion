@@ -336,3 +336,26 @@ func TestPresenceHandlers_HardeningAndOptOut(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, throttled.Code)
 	assert.NotEmpty(t, throttled.Header().Get("Retry-After"))
 }
+
+func TestPresenceService_SnapshotAndPublishOfflineToProjects(t *testing.T) {
+	deps, svc, _, projID, userID := setupPresenceFixture(t)
+	ctx := context.Background()
+
+	// Offline user -> empty snapshot.
+	assert.Empty(t, svc.SnapshotActiveProjects(ctx, userID))
+
+	// Active user -> returns active project IDs.
+	_, err := svc.UpsertLease(ctx, userID, "tab-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	deps.takeEvents()
+
+	projects := svc.SnapshotActiveProjects(ctx, userID)
+	assert.Equal(t, []string{projID}, projects)
+
+	// Publishing offline emits offline event on each snapshotted project.
+	svc.PublishOfflineToProjects(userID, projects)
+	evts := deps.takeEvents()
+	require.Len(t, evts, 1)
+	assert.Equal(t, projID, evts[0].projectID)
+	assert.Equal(t, PresenceEvent{UserID: userID, State: store.PresenceStateOffline}, evts[0].evt)
+}

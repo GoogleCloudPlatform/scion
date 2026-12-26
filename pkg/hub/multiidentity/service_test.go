@@ -194,6 +194,12 @@ func (f *fakeDeps) PublishUserMerged(sourceUserID string) {
 	f.mergedUserEvents = append(f.mergedUserEvents, sourceUserID)
 }
 
+func (f *fakeDeps) SnapshotPresenceProjects(_ context.Context, _ string) []string {
+	return nil
+}
+
+func (f *fakeDeps) PublishPresenceOffline(_ string, _ []string) {}
+
 func (f *fakeDeps) CleanupMergedSourcePostCommit(ctx context.Context, sourceUserID string, droppedSecretKeys []string) {
 	f.mu.Lock()
 	f.cleanedUpSources = append(f.cleanedUpSources, sourceUserID)

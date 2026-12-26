@@ -89,6 +89,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacemigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/lifecyclehooks"
@@ -3122,6 +3123,9 @@ type Server struct {
 	// Single-node only; see design §4.5 HA limitation.
 	presenceManager *PresenceManager
 
+	// Ephemeral in-memory server-side throttle for chat typing indicators.
+	typingThrottler *webchat.TypingThrottler
+
 	// Scion-wide user presence area (ptone/scion#12774).
 	presenceOnce     sync.Once
 	presenceService  *hubpresence.Service
@@ -4282,19 +4286,20 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 
 	srv := &Server{
-		config:        cfg,
-		store:         s,
-		mux:           http.NewServeMux(),
-		startTime:     time.Now(),
-		events:        noopEventPublisher{},
-		maintenance:   NewMaintenanceState(cfg.AdminMode, cfg.MaintenanceMessage),
-		hubID:         cfg.HubID,
-		instanceID:    newInstanceID(),
-		workstation:   cfg.Workstation,
-		ctx:           srvCtx,
-		ctxCancel:     srvCancel,
-		portTunnels:   NewPortTunnelManager(),
-		avatarService: avatars.NewService(s, nil),
+		config:          cfg,
+		store:           s,
+		mux:             http.NewServeMux(),
+		startTime:       time.Now(),
+		events:          noopEventPublisher{},
+		maintenance:     NewMaintenanceState(cfg.AdminMode, cfg.MaintenanceMessage),
+		hubID:           cfg.HubID,
+		instanceID:      newInstanceID(),
+		workstation:     cfg.Workstation,
+		ctx:             srvCtx,
+		ctxCancel:       srvCancel,
+		portTunnels:     NewPortTunnelManager(),
+		typingThrottler: webchat.NewTypingThrottler(),
+		avatarService:   avatars.NewService(s, nil),
 		desktopBrokerAdapter: func() desktops.BrokerAdapter {
 			if cfg.DesktopBrokerAdapter != nil {
 				return cfg.DesktopBrokerAdapter

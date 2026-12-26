@@ -1981,6 +1981,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 	}
 
 	auditActor := s.buildAuditActorFromContext(ctx)
+	presenceProjects := s.PresenceService().SnapshotActiveProjects(ctx, id)
 
 	// Execute everything in a single atomic transaction (R4-C2).
 	// For a token, the cascade judges the system-binding rule on the
@@ -2040,6 +2041,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 	}
 
 	s.afterUserDeleted(ctx, id)
+	s.PresenceService().PublishOfflineToProjects(id, presenceProjects)
 	s.InvalidateProxyUserCache(user.Email)
 
 	w.WriteHeader(http.StatusNoContent)

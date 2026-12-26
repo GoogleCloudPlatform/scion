@@ -66,6 +66,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentinterrupt"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
+	hubpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/presence"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -5812,10 +5813,22 @@ func (s *Server) handleSpaceMembers(w http.ResponseWriter, r *http.Request, proj
 		return
 	}
 
-	// --- Read presence manager ---
-	s.mu.RLock()
-	pm := s.presenceManager
-	s.mu.RUnlock()
+	// --- Read presence state ---
+	useUserPresence := s.experimentEnabled(experiments.UserPresence)
+	var userPresenceStates map[string]hubpresence.State
+	var pm *PresenceManager
+	if useUserPresence {
+		w.Header().Set("Cache-Control", "no-store, private")
+		if states, pErr := s.PresenceService().GetProjectStates(ctx, project.ID, false); pErr == nil {
+			userPresenceStates = states
+		} else {
+			slog.Warn("chat members: failed to load user presence states", "project", project.ID, "error", pErr)
+		}
+	} else {
+		s.mu.RLock()
+		pm = s.presenceManager
+		s.mu.RUnlock()
+	}
 
 	// --- Humans: list project members via role bindings (PM1) ---
 	projectMembers, err := s.store.ListProjectMembers(ctx, project.ID)
@@ -5863,7 +5876,11 @@ func (s *Server) handleSpaceMembers(w http.ResponseWriter, r *http.Request, proj
 			AvatarURL:   sanitizeAvatarURL(u.AvatarURL),
 			Role:        m.role,
 		}
-		if pm != nil {
+		if useUserPresence {
+			if st, ok := userPresenceStates[u.ID]; ok {
+				entry.PresenceState = string(st)
+			}
+		} else if pm != nil {
 			entry.PresenceState = string(pm.GetState(u.ID))
 		}
 		humans = append(humans, entry)
@@ -6174,7 +6191,13 @@ func (s *Server) handleConversationTyping(w http.ResponseWriter, r *http.Request
 	}
 
 	// --- Server-side throttle: ignore if last typing from same user < 4s ---
-	if pm != nil {
+	if s.typingThrottler != nil {
+		if !s.typingThrottler.RecordTyping(key, user.ID()) {
+			// Throttled — accept silently.
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+			return
+		}
+	} else if pm != nil {
 		if !pm.RecordTyping(key, user.ID()) {
 			// Throttled — accept silently.
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -6243,6 +6266,28 @@ func (s *Server) handleChatPresence(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, 65536)
 		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+
+	if s.experimentEnabled(experiments.UserPresence) {
+		var sessionGen int64
+		if u, uErr := s.store.GetUser(r.Context(), user.ID()); uErr == nil && u != nil {
+			sessionGen = u.SessionGeneration
+		}
+		res, err := s.PresenceService().UpsertLease(r.Context(), user.ID(), "legacy-chat", store.PresenceStateActive, sessionGen)
+		if err != nil {
+			if errors.Is(err, hubpresence.ErrUserNotActive) {
+				Forbidden(w)
+				return
+			}
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to update presence", nil)
+			return
+		}
+		if res.Disabled {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "state": "disabled"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		return
 	}
 
 	s.mu.RLock()
