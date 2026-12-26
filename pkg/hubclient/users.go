@@ -85,6 +85,42 @@ type UserService interface {
 	// InboxSummary returns the caller's aggregated inbox summary across
 	// categories through GET /api/v1/users/me/inbox/summary.
 	InboxSummary(ctx context.Context, opts *InboxSummaryOptions) (*InboxSummaryResponse, error)
+
+	// ListMyIdentities lists the caller's linked external identities through
+	// GET /api/v1/users/me/identities.
+	ListMyIdentities(ctx context.Context) (*ListIdentitiesResponse, error)
+
+	// StartIdentityLink starts an interactive Google identity link flow
+	// through POST /api/v1/users/me/identities/link/start.
+	StartIdentityLink(ctx context.Context, req *LinkIdentityStartRequest) (*LinkIdentityStartResponse, error)
+
+	// SetPrimaryIdentity promotes one of the caller's linked identities to
+	// primary through PUT /api/v1/users/me/identities/{id}/primary.
+	SetPrimaryIdentity(ctx context.Context, identityID string) (*LinkedIdentity, error)
+
+	// UnlinkMyIdentity unlinks one of the caller's linked identities through
+	// DELETE /api/v1/users/me/identities/{id}.
+	UnlinkMyIdentity(ctx context.Context, identityID string, req *UnlinkIdentityRequest) (*UnlinkIdentityResponse, error)
+
+	// AdminListUserIdentities lists a user's linked external identities
+	// through GET /api/v1/admin/users/{userId}/identities.
+	AdminListUserIdentities(ctx context.Context, userID string) (*ListIdentitiesResponse, error)
+
+	// AdminUnlinkUserIdentity force-unlinks an identity from a user through
+	// DELETE /api/v1/admin/users/{userId}/identities/{id}.
+	AdminUnlinkUserIdentity(ctx context.Context, userID, identityID string, req *UnlinkIdentityRequest) (*UnlinkIdentityResponse, error)
+
+	// AdminPreviewUserMerge computes a dry-run duplicate-user merge preview
+	// through POST /api/v1/admin/users/merge/preview.
+	AdminPreviewUserMerge(ctx context.Context, req *AdminUserMergePreviewRequest) (*UserMergePreviewResponse, error)
+
+	// AdminCommitUserMerge executes a duplicate-user merge through
+	// POST /api/v1/admin/users/merge/commit.
+	AdminCommitUserMerge(ctx context.Context, req *AdminUserMergeCommitRequest) (*UserMergeCommitResponse, error)
+
+	// AdminListUserMerges lists completed duplicate-user merge audit records
+	// through GET /api/v1/admin/users/merges.
+	AdminListUserMerges(ctx context.Context, opts *ListUserMergesOptions) (*ListUserMergesResponse, error)
 }
 
 // userService is the implementation of UserService.
