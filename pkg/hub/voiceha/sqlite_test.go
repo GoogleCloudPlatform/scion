@@ -18,6 +18,7 @@ package voiceha
 
 import (
 	"database/sql"
+	"net"
 	"path/filepath"
 	"testing"
 
@@ -62,4 +63,49 @@ func TestVoiceContinuity_SQLite(t *testing.T) {
 	}
 
 	runVoiceContinuityScenarios(t, cluster)
+}
+
+// TestStartHub_RetriesRealProcessOnBusyPort proves that StartHub's retry loop
+// recovers when freePort's chosen port is already bound by another listener
+// before the spawned Hub OS process binds it.
+func TestStartHub_RetriesRealProcessOnBusyPort(t *testing.T) {
+	busyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen busy port: %v", err)
+	}
+	t.Cleanup(func() { _ = busyLn.Close() })
+	busyPort := busyLn.Addr().(*net.TCPAddr).Port
+
+	home := t.TempDir()
+	cfg := StartHubConfig{
+		Name: "hub-busy-port-retry",
+		Backend: DBBackend{
+			Dialect: "sqlite",
+			DBPath:  filepath.Join(home, "hub.db"),
+		},
+		Home: home,
+	}
+
+	bin := ScionBinary(t)
+	attempts := 0
+	h, err := startHubWithRetry(t, cfg, startHubMaxAttempts, func() int {
+		attempts++
+		if attempts == 1 {
+			return busyPort
+		}
+		return freePort(t)
+	}, func(port int) (*HubProc, bool, error) {
+		return startHubAttempt(t, bin, cfg, port)
+	})
+	if err != nil {
+		t.Fatalf("expected retry to recover from busy port %d: %v", busyPort, err)
+	}
+	t.Cleanup(func() { h.Stop() })
+
+	if attempts < 2 {
+		t.Fatalf("expected at least 2 attempts (busy port then fresh port), got %d", attempts)
+	}
+	if h.Port == busyPort {
+		t.Fatalf("expected recovered hub on a fresh port, still got busy port %d", busyPort)
+	}
 }

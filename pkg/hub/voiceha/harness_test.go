@@ -218,14 +218,68 @@ type StartHubConfig struct {
 	ExtraEnv      []string
 }
 
+const startHubMaxAttempts = 5
+
 // StartHub launches a real `scion server start --foreground` OS process with
 // offline simulator voice mode and waits until /healthz returns 200 OK.
+//
+// Because the child process takes --web-port by number rather than an inherited
+// listener FD, freePort has a probe-then-close TOCTOU window under concurrent
+// load. StartHub retries with a fresh ephemeral port if the child exits during
+// startup due to a port-in-use conflict.
 func StartHub(t *testing.T, cfg StartHubConfig) *HubProc {
+	t.Helper()
+	bin := ScionBinary(t)
+	h, err := startHubWithRetry(t, cfg, startHubMaxAttempts, func() int {
+		return freePort(t)
+	}, func(port int) (*HubProc, bool, error) {
+		return startHubAttempt(t, bin, cfg, port)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		h.Stop()
+		if t.Failed() {
+			t.Logf("%s (pid=%d port=%d) log tail:\n%s", h.Name, h.PID(), h.Port, h.TailLogs(80))
+		}
+	})
+	t.Logf("started %s: pid=%d port=%d base=%s dialect=%s", h.Name, h.PID(), h.Port, h.BaseURL, cfg.Backend.Dialect)
+	return h
+}
+
+func startHubWithRetry(
+	t *testing.T,
+	cfg StartHubConfig,
+	maxAttempts int,
+	nextPort func() int,
+	attemptFn func(port int) (h *HubProc, retryable bool, err error),
+) (*HubProc, error) {
+	t.Helper()
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		port := nextPort()
+		h, retryable, err := attemptFn(port)
+		if err == nil {
+			return h, nil
+		}
+		lastErr = err
+		if !retryable || attempt == maxAttempts {
+			return nil, fmt.Errorf("%s failed to start (attempt %d/%d): %w", cfg.Name, attempt, maxAttempts, err)
+		}
+		t.Logf("start %s: port %d already in use (attempt %d/%d), retrying with a fresh port", cfg.Name, port, attempt, maxAttempts)
+	}
+	return nil, lastErr
+}
+
+func startHubAttempt(t *testing.T, bin string, cfg StartHubConfig, port int) (*HubProc, bool, error) {
 	t.Helper()
 	if cfg.SessionSecret == "" {
 		cfg.SessionSecret = testSessionSecret
 	}
-	port := freePort(t)
 	args := []string{
 		"server", "start", "--foreground",
 		"--enable-hub", "--enable-runtime-broker=false",
@@ -258,31 +312,31 @@ func StartHub(t *testing.T, cfg StartHubConfig) *HubProc {
 		BaseURL: fmt.Sprintf("http://127.0.0.1:%d", port),
 		done:    make(chan struct{}),
 	}
-	h.cmd = exec.Command(ScionBinary(t), args...)
+	h.cmd = exec.Command(bin, args...)
 	h.cmd.Env = env
 	h.cmd.Dir = cfg.Home
 	h.cmd.Stdout = h.logWriter()
 	h.cmd.Stderr = h.logWriter()
 	if err := h.cmd.Start(); err != nil {
-		t.Fatalf("start %s: %v", cfg.Name, err)
+		return nil, false, fmt.Errorf("start %s: %w", cfg.Name, err)
 	}
 	go func() {
 		_ = h.cmd.Wait()
 		close(h.done)
 	}()
-	t.Cleanup(func() {
+
+	fail := func(retryable bool, err error) (*HubProc, bool, error) {
 		h.Stop()
-		if t.Failed() {
-			t.Logf("%s (pid=%d port=%d) log tail:\n%s", h.Name, h.PID(), h.Port, h.TailLogs(80))
-		}
-	})
+		return nil, retryable, err
+	}
 
 	deadline := time.Now().Add(90 * time.Second)
 	client := &http.Client{Timeout: 5 * time.Second}
 	for {
 		select {
 		case <-h.done:
-			t.Fatalf("%s exited during startup:\n%s", cfg.Name, h.TailLogs(80))
+			all := h.allLogs()
+			return fail(isAddrInUseLog(all), fmt.Errorf("%s exited during startup (port=%d):\n%s", cfg.Name, port, h.TailLogs(80)))
 		default:
 		}
 		resp, err := client.Get(h.BaseURL + "/healthz")
@@ -293,36 +347,38 @@ func StartHub(t *testing.T, cfg StartHubConfig) *HubProc {
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s not healthy after 90s:\n%s", cfg.Name, h.TailLogs(80))
+			return fail(false, fmt.Errorf("%s not healthy after 90s (port=%d):\n%s", cfg.Name, port, h.TailLogs(80)))
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
 
-	tok, err := os.ReadFile(filepath.Join(cfg.Home, ".scion", "dev-token"))
-	if err != nil {
-		t.Fatalf("read dev-token for %s: %v", cfg.Name, err)
-	}
-	h.DevToken = strings.TrimSpace(string(tok))
-
 	// Wait until the Hub finishes all async startup initializers (webchat,
 	// artifacts, attachments) before tests open the DB directly (critical on
-	// SQLite where concurrent DDL holds the single-writer lock).
+	// SQLite where concurrent DDL holds the single-writer lock). Waiting here
+	// before reading dev-token also catches the case where another Scion server
+	// answered /healthz on a stolen port while our child exited on EADDRINUSE.
 	for {
 		select {
 		case <-h.done:
-			t.Fatalf("%s exited during DB init:\n%s", cfg.Name, h.TailLogs(80))
+			all := h.allLogs()
+			return fail(isAddrInUseLog(all), fmt.Errorf("%s exited during DB init (port=%d):\n%s", cfg.Name, port, h.TailLogs(80)))
 		default:
 		}
 		if strings.Contains(h.TailLogs(200), "Scion server ready") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s did not log 'Scion server ready' within 90s:\n%s", cfg.Name, h.TailLogs(80))
+			return fail(false, fmt.Errorf("%s did not log 'Scion server ready' within 90s (port=%d):\n%s", cfg.Name, port, h.TailLogs(80)))
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Logf("started %s: pid=%d port=%d base=%s dialect=%s", h.Name, h.PID(), h.Port, h.BaseURL, cfg.Backend.Dialect)
-	return h
+
+	tok, err := os.ReadFile(filepath.Join(cfg.Home, ".scion", "dev-token"))
+	if err != nil {
+		return fail(false, fmt.Errorf("read dev-token for %s: %w", cfg.Name, err))
+	}
+	h.DevToken = strings.TrimSpace(string(tok))
+	return h, false, nil
 }
 
 func (h *HubProc) PID() int {
@@ -341,6 +397,22 @@ func (w lockedWriter) Write(p []byte) (int, error) {
 }
 
 func (h *HubProc) logWriter() io.Writer { return lockedWriter{h} }
+
+func (h *HubProc) allLogs() string {
+	h.logMu.Lock()
+	defer h.logMu.Unlock()
+	return h.logs.String()
+}
+
+// isAddrInUseLog reports whether Hub startup logs indicate a TCP port bind
+// conflict (either pre-flight checkPort or net.Listen EADDRINUSE / WSAEADDRINUSE).
+func isAddrInUseLog(logs string) bool {
+	lower := strings.ToLower(logs)
+	return strings.Contains(lower, "address already in use") ||
+		strings.Contains(lower, "only one usage of each socket address") ||
+		strings.Contains(lower, "is already in use by another process") ||
+		strings.Contains(lower, "a scion server is already running on port")
+}
 
 func (h *HubProc) TailLogs(n int) string {
 	h.logMu.Lock()
@@ -394,6 +466,85 @@ func freePort(t *testing.T) int {
 	}
 	defer func() { _ = l.Close() }()
 	return l.Addr().(*net.TCPAddr).Port
+}
+
+func TestIsAddrInUseLog(t *testing.T) {
+	cases := []struct {
+		name string
+		logs string
+		want bool
+	}{
+		{"unix_eaddrinuse", "web server error: listen tcp 127.0.0.1:44341: bind: address already in use", true},
+		{"windows_wsaeaddrinuse", "listen tcp 127.0.0.1:44341: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted.", true},
+		{"preflight_other_process", "Error: web frontend port 44341 is already in use by another process", true},
+		{"preflight_scion_server", "Error: a scion server is already running on port 44341", true},
+		{"unrelated_error", "Error: open /tmp/hub.db: permission denied", false},
+		{"empty", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isAddrInUseLog(tc.logs); got != tc.want {
+				t.Fatalf("isAddrInUseLog(%q) = %v, want %v", tc.logs, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStartHubWithRetry(t *testing.T) {
+	cfg := StartHubConfig{Name: "hub-retry-test"}
+
+	t.Run("retries_on_retryable_then_succeeds", func(t *testing.T) {
+		ports := []int{40001, 40002, 40003}
+		var tried []int
+		want := &HubProc{Name: cfg.Name, Port: 40002}
+		h, err := startHubWithRetry(t, cfg, 5, func() int {
+			p := ports[len(tried)]
+			return p
+		}, func(port int) (*HubProc, bool, error) {
+			tried = append(tried, port)
+			if len(tried) == 1 {
+				return nil, true, fmt.Errorf("bind: address already in use")
+			}
+			return want, false, nil
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if h != want {
+			t.Fatalf("got %v, want %v", h, want)
+		}
+		if len(tried) != 2 || tried[0] != 40001 || tried[1] != 40002 {
+			t.Fatalf("tried ports = %v, want [40001 40002]", tried)
+		}
+	})
+
+	t.Run("fails_immediately_on_non_retryable_error", func(t *testing.T) {
+		attempts := 0
+		_, err := startHubWithRetry(t, cfg, 5, func() int { return 40010 + attempts }, func(int) (*HubProc, bool, error) {
+			attempts++
+			return nil, false, fmt.Errorf("database corrupt")
+		})
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if attempts != 1 {
+			t.Fatalf("attempts = %d, want 1", attempts)
+		}
+	})
+
+	t.Run("exhausts_max_attempts_on_persistent_conflict", func(t *testing.T) {
+		attempts := 0
+		_, err := startHubWithRetry(t, cfg, 3, func() int { return 40020 + attempts }, func(int) (*HubProc, bool, error) {
+			attempts++
+			return nil, true, fmt.Errorf("bind: address already in use")
+		})
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if attempts != 3 {
+			t.Fatalf("attempts = %d, want 3", attempts)
+		}
+	})
 }
 
 var httpClient = &http.Client{Timeout: 30 * time.Second}
