@@ -1290,7 +1290,7 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 		}
 		r.mu.Unlock()
 		r.writeMu.Unlock()
-		if closed || !(timedOut || wasFenced) {
+		if closed || (!timedOut && !wasFenced) {
 			return
 		}
 		if onStalled != nil {

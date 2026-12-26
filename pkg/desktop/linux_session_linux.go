@@ -110,7 +110,8 @@ func (s *linuxWaylandCaptureSource) fenceWayVNC(ctx context.Context) error {
 	timer := time.NewTimer(sessionKillWaitCap)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case err := <-done:
+		_ = err // the exit status of the killed process is irrelevant
 	case <-timer.C:
 		return errors.New("timed out waiting for stalled wayvnc to exit")
 	case <-ctx.Done():

@@ -417,6 +417,7 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 			h.removeParticipant(w, r, d, parts[2])
 			return
 		}
+		w.Header().Set("Allow", "POST, DELETE")
 		writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	case "control":
 		if len(parts) == 3 && r.Method == http.MethodPost {
@@ -462,6 +463,7 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 			h.handleStream(w, r, d, caller)
 			return
 		}
+		w.Header().Set("Allow", "GET")
 		writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	default:
 		writeErr(w, http.StatusNotFound, "not_found", "unknown desktop route")

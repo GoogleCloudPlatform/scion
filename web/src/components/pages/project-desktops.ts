@@ -263,7 +263,7 @@ export class ScionPageProjectDesktops extends LitElement {
         font-size: 0.875rem;
         font-weight: 500;
         color: var(--scion-text);
-        background: var(--scion-surface-subtle);
+        background: var(--scion-bg-subtle);
         border: 1px solid var(--scion-border);
         border-radius: var(--scion-radius);
         text-decoration: none;

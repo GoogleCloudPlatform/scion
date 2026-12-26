@@ -239,7 +239,7 @@ export class ScionPageDesktopViewer extends LitElement {
       border-radius: var(--scion-radius);
       font-size: 0.875rem;
       border: 1px solid var(--scion-border);
-      background: var(--scion-surface-subtle);
+      background: var(--scion-bg-subtle);
       color: var(--scion-text);
     }
 
@@ -289,7 +289,7 @@ export class ScionPageDesktopViewer extends LitElement {
       gap: 0.5rem;
       padding: 0.5rem 0.875rem;
       border-bottom: 1px solid var(--scion-border);
-      background: var(--scion-surface-subtle);
+      background: var(--scion-bg-subtle);
       font-size: 0.8125rem;
       color: var(--scion-text-muted);
     }
@@ -387,7 +387,7 @@ export class ScionPageDesktopViewer extends LitElement {
       justify-content: space-between;
       gap: 0.5rem;
       padding: 0.5rem 0.625rem;
-      background: var(--scion-surface-subtle);
+      background: var(--scion-bg-subtle);
       border: 1px solid var(--scion-border);
       border-radius: var(--scion-radius);
       font-size: 0.8125rem;

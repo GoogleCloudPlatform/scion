@@ -511,7 +511,7 @@ func Spec() []TableFixture {
 			{
 				"id": "de500000-0000-0000-0000-000000000001", "project_id": projectID, "name": "design-desktop",
 				"status": "running", "broker_id": brokerID, "target_id": "display-0",
-				"allocation_id": "de5a0000-0000-0000-0000-000000000001",
+				"allocation_id":      "de5a0000-0000-0000-0000-000000000001",
 				"session_generation": 2, "control_generation": 3,
 				"active_operator_id": userID, "active_operator_kind": "human",
 				"pending_operator_id": "", "pending_operator_kind": "",
