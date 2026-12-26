@@ -87,6 +87,7 @@ var hubProfileAllowed = map[string]bool{
 	"help":                         true,
 	"global-flags":                 true,
 	"version":                      true,
+	"update":                       true,
 	"completion":                   true,
 	"__complete":                   true,
 	"__completeNoDesc":             true,

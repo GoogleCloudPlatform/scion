@@ -32,6 +32,7 @@ import (
 var (
 	checkUpdate         bool
 	versionUpdateSource string
+	versionHubEndpoint  string
 )
 
 // versionCmd represents the version command
@@ -68,12 +69,23 @@ var versionCmd = &cobra.Command{
 						CurrentVersion: version.Version,
 					}
 				} else {
-					checkRes, updateErr = cliupdate.Check(cmd.Context(), cliupdate.UpdateOptions{
+					opts := cliupdate.UpdateOptions{
 						CurrentVersion: version.Version,
 						CurrentDate:    parseCurrentBuildDate(),
 						Config:         effCfg,
 						CheckOnly:      true,
-					})
+					}
+					if effCfg.Source == cliupdate.SourceHub {
+						hubSrc, hubErr := resolveUpdateHubSource(effCfg, versionHubEndpoint)
+						if hubErr != nil {
+							updateErr = hubErr
+						} else {
+							opts.Source = hubSrc
+						}
+					}
+					if updateErr == nil {
+						checkRes, updateErr = cliupdate.Check(cmd.Context(), opts)
+					}
 				}
 			}
 		}
@@ -164,6 +176,7 @@ func init() {
 	rootCmd.AddCommand(versionCmd)
 	versionCmd.Flags().BoolVar(&checkUpdate, "check", false, "Check for available updates")
 	versionCmd.Flags().StringVar(&versionUpdateSource, "source", "", "Override update source for --check (github, hub, custom_url)")
+	versionCmd.Flags().StringVar(&versionHubEndpoint, "hub-endpoint", "", "Override Hub endpoint URL or nickname when source is hub")
 
 	rootCmd.Version = version.Get()
 	cobra.AddTemplateFunc("scionVersionOutput", formatRootVersionOutput)

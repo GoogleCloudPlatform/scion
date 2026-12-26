@@ -354,6 +354,7 @@ func Execute() {
 		}
 		os.Exit(exitCodeFor(err))
 	}
+	runPassiveUpdateHook(cmd)
 }
 
 // plainErrorCommands are top-level commands whose failures are reported as

@@ -3526,6 +3526,8 @@ type Server struct {
 	envSecretLog      *slog.Logger
 	groupsLog         *slog.Logger
 	maintenanceLog    *slog.Logger
+	cliReleasesOnce   sync.Once
+	cliReleasesSvc    *CLIReleasesService
 	messageLog        *slog.Logger
 	projectsLog       *slog.Logger
 	resourceLog       *slog.Logger
@@ -10419,6 +10421,10 @@ func (s *Server) applyMiddleware(h http.Handler) http.Handler {
 			h = BrokerAuthMiddleware(s.brokerAuthService)(h)
 		}
 	}
+
+	// Attach X-Scion-Hub-Version (and X-Scion-CLI-Hosting when active) on
+	// authenticated /api/* responses (after auth so identity is available).
+	h = cliReleaseVersionHeadersMiddleware(s)(h)
 
 	// Record user last-seen activity (after auth, so identity is available).
 	if s.userActivity != nil {

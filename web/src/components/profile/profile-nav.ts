@@ -49,11 +49,13 @@ import {
   agentSecretsEnabled,
   commandRequestsEnabled,
   decisionsEnabled,
+  hubCliReleasesEnabled,
   isFeatureEnabled,
   isInboxDashboardEnabled,
   mcpOAuthEnabled,
   tokenBudgetsEnabled,
 } from '../../utils/feature-flags.js';
+import { fetchActiveCLIManifest, openDownloadCLIDialog } from '../shared/download-cli-dialog.js';
 import { showToast } from '../../utils/toast.js';
 
 import type { User, Project } from '../../shared/types.js';
@@ -134,6 +136,9 @@ const HUB_ROLE_BADGES = new Map<string, { label: string; description: string }>(
 export class ScionProfileNav extends LitElement {
   @property({ type: Object })
   user: User | null = null;
+
+  @state()
+  private cliDownloadAvailable = false;
 
   @property({ type: String })
   currentPath = '/profile';
@@ -219,6 +224,7 @@ export class ScionProfileNav extends LitElement {
   };
 
   private boundOnFeatureFlagsChanged = (): void => {
+    void this.syncCLIDownloadAvailability();
     const nextVam = isFeatureEnabled(VIEW_AS_MEMBER_FLAG);
     if (nextVam !== this.viewAsMemberFlagEnabled) {
       this.viewAsMemberFlagEnabled = nextVam;
@@ -732,6 +738,7 @@ export class ScionProfileNav extends LitElement {
     super.connectedCallback();
     void this.checkGitHubApp();
     void this.loadPendingSecretCount();
+    void this.syncCLIDownloadAvailability();
     this.viewAsMemberFlagEnabled = isFeatureEnabled(VIEW_AS_MEMBER_FLAG);
     if (this.viewAsMemberFlagEnabled) {
       void this.loadAdminStatusForUser();
@@ -1108,10 +1115,39 @@ export class ScionProfileNav extends LitElement {
               </div>
             `
           : nothing}
+        ${this.cliDownloadAvailable && hubCliReleasesEnabled()
+          ? html`
+              <div class="nav-section" data-cli-download-nav-section>
+                <div class="nav-section-title">CLI</div>
+                <ul class="nav-list">
+                  <li class="nav-item">
+                    <button
+                      type="button"
+                      class="nav-link"
+                      data-cli-download-btn
+                      @click=${(): void => openDownloadCLIDialog()}
+                    >
+                      <sl-icon name="download"></sl-icon>
+                      <span class="nav-link-text">Download CLI</span>
+                    </button>
+                  </li>
+                </ul>
+              </div>
+            `
+          : nothing}
       </nav>
 
       ${renderAttribution('sidebar-attribution')}
     `;
+  }
+
+  private async syncCLIDownloadAvailability(): Promise<void> {
+    if (!hubCliReleasesEnabled()) {
+      this.cliDownloadAvailable = false;
+      return;
+    }
+    const manifest = await fetchActiveCLIManifest();
+    this.cliDownloadAvailable = Boolean(manifest);
   }
 
   private async loadAdminStatusForUser(): Promise<void> {

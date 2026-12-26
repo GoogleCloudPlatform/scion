@@ -256,7 +256,7 @@ func NewSource(cfg *EffectiveConfig) (UpdateSource, error) {
 	case SourceGitHub:
 		return &GitHubSource{Repo: cfg.GitHubRepo}, nil
 	case SourceHub:
-		return nil, fmt.Errorf("update source %q is not yet supported in this CLI build (no silent fallback to github); pass --source github to update from GitHub explicitly", SourceHub)
+		return nil, fmt.Errorf("update source: hub requires a configured Hub endpoint and authenticated client (%s)", hubFallbackOverrideMsg)
 	case SourceCustomURL:
 		return nil, fmt.Errorf("update source %q is not supported in this CLI build (no silent fallback to github); pass --source github to update from GitHub explicitly", SourceCustomURL)
 	default:
