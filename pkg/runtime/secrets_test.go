@@ -62,18 +62,12 @@ func TestLateTelemetrySecretTargetsChangeReceiverMode(t *testing.T) {
 				if args[i] != "-e" {
 					continue
 				}
-				key, value, found := strings.Cut(args[i+1], "=")
+				key, _, found := strings.Cut(args[i+1], "=")
 				if !found {
 					continue
 				}
 				if key == "SCION_TELEMETRY_CLOUD_PROVIDER" || key == "SCION_OTEL_GCP_CREDENTIALS" {
 					t.Errorf("environment secret %s must not be passed via container -e args", key)
-					t.Setenv(key, value)
-				}
-			}
-			for key, value := range collectStagedEnvSecrets(cfg) {
-				if key == "SCION_TELEMETRY_CLOUD_PROVIDER" || key == "SCION_OTEL_GCP_CREDENTIALS" {
-					t.Setenv(key, value)
 				}
 			}
 			if tc.file {
@@ -84,8 +78,11 @@ func TestLateTelemetrySecretTargetsChangeReceiverMode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !telemetry.LoadConfig().IsGCP() {
+			if !telemetry.LoadConfigWithEnv(collectStagedEnvSecrets(cfg)).IsGCP() {
 				t.Fatal("late secret did not switch receiver to GCP")
+			}
+			if !tc.file && telemetry.LoadConfig().IsGCP() {
+				t.Fatal("staged environment secret unexpectedly affected PID 1 telemetry config")
 			}
 		})
 	}

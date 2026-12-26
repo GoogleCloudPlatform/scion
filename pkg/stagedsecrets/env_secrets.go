@@ -187,6 +187,8 @@ func allowedHostEnvSecretsRoots() []allowedStagingRoot {
 //     dirfd.OpenDirNoFollow);
 //   - directory mode strictly 0700 and owned by the current effective UID;
 //   - tmpfs residency verified when under a tmpfs staging root.
+//
+// On non-Unix platforms, verification fails closed and nothing is removed.
 func RemoveHostEnvSecretsDir(dir string) {
 	if dir == "" {
 		return
@@ -217,10 +219,9 @@ func RemoveHostEnvSecretsDir(dir string) {
 // WriteEnvSecretsFile writes env as JSON to EnvSecretsFile inside dir.
 // On Unix, dir is opened O_DIRECTORY|O_NOFOLLOW and the file is created
 // O_CREAT|O_EXCL|O_NOFOLLOW with mode 0600, written, and fsynced. On non-Unix
-// platforms, dir is verified via Lstat/EvalSymlinks and the file is created
-// with O_WRONLY|O_CREATE|O_EXCL mode 0600, written, and fsynced. Fails fast
-// if the serialized payload exceeds maxEnvSecretsFileBytes. Any error unlinks
-// the partial file and never includes secret values.
+// platforms, WriteEnvSecretsFile fails closed with errors.ErrUnsupported.
+// Fails fast if the serialized payload exceeds maxEnvSecretsFileBytes. Any
+// error unlinks the partial file and never includes secret values.
 func WriteEnvSecretsFile(dir string, env map[string]string) error {
 	if len(env) == 0 {
 		return nil
