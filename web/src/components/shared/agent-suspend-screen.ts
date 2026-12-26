@@ -44,6 +44,8 @@ export const NO_SAVED_SCREEN_MESSAGE = 'No screen was saved when this agent was 
 
 type LoadStatus = 'idle' | 'loading' | 'loaded' | 'empty' | 'error';
 
+export type SuspendScreenVariant = 'card' | 'underlay';
+
 /**
  * Builds the hub API path for fetching a saved suspend screen.
  */
@@ -109,6 +111,9 @@ export class ScionAgentSuspendScreen extends LitElement {
   @property({ type: String })
   phase = '';
 
+  @property({ type: String, reflect: true })
+  variant: SuspendScreenVariant = 'card';
+
   @state()
   private status: LoadStatus = 'idle';
 
@@ -130,6 +135,15 @@ export class ScionAgentSuspendScreen extends LitElement {
   static override styles = css`
     :host {
       display: block;
+    }
+
+    :host([variant='underlay']) {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+      user-select: none;
+      z-index: 0;
     }
 
     .card {
@@ -208,6 +222,47 @@ export class ScionAgentSuspendScreen extends LitElement {
       line-height: 1.35;
       white-space: pre;
       color: #eaeaea;
+    }
+
+    .underlay {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    .screen-viewport.underlay-viewport {
+      position: absolute;
+      inset: 0;
+      max-height: none;
+      border: none;
+      border-radius: 0;
+      overflow: hidden;
+      opacity: 0.18;
+      pointer-events: none;
+      user-select: none;
+      box-sizing: border-box;
+    }
+
+    .underlay-caption {
+      position: absolute;
+      bottom: 0.75rem;
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: calc(100% - 1.5rem);
+      padding: 0.25rem 0.625rem;
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      color: var(--scion-text-muted);
+      font-size: 0.75rem;
+      line-height: 1.3;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      pointer-events: none;
+      user-select: none;
     }
   `;
 
@@ -395,6 +450,10 @@ export class ScionAgentSuspendScreen extends LitElement {
 
       this.terminal = term;
       term.open(container);
+      if (this.variant === 'underlay' && term.textarea) {
+        term.textarea.tabIndex = -1;
+        term.textarea.setAttribute('aria-hidden', 'true');
+      }
       term.write(content);
     } catch (err) {
       if (this.isStale(seq, signal)) return;
@@ -470,9 +529,46 @@ ${stripAnsi(this.screen.content)}</pre
     return nothing;
   }
 
+  private renderUnderlay() {
+    if (this.status !== 'loaded' || !this.screen) {
+      return nothing;
+    }
+
+    const capturedAt = this.screen.capturedAt;
+    const relativeTime = capturedAt ? formatRelative(capturedAt) : '';
+    const absoluteTime = capturedAt ? formatInstantWithZone(capturedAt) || capturedAt : '';
+    const captionText = relativeTime
+      ? `Last seen before suspend · ${relativeTime}`
+      : 'Last seen before suspend';
+
+    return html`
+      <div class="underlay" data-testid="suspend-screen-underlay">
+        <div
+          class="screen-viewport underlay-viewport"
+          data-testid="suspend-screen-viewport"
+          aria-hidden="true"
+          inert
+        >
+          ${this.xtermFallback
+            ? html`<pre class="screen-fallback" data-testid="suspend-screen-fallback">
+${stripAnsi(this.screen.content)}</pre
+              >`
+            : html`<div class="screen-terminal" data-testid="suspend-screen-terminal"></div>`}
+        </div>
+        <div class="underlay-caption" data-testid="suspend-screen-caption" title=${absoluteTime}>
+          ${captionText}
+        </div>
+      </div>
+    `;
+  }
+
   override render() {
     if (this.phase !== 'suspended' || !this.agentId) {
       return nothing;
+    }
+
+    if (this.variant === 'underlay') {
+      return this.renderUnderlay();
     }
 
     return html`

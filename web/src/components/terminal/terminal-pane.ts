@@ -72,6 +72,7 @@ import type { TerminalAgentMetadata } from '../../client/terminal-metadata.js';
 import '../shared/breadcrumb.js';
 import type { Crumb } from '../shared/breadcrumb.js';
 import '../shared/status-badge.js';
+import '../shared/agent-suspend-screen.js';
 import { showToast } from '../../utils/toast.js';
 import { copyToClipboard, copyWithToast } from '../../utils/clipboard.js';
 import { buildAgentDMKey, chatConversationPath } from '../../client/chat-routes.js';
@@ -1126,6 +1127,21 @@ export class ScionTerminalPane extends LitElement {
       flex: 1;
       padding: 2rem;
       text-align: center;
+    }
+
+    .error-state {
+      position: relative;
+      overflow: hidden;
+    }
+
+    .error-state > * {
+      position: relative;
+      z-index: 1;
+    }
+
+    .error-state > scion-agent-suspend-screen {
+      position: absolute;
+      z-index: 0;
     }
 
     .loading-state p {
@@ -3214,6 +3230,16 @@ export class ScionTerminalPane extends LitElement {
     return this.resumeState === 'resuming' || this.resumeState === 'starting';
   }
 
+  private get showSuspendScreenUnderlay(): boolean {
+    return (
+      this.isSuspended &&
+      !this.isResumingOrStarting &&
+      !this.connected &&
+      !!this.agent &&
+      can(this.agent._capabilities, 'attach')
+    );
+  }
+
   private async handleResume(): Promise<void> {
     const agent = this.agent;
     if (!agent || this.isResumingOrStarting || !this.canResumeAgent) return;
@@ -3638,6 +3664,16 @@ export class ScionTerminalPane extends LitElement {
           </div>
         </div>
         <div class="error-state">
+          ${this.showSuspendScreenUnderlay && this.agent
+            ? html`
+                <scion-agent-suspend-screen
+                  variant="underlay"
+                  .agentId=${this.agent.id}
+                  .projectId=${this.agent.projectId || this.projectId || ''}
+                  .phase=${this.agent.phase ?? ''}
+                ></scion-agent-suspend-screen>
+              `
+            : nothing}
           <div
             class="resume-progress ${this.isResumingOrStarting ? '' : 'idle'}"
             role="status"
