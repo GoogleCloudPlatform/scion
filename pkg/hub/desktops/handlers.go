@@ -166,6 +166,7 @@ type DesktopResponse struct {
 	ControlPaused       bool                        `json:"control_paused"`
 	FrameReady          bool                        `json:"frame_ready"`
 	GrayScreenDetected  bool                        `json:"gray_screen_detected"`
+	WatchOnly           bool                        `json:"watch_only"`
 	ViewerCount         int                         `json:"viewer_count"`
 	StreamPath          string                      `json:"stream_path"`
 	Participants        []*store.DesktopParticipant `json:"participants"`
@@ -1350,6 +1351,11 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, a
 		}
 	}
 
+	watchOnly := false
+	if rep, ok := h.deps.BrokerAdapter().(WatchOnlyReporter); ok && d.BrokerID != "" {
+		watchOnly = rep.DesktopWatchOnly(ctx, d.BrokerID, d.ID)
+	}
+
 	hostMatched := hostReachable && (d.AllocationID == "" || hostStatus.InstanceID == "" || hostStatus.InstanceID == d.AllocationID)
 	status := d.Status
 	var controlState string
@@ -1403,6 +1409,7 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, a
 		ControlPaused:       controlPaused,
 		FrameReady:          frameReady,
 		GrayScreenDetected:  grayDetected,
+		WatchOnly:           watchOnly,
 		ViewerCount:         viewerCount,
 		StreamPath:          "/api/v1/desktops/" + d.ID + "/stream",
 		Participants:        participants,

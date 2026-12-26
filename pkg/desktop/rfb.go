@@ -376,6 +376,28 @@ func EncodeRFBFramebufferUpdateRaw(fb *Framebuffer) []byte {
 	return buf
 }
 
+// withDesktopSizeRect prepends a DesktopSize pseudo-rectangle (RFC 6143
+// 7.8.2) announcing width x height to an encoded FramebufferUpdate, so
+// already-connected viewers learn authoritative new geometry (grow or shrink)
+// ahead of the pixel rectangles that follow it.
+func withDesktopSizeRect(update []byte, width, height uint16) []byte {
+	if len(update) < 4 || update[0] != RFBMsgFramebufferUpdate {
+		return update
+	}
+	n := binary.BigEndian.Uint16(update[2:4])
+	out := make([]byte, 0, len(update)+12)
+	out = append(out, update[0], update[1], 0, 0)
+	binary.BigEndian.PutUint16(out[2:4], n+1)
+	var rect [12]byte
+	binary.BigEndian.PutUint16(rect[4:6], width)
+	binary.BigEndian.PutUint16(rect[6:8], height)
+	encDesktopSize := RFBEncodingDesktopSize
+	binary.BigEndian.PutUint32(rect[8:12], uint32(encDesktopSize))
+	out = append(out, rect[:]...)
+	out = append(out, update[4:]...)
+	return out
+}
+
 // readExact reads len(buf) bytes from r.
 func readExact(r io.Reader, buf []byte) error {
 	_, err := io.ReadFull(r, buf)

@@ -251,6 +251,34 @@ func TestComponent_RealHubServer_FixedConsoleWatchOnlyBindingAndRetirement(t *te
 	require.Empty(t, after.ActiveOperatorID)
 	require.Empty(t, after.PendingOperatorID)
 
+	// GET reports watch_only so the viewer can omit control prompts.
+	getWatchOnly := func() bool {
+		code, body := do(http.MethodGet, "/api/v1/desktops/"+created.ID, nil)
+		require.Equal(t, http.StatusOK, code, string(body))
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(body, &raw))
+		v, present := raw["watch_only"]
+		require.True(t, present, "watch_only must always be present")
+		return v == true
+	}
+	require.True(t, getWatchOnly())
+
+	// Broker restart: the allocation is unknown to the fresh manager, yet the
+	// bound fixed console still fails closed to watch_only, and Take/Pass keep
+	// answering 409 without advancing control_generation.
+	adapter.RegisterBroker(broker.ID, newBrokerMgr())
+	require.True(t, getWatchOnly(), "unknown allocation on a bound fixed-console broker must fail closed")
+	code, body = do(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{ConnectionID: "any-tab"})
+	require.Equal(t, http.StatusConflict, code, string(body))
+	require.Equal(t, "watch_only", errCode(body))
+	code, body = do(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/pass", desktops.ControlRequest{TargetPrincipalID: passTo, ConnectionID: "any-tab"})
+	require.Equal(t, http.StatusConflict, code, string(body))
+	require.Equal(t, "watch_only", errCode(body))
+	afterRestart, err := st.GetDesktop(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, before.ControlGeneration, afterRestart.ControlGeneration)
+	adapter.RegisterBroker(broker.ID, firstMgr)
+
 	// Delete retires the binding.
 	code, body = do(http.MethodDelete, "/api/v1/desktops/"+created.ID, nil)
 	require.Equal(t, http.StatusOK, code, string(body))

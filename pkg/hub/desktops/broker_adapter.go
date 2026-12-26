@@ -343,8 +343,10 @@ func (a *LocalBrokerAdapter) ExcludedFromAutoPlacement(brokerID string) bool {
 }
 
 // DesktopWatchOnly reports whether the live desktop's host gate is Watch only.
-// A desktop the broker cannot find reports false; the later control step
-// fails on its own.
+// A desktop the broker cannot find reports false on a generic broker (the later
+// control step fails on its own), but true on a broker bound to a fixed
+// console: after a restart the allocation is not in memory yet while the
+// console is still Watch only, so the answer fails closed.
 func (a *LocalBrokerAdapter) DesktopWatchOnly(ctx context.Context, brokerID, desktopID string) bool {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
@@ -352,7 +354,7 @@ func (a *LocalBrokerAdapter) DesktopWatchOnly(ctx context.Context, brokerID, des
 	}
 	alloc, ok := mgr.GetByDesktopID(desktopID)
 	if !ok || alloc.Mux == nil {
-		return false
+		return mgr.ExcludedFromAutoPlacement()
 	}
 	return alloc.Mux.Gate().WatchOnly()
 }

@@ -1194,7 +1194,11 @@ func TestComponent_IdleDesktopObservationRenewal_RealMuxAndWSWriter(t *testing.T
 	resized := MakeLiveTestFrame(48, 32, 1, 0x5B)
 	src.PushFrame(resized)
 	resizedFrame, mResized := readFrameAndMarker(t, ws)
-	assert.Equal(t, byte(0x5B), resizedFrame[16])
+	// Geometry change is announced by a leading DesktopSize rectangle, so the
+	// raw pixel rectangle starts after it.
+	assert.Equal(t, uint16(2), binary.BigEndian.Uint16(resizedFrame[2:4]))
+	assert.Equal(t, uint32(0xFFFFFF21), binary.BigEndian.Uint32(resizedFrame[12:16]))
+	assert.Equal(t, byte(0x5B), resizedFrame[28])
 	assert.Equal(t, uint16(48), mResized.Width)
 	assert.Equal(t, uint16(32), mResized.Height)
 
