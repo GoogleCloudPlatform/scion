@@ -48,7 +48,11 @@ import {
   type VoiceTurnPhase,
 } from './voice-events.js';
 import { loadVoiceHotwordEngine } from './voice-hotword-loader.js';
-import { resolveHotwordPhraseState, type HotwordUiState } from './voice-hotword-phrases.js';
+import {
+  HOTWORD_NO_SPEECH_COPY,
+  resolveHotwordPhraseState,
+  type HotwordUiState,
+} from './voice-hotword-phrases.js';
 import type {
   HotwordDetection,
   HotwordDetector,
@@ -395,6 +399,7 @@ export interface VoiceControllerState {
   readonly hotwordState: HotwordUiState;
   readonly hotwordArmed: boolean;
   readonly hotwordSensitivity: HotwordSensitivity;
+  readonly hotwordNotice: string | null;
   readonly activeTrigger: InputTrigger | null;
   readonly sessionId: string | null;
   readonly epoch: number;
@@ -569,7 +574,18 @@ export interface VoiceHotwordTraceEvent {
     | 'turn_discard'
     | 'suppressed';
   readonly atMs: number;
+  /** Capture-aligned 16 kHz sample index normalized across detection windows. */
   readonly sampleIndex?: number | undefined;
+  /** Capture-aligned source sample index on the single source sample clock (e.g. 24 kHz). */
+  readonly sourceSampleIndex?: number | undefined;
+  /** Raw detector-reported 16 kHz sample index (window-relative when detector resets). */
+  readonly detectorSampleIndex?: number | undefined;
+  /** Validated phrase-end boundary mapped onto the single source sample clock. */
+  readonly phraseEndSourceSample?: number | undefined;
+  /** Source capture sample rate in Hz (e.g. 24000). */
+  readonly sourceSampleRateHz?: number | undefined;
+  /** Detector sample rate in Hz (16000). */
+  readonly detectorSampleRateHz?: number | undefined;
   readonly phrase?: string | undefined;
   readonly reason?: string | undefined;
   readonly framesSent?: number | undefined;
@@ -632,6 +648,8 @@ export class VoiceController {
   private localListening = false;
   private hotwordState: HotwordUiState = 'disarmed';
   private hotwordArmed = false;
+  private hotwordNotice: string | null = null;
+  private hotwordLocalReplayActive = false;
   private hotwordGeneration = 0;
   private hotwordSensitivity: HotwordSensitivity = 'standard';
   private hotwordDetectorFactory: HotwordDetectorFactory | null = null;
@@ -1078,6 +1096,7 @@ export class VoiceController {
       hotwordState: this.hotwordState,
       hotwordArmed: this.hotwordArmed,
       hotwordSensitivity: this.hotwordSensitivity,
+      hotwordNotice: this.hotwordNotice,
       activeTrigger: this.activeTrigger,
       sessionId: this.wsClient.currentSessionId,
       epoch: this.wsClient.currentEpoch,
@@ -1991,12 +2010,28 @@ export class VoiceController {
   }
 
   /**
+   * Suppresses local hotword detection while an in-page local test replay is
+   * playing (+ acoustic tail), purging any locally buffered pre-roll frames.
+   */
+  setHotwordLocalReplayActive(active: boolean): void {
+    if (this.hotwordLocalReplayActive === active) return;
+    this.hotwordLocalReplayActive = active;
+    const nowMs = Date.now();
+    this.hotwordSuppressionGate?.setLocalReplayActive(active, nowMs);
+    if (active) {
+      this.hotwordRingBuffer?.purge();
+      this.hotwordDownsampler?.reset();
+    }
+  }
+
+  /**
    * Shared hotword toggle invoked by both Live ("Enable hotword on this device" / Stop)
    * and the global toolbar mic button when hotword mode is active.
    */
   async toggleHotword(): Promise<void> {
     if (
       this.hotwordArmed ||
+      this.hotwordState === 'preparing' ||
       this.localListening ||
       this.micState !== 'mic_off' ||
       this.acquiringMic
@@ -2010,9 +2045,10 @@ export class VoiceController {
   /**
    * Explicitly arms local hotword detection on this device.
    *
-   * Lazy-loads voice-hotword-engine.ts only when invoked, acquires one shared
-   * microphone stream, and stays strictly local (0 outbound audio frames) until
-   * a validated wake fires.
+   * Lazy-loads voice-hotword-engine.ts only when invoked, checks exclusive lock
+   * support and detector readiness BEFORE requesting microphone permission,
+   * acquires one shared microphone stream, and stays strictly local (0 outbound
+   * audio frames) until a validated wake fires.
    */
   async armHotword(): Promise<void> {
     if (getEffectiveVoiceMode() !== 'hotword') return;
@@ -2029,6 +2065,8 @@ export class VoiceController {
     const gen = ++this.hotwordGeneration;
     const token = ++this.captureToken;
     this.acquiringMic = true;
+    this.hotwordState = 'preparing';
+    this.hotwordNotice = null;
     this.error = null;
     this.micOffReason = null;
     this.errorIsTransientPlayback = false;
@@ -2157,6 +2195,9 @@ export class VoiceController {
     const downsampler = new engineMod.PcmTo16kDownsampler(format.sample_rate_hz);
     const ringBuffer = new engineMod.HotwordRingBuffer(25);
     const suppressionGate = new engineMod.HotwordSuppressionGate(400);
+    if (this.hotwordLocalReplayActive) {
+      suppressionGate.setLocalReplayActive(true, Date.now());
+    }
 
     this.hotwordDetector = detector;
     this.hotwordDownsampler = downsampler;
@@ -2182,19 +2223,20 @@ export class VoiceController {
       detector.dispose();
       tabFence.dispose();
       ringBuffer.purge();
-      this.hotwordDetector = null;
-      this.hotwordDownsampler = null;
-      this.hotwordRingBuffer = null;
-      this.hotwordSuppressionGate = null;
-      this.hotwordTabFence = null;
+      this.audioEngine.stopMediaStream(stream);
+      // Check staleness BEFORE clearing instance fields so a late failure from a
+      // superseded arm cannot clobber a newer arm's live detector/fence/ring state.
       if (gen !== this.hotwordGeneration || token !== this.captureToken) {
-        this.audioEngine.stopMediaStream(stream);
         return;
       }
+      if (this.hotwordDetector === detector) this.hotwordDetector = null;
+      if (this.hotwordDownsampler === downsampler) this.hotwordDownsampler = null;
+      if (this.hotwordRingBuffer === ringBuffer) this.hotwordRingBuffer = null;
+      if (this.hotwordSuppressionGate === suppressionGate) this.hotwordSuppressionGate = null;
+      if (this.hotwordTabFence === tabFence) this.hotwordTabFence = null;
       this.acquiringMic = false;
       this.activeStream = null;
       this.activeTrigger = null;
-      this.audioEngine.stopMediaStream(stream);
       this.hotwordState = 'unavailable';
       this.error = {
         kind: 'unsupported_hardware',
@@ -2244,9 +2286,11 @@ export class VoiceController {
       | 'permission_loss'
       | 'unavailable' = 'stop'
   ): void {
+    const wasPreparing = this.hotwordState === 'preparing';
     const wasActive =
       this.hotwordArmed ||
       this.localListening ||
+      wasPreparing ||
       this.hotwordState === 'waiting' ||
       this.hotwordState === 'listening' ||
       (this.acquiringMic && this.activeTrigger === 'hotword');
@@ -2255,6 +2299,7 @@ export class VoiceController {
     this.hotwordGeneration++;
     this.captureToken++;
     this.acquiringMic = false;
+    this.hotwordNotice = null;
     this.clearTrackEndedListeners();
     this.clearInputMeter();
 
@@ -2302,11 +2347,13 @@ export class VoiceController {
     this.hotwordState =
       reason === 'unavailable'
         ? 'unavailable'
-        : wasActive || reason === 'stop' || reason === 'mic_off' || reason === 'permission_loss'
-          ? 'stopped'
-          : this.hotwordState === 'unavailable'
-            ? 'unavailable'
-            : 'disarmed';
+        : wasPreparing && reason === 'stop'
+          ? 'disarmed'
+          : wasActive || reason === 'stop' || reason === 'mic_off' || reason === 'permission_loss'
+            ? 'stopped'
+            : this.hotwordState === 'unavailable'
+              ? 'unavailable'
+              : 'disarmed';
 
     if (reason === 'hidden') {
       this.micOffReason = MIC_OFF_REASON_TEXT.hidden ?? null;
@@ -2400,13 +2447,23 @@ export class VoiceController {
           }
         });
     } else if (result) {
-      void this.handleHotwordDetected(result as HotwordDetection, gen, token, engineMod).catch(
-        () => {
+      const syncHit = result as HotwordDetection;
+      this.hotwordProcessChain = this.hotwordProcessChain
+        .then(async () => {
+          if (
+            gen === this.hotwordGeneration &&
+            token === this.captureToken &&
+            this.hotwordArmed &&
+            this.hotwordState === 'waiting'
+          ) {
+            await this.handleHotwordDetected(syncHit, gen, token, engineMod);
+          }
+        })
+        .catch(() => {
           if (gen === this.hotwordGeneration && token === this.captureToken) {
             this.disarmHotword('unavailable');
           }
-        }
-      );
+        });
     }
   }
 
@@ -2485,6 +2542,7 @@ export class VoiceController {
     // Transition immediately to Listening + play one short non-blocking local chime together.
     this.hotwordProcessChain = Promise.resolve();
     this.hotwordState = 'listening';
+    this.hotwordNotice = null;
     this.localListening = false;
     this.micState = 'sending';
     this.hotwordRequestElapsedMs = 0;
@@ -2497,28 +2555,57 @@ export class VoiceController {
     this.hotwordSuppressionGate?.markChime(chime.suppressUntilMs);
     this.hotwordSuppressionGate?.markWake(nowMs, 600);
 
+    // Map detector-reported 16 kHz offsets onto the single capture source sample
+    // clock (e.g. 24 kHz). Window-relative detectors add `hotwordWindowStartSample`;
+    // capture-absolute detectors are still clamped by `hotwordWindowStartSample`.
+    const sourceRateHz = this.wsClient.audioFormat.sample_rate_hz;
+    const detectorRateHz = 16000;
+    const rateRatio = sourceRateHz / detectorRateHz;
+    const baseOffset = hit.sampleClock === 'window_relative' ? this.hotwordWindowStartSample : 0;
+
+    const rawFloorSample =
+      hit.phraseStartSample !== undefined
+        ? baseOffset + Math.round(hit.phraseStartSample * rateRatio)
+        : this.hotwordCaptureSamples;
+    const floorSample = Math.max(this.hotwordWindowStartSample, rawFloorSample);
+    const rawTargetSample =
+      hit.phraseEndSample !== undefined
+        ? baseOffset + Math.round(hit.phraseEndSample * rateRatio)
+        : this.hotwordCaptureSamples;
+    // Boundary-safe local ring-buffer slice: NEVER earlier than floorSample
+    // (n_phrase_start / window start) and NEVER later than current capture.
+    const targetSample = Math.min(
+      this.hotwordCaptureSamples,
+      Math.max(floorSample, rawTargetSample)
+    );
+
+    const wakeSourceSample =
+      hit.sampleIndex !== undefined
+        ? Math.max(
+            this.hotwordWindowStartSample,
+            baseOffset + Math.round(hit.sampleIndex * rateRatio)
+          )
+        : this.hotwordCaptureSamples;
+    const normalizedSampleIndex16k = Math.round(wakeSourceSample / rateRatio);
+
     this.onHotwordTrace?.({
       kind: 'wake',
       atMs: nowMs,
-      sampleIndex:
-        hit.sampleIndex ??
-        Math.round((this.hotwordCaptureSamples * 16000) / this.wsClient.audioFormat.sample_rate_hz),
+      sampleIndex: normalizedSampleIndex16k,
+      sourceSampleIndex: wakeSourceSample,
+      detectorSampleIndex: hit.sampleIndex,
+      phraseEndSourceSample: targetSample,
+      sourceSampleRateHz: sourceRateHz,
+      detectorSampleRateHz: detectorRateHz,
       phrase: hit.keyword,
     });
-    this.onHotwordTrace?.({ kind: 'chime', atMs: chime.startedAtMs });
+    this.onHotwordTrace?.({
+      kind: 'chime',
+      atMs: chime.startedAtMs,
+      sourceSampleIndex: this.hotwordCaptureSamples,
+      sourceSampleRateHz: sourceRateHz,
+    });
 
-    // Boundary-safe local ring-buffer slice: NEVER earlier than phraseStartSample
-    // OR the start of the current detection window (D-09 privacy floor).
-    const rateRatio = this.wsClient.audioFormat.sample_rate_hz / 16000;
-    const rawFloorSample =
-      hit.phraseStartSample !== undefined
-        ? Math.round(hit.phraseStartSample * rateRatio)
-        : this.hotwordCaptureSamples;
-    const floorSample = Math.max(this.hotwordWindowStartSample, rawFloorSample);
-    const targetSample =
-      hit.phraseEndSample !== undefined
-        ? Math.round(hit.phraseEndSample * rateRatio)
-        : this.hotwordCaptureSamples;
     const boundaryFrames =
       this.hotwordRingBuffer?.sliceFromBoundary(targetSample, floorSample) ?? [];
     this.hotwordRingBuffer?.purge();
@@ -2603,10 +2690,14 @@ export class VoiceController {
   private sendHotwordOutboundFrame(pcm: Uint8Array, streamId: number): boolean {
     if (!this.hotwordFirstOutboundLogged) {
       this.hotwordFirstOutboundLogged = true;
+      const sourceRateHz = this.wsClient.audioFormat.sample_rate_hz;
       this.onHotwordTrace?.({
         kind: 'first_outbound',
         atMs: Date.now(),
-        sampleIndex: this.hotwordCaptureSamples,
+        sampleIndex: Math.round((this.hotwordCaptureSamples * 16000) / sourceRateHz),
+        sourceSampleIndex: this.hotwordCaptureSamples,
+        sourceSampleRateHz: sourceRateHz,
+        detectorSampleRateHz: 16000,
       });
     }
     const ok = this.wsClient.sendInputFrame(streamId, this.inputSequence++, pcm, false);
@@ -2645,6 +2736,7 @@ export class VoiceController {
         this.hotwordSpeechSeen = true;
       } else if (ev.type === 'speech_end') {
         if (ev.tooShort) {
+          this.hotwordNotice = HOTWORD_NO_SPEECH_COPY;
           this.completeHotwordTurn('discard', 'cancel', gen, token);
         } else {
           this.completeHotwordTurn('commit', 'eof', gen, token);
@@ -2659,6 +2751,7 @@ export class VoiceController {
     // Wake alone (silence only) cannot issue a task.
     const HOTWORD_NO_SPEECH_TIMEOUT_MS = 2500;
     if (!this.hotwordSpeechSeen && this.hotwordRequestElapsedMs >= HOTWORD_NO_SPEECH_TIMEOUT_MS) {
+      this.hotwordNotice = HOTWORD_NO_SPEECH_COPY;
       this.completeHotwordTurn('discard', 'cancel', gen, token);
     }
   }
@@ -6833,6 +6926,16 @@ export class VoiceController {
     }
   };
 
+  private readonly handlePageHide = (): void => {
+    if (
+      this.hotwordArmed ||
+      this.hotwordState === 'preparing' ||
+      (this.acquiringMic && this.activeTrigger === 'hotword')
+    ) {
+      this.disarmHotword('teardown');
+    }
+  };
+
   private readonly handleRequestMicOff = (): void => {
     this.micOff();
   };
@@ -7022,6 +7125,13 @@ export class VoiceController {
   }
 
   private readonly handleAccountTeardownEvent = (): void => {
+    if (
+      this.hotwordArmed ||
+      this.hotwordState === 'preparing' ||
+      (this.acquiringMic && this.activeTrigger === 'hotword')
+    ) {
+      this.disarmHotword('teardown');
+    }
     this.providerHydrationToken++;
     this.diagnosticsStore.clear();
     this.diagnosticsStore.setProviderFamily('unknown');
@@ -7033,6 +7143,7 @@ export class VoiceController {
     this.globalListenersAttached = true;
     window.addEventListener('blur', this.handleWindowBlur);
     window.addEventListener('keydown', this.handleWindowKeyDown);
+    window.addEventListener('pagehide', this.handlePageHide);
     window.addEventListener(VOICE_REQUEST_MIC_OFF_EVENT, this.handleRequestMicOff);
     window.addEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handlePreferencesChanged);
     window.addEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleCapabilitiesChanged);
@@ -7317,6 +7428,7 @@ export class VoiceController {
     this.globalListenersAttached = false;
     window.removeEventListener('blur', this.handleWindowBlur);
     window.removeEventListener('keydown', this.handleWindowKeyDown);
+    window.removeEventListener('pagehide', this.handlePageHide);
     window.removeEventListener(VOICE_REQUEST_MIC_OFF_EVENT, this.handleRequestMicOff);
     window.removeEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handlePreferencesChanged);
     window.removeEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleCapabilitiesChanged);

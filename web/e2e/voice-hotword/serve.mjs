@@ -40,6 +40,23 @@ const ENGINE_DIR =
 const FIXTURES_DIR =
   process.env.HOTWORD_FIXTURES_DIR ||
   '/scion-volumes/scratchpad/projects/voice-mode/live/wake-v2/static/fixtures';
+const SYNTHETIC_DIR =
+  process.env.HOTWORD_SYNTHETIC_DIR ||
+  '/scion-volumes/scratchpad/projects/voice-mode/implementation/vm-hotword-12921-s2-evidence/synthetic-corpus';
+
+const MAX_WS_FRAME_BYTES = 1024 * 1024; // 1 MiB bound on lab WS frames
+
+// Pinned SHA-256 digests for locally served sherpa-onnx WASM/ONNX assets.
+// Missing assets or integrity mismatch leave hotword unavailable (no silent cloud fallback).
+const PINNED_ENGINE_SHA256 = Object.freeze({
+  'decoder.onnx': 'e40ff43297abe815e8898494c17e71bba2152d9d40fa3eb803f75d0f7533329a',
+  'encoder.onnx': '1e721676515bcd42a186979733981213c66c80db680e1cc582dfedf3be76e678',
+  'joiner.onnx': 'eae9da0c7e1e6c6a3f4cc42d167899c388f6c6701b94cb96320e4f55df79624c',
+  'kws.js': '1f136505992ae7b2ae758866869a740670eb0b15fe68ad98e880d24ea6c9f857',
+  'runtime.js': 'b54439c4cfe03d119077262c23e301efd3ba1dd5c75fa48006313d2ce07893f2',
+  'runtime.wasm': '9c3a0caf3091c02b0027c5dfae4253bf9acecee3cd239008a46c0d6afe700b6a',
+  'tokens.txt': 'fd2ded4050a55d2b1578870ba8697d02371980217806b7558bd0a5cc60f3ba53',
+});
 
 const MIME = {
   '.js': 'application/javascript; charset=utf-8',
@@ -53,7 +70,29 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
 };
 
-const WORKER_SCRIPT = `
+function buildWorkerScript(tamperAsset = '', boundaryMode = 'validated_phrase_end') {
+  const pinnedJson = JSON.stringify(PINNED_ENGINE_SHA256);
+  return `
+const PINNED_SHA256 = ${pinnedJson};
+const TAMPER_ASSET = ${JSON.stringify(tamperAsset)};
+const BOUNDARY_MODE = ${JSON.stringify(boundaryMode)};
+async function sha256Hex(buf) {
+  const digest = await crypto.subtle.digest('SHA-256', buf);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function fetchVerifiedAsset(name) {
+  const expected = PINNED_SHA256[name];
+  if (!expected) throw new Error('Unpinned engine asset: ' + name);
+  const r = await fetch('/hotword-engine/' + name, { cache: 'no-store' });
+  if (!r.ok) throw new Error('Missing engine asset: ' + name);
+  const buf = await r.arrayBuffer();
+  const actual = await sha256Hex(buf);
+  const effectiveExpected = TAMPER_ASSET === name ? '0'.repeat(64) : expected;
+  if (actual !== effectiveExpected) {
+    throw new Error('Integrity check failed for ' + name);
+  }
+  return new Uint8Array(buf);
+}
 importScripts('/hotword-engine/runtime.js', '/hotword-engine/kws.js');
 let engine, kws, stream, count = 0;
 let generation = 0, currentMode;
@@ -87,13 +126,22 @@ function reset(mode) {
   stream = kws.createStream();
 }
 async function init() {
-  engine = await Module({
-    locateFile: () => new URL('/hotword-engine/runtime.wasm', self.location).href,
-  });
+  const [rtBytes, kwsBytes, wasmBytes] = await Promise.all([
+    fetchVerifiedAsset('runtime.js'),
+    fetchVerifiedAsset('kws.js'),
+    fetchVerifiedAsset('runtime.wasm'),
+  ]);
+  void rtBytes;
+  void kwsBytes;
+  const wasmBlobUrl = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }));
+  try {
+    engine = await Module({ locateFile: () => wasmBlobUrl });
+  } finally {
+    URL.revokeObjectURL(wasmBlobUrl);
+  }
   for (const f of ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx']) {
-    const r = await fetch('/hotword-engine/' + f);
-    if (!r.ok) throw new Error('Missing engine asset: ' + f);
-    engine.FS.writeFile('/' + f, new Uint8Array(await r.arrayBuffer()));
+    const bytes = await fetchVerifiedAsset(f);
+    engine.FS.writeFile('/' + f, bytes);
   }
   reset('normal');
   postMessage({ type: 'ready' });
@@ -123,13 +171,37 @@ onmessage = ({ data }) => {
     if (r.keyword) {
       stream.free();
       stream = null;
-      postMessage({ type: 'wake', generation, samples: count });
+      let phraseStartSample;
+      let phraseEndSample;
+      if (
+        BOUNDARY_MODE === 'validated_phrase_end' &&
+        Array.isArray(r.timestamps) &&
+        r.timestamps.length > 0 &&
+        typeof r.start_time === 'number'
+      ) {
+        const firstSec = r.start_time + r.timestamps[0];
+        const lastSec = r.start_time + r.timestamps[r.timestamps.length - 1];
+        if (Number.isFinite(firstSec) && Number.isFinite(lastSec) && lastSec >= firstSec) {
+          phraseStartSample = Math.max(0, Math.round(firstSec * 16000));
+          // Advance 3 Zipformer2 encoder frames (120 ms) past the last emitted BPE token
+          // to clear final-phoneme decay strictly after the wake phrase, clamped to count.
+          phraseEndSample = Math.min(count, Math.max(phraseStartSample, Math.round((lastSec + 0.12) * 16000)));
+        }
+      }
+      postMessage({
+        type: 'wake',
+        generation,
+        samples: count,
+        phraseStartSample,
+        phraseEndSample,
+      });
       return;
     }
   }
 };
 init().catch((e) => postMessage({ type: 'error', message: String(e) }));
 `;
+}
 
 const LAB_HTML = `<!doctype html>
 <html lang="en">
@@ -161,16 +233,96 @@ const LAB_HTML = `<!doctype html>
         max-width: 64rem;
         margin: 0 auto;
         padding: 1rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+      .lab-test-banner,
+      .lab-receipt-card {
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+        background: var(--scion-surface);
+        padding: 0.75rem 1rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
+      }
+      .lab-test-heading {
+        margin: 0;
+        font-size: 0.9375rem;
+        font-weight: 600;
+      }
+      .lab-test-copy {
+        margin: 0;
+        font-size: 0.875rem;
+        color: var(--scion-text-muted);
+        line-height: 1.45;
+      }
+      .lab-receipt-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+      }
+      .lab-receipt-status {
+        margin: 0;
+        font-size: 0.875rem;
+        font-weight: 600;
+      }
+      .lab-replay-actions {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+      .lab-btn {
+        padding: 0.375rem 0.75rem;
+        border-radius: var(--scion-radius);
+        border: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        color: var(--scion-text);
+        font-size: 0.8125rem;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .lab-btn:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
       }
     </style>
   </head>
   <body>
     <header class="lab-header">
-      <span class="lab-brand">Scion Live · Hotword Lab</span>
+      <span class="lab-brand">Hotword test · On this device</span>
       <scion-voice-mic-button id="toolbar-mic"></scion-voice-mic-button>
     </header>
     <main class="lab-main">
+      <section class="lab-test-banner" data-lab-isolation-banner aria-label="Hotword test notice">
+        <p class="lab-test-heading" data-lab-heading>Hotword test · On this device</p>
+        <p class="lab-test-copy" data-lab-promise></p>
+        <p class="lab-test-copy" data-lab-replay-disclosure>
+          Optional local replay holds only your latest decoded test request in volatile memory. Kept in this tab until the next attempt or Stop.
+        </p>
+      </section>
       <scion-page-voice id="voice-page"></scion-page-voice>
+      <section class="lab-receipt-card" data-lab-receipt-panel aria-label="Test request receipt">
+        <div class="lab-receipt-row">
+          <p class="lab-receipt-status" data-lab-receipt-status role="status" aria-live="polite">
+            No test request captured yet.
+          </p>
+          <div class="lab-replay-actions">
+            <button type="button" class="lab-btn" data-lab-play-replay disabled>
+              Play last test request
+            </button>
+            <button type="button" class="lab-btn" data-lab-clear-replay disabled>
+              Clear
+            </button>
+          </div>
+        </div>
+        <p class="lab-test-copy" data-lab-replay-note>
+          Kept in this tab until the next attempt or Stop.
+        </p>
+      </section>
     </main>
     <script type="module" src="/e2e/voice-hotword/lab-entry.ts"></script>
   </body>
@@ -237,6 +389,11 @@ function handleWsConnection(socket, head) {
         offset = 10;
       }
       const maskLen = masked ? 4 : 0;
+      if (!Number.isSafeInteger(len) || len < 0 || len > MAX_WS_FRAME_BYTES) {
+        sendWsClose(socket, 1009);
+        socket.end();
+        return;
+      }
       if (buf.length < offset + maskLen + len) return;
       const maskKey = masked ? buf.subarray(offset, offset + 4) : null;
       const payload = Buffer.from(buf.subarray(offset + maskLen, offset + maskLen + len));
@@ -257,7 +414,15 @@ function handleWsConnection(socket, head) {
         continue;
       }
       if (opcode === 0x01) {
-        const msg = JSON.parse(payload.toString('utf8'));
+        let msg;
+        try {
+          msg = JSON.parse(payload.toString('utf8'));
+        } catch {
+          sendWsClose(socket, 1007);
+          socket.end();
+          return;
+        }
+        if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'session.hello') {
           sendWsText(
             socket,
@@ -366,7 +531,11 @@ function isLoopbackHost(hostHeader) {
 
 function isAllowedLoopbackOrigin(originHeader) {
   if (!originHeader) return true;
-  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(originHeader));
+  const escapedPort = String(PORT);
+  return (
+    originHeader === `http://127.0.0.1:${escapedPort}` ||
+    originHeader === `http://localhost:${escapedPort}`
+  );
 }
 
 async function main() {
@@ -376,6 +545,7 @@ async function main() {
     server: {
       middlewareMode: true,
       watch: null,
+      hmr: false,
     },
     appType: 'custom',
   });
@@ -394,6 +564,7 @@ async function main() {
           ok: true,
           engineAvailable: fs.existsSync(path.join(ENGINE_DIR, 'runtime.wasm')),
           fixturesAvailable: fs.existsSync(path.join(FIXTURES_DIR, 'p3.pcm')),
+          syntheticAvailable: fs.existsSync(path.join(SYNTHETIC_DIR, 'inbox_normal.pcm')),
         })
       );
       return;
@@ -430,11 +601,13 @@ async function main() {
       return;
     }
     if (url.pathname === '/hotword-worker.js') {
+      const tamper = url.searchParams.get('tamper') || '';
+      const boundary = url.searchParams.get('boundary') || 'validated_phrase_end';
       res.writeHead(200, {
         'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'no-store',
       });
-      res.end(WORKER_SCRIPT);
+      res.end(buildWorkerScript(tamper, boundary));
       return;
     }
     if (url.pathname.startsWith('/hotword-engine/')) {
@@ -443,6 +616,10 @@ async function main() {
     }
     if (url.pathname.startsWith('/hotword-fixtures/')) {
       serveStaticFile(res, FIXTURES_DIR, url.pathname.slice('/hotword-fixtures/'.length));
+      return;
+    }
+    if (url.pathname.startsWith('/hotword-synthetic/')) {
+      serveStaticFile(res, SYNTHETIC_DIR, url.pathname.slice('/hotword-synthetic/'.length));
       return;
     }
     if (url.pathname === '/auth/me') {

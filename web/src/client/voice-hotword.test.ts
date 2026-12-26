@@ -30,11 +30,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_HOTWORD_PHRASE,
   HOTWORD_ENABLE_BUTTON_COPY,
+  HOTWORD_NO_SPEECH_COPY,
   hotwordDisarmedExplanationCopy,
   hotwordExplanationCopy,
   hotwordWaitingCopy,
   resolveHotwordPhraseState,
 } from './voice-hotword-phrases.js';
+import { ACCOUNT_TEARDOWN_EVENT } from '../utils/auth.js';
 import {
   HotwordRingBuffer,
   HotwordSuppressionGate,
@@ -1196,5 +1198,296 @@ describe('VM-3C-hotword Slice 1 — permission loss (track.onended)', () => {
     expect(h.controller.getState().hotwordArmed).toBe(false);
     expect(h.controller.getState().hotwordState).toBe('stopped');
     expect(customTrack.stopped).toBe(true);
+  });
+});
+
+describe('VM-3C-hotword Slice 2 — hardening, single source sample clock & lifecycle', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetVoiceEventsStateForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    resetVoiceEventsStateForTests();
+  });
+
+  it('stale arm startCaptureWorklet rejection after disarm and re-arm does not clobber the newer arm', async () => {
+    let rejectFirstWorklet!: (err: Error) => void;
+    let workletCall = 0;
+    const detector = new ScriptedDetector([4800]);
+    const h = createHotwordHarness({ detector });
+
+    const origStart = h.audio.startCaptureWorklet.bind(h.audio);
+    h.audio.startCaptureWorklet = (stream, format, onPcmFrame) => {
+      workletCall++;
+      if (workletCall === 1) {
+        return new Promise((_resolve, reject) => {
+          rejectFirstWorklet = reject;
+        });
+      }
+      return origStart(stream, format, onPcmFrame);
+    };
+
+    await h.controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Arm #1 stalls inside startCaptureWorklet.
+    const arm1 = h.controller.armHotword();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.controller.getState().hotwordState).toBe('preparing');
+
+    // User cancels Arm #1 and starts Arm #2, which succeeds.
+    h.controller.disarmHotword('stop');
+    await h.controller.armHotword();
+    expect(h.controller.getState().hotwordArmed).toBe(true);
+    expect(h.controller.getState().hotwordState).toBe('waiting');
+
+    // Now Arm #1's stale startCaptureWorklet rejects.
+    rejectFirstWorklet(new Error('stale worklet failure'));
+    await arm1;
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Arm #2 must still be armed, waiting, and able to detect + commit a wake!
+    expect(h.controller.getState().hotwordArmed).toBe(true);
+    expect(h.controller.getState().hotwordState).toBe('waiting');
+
+    await h.feedFrames(
+      toFrames(
+        concatInt16(
+          new Int16Array(Math.round(0.35 * TEST_SAMPLE_RATE_HZ)),
+          renderScript([tone(-14, 600, 340), silence(1400)])
+        )
+      )
+    );
+    const ends = transcriptOf(h.socket()).filter((m) => m.type === 'input.end');
+    expect(ends).toHaveLength(1);
+    expect(ends[0].disposition).toBe('commit');
+  });
+
+  it('normalizes window_relative detector sampleIndex onto the single source sample clock across turns', async () => {
+    class WindowRelativeDetector implements HotwordDetector {
+      private count = 0;
+      init(): Promise<void> {
+        return Promise.resolve();
+      }
+      reset(): Promise<void> {
+        this.count = 0;
+        return Promise.resolve();
+      }
+      process(samples16k: Float32Array): HotwordDetection | null {
+        const prev = this.count;
+        this.count += samples16k.length;
+        if (prev < 4800 && this.count >= 4800) {
+          return {
+            keyword: DEFAULT_HOTWORD_PHRASE,
+            sampleClock: 'window_relative',
+            sampleIndex: this.count,
+            phraseStartSample: 1600,
+            phraseEndSample: this.count,
+          };
+        }
+        return null;
+      }
+      stop(): void {}
+      dispose(): void {}
+    }
+
+    const h = createHotwordHarness({ detector: new WindowRelativeDetector() });
+    await h.controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    await h.controller.armHotword();
+
+    const turnPcm = concatInt16(
+      new Int16Array(Math.round(0.35 * TEST_SAMPLE_RATE_HZ)),
+      renderScript([tone(-14, 500, 340), silence(1400)])
+    );
+    await h.feedFrames(toFrames(turnPcm));
+    await vi.advanceTimersByTimeAsync(700);
+    await h.feedFrames(toFrames(turnPcm));
+
+    const wakes = h.trace.filter((t) => t.kind === 'wake');
+    expect(wakes).toHaveLength(2);
+    expect(wakes[0].detectorSampleIndex).toBe(4800);
+    expect(wakes[1].detectorSampleIndex).toBe(4800);
+    expect(wakes[0].sourceSampleRateHz).toBe(TEST_SAMPLE_RATE_HZ);
+    expect(wakes[0].detectorSampleRateHz).toBe(16000);
+    expect(wakes[1].sourceSampleIndex!).toBeGreaterThan(wakes[0].sourceSampleIndex!);
+    expect(wakes[1].sampleIndex!).toBeGreaterThan(wakes[0].sampleIndex!);
+  });
+
+  it('serializes overlapping sync detector hits through hotwordProcessChain without double-acquiring', async () => {
+    class MultiSyncHitDetector implements HotwordDetector {
+      private hits = 0;
+      init(): Promise<void> {
+        return Promise.resolve();
+      }
+      reset(): Promise<void> {
+        this.count = 0;
+        return Promise.resolve();
+      }
+      private count = 0;
+      process(): HotwordDetection | null {
+        this.hits++;
+        this.count += 320;
+        if (this.hits <= 2) {
+          return { keyword: DEFAULT_HOTWORD_PHRASE, sampleIndex: this.count };
+        }
+        return null;
+      }
+      stop(): void {}
+      dispose(): void {}
+    }
+
+    const h = createHotwordHarness({ detector: new MultiSyncHitDetector() });
+    await h.controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    await h.controller.armHotword();
+
+    // Feed two frames back-to-back before microtasks flush.
+    const twoFrames = toFrames(new Int16Array(TEST_FRAME_SAMPLES * 2));
+    for (const f of twoFrames) h.audio.emitPcm?.(f);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const wakes = h.trace.filter((t) => t.kind === 'wake');
+    expect(wakes).toHaveLength(1);
+    expect(h.controller.getState().hotwordState).toBe('listening');
+  });
+
+  it('bounds pending promises in SherpaWorkerHotwordDetector when worker stalls and disarms cleanly', async () => {
+    class StalledWorker {
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: ErrorEvent) => void) | null = null;
+      terminated = false;
+      postMessage(data: unknown): void {
+        if (data && typeof data === 'object' && 'reset' in data) {
+          const msg = data as unknown as { generation: number };
+          queueMicrotask(() =>
+            this.onmessage?.({
+              data: { type: 'armed', generation: msg.generation },
+            } as MessageEvent)
+          );
+        }
+        // Intentionally never reply with { type: 'done' } to simulate a stalled worker.
+      }
+      terminate(): void {
+        this.terminated = true;
+      }
+      constructor() {
+        queueMicrotask(() => this.onmessage?.({ data: { type: 'ready' } } as MessageEvent));
+      }
+    }
+
+    const origWorker = globalThis.Worker;
+    (globalThis as unknown as { Worker: typeof Worker }).Worker =
+      StalledWorker as unknown as typeof Worker;
+    try {
+      const detector = new SherpaWorkerHotwordDetector({
+        workerUrl: '/hotword-worker.js',
+        maxPendingFrames: 2,
+      });
+      await detector.init({ phrase: DEFAULT_HOTWORD_PHRASE, sensitivity: 'standard' });
+      const p1 = detector.process(new Float32Array(320));
+      const p2 = detector.process(new Float32Array(320));
+      await expect(detector.process(new Float32Array(320))).rejects.toThrow(/stalled/i);
+      // Drained prior promises settle cleanly rather than hanging.
+      await expect(p1).resolves.toBeNull();
+      await expect(p2).resolves.toBeNull();
+      detector.dispose();
+    } finally {
+      (globalThis as unknown as { Worker: typeof Worker }).Worker = origWorker;
+    }
+  });
+
+  it('shows preparing with Cancel and immediately stops tracks on a late microphone grant after Cancel', async () => {
+    let resolveMic!: (stream: MediaStream) => void;
+    const h = createHotwordHarness();
+    h.audio.acquireImpl = () =>
+      new Promise<MediaStream>((resolve) => {
+        resolveMic = resolve;
+      });
+
+    const armPromise = h.controller.armHotword();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.controller.getState().hotwordState).toBe('preparing');
+
+    // User clicks Cancel while permission prompt is pending.
+    h.controller.disarmHotword('stop');
+    expect(h.controller.getState().hotwordState).toBe('disarmed');
+    expect(h.controller.getState().hotwordArmed).toBe(false);
+
+    // Late permission grant arrives after Cancel -> must release tracks immediately.
+    const lateTrack = new FakeTrack();
+    const lateStream = new FakeStream();
+    (lateStream as unknown as { tracks: FakeTrack[] }).tracks = [lateTrack];
+    resolveMic(lateStream as unknown as MediaStream);
+    await armPromise;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(lateTrack.stopped).toBe(true);
+    expect(h.controller.getState().hotwordArmed).toBe(false);
+    expect(h.controller.getState().hotwordState).toBe('disarmed');
+  });
+
+  it('shows "I didn\'t hear a request." on wake followed by silence and commits no task', async () => {
+    const h = createHotwordHarness({ detector: new ScriptedDetector([4800]) });
+    await h.controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    await h.controller.armHotword();
+
+    await h.feedFrames(toFrames(new Int16Array(Math.round(3.2 * TEST_SAMPLE_RATE_HZ))));
+
+    expect(h.controller.getState().hotwordState).toBe('waiting');
+    expect(h.controller.getState().hotwordNotice).toBe(HOTWORD_NO_SPEECH_COPY);
+    const ends = transcriptOf(h.socket()).filter((m) => m.type === 'input.end');
+    expect(ends).toHaveLength(1);
+    expect(ends[0].disposition).toBe('discard');
+  });
+
+  it('suppresses detection during local replay and its acoustic tail, then resumes', async () => {
+    const h = createHotwordHarness({ detector: new ScriptedDetector([3200, 6400]) });
+    await h.controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    await h.controller.armHotword();
+
+    h.controller.setHotwordLocalReplayActive(true);
+    await h.feedFrames(toFrames(new Int16Array(Math.round(0.4 * TEST_SAMPLE_RATE_HZ))));
+    expect(h.trace.filter((t) => t.kind === 'wake')).toHaveLength(0);
+
+    // End replay; detection stays suppressed during 400 ms acoustic tail.
+    h.controller.setHotwordLocalReplayActive(false);
+    await vi.advanceTimersByTimeAsync(200);
+    await h.feedFrames(toFrames(new Int16Array(Math.round(0.3 * TEST_SAMPLE_RATE_HZ))));
+    expect(h.trace.filter((t) => t.kind === 'wake')).toHaveLength(0);
+
+    // After tail expires, subsequent wake succeeds.
+    await vi.advanceTimersByTimeAsync(300);
+    await h.feedFrames(toFrames(new Int16Array(Math.round(0.5 * TEST_SAMPLE_RATE_HZ))));
+    expect(h.trace.filter((t) => t.kind === 'wake')).toHaveLength(1);
+  });
+
+  it('disarms on pagehide and account teardown, while speaker stopPlayback keeps hotword armed', async () => {
+    const h = createHotwordHarness();
+    await h.controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    await h.controller.armHotword();
+    expect(h.controller.getState().hotwordArmed).toBe(true);
+
+    // Speaker mute / stopPlayback does not disarm mic consent.
+    h.controller.stopPlayback('user_stop');
+    expect(h.controller.getState().hotwordArmed).toBe(true);
+    expect(h.controller.getState().hotwordState).toBe('waiting');
+
+    // Account teardown (account change / sign-out) disarms & releases tracks.
+    window.dispatchEvent(new CustomEvent(ACCOUNT_TEARDOWN_EVENT));
+    expect(h.controller.getState().hotwordArmed).toBe(false);
+    expect(h.audio.allTracksStopped).toBe(true);
+
+    // Re-arm and verify pagehide disarms & releases tracks.
+    await h.controller.armHotword();
+    expect(h.controller.getState().hotwordArmed).toBe(true);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(h.controller.getState().hotwordArmed).toBe(false);
+    expect(h.audio.allTracksStopped).toBe(true);
   });
 });
