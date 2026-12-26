@@ -80,8 +80,8 @@ func assertTurn(t *testing.T, rec *turnDiagRecorder, w wantTurn) {
 }
 
 // Original-wording vs rewritten-body cases. The evidence is what the user
-// said; the plan body is what the model wants sent. Grounding must keep
-// refusing a body that is not the user's wording.
+// said; the plan body is what the model wants sent. Grounding must never
+// accept a body that is not the user's wording.
 func TestTurnDiag_OriginalWordingVersusRewrittenBody(t *testing.T) {
 	cases := []struct {
 		name string
@@ -97,11 +97,12 @@ func TestTurnDiag_OriginalWordingVersusRewrittenBody(t *testing.T) {
 				dispatch: TurnDispatchClarify, body: GroundCheckUnverified, denial: GroundDenialNone},
 		},
 		{
-			// A rewritten body is a material mismatch: the body check fails and
-			// the turn asks instead of sending or drafting.
-			name: "rewritten_body_is_material_mismatch", body: "What color?",
-			want: wantTurn{input: TurnInputSendShaped, proposed: TurnOpSend, executed: TurnOpClarify,
-				dispatch: TurnDispatchClarify, body: GroundCheckFail, denial: GroundDenialBody},
+			// A wording-only rewrite is never accepted as the body (the grounder
+			// still reports material_mismatch for it); the session drafts the
+			// user's own words from the verified transcript instead.
+			name: "rewritten_body_drafts_original_wording", body: "What color?",
+			want: wantTurn{input: TurnInputSendShaped, proposed: TurnOpSend, executed: TurnOpDraft,
+				dispatch: TurnDispatchClarify, body: GroundCheckUnverified, denial: GroundDenialNone},
 		},
 	}
 	for _, tc := range cases {

@@ -195,7 +195,7 @@ func sendAgentMessageTool() wireTool {
 				},
 				"body": map[string]any{
 					"type":        "string",
-					"description": "The message body to send to the agent.",
+					"description": voiceproto.SendBodyToolDescription,
 				},
 			},
 			"required": []string{"target_hint", "body"},
