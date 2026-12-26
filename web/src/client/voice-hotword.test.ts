@@ -30,6 +30,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_HOTWORD_PHRASE,
   HOTWORD_ENABLE_BUTTON_COPY,
+  hotwordDisarmedExplanationCopy,
   hotwordExplanationCopy,
   hotwordWaitingCopy,
   resolveHotwordPhraseState,
@@ -37,7 +38,9 @@ import {
 import {
   HotwordRingBuffer,
   HotwordSuppressionGate,
+  HotwordTabFence,
   PcmTo16kDownsampler,
+  SherpaWorkerHotwordDetector,
   type HotwordDetection,
   type HotwordDetector,
 } from './voice-hotword-engine.js';
@@ -537,11 +540,16 @@ describe('VM-3C-hotword Slice 1 — Evidence 1 (Manual vs. Wake Matrix) & Eviden
     const received = extractReceiverPcm(h.socket());
     expect(received.length).toBeGreaterThan(3 * TEST_SAMPLE_RATE_HZ);
 
-    // Hard D-09 assertions: zero M_PRE* energy in receiver samples, M_REQ1 & M_REQ_END intact!
+    // Hard D-09 assertions: zero M_PRE* AND zero M_PHRASE energy in receiver samples,
+    // while M_REQ1 & M_REQ_END remain intact!
     expect(maxNormalizedCorrelation(received, mPreEarly)).toBeLessThan(0.25);
     expect(maxNormalizedCorrelation(received, mPreLate)).toBeLessThan(0.25);
+    expect(maxNormalizedCorrelation(received, mPhrase)).toBeLessThan(0.25);
     expect(maxNormalizedCorrelation(received, mReq1)).toBeGreaterThan(0.8);
     expect(maxNormalizedCorrelation(received, mReqEnd)).toBeGreaterThan(0.8);
+    expect(h.socket().inputStarts).toHaveLength(1);
+    expect(h.socket().inputEnds).toHaveLength(1);
+    expect(h.socket().inputEnds[0].disposition).toBe('commit');
 
     // Verify trace recorded wake, chime, first_outbound, and turn_commit.
     expect(trace.map((t) => t.kind)).toEqual(
@@ -592,22 +600,244 @@ describe('VM-3C-hotword Slice 1 — Evidence 1 (Manual vs. Wake Matrix) & Eviden
     expect(h.socket().frameCount).toBe(0);
   });
 
-  it('compares manual activation vs. wake across 0ms, 300ms, and 800ms pauses', async () => {
-    for (const pauseMs of [0, 300, 800]) {
+  it('pairs actual manual (ptt) and wake (hotword) paths on identical slow/fast speech across 0/300/800ms pauses and >3s requests', async () => {
+    const cases = [
+      { label: 'fast-0ms', pauseMs: 0, speechMs: 1200, hz: 420 },
+      { label: 'slow-300ms', pauseMs: 300, speechMs: 2200, hz: 260 },
+      { label: 'slow-800ms', pauseMs: 800, speechMs: 1800, hz: 280 },
+      { label: 'long-over-3s', pauseMs: 0, speechMs: 4200, hz: 340 },
+    ] as const;
+
+    for (const c of cases) {
+      const requestFrames = toFrames(
+        renderScript([{ kind: 'speechlike', db: -14, ms: c.speechMs, hz: c.hz }, silence(1400)])
+      );
+
+      // 1. Manual path (ptt): hold through identical request speech, release to commit.
+      resetVoiceEventsStateForTests();
+      setVoiceCapabilities({ hotwordAvailable: true, toggleTalkAvailable: true });
+      setVoicePreferences({ mode: 'push_to_talk', hotwordPhrases: [] });
+      const manualAudio = new CountingAudioEngine();
+      const manualSockets: RecordingSocket[] = [];
+      const manualCtrl = new VoiceController({
+        audioEngine: manualAudio,
+        wsOptions: {
+          url: 'ws://localhost:8080/api/v1/voice/ws',
+          wsFactory: () => {
+            const s = new RecordingSocket();
+            manualSockets.push(s);
+            queueMicrotask(() => s.completeHandshake({ autoTurns: true }));
+            return s as unknown as WebSocket;
+          },
+        },
+      });
+      await manualCtrl.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      await manualCtrl.beginPushToTalk();
+      for (const f of requestFrames) {
+        manualAudio.emitPcm?.(f);
+        await vi.advanceTimersByTimeAsync(20);
+      }
+      manualCtrl.endPushToTalk('release', 'commit');
+      const manualSock = manualSockets[manualSockets.length - 1];
+      expect(manualSock.inputStarts).toHaveLength(1);
+      expect(manualSock.inputStarts[0].trigger).toBe('ptt');
+      expect(manualSock.inputEnds).toHaveLength(1);
+      expect(manualSock.inputEnds[0].disposition).toBe('commit');
+
+      // 2. Wake path (hotword): identical speech following 500ms wake phrase + pauseMs.
+      resetVoiceEventsStateForTests();
       const h = createHotwordHarness({ detector: new ScriptedDetector([8000]) });
       await h.controller.connect();
       await vi.advanceTimersByTimeAsync(0);
       await h.controller.armHotword();
+      await h.feedFrames(toFrames(renderScript([silence(500), silence(c.pauseMs)])));
+      await h.feedFrames(requestFrames);
 
-      await h.feedFrames(
-        toFrames(
-          renderScript([silence(500), silence(pauseMs), tone(-14, 1200, 340), silence(1400)])
-        )
-      );
-      const ends = h.socket().inputEnds;
-      expect(ends).toHaveLength(1);
-      expect(ends[0].disposition).toBe('commit');
+      expect(h.socket().inputStarts).toHaveLength(1);
+      expect(h.socket().inputStarts[0].trigger).toBe('hotword');
+      expect(h.socket().inputEnds).toHaveLength(1);
+      expect(h.socket().inputEnds[0].disposition).toBe('commit');
+      if (c.speechMs > 3000) {
+        expect(manualSock.frameCount).toBeGreaterThanOrEqual(200);
+        expect(h.socket().frameCount).toBeGreaterThanOrEqual(200);
+      }
       h.controller.disarmHotword('stop');
+    }
+  });
+
+  it('prevents pre-phrase leak when a detector resets its sample counter on reset()', async () => {
+    const mPre = renderChirp(900, 1300, 40);
+    const mReq = renderChirp(3200, 3600, 20);
+
+    class ResettingDetector implements HotwordDetector {
+      private count = 0;
+      private wakes = 0;
+      init(): Promise<void> {
+        return Promise.resolve();
+      }
+      reset(): Promise<void> {
+        this.count = 0;
+        return Promise.resolve();
+      }
+      process(samples16k: Float32Array): HotwordDetection | null {
+        const prev = this.count;
+        this.count += samples16k.length;
+        if (prev < 4800 && this.count >= 4800) {
+          this.wakes++;
+          return {
+            keyword: DEFAULT_HOTWORD_PHRASE,
+            sampleIndex: this.count,
+            phraseStartSample: 0,
+            phraseEndSample: this.wakes === 2 ? 0 : this.count,
+          };
+        }
+        return null;
+      }
+      stop(): void {}
+      dispose(): void {}
+    }
+
+    const h = createHotwordHarness({ detector: new ResettingDetector() });
+    await h.controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    await h.controller.armHotword();
+
+    await h.feedFrames(
+      toFrames(
+        concatInt16(
+          new Int16Array(Math.round(0.3 * TEST_SAMPLE_RATE_HZ)),
+          renderScript([tone(-14, 600, 340)]),
+          mPre,
+          renderScript([silence(1400)])
+        )
+      )
+    );
+    expect(h.socket().inputEnds).toHaveLength(1);
+    const turn1FrameCount = h.socket().frameCount;
+
+    await h.feedFrames(
+      toFrames(
+        concatInt16(
+          new Int16Array(Math.round(0.3 * TEST_SAMPLE_RATE_HZ)),
+          mReq,
+          renderScript([tone(-14, 600, 340), silence(1400)])
+        )
+      )
+    );
+    expect(h.socket().inputStarts).toHaveLength(2);
+    expect(h.socket().inputEnds).toHaveLength(2);
+
+    const turn2Binary = h
+      .socket()
+      .sent.filter((r) => r.binary)
+      .slice(turn1FrameCount);
+    const chunks: Int16Array[] = [];
+    for (const rec of turn2Binary) {
+      const pcm = decodeAudioFrame(rec.binary!).payload;
+      const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+      const arr = new Int16Array(pcm.byteLength >> 1);
+      for (let i = 0; i < arr.length; i++) arr[i] = view.getInt16(i * 2, true);
+      chunks.push(arr);
+    }
+    const turn2Pcm = concatInt16(...chunks);
+    expect(maxNormalizedCorrelation(turn2Pcm, mPre)).toBeLessThan(0.25);
+    expect(maxNormalizedCorrelation(turn2Pcm, mReq)).toBeGreaterThan(0.8);
+  });
+
+  it('prevents hang & duplicate starts across overlapping worker calls (3+ frame delay) and concurrent tabs', async () => {
+    const origWorker = globalThis.Worker;
+    class DelayedFakeWorker {
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      private gen = 0;
+      private frames = 0;
+      private pendingSeqs: number[] = [];
+
+      constructor() {
+        queueMicrotask(() => this.onmessage?.({ data: { type: 'ready' } } as MessageEvent));
+      }
+      postMessage(data: unknown): void {
+        if (data instanceof Float32Array) {
+          this.frames++;
+          if (this.frames === 2) {
+            queueMicrotask(() =>
+              this.onmessage?.({
+                data: { type: 'wake', generation: this.gen, samples: 640 },
+              } as MessageEvent)
+            );
+          }
+          return;
+        }
+        const msg = data as { reset?: string; generation?: number; done?: boolean; seq?: number };
+        if (msg.reset) {
+          this.gen = msg.generation ?? 1;
+          queueMicrotask(() =>
+            this.onmessage?.({ data: { type: 'armed', generation: this.gen } } as MessageEvent)
+          );
+        } else if (msg.done && typeof msg.seq === 'number') {
+          this.pendingSeqs.push(msg.seq);
+          if (this.pendingSeqs.length >= 4) {
+            const toFlush = this.pendingSeqs.splice(0, this.pendingSeqs.length);
+            queueMicrotask(() => {
+              for (const seq of toFlush) {
+                this.onmessage?.({
+                  data: { type: 'done', generation: this.gen, seq },
+                } as MessageEvent);
+              }
+            });
+          }
+        }
+      }
+      terminate(): void {}
+    }
+
+    (globalThis as unknown as { Worker: unknown }).Worker = DelayedFakeWorker;
+    try {
+      const det = new SherpaWorkerHotwordDetector({ workerUrl: '/fake-worker.js' });
+      await det.init({ phrase: 'Hey Scion', sensitivity: 'standard' });
+      const f = new Float32Array(320);
+      const results = await Promise.all([
+        det.process(f),
+        det.process(f),
+        det.process(f),
+        det.process(f),
+      ]);
+      const wakeHits = results.filter((r) => r !== null);
+      expect(wakeHits).toHaveLength(1);
+      expect(wakeHits[0]?.keyword).toBe('Hey Scion');
+      det.dispose();
+    } finally {
+      (globalThis as unknown as { Worker: unknown }).Worker = origWorker;
+    }
+
+    const origBC = globalThis.BroadcastChannel;
+    const channels: Array<{ onmessage: ((e: MessageEvent) => void) | null }> = [];
+    class FakeBroadcastChannel {
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      constructor() {
+        channels.push(this);
+      }
+      postMessage(data: unknown): void {
+        for (const ch of channels) {
+          if (ch !== this) ch.onmessage?.({ data } as MessageEvent);
+        }
+      }
+      close(): void {}
+    }
+    (globalThis as unknown as { BroadcastChannel: unknown }).BroadcastChannel =
+      FakeBroadcastChannel;
+    try {
+      const tabA = new HotwordTabFence(1500);
+      const tabB = new HotwordTabFence(1500);
+      let starts = 0;
+      if (tabA.claimWake(1000)) starts++;
+      if (tabB.claimWake(1050)) starts++;
+      expect(starts).toBe(1);
+      tabA.dispose();
+      tabB.dispose();
+    } finally {
+      (globalThis as unknown as { BroadcastChannel: unknown }).BroadcastChannel = origBC;
     }
   });
 });
@@ -668,6 +898,9 @@ describe('VM-3C-hotword Slice 1 — toolbar presentation & copy invariants', () 
     expect(disarmed.ariaLabel).toContain(HOTWORD_ENABLE_BUTTON_COPY);
     expect(hotwordExplanationCopy('Hey Scion')).toBe(
       "Your microphone listens locally for 'Hey Scion'. Live receives audio only after activation."
+    );
+    expect(hotwordDisarmedExplanationCopy('Hey Scion')).toBe(
+      "When enabled, your microphone listens locally for 'Hey Scion'. Live receives audio only after activation."
     );
   });
 

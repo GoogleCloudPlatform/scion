@@ -640,6 +640,8 @@ export class VoiceController {
   private hotwordTabFence: HotwordTabFence | null = null;
   private hotwordEndpointer: VoiceEndpointer | null = null;
   private hotwordCaptureSamples = 0;
+  /** Capture sample index when the current local detection window began (D-09 floor). */
+  private hotwordWindowStartSample = 0;
   private hotwordPostWakeBuffer: Uint8Array[] = [];
   private hotwordRequestElapsedMs = 0;
   private hotwordSpeechSeen = false;
@@ -2133,6 +2135,7 @@ export class VoiceController {
     this.hotwordSuppressionGate = suppressionGate;
     this.hotwordTabFence = tabFence;
     this.hotwordCaptureSamples = 0;
+    this.hotwordWindowStartSample = 0;
     this.hotwordPostWakeBuffer = [];
     this.hotwordWasSuppressed = false;
     this.hotwordProcessChain = Promise.resolve();
@@ -2329,8 +2332,13 @@ export class VoiceController {
 
     if (this.hotwordWasSuppressed) {
       this.hotwordWasSuppressed = false;
+      this.hotwordWindowStartSample = this.hotwordCaptureSamples;
       const phrase = resolveHotwordPhraseState(getVoicePreferences().hotwordPhrases).activePhrase;
-      void this.hotwordDetector?.reset({ phrase, sensitivity: this.hotwordSensitivity });
+      void this.hotwordDetector
+        ?.reset({ phrase, sensitivity: this.hotwordSensitivity })
+        .catch(() => {
+          if (gen === this.hotwordGeneration) this.disarmHotword('unavailable');
+        });
     }
 
     // Store strictly locally in the bounded D-09 ring buffer (never sent unless post-phrase).
@@ -2406,12 +2414,14 @@ export class VoiceController {
     });
     this.onHotwordTrace?.({ kind: 'chime', atMs: chime.startedAtMs });
 
-    // Boundary-safe local ring-buffer slice: NEVER earlier than phraseStartSample (D-09).
+    // Boundary-safe local ring-buffer slice: NEVER earlier than phraseStartSample
+    // OR the start of the current detection window (D-09 privacy floor).
     const rateRatio = this.wsClient.audioFormat.sample_rate_hz / 16000;
-    const floorSample =
+    const rawFloorSample =
       hit.phraseStartSample !== undefined
         ? Math.round(hit.phraseStartSample * rateRatio)
         : this.hotwordCaptureSamples;
+    const floorSample = Math.max(this.hotwordWindowStartSample, rawFloorSample);
     const targetSample =
       hit.phraseEndSample !== undefined
         ? Math.round(hit.phraseEndSample * rateRatio)
@@ -2602,6 +2612,7 @@ export class VoiceController {
     if (this.hotwordArmed) {
       this.hotwordRingBuffer?.purge();
       this.hotwordDownsampler?.reset();
+      this.hotwordWindowStartSample = this.hotwordCaptureSamples;
       const phrase = resolveHotwordPhraseState(getVoicePreferences().hotwordPhrases).activePhrase;
       void this.hotwordDetector
         ?.reset({ phrase, sensitivity: this.hotwordSensitivity })

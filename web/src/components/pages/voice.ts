@@ -43,6 +43,7 @@ import {
 } from '../../client/voice-events.js';
 import {
   HOTWORD_ENABLE_BUTTON_COPY,
+  hotwordDisarmedExplanationCopy,
   hotwordExplanationCopy,
   hotwordWaitingCopy,
   resolveHotwordPhraseState,
@@ -662,7 +663,19 @@ export class ScionPageVoice extends LitElement {
       .mode-select {
         width: 100%;
       }
+    }
 
+    @media (max-width: 360px) {
+      .controls-row {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .connection-control {
+        justify-content: flex-start;
+      }
+    }
+
+    @media (max-width: 480px) {
       .dot-key {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -2645,7 +2658,7 @@ export class ScionPageVoice extends LitElement {
               </p>`
             : nothing}
           <p class="hotword-explanation" data-voice-hotword-explanation>
-            ${hotwordExplanationCopy(activePhrase)}
+            ${hotwordDisarmedExplanationCopy(activePhrase)}
           </p>
         </div>
         <div class="hotword-actions">
@@ -2666,12 +2679,11 @@ export class ScionPageVoice extends LitElement {
   private renderControls(): TemplateResult {
     const { micState, connectionState, localListening } = this.voiceState;
     const isMicActive = micState !== 'mic_off' || localListening;
-    const phraseState = resolveHotwordPhraseState(getVoicePreferences().hotwordPhrases);
     const stateLabel =
       this.modeSelection === 'hotword' && this.voiceState.hotwordState === 'listening'
         ? 'Listening'
         : this.modeSelection === 'hotword' && this.voiceState.hotwordState === 'waiting'
-          ? hotwordWaitingCopy(phraseState.activePhrase)
+          ? 'On device'
           : voiceMicStateLabel(micState, this.voiceState.turnPhase);
     const providerStatus = getVoiceProviderStatus();
     const caps = getVoiceCapabilities();

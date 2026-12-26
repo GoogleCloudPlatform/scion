@@ -42,11 +42,23 @@ export interface HotwordDetectorConfig {
 
 export interface HotwordDetection {
   readonly keyword: string;
-  /** Monotonic 16 kHz sample count at which detection fired. */
+  /**
+   * Absolute capture-aligned 16 kHz sample index (monotonically increasing from
+   * arm, NOT reset between turns) at which detection fired.
+   */
   readonly sampleIndex?: number | undefined;
-  /** Optional 16 kHz sample index of wake phrase start (hard D-09 privacy floor). */
+  /**
+   * Optional absolute capture-aligned 16 kHz sample index of wake phrase start
+   * (hard D-09 privacy floor). The controller additionally clamps this to the
+   * start of the current detection window so a resetting detector counter can
+   * never flush audio from an earlier window.
+   */
   readonly phraseStartSample?: number | undefined;
-  /** Optional 16 kHz sample index of wake phrase end (target slice boundary). */
+  /**
+   * Optional absolute capture-aligned 16 kHz sample index of wake phrase end
+   * (target slice boundary). When omitted (e.g. sherpa-onnx), outbound audio
+   * begins strictly at the current capture boundary ("now").
+   */
   readonly phraseEndSample?: number | undefined;
 }
 
@@ -360,14 +372,21 @@ export interface SherpaWorkerConfig {
 /**
  * Web Worker adapter for sherpa-onnx KWS (used inside the isolated loopback
  * test shell; never embedded in production web/dist/client).
+ *
+ * Uses per-call sequence correlation so overlapping process() calls under
+ * worker latency (>1 frame) never clobber or hang pending promises, and any
+ * wake arriving during overlap is delivered once.
  */
 export class SherpaWorkerHotwordDetector implements HotwordDetector {
   private readonly workerUrl: string;
   private worker: Worker | null = null;
   private readyPromise: Promise<void> | null = null;
   private generation = 0;
+  private nextSeq = 1;
+  private phrase = 'Hey Scion';
   private pendingWake: HotwordDetection | null = null;
-  private pendingDoneResolve: (() => void) | null = null;
+  private pendingResolvers = new Map<number, () => void>();
+  private armedResolve: { gen: number; resolve: () => void } | null = null;
 
   constructor(config: SherpaWorkerConfig) {
     this.workerUrl = config.workerUrl;
@@ -377,7 +396,14 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
     return sensitivity === 'standard' ? 'normal' : sensitivity;
   }
 
+  private drainPendingResolvers(): void {
+    const entries = Array.from(this.pendingResolvers.values());
+    this.pendingResolvers.clear();
+    for (const resolve of entries) resolve();
+  }
+
   async init(config: HotwordDetectorConfig): Promise<void> {
+    this.phrase = config.phrase;
     if (!this.worker) {
       if (typeof Worker === 'undefined') {
         throw new Error('Web Workers are unavailable in this browser.');
@@ -389,28 +415,53 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
           return;
         }
         this.worker.onerror = () => {
+          this.drainPendingResolvers();
           reject(new Error('Local hotword detector worker failed.'));
         };
         this.worker.onmessage = (event: MessageEvent) => {
           const data = event.data as {
             type?: string;
             generation?: number;
+            seq?: number;
             samples?: number;
             message?: string;
           };
           if (data.type === 'ready') {
             resolve();
           } else if (data.type === 'error') {
+            this.drainPendingResolvers();
             reject(new Error(data.message ?? 'Local hotword model failed to load.'));
+          } else if (
+            data.type === 'armed' &&
+            this.armedResolve &&
+            data.generation === this.armedResolve.gen
+          ) {
+            const done = this.armedResolve.resolve;
+            this.armedResolve = null;
+            done();
           } else if (data.type === 'wake' && data.generation === this.generation) {
-            this.pendingWake = {
-              keyword: config.phrase,
-              sampleIndex: data.samples,
-            };
+            if (!this.pendingWake) {
+              this.pendingWake = {
+                keyword: this.phrase,
+                sampleIndex: data.samples,
+              };
+            }
           } else if (data.type === 'done' && data.generation === this.generation) {
-            const done = this.pendingDoneResolve;
-            this.pendingDoneResolve = null;
-            done?.();
+            if (typeof data.seq === 'number') {
+              const done = this.pendingResolvers.get(data.seq);
+              if (done) {
+                this.pendingResolvers.delete(data.seq);
+                done();
+              }
+            } else {
+              // Fallback for workers that do not echo seq: resolve oldest pending call.
+              const first = this.pendingResolvers.entries().next();
+              if (!first.done) {
+                const [seq, done] = first.value;
+                this.pendingResolvers.delete(seq);
+                done();
+              }
+            }
           }
         };
       });
@@ -420,26 +471,23 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
   }
 
   async reset(config: HotwordDetectorConfig): Promise<void> {
+    this.phrase = config.phrase;
     if (!this.worker) return;
     this.generation++;
     this.pendingWake = null;
-    this.pendingDoneResolve = null;
+    this.drainPendingResolvers();
+    if (this.armedResolve) {
+      const prev = this.armedResolve.resolve;
+      this.armedResolve = null;
+      prev();
+    }
     const targetGen = this.generation;
     await new Promise<void>((resolve) => {
       if (!this.worker) {
         resolve();
         return;
       }
-      const prevHandler = this.worker.onmessage;
-      this.worker.onmessage = (event: MessageEvent) => {
-        const data = event.data as { type?: string; generation?: number };
-        if (data.type === 'armed' && data.generation === targetGen) {
-          if (this.worker) this.worker.onmessage = prevHandler;
-          resolve();
-          return;
-        }
-        prevHandler?.call(this.worker!, event);
-      };
+      this.armedResolve = { gen: targetGen, resolve };
       this.worker.postMessage({ reset: this.mapMode(config.sensitivity), generation: targetGen });
     });
   }
@@ -451,11 +499,12 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
       this.pendingWake = null;
       return hit;
     }
+    const seq = this.nextSeq++;
     const copy = new Float32Array(samples16k);
     await new Promise<void>((resolve) => {
-      this.pendingDoneResolve = resolve;
+      this.pendingResolvers.set(seq, resolve);
       this.worker?.postMessage(copy, [copy.buffer]);
-      this.worker?.postMessage({ done: true });
+      this.worker?.postMessage({ done: true, seq });
     });
     const hit = this.pendingWake;
     this.pendingWake = null;
@@ -465,9 +514,12 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
   stop(): void {
     this.generation++;
     this.pendingWake = null;
-    const done = this.pendingDoneResolve;
-    this.pendingDoneResolve = null;
-    done?.();
+    this.drainPendingResolvers();
+    if (this.armedResolve) {
+      const prev = this.armedResolve.resolve;
+      this.armedResolve = null;
+      prev();
+    }
     try {
       this.worker?.postMessage({ stop: true });
     } catch {

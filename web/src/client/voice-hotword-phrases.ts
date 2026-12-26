@@ -83,6 +83,10 @@ export function hotwordExplanationCopy(phrase: string): string {
   return `Your microphone listens locally for '${phrase}'. Live receives audio only after activation.`;
 }
 
+export function hotwordDisarmedExplanationCopy(phrase: string): string {
+  return `When enabled, your microphone listens locally for '${phrase}'. Live receives audio only after activation.`;
+}
+
 export function hotwordWaitingCopy(phrase: string): string {
   return `Waiting for '${phrase}' · On device`;
 }

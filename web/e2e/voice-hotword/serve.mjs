@@ -111,7 +111,7 @@ onmessage = ({ data }) => {
     return;
   }
   if (data.done) {
-    postMessage({ type: 'done', generation });
+    postMessage({ type: 'done', generation, seq: data.seq });
     return;
   }
   if (!stream) return;
@@ -216,11 +216,10 @@ function resetMockStats() {
   mockStats.activeUtterance = null;
 }
 
-function handleWsConnection(socket) {
-  let buf = Buffer.alloc(0);
+function handleWsConnection(socket, head) {
+  let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
 
-  socket.on('data', (chunk) => {
-    buf = Buffer.concat([buf, chunk]);
+  const drain = () => {
     while (buf.length >= 2) {
       const b0 = buf[0];
       const b1 = buf[1];
@@ -267,7 +266,12 @@ function handleWsConnection(socket) {
               type: 'session.ready',
               session_id: 'vs_hotword_lab_1',
               epoch: 1,
-              audio: { encoding: 'pcm_s16le', sample_rate_hz: 24000, channels: 1, frame_ms: 20 },
+              audio: {
+                encoding: 'pcm16',
+                sample_rate_hz: 24000,
+                channels: 1,
+                frame_duration_ms: 20,
+              },
               credit_window_frames: 24,
               idle_timeout_ms: 120000,
               pending_count: 0,
@@ -282,8 +286,10 @@ function handleWsConnection(socket) {
             trigger: msg.trigger,
             frames: 0,
             pcmBytes: 0,
+            pcmChunks: [],
             disposition: null,
             reason: null,
+            ackSummary: null,
           };
           mockStats.activeUtterance = rec;
           mockStats.utterances.push(rec);
@@ -295,6 +301,8 @@ function handleWsConnection(socket) {
             mockStats.activeUtterance = null;
             if (msg.disposition === 'commit') {
               const ms = Math.round((cur.pcmBytes / 2 / 24000) * 1000);
+              const summary = `Test acknowledgment: received ${ms} ms of audio.`;
+              cur.ackSummary = summary;
               sendWsText(
                 socket,
                 JSON.stringify({
@@ -303,29 +311,43 @@ function handleWsConnection(socket) {
                   utterance_id: msg.utterance_id,
                   tool: 'mock_test_ack',
                   status: 'ok',
-                  summary: `Test acknowledgment: received ${ms} ms of audio.`,
+                  summary,
                 })
               );
             }
           }
         }
       } else if (opcode === 0x02) {
-        const pcmBytes = Math.max(0, payload.length - 36);
+        const pcmSlice = payload.length > 36 ? payload.subarray(36) : Buffer.alloc(0);
+        const pcmBytes = pcmSlice.length;
         if (!mockStats.activeUtterance) {
           mockStats.preActivationBinaryBytes += pcmBytes;
         } else {
           mockStats.activeUtterance.frames++;
           mockStats.activeUtterance.pcmBytes += pcmBytes;
+          mockStats.activeUtterance.pcmChunks.push(Buffer.from(pcmSlice));
         }
       }
     }
+  };
+  socket.on('data', (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    drain();
   });
+  if (buf.length > 0) drain();
 }
 
 function serveStaticFile(res, baseDir, relPath) {
-  const safePath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
-  const fullPath = path.join(baseDir, safePath);
-  if (!fullPath.startsWith(path.resolve(baseDir)) || !fs.existsSync(fullPath)) {
+  const resolvedBase = path.resolve(baseDir);
+  const fullPath = path.resolve(resolvedBase, relPath);
+  const rel = path.relative(resolvedBase, fullPath);
+  if (
+    !rel ||
+    rel.startsWith('..') ||
+    path.isAbsolute(rel) ||
+    !fs.existsSync(fullPath) ||
+    fs.statSync(fullPath).isDirectory()
+  ) {
     res.writeHead(404);
     res.end('Not found');
     return;
@@ -364,7 +386,22 @@ async function main() {
     }
     if (url.pathname === '/__mock/stats') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(mockStats));
+      res.end(
+        JSON.stringify({
+          preActivationBinaryBytes: mockStats.preActivationBinaryBytes,
+          utterances: mockStats.utterances.map((u) => ({
+            utteranceId: u.utteranceId,
+            streamId: u.streamId,
+            trigger: u.trigger,
+            frames: u.frames,
+            pcmBytes: u.pcmBytes,
+            disposition: u.disposition,
+            reason: u.reason,
+            ackSummary: u.ackSummary,
+            pcmBase64: Buffer.concat(u.pcmChunks).toString('base64'),
+          })),
+        })
+      );
       return;
     }
     if (url.pathname === '/__mock/reset' && req.method === 'POST') {
@@ -427,7 +464,7 @@ async function main() {
     });
   });
 
-  server.on('upgrade', (req, socket) => {
+  server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
     if (url.pathname !== '/api/v1/voice/ws') {
       socket.destroy();
@@ -438,17 +475,22 @@ async function main() {
       .createHash('sha1')
       .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
       .digest('base64');
+    const proto = req.headers['sec-websocket-protocol'];
+    const protoHeader = proto
+      ? [`Sec-WebSocket-Protocol: ${String(proto).split(',')[0].trim()}`]
+      : [];
     socket.write(
       [
         'HTTP/1.1 101 Switching Protocols',
         'Upgrade: websocket',
         'Connection: Upgrade',
         `Sec-WebSocket-Accept: ${accept}`,
+        ...protoHeader,
         '',
         '',
       ].join('\r\n')
     );
-    handleWsConnection(socket);
+    handleWsConnection(socket, head);
   });
 
   server.listen(PORT, '127.0.0.1', () => {
