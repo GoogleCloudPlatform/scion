@@ -55,7 +55,6 @@ type fakeRFBServer struct {
 	requests    []furReq
 	conn        net.Conn
 	inputBytes  atomic.Int64
-	acceptedErr error
 	respond     func(s *fakeRFBServer, conn net.Conn, req furReq) // per-request hook
 }
 
