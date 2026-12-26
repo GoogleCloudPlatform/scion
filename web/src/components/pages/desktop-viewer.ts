@@ -33,7 +33,7 @@
  *   authoritative server-side Host Input Gate.
  */
 
-import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
+import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 
 import type { PageData } from '../../shared/types.js';
@@ -55,6 +55,7 @@ import {
 import { showToast } from '../../utils/toast.js';
 import '../shared/breadcrumb.js';
 import './not-found.js';
+import { isDesktopOwner, isHubAdmin } from '../desktop/delete-access.js';
 import { keyboardEventToKeysym } from '../desktop/keysym.js';
 import {
   DesktopRfbClient,
@@ -114,6 +115,8 @@ export class ScionPageDesktopViewer extends LitElement {
   @state() private loadError: string | null = null;
   @state() private actionError: string | null = null;
   @state() private actionBusy = false;
+  @state() private isAdmin = false;
+  private adminCheckUserId = '';
 
   @state() private streamState: RfbConnectionState = 'disconnected';
   @state() private streamDetail: string | null = null;
@@ -830,6 +833,19 @@ export class ScionPageDesktopViewer extends LitElement {
     }
   }
 
+  override willUpdate(changed: PropertyValues): void {
+    if (changed.has('pageData')) void this.refreshAdminStatus();
+  }
+
+  private async refreshAdminStatus(): Promise<void> {
+    const uid = this.getCurrentUserId();
+    if (uid === this.adminCheckUserId) return;
+    this.adminCheckUserId = uid;
+    this.isAdmin = false;
+    const admin = await isHubAdmin(uid);
+    if (this.adminCheckUserId === uid) this.isAdmin = admin;
+  }
+
   override updated(): void {
     const canvas = this.canvasEl;
     if (canvas && canvas !== this.sizedCanvas) {
@@ -1420,6 +1436,8 @@ export class ScionPageDesktopViewer extends LitElement {
     const myParticipant = this.getCurrentUserParticipant();
     const myRole = myParticipant?.role ?? 'viewer';
     const canOperateRole = myRole === 'owner' || myRole === 'operator';
+    const canDelete =
+      this.isAdmin || isDesktopOwner(this.getCurrentUserId(), this.desktop.participants);
     const inputEnabled = this.canSendInput();
     const watchOnly = this.desktop.watch_only === true;
     const activeParticipant = this.desktop.participants?.find(
@@ -1472,19 +1490,23 @@ export class ScionPageDesktopViewer extends LitElement {
 
         <div class="toolbar-spacer"></div>
 
-        <sl-button
-          size="small"
-          variant="danger"
-          outline
-          data-testid="desktop-delete-btn"
-          ?loading=${this.actionBusy}
-          @click=${(): void => {
-            void this.handleDeleteDesktop();
-          }}
-        >
-          <sl-icon slot="prefix" name="trash"></sl-icon>
-          Delete
-        </sl-button>
+        ${canDelete
+          ? html`
+              <sl-button
+                size="small"
+                variant="danger"
+                outline
+                data-testid="desktop-delete-btn"
+                ?loading=${this.actionBusy}
+                @click=${(): void => {
+                  void this.handleDeleteDesktop();
+                }}
+              >
+                <sl-icon slot="prefix" name="trash"></sl-icon>
+                Delete
+              </sl-button>
+            `
+          : nothing}
       </div>
 
       <div class="status-banners">

@@ -22,6 +22,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -2332,4 +2333,52 @@ func TestComponent_AckIsDrivingRequiresMatchingSessionAndControlGeneration(t *te
 
 	wrap.setOverride(nil)
 	assert.True(t, ackDriving())
+}
+
+func TestComponent_EnrolledViewerAndOperatorCannotDeleteDesktop(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "viewer-delete-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	_, mgr := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "owner-1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Keep"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	for _, p := range []AddParticipantRequest{
+		{PrincipalID: "viewer-1", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer},
+		{PrincipalID: "op-1", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator},
+	} {
+		r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, p)
+		require.Equal(t, http.StatusOK, r.StatusCode)
+		_ = r.Body.Close()
+	}
+
+	ownerWS, _ := dialAuthenticatedStream(t, env.srv.URL, d.ID, "owner-1", store.DesktopPrincipalHuman)
+	defer func() { _ = ownerWS.Close() }()
+
+	for _, uid := range []string{"viewer-1", "op-1"} {
+		r := env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+d.ID, uid, store.DesktopPrincipalHuman, nil)
+		assert.Equal(t, http.StatusForbidden, r.StatusCode, "enrolled %s must not delete the desktop", uid)
+		_ = r.Body.Close()
+	}
+
+	stored, err := env.st.GetDesktop(context.Background(), d.ID)
+	require.NoError(t, err)
+	assert.Nil(t, stored.DeletedAt)
+	assert.NotEqual(t, store.DesktopStatusDeleting, stored.Status)
+	assert.NotEqual(t, store.DesktopStatusDeleted, stored.Status)
+	used, _, releases := mgr.CapacitySnapshot()
+	assert.Equal(t, 1, used, "refused delete must not release broker capacity")
+	assert.Equal(t, 0, releases)
+
+	// The owner's live session is still open.
+	_ = ownerWS.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	_, _, rerr := ownerWS.ReadMessage()
+	var ne net.Error
+	if rerr != nil {
+		require.ErrorAs(t, rerr, &ne)
+		assert.True(t, ne.Timeout(), "owner stream must stay open, got %v", rerr)
+	}
 }
