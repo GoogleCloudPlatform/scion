@@ -5508,7 +5508,7 @@ var knownTelemetryCompoundFields = []string{
 
 // telemetrySectionNames are sub-sections within the telemetry config tree.
 var telemetrySectionNames = map[string]bool{
-	"cloud": true, "hub": true, "local": true, "filter": true,
+	"cloud": true, "logs": true, "hub": true, "local": true, "filter": true,
 	"tls": true, "batch": true, "events": true, "attributes": true, "sampling": true,
 }
 

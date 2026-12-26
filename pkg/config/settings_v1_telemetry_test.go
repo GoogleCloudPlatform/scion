@@ -294,6 +294,10 @@ func TestVersionedEnvKeyMapper_Telemetry(t *testing.T) {
 		{"SCION_OTEL_LOG_PROTOCOL", "telemetry.cloud.logs.protocol"},
 		{"SCION_OTEL_LOG_HEADERS", "telemetry.cloud.logs.headers"},
 		{"SCION_OTEL_LOG_INSECURE", "telemetry.cloud.logs.insecure"},
+		{"SCION_TELEMETRY_CLOUD_LOGS_ENDPOINT", "telemetry.cloud.logs.endpoint"},
+		{"SCION_TELEMETRY_CLOUD_LOGS_PROTOCOL", "telemetry.cloud.logs.protocol"},
+		{"SCION_TELEMETRY_CLOUD_LOGS_HEADERS", "telemetry.cloud.logs.headers"},
+		{"SCION_TELEMETRY_CLOUD_LOGS_INSECURE", "telemetry.cloud.logs.insecure"},
 	}
 
 	for _, tt := range tests {
