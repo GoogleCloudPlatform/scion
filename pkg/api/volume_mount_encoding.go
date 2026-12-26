@@ -58,22 +58,6 @@ func (v VolumeMount) MarshalJSON() ([]byte, error) {
 	}{volumeMountWire: volumeMountWire(v)})
 }
 
-// Goal: Honor omitted image read_only in YAML, including merged mappings.
-// Why: A bool alone cannot distinguish missing, null and explicit false.
-// Invariants: Explicit null remains invalid even when decoding into an existing mount.
-func (v *VolumeMount) UnmarshalYAML(node *yaml.Node) error {
-	if err := node.Decode((*volumeMountWire)(v)); err != nil || !v.IsOCIImage() {
-		return err
-	}
-	var fields map[string]yaml.Node
-	if err := node.Decode(&fields); err != nil {
-		return err
-	}
-	field, present := fields["read_only"]
-	v.ReadOnly = !present || (field.ShortTag() != "!!null" && v.ReadOnly)
-	return nil
-}
-
 // Goal: Preserve invalid writable image mounts across YAML conversion.
 // Why: YAML forbids the field shadowing supported by encoding/json.
 // Invariants: Valid and legacy mounts retain their ordinary YAML representation.

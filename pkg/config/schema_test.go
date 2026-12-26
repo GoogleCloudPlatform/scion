@@ -2578,7 +2578,7 @@ func TestValidateSchemas_OCIImageVolume(t *testing.T) {
 	} {
 		checkOCIVolume(t, tc.volume, tc.valid)
 	}
-	for _, source := range []string{"", "a b", "a\u00a0b", "a\n", "/host/path", "../cli", "https://registry/cli", "cli:", "cli@sha256:abc", "cli@sha256:" + strings.Repeat("g", 64)} {
+	for _, source := range []string{"", "a b", "a\u00a0b", "a\n", "/host/path", "../cli", "https://registry/cli", "cli:", "cli@sha256:abc", "cli@sha256:" + strings.Repeat("g", 64), "MyOrg/cli:v1"} {
 		checkOCIVolume(t, strings.Replace(base, "ghcr.io/team/cli:v1", fmt.Sprintf("%q", source), 1), false)
 	}
 	for _, target := range []string{"", "cli", "/opt/../cli", "/opt/cli\x00", "/", "//./", "/workspace", "//./workspace/./"} {
@@ -2589,8 +2589,12 @@ func TestValidateSchemas_OCIImageVolume(t *testing.T) {
 func checkOCIVolume(t *testing.T, fields string, valid bool) {
 	t.Helper()
 	volume := "{" + fields + "}"
+	var raw map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(volume), &raw))
+	normalized, err := yaml.Marshal(defaultImageVolumeReadOnlyMap(raw))
+	require.NoError(t, err)
 	var v api.VolumeMount
-	require.NoError(t, yaml.Unmarshal([]byte(volume), &v))
+	require.NoError(t, yaml.Unmarshal(normalized, &v))
 	apiErr := v.Validate()
 	assert.Equal(t, valid, apiErr == nil, "api: %s: %v", volume, apiErr)
 	defaults := validateInstanceAgentDefaults("instance.agent_defaults", &V1InstanceAgentDefaults{Volumes: []api.VolumeMount{v}})

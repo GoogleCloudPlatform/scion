@@ -18,6 +18,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -117,5 +119,11 @@ func TestImageVolumeFlatDefaults(t *testing.T) {
 		}
 		require.NoError(t, err)
 		require.Equal(t, defaults, instances[0].AgentDefaults)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.yaml"), data, 0o600))
+		gc, found, err := loadServerFromSettingsFile(dir)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, RuntimeBrokerInstancesToGlobal(instances), gc.RuntimeBroker.Instances)
 	}
 }

@@ -294,46 +294,71 @@ func TestVolumeMountValidateOCIImage(t *testing.T) {
 	if v.Validate() == nil {
 		t.Error("padded local type accepted")
 	}
+	for _, ref := range []string{
+		"myorg/cli:v1",
+		"localhost/cli:v1",
+		"localhost:5000/team/cli:v1",
+		"127.0.0.1:15179/team/cli:v1",
+		"MyReg.IO/team/cli:v1",
+		"MyReg:5000/cli:v1",
+	} {
+		vm := VolumeMount{Type: "image", Source: ref, Target: "/opt/cli", ReadOnly: true}
+		if err := vm.Validate(); err != nil {
+			t.Errorf("VolumeMount{Source: %q}.Validate() = %v, want nil", ref, err)
+		}
+	}
+	for _, ref := range []string{"MyOrg/cli:v1", "UPPER:v1"} {
+		vm := VolumeMount{Type: "image", Source: ref, Target: "/opt/cli", ReadOnly: true}
+		if err := vm.Validate(); err == nil {
+			t.Errorf("VolumeMount{Source: %q}.Validate() = nil, want non-nil error", ref)
+		}
+	}
 }
 
 func TestImageVolumeReadOnlyRoundTrip(t *testing.T) {
-	for _, codec := range []struct {
-		name   string
-		encode func(any) ([]byte, error)
-		decode func([]byte, any) error
+	for _, tc := range []struct {
+		kind, field     string
+		readOnly, valid bool
 	}{
-		{"json", json.Marshal, json.Unmarshal},
-		{"yaml", yaml.Marshal, yaml.Unmarshal},
+		{"image", "", true, true},
+		{" IMAGE ", `,"read_only":true`, true, true},
+		{"image", `,"read_only":false`, false, false},
+		{"image", `,"read_only":null`, false, false},
+		{"local", "", false, true},
+		{"local", `,"read_only":false`, false, true},
+		{"local", `,"read_only":true`, true, true},
 	} {
-		for _, tc := range []struct {
-			kind, field     string
-			readOnly, valid bool
-		}{
-			{"image", "", true, true},
-			{" IMAGE ", `,"read_only":true`, true, true},
-			{"image", `,"read_only":false`, false, false},
-			{"image", `,"read_only":null`, false, false},
-			{"local", "", false, true},
-			{"local", `,"read_only":false`, false, true},
-			{"local", `,"read_only":true`, true, true},
-		} {
-			doc := `{"type":"` + tc.kind + `","source":"cli:v1","target":"/opt/cli"` + tc.field + `}`
-			var v, again VolumeMount
-			if err := codec.decode([]byte(doc), &v); err != nil || v.ReadOnly != tc.readOnly || (v.Validate() == nil) != tc.valid {
-				t.Fatalf("%s: decode %s = %+v; err=%v validate=%v", codec.name, doc, v, err, v.Validate())
-			}
-			data, err := codec.encode(v)
-			if err != nil || strings.Contains(string(data), "read_only") != (v.IsOCIImage() || v.ReadOnly) {
-				t.Fatalf("%s: encoding %s = %s: %v", codec.name, doc, data, err)
-			}
-			if err := codec.decode(data, &again); err != nil || v != again {
-				t.Fatalf("%s: round trip %s = %+v, want %+v: %v", codec.name, data, again, v, err)
-			}
+		doc := `{"type":"` + tc.kind + `","source":"cli:v1","target":"/opt/cli"` + tc.field + `}`
+		var v, again VolumeMount
+		if err := json.Unmarshal([]byte(doc), &v); err != nil || v.ReadOnly != tc.readOnly || (v.Validate() == nil) != tc.valid {
+			t.Fatalf("json.Unmarshal(%s) = (%+v, err=%v, validate=%v), want (ReadOnly=%v, valid=%v)", doc, v, err, v.Validate(), tc.readOnly, tc.valid)
+		}
+		data, err := json.Marshal(v)
+		if err != nil || strings.Contains(string(data), "read_only") != (v.IsOCIImage() || v.ReadOnly) {
+			t.Fatalf("json.Marshal(%+v) = (%s, err=%v), want read_only=%v", v, data, err, v.IsOCIImage() || v.ReadOnly)
+		}
+		if err := json.Unmarshal(data, &again); err != nil || v != again {
+			t.Fatalf("json.Unmarshal(%s) = (%+v, err=%v), want %+v", data, again, err, v)
+		}
+		yml, err := yaml.Marshal(v)
+		if err != nil || strings.Contains(string(yml), "read_only") != (v.IsOCIImage() || v.ReadOnly) {
+			t.Fatalf("yaml.Marshal(%+v) = (%s, err=%v), want read_only=%v", v, yml, err, v.IsOCIImage() || v.ReadOnly)
 		}
 	}
 	var folded VolumeMount
 	if err := json.Unmarshal([]byte(`{"TYPE":"image","READ_ONLY":false,"source":"cli","target":"/opt"}`), &folded); err != nil || folded.Validate() == nil {
 		t.Fatalf("case-folded false did not reach validation: %+v, %v", folded, err)
+	}
+	for _, bad := range []string{
+		"type: image\nsource: cli:v1\ntarget: /opt/cli\npullPolicy: Always\n",
+		"type: image\nsource: cli:v1\ntarget: /opt/cli\nreadOnly: false\n",
+	} {
+		dec := yaml.NewDecoder(strings.NewReader(bad))
+		dec.KnownFields(true)
+		var v VolumeMount
+		if err := dec.Decode(&v); err == nil {
+			t.Fatalf("yaml.Decoder.Decode(%q) with KnownFields(true) = (%+v, nil), want error", bad, v)
+		}
 	}
 }
 

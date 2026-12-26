@@ -750,17 +750,18 @@ func (r *KubernetesRuntime) Run(ctx context.Context, config RunConfig) (podName 
 	hooks := config.launchHooks()
 	cleanupArmed := false
 	podCreated := false
+	deleteCreatedPod := false
 	defer func() {
 		if err == nil || !cleanupArmed || hooks.active() {
 			return
 		}
 		abandoned := ctx.Err() != nil
-		if podCreated && !abandoned {
+		if podCreated && !abandoned && !deleteCreatedPod {
 			return
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startCleanupTimeout)
 		defer cancel()
-		r.cleanupStartResources(cleanupCtx, namespace, config.Name, startID, abandoned)
+		r.cleanupStartResources(cleanupCtx, namespace, config.Name, startID, abandoned || deleteCreatedPod)
 	}()
 
 	// For non-git environments, Workspace might be empty but we might have it as a volume mount
@@ -1054,6 +1055,7 @@ func (r *KubernetesRuntime) Run(ctx context.Context, config RunConfig) (podName 
 
 	watch := newPodMountWatch(pod, config)
 	if err := watch.verifyImageSources(createdPod); err != nil {
+		deleteCreatedPod = true
 		return createdPod.Name, err
 	}
 	runtimeLog().Info("Waiting for pod ready", "agent", config.Name, "namespace", namespace, "phase", "wait-schedule")
@@ -3581,7 +3583,7 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 		}
 	}
 
-	if err := checkOCIImageTargets(pod.Spec.Containers[0].VolumeMounts, imageTargets); err != nil {
+	if err := checkOCIImageTargets(pod.Spec.Containers[0].VolumeMounts, imageTargets, containerHome); err != nil {
 		return nil, newLaunchFailure(api.LaunchCodeContainerConfig, api.LaunchStepPodCreate, "", err)
 	}
 

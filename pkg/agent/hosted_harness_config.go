@@ -15,6 +15,9 @@
 package agent
 
 import (
+	"context"
+	"fmt"
+
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
@@ -40,4 +43,22 @@ func CheckHostedHarnessConfig(hosted bool, hcDir *config.HarnessConfigDir, runti
 		return err
 	}
 	return hostedguard.CheckMemberEnvTemplate(hcDir.Config.EnvTemplate, origin)
+}
+
+// resolveHostedSettingsVolumes returns settings volumes from operator-controlled
+// tiers only (global settings, Hub overlay, and flat instance defaults),
+// ignoring project-tier .scion/settings.yaml.
+func resolveHostedSettingsVolumes(ctx context.Context, profileName, harnessConfigName string) ([]api.VolumeMount, error) {
+	opSettings, _, err := config.LoadGlobalSettingsWithOverlayFor(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("loading operator settings for hosted volumes: %w", err)
+	}
+	if opSettings == nil {
+		return nil, nil
+	}
+	opHC, err := opSettings.ResolveHarnessConfig(profileName, harnessConfigName)
+	if err != nil { // if error, operator tier defines no usable harness config
+		return nil, nil
+	}
+	return opHC.Volumes, nil
 }

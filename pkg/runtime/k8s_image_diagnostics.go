@@ -82,6 +82,38 @@ func imageVolumeRejected(cause error) error {
 		&opaqueRunScopeError{msg: api.ImageVolumeRejected + ": " + api.ImageVolumeFailureHint(api.LaunchCodeContainerConfig, api.ImageVolumeRejected), cause: cause})
 }
 
+// Goal: Canonicalize image references the same way Docker and containerd do.
+// Why: Short or untagged volume refs arrive fully qualified in pull errors.
+// Invariants: Default docker.io/library and :latest when no tag or digest is set.
+func canonicalizeImageRef(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return ""
+	}
+	name, digest, hasDigest := strings.Cut(ref, "@")
+	first, rest, hasSlash := strings.Cut(name, "/")
+	switch {
+	case !hasSlash:
+		name = "docker.io/library/" + name
+	case first == "index.docker.io" || first == "docker.io":
+		if !strings.Contains(rest, "/") {
+			name = "docker.io/library/" + rest
+		} else {
+			name = "docker.io/" + rest
+		}
+	case !strings.ContainsAny(first, ".:") && first != "localhost":
+		name = "docker.io/" + name
+	}
+	if hasDigest {
+		return name + "@" + digest
+	}
+	lastSlash := strings.LastIndexByte(name, '/')
+	if !strings.Contains(name[lastSlash+1:], ":") {
+		name += ":latest"
+	}
+	return name
+}
+
 // Goal: Track image sources separately from NFS probes.
 // Why: A shared reference makes a volume pull indistinguishable from a container pull.
 // Invariants: Mask ambiguous references but retain names for FailedMount events.
@@ -94,7 +126,7 @@ func imageVolumeRefs(pod *corev1.Pod) map[string]string {
 		if refs == nil {
 			refs = make(map[string]string)
 		}
-		refs[v.Name] = v.Image.Reference
+		refs[v.Name] = canonicalizeImageRef(v.Image.Reference)
 	}
 	if len(refs) == 0 {
 		return nil
@@ -102,7 +134,7 @@ func imageVolumeRefs(pod *corev1.Pod) map[string]string {
 	containers := make(map[string]bool)
 	for _, group := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
 		for _, c := range group {
-			containers[c.Image] = true
+			containers[canonicalizeImageRef(c.Image)] = true
 		}
 	}
 	for name, ref := range refs {
@@ -139,7 +171,7 @@ func (w podMountWatch) imagePullVolume(message string) string {
 	if match == nil {
 		return ""
 	}
-	ref := strings.TrimSuffix(match[1], ":")
+	ref := canonicalizeImageRef(strings.TrimSuffix(match[1], ":"))
 	var first string
 	for name, image := range w.images {
 		if image != "" && image == ref && (first == "" || name < first) {
