@@ -30,10 +30,29 @@ const (
 	InboxConfirmPromptText       = "Do you want me to read your Scion Inbox?"
 	InboxConfirmDeclinedText     = "Okay, I won't read your Scion Inbox."
 	InboxConfirmUnverifiableText = "I couldn’t confirm your answer, so I left your Inbox closed."
+	InboxUnverifiedRequestText   = "I couldn’t verify an Inbox request, so I left your Inbox closed."
 	// DefaultPendingInboxConfirmTTL bounds how long a pending Inbox read
 	// confirmation remains valid before expiring automatically.
 	DefaultPendingInboxConfirmTTL = 2 * time.Minute
 )
+
+// VerifiedSpeechInputReporter is an optional Provider interface reporting
+// whether audio-only turns from this provider can carry independent verified
+// speech input evidence (for example, OpenAI input audio transcription vs.
+// Gemini Live without inputAudioTranscription).
+type VerifiedSpeechInputReporter interface {
+	HasVerifiedSpeechInput() bool
+}
+
+func (s *Session) providerCanVerifySpokenAnswerLocked() bool {
+	if s.hasCatalog {
+		return s.catalogFacts.ProviderHasVerifiedSpeechInput
+	}
+	if r, ok := s.provider.(VerifiedSpeechInputReporter); ok {
+		return r.HasVerifiedSpeechInput()
+	}
+	return true
+}
 
 type pendingInboxConfirm struct {
 	Epoch       uint64
@@ -223,7 +242,11 @@ func (s *Session) emitInboxConfirmSpeechLocked(
 
 // askInboxConfirmLocked records a pending Inbox confirmation and speaks and
 // captions InboxConfirmPromptText without invoking the recaller or any access
-// check. Caller holds s.mu; releases s.mu before returning.
+// check. When the session's provider cannot verify a spoken follow-up answer
+// (e.g. ProviderHasVerifiedSpeechInput == false), it skips the unanswerable
+// confirmation prompt, leaves pendingInboxConfirm nil, and speaks and captions
+// InboxUnverifiedRequestText once. Caller holds s.mu; releases s.mu before
+// returning.
 func (s *Session) askInboxConfirmLocked(
 	ctx context.Context,
 	provider Provider,
@@ -232,6 +255,22 @@ func (s *Session) askInboxConfirmLocked(
 	turnEpoch, turnID uint64,
 ) error {
 	now := s.clock().UTC()
+	if !s.providerCanVerifySpokenAnswerLocked() {
+		s.recall.pendingInboxConfirm = nil
+		s.emitAnswerSourceLocked(in.UtteranceID, reqID, recallOutcome{
+			state: AnswerSourceAmbiguous,
+			text:  InboxUnverifiedRequestText,
+			asOf:  now,
+		})
+		return s.emitInboxConfirmSpeechLocked(
+			ctx,
+			provider,
+			in,
+			turnEpoch,
+			turnID,
+			DirectOutcome{Kind: DirectOutcomeLimitation, Text: InboxUnverifiedRequestText},
+		)
+	}
 	s.recall.pendingInboxConfirm = &pendingInboxConfirm{
 		Epoch:       turnEpoch,
 		UtteranceID: in.UtteranceID,

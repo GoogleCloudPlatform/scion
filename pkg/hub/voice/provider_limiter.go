@@ -29,13 +29,14 @@ import (
 var (
 	errProviderTurnRateLimited = errors.New("per-user voice provider turn rate limit exceeded")
 
-	_ voiceproto.Provider                = (*rateLimitedProvider)(nil)
-	_ voiceproto.LocalSpeechDiscarder    = (*rateLimitedProvider)(nil)
-	_ voiceproto.TranscriptSynthesizer   = (*rateLimitedProvider)(nil)
-	_ voiceproto.CatchupRecapSynthesizer = (*rateLimitedProvider)(nil)
-	_ voiceproto.RecallProvider          = (*rateLimitedProvider)(nil)
-	_ memory.MemoryRefreshProvider       = (*rateLimitedProvider)(nil)
-	_ memory.MemoryLifecycleProvider     = (*rateLimitedProvider)(nil)
+	_ voiceproto.Provider                    = (*rateLimitedProvider)(nil)
+	_ voiceproto.LocalSpeechDiscarder        = (*rateLimitedProvider)(nil)
+	_ voiceproto.TranscriptSynthesizer       = (*rateLimitedProvider)(nil)
+	_ voiceproto.CatchupRecapSynthesizer     = (*rateLimitedProvider)(nil)
+	_ voiceproto.RecallProvider              = (*rateLimitedProvider)(nil)
+	_ voiceproto.VerifiedSpeechInputReporter = (*rateLimitedProvider)(nil)
+	_ memory.MemoryRefreshProvider           = (*rateLimitedProvider)(nil)
+	_ memory.MemoryLifecycleProvider         = (*rateLimitedProvider)(nil)
 )
 
 // localSpeechTaker is an optional internal interface implemented by provider
@@ -179,6 +180,15 @@ func (p *rateLimitedProvider) DiscardLocalSpeech(refID string) {
 	if d, ok := p.inner.(voiceproto.LocalSpeechDiscarder); ok {
 		d.DiscardLocalSpeech(refID)
 	}
+}
+
+// HasVerifiedSpeechInput forwards voiceproto.VerifiedSpeechInputReporter to
+// the underlying provider adapter when it reports verified speech capability.
+func (p *rateLimitedProvider) HasVerifiedSpeechInput() bool {
+	if r, ok := p.inner.(voiceproto.VerifiedSpeechInputReporter); ok {
+		return r.HasVerifiedSpeechInput()
+	}
+	return true
 }
 
 // maxConsumedAuthNonces caps the per-session consumed-nonce set. Once reached,

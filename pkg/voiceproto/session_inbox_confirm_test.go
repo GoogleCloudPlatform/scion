@@ -422,3 +422,247 @@ func TestInboxConfirm_PreservesExistingPaths(t *testing.T) {
 		}
 	})
 }
+
+type unverifiedSpeechConfirmProvider struct {
+	*scriptedConfirmProvider
+	verifiedSpeech bool
+}
+
+func (p *unverifiedSpeechConfirmProvider) HasVerifiedSpeechInput() bool {
+	return p.verifiedSpeech
+}
+
+func newInboxConfirmRigWithConfig(
+	t *testing.T,
+	verifiedSpeechProvider *bool,
+	catalogFacts *catalog.SessionFacts,
+	turns ...func(UtteranceRequest) ProviderPlan,
+) *inboxConfirmRig {
+	t.Helper()
+	sim := NewSimProvider()
+	sim.RegisterReadRoute("what's in my scion inbox", InboxReadScript())
+	sim.RegisterReadRoute("send agent build a message", InboxReadScript())
+	scripted := &scriptedConfirmProvider{SimProvider: sim, turns: turns}
+	var prov Provider = scripted
+	if verifiedSpeechProvider != nil {
+		prov = &unverifiedSpeechConfirmProvider{
+			scriptedConfirmProvider: scripted,
+			verifiedSpeech:          *verifiedSpeechProvider,
+		}
+	}
+	agents := []DirectoryAgent{{AgentID: "build", Project: "atlas", DisplayName: "Build", Allowed: true}}
+	disp := NewSimDispatcher(agents)
+	rig := &inboxConfirmRig{
+		prov: scripted,
+		disp: disp,
+		diag: &turnDiagRecorder{},
+		now:  time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC),
+	}
+	sess := NewSession(prov, disp, SessionConfig{
+		SessionID:            "vs_inbox_confirm_refined_d",
+		DiagProvider:         "gemini",
+		Directory:            agents,
+		EnforcePreSendGround: true,
+		FeedCorrelation:      true,
+		CatalogFacts:         catalogFacts,
+		Clock:                func() time.Time { return rig.now },
+	})
+	sess.SetExtSubprotocol(true)
+	rec := &inboxRecaller{facts: seededInbox(t), allow: true}
+	sess.SetRecall(rec, true)
+	sess.SetReadKinds([]recall.Kind{recall.KindInbox})
+	sess.SetRecallTuning(0, time.Hour, 0)
+	sess.SetOnTurnDiag(rig.diag.add)
+	ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V:            ProtocolVersion,
+		Type:         TypeSessionHello,
+		ClientKind:   ClientKindWeb,
+		Audio:        DefaultAudioFormat(),
+		Capabilities: []string{CapabilityRecall, CapabilityInboxReadV1, CapabilityDirectAnswers},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.DrainOutbound()
+	rig.sess = sess
+	rig.rec = rec
+	rig.epoch = ready.Epoch
+	return rig
+}
+
+func inboxCatalogFacts(verifiedSpeech bool) *catalog.SessionFacts {
+	return &catalog.SessionFacts{
+		Revision:                       1,
+		Provider:                       "gemini",
+		RecallEnabled:                  true,
+		InboxReadAvailable:             true,
+		EnforcePreSendGround:           true,
+		AuthorizedAgentCount:           1,
+		CallerCanOpenInbox:             true,
+		ProviderSupportsRecall:         true,
+		ProviderHasVerifiedSpeechInput: verifiedSpeech,
+		ClientSupportsRecall:           true,
+	}
+}
+
+func TestInboxConfirm_SkipsUnanswerablePromptWithoutVerifiedSpeechInput(t *testing.T) {
+	falseVal := false
+	modes := []struct {
+		name         string
+		provVerified *bool
+		facts        *catalog.SessionFacts
+	}{
+		{
+			name:         "catalog_ProviderHasVerifiedSpeechInput_false",
+			provVerified: nil,
+			facts:        inboxCatalogFacts(false),
+		},
+		{
+			name:         "provider_VerifiedSpeechInputReporter_false",
+			provVerified: &falseVal,
+			facts:        nil,
+		},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Run("speaks_limitation_once_no_pending_and_stale_yes_no_read", func(t *testing.T) {
+				rig := newInboxConfirmRigWithConfig(t, mode.provVerified, mode.facts,
+					inboxPlan("fc_1", nil),
+					func(UtteranceRequest) ProviderPlan { return ProviderPlan{} },
+				)
+
+				// Turn 1: unverified Inbox proposal -> skips prompt, speaks limitation once,
+				// leaves pendingInboxConfirm nil, 0 reads, 0 access checks, 0 DMs, executed_op=none.
+				msgs1, frames1 := rig.turn(t, "")
+				if rig.rec.reads != 0 || rig.rec.accessCalls != 0 || len(rig.disp.SentDMs()) != 0 {
+					t.Fatalf("turn 1 side effects: reads=%d access=%d dms=%d, want 0/0/0", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
+				}
+				if rig.sess.recall.pendingInboxConfirm != nil {
+					t.Fatalf("turn 1 left pendingInboxConfirm set: %+v", rig.sess.recall.pendingInboxConfirm)
+				}
+				if caps := assistantCaptions(msgs1); len(caps) != 1 || caps[0] != InboxUnverifiedRequestText {
+					t.Fatalf("turn 1 captions = %q, want [%q]", caps, InboxUnverifiedRequestText)
+				}
+				if len(frames1) == 0 {
+					t.Fatal("turn 1 expected spoken limitation")
+				}
+				srcs1 := answerSources(msgs1)
+				if len(srcs1) != 1 || srcs1[0].State != AnswerSourceAmbiguous || srcs1[0].Inbox != nil {
+					t.Fatalf("turn 1 answer.source = %+v", srcs1)
+				}
+				if err := srcs1[0].Validate(); err != nil {
+					t.Fatalf("turn 1 answer.source invalid: %v", err)
+				}
+				completes := rig.diag.byStage(TurnDiagStageComplete)
+				if len(completes) != 1 || completes[0].InputCategory != TurnInputAbsent || completes[0].ProposedOp != TurnOpRead || completes[0].ExecutedOp != TurnOpNone {
+					t.Fatalf("turn 1 diag = %+v", completes)
+				}
+
+				// Turn 2: stale trusted "Yes" after limitation must NOT read or send.
+				rig.turn(t, "Yes")
+				if rig.rec.reads != 0 || rig.rec.accessCalls != 0 || len(rig.disp.SentDMs()) != 0 {
+					t.Fatalf("turn 2 stale yes side effects: reads=%d access=%d dms=%d, want 0/0/0", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
+				}
+			})
+
+			t.Run("next_unrelated_turn_not_blocked", func(t *testing.T) {
+				rig := newInboxConfirmRigWithConfig(t, mode.provVerified, mode.facts,
+					inboxPlan("fc_1", nil),
+					func(UtteranceRequest) ProviderPlan {
+						return ProviderPlan{
+							DirectReply: "Which agent did you mean?",
+							Direct:      &DirectOutcome{Kind: DirectOutcomeClarification, Text: "Which agent did you mean?"},
+						}
+					},
+				)
+				msgs1, _ := rig.turn(t, "")
+				if caps := assistantCaptions(msgs1); len(caps) != 1 || caps[0] != InboxUnverifiedRequestText {
+					t.Fatalf("turn 1 captions = %q, want [%q]", caps, InboxUnverifiedRequestText)
+				}
+
+				msgs2, _ := rig.turn(t, "")
+				if rig.rec.reads != 0 || rig.rec.accessCalls != 0 || len(rig.disp.SentDMs()) != 0 {
+					t.Fatalf("turn 2 side effects: reads=%d access=%d dms=%d, want 0/0/0", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
+				}
+				if caps := assistantCaptions(msgs2); len(caps) != 1 || caps[0] != CanonicalClarificationText(nil) {
+					t.Fatalf("turn 2 unrelated turn captions = %q, want [%q]", caps, CanonicalClarificationText(nil))
+				}
+			})
+
+			t.Run("repeated_audio_only_inbox_proposal_zero_side_effects", func(t *testing.T) {
+				rig := newInboxConfirmRigWithConfig(t, mode.provVerified, mode.facts,
+					inboxPlan("fc_1", nil),
+					inboxPlan("fc_2", nil),
+					func(UtteranceRequest) ProviderPlan { return ProviderPlan{} },
+				)
+				msgs1, _ := rig.turn(t, "")
+				msgs2, frames2 := rig.turn(t, "")
+				if rig.rec.reads != 0 || rig.rec.accessCalls != 0 || len(rig.disp.SentDMs()) != 0 {
+					t.Fatalf("repeated audio-only inbox side effects: reads=%d access=%d dms=%d, want 0/0/0", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
+				}
+				if rig.sess.recall.pendingInboxConfirm != nil {
+					t.Fatalf("repeated turn left pendingInboxConfirm set: %+v", rig.sess.recall.pendingInboxConfirm)
+				}
+				if caps := assistantCaptions(msgs1); len(caps) != 1 || caps[0] != InboxUnverifiedRequestText {
+					t.Fatalf("turn 1 captions = %q", caps)
+				}
+				if caps := assistantCaptions(msgs2); len(caps) != 1 || caps[0] != InboxUnverifiedRequestText {
+					t.Fatalf("turn 2 captions = %q, want [%q]", caps, InboxUnverifiedRequestText)
+				}
+				if len(frames2) == 0 {
+					t.Fatal("turn 2 expected spoken limitation")
+				}
+				rig.turn(t, "Yes")
+				if rig.rec.reads != 0 || rig.rec.accessCalls != 0 || len(rig.disp.SentDMs()) != 0 {
+					t.Fatalf("turn 3 stale yes side effects: reads=%d access=%d dms=%d", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
+				}
+			})
+
+			t.Run("verified_explicit_inbox_and_send_shaped_preserved", func(t *testing.T) {
+				rig := newInboxConfirmRigWithConfig(t, mode.provVerified, mode.facts)
+				msgs, frames := rig.turn(t, "what's in my scion inbox")
+				if rig.rec.reads != 1 || rig.rec.accessCalls != 1 || len(rig.disp.SentDMs()) != 0 {
+					t.Fatalf("explicit inbox: reads=%d access=%d dms=%d, want 1/1/0", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
+				}
+				if len(frames) == 0 {
+					t.Fatal("expected spoken Inbox answer")
+				}
+				srcs := answerSources(msgs)
+				if len(srcs) != 1 || srcs[0].State != AnswerSourceVerified || srcs[0].AnswerKind != AnswerKindInbox {
+					t.Fatalf("explicit inbox answer.source = %+v", srcs)
+				}
+
+				rigSend := newInboxConfirmRigWithConfig(t, mode.provVerified, mode.facts, inboxPlan("fc_send", nil))
+				msgsSend, _ := rigSend.turn(t, "Send agent Build a message")
+				if rigSend.rec.reads != 0 || rigSend.rec.accessCalls != 0 || len(rigSend.disp.SentDMs()) != 0 {
+					t.Fatalf("send_shaped: reads=%d access=%d dms=%d, want 0/0/0", rigSend.rec.reads, rigSend.rec.accessCalls, len(rigSend.disp.SentDMs()))
+				}
+				if caps := assistantCaptions(msgsSend); len(caps) != 1 || caps[0] != catalog.CanonicalInboxSendShapedText {
+					t.Fatalf("send_shaped captions = %q, want [%q]", caps, catalog.CanonicalInboxSendShapedText)
+				}
+			})
+		})
+	}
+
+	t.Run("catalog_ProviderHasVerifiedSpeechInput_true_retains_confirmation_prompt", func(t *testing.T) {
+		rig := newInboxConfirmRigWithConfig(t, nil, inboxCatalogFacts(true), inboxPlan("fc_1", nil))
+		msgs1, frames1 := rig.turn(t, "")
+		if rig.rec.reads != 0 || rig.rec.accessCalls != 0 || len(rig.disp.SentDMs()) != 0 {
+			t.Fatalf("turn 1: reads=%d access=%d dms=%d, want 0/0/0", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
+		}
+		if rig.sess.recall.pendingInboxConfirm == nil {
+			t.Fatal("expected pendingInboxConfirm to be set when ProviderHasVerifiedSpeechInput is true")
+		}
+		if caps := assistantCaptions(msgs1); len(caps) != 1 || caps[0] != InboxConfirmPromptText {
+			t.Fatalf("turn 1 captions = %q, want [%q]", caps, InboxConfirmPromptText)
+		}
+		if len(frames1) == 0 {
+			t.Fatal("expected spoken confirmation prompt")
+		}
+		rig.turn(t, "Yes")
+		if rig.rec.reads != 1 || rig.rec.accessCalls != 1 || len(rig.disp.SentDMs()) != 0 {
+			t.Fatalf("turn 2 confirmed read: reads=%d access=%d dms=%d, want 1/1/0", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
+		}
+	})
+}
