@@ -765,6 +765,15 @@ func TestSCMSkillsDiscoverDirectory_MultiProviderAndExperimentOff(t *testing.T) 
 		Cooldown:   scmfetch.NewCooldown(nil),
 		MaxRetries: 0,
 	})
+	srv.templateGitHubClient = githubfetch.New(githubfetch.Options{
+		Endpoint: githubfetch.DefaultEndpoint(),
+		Doer: p2bDoerFunc(func(_ context.Context, req scmfetch.Request) (*scmfetch.Response, error) {
+			t.Fatalf("unexpected live GitHub HTTP request: %s", req.URL)
+			return nil, nil
+		}),
+		Cooldown:   githubfetch.NewCooldown(nil),
+		MaxRetries: 0,
+	})
 
 	// 1. Experiment on: discover -> add -> normalize for GitLab, ADO, Bitbucket
 	// with spaced and non-ASCII skill names, userinfo stripped, ?token= preserved.
@@ -853,10 +862,11 @@ func TestSCMSkillsDiscoverDirectory_MultiProviderAndExperimentOff(t *testing.T) 
 	assert.Contains(t, rec.Body.String(), "sourceUrl must be an https://github.com/... URL")
 
 	// 1c. Base parity: a GitHub /tree/ URL that githubfetch.ParseURL rejects
-	// (e.g. invalid repo segment) proceeds to fetch and returns discover_failed,
-	// not the missing-/tree/ invalid_request message.
+	// (e.g. invalid owner segment with leading hyphen) proceeds to fetch and
+	// returns discover_failed with zero wire traffic, not the missing-/tree/
+	// invalid_request message.
 	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
-		SourceURL: "https://github.com/org/-bad/tree/main/skills",
+		SourceURL: "https://github.com/-bad/repo/tree/main/skills",
 		ProjectID: project.ID,
 	})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
