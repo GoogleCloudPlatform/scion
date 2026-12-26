@@ -365,6 +365,8 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/chat/unread-count":          "authenticated", // Chat unread conversation count
 	"/api/v1/chat/user-prefs":            "authenticated", // Chat user preferences
 	"/api/v1/chat/presence":              "authenticated", // Chat presence
+	"/api/v1/presence":                   "authenticated", // POST: Scion-wide user presence lease upsert (session-only, non-federated, active user; 404 while hub.user_presence is off)
+	"/api/v1/presence/offline":           "authenticated", // POST: Scion-wide user presence client lease clear on unload (session-only, non-federated, active user; 404 while hub.user_presence is off)
 	"/api/v1/chat/search":                "authenticated", // Chat search
 	"/api/v1/decisions/":                 "authenticated", // Decision prompt decisions (read, answer)
 	"/api/v1/decision-prompts/":          "authenticated", // Decision prompt set answers and dismissal
