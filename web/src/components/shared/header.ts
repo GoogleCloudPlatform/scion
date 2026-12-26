@@ -551,6 +551,10 @@ export class ScionHeader extends LitElement {
         min-width: 44px;
         min-height: 44px;
       }
+
+      .theme-switch-row {
+        min-height: 44px;
+      }
     }
 
     .wide-right {
@@ -644,6 +648,88 @@ export class ScionHeader extends LitElement {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .theme-switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      width: 100%;
+      padding: 0.5rem 1rem;
+      border: none;
+      background: transparent;
+      font: inherit;
+      font-size: 0.875rem;
+      color: var(--scion-text, #1e293b);
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .theme-switch-row:hover {
+      background: var(--scion-bg-subtle, #f1f5f9);
+    }
+
+    .theme-switch-row:focus-visible {
+      outline: 2px solid var(--scion-primary, #3b82f6);
+      outline-offset: -2px;
+      background: var(--scion-bg-subtle, #f1f5f9);
+    }
+
+    .theme-switch-label,
+    .theme-switch {
+      pointer-events: none;
+    }
+
+    .theme-switch {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .theme-switch sl-icon {
+      font-size: 0.9rem;
+      color: var(--scion-text-muted, #64748b);
+      transition: color 0.2s ease;
+    }
+
+    .theme-switch sl-icon.active-icon {
+      color: var(--scion-primary, #3b82f6);
+    }
+
+    .toggle-track {
+      position: relative;
+      display: inline-block;
+      width: 36px;
+      height: 20px;
+      background: var(--scion-border, #e2e8f0);
+      border-radius: var(--scion-radius-full, 9999px);
+      transition: background 0.2s ease;
+    }
+
+    .theme-switch-row:hover .toggle-track {
+      background: var(--scion-text-muted, #94a3b8);
+    }
+
+    .toggle-track.dark,
+    .theme-switch-row:hover .toggle-track.dark {
+      background: var(--scion-primary, #3b82f6);
+    }
+
+    .toggle-knob {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      background: var(--scion-primary-text, #ffffff);
+      border-radius: 50%;
+      transition: transform 0.2s ease;
+      pointer-events: none;
+    }
+
+    .toggle-track.dark .toggle-knob {
+      transform: translateX(16px);
     }
 
     /* Small red dot indicating unread messages or notifications */
@@ -889,14 +975,14 @@ export class ScionHeader extends LitElement {
           </div>
           <div class="compact-mode-dropdown">${this.renderModeDropdown()}</div>
         </div>
-        <sl-icon-button
-          name=${this.isDark ? 'sun' : 'moon'}
-          label=${this.isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-          @click=${this.toggleTheme}
-        ></sl-icon-button>
         ${this.user
           ? this.renderUserDropdown()
           : html`
+              <sl-icon-button
+                name=${this.isDark ? 'sun' : 'moon'}
+                label=${this.isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+                @click=${this.toggleTheme}
+              ></sl-icon-button>
               <a href="/auth/login" class="sign-in-link">
                 <sl-icon name="box-arrow-in-right"></sl-icon>
                 Sign in
@@ -1353,6 +1439,41 @@ export class ScionHeader extends LitElement {
             <sl-icon slot="prefix" name="question-circle"></sl-icon>
             Help
           </sl-menu-item>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            class="theme-switch-row"
+            aria-checked=${String(this.isDark)}
+            aria-label="Theme, toggle dark mode"
+            @click=${(e: Event): void => {
+              e.stopPropagation();
+              this.toggleTheme();
+            }}
+            @keydown=${(e: KeyboardEvent): void => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                // Handle Enter/Space natively on the button without sl-menu
+                // double-triggering click or emitting sl-select.
+                e.stopPropagation();
+              }
+            }}
+          >
+            <span class="theme-switch-label" aria-hidden="true">Theme</span>
+            <span class="theme-switch" aria-hidden="true">
+              <sl-icon
+                name="sun"
+                class=${this.isDark ? '' : 'active-icon'}
+                aria-hidden="true"
+              ></sl-icon>
+              <span class="toggle-track ${this.isDark ? 'dark' : ''}">
+                <span class="toggle-knob"></span>
+              </span>
+              <sl-icon
+                name="moon"
+                class=${this.isDark ? 'active-icon' : ''}
+                aria-hidden="true"
+              ></sl-icon>
+            </span>
+          </button>
           <sl-divider></sl-divider>
 
           <sl-menu-item value="logout">

@@ -24,6 +24,7 @@
  * screen).
  */
 
+import { AxeBuilder } from '@axe-core/playwright';
 import { test, expect, type Page } from '@playwright/test';
 import { openChatRail } from './fixture.js';
 import { PROJECT_A } from './mock-api.js';
@@ -221,6 +222,86 @@ test('desktop account menu opens on a visible Profile action with the keyboard',
   await expect(profile).toBeVisible();
   await expect(profile).toBeFocused();
   await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+});
+
+test('account menu slide toggle is accessible and switches theme via keyboard and click without closing the menu', async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== 'desktop-1440' && testInfo.project.name !== 'chromium-390',
+    'Desktop and mobile header account menu'
+  );
+  await openChatRail(page, listMocks);
+  const header = page.locator('scion-header');
+
+  // Signed-in toolbar has no standalone theme icon button at desktop or mobile widths.
+  await expect(header.locator('.header-right > sl-icon-button')).toHaveCount(0);
+
+  const trigger = header.getByRole('button', { name: 'Account menu' });
+  await trigger.focus();
+  await trigger.press('ArrowDown');
+  await expect(header.locator('sl-menu-item[value="profile"]')).toBeVisible();
+
+  // Open account menu must pass axe with no critical/serious ARIA violations
+  // (in particular aria-required-children on sl-menu).
+  const axeResults = await new AxeBuilder({ page })
+    .include({ fromShadowDom: ['scion-chat-shell', 'scion-header', '.user-dropdown'] })
+    .analyze();
+  expect(axeResults.passes.length).toBeGreaterThan(0);
+  const seriousOrCritical = axeResults.violations.filter(
+    (v) => v.impact === 'critical' || v.impact === 'serious'
+  );
+  expect(seriousOrCritical, JSON.stringify(seriousOrCritical, null, 2)).toEqual([]);
+
+  const themeToggle = header.getByRole('menuitemcheckbox', { name: 'Theme, toggle dark mode' });
+  await expect(themeToggle).toBeVisible();
+
+  // Navigate to the theme toggle purely via ArrowDown from the Account menu trigger
+  // (wide: Profile -> Help -> Theme; mobile: Notifications -> Profile -> Help -> Theme).
+  const stepsToTheme = testInfo.project.name === 'desktop-1440' ? 2 : 3;
+  for (let i = 0; i < stepsToTheme; i++) {
+    await page.keyboard.press('ArrowDown');
+  }
+  await expect(themeToggle).toBeFocused();
+
+  // ArrowDown continues to Sign Out and ArrowUp returns to the theme toggle.
+  await page.keyboard.press('ArrowDown');
+  await expect(header.locator('sl-menu-item[value="logout"]')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(themeToggle).toBeFocused();
+
+  const initialChecked = (await themeToggle.getAttribute('aria-checked')) === 'true';
+  const toggledTheme = initialChecked ? 'light' : 'dark';
+  const restoredTheme = initialChecked ? 'dark' : 'light';
+  const urlBefore = page.url();
+
+  // Space toggles theme while focused without closing or navigating.
+  await page.keyboard.press('Space');
+  await expect(themeToggle).toHaveAttribute('aria-checked', String(!initialChecked));
+  await expect(page.locator('html')).toHaveAttribute('data-theme', toggledTheme);
+  await expect(themeToggle).toBeVisible();
+  expect(page.url()).toBe(urlBefore);
+  expect(await page.evaluate(() => localStorage.getItem('scion-theme'))).toBe(toggledTheme);
+
+  // Enter toggles back without closing or navigating.
+  await page.keyboard.press('Enter');
+  await expect(themeToggle).toHaveAttribute('aria-checked', String(initialChecked));
+  await expect(page.locator('html')).toHaveAttribute('data-theme', restoredTheme);
+  await expect(themeToggle).toBeVisible();
+  expect(page.url()).toBe(urlBefore);
+
+  // Click also toggles without closing or navigating.
+  await themeToggle.click();
+  await expect(themeToggle).toHaveAttribute('aria-checked', String(!initialChecked));
+  await expect(page.locator('html')).toHaveAttribute('data-theme', toggledTheme);
+  await expect(themeToggle).toBeVisible();
+  expect(page.url()).toBe(urlBefore);
+  expect(await page.evaluate(() => localStorage.getItem('scion-theme'))).toBe(toggledTheme);
+
+  // Escape closes the dropdown and returns focus to the trigger.
+  await page.keyboard.press('Escape');
+  await expect(themeToggle).toBeHidden();
   await expect(trigger).toBeFocused();
 });
 

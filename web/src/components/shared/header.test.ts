@@ -2324,15 +2324,160 @@ describe('shared frame', () => {
   });
 });
 
-it('switches theme from the header outside the account menu', async () => {
-  const el = await mountHeader();
-  const button = el.shadowRoot!.querySelector<HTMLElement>('.header-right > sl-icon-button')!;
-  const before = button.getAttribute('name');
-  expect(el.shadowRoot!.querySelector('[value="theme"]')).toBeNull();
-  button.click();
-  await el.updateComplete;
-  expect(button.getAttribute('name')).toBe(before === 'moon' ? 'sun' : 'moon');
-  button.click();
+describe('header theme control', () => {
+  beforeEach(() => {
+    localStorage.removeItem('scion-theme');
+    document.documentElement.removeAttribute('data-theme');
+    document.documentElement.classList.remove('sl-theme-dark');
+  });
+
+  afterEach(() => {
+    localStorage.removeItem('scion-theme');
+    document.documentElement.removeAttribute('data-theme');
+    document.documentElement.classList.remove('sl-theme-dark');
+  });
+
+  it('omits the standalone toolbar theme button when signed in and renders the slide toggle in the account menu', async () => {
+    const el = await mountHeader();
+    const root = el.shadowRoot!;
+
+    expect(root.querySelector('.header-right > sl-icon-button')).toBeNull();
+    expect(root.querySelector('[value="theme"]')).toBeNull();
+
+    const dropdown = root.querySelector('.user-dropdown');
+    const menu = dropdown?.querySelector('sl-menu');
+    const toggle = menu?.querySelector<HTMLButtonElement>(':scope > button.theme-switch-row');
+    expect(toggle).not.toBeNull();
+    expect(toggle!.type).toBe('button');
+    expect(toggle!.getAttribute('role')).toBe('menuitemcheckbox');
+    expect(toggle!.getAttribute('aria-label')).toBe('Theme, toggle dark mode');
+    expect(toggle!.getAttribute('aria-checked')).toBe('false');
+    const track = toggle!.querySelector('.toggle-track');
+    expect(track?.classList.contains('dark')).toBe(false);
+
+    const sun = toggle!.querySelector('.theme-switch sl-icon[name="sun"]');
+    const moon = toggle!.querySelector('.theme-switch sl-icon[name="moon"]');
+    expect(sun?.classList.contains('active-icon')).toBe(true);
+    expect(sun?.getAttribute('aria-hidden')).toBe('true');
+    expect(moon?.classList.contains('active-icon')).toBe(false);
+    expect(moon?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('toggles theme, persists to localStorage, and does not close the dropdown or navigate', async () => {
+    const el = await mountHeader();
+    const root = el.shadowRoot!;
+    const dropdown = root.querySelector('.user-dropdown') as HTMLElement & { hide?: () => void };
+    const menu = dropdown.querySelector('sl-menu')!;
+    const toggle = menu.querySelector<HTMLButtonElement>('button.theme-switch-row')!;
+
+    const hideSpy = vi.fn();
+    dropdown.hide = hideSpy;
+    const selectSpy = vi.fn();
+    menu.addEventListener('sl-select', selectSpy);
+    const navSpy = vi.fn();
+    el.addEventListener('nav-click', navSpy);
+    const themeEvents: string[] = [];
+    el.addEventListener('theme-change', (e: Event) => {
+      themeEvents.push((e as CustomEvent<{ theme: string }>).detail.theme);
+    });
+
+    toggle.click();
+    await el.updateComplete;
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.querySelector('.toggle-track')?.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(document.documentElement.classList.contains('sl-theme-dark')).toBe(true);
+    expect(localStorage.getItem('scion-theme')).toBe('dark');
+    expect(themeEvents).toEqual(['dark']);
+    expect(
+      dropdown
+        .querySelector('.theme-switch sl-icon[name="moon"]')
+        ?.classList.contains('active-icon')
+    ).toBe(true);
+    expect(
+      dropdown.querySelector('.theme-switch sl-icon[name="sun"]')?.classList.contains('active-icon')
+    ).toBe(false);
+    expect(hideSpy).not.toHaveBeenCalled();
+    expect(selectSpy).not.toHaveBeenCalled();
+    expect(navSpy).not.toHaveBeenCalled();
+
+    // Toggling back restores light mode.
+    toggle.click();
+    await el.updateComplete;
+
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.querySelector('.toggle-track')?.classList.contains('dark')).toBe(false);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(document.documentElement.classList.contains('sl-theme-dark')).toBe(false);
+    expect(localStorage.getItem('scion-theme')).toBe('light');
+    expect(themeEvents).toEqual(['dark', 'light']);
+  });
+
+  it('prevents Enter and Space on the slide toggle from bubbling to sl-menu', async () => {
+    const el = await mountHeader();
+    const root = el.shadowRoot!;
+    const menu = root.querySelector('.user-dropdown sl-menu')!;
+    const toggle = root.querySelector<HTMLButtonElement>('.user-dropdown button.theme-switch-row')!;
+
+    const menuKeydownSpy = vi.fn();
+    menu.addEventListener('keydown', menuKeydownSpy);
+
+    toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    toggle.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    expect(menuKeydownSpy).not.toHaveBeenCalled();
+
+    // Escape still bubbles so sl-dropdown can close the menu.
+    toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(menuKeydownSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves saved dark theme state on mount', async () => {
+    localStorage.setItem('scion-theme', 'dark');
+    const el = await mountHeader();
+    const toggle = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '.user-dropdown button.theme-switch-row'
+    )!;
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.querySelector('.toggle-track')?.classList.contains('dark')).toBe(true);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+  });
+
+  it('keeps Profile as the first menu item on wide screens', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query === '(min-width: 1101px)',
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }))
+    );
+    const el = await mountHeader();
+    const firstItem = el.shadowRoot!.querySelector('.user-dropdown sl-menu sl-menu-item');
+    expect(firstItem?.getAttribute('value')).toBe('profile');
+  });
+
+  it('keeps a standalone theme control in the toolbar when signed out', async () => {
+    const el = await mountHeader({ user: null });
+    const root = el.shadowRoot!;
+
+    expect(root.querySelector('.user-dropdown')).toBeNull();
+    expect(root.querySelector('.sign-in-link')).not.toBeNull();
+
+    const button = root.querySelector<HTMLElement>('.header-right > sl-icon-button');
+    expect(button).not.toBeNull();
+    expect(button!.getAttribute('name')).toBe('moon');
+    expect(button!.getAttribute('label')).toBe('Switch to dark mode');
+
+    button!.click();
+    await el.updateComplete;
+
+    expect(button!.getAttribute('name')).toBe('sun');
+    expect(button!.getAttribute('label')).toBe('Switch to light mode');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(localStorage.getItem('scion-theme')).toBe('dark');
+  });
 });
 
 describe('account avatar rendering', () => {

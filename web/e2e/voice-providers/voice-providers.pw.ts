@@ -952,10 +952,13 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
     // Dark-theme narrow Voice (480px, evicted with config-changed notice):
     // always assert WCAG AA contrast (>= 4.5:1) in dark theme as well.
     await voicePage.setViewportSize({ width: 480, height: 800 });
-    await voicePage.locator('scion-header sl-icon-button[label="Switch to dark mode"]').click();
-    await expect(
-      voicePage.locator('scion-header sl-icon-button[label="Switch to light mode"]')
-    ).toBeVisible();
+    await voicePage.locator('scion-header button.user-trigger[aria-label="Account menu"]').click();
+    const voiceThemeToggle = voicePage.locator(
+      'scion-header button.theme-switch-row[role="menuitemcheckbox"][aria-label="Theme, toggle dark mode"]'
+    );
+    await voiceThemeToggle.click();
+    await expect(voiceThemeToggle).toHaveAttribute('aria-checked', 'true');
+    await voicePage.keyboard.press('Escape');
     hub.evictAll();
     await expect(voicePage.locator('.error-banner')).toContainText(
       'Voice settings changed. Select the microphone to reconnect.'
@@ -980,10 +983,15 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
 
       // Dark-theme desktop Admin Voice (OpenAI)
       await adminPage.setViewportSize({ width: 1280, height: 800 });
-      await adminPage.locator('scion-header sl-icon-button[label="Switch to dark mode"]').click();
-      await expect(
-        adminPage.locator('scion-header sl-icon-button[label="Switch to light mode"]')
-      ).toBeVisible();
+      await adminPage
+        .locator('scion-header button.user-trigger[aria-label="Account menu"]')
+        .click();
+      const adminThemeToggle = adminPage.locator(
+        'scion-header button.theme-switch-row[role="menuitemcheckbox"][aria-label="Theme, toggle dark mode"]'
+      );
+      await adminThemeToggle.click();
+      await expect(adminThemeToggle).toHaveAttribute('aria-checked', 'true');
+      await adminPage.keyboard.press('Escape');
       await adminPage.locator('[data-active-voice-summary]').scrollIntoViewIfNeeded();
       await captureVisual(adminPage, '08-admin-voice-openai-dark-desktop.png');
     }
