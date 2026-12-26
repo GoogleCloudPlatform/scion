@@ -20,6 +20,7 @@ import (
 
 	gcplog "cloud.google.com/go/logging"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/cloudrunenv"
+	"go.opentelemetry.io/otel/log"
 )
 
 // ArtifactLogID is the Cloud Logging log ID of the dedicated artifact
@@ -48,6 +49,9 @@ type ArtifactLoggerConfig struct {
 	HubID       string         // Stable unique hub instance ID for log labels
 	UseGCP      bool           // Format output as GCP-compatible JSON
 	Level       slog.Leveler   // Floor, consulted per record (nil = info)
+	// OTelProvider, when set, also sends the entries through the OTel log
+	// bridge (for example to Grafana Loki), marked with AttrLogName.
+	OTelProvider log.LoggerProvider
 }
 
 // NewArtifactLogger creates the dedicated logger for artifact decisions.
@@ -77,6 +81,10 @@ func NewArtifactLogger(cfg ArtifactLoggerConfig) (*slog.Logger, func(), error) {
 				CloudWriter().RecordFailure(CloudReasonFlushError)
 			}
 		})
+	}
+
+	if h := newLogBridgeHandler(cfg.Component, ArtifactLogID, cfg.HubName, cfg.OTelProvider, levelOrInfo(cfg.Level)); h != nil {
+		handlers = append(handlers, h)
 	}
 
 	// Stdout handler for local visibility, skipped on Cloud Run when the

@@ -158,6 +158,50 @@ When a harness provisioner configures native telemetry, the variables that contr
 
 These harness-specific env vars are injected at agent start time via the harness config's `env` map and are separate from the Scion telemetry settings. Scion injects `SCION_HARNESS` into every agent container, and `SCION_MODEL` when the agent's configuration names a model, to enable harness-aware telemetry attribution (see [Native Metrics Pipeline](/scion/hosted/single-node/metrics/#native-metrics-pipeline) for how a missing model is labelled).
 
+## Exporting Logs over OTLP
+
+The hub, the broker and the agents can send their logs to any OTLP log receiver, such as an OpenTelemetry Collector or [Grafana Loki](https://grafana.com/oss/loki/), separately from traces and metrics. The hub and broker send the server log, the message log and the artifact log, and agents send theirs through their telemetry pipeline. This is export only: the Web UI log viewers read from Cloud Logging.
+
+### Sending Hub and Broker Logs
+
+Point the log bridge at the receiver with the log-only variables, on every hub and broker process:
+
+```bash
+export SCION_OTEL_LOG_ENDPOINT="http://loki:3100/otlp"   # Loki 3.x; /v1/logs is appended
+export SCION_OTEL_LOG_PROTOCOL=http                      # Loki accepts OTLP only over HTTP
+# Multi-tenant Loki, or Grafana Cloud credentials:
+export SCION_OTEL_LOG_HEADERS='{"X-Scope-OrgID":"tenant-a"}'
+```
+
+With `SCION_OTEL_LOG_ENDPOINT` set, the bridge reads only the `SCION_OTEL_LOG_*` variables (`ENDPOINT`, `PROTOCOL`, `HEADERS`, `INSECURE`). The shared `SCION_OTEL_*` headers and TLS settings stay with `SCION_OTEL_ENDPOINT`, which Hub metrics also use over gRPC, so a collector credential is never sent to the log destination. An `https://` endpoint uses the system trust store (or the standard `OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE`).
+
+The server log, the message log and the artifact log all go through this bridge. Each record is exported with:
+
+- the component as `service.name` (`scion-hub`, `scion-broker` or `scion-server`) and `scion` as `service.namespace`. Loki indexes them as the `service_name` and `service_namespace` labels;
+- `log_name`: the Cloud Logging log the record belongs to (`scion-server`, `scion-messages` or `scion-artifacts`);
+- its attributes, such as `agent_id`, `project_id`, `broker_id`, `subsystem`, `hub` (the hub name, as in the Cloud Logging `hub` label), and the message log's `sender`, `recipient` and `msg_type`, as structured metadata.
+
+Loki needs structured metadata enabled for these (`limits_config.allow_structured_metadata`, the default since Loki 3.0). To fan out to several backends, point the endpoint at an OpenTelemetry Collector or Grafana Alloy and add the exporters there.
+
+### Sending Agent Logs
+
+Agents forward their harness's logs through the `sciontool` telemetry pipeline. Give them a log-only destination with `telemetry.cloud.logs`, in the settings at any level (hub, project, template or agent):
+
+```yaml
+telemetry:
+  cloud:
+    logs:
+      endpoint: "http://loki:3100/otlp"   # host:port for gRPC, a URL for http
+      protocol: http                      # Loki accepts only http
+      headers:
+        X-Scope-OrgID: "tenant-a"
+      # insecure: true                    # plaintext to a host:port endpoint
+```
+
+The agent receives it as `SCION_OTEL_LOG_ENDPOINT`, `SCION_OTEL_LOG_PROTOCOL`, `SCION_OTEL_LOG_HEADERS` and `SCION_OTEL_LOG_INSECURE`, the same variables the server reads. The agent's logs go to this destination instead of the cloud destination (`telemetry.cloud.endpoint`, or GCP-native export), which keeps the traces and metrics. Without a cloud destination, traces and metrics are not exported. None of the cloud destination's headers or TLS settings apply to the log destination. On substrate runtimes, the endpoint's host is added to the agent's egress allowlist, as the cloud destination's is.
+
+Every forwarded resource carries `scion` as `service.namespace`, `scion-agents` as `log_name`, the hub name as `hub`, and the agent identity the pipeline stamps (`scion.agent.id`, `scion.project.id`, `scion.broker.id`, ..., which Loki stores as `scion_agent_id`, `scion_project_id`, `scion_broker_id`). The pipeline drops any attribute a harness sends under one of those names, so an agent's record cannot pass for a message or for another agent's or hub's record. This guards the pipeline, not the receiver: a process in the agent container that sends to it directly, with the same headers, can write any record, as a Cloud Logging writer credential could. The headers are visible inside the agent container, as the cloud destination's are. Elsewhere they are treated as secrets, as `telemetry.cloud.headers` is: `GET /api/v1/admin/server-config` shows each value as `********` (a save that sends the placeholder back keeps the stored value only when nothing else in `telemetry.cloud` changes), and agent responses leave them out for callers without `agent.attach`.
+
 ## Agent Logs
 
 Agent logs are written to `/home/scion/agent.log` inside the container. The sciontool logging system writes to both stderr and this file.

@@ -49,6 +49,14 @@ func ConvertV1TelemetryToAPI(v1 *V1TelemetryConfig) *api.TelemetryConfig {
 			// agent reads SCION_CLOUD_LOGGING yet.
 			CloudLogging: v1.Cloud.CloudLogging,
 		}
+		if v1.Cloud.Logs != nil {
+			result.Cloud.Logs = &api.TelemetryLogs{
+				Endpoint: v1.Cloud.Logs.Endpoint,
+				Protocol: v1.Cloud.Logs.Protocol,
+				Headers:  v1.Cloud.Logs.Headers,
+				Insecure: v1.Cloud.Logs.Insecure,
+			}
+		}
 		if v1.Cloud.TLS != nil {
 			result.Cloud.TLS = &api.TelemetryTLS{
 				Enabled:            v1.Cloud.TLS.Enabled,
@@ -182,6 +190,22 @@ func TelemetryConfigToEnv(cfg *api.TelemetryConfig) map[string]string {
 		}
 		if cfg.Cloud.GCPProjectID != nil && *cfg.Cloud.GCPProjectID != "" {
 			env["SCION_GCP_PROJECT_ID"] = *cfg.Cloud.GCPProjectID
+		}
+		if logs := cfg.Cloud.Logs; logs != nil {
+			if logs.Endpoint != "" {
+				env["SCION_OTEL_LOG_ENDPOINT"] = logs.Endpoint
+			}
+			if logs.Protocol != "" {
+				env["SCION_OTEL_LOG_PROTOCOL"] = logs.Protocol
+			}
+			if logs.Headers != nil {
+				if data, err := json.Marshal(logs.Headers); err == nil {
+					env["SCION_OTEL_LOG_HEADERS"] = string(data)
+				}
+			}
+			if logs.Insecure != nil {
+				env["SCION_OTEL_LOG_INSECURE"] = strconv.FormatBool(*logs.Insecure)
+			}
 		}
 		// telemetry.cloud.cloud_logging is carried in the config but not
 		// emitted: SCION_CLOUD_LOGGING is read only by the hub's own logger,

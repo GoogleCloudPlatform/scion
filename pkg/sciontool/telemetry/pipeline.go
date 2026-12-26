@@ -429,7 +429,7 @@ func (p *Pipeline) startAgySQLiteTailerLocked(ctx context.Context) error {
 	if agentHome == "" {
 		agentHome, _ = os.UserHomeDir()
 	}
-	hasCloudExporter := p.exporter != nil
+	hasCloudExporter := p.exporter.routesMetrics()
 	tailer := NewAntigravitySQLiteTailer(AntigravitySQLiteConfig{
 		AgentHome:      agentHome,
 		WakeOwner:      p.analytics.owner,
@@ -674,7 +674,7 @@ func (p *Pipeline) Start(ctx context.Context) error {
 	p.logDeliverySnapshot(true)
 
 	// Start metric flush goroutine for batching exports to Cloud Monitoring.
-	if p.exporter != nil {
+	if p.exporter.routesMetrics() {
 		p.metricFlushCtx, p.metricFlushCnl = context.WithCancel(ctx)
 		p.metricExportCtx, p.metricExportCnl = context.WithCancel(ctx)
 		p.metricFlushWg.Add(1)
@@ -685,7 +685,7 @@ func (p *Pipeline) Start(ctx context.Context) error {
 	}
 
 	// Register pipeline health gauge and export error counter.
-	if p.config.IsCloudConfigured() && p.exporter != nil {
+	if p.config.IsCloudConfigured() && p.exporter.routesMetrics() {
 		p.initSelfMetrics(ctx)
 	}
 
@@ -1194,7 +1194,7 @@ func (p *Pipeline) handleSpans(ctx context.Context, resourceSpans []*tracepb.Res
 	// When the pipeline's async export workers are active, enqueue onto the
 	// bounded span queue and transfer admission-budget ownership so loopback
 	// intake returns promptly without tying remote RPCs to the caller context.
-	if p.exporter != nil {
+	if p.exporter.routesSpans() {
 		handled, queued, err := p.tryEnqueueSpanExport(spanExportItem{
 			spans: filtered,
 			bytes: bytes,
@@ -1214,6 +1214,10 @@ func (p *Pipeline) handleSpans(ctx context.Context, resourceSpans []*tracepb.Res
 	p.spanDiagnostics.accepted.Add(int64(spanCount))
 	p.spanDiagnostics.dropped.Add(int64(spanCount))
 	p.spansDropWarned.Do(func() {
+		if p.exporter != nil {
+			log.Info("Received %d spans; the telemetry destination takes logs only (%s), so spans are dropped", spanCount, EnvLogEndpoint)
+			return
+		}
 		log.Error("Received %d spans but cloud exporter is not configured — spans will be dropped. Set SCION_GCP_PROJECT_ID or configure telemetry.cloud", spanCount)
 	})
 
@@ -1360,7 +1364,7 @@ func (p *Pipeline) handleMetrics(ctx context.Context, resourceMetrics []*metricp
 		return status.Error(codes.Unavailable, "cloud exporter unavailable")
 	}
 
-	if p.exporter != nil {
+	if p.exporter.routesMetrics() {
 		processedBytes, processedRecords := encodedSize(processed), countMetricPoints(processed)
 		if err := p.budget.resize(bytes, records, processedBytes, processedRecords); err != nil {
 			p.metricDiagnostics.rejected.Add(int64(records))
@@ -1430,6 +1434,10 @@ func (p *Pipeline) handleMetrics(ctx context.Context, resourceMetrics []*metricp
 			}
 		}
 		p.metricsDropWarned.Do(func() {
+			if p.exporter != nil {
+				log.Info("Received %d metrics; the telemetry destination takes logs only (%s), so metrics are dropped", metricCount, EnvLogEndpoint)
+				return
+			}
 			log.Error("Received %d metrics but cloud exporter is not configured — metrics will be dropped. Set SCION_GCP_PROJECT_ID or configure telemetry.cloud", metricCount)
 		})
 	}
@@ -1520,7 +1528,7 @@ func (p *Pipeline) flushMetricsOnStop(ctx context.Context) {
 		if !hasWork {
 			return
 		}
-		if p.exporter == nil {
+		if !p.exporter.routesMetrics() {
 			return
 		}
 		if p.isAuthStandingDown("metrics") {
@@ -1645,7 +1653,7 @@ func (p *Pipeline) flushMetricBuffer(ctx context.Context, force bool) bool {
 		p.metricStateMu.Unlock()
 		return false
 	}
-	if p.exporter == nil {
+	if !p.exporter.routesMetrics() {
 		return false
 	}
 
