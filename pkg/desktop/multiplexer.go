@@ -1231,7 +1231,7 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 	}
 }
 
-func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Framebuffer)) error {
+func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Framebuffer)) (retErr error) {
 	r.mu.Lock()
 	sessionGen := r.sessionGen
 	r.mu.Unlock()
@@ -1261,6 +1261,36 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 		if onFrame != nil {
 			onFrame(&Framebuffer{OutputPowerOff: true, SessionGeneration: sessionGen})
 		}
+	}()
+
+	// Single owner of stall declaration: whichever way the connection ends
+	// (probe deadline, a message body that stops mid-way, or input fenced by
+	// an overdue probe while an update was still arriving), the stall is
+	// published here before the deferred close, and Start then runs the
+	// consumer fence and reconnect.
+	defer func() {
+		if retErr == nil || errors.Is(retErr, errCaptureStalled) || ctx.Err() != nil {
+			return
+		}
+		var netErr net.Error
+		timedOut := errors.As(retErr, &netErr) && netErr.Timeout()
+		r.writeMu.Lock()
+		r.mu.Lock()
+		wasFenced := r.fenced
+		closed := r.closed
+		onStalled := r.onStalled
+		if (timedOut || wasFenced) && !closed {
+			r.fenced = true
+		}
+		r.mu.Unlock()
+		r.writeMu.Unlock()
+		if closed || !(timedOut || wasFenced) {
+			return
+		}
+		if onStalled != nil {
+			onStalled()
+		}
+		retErr = errCaptureStalled
 	}()
 
 	go func() {
@@ -1353,7 +1383,6 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 		interval := r.livenessInterval
 		timeout := r.livenessTimeout
 		onLiveness := r.onLiveness
-		onStalled := r.onStalled
 		probeDeadline := r.probeDeadline
 		r.mu.Unlock()
 
@@ -1370,18 +1399,9 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 			var netErr net.Error
 			if errors.As(err, &netErr) && netErr.Timeout() {
 				if probePending {
-					// No complete update answered the probe in time. Fence
-					// input first (serialized against dispatch), then publish
-					// the stall; the connection is not trusted any further.
-					r.writeMu.Lock()
-					r.mu.Lock()
-					r.fenced = true
-					r.mu.Unlock()
-					r.writeMu.Unlock()
-					if onStalled != nil {
-						onStalled()
-					}
-					return errCaptureStalled
+					// No complete update answered the probe in time; the
+					// deferred handler fences input and declares the stall.
+					return err
 				}
 				// Idle desktop: send a 1x1 non-incremental update request as a
 				// standards-compliant RFC 6143 liveness probe.
@@ -1473,6 +1493,14 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 		}
 		// A complete FramebufferUpdate is the only message that answers the
 		// probe; bells, cut text and partial messages do not.
+		r.mu.Lock()
+		fencedNow := r.fenced
+		r.mu.Unlock()
+		if fencedNow {
+			// The answer completed after input was already fenced as overdue:
+			// it cannot restore readiness on this connection.
+			return errCaptureStalled
+		}
 		probePending = false
 		lastUpdate = time.Now()
 		r.mu.Lock()
@@ -1544,13 +1572,20 @@ func (r *RFBCaptureSource) InjectInput(ev InputEvent) error {
 	// let an event through after the probe deadline.
 	r.writeMu.Lock()
 	r.mu.Lock()
-	overdue := r.fenced || (!r.probeDeadline.IsZero() && !time.Now().Before(r.probeDeadline))
+	wasFenced := r.fenced
+	overdue := wasFenced || (!r.probeDeadline.IsZero() && !time.Now().Before(r.probeDeadline))
 	if overdue {
 		r.fenced = true
 	}
 	r.mu.Unlock()
 	if overdue {
 		r.writeMu.Unlock()
+		if !wasFenced {
+			// First fence of this connection: drop it so the read loop, which
+			// owns stall declaration, runs the fence-and-recover path even if
+			// an update body is still in flight.
+			_ = conn.Close()
+		}
 		return ErrCaptureOverdue
 	}
 	err := r.writeLocked(conn, wire, timeout)

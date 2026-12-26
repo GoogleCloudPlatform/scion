@@ -17,6 +17,7 @@ package desktop
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -57,6 +58,10 @@ type liveRFBConn struct {
 type liveRFBServer struct {
 	t  *testing.T
 	ln net.Listener
+
+	// probeHook, when set, replaces the default answer to a liveness probe on
+	// the first connection (it runs on that connection's serving goroutine).
+	probeHook atomic.Pointer[func(c *liveRFBConn)]
 
 	mu     sync.Mutex
 	conns  []*liveRFBConn
@@ -172,6 +177,17 @@ func (c *liveRFBConn) discardUnread() int {
 	}
 }
 
+func (c *liveRFBConn) writeRaw(b []byte) { _, _ = c.conn.Write(b) }
+
+// waitKilled blocks the serving goroutine (a consumer stuck mid-update) until
+// the consumer is killed or the deadline passes.
+func (c *liveRFBConn) waitKilled(max time.Duration) {
+	end := time.Now().Add(max)
+	for !c.killed.Load() && time.Now().Before(end) {
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func (c *liveRFBConn) release() {
 	s := c.srv
 	s.mu.Lock()
@@ -261,6 +277,10 @@ func (c *liveRFBConn) serve() {
 			}
 			if binary.BigEndian.Uint16(req[5:7]) == 1 {
 				c.probes.Add(1)
+				if hook := c.srv.probeHook.Load(); hook != nil && c.idx == 0 {
+					(*hook)(c)
+					continue
+				}
 				_, _ = c.conn.Write(EncodeRFBFramebufferUpdateRaw(probe))
 			} else {
 				_, _ = c.conn.Write(EncodeRFBFramebufferUpdateRaw(full))
@@ -310,9 +330,26 @@ const liveAlloc = "desk-live"
 
 func newLiveHarness(t *testing.T, fence func(ctx context.Context) error) *liveHarness {
 	t.Helper()
+	return newLiveHarnessWith(t, func(*liveRFBServer) func(context.Context) error { return fence })
+}
+
+// killingFence returns a fence that kills the newest consumer (dropping its
+// unread buffer) and counts invocations.
+func killingFence(calls *atomic.Int64) func(*liveRFBServer) func(context.Context) error {
+	return func(srv *liveRFBServer) func(context.Context) error {
+		return func(context.Context) error {
+			calls.Add(1)
+			srv.conn(srv.connCount() - 1).kill()
+			return nil
+		}
+	}
+}
+
+func newLiveHarnessWith(t *testing.T, mkFence func(*liveRFBServer) func(context.Context) error) *liveHarness {
+	t.Helper()
 	srv := newLiveRFBServer(t)
 	src := NewRFBCaptureSource(srv.addr(), 1) // production liveness budget
-	if fence != nil {
+	if fence := mkFence(srv); fence != nil {
 		src.SetConsumerFence(fence)
 	}
 	mux := NewSessionMultiplexer(liveAlloc, "Live", 1, 1, src)
@@ -418,9 +455,9 @@ func TestLiveness_OverdueProbeFencesInputWithoutTimerCallback(t *testing.T) {
 	_ = peer.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
 	n, err = peer.Read(buf)
 	assert.Zero(t, n)
-	var ne net.Error
-	require.ErrorAs(t, err, &ne)
-	assert.True(t, ne.Timeout(), "no byte may reach the peer once overdue")
+	// The overdue connection is dropped so the capture loop can recover; the
+	// peer sees end-of-stream, never an input byte.
+	assert.Error(t, err, "no byte may reach the peer once overdue")
 }
 
 // Without a consumer fence the stalled consumer cannot be proven unable to
@@ -577,4 +614,153 @@ func TestLiveness_LateFrameFromStalledGenerationDoesNotRestoreReadiness(t *testi
 	st := g.Status()
 	assert.True(t, st.FrameReady)
 	assert.Equal(t, int64(2), st.SessionGeneration)
+}
+
+func (h *liveHarness) probeDeadlineSnapshot() time.Time {
+	h.src.mu.Lock()
+	defer h.src.mu.Unlock()
+	return h.src.probeDeadline
+}
+
+// requireRecovered waits for the new generation, proves input is held back
+// until a fresh acknowledged observation, and performs one fresh edit.
+func (h *liveHarness) requireRecovered(t *testing.T, wantGen int64, conn int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		st := h.mux.Status()
+		return st.FrameReady && !st.CaptureStalled && st.SessionGeneration == wantGen
+	}, 4*time.Second, 5*time.Millisecond)
+	ok, reason := h.key('F', true)
+	assert.False(t, ok)
+	assert.Equal(t, RejectBlindInput, reason)
+	deliverAndAckForUnitTest(t, h.gate, liveAlloc, "v1", "op-1", h.src.LatestFrame())
+	ok, reason = h.key('F', true)
+	require.True(t, ok, reason)
+	ok, reason = h.key('F', false)
+	require.True(t, ok, reason)
+	require.Eventually(t, func() bool { return len(h.srv.eventsFor(conn)) == 2 }, 2*time.Second, 5*time.Millisecond)
+}
+
+func TestLiveness_AnswerCompletingAfterDeadlineStillFencesAndRecovers(t *testing.T) {
+	var fenceCalls atomic.Int64
+	h := newLiveHarnessWith(t, killingFence(&fenceCalls))
+	partial := make(chan struct{})
+	submitted := make(chan struct{})
+	hook := func(c *liveRFBConn) {
+		enc := EncodeRFBFramebufferUpdateRaw(&Framebuffer{Width: 1, Height: 1, SessionGeneration: 1, Pixels: []byte{0x30, 0xEE, 0x11, 0xFF}})
+		c.writeRaw(enc[:1]) // first byte arrives before the deadline
+		close(partial)
+		select {
+		case <-submitted:
+		case <-time.After(5 * time.Second):
+		}
+		c.writeRaw(enc[1:]) // body completes after the deadline
+		c.waitKilled(2 * time.Second)
+	}
+	h.srv.probeHook.Store(&hook)
+
+	<-partial
+	var dl time.Time
+	require.Eventually(t, func() bool { dl = h.probeDeadlineSnapshot(); return !dl.IsZero() }, time.Second, time.Millisecond)
+	time.Sleep(time.Until(dl) + 20*time.Millisecond)
+	ok, _ := h.key('q', true)
+	assert.False(t, ok, "input after the probe deadline is fenced")
+	close(submitted)
+
+	h.requireRecovered(t, 2, 1)
+	assert.Equal(t, int64(1), fenceCalls.Load())
+	assert.Empty(t, h.srv.eventsFor(0), "overdue input never reached the old consumer")
+	assert.Equal(t, 2, h.srv.connCount())
+}
+
+func TestLiveness_MessageStoppingMidBodyDeclaresStallAndRecovers(t *testing.T) {
+	partialUpdate := EncodeRFBFramebufferUpdateRaw(MakeLiveTestFrame(16, 16, 1, 0x77))[:6]
+
+	t.Run("probe-pending", func(t *testing.T) {
+		var fenceCalls atomic.Int64
+		h := newLiveHarnessWith(t, killingFence(&fenceCalls))
+		hook := func(c *liveRFBConn) {
+			c.writeRaw(partialUpdate)
+			c.waitKilled(10 * time.Second)
+		}
+		h.srv.probeHook.Store(&hook)
+		// Recovery is fast once the fence succeeds, so wait on the fence itself.
+		require.Eventually(t, func() bool { return fenceCalls.Load() == 1 }, 4*time.Second, 2*time.Millisecond)
+		ok, _ := h.key('m', true)
+		assert.False(t, ok)
+		h.srv.probeHook.Store(nil)
+		h.requireRecovered(t, 2, 1)
+		assert.Equal(t, int64(1), fenceCalls.Load())
+		assert.Empty(t, h.srv.eventsFor(0))
+	})
+
+	t.Run("no-probe-pending", func(t *testing.T) {
+		var fenceCalls atomic.Int64
+		h := newLiveHarnessWith(t, killingFence(&fenceCalls))
+		c := h.srv.conn(0)
+		before := c.probes.Load()
+		require.Eventually(t, func() bool { return c.probes.Load() > before }, 2*time.Second, time.Millisecond)
+		time.Sleep(30 * time.Millisecond) // probe answered; next one is not yet due
+		c.writeRaw(partialUpdate)
+		// Recovery is fast once the fence succeeds, so wait on the fence itself.
+		require.Eventually(t, func() bool { return fenceCalls.Load() == 1 }, 4*time.Second, 2*time.Millisecond)
+		ok, _ := h.key('m', true)
+		assert.False(t, ok)
+		h.requireRecovered(t, 2, 1)
+		assert.Equal(t, int64(1), fenceCalls.Load())
+		assert.Empty(t, h.srv.eventsFor(0))
+	})
+}
+
+func TestLiveness_BellAndCutTextDoNotAnswerProbe(t *testing.T) {
+	h := newLiveHarness(t, nil)
+	cutText := append([]byte{RFBMsgServerCutText, 0, 0, 0, 0, 0, 0, 2}, 'h', 'i')
+	var firedAt atomic.Int64
+	hook := func(c *liveRFBConn) {
+		firedAt.CompareAndSwap(0, time.Now().UnixNano())
+		c.writeRaw([]byte{RFBMsgBell})
+		c.writeRaw(cutText)
+		c.writeRaw([]byte{RFBMsgBell})
+		c.waitKilled(10 * time.Second)
+	}
+	h.srv.probeHook.Store(&hook)
+
+	require.Eventually(t, h.unavailable, 3*time.Second, 5*time.Millisecond)
+	declaredAfter := time.Since(time.Unix(0, firedAt.Load()))
+	assert.LessOrEqual(t, declaredAfter, 2500*time.Millisecond)
+	ok, _ := h.key('b', true)
+	assert.False(t, ok)
+	assert.Empty(t, h.srv.eventsFor(0))
+}
+
+func TestLiveness_FailingConsumerFenceFailsClosed(t *testing.T) {
+	var fenceCalls atomic.Int64
+	h := newLiveHarnessWith(t, func(*liveRFBServer) func(context.Context) error {
+		return func(context.Context) error {
+			fenceCalls.Add(1)
+			return errors.New("cannot replace consumer")
+		}
+	})
+	old := h.srv.conn(0)
+	old.freeze()
+	require.Eventually(t, func() bool { return fenceCalls.Load() == 1 }, 4*time.Second, 5*time.Millisecond)
+
+	for i := 0; i < 3; i++ {
+		ok, _ := h.key('n', true)
+		assert.False(t, ok)
+		time.Sleep(400 * time.Millisecond)
+	}
+	old.unfreeze() // even a resumed old consumer cannot restore control
+	time.Sleep(1200 * time.Millisecond)
+
+	assert.Equal(t, int64(1), fenceCalls.Load(), "no retry of a failed fence")
+	assert.Equal(t, 1, h.srv.connCount(), "no reconnect after a failed fence")
+	h.src.mu.Lock()
+	gen := h.src.sessionGen
+	h.src.mu.Unlock()
+	assert.Equal(t, int64(1), gen)
+	assert.Equal(t, int64(1), h.mux.Status().SessionGeneration)
+	assert.True(t, h.unavailable())
+	ok, _ := h.key('n', true)
+	assert.False(t, ok)
 }
