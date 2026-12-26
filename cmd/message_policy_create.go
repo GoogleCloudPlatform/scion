@@ -111,6 +111,9 @@ Examples:
 			if trimmedPreset != "" && (specFile != "" || stepsFile != "" || cmd.Flags().Changed("rule") || ruleFile != "") {
 				return newUsageError("--preset is mutually exclusive with --file, --steps-file, --rule, and --rule-file")
 			}
+			if cmd.Flags().Changed("sender-agent") && cmd.Flags().Changed("all-agents") {
+				return newUsageError("--sender-agent and --all-agents are mutually exclusive")
+			}
 
 			ruleSources := 0
 			if cmd.Flags().Changed("rule") {
@@ -198,6 +201,7 @@ Examples:
 			}
 			if cmd.Flags().Changed("sender-agent") {
 				req.Scope.Sender.AgentIDs = cleanStringSlice(senderAgentIDs)
+				req.Scope.Sender.AllAgents = false
 			}
 			if cmd.Flags().Changed("all-agents") {
 				req.Scope.Sender.AllAgents = allAgents

@@ -308,6 +308,45 @@ func TestMessagePolicyCLI_CreateFromPreset_AmbiguousAndZeroInstances(t *testing.
 	assert.Contains(t, err.Error(), "hub.system_one")
 }
 
+func TestMessagePolicyCLI_CreateFromPreset_SenderAgentClearsAllAgents(t *testing.T) {
+	var captured hubclient.CreateMessagePolicyRequest
+	installMockMessagePolicyPresetServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/message-policy-presets":
+			_ = json.NewEncoder(w).Encode(hubclient.ListMessagePolicyPresetsResponse{
+				Presets: messagepolicy.Presets(),
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/message-policies":
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
+			_ = json.NewEncoder(w).Encode(hubclient.MessagePolicyResponse{
+				MessagePolicy: store.MessagePolicy{
+					ID:       "pol-sender",
+					Name:     captured.Name,
+					Mode:     captured.Mode,
+					Enabled:  true,
+					Scope:    captured.Scope,
+					OnFailed: captured.OnFailed,
+					Revision: 1,
+				},
+				Steps: captured.Steps,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	_, err := runMessagePolicyCLI(t,
+		"create",
+		"--preset", messagepolicy.PresetIDUseDecisionsForChoices,
+		"--system-one-instance", "explicit-inst",
+		"--sender-agent", "agent-uuid-a",
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"agent-uuid-a"}, captured.Scope.Sender.AgentIDs)
+	assert.False(t, captured.Scope.Sender.AllAgents, "explicit --sender-agent must clear preset all_agents")
+}
+
 func TestMessagePolicyCLI_CreateFromPreset_FlagValidation(t *testing.T) {
 	_, err := runMessagePolicyCLI(t, "create", "p", "--system-one-instance", "inst-a")
 	require.Error(t, err)
@@ -320,4 +359,8 @@ func TestMessagePolicyCLI_CreateFromPreset_FlagValidation(t *testing.T) {
 	_, err = runMessagePolicyCLI(t, "create", "--preset", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--preset must not be empty")
+
+	_, err = runMessagePolicyCLI(t, "create", "--preset", messagepolicy.PresetIDUseDecisionsForChoices, "--sender-agent", "agent-uuid-a", "--all-agents")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--sender-agent and --all-agents are mutually exclusive")
 }
