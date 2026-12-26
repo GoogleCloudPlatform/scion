@@ -234,6 +234,83 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
     }
   });
 
+  test('[COMPONENT] Project Overview sidebar Desktops entry navigates to the list, creates, and opens a desktop (hub.desktops enabled)', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB } = await openParticipantContexts(browser);
+    try {
+      const projectId = state.eligibleProjectId;
+      await pageA.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
+
+      const projectNav = pageA
+        .getByRole('navigation', { name: 'Main' })
+        .getByTestId('nav-project-section');
+      await expect(projectNav).toBeVisible();
+      await expect(projectNav.locator(`a[href="/projects/${projectId}"]`)).toBeVisible();
+      const desktopsLink = projectNav.locator(`a[href="/projects/${projectId}/desktops"]`);
+      await expect(desktopsLink).toBeVisible();
+      await expect(desktopsLink).toContainText('Desktops');
+      await expect(desktopsLink).toBeEnabled();
+
+      await desktopsLink.click();
+      await expect(pageA).toHaveURL(new RegExp(`/projects/${projectId}/desktops$`));
+      await expect(pageA.locator('scion-page-project-desktops')).toBeVisible();
+
+      // Create through the UI.
+      await pageA.getByTestId('new-linux-desktop-btn').click();
+      await pageA.getByTestId('create-desktop-name').locator('input').fill('Nav Linux Box');
+      await pageA.getByTestId('create-desktop-broker').locator('input').fill('');
+      await pageA.getByTestId('create-desktop-submit').click();
+      const row = pageA.getByTestId('desktop-row').filter({ hasText: 'Nav Linux Box' });
+      await expect(row).toBeVisible();
+
+      // Open the viewer through the UI.
+      await row.getByTestId('desktop-row-watch').click();
+      await expect(pageA).toHaveURL(new RegExp(`/projects/${projectId}/desktops/[^/]+$`));
+      const desktopId = new URL(pageA.url()).pathname.split('/').pop() as string;
+      await expect.poll(() => readCanvasTopLeftPixel(pageA)).toEqual([0x42, 0xee, 0x11, 0xff]);
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktopId}`);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
+  test('[COMPONENT] Project Overview sidebar hides Desktops and the route is 404 with no desktop API calls (hub.desktops disabled)', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB } = await openParticipantContexts(browser);
+    await setExperimentEnabled(false);
+    try {
+      const projectId = state.eligibleProjectId;
+      const desktopApiCalls: string[] = [];
+      pageA.on('request', (req) => {
+        const url = new URL(req.url());
+        if (/\/api\/v1\/(projects\/[^/]+\/)?desktops(\/|$)/.test(url.pathname)) {
+          desktopApiCalls.push(`${req.method()} ${url.pathname}`);
+        }
+      });
+
+      await pageA.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
+      const projectNav = pageA
+        .getByRole('navigation', { name: 'Main' })
+        .getByTestId('nav-project-section');
+      await expect(projectNav).toBeVisible();
+      await expect(projectNav.locator(`a[href="/projects/${projectId}"]`)).toBeVisible();
+      await expect(projectNav.locator(`a[href="/projects/${projectId}/desktops"]`)).toHaveCount(0);
+
+      await pageA.goto(`/projects/${projectId}/desktops`, { waitUntil: 'domcontentloaded' });
+      await expect(pageA.locator('scion-page-404')).toBeVisible();
+      await expect(pageA.getByTestId('new-linux-desktop-btn')).toHaveCount(0);
+      expect(desktopApiCalls).toEqual([]);
+    } finally {
+      await setExperimentEnabled(true);
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
   test('[COMPONENT] Both connection orders (driver-first & observer-first) + late-join full frame visibility', async ({
     browser,
   }) => {
