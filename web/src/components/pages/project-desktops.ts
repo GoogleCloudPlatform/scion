@@ -23,7 +23,7 @@
  * 422 agent-only-broker errors cleanly), Watch navigation, and Delete.
  */
 
-import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
+import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import type { PageData } from '../../shared/types.js';
@@ -37,6 +37,7 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   isFeatureEnabled,
 } from '../../utils/feature-flags.js';
+import { isDesktopOwner, isHubAdmin } from '../desktop/delete-access.js';
 import { showToast } from '../../utils/toast.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import '../shared/breadcrumb.js';
@@ -85,6 +86,8 @@ export class ScionPageProjectDesktops extends LitElement {
   @state() private createError: ParsedError | null = null;
 
   @state() private deletingId: string | null = null;
+  @state() private isAdmin = false;
+  private adminCheckUserId = '';
 
   readonly _dialogKeyboard = new DialogKeyboardController(this);
 
@@ -296,6 +299,19 @@ export class ScionPageProjectDesktops extends LitElement {
       }
     `,
   ];
+
+  override willUpdate(changed: PropertyValues): void {
+    if (changed.has('pageData')) void this.refreshAdminStatus();
+  }
+
+  private async refreshAdminStatus(): Promise<void> {
+    const uid = this.pageData?.user?.id ?? '';
+    if (uid === this.adminCheckUserId) return;
+    this.adminCheckUserId = uid;
+    this.isAdmin = false;
+    const admin = await isHubAdmin(uid);
+    if (this.adminCheckUserId === uid) this.isAdmin = admin;
+  }
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -604,19 +620,24 @@ export class ScionPageProjectDesktops extends LitElement {
                           <sl-icon name="eye"></sl-icon>
                           Watch
                         </a>
-                        <sl-button
-                          variant="danger"
-                          outline
-                          size="small"
-                          data-testid="desktop-row-delete"
-                          ?loading=${this.deletingId === desktop.id}
-                          @click=${(): void => {
-                            void this.handleDeleteDesktop(desktop);
-                          }}
-                        >
-                          <sl-icon slot="prefix" name="trash"></sl-icon>
-                          Delete
-                        </sl-button>
+                        ${this.isAdmin ||
+                        isDesktopOwner(this.pageData?.user?.id, desktop.participants)
+                          ? html`
+                              <sl-button
+                                variant="danger"
+                                outline
+                                size="small"
+                                data-testid="desktop-row-delete"
+                                ?loading=${this.deletingId === desktop.id}
+                                @click=${(): void => {
+                                  void this.handleDeleteDesktop(desktop);
+                                }}
+                              >
+                                <sl-icon slot="prefix" name="trash"></sl-icon>
+                                Delete
+                              </sl-button>
+                            `
+                          : nothing}
                       </div>
                     </div>
                   `;

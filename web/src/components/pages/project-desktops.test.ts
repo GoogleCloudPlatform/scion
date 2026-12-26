@@ -16,6 +16,7 @@
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { DESKTOPS_FLAG, setFeatureFlag } from '../../utils/feature-flags.js';
+import { clearAdminStatus } from '../../client/admin-status.js';
 import type { ScionPageProjectDesktops } from './project-desktops.js';
 
 vi.mock('../../utils/toast.js', () => ({
@@ -134,5 +135,118 @@ describe('scion-page-project-desktops', () => {
     });
     const banner = el.shadowRoot?.querySelector('[data-testid="desktops-error-banner"]');
     expect(banner?.textContent).toContain('Project is not eligible for Desktops');
+  });
+});
+
+describe('scion-page-project-desktops Delete visibility', () => {
+  beforeAll(async () => {
+    await import('./project-desktops.js');
+  });
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    clearAdminStatus();
+    setFeatureFlag(DESKTOPS_FLAG, true);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    clearAdminStatus();
+    setFeatureFlag(DESKTOPS_FLAG, false);
+  });
+
+  async function mount(
+    userId: string | null,
+    opts: { isAdmin?: boolean; adminStatusFails?: boolean } = {}
+  ): Promise<ScionPageProjectDesktops> {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/auth/admin-status')) {
+        if (opts.adminStatusFails) return Promise.resolve(new Response('{}', { status: 500 }));
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              isAdmin: opts.isAdmin === true,
+              isSuperAdmin: false,
+              permissions: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (url.includes('/api/v1/projects/proj-1/desktops')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              desktops: [
+                {
+                  id: 'desk-1',
+                  project_id: 'proj-1',
+                  name: 'Shared Desktop',
+                  status: 'paused',
+                  control_state: 'paused',
+                  session_generation: 1,
+                  control_generation: 1,
+                  control_paused: true,
+                  frame_ready: true,
+                  gray_screen_detected: false,
+                  viewer_count: 1,
+                  stream_path: '/api/v1/desktops/desk-1/stream',
+                  participants: [
+                    { principal_id: 'owner-1', principal_kind: 'human', role: 'owner' },
+                    { principal_id: 'op-1', principal_kind: 'human', role: 'operator' },
+                    { principal_id: 'viewer-1', principal_kind: 'human', role: 'viewer' },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: 'proj-1', name: 'Demo Project' }), { status: 200 })
+      );
+    });
+    const el = document.createElement('scion-page-project-desktops') as ScionPageProjectDesktops;
+    el.projectId = 'proj-1';
+    el.pageData = {
+      path: '/projects/proj-1/desktops',
+      title: 'Desktops',
+      ...(userId ? { user: { id: userId, email: 'u@example.com', name: 'U' } } : {}),
+    };
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelectorAll('[data-testid="desktop-row"]').length).toBe(1);
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+    return el;
+  }
+
+  const deleteBtn = (el: ScionPageProjectDesktops): Element | null | undefined =>
+    el.shadowRoot?.querySelector('[data-testid="desktop-row-delete"]');
+
+  it('shows Delete to the desktop owner', async () => {
+    expect(deleteBtn(await mount('owner-1'))).not.toBeNull();
+  });
+
+  it('shows Delete to a hub admin who is only a viewer participant', async () => {
+    expect(deleteBtn(await mount('viewer-1', { isAdmin: true }))).not.toBeNull();
+  });
+
+  it('hides Delete from an ordinary viewer', async () => {
+    expect(deleteBtn(await mount('viewer-1'))).toBeNull();
+  });
+
+  it('hides Delete from an operator', async () => {
+    expect(deleteBtn(await mount('op-1'))).toBeNull();
+  });
+
+  it('hides Delete when the user is unknown or admin status cannot be loaded', async () => {
+    expect(deleteBtn(await mount(null))).toBeNull();
+    document.body.innerHTML = '';
+    clearAdminStatus();
+    expect(deleteBtn(await mount('viewer-1', { adminStatusFails: true }))).toBeNull();
   });
 });

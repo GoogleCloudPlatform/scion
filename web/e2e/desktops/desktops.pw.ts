@@ -959,6 +959,80 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
     }
   });
 
+  test('[COMPONENT] Delete is owner/admin only: ordinary viewer Bob sees no Delete in list or viewer, DELETE is refused with 403, and Alice session survives', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB, pageB } = await openParticipantContexts(browser);
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Viewer Delete Desktop');
+      await addParticipantApi(ctxA, desktop.id, state.bobUserId, 'viewer');
+      const listUrl = `/projects/${state.eligibleProjectId}/desktops`;
+      const viewerUrl = `${listUrl}/${desktop.id}`;
+
+      // Alice (owner) sees Delete in the viewer and in the list.
+      await pageA.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await expect(pageA.getByTestId('desktop-delete-btn')).toBeVisible();
+      await expect.poll(() => readViewerConnectionId(pageA)).not.toBe('');
+      await pageA.getByTestId('desktop-take-control-btn').click();
+      await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'enabled'
+      );
+      const listPageA = await ctxA.newPage();
+      await listPageA.goto(listUrl, { waitUntil: 'domcontentloaded' });
+      await expect(
+        listPageA
+          .locator('[data-testid="desktop-row"]', { hasText: 'Viewer Delete Desktop' })
+          .getByTestId('desktop-row-delete')
+      ).toBeVisible();
+
+      // Bob (ordinary viewer) sees the row and the viewer, but never a Delete button.
+      await pageB.goto(listUrl, { waitUntil: 'domcontentloaded' });
+      const bobRow = pageB.locator('[data-testid="desktop-row"]', {
+        hasText: 'Viewer Delete Desktop',
+      });
+      await expect(bobRow).toBeVisible();
+      await expect(bobRow.getByTestId('desktop-row-delete')).toHaveCount(0);
+      await pageB.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await expect(pageB.getByTestId('desktop-my-role')).toContainText('Viewer');
+      await expect(pageB.getByTestId('desktop-delete-btn')).toHaveCount(0);
+
+      // A direct DELETE from Bob's authenticated context is refused.
+      const before = await readControlState(desktop.id);
+      const refused = await ctxB.request.delete(`/api/v1/desktops/${desktop.id}`);
+      expect(refused.status()).toBe(403);
+
+      // The desktop is still open and listed, and Alice's session is intact.
+      const after = await readControlState(desktop.id);
+      expect(after.allocation_count).toBe(before.allocation_count);
+      expect(after.release_count).toBe(before.release_count);
+      const get = await ctxA.request.get(`/api/v1/desktops/${desktop.id}`);
+      expect(get.status()).toBe(200);
+      await listPageA.reload({ waitUntil: 'domcontentloaded' });
+      await expect(
+        listPageA.locator('[data-testid="desktop-row"]', { hasText: 'Viewer Delete Desktop' })
+      ).toBeVisible();
+      await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'enabled'
+      );
+      await pageA.getByTestId('desktop-canvas').focus();
+      await pageA.keyboard.press('d');
+      await expect
+        .poll(async () =>
+          ((await readControlState(desktop.id)).injected ?? [])
+            .filter((ev) => ev.kind === 'key' && ev.key_down)
+            .map((ev) => ev.keysym)
+        )
+        .toEqual([0x64]);
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
   test('[COMPONENT] Idempotent repeated and concurrent DELETE', async ({ browser }) => {
     const { ctxA, ctxB } = await openParticipantContexts(browser);
     try {
