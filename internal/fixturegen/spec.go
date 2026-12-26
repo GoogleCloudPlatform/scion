@@ -506,6 +506,31 @@ func Spec() []TableFixture {
 				"matched_default": false,
 			},
 		}},
+		// ---- Project Desktops ----
+		{Table: "desktops", Rows: []row{
+			{
+				"id": "de500000-0000-0000-0000-000000000001", "project_id": projectID, "name": "design-desktop",
+				"status": "running", "broker_id": brokerID, "target_id": "display-0",
+				"allocation_id": "de5a0000-0000-0000-0000-000000000001",
+				"session_generation": 2, "control_generation": 3,
+				"active_operator_id": userID, "active_operator_kind": "human",
+				"pending_operator_id": "", "pending_operator_kind": "",
+				"control_paused": false, "capacity_released": false, "created_by_id": userID,
+				"created_at": baseTime, "updated_at": baseTime.Add(time.Minute),
+			},
+		}},
+		{Table: "desktop_participants", Rows: []row{
+			{
+				"id": "de5b0000-0000-0000-0000-000000000001", "desktop_id": "de500000-0000-0000-0000-000000000001",
+				"principal_id": userID, "principal_kind": "human", "role": "owner", "grant_source": "direct",
+				"created_at": baseTime, "updated_at": baseTime,
+			},
+			{
+				"id": "de5b0000-0000-0000-0000-000000000002", "desktop_id": "de500000-0000-0000-0000-000000000001",
+				"principal_id": agentID, "principal_kind": "agent", "role": "viewer", "grant_source": "direct",
+				"created_at": baseTime, "updated_at": baseTime,
+			},
+		}},
 		{Table: "decision_key_counters", Rows: []row{
 			{"agent_id": agentID, "next": 2},
 		}},

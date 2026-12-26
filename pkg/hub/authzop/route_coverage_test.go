@@ -322,6 +322,7 @@ var enumeratedSubRoutePrefixes = map[string]string{
 	"/api/v1/delegate/sources/":         prefixSubRouteTableSource,
 	"/api/v1/decision-prompts/":         prefixSubRouteTableSource,
 	"/api/v1/decisions/":                prefixSubRouteTableSource,
+	"/api/v1/desktops/":                 prefixSubRouteTableSource,
 	"/api/v1/env/":                      prefixSubRouteTableSource,
 	"/api/v1/gcp-service-accounts/":     prefixSubRouteTableSource,
 	"/api/v1/groups/":                   prefixSubRouteTableSource,
@@ -340,6 +341,14 @@ var enumeratedSubRoutePrefixes = map[string]string{
 	"/api/v1/users/":                    prefixSubRouteTableSource,
 	"/api/v1/users/me/injected-skills/": prefixSubRouteTableSource,
 	"/api/v1/users/me/templates/":       prefixSubRouteTableSource,
+}
+
+// areaDelegatedPrefixes lists enumerated prefixes whose registered handler is
+// an extracted hub area (not a (*Server) s.handle* method), so the AST dispatch
+// completeness check cannot follow it. The value names where the dispatch is
+// verified instead.
+var areaDelegatedPrefixes = map[string]string{
+	"/api/v1/desktops/": "dispatched by pkg/hub/desktops (*Handlers).HandleDesktopByID; rows verified by pkg/hub/desktops component tests",
 }
 
 // ownerOnlyTrailingSlashPrefixes is the explicit, audited allowlist of
@@ -1835,6 +1844,10 @@ func TestPrefixSubRoutes_HandlerDispatchCompleteness(t *testing.T) {
 			continue
 		}
 		handlerName, ok := handlerByPrefix[prefix]
+		if !ok && areaDelegatedPrefixes[prefix] != "" {
+			t.Logf("skipping AST dispatch check for %q: %s", prefix, areaDelegatedPrefixes[prefix])
+			continue
+		}
 		if !ok {
 			t.Errorf("could not locate registered handler in pkg/hub/server.go for enumerated prefix %q", prefix)
 			continue
