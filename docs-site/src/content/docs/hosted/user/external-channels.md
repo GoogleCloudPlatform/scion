@@ -42,6 +42,8 @@ Photos, documents, audio and video sent in a linked group are delivered to each 
 
 The plugin's former `downloads_path` setting is retired. If it is still configured, the plugin logs a warning at startup and ignores it.
 
+**Outbound attachments (`disable_outbound_attachments`):** Set `disable_outbound_attachments: true` in the Telegram plugin configuration (or `TELEGRAM_DISABLE_OUTBOUND_ATTACHMENTS=true` in standalone mode; default `false`) to stop the plugin from reading attached files from the Hub host and sending them to Telegram. Message text is still delivered; if a message contained only an attachment, Telegram receives a notice that the attachment was not sent. The option accepts `true` or `false` — any other value fails plugin configuration at startup rather than silently leaving the guard off.
+
 ### Group Settings
 
 Each linked group can be configured via `/settings`:

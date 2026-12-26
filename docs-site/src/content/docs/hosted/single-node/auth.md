@@ -238,6 +238,16 @@ Register the Hub as a **Web** app (a confidential client with a client secret) w
 Users whose only email address is unverified at their provider can no longer sign in. They must verify an address with the provider (for GitHub, under **Settings > Emails**) and sign in again.
 :::
 
+### Multi-Identity User Profiles (Experimental)
+
+When the [`hub.multi_identity`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled on the Hub (server and web layers, alpha, off by default; `deny` for test-admin identities), a single Scion user profile can link multiple Google identities:
+
+- **Linking identities:** Users can link additional Google accounts to their profile via an interactive browser session. Starting a link requires a fresh sign-in (step-up re-authentication within 15 minutes) and verifies the Google account through an OIDC PKCE flow.
+- **Primary identity:** One verified linked Google identity is designated as primary, and the Scion user profile uses its email address. Users can promote any other verified linked Google identity to primary from an interactive session.
+- **Unlinking and session revocation:** Users (with a fresh sign-in) and admins (with an interactive session) can unlink a non-last identity. The last remaining interactive identity cannot be unlinked (`409 cannot_unlink_last_identity`), and unlinking the current primary identity requires promoting another verified identity first or passing a replacement (`newPrimaryIdentityId`). Unlinking immediately terminates active sessions and live streams associated with that identity.
+- **`admin_emails` evaluation:** `server.hub.admin_emails` is checked against every verified linked identity on the profile. Linking or unlinking an identity atomically re-evaluates the user's admin role against the remaining verified identities.
+- **Duplicate profile merge:** Supports merging duplicate user profiles (admin-driven via `user.merge`, or self-service when enabled on the Hub).
+
 ## Domain Authorization
 
 You can restrict authentication to specific email domains using the `server.auth.authorized_domains` setting. This provides an additional layer of access control beyond OAuth authentication. See also [Who can sign in](#who-can-sign-in-user-access-mode) and [`server.auth.authorized_domains`: database-authoritative domain allowlist](/scion/reference/admin-settings/#serverauthauthorized_domains-database-authoritative-domain-allowlist).

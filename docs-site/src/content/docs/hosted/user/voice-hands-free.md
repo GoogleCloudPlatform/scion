@@ -3,7 +3,7 @@ title: Voice Mode Hands-Free Turns (Experimental)
 description: Keep the microphone open in Voice Mode and let Scion end each message when you pause.
 ---
 
-By default, Voice Mode captures one spoken turn per microphone activation: you hold to talk (press-to-talk) or press to start and press again to finish (press-to-toggle). **Hands-free turn detection** is an opt-in experiment for press-to-toggle. You press the microphone once, keep talking in natural sentences, and Voice Mode ends each turn when you pause. The microphone stays open for your next request.
+By default, Voice Mode (labeled **Live** / **Live Assistant** in the web UI, with **Return to Live** links when navigated away) captures one spoken turn per microphone activation: you hold to talk (press-to-talk) or press to start and press again to finish (press-to-toggle). **Hands-free turn detection** is an opt-in experiment for press-to-toggle. You press the microphone once, keep talking in natural sentences, and Live ends each turn when you pause. The microphone stays open for your next request.
 
 :::caution
 Voice Mode and hands-free turn detection are experimental and **off by default**. Both are controlled by the `hub.voice_mode` experiment (plus your own preference for hands-free turns). See [Experiments](/scion/reference/experiments/).
@@ -36,7 +36,7 @@ Screen readers announce when listening starts, when a request is processing and 
 
 ## Draft confirmation before sending
 
-On a Hub that enforces draft review, speaking alone won't send an agent message. Select **Send** to confirm.
+Pre-send grounding is enforced by default: speaking alone never sends an agent message directly. Every spoken send goes through a draft you confirm by selecting **Send** (and Gemini Live sessions use the blank composer instead).
 
 :::caution
 If you see *"Draft review isn't available here. Spoken requests may send immediately."*, type your message instead if you need to review it first. Sending from the Voice blank composer is also unavailable until the Hub is updated.
@@ -44,10 +44,10 @@ If you see *"Draft review isn't available here. Spoken requests may send immedia
 
 ### Reviewing a draft (**Send**, **Edit**, **Cancel**)
 
-When a spoken request produces a draft for an authorized agent, Voice Mode adds a **Draft · Not sent** card to the Voice feed with **Send**, **Edit**, **Cancel**, and **Dismiss** controls. Review **To**, **Project**, and **Message** before sending:
+When a spoken request produces a draft for an authorized agent, Live adds a **Draft · Not sent** card to the feed with **Send**, **Edit**, **Cancel**, and **Dismiss** controls. Review **To**, **Project**, and **Message** before sending:
 
 - **Send**: Sends the exact displayed message to the listed recipient and project. While in flight the card shows **Sending…** (switching to **Still sending…** after 10 seconds while the send is still in progress), and updates to **Sent to \<recipient\> · \<project\>** once accepted. Spoken phrases never confirm a draft; you must select **Send**.
-- **Edit**: **Edit** changes only the text. To change recipients, cancel and start again. Message bodies must be non-empty and at most 4,096 UTF-8 bytes. Select **Save changes** to update the draft and reset its 2-minute timer, or select **Discard changes** (or press **Escape** while not saving) to leave edit mode without changing the draft.
+- **Edit**: **Edit** changes only the text and creates a new draft revision. To change recipients, cancel and start again. Message bodies must be non-empty and at most 4,096 UTF-8 bytes. Select **Save changes** to save the new revision and reset its 2-minute timer, or select **Discard changes** (or press **Escape** while not saving) to leave edit mode without changing the draft.
 - **Cancel**: Cancels the active draft (**Canceled · Not sent**). Saying a withdrawal phrase (such as "cancel" or "never mind") also cancels an active draft (**Withdrawn · Not sent**).
 
 At most one draft is active per session; a newer draft replaces the previous one (**Replaced by a newer draft · Not sent**). Unsent drafts expire after about 2 minutes (**Expired · Not sent** — *"Nothing was sent. Ask again by voice."*). Drafts are not restored after a disconnect or page reload: an unsent draft becomes **Not sent · This draft is no longer available**, and an in-flight send becomes **Delivery unconfirmed** without automatic retry.
@@ -101,4 +101,7 @@ All shipped Voice Mode capabilities are consolidated under `hub.voice_mode` (onl
 - **Personal memory:** Sparse, user-confirmed personal memory with bounded startup hydration and voice-confirmed proposals. Manage, pause, edit, forget, or clear stored entries under **Profile → Voice → Memory**.
 - **Proactive updates:** Opted-in users can receive structured updates (`blocker`, `completion`, or `decision`) from agents via `scion message voice-delegate:<user-id> --proactive-kind <kind>` without a prior Voice exchange. Updates appear as cards in Voice Mode and can be spoken automatically.
 - **Ask for an update:** On recall items, the guarded **Ask for an update** action sends a single update request to the Hub-held agent destination without duplicating sends.
-- **Grouped spoken catch-up and continuity:** Missed replies are summarized as a grouped **Catch-up summary** with source cards while keeping the full replies unplayed below. Session state and playback persist across reconnects and Hub replicas, and played state syncs across browser tabs (**Previously played** / **Clear played**).
+- **Grouped spoken catch-up and continuity:** Missed replies are summarized as a grouped **Catch-up summary** with source cards while keeping the full replies unplayed below. Session state and playback persist across reconnects and Hub replicas, and played state syncs across browser tabs.
+- **Reply lists and playback controls:** Replies are separated into **Pending** and **Previously played** lists, with bulk **Silence & dismiss all pending**, **Silence**, and **Clear played** actions, dedicated recall controls, and a single **Stop** / **Stop playback** control to halt audio playback.
+- **Scion Inbox summary:** Ask Live about your Scion Inbox (pending decisions, reviews, agent questions, secret and command requests, and unread conversations) to hear a spoken summary and view a **Scion Inbox** card with a read-only **Refresh** control.
+- **Help and direct answers:** Ask "what can you do" to hear a session-aware summary from the capability catalog. Live gives direct answers with their sources and states plainly when an action or source isn't supported.
