@@ -1804,7 +1804,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	if plan.ReadCall != nil {
 		// Read-only recall: never combined with a send. runRecallTurnLocked
 		// releases s.mu.
-		return s.runRecallTurnLocked(turnCtx, in, turnEpoch, turnID, turnMemoryVersion, turnMemorySnap, plan)
+		return s.runRecallTurnLocked(withTurnDiag(turnCtx, dg), in, turnEpoch, turnID, turnMemoryVersion, turnMemorySnap, plan)
 	}
 
 	if plan.ToolCall != nil {

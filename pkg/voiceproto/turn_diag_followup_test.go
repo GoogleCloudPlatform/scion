@@ -16,6 +16,7 @@ package voiceproto
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -186,28 +187,66 @@ func (p wordlessProvider) PlanUtterance(ctx context.Context, req UtteranceReques
 	return p.SimProvider.PlanUtterance(ctx, req)
 }
 
-func TestTurnDiag_InboxReadAbsentVersusSendShapedInput(t *testing.T) {
+// Inbox read turns. executed_op is "read" only when the recaller was actually
+// invoked, even if it answered unavailable; a refusal before the read leaves it
+// "none". Absent-input behavior is documented, not changed: with no transcript
+// the source-mismatch guard has nothing to check, so the read proceeds.
+func TestTurnDiag_InboxReadInvocationAndAnswerKind(t *testing.T) {
 	cases := []struct {
 		name       string
 		provider   string
-		transcript string
+		transcript string // what the Session was given
+		heard      string // what the model planned from
+		readErr    error
 		wantInput  TurnInputCategory
+		wantExec   TurnOp
+		wantReads  int
+		wantState  AnswerSourceState
+		wantKind   AnswerKind
 	}{
-		// Gemini turn with no input transcription, and a verified send-shaped
-		// request the model nevertheless proposed as an Inbox read.
-		{"absent", "gemini", "", TurnInputAbsent},
-		{"send_shaped", "openai", "Send agent Build a message", TurnInputSendShaped},
+		{
+			// Verified send-shaped input proposed as an Inbox read: refused
+			// before any read.
+			name: "send_shaped_refused_before_read", provider: "openai",
+			transcript: "Send agent Build a message", heard: "send agent build a message",
+			wantInput: TurnInputSendShaped, wantExec: TurnOpNone, wantReads: 0,
+			wantState: AnswerSourceUnavailableHere, wantKind: AnswerKindRecall,
+		},
+		{
+			// Positive control: an explicit Inbox question is read and verified.
+			name: "explicit_inbox_positive_control", provider: "openai",
+			transcript: "what's in my scion inbox", heard: "what's in my scion inbox",
+			wantInput: TurnInputNeutral, wantExec: TurnOpRead, wantReads: 1,
+			wantState: AnswerSourceVerified, wantKind: AnswerKindInbox,
+		},
+		{
+			// Gemini turn with no input transcription: nothing to veto the read.
+			name: "absent_input_reads", provider: "gemini",
+			transcript: "", heard: "send agent build a message",
+			wantInput: TurnInputAbsent, wantExec: TurnOpRead, wantReads: 1,
+			wantState: AnswerSourceVerified, wantKind: AnswerKindInbox,
+		},
+		{
+			// The recaller ran and failed: still an executed read attempt.
+			name: "read_attempt_unavailable", provider: "openai",
+			transcript: "what's in my scion inbox", heard: "what's in my scion inbox",
+			readErr:   errors.New("hub read failed"),
+			wantInput: TurnInputNeutral, wantExec: TurnOpRead, wantReads: 1,
+			wantState: AnswerSourceUnavailable, wantKind: AnswerKindInbox,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sim := NewSimProvider()
 			sim.RegisterReadRoute("send agent build a message", InboxReadScript())
+			sim.RegisterReadRoute("scion inbox", InboxReadScript())
 			agents := []DirectoryAgent{{AgentID: "build", Project: "atlas", Allowed: true}}
 			disp := NewSimDispatcher(agents)
-			sess := NewSession(wordlessProvider{SimProvider: sim, heard: "send agent build a message"}, disp,
+			sess := NewSession(wordlessProvider{SimProvider: sim, heard: tc.heard}, disp,
 				SessionConfig{SessionID: "vs_fu_inbox", DiagProvider: tc.provider, Directory: agents, EnforcePreSendGround: true, FeedCorrelation: true})
 			sess.SetExtSubprotocol(true)
-			sess.SetRecall(&inboxRecaller{facts: seededInbox(t), allow: true}, true)
+			rc := &inboxRecaller{facts: seededInbox(t), readErr: tc.readErr, allow: true}
+			sess.SetRecall(rc, true)
 			sess.SetReadKinds([]recall.Kind{recall.KindInbox})
 			sess.SetRecallTuning(0, time.Hour, 0)
 			rec := &turnDiagRecorder{}
@@ -230,12 +269,24 @@ func TestTurnDiag_InboxReadAbsentVersusSendShapedInput(t *testing.T) {
 				V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch, UtteranceID: "utt_fu",
 				StreamID: 1, Disposition: InputDispositionCommit, Reason: InputEndRelease,
 			})
+			msgs, _ := sess.DrainOutbound()
+
 			if n := len(disp.SentDMs()); n != 0 {
 				t.Fatalf("sent %d DMs", n)
 			}
-			// A read is proposed and executed as a read; it never attempts a
-			// dispatch, so there is no dispatch outcome or receipt class.
-			assertTurn(t, rec, wantTurn{input: tc.wantInput, proposed: TurnOpRead, executed: TurnOpRead})
+			if rc.reads != tc.wantReads {
+				t.Errorf("recaller reads = %d, want %d", rc.reads, tc.wantReads)
+			}
+			srcs := answerSources(msgs)
+			if len(srcs) == 0 {
+				t.Fatal("no answer.source emitted")
+			}
+			if last := srcs[len(srcs)-1]; last.State != tc.wantState || last.AnswerKind != tc.wantKind {
+				t.Errorf("answer.source = %s/%s, want %s/%s", last.State, last.AnswerKind, tc.wantState, tc.wantKind)
+			}
+			// A read is proposed as a read; it never attempts a dispatch, so
+			// there is no dispatch outcome or receipt class.
+			assertTurn(t, rec, wantTurn{input: tc.wantInput, proposed: TurnOpRead, executed: tc.wantExec})
 		})
 	}
 }

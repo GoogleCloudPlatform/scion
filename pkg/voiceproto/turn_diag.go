@@ -15,6 +15,7 @@
 package voiceproto
 
 import (
+	"context"
 	"errors"
 	"sync"
 
@@ -266,6 +267,7 @@ type turnDiag struct {
 	s              *Session
 	ev             TurnDiagEvent
 	executedSet    bool
+	readInvoked    bool
 	dispatchLogged bool
 	mu             sync.Mutex
 }
@@ -278,6 +280,22 @@ func (s *Session) newTurnDiag(requestID string) *turnDiag {
 		ProposedOp:    TurnOpNone,
 		ExecutedOp:    TurnOpNone,
 	}}
+}
+
+type turnDiagCtxKey struct{}
+
+func withTurnDiag(ctx context.Context, d *turnDiag) context.Context {
+	return context.WithValue(ctx, turnDiagCtxKey{}, d)
+}
+
+// markReadInvoked records that the turn actually called the Hub read. It is a
+// no-op for contexts that carry no turn diagnostics.
+func markReadInvoked(ctx context.Context) {
+	if d, ok := ctx.Value(turnDiagCtxKey{}).(*turnDiag); ok && d != nil {
+		d.mu.Lock()
+		d.readInvoked = true
+		d.mu.Unlock()
+	}
 }
 
 func (d *turnDiag) emit(stage TurnDiagStage) {
@@ -432,6 +450,11 @@ func (d *turnDiag) finish(err error) {
 		d.ev.ExecutedOp = TurnOpNone
 		if status == TurnStatusCompleted && d.ev.ProposedOp != TurnOpSend {
 			d.ev.ExecutedOp = d.ev.ProposedOp
+			// A refused read (source mismatch, read disabled) never reached
+			// the recaller, so nothing was executed.
+			if d.ev.ProposedOp == TurnOpRead && !d.readInvoked {
+				d.ev.ExecutedOp = TurnOpNone
+			}
 		}
 	}
 	d.mu.Unlock()

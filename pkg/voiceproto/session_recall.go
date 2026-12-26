@@ -693,6 +693,7 @@ func (s *Session) readWithChecking(ctx context.Context, r Recaller, memNegotiate
 		timer = time.AfterFunc(checkingDelay, showChecking)
 	}
 
+	markReadInvoked(ctx)
 	readCtx, cancel := context.WithTimeout(ctx, timeout)
 	var (
 		facts       recall.Facts
