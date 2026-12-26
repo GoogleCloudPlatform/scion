@@ -200,6 +200,26 @@ func TestRenderer_ProactiveSummary_UnsafeOutputFallbacks(t *testing.T) {
 			wantOK:   true,
 		},
 		{
+			name:     "smart_apostrophe_normalization_passes",
+			modelOut: "Scout says to approve the budget by Friday, don\u2019t merge the branch unless QA signs off, and review staging metrics.",
+			wantOK:   true,
+		},
+		{
+			name:     "unrelated_negation_borrowed_from_other_action_fails_closed",
+			modelOut: "Scout says to approve the budget by Friday, don't review staging metrics, and merge the branch unless QA signs off.",
+			wantOK:   false,
+		},
+		{
+			name:     "wrong_approver_replaces_qa_with_finance_fails_closed",
+			modelOut: "Scout says to approve the budget by Friday, don't merge the branch unless Finance signs off, and review staging metrics.",
+			wantOK:   false,
+		},
+		{
+			name:     "conflicting_repeat_action_after_prohibition_fails_closed",
+			modelOut: "Scout says to approve the budget by Friday, don't merge the branch unless QA signs off, but merge the branch now.",
+			wantOK:   false,
+		},
+		{
 			name:     "wrong_deadline_day_fails_closed",
 			modelOut: "Scout says to approve the budget by Thursday, don't merge the branch unless QA signs off, and review staging metrics.",
 			wantOK:   false,
@@ -217,6 +237,11 @@ func TestRenderer_ProactiveSummary_UnsafeOutputFallbacks(t *testing.T) {
 		{
 			name:     "flipped_approval_condition_refuses_fails_closed",
 			modelOut: "Scout says to approve the budget by Friday and don't merge the branch unless QA refuses.",
+			wantOK:   false,
+		},
+		{
+			name:     "drops_prohibition_clause_entirely_fails_closed",
+			modelOut: "Scout says to approve the budget by Friday and review staging metrics.",
 			wantOK:   false,
 		},
 		{
@@ -278,6 +303,31 @@ func TestRenderer_ProactiveSummary_UnsafeOutputFallbacks(t *testing.T) {
 		})
 		if res.Outcome != OutcomeFallbackUnsafeOutput || res.IsSummary {
 			t.Fatalf("false grant accepted: outcome=%q spoken=%q", res.Outcome, res.Spoken)
+		}
+	})
+
+	t.Run("approval_condition_wrong_approver_fails_closed", func(t *testing.T) {
+		const msg = "Release checklist: staging is green, metrics look stable, and the deploy window can stay open until noon pending approval from security."
+		goodGen := &FakeGenerator{Response: "Scout says staging is green and the deploy window can stay open until noon pending approval from security."}
+		goodRes := NewRenderer(Config{Generator: goodGen}).Render(context.Background(), "u1", Request{
+			Sender:    "scout",
+			Project:   "red",
+			ReplyBody: msg,
+			Mode:      ModeProactiveSummary,
+		})
+		if goodRes.Outcome != OutcomeSummarized || !goodRes.IsSummary {
+			t.Fatalf("faithful approval condition rejected: outcome=%q spoken=%q", goodRes.Outcome, goodRes.Spoken)
+		}
+
+		badGen := &FakeGenerator{Response: "Scout says staging is green and the deploy window can stay open until noon pending approval from finance."}
+		badRes := NewRenderer(Config{Generator: badGen}).Render(context.Background(), "u1", Request{
+			Sender:    "scout",
+			Project:   "red",
+			ReplyBody: msg,
+			Mode:      ModeProactiveSummary,
+		})
+		if badRes.Outcome != OutcomeFallbackUnsafeOutput || badRes.IsSummary {
+			t.Fatalf("wrong approver accepted: outcome=%q spoken=%q", badRes.Outcome, badRes.Spoken)
 		}
 	})
 }

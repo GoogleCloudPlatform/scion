@@ -286,6 +286,45 @@ func TestLoopback_ProactiveSummary(t *testing.T) {
 			wantRendition:   voiceproto.RenditionFull,
 		},
 		{
+			name: "unsafe_unrelated_negation_borrowed_falls_back",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-unrel-neg", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: complexMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says to approve the budget by Friday, don't review staging metrics, and merge the branch unless QA signs off.",
+			wantCalls:       1,
+			wantSpoken:      "New message from scout. " + complexMsg,
+			wantHasSummary:  false,
+			wantRendition:   voiceproto.RenditionFull,
+		},
+		{
+			name: "unsafe_wrong_approver_finance_falls_back",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-wrong-appr", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: complexMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says to approve the budget by Friday, don't merge the branch unless Finance signs off, and check staging metrics.",
+			wantCalls:       1,
+			wantSpoken:      "New message from scout. " + complexMsg,
+			wantHasSummary:  false,
+			wantRendition:   voiceproto.RenditionFull,
+		},
+		{
+			name: "unsafe_conflicting_repeat_action_falls_back",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-repeat-verb", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: complexMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says to approve the budget by Friday, don't merge the branch unless QA signs off, but merge the branch now.",
+			wantCalls:       1,
+			wantSpoken:      "New message from scout. " + complexMsg,
+			wantHasSummary:  false,
+			wantRendition:   voiceproto.RenditionFull,
+		},
+		{
 			name: "ordinary_reply_missing_parent_not_proactive",
 			reply: voiceproto.IncomingReply{
 				MessageID: "m-ord", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",

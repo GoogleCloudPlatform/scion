@@ -781,23 +781,19 @@ var reClauseConditionalPrefix = regexp.MustCompile(
 	`\b(?:if|once|when|until|unless|whether|assuming|provided(?:\s+that)?)\b[^.!?;:,]*$`,
 )
 
-// Proactive negation, deadline, and sign-off condition fail-closed guards: a
-// proactive summary must not drop or invert an explicit prohibition, alter or
-// drop an explicit deadline, or flip a positive approval/sign-off condition.
+// Proactive deadline and protected-clause fail-closed guards: a proactive
+// summary must preserve exact deadline targets and keep every protected
+// prohibition/approval clause from the source verbatim (normalized
+// whitespace/case/smart-apostrophe only) with no extra/conflicting occurrence
+// of the protected action.
 var (
-	reProactiveNegationReply = regexp.MustCompile(
-		`\b(?:don't|do\s+not|never|cannot|can't|won't|must\s+not|mustn't|should\s+not|shouldn't|not\s+to|hold\s+off)\b`,
+	reProactiveClauseSplit       = regexp.MustCompile(`[.!?;:,]+`)
+	reProactiveProhibitionClause = regexp.MustCompile(
+		`\b(?:don't|do\s+not|never|cannot|can't|won't|must\s+not|mustn't|should\s+not|shouldn't|not\s+to|hold\s+off(?:\s+on)?)\s+([a-z][a-z0-9'-]*)[^.!?;:,]*`,
 	)
-	reProactiveProhibition = regexp.MustCompile(
-		`\b(?:don't|do\s+not|never|cannot|can't|won't|must\s+not|mustn't|should\s+not|shouldn't|not\s+to|hold\s+off\s+on)\s+([a-z][a-z0-9'-]*)`,
+	reProactiveApprovalClause = regexp.MustCompile(
+		`\b(?:unless|pending|awaiting|subject\s+to|requires?|needs?|if\s+approved|if\s+we\s+get\s+approval)\b[^.!?;:,]*?\b(?:signs?\s+off|signed\s+off|sign[- ]?off|approv(?:es?|ed|al|ing)|permission)\b[^.!?;:,]*`,
 	)
-	// Explicit prohibition/negation markers that can negate an action; bare "no"
-	// (e.g. "No other changes.") and bare "unless" are intentionally excluded so
-	// unrelated sentences or polarity inversions ("merge unless ...") fail closed.
-	reProactiveActionNegation = regexp.MustCompile(
-		`\b(?:don't|do\s+not|never|cannot|can't|won't|must\s+not|mustn't|should\s+not|shouldn't|not\s+to|not\s+[a-z]+|hold\s+off|wait\s+(?:until|for|before)|avoid|stop|refrain|block\w*)\b`,
-	)
-	reProactiveSentenceSplit  = regexp.MustCompile(`[.!?;]+`)
 	reProactiveDeadlineTarget = regexp.MustCompile(
 		`\b(?:by|before|due|until)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|tonight|noon|midnight|eod|end\s+of\s+day|\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b`,
 	)
@@ -808,62 +804,77 @@ var (
 	reProactiveDeadlineSummary = regexp.MustCompile(
 		`\b(?:by|before|due|until|deadline|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|tonight|noon|midnight|eod|end\s+of\s+day|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b`,
 	)
-	reProactiveSignoffCondition = regexp.MustCompile(
-		`\b(?:unless|until|once|if|after|before|pending|awaiting|needs?|requires?|without|subject\s+to|assuming|provided(?:\s+that)?)\b[^.!?;:,]*?\b(?:signs?\s+off|signed\s+off|sign[- ]?off|approv(?:es?|ed|al|ing)|agrees?|consents?|permission|go[- ]?ahead)\b|\b(?:approval|sign[- ]?off|permission)\s+(?:is|are)\s+(?:still\s+)?pending\b`,
-	)
-	reProactiveInvertedCondition = regexp.MustCompile(
-		`\b(?:unless|if|once|until|when)\b[^.!?;:,]*?\b(?:refus(?:es?|ed|al|ing)|reject(?:s|ed|ion|ing)?|den(?:ies|ied|y|ying)|declin(?:es?|ed|ing)|veto(?:es|ed|ing)?|blocks?|oppos(?:es?|ed|ing)|disapprov(?:es?|ed|al|ing)|says?\s+no)\b`,
-	)
 )
 
+func normalizeProtectedText(s string) string {
+	s = strings.ToLower(s)
+	s = strings.NewReplacer(
+		"\u2019", "'",
+		"\u2018", "'",
+		"\u02bc", "'",
+		"\u2013", "-",
+		"\u2014", "-",
+	).Replace(s)
+	return strings.TrimSpace(reWhitespace.ReplaceAllString(s, " "))
+}
+
 func proactiveDeadlinesPreserved(lowerReply, lowerOut string) bool {
-	replyTargets := reProactiveDeadlineTarget.FindAllStringSubmatch(lowerReply, -1)
+	normReply := normalizeProtectedText(lowerReply)
+	normOut := normalizeProtectedText(lowerOut)
+	replyTargets := reProactiveDeadlineTarget.FindAllStringSubmatch(normReply, -1)
 	if len(replyTargets) > 0 {
-		if !reProactiveDeadlineCue.MatchString(lowerOut) {
+		if !reProactiveDeadlineCue.MatchString(normOut) {
 			return false
 		}
 		for _, m := range replyTargets {
 			tok := strings.TrimSpace(reWhitespace.ReplaceAllString(m[1], " "))
-			if !containsWordBoundedPhrase(lowerOut, tok) {
+			if !containsWordBoundedPhrase(normOut, tok) {
 				return false
 			}
 		}
-	} else if reProactiveDeadlineWord.MatchString(lowerReply) {
-		if !reProactiveDeadlineSummary.MatchString(lowerOut) {
+	} else if reProactiveDeadlineWord.MatchString(normReply) {
+		if !reProactiveDeadlineSummary.MatchString(normOut) {
 			return false
 		}
 	}
 	// Reject hallucinated/altered deadline targets in the summary that did not
 	// appear in the source message (e.g. Friday -> Thursday).
-	for _, m := range reProactiveDeadlineTarget.FindAllStringSubmatch(lowerOut, -1) {
+	for _, m := range reProactiveDeadlineTarget.FindAllStringSubmatch(normOut, -1) {
 		tok := strings.TrimSpace(reWhitespace.ReplaceAllString(m[1], " "))
-		if !containsWordBoundedPhrase(lowerReply, tok) {
+		if !containsWordBoundedPhrase(normReply, tok) {
 			return false
 		}
 	}
 	return true
 }
 
-func proactiveNegationsPreserved(lowerReply, lowerOut string) bool {
-	if !reProactiveNegationReply.MatchString(lowerReply) {
-		return true
-	}
-	if !reProactiveActionNegation.MatchString(lowerOut) {
-		return false
-	}
-	// Every prohibited action verb from the reply that appears in the summary
-	// must be preceded by a negation/prohibition marker in the same sentence so
-	// an unrelated "No other changes." sentence or a flipped "merge unless ..."
-	// clause cannot satisfy the check.
-	sentences := reProactiveSentenceSplit.Split(lowerOut, -1)
-	for _, m := range reProactiveProhibition.FindAllStringSubmatch(lowerReply, -1) {
-		verb := m[1]
-		for _, sent := range sentences {
-			idx := wordBoundedIndex(sent, verb)
-			if idx < 0 {
-				continue
+func proactiveProtectedClausesPreserved(lowerReply, lowerOut string) bool {
+	normReply := normalizeProtectedText(lowerReply)
+	normOut := normalizeProtectedText(lowerOut)
+
+	for _, seg := range reProactiveClauseSplit.Split(normReply, -1) {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if m := reProactiveProhibitionClause.FindStringSubmatch(seg); m != nil {
+			clause := strings.TrimSpace(m[0])
+			verb := m[1]
+			clauseCount := countWordBoundedPhrase(normOut, clause)
+			if clauseCount == 0 {
+				return false
 			}
-			if !reProactiveActionNegation.MatchString(sent[:idx]) {
+			// Reject any extra/conflicting occurrence of the protected action
+			// outside the verbatim preserved prohibition clause.
+			allowedVerbCount := clauseCount * countWordBoundedPhrase(clause, verb)
+			if countWordBoundedPhrase(normOut, verb) > allowedVerbCount {
+				return false
+			}
+			continue
+		}
+		if m := reProactiveApprovalClause.FindString(seg); m != "" {
+			clause := strings.TrimSpace(m)
+			if countWordBoundedPhrase(normOut, clause) == 0 {
 				return false
 			}
 		}
@@ -871,24 +882,15 @@ func proactiveNegationsPreserved(lowerReply, lowerOut string) bool {
 	return true
 }
 
-func proactiveApprovalConditionsPreserved(lowerReply, lowerOut string) bool {
-	if !reProactiveSignoffCondition.MatchString(lowerReply) && !containsAnyCue(lowerReply, replyApprovalCues) {
-		return true
-	}
-	if reProactiveInvertedCondition.MatchString(lowerOut) && !reProactiveInvertedCondition.MatchString(lowerReply) {
-		return false
-	}
-	return reProactiveSignoffCondition.MatchString(lowerOut) || reConditionalApproval.MatchString(lowerOut)
-}
-
-func wordBoundedIndex(text, phrase string) int {
+func countWordBoundedPhrase(text, phrase string) int {
 	if phrase == "" || len(phrase) > len(text) {
-		return -1
+		return 0
 	}
+	count := 0
 	for offset := 0; offset <= len(text)-len(phrase); {
 		idx := strings.Index(text[offset:], phrase)
 		if idx < 0 {
-			return -1
+			break
 		}
 		start := offset + idx
 		end := start + len(phrase)
@@ -903,11 +905,13 @@ func wordBoundedIndex(text, phrase string) int {
 			afterOK = !unicode.IsLetter(next) && !unicode.IsDigit(next)
 		}
 		if beforeOK && afterOK {
-			return start
+			count++
+			offset = end
+		} else {
+			offset = start + 1
 		}
-		offset = start + 1
 	}
-	return -1
+	return count
 }
 
 // catchUpRecapCues and summaryProposalCues distinguish high-level multi-item
@@ -1000,13 +1004,10 @@ func (r *Renderer) validateSummary(raw string, req Request) (string, bool) {
 		}
 	}
 	if req.Mode == ModeProactiveSummary {
-		if !proactiveNegationsPreserved(lowerReply, lowerOut) {
-			return "", false
-		}
 		if !proactiveDeadlinesPreserved(lowerReply, lowerOut) {
 			return "", false
 		}
-		if !proactiveApprovalConditionsPreserved(lowerReply, lowerOut) {
+		if !proactiveProtectedClausesPreserved(lowerReply, lowerOut) {
 			return "", false
 		}
 	}
