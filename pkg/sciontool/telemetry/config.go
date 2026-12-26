@@ -387,6 +387,9 @@ func loadConfig(lookup, stagedLookup func(string) (string, bool)) *Config {
 		cfg.gcpCredentialsFromFallback = false
 		cfg.Headers = nil
 		cfg.headersErr = nil
+		cfg.LogEndpoint = ""
+		cfg.LogHeaders = nil
+		cfg.logHeadersErr = nil
 	}
 
 	return cfg
@@ -397,16 +400,26 @@ func MetricsDebugEnabled() bool {
 	return util.ParseBoolEnv(EnvMetricsDebug, false)
 }
 
-// IsCloudConfigured returns true if cloud forwarding is properly configured.
+// IsCloudConfigured returns true if cloud forwarding is properly configured:
+// cloud export is enabled and there is a cloud destination, or a log-only one.
+func (c *Config) IsCloudConfigured() bool {
+	return c != nil && c.CloudEnabled && (c.hasCloudDestination() || c.LogEndpoint != "")
+}
+
+// isLogsOnly reports whether the log destination is the only one, so traces
+// and metrics have nowhere to go.
+func (c *Config) isLogsOnly() bool {
+	return c != nil && c.LogEndpoint != "" && !c.hasCloudDestination()
+}
+
+// hasCloudDestination reports whether the cloud destination, the one that
+// takes traces and metrics, is usable.
 // For GCP provider, no endpoint is required — GCP-native SDKs handle routing
 // and support Application Default Credentials (ADC) when no explicit
 // credentials file is provided.
 // For generic OTLP, an endpoint must be specified.
-func (c *Config) IsCloudConfigured() bool {
+func (c *Config) hasCloudDestination() bool {
 	if c == nil {
-		return false
-	}
-	if !c.CloudEnabled {
 		return false
 	}
 	// GCP mode: require a non-empty ProjectID so incomplete setups (e.g.
@@ -421,9 +434,7 @@ func (c *Config) IsCloudConfigured() bool {
 		}
 		return c.ProjectID != ""
 	}
-	// Generic OTLP mode: an endpoint is required, the cloud destination's
-	// or the log-only one.
-	return c.Endpoint != "" || c.LogEndpoint != ""
+	return c.Endpoint != ""
 }
 
 // isGCPBlockedWithoutCredentials reports whether GCP-native cloud export

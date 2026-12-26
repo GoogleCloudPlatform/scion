@@ -523,7 +523,15 @@ func (p *Pipeline) Start(ctx context.Context) error {
 			p.exporter = exporter
 			p.attachGCPAsyncLogErrorHook(exporter.gcpExporter)
 			mode := "OTLP"
-			if p.config.IsGCP() {
+			if p.config.isLogsOnly() {
+				mode = "logs only"
+				if p.config.IsGCP() {
+					slog.Warn("telemetry traces and metrics are not exported: GCP export needs a project ID, and in metadata mode block a credentials file; logs go to the log destination",
+						"project_id", p.config.ProjectID,
+						"metadata_mode", p.config.MetadataMode,
+					)
+				}
+			} else if p.config.IsGCP() {
 				mode = "GCP-native"
 				if p.config.Endpoint != "" {
 					log.Info("Cloud endpoint %q is ignored in GCP-native mode (SDKs use built-in endpoints)", p.config.Endpoint)

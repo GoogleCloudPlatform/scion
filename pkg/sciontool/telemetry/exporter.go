@@ -112,16 +112,19 @@ type CloudExporter struct {
 // When provider=gcp, uses GCP-native APIs (Cloud Trace, Cloud Logging).
 // Otherwise, uses standard OTLP gRPC/HTTP forwarding.
 func NewCloudExporter(ctx context.Context, config *Config) (*CloudExporter, error) {
-	if config != nil && config.Insecure && (config.SkipTLSVerify || config.CAFile != "" || config.hasClientCertificate()) {
+	// The cloud destination's settings do not apply to the log destination,
+	// so a mistake in them does not stop a log-only exporter.
+	logsOnly := config.isLogsOnly()
+	if config != nil && !logsOnly && config.Insecure && (config.SkipTLSVerify || config.CAFile != "" || config.hasClientCertificate()) {
 		return nil, fmt.Errorf("plaintext OTLP transport conflicts with TLS verification or client certificate options")
 	}
-	if config != nil && config.IsGCP() && (config.Insecure || config.SkipTLSVerify || config.CAFile != "" || config.hasClientCertificate()) {
+	if config != nil && !logsOnly && config.IsGCP() && (config.Insecure || config.SkipTLSVerify || config.CAFile != "" || config.hasClientCertificate()) {
 		return nil, fmt.Errorf("GCP-native exporter does not support generic OTLP TLS overrides")
 	}
 	if !config.IsCloudConfigured() {
 		return nil, nil
 	}
-	if config.headersErr != nil {
+	if config.headersErr != nil && !logsOnly {
 		return nil, fmt.Errorf("invalid %s: %w", EnvHeaders, config.headersErr)
 	}
 
@@ -137,6 +140,12 @@ func NewCloudExporter(ctx context.Context, config *Config) (*CloudExporter, erro
 		exporter.logDest = dest
 	}
 
+	if logsOnly {
+		// Traces and metrics have nowhere to go (routesSpans, routesMetrics).
+		exporter.logsOnly = true
+		return exporter, nil
+	}
+
 	// Use GCP-native exporters when provider=gcp
 	if config.IsGCP() {
 		gcpExp, err := NewGCPExporter(config)
@@ -145,12 +154,6 @@ func NewCloudExporter(ctx context.Context, config *Config) (*CloudExporter, erro
 			return nil, fmt.Errorf("creating GCP exporter: %w", err)
 		}
 		exporter.gcpExporter = gcpExp
-		return exporter, nil
-	}
-	if config.Endpoint == "" {
-		// Only the log destination is configured: traces and metrics have
-		// nowhere to go (routesSpans, routesMetrics).
-		exporter.logsOnly = true
 		return exporter, nil
 	}
 
@@ -165,9 +168,9 @@ func NewCloudExporter(ctx context.Context, config *Config) (*CloudExporter, erro
 	case "grpc":
 		err = exporter.initGRPC(ctx, config)
 	case "http":
-		return nil, fmt.Errorf("generic OTLP HTTP export is unsupported")
+		err = fmt.Errorf("generic OTLP HTTP export is unsupported")
 	default:
-		return nil, fmt.Errorf("unsupported OTLP export protocol %q", config.Protocol)
+		err = fmt.Errorf("unsupported OTLP export protocol %q", config.Protocol)
 	}
 
 	if err != nil {

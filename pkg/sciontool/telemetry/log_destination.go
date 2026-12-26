@@ -75,7 +75,7 @@ func newLogDestination(config *Config) (*logDestination, error) {
 			return nil, fmt.Errorf("%s: %w", EnvLogEndpoint, err)
 		}
 		d.httpURL = endpoint
-		d.httpClient = &http.Client{Timeout: logHTTPTimeout}
+		d.httpClient = scionlog.NewOTLPHTTPClient(nil, logHTTPTimeout)
 	case "", logProtocolGRPC:
 		if strings.Contains(config.LogEndpoint, "://") {
 			return nil, fmt.Errorf("%s: a gRPC log endpoint is host:port, without a URL scheme (set %s=http for an OTLP/HTTP URL)", EnvLogEndpoint, EnvLogProtocol)
@@ -227,10 +227,10 @@ func (d *logDestination) exportHTTP(ctx context.Context, req *collogspb.ExportLo
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "building OTLP/HTTP log request: %v", err)
 	}
-	httpReq.Header.Set("Content-Type", "application/x-protobuf")
 	for k, v := range d.headers {
 		httpReq.Header.Set(k, v)
 	}
+	httpReq.Header.Set("Content-Type", "application/x-protobuf")
 	httpResp, err := d.httpClient.Do(httpReq)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -259,7 +259,7 @@ func (d *logDestination) exportHTTP(ctx context.Context, req *collogspb.ExportLo
 // httpStatusCode maps an OTLP/HTTP response status to the gRPC code the
 // pipeline classifies: 429, 502, 503 and 504 are retryable, as the OTLP
 // specification has it, as is any other 5xx; 401 and 403 are auth
-// failures; other 4xx are permanent.
+// failures; other 4xx, and redirects, which are not followed, are permanent.
 func httpStatusCode(code int) codes.Code {
 	switch {
 	case code == http.StatusUnauthorized:
@@ -279,9 +279,15 @@ func httpStatusCode(code int) codes.Code {
 	}
 }
 
-// shutdown closes the destination's connection.
+// shutdown closes the destination's connections.
 func (d *logDestination) shutdown() error {
-	if d == nil || d.grpcConn == nil {
+	if d == nil {
+		return nil
+	}
+	if d.httpClient != nil {
+		d.httpClient.CloseIdleConnections()
+	}
+	if d.grpcConn == nil {
 		return nil
 	}
 	err := d.grpcConn.Close()

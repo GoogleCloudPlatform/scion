@@ -34,7 +34,7 @@ import (
 type GCPExporter struct {
 	traceExporter   trace.SpanExporter
 	metricExporter  sdkmetric.Exporter
-	logClient       *logging.Client
+	logClient       *logging.Client // nil when a log destination takes the logs
 	logger          *logging.Logger
 	logSink         func(logging.Entry) // optional local capture after conversion
 	projectID       string
@@ -70,11 +70,15 @@ func NewGCPExporter(config *Config) (*GCPExporter, error) {
 		return nil, fmt.Errorf("creating GCP trace exporter: %w", err)
 	}
 
-	// Create Cloud Logging client for log forwarding
-	logClient, err := logging.NewClient(ctx, config.ProjectID, opts...)
-	if err != nil {
-		_ = traceExp.Shutdown(ctx)
-		return nil, fmt.Errorf("creating Cloud Logging client: %w", err)
+	// Create Cloud Logging client for log forwarding, unless the logs go to
+	// the log destination instead (SCION_OTEL_LOG_ENDPOINT).
+	var logClient *logging.Client
+	if config.LogEndpoint == "" {
+		logClient, err = logging.NewClient(ctx, config.ProjectID, opts...)
+		if err != nil {
+			_ = traceExp.Shutdown(ctx)
+			return nil, fmt.Errorf("creating Cloud Logging client: %w", err)
+		}
 	}
 
 	metricOpts := []mexporter.Option{
@@ -86,12 +90,24 @@ func NewGCPExporter(config *Config) (*GCPExporter, error) {
 	metricExp, err := mexporter.New(metricOpts...)
 	if err != nil {
 		_ = traceExp.Shutdown(ctx)
-		_ = logClient.Close()
+		if logClient != nil {
+			_ = logClient.Close()
+		}
 		return nil, fmt.Errorf("creating Cloud Monitoring metric exporter: %w", err)
 	}
 	var metricExporter = metricExp
 	if config.MetricsDebug {
 		metricExporter = newDebugMetricExporter(metricExporter)
+	}
+
+	exporter := &GCPExporter{
+		traceExporter:  traceExp,
+		metricExporter: metricExporter,
+		projectID:      config.ProjectID,
+		metricsDebug:   config.MetricsDebug,
+	}
+	if logClient == nil {
+		return exporter, nil
 	}
 
 	// Build common labels for agent identification.
@@ -107,14 +123,8 @@ func NewGCPExporter(config *Config) (*GCPExporter, error) {
 		loggerOpts = append(loggerOpts, logging.CommonLabels(commonLabels))
 	}
 
-	exporter := &GCPExporter{
-		traceExporter:  traceExp,
-		metricExporter: metricExporter,
-		logClient:      logClient,
-		logger:         logClient.Logger(scionlog.AgentLogID, loggerOpts...),
-		projectID:      config.ProjectID,
-		metricsDebug:   config.MetricsDebug,
-	}
+	exporter.logClient = logClient
+	exporter.logger = logClient.Logger(scionlog.AgentLogID, loggerOpts...)
 	logClient.OnError = func(err error) {
 		exporter.reportAsyncLogError(err)
 	}

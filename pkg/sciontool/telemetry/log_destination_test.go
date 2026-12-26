@@ -6,11 +6,18 @@ package telemetry
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -218,6 +225,153 @@ func TestLogDestination_HTTPStatus(t *testing.T) {
 	var pe *partialSuccessError
 	if err := dest.export(context.Background(), spoofingLogs()); !errors.As(err, &pe) || pe.rejected != 1 {
 		t.Errorf("partial success error = %v, want a partialSuccessError rejecting 1", err)
+	}
+}
+
+// TestLogDestination_RedirectNotFollowed checks that the batch and the
+// headers are not sent on to a redirect's target.
+func TestLogDestination_RedirectNotFollowed(t *testing.T) {
+	target, rec := startLogHTTPReceiver(t)
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL, code)
+		}))
+		dest, err := newLogDestination(&Config{LogEndpoint: origin.URL, LogProtocol: "http", LogHeaders: map[string]string{"X-API-Key": "k"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = dest.export(context.Background(), spoofingLogs())
+		if status.Code(err) != codes.InvalidArgument || isRetryable(err) {
+			t.Errorf("HTTP %d: err = %v, want a permanent error", code, err)
+		}
+		_ = dest.shutdown()
+		origin.Close()
+	}
+	if n := len(rec.snapshot()); n != 0 {
+		t.Errorf("the redirect target got %d requests, want none", n)
+	}
+}
+
+func TestLogDestination_ContentTypeNotOverridden(t *testing.T) {
+	srv, rec := startLogHTTPReceiver(t)
+	dest, err := newLogDestination(&Config{LogEndpoint: srv.URL, LogProtocol: "http", LogHeaders: map[string]string{"content-type": "text/plain"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.export(context.Background(), spoofingLogs()); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.snapshot()[0].headers.Get("Content-Type"); got != "application/x-protobuf" {
+		t.Errorf("Content-Type = %q", got)
+	}
+}
+
+// TestNewCloudExporter_LogDestinationWithUnusableCloud checks that a cloud
+// destination that cannot be used, or is misconfigured, does not stop the
+// log destination.
+func TestNewCloudExporter_LogDestinationWithUnusableCloud(t *testing.T) {
+	for name, cfg := range map[string]*Config{
+		"gcp without project ID":   {CloudProvider: "gcp"},
+		"gcp blocked":              {CloudProvider: "gcp", ProjectID: "p", MetadataMode: metadataModeBlock},
+		"gcp ignores the endpoint": {CloudProvider: "gcp", Endpoint: "collector:4317", Protocol: "grpc"},
+		"gcp with TLS overrides":   {CloudProvider: "gcp", CAFile: "ca.pem"},
+		"bad cloud headers":        {headersErr: errors.New("not JSON")},
+		"conflicting cloud TLS":    {Insecure: true, CAFile: "ca.pem"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, rec := startLogHTTPReceiver(t)
+			cfg.CloudEnabled, cfg.LogEndpoint, cfg.LogProtocol = true, srv.URL, "http"
+			if !cfg.IsCloudConfigured() {
+				t.Fatal("IsCloudConfigured() = false")
+			}
+			exp, err := NewCloudExporter(context.Background(), cfg)
+			if err != nil {
+				t.Fatalf("NewCloudExporter: %v", err)
+			}
+			defer func() { _ = exp.Shutdown(context.Background()) }()
+			if exp.routesSpans() || exp.routesMetrics() || exp.gcpExporter != nil {
+				t.Error("the exporter is not log-only")
+			}
+			if err := exp.ExportProtoLogs(context.Background(), spoofingLogs()); err != nil || len(rec.snapshot()) != 1 {
+				t.Errorf("ExportProtoLogs = %v, %d requests; want one", err, len(rec.snapshot()))
+			}
+			cfg.CloudEnabled = false
+			if cfg.IsCloudConfigured() {
+				t.Error("IsCloudConfigured() = true with cloud export off")
+			}
+		})
+	}
+}
+
+// TestNewCloudExporter_GCPWithLogDestination checks that GCP keeps traces and
+// metrics, and that no Cloud Logging client is made for the logs it does not
+// get.
+func TestNewCloudExporter_GCPWithLogDestination(t *testing.T) {
+	srv, rec := startLogHTTPReceiver(t)
+	exp, err := NewCloudExporter(context.Background(), &Config{
+		CloudEnabled: true, CloudProvider: "gcp", ProjectID: "p", GCPCredentialsFile: writeFakeGCPCredentials(t),
+		LogEndpoint: srv.URL, LogProtocol: "http",
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExporter: %v", err)
+	}
+	if exp.gcpExporter == nil || !exp.routesSpans() || !exp.routesMetrics() {
+		t.Fatal("GCP does not get the traces and metrics")
+	}
+	if exp.gcpExporter.logClient != nil || exp.gcpExporter.logger != nil {
+		t.Error("a Cloud Logging client was created")
+	}
+	if err := exp.ExportProtoLogs(context.Background(), spoofingLogs()); err != nil || len(rec.snapshot()) != 1 {
+		t.Errorf("ExportProtoLogs = %v, %d requests; want one", err, len(rec.snapshot()))
+	}
+	if err := exp.Shutdown(context.Background()); err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
+	if !exp.shutdownComplete() {
+		t.Error("shutdown is not complete")
+	}
+}
+
+// writeFakeGCPCredentials writes a service account key file with a throwaway
+// key, so GCP clients can be built without a network call.
+func writeFakeGCPCredentials(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]string{
+		"type": "service_account", "project_id": "p", "private_key_id": "k", "client_id": "1",
+		"client_email": "test@p.iam.gserviceaccount.com",
+		"token_uri":    "http://127.0.0.1:1/token",
+		"private_key":  string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "key.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestLoadConfig_LogDestinationClearedUnderTest checks that a test that has
+// not sandboxed the telemetry environment gets no log destination.
+func TestLoadConfig_LogDestinationClearedUnderTest(t *testing.T) {
+	saved := telemetryTestSandboxed
+	telemetryTestSandboxed = false
+	t.Cleanup(func() { telemetryTestSandboxed = saved })
+	t.Setenv(EnvLogEndpoint, "http://loki:3100/otlp")
+	for _, headers := range []string{`{"X-Scope-OrgID":"tenant-a"}`, "{bad"} {
+		t.Setenv(EnvLogHeaders, headers)
+		if cfg := LoadConfig(); cfg.LogEndpoint != "" || cfg.LogHeaders != nil || cfg.logHeadersErr != nil {
+			t.Errorf("headers %q: log destination = %q %v (err %v), want none", headers, cfg.LogEndpoint, cfg.LogHeaders, cfg.logHeadersErr)
+		}
 	}
 }
 
