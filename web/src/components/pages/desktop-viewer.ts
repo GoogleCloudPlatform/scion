@@ -71,6 +71,14 @@ import {
   type ObservationMarker,
 } from '../desktop/types.js';
 
+export type SurfaceMaskReason =
+  | 'connecting'
+  | 'disconnected'
+  | 'unready'
+  | 'resizing'
+  | 'revoked'
+  | 'deleted';
+
 export type BeforeCanvasPaintHook = (marker: ObservationMarker) => Promise<void> | void;
 
 async function readApiErrorMessage(res: Response, fallback: string): Promise<string> {
@@ -132,6 +140,20 @@ export class ScionPageDesktopViewer extends LitElement {
   private pendingCorrelatedPaintEpoch = 0;
   private cachedFullImageData: ImageData | null = null;
   private bootGeneration = 0;
+
+  /**
+   * Why the desktop surface is hidden behind an opaque mask, or null while the
+   * live picture is revealed. Terminal reasons (`revoked`, `deleted`) are never
+   * revealed again by this element.
+   */
+  @state() private surfaceMask: SurfaceMaskReason | null = null;
+  /** Bumped on every mask/clear; a paint started under an older value is dropped. */
+  private paintGeneration = 0;
+  /** True until a full frame at the current geometry has been painted. */
+  private needsFullFrame = true;
+  private freshFullFramePainted = false;
+  private unreadyRecoveryRequested = false;
+  private sizedCanvas: HTMLCanvasElement | null = null;
 
   /** Tracks currently held physical keys (`event.code` -> sent RFB keysym). */
   private readonly pressedKeys = new Map<string, number>();
@@ -309,7 +331,8 @@ export class ScionPageDesktopViewer extends LitElement {
       text-align: center;
       background: var(--scion-neutral-900);
       color: var(--scion-neutral-100);
-      opacity: 0.92;
+      /* Fully opaque: nothing of the desktop may show through. */
+      opacity: 1;
       pointer-events: none;
     }
 
@@ -515,15 +538,68 @@ export class ScionPageDesktopViewer extends LitElement {
     }
   }
 
-  private teardownStream(): void {
-    this.bootGeneration += 1;
-    this.stopPolling();
+  private setCanvasSize(width: number, height: number): void {
+    const canvas = this.canvasEl;
+    if (canvas) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    this.canvasWidth = width;
+    this.canvasHeight = height;
+  }
+
+  /** Zeroes every pixel of the `<canvas>` and the cached RGBA backing buffer. */
+  private clearSurfacePixels(): void {
+    if (this.cachedFullImageData) {
+      this.cachedFullImageData.data.fill(0);
+    }
+    this.cachedFullImageData = null;
+    const canvas = this.canvasEl;
+    const ctx = canvas?.getContext('2d');
+    if (canvas && ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+  }
+
+  /**
+   * Immediately hides the desktop behind an opaque mask, clears the canvas and
+   * all backing/queued frame buffers, and invalidates every queued or delayed
+   * paint so no pixel of the previous picture can reappear. Reveal requires a
+   * fresh full frame at the current geometry (see `tryRevealSurface`).
+   */
+  private maskSurface(reason: SurfaceMaskReason): void {
+    this.paintGeneration += 1;
     this.cancelScheduledUnmarkedPaint();
     this.pendingUnmarkedFrames = [];
     this.pendingUnmarkedEpoch = 0;
     this.bufferedUnmarkedFrames = [];
     this.pendingCorrelatedPaintEpoch = 0;
-    this.cachedFullImageData = null;
+    this.clearSurfacePixels();
+    this.rfbClient?.invalidatePendingRender();
+    this.needsFullFrame = true;
+    this.freshFullFramePainted = false;
+    this.unreadyRecoveryRequested = false;
+    this.ackedMarker = null;
+    this.awaitingObservationAck = false;
+    this.surfaceMask = reason;
+  }
+
+  private tryRevealSurface(): void {
+    const reason = this.surfaceMask;
+    if (reason === null || reason === 'revoked' || reason === 'deleted') return;
+    if (!this.freshFullFramePainted || this.streamState !== 'connected') return;
+    if (!this.desktop || this.isCaptureUnready()) return;
+    this.surfaceMask = null;
+  }
+
+  private isPaintCurrent(generation: number, client: DesktopRfbClient | null): boolean {
+    return generation === this.paintGeneration && client !== null && client === this.rfbClient;
+  }
+
+  private teardownStream(reason: SurfaceMaskReason = 'disconnected'): void {
+    this.bootGeneration += 1;
+    this.stopPolling();
+    this.maskSurface(reason);
     this.releaseAllPressedKeys(false);
     this.isDrivingConnection = false;
     this.rfbClient?.disconnect();
@@ -546,12 +622,16 @@ export class ScionPageDesktopViewer extends LitElement {
       }
       if (!res.ok) {
         const msg = await readApiErrorMessage(res, `Failed to load desktop (${res.status})`);
-        if (initial || res.status === 404 || res.status === 410) {
+        const gone = res.status === 404 || res.status === 410;
+        const revoked = res.status === 401 || res.status === 403;
+        if (gone || revoked) {
+          // Mask and clear before the page state changes so the last picture
+          // cannot linger for even one render.
+          this.teardownStream(gone ? 'deleted' : 'revoked');
           this.loadError = msg;
-          if (res.status === 404 || res.status === 410) {
-            this.desktop = null;
-            this.teardownStream();
-          }
+          this.desktop = null;
+        } else if (initial) {
+          this.loadError = msg;
         }
         return;
       }
@@ -571,6 +651,7 @@ export class ScionPageDesktopViewer extends LitElement {
         // Lost readiness on the same generation: release held keys if still active on that generation.
         this.releaseAllPressedKeys(true);
       }
+      this.syncSurfaceWithCaptureReadiness();
       if (data.frame_ready && !data.gray_screen_detected) {
         this.hadHealthyFrame = true;
       }
@@ -590,6 +671,31 @@ export class ScionPageDesktopViewer extends LitElement {
   }
 
   /**
+   * Masks and clears the surface when capture becomes unready; on recovery
+   * drops anything painted meanwhile and asks for a fresh full frame, and
+   * reveals only once that frame has been painted.
+   */
+  private syncSurfaceWithCaptureReadiness(): void {
+    if (this.surfaceMask === 'revoked' || this.surfaceMask === 'deleted') return;
+    if (this.isCaptureUnready()) {
+      if (this.surfaceMask !== 'unready') {
+        this.maskSurface('unready');
+      }
+      return;
+    }
+    if (this.surfaceMask === 'unready' && !this.unreadyRecoveryRequested) {
+      this.unreadyRecoveryRequested = true;
+      this.paintGeneration += 1;
+      this.clearSurfacePixels();
+      this.needsFullFrame = true;
+      this.freshFullFramePainted = false;
+      this.rfbClient?.requestFullRefresh();
+      return;
+    }
+    this.tryRevealSurface();
+  }
+
+  /**
    * Opens (or reopens) the authenticated same-origin WebSocket RFB stream as
    * an observer. Never auto-claims control on connect or reconnect.
    */
@@ -603,12 +709,7 @@ export class ScionPageDesktopViewer extends LitElement {
     this.connectionId = null;
     this.releaseAllPressedKeys(false);
 
-    this.cancelScheduledUnmarkedPaint();
-    this.pendingUnmarkedFrames = [];
-    this.pendingUnmarkedEpoch = 0;
-    this.bufferedUnmarkedFrames = [];
-    this.pendingCorrelatedPaintEpoch = 0;
-    this.cachedFullImageData = null;
+    this.maskSurface('connecting');
 
     const origin =
       window.location.origin && window.location.origin !== 'null'
@@ -624,14 +725,21 @@ export class ScionPageDesktopViewer extends LitElement {
         this.streamDetail = detail ?? null;
         if (nextState === 'disconnected' || nextState === 'error') {
           this.releaseAllPressedKeys(false);
-          this.ackedMarker = null;
-          this.awaitingObservationAck = false;
+          if (this.surfaceMask !== 'revoked' && this.surfaceMask !== 'deleted') {
+            this.maskSurface('disconnected');
+          }
           void this.loadDesktop(false);
         }
       },
       onServerInit: (init): void => {
-        this.canvasWidth = init.width || 1024;
-        this.canvasHeight = init.height || 768;
+        this.setCanvasSize(init.width || 1024, init.height || 768);
+      },
+      onGeometryChange: (width, height): void => {
+        // Grow or shrink: drop every old pixel and queued paint now, resize the
+        // surface, and hold reveal until a full frame at the new size paints.
+        this.maskSurface('resizing');
+        this.setCanvasSize(width, height);
+        this.rfbClient?.requestFullRefresh();
       },
       onConnectionId: (connId): void => {
         this.connectionId = connId;
@@ -687,9 +795,14 @@ export class ScionPageDesktopViewer extends LitElement {
     if (this.unmarkedRafId !== null || this.unmarkedFallbackTimer !== null) {
       return;
     }
+    const generation = this.paintGeneration;
+    const client = this.rfbClient;
     const flush = (): void => {
       this.unmarkedRafId = null;
       this.unmarkedFallbackTimer = null;
+      if (!this.isPaintCurrent(generation, client)) {
+        return;
+      }
       const frames = this.pendingUnmarkedFrames;
       const epoch = this.pendingUnmarkedEpoch;
       this.pendingUnmarkedFrames = [];
@@ -718,6 +831,15 @@ export class ScionPageDesktopViewer extends LitElement {
   }
 
   override updated(): void {
+    const canvas = this.canvasEl;
+    if (canvas && canvas !== this.sizedCanvas) {
+      // Size a (re)created canvas once. Dimensions are never bound in the
+      // template: re-assigning a canvas dimension resets its bitmap, which
+      // would wipe a frame painted before the re-render.
+      this.sizedCanvas = canvas;
+      canvas.width = this.canvasWidth;
+      canvas.height = this.canvasHeight;
+    }
     this.syncFrameCounterDom();
   }
 
@@ -727,19 +849,34 @@ export class ScionPageDesktopViewer extends LitElement {
     el.textContent = String(this.paintedFrameCount);
   }
 
-  private paintFrameToCanvas(frame: ParsedRfbFrame): void {
+  /**
+   * Paints `frame` and returns true, or returns false without touching the
+   * canvas when the frame cannot be shown yet: until a full frame at the
+   * current geometry has been painted, partial updates (and updates at an
+   * unannounced different size) are dropped and a full refresh is requested, so
+   * pixels of an earlier geometry can never survive next to new ones.
+   */
+  private paintFrameToCanvas(frame: ParsedRfbFrame): boolean {
     const canvas = this.canvasEl;
-    if (!canvas) return;
-    if (canvas.width !== frame.width || canvas.height !== frame.height) {
-      canvas.width = frame.width;
-      canvas.height = frame.height;
-      this.canvasWidth = frame.width;
-      this.canvasHeight = frame.height;
+    if (!canvas) return false;
+    const full = this.isFullFrame(frame);
+    const sizeDiffers = canvas.width !== frame.width || canvas.height !== frame.height;
+    if (!full && (this.needsFullFrame || sizeDiffers)) {
+      if (sizeDiffers && this.surfaceMask === null) {
+        this.maskSurface('resizing');
+      }
+      this.rfbClient?.requestFullRefresh();
+      return false;
+    }
+    if (sizeDiffers) {
+      // A full frame at a new size replaces the whole surface; resizing the
+      // canvas also clears it.
+      this.setCanvasSize(frame.width, frame.height);
       this.cachedFullImageData = null;
     }
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
     for (const rect of frame.rects) {
+      if (!ctx) break;
       if (rect.width === 0 || rect.height === 0) continue;
       if (rect.width === canvas.width && rect.height === canvas.height) {
         if (
@@ -757,8 +894,14 @@ export class ScionPageDesktopViewer extends LitElement {
         ctx.putImageData(imageData, rect.x, rect.y);
       }
     }
+    if (full) {
+      this.needsFullFrame = false;
+      this.freshFullFramePainted = true;
+    }
     this.paintedFrameCount += 1;
     this.syncFrameCounterDom();
+    this.tryRevealSurface();
+    return true;
   }
 
   /**
@@ -771,22 +914,30 @@ export class ScionPageDesktopViewer extends LitElement {
     marker: ObservationMarker,
     epoch: number
   ): Promise<void> {
+    const generation = this.paintGeneration;
+    const client = this.rfbClient;
+    const isCurrent = (): boolean =>
+      this.isPaintCurrent(generation, client) && !!client?.isRenderEpochCurrent(epoch);
     this.awaitingObservationAck = true;
     try {
       if (this.beforeCanvasPaintHook) {
         await this.beforeCanvasPaintHook(marker);
       }
-      if (!this.rfbClient?.isRenderEpochCurrent(epoch)) {
+      if (!isCurrent()) {
         return;
       }
 
       // Ensure `<canvas>` is rendered before painting.
       await this.updateComplete;
-      if (!this.rfbClient?.isRenderEpochCurrent(epoch)) {
+      if (!isCurrent()) {
         return;
       }
 
-      this.paintFrameToCanvas(frame);
+      if (!this.paintFrameToCanvas(frame)) {
+        // Not a full frame at the current geometry: nothing was painted, so
+        // nothing is acknowledged; a full refresh was requested.
+        return;
+      }
       this.lastPaintedMarker = marker;
       this.canvasEl?.setAttribute('data-last-painted-seq', String(marker.observation_seq));
       const buffered = this.bufferedUnmarkedFrames;
@@ -801,7 +952,7 @@ export class ScionPageDesktopViewer extends LitElement {
       }
       this.hadHealthyFrame = true;
 
-      if (!this.rfbClient?.isRenderEpochCurrent(epoch)) {
+      if (!isCurrent()) {
         return;
       }
 
@@ -823,7 +974,7 @@ export class ScionPageDesktopViewer extends LitElement {
           authErrors: 'caller',
         }
       );
-      if (!this.rfbClient?.isRenderEpochCurrent(epoch)) {
+      if (!isCurrent()) {
         return;
       }
       if (res.ok) {
@@ -834,7 +985,7 @@ export class ScionPageDesktopViewer extends LitElement {
         } catch {
           driving = false;
         }
-        if (!this.rfbClient?.isRenderEpochCurrent(epoch)) {
+        if (!isCurrent()) {
           return;
         }
         this.ackedMarker = marker;
@@ -846,7 +997,7 @@ export class ScionPageDesktopViewer extends LitElement {
         this.awaitingObservationAck = false;
       }
     } catch {
-      if (this.rfbClient?.isRenderEpochCurrent(epoch)) {
+      if (isCurrent()) {
         this.awaitingObservationAck = false;
       }
     } finally {
@@ -899,6 +1050,7 @@ export class ScionPageDesktopViewer extends LitElement {
     if (!this.desktop || this.desktop.control_state !== 'active' || this.desktop.control_paused) {
       return false;
     }
+    if (this.desktop.watch_only === true) return false;
     if (this.isCaptureUnready()) return false;
     if (!this.isCurrentUserActiveOperator()) return false;
     if (!this.isDrivingConnection) return false;
@@ -1159,6 +1311,14 @@ export class ScionPageDesktopViewer extends LitElement {
         </div>
       `;
     }
+    if (this.desktop.watch_only === true) {
+      return html`
+        <div class="status-banner info" role="status" data-testid="desktop-capture-status">
+          <sl-icon name="eye"></sl-icon>
+          <span>Watch only — this desktop is view-only and cannot be controlled.</span>
+        </div>
+      `;
+    }
     if (this.desktop.control_state === 'paused' || this.desktop.control_paused) {
       return html`
         <div class="status-banner warning" role="status" data-testid="desktop-capture-status">
@@ -1188,6 +1348,40 @@ export class ScionPageDesktopViewer extends LitElement {
         <sl-icon name="check-circle"></sl-icon>
         <span>Capture ready (${this.canvasWidth}×${this.canvasHeight})</span>
       </div>
+    `;
+  }
+
+  private renderControlButtons(canOperateRole: boolean): TemplateResult {
+    if (!this.desktop) return html``;
+    return html`
+      <sl-button
+        size="small"
+        variant="primary"
+        data-testid="desktop-take-control-btn"
+        ?loading=${this.actionBusy}
+        ?disabled=${!canOperateRole || !this.connectionId || this.streamState !== 'connected'}
+        @click=${(): void => {
+          void this.handleTakeControl();
+        }}
+      >
+        <sl-icon slot="prefix" name="play-circle"></sl-icon>
+        Take control
+      </sl-button>
+
+      <sl-button
+        size="small"
+        variant="warning"
+        outline
+        data-testid="desktop-pause-control-btn"
+        ?loading=${this.actionBusy}
+        ?disabled=${this.desktop.control_paused || !canOperateRole}
+        @click=${(): void => {
+          void this.handlePauseControl();
+        }}
+      >
+        <sl-icon slot="prefix" name="pause-circle"></sl-icon>
+        Pause control
+      </sl-button>
     `;
   }
 
@@ -1227,6 +1421,7 @@ export class ScionPageDesktopViewer extends LitElement {
     const myRole = myParticipant?.role ?? 'viewer';
     const canOperateRole = myRole === 'owner' || myRole === 'operator';
     const inputEnabled = this.canSendInput();
+    const watchOnly = this.desktop.watch_only === true;
     const activeParticipant = this.desktop.participants?.find(
       (p) => p.principal_id === this.desktop?.active_operator_id
     );
@@ -1256,34 +1451,14 @@ export class ScionPageDesktopViewer extends LitElement {
           Watch
         </sl-button>
 
-        <sl-button
-          size="small"
-          variant="primary"
-          data-testid="desktop-take-control-btn"
-          ?loading=${this.actionBusy}
-          ?disabled=${!canOperateRole || !this.connectionId || this.streamState !== 'connected'}
-          @click=${(): void => {
-            void this.handleTakeControl();
-          }}
-        >
-          <sl-icon slot="prefix" name="play-circle"></sl-icon>
-          Take control
-        </sl-button>
-
-        <sl-button
-          size="small"
-          variant="warning"
-          outline
-          data-testid="desktop-pause-control-btn"
-          ?loading=${this.actionBusy}
-          ?disabled=${this.desktop.control_paused || !canOperateRole}
-          @click=${(): void => {
-            void this.handlePauseControl();
-          }}
-        >
-          <sl-icon slot="prefix" name="pause-circle"></sl-icon>
-          Pause control
-        </sl-button>
+        ${watchOnly
+          ? html`
+              <sl-badge variant="neutral" data-testid="desktop-watch-only-indicator">
+                <sl-icon name="eye"></sl-icon>
+                Watch only
+              </sl-badge>
+            `
+          : html`${this.renderControlButtons(canOperateRole)}`}
 
         <sl-button
           size="small"
@@ -1347,11 +1522,10 @@ export class ScionPageDesktopViewer extends LitElement {
               class="desktop-canvas"
               data-testid="desktop-canvas"
               data-input-state=${inputEnabled ? 'enabled' : 'blocked'}
+              data-surface-masked=${String(this.surfaceMask !== null)}
               data-blocked-inputs=${String(this.blockedInputCount)}
               data-last-painted-seq=${String(this.lastPaintedMarker?.observation_seq ?? 0)}
               data-acked-seq=${String(this.ackedMarker?.observation_seq ?? 0)}
-              width=${this.canvasWidth}
-              height=${this.canvasHeight}
               tabindex="0"
               @keydown=${(e: KeyboardEvent): void => this.handleCanvasKeyDown(e)}
               @keyup=${(e: KeyboardEvent): void => this.handleCanvasKeyUp(e)}
@@ -1363,18 +1537,26 @@ export class ScionPageDesktopViewer extends LitElement {
               }}
             ></canvas>
 
-            ${this.isCaptureUnready() || this.streamState !== 'connected'
+            ${this.surfaceMask !== null ||
+            this.isCaptureUnready() ||
+            this.streamState !== 'connected'
               ? html`
-                  <div class="canvas-overlay" data-testid="desktop-canvas-overlay">
+                  <div
+                    class="canvas-overlay"
+                    data-testid="desktop-canvas-overlay"
+                    data-mask-reason=${this.surfaceMask ?? ''}
+                  >
                     <sl-icon
                       name=${this.streamState !== 'connected' ? 'wifi-off' : 'shield-exclamation'}
                     ></sl-icon>
                     <strong>
                       ${this.streamState !== 'connected'
                         ? 'Stream disconnected'
-                        : this.hadHealthyFrame && !this.desktop.gray_screen_detected
-                          ? 'Capture stalled'
-                          : 'Capture unready / gray screen'}
+                        : this.isCaptureUnready()
+                          ? this.hadHealthyFrame && !this.desktop.gray_screen_detected
+                            ? 'Capture stalled'
+                            : 'Capture unready / gray screen'
+                          : 'Waiting for a fresh frame'}
                     </strong>
                     <span>Input is disabled until a healthy live frame is rendered.</span>
                   </div>

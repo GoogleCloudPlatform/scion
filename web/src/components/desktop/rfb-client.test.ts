@@ -17,6 +17,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   DesktopRfbClient,
+  RFB_ENCODING_DESKTOP_SIZE,
   RFB_ENCODING_RAW,
   RFB_MSG_FRAMEBUFFER_UPDATE,
   RFB_SECURITY_NONE,
@@ -379,5 +380,69 @@ describe('DesktopRfbClient & codecs', () => {
     expect(epoch4).toBeGreaterThan(epoch3);
     expect(client.isRenderEpochCurrent(epoch3)).toBe(false);
     expect(client.isRenderEpochCurrent(epoch4)).toBe(true);
+  });
+
+  function desktopSizeRect(w: number, h: number): Uint8Array {
+    const r = new Uint8Array(12);
+    const v = new DataView(r.buffer);
+    v.setUint16(4, w, false);
+    v.setUint16(6, h, false);
+    v.setInt32(8, RFB_ENCODING_DESKTOP_SIZE, false);
+    return r;
+  }
+
+  it('treats a DesktopSize rectangle as authoritative geometry for shrink and grow', () => {
+    const shrunk = new Uint8Array(4 + 12);
+    shrunk.set(desktopSizeRect(16, 12), 4);
+    new DataView(shrunk.buffer).setUint16(2, 1, false);
+    const parsed = parseRfbFramebufferUpdate(shrunk, 32, 24);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.desktopSize).toBe(true);
+    expect(parsed!.width).toBe(16);
+    expect(parsed!.height).toBe(12);
+    expect(parsed!.rects).toHaveLength(0);
+
+    // A raw rect outside the announced size is rejected.
+    const bad = new Uint8Array(4 + 12 + 12 + 32 * 24 * 4);
+    new DataView(bad.buffer).setUint16(2, 2, false);
+    bad.set(desktopSizeRect(16, 12), 4);
+    bad.set(makeRawUpdate(32, 24, 1).subarray(4), 16);
+    expect(parseRfbFramebufferUpdate(bad, 32, 24)).toBeNull();
+  });
+
+  it('announces geometry change before the frame callback and requests SetEncodings with DesktopSize', () => {
+    let fakeWs: FakeWebSocket | null = null;
+    const order: string[] = [];
+    const client = new DesktopRfbClient(
+      {
+        onGeometryChange: (w, h) => order.push(`geom ${w}x${h}`),
+        onFrameDecoded: (f) => order.push(`frame ${f.width}x${f.height}`),
+      },
+      () => {
+        fakeWs = new FakeWebSocket();
+        return fakeWs as unknown as WebSocket;
+      }
+    );
+    client.connect('ws://127.0.0.1:8080/api/v1/desktops/d1/stream');
+    const ws = fakeWs!;
+    ws.emitOpen();
+    ws.emitBinary(new TextEncoder().encode(RFB_VERSION_38));
+    ws.emitBinary(new Uint8Array([1, RFB_SECURITY_NONE]));
+    ws.emitBinary(new Uint8Array([0, 0, 0, 0]));
+    ws.emitBinary(makeServerInit(32, 24, 'Win'));
+
+    const setEnc = ws.sent[ws.sent.length - 1] as Uint8Array;
+    expect(Array.from(setEnc.subarray(0, 4))).toEqual([2, 0, 0, 2]);
+    expect(new DataView(setEnc.buffer, setEnc.byteOffset).getInt32(8, false)).toBe(
+      RFB_ENCODING_DESKTOP_SIZE
+    );
+
+    ws.emitBinary(makeRawUpdate(32, 24, 1));
+    const shrink = new Uint8Array(4 + 12 + 12 + 16 * 12 * 4);
+    new DataView(shrink.buffer).setUint16(2, 2, false);
+    shrink.set(desktopSizeRect(16, 12), 4);
+    shrink.set(makeRawUpdate(16, 12, 2).subarray(4), 16);
+    ws.emitBinary(shrink);
+    expect(order).toEqual(['frame 32x24', 'geom 16x12', 'frame 16x12']);
   });
 });

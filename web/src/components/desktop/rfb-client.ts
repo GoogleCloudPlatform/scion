@@ -37,7 +37,9 @@ export const RFB_MSG_FRAMEBUFFER_UPDATE = 0;
 export const RFB_MSG_FRAMEBUFFER_UPDATE_REQUEST = 3;
 export const RFB_MSG_KEY_EVENT = 4;
 export const RFB_MSG_POINTER_EVENT = 5;
+export const RFB_MSG_SET_ENCODINGS = 2;
 export const RFB_ENCODING_RAW = 0;
+export const RFB_ENCODING_DESKTOP_SIZE = -223;
 
 export type RfbConnectionState =
   | 'disconnected'
@@ -72,8 +74,12 @@ export interface DecodedRfbFrame {
 }
 
 export interface ParsedRfbFrame {
+  /** Authoritative framebuffer width after this update. */
   width: number;
+  /** Authoritative framebuffer height after this update. */
   height: number;
+  /** True when the update carried a DesktopSize pseudo-rectangle. */
+  desktopSize?: boolean;
   rects: RawRfbRect[];
   receivedAt: number;
 }
@@ -87,6 +93,13 @@ export interface RfbServerInit {
 export interface RfbClientCallbacks {
   onStateChange?: (state: RfbConnectionState, detail?: string) => void;
   onServerInit?: (init: RfbServerInit) => void;
+  /**
+   * Called synchronously, before `onFrameDecoded`, when an update changes the
+   * authoritative framebuffer geometry (grow or shrink). The viewer MUST drop
+   * every pixel and queued paint of the old geometry and hold reveal until a
+   * full frame at the new geometry is painted.
+   */
+  onGeometryChange?: (width: number, height: number) => void;
   /**
    * Called when a binary RFB `FramebufferUpdate` header is parsed (without
    * eagerly copying/decoding pixel bytes so coalesced frames avoid main-thread
@@ -179,6 +192,16 @@ export function encodeRfbFramebufferUpdateRequest(
   return buf;
 }
 
+/** Encodes an RFB 3.8 SetEncodings message. */
+export function encodeRfbSetEncodings(encodings: number[]): Uint8Array {
+  const buf = new Uint8Array(4 + encodings.length * 4);
+  const view = new DataView(buf.buffer);
+  buf[0] = RFB_MSG_SET_ENCODINGS;
+  view.setUint16(2, encodings.length, false);
+  encodings.forEach((enc, i) => view.setInt32(4 + i * 4, enc, false));
+  return buf;
+}
+
 /**
  * Parses a Raw 32-bpp RFB FramebufferUpdate header and returns zero-copy views
  * into the pixel payload without allocating or decoding pixel bytes.
@@ -197,6 +220,7 @@ export function parseRfbFramebufferUpdate(
   let offset = 4;
   let maxW = fbWidth;
   let maxH = fbHeight;
+  let desktopSize = false;
 
   for (let i = 0; i < numRects; i++) {
     if (offset + 12 > bytes.length) {
@@ -209,6 +233,17 @@ export function parseRfbFramebufferUpdate(
     const encoding = view.getInt32(offset + 8, false);
     offset += 12;
 
+    if (encoding === RFB_ENCODING_DESKTOP_SIZE) {
+      // The rectangle's size is the new framebuffer size; there is no payload.
+      // It is authoritative for both growing and shrinking.
+      if (w === 0 || h === 0) {
+        return null;
+      }
+      desktopSize = true;
+      maxW = w;
+      maxH = h;
+      continue;
+    }
     if (encoding !== RFB_ENCODING_RAW) {
       return null;
     }
@@ -218,6 +253,9 @@ export function parseRfbFramebufferUpdate(
     }
     const rawPixels = bytes.subarray(offset, offset + pixelBytes);
     offset += pixelBytes;
+    if (desktopSize && (x + w > maxW || y + h > maxH)) {
+      return null;
+    }
     rects.push({ x, y, width: w, height: h, rawPixels });
     if (x + w > maxW) maxW = x + w;
     if (y + h > maxH) maxH = y + h;
@@ -226,6 +264,7 @@ export function parseRfbFramebufferUpdate(
   return {
     width: maxW,
     height: maxH,
+    desktopSize,
     rects,
     receivedAt: Date.now(),
   };
@@ -538,6 +577,9 @@ export class DesktopRfbClient {
         this.fbWidth = width;
         this.fbHeight = height;
         this.stage = 'ready';
+        // Ask for Raw plus DesktopSize so the server announces authoritative
+        // geometry changes to this already-connected viewer.
+        this.ws.send(encodeRfbSetEncodings([RFB_ENCODING_RAW, RFB_ENCODING_DESKTOP_SIZE]));
         this.setState('connected');
         this.callbacks.onServerInit?.({ width, height, name });
         return;
@@ -555,13 +597,15 @@ export class DesktopRfbClient {
             (parsed.width !== prevWidth || parsed.height !== prevHeight);
           this.fbWidth = parsed.width;
           this.fbHeight = parsed.height;
-          this.frameEpoch += 1;
-          const frameEpoch = this.frameEpoch;
           if (geometryChanged) {
             // Geometry change invalidates any in-flight correlated observation
-            // for the prior dimensions (fail-closed).
+            // for the prior dimensions (fail-closed). The viewer drops old
+            // pixels before this update's own epoch is assigned below.
             this.renderEpoch += 1;
+            this.callbacks.onGeometryChange?.(parsed.width, parsed.height);
           }
+          this.frameEpoch += 1;
+          const frameEpoch = this.frameEpoch;
           this.lastDecodedFrame = parsed;
           this.lastDecodedEpoch = frameEpoch;
           this.callbacks.onFrameDecoded?.(parsed, frameEpoch);

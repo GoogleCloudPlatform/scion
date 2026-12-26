@@ -1129,4 +1129,82 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       await ctxB.close();
     }
   });
+
+  test('[COMPONENT] Capture unready masks opaquely, clears the canvas, and a delayed paint cannot repopulate it', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB } = await openParticipantContexts(browser);
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Mask And Clear');
+      await pageA.goto(`/projects/${state.eligibleProjectId}/desktops/${desktop.id}`, {
+        waitUntil: 'domcontentloaded',
+      });
+      await expect.poll(() => readViewerConnectionId(pageA)).not.toBe('');
+      await expect.poll(async () => (await readCanvasTopLeftPixel(pageA))[3]).toBe(255);
+
+      const canvasPixelsNonZero = (): Promise<number> =>
+        pageA.evaluate(() => {
+          const outer = document.querySelector('scion-page-project-desktops');
+          const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer');
+          const canvas = viewer?.shadowRoot?.querySelector(
+            'canvas[data-testid="desktop-canvas"]'
+          ) as HTMLCanvasElement | null;
+          const ctx = canvas?.getContext('2d');
+          if (!canvas || !ctx) return -1;
+          const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          let n = 0;
+          for (let i = 0; i < data.length; i++) if (data[i] !== 0) n++;
+          return n;
+        });
+
+      // Hold the next correlated paint in flight, then make capture unready.
+      await pageA.evaluate(() => {
+        const w = window as unknown as Record<string, unknown>;
+        w.__releaseRenderGate = null;
+        const outer = document.querySelector('scion-page-project-desktops');
+        const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
+          | (HTMLElement & {
+              setBeforeCanvasPaintHook?: (fn: (() => Promise<void>) | null) => void;
+            })
+          | null;
+        viewer?.setBeforeCanvasPaintHook?.(() => {
+          return new Promise<void>((resolve) => {
+            w.__releaseRenderGate = resolve;
+          });
+        });
+      });
+      await pageA.getByTestId('desktop-take-control-btn').click();
+      await expect
+        .poll(() =>
+          pageA.evaluate(() =>
+            Boolean((window as unknown as Record<string, unknown>).__releaseRenderGate)
+          )
+        )
+        .toBe(true);
+
+      await pushFrame(desktop.id, 'gray');
+      await refreshViewerStatus(pageA);
+      const overlay = pageA.getByTestId('desktop-canvas-overlay');
+      await expect(overlay).toBeVisible();
+      expect(await overlay.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
+      expect(await canvasPixelsNonZero()).toBe(0);
+
+      await pageA.evaluate(() => {
+        const w = window as unknown as Record<string, unknown>;
+        const outer = document.querySelector('scion-page-project-desktops');
+        const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
+          | (HTMLElement & {
+              setBeforeCanvasPaintHook?: (fn: (() => Promise<void>) | null) => void;
+            })
+          | null;
+        viewer?.setBeforeCanvasPaintHook?.(null);
+        (w.__releaseRenderGate as (() => void) | null)?.();
+      });
+      await pageA.waitForTimeout(200);
+      expect(await canvasPixelsNonZero()).toBe(0);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
 });

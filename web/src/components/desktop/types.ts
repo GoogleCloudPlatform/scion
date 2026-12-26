@@ -61,6 +61,8 @@ export interface DesktopSummary {
   control_paused: boolean;
   frame_ready: boolean;
   gray_screen_detected: boolean;
+  /** True for a view-only desktop; absent (treated as false) on older hubs. */
+  watch_only?: boolean;
   viewer_count: number;
   stream_path: string;
   participants: DesktopParticipant[];

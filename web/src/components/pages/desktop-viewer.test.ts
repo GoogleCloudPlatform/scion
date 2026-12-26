@@ -1116,6 +1116,23 @@ describe('scion-page-desktop-viewer', () => {
       // Recover readiness on Gen 7.
       frameReady = true;
       await el.refreshStatus();
+      // The surface was cleared when capture went unready, so input stays
+      // blocked until a fresh full frame is painted and acknowledged.
+      expect(canvas?.getAttribute('data-input-state')).toBe('blocked');
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x43));
+      activeWs!.emitText(
+        JSON.stringify({
+          type: 'scion.observation_marker',
+          allocation_id: 'alloc-1',
+          connection_id: 'v-1',
+          observation_seq: 2,
+          session_generation: 1,
+          control_generation: 7,
+          width: 16,
+          height: 12,
+          correlation_token: 'tok-7b',
+        })
+      );
       await vi.waitFor(() => expect(canvas?.getAttribute('data-input-state')).toBe('enabled'));
 
       // 4. Generation advance (7 -> 8) clears local pressedKeys WITHOUT sending stale cross-gen keyup!
@@ -1293,6 +1310,7 @@ describe('scion-page-desktop-viewer', () => {
           height: h,
           data: new Uint8ClampedArray(w * h * 4),
         }),
+        clearRect: () => undefined,
         putImageData: (img: ImageData) => {
           paintedMarkerBytes.push(img.data[0]);
         },
