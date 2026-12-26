@@ -32,71 +32,21 @@ func TestConfigWithDefaults_IdleTimeout5mDefaultOverrideAndClamp(t *testing.T) {
 	require.Equal(t, 10*time.Minute, Config{IdleTimeout: time.Hour}.withDefaults().IdleTimeout)
 }
 
-// Real client condition: connected, foreground, audio-ready, mic off, empty
-// outbox, so the client sends no activity.update heartbeat at all. Only pongs
-// arrive (every 30s). Eligible arrivals at 16s and 65s must still be spoken,
-// while 5m of true inactivity still expires the connection.
-func TestProactiveScheduler_MicOffNoHeartbeatArrivalsWithFiveMinuteIdle(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		arrival time.Duration
-	}{{"16s", 16 * time.Second}, {"65s", 65 * time.Second}} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			h := newParityHarness(t, "gemini", false, "")
-			h.sched.livenessWindow = time.Minute // production: Config.PongWait
-			h.rec.Session.NoteTransportAlive()
-
-			for elapsed := time.Duration(0); elapsed < tc.arrival; {
-				step := 30 * time.Second
-				if tc.arrival-elapsed < step {
-					step = tc.arrival - elapsed
-				}
-				h.advance(step)
-				elapsed += step
-				if elapsed%(30*time.Second) == 0 {
-					h.rec.Session.NoteTransportAlive() // pong
-				}
-				require.False(t, h.rec.Session.CheckIdleTimeout())
-			}
-			h.seedUpdate("Arrival with mic off", h.clock())
-			h.advance(2 * time.Second)
-			require.True(t, h.sched.EvaluateAndSpeak(ctx))
-			items := h.rec.Session.DrainOutboundOrdered()
-			starts, _, _, _ := countOutboundKinds(items)
-			require.Equal(t, 1, starts)
-			for _, it := range items {
-				_, isInput := it.Message.(voiceproto.InputStartMessage)
-				require.False(t, isInput, "no automatic mic activation")
-			}
-		})
-	}
-}
-
-func TestPongsDoNotExtendIdleExpiry(t *testing.T) {
-	h := newParityHarness(t, "gemini", false, "")
-	for i := 0; i < 9; i++ {
-		h.advance(30 * time.Second)
-		h.rec.Session.NoteTransportAlive()
-		require.False(t, h.rec.Session.CheckIdleTimeout())
-	}
-	h.advance(30 * time.Second) // 5m of true inactivity
-	h.rec.Session.NoteTransportAlive()
-	require.True(t, h.rec.Session.CheckIdleTimeout())
-}
-
-func TestProactiveScheduler_StalePongAndActivityRefuseAnnouncement(t *testing.T) {
+// The 5m connection idle window must not loosen proactive freshness: client
+// activity older than the lease TTL still refuses announcements.
+func TestProactiveScheduler_StaleActivityStillRefusesWithinIdleWindow(t *testing.T) {
 	ctx := context.Background()
 	h := newParityHarness(t, "gemini", false, "")
-	h.sched.livenessWindow = time.Minute
-	h.rec.Session.NoteTransportAlive()
-	h.advance(61 * time.Second) // no pong, no activity
+	h.advance(DefaultPlaybackLeaseTTL + time.Second)
 	h.seedUpdate("Arrives after a stale lease", h.clock())
 	require.False(t, h.rec.Session.CheckIdleTimeout(), "still inside the 5m connection window")
-	require.False(t, h.sched.EvaluateAndSpeak(ctx), "stale liveness must not announce")
+	require.False(t, h.sched.EvaluateAndSpeak(ctx), "stale activity must not announce")
 
-	h2 := newParityHarness(t, "gemini", false, "")
-	h2.advance(16 * time.Second)
-	h2.seedUpdate("No liveness path configured", h2.clock())
-	require.False(t, h2.sched.EvaluateAndSpeak(ctx), "stale activity alone still refuses")
+	// A fresh client heartbeat restores eligibility.
+	require.NoError(t, h.rec.Session.HandleActivityUpdate(ctx, voiceproto.ActivityUpdateMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeActivityUpdate,
+		Epoch: h.rec.Session.Epoch(), Presence: voiceproto.PresenceActive,
+	}))
+	h.advance(2 * time.Second)
+	require.True(t, h.sched.EvaluateAndSpeak(ctx))
 }

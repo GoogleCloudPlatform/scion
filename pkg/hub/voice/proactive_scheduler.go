@@ -114,12 +114,9 @@ type ProactiveSchedulerConfig struct {
 	CatchUpWindow        time.Duration
 	MaintenanceInterval  time.Duration
 	LeaseTTL             time.Duration
-	// LivenessWindow bounds how old the last transport pong may be when no
-	// recent client activity exists. Zero disables the pong path.
-	LivenessWindow time.Duration
-	OnLeaseLost    func(generation int64, reason string)
-	Metrics        *ProactiveMetrics
-	Logger         *slog.Logger
+	OnLeaseLost          func(generation int64, reason string)
+	Metrics              *ProactiveMetrics
+	Logger               *slog.Logger
 }
 
 type proactiveRenderKey struct {
@@ -147,7 +144,6 @@ type ProactiveScheduler struct {
 	catchUpWindow        time.Duration
 	maintenanceInterval  time.Duration
 	leaseTTL             time.Duration
-	livenessWindow       time.Duration
 	onLeaseLost          func(generation int64, reason string)
 	metrics              *ProactiveMetrics
 	logger               *slog.Logger
@@ -213,7 +209,6 @@ func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
 		catchUpWindow:        cw,
 		maintenanceInterval:  mi,
 		leaseTTL:             ttl,
-		livenessWindow:       cfg.LivenessWindow,
 		onLeaseLost:          cfg.OnLeaseLost,
 		metrics:              metrics,
 		logger:               lg,
@@ -403,14 +398,8 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	if !fg.Connected || !fg.ProactiveGranted || !fg.Visible || !fg.AudioReady || fg.Presence != voiceproto.PresenceActive {
 		return false
 	}
-	// Fresh when the client was active within the lease TTL, or the transport
-	// answered a ping within the liveness window (mic off, nothing queued, no
-	// client heartbeat). Idle expiry is separate and unaffected by pongs.
 	if !fg.LastActivity.IsZero() && now.Sub(fg.LastActivity) > s.leaseTTL {
-		live := s.livenessWindow > 0 && !fg.LastTransportLive.IsZero() && now.Sub(fg.LastTransportLive) <= s.livenessWindow
-		if !live {
-			return false
-		}
+		return false
 	}
 	if fg.ForegroundBusy || fg.ForegroundClearAt.IsZero() || now.Sub(fg.ForegroundClearAt) < s.quietGate {
 		return false

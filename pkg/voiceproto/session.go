@@ -367,18 +367,15 @@ type stopPlaybackOptions struct {
 //     generation, and stream_id; every interruption routes through
 //     stopActivePlaybackLocked; every audio emission passes canEmitAudioLocked.
 type Session struct {
-	mu             sync.Mutex
-	sessionID      string
-	userID         string
-	conversationID string
-	provider       Provider
-	dispatcher     Dispatcher
-	clock          func() time.Time
-	startedAt      time.Time
-	lastActivity   time.Time
-	// lastTransportLive records transport-level liveness (pongs). It never
-	// feeds the idle deadline, so it cannot keep an idle session alive.
-	lastTransportLive         time.Time
+	mu                        sync.Mutex
+	sessionID                 string
+	userID                    string
+	conversationID            string
+	provider                  Provider
+	dispatcher                Dispatcher
+	clock                     func() time.Time
+	startedAt                 time.Time
+	lastActivity              time.Time
 	idleTimeout               time.Duration
 	creditWindowFrames        int
 	audioFormat               AudioFormat

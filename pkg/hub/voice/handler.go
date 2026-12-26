@@ -1020,7 +1020,6 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			QuietGate:            h.cfg.ProactiveQuietGate,
 			CatchUpWindow:        h.cfg.ProactiveCatchUpWindow,
 			LeaseTTL:             h.cfg.PlaybackLeaseTTL,
-			LivenessWindow:       h.cfg.PongWait,
 			OnLeaseLost: func(gen int64, reason string) {
 				emitLeaseStatus(rec, false, gen, reason)
 			},
@@ -1306,13 +1305,6 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	}); err != nil {
 		return
 	}
-	// Record pongs as transport liveness (separate from the idle clock) while
-	// preserving the keepalive read deadline.
-	rec.Session.NoteTransportAlive()
-	conn.SetPongHandler(func(string) error {
-		rec.Session.NoteTransportAlive()
-		return conn.SetReadDeadline(time.Now().Add(h.cfg.PongWait))
-	})
 
 	// Step 2b: Bounded worker for committed utterance turns so the main read
 	// loop remains responsive to cancellation, presence updates, and close.
