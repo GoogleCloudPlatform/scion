@@ -2016,3 +2016,62 @@ func TestGuardedSend_StorageUnavailableErrorCodeByContinuityCapability(t *testin
 		})
 	}
 }
+
+func TestGuardedSend_RewrittenBodyDraftsOriginalWording(t *testing.T) {
+	dir := []DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+		{AgentID: "canary-zebra", Project: "atlas", DisplayName: "Canary Zebra", Role: "canary", Allowed: true},
+	}
+	run := func(t *testing.T, text, projectHint, body string, final bool) (SendOutcome, *memDraftSink, *SimDispatcher) {
+		t.Helper()
+		disp := NewSimDispatcher(dir)
+		sink := &memDraftSink{}
+		sess, epoch := newTestEnforcedSession(t, dir, disp, sink)
+		key := EvidenceTurnKey{Epoch: epoch, UtteranceID: "u1", StreamID: 1}
+		out, err := sess.GuardedSend(context.Background(), SendInput{
+			Origin:      ground.OriginSpeech,
+			TurnEpoch:   epoch,
+			TurnKey:     key,
+			RequestID:   "req_rw",
+			UtteranceID: "u1",
+			Call:        ground.ProposedCall{TargetHint: "build", ProjectHint: projectHint, Body: body},
+			Evidence:    &SealedEvidence{TurnKey: key, Source: "openai_input_transcription", Text: text, Final: final},
+		})
+		if err != nil {
+			t.Fatalf("GuardedSend: %v", err)
+		}
+		if n := len(disp.SentDMs()); n != 0 {
+			t.Fatalf("sends = %d, want 0", n)
+		}
+		return out, sink, disp
+	}
+
+	t.Run("rewrite_recovers_original_words", func(t *testing.T) {
+		out, sink, _ := run(t, "Ask Build to tell me a color", "atlas", "What color?", true)
+		if out.Kind != SendOutcomeDrafted {
+			t.Fatalf("outcome = %q verdict=%+v, want drafted", out.Kind, out.Verdict)
+		}
+		ps := sink.Proposals()
+		if len(ps) != 1 || ps[0].Body != "tell me a color" {
+			t.Fatalf("proposals = %+v, want one with original wording", ps)
+		}
+	})
+	t.Run("wrong_project_hint_still_rejected", func(t *testing.T) {
+		out, sink, _ := run(t, "Ask Build in Atlas to tell me a color", "beacon", "What color?", true)
+		if out.Kind == SendOutcomeDrafted || len(sink.Proposals()) != 0 {
+			t.Fatalf("outcome = %q, drafts=%d, want no draft", out.Kind, len(sink.Proposals()))
+		}
+	})
+	t.Run("quoted_text_still_rejected", func(t *testing.T) {
+		out, sink, _ := run(t, `He said "ask Build to tell me a color"`, "atlas", "What color?", true)
+		if out.Kind == SendOutcomeDrafted || len(sink.Proposals()) != 0 {
+			t.Fatalf("outcome = %q, want no draft", out.Kind)
+		}
+	})
+	t.Run("absent_transcript_still_rejected", func(t *testing.T) {
+		out, sink, _ := run(t, "", "atlas", "What color?", false)
+		if out.Kind == SendOutcomeDrafted || len(sink.Proposals()) != 0 {
+			t.Fatalf("outcome = %q, want no draft", out.Kind)
+		}
+	})
+}

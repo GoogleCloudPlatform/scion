@@ -634,6 +634,22 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			DeliberateCommit: in.DeliberateCommit,
 		})
 
+		// A model-rewritten body is never accepted as-is. When the only
+		// defect is that rewrite, fall back to the user's own grounded words
+		// (re-verified in full by the grounder) instead of asking again.
+		if in.Origin == ground.OriginSpeech && verdict.Kind == ground.VerdictAskBody && verdict.Reason == ground.ReasonMaterialMismatch {
+			if recovered, ok := ground.PreserveOriginalWording(ground.Input{
+				Evidence:         groundEv,
+				Call:             ground.ProposedCall{TargetHint: in.Call.TargetHint, ProjectHint: in.Call.ProjectHint, Body: dispatchBody},
+				Resolved:         toGroundResolvedTarget(res, in.Origin),
+				Directory:        toGroundDirectory(dir),
+				Origin:           in.Origin,
+				DeliberateCommit: in.DeliberateCommit,
+			}); ok {
+				verdict = recovered
+			}
+		}
+
 		// Binding design amendment 1 (DRAFT-CONFIRM ONLY): speech verdicts
 		// never auto-dispatch when enforcement is enabled.
 		if in.Origin == ground.OriginSpeech && verdict.Kind == ground.VerdictSend {

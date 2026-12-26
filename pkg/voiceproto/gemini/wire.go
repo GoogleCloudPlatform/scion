@@ -271,7 +271,7 @@ func buildSetupEnvelope(cfg Config) setupEnvelope {
 					},
 					"body": map[string]any{
 						"type":        "STRING",
-						"description": "The message body to send to the agent.",
+						"description": voiceproto.SendBodyToolDescription,
 					},
 				},
 				"required": []string{"target_hint", "body"},
