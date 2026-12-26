@@ -340,8 +340,8 @@ func TestUserPresence_EndToEndAndSecurityInvariants(t *testing.T) {
 		srv.Handler().ServeHTTP(wRec, req)
 		assert.Equal(t, http.StatusOK, wRec.Code, "path=%s", tc.path)
 	}
-	if srv.activityTracker != nil {
-		srv.activityTracker.Close()
+	if srv.userActivity != nil {
+		srv.userActivity.Close()
 	}
 	gotAAfterHandler, err := st.GetUser(ctx, userA.ID)
 	require.NoError(t, err)
