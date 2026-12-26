@@ -22,8 +22,10 @@ import (
 	"crypto/sha1" //nolint:gosec // git blob object IDs are SHA-1
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,6 +36,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 )
 
 // Hosted server-side imports download through the SSRF-safe remotefetch hook,
@@ -50,15 +53,102 @@ var (
 	importTestRouteSeq atomic.Int64
 )
 
+// errHermeticTestNetworkBlocked is returned by pkg/hub's test-only GitHub and
+// import HTTP guards when an unmocked test attempts to reach a non-loopback
+// host (for example live api.github.com).
+var errHermeticTestNetworkBlocked = errors.New("hermetic test guard: refusing unmocked non-loopback HTTP request")
+
+// isLoopbackTestHost reports whether hostport (with or without port) refers to
+// the loopback interface ("localhost" or a loopback IP such as 127.0.0.1 / ::1).
+func isLoopbackTestHost(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// newHermeticNetworkBlockedError builds a *githubfetch.Error so
+// ClassifyRemoteFetchError preserves both the actionable Hint and the wrapped
+// errHermeticTestNetworkBlocked sentinel.
+func newHermeticNetworkBlockedError(redactedURL, guidance string) error {
+	return &githubfetch.Error{
+		Kind:     githubfetch.KindUnreachable,
+		Provider: scm.GitHub,
+		Hint:     fmt.Sprintf("%s to %s (%s)", errHermeticTestNetworkBlocked.Error(), redactedURL, guidance),
+		Err:      errHermeticTestNetworkBlocked,
+	}
+}
+
+// doTestImportHTTP executes req through http.DefaultClient, refusing any
+// non-loopback target when no mock Transport is installed on
+// http.DefaultClient so unmocked pkg/hub tests fail fast instead of dialing
+// live api.github.com or other external hosts.
+func doTestImportHTTP(req *http.Request) (*http.Response, error) {
+	tr := http.DefaultClient.Transport
+	if (tr == nil || tr == http.DefaultTransport) && !isLoopbackTestHost(req.URL.Host) {
+		return nil, newHermeticNetworkBlockedError(
+			req.URL.Redacted(),
+			"configure srv.templateGitHubClient, routeImportTestServer, or a mock transport",
+		)
+	}
+	return http.DefaultClient.Do(req)
+}
+
+// loopbackOnlyGitHubDoer wraps a production githubfetch.Doer in pkg/hub tests
+// so invalid URLs (non-HTTPS, userinfo, non-allowlisted hosts) and loopback
+// requests still reach the real remotefetch validation/NetworkVetted paths,
+// while any valid HTTPS request to a non-loopback allowlisted GitHub host fails
+// fast without touching DNS or the network.
+type loopbackOnlyGitHubDoer struct {
+	ep    githubfetch.Endpoint
+	inner githubfetch.Doer
+}
+
+func (d *loopbackOnlyGitHubDoer) Open(ctx context.Context, r githubfetch.Request) (*githubfetch.Response, error) {
+	u, err := url.Parse(r.URL)
+	if err != nil {
+		return d.inner.Open(ctx, r)
+	}
+	if strings.EqualFold(u.Scheme, "https") && u.User == nil && !isLoopbackTestHost(u.Host) {
+		host := strings.ToLower(u.Hostname())
+		for _, allowed := range d.ep.AllowedHosts() {
+			if host == strings.ToLower(allowed) {
+				return nil, newHermeticNetworkBlockedError(
+					u.Redacted(),
+					"configure srv.skillGitHubDoer, srv.templateGitHubClient, or srv.templateDrift.client",
+				)
+			}
+		}
+	}
+	return d.inner.Open(ctx, r)
+}
+
 // installTestImportDownload is called from TestMain.
 func installTestImportDownload() {
 	importDownloadOverride = testImportDownload
-	importGitHubClientOverride = githubfetch.New(githubfetch.Options{
-		Endpoint:   githubfetch.DefaultEndpoint(),
-		Doer:       &testImportGitHubDoer{},
-		Cooldown:   githubfetch.NewCooldown(nil),
-		MaxRetries: 0,
-	})
+	importGitHubClientOverride = func(s *Server) *githubfetch.Client {
+		var cd *githubfetch.Cooldown
+		if s != nil && s.ghCooldown != nil {
+			cd = s.ghCooldown
+		} else {
+			cd = githubfetch.NewCooldown(nil)
+		}
+		return githubfetch.New(githubfetch.Options{
+			Endpoint:   githubfetch.DefaultEndpoint(),
+			Doer:       &testImportGitHubDoer{},
+			Cooldown:   cd,
+			MaxRetries: 0,
+		})
+	}
+	githubDoerTestWrapper = func(ep githubfetch.Endpoint, inner githubfetch.Doer) githubfetch.Doer {
+		return &loopbackOnlyGitHubDoer{ep: ep, inner: inner}
+	}
 }
 
 // testImportDownload downloads non-GitHub archive URLs with http.DefaultClient
@@ -72,7 +162,7 @@ func testImportDownload(ctx context.Context, rawURL, authorization string) ([]by
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := doTestImportHTTP(req)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +207,7 @@ func (d *testImportGitHubDoer) Open(ctx context.Context, r githubfetch.Request) 
 			req.Header.Add(k, v)
 		}
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := doTestImportHTTP(req)
 	if err != nil {
 		return nil, err
 	}
