@@ -3083,6 +3083,19 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     expect(bubble.classList.contains('react-corner')).toBe(false);
     expect(bubble.classList.contains('actions-corner')).toBe(true);
   });
+
+  it('uses overflow-wrap: break-word and keeps single-paragraph bodies inline beside floated actions (ptone/scion#12943)', () => {
+    const ctor = customElements.get('scion-chat-message') as typeof ScionChatMessage;
+    const styles = ctor.styles;
+    const css = Array.isArray(styles)
+      ? styles.map((s) => s.cssText).join('\n')
+      : (styles?.cssText ?? '');
+    expect(css).toMatch(/\.bubble-content\s*\{[^}]*overflow-wrap:\s*break-word/);
+    expect(css).not.toMatch(/\.bubble-content\s*\{[^}]*word-break:\s*break-word/);
+    expect(css).toMatch(
+      /\.bubble-content\.has-actions:not\(\.no-wrap-actions\)\s*>\s*\.plain-text,\s*\.bubble-content\.has-actions:not\(\.no-wrap-actions\)\s*>\s*\.md-content:has\(>\s*p:only-child\),\s*\.bubble-content\.has-actions:not\(\.no-wrap-actions\)\s*>\s*\.md-content\s*>\s*p:only-child\s*\{[^}]*display:\s*inline/
+    );
+  });
 });
 
 describe('scion-chat-message human sender avatar (ptone/scion#12218)', () => {

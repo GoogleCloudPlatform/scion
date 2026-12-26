@@ -2268,7 +2268,7 @@ export class ScionChatMessage extends LitElement {
       border-radius: var(--scion-radius-lg);
       line-height: 1.5;
       font-size: var(--chat-fs-lg);
-      word-break: break-word;
+      overflow-wrap: break-word;
     }
 
     .from-agent .bubble-content {
@@ -3221,6 +3221,16 @@ export class ScionChatMessage extends LitElement {
       content: '';
       display: block;
       clear: both;
+    }
+
+    /* Keep single-paragraph and plain-text bodies in the same inline
+       formatting context as the floated .msg-actions button so shrink-to-fit
+       (max-content) sizing includes the button's width instead of wrapping or
+       dropping short messages beside it. */
+    .bubble-content.has-actions:not(.no-wrap-actions) > .plain-text,
+    .bubble-content.has-actions:not(.no-wrap-actions) > .md-content:has(> p:only-child),
+    .bubble-content.has-actions:not(.no-wrap-actions) > .md-content > p:only-child {
+      display: inline;
     }
 
     .msg-actions {
