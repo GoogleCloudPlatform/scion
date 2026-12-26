@@ -82,6 +82,23 @@ func TestVersionHeadersMiddleware(t *testing.T) {
 		assert.Empty(t, rec2.Header().Get(HeaderHubVersion))
 		assert.Empty(t, rec2.Header().Get(HeaderCLIHosting))
 	})
+
+	t.Run("error and refusal responses (4xx/5xx) omit version headers", func(t *testing.T) {
+		mw := VersionHeadersMiddleware(
+			func(*http.Request) bool { return true },
+			func() string { return "v0.12.0" },
+			func(context.Context) bool { return true },
+		)
+		for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError} {
+			rec := httptest.NewRecorder()
+			mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+			})).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil))
+			assert.Equal(t, status, rec.Code)
+			assert.Empty(t, rec.Header().Get(HeaderHubVersion))
+			assert.Empty(t, rec.Header().Get(HeaderCLIHosting))
+		}
+	})
 }
 
 type countingSettingStore struct {

@@ -366,13 +366,37 @@ func sameHubOrigin(a, b *url.URL) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	if !strings.EqualFold(a.Scheme, b.Scheme) {
+	if !equalFoldASCII(a.Scheme, b.Scheme) {
 		return false
 	}
-	if !strings.EqualFold(a.Hostname(), b.Hostname()) {
+	if !equalFoldASCII(a.Hostname(), b.Hostname()) {
 		return false
 	}
 	return effectivePort(a) == effectivePort(b)
+}
+
+// equalFoldASCII compares two ASCII strings case-insensitively without
+// Unicode case-folding (e.g. U+017F / U+212A). Any non-ASCII byte returns false.
+func equalFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 0x80 || cb >= 0x80 {
+			return false
+		}
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
 }
 
 func effectivePort(u *url.URL) string {

@@ -359,6 +359,7 @@ func (s *Session) clientWith(auth *bearerAuth) (hubclient.Client, error) {
 		hubclient.WithHTTPClient(hc),
 		hubclient.WithTransportAuth(nil, transportauth.HeaderAuthorization),
 		hubclient.WithAuthenticator(auth),
+		hubclient.WithCLIVersion(""),
 	)
 }
 

@@ -161,6 +161,7 @@ func spawnDetachedUpdateSubprocess(args ...string) {
 	c.Stdin = nil
 	c.Stdout = nil
 	c.Stderr = nil
+	configureBackgroundSubprocess(c)
 	if err := c.Start(); err != nil {
 		return
 	}

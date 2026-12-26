@@ -751,6 +751,15 @@ func WithResponseObserver(fn func(*http.Response)) Option {
 	}
 }
 
+// WithCLIVersion overrides the X-Scion-CLI-Version header sent on Hub
+// requests. Passing "" omits the header (used by minimal profile-credential
+// requests).
+func WithCLIVersion(v string) Option {
+	return func(c *client) {
+		c.transport.CLIVersion = strings.TrimSpace(v)
+	}
+}
+
 // WithTimeout sets the request timeout.
 func WithTimeout(d time.Duration) Option {
 	return func(c *client) {

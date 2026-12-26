@@ -292,8 +292,9 @@ export class ScionAdminCLIReleases extends LitElement {
       gap: 0.5rem;
       padding: 0.75rem;
       border-radius: var(--scion-radius);
-      border: 1px solid var(--scion-danger);
-      color: var(--scion-danger);
+      border: 1px solid var(--scion-error-border);
+      color: var(--scion-error-text);
+      background: var(--scion-error-bg);
       font-size: 0.875rem;
     }
   `;

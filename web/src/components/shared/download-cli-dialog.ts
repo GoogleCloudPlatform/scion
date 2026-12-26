@@ -78,9 +78,8 @@ export function detectLikelyPlatform(userAgent = '', platform = ''): string | nu
 
   if (combined.includes('mac os') || combined.includes('macintosh') || plat.includes('mac')) {
     // Modern Safari/Chrome on Apple Silicon report Intel in UA; prefer arm64
-    // when arm is explicitly indicated, otherwise arm64 on macOS is the most
-    // common current target while still listing both.
-    return isArm ? 'darwin/arm64' : 'darwin/arm64';
+    // on macOS as the most common current target while still listing both.
+    return 'darwin/arm64';
   }
   if (combined.includes('windows') || plat.includes('win')) {
     return isArm ? 'windows/arm64' : 'windows/amd64';
@@ -252,7 +251,7 @@ export class ScionDownloadCLIDialog extends LitElement {
         padding: 0.375rem 0.75rem;
         border-radius: var(--scion-radius);
         background: var(--scion-primary);
-        color: var(--scion-primary-contrast, var(--scion-bg));
+        color: var(--scion-primary-text);
         text-decoration: none;
         font-size: 0.8125rem;
         font-weight: 500;
@@ -317,7 +316,7 @@ export class ScionDownloadCLIDialog extends LitElement {
       }
 
       .error-box {
-        color: var(--scion-danger);
+        color: var(--scion-status-danger);
       }
     `,
   ];
