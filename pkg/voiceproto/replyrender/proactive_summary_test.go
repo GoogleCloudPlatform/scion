@@ -358,6 +358,11 @@ func TestRenderer_ProactiveSummary_UnsafeOutputFallbacks(t *testing.T) {
 				modelOut: "Scout says to submit the budget by Friday and send the report.",
 				wantOK:   false,
 			},
+			{
+				name:     "extra_unsourced_deadline_fails_closed",
+				modelOut: "Scout says to submit the budget by Friday, send the report by Monday, and follow up by Tuesday.",
+				wantOK:   false,
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -378,6 +383,76 @@ func TestRenderer_ProactiveSummary_UnsafeOutputFallbacks(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+
+	t.Run("deadline_first_clauses_reject_swap_allow_same_order_and_reorder", func(t *testing.T) {
+		const msg = "By Friday, budget; by Monday, report. The team has finished reviewing the previous quarter and gathered the figures. We have added the charts to the shared folder."
+		cases := []struct {
+			name     string
+			modelOut string
+			wantOK   bool
+		}{
+			{
+				name:     "faithful_same_order",
+				modelOut: "Scout says by Friday, budget; by Monday, report.",
+				wantOK:   true,
+			},
+			{
+				name:     "faithful_reordered",
+				modelOut: "Scout says by Monday, report; by Friday, budget.",
+				wantOK:   true,
+			},
+			{
+				name:     "swapped_deadline_first_fails_closed",
+				modelOut: "Scout says by Monday budget, by Friday report.",
+				wantOK:   false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				gen := &FakeGenerator{Response: tc.modelOut}
+				res := NewRenderer(Config{Generator: gen}).Render(context.Background(), "u1", Request{
+					Sender:    "scout",
+					Project:   "red",
+					ReplyBody: msg,
+					Mode:      ModeProactiveSummary,
+				})
+				if tc.wantOK {
+					if res.Outcome != OutcomeSummarized || !res.IsSummary {
+						t.Fatalf("got outcome=%q isSummary=%v, want summarized/true (spoken=%q)", res.Outcome, res.IsSummary, res.Spoken)
+					}
+				} else {
+					if res.Outcome != OutcomeFallbackUnsafeOutput || res.IsSummary {
+						t.Fatalf("got outcome=%q isSummary=%v, want fallback_unsafe_output/false (spoken=%q)", res.Outcome, res.IsSummary, res.Spoken)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("multi_deadline_in_one_clause_requires_verbatim_clause", func(t *testing.T) {
+		const msg = "Deliver report by Monday by Friday. The team has finished reviewing the previous quarter and gathered the figures. We have added the charts to the shared folder."
+		badGen := &FakeGenerator{Response: "Scout says to deliver report by Monday."}
+		badRes := NewRenderer(Config{Generator: badGen}).Render(context.Background(), "u1", Request{
+			Sender:    "scout",
+			Project:   "red",
+			ReplyBody: msg,
+			Mode:      ModeProactiveSummary,
+		})
+		if badRes.Outcome != OutcomeFallbackUnsafeOutput || badRes.IsSummary {
+			t.Fatalf("dropped one of multi-deadline clause accepted: outcome=%q spoken=%q", badRes.Outcome, badRes.Spoken)
+		}
+
+		goodGen := &FakeGenerator{Response: "Scout says to deliver report by Monday by Friday."}
+		goodRes := NewRenderer(Config{Generator: goodGen}).Render(context.Background(), "u1", Request{
+			Sender:    "scout",
+			Project:   "red",
+			ReplyBody: msg,
+			Mode:      ModeProactiveSummary,
+		})
+		if goodRes.Outcome != OutcomeSummarized || !goodRes.IsSummary {
+			t.Fatalf("verbatim multi-deadline clause rejected: outcome=%q spoken=%q", goodRes.Outcome, goodRes.Spoken)
 		}
 	})
 }

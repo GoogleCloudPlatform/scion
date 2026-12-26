@@ -96,11 +96,12 @@ func TestLoopback_ProactiveSummary(t *testing.T) {
 	}
 
 	const (
-		body2Sent    = "The nightly build finished cleanly. Staging deploy starts at noon."
-		body3Sent    = "The nightly build finished cleanly. Staging deploy starts at noon. Please confirm the release notes before launch."
-		denseList    = "Completed workers: alpha, beta, gamma, delta."
-		complexMsg   = "Two things: approve the budget by Friday, and don't merge the branch unless QA signs off. Also check staging metrics before launch. Confirm once security signs off."
-		pairedDueMsg = "Please submit the budget by Friday and send the report by Monday. The team has finished reviewing the previous quarter and gathered the figures. We have added the charts to the shared folder."
+		body2Sent        = "The nightly build finished cleanly. Staging deploy starts at noon."
+		body3Sent        = "The nightly build finished cleanly. Staging deploy starts at noon. Please confirm the release notes before launch."
+		denseList        = "Completed workers: alpha, beta, gamma, delta."
+		complexMsg       = "Two things: approve the budget by Friday, and don't merge the branch unless QA signs off. Also check staging metrics before launch. Confirm once security signs off."
+		pairedDueMsg     = "Please submit the budget by Friday and send the report by Monday. The team has finished reviewing the previous quarter and gathered the figures. We have added the charts to the shared folder."
+		deadlineFirstMsg = "By Friday, budget; by Monday, report. The team has finished reviewing the previous quarter and gathered the figures. We have added the charts to the shared folder."
 	)
 
 	type tc struct {
@@ -361,6 +362,45 @@ func TestLoopback_ProactiveSummary(t *testing.T) {
 			modelOut:        "Scout says to submit the budget by Friday and send the report.",
 			wantCalls:       1,
 			wantSpoken:      "New message from scout. " + pairedDueMsg,
+			wantHasSummary:  false,
+			wantRendition:   voiceproto.RenditionFull,
+		},
+		{
+			name: "deadline_first_same_order_summarized",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-df-same", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: deadlineFirstMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says by Friday, budget; by Monday, report.",
+			wantCalls:       1,
+			wantSpoken:      "Scout says by Friday, budget; by Monday, report.",
+			wantHasSummary:  true,
+			wantRendition:   voiceproto.RenditionSummary,
+		},
+		{
+			name: "deadline_first_reordered_summarized",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-df-reorder", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: deadlineFirstMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says by Monday, report; by Friday, budget.",
+			wantCalls:       1,
+			wantSpoken:      "Scout says by Monday, report; by Friday, budget.",
+			wantHasSummary:  true,
+			wantRendition:   voiceproto.RenditionSummary,
+		},
+		{
+			name: "unsafe_deadline_first_swapped_falls_back",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-df-swap", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: deadlineFirstMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says by Monday budget, by Friday report.",
+			wantCalls:       1,
+			wantSpoken:      "New message from scout. " + deadlineFirstMsg,
 			wantHasSummary:  false,
 			wantRendition:   voiceproto.RenditionFull,
 		},

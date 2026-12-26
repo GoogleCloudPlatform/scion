@@ -842,8 +842,9 @@ func proactiveDeadlinesPreserved(lowerReply, lowerOut string) bool {
 		if !reProactiveDeadlineCue.MatchString(normOut) {
 			return false
 		}
-		for _, seg := range reProactiveDeadlineClauseSplit.Split(normReply, -1) {
-			seg = strings.TrimSpace(seg)
+		segs := reProactiveDeadlineClauseSplit.Split(normReply, -1)
+		for i, rawSeg := range segs {
+			seg := strings.TrimSpace(rawSeg)
 			if seg == "" {
 				continue
 			}
@@ -860,8 +861,31 @@ func proactiveDeadlinesPreserved(lowerReply, lowerOut string) bool {
 				continue
 			}
 			m := matches[0]
+			before := strings.TrimSpace(seg[:m[0]])
+			after := strings.TrimSpace(seg[m[1]:])
+			if before == "" && after == "" {
+				// Bare deadline-first segment (e.g. "by friday, budget"): bind
+				// it to the immediately following non-empty segment and require
+				// them adjacent in the summary; fail closed if none or ambiguous.
+				nextAction := ""
+				for j := i + 1; j < len(segs); j++ {
+					cand := strings.TrimSpace(segs[j])
+					if cand == "" {
+						continue
+					}
+					if reProactiveDeadlineTarget.MatchString(cand) {
+						return false
+					}
+					nextAction = stripLeadingDeadlineFiller(cand)
+					break
+				}
+				if nextAction == "" || !containsAdjacentDeadlineAction(normOut, seg, nextAction) {
+					return false
+				}
+				continue
+			}
 			phrase := stripLeadingDeadlineFiller(seg[:m[1]])
-			if strings.TrimSpace(seg[:m[0]]) == "" {
+			if before == "" {
 				// Deadline precedes its action in this segment; require the full
 				// normalized segment verbatim.
 				phrase = stripLeadingDeadlineFiller(seg)
@@ -950,6 +974,57 @@ func countWordBoundedPhrase(text, phrase string) int {
 		}
 	}
 	return count
+}
+
+// containsAdjacentDeadlineAction reports whether text contains a word-bounded
+// occurrence of deadline immediately followed (with only spaces and an optional
+// comma/colon) by a word-bounded occurrence of action.
+func containsAdjacentDeadlineAction(text, deadline, action string) bool {
+	if deadline == "" || action == "" || len(deadline) > len(text) {
+		return false
+	}
+	for offset := 0; offset <= len(text)-len(deadline); {
+		idx := strings.Index(text[offset:], deadline)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(deadline)
+		beforeOK := start == 0
+		if !beforeOK {
+			prev, _ := utf8.DecodeLastRuneInString(text[:start])
+			beforeOK = !unicode.IsLetter(prev) && !unicode.IsDigit(prev)
+		}
+		afterOK := end == len(text)
+		if !afterOK {
+			next, _ := utf8.DecodeRuneInString(text[end:])
+			afterOK = !unicode.IsLetter(next) && !unicode.IsDigit(next)
+		}
+		if beforeOK && afterOK {
+			pos := end
+			for pos < len(text) && text[pos] == ' ' {
+				pos++
+			}
+			if pos < len(text) && (text[pos] == ',' || text[pos] == ':') {
+				pos++
+				for pos < len(text) && text[pos] == ' ' {
+					pos++
+				}
+			}
+			if strings.HasPrefix(text[pos:], action) {
+				actEnd := pos + len(action)
+				if actEnd == len(text) {
+					return true
+				}
+				next, _ := utf8.DecodeRuneInString(text[actEnd:])
+				if !unicode.IsLetter(next) && !unicode.IsDigit(next) {
+					return true
+				}
+			}
+		}
+		offset = start + 1
+	}
+	return false
 }
 
 // catchUpRecapCues and summaryProposalCues distinguish high-level multi-item
