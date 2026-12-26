@@ -440,7 +440,10 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
     expect(statsAfterUnavail.hasLatestReplay).toBe(false);
     expect(statsAfterUnavail.isReplayActive).toBe(false);
 
-    // Verify manual activation in the same bound mock shell produces matching receipt.
+    // Verify manual activation in the same bound mock shell produces a fresh commit
+    // with replay enabled, and that disconnect (socket.close) and pagehide erase it
+    // regardless of hotword arming.
+    const countBeforeManual = statsAfterUnavail.utterances.length;
     await page.evaluate(() => {
       const voiceHost = document.getElementById('voice-page');
       const manualBtn = voiceHost?.shadowRoot?.querySelector<HTMLButtonElement>(
@@ -449,19 +452,58 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       manualBtn?.click();
     });
     await page.waitForTimeout(50);
-    await page.evaluate(async () => {
-      const micBtn = document
-        .getElementById('toolbar-mic')
-        ?.shadowRoot?.querySelector<HTMLButtonElement>('.voice-mic-btn');
-      micBtn?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true }));
-      await new Promise((r) => setTimeout(r, 80));
-      await (window as unknown as LabWindow).__HOTWORD_LAB__.feedVisibleSyntheticManualSpeech();
-      micBtn?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true }));
-      await new Promise((r) => setTimeout(r, 120));
-    });
-    await expect(page.locator('[data-lab-receipt-status]')).toContainText(
-      'Test request captured · Nothing sent'
+    const runManualTurn = async () => {
+      await page.evaluate(async () => {
+        const micBtn = document
+          .getElementById('toolbar-mic')
+          ?.shadowRoot?.querySelector<HTMLButtonElement>('.voice-mic-btn');
+        micBtn?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true }));
+        await new Promise((r) => setTimeout(r, 80));
+        await (window as unknown as LabWindow).__HOTWORD_LAB__.feedVisibleSyntheticManualSpeech();
+        await new Promise((r) => setTimeout(r, 120));
+        micBtn?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true }));
+        await new Promise((r) => setTimeout(r, 120));
+      });
+    };
+    await runManualTurn();
+    const statsAfterManual1 = await page.evaluate(() =>
+      (window as unknown as LabWindow).__HOTWORD_LAB__.getMockStats()
     );
+    expect(statsAfterManual1.utterances.length).toBe(countBeforeManual + 1);
+    const lastManual1 = statsAfterManual1.utterances[statsAfterManual1.utterances.length - 1];
+    expect(lastManual1.trigger).toBe('ptt');
+    expect(lastManual1.disposition).toBe('commit');
+    expect(statsAfterManual1.hasLatestReplay).toBe(true);
+    await expect(page.locator('[data-lab-play-replay]')).toBeEnabled();
+
+    // Disconnect (closes mock socket) while disarmed -> MUST erase manual replay.
+    await page.locator('scion-page-voice [data-connection-control] button').click();
+    await expect(page.locator('[data-lab-play-replay]')).toBeDisabled();
+    const statsAfterManualDisc = await page.evaluate(() =>
+      (window as unknown as LabWindow).__HOTWORD_LAB__.getMockStats()
+    );
+    expect(statsAfterManualDisc.hasLatestReplay).toBe(false);
+    expect(statsAfterManualDisc.isReplayActive).toBe(false);
+
+    // Reconnect, commit another fresh manual turn, then fire pagehide -> MUST erase replay.
+    await page.locator('scion-page-voice [data-connection-control] button').click();
+    await page.waitForTimeout(80);
+    await runManualTurn();
+    const statsAfterManual2 = await page.evaluate(() =>
+      (window as unknown as LabWindow).__HOTWORD_LAB__.getMockStats()
+    );
+    expect(statsAfterManual2.utterances.length).toBe(countBeforeManual + 2);
+    expect(statsAfterManual2.hasLatestReplay).toBe(true);
+    await expect(page.locator('[data-lab-play-replay]')).toBeEnabled();
+
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await expect(page.locator('[data-lab-play-replay]')).toBeDisabled();
+    const statsAfterPageHide = await page.evaluate(() =>
+      (window as unknown as LabWindow).__HOTWORD_LAB__.getMockStats()
+    );
+    expect(statsAfterPageHide.hasLatestReplay).toBe(false);
+    expect(statsAfterPageHide.isReplayActive).toBe(false);
+
     expect(wsUrls).toEqual([]);
     expect(nonGetRequests).toEqual([]);
   });
@@ -781,11 +823,52 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
     }
   });
 
-  test('disables /__mock/stats PCM endpoint and WS relay in serve.mjs', async ({ request }) => {
+  test('disables /__mock/stats PCM endpoint & WS relay, emits worker CSP, and blocks tampered runtime.js / kws.js sentinels before execution', async ({
+    page,
+    request,
+  }) => {
     const statsRes = await request.get('/__mock/stats');
     expect(statsRes.status()).toBe(404);
     const healthRes = await request.get('/__health');
-    const health = (await healthRes.json()) as { wsRelayDisabled: boolean };
+    const health = (await healthRes.json()) as {
+      wsRelayDisabled: boolean;
+      engineAvailable: boolean;
+    };
     expect(health.wsRelayDisabled).toBe(true);
+
+    const workerRes = await request.get('/hotword-worker.js');
+    expect(workerRes.headers()['content-security-policy']).toContain("default-src 'none'");
+    expect(workerRes.headers()['content-security-policy']).toContain("connect-src 'self' blob:");
+
+    if (health.engineAvailable) {
+      const rtRes = await request.get('/hotword-engine/runtime.js');
+      expect(rtRes.headers()['content-security-policy']).toContain("default-src 'none'");
+
+      await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
+      for (const tampered of ['runtime.js', 'kws.js'] as const) {
+        const result = await page.evaluate(
+          (asset) =>
+            new Promise<{ sentinels: string[]; errorMessage: string | null }>((resolve) => {
+              const sentinels: string[] = [];
+              const w = new Worker(`/hotword-worker.js?tamperScript=${encodeURIComponent(asset)}`);
+              w.onmessage = (ev: MessageEvent) => {
+                const msg = ev.data as { type?: string; asset?: string; message?: string };
+                if (msg.type === 'tamper_sentinel') {
+                  sentinels.push(String(msg.asset ?? asset));
+                } else if (msg.type === 'error') {
+                  w.terminate();
+                  resolve({ sentinels, errorMessage: msg.message ?? 'error' });
+                } else if (msg.type === 'ready') {
+                  w.terminate();
+                  resolve({ sentinels, errorMessage: null });
+                }
+              };
+            }),
+          tampered
+        );
+        expect(result.sentinels).toEqual([]);
+        expect(result.errorMessage).toContain(`Integrity check failed for ${tampered}`);
+      }
+    }
   });
 });

@@ -67,11 +67,15 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
 };
 
-function buildWorkerScript(tamperAsset = '', boundaryMode = 'now') {
+const WORKER_CSP =
+  "default-src 'none'; connect-src 'self' blob:; script-src 'self' blob: 'wasm-unsafe-eval'";
+
+function buildWorkerScript(tamperAsset = '', boundaryMode = 'now', tamperScript = '') {
   const pinnedJson = JSON.stringify(PINNED_ENGINE_SHA256);
   return `
 const PINNED_SHA256 = ${pinnedJson};
 const TAMPER_ASSET = ${JSON.stringify(tamperAsset)};
+const TAMPER_SCRIPT = ${JSON.stringify(tamperScript)};
 const BOUNDARY_MODE = ${JSON.stringify(boundaryMode)};
 async function sha256Hex(buf) {
   const digest = await crypto.subtle.digest('SHA-256', buf);
@@ -80,7 +84,8 @@ async function sha256Hex(buf) {
 async function fetchVerifiedAsset(name) {
   const expected = PINNED_SHA256[name];
   if (!expected) throw new Error('Unpinned engine asset: ' + name);
-  const r = await fetch('/hotword-engine/' + name, { cache: 'no-store' });
+  const qs = TAMPER_SCRIPT === name ? '?tamperSentinel=1' : '';
+  const r = await fetch('/hotword-engine/' + name + qs, { cache: 'no-store' });
   if (!r.ok) throw new Error('Missing engine asset: ' + name);
   const buf = await r.arrayBuffer();
   const actual = await sha256Hex(buf);
@@ -90,7 +95,14 @@ async function fetchVerifiedAsset(name) {
   }
   return new Uint8Array(buf);
 }
-importScripts('/hotword-engine/runtime.js', '/hotword-engine/kws.js');
+function execVerifiedScript(bytes) {
+  const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'text/javascript' }));
+  try {
+    importScripts(blobUrl);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
 let engine, kws, stream, count = 0;
 let generation = 0, currentMode;
 function reset(mode) {
@@ -123,13 +135,15 @@ function reset(mode) {
   stream = kws.createStream();
 }
 async function init() {
+  // Fetch, SHA-256 verify, and execute those exact verified bytes (no top-level
+  // importScripts, no second fetch / TOCTOU).
   const [rtBytes, kwsBytes, wasmBytes] = await Promise.all([
     fetchVerifiedAsset('runtime.js'),
     fetchVerifiedAsset('kws.js'),
     fetchVerifiedAsset('runtime.wasm'),
   ]);
-  void rtBytes;
-  void kwsBytes;
+  execVerifiedScript(rtBytes);
+  execVerifiedScript(kwsBytes);
   const wasmBlobUrl = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }));
   try {
     engine = await Module({ locateFile: () => wasmBlobUrl });
@@ -327,7 +341,7 @@ const LAB_HTML = `<!doctype html>
   </body>
 </html>`;
 
-function serveStaticFile(res, baseDir, relPath) {
+function serveStaticFile(res, baseDir, relPath, extraHeaders = {}) {
   const resolvedBase = path.resolve(baseDir);
   const fullPath = path.resolve(resolvedBase, relPath);
   const rel = path.relative(resolvedBase, fullPath);
@@ -346,6 +360,7 @@ function serveStaticFile(res, baseDir, relPath) {
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   fs.createReadStream(fullPath).pipe(res);
 }
@@ -388,16 +403,31 @@ async function main() {
     }
     if (url.pathname === '/hotword-worker.js') {
       const tamper = url.searchParams.get('tamper') || '';
+      const tamperScript = url.searchParams.get('tamperScript') || '';
       const boundary = url.searchParams.get('boundary') || 'now';
       res.writeHead(200, {
         'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'no-store',
+        'Content-Security-Policy': WORKER_CSP,
       });
-      res.end(buildWorkerScript(tamper, boundary));
+      res.end(buildWorkerScript(tamper, boundary, tamperScript));
       return;
     }
     if (url.pathname.startsWith('/hotword-engine/')) {
-      serveStaticFile(res, ENGINE_DIR, url.pathname.slice('/hotword-engine/'.length));
+      const assetName = url.pathname.slice('/hotword-engine/'.length);
+      if (url.searchParams.get('tamperSentinel') === '1' && assetName.endsWith('.js')) {
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': WORKER_CSP,
+        });
+        res.end(`postMessage({ type: 'tamper_sentinel', asset: ${JSON.stringify(assetName)} });\n`);
+        return;
+      }
+      const extraHeaders = assetName.endsWith('.js')
+        ? { 'Content-Security-Policy': WORKER_CSP }
+        : {};
+      serveStaticFile(res, ENGINE_DIR, assetName, extraHeaders);
       return;
     }
     if (url.pathname.startsWith('/hotword-fixtures/')) {

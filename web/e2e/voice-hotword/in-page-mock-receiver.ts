@@ -107,6 +107,7 @@ export class InPageMockReceiver {
   private replaySource: AudioBufferSourceNode | null = null;
   private replayActive = false;
   private activeReplayCallback: ((active: boolean) => void) | null = null;
+  private replayResolve: ((played: boolean) => void) | null = null;
   private readonly onSyntheticCommit:
     | ((utteranceId: string, decodedPcm: Int16Array) => void)
     | null;
@@ -186,7 +187,8 @@ export class InPageMockReceiver {
    * suppressed during playback and its acoustic tail.
    */
   async playLatestReplay(onReplayState?: (active: boolean) => void): Promise<boolean> {
-    if (!this.latestDecodedPcm || this.latestDecodedPcm.length === 0) return false;
+    const pcm = this.latestDecodedPcm;
+    if (!pcm || pcm.length === 0) return false;
     const notifyReplay = onReplayState ?? this.defaultReplayCallback;
     this.stopReplay();
     if (typeof AudioContext === 'undefined') return false;
@@ -198,7 +200,10 @@ export class InPageMockReceiver {
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
-      const pcm = this.latestDecodedPcm;
+      // Re-check after awaiting resume in case Clear/disarm/close ran meanwhile.
+      if (!this.latestDecodedPcm || this.latestDecodedPcm !== pcm || pcm.length === 0) {
+        return false;
+      }
       const buf = ctx.createBuffer(1, pcm.length, 24000);
       const ch = buf.getChannelData(0);
       for (let i = 0; i < pcm.length; i++) {
@@ -214,29 +219,35 @@ export class InPageMockReceiver {
       this.emit();
 
       return await new Promise<boolean>((resolve) => {
+        this.replayResolve = resolve;
         src.onended = () => {
           if (this.replaySource === src) {
             this.replaySource = null;
             this.replayActive = false;
             const cb = this.activeReplayCallback;
             this.activeReplayCallback = null;
+            const done = this.replayResolve;
+            this.replayResolve = null;
             cb?.(false);
             this.emit();
+            done?.(true);
           }
-          resolve(true);
         };
         src.start();
       });
     } catch {
       this.replayActive = false;
       this.activeReplayCallback = null;
+      const done = this.replayResolve;
+      this.replayResolve = null;
       notifyReplay?.(false);
       this.emit();
+      done?.(false);
       return false;
     }
   }
 
-  /** Stops any active replay immediately and ends playback suppression. */
+  /** Stops any active replay immediately, resolves pending promise, and ends suppression. */
   stopReplay(onReplayState?: (active: boolean) => void): void {
     const src = this.replaySource;
     this.replaySource = null;
@@ -248,6 +259,8 @@ export class InPageMockReceiver {
         // Ignore already-stopped source.
       }
     }
+    const done = this.replayResolve;
+    this.replayResolve = null;
     if (this.replayActive) {
       this.replayActive = false;
       const cb = onReplayState ?? this.activeReplayCallback ?? this.defaultReplayCallback;
@@ -255,6 +268,7 @@ export class InPageMockReceiver {
       cb?.(false);
       this.emit();
     }
+    done?.(false);
   }
 
   /** Creates an in-memory WebSocket-compatible transport bound to this receiver. */
@@ -410,6 +424,10 @@ export class InPageMockReceiver {
       close: (code = 1000, reason = ''): void => {
         if (readyState === 3) return;
         readyState = 3;
+        // Purge all volatile PCM copies and stop any active replay on socket close
+        // regardless of hotword arming state; late frames are ignored once closed.
+        this.activeUtterance = null;
+        this.clearLatestReplay(false);
         sock.onclose?.({ code, reason } as CloseEvent);
       },
     };

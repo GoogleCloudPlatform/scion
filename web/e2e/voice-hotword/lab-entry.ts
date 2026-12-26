@@ -185,16 +185,29 @@ clearReplayBtn?.addEventListener('click', () => {
   inPageMock.clearLatestReplay(false);
 });
 
-// Clear volatile replay on ANY disarm transition (stopped, unavailable, disarmed),
-// not only 'stopped'.
+// Clear volatile replay on ANY disarm transition (stopped, unavailable, disarmed)
+// AND on disconnect, pagehide, or tab hide regardless of arming state.
 let prevHotwordArmed = false;
+let prevConnState: string = controller.getState().connectionState;
 controller.subscribe((st) => {
   const disarmedNow = prevHotwordArmed && !st.hotwordArmed;
+  const disconnectedNow = prevConnState !== 'disconnected' && st.connectionState === 'disconnected';
   prevHotwordArmed = st.hotwordArmed;
+  prevConnState = st.connectionState;
   if (
     disarmedNow ||
+    disconnectedNow ||
     (!st.hotwordArmed && st.hotwordState === 'unavailable' && inPageMock.hasLatestReplay)
   ) {
+    inPageMock.clearLatestReplay(false);
+  }
+});
+
+window.addEventListener('pagehide', () => {
+  inPageMock.clearLatestReplay(false);
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
     inPageMock.clearLatestReplay(false);
   }
 });
