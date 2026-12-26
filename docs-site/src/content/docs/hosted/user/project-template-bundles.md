@@ -98,7 +98,7 @@ Offline validation checks:
 - Size, file count, path length, and per-kind file limits
 - Strict YAML decoding (no unknown fields, anchors, aliases, merge keys, custom tags, or multi-document streams)
 - Supported `apiVersion` and required metadata fields
-- Full SHA-256, size, and POSIX mode integrity against the manifest `files` index
+- Full SHA-256, size, and POSIX mode integrity against the manifest `files` index (or, with `--source <dir>`, source-mode tree safety, skill version resolution, `templates[].uri` syntax and `path`/`uri` mutual exclusivity, and the conflict guard rejecting a local `templates/<slug>/` directory alongside `uri:`)
 
 ## Importing a Bundle
 
@@ -173,6 +173,60 @@ To attach an existing unbound project (or re-attach a previously detached projec
    - `keep` — preserves the existing user-owned resource untouched and skips installing the application's copy.
    - `rename:<new-slug>` — installs the application's resource under `<new-slug>` alongside the existing user-owned row.
 3. **Confirm and apply** (pinning `expectedDigest` and `expectedSourceCommit` from the preview, and passing `--acknowledge-executable-content` when the application installs or activates executable content such as a pre-start hook or `bin/` tools). Running agents keep their current mount until their next restart.
+
+### Composing External Templates (`templates[].uri`)
+
+In a `scion.dev/v1alpha2` source-mode `scion-project.yaml`, `templates[]` entries can reference shared templates in external GitHub repositories with `uri:` instead of vendoring copies under `templates/<slug>/`. Each entry must set **either** `path:` **or** `uri:` (never both):
+
+```yaml
+apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: my-team-app
+  version: 0.1.0
+templates:
+  # Local template vendored in this repository
+  - slug: coder
+    path: templates/coder
+  # External template via gh:// shorthand (literal repo-relative folder path)
+  - slug: reviewer
+    uri: gh://acme/shared-templates/templates/reviewer@v1.2.0
+  # External template via GitHub HTTPS folder URL (pinned to a 40-hex commit SHA)
+  - slug: qa
+    uri: https://github.com/acme/shared-templates/tree/0123456789abcdef0123456789abcdef01234567/templates/qa
+```
+
+External `templates[].uri` references work across `scion project import --bind-app`, `scion project app attach`, `scion project app upgrade`, `scion project app sync`, and `scion project app rollback`. (Bundle `.scion-project.tgz` archives remain self-contained and do not accept `uri:`; exporting a bound project with `--app-mode inline` materializes resolved templates as local `path: templates/<slug>` entries.) See [`templates[].uri` Grammar and Validation](/scion/reference/project-bundle-manifest/#templatesuri-grammar-and-validation) for the complete syntax and offline validation rules.
+
+#### Ref Pinning, Provenance, and Digest Pinning
+
+- **Ref pinning:** Pin an immutable 40-hex commit SHA (`@<sha>`) for reproducible builds with zero ref-resolution lookups, or reference a tag (`@v1.2.0`), a branch (`@main` or `@release/v1`), or omit `@<ref>` on `gh://` URIs to track the repository's default branch.
+- **Provenance:** On every install and upgrade, the Hub records `SourceURL` (the normalized URI without credentials) and `SourceCommit` (the resolved 40-hex commit SHA) on each project template row, and embeds both the materialized template files and a `resolvedTemplates` provenance list inside the immutable application snapshot.
+- **TOCTOU digest pinning (`expectedDigest`):** Because the snapshot digest hashes the materialized external template bytes and `resolvedTemplates` alongside local files, `expectedDigest` automatically prevents a floating ref (such as `@main`) from changing between dry-run preview and apply. If an upstream template changes in between, apply is rejected with a `409 Conflict` digest mismatch so you can re-preview.
+- **Security checks:** Resolved external templates pass through the same executable-content acknowledgement checks and hosted template security guards as local templates.
+
+#### Private-Repository Authentication
+
+Never place `?token=...` or embedded credentials in `scion-project.yaml` — query strings and userinfo are rejected offline. Instead, configure credentials on the Hub:
+
+- **New-project `import` (`--bind-app`, before a project exists):** Credential lookup cascades from (1) the importing user's secrets (`GH_{OWNER}__{REPO}` > `GH_{OWNER}` > `GITHUB_TOKEN`), to (2) Hub/global secrets (same key precedence), to (3) anonymous access.
+- **Existing-project `attach`, `upgrade`, and `sync`:** Credential lookup uses the project's convention secrets (`GH_{OWNER}__{REPO}` > `GH_{OWNER}`), the project's GitHub App installation token (with `AllowExtraRepos: true` when `hub.github_extra_repos` is enabled, allowing sibling repositories in the same installation), and the project's `GITHUB_TOKEN`, before falling back to anonymous access.
+
+#### Upgrading Floating Refs and Zero-Network Rollback
+
+- **Upgrading floating refs:** Running `scion project app upgrade` re-resolves floating `uri:` references (branches or omitted default branch). If an upstream template changed, the computed snapshot digest changes and `app upgrade` updates the project template and snapshot even when the application repository's own commit is unchanged.
+- **Drift-check scope (`app show`):** In v1, `scion project app show` drift-checking checks the application repository's commit only — it does not poll external `templates[].uri` repositories. Run `scion project app upgrade --dry-run` to preview upstream updates to floating `uri:` templates.
+- **Zero-network rollback:** Because resolved external template bytes and `resolvedTemplates` are stored inside each retained immutable snapshot, `scion project app rollback` restores the previous revision's template files and `SourceURL`/`SourceCommit` provenance with **zero outbound network calls**.
+
+#### Forking and Customizing a Template (`uri:` → `path:` and Back)
+
+To customize a shared template in a fork of an application repository:
+
+1. In `scion-project.yaml`, replace `uri:` on that entry with `path: templates/<slug>`.
+2. Place your customized template files under `templates/<slug>/` (a local directory cannot coexist with `uri:`).
+3. Validate offline with `scion project bundle validate --source <dir>`, commit, and run `scion project app upgrade`. The Hub matches the existing app-managed template by slug, updates its files to your local copy, and clears `SourceURL`/`SourceCommit`.
+
+To switch back from a local copy to an external template (`path:` → `uri:`), remove `templates/<slug>/`, replace `path:` with `uri:`, and run `scion project app upgrade` to re-fetch from GitHub and repopulate `SourceURL`/`SourceCommit`.
 
 ## See Also
 
