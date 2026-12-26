@@ -86,6 +86,17 @@ func (s *Service) PlanSnapshot(bundle *projectbundle.Bundle, idx projectbundle.I
 	return appsnapshot.Build(bundle, idx)
 }
 
+// PlanSnapshotWithResolvedTemplates computes the snapshot manifest, digest and
+// summary for a verified source bundle, recording provenance for any external
+// templates[].uri entries materialized into the bundle.
+func (s *Service) PlanSnapshotWithResolvedTemplates(
+	bundle *projectbundle.Bundle,
+	idx projectbundle.Index,
+	resolved []appsnapshot.ResolvedTemplate,
+) (*appsnapshot.BuildResult, error) {
+	return appsnapshot.BuildWithResolvedTemplates(bundle, idx, resolved)
+}
+
 // PersistSnapshot uploads the blobs and manifest of a planned snapshot and
 // records its metadata row in app_snapshots.
 func (s *Service) PersistSnapshot(
