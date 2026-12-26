@@ -526,7 +526,12 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
         };
       });
     }
-    await this.readyPromise;
+    try {
+      await this.readyPromise;
+    } catch (err) {
+      this.dispose();
+      throw err;
+    }
     await this.reset(config);
   }
 

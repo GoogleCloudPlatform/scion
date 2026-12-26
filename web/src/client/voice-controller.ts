@@ -2483,6 +2483,7 @@ export class VoiceController {
     }
 
     // Transition immediately to Listening + play one short non-blocking local chime together.
+    this.hotwordProcessChain = Promise.resolve();
     this.hotwordState = 'listening';
     this.localListening = false;
     this.micState = 'sending';

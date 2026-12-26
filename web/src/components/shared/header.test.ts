@@ -2488,7 +2488,7 @@ describe('Voice Mode global toolbar mic control (VM-3A-toolbar)', () => {
     await host.updateComplete;
     expect(getIcon()).toBe('mic');
     expect(getDot()).toBe('connected');
-    expect(getBtn().getAttribute('aria-label')).toMatch(/listening locally for hotword/i);
+    expect(getBtn().getAttribute('aria-label')).toMatch(/Waiting for 'Hey Scion' · On device/i);
 
     publishVoiceChromeSnapshot({
       micState: 'on_device',
