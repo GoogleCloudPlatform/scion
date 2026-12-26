@@ -9760,7 +9760,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/projects/", s.guarded("/api/v1/projects/", s.handleProjectRoutes))
 
 	// Project Desktops routes (experiment-gated via hub.desktops or project opt-in; ptone/scion#12795).
-	s.mux.HandleFunc("/api/v1/desktops/", s.guarded("/api/v1/desktops/", desktopsArea(s).HandleDesktopByID))
+	s.mux.HandleFunc("/api/v1/desktops/", s.guarded("/api/v1/desktops/", desktopByIDHandler(s)))
 
 	s.mux.HandleFunc("/api/v1/runtime-brokers", s.guarded("/api/v1/runtime-brokers", s.handleRuntimeBrokers))
 	s.mux.HandleFunc("/api/v1/runtime-brokers/", s.guarded("/api/v1/runtime-brokers/", s.handleRuntimeBrokerRoutes))

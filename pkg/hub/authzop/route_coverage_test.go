@@ -343,12 +343,19 @@ var enumeratedSubRoutePrefixes = map[string]string{
 	"/api/v1/users/me/templates/":       prefixSubRouteTableSource,
 }
 
+// areaDispatcher names the file and function (a method of the area's Handlers
+// type) that dispatches a prefix's sub-routes.
+type areaDispatcher struct {
+	file string
+	fn   string
+}
+
 // areaDelegatedPrefixes lists enumerated prefixes whose registered handler is
-// an extracted hub area (not a (*Server) s.handle* method), so the AST dispatch
-// completeness check cannot follow it. The value names where the dispatch is
-// verified instead.
-var areaDelegatedPrefixes = map[string]string{
-	"/api/v1/desktops/": "dispatched by pkg/hub/desktops (*Handlers).HandleDesktopByID; rows verified by pkg/hub/desktops component tests",
+// an extracted hub area (not a (*Server) s.handle* method). The dispatch
+// completeness check parses the named area function with the same action
+// walk it applies to (*Server) handlers.
+var areaDelegatedPrefixes = map[string]areaDispatcher{
+	"/api/v1/desktops/": {file: "pkg/hub/desktops/handlers.go", fn: "HandleDesktopByID"},
 }
 
 // ownerOnlyTrailingSlashPrefixes is the explicit, audited allowlist of
@@ -1844,16 +1851,17 @@ func TestPrefixSubRoutes_HandlerDispatchCompleteness(t *testing.T) {
 			continue
 		}
 		handlerName, ok := handlerByPrefix[prefix]
-		if !ok && areaDelegatedPrefixes[prefix] != "" {
-			t.Logf("skipping AST dispatch check for %q: %s", prefix, areaDelegatedPrefixes[prefix])
-			continue
-		}
-		if !ok {
+		var fn *ast.FuncDecl
+		if area, isArea := areaDelegatedPrefixes[prefix]; isArea && !ok {
+			handlerName = area.fn
+			fn = findAreaDispatcher(t, repoRoot, area)
+			if fn == nil {
+				continue
+			}
+		} else if !ok {
 			t.Errorf("could not locate registered handler in pkg/hub/server.go for enumerated prefix %q", prefix)
 			continue
-		}
-		fn, ok := serverMethods[handlerName]
-		if !ok {
+		} else if fn, ok = serverMethods[handlerName]; !ok {
 			t.Errorf("registered handler %q for prefix %q not found in pkg/hub/*.go", handlerName, prefix)
 			continue
 		}
@@ -1927,4 +1935,23 @@ func findServerHandlerMethod(expr ast.Expr) string {
 		return true
 	})
 	return found
+}
+
+// findAreaDispatcher parses area.file and returns the declaration of area.fn,
+// failing the test when either is missing so a rename cannot silently drop
+// the dispatch check.
+func findAreaDispatcher(t *testing.T, repoRoot string, area areaDispatcher) *ast.FuncDecl {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(repoRoot, area.file), nil, 0)
+	if err != nil {
+		t.Errorf("cannot parse area dispatcher file %s: %v", area.file, err)
+		return nil
+	}
+	for _, decl := range f.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil && fn.Name.Name == area.fn {
+			return fn
+		}
+	}
+	t.Errorf("area dispatcher %s not found in %s", area.fn, area.file)
+	return nil
 }

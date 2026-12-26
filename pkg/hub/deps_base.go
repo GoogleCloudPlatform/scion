@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
@@ -314,6 +315,37 @@ func (d desktopDeps) CheckOrigin(r *http.Request) bool {
 
 func (d desktopDeps) BrokerAdapter() desktops.BrokerAdapter {
 	return d.s.desktopBrokerAdapter
+}
+
+// desktopSessionOnlyAllowed enforces the session-only bearer disposition the
+// catalog records for every desktop route. A user caller must hold an
+// interactive session or dev credential; a user access token (scoped or not)
+// or any other user credential gets the standard 403 with reason
+// INTERACTIVE_STATE and credential session_required. Agent and unauthenticated
+// callers are left to the desktops handlers (agent JWT is admitted, no identity
+// is 401). It writes the refusal and returns false when the call must stop.
+func desktopSessionOnlyAllowed(w http.ResponseWriter, r *http.Request) bool {
+	ctx := r.Context()
+	if GetUserIdentityFromContext(ctx) == nil {
+		return true
+	}
+	if sessionCredentialAllowed(ctx) {
+		return true
+	}
+	writeSessionOnlyDenial(w, ErrCodeForbidden,
+		"desktops require an interactive session", authzop.ReasonInteractiveState)
+	return false
+}
+
+// desktopByIDHandler serves /api/v1/desktops/ behind desktopSessionOnlyAllowed.
+func desktopByIDHandler(s *Server) http.HandlerFunc {
+	h := desktopsArea(s)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !desktopSessionOnlyAllowed(w, r) {
+			return
+		}
+		h.HandleDesktopByID(w, r)
+	}
 }
 
 func desktopsArea(s *Server) *desktops.Handlers {

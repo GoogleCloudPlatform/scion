@@ -205,6 +205,10 @@ var fixtureCreateSites = []fixtureCreateSite{
 		"benchmark seeding tool writing a store directly; no hub principal exists"},
 	{"perf/bench/seed/main.go", "s.CreateAgent(ctx, agent)", false,
 		"benchmark seeding tool writing a store directly; no hub principal exists"},
+	{"hack/e2e/desktop-hub/main.go", "st.CreateProject(ctx, eligibleProj)", false,
+		"Desktops component-test hub harness seeding an in-process store directly; no hub principal exists"},
+	{"hack/e2e/desktop-hub/main.go", "st.CreateProject(ctx, ineligibleProj)", false,
+		"Desktops component-test hub harness seeding an in-process store directly; no hub principal exists"},
 
 	// ── Test support outside _test.go files ───────────────────────────
 	{"pkg/hub/internal/hubtestutil/authz_sqlite.go", "s.CreateProject(ctx, &store.Project{", false,

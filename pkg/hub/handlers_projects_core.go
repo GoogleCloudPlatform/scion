@@ -3297,6 +3297,9 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if subPath == "desktops" {
+		if !desktopSessionOnlyAllowed(w, r) {
+			return
+		}
 		desktopsArea(s).HandleProjectDesktops(w, r, projectID)
 		return
 	}
