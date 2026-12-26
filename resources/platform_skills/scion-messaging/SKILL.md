@@ -141,6 +141,9 @@ agent-to-agent work.
 - Check the send result. Handle reported delivery failures before assuming the
   intended recipient was reached. Do not duplicate a conversation reply into DMs
   merely to draw attention; use mentions in the conversation.
+- Do not pipe or chain `scion message` (e.g. `| tail -1`); check its exit status
+  and confirmation (`Message sent` / `Message accepted`), and watch for `NOT SENT`
+  on stdout.
 <!-- scion:experiment hub.message_policies -->
 
 If an outbound user or conversation send fails with `message_policy_rejected`
