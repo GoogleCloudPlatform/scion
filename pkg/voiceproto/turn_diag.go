@@ -448,13 +448,17 @@ func (d *turnDiag) finish(err error) {
 	d.ev.Status = status
 	if !d.executedSet {
 		d.ev.ExecutedOp = TurnOpNone
-		if status == TurnStatusCompleted && d.ev.ProposedOp != TurnOpSend {
-			d.ev.ExecutedOp = d.ev.ProposedOp
-			// A refused read (source mismatch, read disabled) never reached
+		switch {
+		case d.ev.ProposedOp == TurnOpRead:
+			// executed_op reports the observed recaller invocation, independent
+			// of the final answer status: a read whose answer turn failed still
+			// ran. A refused read (source mismatch, read disabled) never reached
 			// the recaller, so nothing was executed.
-			if d.ev.ProposedOp == TurnOpRead && !d.readInvoked {
-				d.ev.ExecutedOp = TurnOpNone
+			if d.readInvoked {
+				d.ev.ExecutedOp = TurnOpRead
 			}
+		case status == TurnStatusCompleted && d.ev.ProposedOp != TurnOpSend:
+			d.ev.ExecutedOp = d.ev.ProposedOp
 		}
 	}
 	d.mu.Unlock()
