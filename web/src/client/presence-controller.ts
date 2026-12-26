@@ -305,8 +305,7 @@ export class PresenceController {
     this.doc.addEventListener('visibilitychange', this.onVisibilityChange);
     this.win.addEventListener('online', this.onOnline);
     this.win.addEventListener('offline', this.onOffline);
-    this.win.addEventListener('pagehide', this.onUnload);
-    this.win.addEventListener('beforeunload', this.onUnload);
+    this.win.addEventListener('pagehide', this.onPageHide);
     this.win.addEventListener(ACCOUNT_TEARDOWN_EVENT, this.onAccountTeardownEvent);
     this.win.addEventListener(
       PRESENCE_VISIBILITY_CHANGED_EVENT,
@@ -364,8 +363,7 @@ export class PresenceController {
     this.doc.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.win.removeEventListener('online', this.onOnline);
     this.win.removeEventListener('offline', this.onOffline);
-    this.win.removeEventListener('pagehide', this.onUnload);
-    this.win.removeEventListener('beforeunload', this.onUnload);
+    this.win.removeEventListener('pagehide', this.onPageHide);
     this.win.removeEventListener(ACCOUNT_TEARDOWN_EVENT, this.onAccountTeardownEvent);
     this.win.removeEventListener(
       PRESENCE_VISIBILITY_CHANGED_EVENT,
@@ -400,6 +398,7 @@ export class PresenceController {
     if (reason === 'account_teardown') {
       if (this.tornDown) return;
       this.tornDown = true;
+      this.win.removeEventListener('pageshow', this.onPageShow);
       if (this.running) {
         this.broadcast({
           type: 'logout',
@@ -412,7 +411,10 @@ export class PresenceController {
       return;
     }
 
-    // Unload (pagehide / beforeunload)
+    this.handlePageHide(false);
+  }
+
+  private handlePageHide(persisted: boolean): void {
     if (!this.running || this.offlineSent) return;
     this.offlineSent = true;
     this.pruneStalePeers();
@@ -426,6 +428,10 @@ export class PresenceController {
     const clientIdToClear = this.clientId;
     this.stop();
     this.updateLocalState('unknown');
+
+    if (persisted && !this.tornDown) {
+      this.win.addEventListener('pageshow', this.onPageShow);
+    }
 
     if (shouldSendOffline) {
       try {
@@ -549,8 +555,16 @@ export class PresenceController {
     }
   };
 
-  private readonly onUnload = (): void => {
-    this.teardown('unload');
+  private readonly onPageHide = (event: Event): void => {
+    const persisted = (event as PageTransitionEvent).persisted === true;
+    this.handlePageHide(persisted);
+  };
+
+  private readonly onPageShow = (event: Event): void => {
+    if ((event as PageTransitionEvent).persisted !== true) return;
+    this.win.removeEventListener('pageshow', this.onPageShow);
+    if (this.tornDown || this.running) return;
+    this.start();
   };
 
   private readonly onAccountTeardownEvent = (): void => {

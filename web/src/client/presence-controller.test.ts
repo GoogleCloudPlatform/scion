@@ -530,7 +530,7 @@ describe('PresenceController', () => {
       })
     );
 
-    env.win.dispatchEvent(new Event('beforeunload'));
+    env.win.dispatchEvent(new Event('pagehide'));
     await vi.advanceTimersByTimeAsync(0);
     expect(offlineFetch).toHaveBeenCalledWith(
       '/api/v1/presence/offline',
@@ -539,6 +539,107 @@ describe('PresenceController', () => {
         body: JSON.stringify({ clientId: 'tab-fallback-1' }),
       })
     );
+  });
+
+  it('does not tear down presence or send offline on beforeunload', async () => {
+    const env = createFakeEnv('visible');
+    const upsertFetch = vi.fn(() => Promise.resolve(jsonResponse({ state: 'active' })));
+    const offlineFetch = vi.fn(() => Promise.resolve(jsonResponse({ state: 'offline' })));
+
+    let monoMs = 1000;
+    startPresenceController({
+      accountId: 'user-a',
+      clientId: 'browser-1',
+      tabId: 'tab-1',
+      doc: env.doc,
+      win: env.win,
+      createBroadcastChannel: () => null,
+      connectionSource: null,
+      upsertFetch,
+      offlineFetch,
+      perfNow: () => monoMs,
+      random: () => 0.5,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getLocalPresenceState()).toBe('active');
+    expect(upsertFetch).toHaveBeenCalledTimes(1);
+
+    // Cancelled beforeunload must leave tracking, state, and heartbeats intact.
+    env.win.dispatchEvent(new Event('beforeunload'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offlineFetch).not.toHaveBeenCalled();
+    expect(getLocalPresenceState()).toBe('active');
+
+    monoMs += ACTIVE_HEARTBEAT_MS;
+    await vi.advanceTimersByTimeAsync(ACTIVE_HEARTBEAT_MS);
+    expect(upsertFetch).toHaveBeenCalledTimes(2);
+    expect(getLocalPresenceState()).toBe('active');
+  });
+
+  it('restores active tracking and re-syncs cleanly after bfcache pagehide + pageshow', async () => {
+    const env = createFakeEnv('visible');
+    const observed: LocalPresenceState[] = [];
+    const unsub = onLocalPresenceChange((s) => observed.push(s));
+
+    const upsertFetch = vi.fn(() => Promise.resolve(jsonResponse({ state: 'active' })));
+    const offlineFetch = vi.fn(() => Promise.resolve(jsonResponse({ state: 'offline' })));
+
+    let monoMs = 1000;
+    startPresenceController({
+      accountId: 'user-a',
+      clientId: 'browser-1',
+      tabId: 'tab-1',
+      doc: env.doc,
+      win: env.win,
+      createBroadcastChannel: () => null,
+      connectionSource: null,
+      upsertFetch,
+      offlineFetch,
+      perfNow: () => monoMs,
+      random: () => 0.5,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getLocalPresenceState()).toBe('active');
+    expect(upsertFetch).toHaveBeenCalledTimes(1);
+
+    // Enter bfcache: sends offline, stops heartbeats, invalidates local state.
+    const pagehide = new Event('pagehide') as PageTransitionEvent;
+    Object.defineProperty(pagehide, 'persisted', { value: true });
+    env.win.dispatchEvent(pagehide);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(offlineFetch).toHaveBeenCalledTimes(1);
+    expect(getLocalPresenceState()).toBe('unknown');
+
+    // No heartbeats while frozen in bfcache.
+    monoMs += ACTIVE_HEARTBEAT_MS * 2;
+    await vi.advanceTimersByTimeAsync(ACTIVE_HEARTBEAT_MS * 2);
+    expect(upsertFetch).toHaveBeenCalledTimes(1);
+
+    // Restore from bfcache: restarts tracking, restores active state, resyncs immediately.
+    const pageshow = new Event('pageshow') as PageTransitionEvent;
+    Object.defineProperty(pageshow, 'persisted', { value: true });
+    env.win.dispatchEvent(pageshow);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(getLocalPresenceState()).toBe('active');
+    expect(upsertFetch).toHaveBeenCalledTimes(2);
+    expect(observed).toEqual(['active', 'unknown', 'active']);
+
+    // Heartbeats and idle timeout continue working normally after restore.
+    monoMs += ACTIVE_HEARTBEAT_MS;
+    await vi.advanceTimersByTimeAsync(ACTIVE_HEARTBEAT_MS);
+    expect(upsertFetch).toHaveBeenCalledTimes(3);
+
+    monoMs += IDLE_TIMEOUT_MS - ACTIVE_HEARTBEAT_MS;
+    await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS - ACTIVE_HEARTBEAT_MS);
+    expect(getLocalPresenceState()).toBe('away');
+
+    env.win.dispatchEvent(new Event('pointerdown'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getLocalPresenceState()).toBe('active');
+
+    unsub();
   });
 
   it('keeps local-browser state isolated from cross-device Hub aggregate (active desktop + idle phone)', async () => {

@@ -1319,7 +1319,6 @@ async function init(): Promise<void> {
     stateManager.disconnect();
     terminalCoordinator?.stop();
     teardownVoiceControllerIfLoaded('unload');
-    teardownPresence?.('unload');
   });
 
   console.info('[Scion] Client initialization complete');
