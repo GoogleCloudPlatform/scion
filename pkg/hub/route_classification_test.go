@@ -57,6 +57,7 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/auth/integrations/google/exchange":            "public:ge-auth",
 	"/api/v1/conversations":                                "authenticated:conversation",
 	"/api/v1/conversations/":                               "authenticated:conversation",
+	"/api/v1/desktops/":                                    "authenticated:desktop-project-access",
 	"/api/v1/conversations/resolve":                        "authenticated:conversation",
 	"/api/v1/conversations/bulk":                           "authenticated:conversation",
 	"/api/v1/thread-groups":                                "authenticated:thread-group",
