@@ -76,16 +76,20 @@ type IncomingReply struct {
 	// ParentQuestion carries an authorized, bounded, ID-scrubbed snippet of
 	// the originating user question in-memory from Hub to Session only.
 	// It is NEVER serialized onto ReplyCardMessage or HTTP history responses.
-	ParentQuestion  string
-	Sender          string
-	Project         string
-	Summary         string
-	Link            string
-	FrameCount      int
-	SenderAgentID   string
-	ProjectID       string
-	ParentVerified  bool
-	ParentLabel     string
+	ParentQuestion string
+	Sender         string
+	Project        string
+	Summary        string
+	Link           string
+	FrameCount     int
+	SenderAgentID  string
+	ProjectID      string
+	ParentVerified bool
+	ParentLabel    string
+	// Proactive marks a message with trusted proactive provenance (e.g. a
+	// confirmed unsolicited agent update, never inferred from a missing or
+	// unauthorized parent link alone).
+	Proactive       bool
 	CreatedAt       time.Time
 	Recapped        bool
 	RecapOutcome    string
@@ -122,6 +126,13 @@ type ReplyRecord struct {
 	// may use the proactive intro copy. It is consumed by the first play attempt.
 	FreshProactive bool
 	introStyle     introStyle
+}
+
+// isConfirmedProactive reports whether rec carries trusted proactive provenance
+// (explicitly marked proactive and not linked to a parent message). It is never
+// inferred from a missing parent link alone.
+func (rec *ReplyRecord) isConfirmedProactive() bool {
+	return rec != nil && rec.Proactive && rec.ReplyToMessageID == "" && strings.TrimSpace(rec.ParentQuestion) == ""
 }
 
 // DefaultMaxUtteranceBytes is the default in-memory PCM16 buffer cap per

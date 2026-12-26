@@ -91,12 +91,16 @@ func (s *Session) resolveReplySpeechLocked(
 		if parentQ == "" {
 			parentQ = s.linkedSentQuestionLocked(rec)
 		}
+		mode := replyrender.ModeLinkedSummary
 		if parentQ == "" {
-			// Missing or unauthorized link: never invoke the text model.
-			rec.SummaryAttempted = true
-			s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeBypassedMissingLink, false, replyrender.Usage{})
-			compactBody, _ := speech.CompactBody(rec.Summary)
-			return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
+			if !rec.isConfirmedProactive() {
+				// Missing or unauthorized link on an ordinary reply: never invoke the text model.
+				rec.SummaryAttempted = true
+				s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeBypassedMissingLink, false, replyrender.Usage{})
+				compactBody, _ := speech.CompactBody(rec.Summary)
+				return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
+			}
+			mode = replyrender.ModeProactiveSummary
 		}
 
 		req := replyrender.Request{
@@ -105,7 +109,7 @@ func (s *Session) resolveReplySpeechLocked(
 			SenderCollides: s.senderCollidesLocked(rec),
 			ParentQuestion: parentQ,
 			ReplyBody:      rec.Summary,
-			Mode:           replyrender.ModeLinkedSummary,
+			Mode:           mode,
 		}
 
 		res, err := s.runReplyRendererLocked(ctx, rec, req)
@@ -119,6 +123,13 @@ func (s *Session) resolveReplySpeechLocked(
 			rec.CachedSummary = res.Spoken
 			rec.SummaryOmitted = res.TechnicalOmitted
 			return res.Spoken, RenditionSummary, nil
+		}
+		// For proactive bypass/fallback outcomes (short reply, unsafe summary,
+		// unconfigured, timeout, etc.), preserve the session's proactive or
+		// neutral intro copy with the sanitized compact body.
+		if mode == replyrender.ModeProactiveSummary {
+			compactBody, _ := speech.CompactBody(rec.Summary)
+			return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
 		}
 		if strings.TrimSpace(res.Spoken) != "" {
 			return res.Spoken, RenditionFull, nil
