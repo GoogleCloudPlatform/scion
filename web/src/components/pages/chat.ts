@@ -160,6 +160,7 @@ import {
   conversationLifecycleEnabled,
   decisionsEnabled,
   mcpClientAuthEnabled,
+  userPresenceEnabled,
 } from '../../utils/feature-flags.js';
 import { mcpAuthHref } from '../../client/mcp-auth.js';
 import { conversationSupportsStars, fetchStarDetail } from '../../client/chat-stars.js';
@@ -2347,6 +2348,7 @@ export class ScionPageChat extends LitElement {
     stateManager.removeEventListener('chat-thread-group-updated', this._onChatThreadGroup);
     stateManager.removeEventListener('chat-participant-updated', this._onChatParticipant);
     stateManager.removeEventListener('chat-presence-updated', this._onPresenceUpdated);
+    stateManager.removeEventListener('user-presence-updated', this._onPresenceUpdated);
     stateManager.removeEventListener('chat-typing-received', this._onChatTyping);
     stateManager.removeEventListener('agents-updated', this._onAgentsUpdated);
     stateManager.removeEventListener('agent-created', this._onAgentCreated);
@@ -2688,6 +2690,7 @@ export class ScionPageChat extends LitElement {
     stateManager.addEventListener('chat-thread-group-updated', this._onChatThreadGroup);
     stateManager.addEventListener('chat-participant-updated', this._onChatParticipant);
     stateManager.addEventListener('chat-presence-updated', this._onPresenceUpdated);
+    stateManager.addEventListener('user-presence-updated', this._onPresenceUpdated);
     stateManager.addEventListener('chat-typing-received', this._onChatTyping);
     stateManager.addEventListener('agents-updated', this._onAgentsUpdated);
     stateManager.addEventListener('agent-created', this._onAgentCreated);
@@ -2827,6 +2830,8 @@ export class ScionPageChat extends LitElement {
     const spaceProjectId = this.activeSpaceSidebarProjectId();
     if (spaceProjectId) {
       void this.loadV2Members(spaceProjectId);
+    } else if (this._presenceProjectIds.length > 0) {
+      void this.refreshHubMemberPresence(this._presenceProjectIds[0]);
     }
     chatUnread.scheduleRefresh();
   }
@@ -4899,7 +4904,7 @@ export class ScionPageChat extends LitElement {
    * view's humans. Presence is carried over: the users endpoint has none.
    */
   private _publishHubUsers(): void {
-    const currentPresence = new Map<string, 'active' | 'idle'>();
+    const currentPresence = new Map<string, 'active' | 'away' | 'idle'>();
     for (const h of this.v2HumanMembers) {
       if (h.presenceState) currentPresence.set(h.id, h.presenceState);
     }
@@ -5065,7 +5070,7 @@ export class ScionPageChat extends LitElement {
       );
       if (!res.ok) return;
       const data = (await res.json()) as {
-        humans?: Array<{ id: string; presenceState?: 'active' | 'idle' | '' }>;
+        humans?: Array<{ id: string; presenceState?: 'active' | 'away' | 'idle' | 'offline' | '' }>;
       };
       // Check after the last await, immediately before the first write —
       // a newer load could otherwise land in the window between the body
@@ -5078,9 +5083,13 @@ export class ScionPageChat extends LitElement {
       // response are authoritative — including those with no presence, so a
       // user who went offline loses their indicator instead of keeping a
       // stale one.
-      const presenceMap = new Map<string, 'active' | 'idle' | ''>();
+      const presenceMap = new Map<string, 'active' | 'away' | 'idle' | ''>();
       for (const h of data.humans) {
-        presenceMap.set(h.id, h.presenceState || '');
+        const normalized =
+          h.presenceState === 'active' || h.presenceState === 'away' || h.presenceState === 'idle'
+            ? h.presenceState
+            : '';
+        presenceMap.set(h.id, normalized);
       }
 
       // Merge presence into existing hub members
@@ -5217,7 +5226,7 @@ export class ScionPageChat extends LitElement {
           email?: string;
           avatarUrl?: string;
           role?: string;
-          presenceState?: 'active' | 'idle' | '';
+          presenceState?: 'active' | 'away' | 'idle' | 'offline' | '';
         }>;
       };
       if (seq !== this._membersViewSeq) return;
@@ -5230,7 +5239,10 @@ export class ScionPageChat extends LitElement {
         email: h.email || '',
         avatarUrl: h.avatarUrl || '',
         role: h.role || '',
-        presenceState: h.presenceState || '',
+        presenceState:
+          h.presenceState === 'active' || h.presenceState === 'away' || h.presenceState === 'idle'
+            ? h.presenceState
+            : '',
       }));
       this.v2Members = [
         ...humans.map((h) => ({
@@ -5288,7 +5300,7 @@ export class ScionPageChat extends LitElement {
             email?: string;
             avatarUrl?: string;
             role?: string;
-            presenceState?: 'active' | 'idle' | '';
+            presenceState?: 'active' | 'away' | 'idle' | 'offline' | '';
           }>;
           agents?: Array<{
             id: string;
@@ -5334,7 +5346,10 @@ export class ScionPageChat extends LitElement {
           email: h.email || '',
           avatarUrl: h.avatarUrl || '',
           role: h.role || '',
-          presenceState: h.presenceState || '',
+          presenceState:
+            h.presenceState === 'active' || h.presenceState === 'away' || h.presenceState === 'idle'
+              ? h.presenceState
+              : '',
         }));
         this.v2AgentMembers = liveAgents.map((a) => ({
           id: a.id,
@@ -5428,14 +5443,23 @@ export class ScionPageChat extends LitElement {
     };
     const eventData = detail?.data || detail;
     const userId = (eventData as Record<string, unknown>).userId as string | undefined;
-    const state = (eventData as Record<string, unknown>).state as string | undefined;
+    const rawState = (eventData as Record<string, unknown>).state as string | undefined;
 
-    if (!userId || !state) return;
+    if (!userId || rawState === undefined) return;
+
+    let normalized: 'active' | 'away' | 'idle' | '';
+    if (rawState === 'active' || rawState === 'away' || rawState === 'idle') {
+      normalized = rawState;
+    } else if (rawState === 'offline' || rawState === '') {
+      normalized = '';
+    } else {
+      return;
+    }
 
     // Update the human member's presence state
     const updatedHumans = this.v2HumanMembers.map((h) => {
       if (h.id === userId) {
-        return { ...h, presenceState: state as 'active' | 'idle' };
+        return { ...h, presenceState: normalized };
       }
       return h;
     });
@@ -5500,6 +5524,12 @@ export class ScionPageChat extends LitElement {
   private startPresenceHeartbeat(): void {
     // Stop any existing heartbeat
     this.stopPresenceHeartbeat();
+
+    // When Scion-wide user presence is enabled, PresenceController in main.ts
+    // owns app-wide presence reporting; skip legacy Chat-only heartbeats.
+    if (userPresenceEnabled()) {
+      return;
+    }
 
     // Send initial heartbeat
     this.sendPresenceHeartbeat();

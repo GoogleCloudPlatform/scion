@@ -321,6 +321,22 @@ describe('StateManager own chat subject', () => {
     sm.setCurrentUserId('me');
     const subjects = subjectsFor(sm, { type: 'chat', spaceIds: ['p1'], userId: 'me' });
     expect(subjects.filter((s) => s === 'user.me.chat.>')).toHaveLength(1);
+    expect(subjects).toContain('project.p1.presence');
+  });
+
+  it('dispatches user-presence-updated for project.<projectId>.presence SSE updates', () => {
+    const sm = new StateManager();
+    const onPresence = vi.fn();
+    sm.addEventListener('user-presence-updated', onPresence);
+    (sm as unknown as { handleUpdate(u: { subject: string; data: unknown }): void }).handleUpdate({
+      subject: 'project.proj-42.presence',
+      data: { userId: 'user-a', state: 'active' },
+    });
+    expect(onPresence).toHaveBeenCalledTimes(1);
+    const detail = (onPresence.mock.calls[0]?.[0] as CustomEvent).detail as {
+      data: { projectId: string; userId: string; state: string };
+    };
+    expect(detail.data).toEqual({ projectId: 'proj-42', userId: 'user-a', state: 'active' });
   });
 });
 

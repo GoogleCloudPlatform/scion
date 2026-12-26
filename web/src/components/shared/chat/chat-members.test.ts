@@ -762,6 +762,35 @@ describe('scion-chat-members empty displayName fallback', () => {
 
     expect(humanNames(el)).toEqual(['ada@example.com', 'bea', 'zoe@example.com']);
   });
+
+  it('sorts active before away/idle before offline in activity sort and renders away dot while omitting offline', async () => {
+    const el = await mount([]);
+    el.humans = [
+      { id: 'u-off', kind: 'user', displayName: 'Alpha Offline', presenceState: '' },
+      { id: 'u-away', kind: 'user', displayName: 'Bravo Away', presenceState: 'away' },
+      { id: 'u-idle', kind: 'user', displayName: 'Charlie Idle', presenceState: 'idle' },
+      { id: 'u-act', kind: 'user', displayName: 'Delta Active', presenceState: 'active' },
+    ];
+    await el.updateComplete;
+
+    const menu = el.shadowRoot?.querySelector('.members-header sl-menu');
+    const activityItem = menu?.querySelector('sl-menu-item[value="activity"]') as HTMLElement;
+    menu?.dispatchEvent(
+      new CustomEvent('sl-select', { detail: { item: activityItem }, bubbles: true })
+    );
+    await el.updateComplete;
+
+    expect(humanNames(el)).toEqual(['Delta Active', 'Bravo Away', 'Charlie Idle', 'Alpha Offline']);
+
+    const avatars = Array.from(el.shadowRoot?.querySelectorAll('scion-chat-avatar') ?? []) as Array<
+      HTMLElement & { updateComplete: Promise<boolean>; shadowRoot: ShadowRoot | null }
+    >;
+    await Promise.all(avatars.map((a) => a.updateComplete));
+    expect(avatars[0]?.shadowRoot?.querySelector('.presence-dot.active')).not.toBeNull();
+    expect(avatars[1]?.shadowRoot?.querySelector('.presence-dot.away')).not.toBeNull();
+    expect(avatars[2]?.shadowRoot?.querySelector('.presence-dot.idle')).not.toBeNull();
+    expect(avatars[3]?.shadowRoot?.querySelector('.presence-dot')).toBeNull();
+  });
 });
 
 describe('scion-chat-members agent avatar slot sizing & offscreen pause', () => {

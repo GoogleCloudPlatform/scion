@@ -192,6 +192,9 @@ function saveCollapsedSections(userId: string, sections: Set<MembersSection>): v
   }
 }
 
+/** Presence indicator state rendered for human members. */
+export type ChatPresenceState = 'active' | 'away' | 'idle' | '';
+
 /** A human member from the GET /chat/spaces/{id}/members endpoint. */
 export interface ChatHumanMember {
   id: string;
@@ -200,7 +203,7 @@ export interface ChatHumanMember {
   email?: string;
   avatarUrl?: string;
   role?: string;
-  presenceState?: 'active' | 'idle' | '';
+  presenceState?: ChatPresenceState;
 }
 
 /** An agent member from the GET /chat/spaces/{id}/members endpoint. */
@@ -1357,9 +1360,19 @@ export class ScionChatMembers extends LitElement {
 
     const sorted = [...visible].sort((a, b) => {
       if (this.memberSort === 'activity') {
-        // Active users first, idle second, then rest
-        const aActive = a.presenceState === 'active' ? 0 : a.presenceState === 'idle' ? 1 : 2;
-        const bActive = b.presenceState === 'active' ? 0 : b.presenceState === 'idle' ? 1 : 2;
+        // Active users first, away/idle second, then rest
+        const aActive =
+          a.presenceState === 'active'
+            ? 0
+            : a.presenceState === 'away' || a.presenceState === 'idle'
+              ? 1
+              : 2;
+        const bActive =
+          b.presenceState === 'active'
+            ? 0
+            : b.presenceState === 'away' || b.presenceState === 'idle'
+              ? 1
+              : 2;
         if (aActive !== bActive) return aActive - bActive;
         return userDisplayName(a).localeCompare(userDisplayName(b));
       }

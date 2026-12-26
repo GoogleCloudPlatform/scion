@@ -531,6 +531,7 @@ export type StateEventType =
   | 'chat-thread-group-updated'
   | 'chat-participant-updated'
   | 'chat-presence-updated'
+  | 'user-presence-updated'
   | 'chat-typing-received'
   | 'chat-read-state-updated'
   | 'chat-message-edited'
@@ -899,8 +900,9 @@ export class StateManager extends EventTarget {
           const chatSubs: string[] = [];
           for (const spaceId of scope.spaceIds) {
             chatSubs.push(`project.${spaceId}.chat.>`);
-            // Also subscribe to project-level agent events for the members sidebar
+            // Also subscribe to project-level agent and Scion-wide presence events for the members sidebar
             chatSubs.push(`project.${spaceId}.agent.>`);
+            chatSubs.push(`project.${spaceId}.presence`);
           }
           chatSubs.push(`user.${scope.userId}.chat.>`);
           return chatSubs;
@@ -1063,6 +1065,13 @@ export class StateManager extends EventTarget {
       // Project broker events: project.{projectId}.broker.{eventType}
       if (parts[2] === 'broker') {
         // Broker events don't affect agent/project state maps currently
+        return;
+      }
+
+      // Scion-wide user presence events: project.{projectId}.presence
+      if (parts[2] === 'presence' && parts.length === 3) {
+        const presenceDetail = { projectId, ...(data as Record<string, unknown>) };
+        this.notifyWithData('user-presence-updated', presenceDetail);
         return;
       }
 
