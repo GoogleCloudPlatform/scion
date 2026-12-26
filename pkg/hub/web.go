@@ -5499,6 +5499,17 @@ func (ws *WebServer) resolveLogoutUserID(r *http.Request) string {
 			}
 		}
 	}
+	if ws.config.AuthMode == "proxy" && ws.config.ProxyAuthenticator != nil && ws.store != nil {
+		if proxyUser, err := ws.config.ProxyAuthenticator.Authenticate(r); err == nil && proxyUser != nil && proxyUser.Email != "" {
+			if !ws.proxyDrivers.contains(proxyUser.Email) &&
+				!ws.isTransportIdentity(proxyUser.Email) &&
+				!isReservedTestIdentityEmail(proxyUser.Email) {
+				if u, uErr := ws.store.GetUserByEmail(r.Context(), proxyUser.Email); uErr == nil && u != nil {
+					return u.ID
+				}
+			}
+		}
+	}
 	return ""
 }
 

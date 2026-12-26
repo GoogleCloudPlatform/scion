@@ -481,7 +481,10 @@ func (s *PresenceStore) SweepExpiredPresenceLeases(
 		}
 
 		if _, err := client.UserPresenceLease.Delete().
-			Where(userpresencelease.IDIn(leaseIDs...)).
+			Where(
+				userpresencelease.IDIn(leaseIDs...),
+				userpresencelease.ExpiresAtLTE(now),
+			).
 			Exec(ctx); err != nil {
 			return mapError(err)
 		}

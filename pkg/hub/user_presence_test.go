@@ -73,6 +73,17 @@ func doPresenceRequest(
 	return rec
 }
 
+type fakePresenceProxyAuth struct {
+	user *ProxyUserInfo
+	err  error
+}
+
+func (f *fakePresenceProxyAuth) Authenticate(*http.Request) (*ProxyUserInfo, error) {
+	return f.user, f.err
+}
+func (f *fakePresenceProxyAuth) Name() string               { return "fake-iap" }
+func (f *fakePresenceProxyAuth) AssertionHeaders() []string { return nil }
+
 func TestUserPresence_EndToEndAndSecurityInvariants(t *testing.T) {
 	srv, st := testServer(t)
 	pub := NewChannelEventPublisher()
@@ -305,5 +316,97 @@ func TestUserPresence_EndToEndAndSecurityInvariants(t *testing.T) {
 		assert.Equal(t, membershipChangedReasonSessionRevoked, membershipChangedReason(evt))
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected session_revoked membershipChangedEvent on revoke-sessions")
+	}
+
+	// 9. userActivityMiddleware exempts /api/v1/presence and /api/v1/presence/offline
+	// through the full srv.Handler() middleware chain.
+	webToken, _, _, err := srv.userTokenService.GenerateTokenPair(
+		userA.ID, userA.Email, userA.DisplayName, userA.Role, ClientTypeWeb,
+	)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/v1/presence", `{"clientId":"mw-tab","state":"active"}`},
+		{"/api/v1/presence/offline", `{"clientId":"mw-tab"}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "http://hub.test"+tc.path, bytes.NewBufferString(tc.body))
+		req.Host = "hub.test"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://hub.test")
+		req.Header.Set("Authorization", "Bearer "+webToken)
+		wRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(wRec, req)
+		assert.Equal(t, http.StatusOK, wRec.Code, "path=%s", tc.path)
+	}
+	if srv.activityTracker != nil {
+		srv.activityTracker.Close()
+	}
+	gotAAfterHandler, err := st.GetUser(ctx, userA.ID)
+	require.NoError(t, err)
+	assert.True(t, gotAAfterHandler.LastSeen.IsZero(), "full srv.Handler() middleware must not update users.last_seen on presence endpoints")
+
+	// 10. Proxy/IAP logout without scion_session cookie or context identity falls back
+	// to ProxyAuthenticator.Authenticate(r) + store lookup.
+	rec = doPresenceRequest(t, srv, userAIdent, sessionCred, http.MethodPost, "/api/v1/presence",
+		map[string]string{"clientId": "iap-nocookie", "state": "active"}, sameOrigin)
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	wsProxyFallback := &WebServer{
+		config: WebServerConfig{
+			AuthMode:           "proxy",
+			ProxyAuthenticator: &fakePresenceProxyAuth{user: &ProxyUserInfo{Email: userA.Email}},
+		},
+		store:             st,
+		presenceLogoutHub: srv,
+	}
+	iapLogoutReq := httptest.NewRequest(http.MethodPost, "http://hub.test/auth/logout", nil)
+	iapLogoutReq.Header.Set("X-Scion-Presence-Client", "iap-nocookie")
+	iapLogoutRec := httptest.NewRecorder()
+	wsProxyFallback.handleLogout(iapLogoutRec, iapLogoutReq)
+	assert.Equal(t, http.StatusOK, iapLogoutRec.Code)
+
+	stAfterIAPFallback, err := srv.PresenceService().GetUserState(ctx, userA.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.PresenceStateOffline, stAfterIAPFallback)
+
+	// 11. SCIM email sync (PublishConduitAuthzChanged) does NOT clear presence or
+	// emit session_revoked; SCIM deactivation (AfterUserDeactivated) DOES.
+	rec = doPresenceRequest(t, srv, userAIdent, sessionCred, http.MethodPost, "/api/v1/presence",
+		map[string]string{"clientId": "scim-tab", "state": "active"}, sameOrigin)
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	sd := scimDeps{s: srv}
+	sd.PublishConduitAuthzChanged(userA.ID)
+	stAfterEmailSync, err := srv.PresenceService().GetUserState(ctx, userA.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.PresenceStateActive, stAfterEmailSync, "SCIM non-deactivating email sync must not clear presence")
+	select {
+	case evt := <-memCh:
+		t.Fatalf("unexpected membershipChangedEvent on non-deactivating SCIM sync: %+v", evt)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	sd.AfterUserDeactivated(ctx, userA.ID)
+	stAfterSCIMDeact, err := srv.PresenceService().GetUserState(ctx, userA.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.PresenceStateOffline, stAfterSCIMDeact, "SCIM deactivation must clear presence")
+	select {
+	case evt := <-memCh:
+		assert.True(t, membershipChangedNames(evt, userA.ID))
+		assert.Equal(t, membershipChangedReasonSessionRevoked, membershipChangedReason(evt))
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected session_revoked membershipChangedEvent on SCIM deactivation")
+	}
+
+	// 12. afterUserDeleted publishes session_revoked to close open SSE streams.
+	srv.afterUserDeleted(ctx, userA.ID)
+	select {
+	case evt := <-memCh:
+		assert.True(t, membershipChangedNames(evt, userA.ID))
+		assert.Equal(t, membershipChangedReasonSessionRevoked, membershipChangedReason(evt))
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected session_revoked membershipChangedEvent on afterUserDeleted")
 	}
 }

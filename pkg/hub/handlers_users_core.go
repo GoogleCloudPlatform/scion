@@ -2374,6 +2374,7 @@ func writeUserDeleteCascadeError(w http.ResponseWriter, err error) bool {
 // Failures are logged, not returned.
 func (s *Server) afterUserDeleted(ctx context.Context, userID string) {
 	s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: userID})
+	s.publishUserSessionRevoked(ctx, userID)
 	s.removeUserScopedData(ctx, userID)
 	// The deleted issuer's agent delegation grants end, best effort: a
 	// grant never blocks the delete, and exchange and use deny a missing

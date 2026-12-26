@@ -79,9 +79,10 @@ func (d *quotaTestDeps) TransitiveGroupMemberUsersTx(context.Context, store.Stor
 func (d *quotaTestDeps) EnqueueGroupChangeLoss(_ context.Context, userIDs []string) {
 	d.lossEnqueued = append(d.lossEnqueued, userIDs...)
 }
-func (d *quotaTestDeps) InvalidatePooledGroupCacheForUser(string) {}
-func (d *quotaTestDeps) InvalidatePooledGroupCacheAll()           { d.pooledCacheAllCnt++ }
-func (d *quotaTestDeps) PublishConduitAuthzChanged(string)        { d.conduitChangedCnt++ }
+func (d *quotaTestDeps) InvalidatePooledGroupCacheForUser(string)     {}
+func (d *quotaTestDeps) InvalidatePooledGroupCacheAll()               { d.pooledCacheAllCnt++ }
+func (d *quotaTestDeps) PublishConduitAuthzChanged(string)            { d.conduitChangedCnt++ }
+func (d *quotaTestDeps) AfterUserDeactivated(context.Context, string) {}
 
 func (d *quotaTestDeps) ReserveGroupMemberSlot(_ context.Context, _, _, memberID string) (bool, error) {
 	if d.inTx != nil && d.inTx.Load() {
