@@ -794,6 +794,10 @@ var (
 	reProactiveApprovalClause = regexp.MustCompile(
 		`\b(?:unless|pending|awaiting|subject\s+to|requires?|needs?|if\s+approved|if\s+we\s+get\s+approval)\b[^.!?;:,]*?\b(?:signs?\s+off|signed\s+off|sign[- ]?off|approv(?:es?|ed|al|ing)|permission)\b[^.!?;:,]*`,
 	)
+	reProactiveDeadlineClauseSplit = regexp.MustCompile(`[.!?;:,]+|\b(?:and|but|then)\b`)
+	reProactiveLeadingFiller       = regexp.MustCompile(
+		`^(?:please|also|next|remember\s+to|make\s+sure\s+to|be\s+sure\s+to|don't\s+forget\s+to|we\s+need\s+to|you\s+need\s+to|you\s+should|need\s+to|needs\s+to)\s+`,
+	)
 	reProactiveDeadlineTarget = regexp.MustCompile(
 		`\b(?:by|before|due|until)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|tonight|noon|midnight|eod|end\s+of\s+day|\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b`,
 	)
@@ -818,6 +822,18 @@ func normalizeProtectedText(s string) string {
 	return strings.TrimSpace(reWhitespace.ReplaceAllString(s, " "))
 }
 
+func stripLeadingDeadlineFiller(s string) string {
+	s = strings.TrimSpace(s)
+	for {
+		next := reProactiveLeadingFiller.ReplaceAllString(s, "")
+		next = strings.TrimSpace(next)
+		if next == s {
+			return s
+		}
+		s = next
+	}
+}
+
 func proactiveDeadlinesPreserved(lowerReply, lowerOut string) bool {
 	normReply := normalizeProtectedText(lowerReply)
 	normOut := normalizeProtectedText(lowerOut)
@@ -826,9 +842,31 @@ func proactiveDeadlinesPreserved(lowerReply, lowerOut string) bool {
 		if !reProactiveDeadlineCue.MatchString(normOut) {
 			return false
 		}
-		for _, m := range replyTargets {
-			tok := strings.TrimSpace(reWhitespace.ReplaceAllString(m[1], " "))
-			if !containsWordBoundedPhrase(normOut, tok) {
+		for _, seg := range reProactiveDeadlineClauseSplit.Split(normReply, -1) {
+			seg = strings.TrimSpace(seg)
+			if seg == "" {
+				continue
+			}
+			matches := reProactiveDeadlineTarget.FindAllStringSubmatchIndex(seg, -1)
+			if len(matches) == 0 {
+				continue
+			}
+			// Ambiguous multiple deadlines inside one unsplit clause: require
+			// the full normalized clause verbatim (fail closed).
+			if len(matches) > 1 {
+				if countWordBoundedPhrase(normOut, seg) == 0 {
+					return false
+				}
+				continue
+			}
+			m := matches[0]
+			phrase := stripLeadingDeadlineFiller(seg[:m[1]])
+			if strings.TrimSpace(seg[:m[0]]) == "" {
+				// Deadline precedes its action in this segment; require the full
+				// normalized segment verbatim.
+				phrase = stripLeadingDeadlineFiller(seg)
+			}
+			if countWordBoundedPhrase(normOut, phrase) == 0 {
 				return false
 			}
 		}

@@ -96,10 +96,11 @@ func TestLoopback_ProactiveSummary(t *testing.T) {
 	}
 
 	const (
-		body2Sent  = "The nightly build finished cleanly. Staging deploy starts at noon."
-		body3Sent  = "The nightly build finished cleanly. Staging deploy starts at noon. Please confirm the release notes before launch."
-		denseList  = "Completed workers: alpha, beta, gamma, delta."
-		complexMsg = "Two things: approve the budget by Friday, and don't merge the branch unless QA signs off. Also check staging metrics before launch. Confirm once security signs off."
+		body2Sent    = "The nightly build finished cleanly. Staging deploy starts at noon."
+		body3Sent    = "The nightly build finished cleanly. Staging deploy starts at noon. Please confirm the release notes before launch."
+		denseList    = "Completed workers: alpha, beta, gamma, delta."
+		complexMsg   = "Two things: approve the budget by Friday, and don't merge the branch unless QA signs off. Also check staging metrics before launch. Confirm once security signs off."
+		pairedDueMsg = "Please submit the budget by Friday and send the report by Monday. The team has finished reviewing the previous quarter and gathered the figures. We have added the charts to the shared folder."
 	)
 
 	type tc struct {
@@ -321,6 +322,45 @@ func TestLoopback_ProactiveSummary(t *testing.T) {
 			modelOut:        "Scout says to approve the budget by Friday, don't merge the branch unless QA signs off, but merge the branch now.",
 			wantCalls:       1,
 			wantSpoken:      "New message from scout. " + complexMsg,
+			wantHasSummary:  false,
+			wantRendition:   voiceproto.RenditionFull,
+		},
+		{
+			name: "paired_deadlines_reordered_summarized",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-pair-reorder", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: pairedDueMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says to send the report by Monday and submit the budget by Friday.",
+			wantCalls:       1,
+			wantSpoken:      "Scout says to send the report by Monday and submit the budget by Friday.",
+			wantHasSummary:  true,
+			wantRendition:   voiceproto.RenditionSummary,
+		},
+		{
+			name: "unsafe_paired_deadlines_swapped_falls_back",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-pair-swap", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: pairedDueMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says to submit the budget by Monday and send the report by Friday.",
+			wantCalls:       1,
+			wantSpoken:      "New message from scout. " + pairedDueMsg,
+			wantHasSummary:  false,
+			wantRendition:   voiceproto.RenditionFull,
+		},
+		{
+			name: "unsafe_paired_deadlines_dropped_falls_back",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-pair-drop", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: pairedDueMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says to submit the budget by Friday and send the report.",
+			wantCalls:       1,
+			wantSpoken:      "New message from scout. " + pairedDueMsg,
 			wantHasSummary:  false,
 			wantRendition:   voiceproto.RenditionFull,
 		},

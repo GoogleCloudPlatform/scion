@@ -330,4 +330,54 @@ func TestRenderer_ProactiveSummary_UnsafeOutputFallbacks(t *testing.T) {
 			t.Fatalf("wrong approver accepted: outcome=%q spoken=%q", badRes.Outcome, badRes.Spoken)
 		}
 	})
+
+	t.Run("paired_deadlines_bind_to_actions_allow_reorder_reject_swap_and_drop", func(t *testing.T) {
+		const msg = "Please submit the budget by Friday and send the report by Monday. The team has finished reviewing the previous quarter and gathered the figures. We have added the charts to the shared folder. The rest of the project is on track."
+		cases := []struct {
+			name     string
+			modelOut string
+			wantOK   bool
+		}{
+			{
+				name:     "faithful_control",
+				modelOut: "Scout says to submit the budget by Friday and send the report by Monday.",
+				wantOK:   true,
+			},
+			{
+				name:     "faithful_reordered_pair",
+				modelOut: "Scout says to send the report by Monday and submit the budget by Friday.",
+				wantOK:   true,
+			},
+			{
+				name:     "swapped_deadlines_fails_closed",
+				modelOut: "Scout says to submit the budget by Monday and send the report by Friday.",
+				wantOK:   false,
+			},
+			{
+				name:     "dropped_second_deadline_fails_closed",
+				modelOut: "Scout says to submit the budget by Friday and send the report.",
+				wantOK:   false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				gen := &FakeGenerator{Response: tc.modelOut}
+				res := NewRenderer(Config{Generator: gen}).Render(context.Background(), "u1", Request{
+					Sender:    "scout",
+					Project:   "red",
+					ReplyBody: msg,
+					Mode:      ModeProactiveSummary,
+				})
+				if tc.wantOK {
+					if res.Outcome != OutcomeSummarized || !res.IsSummary {
+						t.Fatalf("got outcome=%q isSummary=%v, want summarized/true (spoken=%q)", res.Outcome, res.IsSummary, res.Spoken)
+					}
+				} else {
+					if res.Outcome != OutcomeFallbackUnsafeOutput || res.IsSummary {
+						t.Fatalf("got outcome=%q isSummary=%v, want fallback_unsafe_output/false (spoken=%q)", res.Outcome, res.IsSummary, res.Spoken)
+					}
+				}
+			})
+		}
+	})
 }
