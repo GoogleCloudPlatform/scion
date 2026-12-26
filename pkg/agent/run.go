@@ -801,7 +801,19 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 					settingsPullPolicy = settings.HarnessConfigs[harnessConfigName].ImagePullPolicy
 				}
 			}
-			settingsVolumes = hConfig.Volumes
+			if opts.HostedMode {
+				// On hosted servers, operator-controlled settings (global + Hub
+				// overlay + flat instance defaults) are the only settings tier
+				// allowed to supply volumes; project-tier .scion/settings.yaml
+				// must never inject mounts such as type: image.
+				var volErr error
+				settingsVolumes, volErr = resolveHostedSettingsVolumes(ctx, settingsProfile, harnessConfigName)
+				if volErr != nil {
+					return nil, volErr
+				}
+			} else {
+				settingsVolumes = hConfig.Volumes
+			}
 			if hConfig.User != "" {
 				unixUsername = hConfig.User
 			}

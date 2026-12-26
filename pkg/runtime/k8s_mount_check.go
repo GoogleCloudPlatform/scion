@@ -301,7 +301,7 @@ func waitingForMounts(pod *corev1.Pod, images bool) bool {
 		if cs.State.Waiting == nil {
 			return false
 		}
-		if images && cs.State.Waiting.Reason == "CreateContainerError" && !imagePullReference.MatchString(cs.State.Waiting.Message) {
+		if images && (cs.State.Waiting.Reason == "CreateContainerError" || cs.State.Waiting.Reason == "ErrImageNeverPull") && !imagePullReference.MatchString(cs.State.Waiting.Message) {
 			continue
 		}
 		if r := cs.State.Waiting.Reason; r != "ContainerCreating" && r != "PodInitializing" {

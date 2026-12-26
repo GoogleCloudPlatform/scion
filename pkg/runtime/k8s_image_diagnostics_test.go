@@ -291,3 +291,49 @@ func TestImageVolumeAmbiguousCreate(t *testing.T) {
 	requireLaunchFailure(t, err, api.LaunchCodeVolumeMountFailed, api.LaunchStepContainerCreate, "ImageVolumeMountFailed")
 	require.Equal(t, 2, l.calls())
 }
+
+// Goal: Match containerd-normalized short and untagged refs in pull diagnostics.
+// Why: Kubelet adds docker.io/library and :latest when the pod spec omits them.
+// Invariants: Ambiguous container-vs-volume collisions stay masked after normalization.
+func TestImageVolumeCanonicalRefDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, volRef, containerRef, msg string
+		wantVolume                      bool
+	}{
+		{name: "untagged_registry", volRef: "ghcr.io/org/cli", containerRef: "base:v1", msg: `failed to pull and unpack image "ghcr.io/org/cli:latest": denied`, wantVolume: true},
+		{name: "short_docker_org", volRef: "myorg/cli:v1", containerRef: "base:v1", msg: `failed to pull and unpack image "docker.io/myorg/cli:v1": denied`, wantVolume: true},
+		{name: "library_short", volRef: "cli", containerRef: "base:v1", msg: `failed to pull and unpack image "docker.io/library/cli:latest": denied`, wantVolume: true},
+		{name: "docker_io_library_short", volRef: "docker.io/cli", containerRef: "base:v1", msg: `failed to pull and unpack image "docker.io/library/cli:latest": denied`, wantVolume: true},
+		{name: "index_docker_io_library_short", volRef: "index.docker.io/cli", containerRef: "base:v1", msg: `failed to pull and unpack image "docker.io/library/cli:latest": denied`, wantVolume: true},
+		{name: "container_collision_normalized", volRef: "cli", containerRef: "docker.io/library/cli:latest", msg: `failed to pull and unpack image "docker.io/library/cli:latest": denied`, wantVolume: false},
+		{name: "docker_io_container_collision", volRef: "docker.io/cli", containerRef: "docker.io/library/cli:latest", msg: `failed to pull and unpack image "docker.io/library/cli:latest": denied`, wantVolume: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: mountTestPod, UID: mountTestUID}, Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: agentContainerName, Image: tc.containerRef}},
+				Volumes:    []corev1.Volume{{Name: "tools", VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{Reference: tc.volRef}}}},
+			}}
+			watch := newPodMountWatch(pod, RunConfig{})
+			err := watch.imageWaitingError("ErrImagePull", tc.msg)
+			if tc.wantVolume {
+				requireLaunchFailure(t, err, api.LaunchCodeVolumeMountFailed, api.LaunchStepContainerCreate, api.ImageVolumePullFailed)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// Goal: Fall back to pod Events when ErrImageNeverPull omits the image reference.
+// Why: imageEvent handles ErrImageNeverPull, so waitingForMounts must keep polling.
+// Invariants: Classify only after recurring volume event past grace.
+func TestImageVolumeErrImageNeverPullFallback(t *testing.T) {
+	rt, client := mountTestRuntime(time.Nanosecond)
+	status := statusMountWaiting
+	status.ContainerStatuses = []corev1.ContainerStatus{mainWaiting("ErrImageNeverPull", "image not present locally")}
+	scriptMountPodGets(client, status)
+	l := scriptMountEvents(client, nil, recurring("ErrImageNeverPull", `Failed to pull image "`+diagnosticRef+`": never pull`))
+	err := rt.waitForPodReady(t.Context(), "default", mountTestPod, launchHooks{}, newPodMountWatch(imageDiagnosticPod(), RunConfig{}))
+	requireLaunchFailure(t, err, api.LaunchCodeVolumeMountFailed, api.LaunchStepContainerCreate, api.ImageVolumePullFailed)
+	require.Equal(t, 2, l.calls())
+}

@@ -2997,8 +2997,18 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 			if hConfig.Env != nil {
 				settingsCfg.Env, _ = sanitizeHarnessConfigEnv(hConfig.Env, "settings", false)
 			}
-			if hConfig.Volumes != nil {
-				settingsCfg.Volumes = hConfig.Volumes
+			var volumes []api.VolumeMount
+			if api.IsHostedModeFromContext(ctx) {
+				var volErr error
+				volumes, volErr = resolveHostedSettingsVolumes(ctx, profileName, harnessConfigName)
+				if volErr != nil {
+					return "", "", nil, volErr
+				}
+			} else {
+				volumes = hConfig.Volumes
+			}
+			if volumes != nil {
+				settingsCfg.Volumes = volumes
 			}
 			if hConfig.AuthSelectedType != "" {
 				settingsCfg.AuthSelectedType = hConfig.AuthSelectedType

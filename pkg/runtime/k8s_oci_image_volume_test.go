@@ -24,6 +24,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 const ociImageTestRef = "us-east4-docker.pkg.dev/proj/repo/cli@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -205,20 +207,20 @@ func TestBuildPod_OCIImageVolumeMountConflicts(t *testing.T) {
 	gcsAlias.Target = "/opt//tools/"
 	data := api.VolumeMount{Type: "gcs", Bucket: "data-bucket", Target: "/data"}
 	for _, tc := range []struct {
-		name     string
-		volumes  []api.VolumeMount
-		conflict bool
+		name    string
+		volumes []api.VolumeMount
+		wantErr string
 	}{
-		{"duplicate images", []api.VolumeMount{image, otherImage}, true},
-		{"shared directory", []api.VolumeMount{sharedImage}, true},
-		{"staged secret", []api.VolumeMount{secretImage}, true},
-		{"GCS first", []api.VolumeMount{gcs, image}, true},
-		{"OCI first", []api.VolumeMount{image, gcs}, true},
-		{"normalized GCS first", []api.VolumeMount{gcsAlias, otherImage}, true},
-		{"normalized GCS last", []api.VolumeMount{otherImage, gcsAlias}, true},
-		{"distinct GCS first", []api.VolumeMount{data, image}, false},
-		{"distinct OCI first", []api.VolumeMount{image, data}, false},
-		{"legacy duplicates", []api.VolumeMount{data, data, image}, false},
+		{name: "duplicate_images", volumes: []api.VolumeMount{image, otherImage}, wantErr: "conflicts with an existing pod mount"},
+		{name: "shared_directory", volumes: []api.VolumeMount{sharedImage}, wantErr: "conflicts with protected runtime path"},
+		{name: "staged_secret", volumes: []api.VolumeMount{secretImage}, wantErr: "conflicts with protected runtime path"},
+		{name: "gcs_first", volumes: []api.VolumeMount{gcs, image}, wantErr: "conflicts with an existing pod mount"},
+		{name: "oci_first", volumes: []api.VolumeMount{image, gcs}, wantErr: "conflicts with an existing pod mount"},
+		{name: "normalized_gcs_first", volumes: []api.VolumeMount{gcsAlias, otherImage}, wantErr: "conflicts with an existing pod mount"},
+		{name: "normalized_gcs_last", volumes: []api.VolumeMount{otherImage, gcsAlias}, wantErr: "conflicts with an existing pod mount"},
+		{name: "distinct_gcs_first", volumes: []api.VolumeMount{data, image}},
+		{name: "distinct_oci_first", volumes: []api.VolumeMount{image, data}},
+		{name: "legacy_duplicates", volumes: []api.VolumeMount{data, data, image}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pod, err := rt.buildPod("default", RunConfig{
@@ -227,9 +229,9 @@ func TestBuildPod_OCIImageVolumeMountConflicts(t *testing.T) {
 				ResolvedSecrets: []api.ResolvedSecret{{Name: "API_FILE", Type: "file", Target: "/etc/custom/token", Value: "secret", Source: "user"}},
 				Volumes:         tc.volumes,
 			})
-			if tc.conflict {
+			if tc.wantErr != "" {
 				require.ErrorIs(t, err, ErrInvalidVolumeConfig)
-				require.ErrorContains(t, err, "conflicts with an existing pod mount")
+				require.ErrorContains(t, err, tc.wantErr)
 				requireLaunchFailure(t, err, api.LaunchCodeContainerConfig, api.LaunchStepPodCreate, "")
 				require.Nil(t, pod)
 				return
@@ -239,4 +241,85 @@ func TestBuildPod_OCIImageVolumeMountConflicts(t *testing.T) {
 			require.NotNil(t, findVolumeMountByPath(&pod.Spec.Containers[0], data.Target))
 		})
 	}
+}
+
+// Goal: Block OCI image targets that shadow runtime paths or parent mountpoints.
+// Why: Read-only mounts break staging, home, /tmp and nested child mounts.
+// Invariants: /workspace/<subdir> remains allowed when no other mount sits below it.
+func TestBuildPod_OCIImageVolumeProtectedTargets(t *testing.T) {
+	rt, _, _ := newTestK8sRuntime()
+	for _, tc := range []struct {
+		name    string
+		target  string
+		volumes []api.VolumeMount
+		wantErr string
+	}{
+		{name: "run_scion_exact", target: "/run/scion", wantErr: "protected runtime path"},
+		{name: "run_scion_parent", target: "/run", wantErr: "protected runtime path"},
+		{name: "run_scion_child", target: "/run/scion/secrets", wantErr: "protected runtime path"},
+		{name: "scion_volumes_exact", target: "/scion-volumes", wantErr: "protected runtime path"},
+		{name: "scion_volumes_child", target: "/scion-volumes/shared", wantErr: "protected runtime path"},
+		{name: "tmp_exact", target: "/tmp", wantErr: "protected runtime path"},
+		{name: "tmp_child", target: "/tmp/tools", wantErr: "protected runtime path"},
+		{name: "home_exact", target: "/home/scion", wantErr: "protected runtime path"},
+		{name: "home_dot_scion", target: "/home/scion/.scion", wantErr: "protected runtime path"},
+		{name: "home_parent", target: "/home", wantErr: "protected runtime path"},
+		{name: "parent_of_gcs_mount", target: "/opt", volumes: []api.VolumeMount{{Type: "gcs", Bucket: "b", Target: "/opt/data"}}, wantErr: "conflicts with an existing pod mount"},
+		{name: "workspace_subdir_allowed", target: "/workspace/tools"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vols := append([]api.VolumeMount{{Type: "image", Source: ociImageTestRef, Target: tc.target, ReadOnly: true}}, tc.volumes...)
+			pod, err := rt.buildPod("default", RunConfig{
+				Name: "test-agent", Image: "test:latest", UnixUsername: "scion",
+				Volumes: vols,
+			})
+			if tc.wantErr != "" {
+				require.ErrorIs(t, err, ErrInvalidVolumeConfig)
+				require.ErrorContains(t, err, tc.wantErr)
+				requireLaunchFailure(t, err, api.LaunchCodeContainerConfig, api.LaunchStepPodCreate, "")
+				require.Nil(t, pod)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, findVolumeMountByPath(&pod.Spec.Containers[0], tc.target))
+		})
+	}
+}
+
+// Goal: Delete a pruned pod and its Secret when a synchronous start rejects it.
+// Why: Older API servers can drop .image to EmptyDir after pod creation.
+// Invariants: Async launches remain owned by launch hooks, not this defer.
+func TestRun_PrunedImageVolumeDeletesPodSynchronously(t *testing.T) {
+	rt, client, _ := newTestK8sRuntime()
+	client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		pod.UID = "pruned-uid"
+		for i := range pod.Spec.Volumes {
+			if pod.Spec.Volumes[i].Image != nil {
+				pod.Spec.Volumes[i].Image = nil
+				pod.Spec.Volumes[i].EmptyDir = &corev1.EmptyDirVolumeSource{}
+			}
+		}
+		if err := client.Tracker().Add(pod); err != nil {
+			return true, nil, err
+		}
+		return true, pod, nil
+	})
+	_, err := rt.Run(t.Context(), RunConfig{
+		Name: "pruned-agent", Image: "stack:v1", UnixUsername: "scion",
+		ResolvedSecrets: []api.ResolvedSecret{{Name: "TOK", Type: "environment", Value: "val", Source: "user"}},
+		Volumes:         []api.VolumeMount{{Type: "image", Source: ociImageTestRef, Target: "/opt/tools", ReadOnly: true}},
+	})
+	requireLaunchFailure(t, err, api.LaunchCodeContainerConfig, api.LaunchStepPodCreate, api.ImageVolumeRejected)
+	deletedPod, deletedSecret := false, false
+	for _, a := range client.Actions() {
+		if a.GetVerb() == "delete" && a.GetResource().Resource == "pods" {
+			deletedPod = true
+		}
+		if a.GetVerb() == "delete" && a.GetResource().Resource == "secrets" {
+			deletedSecret = true
+		}
+	}
+	require.True(t, deletedPod, "rt.Run(%q) deletedPod = %v, want true", "pruned-agent", deletedPod)
+	require.True(t, deletedSecret, "rt.Run(%q) deletedSecret = %v, want true", "pruned-agent", deletedSecret)
 }

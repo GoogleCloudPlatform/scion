@@ -1675,7 +1675,7 @@
           "read_only": { "const": true, "default": true },
           "source": {
             "description": "Image name with optional tag and optional @sha256 digest (64 lowercase hex digits).",
-            "pattern": "^([A-Za-z0-9]+([.-][A-Za-z0-9]+)*(:[0-9]+)?/)?[a-z0-9]+(([/._]|__|-+)[a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$"
+            "pattern": "^((localhost(:[0-9]+)?|[A-Za-z0-9]+([.-][A-Za-z0-9]+)*:[0-9]+|[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.[A-Za-z0-9]+(-[A-Za-z0-9]+)*)+(:[0-9]+)?)/)?[a-z0-9]+(([/._]|__|-+)[a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$"
           },
           "target": {
             "description": "Absolute path without control characters or parent traversal; cannot replace / or /workspace.",

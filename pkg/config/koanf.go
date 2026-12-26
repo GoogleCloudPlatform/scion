@@ -670,6 +670,26 @@ func unmarshalWithUnusedKeyCheck(k *koanf.Koanf, target interface{}, label strin
 	return nil
 }
 
+// defaultImageVolumeReadOnlyMap returns fields with read_only: true when a
+// type "image" volume omits read_only, leaving explicit false or null alone.
+func defaultImageVolumeReadOnlyMap(fields map[string]any) map[string]any {
+	var mount api.VolumeMount
+	for key, val := range fields {
+		switch {
+		case strings.EqualFold(key, "read_only"):
+			return fields
+		case strings.EqualFold(key, "type"):
+			mount.Type, _ = val.(string)
+		}
+	}
+	if !mount.IsOCIImage() {
+		return fields
+	}
+	out := maps.Clone(fields)
+	out["read_only"] = true
+	return out
+}
+
 // imageVolumeDefaultHook defaults read_only to true for type "image" volumes
 // when the key is omitted, leaving explicit false or null for validation.
 func imageVolumeDefaultHook(_ reflect.Type, to reflect.Type, value any) (any, error) {
@@ -677,21 +697,7 @@ func imageVolumeDefaultHook(_ reflect.Type, to reflect.Type, value any) (any, er
 	if !ok || to != reflect.TypeFor[api.VolumeMount]() {
 		return value, nil
 	}
-	var mount api.VolumeMount
-	for key, val := range fields {
-		switch {
-		case strings.EqualFold(key, "read_only"):
-			return value, nil
-		case strings.EqualFold(key, "type"):
-			mount.Type, _ = val.(string)
-		}
-	}
-	if !mount.IsOCIImage() {
-		return value, nil
-	}
-	fields = maps.Clone(fields)
-	fields["read_only"] = true
-	return fields, nil
+	return defaultImageVolumeReadOnlyMap(fields), nil
 }
 
 // decodeSettings unmarshals settings through Koanf with the shared decode hooks;

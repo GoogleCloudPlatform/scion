@@ -369,7 +369,7 @@ func (v VolumeMount) Validate() error {
 
 // Matches the OCI reference pattern in the v1 JSON schemas.
 var ociImageVolumeSource = regexp.MustCompile(
-	`^([A-Za-z0-9]+([.-][A-Za-z0-9]+)*(:[0-9]+)?/)?` +
+	`^((localhost(:[0-9]+)?|[A-Za-z0-9]+([.-][A-Za-z0-9]+)*:[0-9]+|[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\.[A-Za-z0-9]+(-[A-Za-z0-9]+)*)+(:[0-9]+)?)/)?` +
 		`[a-z0-9]+(([/._]|__|-+)[a-z0-9]+)*` +
 		`(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$`)
 

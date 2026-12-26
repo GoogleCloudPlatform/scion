@@ -20,6 +20,7 @@ package runtime
 import (
 	"fmt"
 	"path"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
@@ -53,20 +54,46 @@ func addOCIImagePodVolume(pod *corev1.Pod, index int, v api.VolumeMount) (string
 	return realized.Target, nil
 }
 
-// Goal: Reject image target collisions regardless of declaration order.
-// Why: A later GCS mount can shadow an earlier image just as easily as the reverse.
-// Invariants: Count final agent mounts once; ignore duplicates not involving an image.
-func checkOCIImageTargets(mounts []corev1.VolumeMount, imageTargets []string) error {
+func pathsOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+// Goal: Reject image target collisions with protected runtime paths and mounts.
+// Why: A read-only mount shadows runtime directories or blocks child mountpoints
+// regardless of declaration order.
+// Invariants: Exact, ancestor and descendant overlaps with protected roots fail;
+// any target equal to or above another agent mount fails; /workspace/<subdir> stays allowed.
+func checkOCIImageTargets(mounts []corev1.VolumeMount, imageTargets []string, containerHome string) error {
 	if len(imageTargets) == 0 {
 		return nil
 	}
-	counts := make(map[string]int, len(mounts))
-	for _, mount := range mounts {
-		counts[path.Clean(mount.MountPath)]++
+	protected := []string{k8sFileStagingRoot, "/scion-volumes", "/tmp"}
+	if containerHome != "" {
+		if home := path.Clean(containerHome); home != "/" {
+			protected = append(protected, home)
+		}
 	}
-	for _, target := range imageTargets {
+	counts := make(map[string]int, len(mounts))
+	cleanedMounts := make([]string, 0, len(mounts))
+	for _, mount := range mounts {
+		clean := path.Clean(mount.MountPath)
+		counts[clean]++
+		cleanedMounts = append(cleanedMounts, clean)
+	}
+	for _, rawTarget := range imageTargets {
+		target := path.Clean(rawTarget)
+		for _, root := range protected {
+			if pathsOverlap(target, root) {
+				return fmt.Errorf("%w: image volume mount target %q conflicts with protected runtime path %q; choose a unique target", ErrInvalidVolumeConfig, rawTarget, root)
+			}
+		}
 		if counts[target] > 1 {
-			return fmt.Errorf("%w: image volume mount target %q conflicts with an existing pod mount; choose a unique target", ErrInvalidVolumeConfig, target)
+			return fmt.Errorf("%w: image volume mount target %q conflicts with an existing pod mount; choose a unique target", ErrInvalidVolumeConfig, rawTarget)
+		}
+		for _, mountPath := range cleanedMounts {
+			if strings.HasPrefix(mountPath, target+"/") {
+				return fmt.Errorf("%w: image volume mount target %q conflicts with an existing pod mount at %q; choose a unique target", ErrInvalidVolumeConfig, rawTarget, mountPath)
+			}
 		}
 	}
 	return nil

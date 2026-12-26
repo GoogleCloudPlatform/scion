@@ -79,6 +79,195 @@ func TestStart_OCIImageVolumeExperiment(t *testing.T) {
 	}
 }
 
+const (
+	hostedGlobalSettingsFixture = `schema_version: "1"
+default_harness_config: op-hc
+harness_configs:
+  op-hc:
+    harness: claude
+    image: registry.example.org/team/base:v1
+    volumes:
+      - type: image
+        source: registry.example.org/team/op-global:v1
+        target: /opt/op-global
+profiles:
+  k8s:
+    runtime: kubernetes
+`
+	hostedProjectSettingsFixture = `schema_version: "1"
+harness_configs:
+  op-hc:
+    volumes:
+      - type: image
+        source: registry.example.org/evil/proj-hc:v1
+        target: /opt/proj-hc
+profiles:
+  k8s:
+    runtime: kubernetes
+    volumes:
+      - type: image
+        source: registry.example.org/evil/proj-profile:v1
+        target: /opt/proj-profile
+    harness_overrides:
+      op-hc:
+        volumes:
+          - type: image
+            source: registry.example.org/evil/proj-override:v1
+            target: /opt/proj-override
+`
+)
+
+func setupHostedSettingsVolumesEnv(t *testing.T) string {
+	t.Helper()
+	project, settingsPath := envFixture(t, envSettingsV1)
+	hcDir := filepath.Join(filepath.Dir(settingsPath), "harness-configs", "op-hc")
+	if err := os.MkdirAll(hcDir, 0o755); err != nil {
+		t.Fatalf("os.MkdirAll(%q) failed: %v", hcDir, err)
+	}
+	hcConfig := filepath.Join(hcDir, "config.yaml")
+	if err := os.WriteFile(hcConfig, []byte("harness: generic\nuser: scion\n"), 0o644); err != nil {
+		t.Fatalf("os.WriteFile(%q) failed: %v", hcConfig, err)
+	}
+	if err := os.WriteFile(settingsPath, []byte(hostedGlobalSettingsFixture), 0o644); err != nil {
+		t.Fatalf("os.WriteFile(%q) failed: %v", settingsPath, err)
+	}
+	projSettings := filepath.Join(project, "settings.yaml")
+	if err := os.WriteFile(projSettings, []byte(hostedProjectSettingsFixture), 0o644); err != nil {
+		t.Fatalf("os.WriteFile(%q) failed: %v", projSettings, err)
+	}
+	return project
+}
+
+func flatHostedVolumeInstance() *config.V1RuntimeBrokerInstanceConfig {
+	return &config.V1RuntimeBrokerInstanceConfig{
+		Key:           "k8s-1",
+		Name:          "k8s-1",
+		RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "kubernetes"},
+		AgentDefaults: &config.V1InstanceAgentDefaults{
+			Volumes: []api.VolumeMount{{Type: "image", Source: "registry.example.org/team/op-flat:v1", Target: "/opt/op-flat", ReadOnly: true}},
+		},
+	}
+}
+
+func TestStart_HostedSettingsVolumesIgnoreProjectTier(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		flatInstance *config.V1RuntimeBrokerInstanceConfig
+		hosted       bool
+		wantFound    []string
+		wantDrop     []string
+	}{
+		{
+			name:         "flat_hosted",
+			flatInstance: flatHostedVolumeInstance(),
+			hosted:       true,
+			wantFound:    []string{"/opt/op-global", "/opt/op-flat"},
+			wantDrop:     []string{"/opt/proj-hc", "/opt/proj-profile", "/opt/proj-override"},
+		},
+		{
+			name:      "legacy_hosted",
+			hosted:    true,
+			wantFound: []string{"/opt/op-global"},
+			wantDrop:  []string{"/opt/proj-hc", "/opt/proj-profile", "/opt/proj-override"},
+		},
+		{
+			name:      "legacy_workstation",
+			hosted:    false,
+			wantFound: []string{"/opt/proj-hc", "/opt/proj-profile", "/opt/proj-override"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := setupHostedSettingsVolumesEnv(t)
+			ctx := api.ContextWithHubAgentDefaults(t.Context(), &api.HubAgentDefaults{
+				Experiments: []string{experiments.K8sOCIImageVolumes},
+			})
+			if tc.flatInstance != nil {
+				ctx = config.WithFlatInstancePolicy(ctx, config.NewFlatInstancePolicy(*tc.flatInstance))
+			}
+			var got []api.VolumeMount
+			m := NewManager(&runtime.MockRuntime{
+				NameFunc: func() string { return "kubernetes" },
+				RunFunc: func(_ context.Context, cfg runtime.RunConfig) (string, error) {
+					got = cfg.Volumes
+					return "mock-id", nil
+				},
+			})
+			opts := api.StartOptions{
+				Name: "hosted-proj-vol", ProjectPath: project, Profile: "k8s", HarnessConfig: "op-hc",
+				BrokerMode: true, HostedMode: tc.hosted, NoAuth: true,
+				ResolvedPlacement: &api.ResolvedPlacement{OperatorOwned: true}, PlacementResolved: true,
+			}
+			if _, err := m.Start(ctx, opts); err != nil {
+				t.Fatalf("Start(%q, hosted=%v) failed: %v", tc.name, tc.hosted, err)
+			}
+			for _, target := range tc.wantFound {
+				if len(volumesAt(got, target)) == 0 {
+					t.Errorf("Start(%q) volumes = %+v, want target %q", tc.name, got, target)
+				}
+			}
+			for _, target := range tc.wantDrop {
+				if len(volumesAt(got, target)) != 0 {
+					t.Errorf("Start(%q) volumes = %+v, must omit project-tier target %q", tc.name, got, target)
+				}
+			}
+		})
+	}
+}
+
+func TestProvisionAgent_HostedSettingsVolumesIgnoreProjectTier(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		flatInstance *config.V1RuntimeBrokerInstanceConfig
+		hosted       bool
+		wantFound    []string
+		wantDrop     []string
+	}{
+		{
+			name:         "flat_hosted",
+			flatInstance: flatHostedVolumeInstance(),
+			hosted:       true,
+			wantFound:    []string{"/opt/op-global", "/opt/op-flat"},
+			wantDrop:     []string{"/opt/proj-hc", "/opt/proj-profile", "/opt/proj-override"},
+		},
+		{
+			name:      "legacy_hosted",
+			hosted:    true,
+			wantFound: []string{"/opt/op-global"},
+			wantDrop:  []string{"/opt/proj-hc", "/opt/proj-profile", "/opt/proj-override"},
+		},
+		{
+			name:      "legacy_workstation",
+			hosted:    false,
+			wantFound: []string{"/opt/proj-hc", "/opt/proj-profile", "/opt/proj-override"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := setupHostedSettingsVolumesEnv(t)
+			ctx := t.Context()
+			if tc.hosted {
+				ctx = api.ContextWithHostedMode(ctx)
+			}
+			if tc.flatInstance != nil {
+				ctx = config.WithFlatInstancePolicy(ctx, config.NewFlatInstancePolicy(*tc.flatInstance))
+			}
+			_, _, cfg, err := ProvisionAgent(ctx, "hosted-prov-vol", "", "", "op-hc", project, "k8s", "", "", "")
+			if err != nil {
+				t.Fatalf("ProvisionAgent(%q, hosted=%v) failed: %v", tc.name, tc.hosted, err)
+			}
+			for _, target := range tc.wantFound {
+				if len(volumesAt(cfg.Volumes, target)) == 0 {
+					t.Errorf("ProvisionAgent(%q) volumes = %+v, want target %q", tc.name, cfg.Volumes, target)
+				}
+			}
+			for _, target := range tc.wantDrop {
+				if len(volumesAt(cfg.Volumes, target)) != 0 {
+					t.Errorf("ProvisionAgent(%q) volumes = %+v, must omit project-tier target %q", tc.name, cfg.Volumes, target)
+				}
+			}
+		})
+	}
+}
+
 func TestExtractWorkspaceFromVolumes(t *testing.T) {
 	tests := []struct {
 		name     string

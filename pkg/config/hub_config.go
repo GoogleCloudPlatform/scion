@@ -3509,6 +3509,11 @@ func loadServerFromSettingsFile(dir string) (*GlobalConfig, bool, error) {
 	if err := decodeSettingsYAMLNode(root, &raw); err != nil {
 		return nil, true, formatSettingsYAMLNodeDecodeError(settingsPath, root)
 	}
+	if server, ok := raw["server"].(map[string]any); ok {
+		if broker, ok := server["broker"].(map[string]any); ok {
+			applyImageVolumeReadOnlyDefaults(v1Server.Broker.Instances, broker["instances"])
+		}
+	}
 
 	// ConvertV1ServerToGlobalConfig sets TrustedProxiesSet when the file
 	// holds trusted_proxies as a list, even an empty one. A null value is
