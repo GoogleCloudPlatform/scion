@@ -48,6 +48,7 @@ type BrokerAdapter interface {
 	DeleteDesktop(ctx context.Context, brokerID, allocationID string) (released bool, err error)
 	PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error)
 	CheckLiveViewer(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID string) error
+	LiveViewers(ctx context.Context, brokerID, desktopID, allocationID string) ([]desktop.LiveViewerInfo, error)
 	ActivateControl(ctx context.Context, brokerID, desktopID, allocationID string, controlGen int64, principalID, principalKind, drivingConnID string) error
 	AckObservation(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, correlationToken string, obsSeq uint64, sessionGen, controlGen int64, width, height uint16) error
 	ConfirmTarget(ctx context.Context, brokerID, desktopID, allocationID, principalID, targetID string) error

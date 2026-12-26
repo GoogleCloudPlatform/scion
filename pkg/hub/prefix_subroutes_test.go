@@ -201,6 +201,7 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}", methods: []string{http.MethodGet, http.MethodDelete}},
 	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/participants", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/participants/{principalId}", methods: []string{http.MethodDelete}},
+	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/control/recipients", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/control/take", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/control/pass", methods: []string{http.MethodPost}},
 	{prefix: "/api/v1/desktops/", pattern: "/api/v1/desktops/{id}/control/pause", methods: []string{http.MethodPost}},

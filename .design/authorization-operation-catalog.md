@@ -643,6 +643,7 @@
 - [desktop.delete](#desktopdelete) — Delete a desktop and release its broker allocation. Needs project update access and the desktop owner role or hub admin. Still allowed when the experiment or project opt-in was turned off, so live allocations are never stranded; repeat deletes are idempotent
 - [desktop.participant.add](#desktopparticipantadd) — Add or update a participant (human or agent principal, role owner, operator or viewer) on a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.participant.remove](#desktopparticipantremove) — Remove a participant from a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.control.recipients](#desktopcontrolrecipients) — List live eligible human Owner and Operator viewer tabs that the current active driver may pass control to, excluding the sending tab. Uncached (Cache-Control: no-store); needs project read access and active driver authority on a non-watch-only desktop; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.control](#desktopcontrol) — Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.stream](#desktopstream) — Open the desktop frame and input WebSocket stream. Needs project read access and a desktop participant row, rechecked right before the viewer registers; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 
@@ -24538,6 +24539,38 @@
 ### Exemptions
 
 - **authentication_only:** The desktops handler records no audit event for this mutation; the desktop and participant rows carry created_by_id, timestamps and soft-delete state (scope: Project Desktops handler mutation) — waives: `audit_obligation`
+
+---
+
+## desktop.control.recipients
+
+**Domain:** desktop
+
+**Description:** List live eligible human Owner and Operator viewer tabs that the current active driver may pass control to, excluding the sending tab. Uncached (Cache-Control: no-store); needs project read access and active driver authority on a non-watch-only desktop; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/desktops/{id}/control/recipients` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** desktop-project
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`, `not_found`, `conflict`
+
+### Tests
+
+- `pkg/hub/desktops:TestComponent_PassRecipients_TabLabelsAndHandoffRevalidation`
 
 ---
 

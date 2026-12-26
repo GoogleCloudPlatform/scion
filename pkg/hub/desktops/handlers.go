@@ -112,8 +112,30 @@ type AddParticipantRequest struct {
 // and /control/pause.
 type ControlRequest struct {
 	ExpectedGeneration *int64 `json:"expected_generation,omitempty"`
+	AllocationID       string `json:"allocation_id,omitempty"`
 	TargetPrincipalID  string `json:"target_principal_id,omitempty"`
 	ConnectionID       string `json:"connection_id,omitempty"`
+	FromConnectionID   string `json:"from_connection_id,omitempty"`
+}
+
+// PassRecipient describes one live, eligible human Owner/Operator tab that can
+// receive control via POST /api/v1/desktops/{id}/control/pass.
+type PassRecipient struct {
+	PrincipalID  string    `json:"principal_id"`
+	ConnectionID string    `json:"connection_id"`
+	TabLabel     string    `json:"tab_label"`
+	DisplayName  string    `json:"display_name"`
+	Role         string    `json:"role"`
+	ConnectedAt  time.Time `json:"connected_at"`
+}
+
+// PassRecipientsResponse is the uncached JSON response for
+// GET /api/v1/desktops/{id}/control/recipients.
+type PassRecipientsResponse struct {
+	DesktopID         string          `json:"desktop_id"`
+	AllocationID      string          `json:"allocation_id"`
+	ControlGeneration int64           `json:"control_generation"`
+	Recipients        []PassRecipient `json:"recipients"`
 }
 
 // Confirmed control state values exposed by GET /api/v1/desktops/{id}.
@@ -315,10 +337,12 @@ func (h *Handlers) HandleProjectDesktops(w http.ResponseWriter, r *http.Request,
 //   - DELETE /api/v1/desktops/{id}
 //   - POST   /api/v1/desktops/{id}/participants
 //   - DELETE /api/v1/desktops/{id}/participants/{principalId}
+//   - GET    /api/v1/desktops/{id}/control/recipients
 //   - POST   /api/v1/desktops/{id}/control/take
 //   - POST   /api/v1/desktops/{id}/control/pass
 //   - POST   /api/v1/desktops/{id}/control/pause
 //   - POST   /api/v1/desktops/{id}/control/confirm-target
+//   - POST   /api/v1/desktops/{id}/control/ack-observation
 //   - GET    /api/v1/desktops/{id}/stream
 func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 	caller, ok := h.deps.CallerIdentity(r.Context())
@@ -423,37 +447,40 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "POST, DELETE")
 		writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	case "control":
-		if len(parts) == 3 && r.Method == http.MethodPost {
+		if len(parts) == 3 {
 			switch parts[2] {
-			case "take":
+			case "recipients":
+				if r.Method != http.MethodGet {
+					w.Header().Set("Allow", http.MethodGet)
+					writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+					return
+				}
 				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
 					return
 				}
-				h.handleControlTake(w, r, project, d, caller)
+				h.handleControlRecipients(w, r, project, d, caller)
 				return
-			case "pass":
+			case "take", "pass", "pause", "confirm-target", "ack-observation":
+				if r.Method != http.MethodPost {
+					w.Header().Set("Allow", http.MethodPost)
+					writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+					return
+				}
 				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
 					return
 				}
-				h.handleControlPass(w, r, project, d, caller)
-				return
-			case "pause":
-				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
-					return
+				switch parts[2] {
+				case "take":
+					h.handleControlTake(w, r, project, d, caller)
+				case "pass":
+					h.handleControlPass(w, r, project, d, caller)
+				case "pause":
+					h.handleControlPause(w, r, d, caller)
+				case "confirm-target":
+					h.handleControlConfirmTarget(w, r, d, caller)
+				case "ack-observation":
+					h.handleControlAckObservation(w, r, d, caller)
 				}
-				h.handleControlPause(w, r, d, caller)
-				return
-			case "confirm-target":
-				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
-					return
-				}
-				h.handleControlConfirmTarget(w, r, d, caller)
-				return
-			case "ack-observation":
-				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
-					return
-				}
-				h.handleControlAckObservation(w, r, d, caller)
 				return
 			}
 		}
@@ -1193,6 +1220,7 @@ type controlTransitionOpts struct {
 	project                 *store.Project
 	requireUnoccupied       bool
 	requireActiveOperatorID string
+	requireHumanTarget      bool
 }
 
 // rejectIfWatchOnly answers an otherwise authorized Take or Pass on a Watch
@@ -1255,6 +1283,121 @@ func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, pro
 	})
 }
 
+// handleControlRecipients serves GET /api/v1/desktops/{id}/control/recipients.
+// It is an uncached read scoped strictly to the current active driver on a
+// controllable (non-watch-only) desktop and returns ONLY live, eligible human
+// Owner and Operator tabs currently connected to that desktop, excluding the
+// sending tab.
+func (h *Handlers) handleControlRecipients(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) {
+	w.Header().Set("Cache-Control", "no-store")
+
+	if _, eligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser); err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify participant eligibility")
+		return
+	} else if !eligible {
+		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
+		return
+	}
+	if h.rejectIfWatchOnly(w, r, d) {
+		return
+	}
+	if d.PendingOperatorID != "" || d.ControlPaused || d.ActiveOperatorID == "" {
+		writeErr(w, http.StatusConflict, "control_not_active", "desktop control is paused or transferring; only an active driver may list pass recipients")
+		return
+	}
+	if d.ActiveOperatorID != caller.PrincipalID {
+		writeErr(w, http.StatusForbidden, "not_active_driver", "only the current active driver may list pass recipients")
+		return
+	}
+
+	adapter := h.deps.BrokerAdapter()
+	if adapter == nil {
+		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter unavailable")
+		return
+	}
+	hostStatus, ok := adapter.StreamStatus(r.Context(), d.BrokerID, d.ID)
+	if !ok {
+		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop host is currently unreachable")
+		return
+	}
+	if d.AllocationID != "" && hostStatus.InstanceID != "" && hostStatus.InstanceID != d.AllocationID {
+		writeErr(w, http.StatusConflict, "allocation_mismatch", "desktop host allocation does not match current desktop allocation")
+		return
+	}
+	if hostStatus.ControlPaused || hostStatus.ControlGeneration != d.ControlGeneration {
+		writeErr(w, http.StatusConflict, "control_not_active", "desktop control is not confirmed active on host")
+		return
+	}
+	if hostStatus.ActiveOperatorID != caller.PrincipalID {
+		writeErr(w, http.StatusForbidden, "not_active_driver", "only the current active driver may list pass recipients")
+		return
+	}
+
+	if reqConnID := strings.TrimSpace(r.URL.Query().Get("connection_id")); reqConnID != "" {
+		if hostStatus.DrivingConnID == "" || reqConnID != hostStatus.DrivingConnID {
+			writeErr(w, http.StatusForbidden, "not_driving_connection", "only the active driving tab may list pass recipients")
+			return
+		}
+	}
+	excludeConnID := strings.TrimSpace(r.URL.Query().Get("exclude_connection_id"))
+
+	live, err := adapter.LiveViewers(r.Context(), d.BrokerID, d.ID, d.AllocationID)
+	if err != nil {
+		if errors.Is(err, desktop.ErrInstanceMismatch) {
+			writeErr(w, http.StatusConflict, "allocation_mismatch", "desktop host allocation does not match current desktop allocation")
+			return
+		}
+		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "failed to query live desktop viewers")
+		return
+	}
+
+	type cachedParticipant struct {
+		part     *store.DesktopParticipant
+		eligible bool
+	}
+	partCache := make(map[string]cachedParticipant)
+	recipients := make([]PassRecipient, 0, len(live))
+	for _, v := range live {
+		if v.ConnectionID == hostStatus.DrivingConnID || (excludeConnID != "" && v.ConnectionID == excludeConnID) {
+			continue
+		}
+		if v.PrincipalKind != store.DesktopPrincipalHuman {
+			continue
+		}
+		entry, checked := partCache[v.PrincipalID]
+		if !checked {
+			part, eligible, eligErr := h.loadEligibleParticipant(r.Context(), d, v.PrincipalID, false)
+			if eligErr != nil {
+				writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify recipient eligibility")
+				return
+			}
+			entry = cachedParticipant{part: part, eligible: eligible}
+			partCache[v.PrincipalID] = entry
+		}
+		if !entry.eligible || entry.part == nil || entry.part.PrincipalKind != store.DesktopPrincipalHuman || !store.DesktopRoleCanOperate(entry.part.Role) {
+			continue
+		}
+		if err := h.checkLiveViewerGrant(r.Context(), d.BrokerID, d.ID, d.AllocationID, v.ConnectionID, v.PrincipalID, entry.part.ID); err != nil {
+			continue
+		}
+		recipients = append(recipients, PassRecipient{
+			PrincipalID:  v.PrincipalID,
+			ConnectionID: v.ConnectionID,
+			TabLabel:     v.TabLabel,
+			DisplayName:  v.DisplayName,
+			Role:         entry.part.Role,
+			ConnectedAt:  v.ConnectedAt,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, PassRecipientsResponse{
+		DesktopID:         d.ID,
+		AllocationID:      d.AllocationID,
+		ControlGeneration: d.ControlGeneration,
+		Recipients:        recipients,
+	})
+}
+
 func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) {
 	var req ControlRequest
 	if err := decodeBoundedJSON(w, r, &req, false); err != nil || strings.TrimSpace(req.TargetPrincipalID) == "" {
@@ -1271,6 +1414,10 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 	if h.rejectIfWatchOnly(w, r, d) {
 		return
 	}
+	if reqAlloc := strings.TrimSpace(req.AllocationID); reqAlloc != "" && reqAlloc != d.AllocationID {
+		writeErr(w, http.StatusConflict, "allocation_mismatch", "desktop allocation_id does not match current desktop allocation")
+		return
+	}
 	if d.ControlPaused || d.ActiveOperatorID != caller.PrincipalID || d.PendingOperatorID != "" {
 		writeErr(w, http.StatusForbidden, "not_authorized_to_pass", "only the current active operator may pass control")
 		return
@@ -1285,6 +1432,10 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 		writeErr(w, http.StatusNotFound, "target_not_found", "target participant not found on this desktop")
 		return
 	}
+	if targetPart.PrincipalKind != store.DesktopPrincipalHuman {
+		writeErr(w, http.StatusForbidden, "agent_pass_unsupported", "passing control to agent participants is not supported")
+		return
+	}
 	if !store.DesktopRoleCanOperate(targetPart.Role) {
 		writeErr(w, http.StatusForbidden, "viewer_cannot_operate", "cannot pass control to a viewer")
 		return
@@ -1294,9 +1445,39 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 		writeErr(w, http.StatusBadRequest, "invalid_input", "connection_id is required to pass control")
 		return
 	}
-	if err := h.checkLiveViewerGrant(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, targetPart.PrincipalID, targetPart.ID); errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
-		writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection is not connected on this desktop")
-		return
+	if adapter := h.deps.BrokerAdapter(); adapter != nil {
+		var drivingConnID string
+		if st, ok := adapter.StreamStatus(r.Context(), d.BrokerID, d.ID); ok {
+			if d.AllocationID != "" && st.InstanceID != "" && st.InstanceID != d.AllocationID {
+				writeErr(w, http.StatusConflict, "allocation_mismatch", "desktop host allocation does not match current desktop allocation")
+				return
+			}
+			if st.ControlPaused || st.ActiveOperatorID != caller.PrincipalID {
+				writeErr(w, http.StatusForbidden, "not_authorized_to_pass", "only the current active operator may pass control")
+				return
+			}
+			if fromConn := strings.TrimSpace(req.FromConnectionID); fromConn != "" {
+				if st.DrivingConnID == "" || fromConn != st.DrivingConnID {
+					writeErr(w, http.StatusForbidden, "not_driving_connection", "sending connection_id is not the current driving connection")
+					return
+				}
+			}
+			drivingConnID = st.DrivingConnID
+		}
+		if err := h.checkLiveViewerGrant(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, targetPart.PrincipalID, targetPart.ID); err != nil {
+			if errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
+				writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection is not connected on this desktop; reselect a live tab")
+				return
+			}
+			if errors.Is(err, desktop.ErrInstanceMismatch) {
+				writeErr(w, http.StatusConflict, "allocation_mismatch", "desktop host allocation does not match current desktop allocation")
+				return
+			}
+		}
+		if drivingConnID != "" && connID == drivingConnID {
+			writeErr(w, http.StatusConflict, "already_driving_connection", "cannot pass control to the currently driving tab")
+			return
+		}
 	}
 
 	expectedGen := d.ControlGeneration
@@ -1307,6 +1488,7 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 		caller:                  caller,
 		project:                 project,
 		requireActiveOperatorID: caller.PrincipalID,
+		requireHumanTarget:      true,
 	})
 }
 
@@ -1436,7 +1618,7 @@ func (h *Handlers) handleControlAckObservation(w http.ResponseWriter, r *http.Re
 			(d.AllocationID == "" || st.InstanceID == "" || st.InstanceID == d.AllocationID) &&
 			!st.ControlPaused && st.DrivingConnID != "" && st.DrivingConnID == req.ConnectionID && st.ActiveOperatorID == caller.PrincipalID
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	ackResp := map[string]any{
 		"desktop_id":            d.ID,
 		"principal_id":          caller.PrincipalID,
 		"connection_id":         req.ConnectionID,
@@ -1445,7 +1627,16 @@ func (h *Handlers) handleControlAckObservation(w http.ResponseWriter, r *http.Re
 		"control_generation":    req.ControlGeneration,
 		"acknowledged":          true,
 		"is_driving_connection": isDriving,
-	})
+	}
+	if viewers, err := adapter.LiveViewers(r.Context(), d.BrokerID, d.ID, d.AllocationID); err == nil {
+		for _, v := range viewers {
+			if v.ConnectionID == req.ConnectionID && v.PrincipalID == caller.PrincipalID && v.TabLabel != "" {
+				ackResp["tab_label"] = v.TabLabel
+				break
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, ackResp)
 }
 
 // executeControlTransition implements the two-phase host-acknowledged control
@@ -1547,6 +1738,11 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 	if partErr != nil || !targetEligible || !store.DesktopRoleCanOperate(targetPart.Role) {
 		h.supersedeAbandonedPending(r.Context(), updated, adapter)
 		writeErr(w, http.StatusForbidden, "target_ineligible", "target participant is no longer eligible to operate")
+		return
+	}
+	if opts.requireHumanTarget && targetPart.PrincipalKind != store.DesktopPrincipalHuman {
+		h.supersedeAbandonedPending(r.Context(), updated, adapter)
+		writeErr(w, http.StatusForbidden, "agent_pass_unsupported", "passing control to agent participants is not supported")
 		return
 	}
 	if liveErr := h.checkLiveViewerGrant(r.Context(), updated.BrokerID, updated.ID, updated.AllocationID, drivingConnID, targetID, targetPart.ID); errors.Is(liveErr, desktop.ErrTargetConnectionUnavailable) {
@@ -1738,6 +1934,26 @@ func (h *Handlers) watchStreamAccess(ctx context.Context, done <-chan struct{}, 
 	}
 }
 
+// resolveViewerDisplayIdentity looks up a human-readable display name for
+// principalID so tab labels never leak raw principal/connection UUIDs or
+// private contact data (such as email addresses).
+func (h *Handlers) resolveViewerDisplayIdentity(ctx context.Context, principalID, principalKind string) string {
+	switch principalKind {
+	case store.DesktopPrincipalHuman:
+		if u, err := h.deps.Store().GetUser(ctx, principalID); err == nil && u != nil {
+			return strings.TrimSpace(u.DisplayName)
+		}
+		return "Participant"
+	case store.DesktopPrincipalAgent:
+		if ag, err := h.deps.Store().GetAgent(ctx, principalID); err == nil && ag != nil && strings.TrimSpace(ag.Name) != "" {
+			return strings.TrimSpace(ag.Name)
+		}
+		return "Agent"
+	default:
+		return "Participant"
+	}
+}
+
 func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
 	part, eligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser)
 	if err != nil {
@@ -1753,6 +1969,7 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter unavailable")
 		return
 	}
+	displayName := h.resolveViewerDisplayIdentity(r.Context(), part.PrincipalID, part.PrincipalKind)
 	// Fence concurrent participant revocation, project access loss, flag-off,
 	// or desktop deletion against in-flight WebSocket upgrades by rechecking
 	// full live access right before registering the viewer on the multiplexer.
@@ -1776,6 +1993,7 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 		Role:           part.Role,
 		GrantID:        part.ID,
 		GrantCreatedAt: part.CreatedAt,
+		DisplayName:    displayName,
 	}, h.deps.CheckOrigin, recheck)
 }
 

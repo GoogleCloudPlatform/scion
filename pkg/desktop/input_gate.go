@@ -21,8 +21,10 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // ErrInstanceMismatch is returned when a host control or observation command
@@ -58,12 +60,25 @@ type ObservationMarker struct {
 	Type              string `json:"type"`
 	AllocationID      string `json:"allocation_id"`
 	ConnectionID      string `json:"connection_id"`
+	TabLabel          string `json:"tab_label,omitempty"`
 	ObservationSeq    uint64 `json:"observation_seq"`
 	SessionGeneration int64  `json:"session_generation"`
 	ControlGeneration int64  `json:"control_generation"`
 	Width             uint16 `json:"width"`
 	Height            uint16 `json:"height"`
 	CorrelationToken  string `json:"correlation_token"`
+}
+
+// LiveViewerInfo describes one currently connected viewer session on a desktop
+// allocation, including its stable desktop-unique human-readable tab label.
+type LiveViewerInfo struct {
+	ConnectionID  string    `json:"connection_id"`
+	PrincipalID   string    `json:"principal_id"`
+	PrincipalKind string    `json:"principal_kind"`
+	Role          string    `json:"role"`
+	DisplayName   string    `json:"display_name"`
+	TabLabel      string    `json:"tab_label"`
+	ConnectedAt   time.Time `json:"connected_at"`
 }
 
 func (g *InputGate) generateCorrelationTokenLocked() (string, error) {
@@ -149,6 +164,9 @@ type ViewerSession struct {
 	PrincipalID   string
 	PrincipalKind string
 	Role          string // "owner", "operator", "viewer"
+	DisplayName   string
+	TabLabel      string
+	ConnectedAt   time.Time
 
 	// Per-connection monotonic observation sequence invalidated on control
 	// change, late activation, reconnect, explicit reset, geometry/session
@@ -222,9 +240,12 @@ type InputGate struct {
 	// Pending queued events discarded on generation advance.
 	queued []queuedInput
 
-	viewers     map[string]*ViewerSession
-	sink        InputSink
-	onHostPause func(ControlAck)
+	viewers          map[string]*ViewerSession
+	principalNameKey map[string]string // principalID -> desktop-unique base display name
+	usedBaseNames    map[string]string // lower(baseName) -> principalID
+	principalTabSeq  map[string]int64  // principalID -> monotonic tab counter (never decremented)
+	sink             InputSink
+	onHostPause      func(ControlAck)
 	// onSessionGen reports each capture session generation advance adopted
 	// from the authoritative capture source (invoked outside the mutex).
 	onSessionGen func(sessionGen int64)
@@ -262,6 +283,9 @@ func NewInputGate(sessionGen, controlGen int64, sink InputSink) *InputGate {
 		captureStaleTimeout: 5 * time.Second,
 		heldKeysyms:         make(map[uint32]bool),
 		viewers:             make(map[string]*ViewerSession),
+		principalNameKey:    make(map[string]string),
+		usedBaseNames:       make(map[string]string),
+		principalTabSeq:     make(map[string]int64),
 		sink:                sink,
 		metrics:             make(map[int64]*GenerationMetrics),
 		now:                 time.Now,
@@ -404,21 +428,162 @@ func (g *InputGate) UpdateViewerRoles(principalID, newRole string) {
 	}
 }
 
+const maxTabDisplayNameRunes = 64
+
+// sanitizeDisplayName strips control and Unicode format/BiDi characters,
+// collapses whitespace, bounds length, and falls back to a neutral label
+// ("Participant" or "Agent") without ever using raw UUIDs or contact data.
+func sanitizeDisplayName(raw, principalKind string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	lastSpace := true
+	runeCount := 0
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if !lastSpace && runeCount < maxTabDisplayNameRunes {
+				b.WriteByte(' ')
+				runeCount++
+				lastSpace = true
+			}
+			continue
+		}
+		if runeCount >= maxTabDisplayNameRunes {
+			break
+		}
+		b.WriteRune(r)
+		runeCount++
+		lastSpace = false
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" {
+		if principalKind == "agent" {
+			return "Agent"
+		}
+		return "Participant"
+	}
+	return cleaned
+}
+
+func (g *InputGate) allocateTabLabelLocked(principalID, principalKind, displayName string) (resolvedDisplayName, tabLabel string) {
+	if g.principalNameKey == nil {
+		g.principalNameKey = make(map[string]string)
+	}
+	if g.usedBaseNames == nil {
+		g.usedBaseNames = make(map[string]string)
+	}
+	if g.principalTabSeq == nil {
+		g.principalTabSeq = make(map[string]int64)
+	}
+
+	cleanName := sanitizeDisplayName(displayName, principalKind)
+
+	base, ok := g.principalNameKey[principalID]
+	if !ok {
+		base = cleanName
+		isTaken := func(candidate string) bool {
+			other, exists := g.usedBaseNames[strings.ToLower(candidate)]
+			return exists && other != principalID
+		}
+		if isTaken(base) {
+			for n := 2; ; n++ {
+				cand := fmt.Sprintf("%s (%d)", cleanName, n)
+				if !isTaken(cand) {
+					base = cand
+					break
+				}
+			}
+		}
+		g.principalNameKey[principalID] = base
+		g.usedBaseNames[strings.ToLower(base)] = principalID
+	}
+
+	g.principalTabSeq[principalID]++
+	seq := g.principalTabSeq[principalID]
+	return cleanName, fmt.Sprintf("%s · Tab %d", base, seq)
+}
+
 // RegisterViewer registers a viewer connection with its authenticated
 // principal and role. It starts with RequiredObservationSeq=1 and
 // NeedsRenewal=true (blind input blocked until a valid refresh write completes
 // and is explicitly acknowledged).
 func (g *InputGate) RegisterViewer(viewerID, principalID, principalKind, role string) {
+	g.RegisterViewerWithIdentity(ViewerIdentity{
+		ViewerID:      viewerID,
+		PrincipalID:   principalID,
+		PrincipalKind: principalKind,
+		Role:          role,
+	})
+}
+
+// RegisterViewerWithIdentity registers a viewer connection, allocates a stable,
+// desktop-unique, human-readable tab label (never exposing raw principal or
+// connection UUIDs or private contact data), and returns the allocated tab label.
+func (g *InputGate) RegisterViewerWithIdentity(ident ViewerIdentity) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.viewers[viewerID] = &ViewerSession{
-		ViewerID:               viewerID,
-		PrincipalID:            principalID,
-		PrincipalKind:          principalKind,
-		Role:                   role,
+	displayName, tabLabel := g.allocateTabLabelLocked(ident.PrincipalID, ident.PrincipalKind, ident.DisplayName)
+	g.viewers[ident.ViewerID] = &ViewerSession{
+		ViewerID:               ident.ViewerID,
+		PrincipalID:            ident.PrincipalID,
+		PrincipalKind:          ident.PrincipalKind,
+		Role:                   ident.Role,
+		DisplayName:            displayName,
+		TabLabel:               tabLabel,
+		ConnectedAt:            g.now().UTC(),
 		RequiredObservationSeq: 1,
 		NeedsRenewal:           true,
 	}
+	return tabLabel
+}
+
+// LiveViewers returns a deterministic snapshot of all currently connected
+// viewer sessions on allocationID.
+func (g *InputGate) LiveViewers(allocationID string) ([]LiveViewerInfo, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.checkInstanceLocked(allocationID); err != nil {
+		return nil, err
+	}
+	out := make([]LiveViewerInfo, 0, len(g.viewers))
+	for _, v := range g.viewers {
+		out = append(out, LiveViewerInfo{
+			ConnectionID:  v.ViewerID,
+			PrincipalID:   v.PrincipalID,
+			PrincipalKind: v.PrincipalKind,
+			Role:          v.Role,
+			DisplayName:   v.DisplayName,
+			TabLabel:      v.TabLabel,
+			ConnectedAt:   v.ConnectedAt,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].ConnectedAt.Equal(out[j].ConnectedAt) {
+			return out[i].ConnectedAt.Before(out[j].ConnectedAt)
+		}
+		if out[i].TabLabel != out[j].TabLabel {
+			return out[i].TabLabel < out[j].TabLabel
+		}
+		return out[i].ConnectionID < out[j].ConnectionID
+	})
+	return out, nil
+}
+
+// ViewerTabLabel returns the stable allocated tab label for a live viewer
+// connection belonging to principalID on allocationID.
+func (g *InputGate) ViewerTabLabel(allocationID, connectionID, principalID string) (string, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.checkInstanceLocked(allocationID); err != nil {
+		return "", false
+	}
+	v, ok := g.viewers[connectionID]
+	if !ok || v.PrincipalID != principalID {
+		return "", false
+	}
+	return v.TabLabel, true
 }
 
 // ViewerNeedsRenewal returns (needsRenewal, requiredObsSeq, sessionGen, controlGen)
@@ -635,6 +800,7 @@ func (g *InputGate) CompleteFrameWrite(viewerID string, obsSeq uint64, sessionGe
 		Type:              ObservationMarkerMessageType,
 		AllocationID:      g.instanceID,
 		ConnectionID:      viewerID,
+		TabLabel:          v.TabLabel,
 		ObservationSeq:    obsSeq,
 		SessionGeneration: sessionGen,
 		ControlGeneration: controlGen,

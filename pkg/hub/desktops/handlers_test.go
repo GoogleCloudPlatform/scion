@@ -635,14 +635,29 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 		_ = tResp.Body.Close()
 	}
 
+	env.seedUser(t, "op-human")
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: "op-human", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	opHumanWS, _, opHumanInitMarker := dialCorrelatedStream(t, env.srv.URL, d.ID, "op-human", store.DesktopPrincipalHuman)
+	defer func() { _ = opHumanWS.Close() }()
+
+	// Passing control to an agent target MUST be rejected fail-closed (403 agent_pass_unsupported).
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "agent-qa", ConnectionID: agentInitMarker.ConnectionID})
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "pass to agent must fail with 403")
+	_ = resp.Body.Close()
+
 	// Missing connection_id on pass from active driver MUST fail closed with 400 Bad Request.
-	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "agent-qa"})
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "op-human"})
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "pass without connection_id must fail with 400")
 	_ = resp.Body.Close()
 
 	// Simulate host unreachable during pass: state MUST remain control_paused=true with zero active operator.
 	env.adapter.SetBrokerUnreachable(broker.ID, true)
-	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "agent-qa", ConnectionID: agentInitMarker.ConnectionID})
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "op-human", ConnectionID: opHumanInitMarker.ConnectionID})
 	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 	_ = resp.Body.Close()
 
@@ -651,17 +666,17 @@ func TestComponent_ParticipantsControlHandoff_AndIdempotentDelete(t *testing.T) 
 	assert.True(t, stored.ControlPaused)
 	assert.Empty(t, stored.ActiveOperatorID)
 
-	// Restore host -> owner-1 resumes control and passes to agent-qa with host acknowledgment.
+	// Restore host -> owner-1 resumes control and passes to op-human with host acknowledgment.
 	env.adapter.SetBrokerUnreachable(broker.ID, false)
 	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "owner-1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: ownerInitMarker.ConnectionID})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
-	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "agent-qa", ConnectionID: agentInitMarker.ConnectionID})
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", "owner-1", store.DesktopPrincipalHuman, ControlRequest{TargetPrincipalID: "op-human", ConnectionID: opHumanInitMarker.ConnectionID})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	var passed DesktopResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&passed))
 	_ = resp.Body.Close()
-	assert.Equal(t, "agent-qa", passed.ActiveOperatorID)
+	assert.Equal(t, "op-human", passed.ActiveOperatorID)
 	assert.False(t, passed.ControlPaused)
 	require.NotNil(t, passed.ControlAck)
 
