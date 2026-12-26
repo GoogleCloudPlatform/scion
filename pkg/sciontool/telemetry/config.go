@@ -81,6 +81,11 @@ const (
 // pkg/store into sciontool.
 const metadataModeBlock = "block"
 
+// envGoogleApplicationCredentials is the standard Google SDK ADC file path
+// variable checked only when staged in a LoadConfigWithEnv overlay and
+// CloudProvider == "gcp" with no explicit telemetry credentials file.
+const envGoogleApplicationCredentials = "GOOGLE_APPLICATION_CREDENTIALS"
+
 // Default configuration values.
 const (
 	DefaultGRPCPort = 4317
@@ -142,6 +147,15 @@ type Config struct {
 	Redaction RedactionConfig
 	// GCPCredentialsFile is the path to a GCP service account key file.
 	GCPCredentialsFile string
+	// gcpCredentialsFromFallback records that GCPCredentialsFile was populated
+	// via the WellKnownGCPCredentialsPath probe rather than an explicit env
+	// variable (process or staged env overlay).
+	gcpCredentialsFromFallback bool
+	// envProjectID records the explicit EnvProjectID value seen during config
+	// loading (before credentials-file extraction) so loopback resource
+	// attributes honor staged env secrets without mutating os.Environ().
+	envProjectID    string
+	envProjectIDSet bool
 	// CloudProvider identifies the cloud telemetry backend (e.g. "gcp").
 	CloudProvider string
 	// MetricsDebug enables verbose metric normalization and export logging.
@@ -185,41 +199,90 @@ func SetTelemetryTestSandboxed() func() {
 // to a real backend under a live agent identity. Local telemetry (receiver,
 // pipeline) remains available for tests that need it.
 func LoadConfig() *Config {
-	headers, headersErr := otlptls.ParseHeaders(os.Getenv(EnvHeaders))
-	cfg := &Config{
-		Enabled:       util.ParseBoolEnv(EnvEnabled, true),
-		CloudEnabled:  util.ParseBoolEnv(EnvCloudEnabled, true),
-		Endpoint:      os.Getenv(EnvEndpoint),
-		Protocol:      getEnvOrDefault(EnvProtocol, DefaultProtocol),
-		Insecure:      util.ParseBoolEnv(EnvInsecure, false),
-		SkipTLSVerify: util.ParseBoolEnv(EnvSkipTLSVerify, false),
-		CAFile:        os.Getenv(EnvCAFile),
-		CertFile:      os.Getenv(EnvCertFile),
-		KeyFile:       os.Getenv(EnvKeyFile),
-		Headers:       headers,
-		headersErr:    headersErr,
-		GRPCPort:      parseIntEnv(EnvGRPCPort, DefaultGRPCPort),
-		HTTPPort:      parseIntEnv(EnvHTTPPort, DefaultHTTPPort),
-		ProjectID:     os.Getenv(EnvProjectID),
-		Filter: FilterConfig{
-			Include: parseCSVEnv(EnvFilterInclude),
-			Exclude: parseCSVEnv(EnvFilterExclude),
-		},
-		Redaction: RedactionConfig{
-			Redact: parseCSVEnv(EnvRedactFields),
-			Hash:   parseCSVEnv(EnvHashFields),
-		},
-		GCPCredentialsFile: os.Getenv(EnvGCPCredentials),
-		CloudProvider:      os.Getenv(EnvCloudProvider),
-		MetricsDebug:       util.ParseBoolEnv(EnvMetricsDebug, false),
-		MetadataMode:       os.Getenv(EnvMetadataMode),
+	return loadConfig(os.LookupEnv, nil)
+}
+
+// LoadConfigWithEnv loads telemetry configuration from overlay (for example,
+// environment-type secrets staged out-of-band by local container runtimes)
+// falling back to os.LookupEnv, without mutating the process environment.
+// Keys present in overlay take precedence over lower-precedence entries in
+// os.Environ() (matching supervisor.ChildEnv and init firewall env lookup).
+func LoadConfigWithEnv(overlay map[string]string) *Config {
+	var stagedLookup func(string) (string, bool)
+	if len(overlay) > 0 {
+		stagedLookup = func(key string) (string, bool) {
+			val, ok := overlay[key]
+			return val, ok
+		}
+	}
+	return loadConfig(envLookupWithOverlay(overlay), stagedLookup)
+}
+
+func envLookupWithOverlay(overlay map[string]string) func(string) (string, bool) {
+	if len(overlay) == 0 {
+		return os.LookupEnv
+	}
+	return func(key string) (string, bool) {
+		if val, ok := overlay[key]; ok {
+			return val, true
+		}
+		return os.LookupEnv(key)
+	}
+}
+
+// LoadConfigFromLookup loads telemetry configuration using lookup to resolve
+// environment variable values. A nil lookup defaults to os.LookupEnv.
+func LoadConfigFromLookup(lookup func(string) (string, bool)) *Config {
+	return loadConfig(lookup, nil)
+}
+
+func loadConfig(lookup, stagedLookup func(string) (string, bool)) *Config {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	getenv := func(key string) string {
+		val, _ := lookup(key)
+		return val
 	}
 
-	// Explicit only when the value parses: ParseBoolEnv returns each default
-	// for an unset, empty or misspelt value, so the two calls agree only for a
-	// recognised boolean. Uses only ParseBoolEnv, which the cmd/sciontool
-	// exec-audit allowlist permits on the PID-1 path (no LookupBoolEnv there).
-	cfg.CloudEnabledExplicit = util.ParseBoolEnv(EnvCloudEnabled, true) == util.ParseBoolEnv(EnvCloudEnabled, false)
+	headers, headersErr := otlptls.ParseHeaders(getenv(EnvHeaders))
+	cloudEnabled, cloudEnabledExplicit := util.ParseBool(getenv(EnvCloudEnabled))
+	if !cloudEnabledExplicit {
+		cloudEnabled = true
+	}
+	envProjectID := getenv(EnvProjectID)
+
+	cfg := &Config{
+		Enabled:              parseBoolFrom(getenv, EnvEnabled, true),
+		CloudEnabled:         cloudEnabled,
+		CloudEnabledExplicit: cloudEnabledExplicit,
+		Endpoint:             getenv(EnvEndpoint),
+		Protocol:             getEnvOrDefaultFrom(getenv, EnvProtocol, DefaultProtocol),
+		Insecure:             parseBoolFrom(getenv, EnvInsecure, false),
+		SkipTLSVerify:        parseBoolFrom(getenv, EnvSkipTLSVerify, false),
+		CAFile:               getenv(EnvCAFile),
+		CertFile:             getenv(EnvCertFile),
+		KeyFile:              getenv(EnvKeyFile),
+		Headers:              headers,
+		headersErr:           headersErr,
+		GRPCPort:             parseIntFrom(getenv, EnvGRPCPort, DefaultGRPCPort),
+		HTTPPort:             parseIntFrom(getenv, EnvHTTPPort, DefaultHTTPPort),
+		ProjectID:            envProjectID,
+		envProjectID:         envProjectID,
+		envProjectIDSet:      true,
+		Filter: FilterConfig{
+			Include: parseCSVValue(getenv(EnvFilterInclude)),
+			Exclude: parseCSVValue(getenv(EnvFilterExclude)),
+		},
+		Redaction: RedactionConfig{
+			Redact: parseCSVValue(getenv(EnvRedactFields)),
+			Hash:   parseCSVValue(getenv(EnvHashFields)),
+		},
+		GCPCredentialsFile: getenv(EnvGCPCredentials),
+		CloudProvider:      getenv(EnvCloudProvider),
+		MetricsDebug:       parseBoolFrom(getenv, EnvMetricsDebug, false),
+		MetadataMode:       getenv(EnvMetadataMode),
+	}
 
 	// Fallback: if SCION_OTEL_GCP_CREDENTIALS is not set, probe the
 	// well-known path where the broker mounts the telemetry SA key file.
@@ -232,6 +295,7 @@ func LoadConfig() *Config {
 			wellKnown := filepath.Join(home, WellKnownGCPCredentialsPath)
 			if _, err := os.Stat(wellKnown); err == nil {
 				cfg.GCPCredentialsFile = wellKnown
+				cfg.gcpCredentialsFromFallback = true
 			}
 		}
 	}
@@ -243,23 +307,40 @@ func LoadConfig() *Config {
 		cfg.CloudProvider = "gcp"
 	}
 
+	// If GCP-native telemetry export is configured (CloudProvider == "gcp")
+	// and neither SCION_OTEL_GCP_CREDENTIALS nor the well-known telemetry key
+	// file was found, honor GOOGLE_APPLICATION_CREDENTIALS when staged in the
+	// env-secrets overlay. Before out-of-band env-secret staging, GCP SDK ADC
+	// read GOOGLE_APPLICATION_CREDENTIALS from PID 1's environment; setting
+	// GCPCredentialsFile here preserves that behavior (including under
+	// SCION_METADATA_MODE=block) without mutating os.Environ(), while staying
+	// scoped to CloudProvider == "gcp" so a workload's own staged credentials
+	// never auto-enable GCP telemetry or hijack generic OTLP export.
+	if cfg.CloudProvider == "gcp" && cfg.GCPCredentialsFile == "" && stagedLookup != nil {
+		if stagedADC, ok := stagedLookup(envGoogleApplicationCredentials); ok {
+			if trimmed := strings.TrimSpace(stagedADC); trimmed != "" {
+				cfg.GCPCredentialsFile = trimmed
+			}
+		}
+	}
+
 	// Auto-resolve project ID from GCP credentials file if not explicitly set
 	if cfg.ProjectID == "" && cfg.GCPCredentialsFile != "" {
 		cfg.ProjectID = gcp.ExtractProjectID(cfg.GCPCredentialsFile)
 	}
 
 	// Apply default exclude list if not explicitly set
-	if len(cfg.Filter.Exclude) == 0 && os.Getenv(EnvFilterExclude) == "" {
+	if len(cfg.Filter.Exclude) == 0 && getenv(EnvFilterExclude) == "" {
 		cfg.Filter.Exclude = DefaultFilterExclude
 	}
 
 	// Apply default redact fields if not explicitly set
-	if len(cfg.Redaction.Redact) == 0 && os.Getenv(EnvRedactFields) == "" {
+	if len(cfg.Redaction.Redact) == 0 && getenv(EnvRedactFields) == "" {
 		cfg.Redaction.Redact = DefaultRedactFields
 	}
 
 	// Apply default hash fields if not explicitly set
-	if len(cfg.Redaction.Hash) == 0 && os.Getenv(EnvHashFields) == "" {
+	if len(cfg.Redaction.Hash) == 0 && getenv(EnvHashFields) == "" {
 		cfg.Redaction.Hash = DefaultHashFields
 	}
 
@@ -271,6 +352,7 @@ func LoadConfig() *Config {
 		cfg.CloudEnabled = false
 		cfg.Endpoint = ""
 		cfg.GCPCredentialsFile = ""
+		cfg.gcpCredentialsFromFallback = false
 		cfg.Headers = nil
 		cfg.headersErr = nil
 	}
@@ -332,9 +414,15 @@ func (c *Config) hasClientCertificate() bool {
 	return c != nil && (c.CertFile != "" || c.KeyFile != "")
 }
 
-// parseIntEnv parses an integer environment variable with a default value.
-func parseIntEnv(key string, defaultVal int) int {
-	val := os.Getenv(key)
+func parseBoolFrom(getenv func(string) string, key string, defaultVal bool) bool {
+	if v, ok := util.ParseBool(getenv(key)); ok {
+		return v
+	}
+	return defaultVal
+}
+
+func parseIntFrom(getenv func(string) string, key string, defaultVal int) int {
+	val := getenv(key)
 	if val == "" {
 		return defaultVal
 	}
@@ -345,9 +433,8 @@ func parseIntEnv(key string, defaultVal int) int {
 	return intVal
 }
 
-// getEnvOrDefault returns the environment variable value or a default.
-func getEnvOrDefault(key, defaultVal string) string {
-	val := os.Getenv(key)
+func getEnvOrDefaultFrom(getenv func(string) string, key, defaultVal string) string {
+	val := getenv(key)
 	if val == "" {
 		return defaultVal
 	}
@@ -356,7 +443,10 @@ func getEnvOrDefault(key, defaultVal string) string {
 
 // parseCSVEnv parses a comma-separated environment variable into a slice.
 func parseCSVEnv(key string) []string {
-	val := os.Getenv(key)
+	return parseCSVValue(os.Getenv(key))
+}
+
+func parseCSVValue(val string) []string {
 	if val == "" {
 		return nil
 	}

@@ -92,10 +92,16 @@ var (
 	runInstallInterceptionRules = metadata.InstallInterceptionRules
 )
 
-// initFirewallRequested reports whether SCION_INIT_FIREWALL asks for the
-// firewall. Unset or empty means no.
-func initFirewallRequested() (bool, error) {
-	raw := strings.TrimSpace(os.Getenv(initFirewallEnv))
+// initFirewallRequestedWithEnv reports whether SCION_INIT_FIREWALL asks for
+// the firewall (unset or empty means no), consulting stagedEnv (environment-
+// type secrets staged out-of-band via SCION_STAGED_ENV_DIR) before PID 1's
+// environment (matching effectiveInitFirewall in pkg/runtime).
+func initFirewallRequestedWithEnv(stagedEnv map[string]string) (bool, error) {
+	raw, ok := stagedEnv[initFirewallEnv]
+	if !ok {
+		raw = os.Getenv(initFirewallEnv)
+	}
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return false, nil
 	}
@@ -134,7 +140,13 @@ var runInitFirewall = func(extraEnv []string) error {
 // it was installed. A non-nil error is fatal: RunInit must not start
 // anything.
 func setupInitFirewall(policy firewallpolicy.Policy) (installed bool, err error) {
-	on, err := initFirewallRequested()
+	return setupInitFirewallWithEnv(policy, nil)
+}
+
+// setupInitFirewallWithEnv is setupInitFirewall that also consults stagedEnv
+// for SCION_INIT_FIREWALL without placing secrets in PID 1's environment.
+func setupInitFirewallWithEnv(policy firewallpolicy.Policy, stagedEnv map[string]string) (installed bool, err error) {
+	on, err := initFirewallRequestedWithEnv(stagedEnv)
 	if err != nil {
 		log.Error("%v", err)
 		return false, errInitFirewallFailed

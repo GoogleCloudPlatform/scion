@@ -86,9 +86,11 @@ func TestPodmanRun_SecretEnvNotInArgv(t *testing.T) {
 			EnvVars: map[string]string{"FAKE_OAUTH_TOKEN": podmanAuthSentinel},
 		},
 	}
-	if _, err := rt.Run(context.Background(), cfg); err != nil {
+	id, err := rt.Run(context.Background(), cfg)
+	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
+	defer func() { _ = rt.Delete(context.Background(), RunRef{ID: id}) }()
 
 	argv := readRecordedLines(t, argvFile)
 	joined := strings.Join(argv, "\n")
@@ -100,7 +102,15 @@ func TestPodmanRun_SecretEnvNotInArgv(t *testing.T) {
 	if hasEnvArg(argv, "FAKE_ON_DEMAND") {
 		t.Errorf("on_demand secret FAKE_ON_DEMAND must not appear in podman's argv:\n%s", joined)
 	}
-	for _, name := range []string{"FAKE_API_KEY", "FAKE_OAUTH_TOKEN", stagedsecrets.EnvVar} {
+	// Environment-type secrets are staged out-of-band via a mounted host file
+	// so they never enter argv or container Config.Env at all.
+	if hasEnvArg(argv, "FAKE_API_KEY") {
+		t.Errorf("environment secret FAKE_API_KEY must be staged via file, not -e in podman's argv:\n%s", joined)
+	}
+	if !hasEnvArg(argv, stagedsecrets.EnvSecretsDirEnv+"="+containerEnvSecretsDir) {
+		t.Errorf("argv lacks -e %s=%s:\n%s", stagedsecrets.EnvSecretsDirEnv, containerEnvSecretsDir, joined)
+	}
+	for _, name := range []string{"FAKE_OAUTH_TOKEN", stagedsecrets.EnvVar} {
 		if !hasEnvArg(argv, name) {
 			t.Errorf("argv lacks a bare -e %s:\n%s", name, joined)
 		}
@@ -116,9 +126,12 @@ func TestPodmanRun_SecretEnvNotInArgv(t *testing.T) {
 	}
 
 	env := readRecordedLines(t, envFile)
-	for _, want := range []string{"FAKE_API_KEY=" + podmanSecretSentinel, "FAKE_OAUTH_TOKEN=" + podmanAuthSentinel} {
-		if !slices.Contains(env, want) {
-			t.Errorf("podman's environment lacks %q", want)
+	if !slices.Contains(env, "FAKE_OAUTH_TOKEN="+podmanAuthSentinel) {
+		t.Errorf("podman's environment lacks %q", "FAKE_OAUTH_TOKEN="+podmanAuthSentinel)
+	}
+	for _, e := range env {
+		if strings.HasPrefix(e, "FAKE_API_KEY=") {
+			t.Errorf("environment secret FAKE_API_KEY must be staged via file, not podman's process env: %q", e)
 		}
 	}
 	if !slices.ContainsFunc(env, func(e string) bool {
@@ -159,8 +172,9 @@ func TestPodmanRun_PauseProcessStartedWithoutSecretEnv(t *testing.T) {
 				UnixUsername: "scion",
 				Image:        "scion-agent:latest",
 				Task:         "hello",
-				ResolvedSecrets: []api.ResolvedSecret{
-					{Name: "api", Type: "environment", Target: "FAKE_API_KEY", Value: podmanSecretSentinel},
+				ResolvedAuth: &api.ResolvedAuth{
+					Method:  "api-key",
+					EnvVars: map[string]string{"FAKE_OAUTH_TOKEN": podmanSecretSentinel},
 				},
 			}
 			if _, err := (&PodmanRuntime{Command: bin, Rootless: rootless}).Run(context.Background(), cfg); err != nil {

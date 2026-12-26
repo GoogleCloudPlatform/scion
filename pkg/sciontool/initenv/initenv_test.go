@@ -135,3 +135,36 @@ func TestStartupChildEnv_EmptyHomeDefaultsToRoot(t *testing.T) {
 		t.Errorf("startupChildEnvFrom(empty home) = %v, want %v", got, want)
 	}
 }
+
+func TestPolicy_ResolveGitToken_PrecedenceAndEmptyMasking(t *testing.T) {
+	ambient := func(k string) string {
+		if k == "GITHUB_TOKEN" {
+			return "from-ambient-env"
+		}
+		return ""
+	}
+
+	// Staged non-empty token overrides ambient image ENV.
+	pol := Policy{StagedGitToken: "from-staged-secret", StagedGitTokenSet: true}
+	if got := pol.ResolveGitToken(ambient); got != "from-staged-secret" {
+		t.Errorf("ResolveGitToken(staged override) = %q, want from-staged-secret", got)
+	}
+
+	// Staged empty token masks ambient image ENV to empty string.
+	polMask := Policy{StagedGitToken: "", StagedGitTokenSet: true}
+	if got := polMask.ResolveGitToken(ambient); got != "" {
+		t.Errorf("ResolveGitToken(staged empty mask) = %q, want empty", got)
+	}
+
+	// Unstaged falls back to ambient env.
+	polUnset := Policy{}
+	if got := polUnset.ResolveGitToken(ambient); got != "from-ambient-env" {
+		t.Errorf("ResolveGitToken(fallback) = %q, want from-ambient-env", got)
+	}
+
+	// Legacy non-empty StagedGitToken without StagedGitTokenSet still wins.
+	polLegacy := Policy{StagedGitToken: "legacy-staged"}
+	if got := polLegacy.ResolveGitToken(ambient); got != "legacy-staged" {
+		t.Errorf("ResolveGitToken(legacy) = %q, want legacy-staged", got)
+	}
+}
