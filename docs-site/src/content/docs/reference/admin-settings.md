@@ -242,6 +242,7 @@ Seeds re-sync on restart for sections that haven't been admin-edited (seeded sec
 | `server.auth.user_access_mode` | `SCION_SEED_SERVER_AUTH_USERACCESSMODE` |
 | `server.auth.authorized_domains` | `SCION_SEED_SERVER_AUTH_AUTHORIZEDDOMAINS` |
 | `server.auth.default_user_role` | `SCION_SEED_SERVER_AUTH_DEFAULTUSERROLE` |
+| `server.auth.allow_self_service_merge` | `SCION_SEED_SERVER_AUTH_ALLOWSELFSERVICEMERGE` |
 | `server.hub.auto_suspend_stalled` | `SCION_SEED_SERVER_HUB_AUTOSUSPENDSTALLED` |
 | `server.hub.auto_suspend_idle` | `SCION_SEED_SERVER_HUB_AUTOSUSPENDIDLE` |
 | `server.hub.soft_delete_retain_files` | `SCION_SEED_SERVER_HUB_SOFTDELETERETAINFILES` |

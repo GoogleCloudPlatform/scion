@@ -240,13 +240,83 @@ Users whose only email address is unverified at their provider can no longer sig
 
 ### Multi-Identity User Profiles (Experimental)
 
-When the [`hub.multi_identity`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled on the Hub (server and web layers, alpha, off by default; `deny` for test-admin identities), a single Scion user profile can link multiple Google identities:
+When the [`hub.multi_identity`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled on the Hub (server and web layers, alpha, **off by default**; classified `deny` for test-admin identities), a single Scion user profile can link multiple Google identities, choose a primary identity, and consolidate duplicate profiles. For the end-user workflow on `/profile/settings`, see [Linked Identities (Experimental)](/scion/hosted/user/multi-identity/).
 
-- **Linking identities:** Users can link additional Google accounts to their profile via an interactive browser session. Starting a link requires a fresh sign-in (step-up re-authentication within 15 minutes) and verifies the Google account through an OIDC PKCE flow.
-- **Primary identity:** One verified linked Google identity is designated as primary, and the Scion user profile uses its email address. Users can promote any other verified linked Google identity to primary from an interactive session.
-- **Unlinking and session revocation:** Users (with a fresh sign-in) and admins (with an interactive session) can unlink a non-last identity. The last remaining interactive identity cannot be unlinked (`409 cannot_unlink_last_identity`), and unlinking the current primary identity requires promoting another verified identity first or passing a replacement (`newPrimaryIdentityId`). Unlinking immediately terminates active sessions and live streams associated with that identity.
-- **`admin_emails` evaluation:** `server.hub.admin_emails` is checked against every verified linked identity on the profile. Linking or unlinking an identity atomically re-evaluates the user's admin role against the remaining verified identities.
-- **Duplicate profile merge:** Supports merging duplicate user profiles (admin-driven via `user.merge`, or self-service when enabled on the Hub).
+#### Enabling the experiment
+
+Enable `hub.multi_identity` from **Admin → Operations Settings → Experiments** or via the CLI:
+
+```bash
+scion hub experiments enable hub.multi_identity
+```
+
+While `hub.multi_identity` is off, all multi-identity API routes (`/api/v1/users/me/identities*`, `/api/v1/users/me/merge/*`, `/api/v1/admin/users/{userId}/identities*`, `/api/v1/admin/users/merge/*`, and `/api/v1/admin/users/merges`) return `404`, and all multi-identity Web UI controls are hidden.
+
+#### Core behavior
+
+- **Linking identities:** Users link additional Google accounts through an interactive browser session requiring step-up re-authentication (fresh sign-in within 15 minutes) and a Google OIDC PKCE + nonce verification flow (`email_verified: true`).
+- **Primary identity:** One verified linked Google identity is marked primary, and `users.email` stays atomically synchronized to it. Users can promote any other verified linked Google identity to primary from an interactive session.
+- **Unlinking and session revocation:** Users (with a fresh sign-in) and admins (with `user.update` and an interactive session) can unlink a non-last identity. The sole remaining interactive identity cannot be unlinked (`409 cannot_unlink_last_identity`), and unlinking the current primary requires promoting another verified identity first or supplying `newPrimaryIdentityId`. Unlinking immediately invalidates active web/CLI sessions, refresh tokens, and live streams authenticated via the unlinked identity.
+- **`admin_emails` evaluation:** `server.hub.admin_emails` is evaluated across every verified linked identity on the profile. Linking or unlinking an identity atomically re-evaluates the user's Hub admin role against the remaining verified identities.
+
+#### Controlling self-service merge (`server.auth.allow_self_service_merge`)
+
+Self-service duplicate-account merge is governed by the Layer-1, database-authoritative access setting `server.auth.allow_self_service_merge` (default `true`):
+
+- **Web UI:** Toggle **Allow self-service account merge** under **Admin → Access Settings → Sign-in** (`/admin/access-settings`). The toggle is hidden while `hub.multi_identity` is off, and the setting persists across experiment graduation.
+- **Seeding:** Seed an initial value in `settings.yaml` (`server.auth.allow_self_service_merge`) or via `SCION_SEED_SERVER_AUTH_ALLOWSELFSERVICEMERGE=false`.
+- **Live DB enforcement:** Every self-service merge endpoint (`start`, OAuth callback, `preview`, and `commit`) reads `allow_self_service_merge` live from the Hub database without caching. Turning it off immediately blocks any in-flight merge tickets and hides **Merge Another Account** on `/profile/settings`.
+- **HTTP status codes:** Self-service merge endpoints return `403 self_service_merge_disabled` when `allow_self_service_merge` is `false` while `hub.multi_identity` is on, and `404` while `hub.multi_identity` is off.
+- **Audit & authority:** Changes require the same admin authority as other Sign-in access settings, emit an audit event, and are denied to test-admin identities.
+
+#### Admin user management (`/admin/users`)
+
+When `hub.multi_identity` is enabled, **Admin → Users** (`/admin/users`) adds three admin surfaces (all mutating operations require an interactive human admin session; test-admin identities are denied):
+
+- **Linked Identities inspection & unlink (`user.update`):** Open a user's row menu and select **Linked Identities** to inspect every linked external identity (email, hosted domain, primary status, last login) and unlink non-last identities. Unlinking the user's current primary identity prompts for a replacement primary identity.
+- **Two-step duplicate-user merge (`user.merge`):** Click **Merge Users** in the toolbar (or **Merge into another user…** in a user's row menu) to open the **Merge Duplicate Users** → **Review & Commit User Merge** modal:
+  1. **Preview (`POST /api/v1/admin/users/merge/preview`):** Select the **source** user (to be merged away and tombstoned) and the **target** user (surviving profile). The preview computes affected entity counts, colliding user-scoped keys (secrets, env vars, templates, skills, harness configs) with per-key `keep_target` or `rename_source` resolution choices, single-row conflict warnings, an **admin promotion warning** whenever `admin_emails` will promote the surviving profile to Hub admin on commit, and a deterministic `previewHash`.
+  2. **Commit (`POST /api/v1/admin/users/merge/commit`):** Executes the merge inside a dual-locked transaction using `previewHash` (`409 stale_merge_preview` if either user changed since preview). Commits are blocked while the source user owns any running agents (`409 merge_blocked_running_agents` — stop them first) or when both users hold a `provider = "federation"` binding (`409 merge_federation_conflict`).
+- **Merge History tab (`user.update`):** Select the **Merge History** tab on `/admin/users` to inspect completed duplicate-user merge audit records (`admin` and `self_service` modes), including source/target snapshots and timestamps.
+
+#### Admin CLI commands
+
+Admin multi-identity commands live under `scion hub users` (human-mode only; not available in agent mode) and require `hub.multi_identity` to be enabled:
+
+```bash
+# List a user's linked identities (requires user.read)
+scion hub users identities alice@example.com
+scion hub users identities <user-id> --json
+
+# Preview a duplicate-user merge (default / --dry-run; requires user.merge + interactive session)
+scion hub users merge --source alice@gmail.com --target alice@company.com --dry-run
+
+# Commit a merge (fetches a fresh preview and prompts unless --yes is passed)
+scion hub users merge --source alice@gmail.com --target alice@company.com --commit --yes
+
+# Commit using a specific preview hash from a prior --dry-run
+scion hub users merge --source <src-id> --target <tgt-id> --commit --preview-hash <hash> --yes
+
+# Resolve colliding user-scoped keys with a default policy or per-key overrides
+scion hub users merge alice@gmail.com alice@company.com --commit \
+  --conflict-policy rename_source \
+  --conflict secrets:API_KEY=keep_target --yes
+
+# List completed merge audit records (requires user.read)
+scion hub users merges --limit 25
+scion hub users merges --cursor <cursor> --json
+```
+
+Notes on `scion hub users merge`:
+- Accepts either `--source` / `--target` flags or two positional arguments (`<source> <target>`), not both.
+- `--dry-run` and `--commit` cannot be combined.
+- `--conflict-policy` (`keep_target` or `rename_source`) cannot be combined with `--preview-hash`; omit `--preview-hash` to compute a fresh preview with the default policy, or pass repeatable `--conflict category:key=keep_target|rename_source` overrides.
+
+#### Operational notes
+
+- **Tombstones and `DowngradeFloor` (`nightly-20261226`):** Committing a merge atomically transitions the source user to `users.status = 'merged'`, rewrites its email to `merged+<id>@merged.invalid`, bumps its `session_generation`, revokes its tokens/grants, and records an immutable manifest in `user_merges`. There is no automated merge rollback in v1 (linked identities can be unlinked manually if needed). Because older Hub binaries cannot scan the `'merged'` Ent enum value, `pkg/version.DowngradeFloor` is set to `nightly-20261226` — running Hubs refuse downgrades to builds older than that floor.
+- **Domain-restricted Hubs:** Under `server.auth.authorized_domains` / `domain_restricted`, linking evaluates `authorized_domains` strictly against the **target identity's verified email** (an admin's existing profile does not grant a bypass for a non-authorized target domain). Self-service merge also refuses if the source profile holds any identity outside `authorized_domains`, whereas a Hub admin merge is permitted.
+- **Why PATs remain profile-scoped:** [User Access Tokens](/scion/hosted/user/personal-access-tokens/) (`scion_pat_*`) and MCP OAuth tokens (`scion_oat_*`) are bound to `user_id` rather than a specific linked identity. Unlinking an identity immediately terminates interactive sessions and JWTs carrying that `login_identity_id` without disrupting profile-scoped PATs. During a duplicate-user merge, all PATs, API keys, agent delegation grants, and MCP OAuth grants belonging to the **source** profile are revoked so credentials are never silently transferred across profiles.
 
 ## Domain Authorization
 
