@@ -34,6 +34,7 @@ const hostedUserGuide = {
 		{ label: 'Working with Several Hubs', slug: 'hosted/user/multiple-hubs' },
 		{ label: 'Windows', slug: 'hosted/user/windows' },
 		{ label: 'User Access Tokens', slug: 'hosted/user/personal-access-tokens' },
+		{ label: 'Linked Identities (Experimental)', slug: 'hosted/user/multi-identity' },
 		{ label: 'Test Identities on Another Test Hub', slug: 'hosted/user/test-identity-target-hubs' },
 		{ label: 'CLI from a Coding Agent', slug: 'hosted/user/coding-agent-cli' },
 		{ label: 'Receiving Replies (Third-Party Agents)', slug: 'hosted/user/receiving-replies' },
