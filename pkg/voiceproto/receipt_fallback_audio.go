@@ -29,7 +29,7 @@ const DeniedReceiptFallbackSpokenText = "I didn't send that."
 
 // AmbiguousReceiptFallbackSpokenText is the exact phrase spoken and captioned
 // when an ambiguous receipt's non-canonical provider speech is suppressed.
-const AmbiguousReceiptFallbackSpokenText = "Which agent did you mean?"
+const AmbiguousReceiptFallbackSpokenText = "Which agent or project did you mean?"
 
 // UnknownReceiptFallbackSpokenText is the exact phrase spoken and captioned
 // when an unknown receipt's non-canonical provider speech is suppressed.
@@ -48,7 +48,7 @@ var receiptFallbackPCM []byte
 //go:embed assets/i_didnt_send_that_24k.pcm
 var deniedReceiptFallbackPCM []byte
 
-//go:embed assets/which_agent_did_you_mean_24k.pcm
+//go:embed assets/which_agent_or_project_did_you_mean_24k.pcm
 var ambiguousReceiptFallbackPCM []byte
 
 //go:embed assets/delivery_status_is_unconfirmed_24k.pcm

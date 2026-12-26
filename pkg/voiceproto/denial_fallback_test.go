@@ -25,6 +25,7 @@ func TestNonAcceptedReceiptFallback_SuppressedPlaysDistinctCanonicalLines(t *tes
 	cases := []struct {
 		name         string
 		outcome      ToolOutcome
+		candidates   []RecipientCandidate
 		reason       InvariantReason
 		wantCaption  string
 		wantKind     PlaybackKind
@@ -39,10 +40,26 @@ func TestNonAcceptedReceiptFallback_SuppressedPlaysDistinctCanonicalLines(t *tes
 			wantDispatch: TurnDispatchDenied,
 		},
 		{
-			name:         "ambiguous",
-			outcome:      ToolOutcomeAmbiguous,
+			name:    "ambiguous",
+			outcome: ToolOutcomeAmbiguous,
+			candidates: []RecipientCandidate{
+				{AgentID: "build-red", Project: "red"},
+				{AgentID: "build-blue", Project: "blue"},
+			},
 			reason:       InvariantReasonAmbiguousNonCanonical,
-			wantCaption:  "Which agent did you mean?",
+			wantCaption:  "Which agent or project did you mean?",
+			wantKind:     PlaybackKindClarification,
+			wantDispatch: TurnDispatchClarify,
+		},
+		{
+			name:    "ambiguous_same_name_different_projects",
+			outcome: ToolOutcomeAmbiguous,
+			candidates: []RecipientCandidate{
+				{AgentID: "reporter", DisplayName: "Reporter", Project: "alpha"},
+				{AgentID: "reporter", DisplayName: "Reporter", Project: "beta"},
+			},
+			reason:       InvariantReasonAmbiguousNonCanonical,
+			wantCaption:  "Which agent or project did you mean?",
 			wantKind:     PlaybackKindClarification,
 			wantDispatch: TurnDispatchClarify,
 		},
@@ -72,15 +89,13 @@ func TestNonAcceptedReceiptFallback_SuppressedPlaysDistinctCanonicalLines(t *tes
 			invErr := &ReceiptInvariantError{Reason: tc.reason}
 			h := newReceiptFallbackHarness(t, tc.outcome, spokenOK, invErr)
 			if tc.outcome == ToolOutcomeAmbiguous {
+				cands := tc.candidates
 				h.disp.dispatchFn = func(_ context.Context, req DispatchRequest) (DispatchReceipt, error) {
 					return DispatchReceipt{
-						RequestID: req.RequestID,
-						Outcome:   ToolOutcomeAmbiguous,
-						Reason:    "multiple matches",
-						Candidates: []RecipientCandidate{
-							{AgentID: "build-red", Project: "red"},
-							{AgentID: "build-blue", Project: "blue"},
-						},
+						RequestID:  req.RequestID,
+						Outcome:    ToolOutcomeAmbiguous,
+						Reason:     "multiple matches",
+						Candidates: cands,
 					}, nil
 				}
 			}

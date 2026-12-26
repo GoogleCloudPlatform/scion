@@ -2174,6 +2174,17 @@ func TestLoopback_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T)
 			wantKind:    voiceproto.PlaybackKindClarification,
 		},
 		{
+			name:   "ambiguous_same_name_different_projects",
+			target: "Reporter",
+			directory: []voiceproto.DirectoryAgent{
+				{AgentID: "reporter", Project: "alpha", DisplayName: "Reporter", Role: "reporter", Allowed: true},
+				{AgentID: "reporter", Project: "beta", DisplayName: "Reporter", Role: "reporter", Allowed: true},
+			},
+			wantReason:  voiceproto.InvariantReasonAmbiguousNonCanonical,
+			wantCaption: voiceproto.AmbiguousReceiptFallbackSpokenText,
+			wantKind:    voiceproto.PlaybackKindClarification,
+		},
+		{
 			name:    "unknown",
 			target:  "build-red",
 			project: "red",
@@ -2187,8 +2198,8 @@ func TestLoopback_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T)
 		},
 	}
 
-	seenCaptions := map[string]bool{}
-	seenFirstFrames := map[string]bool{}
+	seenCaptions := map[string]string{}
+	seenFirstFrames := map[string]string{}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2292,14 +2303,23 @@ func TestLoopback_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T)
 			if len(diagEvents) == 0 {
 				t.Fatal("expected turn_diag events")
 			}
-			if seenCaptions[caption.Text] {
-				t.Fatalf("duplicate fallback caption %q across outcomes", caption.Text)
+			if tc.name == "denied" || tc.name == "ambiguous" || tc.name == "unknown" {
+				seenCaptions[tc.name] = caption.Text
+				seenFirstFrames[tc.name] = string(frames[0].Payload)
 			}
-			seenCaptions[caption.Text] = true
-			if seenFirstFrames[string(frames[0].Payload)] {
-				t.Fatalf("duplicate fallback audio across outcomes")
-			}
-			seenFirstFrames[string(frames[0].Payload)] = true
 		})
+	}
+
+	keys := []string{"denied", "ambiguous", "unknown"}
+	for i := 0; i < len(keys); i++ {
+		for j := i + 1; j < len(keys); j++ {
+			a, b := keys[i], keys[j]
+			if seenCaptions[a] == seenCaptions[b] {
+				t.Fatalf("duplicate fallback caption %q across outcomes %s and %s", seenCaptions[a], a, b)
+			}
+			if seenFirstFrames[a] == seenFirstFrames[b] {
+				t.Fatalf("duplicate fallback audio across outcomes %s and %s", a, b)
+			}
+		}
 	}
 }

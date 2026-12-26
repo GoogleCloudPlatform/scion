@@ -9,10 +9,10 @@ suppressed.
 (48,820 bytes), speaking "I didn't send that.". Used as the Hub-local spoken
 fallback when a denied receipt's non-canonical provider speech is suppressed.
 
-`which_agent_did_you_mean_24k.pcm` — raw mono PCM16 little-endian, 24 kHz,
-~1.43 s (68,612 bytes), speaking "Which agent did you mean?". Used as the
-Hub-local spoken fallback when an ambiguous receipt's non-canonical provider
-speech is suppressed.
+`which_agent_or_project_did_you_mean_24k.pcm` — raw mono PCM16 little-endian,
+24 kHz, ~2.20 s (105,638 bytes), speaking "Which agent or project did you mean?".
+Used as the Hub-local spoken fallback when an ambiguous receipt's non-canonical
+provider speech is suppressed.
 
 `delivery_status_is_unconfirmed_24k.pcm` — raw mono PCM16 little-endian, 24 kHz,
 ~2.02 s (97,138 bytes), speaking "Delivery status is unconfirmed.". Used as the
@@ -32,9 +32,9 @@ loudness-normalized (use `textfile=` when the text contains an apostrophe):
       -af "silenceremove=start_periods=1:start_threshold=-50dB,areverse,silenceremove=start_periods=1:start_threshold=-50dB,areverse,loudnorm=I=-20:TP=-2" \
       -ar 24000 -ac 1 -f s16le i_didnt_send_that_24k.pcm
 
-    ffmpeg -f lavfi -i "flite=text='Which agent did you mean?':voice=slt" \
+    ffmpeg -f lavfi -i "flite=text='Which agent or project did you mean?':voice=slt" \
       -af "silenceremove=start_periods=1:start_threshold=-50dB,areverse,silenceremove=start_periods=1:start_threshold=-50dB,areverse,loudnorm=I=-20:TP=-2" \
-      -ar 24000 -ac 1 -f s16le which_agent_did_you_mean_24k.pcm
+      -ar 24000 -ac 1 -f s16le which_agent_or_project_did_you_mean_24k.pcm
 
     ffmpeg -f lavfi -i "flite=text='Delivery status is unconfirmed.':voice=slt" \
       -af "silenceremove=start_periods=1:start_threshold=-50dB,areverse,silenceremove=start_periods=1:start_threshold=-50dB,areverse,loudnorm=I=-20:TP=-2" \
