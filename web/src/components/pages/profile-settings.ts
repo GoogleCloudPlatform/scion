@@ -865,6 +865,11 @@ export class ScionPageProfileSettings extends LitElement {
         revert(await extractApiError(res, 'Failed to update presence visibility'));
         return;
       }
+      window.dispatchEvent(
+        new CustomEvent('scion:presence-visibility-changed', {
+          detail: { visibility: nextVal },
+        })
+      );
     } catch {
       revert('Failed to update presence visibility');
     } finally {

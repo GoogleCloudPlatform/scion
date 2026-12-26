@@ -30,6 +30,43 @@ import { browserPath, loadPage } from '../client/navigation.js';
  */
 export const ACCOUNT_TEARDOWN_EVENT = 'scion:account-teardown';
 
+/** Header sent on POST /auth/logout to clear this browser's presence lease. */
+export const PRESENCE_CLIENT_HEADER = 'X-Scion-Presence-Client';
+
+const PRESENCE_CLIENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const BROWSER_ID_KEY = 'scion:sse:browser-id';
+const TAB_ID_KEY = 'scion:sse:tab-id';
+
+let activePresenceClientId: string | null = null;
+
+/** Registers the active presence clientId (cleared on controller stop/teardown). */
+export function setActivePresenceClientId(clientId: string | null): void {
+  activePresenceClientId = clientId && PRESENCE_CLIENT_ID_RE.test(clientId) ? clientId : null;
+}
+
+function readStoredPresenceClientId(): string | null {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      if (typeof localStorage !== 'undefined') {
+        const stored = localStorage.getItem(BROWSER_ID_KEY);
+        if (stored && PRESENCE_CLIENT_ID_RE.test(stored)) return stored;
+      }
+      return null;
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      const stored = sessionStorage.getItem(TAB_ID_KEY);
+      if (stored && PRESENCE_CLIENT_ID_RE.test(stored)) return stored;
+    }
+  } catch {
+    // Storage may be unavailable in private/sandboxed contexts.
+  }
+  return null;
+}
+
+function resolvePresenceClientId(): string | null {
+  return activePresenceClientId ?? readStoredPresenceClientId();
+}
+
 export interface AccountTeardownDetail {
   /** Reason the teardown was triggered. */
   readonly reason: 'logout' | 'auth-expired';
@@ -44,14 +81,20 @@ export interface AccountTeardownDetail {
  * while the document is still alive.
  */
 export function performLogout(): void {
+  // Capture before dispatchTeardown('logout') clears the active controller's clientId.
+  const presenceClientId = resolvePresenceClientId();
   dispatchTeardown('logout');
+  const init: RequestInit = {
+    method: 'POST',
+    credentials: 'include',
+  };
+  if (presenceClientId) {
+    init.headers = { [PRESENCE_CLIENT_HEADER]: presenceClientId };
+  }
   // Direct: client/api.ts imports this module for dispatchTeardown, so
   // using apiFetch here would make an import cycle.
   // eslint-disable-next-line no-restricted-globals -- client/api.ts imports this module (import cycle)
-  fetch(browserPath('/auth/logout'), {
-    method: 'POST',
-    credentials: 'include',
-  })
+  fetch(browserPath('/auth/logout'), init)
     .then(() => {
       loadPage('/auth/login');
     })

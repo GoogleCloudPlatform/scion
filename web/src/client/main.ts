@@ -24,7 +24,7 @@ import themeCSS from '../styles/theme.css?inline';
 import '@shoelace-style/shoelace/dist/themes/light.css';
 import '@shoelace-style/shoelace/dist/themes/dark.css';
 
-import type { AuthMeResponse, PageData, User } from '../shared/types.js';
+import type { AuthMeResponse, PageData, PresenceVisibility, User } from '../shared/types.js';
 import { stateManager } from './state.js';
 import { getAppName, setDocumentTitle } from './page-title.js';
 import { applyBranding, BRANDING_STYLE_ID } from './branding.js';
@@ -55,6 +55,7 @@ import {
   MCP_CLIENT_AUTH_FLAG,
   isFeatureEnabled,
   mcpOAuthEnabled,
+  userPresenceEnabled,
   voiceModeEnabled,
 } from '../utils/feature-flags.js';
 import { teardownVoiceControllerIfLoaded } from './voice-controller-loader.js';
@@ -202,6 +203,10 @@ let terminalPersistence: TerminalWorkspacePersistence | null = null;
 let terminalModule: TerminalWorkspaceModule | null = null;
 /** Set after account teardown to prevent stale callbacks from recreating sessions. */
 let accountTornDown = false;
+/** Sync teardown hook registered once the lazy PresenceController chunk loads. */
+let teardownPresence: ((reason: 'account_teardown' | 'unload') => void) | null = null;
+/** Presence visibility hydrated by the live /auth/me preference refresh. */
+let initialPresenceVisibility: PresenceVisibility | undefined;
 let routeOutlet: HTMLElement | null = null;
 const terminalNavigations = new Map<string, number>();
 /** The agent in the most recent /terminals/<agentId> route, for a move to this window. */
@@ -487,6 +492,7 @@ async function loadPreferredTimeZone(): Promise<void> {
     setPreferredTimeZone(data.preferences?.timezone);
     setPreselectRecommendedChoices(data.preferences?.preselectRecommendedChoices);
     hydrateVoicePreferences(data.preferences);
+    initialPresenceVisibility = data.preferences?.presence?.visibility;
   } catch {
     // Non-critical — the effective zone falls back to the browser zone.
   }
@@ -1226,6 +1232,25 @@ async function init(): Promise<void> {
   await Promise.all([featureFlagsReady, onboardingChecked, tzReady]);
   ensureRoots();
 
+  // Lazily load app-wide coarse presence tracking after currentUser and
+  // featureFlagsReady settle so assets/main.js stays within bundle budget.
+  if (currentUser?.id && !accountTornDown && userPresenceEnabled()) {
+    const presenceAccountId = currentUser.id;
+    const visibility = currentUser.preferences?.presence?.visibility ?? initialPresenceVisibility;
+    void import('./presence-controller.js')
+      .then(({ startPresenceController, teardownPresenceController }) => {
+        if (accountTornDown || currentUser?.id !== presenceAccountId) return;
+        teardownPresence = teardownPresenceController;
+        startPresenceController({
+          accountId: presenceAccountId,
+          initialVisibility: visibility,
+        });
+      })
+      .catch((err) => {
+        console.warn('[Scion] Failed to load presence controller:', err);
+      });
+  }
+
   // The unread conversation count (the header's chat badge and the tab-title
   // badge) is unread state, not notification state: it runs for every
   // signed-in user regardless of the push preference, and on every page.
@@ -1272,6 +1297,8 @@ async function init(): Promise<void> {
 
     clearTerminalLoading();
     teardownVoiceControllerIfLoaded('account_teardown');
+    teardownPresence?.('account_teardown');
+    teardownPresence = null;
     if (accountTornDown) return;
     accountTornDown = true;
     try {
