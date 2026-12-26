@@ -166,6 +166,7 @@ export class ScionAdminUserIdentitiesDialog extends LitElement {
       const res = await apiFetch(`/api/v1/admin/users/${encodeURIComponent(userId)}/identities`);
       if (!res.ok) {
         const parsed = await parseMultiIdentityApiError(res, 'Failed to load linked identities');
+        if (this.user?.id !== userId) return;
         this._error = parsed.message;
         return;
       }
@@ -253,6 +254,10 @@ export class ScionAdminUserIdentitiesDialog extends LitElement {
         data-testid="admin-user-identities-dialog"
         @sl-request-close=${(e: Event): void => {
           if (e.target !== e.currentTarget) return;
+          if (this._unlinkSubmitting) {
+            e.preventDefault();
+            return;
+          }
           this._emitClose();
         }}
       >

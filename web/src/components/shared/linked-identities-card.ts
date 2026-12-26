@@ -619,6 +619,7 @@ export class ScionLinkedIdentitiesCard extends LitElement {
       });
       if (!res.ok) {
         const parsed = await parseMultiIdentityApiError(res, 'Failed to load merge preview');
+        if (this._mergeTicketId !== ticketId) return;
         if (parsed.code === 'self_service_merge_disabled') {
           this._allowSelfServiceMerge = false;
         }
@@ -626,6 +627,7 @@ export class ScionLinkedIdentitiesCard extends LitElement {
         return;
       }
       const preview = (await res.json()) as MergePreviewResponse;
+      if (this._mergeTicketId !== ticketId) return;
       this._mergePreview = preview;
       const defaults: Record<string, string> = {};
       for (const c of preview.keyConflicts ?? []) {
@@ -634,9 +636,12 @@ export class ScionLinkedIdentitiesCard extends LitElement {
       }
       this._mergeResolutions = defaults;
     } catch {
+      if (this._mergeTicketId !== ticketId) return;
       this._mergePreviewError = 'Failed to load merge preview';
     } finally {
-      this._mergePreviewLoading = false;
+      if (this._mergeTicketId === ticketId) {
+        this._mergePreviewLoading = false;
+      }
     }
   }
 
@@ -790,6 +795,10 @@ export class ScionLinkedIdentitiesCard extends LitElement {
         data-testid="unlink-identity-dialog"
         @sl-request-close=${(e: Event): void => {
           if (e.target !== e.currentTarget) return;
+          if (this._unlinkSubmitting) {
+            e.preventDefault();
+            return;
+          }
           this._closeUnlinkDialog();
         }}
       >
@@ -863,6 +872,10 @@ export class ScionLinkedIdentitiesCard extends LitElement {
         data-testid="self-service-merge-dialog"
         @sl-request-close=${(e: Event): void => {
           if (e.target !== e.currentTarget) return;
+          if (this._mergeCommitting) {
+            e.preventDefault();
+            return;
+          }
           this._closeMergeDialog();
         }}
       >

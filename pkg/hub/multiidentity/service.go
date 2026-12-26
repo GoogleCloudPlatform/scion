@@ -176,6 +176,9 @@ func (s *Service) HandleListMyIdentities(w http.ResponseWriter, r *http.Request)
 	}
 	allowSelfServiceMerge, allowErr := s.deps.AllowSelfServiceMerge(r.Context())
 	if allowErr != nil {
+		if log := s.deps.Logger(); log != nil {
+			log.ErrorContext(r.Context(), "failed to read allow_self_service_merge setting; failing closed", "error", allowErr)
+		}
 		// Fail closed to false so the UI hides self-service merge on read errors.
 		allowSelfServiceMerge = false
 	}

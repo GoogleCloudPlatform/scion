@@ -217,6 +217,11 @@ export class ScionAdminUserMergeDialog extends LitElement {
       return;
     }
 
+    const sourceId = this._sourceUserId;
+    const targetId = this._targetUserId;
+    const isCurrent = (): boolean =>
+      this.open && this._sourceUserId === sourceId && this._targetUserId === targetId;
+
     this._previewLoading = true;
     this._previewError = null;
     this._commitError = null;
@@ -226,16 +231,18 @@ export class ScionAdminUserMergeDialog extends LitElement {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          sourceUserId: this._sourceUserId,
-          targetUserId: this._targetUserId,
+          sourceUserId: sourceId,
+          targetUserId: targetId,
         }),
       });
       if (!res.ok) {
         const parsed = await parseMultiIdentityApiError(res, 'Failed to generate merge preview');
+        if (!isCurrent()) return;
         this._previewError = parsed.message;
         return;
       }
       const preview = (await res.json()) as MergePreviewResponse;
+      if (!isCurrent()) return;
       this._preview = preview;
       const defaults: Record<string, string> = {};
       for (const c of preview.keyConflicts ?? []) {
@@ -245,9 +252,12 @@ export class ScionAdminUserMergeDialog extends LitElement {
       this._conflictResolutions = defaults;
       this._step = 'preview';
     } catch {
+      if (!isCurrent()) return;
       this._previewError = 'Failed to generate merge preview';
     } finally {
-      this._previewLoading = false;
+      if (isCurrent()) {
+        this._previewLoading = false;
+      }
     }
   }
 
@@ -489,6 +499,10 @@ export class ScionAdminUserMergeDialog extends LitElement {
         data-testid="admin-user-merge-dialog"
         @sl-request-close=${(e: Event): void => {
           if (e.target !== e.currentTarget) return;
+          if (this._previewLoading || this._committing) {
+            e.preventDefault();
+            return;
+          }
           this._emitClose();
         }}
       >
