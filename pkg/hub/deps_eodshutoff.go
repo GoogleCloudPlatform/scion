@@ -234,12 +234,12 @@ func (d eodShutoffDeps) StopAgent(ctx context.Context, agent *store.Agent) (eods
 	}
 	agent = fresh
 
-	preActionPhase, preActionSuspendReason := agent.Phase, agent.SuspendReason
+	preActionPhase, preActionSuspendReason, preActionActivity := agent.Phase, agent.SuspendReason, agent.Activity
 	stopRunID := agent.RunID
 	needsDispatch := agent.Phase == string(state.PhaseRunning) || agent.IdleSuspendClaimActive
 
 	if isManagedAgentRuntime(agent.Runtime) {
-		return d.stopManagedAgent(ctx, agent, stopRunID, preActionPhase, preActionSuspendReason, needsDispatch)
+		return d.stopManagedAgent(ctx, agent, stopRunID, preActionPhase, preActionSuspendReason, preActionActivity, needsDispatch)
 	}
 
 	if _, err := d.s.pinnedPlacementBroker(ctx, agent); err != nil {
@@ -286,7 +286,7 @@ func (d eodShutoffDeps) StopAgent(ctx context.Context, agent *store.Agent) (eods
 			if agent.RuntimeBrokerID != "" {
 				defer d.s.releaseSupersededClaim(writeCtx, agent.ID, supersedes, intentAt)
 			}
-			return d.finishStoppedStatus(writeCtx, agent, stopRunID, preActionPhase, preActionSuspendReason)
+			return d.finishStoppedStatus(writeCtx, agent, stopRunID, preActionPhase, preActionSuspendReason, preActionActivity)
 		}
 		return eodshutoff.StopOutcomeStopRecorded, nil
 	}
@@ -324,13 +324,13 @@ func (d eodShutoffDeps) StopAgent(ctx context.Context, agent *store.Agent) (eods
 	if agent.RuntimeBrokerID != "" {
 		defer d.s.releaseSupersededClaim(writeCtx, agent.ID, supersedes, intentAt)
 	}
-	return d.finishStoppedStatus(writeCtx, agent, stopRunID, preActionPhase, preActionSuspendReason)
+	return d.finishStoppedStatus(writeCtx, agent, stopRunID, preActionPhase, preActionSuspendReason, preActionActivity)
 }
 
 func (d eodShutoffDeps) stopManagedAgent(
 	ctx context.Context,
 	agent *store.Agent,
-	stopRunID, preActionPhase, preActionSuspendReason string,
+	stopRunID, preActionPhase, preActionSuspendReason, preActionActivity string,
 	needsDispatch bool,
 ) (eodshutoff.StopOutcome, error) {
 	if out, serr, ok := d.preMutationShutdown(ctx, nil); ok {
@@ -348,7 +348,7 @@ func (d eodShutoffDeps) stopManagedAgent(
 		if agent.Phase == string(state.PhaseSuspended) && state.SuspendReason(agent.SuspendReason).AutoWakes() {
 			writeCtx, cancelWrite := detachedContext(ctx, syncDispatchWriteSlack)
 			defer cancelWrite()
-			return d.finishStoppedStatus(writeCtx, agent, stopRunID, preActionPhase, preActionSuspendReason)
+			return d.finishStoppedStatus(writeCtx, agent, stopRunID, preActionPhase, preActionSuspendReason, preActionActivity)
 		}
 		return eodshutoff.StopOutcomeStopRecorded, nil
 	}
@@ -360,13 +360,13 @@ func (d eodShutoffDeps) stopManagedAgent(
 
 	writeCtx, cancelWrite := detachedContext(ctx, syncDispatchWriteSlack)
 	defer cancelWrite()
-	return d.finishStoppedStatus(writeCtx, agent, stopRunID, preActionPhase, preActionSuspendReason)
+	return d.finishStoppedStatus(writeCtx, agent, stopRunID, preActionPhase, preActionSuspendReason, preActionActivity)
 }
 
 func (d eodShutoffDeps) finishStoppedStatus(
 	writeCtx context.Context,
 	agent *store.Agent,
-	stopRunID, preActionPhase, preActionSuspendReason string,
+	stopRunID, preActionPhase, preActionSuspendReason, preActionActivity string,
 ) (eodshutoff.StopOutcome, error) {
 	zero := 0
 	statusUpdate := store.AgentStatusUpdate{
@@ -396,7 +396,7 @@ func (d eodShutoffDeps) finishStoppedStatus(
 		if isRealThirdPartyLifecycleTransition(preActionPhase, preActionSuspendReason, api.AgentActionStop) {
 			d.s.notifyThirdPartyLifecycleAction(writeCtx, agent, api.AgentActionStop, eodShutoffStopReason)
 		}
-		d.s.events.PublishAgentStatus(writeCtx, agent)
+		d.s.events.PublishAgentStatus(withPriorAgentActivity(writeCtx, preActionActivity), agent)
 	}
 	return eodshutoff.StopOutcomeStopped, nil
 }
