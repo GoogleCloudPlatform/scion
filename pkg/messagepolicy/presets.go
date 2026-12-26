@@ -186,10 +186,10 @@ var builtinPresets = []Preset{
 					Expr:    "!message.has_choices",
 				},
 				{
-					ID:      "asks_choice",
-					Role:    StepRoleJudgment,
-					Dialect: StepDialectSystemOne,
-					SystemOne: json.RawMessage(`{"spec":{"version":1,"questions":[{"id":"asks_choice","type":"binary","criteria":{"true":"The message presents two or more distinct, named or numbered alternatives and asks the reader to choose one, approve one, or say which they prefer.","false":"The message is a status report, a statement, a single yes/no confirmation without alternatives, an open-ended question with no listed options, a rhetorical or already-answered question, or it only describes options that the sender has already decided between."},"instructions":"Is the sender asking the reader to pick between two or more specific, enumerated options (a multiple-choice decision such as 'A or B?', 'option 1/2/3', 'should I do X or Y?') and wait for their answer?"}]},"inputs":["message.body"]}`),
+					ID:          "asks_choice",
+					Role:        StepRoleJudgment,
+					Dialect:     StepDialectSystemOne,
+					SystemOne:   json.RawMessage(`{"spec":{"version":1,"questions":[{"id":"asks_choice","type":"binary","criteria":{"true":"The message presents two or more distinct, named or numbered alternatives and asks the reader to choose one, approve one, or say which they prefer.","false":"The message is a status report, a statement, a single yes/no confirmation without alternatives, an open-ended question with no listed options, a rhetorical or already-answered question, or it only describes options that the sender has already decided between."},"instructions":"Is the sender asking the reader to pick between two or more specific, enumerated options (a multiple-choice decision such as 'A or B?', 'option 1/2/3', 'should I do X or Y?') and wait for their answer?"}]},"inputs":["message.body"]}`),
 					Reason:      "This message asks the reader to choose between options but was sent as plain text.",
 					Remediation: "Resend it as a decisions card: put the options in a decisions JSON file and use scion message --decisions-file (see the scion-messaging skill, references/decisions.md). Keep any context in the message body.",
 					VerdictMapping: &VerdictMappingInput{
