@@ -453,7 +453,7 @@ func (s *Server) handleAgentCloudLogsStream(w http.ResponseWriter, r *http.Reque
 			}
 		case <-recheck:
 			if !s.streamTokenStillAuthorized(ctx, agentResource(agent), recheckAction, recheckPermission) {
-				endStreamForCredential(ctx, w, flusher)
+				endLogStreamForCredential(ctx, w, flusher, rc)
 				return
 			}
 		case <-timeout.C:
@@ -479,6 +479,15 @@ func startLogStream(w http.ResponseWriter, flusher http.Flusher) *http.ResponseC
 	w.Header().Set("X-Accel-Buffering", "no")
 	flusher.Flush()
 	return rc
+}
+
+// endLogStreamForCredential is endStreamForCredential with the write bounded
+// by writeSSEFrame: startLogStream has cleared the server's WriteTimeout.
+func endLogStreamForCredential(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, rc *http.ResponseController) {
+	if ctx.Err() != nil {
+		return
+	}
+	_, _ = writeSSEFrame(w, flusher, rc, streamCredentialEndedEvent)
 }
 
 // handleAgentMessageLogs handles GET /api/v1/agents/{id}/message-logs
@@ -687,7 +696,7 @@ func (s *Server) handleAgentMessageLogsStream(w http.ResponseWriter, r *http.Req
 			}
 		case <-recheck:
 			if !s.streamTokenStillAuthorized(ctx, res, recheckAction, recheckPermission) {
-				endStreamForCredential(ctx, w, flusher)
+				endLogStreamForCredential(ctx, w, flusher, rc)
 				return
 			}
 		case <-timeout.C:
@@ -881,7 +890,7 @@ func (s *Server) handleProjectMessageLogsStream(w http.ResponseWriter, r *http.R
 			}
 		case <-recheck:
 			if !s.streamTokenStillAuthorized(ctx, projectResource(project), ActionRead, "project.read") {
-				endStreamForCredential(ctx, w, flusher)
+				endLogStreamForCredential(ctx, w, flusher, rc)
 				return
 			}
 		case <-timeout.C:

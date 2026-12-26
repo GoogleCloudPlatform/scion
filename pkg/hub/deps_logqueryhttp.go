@@ -20,6 +20,7 @@ package hub
 import (
 	"context"
 	"log/slog"
+	"net/url"
 	"slices"
 	"time"
 
@@ -57,6 +58,10 @@ func newLogQueryAdapter(cfg logqueryhttp.Config) logQuerier {
 	}
 	slog.Info("Log query adapter configured; it is used while the experiment is on",
 		"url", client.URL(), "experiment", experiments.LogQueryHTTP)
+	if u, err := url.Parse(client.URL()); err == nil && u.Scheme == "http" && !IsLoopbackHost(u.Hostname()) {
+		slog.Warn("The log query adapter URL uses http, so the token and the logs are sent unencrypted; use https unless the network is trusted",
+			"url", client.URL())
+	}
 	return &httpLogQuerier{client: client}
 }
 
@@ -152,10 +157,13 @@ func logQueryFilter(opts LogQueryOptions) (logqueryhttp.Filter, error) {
 	}, nil
 }
 
+// timeOrNil returns t in UTC, as BuildLogFilter sends it, or nil when it is
+// zero.
 func timeOrNil(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
 	}
+	t = t.UTC()
 	return &t
 }
 

@@ -17,9 +17,11 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -115,6 +117,89 @@ func TestLogQueryAdapter_GatedByExperiment(t *testing.T) {
 	n := len(bodies)
 	if w := get(agentPath + "/cloud-logs?severity=ERROR"); w.Code != http.StatusInternalServerError || len(bodies) != n {
 		t.Errorf("unsupported filter = %d with %d new queries, want 500 and none", w.Code, len(bodies)-n)
+	}
+}
+
+// TestLogQueryAdapter_StreamsAndMessages covers the adapter's remaining
+// paths: the tail through the SSE handlers, the message logs, and the
+// project's cloudLogging flag.
+func TestLogQueryAdapter_StreamsAndMessages(t *testing.T) {
+	srv, s := testServer(t)
+	agent := createTestAgent(t, s)
+	labels := map[string]string{"agent_id": agent.ID, "project_id": agent.ProjectID, "recipient_id": agent.ID, "hub": srv.config.HubName}
+
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == logqueryhttp.PathCapabilities {
+			_ = json.NewEncoder(w).Encode(logqueryhttp.Capabilities{
+				Version:  logqueryhttp.Version,
+				Filters:  []string{"log", "agentId", "projectId", "participantId", "hub"},
+				Features: []string{logqueryhttp.FeatureTail},
+			})
+			return
+		}
+		var f logqueryhttp.Filter
+		_ = json.NewDecoder(r.Body).Decode(&f)
+		logName := f.Log
+		if logName == "" {
+			logName = "scion-agents"
+		}
+		entries := []logqueryhttp.Entry{
+			{InsertID: "theirs", Message: "theirs", LogName: logName, Labels: map[string]string{"agent_id": "someone-else"}},
+			{InsertID: "mine", Message: "mine", LogName: logName, Labels: labels},
+		}
+		if r.URL.Path == logqueryhttp.PathQuery {
+			_ = json.NewEncoder(w).Encode(logqueryhttp.QueryResponse{Entries: entries})
+			return
+		}
+		for _, e := range entries {
+			_ = json.NewEncoder(w).Encode(logqueryhttp.TailLine{Entry: &e})
+		}
+	}))
+	defer stub.Close()
+	srv.logQueryAdapter = newLogQueryAdapter(logqueryhttp.Config{URL: stub.URL, Token: "t"})
+	setExperimentOverrides(t, srv, map[string]bool{experiments.LogQueryHTTP: true})
+
+	agentPath := "/api/v1/agents/" + agent.ID
+	for path, want := range map[string]string{
+		agentPath + "/cloud-logs/stream":        "event: log\n",
+		agentPath + "/message-logs/stream":      "event: log\n",
+		agentPath + "/message-logs":             `"insertId":"mine"`,
+		"/api/v1/projects/" + agent.ProjectID:   `"cloudLogging":true`,
+		"/api/v1/admin/diagnostics/logs/stream": `"insertId":"mine"`,
+	} {
+		t.Run(path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, req)
+			body := w.Body.String()
+			if w.Code != http.StatusOK || !strings.Contains(body, want) {
+				t.Errorf("response = %d %s, want %s", w.Code, body, want)
+			}
+			if strings.HasPrefix(path, agentPath) && strings.Contains(body, "theirs") {
+				t.Errorf("response has another agent's entry: %s", body)
+			}
+		})
+	}
+}
+
+// TestNewLogQueryAdapter_CleartextWarning checks which URLs log the warning
+// about an unencrypted token.
+func TestNewLogQueryAdapter_CleartextWarning(t *testing.T) {
+	saved := slog.Default()
+	defer slog.SetDefault(saved)
+	for url, want := range map[string]bool{
+		"http://adapter:8080": true, "https://adapter": false,
+		"http://localhost:8080": false, "http://127.0.0.1:8080": false, "http://[::1]:8080": false,
+	} {
+		var buf bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		if newLogQueryAdapter(logqueryhttp.Config{URL: url, Token: "t"}) == nil {
+			t.Fatalf("%s: no adapter built", url)
+		}
+		if got := strings.Contains(buf.String(), "unencrypted"); got != want {
+			t.Errorf("%s: warned = %v, want %v", url, got, want)
+		}
 	}
 }
 

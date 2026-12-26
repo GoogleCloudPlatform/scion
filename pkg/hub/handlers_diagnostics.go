@@ -198,12 +198,7 @@ func (s *Server) handleDiagnosticsLogsStream(w http.ResponseWriter, r *http.Requ
 			}
 		case <-recheck.C:
 			if !s.streamCredentialStillAuthorized(ctx, Resource{Type: "hub", ID: "hub"}, ActionRead, "hub.diagnostics.read") {
-				// A re-check on a cancelled request can fail; end without the event.
-				if ctx.Err() != nil {
-					return
-				}
-				_, _ = fmt.Fprint(w, streamCredentialEndedEvent)
-				flusher.Flush()
+				endLogStreamForCredential(ctx, w, flusher, rc)
 				return
 			}
 		case <-timeout.C:
