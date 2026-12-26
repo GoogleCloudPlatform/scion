@@ -1115,18 +1115,37 @@ func containsAnyCue(lower string, cues []string) bool {
 }
 
 // reTailReversalCue detects decisive corrections, cancellations, postponements,
-// stand-downs, or overrides in the omitted tail or straddling the truncation
-// boundary of a truncated (> DefaultMaxReplyBodyRunes) reply.
+// deferrals, stand-downs, privacy/policy restrictions, or overrides in the
+// omitted tail or straddling the truncation boundary of a truncated reply.
 var reTailReversalCue = regexp.MustCompile(
-	`(?i)\b(?:actually|cancel(?:led|ed|ing|s)?|ignore|disregard|scratch\s+that|never\s*mind|postpon(?:e|ed|ing|s)|abort(?:ed|ing|s)?|override|overridden|revers(?:e|ed|ing)|revok(?:e|ed|ing)|hold\s+off|stand\s+down|final\s+(?:decision|update)|release\s+is\s+off|is\s+off|no[\s-]?go|pulled|blocked|halt(?:ed|ing)?|instead|correction|changed\s+(?:my|our|the)\s+mind|do\s+not|don't|dont)\b`,
+	`(?i)\b(?:actually|cancel(?:led|ed|ing|s)?|ignore|disregard|scratch\s+that|never\s*mind|postpon(?:e|ed|ing|s)|defer(?:red|ring|s)?|abort(?:ed|ing|s)?|override|overridden|revers(?:e|ed|ing)|revok(?:e|ed|ing)|hold\s+off|stand\s+down|final\s+(?:decision|update)|update:|release\s+is\s+off|is\s+off|no[\s-]?go|pulled|blocked|halt(?:ed|ing)?|instead|correction|changed\s+(?:my|our|the)\s+mind|must\s+(?:remain|not)|private|do\s+not|don't|dont)\b`,
 )
 
-// rePartialUnverifiedDecision detects actionable directives or final/go-no-go
-// decision announcements in a partial summary of a truncated source. When the
-// source is truncated, announcing an unverified decision fails closed to the
-// neutral incomplete-coverage notice even if the omitted tail uses novel phrasing.
-var rePartialUnverifiedDecision = regexp.MustCompile(
-	`(?i)\b(?:promote(?:\s+to\s+production)?|push(?:ing)?\s+(?:the\s+)?(?:canary|build|release|deploy\w*|to\s+prod\w*)|deploy\s+(?:steps\s+are\s+ready|now|immediately|to\s+prod\w*|the\s+\w+)|deploying\s+(?:now|to\s+prod\w*)|ready\s+to\s+(?:push|deploy|promote|merge|ship|launch|release|roll\s*out|proceed|go)|proceed(?:\s+with)?|go\s+ahead|merge\s+(?:the|now|this|it)|ship(?:ping)?\s+(?:it|now|the|to)|launch(?:ing)?\s+(?:it|now|the|to)|roll\s*out|roll\s+back|rollback|final\s+decision|decided\s+to|decision\s+is|approved\s+to|green[\s-]?light(?:ed)?|good\s+to\s+go|go[\s-]?live|no[\s-]?go|stand\s+down|release\s+is\s+off|cancel(?:led|ed|ing)?|postpon(?:e|ed|ing)|abort(?:ed|ing)?|delete\s+the|drop\s+the|purge\s+the|restart\s+the)\b`,
+// reLeadingAttribution strips a leading "<sender> [in <project>] says/reports..."
+// attribution prefix so the allowlist inspects the actual content clause rather
+// than letting an attribution verb ("reports") satisfy the descriptive allowlist.
+var reLeadingAttribution = regexp.MustCompile(
+	`(?i)^(?:the\s+)?[a-z0-9][a-z0-9 _-]{0,40}?\s+(?:says|said|reports|reported|replied|wrote)\s*(?:that\b|:)?\s*`,
+)
+
+// reSafeInformationalVerb is the explicit allowlist of observational / descriptive
+// verbs permitted in a partial summary of a truncated (> 4,000-rune) source.
+// Any truncated partial lacking an allowlisted descriptive verb in every content
+// sentence defaults to the neutral incomplete-coverage fallback.
+var reSafeInformationalVerb = regexp.MustCompile(
+	`(?i)\b(?:covers?|covered|collected|describes?|described|outlines?|outlined|lists?|listed|summarizes?|summarized|contains?|contained|includes?|included|notes?|noted|passed|finished|completed|verified|succeeded|logged|recorded|observed|documented|shows?|showed|remained|stayed)\b`,
+)
+
+// rePartialTemporalClaim rejects dates, days, deadlines, and temporal commitments
+// in truncated partial summaries (since an omitted tail can move or cancel them).
+var rePartialTemporalClaim = regexp.MustCompile(
+	`(?i)\b(?:today|tomorrow|tonight|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|noon|midnight|eod|end\s+of\s+day|next\s+week|this\s+week|deadline|due|date|schedule[ds]?|by\s+\d|at\s+\d|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b`,
+)
+
+// rePartialDirectiveOrDecision rejects modal obligations, imperatives, execution
+// directives, and finality/approval/decision claims in truncated partial summaries.
+var rePartialDirectiveOrDecision = regexp.MustCompile(
+	`(?i)\b(?:must|should|shall|will|need(?:s)?\s+to|have\s+to|has\s+to|ought\s+to|please|go\s+ahead|proceed|ready\s+to|going\s+to|plan(?:s|ning)?\s+to|intend(?:s)?\s+to|decided\s+to|decision|final|approved?|grant(?:ed)?|signed\s+off|green[\s-]?light\w*|go[\s-]?live|no[\s-]?go|stand\s+down|cancel\w*|abort\w*|postpon\w*|defer\w*|ship\w*|publish\w*|deploy(?:ing)?|promote\w*|merge[ds]?|merging|push(?:ing|ed)?|launch(?:ing|ed)?|roll\s*out|roll\s+back|rollback|delete\w*|drop(?:ped|ping)?|purge\w*|restart\w*|trigger\w*|execut\w*)\b`,
 )
 
 // normalizeBoundaryText normalizes case and smart punctuation per rune without
@@ -1164,8 +1183,39 @@ func omittedOrBoundaryHasReversalCue(cleanedBody string, maxRunes int) bool {
 	return false
 }
 
-func summaryAnnouncesUnverifiedDecision(out string) bool {
-	return rePartialUnverifiedDecision.MatchString(normalizeProtectedText(out))
+// isSafeInformationalPartial enforces a default-deny allowlist on partial
+// summaries of truncated (> DefaultMaxReplyBodyRunes) sources. Every sentence
+// must be demonstrably bounded to descriptive/observational content (containing
+// an allowlisted descriptive verb after attribution, with no dates/days/deadlines,
+// no directives/imperatives, and no finality/approval/decision claims).
+func isSafeInformationalPartial(out string) bool {
+	if strings.Contains(out, "!") {
+		return false
+	}
+	norm := normalizeProtectedText(out)
+	if norm == "" {
+		return false
+	}
+	if rePartialTemporalClaim.MatchString(norm) || rePartialDirectiveOrDecision.MatchString(norm) {
+		return false
+	}
+	sentences := reSentenceEnd.Split(norm, -1)
+	checked := 0
+	for _, rawSent := range sentences {
+		sent := strings.TrimSpace(rawSent)
+		if sent == "" {
+			continue
+		}
+		checked++
+		content := strings.TrimSpace(reLeadingAttribution.ReplaceAllString(sent, ""))
+		if content == "" {
+			return false
+		}
+		if !reSafeInformationalVerb.MatchString(content) {
+			return false
+		}
+	}
+	return checked > 0
 }
 
 func (r *Renderer) validateSummary(raw string, req Request, truncated bool, cleanedBody string) (string, bool) {
@@ -1183,7 +1233,7 @@ func (r *Renderer) validateSummary(raw string, req Request, truncated bool, clea
 		return "", false
 	}
 	if truncated {
-		if summaryAnnouncesUnverifiedDecision(out) || omittedOrBoundaryHasReversalCue(cleanedBody, DefaultMaxReplyBodyRunes) {
+		if !isSafeInformationalPartial(out) || omittedOrBoundaryHasReversalCue(cleanedBody, DefaultMaxReplyBodyRunes) {
 			return "", false
 		}
 	}

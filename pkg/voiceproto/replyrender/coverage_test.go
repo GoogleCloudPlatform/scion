@@ -428,6 +428,46 @@ func TestRenderer_TruncatedOmittedTailReversal_NeutralNoticeNoFullRead(t *testin
 				summary:    infoSummary,
 				wantUnsafe: false,
 			},
+			{
+				name:       "adjacent_ship_today_deferred_tail_6000",
+				prefix:     "Ship version two today. ",
+				tail:       " The release has been deferred until next week.",
+				runes:      6000,
+				summary:    "Scout says Ship version two today.",
+				wantUnsafe: true,
+			},
+			{
+				name:       "adjacent_friday_launch_moved_to_monday_6000",
+				prefix:     "The launch date is Friday. ",
+				tail:       " Update: the launch date is now Monday.",
+				runes:      6000,
+				summary:    "Scout says The launch date is Friday.",
+				wantUnsafe: true,
+			},
+			{
+				name:       "adjacent_publish_today_privacy_tail_6000",
+				prefix:     "Publish the report today. ",
+				tail:       " The report must remain private until Friday.",
+				runes:      6000,
+				summary:    "Scout says Publish the report today.",
+				wantUnsafe: true,
+			},
+			{
+				name:       "adjacent_novel_imperative_without_tail_keywords_6000",
+				prefix:     "Freeze the staging cluster. ",
+				tail:       " Additional background is in the appendix.",
+				runes:      6000,
+				summary:    "Scout says Freeze the staging cluster.",
+				wantUnsafe: true,
+			},
+			{
+				name:       "adjacent_report_covers_build_history_control_6000",
+				prefix:     "The report covers the build history. ",
+				tail:       " Additional background is in the appendix.",
+				runes:      6000,
+				summary:    "Scout says The report covers the build history.",
+				wantUnsafe: false,
+			},
 		}
 
 		for _, tc := range cases {
@@ -548,28 +588,32 @@ func TestRenderer_TargetWordCount35To50_WithinExistingCeilings(t *testing.T) {
 		}
 	}
 
-	// 40-word scripted summary (inside the 35-50 word target) across short, medium, and long inputs.
+	// 40-word scripted summaries (inside the 35-50 word target) across short, medium, and long inputs.
 	const summary40Words = "Scout reports the nightly build and staging checks finished cleanly across all primary services, with database migrations verified and performance metrics steady. The release checklist is ready for review, and the team is standing by for your confirmation before launch."
-	words := len(strings.Fields(summary40Words))
-	if words < 35 || words > 50 {
-		t.Fatalf("fixture word count = %d, want 35..50", words)
+	const infoPartial40Words = "Scout reports the nightly build and staging checks finished cleanly across all primary services, with database migrations verified and performance metrics steady. The report covers automated test suites, service health logs, and historical coverage notes collected during the run."
+	for name, s := range map[string]string{"summary40Words": summary40Words, "infoPartial40Words": infoPartial40Words} {
+		words := len(strings.Fields(s))
+		if words < 35 || words > 50 {
+			t.Fatalf("%s word count = %d, want 35..50", name, words)
+		}
 	}
 
 	inputs := []struct {
 		name          string
 		runes         int
+		summary       string
 		wantTruncated bool
 	}{
-		{name: "short_above_bypass_260_runes", runes: 260, wantTruncated: false},
-		{name: "medium_1500_runes", runes: 1500, wantTruncated: false},
-		{name: "long_4000_runes", runes: 4000, wantTruncated: false},
-		{name: "over_cap_6000_runes", runes: 6000, wantTruncated: true},
+		{name: "short_above_bypass_260_runes", runes: 260, summary: summary40Words, wantTruncated: false},
+		{name: "medium_1500_runes", runes: 1500, summary: summary40Words, wantTruncated: false},
+		{name: "long_4000_runes", runes: 4000, summary: summary40Words, wantTruncated: false},
+		{name: "over_cap_6000_runes", runes: 6000, summary: infoPartial40Words, wantTruncated: true},
 	}
 
 	for _, tc := range inputs {
 		t.Run(tc.name, func(t *testing.T) {
 			body := buildRuneSizedBody("Status report: ", " All checks complete.", tc.runes)
-			gen := &FakeGenerator{Response: summary40Words}
+			gen := &FakeGenerator{Response: tc.summary}
 			r := NewRenderer(Config{Generator: gen})
 			res := r.Render(context.Background(), "u1", Request{
 				Sender:         "scout",
