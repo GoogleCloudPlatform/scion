@@ -276,8 +276,12 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 			}
 			if staged.Bundle != b {
 				_ = b.Close()
+				cleanup := staged.Cleanup
+				stageCleanup = func() {
+					cleanup()
+					bundle = nil
+				}
 			}
-			stageCleanup = staged.Cleanup
 			bundle = staged.Bundle
 			sourceIdx = staged.Index
 			resolvedTemplates = staged.ResolvedTemplates
@@ -332,8 +336,12 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 				}
 				if staged.Bundle != b {
 					_ = b.Close()
+					cleanup := staged.Cleanup
+					stageCleanup = func() {
+						cleanup()
+						bundle = nil
+					}
 				}
-				stageCleanup = staged.Cleanup
 				bundle = staged.Bundle
 				sourceIdx = staged.Index
 				resolvedTemplates = staged.ResolvedTemplates
@@ -562,8 +570,12 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		}
 		if refStaged.Bundle != rb {
 			_ = rb.Close()
+			cleanup := refStaged.Cleanup
+			refStageCleanup = func() {
+				cleanup()
+				refBundle = nil
+			}
 		}
-		refStageCleanup = refStaged.Cleanup
 		refBundle = refStaged.Bundle
 		rIdx = refStaged.Index
 		refResolvedTemplates := refStaged.ResolvedTemplates

@@ -723,7 +723,7 @@ func copyDirIntoRootSubdir(srcDir, dstDir, subdir string) error {
 			return err
 		}
 		mode := projectbundle.NormalizeMode(info.Mode())
-		out, err := dstRoot.OpenFile(dstRel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
+		out, err := rootopen.OpenFileForWrite(dstRoot, dstRel, uint32(mode), false)
 		if err != nil {
 			_ = in.Close()
 			return err

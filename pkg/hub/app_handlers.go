@@ -38,7 +38,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
-	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1533,24 +1532,6 @@ func projectURITemplateCredFor(s *Server, projectID string) func(ctx context.Con
 			AllowExtraRepos: true,
 		})
 	}
-}
-
-// mapTemplateURIFetchError maps a GitHub fetch error for a templates[].uri
-// entry through mapSCMImportError and prefixes the caller-safe message with
-// the failing template slug and normalized URI (never echoing tokens or query
-// strings).
-func mapTemplateURIFetchError(slug, normalizedURI string, err error) error {
-	mapped := mapSCMImportError(err, scm.GitHub)
-	var ife *importFetchError
-	if errors.As(mapped, &ife) {
-		return &importFetchError{
-			Kind:       ife.Kind,
-			RetryAfter: ife.RetryAfter,
-			Message:    fmt.Sprintf("template %q (%s): %s", slug, normalizedURI, ife.Message),
-			wrapped:    ife.wrapped,
-		}
-	}
-	return fmt.Errorf("template %q (%s): %w", slug, normalizedURI, mapped)
 }
 
 func writeURITemplateStageError(s *Server, w http.ResponseWriter, err error) {
