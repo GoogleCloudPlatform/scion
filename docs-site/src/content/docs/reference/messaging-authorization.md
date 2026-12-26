@@ -73,7 +73,7 @@ for delivery to succeed.
 | Control | Field | Default | Who changes it |
 |---------|-------|---------|----------------|
 | Hub availability | `cross_project_messaging_enabled` (boolean) in Hub messaging settings | `false` | Local, unscoped Hub administrator |
-| Agent outbound reach | Agent `messageMode` set to `hub` | `project` | Existing managers, subject to the [grant guard](#hub-mode-grant-guard) below |
+| Agent outbound reach | Agent `messageMode` set to `hub` | `project` | Existing managers, subject to the [grant guard](#message-mode-grant-guard) below |
 | Receiving project | `crossProjectInbound` on the destination project | `none` | Active direct project owner or local, unscoped Hub administrator |
 
 `cross_project_messaging_enabled` also decides whether artifacts can be shared with, or moved to, another project (see [Grants](/scion/reference/artifacts/#grants)). Turning it off stops new cross-project artifact grants and moves; it does not revoke grants that already exist, which have to be removed one by one.
@@ -347,33 +347,59 @@ unsealing them.
 
 ---
 
-## Hub Mode Grant Guard
+## Message Mode Grant Guard
 
-Granting `hub` mode is subject to a non-escalation rule that prevents
-unauthorized agents from widening their own or others' messaging reach.
+Granting or widening an agent's message mode is subject to a monotonic
+non-escalation ceiling across the canonical mode lattice:
+
+```
+none < owner < direct < tree < project < hub
+```
 
 ### Agent callers
 
-An agent may grant `hub` mode to another agent only when **all** of these
-conditions are met:
+An agent caller may only grant a resolved mode that is less than or equal to
+its own live stored `messageMode`:
 
-1. The calling agent is **full-role** (checked from its stored record).
-2. The calling agent is **already in `hub` mode** (checked from its stored record).
-3. The calling agent holds the required `project:agent:set_message_mode` scope.
-4. The target agent is in the **same project** as the caller.
+1. The calling agent's current record is loaded live from the store; lookup
+   failure denies the grant (fail-closed).
+2. The calling agent's stored `messageMode` must be a valid mode (empty or
+   unrecognized stored modes fail closed).
+3. The target agent is in the **same project** as the caller.
+4. `resolvedMode <= callerAgent.MessageMode` under the canonical ordering
+   above (`none < owner < direct < tree < project < hub`).
 
-A full-role `project`-mode agent cannot grant `hub` to itself, a peer, or
-a child. A `hub`-mode agent without full role cannot grant it either. This
-applies to all paths that change effective mode: explicit mode changes,
-template resolution, parent inheritance, default/reset resolution,
-cascades, and dry-run previews.
+**Additional `hub`-mode requirements:** When granting `hub` mode, an agent
+caller must additionally satisfy:
+
+- The calling agent's stored role is **full**.
+- The calling agent holds the `project:agent:set_message_mode` scope.
+
+A `owner`-mode agent cannot grant `direct`, `tree`, `project`, or `hub` to a
+child or descendant; a `project`-mode agent cannot grant `hub`; and a
+`hub`-mode agent without `full` role cannot grant `hub`. This ceiling applies
+to all effective-mode mutation paths: explicit mode changes, template
+resolution, parent inheritance, default resolution, cascades, and dry-run
+previews.
+
+### Create-time mode resolution for agent callers
+
+When an agent creates a child agent (via HTTP or headless dispatch), effective
+mode resolution follows these rules:
+
+| Create input | Behavior for constrained agent caller |
+|--------------|---------------------------------------|
+| No explicit `--message-mode` and no template mode (hub default) | Clamps to the parent agent's mode |
+| Template explicitly sets a mode higher than the parent's mode (no `--message-mode`) | Refused (`403 Forbidden` on HTTP; error on headless dispatch) |
+| Explicit `--message-mode` higher than the parent's mode | Refused (`403 Forbidden`) |
+| Explicit or template mode less than or equal to the parent's mode | Allowed with the resolved mode |
 
 ### Human callers
 
-Human callers with existing `set_message_mode` authorization (project
-owners, super-admins, lineage owners) can seed `hub` mode on agents. This
-human-authorized seed is needed to establish the first `hub`-mode agent in
-a project.
+Human callers with existing authorization (super-admins, project owners,
+lineage owners) retain their existing rules across all modes and can seed
+higher modes (including `hub`) on agents. A user access token granting `hub`
+mode additionally requires a hub boundary.
 
 ### Behavior when Hub is disabled
 
@@ -635,10 +661,15 @@ descendants are skipped and reported in `cascade.skipped_count`,
 `cascade.skipped_agent_ids`, and `cascade.details[].skipped` /
 `cascade.details[].skip_reason`.
 
-**Hub mode grant guard.** When the requested mode is `hub`, agent callers
-must additionally be currently full-role **and** already in `hub` mode. A
-full/project agent cannot grant `hub`. See [Hub Mode Grant Guard](#hub-mode-grant-guard)
-for details.
+**Message mode grant guard.** Whenever an agent caller widens a target's mode
+(across any pair in `none < owner < direct < tree < project < hub`), the
+requested mode must not exceed the caller's own live stored `messageMode`
+(and granting `hub` additionally requires full role and
+`project:agent:set_message_mode` scope). In cascades, descendants whose mode
+would exceed the caller's ceiling are skipped and reported in
+`cascade.skipped_count`, `cascade.skipped_agent_ids`, and
+`cascade.details[].skipped` / `cascade.details[].skip_reason`. See
+[Message Mode Grant Guard](#message-mode-grant-guard) for details.
 
 ### Semantics
 
@@ -652,8 +683,11 @@ for details.
 - **Cascade is best-effort.** Each descendant is updated independently; a
   failure to update one descendant does not stop the rest. One audit event
   is emitted per affected agent.
-- **Spawn defaults.** When a child agent is created, its mode defaults to the
-  parent's mode. Templates may override to any mode.
+- **Spawn defaults.** When a child agent is created with no explicit
+  `--message-mode` and no template mode, its mode defaults (clamps) to the
+  parent agent's mode. Templates or explicit flags requesting a mode above an
+  agent creator's own mode are refused (`403` on HTTP; error on headless
+  dispatch).
 - **Audit.** Every mode change emits an audit record: actor, agent,
   from-mode, to-mode, timestamp.
 
@@ -757,7 +791,7 @@ ratified by the project sponsor. Key decisions:
 | D9 | `direct` mode uses 1-degree parent/child edges; `tree` mode bonds agents in the same creation tree |
 | D10 | Modes are mutable; mutation is foundational to the design |
 | D11 | Hub mode: project cell + cross-project DMs; recipient may be project or hub mode |
-| D12 | Hub mode grant: agent caller must be full-role and already hub-mode (non-escalation) |
+| D12 | Message mode grant: monotonic non-escalation ceiling for agent callers (`resolvedMode <= caller.MessageMode` across `none < owner < direct < tree < project < hub`; `hub` additionally requires full role and `project:agent:set_message_mode` scope) |
 | D13 | Cross-project DMs only in first release; group expansion must remain possible |
 | D14 | Turning the Hub switch off blocks cross-project sends and agent history access; retains records |
 
@@ -786,8 +820,8 @@ Flags:
 - `--cascade` — apply the mode change to all descendant agents
 - `--dry-run` — preview cascade effects without applying changes
 
-When the requested mode is `hub`, the hub mode grant guard applies for
-agent callers (see [Hub Mode Grant Guard](#hub-mode-grant-guard)).
+Any mode widening by an agent caller is subject to the monotonic message mode
+grant guard (see [Message Mode Grant Guard](#message-mode-grant-guard)).
 Hub-only. Returns an error when Hub is not available.
 
 ### Cross-project messaging commands

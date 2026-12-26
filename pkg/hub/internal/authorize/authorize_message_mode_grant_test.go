@@ -178,10 +178,13 @@ func TestAuthorizeMessageModeGrant_FailClosedAndHumanRules(t *testing.T) {
 	svc := NewAuthorizeService(mmgStubDeps{st: st})
 	ctx := context.Background()
 
-	// Nil actor denied for all modes.
+	// Nil and typed-nil actor denied for all modes.
+	var typedNilUser *principal.AuthenticatedUser
 	for _, m := range store.MessageModes() {
 		dec := svc.AuthorizeMessageModeGrant(ctx, nil, projectID, m)
 		assert.False(t, dec.Allowed, "nil actor must be denied for mode %s", m)
+		dec = svc.AuthorizeMessageModeGrant(ctx, typedNilUser, projectID, m)
+		assert.False(t, dec.Allowed, "typed-nil actor must be denied for mode %s", m)
 	}
 
 	// Invalid resolvedMode denied even for human caller.

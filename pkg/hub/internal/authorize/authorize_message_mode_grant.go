@@ -71,7 +71,7 @@ func (s *AuthorizeService) AuthorizeMessageModeGrant(
 		}
 	}
 
-	if actor == nil {
+	if principal.IsNilIdentity(actor) {
 		return MessageModeGrantDecision{Allowed: false, Reason: "no authenticated identity"}
 	}
 

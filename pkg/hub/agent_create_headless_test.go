@@ -1849,6 +1849,23 @@ func TestHeadlessCreate_MessageModeCeiling(t *testing.T) {
 		assert.Equal(t, store.MessageModeOwner, agent.MessageMode)
 	})
 
+	t.Run("empty resolvedRole parentMessageMode falls back to parent agent mode", func(t *testing.T) {
+		rr := headlessResolvedRole{preCapRole: AgentRoleFull}
+		agent, err := f.srv.createAgentHeadless(ctx, HeadlessCreate{
+			ProjectID:      f.proj.ID,
+			Authority:      ownerAuth,
+			Identity:       ownerIdent,
+			EdgeCeiling:    ownerCeil,
+			EdgeProvenance: ownerProv,
+			resolvedRole:   &rr,
+			Name:           "hc-child-fallback-owner",
+			Template:       "hc-tmpl-unset",
+			Detached:       true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageModeOwner, agent.MessageMode)
+	})
+
 	t.Run("template mode above parent refused", func(t *testing.T) {
 		rr := headlessResolvedRole{preCapRole: AgentRoleFull, parentMessageMode: store.MessageModeOwner}
 		_, err := f.srv.createAgentHeadless(ctx, HeadlessCreate{
