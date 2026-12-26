@@ -2405,7 +2405,7 @@ func init() {
 	// Retained flags (core message functionality)
 	messageCmd.Flags().BoolVarP(&msgInterrupt, "interrupt", "i", false, "Interrupt the harness before sending the message")
 	messageCmd.Flags().BoolVarP(&msgWake, "wake", "w", false, "Resume a suspended agent before delivering the message")
-	messageCmd.Flags().StringVar(&msgReplyTo, "reply-to", "", "Parent message ID (UUID) this message replies to (e.g., an outbound delegate DM message ID)")
+	messageCmd.Flags().StringVar(&msgReplyTo, "reply-to", "", "Stored message ID (UUID) this message replies to: the incoming envelope's message_id, in the same conversation (not a conversation or thread ID)")
 	messageCmd.Flags().StringVar(&msgWait, "wait", "", "Wait for delivery to settle after sending (optional duration with '=', e.g. --wait or --wait=2m; default 120s, max 10m; requires hub.message_delivery_status)")
 	messageCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultSentinel
 	messageCmd.Flags().StringArrayVar(&msgArtifacts, "artifact", nil, "Reference a published artifact (work product to review, version or find later; use --attach for a file that is part of this message) (scion://artifact/<id>[@<seq>]), repeatable, at most 10. The reference is added to the message text and the recipient is shown how to fetch it; the hub attaches only artifacts you can read.")

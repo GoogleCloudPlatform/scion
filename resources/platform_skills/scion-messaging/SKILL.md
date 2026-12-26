@@ -29,8 +29,67 @@ the original conversation unanswered.
 
 When replying to a personal-delegate DM (an incoming message from `delegate:<id>`
 or carrying `metadata.sender_kind: "live_agent"`), reply to `conv:<conversation.id>`
-and pass `--reply-to <id>` with the incoming message's `id` so Voice Mode can
-correlate your reply to the specific dispatch.
+and pass `--reply-to <message-id>` so Voice Mode can correlate your reply to the
+specific dispatch. The value is the stored UUID of the incoming message: the
+envelope's `message_id` (the `id` of the same message in conversation history).
+It is not the conversation ID, a thread ID, or the receipt ID of a message you
+sent. The Hub rejects a value that is not a UUID or that names a message outside
+that conversation; fix the value instead of retrying without `--reply-to`.
+
+### Live updates (proactive)
+
+Live (Voice Mode) can show an agent-initiated update card to an opted-in user
+without a prior Live exchange. Send to `voice-delegate:<user-id>` with
+`--proactive-kind`; the Hub requires the `hub.voice_mode` experiment.
+
+- **Recipient:** the user's UUID, taken from your brief or a prior message. There is
+  no CLI to list users or check eligibility, and `voice-delegate:` cannot be combined
+  with `conv:` or `@` recipients.
+- **Eligibility:** the user must have enabled proactive updates and allowed that kind,
+  your project and your agent, and not muted you. A refusal is the single answer
+  `proactive_ineligible` (HTTP 403); it does not say which setting blocked it, and
+  nothing is stored.
+- **Kinds** (`blocker`, `completion`, `decision`), synthetic examples:
+
+```bash
+scion message voice-delegate:<user-id> --proactive-kind blocker \
+  --proactive-topic "example-migration" "Blocked: the example migration needs a database password."
+scion message voice-delegate:<user-id> --proactive-kind completion \
+  --proactive-topic "example-migration" --proactive-state resolved "The example migration finished; all checks pass."
+scion message voice-delegate:<user-id> --proactive-kind decision \
+  --proactive-decision-id <pending-decision-uuid> "Example rollout needs a staging-or-canary choice."
+```
+
+  A `decision` update only points at an existing pending decision you created for
+  that user (`--proactive-decision-id`); it cannot carry the decision itself, and the flag is invalid for other kinds.
+  The summary is at most 180 characters (`--proactive-summary`, default the body).
+  `--proactive-state` is `open` (default), `resolved` or `superseded`; to revise
+  an earlier card on the same topic pass `--proactive-prev-revision`, and use
+  `--proactive-idempotency-key` so a retry does not post a duplicate.
+
+**Live or Chat?** Use Live only for a short, time-sensitive blocker, completion or
+decision the user opted in to hear. Use a normal `conv:<id>` message in Chat for
+anything long, detailed, reference-like, or not urgent, and always for a reply to
+a conversation the user started there. A Live update is a notification, not a
+replacement for the written record.
+
+**Do not:**
+
+- Send the same update again to Chat (or to another recipient) because the Live send
+  was refused or went unanswered. A refusal means the user is not eligible for
+  that update; accept it and follow your normal reporting path once. If a send
+  timed out, check the conversation before resending.
+- Infer that the user heard the update, is present, or saw the card. A successful
+  send means the Hub accepted it, not that anyone listened. Do not wait for, or
+  assume, a spoken acknowledgment.
+
+**Build and skill lag.** `--reply-to` and `--proactive-*` exist only in builds that
+include them, so `scion message --help` on an older build omits them and an older
+Hub may not support them either. An agent's skill text is loaded when it starts
+and an installed copy can lag the bundled one: a fresh agent on a refreshed build
+gets the current text and flags, while a running agent keeps its loaded skill and
+installed CLI until it is restarted or re-created. If a flag is missing from
+`--help`, do not work around it; reply in Chat and report the gap.
 
 For a new user-facing message about an existing issue or workstream, use its
 conversation when one exists. Leads give their teams that conversation ID in their
