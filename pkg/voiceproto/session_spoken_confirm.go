@@ -31,6 +31,7 @@ const (
 	SpokenRestrictionText     = "This Hub requires confirmation before sending."
 	SpokenCancelledText       = "Okay, I didn't send it."
 	SpokenNotConfirmedText    = "I didn't send that. Nothing was sent."
+	SpokenUnsupportedText     = "This app version can't confirm spoken sends. Please update the app. I didn't send anything."
 	SpokenUnverifiedText      = "I can't verify spoken sends in this session. I didn't send anything."
 	SpokenNothingPendingText  = "There's nothing waiting to send. I didn't send anything."
 	SpokenDeliveryUnknownText = "I can't confirm delivery. Check the conversation before trying again."
@@ -251,6 +252,18 @@ func spokenRefusal(in SendInput, verdict ground.Verdict, text string) SendOutcom
 func (s *Session) spokenPrepare(ctx context.Context, in SendInput, turnEpoch uint64, res ResolveTargetResult, verdict ground.Verdict) (spokenAction, spoken.Triple, SendOutcome, error) {
 	sp := s.spokenConfirm
 	ev := in.Evidence
+	s.mu.Lock()
+	negotiated := s.spokenNegotiated
+	s.mu.Unlock()
+	if !negotiated {
+		// The client cannot run the spoken flow (for example an older app
+		// build): nothing is offered or dispatched in either mode.
+		s.mu.Lock()
+		sp.counters.Refusals++
+		s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", "spoken_unsupported_client")
+		s.mu.Unlock()
+		return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenUnsupportedText), nil
+	}
 	// A confirmation phrase never starts a request on its own.
 	if ev != nil && ev.Final && !ev.Unavailable && !ev.Conflicting && !ev.Canceled {
 		if d := spoken.Match(ev.Text); d == spoken.DecisionConfirm || d == spoken.DecisionCancel {

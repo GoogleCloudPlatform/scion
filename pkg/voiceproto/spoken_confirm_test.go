@@ -528,3 +528,59 @@ func TestSpokenConfirm_ModelRewrittenBodyNeverReachesDispatchInEitherMode(t *tes
 		})
 	}
 }
+
+// An older client that never advertised the spoken flow gets a truthful
+// refusal in both modes: nothing is dispatched, offered or left pending, and
+// no obsolete send path exists.
+func TestSpokenConfirm_UnsupportedClientNeverDispatchesInEitherMode(t *testing.T) {
+	for _, mode := range []spoken.Mode{spoken.ModeOn, spoken.ModeOff} {
+		t.Run(string(mode), func(t *testing.T) {
+			h := newSpokenHarnessCaps(t, true, mode, nil, nil)
+			h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+			if h.sent() != 0 {
+				t.Fatalf("dispatches = %d, want 0", h.sent())
+			}
+			if h.sess.SpokenPending() {
+				t.Fatal("no request may be pending for an unsupported client")
+			}
+			if got := h.playOut(); !strings.Contains(got, SpokenUnsupportedText) {
+				t.Fatalf("spoken = %q, want the unsupported answer", got)
+			}
+			if c := h.sess.SpokenCounters(); c.Readbacks != 0 || c.ImmediateSends != 0 {
+				t.Fatalf("counters = %+v", c)
+			}
+			// The legacy frame is not a bypass either.
+			err := h.sess.HandleDraftAction(context.Background(), DraftActionMessage{
+				V: ProtocolVersion, Type: TypeDraftAction, Epoch: h.epoch,
+				Action: DraftActionCompose, ActionID: "act_1", AgentID: "scout-atlas", Body: "hi",
+			})
+			if err == nil || h.sent() != 0 {
+				t.Fatalf("legacy compose must be refused (err=%v, sent=%d)", err, h.sent())
+			}
+		})
+	}
+}
+
+// A Hub only grants the capability the client asked for.
+func TestSpokenConfirm_CapabilityGrantedOnlyWhenRequested(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		caps []string
+		want bool
+	}{{"requested", []string{CapabilitySpokenConfirmV1}, true}, {"absent", nil, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := NewSession(&scriptedSpokenProvider{verified: true}, NewSimDispatcher(nil), SessionConfig{
+				SessionID: "vs_cap_0001", UserID: "u", SpokenConfirm: &SpokenConfirmConfig{Authority: &fakeTripleAuthority{t: spoken.Triple{Mode: spoken.ModeOn, PrefRev: 1, PolicyRev: 1}}},
+			})
+			ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+				V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), Capabilities: tc.caps,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ready.HasCapability(CapabilitySpokenConfirmV1); got != tc.want {
+				t.Fatalf("granted = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

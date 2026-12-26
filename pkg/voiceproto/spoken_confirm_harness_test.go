@@ -132,6 +132,11 @@ func (u *unknownDispatcher) Dispatch(_ context.Context, req DispatchRequest) (Di
 
 func newSpokenHarnessWith(t *testing.T, verified bool, mode spoken.Mode, wrap func(Dispatcher) Dispatcher) *spokenHarness {
 	t.Helper()
+	return newSpokenHarnessCaps(t, verified, mode, wrap, []string{CapabilitySpokenConfirmV1})
+}
+
+func newSpokenHarnessCaps(t *testing.T, verified bool, mode spoken.Mode, wrap func(Dispatcher) Dispatcher, caps []string) *spokenHarness {
+	t.Helper()
 	dir := []DirectoryAgent{
 		{AgentID: "scout-atlas", Project: "Atlas", DisplayName: "Scout", Role: "scout", Allowed: true},
 		{AgentID: "scout-orbit", Project: "Orbit", DisplayName: "Scout", Role: "scout", Allowed: true},
@@ -153,6 +158,7 @@ func newSpokenHarnessWith(t *testing.T, verified bool, mode spoken.Mode, wrap fu
 	})
 	ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
 		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		Capabilities: caps,
 	})
 	if err != nil {
 		t.Fatalf("HandleHello: %v", err)

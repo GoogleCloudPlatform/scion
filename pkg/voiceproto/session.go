@@ -420,6 +420,9 @@ type Session struct {
 	replyStateV1     bool
 	draftAllowed     bool
 	draftNegotiated  bool
+	// spokenNegotiated records that the client advertised
+	// CapabilitySpokenConfirmV1 and this Hub runs spoken confirmation.
+	spokenNegotiated bool
 	recallAllowed    bool
 	recallNegotiated bool
 	recallFocusV1    bool
@@ -1121,6 +1124,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	// never promise draft/confirmation flows on a Hub that is not enforcing,
 	// while preserving O5 independent hello/ready negotiation for old peers.
 	s.draftNegotiated = s.enforcePreSendGround && s.draftAllowed && hello.HasCapability(CapabilityDraft)
+	s.spokenNegotiated = s.spokenConfirm != nil && hello.HasCapability(CapabilitySpokenConfirmV1)
 	s.recallNegotiated = s.recallAllowed && hello.HasCapability(CapabilityRecall)
 	s.recallFocusV1 = s.recall.enabled && hello.HasCapability(CapabilityRecallFocusV1)
 	s.directAnswers = hello.HasCapability(CapabilityDirectAnswers)
@@ -1239,6 +1243,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	}
 
 	var grantedCaps []string
+	if s.spokenNegotiated {
+		grantedCaps = append(grantedCaps, CapabilitySpokenConfirmV1)
+	}
 	if s.directAnswers {
 		grantedCaps = append(grantedCaps, CapabilityDirectAnswers)
 	}

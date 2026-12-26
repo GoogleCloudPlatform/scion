@@ -790,6 +790,12 @@ const CapabilityReplyStateV1 = "reply_state_v1"
 // user-initiated blank composer path.
 const CapabilityDraft = "draft"
 
+// CapabilitySpokenConfirmV1 is advertised by clients that understand the
+// spoken-confirmation send flow (no composer, no Send button). A Hub never
+// dispatches a spoken send to a session that has not negotiated it, in either
+// confirmation mode; it speaks a truthful unsupported answer instead.
+const CapabilitySpokenConfirmV1 = "spoken_confirm_v1"
+
 // CapabilityContinuity is the session capability that enables DB-backed voice
 // continuity envelopes (turn.committed, playback.lease, playback.claim,
 // session.ready continuity fields, and reply.card replay_offered/prior_attempt)
