@@ -2158,6 +2158,14 @@ type V1ServerHubConfig struct {
 	AutoSuspendIdle *bool `json:"auto_suspend_idle,omitempty" yaml:"auto_suspend_idle,omitempty" koanf:"auto_suspend_idle"`
 	// IdleSuspendAfter is how long an agent must hold a suspend-eligible activity before idle auto-suspend applies (default "15m", minimum "5m").
 	IdleSuspendAfter string `json:"idle_suspend_after,omitempty" yaml:"idle_suspend_after,omitempty" koanf:"idle_suspend_after"`
+	// AutoShutoffEnabled controls whether running agents are automatically stopped once per local day at auto_shutoff_time in auto_shutoff_timezone.
+	AutoShutoffEnabled *bool `json:"auto_shutoff_enabled,omitempty" yaml:"auto_shutoff_enabled,omitempty" koanf:"auto_shutoff_enabled"`
+	// AutoShutoffTime is the local 24-hour HH:MM time (00:00..23:59) for automatic end-of-day agent shut-off.
+	AutoShutoffTime string `json:"auto_shutoff_time,omitempty" yaml:"auto_shutoff_time,omitempty" koanf:"auto_shutoff_time"`
+	// AutoShutoffTimezone is the portable IANA timezone name for auto_shutoff_time.
+	AutoShutoffTimezone string `json:"auto_shutoff_timezone,omitempty" yaml:"auto_shutoff_timezone,omitempty" koanf:"auto_shutoff_timezone"`
+	// AutoShutoffExemptProjects lists project IDs exempted from automatic end-of-day agent shut-off.
+	AutoShutoffExemptProjects []string `json:"auto_shutoff_exempt_projects,omitempty" yaml:"auto_shutoff_exempt_projects,omitempty" koanf:"auto_shutoff_exempt_projects"`
 	// BackgroundLivenessCapLocal caps how long a low-CPU background process keeps a local-runtime agent from auto-suspending (default "2h", "0s" disables).
 	BackgroundLivenessCapLocal string `json:"background_liveness_cap_local,omitempty" yaml:"background_liveness_cap_local,omitempty" koanf:"background_liveness_cap_local"`
 	// BackgroundLivenessCapReserved caps how long a low-CPU background process keeps a reserving-runtime agent (kubernetes, cloudrun, substrate) from auto-suspending (default "30m", "0s" disables).
@@ -5747,6 +5755,18 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 				gc.Hub.IdleSuspendAfter = d
 			}
 		}
+		if v1.Hub.AutoShutoffEnabled != nil {
+			gc.Hub.AutoShutoffEnabled = *v1.Hub.AutoShutoffEnabled
+		}
+		if v1.Hub.AutoShutoffTime != "" {
+			gc.Hub.AutoShutoffTime = v1.Hub.AutoShutoffTime
+		}
+		if v1.Hub.AutoShutoffTimezone != "" {
+			gc.Hub.AutoShutoffTimezone = v1.Hub.AutoShutoffTimezone
+		}
+		if v1.Hub.AutoShutoffExemptProjects != nil {
+			gc.Hub.AutoShutoffExemptProjects = append([]string(nil), v1.Hub.AutoShutoffExemptProjects...)
+		}
 		if v1.Hub.BackgroundLivenessCapLocal != "" {
 			if d, err := time.ParseDuration(v1.Hub.BackgroundLivenessCapLocal); err == nil && d >= 0 {
 				gc.Hub.BackgroundLivenessCapLocal = &d
@@ -6459,6 +6479,19 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 	}
 	if gc.Hub.IdleSuspendAfter > 0 {
 		v1Hub.IdleSuspendAfter = gc.Hub.IdleSuspendAfter.String()
+	}
+	if gc.Hub.AutoShutoffEnabled {
+		autoShutoffEnabled := true
+		v1Hub.AutoShutoffEnabled = &autoShutoffEnabled
+	}
+	if gc.Hub.AutoShutoffTime != "" {
+		v1Hub.AutoShutoffTime = gc.Hub.AutoShutoffTime
+	}
+	if gc.Hub.AutoShutoffTimezone != "" {
+		v1Hub.AutoShutoffTimezone = gc.Hub.AutoShutoffTimezone
+	}
+	if len(gc.Hub.AutoShutoffExemptProjects) > 0 {
+		v1Hub.AutoShutoffExemptProjects = append([]string(nil), gc.Hub.AutoShutoffExemptProjects...)
 	}
 	if gc.Hub.BackgroundLivenessCapLocal != nil {
 		v1Hub.BackgroundLivenessCapLocal = gc.Hub.BackgroundLivenessCapLocal.String()

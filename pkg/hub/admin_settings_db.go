@@ -436,6 +436,11 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 	bIdle := snap.AutoSuspendIdle
 	resp.Server.Hub.AutoSuspendIdle = &bIdle
 	resp.Server.Hub.IdleSuspendAfter = snap.IdleSuspendAfter
+	bShutoff := snap.AutoShutoffEnabled
+	resp.Server.Hub.AutoShutoffEnabled = &bShutoff
+	resp.Server.Hub.AutoShutoffTime = snap.AutoShutoffTime
+	resp.Server.Hub.AutoShutoffTimezone = snap.AutoShutoffTimezone
+	resp.Server.Hub.AutoShutoffExemptProjects = slices.Clone(snap.AutoShutoffExemptProjects)
 	resp.Server.Hub.BackgroundLivenessCapLocal = snap.BackgroundLivenessCapLocal
 	resp.Server.Hub.BackgroundLivenessCapReserved = snap.BackgroundLivenessCapReserved
 	resp.Server.Hub.SoftDeleteRetention = snap.SoftDeleteRetention
@@ -1805,6 +1810,39 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
+	// server.hub.auto_shutoff_* settings changes are refused while experiment
+	// hub.auto_shutoff is off (412 experiment_disabled; GoogleCloudPlatform/scion#4789).
+	// Echoing already-stored values or disabling/clearing passes so other
+	// lifecycle settings can still be saved.
+	autoShutoffTouched := autoShutoffKeysSent(rawBody)
+	if doc, ok := sectionDocs["lifecycle"]; ok && autoShutoffTouched && !s.experimentEnabled(experiments.AutoShutoff) {
+		var candidate opsettings.LifecycleSettings
+		if json.Unmarshal(doc, &candidate) == nil {
+			snap := ops.Snapshot()
+			storedEnabled := snap.AutoShutoffEnabled
+			stored := opsettings.LifecycleSettings{
+				AutoShutoffEnabled:        &storedEnabled,
+				AutoShutoffTime:           snap.AutoShutoffTime,
+				AutoShutoffTimezone:       snap.AutoShutoffTimezone,
+				AutoShutoffExemptProjects: snap.AutoShutoffExemptProjects,
+			}
+			if row, err := ops.store.GetHubSetting(r.Context(), "lifecycle"); err == nil && len(bytes.TrimSpace(row.Value)) > 0 {
+				var existing opsettings.LifecycleSettings
+				if json.Unmarshal(row.Value, &existing) == nil {
+					stored = existing
+				}
+			} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+				slog.Error("PUT server-config: failed to read lifecycle section", "error", err)
+				writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to read existing settings", nil)
+				return
+			}
+			if autoShutoffSaveSetsValue(candidate, stored) {
+				writeAutoShutoffExperimentDisabled(w)
+				return
+			}
+		}
+	}
+
 	// runtimes: the body's map decides which entries exist, and each sent
 	// entry is merged key by key on the stored one, so a stored key the
 	// body leaves out, including one V1RuntimeConfig does not model, is
@@ -2280,6 +2318,9 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				})
 			}
 		}
+		if secName == "lifecycle" {
+			errs = append(errs, autoShutoffSaveErrors(doc, autoShutoffTouched, slog.Default())...)
+		}
 		if len(errs) > 0 {
 			allValidationErrors[secName] = errs
 		}
@@ -2291,6 +2332,10 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	if len(allValidationErrors) > 0 {
 		writeSettingsValidation(w, "", sortedSectionValidationEntries(allValidationErrors), nil)
 		return
+	}
+
+	if doc, ok := sectionDocs["lifecycle"]; ok && autoShutoffTouched {
+		sectionDocs["lifecycle"] = normalizeAutoShutoffExemptInDoc(doc)
 	}
 
 	// harness_configs.<name>.args is honoured only by the "generic" harness;
@@ -3228,6 +3273,18 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 			if hub.IdleSuspendAfter != "" {
 				keys = append(keys, "server.hub.idle_suspend_after")
 			}
+			if hub.AutoShutoffEnabled != nil {
+				keys = append(keys, "server.hub.auto_shutoff_enabled")
+			}
+			if hub.AutoShutoffTime != "" {
+				keys = append(keys, "server.hub.auto_shutoff_time")
+			}
+			if hub.AutoShutoffTimezone != "" {
+				keys = append(keys, "server.hub.auto_shutoff_timezone")
+			}
+			if len(hub.AutoShutoffExemptProjects) > 0 {
+				keys = append(keys, "server.hub.auto_shutoff_exempt_projects")
+			}
 			if hub.BackgroundLivenessCapLocal != "" {
 				keys = append(keys, "server.hub.background_liveness_cap_local")
 			}
@@ -3682,6 +3739,16 @@ func buildSingleSectionDoc(req *ServerConfigUpdateRequest, secName string, fp *f
 			d.AutoSuspendIdle = req.Server.Hub.AutoSuspendIdle
 			if req.Server.Hub.IdleSuspendAfter != "" {
 				d.IdleSuspendAfter = req.Server.Hub.IdleSuspendAfter
+			}
+			d.AutoShutoffEnabled = req.Server.Hub.AutoShutoffEnabled
+			if req.Server.Hub.AutoShutoffTime != "" {
+				d.AutoShutoffTime = req.Server.Hub.AutoShutoffTime
+			}
+			if req.Server.Hub.AutoShutoffTimezone != "" {
+				d.AutoShutoffTimezone = req.Server.Hub.AutoShutoffTimezone
+			}
+			if len(req.Server.Hub.AutoShutoffExemptProjects) > 0 {
+				d.AutoShutoffExemptProjects = req.Server.Hub.AutoShutoffExemptProjects
 			}
 			if req.Server.Hub.BackgroundLivenessCapLocal != "" {
 				d.BackgroundLivenessCapLocal = req.Server.Hub.BackgroundLivenessCapLocal
