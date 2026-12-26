@@ -993,17 +993,19 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	rec.Session.SetProactiveAllowed(proactiveEnabled)
 	if h.cfg.ProactiveStore != nil {
 		proactiveSched = NewProactiveScheduler(ProactiveSchedulerConfig{
-			Store:          h.cfg.ProactiveStore,
-			LeaseCtrl:      leaseCtrl,
-			SessionRec:     rec,
-			UserID:         snap.UserID,
-			InstallationID: strings.TrimSpace(helloMsg.InstallationID),
-			Enabled:        h.cfg.ProactiveUpdatesEnabled,
-			VerifyAccess:   h.cfg.VerifyProactiveSourceAccess,
-			Clock:          h.cfg.Clock,
-			QuietGate:      h.cfg.ProactiveQuietGate,
-			CatchUpWindow:  h.cfg.ProactiveCatchUpWindow,
-			LeaseTTL:       h.cfg.PlaybackLeaseTTL,
+			Store:                h.cfg.ProactiveStore,
+			LeaseCtrl:            leaseCtrl,
+			SessionRec:           rec,
+			UserID:               snap.UserID,
+			InstallationID:       strings.TrimSpace(helloMsg.InstallationID),
+			Enabled:              h.cfg.ProactiveUpdatesEnabled,
+			VerifyAccess:         h.cfg.VerifyProactiveSourceAccess,
+			ReplyRenderer:        h.getReplyRenderer(),
+			ReplyRendererEnabled: h.deps.ReplyRendererEnabled,
+			Clock:                h.cfg.Clock,
+			QuietGate:            h.cfg.ProactiveQuietGate,
+			CatchUpWindow:        h.cfg.ProactiveCatchUpWindow,
+			LeaseTTL:             h.cfg.PlaybackLeaseTTL,
 			OnLeaseLost: func(gen int64, reason string) {
 				emitLeaseStatus(rec, false, gen, reason)
 			},

@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
@@ -99,21 +100,28 @@ type ProactiveReadyProjection struct {
 
 // ProactiveSchedulerConfig configures a per-connection ProactiveScheduler.
 type ProactiveSchedulerConfig struct {
-	Store               ProactiveStore
-	LeaseCtrl           *playbackLeaseController
-	SessionRec          *SessionRecord
-	UserID              string
-	InstallationID      string
-	Enabled             func() bool
-	VerifyAccess        func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
-	Clock               func() time.Time
-	QuietGate           time.Duration
-	CatchUpWindow       time.Duration
-	MaintenanceInterval time.Duration
-	LeaseTTL            time.Duration
-	OnLeaseLost         func(generation int64, reason string)
-	Metrics             *ProactiveMetrics
-	Logger              *slog.Logger
+	Store                ProactiveStore
+	LeaseCtrl            *playbackLeaseController
+	SessionRec           *SessionRecord
+	UserID               string
+	InstallationID       string
+	Enabled              func() bool
+	VerifyAccess         func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
+	ReplyRenderer        replyrender.ReplyRenderer
+	ReplyRendererEnabled func() bool
+	Clock                func() time.Time
+	QuietGate            time.Duration
+	CatchUpWindow        time.Duration
+	MaintenanceInterval  time.Duration
+	LeaseTTL             time.Duration
+	OnLeaseLost          func(generation int64, reason string)
+	Metrics              *ProactiveMetrics
+	Logger               *slog.Logger
+}
+
+type proactiveRenderKey struct {
+	updateID string
+	revision int64
 }
 
 // ProactiveScheduler enforces Stage 2 opted-in automatic proactive speech
@@ -122,21 +130,23 @@ type ProactiveSchedulerConfig struct {
 // budget + voice_playback_attempts), and immediate barge-in/mute/resolution
 // cancellation for a single live Voice Mode session.
 type ProactiveScheduler struct {
-	store               ProactiveStore
-	leaseCtrl           *playbackLeaseController
-	rec                 *SessionRecord
-	userID              string
-	installationID      string
-	enabled             func() bool
-	verifyAccess        func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
-	clock               func() time.Time
-	quietGate           time.Duration
-	catchUpWindow       time.Duration
-	maintenanceInterval time.Duration
-	leaseTTL            time.Duration
-	onLeaseLost         func(generation int64, reason string)
-	metrics             *ProactiveMetrics
-	logger              *slog.Logger
+	store                ProactiveStore
+	leaseCtrl            *playbackLeaseController
+	rec                  *SessionRecord
+	userID               string
+	installationID       string
+	enabled              func() bool
+	verifyAccess         func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
+	replyRenderer        replyrender.ReplyRenderer
+	replyRendererEnabled func() bool
+	clock                func() time.Time
+	quietGate            time.Duration
+	catchUpWindow        time.Duration
+	maintenanceInterval  time.Duration
+	leaseTTL             time.Duration
+	onLeaseLost          func(generation int64, reason string)
+	metrics              *ProactiveMetrics
+	logger               *slog.Logger
 
 	mu                    sync.Mutex
 	evaluating            bool
@@ -151,6 +161,7 @@ type ProactiveScheduler struct {
 	activeDigestAttemptID string
 	activeDigestLeaseGen  int64
 	offeredDigestIDs      map[string]struct{}
+	attemptedSummaries    map[proactiveRenderKey]string
 }
 
 // NewProactiveScheduler constructs a ProactiveScheduler for a live session.
@@ -184,21 +195,24 @@ func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
 		metrics = DefaultProactiveMetrics()
 	}
 	return &ProactiveScheduler{
-		store:               cfg.Store,
-		leaseCtrl:           cfg.LeaseCtrl,
-		rec:                 cfg.SessionRec,
-		userID:              cfg.UserID,
-		installationID:      strings.TrimSpace(cfg.InstallationID),
-		enabled:             cfg.Enabled,
-		verifyAccess:        cfg.VerifyAccess,
-		clock:               clk,
-		quietGate:           qg,
-		catchUpWindow:       cw,
-		maintenanceInterval: mi,
-		leaseTTL:            ttl,
-		onLeaseLost:         cfg.OnLeaseLost,
-		metrics:             metrics,
-		logger:              lg,
+		store:                cfg.Store,
+		leaseCtrl:            cfg.LeaseCtrl,
+		rec:                  cfg.SessionRec,
+		userID:               cfg.UserID,
+		installationID:       strings.TrimSpace(cfg.InstallationID),
+		enabled:              cfg.Enabled,
+		verifyAccess:         cfg.VerifyAccess,
+		replyRenderer:        cfg.ReplyRenderer,
+		replyRendererEnabled: cfg.ReplyRendererEnabled,
+		clock:                clk,
+		quietGate:            qg,
+		catchUpWindow:        cw,
+		maintenanceInterval:  mi,
+		leaseTTL:             ttl,
+		onLeaseLost:          cfg.OnLeaseLost,
+		metrics:              metrics,
+		logger:               lg,
+		attemptedSummaries:   make(map[proactiveRenderKey]string),
 	}
 }
 
@@ -503,6 +517,13 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			summary = ""
 		}
 		rendition := speech.ProactiveUpdate(sender, project, cand.Category, summary)
+		usedSummary := false
+		if !acc.Sensitive && acc.FullBodyAuthorized {
+			if spoken, ok := s.renderProactiveSummary(ctx, cand, sender, project, acc); ok {
+				rendition = speech.Rendition{Spoken: spoken, Caption: spoken}
+				usedSummary = true
+			}
+		}
 
 		var claimedAttemptID string
 		onBeforeFrames := func(callCtx context.Context) error {
@@ -527,6 +548,12 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			}
 			liveAcc, lErr := s.checkSourceAccess(callCtx, s.rec.CurrentAuthSnapshot(), cand)
 			if lErr != nil || !liveAcc.Allowed {
+				return store.ErrVoiceProactiveNotClaimable
+			}
+			if !acc.Sensitive && liveAcc.Sensitive {
+				return store.ErrVoiceProactiveNotClaimable
+			}
+			if usedSummary && (!liveAcc.FullBodyAuthorized || liveAcc.Sensitive || strings.TrimSpace(liveAcc.SourceMessageBody) == "") {
 				return store.ErrVoiceProactiveNotClaimable
 			}
 
@@ -628,6 +655,56 @@ func (s *ProactiveScheduler) checkSourceAccess(ctx context.Context, snap AuthSna
 		}, nil
 	}
 	return s.verifyAccess(ctx, snap, u)
+}
+
+// renderProactiveSummary attempts at most one ModeProactiveSummary render per
+// (updateID, revision) using only the verified, non-sensitive full original
+// source message body (never the 180-char preview). Returns ("", false) when
+// sensitive, unconfigured, disabled, empty, bypassed, or unsafe so the caller
+// retains the authorized preview without ever auto-reading the full body.
+func (s *ProactiveScheduler) renderProactiveSummary(
+	ctx context.Context,
+	cand *store.VoiceProactiveUpdate,
+	sender string,
+	project string,
+	acc SourceAccessResult,
+) (string, bool) {
+	if !acc.Allowed || acc.Sensitive || !acc.FullBodyAuthorized || s.replyRenderer == nil {
+		return "", false
+	}
+	if s.replyRendererEnabled != nil && !s.replyRendererEnabled() {
+		return "", false
+	}
+	body := strings.TrimSpace(acc.SourceMessageBody)
+	if body == "" {
+		return "", false
+	}
+	key := proactiveRenderKey{updateID: cand.ID, revision: cand.Revision}
+	s.mu.Lock()
+	if cached, attempted := s.attemptedSummaries[key]; attempted {
+		s.mu.Unlock()
+		return cached, cached != ""
+	}
+	s.mu.Unlock()
+
+	res := s.replyRenderer.Render(ctx, s.userID, replyrender.Request{
+		Sender:         sender,
+		Project:        project,
+		ParentQuestion: "",
+		ReplyBody:      body,
+		Mode:           replyrender.ModeProactiveSummary,
+	})
+	spoken := ""
+	if res.Outcome == replyrender.OutcomeSummarized && res.IsSummary && strings.TrimSpace(res.Spoken) != "" {
+		spoken = strings.TrimSpace(res.Spoken)
+	}
+	s.mu.Lock()
+	if len(s.attemptedSummaries) >= 256 {
+		clear(s.attemptedSummaries)
+	}
+	s.attemptedSummaries[key] = spoken
+	s.mu.Unlock()
+	return spoken, spoken != ""
 }
 
 // FlushAcks drains terminal proactive playback outcomes from Session and
