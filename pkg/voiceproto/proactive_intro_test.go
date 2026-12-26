@@ -127,3 +127,45 @@ func TestProactiveIntro_OnlyFreshAutomaticReadsSayNew(t *testing.T) {
 		}
 	})
 }
+
+// A fresh marker is spent by the first play attempt: a later non-manual
+// re-attempt of the same record (for example after a superseded or failed
+// first attempt is requeued) never announces it as new or as a continuation.
+func TestProactiveIntro_FreshMarkerConsumedByFirstAttempt(t *testing.T) {
+	t.Run("decision", func(t *testing.T) {
+		sess, _, _, _ := newRecordingSession(t)
+		rec := &ReplyRecord{
+			IncomingReply:  IncomingReply{MessageID: "m1", Sender: "scout", Project: "red", Summary: "Red"},
+			FreshProactive: true,
+		}
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		sess.decideProactiveIntroLocked(rec, false)
+		if rec.introStyle != introNewMessage || rec.FreshProactive {
+			t.Fatalf("first attempt: style=%v fresh=%v", rec.introStyle, rec.FreshProactive)
+		}
+		sess.decideProactiveIntroLocked(rec, false)
+		if rec.introStyle != introDefault {
+			t.Fatalf("non-manual re-attempt style = %v, want default", rec.introStyle)
+		}
+	})
+
+	t.Run("playback", func(t *testing.T) {
+		ctx := context.Background()
+		sess, prov, epoch, clk := newRecordingSession(t)
+		if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: "m1", Sender: "scout", Project: "red", Summary: "Red", FrameCount: 4,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		clk.Advance(100 * time.Millisecond)
+		completeLastReply(t, sess, epoch)
+		sess.mu.Lock()
+		sess.playReplyWithCueLocked(ctx, sess.replies["m1"], "", "", false)
+		sess.mu.Unlock()
+		got := prov.spokenFor("m1")
+		if len(got) != 2 || got[0] != "New message from scout. Red" || got[1] != "Here's what scout said. Red" {
+			t.Fatalf("spoken = %q", got)
+		}
+	})
+}
