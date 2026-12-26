@@ -15,16 +15,21 @@
  */
 
 /**
- * In-page mock Voice Live receiver for VM-3C-hotword Slice 2.
+ * In-page mock Voice Live receiver for the isolated browser hotword test shell.
  *
  * Sits directly behind VoiceController's real VoiceWsClient framing layer
  * (`wsFactory`), decoding every binary frame via `decodeAudioFrame` inside the
  * same browser page with ZERO network audio traffic:
  * - Never substitutes the original microphone buffer for the decoded request.
- * - Counts pre-activation binary bytes (must stay 0).
- * - Holds only the latest committed decoded request in volatile memory, zeroed
- *   and cleared on next attempt, Clear, or any disarm.
- * - Supports explicit-only local Web Audio replay with detection suppression.
+ * - Tracks verified live socket bindings (`boundSocketCount > 0`) rather than
+ *   hardcoding isolation status.
+ * - Holds ONLY the latest committed decoded request in volatile memory; zeroes
+ *   and discards ALL PCM copies (active chunks + latest replay buffer) on next
+ *   attempt, discard, Clear, or any disarm.
+ * - Never exposes raw PCM base64 in mic-test stats; synthetic offline harnesses
+ *   receive per-turn decoded PCM strictly via an explicit opt-in callback.
+ * - Stopping or clearing during active replay immediately stops audio playback
+ *   and notifies the controller to end local replay suppression.
  */
 
 import { decodeAudioFrame } from '../../src/client/voice-protocol.js';
@@ -40,34 +45,35 @@ interface MockSocketShape {
   close(code?: number, reason?: string): void;
 }
 
-export interface DecodedMockUtterance {
+export interface DecodedMockUtteranceMeta {
   readonly utteranceId: string;
   readonly streamId: number;
   readonly trigger: string;
   frames: number;
   pcmBytes: number;
-  pcmChunks: Int16Array[];
   disposition: string | null;
   reason: string | null;
   ackSummary: string | null;
 }
 
 export interface InPageMockStats {
-  readonly verifiedLocalOnly: boolean;
+  readonly boundSocketCount: number;
   readonly preActivationBinaryBytes: number;
   readonly hasLatestReplay: boolean;
+  readonly isReplayActive: boolean;
   readonly latestReceipt: string | null;
-  readonly utterances: ReadonlyArray<{
-    readonly utteranceId: string;
-    readonly streamId: number;
-    readonly trigger: string;
-    readonly frames: number;
-    readonly pcmBytes: number;
-    readonly disposition: string | null;
-    readonly reason: string | null;
-    readonly ackSummary: string | null;
-    readonly pcmBase64: string;
-  }>;
+  readonly utterances: readonly DecodedMockUtteranceMeta[];
+}
+
+export interface InPageMockReceiverOptions {
+  /**
+   * Optional callback invoked ONLY in synthetic offline verification harnesses
+   * with a detached copy of a committed utterance's decoded PCM16 samples.
+   * Never set in interactive mic-test mode.
+   */
+  readonly onSyntheticCommit?: (utteranceId: string, decodedPcm: Int16Array) => void;
+  /** Optional hook notified whenever local replay playback starts or stops. */
+  readonly onReplayStateChange?: (active: boolean) => void;
 }
 
 function int16ChunksToSingle(chunks: readonly Int16Array[]): Int16Array {
@@ -82,29 +88,35 @@ function int16ChunksToSingle(chunks: readonly Int16Array[]): Int16Array {
   return out;
 }
 
-function int16ToBase64(samples: Int16Array): string {
-  const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
+function zeroAndClearChunks(chunks: Int16Array[]): void {
+  for (const c of chunks) c.fill(0);
+  chunks.length = 0;
 }
 
 export type InPageMockListener = () => void;
 
 export class InPageMockReceiver {
-  readonly verifiedLocalOnly = true;
+  boundSocketCount = 0;
   preActivationBinaryBytes = 0;
-  utterances: DecodedMockUtterance[] = [];
-  private activeUtterance: DecodedMockUtterance | null = null;
+  utterances: DecodedMockUtteranceMeta[] = [];
+  private activeUtterance: DecodedMockUtteranceMeta | null = null;
+  private activePcmChunks: Int16Array[] = [];
   private latestDecodedPcm: Int16Array | null = null;
   private latestReceipt: string | null = null;
   private replayCtx: AudioContext | null = null;
   private replaySource: AudioBufferSourceNode | null = null;
   private replayActive = false;
+  private activeReplayCallback: ((active: boolean) => void) | null = null;
+  private readonly onSyntheticCommit:
+    | ((utteranceId: string, decodedPcm: Int16Array) => void)
+    | null;
+  private readonly defaultReplayCallback: ((active: boolean) => void) | null;
   private readonly listeners = new Set<InPageMockListener>();
+
+  constructor(options: InPageMockReceiverOptions = {}) {
+    this.onSyntheticCommit = options.onSyntheticCommit ?? null;
+    this.defaultReplayCallback = options.onReplayStateChange ?? null;
+  }
 
   subscribe(fn: InPageMockListener): () => void {
     this.listeners.add(fn);
@@ -113,6 +125,11 @@ export class InPageMockReceiver {
 
   private emit(): void {
     for (const fn of this.listeners) fn();
+  }
+
+  /** True only after at least one VoiceController socket has actually bound here. */
+  get isTransportBound(): boolean {
+    return this.boundSocketCount > 0;
   }
 
   get hasLatestReplay(): boolean {
@@ -127,13 +144,17 @@ export class InPageMockReceiver {
     return this.latestReceipt;
   }
 
-  /** Zeroes and discards the volatile decoded request immediately. */
+  /**
+   * Zeroes and discards ALL volatile PCM buffers (both latest replay and any
+   * in-flight chunks) and immediately stops active replay + ends suppression.
+   */
   clearLatestReplay(clearReceipt = false): void {
     this.stopReplay();
     if (this.latestDecodedPcm) {
       this.latestDecodedPcm.fill(0);
       this.latestDecodedPcm = null;
     }
+    zeroAndClearChunks(this.activePcmChunks);
     if (clearReceipt) {
       this.latestReceipt = null;
     }
@@ -150,32 +171,24 @@ export class InPageMockReceiver {
 
   getStats(): InPageMockStats {
     return {
-      verifiedLocalOnly: this.verifiedLocalOnly,
+      boundSocketCount: this.boundSocketCount,
       preActivationBinaryBytes: this.preActivationBinaryBytes,
       hasLatestReplay: this.hasLatestReplay,
+      isReplayActive: this.replayActive,
       latestReceipt: this.latestReceipt,
-      utterances: this.utterances.map((u) => ({
-        utteranceId: u.utteranceId,
-        streamId: u.streamId,
-        trigger: u.trigger,
-        frames: u.frames,
-        pcmBytes: u.pcmBytes,
-        disposition: u.disposition,
-        reason: u.reason,
-        ackSummary: u.ackSummary,
-        pcmBase64: int16ToBase64(int16ChunksToSingle(u.pcmChunks)),
-      })),
+      utterances: this.utterances.map((u) => ({ ...u })),
     };
   }
 
   /**
    * Explicitly plays back ONLY the latest volatile decoded request (never the
-   * raw mic buffer), notifying `onReplayState` so hotword detection stays
+   * raw mic buffer), notifying the controller so hotword detection stays
    * suppressed during playback and its acoustic tail.
    */
   async playLatestReplay(onReplayState?: (active: boolean) => void): Promise<boolean> {
     if (!this.latestDecodedPcm || this.latestDecodedPcm.length === 0) return false;
-    this.stopReplay(onReplayState);
+    const notifyReplay = onReplayState ?? this.defaultReplayCallback;
+    this.stopReplay();
     if (typeof AudioContext === 'undefined') return false;
     try {
       if (!this.replayCtx || this.replayCtx.state === 'closed') {
@@ -196,7 +209,8 @@ export class InPageMockReceiver {
       src.connect(ctx.destination);
       this.replaySource = src;
       this.replayActive = true;
-      onReplayState?.(true);
+      this.activeReplayCallback = notifyReplay;
+      notifyReplay?.(true);
       this.emit();
 
       return await new Promise<boolean>((resolve) => {
@@ -204,7 +218,9 @@ export class InPageMockReceiver {
           if (this.replaySource === src) {
             this.replaySource = null;
             this.replayActive = false;
-            onReplayState?.(false);
+            const cb = this.activeReplayCallback;
+            this.activeReplayCallback = null;
+            cb?.(false);
             this.emit();
           }
           resolve(true);
@@ -213,12 +229,14 @@ export class InPageMockReceiver {
       });
     } catch {
       this.replayActive = false;
-      onReplayState?.(false);
+      this.activeReplayCallback = null;
+      notifyReplay?.(false);
       this.emit();
       return false;
     }
   }
 
+  /** Stops any active replay immediately and ends playback suppression. */
   stopReplay(onReplayState?: (active: boolean) => void): void {
     const src = this.replaySource;
     this.replaySource = null;
@@ -232,13 +250,16 @@ export class InPageMockReceiver {
     }
     if (this.replayActive) {
       this.replayActive = false;
-      onReplayState?.(false);
+      const cb = onReplayState ?? this.activeReplayCallback ?? this.defaultReplayCallback;
+      this.activeReplayCallback = null;
+      cb?.(false);
       this.emit();
     }
   }
 
   /** Creates an in-memory WebSocket-compatible transport bound to this receiver. */
   createSocket(): WebSocket {
+    this.boundSocketCount++;
     let readyState = 0; // CONNECTING
     const sock: MockSocketShape = {
       binaryType: 'arraybuffer',
@@ -282,15 +303,14 @@ export class InPageMockReceiver {
               } as MessageEvent);
             });
           } else if (msg.type === 'input.start') {
-            // Next attempt clears any previous volatile replay immediately.
+            // Next attempt zeroes and clears any previous volatile replay + chunks immediately.
             this.clearLatestReplay(false);
-            const rec: DecodedMockUtterance = {
+            const rec: DecodedMockUtteranceMeta = {
               utteranceId: typeof msg.utterance_id === 'string' ? msg.utterance_id : '',
               streamId: typeof msg.stream_id === 'number' ? msg.stream_id : 0,
               trigger: typeof msg.trigger === 'string' ? msg.trigger : 'unknown',
               frames: 0,
               pcmBytes: 0,
-              pcmChunks: [],
               disposition: null,
               reason: null,
               ackSummary: null,
@@ -306,9 +326,17 @@ export class InPageMockReceiver {
               cur.reason = typeof msg.reason === 'string' ? msg.reason : '';
               this.activeUtterance = null;
               if (cur.disposition === 'commit') {
-                // Store ONLY the decoded received PCM16 frames in volatile memory.
-                const decodedPcm = int16ChunksToSingle(cur.pcmChunks);
+                // Store ONLY the decoded received PCM16 frames in volatile memory,
+                // then immediately zero and release the temporary chunk array.
+                const decodedPcm = int16ChunksToSingle(this.activePcmChunks);
+                zeroAndClearChunks(this.activePcmChunks);
+                if (this.latestDecodedPcm) {
+                  this.latestDecodedPcm.fill(0);
+                }
                 this.latestDecodedPcm = decodedPcm;
+                if (this.onSyntheticCommit) {
+                  this.onSyntheticCommit(cur.utteranceId, decodedPcm.slice());
+                }
                 const summary = 'Test request captured · Nothing sent';
                 cur.ackSummary = summary;
                 this.latestReceipt = summary;
@@ -360,7 +388,24 @@ export class InPageMockReceiver {
         }
         this.activeUtterance.frames++;
         this.activeUtterance.pcmBytes += pcmBytes;
-        this.activeUtterance.pcmChunks.push(decodedSamples);
+        this.activePcmChunks.push(decodedSamples);
+        // Acknowledge received frames in batches of 4 so flow-control credit stays
+        // healthy on long (>3 s) requests just like the real Voice Live server.
+        if (this.activeUtterance.frames % 4 === 0) {
+          const ackStreamId = this.activeUtterance.streamId;
+          const ackSeq = this.activeUtterance.frames - 1;
+          queueMicrotask(() => {
+            if (readyState !== 1) return;
+            sock.onmessage?.({
+              data: JSON.stringify({
+                v: 1,
+                type: 'input.ack',
+                stream_id: ackStreamId,
+                ack_seq: ackSeq,
+              }),
+            } as MessageEvent);
+          });
+        }
       },
       close: (code = 1000, reason = ''): void => {
         if (readyState === 3) return;

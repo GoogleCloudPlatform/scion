@@ -28,7 +28,6 @@
  */
 
 import http from 'node:http';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
@@ -43,8 +42,6 @@ const FIXTURES_DIR =
 const SYNTHETIC_DIR =
   process.env.HOTWORD_SYNTHETIC_DIR ||
   '/scion-volumes/scratchpad/projects/voice-mode/implementation/vm-hotword-12921-s2-evidence/synthetic-corpus';
-
-const MAX_WS_FRAME_BYTES = 1024 * 1024; // 1 MiB bound on lab WS frames
 
 // Pinned SHA-256 digests for locally served sherpa-onnx WASM/ONNX assets.
 // Missing assets or integrity mismatch leave hotword unavailable (no silent cloud fallback).
@@ -70,7 +67,7 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
 };
 
-function buildWorkerScript(tamperAsset = '', boundaryMode = 'validated_phrase_end') {
+function buildWorkerScript(tamperAsset = '', boundaryMode = 'now') {
   const pinnedJson = JSON.stringify(PINNED_ENGINE_SHA256);
   return `
 const PINNED_SHA256 = ${pinnedJson};
@@ -299,12 +296,13 @@ const LAB_HTML = `<!doctype html>
     <main class="lab-main">
       <section class="lab-test-banner" data-lab-isolation-banner aria-label="Hotword test notice">
         <p class="lab-test-heading" data-lab-heading>Hotword test · On this device</p>
-        <p class="lab-test-copy" data-lab-promise></p>
+        <p class="lab-test-copy" data-lab-promise>
+          Verifying isolated in-page mock transport before enabling hotword…
+        </p>
         <p class="lab-test-copy" data-lab-replay-disclosure>
           Optional local replay holds only your latest decoded test request in volatile memory. Kept in this tab until the next attempt or Stop.
         </p>
       </section>
-      <scion-page-voice id="voice-page"></scion-page-voice>
       <section class="lab-receipt-card" data-lab-receipt-panel aria-label="Test request receipt">
         <div class="lab-receipt-row">
           <p class="lab-receipt-status" data-lab-receipt-status role="status" aria-live="polite">
@@ -323,184 +321,11 @@ const LAB_HTML = `<!doctype html>
           Kept in this tab until the next attempt or Stop.
         </p>
       </section>
+      <div id="lab-voice-mount"></div>
     </main>
     <script type="module" src="/e2e/voice-hotword/lab-entry.ts"></script>
   </body>
 </html>`;
-
-// Minimal RFC 6455 WebSocket frame encoder/decoder for the local mock Live relay.
-function sendWsText(socket, text) {
-  const payload = Buffer.from(text, 'utf8');
-  let header;
-  if (payload.length < 126) {
-    header = Buffer.from([0x81, payload.length]);
-  } else if (payload.length < 65536) {
-    header = Buffer.alloc(4);
-    header[0] = 0x81;
-    header[1] = 126;
-    header.writeUInt16BE(payload.length, 2);
-  } else {
-    header = Buffer.alloc(10);
-    header[0] = 0x81;
-    header[1] = 127;
-    header.writeBigUInt64BE(BigInt(payload.length), 2);
-  }
-  socket.write(Buffer.concat([header, payload]));
-}
-
-function sendWsClose(socket, code = 1000) {
-  const buf = Buffer.alloc(4);
-  buf[0] = 0x88;
-  buf[1] = 2;
-  buf.writeUInt16BE(code, 2);
-  socket.write(buf);
-}
-
-const mockStats = {
-  preActivationBinaryBytes: 0,
-  utterances: [],
-  activeUtterance: null,
-};
-
-function resetMockStats() {
-  mockStats.preActivationBinaryBytes = 0;
-  mockStats.utterances = [];
-  mockStats.activeUtterance = null;
-}
-
-function handleWsConnection(socket, head) {
-  let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
-
-  const drain = () => {
-    while (buf.length >= 2) {
-      const b0 = buf[0];
-      const b1 = buf[1];
-      const opcode = b0 & 0x0f;
-      const masked = (b1 & 0x80) !== 0;
-      let len = b1 & 0x7f;
-      let offset = 2;
-      if (len === 126) {
-        if (buf.length < 4) return;
-        len = buf.readUInt16BE(2);
-        offset = 4;
-      } else if (len === 127) {
-        if (buf.length < 10) return;
-        len = Number(buf.readBigUInt64BE(2));
-        offset = 10;
-      }
-      const maskLen = masked ? 4 : 0;
-      if (!Number.isSafeInteger(len) || len < 0 || len > MAX_WS_FRAME_BYTES) {
-        sendWsClose(socket, 1009);
-        socket.end();
-        return;
-      }
-      if (buf.length < offset + maskLen + len) return;
-      const maskKey = masked ? buf.subarray(offset, offset + 4) : null;
-      const payload = Buffer.from(buf.subarray(offset + maskLen, offset + maskLen + len));
-      buf = buf.subarray(offset + maskLen + len);
-      if (maskKey) {
-        for (let i = 0; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
-      }
-
-      if (opcode === 0x08) {
-        sendWsClose(socket, 1000);
-        socket.end();
-        return;
-      }
-      if (opcode === 0x09) {
-        // Pong
-        const pong = Buffer.concat([Buffer.from([0x8a, payload.length]), payload]);
-        socket.write(pong);
-        continue;
-      }
-      if (opcode === 0x01) {
-        let msg;
-        try {
-          msg = JSON.parse(payload.toString('utf8'));
-        } catch {
-          sendWsClose(socket, 1007);
-          socket.end();
-          return;
-        }
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'session.hello') {
-          sendWsText(
-            socket,
-            JSON.stringify({
-              v: 1,
-              type: 'session.ready',
-              session_id: 'vs_hotword_lab_1',
-              epoch: 1,
-              audio: {
-                encoding: 'pcm16',
-                sample_rate_hz: 24000,
-                channels: 1,
-                frame_duration_ms: 20,
-              },
-              credit_window_frames: 24,
-              idle_timeout_ms: 120000,
-              pending_count: 0,
-              reconciled: true,
-              auto_turns: true,
-            })
-          );
-        } else if (msg.type === 'input.start') {
-          const rec = {
-            utteranceId: msg.utterance_id,
-            streamId: msg.stream_id,
-            trigger: msg.trigger,
-            frames: 0,
-            pcmBytes: 0,
-            pcmChunks: [],
-            disposition: null,
-            reason: null,
-            ackSummary: null,
-          };
-          mockStats.activeUtterance = rec;
-          mockStats.utterances.push(rec);
-        } else if (msg.type === 'input.end') {
-          const cur = mockStats.activeUtterance;
-          if (cur && cur.utteranceId === msg.utterance_id) {
-            cur.disposition = msg.disposition;
-            cur.reason = msg.reason;
-            mockStats.activeUtterance = null;
-            if (msg.disposition === 'commit') {
-              const ms = Math.round((cur.pcmBytes / 2 / 24000) * 1000);
-              const summary = `Test acknowledgment: received ${ms} ms of audio.`;
-              cur.ackSummary = summary;
-              sendWsText(
-                socket,
-                JSON.stringify({
-                  v: 1,
-                  type: 'tool.result',
-                  utterance_id: msg.utterance_id,
-                  tool: 'mock_test_ack',
-                  status: 'ok',
-                  summary,
-                })
-              );
-            }
-          }
-        }
-      } else if (opcode === 0x02) {
-        const pcmSlice = payload.length > 36 ? payload.subarray(36) : Buffer.alloc(0);
-        const pcmBytes = pcmSlice.length;
-        if (!mockStats.activeUtterance) {
-          mockStats.preActivationBinaryBytes += pcmBytes;
-        } else {
-          mockStats.activeUtterance.frames++;
-          mockStats.activeUtterance.pcmBytes += pcmBytes;
-          mockStats.activeUtterance.pcmChunks.push(Buffer.from(pcmSlice));
-        }
-      }
-    }
-  };
-  socket.on('data', (chunk) => {
-    buf = Buffer.concat([buf, chunk]);
-    drain();
-  });
-  if (buf.length > 0) drain();
-}
 
 function serveStaticFile(res, baseDir, relPath) {
   const resolvedBase = path.resolve(baseDir);
@@ -527,15 +352,6 @@ function serveStaticFile(res, baseDir, relPath) {
 
 function isLoopbackHost(hostHeader) {
   return /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(hostHeader || ''));
-}
-
-function isAllowedLoopbackOrigin(originHeader) {
-  if (!originHeader) return true;
-  const escapedPort = String(PORT);
-  return (
-    originHeader === `http://127.0.0.1:${escapedPort}` ||
-    originHeader === `http://localhost:${escapedPort}`
-  );
 }
 
 async function main() {
@@ -565,44 +381,14 @@ async function main() {
           engineAvailable: fs.existsSync(path.join(ENGINE_DIR, 'runtime.wasm')),
           fixturesAvailable: fs.existsSync(path.join(FIXTURES_DIR, 'p3.pcm')),
           syntheticAvailable: fs.existsSync(path.join(SYNTHETIC_DIR, 'inbox_normal.pcm')),
+          wsRelayDisabled: true,
         })
       );
-      return;
-    }
-    if (url.pathname === '/__mock/stats') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          preActivationBinaryBytes: mockStats.preActivationBinaryBytes,
-          utterances: mockStats.utterances.map((u) => ({
-            utteranceId: u.utteranceId,
-            streamId: u.streamId,
-            trigger: u.trigger,
-            frames: u.frames,
-            pcmBytes: u.pcmBytes,
-            disposition: u.disposition,
-            reason: u.reason,
-            ackSummary: u.ackSummary,
-            pcmBase64: Buffer.concat(u.pcmChunks).toString('base64'),
-          })),
-        })
-      );
-      return;
-    }
-    if (url.pathname === '/__mock/reset' && req.method === 'POST') {
-      if (!isAllowedLoopbackOrigin(req.headers.origin)) {
-        res.writeHead(403);
-        res.end('Forbidden');
-        return;
-      }
-      resetMockStats();
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end('{"ok":true}');
       return;
     }
     if (url.pathname === '/hotword-worker.js') {
       const tamper = url.searchParams.get('tamper') || '';
-      const boundary = url.searchParams.get('boundary') || 'validated_phrase_end';
+      const boundary = url.searchParams.get('boundary') || 'now';
       res.writeHead(200, {
         'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -648,7 +434,7 @@ async function main() {
         'Content-Type': 'text/html; charset=utf-8',
         'Permissions-Policy': 'microphone=(self)',
         'Content-Security-Policy':
-          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; worker-src 'self'; connect-src 'self' ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:",
+          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:",
       });
       res.end(LAB_HTML);
       return;
@@ -660,37 +446,11 @@ async function main() {
     });
   });
 
-  server.on('upgrade', (req, socket, head) => {
-    if (!isLoopbackHost(req.headers.host) || !isAllowedLoopbackOrigin(req.headers.origin)) {
-      socket.destroy();
-      return;
-    }
-    const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
-    if (url.pathname !== '/api/v1/voice/ws') {
-      socket.destroy();
-      return;
-    }
-    const key = req.headers['sec-websocket-key'];
-    const accept = crypto
-      .createHash('sha1')
-      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
-      .digest('base64');
-    const proto = req.headers['sec-websocket-protocol'];
-    const protoHeader = proto
-      ? [`Sec-WebSocket-Protocol: ${String(proto).split(',')[0].trim()}`]
-      : [];
-    socket.write(
-      [
-        'HTTP/1.1 101 Switching Protocols',
-        'Upgrade: websocket',
-        'Connection: Upgrade',
-        `Sec-WebSocket-Accept: ${accept}`,
-        ...protoHeader,
-        '',
-        '',
-      ].join('\r\n')
-    );
-    handleWsConnection(socket, head);
+  // Network WebSocket relay is disabled in the isolated mic-test shell so no
+  // audio can ever leave the browser over WebSocket.
+  server.on('upgrade', (_req, socket) => {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
   });
 
   server.listen(PORT, '127.0.0.1', () => {

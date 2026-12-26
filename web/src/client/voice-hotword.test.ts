@@ -1490,4 +1490,143 @@ describe('VM-3C-hotword Slice 2 — hardening, single source sample clock & life
     expect(h.controller.getState().hotwordArmed).toBe(false);
     expect(h.audio.allTracksStopped).toBe(true);
   });
+
+  it('advances window floor and purges ring buffer on setHotwordSensitivity after idle so pre-phrase markers cannot leak', async () => {
+    const mPre = renderChirp(900, 1300, 40, 0.5);
+    const mPhrase = renderChirp(6400, 6800, 30, 0.5);
+    const mReq1 = renderChirp(3200, 3600, 20, 0.5);
+
+    class WindowResetDetector implements HotwordDetector {
+      private count = 0;
+      private armedSensitive = false;
+      init(): Promise<void> {
+        return Promise.resolve();
+      }
+      reset(cfg: { sensitivity: string }): Promise<void> {
+        this.count = 0;
+        this.armedSensitive = cfg.sensitivity === 'sensitive';
+        return Promise.resolve();
+      }
+      process(samples16k: Float32Array): HotwordDetection | null {
+        const prev = this.count;
+        this.count += samples16k.length;
+        // Fire only after switching to 'sensitive' once 10,000 samples (~625 ms) arrive.
+        if (this.armedSensitive && prev < 10000 && this.count >= 10000) {
+          return {
+            keyword: DEFAULT_HOTWORD_PHRASE,
+            sampleClock: 'window_relative',
+            sampleIndex: this.count,
+            phraseStartSample: 4000,
+            phraseEndSample: 8000,
+          };
+        }
+        return null;
+      }
+      stop(): void {}
+      dispose(): void {}
+    }
+
+    const h = createHotwordHarness({ detector: new WindowResetDetector() });
+    await h.controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    await h.controller.armHotword();
+
+    // Idle for 5 seconds with pre-phrase audio before switching sensitivity.
+    await h.feedFrames(toFrames(new Int16Array(5 * TEST_SAMPLE_RATE_HZ)));
+    h.controller.setHotwordSensitivity('sensitive');
+
+    // Feed pre-phrase marker (0..250 ms), phrase marker (250..500 ms), then M_REQ1 + request speech.
+    const postSwitchStimulus = concatInt16(
+      new Int16Array(1200),
+      mPre,
+      new Int16Array(3840), // total 6000 samples @ 24k = 4000 @ 16k (phraseStartSample)
+      mPhrase,
+      new Int16Array(5280), // total 12000 samples @ 24k = 8000 @ 16k (phraseEndSample)
+      mReq1,
+      renderScript([tone(-14, 600, 340), silence(1400)])
+    );
+    await h.feedFrames(toFrames(postSwitchStimulus));
+
+    const receiverPcm = extractReceiverPcm(h.socket());
+    expect(receiverPcm.length).toBeGreaterThan(0);
+    expect(maxNormalizedCorrelation(receiverPcm, mPre)).toBeLessThan(0.25);
+    expect(maxNormalizedCorrelation(receiverPcm, mPhrase)).toBeLessThan(0.25);
+    expect(maxNormalizedCorrelation(receiverPcm, mReq1)).toBeGreaterThan(0.85);
+  });
+
+  it('traces dropped frames during reset latency and fails closed to now so pre-phrase audio never leaks', async () => {
+    const mPre = renderChirp(900, 1300, 40, 0.5);
+    const mPhrase = renderChirp(6400, 6800, 30, 0.5);
+    const mReq1 = renderChirp(3200, 3600, 20, 0.5);
+
+    class DroppingResetDetector implements HotwordDetector {
+      private count = 0;
+      private dropBudget = 5; // Drop first 5 frames after reset
+      private dropped = 0;
+      init(): Promise<void> {
+        return Promise.resolve();
+      }
+      reset(): Promise<void> {
+        this.count = 0;
+        this.dropBudget = 5;
+        return Promise.resolve();
+      }
+      consumeDroppedSamples(): number {
+        const n = this.dropped;
+        this.dropped = 0;
+        return n;
+      }
+      process(samples16k: Float32Array): HotwordDetection | null {
+        if (this.dropBudget > 0) {
+          this.dropBudget--;
+          this.dropped += samples16k.length;
+          return null;
+        }
+        const prev = this.count;
+        this.count += samples16k.length;
+        if (prev < 6400 && this.count >= 6400) {
+          // Even though detector reports an earlier phraseEndSample (shifted by dropped frames),
+          // controller must fail closed to current capture ("now").
+          return {
+            keyword: DEFAULT_HOTWORD_PHRASE,
+            sampleClock: 'window_relative',
+            sampleIndex: this.count,
+            phraseStartSample: 0,
+            phraseEndSample: 1600,
+          };
+        }
+        return null;
+      }
+      stop(): void {}
+      dispose(): void {}
+    }
+
+    const h = createHotwordHarness({ detector: new DroppingResetDetector() });
+    await h.controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    await h.controller.armHotword();
+
+    const stimulus = concatInt16(
+      mPre,
+      new Int16Array(2400),
+      mPhrase,
+      new Int16Array(9600),
+      mReq1,
+      renderScript([tone(-14, 600, 340), silence(1400)])
+    );
+    await h.feedFrames(toFrames(stimulus));
+
+    const firstWakeIdx = h.trace.findIndex((t) => t.kind === 'wake');
+    expect(firstWakeIdx).toBeGreaterThan(0);
+    const dropTracesBeforeWake = h.trace
+      .slice(0, firstWakeIdx)
+      .filter((t) => t.kind === 'frames_dropped');
+    expect(dropTracesBeforeWake.length).toBeGreaterThanOrEqual(1);
+    expect(dropTracesBeforeWake.reduce((sum, t) => sum + (t.droppedSamples16k ?? 0), 0)).toBe(1600);
+
+    const receiverPcm = extractReceiverPcm(h.socket());
+    expect(receiverPcm.length).toBeGreaterThan(0);
+    expect(maxNormalizedCorrelation(receiverPcm, mPre)).toBeLessThan(0.25);
+    expect(maxNormalizedCorrelation(receiverPcm, mPhrase)).toBeLessThan(0.25);
+  });
 });

@@ -572,7 +572,8 @@ export interface VoiceHotwordTraceEvent {
     | 'first_outbound'
     | 'turn_commit'
     | 'turn_discard'
-    | 'suppressed';
+    | 'suppressed'
+    | 'frames_dropped';
   readonly atMs: number;
   /** Capture-aligned 16 kHz sample index normalized across detection windows. */
   readonly sampleIndex?: number | undefined;
@@ -582,6 +583,8 @@ export interface VoiceHotwordTraceEvent {
   readonly detectorSampleIndex?: number | undefined;
   /** Validated phrase-end boundary mapped onto the single source sample clock. */
   readonly phraseEndSourceSample?: number | undefined;
+  /** Number of 16 kHz samples dropped during the current detection window. */
+  readonly droppedSamples16k?: number | undefined;
   /** Source capture sample rate in Hz (e.g. 24000). */
   readonly sourceSampleRateHz?: number | undefined;
   /** Detector sample rate in Hz (16000). */
@@ -664,6 +667,8 @@ export class VoiceController {
   private hotwordCaptureSamples = 0;
   /** Capture sample index when the current local detection window began (D-09 floor). */
   private hotwordWindowStartSample = 0;
+  /** Total 16 kHz samples dropped by the detector in the current detection window. */
+  private hotwordWindowDroppedSamples = 0;
   private hotwordPostWakeBuffer: Uint8Array[] = [];
   private hotwordRequestElapsedMs = 0;
   private hotwordSpeechSeen = false;
@@ -2000,11 +2005,9 @@ export class VoiceController {
     if (this.hotwordSensitivity === sensitivity) return;
     this.hotwordSensitivity = sensitivity;
     if (this.hotwordArmed && this.hotwordState === 'waiting' && this.hotwordDetector) {
-      const phrase = resolveHotwordPhraseState(getVoicePreferences().hotwordPhrases).activePhrase;
-      const gen = this.hotwordGeneration;
-      void this.hotwordDetector.reset({ phrase, sensitivity }).catch(() => {
-        if (gen === this.hotwordGeneration) this.disarmHotword('unavailable');
-      });
+      // Purge ring/downsampler and advance the window floor atomically with the
+      // detector reset so post-switch relative offsets can never map onto stale audio.
+      this.rearmDetectionWindow(this.hotwordGeneration);
     }
     this.notify();
   }
@@ -2206,6 +2209,7 @@ export class VoiceController {
     this.hotwordTabFence = tabFence;
     this.hotwordCaptureSamples = 0;
     this.hotwordWindowStartSample = 0;
+    this.hotwordWindowDroppedSamples = 0;
     this.hotwordPostWakeBuffer = [];
     this.hotwordWasSuppressed = false;
     this.hotwordProcessChain = Promise.resolve();
@@ -2427,6 +2431,7 @@ export class VoiceController {
       }
       return;
     }
+    this.recordDetectorDroppedSamples(detector, nowMs);
     if (result && typeof (result as Promise<HotwordDetection | null>).then === 'function') {
       this.hotwordProcessChain = this.hotwordProcessChain
         .then(async () => {
@@ -2467,6 +2472,21 @@ export class VoiceController {
     }
   }
 
+  private recordDetectorDroppedSamples(detector: HotwordDetector, nowMs: number): void {
+    const dropped = detector.consumeDroppedSamples?.() ?? 0;
+    if (dropped > 0) {
+      this.hotwordWindowDroppedSamples += dropped;
+      this.onHotwordTrace?.({
+        kind: 'frames_dropped',
+        atMs: nowMs,
+        droppedSamples16k: dropped,
+        sourceSampleIndex: this.hotwordCaptureSamples,
+        sourceSampleRateHz: this.wsClient.audioFormat.sample_rate_hz,
+        detectorSampleRateHz: 16000,
+      });
+    }
+  }
+
   /**
    * Purges local pre-roll buffers, advances the D-09 window floor to the
    * current capture position, resets the downsampler, and resets the detector
@@ -2476,6 +2496,7 @@ export class VoiceController {
     this.hotwordRingBuffer?.purge();
     this.hotwordDownsampler?.reset();
     this.hotwordWindowStartSample = this.hotwordCaptureSamples;
+    this.hotwordWindowDroppedSamples = 0;
     const phrase = resolveHotwordPhraseState(getVoicePreferences().hotwordPhrases).activePhrase;
     void this.hotwordDetector?.reset({ phrase, sensitivity: this.hotwordSensitivity }).catch(() => {
       if (gen === this.hotwordGeneration) this.disarmHotword('unavailable');
@@ -2558,18 +2579,24 @@ export class VoiceController {
     // Map detector-reported 16 kHz offsets onto the single capture source sample
     // clock (e.g. 24 kHz). Window-relative detectors add `hotwordWindowStartSample`;
     // capture-absolute detectors are still clamped by `hotwordWindowStartSample`.
+    // Fail closed to "now" whenever any frames were dropped in this window so
+    // shifted detector offsets can never flush pre-phrase or wake-phrase audio.
+    if (this.hotwordDetector) {
+      this.recordDetectorDroppedSamples(this.hotwordDetector, nowMs);
+    }
     const sourceRateHz = this.wsClient.audioFormat.sample_rate_hz;
     const detectorRateHz = 16000;
     const rateRatio = sourceRateHz / detectorRateHz;
     const baseOffset = hit.sampleClock === 'window_relative' ? this.hotwordWindowStartSample : 0;
+    const alignmentReliable = this.hotwordWindowDroppedSamples === 0;
 
     const rawFloorSample =
-      hit.phraseStartSample !== undefined
+      alignmentReliable && hit.phraseStartSample !== undefined
         ? baseOffset + Math.round(hit.phraseStartSample * rateRatio)
         : this.hotwordCaptureSamples;
     const floorSample = Math.max(this.hotwordWindowStartSample, rawFloorSample);
     const rawTargetSample =
-      hit.phraseEndSample !== undefined
+      alignmentReliable && hit.phraseEndSample !== undefined
         ? baseOffset + Math.round(hit.phraseEndSample * rateRatio)
         : this.hotwordCaptureSamples;
     // Boundary-safe local ring-buffer slice: NEVER earlier than floorSample

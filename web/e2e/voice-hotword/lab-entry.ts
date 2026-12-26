@@ -17,14 +17,14 @@
 /**
  * Isolated browser lab entry module for VM-3C-hotword Slice 2 verification.
  *
- * - Mounts real <scion-voice-mic-button> + <scion-page-voice> + VoiceController.
- * - Routes all VoiceController transport traffic through InPageMockReceiver
- *   (ZERO outbound audio over WebSocket or HTTP).
- * - Shows the local-only promise ONLY after verifying InPageMockReceiver isolation.
- * - Holds only the latest decoded request in volatile memory for explicit replay,
- *   cleared on next attempt, Clear, or any disarm.
- * - Supports both `'now'` (Slice 1 baseline) and `'validated_phrase_end'` (Slice 2
- *   locally validated sherpa-onnx token boundary) for exact before/after clipping proofs.
+ * - Instantiates ONE InPageMockReceiver and binds the app-shell VoiceController
+ *   singleton to it BEFORE mounting <scion-voice-mic-button> and <scion-page-voice>.
+ * - Displays the local-only promise ONLY after verifying the live singleton
+ *   actually bound its transport socket to InPageMockReceiver (never hardcoded).
+ * - Clears all volatile replay PCM copies on next attempt, Clear, or ANY disarm
+ *   transition (stopped, unavailable, disarmed, teardown).
+ * - Supports driving the real visible controls with injected synthetic media for
+ *   manual, hotword, and replay verification with zero network audio.
  */
 
 import '@shoelace-style/shoelace/dist/themes/light.css';
@@ -54,40 +54,105 @@ import {
   loadVoiceHotwordEngine,
 } from '../../src/client/voice-hotword-loader.js';
 import type { HotwordSensitivity } from '../../src/client/voice-hotword-engine.js';
-import type { VoiceAudioCaptureSession, VoiceAudioEngine } from '../../src/client/voice-audio.js';
+import {
+  BrowserVoiceAudioEngine,
+  type VoiceAudioCaptureSession,
+  type VoiceAudioEngine,
+} from '../../src/client/voice-audio.js';
 import type { AudioFormat } from '../../src/client/voice-protocol.js';
 import { InPageMockReceiver, type InPageMockStats } from './in-page-mock-receiver.js';
-import '../../src/components/shared/voice-mic-button.js';
-import '../../src/components/pages/voice.js';
 
 setBasePath('/shoelace');
 setServerFlags({ [VOICE_MODE_FLAG]: true });
 setVoiceCapabilities({ hotwordAvailable: true, toggleTalkAvailable: true });
 setVoicePreferences({ mode: 'hotword', hotwordPhrases: [] });
 
-const inPageMock = new InPageMockReceiver();
-const controller = getVoiceController();
+// Switchable audio engine: real browser mic by default, or synthetic PCM feeder
+// when Playwright drives the real visible controls offline.
+let syntheticMicEnabled = false;
+let syntheticEmit: ((pcm: Uint8Array) => void) | null = null;
+const browserAudio = new BrowserVoiceAudioEngine();
 
-// Wire the verified in-page mock banner, receipt status, and volatile replay controls.
-const voicePageEl = document.getElementById('voice-page') as
-  | (HTMLElement & {
-      hotwordTestMode: boolean;
-      voiceState: Record<string, unknown>;
-      requestUpdate(): void;
-    })
-  | null;
+const labAudioEngine: VoiceAudioEngine = {
+  acquireMicrophone(): Promise<MediaStream> {
+    if (!syntheticMicEnabled) return browserAudio.acquireMicrophone();
+    const track = {
+      stop(): void {},
+      addEventListener(): void {},
+      removeEventListener(): void {},
+      label: 'Synthetic Lab Mic',
+      muted: false,
+      readyState: 'live',
+    };
+    return Promise.resolve({
+      getTracks: () => [track],
+      getAudioTracks: () => [track],
+    } as unknown as MediaStream);
+  },
+  stopMediaStream(stream: MediaStream): void {
+    if (!syntheticMicEnabled) {
+      browserAudio.stopMediaStream(stream);
+      return;
+    }
+    for (const t of stream.getTracks()) t.stop();
+  },
+  startCaptureWorklet(
+    stream: MediaStream,
+    format: AudioFormat,
+    onPcmFrame: (pcm: Uint8Array, meta?: { sourcePeak: number }) => void
+  ): Promise<VoiceAudioCaptureSession> {
+    if (!syntheticMicEnabled) {
+      return browserAudio.startCaptureWorklet(stream, format, onPcmFrame);
+    }
+    syntheticEmit = onPcmFrame;
+    return Promise.resolve({
+      stop(): void {
+        syntheticEmit = null;
+        for (const t of stream.getTracks()) t.stop();
+      },
+    });
+  },
+  enqueuePlaybackFrame(frame: Uint8Array, format: AudioFormat, generation: number): Promise<void> {
+    return browserAudio.enqueuePlaybackFrame(frame, format, generation);
+  },
+  flushPlayback(newGeneration: number): void {
+    browserAudio.flushPlayback(newGeneration);
+  },
+  dispose(): void {
+    syntheticEmit = null;
+    browserAudio.dispose();
+  },
+};
+
+// 1. Bind the app-shell singleton VoiceController to ONE isolated in-page mock
+// receiver BEFORE mounting any UI components.
+let controllerRef: VoiceController | null = null;
+const inPageMock = new InPageMockReceiver({
+  onReplayStateChange: (active) => {
+    controllerRef?.setHotwordLocalReplayActive(active);
+  },
+});
+
+const controller = getVoiceController({
+  audioEngine: labAudioEngine,
+  wsOptions: {
+    url: 'ws://inpage.local/mock',
+    wsFactory: () => inPageMock.createSocket(),
+  },
+});
+controllerRef = controller;
+
+type VoicePageHost = HTMLElement & {
+  hotwordTestMode: boolean;
+  voiceState: Record<string, unknown>;
+  requestUpdate(): void;
+};
+
+let voicePageEl: VoicePageHost | null = null;
 const promiseEl = document.querySelector<HTMLElement>('[data-lab-promise]');
 const receiptStatusEl = document.querySelector<HTMLElement>('[data-lab-receipt-status]');
 const playReplayBtn = document.querySelector<HTMLButtonElement>('[data-lab-play-replay]');
 const clearReplayBtn = document.querySelector<HTMLButtonElement>('[data-lab-clear-replay]');
-
-if (inPageMock.verifiedLocalOnly) {
-  if (voicePageEl) voicePageEl.hotwordTestMode = true;
-  if (promiseEl) {
-    promiseEl.textContent =
-      "This test listens for 'Hey Scion' on this device. No audio leaves this browser. Nothing will be sent.";
-  }
-}
 
 function syncReplayUi(): void {
   if (receiptStatusEl) {
@@ -110,19 +175,26 @@ syncReplayUi();
 
 playReplayBtn?.addEventListener('click', () => {
   if (inPageMock.isReplayActive) {
-    inPageMock.stopReplay((active) => controller.setHotwordLocalReplayActive(active));
+    inPageMock.stopReplay();
     return;
   }
-  void inPageMock.playLatestReplay((active) => controller.setHotwordLocalReplayActive(active));
+  void inPageMock.playLatestReplay();
 });
 
 clearReplayBtn?.addEventListener('click', () => {
   inPageMock.clearLatestReplay(false);
 });
 
-// Any disarm on the shared controller clears volatile replay immediately.
+// Clear volatile replay on ANY disarm transition (stopped, unavailable, disarmed),
+// not only 'stopped'.
+let prevHotwordArmed = false;
 controller.subscribe((st) => {
-  if (!st.hotwordArmed && st.hotwordState === 'stopped' && inPageMock.hasLatestReplay) {
+  const disarmedNow = prevHotwordArmed && !st.hotwordArmed;
+  prevHotwordArmed = st.hotwordArmed;
+  if (
+    disarmedNow ||
+    (!st.hotwordArmed && st.hotwordState === 'unavailable' && inPageMock.hasLatestReplay)
+  ) {
     inPageMock.clearLatestReplay(false);
   }
 });
@@ -337,6 +409,7 @@ export interface IntegratedWasmResult {
   readonly manualUtteranceId: string | null;
   readonly scenarios: readonly ScenarioBoundaries[];
   readonly mockStats: InPageMockStats;
+  readonly committedPcmByUtteranceId: Readonly<Record<string, string>>;
   readonly secondWakeStateAfter300ms: string;
   readonly thirdWakeStateAfter800ms: string;
   readonly midRequestStopState: string;
@@ -381,6 +454,10 @@ interface LabApi {
   isHotwordEngineLoaded(): boolean;
   isMockLocalOnlyVerified(): boolean;
   configureSherpaWorker(): Promise<void>;
+  enableSyntheticMicForVisibleControls(): void;
+  feedVisibleSyntheticWakeAndRequest(): Promise<void>;
+  feedVisibleSyntheticManualSpeech(): Promise<void>;
+  triggerVisibleDisarmUnavailable(): void;
   setHotwordPreferences(phrases: string[], available?: boolean): void;
   setSensitivity(sensitivity: HotwordSensitivity): void;
   runWasmFixture(
@@ -410,13 +487,54 @@ interface LabApi {
 
 const labApi: LabApi = {
   isHotwordEngineLoaded: () => getLoadedVoiceHotwordEngineModule() !== null,
-  isMockLocalOnlyVerified: () => inPageMock.verifiedLocalOnly,
+  isMockLocalOnlyVerified: () => inPageMock.isTransportBound,
 
   async configureSherpaWorker(): Promise<void> {
     const mod = await loadVoiceHotwordEngine();
     controller.setHotwordDetectorFactory(
       () => new mod.SherpaWorkerHotwordDetector({ workerUrl: '/hotword-worker.js' })
     );
+  },
+
+  enableSyntheticMicForVisibleControls(): void {
+    syntheticMicEnabled = true;
+  },
+
+  async feedVisibleSyntheticWakeAndRequest(): Promise<void> {
+    const [p1_16k, inbox16k] = await Promise.all([
+      fetchPcm16('/hotword-fixtures/p1.pcm'),
+      fetchPcm16('/hotword-synthetic/inbox_normal.pcm'),
+    ]);
+    const p1_24k = upsample16kTo24k(p1_16k);
+    const inbox_24k = trimSilence24k(upsample16kTo24k(inbox16k));
+    const stimulus = concatInt16(
+      new Int16Array(2400),
+      makeChirp24k(900, 1300, 40, 0.4),
+      new Int16Array(4800),
+      p1_24k,
+      new Int16Array(7200),
+      inbox_24k,
+      new Int16Array(Math.round(1.5 * 24000))
+    );
+    for (const f of to24kFrames(stimulus)) {
+      syntheticEmit?.(f);
+      await sleep(3);
+    }
+    await sleep(220);
+  },
+
+  async feedVisibleSyntheticManualSpeech(): Promise<void> {
+    const inbox16k = await fetchPcm16('/hotword-synthetic/inbox_normal.pcm');
+    const inbox_24k = trimSilence24k(upsample16kTo24k(inbox16k));
+    for (const f of to24kFrames(inbox_24k)) {
+      syntheticEmit?.(f);
+      await sleep(2);
+    }
+    await sleep(80);
+  },
+
+  triggerVisibleDisarmUnavailable(): void {
+    controller.disarmHotword('unavailable');
   },
 
   setHotwordPreferences(phrases: string[], available = true): void {
@@ -545,7 +663,6 @@ const labApi: LabApi = {
         if (starts > 1) duplicateStarts += starts - 1;
       }
 
-      // Stream 10 minutes (10 x 60s) of background/conversation in 100 ms chunks for speed.
       let bgFalseStarts = 0;
       for (const id of BG_CHUNKS) {
         bgFalseStarts += await evalPcm16(await fetchPcm16(`/hotword-synthetic/${id}.pcm`), 1600);
@@ -593,21 +710,42 @@ const labApi: LabApi = {
   async runIntegratedWasmE2E(
     boundaryMode: 'now' | 'validated_phrase_end' = 'validated_phrase_end'
   ): Promise<IntegratedWasmResult> {
-    const runMock = new InPageMockReceiver();
+    const committedPcmByUtteranceId: Record<string, string> = {};
+    const runMock = new InPageMockReceiver({
+      onSyntheticCommit: (utteranceId, decodedPcm) => {
+        committedPcmByUtteranceId[utteranceId] = int16ToBase64(decodedPcm);
+      },
+    });
     const mod = await loadVoiceHotwordEngine();
-    const [p1_16k, p4_16k, inboxNormal16k, inboxSlow16k, inboxFast16k, inboxLong16k, assistant16k] =
-      await Promise.all([
-        fetchPcm16('/hotword-fixtures/p1.pcm'),
-        fetchPcm16('/hotword-fixtures/p4.pcm'),
-        fetchPcm16('/hotword-synthetic/inbox_normal.pcm'),
-        fetchPcm16('/hotword-synthetic/inbox_slow.pcm'),
-        fetchPcm16('/hotword-synthetic/inbox_fast.pcm'),
-        fetchPcm16('/hotword-synthetic/inbox_long.pcm'),
-        fetchPcm16('/hotword-synthetic/assistant_with_phrase.pcm'),
-      ]);
+    const [
+      p1_16k,
+      p4_16k,
+      wakeFast16k,
+      wakeSlow16k,
+      wakeStretched16k,
+      inboxNormal16k,
+      inboxSlow16k,
+      inboxFast16k,
+      inboxLong16k,
+      assistant16k,
+    ] = await Promise.all([
+      fetchPcm16('/hotword-fixtures/p1.pcm'),
+      fetchPcm16('/hotword-fixtures/p4.pcm'),
+      fetchPcm16('/hotword-synthetic/wake_p1_fast.pcm'),
+      fetchPcm16('/hotword-synthetic/wake_p1_slow.pcm'),
+      fetchPcm16('/hotword-synthetic/wake_p1_stretched_final.pcm'),
+      fetchPcm16('/hotword-synthetic/inbox_normal.pcm'),
+      fetchPcm16('/hotword-synthetic/inbox_slow.pcm'),
+      fetchPcm16('/hotword-synthetic/inbox_fast.pcm'),
+      fetchPcm16('/hotword-synthetic/inbox_long.pcm'),
+      fetchPcm16('/hotword-synthetic/assistant_with_phrase.pcm'),
+    ]);
 
     const p1_24k = upsample16kTo24k(p1_16k);
     const p1Trim_24k = trimSilence24k(p1_24k);
+    const wakeFast_24k = upsample16kTo24k(wakeFast16k);
+    const wakeSlow_24k = upsample16kTo24k(wakeSlow16k);
+    const wakeStretched_24k = upsample16kTo24k(wakeStretched16k);
     const p4_24k = upsample16kTo24k(p4_16k);
     const inboxNormal_24k = trimSilence24k(upsample16kTo24k(inboxNormal16k));
     const inboxSlow_24k = trimSilence24k(upsample16kTo24k(inboxSlow16k));
@@ -615,7 +753,6 @@ const labApi: LabApi = {
     const inboxLong_24k = trimSilence24k(upsample16kTo24k(inboxLong16k));
     const assistant_24k = upsample16kTo24k(assistant16k);
 
-    // Deterministic D-09 chirp templates (24 kHz).
     const mPreEarly = makeChirp24k(900, 1300, 40, 0.5);
     const mPreLate = makeChirp24k(1400, 1800, 40, 0.5);
     const mPhrase = makeChirp24k(6400, 6800, 30, 0.25);
@@ -626,6 +763,13 @@ const labApi: LabApi = {
 
     const p1WithPilot = mixAt(p1_24k, mPhrase, Math.floor(p1Trim_24k.length / 2));
     const p1TrimWithPilot = mixAt(p1Trim_24k, mPhrase, Math.floor(p1Trim_24k.length / 2));
+    const wakeFastWithPilot = mixAt(wakeFast_24k, mPhrase, Math.floor(wakeFast_24k.length / 2));
+    const wakeSlowWithPilot = mixAt(wakeSlow_24k, mPhrase, Math.floor(wakeSlow_24k.length / 2));
+    const wakeStretchedWithPilot = mixAt(
+      wakeStretched_24k,
+      mPhrase,
+      Math.floor(wakeStretched_24k.length / 2)
+    );
 
     const buildStimulus = (
       label: string,
@@ -674,7 +818,6 @@ const labApi: LabApi = {
       };
     };
 
-    // 0. Native Chromium Web Locks exclusivity check.
     const fenceA = new mod.HotwordTabFence(1500, { lockName: 'lab-s2-native-locks' });
     const fenceB = new mod.HotwordTabFence(1500, { lockName: 'lab-s2-native-locks' });
     const [wonA, wonB] = await Promise.all([
@@ -691,7 +834,6 @@ const labApi: LabApi = {
     fenceA.dispose();
     fenceB.dispose();
 
-    // Containment checks: unavailable Web Locks, tampered SHA-256 asset, late grant after Cancel, capture failure.
     setVoiceCapabilities({ hotwordAvailable: true, toggleTalkAvailable: true });
     setVoicePreferences({ mode: 'hotword', hotwordPhrases: [] });
 
@@ -708,7 +850,7 @@ const labApi: LabApi = {
     await noLockCtrl.armHotword();
     const unavailableLocksBlockedMic =
       noLockAudio.getCalls() === 0 && noLockCtrl.getState().hotwordState === 'unavailable';
-    noLockCtrl.disconnect();
+    noLockCtrl.destroyForTests();
 
     const tamperAudio = makeFakeAudio();
     const tamperCtrl = new VoiceController({
@@ -722,7 +864,7 @@ const labApi: LabApi = {
     await tamperCtrl.armHotword();
     const tamperedAssetBlockedMic =
       tamperAudio.getCalls() === 0 && tamperCtrl.getState().hotwordState === 'unavailable';
-    tamperCtrl.disconnect();
+    tamperCtrl.destroyForTests();
 
     const lateAudio = makeFakeAudio({ delayAcquireMs: 80 });
     const lateCtrl = new VoiceController({
@@ -735,12 +877,12 @@ const labApi: LabApi = {
     });
     const lateArm = lateCtrl.armHotword();
     await sleep(30);
-    lateCtrl.disarmHotword('stop'); // Cancel while mic permission is pending.
+    lateCtrl.disarmHotword('stop');
     await lateArm;
     await sleep(40);
     const lateGrantStoppedImmediately =
       !lateCtrl.getState().hotwordArmed && lateAudio.getStoppedTracks() >= lateAudio.getCalls();
-    lateCtrl.disconnect();
+    lateCtrl.destroyForTests();
 
     const failCapAudio = makeFakeAudio({ failCapture: true });
     const failCapCtrl = new VoiceController({
@@ -756,11 +898,9 @@ const labApi: LabApi = {
       failCapCtrl.getState().hotwordState === 'unavailable' &&
       !failCapCtrl.getState().hotwordArmed &&
       failCapAudio.getStoppedTracks() >= 1;
-    failCapCtrl.disconnect();
+    failCapCtrl.destroyForTests();
 
-    // 1. Manual control (ptt) via in-page mock on identical [M_REQ1 + p4 + M_REQ_END].
     runMock.reset();
-    setVoicePreferences({ mode: 'push_to_talk', hotwordPhrases: [] });
     const manualAudio = makeFakeAudio();
     const manualCtrl = new VoiceController({
       audioEngine: manualAudio.engine,
@@ -771,15 +911,15 @@ const labApi: LabApi = {
     try {
       await manualCtrl.connect();
       await manualCtrl.beginPushToTalk();
-      await manualAudio.feed(manualReq, 2);
+      await manualAudio.feed(manualReq, 3);
+      await sleep(100);
       manualCtrl.endPushToTalk('release', 'commit');
       await sleep(80);
       manualUtteranceId = runMock.utterances[0]?.utteranceId ?? null;
     } finally {
-      manualCtrl.disconnect();
+      manualCtrl.destroyForTests();
     }
 
-    // 2. Real sherpa-onnx WASM through VoiceController -> InPageMockReceiver (ZERO network WS!).
     const traces: VoiceHotwordTraceEvent[] = [];
     setVoicePreferences({ mode: 'hotword', hotwordPhrases: [] });
     const hwAudio = makeFakeAudio();
@@ -799,7 +939,6 @@ const labApi: LabApi = {
       await integratedCtrl.connect();
       await integratedCtrl.armHotword();
 
-      // Turn 1: Frozen Slice 1 pair p1 + p4 (0 ms pause, > 3 s request) — direct before/after comparison!
       const s0 = buildStimulus(
         'd09a-p1-p4-0ms-over3s',
         p1WithPilot,
@@ -813,7 +952,6 @@ const labApi: LabApi = {
       await hwAudio.feed(s0.pcm, 3);
       await sleep(220);
 
-      // Turn 2: p1 + p4 (300 ms pause) — 2nd distinct wake without another click!
       const s300 = buildStimulus(
         'd09a-p1-p4-300ms',
         p1WithPilot,
@@ -828,7 +966,6 @@ const labApi: LabApi = {
       await sleep(220);
       const secondWakeStateAfter300ms = integratedCtrl.getState().hotwordState;
 
-      // Turn 3: p1 + p4 (800 ms pause) — 3rd distinct wake without another click!
       const s800 = buildStimulus(
         'd09a-p1-p4-800ms',
         p1WithPilot,
@@ -843,11 +980,10 @@ const labApi: LabApi = {
       await sleep(220);
       const thirdWakeStateAfter800ms = integratedCtrl.getState().hotwordState;
 
-      // Turn 4: Inbox example — fast continuous speech (0 ms pause, trimmed p1 + inbox_fast)
       const sInboxFast = buildStimulus(
-        'inbox-fast-0ms',
-        p1TrimWithPilot,
-        p1Trim_24k.length,
+        'inbox-fast-wake-0ms',
+        wakeFastWithPilot,
+        wakeFast_24k.length,
         inboxFast_24k,
         0,
         0,
@@ -857,11 +993,10 @@ const labApi: LabApi = {
       await hwAudio.feed(sInboxFast.pcm, 3);
       await sleep(220);
 
-      // Turn 5: Inbox example — slow continuous speech (0 ms pause, trimmed p1 + inbox_slow)
       const sInboxSlow = buildStimulus(
-        'inbox-slow-0ms',
-        p1TrimWithPilot,
-        p1Trim_24k.length,
+        'inbox-slow-wake-0ms',
+        wakeSlowWithPilot,
+        wakeSlow_24k.length,
         inboxSlow_24k,
         0,
         0,
@@ -871,7 +1006,19 @@ const labApi: LabApi = {
       await hwAudio.feed(sInboxSlow.pcm, 3);
       await sleep(220);
 
-      // Turn 6: Inbox example — long > 3 s request on Sensitive setting (0 ms pause)
+      const sInboxStretched = buildStimulus(
+        'inbox-stretched-final-0ms',
+        wakeStretchedWithPilot,
+        wakeStretched_24k.length,
+        inboxNormal_24k,
+        0,
+        0,
+        'standard'
+      );
+      scenarios.push(sInboxStretched.meta);
+      await hwAudio.feed(sInboxStretched.pcm, 3);
+      await sleep(220);
+
       integratedCtrl.setHotwordSensitivity('sensitive');
       await sleep(700);
       const sInboxLongSens = buildStimulus(
@@ -887,7 +1034,6 @@ const labApi: LabApi = {
       await hwAudio.feed(sInboxLongSens.pcm, 3);
       await sleep(220);
 
-      // Turn 7: Inbox example — normal (300 ms pause, Sensitive)
       const sInbox300Sens = buildStimulus(
         'inbox-normal-sensitive-300ms',
         p1TrimWithPilot,
@@ -900,17 +1046,28 @@ const labApi: LabApi = {
       scenarios.push(sInbox300Sens.meta);
       await hwAudio.feed(sInbox300Sens.pcm, 3);
       await sleep(220);
+
+      const sInbox800Sens = buildStimulus(
+        'inbox-normal-sensitive-800ms',
+        wakeSlowWithPilot,
+        wakeSlow_24k.length,
+        inboxNormal_24k,
+        800,
+        0,
+        'sensitive'
+      );
+      scenarios.push(sInbox800Sens.meta);
+      await hwAudio.feed(sInbox800Sens.pcm, 3);
+      await sleep(220);
       integratedCtrl.setHotwordSensitivity('standard');
       await sleep(700);
 
-      // Visible same-tab navigation keeps hotword armed; speaker stopPlayback keeps hotword armed.
       window.history.pushState({}, '', '/voice-hotword-lab.html?view=inbox');
       window.dispatchEvent(new PopStateEvent('popstate'));
       const sameTabNavKeptArmed = integratedCtrl.getState().hotwordArmed;
       integratedCtrl.stopPlayback('user_stop');
       const speakerMuteKeptArmed = integratedCtrl.getState().hotwordArmed;
 
-      // Assistant speech containing "Hey Scion" during playbackActive -> 0 wakes.
       const wakesBeforeAsst = traces.filter((t) => t.kind === 'wake').length;
       (integratedCtrl as unknown as { playbackActive: boolean }).playbackActive = true;
       await hwAudio.feed(concatInt16(new Int16Array(2400), assistant_24k), 2);
@@ -920,7 +1077,6 @@ const labApi: LabApi = {
       await hwAudio.feed(new Int16Array(480), 2);
       await sleep(450);
 
-      // Local replay suppression (including tail) -> 0 wakes even if replay contains wake phrase.
       const wakesBeforeReplay = traces.filter((t) => t.kind === 'wake').length;
       integratedCtrl.setHotwordLocalReplayActive(true);
       await hwAudio.feed(concatInt16(new Int16Array(2400), p1WithPilot, inboxNormal_24k), 2);
@@ -929,11 +1085,9 @@ const labApi: LabApi = {
       const replaySuppressedWakes =
         traces.filter((t) => t.kind === 'wake').length - wakesBeforeReplay;
       await sleep(450);
-      // Trigger post-suppression rearmDetectionWindow() and let async worker reset finish.
       await hwAudio.feed(new Int16Array(480), 2);
       await sleep(100);
 
-      // Wake + silence -> "I didn't hear a request." (no task/replay).
       await hwAudio.feed(
         concatInt16(
           new Int16Array(2400),
@@ -947,7 +1101,6 @@ const labApi: LabApi = {
       await sleep(200);
       const silenceNotice = integratedCtrl.getState().hotwordNotice;
 
-      // Mid-request Stop: wake on p1 + p4, stream briefly, then explicit Stop -> clears replay.
       await hwAudio.feed(
         concatInt16(
           new Int16Array(2400),
@@ -963,7 +1116,6 @@ const labApi: LabApi = {
       const midRequestStopState = integratedCtrl.getState().hotwordState;
       const replayClearedOnDisarm = !runMock.hasLatestReplay;
 
-      // D-09b (Mute -> Unmute eviction)
       await integratedCtrl.armHotword();
       await hwAudio.feed(concatInt16(mPreMute, new Int16Array(2400)), 2);
       integratedCtrl.micOff();
@@ -983,7 +1135,6 @@ const labApi: LabApi = {
       await sleep(220);
       const muteEvictionCompleted = integratedCtrl.getState().hotwordState === 'waiting';
 
-      // D-09c (Drop -> Reconnect stays disarmed)
       await hwAudio.feed(concatInt16(mDisconn, new Int16Array(2400)), 2);
       integratedCtrl.disconnect();
       await sleep(50);
@@ -997,6 +1148,7 @@ const labApi: LabApi = {
         manualUtteranceId,
         scenarios,
         mockStats: runMock.getStats(),
+        committedPcmByUtteranceId,
         secondWakeStateAfter300ms,
         thirdWakeStateAfter800ms,
         midRequestStopState,
@@ -1018,7 +1170,7 @@ const labApi: LabApi = {
       };
     } finally {
       integratedCtrl.disarmHotword('teardown');
-      integratedCtrl.disconnect();
+      integratedCtrl.destroyForTests();
     }
   },
 
@@ -1099,8 +1251,45 @@ const labApi: LabApi = {
         inPageMock.clearLatestReplay(true);
       }
     }
-    voicePageEl.requestUpdate?.();
+    voicePageEl.requestUpdate();
   },
 };
 
-(window as unknown as { __HOTWORD_LAB__: LabApi }).__HOTWORD_LAB__ = labApi;
+// Bootstrap the isolated lab: connect the bound singleton to verify in-page
+// transport isolation BEFORE mounting <scion-page-voice> and showing the promise.
+async function bootstrapLab(): Promise<void> {
+  await controller.connect();
+  await Promise.all([
+    import('../../src/components/shared/voice-mic-button.js'),
+    import('../../src/components/pages/voice.js'),
+  ]);
+
+  const mount = document.getElementById('lab-voice-mount');
+  if (mount) {
+    const el = document.createElement('scion-page-voice') as VoicePageHost;
+    el.id = 'voice-page';
+    if (inPageMock.isTransportBound) {
+      el.hotwordTestMode = true;
+    }
+    mount.appendChild(el);
+    voicePageEl = el;
+  }
+
+  if (inPageMock.isTransportBound) {
+    if (promiseEl) {
+      promiseEl.textContent =
+        "This test listens for 'Hey Scion' on this device. No audio leaves this browser. Nothing will be sent.";
+    }
+  } else {
+    // Fail closed if transport binding could not be verified.
+    setVoiceCapabilities({ hotwordAvailable: false, toggleTalkAvailable: true });
+    if (promiseEl) {
+      promiseEl.textContent =
+        'Isolated local mock transport could not be verified. Hotword testing is unavailable.';
+    }
+  }
+
+  (window as unknown as { __HOTWORD_LAB__: LabApi }).__HOTWORD_LAB__ = labApi;
+}
+
+void bootstrapLab();

@@ -2535,15 +2535,15 @@ export class ScionPageVoice extends LitElement {
   }
 
   private readonly handleHotwordArmClick = (): void => {
-    void this.controller?.armHotword();
+    void this.activeController().armHotword();
   };
 
   private readonly handleHotwordStopClick = (): void => {
-    this.controller?.disarmHotword('stop');
+    this.activeController().disarmHotword('stop');
   };
 
   private readonly handleHotwordSensitivityClick = (sensitivity: HotwordSensitivity): void => {
-    this.controller?.setHotwordSensitivity(sensitivity);
+    this.activeController().setHotwordSensitivity(sensitivity);
   };
 
   private renderHotwordSensitivityControl(): TemplateResult {
@@ -5874,13 +5874,16 @@ export class ScionPageVoice extends LitElement {
             </div>
           </div>
 
-          ${getVoiceProviderStatus() === 'unconfigured' && connectionState !== 'connected'
+          ${this.hotwordTestMode ||
+          (getVoiceProviderStatus() === 'unconfigured' && connectionState !== 'connected')
             ? nothing
             : html`<p class="hint-text">
                 Use the microphone button in the top toolbar to talk from any view. Connect here to
                 receive replies without turning on the microphone.
               </p>`}
-          ${connectionState === 'connected' && !this.voiceState.draftGranted
+          ${!this.hotwordTestMode &&
+          connectionState === 'connected' &&
+          !this.voiceState.draftGranted
             ? html`
                 <p class="hint-text" data-draft-unsupported-notice role="status">
                   Draft review isn't available here. Spoken requests may send immediately.

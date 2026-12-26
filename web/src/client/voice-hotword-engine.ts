@@ -72,6 +72,11 @@ export interface HotwordDetector {
   init(config: HotwordDetectorConfig): Promise<void>;
   reset(config: HotwordDetectorConfig): Promise<void>;
   process(samples16k: Float32Array): Promise<HotwordDetection | null> | HotwordDetection | null;
+  /**
+   * Optional counter of 16 kHz samples dropped by the detector (for example
+   * while an async worker reset was in flight). Consuming resets the counter.
+   */
+  consumeDroppedSamples?(): number;
   stop(): void;
   dispose(): void;
 }
@@ -477,6 +482,7 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
   private pendingWake: HotwordDetection | null = null;
   private pendingResolvers = new Map<number, () => void>();
   private armedResolve: { gen: number; resolve: () => void } | null = null;
+  private droppedSamples16k = 0;
 
   constructor(config: SherpaWorkerConfig) {
     this.workerUrl = config.workerUrl;
@@ -587,11 +593,18 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
     await this.reset(config);
   }
 
+  consumeDroppedSamples(): number {
+    const n = this.droppedSamples16k;
+    this.droppedSamples16k = 0;
+    return n;
+  }
+
   async reset(config: HotwordDetectorConfig): Promise<void> {
     this.phrase = config.phrase;
     if (!this.worker) return;
     this.generation++;
     this.pendingWake = null;
+    this.droppedSamples16k = 0;
     this.drainPendingResolvers();
     if (this.armedResolve) {
       const prev = this.armedResolve.resolve;
@@ -611,9 +624,12 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
 
   async process(samples16k: Float32Array): Promise<HotwordDetection | null> {
     if (!this.worker || samples16k.length === 0) return null;
-    // Drop frames while a worker reset() / model reconfigure is in flight so
-    // switching sensitivity while armed cannot queue unbounded frames or trip stall detection.
-    if (this.armedResolve !== null) return null;
+    // Drop frames while a worker reset() / model reconfigure is in flight, and
+    // record the dropped sample count so the controller fails closed on alignment.
+    if (this.armedResolve !== null) {
+      this.droppedSamples16k += samples16k.length;
+      return null;
+    }
     if (this.pendingWake) {
       const hit = this.pendingWake;
       this.pendingWake = null;
