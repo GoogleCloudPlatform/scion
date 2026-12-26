@@ -4794,6 +4794,12 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	)
 	srv.membershipService.onMemberRemoved = func(ctx context.Context, projectID, userID string) {
 		_ = srv.PresenceService().NotifyMemberRemoved(ctx, projectID, userID)
+		// Close the removed user's open desktop streams and pause any control
+		// they hold now, without waiting for a periodic access recheck.
+		if err := desktopsArea(srv).RevokeProjectMember(context.WithoutCancel(ctx), projectID, userID); err != nil {
+			slog.Warn("desktop revocation after project member removal not fully confirmed",
+				"project_id", projectID, "principal_id", userID, "error", err)
+		}
 	}
 	// Process membership loss checks right after the removal commits
 	// (ptone/scion#3433).
