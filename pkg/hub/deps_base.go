@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -289,6 +290,7 @@ func (d desktopDeps) CallerIdentity(ctx context.Context) (desktops.Caller, bool)
 			PrincipalID:   user.ID(),
 			PrincipalKind: store.DesktopPrincipalHuman,
 			IsAdmin:       d.s.isHubAdminIdentity(ctx, user),
+			IsDevUser:     user.ID() == DevUserID && d.s.authConfig.DevAuthEnabled,
 		}, true
 	}
 	if ag := GetAgentIdentityFromContext(ctx); ag != nil {
@@ -363,4 +365,174 @@ func desktopByIDHandler(s *Server) http.HandlerFunc {
 
 func desktopsArea(s *Server) *desktops.Handlers {
 	return desktops.NewHandlers(desktopDeps{s: s})
+}
+
+// desktopMemberLoss records one user who lost their final qualifying
+// membership in ProjectID at Cutoff, with pre-loss desktop participant rows
+// already deleted atomically inside the membership-transition transaction.
+type desktopMemberLoss struct {
+	ProjectID string
+	UserID    string
+	Cutoff    time.Time
+}
+
+func resolveAffectedUsersForPrincipalTx(ctx context.Context, tx store.Store, principalType, principalID string) ([]string, error) {
+	switch principalType {
+	case store.RoleBindingPrincipalUser:
+		if principalID == "" {
+			return nil, nil
+		}
+		return []string{principalID}, nil
+	case store.RoleBindingPrincipalGroup:
+		if principalID == "" {
+			return nil, nil
+		}
+		return transitiveGroupMemberUsers(ctx, tx, principalID)
+	default:
+		return nil, nil
+	}
+}
+
+func desktopClampFn(authzSvc *AuthzService) func(context.Context, store.Store, string, []*store.RoleBinding) ([]*store.RoleBinding, error) {
+	return func(ctx context.Context, st store.Store, userID string, bindings []*store.RoleBinding) ([]*store.RoleBinding, error) {
+		return hubClampBindingsForUser(ctx, st, authzSvc, userID, bindings)
+	}
+}
+
+// revokeDesktopGrantsOnFinalLossTx evaluates each user's effective membership
+// in projectID inside tx (immediately after the membership mutation). If a
+// second qualifying path (e.g. overlapping direct + group membership) remains
+// uninterrupted, the user's desktop grants and streams are preserved. When the
+// final qualifying path is lost, pre-loss desktop participant rows are deleted
+// atomically inside tx and a desktopMemberLoss entry with a strictly monotonic
+// cutoff is returned for post-commit broker fencing.
+func revokeDesktopGrantsOnFinalLossTx(
+	ctx context.Context,
+	tx store.Store,
+	authzSvc *AuthzService,
+	projectID string,
+	userIDs []string,
+) ([]desktopMemberLoss, error) {
+	if projectID == "" || len(userIDs) == 0 {
+		return nil, nil
+	}
+	clamp := desktopClampFn(authzSvc)
+	var losses []desktopMemberLoss
+	for _, uid := range userIDs {
+		if uid == "" {
+			continue
+		}
+		res := checkEffectiveMembershipWith(ctx, tx, clamp, uid, projectID)
+		if res.Err != nil {
+			return nil, fmt.Errorf("check effective desktop membership for user %s in project %s: %w", uid, projectID, res.Err)
+		}
+		if res.IsMember {
+			continue
+		}
+		cutoff := store.NextMonotonicTimestamp()
+		if _, _, err := tx.DeleteDesktopParticipantsForPrincipal(ctx, projectID, uid, cutoff); err != nil {
+			return nil, fmt.Errorf("delete desktop participants for user %s in project %s: %w", uid, projectID, err)
+		}
+		losses = append(losses, desktopMemberLoss{
+			ProjectID: projectID,
+			UserID:    uid,
+			Cutoff:    cutoff,
+		})
+	}
+	return losses, nil
+}
+
+// revokeDesktopGrantsOnGroupChangeTx inspects every project where each
+// affected user currently holds a desktop participant row inside tx. For any
+// project where the user's final qualifying membership was lost, pre-loss
+// participant rows are deleted atomically inside tx; projects where a second
+// qualifying path remained uninterrupted are untouched.
+func revokeDesktopGrantsOnGroupChangeTx(
+	ctx context.Context,
+	tx store.Store,
+	authzSvc *AuthzService,
+	userIDs []string,
+) ([]desktopMemberLoss, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	clamp := desktopClampFn(authzSvc)
+	var losses []desktopMemberLoss
+	for _, uid := range userIDs {
+		if uid == "" {
+			continue
+		}
+		projects, err := tx.ListDesktopParticipantProjects(ctx, uid)
+		if err != nil {
+			return nil, fmt.Errorf("list desktop participant projects for user %s: %w", uid, err)
+		}
+		for _, pid := range projects {
+			res := checkEffectiveMembershipWith(ctx, tx, clamp, uid, pid)
+			if res.Err != nil {
+				return nil, fmt.Errorf("check effective desktop membership for user %s in project %s: %w", uid, pid, res.Err)
+			}
+			if res.IsMember {
+				continue
+			}
+			cutoff := store.NextMonotonicTimestamp()
+			if _, _, err := tx.DeleteDesktopParticipantsForPrincipal(ctx, pid, uid, cutoff); err != nil {
+				return nil, fmt.Errorf("delete desktop participants for user %s in project %s: %w", uid, pid, err)
+			}
+			losses = append(losses, desktopMemberLoss{
+				ProjectID: pid,
+				UserID:    uid,
+				Cutoff:    cutoff,
+			})
+		}
+	}
+	return losses, nil
+}
+
+// revokeAllDesktopGrantsForUserTx deletes all desktop participant rows for
+// userID across all live desktops inside tx (used on user suspension and user
+// deletion, where the principal loses eligibility across every project).
+func revokeAllDesktopGrantsForUserTx(
+	ctx context.Context,
+	tx store.Store,
+	userID string,
+) ([]desktopMemberLoss, error) {
+	if userID == "" {
+		return nil, nil
+	}
+	cutoff := store.NextMonotonicTimestamp()
+	_, projects, err := tx.DeleteDesktopParticipantsForPrincipal(ctx, "", userID, cutoff)
+	if err != nil {
+		return nil, fmt.Errorf("delete all desktop participants for user %s: %w", userID, err)
+	}
+	losses := make([]desktopMemberLoss, 0, len(projects))
+	for _, pid := range projects {
+		losses = append(losses, desktopMemberLoss{
+			ProjectID: pid,
+			UserID:    userID,
+			Cutoff:    cutoff,
+		})
+	}
+	return losses, nil
+}
+
+// notifyDesktopMemberLosses dispatches post-commit bounded broker stream and
+// control revocation for each recorded final-path membership loss.
+func notifyDesktopMemberLosses(ctx context.Context, s *Server, losses []desktopMemberLoss) {
+	if s == nil || len(losses) == 0 {
+		return
+	}
+	for _, loss := range losses {
+		loss := loss
+		deliver := func() {
+			if err := desktopsArea(s).RevokeProjectMemberBefore(context.WithoutCancel(ctx), loss.ProjectID, loss.UserID, loss.Cutoff); err != nil {
+				slog.Warn("desktop revocation after membership loss not fully confirmed",
+					"project_id", loss.ProjectID, "principal_id", loss.UserID, "cutoff", loss.Cutoff, "error", err)
+			}
+		}
+		if s.config.OnDesktopMemberRevoke != nil {
+			s.config.OnDesktopMemberRevoke(ctx, loss.ProjectID, loss.UserID, loss.Cutoff, deliver)
+		} else {
+			deliver()
+		}
+	}
 }

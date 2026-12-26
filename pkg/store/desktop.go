@@ -17,8 +17,31 @@ package store
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 )
+
+var lastDesktopMonotonicMicro atomic.Int64
+
+// NextMonotonicTimestamp returns a UTC timestamp truncated to microseconds that
+// is strictly greater than every previously returned timestamp in this process.
+// Both SQLite and Postgres TIMESTAMPTZ preserve microsecond precision losslessly,
+// so desktop participant grant creation and membership-loss cutoffs are strictly
+// ordered even when grant, loss, re-entry, and re-grant occur within the same
+// wall-clock microsecond.
+func NextMonotonicTimestamp() time.Time {
+	nowMicro := time.Now().UTC().UnixMicro()
+	for {
+		prev := lastDesktopMonotonicMicro.Load()
+		next := nowMicro
+		if next <= prev {
+			next = prev + 1
+		}
+		if lastDesktopMonotonicMicro.CompareAndSwap(prev, next) {
+			return time.UnixMicro(next).UTC()
+		}
+	}
+}
 
 // ErrLastDesktopOwner is returned when an explicit participant removal or
 // role demotion would leave a Desktop with no remaining Owner.
@@ -180,4 +203,20 @@ type DesktopStore interface {
 	// desktopID, even if they are the sole remaining Owner (used for project
 	// access loss and principal deletion).
 	DeleteDesktopParticipant(ctx context.Context, desktopID, principalID string) error
+	// DeleteDesktopParticipantBefore removes a participant from desktopID only
+	// when its CreatedAt <= cutoff (or unconditionally when cutoff is zero),
+	// serializing on the desktop row without the last-owner guard. Returns
+	// ErrNotFound when no matching row exists or the current grant was created
+	// strictly after cutoff.
+	DeleteDesktopParticipantBefore(ctx context.Context, desktopID, principalID string, cutoff time.Time) error
+	// ListDesktopParticipantProjects returns the sorted, deduplicated project
+	// IDs of live desktops on which principalID currently holds a participant
+	// row. Safe to call inside WithTx.
+	ListDesktopParticipantProjects(ctx context.Context, principalID string) ([]string, error)
+	// DeleteDesktopParticipantsForPrincipal removes participant rows for
+	// principalID across live desktops in projectID (or all projects when
+	// projectID is empty), bounded to CreatedAt <= cutoff when cutoff is
+	// non-zero. Returns the deleted row count and sorted affected project IDs.
+	// Safe to call inside WithTx.
+	DeleteDesktopParticipantsForPrincipal(ctx context.Context, projectID, principalID string, cutoff time.Time) (int, []string, error)
 }

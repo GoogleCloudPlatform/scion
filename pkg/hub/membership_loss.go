@@ -938,6 +938,26 @@ func (s *Server) membershipExpiryScan(ctx context.Context, now time.Time) error 
 	if err != nil {
 		return err
 	}
+	// Revoke pre-expiry desktop grants and connections for principals whose
+	// expired project role binding ended their effective membership, bounded
+	// to *rb.ExpiresAt so any fresh post-return grant created after expiry
+	// survives a delayed sweeper run.
+	for _, rb := range expired {
+		users, uErr := resolveAffectedUsersForPrincipalTx(ctx, s.store, rb.PrincipalType, rb.PrincipalID)
+		if uErr != nil {
+			continue
+		}
+		for _, uid := range users {
+			res := s.CheckEffectiveMembership(ctx, uid, rb.ScopeID)
+			if res.Err != nil || res.IsMember {
+				continue
+			}
+			if rErr := desktopsArea(s).RevokeProjectMemberBefore(context.WithoutCancel(ctx), rb.ScopeID, uid, rb.ExpiresAt.UTC()); rErr != nil {
+				slog.Warn("desktop revocation on membership expiry scan not fully confirmed",
+					"project_id", rb.ScopeID, "principal_id", uid, "expires_at", rb.ExpiresAt, "error", rErr)
+			}
+		}
+	}
 	s.drainMembershipLossChecks(ctx)
 	return nil
 }

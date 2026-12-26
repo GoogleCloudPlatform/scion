@@ -164,6 +164,9 @@ func (d scimDeps) AfterUserDeactivated(ctx context.Context, userID string) {
 	}
 	_ = d.s.PresenceService().DisableUser(ctx, userID)
 	d.s.publishUserSessionRevoked(ctx, userID)
+	if losses, err := revokeAllDesktopGrantsForUserTx(ctx, d.s.store, userID); err == nil {
+		notifyDesktopMemberLosses(ctx, d.s, losses)
+	}
 }
 
 func (d scimDeps) PublishConduitAuthzChanged(userID string) {
@@ -222,6 +225,9 @@ func (d scimDeps) ReleaseGroupMemberSlot(ctx context.Context, groupID, memberTyp
 
 func (d scimDeps) EnqueueGroupChangeLoss(ctx context.Context, userIDs []string) {
 	d.s.enqueueGroupChangeLoss(ctx, userIDs)
+	if losses, err := revokeDesktopGrantsOnGroupChangeTx(ctx, d.s.store, d.s.authzService, userIDs); err == nil {
+		notifyDesktopMemberLosses(ctx, d.s, losses)
+	}
 }
 
 func (d scimDeps) InvalidatePooledGroupCacheForUser(userID string) {

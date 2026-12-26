@@ -37,6 +37,7 @@ type Caller struct {
 	PrincipalID   string
 	PrincipalKind string // store.DesktopPrincipalHuman or store.DesktopPrincipalAgent
 	IsAdmin       bool
+	IsDevUser     bool
 }
 
 // BrokerAdapter abstracts the Hub-to-Runtime-Broker desktop lifecycle, control
@@ -70,6 +71,27 @@ type PlacementPolicy interface {
 // live desktop is immutably Watch only (no Take, Pass or input).
 type WatchOnlyReporter interface {
 	DesktopWatchOnly(ctx context.Context, brokerID, desktopID string) bool
+}
+
+// BoundedRevoker is an optional BrokerAdapter capability disconnecting only
+// viewer streams whose grant predates or equals cutoff (preserving streams
+// opened under a fresh post-return grant).
+type BoundedRevoker interface {
+	DisconnectPrincipalBefore(ctx context.Context, brokerID, desktopID, principalID string, cutoff time.Time) error
+}
+
+// LiveViewerGrantChecker is an optional BrokerAdapter capability verifying
+// that a live viewer connection belongs to the current participant grant ID
+// so an old pre-loss tab cannot inherit a fresh post-return grant.
+type LiveViewerGrantChecker interface {
+	CheckLiveViewerGrant(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, expectedGrantID string) error
+}
+
+// LiveDesktopFencer is an optional BrokerAdapter capability used when
+// hub.desktops is disabled live to immediately pause control and close all
+// open viewer streams while preserving allocations for Owner/Admin DELETE.
+type LiveDesktopFencer interface {
+	PauseAndCloseAllLiveDesktops(ctx context.Context) error
 }
 
 // Deps supplies the Hub server capabilities required by pkg/hub/desktops

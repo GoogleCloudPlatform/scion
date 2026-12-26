@@ -79,10 +79,12 @@ type CaptureSource interface {
 // ViewerIdentity describes the authenticated principal and role of a viewer
 // WebSocket connection.
 type ViewerIdentity struct {
-	ViewerID      string
-	PrincipalID   string
-	PrincipalKind string
-	Role          string // "owner", "operator", "viewer"
+	ViewerID       string
+	PrincipalID    string
+	PrincipalKind  string
+	Role           string // "owner", "operator", "viewer"
+	GrantID        string
+	GrantCreatedAt time.Time
 }
 
 // outboundFrame binds an encoded RFB framebuffer update to the exact capture
@@ -324,6 +326,26 @@ func (m *SessionMultiplexer) CheckLiveViewer(allocationID, connectionID, princip
 	return m.gate.CheckLiveViewer(allocationID, connectionID, principalID)
 }
 
+// CheckLiveViewerGrant verifies that connectionID is an active viewer
+// connection on this multiplexer's allocation belonging to principalID AND,
+// when expectedGrantID is non-empty, opened under that exact participant grant
+// so an old pre-loss tab can never inherit a fresh post-return grant.
+func (m *SessionMultiplexer) CheckLiveViewerGrant(allocationID, connectionID, principalID, expectedGrantID string) error {
+	if err := m.CheckLiveViewer(allocationID, connectionID, principalID); err != nil {
+		return err
+	}
+	if expectedGrantID == "" {
+		return nil
+	}
+	m.mu.RLock()
+	vc := m.viewers[connectionID]
+	m.mu.RUnlock()
+	if vc == nil || vc.identity.GrantID != expectedGrantID {
+		return fmt.Errorf("%w: viewer connection %q belongs to a superseded grant", ErrTargetConnectionUnavailable, connectionID)
+	}
+	return nil
+}
+
 // ActivateOperator activates principalID on the host gate for allocationID,
 // expectedGen, and an active drivingConnID belonging to principalID, and
 // immediately schedules full-frame renewal for connected viewers so idle
@@ -418,19 +440,44 @@ func (m *SessionMultiplexer) LiveViewerCount() int {
 // to principalID (used on participant revocation) and pauses control if they
 // were the active operator.
 func (m *SessionMultiplexer) DisconnectPrincipal(principalID string) {
+	m.DisconnectPrincipalBefore(principalID, time.Time{})
+}
+
+// DisconnectPrincipalBefore immediately closes all live WebSocket streams
+// belonging to principalID whose grant predates or equals cutoff (or all
+// streams for principalID when cutoff is zero), and unregisters them from the
+// InputGate (which pauses control and releases held input if one was driving).
+// Connections opened under a genuinely newer grant (GrantCreatedAt > cutoff)
+// are preserved untouched.
+func (m *SessionMultiplexer) DisconnectPrincipalBefore(principalID string, cutoff time.Time) {
 	m.mu.Lock()
 	m.revocationEpoch++
 	var toClose []*viewerConn
 	for id, v := range m.viewers {
-		if v.identity.PrincipalID == principalID {
-			toClose = append(toClose, v)
-			delete(m.viewers, id)
+		if v.identity.PrincipalID != principalID {
+			continue
 		}
+		if !cutoff.IsZero() && !v.identity.GrantCreatedAt.IsZero() && v.identity.GrantCreatedAt.After(cutoff) {
+			continue
+		}
+		toClose = append(toClose, v)
+		delete(m.viewers, id)
 	}
 	m.mu.Unlock()
 	for _, v := range toClose {
 		m.gate.UnregisterViewer(v.id)
 		v.close()
+	}
+}
+
+// PauseAndCloseAllViewers pauses control on the host InputGate (releasing any
+// held keys/buttons) and closes every live viewer stream without tearing down
+// the underlying desktop allocation (used when hub.desktops is disabled live).
+func (m *SessionMultiplexer) PauseAndCloseAllViewers() {
+	m.closeAllViewers()
+	st := m.gate.Status()
+	if !st.ControlPaused || st.ActiveOperatorID != "" {
+		_, _ = m.gate.PauseAndAcknowledge(st.InstanceID, st.ControlGeneration+1)
 	}
 }
 

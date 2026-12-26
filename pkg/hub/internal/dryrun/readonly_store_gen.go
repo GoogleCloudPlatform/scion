@@ -1191,8 +1191,16 @@ func (r *ReadOnlyStore) DeleteDesktopParticipant(_ context.Context, _ string, _ 
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) DeleteDesktopParticipantBefore(_ context.Context, _ string, _ string, _ time.Time) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) DeleteDesktopParticipantGuarded(_ context.Context, _ string, _ string) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeleteDesktopParticipantsForPrincipal(_ context.Context, _ string, _ string, _ time.Time) (int, []string, error) {
+	return 0, nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) DeleteEntitlementBinding(_ context.Context, _ string) error {
@@ -3758,6 +3766,10 @@ func (r *ReadOnlyStore) ListDelegationDescendants(p0 context.Context, p1 store.D
 		return store.DescendantResult{}, ErrReadOnly
 	}
 	return r.inner.ListDelegationDescendants(p0, p1)
+}
+
+func (r *ReadOnlyStore) ListDesktopParticipantProjects(_ context.Context, _ string) ([]string, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) ListDesktopParticipants(_ context.Context, _ string) ([]*store.DesktopParticipant, error) {

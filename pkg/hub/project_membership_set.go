@@ -1015,8 +1015,10 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 	result := SetMemberRolesResult{Created: len(current0) == 0}
 	lossEnqueued := false
 	membersGroupChanged := false
+	var desktopLosses []desktopMemberLoss
 	txErr := svc.store.WithTx(ctx, func(tx store.Store) error {
 		lossEnqueued = false
+		desktopLosses = nil
 		// A request that touches a role carrying access_constraint.admin
 		// takes the admin-guard lock before the project lock, the order
 		// user delete uses.
@@ -1169,6 +1171,14 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 			if err := enqueueMembershipLossForPrincipalTx(ctx, tx, req.PrincipalType, req.PrincipalID, req.ProjectID, lossTrigger, auditActorFromContext(ctx)); err != nil {
 				return err
 			}
+			affectedUsers, err := resolveAffectedUsersForPrincipalTx(ctx, tx, req.PrincipalType, req.PrincipalID)
+			if err != nil {
+				return err
+			}
+			desktopLosses, err = revokeDesktopGrantsOnFinalLossTx(ctx, tx, svc.authz, req.ProjectID, affectedUsers)
+			if err != nil {
+				return err
+			}
 			lossEnqueued = true
 		}
 
@@ -1319,6 +1329,7 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 
 	if lossEnqueued {
 		svc.notifyMembershipLoss()
+		svc.notifyDesktopMemberLosses(ctx, desktopLosses)
 		if len(result.After) == 0 {
 			svc.notifyMemberRemoved(ctx, req.ProjectID, req.PrincipalType, req.PrincipalID)
 		}

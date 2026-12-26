@@ -324,6 +324,9 @@ func (e *testEnv) seedBroker(t *testing.T, projectID, name string, supported, en
 
 func (e *testEnv) doJSON(t *testing.T, method, path, principalID, principalKind string, body any) *http.Response {
 	t.Helper()
+	if method == http.MethodPost && strings.HasPrefix(path, "/api/v1/projects/") && strings.HasSuffix(path, "/desktops") && principalID != "" && (principalKind == "" || principalKind == store.DesktopPrincipalHuman) {
+		e.seedUser(t, principalID)
+	}
 	var buf bytes.Buffer
 	if body != nil {
 		require.NoError(t, json.NewEncoder(&buf).Encode(body))

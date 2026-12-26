@@ -76,6 +76,11 @@ type ProjectMembershipService struct {
 	// membership is removed (ptone/scion#12774, SEC-3) so presence emits an
 	// immediate offline transition to that project.
 	onMemberRemoved func(ctx context.Context, projectID, userID string)
+
+	// onDesktopMemberLosses, when set, is called post-commit for principals
+	// whose final qualifying project membership ended in the transaction so
+	// desktop streams and control are fenced using the transition's cutoff.
+	onDesktopMemberLosses func(ctx context.Context, losses []desktopMemberLoss)
 }
 
 // notifyMembershipLoss runs the post-commit membership loss callback.
@@ -98,6 +103,12 @@ func (svc *ProjectMembershipService) notifyMemberRemoved(ctx context.Context, pr
 	if svc != nil && svc.onMemberRemoved != nil &&
 		principalType == store.RoleBindingPrincipalUser && principalID != "" && projectID != "" {
 		svc.onMemberRemoved(ctx, projectID, principalID)
+	}
+}
+
+func (svc *ProjectMembershipService) notifyDesktopMemberLosses(ctx context.Context, losses []desktopMemberLoss) {
+	if svc != nil && svc.onDesktopMemberLosses != nil && len(losses) > 0 {
+		svc.onDesktopMemberLosses(ctx, losses)
 	}
 }
 
@@ -1324,6 +1335,7 @@ func (svc *ProjectMembershipService) UpdateMemberRole(ctx context.Context, req M
 	// R2-1: hub authority is re-evaluated inside the tx to close the TOCTOU window.
 	var created *store.RoleBinding
 	var membersGroupChanged bool
+	var desktopLosses []desktopMemberLoss
 	txErr := svc.store.WithTx(ctx, func(tx store.Store) error {
 		// A change that drops access_constraint.admin takes the
 		// admin-guard lock before the project lock, the order user
@@ -1446,6 +1458,14 @@ func (svc *ProjectMembershipService) UpdateMemberRole(ctx context.Context, req M
 		if err := enqueueMembershipLossForPrincipalTx(ctx, tx, existing.PrincipalType, existing.PrincipalID, req.ProjectID, store.MembershipLossTriggerMemberRoleChange, auditActorFromContext(ctx)); err != nil {
 			return err
 		}
+		affectedUsers, err := resolveAffectedUsersForPrincipalTx(ctx, tx, existing.PrincipalType, existing.PrincipalID)
+		if err != nil {
+			return err
+		}
+		desktopLosses, err = revokeDesktopGrantsOnFinalLossTx(ctx, tx, svc.authz, req.ProjectID, affectedUsers)
+		if err != nil {
+			return err
+		}
 		if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, req.ProjectID, existing.PrincipalType, existing.PrincipalID, now); syncErr != nil {
 			return syncErr
 		} else if changed {
@@ -1483,6 +1503,7 @@ func (svc *ProjectMembershipService) UpdateMemberRole(ctx context.Context, req M
 	}
 
 	svc.notifyMembershipLoss()
+	svc.notifyDesktopMemberLosses(ctx, desktopLosses)
 	if membersGroupChanged {
 		svc.notifyGroupMembershipChanged(existing.PrincipalType, existing.PrincipalID)
 	}
@@ -1538,6 +1559,7 @@ func (svc *ProjectMembershipService) RemoveMember(ctx context.Context, req Membe
 	// R4 O-1: re-evaluate actor authority and re-fetch target inside the lock.
 	// R2-1: hub authority is re-evaluated inside the tx to close the TOCTOU window.
 	var membersGroupChanged bool
+	var desktopLosses []desktopMemberLoss
 	txErr := svc.store.WithTx(ctx, func(tx store.Store) error {
 		// Removing a constraint-admin binding takes the admin-guard lock
 		// before the project lock, the order user delete uses.
@@ -1625,6 +1647,14 @@ func (svc *ProjectMembershipService) RemoveMember(ctx context.Context, req Membe
 		if err := enqueueMembershipLossForPrincipalTx(ctx, tx, binding.PrincipalType, binding.PrincipalID, req.ProjectID, lossTrigger, auditActorFromContext(ctx)); err != nil {
 			return err
 		}
+		affectedUsers, err := resolveAffectedUsersForPrincipalTx(ctx, tx, binding.PrincipalType, binding.PrincipalID)
+		if err != nil {
+			return err
+		}
+		desktopLosses, err = revokeDesktopGrantsOnFinalLossTx(ctx, tx, svc.authz, req.ProjectID, affectedUsers)
+		if err != nil {
+			return err
+		}
 		if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, req.ProjectID, binding.PrincipalType, binding.PrincipalID, svc.nowFunc()); syncErr != nil {
 			return syncErr
 		} else if changed {
@@ -1658,6 +1688,7 @@ func (svc *ProjectMembershipService) RemoveMember(ctx context.Context, req Membe
 	}
 
 	svc.notifyMembershipLoss()
+	svc.notifyDesktopMemberLosses(ctx, desktopLosses)
 	if membersGroupChanged {
 		svc.notifyGroupMembershipChanged(binding.PrincipalType, binding.PrincipalID)
 	}
@@ -1844,6 +1875,7 @@ func (svc *ProjectMembershipService) TransferOwnership(ctx context.Context, req 
 	// R4 O-1: re-verify actor is still a direct owner after acquiring the lock.
 	var newOwnerBinding, oldActorBinding *store.RoleBinding
 	var newOwnerGroupChanged, oldOwnerGroupChanged bool
+	var desktopLosses []desktopMemberLoss
 	txErr := svc.store.WithTx(ctx, func(tx store.Store) error {
 		// R3-1: acquire project-scoped membership lock.
 		if err := tx.LockProjectForMembership(ctx, req.ProjectID); err != nil {
@@ -1941,6 +1973,11 @@ func (svc *ProjectMembershipService) TransferOwnership(ctx context.Context, req 
 		if err := enqueueMembershipLossTx(ctx, tx, req.Actor.ID(), req.ProjectID, store.MembershipLossTriggerOwnershipTransfer, auditActorFromContext(ctx)); err != nil {
 			return err
 		}
+		transferLosses, err := revokeDesktopGrantsOnFinalLossTx(ctx, tx, svc.authz, req.ProjectID, []string{req.Actor.ID()})
+		if err != nil {
+			return err
+		}
+		desktopLosses = transferLosses
 
 		syncNow := svc.nowFunc()
 		if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, req.ProjectID, store.RoleBindingPrincipalUser, req.NewOwnerID, syncNow); syncErr != nil {
@@ -1981,6 +2018,7 @@ func (svc *ProjectMembershipService) TransferOwnership(ctx context.Context, req 
 	}
 
 	svc.notifyMembershipLoss()
+	svc.notifyDesktopMemberLosses(ctx, desktopLosses)
 	if newOwnerGroupChanged {
 		svc.notifyGroupMembershipChanged(store.RoleBindingPrincipalUser, req.NewOwnerID)
 	}

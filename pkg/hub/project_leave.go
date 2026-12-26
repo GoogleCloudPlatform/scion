@@ -289,6 +289,7 @@ func (svc *ProjectMembershipService) LeaveProject(ctx context.Context, actor Use
 
 	var result *LeaveResult
 	var membersGroupChanged bool
+	var desktopLosses []desktopMemberLoss
 	txErr := svc.store.WithTx(ctx, func(tx store.Store) error {
 		if len(guarded) > 0 {
 			if err := leaveLockAdminGuard(ctx, tx); err != nil {
@@ -379,6 +380,10 @@ func (svc *ProjectMembershipService) LeaveProject(ctx context.Context, actor Use
 			store.MembershipLossTriggerMemberLeave, auditActorFromContext(ctx)); err != nil {
 			return err
 		}
+		desktopLosses, err = revokeDesktopGrantsOnFinalLossTx(ctx, tx, svc.authz, projectID, []string{actorID})
+		if err != nil {
+			return err
+		}
 		if changed, syncErr := syncProjectMembersGroupPrincipalTx(ctx, tx, projectID, store.RoleBindingPrincipalUser, actorID, now); syncErr != nil {
 			return syncErr
 		} else if changed {
@@ -408,6 +413,7 @@ func (svc *ProjectMembershipService) LeaveProject(ctx context.Context, actor Use
 	// validation to invalidate: a revoked token is refused on its next
 	// use. The handler publishes the conduit authorization change.
 	svc.notifyMembershipLoss()
+	svc.notifyDesktopMemberLosses(ctx, desktopLosses)
 	if membersGroupChanged {
 		svc.notifyGroupMembershipChanged(store.RoleBindingPrincipalUser, actorID)
 	}

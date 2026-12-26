@@ -345,6 +345,9 @@ func (s *Server) handlePutAdminExperiments(w http.ResponseWriter, r *http.Reques
 	if voiceBefore && !voiceAfter {
 		s.closeVoiceSessions(hubvoice.WSCloseExperimentOff, string(voiceproto.ErrCodeExperimentDisabled), "voice mode experiment has been disabled")
 	}
+	if effectiveExperimentValue(reg, res.Overrides, experiments.Desktops) && !effectiveExperimentValue(reg, merged, experiments.Desktops) {
+		_ = desktopsArea(s).DisableAllLiveDesktops(context.WithoutCancel(ctx))
+	}
 
 	logExperimentOverrideChanges(res.Overrides, merged, body.Overrides, updatedBy)
 
@@ -529,6 +532,9 @@ func (s *Server) handleDeleteAdminExperiments(w http.ResponseWriter, r *http.Req
 
 	if voiceBefore && !voiceAfter {
 		s.closeVoiceSessions(hubvoice.WSCloseExperimentOff, string(voiceproto.ErrCodeExperimentDisabled), "voice mode experiment has been disabled")
+	}
+	if effectiveExperimentValue(reg, res.Overrides, experiments.Desktops) && !effectiveExperimentValue(reg, map[string]bool{}, experiments.Desktops) {
+		_ = desktopsArea(s).DisableAllLiveDesktops(context.WithoutCancel(ctx))
 	}
 
 	slog.Warn("experiments: reset all overrides to defaults", "actor", updatedBy, "was_malformed", res.Malformed)

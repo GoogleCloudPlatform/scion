@@ -1465,13 +1465,16 @@ func (o *OperationalSettings) refreshAndApplyResult(ctx context.Context, server 
 		ApplySnapshot(server, snap)
 		ApplyMaintenanceFromSnapshot(server, snap)
 		if server != nil {
-			var voiceChanged, expDisabled bool
+			var voiceChanged, expDisabled, desktopsDisabled bool
 			for _, sec := range changed {
 				if sec == opsettings.VoiceSectionName {
 					voiceChanged = true
 				}
 				if sec == "experiments" && !server.experimentEnabled(experiments.VoiceMode) {
 					expDisabled = true
+				}
+				if sec == "experiments" && !server.experimentEnabled(experiments.Desktops) {
+					desktopsDisabled = true
 				}
 			}
 			if expDisabled {
@@ -1480,6 +1483,9 @@ func (o *OperationalSettings) refreshAndApplyResult(ctx context.Context, server 
 			} else if voiceChanged {
 				server.invalidateVoiceCatalog()
 				server.closeVoiceSessions(1001, "provider_error", "voice session closed because hub voice configuration changed")
+			}
+			if desktopsDisabled {
+				_ = desktopsArea(server).DisableAllLiveDesktops(context.WithoutCancel(ctx))
 			}
 		}
 	} else if server != nil && server.notificationApply.pendingRetry() {

@@ -1231,11 +1231,13 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 	displayNameChanged := false
 	presenceOptedOut := false
 	presenceUsersOnly := false
+	var desktopLosses []desktopMemberLoss
 	err = s.store.WithTx(ctx, func(tx store.Store) error {
 		suspended = false
 		displayNameChanged = false
 		presenceOptedOut = false
 		presenceUsersOnly = false
+		desktopLosses = nil
 		// A preference write reads, bumps and writes the per-user revision, so
 		// concurrent writers (including on another Hub process) must
 		// serialize on the user row or two commits could reuse a revision.
@@ -1439,6 +1441,11 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 				if _, err := tx.PurgeDelegateRepliesByOwner(ctx, txUser.ID); err != nil {
 					return fmt.Errorf("purge delegate pending replies on suspend: %w", err)
 				}
+				var dErr error
+				desktopLosses, dErr = revokeAllDesktopGrantsForUserTx(ctx, tx, txUser.ID)
+				if dErr != nil {
+					return dErr
+				}
 			}
 			mutationType := "user_suspend"
 			// Kept inline: classifies the admin suspend/reactivate audit mutation label, not an access-control check.
@@ -1524,6 +1531,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		clearOwnerVoiceContinuity(ctx, s, user.ID)
 		_ = s.PresenceService().DisableUser(ctx, user.ID)
 		s.publishUserSessionRevoked(ctx, user.ID)
+		notifyDesktopMemberLosses(ctx, s, desktopLosses)
 	}
 	if presenceOptedOut {
 		_ = s.PresenceService().DisableUser(ctx, user.ID)
@@ -2147,7 +2155,9 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 	if token != nil {
 		bindingsCheck = tokenDeleteBindingsCheck
 	}
+	var deletedDesktopLosses []desktopMemberLoss
 	err = s.store.WithTx(ctx, func(tx store.Store) error {
+		deletedDesktopLosses = nil
 		// Last-admin guard based on bindings, not User.Role (R4-C2).
 		if err := s.checkLastSuperAdminTx(ctx, tx, user.ID, superAdminRD); err != nil {
 			return err
@@ -2160,6 +2170,18 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 
 		// Agent guard, binding cascade (with the token rule for a
 		// token), skill injections, group memberships and the user row.
+		if projIDs, pErr := tx.ListDesktopParticipantProjects(ctx, user.ID); pErr != nil {
+			return fmt.Errorf("list user desktop projects before delete: %w", pErr)
+		} else if len(projIDs) > 0 {
+			cutoff := store.NextMonotonicTimestamp()
+			for _, pid := range projIDs {
+				deletedDesktopLosses = append(deletedDesktopLosses, desktopMemberLoss{
+					ProjectID: pid,
+					UserID:    user.ID,
+					Cutoff:    cutoff,
+				})
+			}
+		}
 		if err := deleteUserRowCascadeModeTx(ctx, tx, user.ID, s.membershipNow(), false, bindingsCheck); err != nil {
 			return err
 		}
@@ -2199,6 +2221,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 
 	s.afterUserDeleted(ctx, id)
 	s.PresenceService().PublishOfflineToProjects(id, presenceProjects)
+	notifyDesktopMemberLosses(ctx, s, deletedDesktopLosses)
 	s.InvalidateProxyUserCache(user.Email)
 
 	w.WriteHeader(http.StatusNoContent)
@@ -2493,6 +2516,12 @@ func deleteUserRowCascadeModeTx(ctx context.Context, tx store.Store, userID stri
 		if err := ps.DeleteUserProactiveData(ctx, userID); err != nil {
 			return fmt.Errorf("delete voice proactive data: %w", err)
 		}
+	}
+
+	// Revoke all desktop participant grants for the deleted user in the same
+	// transaction so no stale participant rows survive user deletion.
+	if _, err := revokeAllDesktopGrantsForUserTx(ctx, tx, userID); err != nil {
+		return err
 	}
 
 	// Delete the user record.
