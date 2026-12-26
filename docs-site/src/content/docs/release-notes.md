@@ -6,6 +6,7 @@ Scion release notes are published for each preview and stable release. Earlier n
 
 ## Releases
 
+- [v0.5.0-preview.4](/scion/release-notes/v0-5-0-preview-4/)
 - [v0.5.0-preview.3](/scion/release-notes/v0-5-0-preview-3/)
 - [v0.5.0-preview.2](/scion/release-notes/v0-5-0-preview-2/)
 - [v0.5.0-preview.1](/scion/release-notes/v0-5-0-preview-1/)
