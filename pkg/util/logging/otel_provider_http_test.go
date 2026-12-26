@@ -8,12 +8,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,6 +168,14 @@ func TestHTTPLogEndpointURL(t *testing.T) {
 		{name: "userinfo with bad scheme", endpoint: "ftp://user:pass@collector", wantErr: true},
 		{name: "query refused", endpoint: "https://collector/otlp?x=1", wantErr: true},
 		{name: "no host", endpoint: "http:///otlp", wantErr: true},
+		{name: "port without host", endpoint: "http://:3100/otlp", wantErr: true},
+		{name: "empty query", endpoint: "https://collector/otlp?", wantErr: true},
+		{name: "bare token", endpoint: "https://pass-token@collector/otlp", wantErr: true},
+		{name: "bare token without scheme", endpoint: "pass-token@collector/otlp", wantErr: true},
+		{name: "query token", endpoint: "https://collector/otlp?api_key=pass", wantErr: true},
+		{name: "fragment", endpoint: "https://collector/otlp#pass", wantErr: true},
+		{name: "undelimited credentials", endpoint: "https://p@ss/pass@collector/otlp", wantErr: true},
+		{name: "token and https with insecure", endpoint: "https://pass@collector/otlp?k=pass", insecure: true, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, plaintext, err := OTLPHTTPLogsURL(tc.endpoint, tc.insecure)
@@ -180,6 +192,69 @@ func TestHTTPLogEndpointURL(t *testing.T) {
 				t.Fatalf("got (%q, %v), want (%q, %v)", got, plaintext, tc.want, tc.wantPlaintext)
 			}
 		})
+	}
+}
+
+// TestNewLoggerProvider_HTTPRedirectNotFollowed checks that the server's log
+// bridge does not send its batch and headers on to a redirect's target.
+func TestNewLoggerProvider_HTTPRedirectNotFollowed(t *testing.T) {
+	clearSDKOTLPEnv(t)
+	var origin, target atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { target.Add(1) }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin.Add(1)
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+
+	lp, cleanup, err := NewLoggerProvider(context.Background(), OTelConfig{
+		Endpoint: srv.URL, Protocol: "http", Headers: map[string]string{"X-API-Key": "k"},
+	})
+	if err != nil {
+		t.Fatalf("NewLoggerProvider: %v", err)
+	}
+	slog.New(NewOTelHandler("scion-hub", lp)).Info("m")
+	cleanup()
+	if origin.Load() == 0 || target.Load() != 0 {
+		t.Errorf("requests: origin %d, redirect target %d; want some and none", origin.Load(), target.Load())
+	}
+}
+
+// TestNewLoggerProvider_HTTPStandardCertificate checks that the standard
+// OpenTelemetry CA variable is used for an https endpoint.
+func TestNewLoggerProvider_HTTPStandardCertificate(t *testing.T) {
+	clearSDKOTLPEnv(t)
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE", ca)
+
+	lp, cleanup, err := NewLoggerProvider(context.Background(), OTelConfig{Endpoint: srv.URL, Protocol: "http"})
+	if err != nil {
+		t.Fatalf("NewLoggerProvider: %v", err)
+	}
+	slog.New(NewOTelHandler("scion-hub", lp)).Info("m")
+	cleanup()
+	if requests.Load() == 0 {
+		t.Error("the collector got no request")
+	}
+}
+
+// TestHubAttrHandler_EmptyGroup checks that an empty group name, which slog
+// ignores, does not fix the hub name.
+func TestHubAttrHandler_EmptyGroup(t *testing.T) {
+	t.Cleanup(func() { SetHubName("") })
+	var buf bytes.Buffer
+	h := withHubAttr(slog.NewTextHandler(&buf, nil), "startup-hub").WithGroup("")
+	SetHubName("applied-hub")
+	slog.New(h).Info("m")
+	if got := buf.String(); !strings.Contains(got, "hub=applied-hub") || strings.Contains(got, "startup-hub") {
+		t.Errorf("record = %q, want only the applied hub name", got)
 	}
 }
 

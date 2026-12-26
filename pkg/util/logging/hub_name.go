@@ -97,6 +97,9 @@ func (h *hubAttrHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 // this call: a later SetHubName does not reach records of the grouped
 // handler. slog groups are rare on the server's loggers.
 func (h *hubAttrHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h // as slog.Handler requires
+	}
 	inner := h.inner
 	if hub := currentHubName(h.startup); hub != "" {
 		inner = inner.WithAttrs([]slog.Attr{slog.String(AttrHub, hub)})

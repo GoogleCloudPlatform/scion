@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/otlptls"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
@@ -218,13 +220,17 @@ func newHTTPLogExporter(ctx context.Context, config OTelConfig) (sdklog.Exporter
 	// WithEndpointURL takes the scheme into account: an http URL exports
 	// in plaintext, an https URL over TLS.
 	opts := []otlploghttp.Option{otlploghttp.WithEndpointURL(endpointURL)}
+	if !plaintext && !tlsOptionsSet(config) {
+		config = withStandardOTLPCertificates(config)
+	}
+	var tlsConfig *tls.Config
 	if !plaintext && tlsOptionsSet(config) {
-		tlsConfig, err := loadBridgeTLS(config)
-		if err != nil {
+		if tlsConfig, err = loadBridgeTLS(config); err != nil {
 			return nil, err
 		}
-		opts = append(opts, otlploghttp.WithTLSClientConfig(tlsConfig))
 	}
+	// The exporter's own client follows redirects.
+	opts = append(opts, otlploghttp.WithHTTPClient(NewOTLPHTTPClient(tlsConfig, otlpHTTPTimeout)))
 	if len(config.Headers) > 0 {
 		opts = append(opts, otlploghttp.WithHeaders(config.Headers))
 	}
@@ -233,6 +239,63 @@ func newHTTPLogExporter(ctx context.Context, config OTelConfig) (sdklog.Exporter
 		return nil, fmt.Errorf("creating OTLP/HTTP log exporter: %w", err)
 	}
 	return exporter, nil
+}
+
+// otlpHTTPTimeout bounds one OTLP/HTTP log request of the server's log
+// bridge; it is the exporter's default.
+const otlpHTTPTimeout = 10 * time.Second
+
+// withStandardOTLPCertificates sets the certificate files of config from the
+// OpenTelemetry variables, the logs-specific ones first. The exporter reads
+// them only for a client it makes itself.
+func withStandardOTLPCertificates(config OTelConfig) OTelConfig {
+	env := func(suffix string) string {
+		if v := os.Getenv("OTEL_EXPORTER_OTLP_LOGS_" + suffix); v != "" {
+			return v
+		}
+		return os.Getenv("OTEL_EXPORTER_OTLP_" + suffix)
+	}
+	config.CAFile = env("CERTIFICATE")
+	config.CertFile = env("CLIENT_CERTIFICATE")
+	config.KeyFile = env("CLIENT_KEY")
+	return config
+}
+
+// NewOTLPHTTPClient returns the client for OTLP/HTTP log export, used by the
+// server's log bridge and the agents' log destination. It does not follow
+// redirects: on a 307 or 308, net/http would send the log batch and the
+// configured headers, which may hold a credential, to another server. A nil
+// tlsConfig means the system roots, with TLS 1.2 or later.
+func NewOTLPHTTPClient(tlsConfig *tls.Config, timeout time.Duration) *http.Client {
+	if tlsConfig == nil {
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	// Another package may have replaced http.DefaultTransport.
+	transport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        100,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = t.Clone()
+	}
+	transport.TLSClientConfig = tlsConfig
+	return &http.Client{
+		Transport:     transport,
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// shownEndpoint returns raw for an error message: its scheme, host and path,
+// or only its scheme when a credential cannot be told apart from those.
+func shownEndpoint(raw string) string {
+	if u, ok := urlredact.HostAndPath(raw); ok {
+		return u.String()
+	}
+	return urlredact.MaskWhole(raw, urlredact.Mask)
 }
 
 // OTLPHTTPLogsURL returns the full OTLP/HTTP logs URL for endpoint and
@@ -260,8 +323,8 @@ func OTLPHTTPLogsURL(endpoint string, insecure bool) (string, bool, error) {
 	if err != nil {
 		return "", false, fmt.Errorf("invalid OTLP/HTTP log endpoint: malformed URL")
 	}
-	shown := u.Redacted()
-	if u.Host == "" {
+	shown := shownEndpoint(raw)
+	if u.Hostname() == "" {
 		return "", false, fmt.Errorf("invalid OTLP/HTTP log endpoint %q: no host", shown)
 	}
 	var plaintext bool
@@ -275,7 +338,7 @@ func OTLPHTTPLogsURL(endpoint string, insecure bool) (string, bool, error) {
 	default:
 		return "", false, fmt.Errorf("invalid OTLP/HTTP log endpoint %q: scheme must be http or https", shown)
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return "", false, fmt.Errorf("invalid OTLP/HTTP log endpoint %q: credentials, query and fragment are not allowed (use headers)", shown)
 	}
 	path := strings.TrimRight(u.Path, "/")
