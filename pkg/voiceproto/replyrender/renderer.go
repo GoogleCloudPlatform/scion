@@ -1145,17 +1145,17 @@ var truncatedSafeTopics = []truncatedTopic{
 	},
 	{
 		id:          "release_verification",
-		sourceCues:  []string{"release verification", "release checklist", "release notes"},
+		sourceCues:  []string{"release verification"},
 		fixedPhrase: "the message covers release verification notes.",
 	},
 	{
 		id:          "deployment_status",
-		sourceCues:  []string{"deployment status", "status report"},
+		sourceCues:  []string{"deployment status"},
 		fixedPhrase: "the message covers deployment status notes.",
 	},
 	{
 		id:          "staging_report",
-		sourceCues:  []string{"staging report", "staging"},
+		sourceCues:  []string{"staging report"},
 		fixedPhrase: "the message covers the staging report.",
 	},
 }
@@ -1221,7 +1221,7 @@ func matchClosedTruncatedPartial(out string, req Request, cleanedBody string) bo
 	for _, topic := range truncatedSafeTopics {
 		supported := false
 		for _, cue := range topic.sourceCues {
-			if strings.Contains(normPrefix, cue) {
+			if containsWordBoundedPhrase(normPrefix, cue) {
 				supported = true
 				break
 			}

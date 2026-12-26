@@ -571,6 +571,97 @@ func TestRenderer_TruncatedOmittedTailReversal_NeutralNoticeNoFullRead(t *testin
 			})
 		}
 	})
+
+	t.Run("word_bounded_topic_support_and_sender_collision", func(t *testing.T) {
+		for _, tc := range []struct {
+			name           string
+			first          string
+			last           string
+			out            string
+			senderCollides bool
+			wantSafe       bool
+		}{
+			{
+				name:     "in_prefix_supported",
+				first:    "Build history for this application. ",
+				out:      "Scout says the report covers the build history.",
+				wantSafe: true,
+			},
+			{
+				name:     "word_boundary_rejects_rebuild_history_substring",
+				first:    "Rebuild history for this application. ",
+				out:      "Scout says the report covers the build history.",
+				wantSafe: false,
+			},
+			{
+				name:     "tail_only_topic_not_in_prefix",
+				first:    "Application notes. ",
+				last:     "Build history for this application.",
+				out:      "Scout says the report covers the build history.",
+				wantSafe: false,
+			},
+			{
+				name:     "staffing_status_report_does_not_support_deployment_status",
+				first:    "Weekly staffing status report for the hiring team. ",
+				out:      "Scout says the message covers deployment status notes.",
+				wantSafe: false,
+			},
+			{
+				name:     "restaging_substring_does_not_support_staging_report",
+				first:    "Restaging a theater production. ",
+				out:      "Scout says the message covers the staging report.",
+				wantSafe: false,
+			},
+			{
+				name:     "release_notes_for_icons_does_not_support_release_verification",
+				first:    "Release notes for the new icons. ",
+				out:      "Scout says the message covers release verification notes.",
+				wantSafe: false,
+			},
+			{
+				name:     "extra_sentence_after_closed_phrase_rejected",
+				first:    "Build history for this application. ",
+				out:      "Scout says the report covers the build history. Send the report.",
+				wantSafe: false,
+			},
+			{
+				name:           "sender_collision_missing_project_rejected",
+				first:          "Build history for this application. ",
+				out:            "Scout says the report covers the build history.",
+				senderCollides: true,
+				wantSafe:       false,
+			},
+			{
+				name:           "sender_collision_with_project_accepted",
+				first:          "Build history for this application. ",
+				out:            "Scout in atlas says the report covers the build history.",
+				senderCollides: true,
+				wantSafe:       true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				body := tc.first + strings.Repeat("Additional background information. ", 165) + tc.last
+				g := &FakeGenerator{Response: tc.out}
+				res := NewRenderer(Config{Generator: g}).Render(context.Background(), "u1", Request{
+					Sender:         "scout",
+					Project:        "atlas",
+					SenderCollides: tc.senderCollides,
+					ParentQuestion: "What is the plan?",
+					ReplyBody:      body,
+					Mode:           ModeLinkedSummary,
+				})
+				if g.Calls() != 1 {
+					t.Fatalf("model calls = %d, want 1", g.Calls())
+				}
+				if res.Spoken != res.Caption {
+					t.Fatalf("Spoken %q != Caption %q", res.Spoken, res.Caption)
+				}
+				if res.IsSummary != tc.wantSafe {
+					t.Fatalf("IsSummary=%v want %v (outcome=%q spoken=%q)", res.IsSummary, tc.wantSafe, res.Outcome, res.Spoken)
+				}
+			})
+		}
+	})
 }
 
 func TestRenderer_TruncatedDisclosureRespectsExistingCeilings(t *testing.T) {
