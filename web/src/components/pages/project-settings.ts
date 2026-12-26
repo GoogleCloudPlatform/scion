@@ -1263,6 +1263,56 @@ export class ScionPageProjectSettings extends LitElement {
         }
       }
 
+      /* Query container for the Cross-Project Messaging policy card so the
+         three long-label sl-radio-buttons stack vertically whenever the card
+         is too narrow for a single horizontal row (phone widths, or wider
+         viewports narrowed by the 280px sidebar). */
+      .messaging-policy-section {
+        container-type: inline-size;
+      }
+
+      @container (max-width: 48rem) {
+        .messaging-policy-group::part(button-group) {
+          display: block;
+          width: 100%;
+        }
+
+        .messaging-policy-group::part(button-group__base) {
+          flex-direction: column;
+          width: 100%;
+        }
+
+        .messaging-policy-group sl-radio-button {
+          display: block;
+          width: 100%;
+          margin-inline-start: 0;
+        }
+
+        .messaging-policy-group sl-radio-button:not(:first-child) {
+          margin-block-start: calc(-1 * var(--sl-input-border-width));
+        }
+
+        .messaging-policy-group sl-radio-button::part(button) {
+          width: 100%;
+          justify-content: flex-start;
+          text-align: left;
+          white-space: normal;
+          line-height: 1.35;
+          padding-block: 0.5rem;
+          border-radius: 0;
+        }
+
+        .messaging-policy-group sl-radio-button:first-child::part(button) {
+          border-start-start-radius: var(--sl-input-border-radius-medium);
+          border-start-end-radius: var(--sl-input-border-radius-medium);
+        }
+
+        .messaging-policy-group sl-radio-button:last-child::part(button) {
+          border-end-start-radius: var(--sl-input-border-radius-medium);
+          border-end-end-radius: var(--sl-input-border-radius-medium);
+        }
+      }
+
       .profile-effective,
       .broker-effective {
         display: flex;
@@ -1959,7 +2009,7 @@ export class ScionPageProjectSettings extends LitElement {
     };
 
     return html`
-      <div class="section">
+      <div class="section messaging-policy-section">
         <h2>Cross-Project Messaging</h2>
         <p>
           Controls which external agents can send messages to agents in this project. This is an
@@ -1985,6 +2035,7 @@ export class ScionPageProjectSettings extends LitElement {
           : ''}
 
         <sl-radio-group
+          class="messaging-policy-group"
           label="Inbound policy"
           value=${currentValue}
           @sl-change=${(e: Event) => {

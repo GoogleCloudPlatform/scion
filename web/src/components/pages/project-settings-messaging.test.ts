@@ -7,6 +7,7 @@
  */
 
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+import { elementStyleRules } from './__fixtures__/css-rules.js';
 import type { ScionPageProjectSettings } from './project-settings.js';
 
 const PROJECT_RESPONSE = {
@@ -296,5 +297,51 @@ describe('project-settings: messaging policy section (D2)', () => {
     element = await createComponent(createFetchHandler());
     const text = shadowText(element);
     expect(text).toContain('inbound policy');
+  });
+
+  it('disables all radio buttons when the user lacks manage permission', async () => {
+    element = await createComponent(
+      createFetchHandler({
+        project: {
+          ...PROJECT_RESPONSE,
+          _capabilities: { actions: ['update'] },
+        },
+      })
+    );
+
+    const buttons = element.shadowRoot?.querySelectorAll('.messaging-policy-group sl-radio-button');
+    expect(buttons?.length).toBe(3);
+    buttons?.forEach((btn) => {
+      expect(btn.hasAttribute('disabled')).toBe(true);
+    });
+  });
+
+  it('stacks the messaging policy radio buttons via a container query without altering desktop', () => {
+    const NARROW = '@container (max-width: 48rem)';
+    const rules = elementStyleRules('scion-page-project-settings');
+
+    // Container query host wraps the messaging policy card.
+    expect(rules.get('.messaging-policy-section')).toContain('container-type: inline-size');
+
+    // Desktop layout is untouched (no top-level vertical stacking override).
+    expect(rules.get('.messaging-policy-group::part(button-group__base)')).toBeUndefined();
+
+    // Narrow container stacks the button group vertically and wraps long labels.
+    expect(rules.get(`${NARROW} .messaging-policy-group::part(button-group)`)).toContain(
+      'width: 100%'
+    );
+    expect(rules.get(`${NARROW} .messaging-policy-group::part(button-group__base)`)).toContain(
+      'flex-direction: column'
+    );
+    expect(rules.get(`${NARROW} .messaging-policy-group sl-radio-button`)).toContain('width: 100%');
+    expect(rules.get(`${NARROW} .messaging-policy-group sl-radio-button`)).toContain(
+      'margin-inline-start: 0'
+    );
+    expect(rules.get(`${NARROW} .messaging-policy-group sl-radio-button::part(button)`)).toContain(
+      'white-space: normal'
+    );
+    expect(rules.get(`${NARROW} .messaging-policy-group sl-radio-button::part(button)`)).toContain(
+      'text-align: left'
+    );
   });
 });

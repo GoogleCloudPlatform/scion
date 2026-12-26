@@ -24,6 +24,13 @@ export const LONG_OTHER_NAME = 'jonathan.fitzgerald-smith@example-corp.com';
 export const MEDIUM_SELF_NAME = 'Alexandra Montgomery-Clarke';
 export const MEDIUM_OTHER_NAME = 'alexandra.montgomery@example.com';
 
+export interface MessagingPolicyMockOptions {
+  crossProjectInbound?: 'none' | 'members' | 'any';
+  hubCrossProjectEnabled?: boolean;
+  canManage?: boolean;
+  putDelayMs?: number;
+}
+
 export interface ProjectMembersMockOptions {
   showVisitorsTab?: boolean;
   longNames?: boolean;
@@ -31,6 +38,7 @@ export interface ProjectMembersMockOptions {
   includeCustomRoles?: boolean;
   includeGroupSource?: boolean;
   sidebarCollapsed?: boolean;
+  messagingPolicy?: MessagingPolicyMockOptions;
 }
 
 export async function setupProjectMembersHub(
@@ -107,6 +115,14 @@ export async function setupProjectMembersHub(
     route.fulfill({ json: { complete: true } })
   );
 
+  const canManageProject = opts.messagingPolicy?.canManage ?? true;
+  const projectActions = [
+    'read',
+    'update',
+    ...(canManageProject ? ['manage'] : []),
+    ...(showVisitorsTab && canManageProject ? ['manage_visitors'] : []),
+  ];
+
   await page.route(`**/api/v1/projects/${PROJECT_ID}`, (route) =>
     route.fulfill({
       json: {
@@ -114,13 +130,40 @@ export async function setupProjectMembersHub(
         name: 'web-console',
         slug: 'web-console',
         _capabilities: {
-          actions: showVisitorsTab
-            ? ['read', 'update', 'manage', 'manage_visitors']
-            : ['read', 'update', 'manage'],
+          actions: projectActions,
         },
       },
     })
   );
+
+  if (opts.messagingPolicy) {
+    let policyState = {
+      crossProjectInbound: opts.messagingPolicy.crossProjectInbound ?? 'none',
+      revision: 3,
+      effectiveCrossProjectInbound: opts.messagingPolicy.crossProjectInbound ?? 'none',
+      hubCrossProjectEnabled: opts.messagingPolicy.hubCrossProjectEnabled ?? true,
+    };
+    const putDelayMs = opts.messagingPolicy.putDelayMs ?? 0;
+
+    await page.route(`**/api/v1/projects/${PROJECT_ID}/messaging-policy`, async (route) => {
+      if (route.request().method() === 'PUT') {
+        if (putDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, putDelayMs));
+        }
+        const body = route.request().postDataJSON() as {
+          crossProjectInbound: 'none' | 'members' | 'any';
+        };
+        policyState = {
+          ...policyState,
+          crossProjectInbound: body.crossProjectInbound,
+          effectiveCrossProjectInbound: body.crossProjectInbound,
+          revision: policyState.revision + 1,
+        };
+        return route.fulfill({ json: policyState });
+      }
+      return route.fulfill({ json: policyState });
+    });
+  }
 
   await page.route(`**/api/v1/projects/${PROJECT_ID}/settings`, (route) =>
     route.fulfill({ json: { settings: {} } })
