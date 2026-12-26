@@ -93,7 +93,7 @@ func requireStreamClosed(t *testing.T, ws *websocket.Conn) {
 		for {
 			if _, _, err := ws.ReadMessage(); err != nil {
 				var ne interface{ Timeout() bool }
-				return !(errors.As(err, &ne) && ne.Timeout())
+				return !errors.As(err, &ne) || !ne.Timeout()
 			}
 		}
 	}, 3*time.Second, 20*time.Millisecond, "stream must be closed")
