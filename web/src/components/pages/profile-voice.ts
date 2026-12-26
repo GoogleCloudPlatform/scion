@@ -40,6 +40,10 @@ import {
   type VoiceTurnDetection,
 } from '../../client/voice-events.js';
 import {
+  DEFAULT_HOTWORD_PHRASE,
+  resolveHotwordPhraseState,
+} from '../../client/voice-hotword-phrases.js';
+import {
   FEATURE_FLAGS_CHANGED_EVENT,
   voiceDebugTranscriptEnabled,
   voiceModeEnabled,
@@ -987,25 +991,53 @@ export class ScionPageProfileVoice extends LitElement {
                   ? html`<sl-alert variant="warning" open>${this.phraseError}</sl-alert>`
                   : nothing}
                 ${this.hotwordPhrases.length === 0
-                  ? html`<p class="empty-phrases">No hotword phrases saved yet.</p>`
-                  : html`
-                      <ul class="phrase-list">
-                        ${this.hotwordPhrases.map(
-                          (phrase, idx) => html`
-                            <li class="phrase-item">
-                              <span class="phrase-text">${phrase}</span>
-                              <sl-button
-                                size="small"
-                                variant="text"
-                                @click=${() => this.handleRemovePhrase(idx)}
-                              >
-                                Remove
-                              </sl-button>
-                            </li>
-                          `
-                        )}
-                      </ul>
-                    `}
+                  ? html`<p class="empty-phrases" data-hotword-default-note>
+                      No custom hotword phrases saved. Default active phrase:
+                      <strong>${DEFAULT_HOTWORD_PHRASE}</strong>.
+                    </p>`
+                  : (() => {
+                      const phraseState = resolveHotwordPhraseState(this.hotwordPhrases);
+                      return html`
+                        ${!phraseState.supported
+                          ? html`<p class="bounds-note" data-hotword-custom-unavailable>
+                              Saved phrase '${phraseState.activePhrase}' is unavailable in this lab.
+                              Hotword stays disarmed; use manual activation or put
+                              '${DEFAULT_HOTWORD_PHRASE}' first.
+                            </p>`
+                          : nothing}
+                        <ul class="phrase-list">
+                          ${this.hotwordPhrases.map((phrase, idx) => {
+                            const badge =
+                              idx === 0
+                                ? phraseState.supported
+                                  ? html`<sl-badge variant="success" data-phrase-status="active"
+                                      >Active</sl-badge
+                                    >`
+                                  : html`<sl-badge
+                                      variant="warning"
+                                      data-phrase-status="unavailable"
+                                      >Saved · Unavailable</sl-badge
+                                    >`
+                                : html`<sl-badge variant="neutral" data-phrase-status="inactive"
+                                    >Inactive</sl-badge
+                                  >`;
+                            return html`
+                              <li class="phrase-item">
+                                <span class="phrase-text">${phrase}</span>
+                                ${badge}
+                                <sl-button
+                                  size="small"
+                                  variant="text"
+                                  @click=${() => this.handleRemovePhrase(idx)}
+                                >
+                                  Remove
+                                </sl-button>
+                              </li>
+                            `;
+                          })}
+                        </ul>
+                      `;
+                    })()}
 
                 <p class="bounds-note">
                   Up to ${VOICE_MAX_HOTWORD_PHRASES} phrases, max ${VOICE_MAX_HOTWORD_PHRASE_LENGTH}

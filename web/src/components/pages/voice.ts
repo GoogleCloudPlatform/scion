@@ -41,6 +41,13 @@ import {
   type VoiceActivationMode,
   type VoiceChromeSnapshot,
 } from '../../client/voice-events.js';
+import {
+  HOTWORD_ENABLE_BUTTON_COPY,
+  hotwordDisarmedExplanationCopy,
+  hotwordExplanationCopy,
+  hotwordWaitingCopy,
+  resolveHotwordPhraseState,
+} from '../../client/voice-hotword-phrases.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import {
   getVoiceProviderStatus,
@@ -196,6 +203,9 @@ export class ScionPageVoice extends LitElement {
     micState: 'mic_off',
     connectionState: 'disconnected',
     localListening: false,
+    hotwordState: 'disarmed',
+    hotwordArmed: false,
+    hotwordSensitivity: 'standard',
     activeTrigger: null,
     sessionId: null,
     epoch: 0,
@@ -653,7 +663,19 @@ export class ScionPageVoice extends LitElement {
       .mode-select {
         width: 100%;
       }
+    }
 
+    @media (max-width: 360px) {
+      .controls-row {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .connection-control {
+        justify-content: flex-start;
+      }
+    }
+
+    @media (max-width: 480px) {
       .dot-key {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -784,6 +806,147 @@ export class ScionPageVoice extends LitElement {
     .state-pill[data-state='sending'] {
       border-color: var(--scion-danger-500);
       color: var(--scion-danger-600);
+    }
+
+    .hotword-panel {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-top: 0.75rem;
+      padding: 0.75rem 1rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-surface);
+    }
+
+    .hotword-panel[data-hotword-state='waiting'] {
+      border-color: var(--scion-success-500);
+      background: var(--scion-bg-subtle);
+    }
+
+    .hotword-panel[data-hotword-state='listening'] {
+      border-color: var(--scion-danger-500);
+      background: var(--scion-danger-50);
+    }
+
+    .hotword-panel[data-hotword-state='unavailable'] {
+      border-color: var(--scion-warning-500);
+    }
+
+    .hotword-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      min-width: 0;
+      flex: 1 1 14rem;
+    }
+
+    .hotword-status-line {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--scion-text);
+      margin: 0;
+    }
+
+    .hotword-status-line[data-hotword-state='listening'] {
+      color: var(--scion-danger-600);
+    }
+
+    .hotword-indicator {
+      display: inline-block;
+      width: 0.625rem;
+      height: 0.625rem;
+      border-radius: var(--scion-radius-full);
+      background: var(--scion-text-muted);
+      flex-shrink: 0;
+    }
+
+    .hotword-indicator[data-hotword-state='waiting'] {
+      background: var(--scion-success-500);
+    }
+
+    .hotword-indicator[data-hotword-state='listening'] {
+      background: var(--scion-danger-500);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--scion-danger-500) 35%, transparent);
+      animation: scion-hotword-listening-pulse 1.1s ease-in-out infinite;
+    }
+
+    @keyframes scion-hotword-listening-pulse {
+      0%,
+      100% {
+        transform: scale(1);
+        opacity: 1;
+      }
+      50% {
+        transform: scale(1.25);
+        opacity: 0.72;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .hotword-indicator[data-hotword-state='listening'] {
+        animation: none;
+        transform: none;
+        opacity: 1;
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--scion-danger-500) 45%, transparent);
+      }
+    }
+
+    .hotword-explanation {
+      margin: 0;
+      font-size: 0.875rem;
+      color: var(--scion-text-muted);
+      line-height: 1.45;
+    }
+
+    .hotword-actions {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .hotword-primary-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.375rem;
+      padding: 0.5rem 0.875rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-primary);
+      background: var(--scion-primary);
+      color: var(--scion-surface);
+      font-size: 0.875rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .hotword-stop-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.375rem;
+      padding: 0.5rem 0.875rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-danger-500);
+      background: var(--scion-surface);
+      color: var(--scion-danger-600);
+      font-size: 0.875rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    @media (hover: none) and (pointer: coarse) {
+      .hotword-primary-btn,
+      .hotword-stop-btn {
+        min-height: 44px;
+        min-width: 44px;
+      }
     }
 
     .secondary-button {
@@ -2325,10 +2488,203 @@ export class ScionPageVoice extends LitElement {
     );
   }
 
+  private readonly handleHotwordArmClick = (): void => {
+    void this.controller?.armHotword();
+  };
+
+  private readonly handleHotwordStopClick = (): void => {
+    this.controller?.disarmHotword('stop');
+  };
+
+  private readonly handleUseManualActivationClick = (): void => {
+    this.modeSelection = 'push_to_talk';
+    setVoicePreferences({ mode: 'push_to_talk' });
+    this.requestUpdate();
+  };
+
+  private renderHotwordPanel(): TemplateResult | typeof nothing {
+    if (this.modeSelection !== 'hotword') return nothing;
+    const caps = getVoiceCapabilities();
+    const prefs = getVoicePreferences();
+    const phraseState = resolveHotwordPhraseState(prefs.hotwordPhrases);
+    const hwState =
+      !caps.hotwordAvailable || !phraseState.supported
+        ? 'unavailable'
+        : this.voiceState.hotwordState;
+    const activePhrase = phraseState.activePhrase;
+
+    if (hwState === 'unavailable') {
+      const customReason = !phraseState.supported
+        ? `Saved phrase '${activePhrase}' is unavailable in this lab. Hotword stays disarmed.`
+        : this.voiceState.error?.message ||
+          'Hotword is unavailable in this browser. Your choice is saved and the microphone stays off.';
+      return html`
+        <section
+          class="hotword-panel"
+          data-voice-hotword-panel
+          data-hotword-state="unavailable"
+          aria-label="Hotword status"
+        >
+          <div class="hotword-copy">
+            <p class="hotword-status-line" data-voice-hotword-status="unavailable">
+              <span
+                class="hotword-indicator"
+                data-hotword-state="unavailable"
+                aria-hidden="true"
+              ></span>
+              Hotword unavailable
+            </p>
+            <p class="hotword-explanation">${customReason}</p>
+          </div>
+          <div class="hotword-actions">
+            <button
+              type="button"
+              class="secondary-button"
+              data-voice-hotword-manual
+              @click=${this.handleUseManualActivationClick}
+            >
+              Use manual activation
+            </button>
+          </div>
+        </section>
+      `;
+    }
+
+    if (hwState === 'waiting') {
+      return html`
+        <section
+          class="hotword-panel"
+          data-voice-hotword-panel
+          data-hotword-state="waiting"
+          aria-label="Hotword status"
+        >
+          <div class="hotword-copy">
+            <p
+              class="hotword-status-line"
+              data-voice-hotword-status="waiting"
+              role="status"
+              aria-live="polite"
+            >
+              <span
+                class="hotword-indicator"
+                data-hotword-state="waiting"
+                aria-hidden="true"
+              ></span>
+              ${hotwordWaitingCopy(activePhrase)}
+            </p>
+            <p class="hotword-explanation">${hotwordExplanationCopy(activePhrase)}</p>
+          </div>
+          <div class="hotword-actions">
+            <button
+              type="button"
+              class="hotword-stop-btn"
+              data-voice-hotword-stop
+              aria-label=${`Stop listening for '${activePhrase}'`}
+              @click=${this.handleHotwordStopClick}
+            >
+              <sl-icon name="stop-circle" aria-hidden="true"></sl-icon>
+              Stop
+            </button>
+          </div>
+        </section>
+      `;
+    }
+
+    if (hwState === 'listening') {
+      return html`
+        <section
+          class="hotword-panel"
+          data-voice-hotword-panel
+          data-hotword-state="listening"
+          aria-label="Hotword status"
+        >
+          <div class="hotword-copy">
+            <p
+              class="hotword-status-line"
+              data-voice-hotword-status="listening"
+              data-hotword-state="listening"
+              role="status"
+              aria-live="polite"
+            >
+              <span
+                class="hotword-indicator"
+                data-hotword-state="listening"
+                aria-hidden="true"
+              ></span>
+              Listening
+            </p>
+            <p class="hotword-explanation">
+              Sending your request to Live. Pause when finished or select Stop.
+            </p>
+          </div>
+          <div class="hotword-actions">
+            <button
+              type="button"
+              class="hotword-stop-btn"
+              data-voice-hotword-stop
+              aria-label="Stop listening"
+              @click=${this.handleHotwordStopClick}
+            >
+              <sl-icon name="stop-circle" aria-hidden="true"></sl-icon>
+              Stop
+            </button>
+          </div>
+        </section>
+      `;
+    }
+
+    const isStopped = hwState === 'stopped';
+    return html`
+      <section
+        class="hotword-panel"
+        data-voice-hotword-panel
+        data-hotword-state=${isStopped ? 'stopped' : 'disarmed'}
+        aria-label="Hotword status"
+      >
+        <div class="hotword-copy">
+          ${isStopped
+            ? html`<p
+                class="hotword-status-line"
+                data-voice-hotword-status="stopped"
+                role="status"
+                aria-live="polite"
+              >
+                <span
+                  class="hotword-indicator"
+                  data-hotword-state="stopped"
+                  aria-hidden="true"
+                ></span>
+                Stopped
+              </p>`
+            : nothing}
+          <p class="hotword-explanation" data-voice-hotword-explanation>
+            ${hotwordDisarmedExplanationCopy(activePhrase)}
+          </p>
+        </div>
+        <div class="hotword-actions">
+          <button
+            type="button"
+            class="hotword-primary-btn"
+            data-voice-hotword-arm
+            @click=${this.handleHotwordArmClick}
+          >
+            <sl-icon name="mic" aria-hidden="true"></sl-icon>
+            ${HOTWORD_ENABLE_BUTTON_COPY}
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
   private renderControls(): TemplateResult {
     const { micState, connectionState, localListening } = this.voiceState;
     const isMicActive = micState !== 'mic_off' || localListening;
-    const stateLabel = voiceMicStateLabel(micState, this.voiceState.turnPhase);
+    const stateLabel =
+      this.modeSelection === 'hotword' && this.voiceState.hotwordState === 'listening'
+        ? 'Listening'
+        : this.modeSelection === 'hotword' && this.voiceState.hotwordState === 'waiting'
+          ? 'On device'
+          : voiceMicStateLabel(micState, this.voiceState.turnPhase);
     const providerStatus = getVoiceProviderStatus();
     const caps = getVoiceCapabilities();
     const present = getVoiceToolbarPresentation(
@@ -2429,7 +2785,7 @@ export class ScionPageVoice extends LitElement {
             ${VOICE_NO_PROVIDER_TEXT}
           </p>`
         : nothing}
-      ${this.renderModeLimit()}
+      ${this.renderModeLimit()} ${this.renderHotwordPanel()}
       ${this.modeError
         ? html`<p class="mode-error" role="alert" data-mode-error>${this.modeError}</p>`
         : nothing}

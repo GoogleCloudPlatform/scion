@@ -45,6 +45,11 @@ import {
   getLoadedVoiceControllerModule,
   loadVoiceController,
 } from '../../client/voice-controller-loader.js';
+import {
+  HOTWORD_ENABLE_BUTTON_COPY,
+  hotwordWaitingCopy,
+  resolveHotwordPhraseState,
+} from '../../client/voice-hotword-phrases.js';
 import { inputStatusText } from '../../client/voice-input-meter.js';
 import { isInHiddenSubtree } from '../../client/view-mode-shortcuts.js';
 import {
@@ -202,41 +207,51 @@ export function getVoiceToolbarPresentation(
       : snapshot.connectionState === 'connecting'
         ? 'Connecting'
         : 'Disconnected';
-  const unavailable = effectiveMode === null;
+  const phraseState = resolveHotwordPhraseState(prefs.hotwordPhrases);
+  const customHotwordUnavailable = effectiveMode === 'hotword' && !phraseState.supported;
+  const unavailable = effectiveMode === null || customHotwordUnavailable;
 
   let text: string;
   if (capturing) {
     const handsFreeNow = (snapshot.turnPhase ?? 'idle') !== 'idle';
-    const stateText = speechDetected
-      ? handsFreeNow
-        ? 'Voice microphone hearing speech'
-        : 'Voice microphone sending'
-      : handsFreeNow
-        ? 'Voice microphone listening for speech'
-        : 'Voice microphone capturing';
-    const actionText =
-      effectiveMode === 'toggle_talk'
+    if (effectiveMode === 'hotword' && speechDetected) {
+      text = `Listening (${connText}). Click or press Escape to stop`;
+    } else {
+      const stateText = speechDetected
         ? handsFreeNow
-          ? 'Hands-free: pauses end your message. Click or press Space to finish and stop. Press Escape to discard'
-          : 'Click or press Space to stop'
-        : 'Release to send';
-    text = `${stateText} (${connText}). ${actionText}`;
+          ? 'Voice microphone hearing speech'
+          : 'Voice microphone sending'
+        : handsFreeNow
+          ? 'Voice microphone listening for speech'
+          : 'Voice microphone capturing';
+      const actionText =
+        effectiveMode === 'toggle_talk'
+          ? handsFreeNow
+            ? 'Hands-free: pauses end your message. Click or press Space to finish and stop. Press Escape to discard'
+            : 'Click or press Space to stop'
+          : 'Release to send';
+      text = `${stateText} (${connText}). ${actionText}`;
+    }
   } else if (unavailable) {
-    const modeLabel =
-      prefs.mode === 'hotword'
-        ? 'Hotword'
-        : prefs.mode === 'toggle_talk'
-          ? 'Press-to-toggle'
-          : 'Voice';
-    text = `Voice microphone off (${connText}). ${modeLabel} mode unavailable`;
+    if (customHotwordUnavailable) {
+      text = `Voice microphone off (${connText}). Saved phrase '${phraseState.activePhrase}' is unavailable`;
+    } else {
+      const modeLabel =
+        prefs.mode === 'hotword'
+          ? 'Hotword'
+          : prefs.mode === 'toggle_talk'
+            ? 'Press-to-toggle'
+            : 'Voice';
+      text = `Voice microphone off (${connText}). ${modeLabel} mode unavailable`;
+    }
   } else if (localListening) {
-    text = `Voice microphone listening locally for hotword (${connText}). Click to stop local listening`;
+    text = `${hotwordWaitingCopy(phraseState.activePhrase)} (${connText}). Click to stop`;
   } else {
     const actionText =
       effectiveMode === 'toggle_talk'
         ? 'Click or press Space to start talking'
         : effectiveMode === 'hotword'
-          ? 'Hotword mode ready'
+          ? HOTWORD_ENABLE_BUTTON_COPY
           : 'Hold or press Space to talk';
     text = `Voice microphone off (${connText}). ${actionText}`;
   }
@@ -770,12 +785,14 @@ export class ScionVoiceMicButton extends LitElement {
 
     if (e.key === 'Escape') {
       const snap = getVoiceChromeSnapshot();
-      if (this.keyHeld || this.pttHeld || snap.micState !== 'mic_off') {
+      if (this.keyHeld || this.pttHeld || snap.micState !== 'mic_off' || snap.localListening) {
         e.preventDefault();
         this.keyHeld = false;
         this.activePointerId = null;
         if (this.pttHeld) {
           this.finishPushToTalk('cancel', 'discard');
+        } else if (mode === 'hotword') {
+          getLoadedVoiceControllerModule()?.getVoiceController().disarmHotword('stop');
         } else {
           getLoadedVoiceControllerModule()?.getVoiceController().cancelActiveInput('cancel');
         }
@@ -838,11 +855,30 @@ export class ScionVoiceMicButton extends LitElement {
       e.preventDefault();
       return;
     }
-    const snap = getVoiceChromeSnapshot();
     if (mode === 'hotword') {
-      if (snap.localListening || snap.micState !== 'mic_off') {
-        getLoadedVoiceControllerModule()?.getVoiceController().micOff();
+      const phraseState = resolveHotwordPhraseState(getVoicePreferences().hotwordPhrases);
+      if (!phraseState.supported) {
+        e.preventDefault();
+        return;
       }
+      const seq = ++this.activationSeq;
+      const mod = getLoadedVoiceControllerModule();
+      if (mod) {
+        void mod.getVoiceController().toggleHotword();
+        return;
+      }
+      void loadVoiceController().then((loaded) => {
+        if (
+          seq !== this.activationSeq ||
+          !this.isConnected ||
+          !this.canInteract() ||
+          !voiceModeEnabled() ||
+          getEffectiveVoiceMode() !== 'hotword'
+        ) {
+          return;
+        }
+        void loaded.getVoiceController().toggleHotword();
+      });
       return;
     }
     const seq = ++this.activationSeq;
