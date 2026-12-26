@@ -284,7 +284,7 @@ When `hub.multi_identity` is enabled, **Admin → Users** (`/admin/users`) adds 
 Admin multi-identity commands live under `scion hub users` (human-mode only; not available in agent mode) and require `hub.multi_identity` to be enabled:
 
 ```bash
-# List a user's linked identities (requires user.read)
+# List a user's linked identities (requires user.update)
 scion hub users identities alice@example.com
 scion hub users identities <user-id> --json
 
@@ -302,7 +302,7 @@ scion hub users merge alice@gmail.com alice@company.com --commit \
   --conflict-policy rename_source \
   --conflict secrets:API_KEY=keep_target --yes
 
-# List completed merge audit records (requires user.read)
+# List completed merge audit records (requires user.update)
 scion hub users merges --limit 25
 scion hub users merges --cursor <cursor> --json
 ```
