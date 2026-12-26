@@ -63,6 +63,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/envvar"
@@ -287,6 +289,10 @@ type Client struct {
 	DelegationAdoption *DelegationAdoptionClient
 	// DelegationEdge is the client for interacting with the DelegationEdge builders.
 	DelegationEdge *DelegationEdgeClient
+	// Desktop is the client for interacting with the Desktop builders.
+	Desktop *DesktopClient
+	// DesktopParticipant is the client for interacting with the DesktopParticipant builders.
+	DesktopParticipant *DesktopParticipantClient
 	// DurableQueueItem is the client for interacting with the DurableQueueItem builders.
 	DurableQueueItem *DurableQueueItemClient
 	// EntitlementBinding is the client for interacting with the EntitlementBinding builders.
@@ -591,6 +597,8 @@ func (c *Client) init() {
 	c.DelegatePendingReply = NewDelegatePendingReplyClient(c.config)
 	c.DelegationAdoption = NewDelegationAdoptionClient(c.config)
 	c.DelegationEdge = NewDelegationEdgeClient(c.config)
+	c.Desktop = NewDesktopClient(c.config)
+	c.DesktopParticipant = NewDesktopParticipantClient(c.config)
 	c.DurableQueueItem = NewDurableQueueItemClient(c.config)
 	c.EntitlementBinding = NewEntitlementBindingClient(c.config)
 	c.EnvVar = NewEnvVarClient(c.config)
@@ -853,6 +861,8 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		DelegatePendingReply:          NewDelegatePendingReplyClient(cfg),
 		DelegationAdoption:            NewDelegationAdoptionClient(cfg),
 		DelegationEdge:                NewDelegationEdgeClient(cfg),
+		Desktop:                       NewDesktopClient(cfg),
+		DesktopParticipant:            NewDesktopParticipantClient(cfg),
 		DurableQueueItem:              NewDurableQueueItemClient(cfg),
 		EntitlementBinding:            NewEntitlementBindingClient(cfg),
 		EnvVar:                        NewEnvVarClient(cfg),
@@ -1042,6 +1052,8 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		DelegatePendingReply:          NewDelegatePendingReplyClient(cfg),
 		DelegationAdoption:            NewDelegationAdoptionClient(cfg),
 		DelegationEdge:                NewDelegationEdgeClient(cfg),
+		Desktop:                       NewDesktopClient(cfg),
+		DesktopParticipant:            NewDesktopParticipantClient(cfg),
 		DurableQueueItem:              NewDurableQueueItemClient(cfg),
 		EntitlementBinding:            NewEntitlementBindingClient(cfg),
 		EnvVar:                        NewEnvVarClient(cfg),
@@ -1207,41 +1219,42 @@ func (c *Client) Use(hooks ...Hook) {
 		c.ConduitPrincipalEpoch, c.ConduitSession, c.Conversation,
 		c.ConversationParticipant, c.Decision, c.DecisionAnswer, c.DecisionFacetEntry,
 		c.DecisionKeyCounter, c.DecisionRetentionRun, c.DelegatePendingReply,
-		c.DelegationAdoption, c.DelegationEdge, c.DurableQueueItem,
-		c.EntitlementBinding, c.EnvVar, c.ExecRunOutput, c.ExternalIdentity,
-		c.GCPServiceAccount, c.GitHubResolutionCache, c.GithubInstallation, c.Group,
-		c.GroupMembership, c.HarnessConfig, c.HubEncryptionMigration,
-		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IdentityLinkChallenge,
-		c.IntegrationConfig, c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding,
-		c.JiraProjectLink, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
-		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MCPAuthAttempt,
-		c.MCPOAuthAccessToken, c.MCPOAuthAuthCode, c.MCPOAuthAuthRequest,
-		c.MCPOAuthClient, c.MCPOAuthGrant, c.MCPOAuthRefreshToken,
-		c.MaintenanceOperation, c.MaintenanceOperationRun, c.MembershipLossCheck,
-		c.Message, c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision,
-		c.MeterHealth, c.MutationAudit, c.NonceCache, c.Notification,
-		c.NotificationSubscription, c.PendingSecret, c.PendingSecretHeldRef,
-		c.PersonalDelegate, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
-		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
-		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
-		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.ProjectWorkspaceMigration,
-		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
-		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule,
-		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
-		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
-		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
-		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
-		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
-		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
-		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
-		c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
-		c.UserMerge, c.UserPresenceLease, c.UserPresenceState, c.UserTerminalWorkspace,
-		c.VoiceContinuation, c.VoiceDevicePermission, c.VoiceMemoryEntry,
-		c.VoiceMemoryState, c.VoicePlaybackAttempt, c.VoicePlaybackLease,
-		c.VoiceProactivePreference, c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate,
-		c.VoiceSendIntent, c.WebhookEndpoint,
+		c.DelegationAdoption, c.DelegationEdge, c.Desktop, c.DesktopParticipant,
+		c.DurableQueueItem, c.EntitlementBinding, c.EnvVar, c.ExecRunOutput,
+		c.ExternalIdentity, c.GCPServiceAccount, c.GitHubResolutionCache,
+		c.GithubInstallation, c.Group, c.GroupMembership, c.HarnessConfig,
+		c.HubEncryptionMigration, c.HubEncryptionPolicy, c.HubInstance, c.HubSetting,
+		c.IdentityLinkChallenge, c.IntegrationConfig, c.IntegrationUpdate,
+		c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink, c.JiraServiceAccount,
+		c.LaunchReaperState, c.LifecycleHook, c.LifecycleHookAgentPhase,
+		c.LimitDefinition, c.MCPAuthAttempt, c.MCPOAuthAccessToken, c.MCPOAuthAuthCode,
+		c.MCPOAuthAuthRequest, c.MCPOAuthClient, c.MCPOAuthGrant,
+		c.MCPOAuthRefreshToken, c.MaintenanceOperation, c.MaintenanceOperationRun,
+		c.MembershipLossCheck, c.Message, c.MessageAddressee, c.MessagePolicy,
+		c.MessagePolicyDecision, c.MeterHealth, c.MutationAudit, c.NonceCache,
+		c.Notification, c.NotificationSubscription, c.PendingSecret,
+		c.PendingSecretHeldRef, c.PersonalDelegate, c.PolicyBinding, c.PricingAlias,
+		c.PricingConfigRevision, c.PricingOverride, c.Project, c.ProjectAppBinding,
+		c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
+		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
+		c.ProjectWorkspaceMigration, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
+		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
+		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
+		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
+		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
+		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
+		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
+		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
+		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
+		c.UsageGroupBudgetSeed, c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily,
+		c.UsageReservation, c.UsageRollupDaily, c.UsageRollupHourly,
+		c.UsageScopeCounterDaily, c.User, c.UserAccessToken, c.UserDeletion,
+		c.UserDeletionAgent, c.UserExecContainer, c.UserMerge, c.UserPresenceLease,
+		c.UserPresenceState, c.UserTerminalWorkspace, c.VoiceContinuation,
+		c.VoiceDevicePermission, c.VoiceMemoryEntry, c.VoiceMemoryState,
+		c.VoicePlaybackAttempt, c.VoicePlaybackLease, c.VoiceProactivePreference,
+		c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate, c.VoiceSendIntent,
+		c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
 	}
@@ -1264,41 +1277,42 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.ConduitPrincipalEpoch, c.ConduitSession, c.Conversation,
 		c.ConversationParticipant, c.Decision, c.DecisionAnswer, c.DecisionFacetEntry,
 		c.DecisionKeyCounter, c.DecisionRetentionRun, c.DelegatePendingReply,
-		c.DelegationAdoption, c.DelegationEdge, c.DurableQueueItem,
-		c.EntitlementBinding, c.EnvVar, c.ExecRunOutput, c.ExternalIdentity,
-		c.GCPServiceAccount, c.GitHubResolutionCache, c.GithubInstallation, c.Group,
-		c.GroupMembership, c.HarnessConfig, c.HubEncryptionMigration,
-		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IdentityLinkChallenge,
-		c.IntegrationConfig, c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding,
-		c.JiraProjectLink, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
-		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MCPAuthAttempt,
-		c.MCPOAuthAccessToken, c.MCPOAuthAuthCode, c.MCPOAuthAuthRequest,
-		c.MCPOAuthClient, c.MCPOAuthGrant, c.MCPOAuthRefreshToken,
-		c.MaintenanceOperation, c.MaintenanceOperationRun, c.MembershipLossCheck,
-		c.Message, c.MessageAddressee, c.MessagePolicy, c.MessagePolicyDecision,
-		c.MeterHealth, c.MutationAudit, c.NonceCache, c.Notification,
-		c.NotificationSubscription, c.PendingSecret, c.PendingSecretHeldRef,
-		c.PersonalDelegate, c.PolicyBinding, c.PricingAlias, c.PricingConfigRevision,
-		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
-		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
-		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.ProjectWorkspaceMigration,
-		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
-		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule,
-		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
-		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
-		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
-		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
-		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
-		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
-		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
-		c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
-		c.UserMerge, c.UserPresenceLease, c.UserPresenceState, c.UserTerminalWorkspace,
-		c.VoiceContinuation, c.VoiceDevicePermission, c.VoiceMemoryEntry,
-		c.VoiceMemoryState, c.VoicePlaybackAttempt, c.VoicePlaybackLease,
-		c.VoiceProactivePreference, c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate,
-		c.VoiceSendIntent, c.WebhookEndpoint,
+		c.DelegationAdoption, c.DelegationEdge, c.Desktop, c.DesktopParticipant,
+		c.DurableQueueItem, c.EntitlementBinding, c.EnvVar, c.ExecRunOutput,
+		c.ExternalIdentity, c.GCPServiceAccount, c.GitHubResolutionCache,
+		c.GithubInstallation, c.Group, c.GroupMembership, c.HarnessConfig,
+		c.HubEncryptionMigration, c.HubEncryptionPolicy, c.HubInstance, c.HubSetting,
+		c.IdentityLinkChallenge, c.IntegrationConfig, c.IntegrationUpdate,
+		c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink, c.JiraServiceAccount,
+		c.LaunchReaperState, c.LifecycleHook, c.LifecycleHookAgentPhase,
+		c.LimitDefinition, c.MCPAuthAttempt, c.MCPOAuthAccessToken, c.MCPOAuthAuthCode,
+		c.MCPOAuthAuthRequest, c.MCPOAuthClient, c.MCPOAuthGrant,
+		c.MCPOAuthRefreshToken, c.MaintenanceOperation, c.MaintenanceOperationRun,
+		c.MembershipLossCheck, c.Message, c.MessageAddressee, c.MessagePolicy,
+		c.MessagePolicyDecision, c.MeterHealth, c.MutationAudit, c.NonceCache,
+		c.Notification, c.NotificationSubscription, c.PendingSecret,
+		c.PendingSecretHeldRef, c.PersonalDelegate, c.PolicyBinding, c.PricingAlias,
+		c.PricingConfigRevision, c.PricingOverride, c.Project, c.ProjectAppBinding,
+		c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
+		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
+		c.ProjectWorkspaceMigration, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
+		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
+		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
+		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
+		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
+		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
+		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
+		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
+		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
+		c.UsageGroupBudgetSeed, c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily,
+		c.UsageReservation, c.UsageRollupDaily, c.UsageRollupHourly,
+		c.UsageScopeCounterDaily, c.User, c.UserAccessToken, c.UserDeletion,
+		c.UserDeletionAgent, c.UserExecContainer, c.UserMerge, c.UserPresenceLease,
+		c.UserPresenceState, c.UserTerminalWorkspace, c.VoiceContinuation,
+		c.VoiceDevicePermission, c.VoiceMemoryEntry, c.VoiceMemoryState,
+		c.VoicePlaybackAttempt, c.VoicePlaybackLease, c.VoiceProactivePreference,
+		c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate, c.VoiceSendIntent,
+		c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -1401,6 +1415,10 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.DelegationAdoption.mutate(ctx, m)
 	case *DelegationEdgeMutation:
 		return c.DelegationEdge.mutate(ctx, m)
+	case *DesktopMutation:
+		return c.Desktop.mutate(ctx, m)
+	case *DesktopParticipantMutation:
+		return c.DesktopParticipant.mutate(ctx, m)
 	case *DurableQueueItemMutation:
 		return c.DurableQueueItem.mutate(ctx, m)
 	case *EntitlementBindingMutation:
@@ -8108,6 +8126,272 @@ func (c *DelegationEdgeClient) mutate(ctx context.Context, m *DelegationEdgeMuta
 		return (&DelegationEdgeDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown DelegationEdge mutation op: %q", m.Op())
+	}
+}
+
+// DesktopClient is a client for the Desktop schema.
+type DesktopClient struct {
+	config
+}
+
+// NewDesktopClient returns a client for the Desktop from the given config.
+func NewDesktopClient(c config) *DesktopClient {
+	return &DesktopClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `desktop.Hooks(f(g(h())))`.
+func (c *DesktopClient) Use(hooks ...Hook) {
+	c.hooks.Desktop = append(c.hooks.Desktop, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `desktop.Intercept(f(g(h())))`.
+func (c *DesktopClient) Intercept(interceptors ...Interceptor) {
+	c.inters.Desktop = append(c.inters.Desktop, interceptors...)
+}
+
+// Create returns a builder for creating a Desktop entity.
+func (c *DesktopClient) Create() *DesktopCreate {
+	mutation := newDesktopMutation(c.config, OpCreate)
+	return &DesktopCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of Desktop entities.
+func (c *DesktopClient) CreateBulk(builders ...*DesktopCreate) *DesktopCreateBulk {
+	return &DesktopCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *DesktopClient) MapCreateBulk(slice any, setFunc func(*DesktopCreate, int)) *DesktopCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &DesktopCreateBulk{err: fmt.Errorf("calling to DesktopClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*DesktopCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &DesktopCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for Desktop.
+func (c *DesktopClient) Update() *DesktopUpdate {
+	mutation := newDesktopMutation(c.config, OpUpdate)
+	return &DesktopUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *DesktopClient) UpdateOne(_m *Desktop) *DesktopUpdateOne {
+	mutation := newDesktopMutation(c.config, OpUpdateOne, withDesktop(_m))
+	return &DesktopUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *DesktopClient) UpdateOneID(id string) *DesktopUpdateOne {
+	mutation := newDesktopMutation(c.config, OpUpdateOne, withDesktopID(id))
+	return &DesktopUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for Desktop.
+func (c *DesktopClient) Delete() *DesktopDelete {
+	mutation := newDesktopMutation(c.config, OpDelete)
+	return &DesktopDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *DesktopClient) DeleteOne(_m *Desktop) *DesktopDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *DesktopClient) DeleteOneID(id string) *DesktopDeleteOne {
+	builder := c.Delete().Where(desktop.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &DesktopDeleteOne{builder}
+}
+
+// Query returns a query builder for Desktop.
+func (c *DesktopClient) Query() *DesktopQuery {
+	return &DesktopQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeDesktop},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a Desktop entity by its id.
+func (c *DesktopClient) Get(ctx context.Context, id string) (*Desktop, error) {
+	return c.Query().Where(desktop.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *DesktopClient) GetX(ctx context.Context, id string) *Desktop {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *DesktopClient) Hooks() []Hook {
+	return c.hooks.Desktop
+}
+
+// Interceptors returns the client interceptors.
+func (c *DesktopClient) Interceptors() []Interceptor {
+	return c.inters.Desktop
+}
+
+func (c *DesktopClient) mutate(ctx context.Context, m *DesktopMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&DesktopCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&DesktopUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&DesktopUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&DesktopDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown Desktop mutation op: %q", m.Op())
+	}
+}
+
+// DesktopParticipantClient is a client for the DesktopParticipant schema.
+type DesktopParticipantClient struct {
+	config
+}
+
+// NewDesktopParticipantClient returns a client for the DesktopParticipant from the given config.
+func NewDesktopParticipantClient(c config) *DesktopParticipantClient {
+	return &DesktopParticipantClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `desktopparticipant.Hooks(f(g(h())))`.
+func (c *DesktopParticipantClient) Use(hooks ...Hook) {
+	c.hooks.DesktopParticipant = append(c.hooks.DesktopParticipant, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `desktopparticipant.Intercept(f(g(h())))`.
+func (c *DesktopParticipantClient) Intercept(interceptors ...Interceptor) {
+	c.inters.DesktopParticipant = append(c.inters.DesktopParticipant, interceptors...)
+}
+
+// Create returns a builder for creating a DesktopParticipant entity.
+func (c *DesktopParticipantClient) Create() *DesktopParticipantCreate {
+	mutation := newDesktopParticipantMutation(c.config, OpCreate)
+	return &DesktopParticipantCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of DesktopParticipant entities.
+func (c *DesktopParticipantClient) CreateBulk(builders ...*DesktopParticipantCreate) *DesktopParticipantCreateBulk {
+	return &DesktopParticipantCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *DesktopParticipantClient) MapCreateBulk(slice any, setFunc func(*DesktopParticipantCreate, int)) *DesktopParticipantCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &DesktopParticipantCreateBulk{err: fmt.Errorf("calling to DesktopParticipantClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*DesktopParticipantCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &DesktopParticipantCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for DesktopParticipant.
+func (c *DesktopParticipantClient) Update() *DesktopParticipantUpdate {
+	mutation := newDesktopParticipantMutation(c.config, OpUpdate)
+	return &DesktopParticipantUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *DesktopParticipantClient) UpdateOne(_m *DesktopParticipant) *DesktopParticipantUpdateOne {
+	mutation := newDesktopParticipantMutation(c.config, OpUpdateOne, withDesktopParticipant(_m))
+	return &DesktopParticipantUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *DesktopParticipantClient) UpdateOneID(id string) *DesktopParticipantUpdateOne {
+	mutation := newDesktopParticipantMutation(c.config, OpUpdateOne, withDesktopParticipantID(id))
+	return &DesktopParticipantUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for DesktopParticipant.
+func (c *DesktopParticipantClient) Delete() *DesktopParticipantDelete {
+	mutation := newDesktopParticipantMutation(c.config, OpDelete)
+	return &DesktopParticipantDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *DesktopParticipantClient) DeleteOne(_m *DesktopParticipant) *DesktopParticipantDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *DesktopParticipantClient) DeleteOneID(id string) *DesktopParticipantDeleteOne {
+	builder := c.Delete().Where(desktopparticipant.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &DesktopParticipantDeleteOne{builder}
+}
+
+// Query returns a query builder for DesktopParticipant.
+func (c *DesktopParticipantClient) Query() *DesktopParticipantQuery {
+	return &DesktopParticipantQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeDesktopParticipant},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a DesktopParticipant entity by its id.
+func (c *DesktopParticipantClient) Get(ctx context.Context, id string) (*DesktopParticipant, error) {
+	return c.Query().Where(desktopparticipant.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *DesktopParticipantClient) GetX(ctx context.Context, id string) *DesktopParticipant {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *DesktopParticipantClient) Hooks() []Hook {
+	return c.hooks.DesktopParticipant
+}
+
+// Interceptors returns the client interceptors.
+func (c *DesktopParticipantClient) Interceptors() []Interceptor {
+	return c.inters.DesktopParticipant
+}
+
+func (c *DesktopParticipantClient) mutate(ctx context.Context, m *DesktopParticipantMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&DesktopParticipantCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&DesktopParticipantUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&DesktopParticipantUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&DesktopParticipantDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown DesktopParticipant mutation op: %q", m.Op())
 	}
 }
 
@@ -25364,15 +25648,16 @@ type (
 		ChatTriggerProjectSource, CommandRequest, CommandRun, ConduitPrincipalEpoch,
 		ConduitSession, Conversation, ConversationParticipant, Decision,
 		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
-		DelegatePendingReply, DelegationAdoption, DelegationEdge, DurableQueueItem,
-		EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
-		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
-		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
-		HubSetting, IdentityLinkChallenge, IntegrationConfig, IntegrationUpdate,
-		InviteCode, JiraProjectBinding, JiraProjectLink, JiraServiceAccount,
-		LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase, LimitDefinition,
-		MCPAuthAttempt, MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest,
-		MCPOAuthClient, MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
+		DelegatePendingReply, DelegationAdoption, DelegationEdge, Desktop,
+		DesktopParticipant, DurableQueueItem, EntitlementBinding, EnvVar,
+		ExecRunOutput, ExternalIdentity, GCPServiceAccount, GitHubResolutionCache,
+		GithubInstallation, Group, GroupMembership, HarnessConfig,
+		HubEncryptionMigration, HubEncryptionPolicy, HubInstance, HubSetting,
+		IdentityLinkChallenge, IntegrationConfig, IntegrationUpdate, InviteCode,
+		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
+		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MCPAuthAttempt,
+		MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest, MCPOAuthClient,
+		MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
 		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
 		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
 		Notification, NotificationSubscription, PendingSecret, PendingSecretHeldRef,
@@ -25409,15 +25694,16 @@ type (
 		ChatTriggerProjectSource, CommandRequest, CommandRun, ConduitPrincipalEpoch,
 		ConduitSession, Conversation, ConversationParticipant, Decision,
 		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
-		DelegatePendingReply, DelegationAdoption, DelegationEdge, DurableQueueItem,
-		EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
-		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
-		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
-		HubSetting, IdentityLinkChallenge, IntegrationConfig, IntegrationUpdate,
-		InviteCode, JiraProjectBinding, JiraProjectLink, JiraServiceAccount,
-		LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase, LimitDefinition,
-		MCPAuthAttempt, MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest,
-		MCPOAuthClient, MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
+		DelegatePendingReply, DelegationAdoption, DelegationEdge, Desktop,
+		DesktopParticipant, DurableQueueItem, EntitlementBinding, EnvVar,
+		ExecRunOutput, ExternalIdentity, GCPServiceAccount, GitHubResolutionCache,
+		GithubInstallation, Group, GroupMembership, HarnessConfig,
+		HubEncryptionMigration, HubEncryptionPolicy, HubInstance, HubSetting,
+		IdentityLinkChallenge, IntegrationConfig, IntegrationUpdate, InviteCode,
+		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
+		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MCPAuthAttempt,
+		MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest, MCPOAuthClient,
+		MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
 		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
 		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
 		Notification, NotificationSubscription, PendingSecret, PendingSecretHeldRef,
