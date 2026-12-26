@@ -321,7 +321,7 @@ func TestUserPresence_EndToEndAndSecurityInvariants(t *testing.T) {
 	// 9. userActivityMiddleware exempts /api/v1/presence and /api/v1/presence/offline
 	// through the full srv.Handler() middleware chain.
 	webToken, _, _, err := srv.userTokenService.GenerateTokenPair(
-		userA.ID, userA.Email, userA.DisplayName, userA.Role, ClientTypeWeb,
+		userB.ID, userB.Email, userB.DisplayName, userB.Role, ClientTypeWeb,
 	)
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -343,9 +343,9 @@ func TestUserPresence_EndToEndAndSecurityInvariants(t *testing.T) {
 	if srv.userActivity != nil {
 		srv.userActivity.Close(ctx)
 	}
-	gotAAfterHandler, err := st.GetUser(ctx, userA.ID)
+	gotBAfterHandler, err := st.GetUser(ctx, userB.ID)
 	require.NoError(t, err)
-	assert.True(t, gotAAfterHandler.LastSeen.IsZero(), "full srv.Handler() middleware must not update users.last_seen on presence endpoints")
+	assert.True(t, gotBAfterHandler.LastSeen.IsZero(), "full srv.Handler() middleware must not update users.last_seen on presence endpoints")
 
 	// 10. Proxy/IAP logout without scion_session cookie or context identity falls back
 	// to ProxyAuthenticator.Authenticate(r) + store lookup.
