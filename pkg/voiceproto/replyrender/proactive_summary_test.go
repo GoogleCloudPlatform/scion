@@ -200,6 +200,26 @@ func TestRenderer_ProactiveSummary_UnsafeOutputFallbacks(t *testing.T) {
 			wantOK:   true,
 		},
 		{
+			name:     "wrong_deadline_day_fails_closed",
+			modelOut: "Scout says to approve the budget by Thursday, don't merge the branch unless QA signs off, and review staging metrics.",
+			wantOK:   false,
+		},
+		{
+			name:     "polarity_reversal_with_unrelated_no_fails_closed",
+			modelOut: "Scout says to approve the budget by Friday and merge the branch unless QA signs off. No other changes.",
+			wantOK:   false,
+		},
+		{
+			name:     "polarity_reversal_with_unrelated_negation_sentence_fails_closed",
+			modelOut: "Scout says to approve the budget by Friday and merge the branch unless QA signs off. Do not skip staging metrics.",
+			wantOK:   false,
+		},
+		{
+			name:     "flipped_approval_condition_refuses_fails_closed",
+			modelOut: "Scout says to approve the budget by Friday and don't merge the branch unless QA refuses.",
+			wantOK:   false,
+		},
+		{
 			name:     "drops_negation_and_unless_fails_closed",
 			modelOut: "Scout says to approve the budget by Friday and merge the branch after reviewing staging metrics.",
 			wantOK:   false,

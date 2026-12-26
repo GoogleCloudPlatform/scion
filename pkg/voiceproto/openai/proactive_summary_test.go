@@ -220,6 +220,19 @@ func TestLoopback_ProactiveSummary(t *testing.T) {
 			wantRendition:   voiceproto.RenditionFull,
 		},
 		{
+			name: "faithful_complex_proactive_summarized",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-faithful", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: complexMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says to approve the budget by Friday, don't merge the branch unless QA signs off, and check staging metrics.",
+			wantCalls:       1,
+			wantSpoken:      "Scout says to approve the budget by Friday, don't merge the branch unless QA signs off, and check staging metrics.",
+			wantHasSummary:  true,
+			wantRendition:   voiceproto.RenditionSummary,
+		},
+		{
 			name: "unsafe_summary_falls_back_to_original",
 			reply: voiceproto.IncomingReply{
 				MessageID: "m-unsafe", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
@@ -232,6 +245,45 @@ func TestLoopback_ProactiveSummary(t *testing.T) {
 			wantSpoken:     "New message from scout. " + complexMsg,
 			wantHasSummary: false,
 			wantRendition:  voiceproto.RenditionFull,
+		},
+		{
+			name: "unsafe_wrong_deadline_day_falls_back_to_original",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-wrong-day", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: complexMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says to approve the budget by Thursday, don't merge the branch unless QA signs off, and check staging metrics.",
+			wantCalls:       1,
+			wantSpoken:      "New message from scout. " + complexMsg,
+			wantHasSummary:  false,
+			wantRendition:   voiceproto.RenditionFull,
+		},
+		{
+			name: "unsafe_polarity_reversal_with_unrelated_no_falls_back",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-reversal", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: complexMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says to approve the budget by Friday and merge the branch unless QA signs off. No other changes.",
+			wantCalls:       1,
+			wantSpoken:      "New message from scout. " + complexMsg,
+			wantHasSummary:  false,
+			wantRendition:   voiceproto.RenditionFull,
+		},
+		{
+			name: "unsafe_flipped_approval_condition_falls_back",
+			reply: voiceproto.IncomingReply{
+				MessageID: "m-wrong-cond", Sender: "scout", SenderAgentID: "ag-scout", Project: "red",
+				Summary: complexMsg, FrameCount: 3, Proactive: true,
+			},
+			rendererAllowed: true,
+			modelOut:        "Scout says to approve the budget by Friday and don't merge the branch unless QA refuses.",
+			wantCalls:       1,
+			wantSpoken:      "New message from scout. " + complexMsg,
+			wantHasSummary:  false,
+			wantRendition:   voiceproto.RenditionFull,
 		},
 		{
 			name: "ordinary_reply_missing_parent_not_proactive",

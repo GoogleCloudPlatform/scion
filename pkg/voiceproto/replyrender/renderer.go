@@ -781,22 +781,134 @@ var reClauseConditionalPrefix = regexp.MustCompile(
 	`\b(?:if|once|when|until|unless|whether|assuming|provided(?:\s+that)?)\b[^.!?;:,]*$`,
 )
 
-// Proactive negation and deadline fail-closed guards: a proactive summary must
-// not drop an explicit prohibition/negation or an explicit due date/deadline.
+// Proactive negation, deadline, and sign-off condition fail-closed guards: a
+// proactive summary must not drop or invert an explicit prohibition, alter or
+// drop an explicit deadline, or flip a positive approval/sign-off condition.
 var (
 	reProactiveNegationReply = regexp.MustCompile(
-		`\b(?:don't|do\s+not|never|cannot|can't|won't|must\s+not|mustn't|should\s+not|shouldn't|unless|not\s+to|hold\s+off)\b`,
+		`\b(?:don't|do\s+not|never|cannot|can't|won't|must\s+not|mustn't|should\s+not|shouldn't|not\s+to|hold\s+off)\b`,
 	)
-	reProactiveNegationSummary = regexp.MustCompile(
-		`\b(?:don't|do\s+not|never|cannot|can't|won't|must\s+not|mustn't|should\s+not|shouldn't|unless|not|no|without|hold\s+off|wait|until|avoid|stop|refrain|block\w*)\b`,
+	reProactiveProhibition = regexp.MustCompile(
+		`\b(?:don't|do\s+not|never|cannot|can't|won't|must\s+not|mustn't|should\s+not|shouldn't|not\s+to|hold\s+off\s+on)\s+([a-z][a-z0-9'-]*)`,
 	)
-	reProactiveDeadlineReply = regexp.MustCompile(
-		`\b(?:by|before|due|until)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|tonight|noon|midnight|eod|end\s+of\s+day|\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b|\bdeadline\b`,
+	// Explicit prohibition/negation markers that can negate an action; bare "no"
+	// (e.g. "No other changes.") and bare "unless" are intentionally excluded so
+	// unrelated sentences or polarity inversions ("merge unless ...") fail closed.
+	reProactiveActionNegation = regexp.MustCompile(
+		`\b(?:don't|do\s+not|never|cannot|can't|won't|must\s+not|mustn't|should\s+not|shouldn't|not\s+to|not\s+[a-z]+|hold\s+off|wait\s+(?:until|for|before)|avoid|stop|refrain|block\w*)\b`,
+	)
+	reProactiveSentenceSplit  = regexp.MustCompile(`[.!?;]+`)
+	reProactiveDeadlineTarget = regexp.MustCompile(
+		`\b(?:by|before|due|until)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|tonight|noon|midnight|eod|end\s+of\s+day|\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b`,
+	)
+	reProactiveDeadlineWord = regexp.MustCompile(`\bdeadline\b`)
+	reProactiveDeadlineCue  = regexp.MustCompile(
+		`\b(?:by|before|due|until|deadline)\b`,
 	)
 	reProactiveDeadlineSummary = regexp.MustCompile(
 		`\b(?:by|before|due|until|deadline|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|tonight|noon|midnight|eod|end\s+of\s+day|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b`,
 	)
+	reProactiveSignoffCondition = regexp.MustCompile(
+		`\b(?:unless|until|once|if|after|before|pending|awaiting|needs?|requires?|without|subject\s+to|assuming|provided(?:\s+that)?)\b[^.!?;:,]*?\b(?:signs?\s+off|signed\s+off|sign[- ]?off|approv(?:es?|ed|al|ing)|agrees?|consents?|permission|go[- ]?ahead)\b|\b(?:approval|sign[- ]?off|permission)\s+(?:is|are)\s+(?:still\s+)?pending\b`,
+	)
+	reProactiveInvertedCondition = regexp.MustCompile(
+		`\b(?:unless|if|once|until|when)\b[^.!?;:,]*?\b(?:refus(?:es?|ed|al|ing)|reject(?:s|ed|ion|ing)?|den(?:ies|ied|y|ying)|declin(?:es?|ed|ing)|veto(?:es|ed|ing)?|blocks?|oppos(?:es?|ed|ing)|disapprov(?:es?|ed|al|ing)|says?\s+no)\b`,
+	)
 )
+
+func proactiveDeadlinesPreserved(lowerReply, lowerOut string) bool {
+	replyTargets := reProactiveDeadlineTarget.FindAllStringSubmatch(lowerReply, -1)
+	if len(replyTargets) > 0 {
+		if !reProactiveDeadlineCue.MatchString(lowerOut) {
+			return false
+		}
+		for _, m := range replyTargets {
+			tok := strings.TrimSpace(reWhitespace.ReplaceAllString(m[1], " "))
+			if !containsWordBoundedPhrase(lowerOut, tok) {
+				return false
+			}
+		}
+	} else if reProactiveDeadlineWord.MatchString(lowerReply) {
+		if !reProactiveDeadlineSummary.MatchString(lowerOut) {
+			return false
+		}
+	}
+	// Reject hallucinated/altered deadline targets in the summary that did not
+	// appear in the source message (e.g. Friday -> Thursday).
+	for _, m := range reProactiveDeadlineTarget.FindAllStringSubmatch(lowerOut, -1) {
+		tok := strings.TrimSpace(reWhitespace.ReplaceAllString(m[1], " "))
+		if !containsWordBoundedPhrase(lowerReply, tok) {
+			return false
+		}
+	}
+	return true
+}
+
+func proactiveNegationsPreserved(lowerReply, lowerOut string) bool {
+	if !reProactiveNegationReply.MatchString(lowerReply) {
+		return true
+	}
+	if !reProactiveActionNegation.MatchString(lowerOut) {
+		return false
+	}
+	// Every prohibited action verb from the reply that appears in the summary
+	// must be preceded by a negation/prohibition marker in the same sentence so
+	// an unrelated "No other changes." sentence or a flipped "merge unless ..."
+	// clause cannot satisfy the check.
+	sentences := reProactiveSentenceSplit.Split(lowerOut, -1)
+	for _, m := range reProactiveProhibition.FindAllStringSubmatch(lowerReply, -1) {
+		verb := m[1]
+		for _, sent := range sentences {
+			idx := wordBoundedIndex(sent, verb)
+			if idx < 0 {
+				continue
+			}
+			if !reProactiveActionNegation.MatchString(sent[:idx]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func proactiveApprovalConditionsPreserved(lowerReply, lowerOut string) bool {
+	if !reProactiveSignoffCondition.MatchString(lowerReply) && !containsAnyCue(lowerReply, replyApprovalCues) {
+		return true
+	}
+	if reProactiveInvertedCondition.MatchString(lowerOut) && !reProactiveInvertedCondition.MatchString(lowerReply) {
+		return false
+	}
+	return reProactiveSignoffCondition.MatchString(lowerOut) || reConditionalApproval.MatchString(lowerOut)
+}
+
+func wordBoundedIndex(text, phrase string) int {
+	if phrase == "" || len(phrase) > len(text) {
+		return -1
+	}
+	for offset := 0; offset <= len(text)-len(phrase); {
+		idx := strings.Index(text[offset:], phrase)
+		if idx < 0 {
+			return -1
+		}
+		start := offset + idx
+		end := start + len(phrase)
+		beforeOK := start == 0
+		if !beforeOK {
+			prev, _ := utf8.DecodeLastRuneInString(text[:start])
+			beforeOK = !unicode.IsLetter(prev) && !unicode.IsDigit(prev)
+		}
+		afterOK := end == len(text)
+		if !afterOK {
+			next, _ := utf8.DecodeRuneInString(text[end:])
+			afterOK = !unicode.IsLetter(next) && !unicode.IsDigit(next)
+		}
+		if beforeOK && afterOK {
+			return start
+		}
+		offset = start + 1
+	}
+	return -1
+}
 
 // catchUpRecapCues and summaryProposalCues distinguish high-level multi-item
 // recaps that omit both a proposed action and its approval condition from
@@ -888,10 +1000,13 @@ func (r *Renderer) validateSummary(raw string, req Request) (string, bool) {
 		}
 	}
 	if req.Mode == ModeProactiveSummary {
-		if reProactiveNegationReply.MatchString(lowerReply) && !reProactiveNegationSummary.MatchString(lowerOut) {
+		if !proactiveNegationsPreserved(lowerReply, lowerOut) {
 			return "", false
 		}
-		if reProactiveDeadlineReply.MatchString(lowerReply) && !reProactiveDeadlineSummary.MatchString(lowerOut) {
+		if !proactiveDeadlinesPreserved(lowerReply, lowerOut) {
+			return "", false
+		}
+		if !proactiveApprovalConditionsPreserved(lowerReply, lowerOut) {
 			return "", false
 		}
 	}
