@@ -136,6 +136,16 @@ func (s *liveRFBServer) allEvents() []liveEvent {
 	return append([]liveEvent(nil), s.events...)
 }
 
+func (s *liveRFBServer) allEventsBefore(conn int) []liveEvent {
+	var out []liveEvent
+	for _, e := range s.allEvents() {
+		if e.conn < conn {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func (s *liveRFBServer) hostHeld() (keys int, mask uint8) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -715,19 +725,34 @@ func TestLiveness_MessageStoppingMidBodyDeclaresStallAndRecovers(t *testing.T) {
 func TestLiveness_BellAndCutTextDoNotAnswerProbe(t *testing.T) {
 	h := newLiveHarness(t, nil)
 	cutText := append([]byte{RFBMsgServerCutText, 0, 0, 0, 0, 0, 0, 2}, 'h', 'i')
-	var firedAt atomic.Int64
-	hook := func(c *liveRFBConn) {
-		firedAt.CompareAndSwap(0, time.Now().UnixNano())
-		c.writeRaw([]byte{RFBMsgBell})
-		c.writeRaw(cutText)
-		c.writeRaw([]byte{RFBMsgBell})
-		c.waitKilled(10 * time.Second)
-	}
-	h.srv.probeHook.Store(&hook)
+	// The peer never answers a probe with an update; it only streams Bell and
+	// ServerCutText every 200ms, before and after the probe comes due.
+	noAnswer := func(c *liveRFBConn) {}
+	h.srv.probeHook.Store(&noAnswer)
+	startedAt := time.Now()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c := h.srv.conn(0)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+			if i%2 == 0 {
+				c.writeRaw([]byte{RFBMsgBell})
+			} else {
+				c.writeRaw(cutText)
+			}
+		}
+	}()
+	t.Cleanup(func() { close(stop); <-done })
 
 	require.Eventually(t, h.unavailable, 3*time.Second, 5*time.Millisecond)
-	declaredAfter := time.Since(time.Unix(0, firedAt.Load()))
-	assert.LessOrEqual(t, declaredAfter, 2500*time.Millisecond)
+	assert.LessOrEqual(t, time.Since(startedAt), 2500*time.Millisecond,
+		"non-update traffic must neither postpone the probe nor answer it")
 	ok, _ := h.key('b', true)
 	assert.False(t, ok)
 	assert.Empty(t, h.srv.eventsFor(0))
@@ -763,4 +788,36 @@ func TestLiveness_FailingConsumerFenceFailsClosed(t *testing.T) {
 	assert.True(t, h.unavailable())
 	ok, _ := h.key('n', true)
 	assert.False(t, ok)
+}
+
+// The answer's header arrives before the response deadline and its body only
+// completes after it, with no input submitted in between: the late answer must
+// still be treated as a missed deadline.
+func TestLiveness_LateAnswerWithoutInputDeclaresStallAndRecovers(t *testing.T) {
+	var fenceCalls atomic.Int64
+	h := newLiveHarnessWith(t, killingFence(&fenceCalls))
+	var used atomic.Bool
+	hook := func(c *liveRFBConn) {
+		enc := EncodeRFBFramebufferUpdateRaw(&Framebuffer{Width: 1, Height: 1, SessionGeneration: 1, Pixels: []byte{0x30, 0xEE, 0x11, 0xFF}})
+		if used.Swap(true) {
+			c.writeRaw(enc) // only the first probe gets the late answer
+			return
+		}
+		time.Sleep(600 * time.Millisecond) // header lands well inside the response window
+		c.writeRaw(enc[:4])                // header before the deadline
+		var dl time.Time
+		for dl.IsZero() {
+			dl = h.probeDeadlineSnapshot()
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(time.Until(dl) + 50*time.Millisecond)
+		c.writeRaw(enc[4:]) // body completes after the deadline
+	}
+	h.srv.probeHook.Store(&hook)
+
+	require.Eventually(t, func() bool { return used.Load() }, 3*time.Second, 2*time.Millisecond)
+	h.requireRecovered(t, 2, 1)
+	assert.Equal(t, int64(1), fenceCalls.Load())
+	assert.Empty(t, h.srv.allEventsBefore(1), "no input was ever submitted to the old consumer")
+	assert.Equal(t, 2, h.srv.connCount())
 }

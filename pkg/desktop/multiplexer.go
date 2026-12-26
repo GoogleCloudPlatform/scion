@@ -1107,6 +1107,10 @@ var ErrCaptureOverdue = errors.New("upstream RFB capture liveness overdue; input
 
 var errCaptureStalled = errors.New("upstream RFB capture stalled")
 
+// errAnswerOverdue marks a probe answer that completed after its response
+// deadline (or after input was fenced); the capture loop declares the stall.
+var errAnswerOverdue = errors.New("upstream RFB probe answered after its deadline")
+
 // NewRFBCaptureSource creates a real TCP RFB 3.8 single-capture client.
 func NewRFBCaptureSource(addr string, sessionGen int64) *RFBCaptureSource {
 	if sessionGen <= 0 {
@@ -1279,6 +1283,8 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 		wasFenced := r.fenced
 		closed := r.closed
 		onStalled := r.onStalled
+		overdueAnswer := errors.Is(retErr, errAnswerOverdue)
+		timedOut = timedOut || overdueAnswer
 		if (timedOut || wasFenced) && !closed {
 			r.fenced = true
 		}
@@ -1419,7 +1425,13 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 		}
 		// Reading the rest of a message must itself finish within the
 		// liveness timeout; a partial message never renews liveness.
-		_ = conn.SetReadDeadline(time.Now().Add(timeout))
+		// While a probe is outstanding the body can never outlast its
+		// response deadline.
+		bodyDeadline := time.Now().Add(timeout)
+		if probePending && probeDeadline.Before(bodyDeadline) {
+			bodyDeadline = probeDeadline
+		}
+		_ = conn.SetReadDeadline(bodyDeadline)
 		switch msgType {
 		case RFBMsgBell:
 			// Bell has zero payload bytes.
@@ -1496,10 +1508,11 @@ func (r *RFBCaptureSource) runConnection(ctx context.Context, onFrame func(*Fram
 		r.mu.Lock()
 		fencedNow := r.fenced
 		r.mu.Unlock()
-		if fencedNow {
-			// The answer completed after input was already fenced as overdue:
-			// it cannot restore readiness on this connection.
-			return errCaptureStalled
+		if fencedNow || (probePending && !time.Now().Before(probeDeadline)) {
+			// The answer completed at or after its response deadline, or after
+			// input was already fenced as overdue: it cannot restore
+			// readiness on this connection.
+			return errAnswerOverdue
 		}
 		probePending = false
 		lastUpdate = time.Now()
