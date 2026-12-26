@@ -77,6 +77,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/messagepolicypresets"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/multiidentity"
 	hubpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/presence"
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
@@ -10194,6 +10195,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/github-app/repo-routing/{owner}/{repo}", s.guarded("DELETE /api/v1/github-app/repo-routing/{owner}/{repo}", s.requireGitHubTriggers(s.handleDeleteGitHubAppRepoRouting)))
 	s.mux.HandleFunc("GET /api/v1/trigger-presets", s.guarded("GET /api/v1/trigger-presets", s.requireAnyTriggerPresets(s.handleListTriggerPresets)))
 	s.mux.HandleFunc("POST /api/v1/trigger-presets/compile", s.guarded("POST /api/v1/trigger-presets/compile", s.requireAnyTriggerPresets(s.handleCompileTriggerPreset)))
+	s.mux.HandleFunc("GET /api/v1/message-policy-presets", s.guarded("GET /api/v1/message-policy-presets", s.requireExperiment(experiments.MessagePolicies, messagepolicypresets.HandleList)))
 
 	// Jira Cloud integration endpoints (ptone/scion#10054, Phases A1-A3).
 	// Gated behind hub.jira_integration; read uses hub.jira.read, mutations use hub.jira.update.

@@ -2123,6 +2123,32 @@ var hubOperations = []OperationSpec{
 		Bearer: BearerDisposition{Kind: BearerAdmitSelf, SelfFilter: BearerSelfFilterNone, Pin: "TestTriggerPresets_AnyTokenReadsAndCompiles"},
 	},
 	{
+		ID:          "hub.messagepolicypresets.read",
+		Domain:      "hub",
+		Description: "List static built-in message policy presets. Any signed-in user or agent identity reads them, and any token reads them; 404 while hub.message_policies is disabled",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/message-policy-presets", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},
+		ResourceResolver: "none",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub/messagepolicypresets", Function: "TestHandleList_GET"},
+			{Package: "pkg/hub", Function: "TestMessagePolicyPresets_AnyTokenReads"},
+		},
+		Exemptions: []Exemption{{
+			Kind:   ExemptionAuthenticationOnly,
+			Reason: "Static server-side preset definitions only; reads no tenant records, mutates no state, and carries no authority",
+			Scope:  "message policy presets",
+			Waives: []WaivedObligation{WaiveBasePermission},
+		}},
+		Bearer: BearerDisposition{Kind: BearerAdmitSelf, SelfFilter: BearerSelfFilterNone, Pin: "TestMessagePolicyPresets_AnyTokenReads"},
+	},
+	{
 		ID:          "hub.triggerpresets.compile",
 		Domain:      "hub",
 		Description: "Compile a trigger rule preset form into match types, ordered CEL rules, subject policy, and suggested action without persisting anything. Any signed-in user or agent identity calls it, and any token calls it; 404 while no preset-providing trigger source is enabled. With an optional project_id it reads the project and requires project read access (an agent only for its own project and with the project read scope); an unreadable project answers 404 like a nonexistent one",

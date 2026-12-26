@@ -310,6 +310,7 @@ var routePermissionClassifications = map[string]string{
 	"DELETE /scim/v2/Groups/{id}":                                          "scim:groups",
 	"GET /api/v1/trigger-presets":                                          "authenticated:trigger-presets",
 	"POST /api/v1/trigger-presets/compile":                                 "authenticated:trigger-presets",
+	"GET /api/v1/message-policy-presets":                                   "authenticated:message-policy-presets",
 	"POST /api/v1/test-identities":                                         "hub-admin:test-identity",
 	"GET /api/v1/test-identities":                                          "hub-admin:test-identity",
 	"POST /api/v1/test-identities/{id}/token":                              "hub-admin:test-identity",

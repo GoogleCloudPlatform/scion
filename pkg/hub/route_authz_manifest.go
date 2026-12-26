@@ -438,6 +438,7 @@ var routeAuthzManifest = map[string]string{
 	"DELETE /api/v1/github-app/repo-routing/{owner}/{repo}": "authenticated", // Delete GitHub App trigger repo primary project
 	"GET /api/v1/trigger-presets":                           "authenticated", // List trigger rule preset schemas (stateless; 404 when no preset source kind is enabled)
 	"POST /api/v1/trigger-presets/compile":                  "authenticated", // Compile trigger rule preset form (optional project_id authorizes project read; 404 when no preset source kind is enabled)
+	"GET /api/v1/message-policy-presets":                    "authenticated", // List built-in message policy presets (stateless; 404 when hub.message_policies is off)
 
 	// ── Jira Cloud integration (method-scoped, gated by hub.jira_integration) ──
 	"GET /api/v1/jira":                               "authenticated", // Get Jira Cloud site config and readiness
