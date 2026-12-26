@@ -10,7 +10,7 @@
     "frame_duration_ms": 20
   },
   "credit_window_frames": 12,
-  "idle_timeout_ms": 60000,
+  "idle_timeout_ms": 300000,
   "pending_count": 1,
   "reconciled": true,
   "resume_from_seq": 12

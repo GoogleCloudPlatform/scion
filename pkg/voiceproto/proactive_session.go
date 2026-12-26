@@ -47,6 +47,8 @@ type ProactiveForegroundState struct {
 	ForegroundBusy    bool
 	ForegroundClearAt time.Time
 	LastActivity      time.Time
+	// LastTransportLive is the last transport pong; zero when never observed.
+	LastTransportLive time.Time
 }
 
 // ProactiveSpeechOutcome classifies the outcome of attempting to synthesize
@@ -136,6 +138,15 @@ func (s *Session) presenceStateLocked() PresenceState {
 	}
 }
 
+// NoteTransportAlive records transport liveness (a pong). Unlike client
+// activity it does not reset the idle deadline, so true inactivity still
+// expires while a live connection stays eligible for proactive speech.
+func (s *Session) NoteTransportAlive() {
+	s.mu.Lock()
+	s.lastTransportLive = s.clock()
+	s.mu.Unlock()
+}
+
 // ProactiveForegroundSnapshot returns a consistent snapshot of the session's
 // foreground and readiness state for the proactive speech scheduler.
 func (s *Session) ProactiveForegroundSnapshot() ProactiveForegroundState {
@@ -153,6 +164,7 @@ func (s *Session) ProactiveForegroundSnapshot() ProactiveForegroundState {
 		ForegroundBusy:    s.isForegroundBusyLocked(),
 		ForegroundClearAt: s.foregroundClearAt,
 		LastActivity:      s.lastActivity,
+		LastTransportLive: s.lastTransportLive,
 	}
 }
 
