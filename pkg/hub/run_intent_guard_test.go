@@ -108,6 +108,7 @@ var lifecycleDispatchCallers = map[string]lifecycleDispatchRule{
 	"Server.suspendAgent":         {kind: intentRecorded},
 	"Server.stopHeldAgent":        {kind: intentRecorded},
 	"Server.handleStopAllAgents":  {kind: intentRecorded},
+	"eodShutoffDeps.StopAgent":    {kind: intentRecorded},
 	"Server.autoSuspendAgent":     {kind: intentRecorded},
 	"Server.budgetSuspendAgent":   {kind: intentRecorded},
 	// The headless/scheduled create-and-start runs under a start claim.

@@ -650,6 +650,16 @@ const ReincarnateHarnessSwitch = "hub.reincarnate_harness_switch"
 // is idle-suspended or woken without an explicit wake.
 const IdleSuspend = "lifecycle.idle_suspend"
 
+// AutoShutoff gates automatic end-of-day agent shut-off
+// (GoogleCloudPlatform/scion#4789): the hub's once-per-local-day
+// agent-eod-shutoff scheduler sweep and setting or changing
+// server.hub.auto_shutoff_* operational settings. While it is off, the
+// scheduler tick is a no-op, enabling or mutating auto_shutoff_* settings
+// returns 412 experiment_disabled (echoing stored values or disabling/clearing
+// still passes), and the web UI hides the EOD shut-off controls unless an
+// already-stored schedule is active.
+const AutoShutoff = "hub.auto_shutoff"
+
 // NativeSuspend gates native runtime suspend: while it is on, a user
 // suspend and the hub's idle or stalled auto-suspend dispatch the Runtime
 // Broker's POST /api/v1/agents/{id}/suspend route instead of /stop, so a
@@ -1748,6 +1758,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#7826",
 		Owner:       "lifecycle",
 		ReviewBy:    "2027-03-31",
+	},
+	{
+		Name:        AutoShutoff,
+		Title:       "Automatic end-of-day agent shut-off",
+		Description: "Enables the hub's once-per-local-day automatic end-of-day agent shut-off sweep (server.hub.auto_shutoff_enabled, auto_shutoff_time, auto_shutoff_timezone, and auto_shutoff_exempt_projects) and Admin Operations Settings controls. While off, the daily shut-off sweep does not fire, enabling or changing auto_shutoff_* settings is refused (echoing stored values or disabling/clearing still passes), and the web UI hides the shut-off controls.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "GoogleCloudPlatform/scion#4789",
+		Owner:       "lifecycle",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        NativeSuspend,

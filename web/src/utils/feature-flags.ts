@@ -388,6 +388,21 @@ export const ARTIFACT_MANAGE_ACCESS_FLAG = 'web.artifact_manage_access';
 export const ATTACHMENT_ARTIFACTS_FLAG = 'hub.attachment_artifacts';
 
 /**
+ * Automatic end-of-day agent shut-off (hub.auto_shutoff, GoogleCloudPlatform/scion#4789):
+ * shows the Automatic End-of-Day Shut-off controls inside Admin > Operations Settings >
+ * Lifecycle & Retention > Agent Lifecycle. Presentation only: the hub enforces
+ * `hub.auto_shutoff` on the daily scheduler sweep and rejects enabling or changing
+ * `server.hub.auto_shutoff_*` settings with 412 `experiment_disabled` while off.
+ * Default OFF.
+ */
+export const AUTO_SHUTOFF_FLAG = 'hub.auto_shutoff';
+
+/** Whether Automatic End-of-Day Shut-off UI controls are enabled in this session. */
+export function autoShutoffEnabled(): boolean {
+  return isFeatureEnabled(AUTO_SHUTOFF_FLAG);
+}
+
+/**
  * Native chat emoji reactions (web.chat_reactions, ptone/scion#1039):
  * shows reaction chips under messages and the add-reaction toolbar picker.
  * Presentation only: the hub enforces the experiment on all reaction routes,
