@@ -198,6 +198,8 @@ func TestTurnDiag_InboxReadInvocationAndAnswerKind(t *testing.T) {
 		transcript string // what the Session was given
 		heard      string // what the model planned from
 		readErr    error
+		answerErr  error // RespondToRead fails after the real lookup
+		wantStatus TurnStatus
 		wantInput  TurnInputCategory
 		wantExec   TurnOp
 		wantReads  int
@@ -234,12 +236,25 @@ func TestTurnDiag_InboxReadInvocationAndAnswerKind(t *testing.T) {
 			wantInput: TurnInputNeutral, wantExec: TurnOpRead, wantReads: 1,
 			wantState: AnswerSourceUnavailable, wantKind: AnswerKindInbox,
 		},
+		{
+			// The lookup succeeded but the answer turn failed: the read still
+			// ran, so executed_op is read although the turn is a stage_error.
+			name: "respond_to_read_fails_after_lookup", provider: "openai",
+			transcript: "what's in my scion inbox", heard: "what's in my scion inbox",
+			answerErr: errors.New("answer turn failed"), wantStatus: TurnStatusStageError,
+			wantInput: TurnInputNeutral, wantExec: TurnOpRead, wantReads: 1,
+			wantState: AnswerSourceUnavailable, wantKind: AnswerKindRecall,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sim := NewSimProvider()
 			sim.RegisterReadRoute("send agent build a message", InboxReadScript())
-			sim.RegisterReadRoute("scion inbox", InboxReadScript())
+			inboxScript := InboxReadScript()
+			if tc.answerErr != nil {
+				inboxScript.Answer = func(recall.Facts) (SpokenResponse, error) { return SpokenResponse{}, tc.answerErr }
+			}
+			sim.RegisterReadRoute("scion inbox", inboxScript)
 			agents := []DirectoryAgent{{AgentID: "build", Project: "atlas", Allowed: true}}
 			disp := NewSimDispatcher(agents)
 			sess := NewSession(wordlessProvider{SimProvider: sim, heard: tc.heard}, disp,
@@ -287,6 +302,13 @@ func TestTurnDiag_InboxReadInvocationAndAnswerKind(t *testing.T) {
 			// A read is proposed as a read; it never attempts a dispatch, so
 			// there is no dispatch outcome or receipt class.
 			assertTurn(t, rec, wantTurn{input: tc.wantInput, proposed: TurnOpRead, executed: tc.wantExec})
+			wantStatus := tc.wantStatus
+			if wantStatus == "" {
+				wantStatus = TurnStatusCompleted
+			}
+			if got := rec.byStage(TurnDiagStageComplete)[0].Status; got != wantStatus {
+				t.Errorf("status = %q, want %q", got, wantStatus)
+			}
 		})
 	}
 }
