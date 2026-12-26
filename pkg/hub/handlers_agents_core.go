@@ -3141,17 +3141,15 @@ func (s *Server) createAgentInProject(
 		agent.MessageMode = s.defaultAgentMessageMode()
 	}
 
-	// Hub-mode grant guard: for creation, any effective "hub" is a new grant,
-	// even if it came from a template, parent inheritance, or a default.
-	// The guard runs after effective mode resolution.
-	if agent.MessageMode == store.MessageModeHub {
-		identity := GetIdentityFromContext(ctx)
-		decision := s.AuthorizeMessageModeGrant(ctx, identity, projectID, agent.MessageMode)
-		if !decision.Allowed {
-			writeError(w, http.StatusForbidden, ErrCodeForbidden,
-				"Cannot grant hub message mode: "+decision.Reason, nil)
-			return
-		}
+	// Message-mode ceiling guard: for creation, enforce the monotonic ceiling
+	// (and hub-mode grant rules) after effective mode resolution across
+	// explicit, template, parent-inherited, and default modes.
+	identity := GetIdentityFromContext(ctx)
+	decision := s.AuthorizeMessageModeGrant(ctx, identity, projectID, agent.MessageMode)
+	if !decision.Allowed {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			fmt.Sprintf("Cannot grant %s message mode: %s", agent.MessageMode, decision.Reason), nil)
+		return
 	}
 
 	if req.SuspendPolicy != "" {

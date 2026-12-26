@@ -748,6 +748,9 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		}
 	}
 
+	if parentMessageMode == "" && hc.Authority.PrincipalKind == store.DelegationPrincipalAgent {
+		_, parentMessageMode = s.fireParentAgentRoleCeiling(ctx, hc.Authority)
+	}
 	var templateMessageMode string
 	if jc := s.templateJobConfig(ctx, tmpl); jc != nil {
 		templateMessageMode = jc.MessageMode
@@ -762,10 +765,8 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 	} else {
 		agent.MessageMode = s.defaultAgentMessageMode()
 	}
-	if agent.MessageMode == store.MessageModeHub {
-		if decision := s.AuthorizeMessageModeGrant(ctx, creatorIdentity, hc.ProjectID, agent.MessageMode); !decision.Allowed {
-			return nil, fmt.Errorf("cannot grant hub message mode: %s", decision.Reason)
-		}
+	if decision := s.AuthorizeMessageModeGrant(ctx, creatorIdentity, hc.ProjectID, agent.MessageMode); !decision.Allowed {
+		return nil, fmt.Errorf("cannot grant %s message mode: %s", agent.MessageMode, decision.Reason)
 	}
 
 	persistence, persistenceSource, refusal := resolveAgentPersistence(persistenceInput{

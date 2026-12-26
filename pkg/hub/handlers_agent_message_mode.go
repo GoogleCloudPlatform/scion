@@ -271,13 +271,13 @@ func (s *Server) handleSetMessageMode(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
-	// 7. Hub-mode grant guard: if the requested mode is hub and the agent
-	// does not already have hub mode, apply the non-escalation check.
-	if isNewHubGrant(agent.MessageMode, req.Mode) {
+	// 7. Message-mode ceiling guard: if the requested mode widens the agent's
+	// current mode, apply the monotonic non-escalation check.
+	if isModeIncrease(agent.MessageMode, req.Mode) {
 		decision := s.AuthorizeMessageModeGrant(ctx, identity, agent.ProjectID, req.Mode)
 		if !decision.Allowed {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden,
-				"Cannot grant hub message mode: "+decision.Reason, nil)
+				fmt.Sprintf("Cannot grant %s message mode: %s", req.Mode, decision.Reason), nil)
 			return
 		}
 	}
@@ -435,29 +435,37 @@ func (s *Server) cascadeMessageMode(ctx context.Context, root *store.Agent, mode
 			continue
 		}
 
-		// Hub-mode grant guard for each descendant that would newly receive hub.
-		if isNewHubGrant(oldMode, mode) {
+		// Message-mode ceiling guard for each descendant whose mode would increase.
+		if isModeIncrease(oldMode, mode) {
 			if identity == nil {
-				slog.Warn("cascade hub grant denied: no authenticated identity",
-					"agent_id", desc.ID)
+				slog.Warn("cascade message mode grant denied: no authenticated identity",
+					"agent_id", desc.ID, "requested_mode", mode)
+				result.SkippedCount++
+				result.SkippedAgentIDs = append(result.SkippedAgentIDs, desc.ID)
 				result.Details = append(result.Details, CascadeAgentDetail{
 					AgentID:     desc.ID,
 					AgentName:   agentDisplayName(desc),
 					CurrentMode: oldMode,
 					NewMode:     oldMode,
+					Skipped:     true,
+					SkipReason:  "no authenticated identity",
 				})
 				continue
 			}
 			decision := s.AuthorizeMessageModeGrant(ctx, identity, desc.ProjectID, mode)
 			if !decision.Allowed {
-				slog.Warn("cascade hub grant denied for descendant",
-					"agent_id", desc.ID, "reason", decision.Reason)
+				slog.Warn("cascade message mode grant denied for descendant",
+					"agent_id", desc.ID, "requested_mode", mode, "reason", decision.Reason)
 				// Do not silently clamp — skip this descendant and record the denial.
+				result.SkippedCount++
+				result.SkippedAgentIDs = append(result.SkippedAgentIDs, desc.ID)
 				result.Details = append(result.Details, CascadeAgentDetail{
 					AgentID:     desc.ID,
 					AgentName:   agentDisplayName(desc),
 					CurrentMode: oldMode,
 					NewMode:     oldMode, // unchanged — grant denied
+					Skipped:     true,
+					SkipReason:  decision.Reason,
 				})
 				continue
 			}

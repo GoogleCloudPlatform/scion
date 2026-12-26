@@ -1340,3 +1340,175 @@ func TestSetMessageMode_IsAgentUnsealFailClosed(t *testing.T) {
 		t.Errorf("expected project->none (quarantine) to be allowed for agent identity")
 	}
 }
+
+func TestSetMessageMode_AgentMonotonicCeiling(t *testing.T) {
+	srv, s, owner, _, _, projectID := smmSetup(t)
+	ctx := context.Background()
+
+	mkCaller := func(name, mode string) (*store.Agent, AgentIdentity) {
+		t.Helper()
+		ag := smmAgent(t, s, name, projectID, mode, []string{owner.ID})
+		ag.AppliedConfig = &store.AgentAppliedConfig{AgentRole: string(AgentRoleFull)}
+		require_NoError(t, s.UpdateAgent(ctx, ag))
+		ident := msgAuthzAgentIdentity(ag.ID, projectID, []string{owner.ID}, ScopesForRole(AgentRoleFull)...)
+		return ag, ident
+	}
+
+	// Escalation denials across pairs: owner->direct/tree/project/hub, direct->tree/project/hub, tree->project/hub, project->hub.
+	denyCases := []struct {
+		callerMode string
+		childStart string
+		targetMode string
+	}{
+		{store.MessageModeOwner, store.MessageModeOwner, store.MessageModeDirect},
+		{store.MessageModeOwner, store.MessageModeOwner, store.MessageModeTree},
+		{store.MessageModeOwner, store.MessageModeOwner, store.MessageModeProject},
+		{store.MessageModeOwner, store.MessageModeOwner, store.MessageModeHub},
+		{store.MessageModeDirect, store.MessageModeOwner, store.MessageModeTree},
+		{store.MessageModeDirect, store.MessageModeDirect, store.MessageModeProject},
+		{store.MessageModeTree, store.MessageModeDirect, store.MessageModeProject},
+		{store.MessageModeProject, store.MessageModeTree, store.MessageModeHub},
+	}
+	for i, tc := range denyCases {
+		caller, callerIdent := mkCaller(
+			"smm-mono-deny-caller-"+tc.callerMode+"-"+tc.targetMode, tc.callerMode)
+		child := smmAgent(t, s,
+			"smm-mono-deny-child-"+tc.callerMode+"-"+tc.targetMode,
+			projectID, tc.childStart, []string{owner.ID, caller.ID})
+
+		rr := smmDoRequest(t, srv, child.ID, SetMessageModeRequest{Mode: tc.targetMode}, callerIdent)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("case %d (%s -> %s): expected 403, got %d: %s",
+				i, tc.callerMode, tc.targetMode, rr.Code, rr.Body.String())
+		}
+		got, err := s.GetAgent(ctx, child.ID)
+		require_NoError(t, err)
+		if got.MessageMode != tc.childStart {
+			t.Fatalf("case %d: child mode mutated to %q, want %q", i, got.MessageMode, tc.childStart)
+		}
+	}
+
+	// Same-or-lower grants succeed: project -> project/tree/owner/none, hub -> hub/project/tree.
+	allowCases := []struct {
+		callerMode string
+		childStart string
+		targetMode string
+	}{
+		{store.MessageModeProject, store.MessageModeOwner, store.MessageModeProject},
+		{store.MessageModeProject, store.MessageModeOwner, store.MessageModeTree},
+		{store.MessageModeProject, store.MessageModeTree, store.MessageModeOwner},
+		{store.MessageModeProject, store.MessageModeOwner, store.MessageModeNone},
+		{store.MessageModeHub, store.MessageModeOwner, store.MessageModeHub},
+		{store.MessageModeHub, store.MessageModeOwner, store.MessageModeProject},
+		{store.MessageModeTree, store.MessageModeOwner, store.MessageModeTree},
+	}
+	for i, tc := range allowCases {
+		caller, callerIdent := mkCaller(
+			"smm-mono-allow-caller-"+tc.callerMode+"-"+tc.targetMode, tc.callerMode)
+		child := smmAgent(t, s,
+			"smm-mono-allow-child-"+tc.callerMode+"-"+tc.targetMode,
+			projectID, tc.childStart, []string{owner.ID, caller.ID})
+
+		rr := smmDoRequest(t, srv, child.ID, SetMessageModeRequest{Mode: tc.targetMode}, callerIdent)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("case %d (%s -> %s): expected 200, got %d: %s",
+				i, tc.callerMode, tc.targetMode, rr.Code, rr.Body.String())
+		}
+		got, err := s.GetAgent(ctx, child.ID)
+		require_NoError(t, err)
+		if got.MessageMode != tc.targetMode {
+			t.Fatalf("case %d: child mode = %q, want %q", i, got.MessageMode, tc.targetMode)
+		}
+	}
+
+	// Live store lookup: lowering caller's stored mode immediately lowers its ceiling.
+	liveCaller, liveIdent := mkCaller("smm-mono-live-caller", store.MessageModeProject)
+	liveChild := smmAgent(t, s, "smm-mono-live-child", projectID, store.MessageModeOwner, []string{owner.ID, liveCaller.ID})
+	liveCaller.MessageMode = store.MessageModeOwner
+	require_NoError(t, s.UpdateAgent(ctx, liveCaller))
+	rr := smmDoRequest(t, srv, liveChild.ID, SetMessageModeRequest{Mode: store.MessageModeTree}, liveIdent)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 after live caller mode downgrade, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestSetMessageMode_CascadeMonotonicCeiling(t *testing.T) {
+	srv, s, owner, _, _, projectID := smmSetup(t)
+	ctx := context.Background()
+
+	// Owner-mode caller attempts cascade to "tree" via a child that already has
+	// "tree" (so root is a no-op) while grandchild has "owner". The generalized
+	// cascade guard must skip the grandchild in both dry-run and live execution.
+	caller := smmAgent(t, s, "smm-casc-mono-caller", projectID, store.MessageModeOwner, []string{owner.ID})
+	caller.AppliedConfig = &store.AgentAppliedConfig{AgentRole: string(AgentRoleFull)}
+	require_NoError(t, s.UpdateAgent(ctx, caller))
+	callerIdent := msgAuthzAgentIdentity(caller.ID, projectID, []string{owner.ID}, ScopesForRole(AgentRoleFull)...)
+
+	child := smmAgent(t, s, "smm-casc-mono-child", projectID, store.MessageModeTree, []string{owner.ID, caller.ID})
+	grandchild := smmAgent(t, s, "smm-casc-mono-gc", projectID, store.MessageModeOwner, []string{owner.ID, caller.ID, child.ID})
+
+	// Dry-run preview must report grandchild skipped.
+	dryRR := smmDoRequestWithQuery(t, srv, child.ID, "dryRun=true", SetMessageModeRequest{
+		Mode:    store.MessageModeTree,
+		Cascade: true,
+	}, callerIdent)
+	if dryRR.Code != http.StatusOK {
+		t.Fatalf("dryRun expected 200, got %d: %s", dryRR.Code, dryRR.Body.String())
+	}
+	var dryResp SetMessageModeResponse
+	if err := json.Unmarshal(dryRR.Body.Bytes(), &dryResp); err != nil {
+		t.Fatalf("unmarshal dryRun response: %v", err)
+	}
+	if dryResp.Cascade == nil || dryResp.Cascade.SkippedCount != 1 || dryResp.Cascade.Count != 0 {
+		t.Fatalf("dryRun cascade = %+v, want count=0 skipped=1", dryResp.Cascade)
+	}
+
+	// Live cascade must skip grandchild and leave its mode at "owner".
+	liveRR := smmDoRequest(t, srv, child.ID, SetMessageModeRequest{
+		Mode:    store.MessageModeTree,
+		Cascade: true,
+	}, callerIdent)
+	if liveRR.Code != http.StatusOK {
+		t.Fatalf("live cascade expected 200, got %d: %s", liveRR.Code, liveRR.Body.String())
+	}
+	var liveResp SetMessageModeResponse
+	if err := json.Unmarshal(liveRR.Body.Bytes(), &liveResp); err != nil {
+		t.Fatalf("unmarshal live response: %v", err)
+	}
+	if liveResp.Cascade == nil || liveResp.Cascade.SkippedCount != 1 || liveResp.Cascade.Count != 0 {
+		t.Fatalf("live cascade = %+v, want count=0 skipped=1", liveResp.Cascade)
+	}
+	gotGC, err := s.GetAgent(ctx, grandchild.ID)
+	require_NoError(t, err)
+	if gotGC.MessageMode != store.MessageModeOwner {
+		t.Fatalf("grandchild mode = %q, want %q (unchanged)", gotGC.MessageMode, store.MessageModeOwner)
+	}
+
+	// Project-mode caller cascading "tree" updates non-quarantined descendants
+	// while still skipping none-mode descendants (#12875 intact).
+	projCaller := smmAgent(t, s, "smm-casc-proj-caller", projectID, store.MessageModeProject, []string{owner.ID})
+	projCaller.AppliedConfig = &store.AgentAppliedConfig{AgentRole: string(AgentRoleFull)}
+	require_NoError(t, s.UpdateAgent(ctx, projCaller))
+	projIdent := msgAuthzAgentIdentity(projCaller.ID, projectID, []string{owner.ID}, ScopesForRole(AgentRoleFull)...)
+
+	pRoot := smmAgent(t, s, "smm-casc-proj-root", projectID, store.MessageModeOwner, []string{owner.ID, projCaller.ID})
+	pChild := smmAgent(t, s, "smm-casc-proj-child", projectID, store.MessageModeDirect, []string{owner.ID, projCaller.ID, pRoot.ID})
+	pSealed := smmAgent(t, s, "smm-casc-proj-sealed", projectID, store.MessageModeNone, []string{owner.ID, projCaller.ID, pRoot.ID})
+
+	pRR := smmDoRequest(t, srv, pRoot.ID, SetMessageModeRequest{
+		Mode:    store.MessageModeTree,
+		Cascade: true,
+	}, projIdent)
+	if pRR.Code != http.StatusOK {
+		t.Fatalf("project caller cascade expected 200, got %d: %s", pRR.Code, pRR.Body.String())
+	}
+	gotRoot, _ := s.GetAgent(ctx, pRoot.ID)
+	gotChild, _ := s.GetAgent(ctx, pChild.ID)
+	gotSealed, _ := s.GetAgent(ctx, pSealed.ID)
+	if gotRoot.MessageMode != store.MessageModeTree || gotChild.MessageMode != store.MessageModeTree {
+		t.Fatalf("root=%q child=%q, want both tree", gotRoot.MessageMode, gotChild.MessageMode)
+	}
+	if gotSealed.MessageMode != store.MessageModeNone {
+		t.Fatalf("sealed descendant unsealed to %q, want none", gotSealed.MessageMode)
+	}
+}
