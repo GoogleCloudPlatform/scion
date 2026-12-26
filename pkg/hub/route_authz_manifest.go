@@ -228,106 +228,114 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/broker/projects":                  "broker-hmac", // Broker project listing — broker HMAC
 
 	// ── Admin system endpoints ─────────────────────────────────────────
-	"/api/v1/admin/maintenance":                         "admin",         // Maintenance mode — requires admin role
-	"/api/v1/admin/maintenance/operations":              "admin",         // Maintenance operations
-	"/api/v1/admin/maintenance/operations/":             "admin",         // Maintenance operation by ID
-	"/api/v1/admin/maintenance/migrations/":             "admin",         // Maintenance migrations
-	"/api/v1/admin/attachments/backfill":                "admin",         // Legacy attachment backfill into artifact service
-	"/api/v1/admin/maintenance/check-updates":           "admin",         // Check for updates
-	"/api/v1/admin/maintenance/update-available":        "admin",         // Update availability status
-	"/api/v1/admin/maintenance/restart":                 "admin",         // Restart hub
-	"/api/v1/admin/maintenance/update-status":           "admin",         // Update status (version, installer, last update)
-	"/api/v1/admin/maintenance/auto-update":             "admin",         // Daily auto-update setting
-	"/api/v1/admin/maintenance/releases":                "admin",         // Release catalog per channel
-	"/api/v1/admin/scheduler":                           "admin",         // Scheduler status
-	"/api/v1/admin/allow-list":                          "admin",         // Allow list management
-	"/api/v1/admin/allow-list/":                         "admin",         // Allow list by email
-	"/api/v1/admin/federated-workloads":                 "admin",         // Federated workload registration and listing
-	"/api/v1/admin/federated-workloads/":                "admin",         // Federated workload read by ID
-	"/api/v1/admin/users/invite/bulk":                   "admin",         // Bulk user invite
-	"/api/v1/admin/users/invite":                        "admin",         // User invite
-	"/api/v1/admin/users/{userId}/identities":           "admin",         // Admin list user's linked external identities (hub.multi_identity)
-	"/api/v1/admin/users/{userId}/identities/{id}":      "admin",         // Admin unlink user's external identity (hub.multi_identity, session-only)
-	"/api/v1/admin/users/merge/preview":                 "admin",         // Admin duplicate-user merge preview (hub.multi_identity, user.merge, session-only)
-	"/api/v1/admin/users/merge/commit":                  "admin",         // Admin duplicate-user merge commit (hub.multi_identity, user.merge, session-only)
-	"/api/v1/admin/users/merges":                        "admin",         // Admin list completed user merges (hub.multi_identity)
-	"/api/v1/admin/invites":                             "admin",         // List invites
-	"/api/v1/admin/invites/":                            "admin",         // Invite by ID
-	"/api/v1/admin/server-config/schema":                "admin",         // Server config schema
-	"/api/v1/admin/server-config/sections/":             "admin",         // Server config section reset
-	"/api/v1/admin/server-config":                       "admin",         // Server config
-	"/api/v1/admin/branding/normalize-asset":            "admin",         // Branding image upload normalisation (session only)
-	"GET /api/v1/admin/branding/harness-icons":          "admin",         // Branding custom harness icons list (session only)
-	"GET /api/v1/admin/branding/harness-icons/{key}":    "admin",         // Branding custom harness icon read (session only)
-	"PUT /api/v1/admin/branding/harness-icons/{key}":    "admin",         // Branding custom harness icon override write (session only)
-	"DELETE /api/v1/admin/branding/harness-icons/{key}": "admin",         // Branding custom harness icon override delete (session only)
-	"/api/v1/admin/project-defaults":                    "admin",         // Project defaults
-	"/api/v1/admin/agents/reset-auth-all":               "admin",         // Reset all agent auth
-	"/api/v1/admin/gcp-quota":                           "admin",         // GCP quota management
-	"/api/v1/admin/delegation-adoption":                 "admin",         // Delegation-provenance adoption status
-	"/api/v1/admin/delegation-adoption/previews":        "admin",         // Delegation-provenance adoption preview
-	"/api/v1/admin/delegation-adoption/commits":         "admin",         // Delegation-provenance adoption commit
-	"/api/v1/admin/lifecycle-hooks":                     "admin",         // Lifecycle hooks
-	"/api/v1/admin/lifecycle-hooks/":                    "admin",         // Lifecycle hook by ID
-	"/api/v1/admin/validate-resources":                  "admin",         // Validate resources
-	"/api/v1/admin/integrations":                        "admin",         // Integrations management
-	"/api/v1/admin/integrations/teams/manifest":         "admin",         // Teams manifest download
-	"/api/v1/admin/integrations/":                       "admin",         // Integration by name
-	"/api/v1/admin/diagnostics/logs/stream":             "admin",         // Diagnostics log stream
-	"/api/v1/admin/diagnostics/logs":                    "admin",         // Diagnostics logs
-	"/api/v1/admin/health/summary":                      "admin",         // Health summary
-	"/api/v1/admin/orphaned-agents":                     "admin",         // Orphaned and revoked agents (session only)
-	"/api/v1/admin/runtime-orphans":                     "admin",         // Runtime objects with no hub agent (session only)
-	"/api/v1/admin/messaging":                           "admin",         // Admin messaging
-	"/api/v1/admin/messaging/divergence":                "admin",         // Admin messaging divergence check
-	"/api/v1/admin/experiments":                         "admin",         // Admin experiment overrides
-	"/api/v1/admin/profiling":                           "admin",         // Admin profiling switches (session only)
-	"/api/v1/admin/chat-retention":                      "admin",         // Admin chat retention settings (session only)
-	"GET /api/v1/admin/voice":                           "admin",         // Read Hub Voice Mode provider settings
-	"PUT /api/v1/admin/voice":                           "admin",         // Update Hub Voice Mode provider settings (session only)
-	"DELETE /api/v1/admin/voice":                        "admin",         // Reset Hub Voice Mode provider settings (session only)
-	"GET /api/v1/admin/voice/voices":                    "admin",         // Read Hub Voice Mode preset voice catalog
-	"POST /api/v1/admin/voice/voices/refresh":           "admin",         // Force refresh Hub Voice Mode preset voice catalog (session only)
-	"/api/v1/admin/decision-retention":                  "admin",         // Admin decision retention settings (session only)
-	"/api/v1/admin/system-one/adapters":                 "admin",         // System One provider adapter capabilities (session only; 404 when hub.system_one is off)
-	"/api/v1/admin/system-one/instances":                "admin",         // System One provider instances (session only; 404 when hub.system_one is off)
-	"/api/v1/admin/system-one/instances/":               "admin",         // System One provider instance by name, probe, and allowlisting projects (session only; 404 when hub.system_one is off)
-	"/api/v1/admin/conduit/grant-keys/rotate":           "admin",         // POST: rotate the conduit grant signing key; returns kids and timestamps only; 404 when hub.conduit is off
-	"/api/v1/admin/conduit/grant-keys/revoke":           "admin",         // POST {kid}: revoke a conduit grant key at once; returns the kid only; 404 when hub.conduit is off
-	"/api/v1/admin/keys/status":                         "admin",         // GET: this instance's server key status report (IDs, deadlines, counts; never key material); platform admin only; 404 when server.secret_rotation is off
-	"/api/v1/admin/limits":                              "admin",         // Admin limits
-	"/api/v1/admin/limits/":                             "admin",         // Admin limit by ID
-	"/api/v1/admin/entitlements/":                       "admin",         // Admin entitlement by ID
-	"/api/v1/admin/pricing/overrides":                   "admin",         // Hub pricing overrides (behind tokenomics.pricing)
-	"/api/v1/admin/pricing/overrides/":                  "admin",         // Hub pricing override by ID (behind tokenomics.pricing)
-	"/api/v1/admin/pricing/aliases":                     "admin",         // Hub pricing aliases (behind tokenomics.pricing)
-	"/api/v1/admin/pricing/aliases/":                    "admin",         // Hub pricing alias by ID (behind tokenomics.pricing)
-	"/api/v1/admin/pricing/catalog":                     "admin",         // Hub pricing catalog lookup (behind tokenomics.pricing)
-	"/api/v1/admin/pricing/quote":                       "admin",         // Hub pricing quote preview (behind tokenomics.pricing)
-	"/api/v1/admin/pricing/export":                      "admin",         // Hub pricing config export (behind tokenomics.pricing)
-	"/api/v1/admin/pricing/import":                      "admin",         // Hub pricing config import (behind tokenomics.pricing)
-	"GET /api/v1/avatars/catalog":                       "authenticated", // Installed portable avatar pack catalog
-	"GET /api/v1/avatars/packs/{id}/export":             "authenticated", // Portable avatar pack export
-	"GET /api/v1/admin/avatar-packs":                    "admin",         // Admin list installed avatar packs
-	"POST /api/v1/admin/avatar-packs/stage":             "admin",         // Admin stage & validate avatar pack
-	"POST /api/v1/admin/avatar-packs/install":           "admin",         // Admin install staged avatar pack
-	"DELETE /api/v1/admin/avatar-packs/{id}":            "admin",         // Admin remove custom avatar pack version
-	"/api/v1/admin/usage":                               "admin",         // Admin usage
-	"/api/v1/admin/usage/":                              "admin",         // Admin usage by limit
-	"/api/v1/admin/roles":                               "admin",         // Admin roles
-	"/api/v1/admin/roles/":                              "admin",         // Admin role by ID
-	"/api/v1/admin/roles/export":                        "admin",         // Admin roles export
-	"/api/v1/admin/roles/import":                        "admin",         // Admin roles import
-	"/api/v1/admin/role-bindings":                       "admin",         // Admin role bindings
-	"/api/v1/admin/role-bindings/replace":               "admin",         // Admin role binding atomic replace
-	"/api/v1/admin/role-bindings/":                      "admin",         // Admin role binding by ID
-	"/api/v1/admin/permissions":                         "admin",         // Admin permissions
-	"/api/v1/admin/access-constraints":                  "admin",         // Admin access constraints
-	"/api/v1/admin/access-constraints/":                 "admin",         // Admin access constraint by ID
-	"/api/v1/admin/access-constraint-previews":          "admin",         // Admin access constraint previews
-	"/api/v1/admin/access-constraint-previews/":         "admin",         // Admin access constraint preview by ID
-	"/api/v1/admin/effective-access":                    "admin",         // Admin effective access
-	"/api/v1/admin/effective-permissions":               "admin",         // Admin effective permissions
+	"/api/v1/admin/maintenance":                                            "admin",         // Maintenance mode — requires admin role
+	"/api/v1/admin/maintenance/operations":                                 "admin",         // Maintenance operations
+	"/api/v1/admin/maintenance/operations/":                                "admin",         // Maintenance operation by ID
+	"/api/v1/admin/maintenance/migrations/":                                "admin",         // Maintenance migrations
+	"/api/v1/admin/attachments/backfill":                                   "admin",         // Legacy attachment backfill into artifact service
+	"/api/v1/admin/maintenance/check-updates":                              "admin",         // Check for updates
+	"/api/v1/admin/maintenance/update-available":                           "admin",         // Update availability status
+	"/api/v1/admin/maintenance/restart":                                    "admin",         // Restart hub
+	"/api/v1/admin/maintenance/update-status":                              "admin",         // Update status (version, installer, last update)
+	"/api/v1/admin/maintenance/auto-update":                                "admin",         // Daily auto-update setting
+	"/api/v1/admin/maintenance/releases":                                   "admin",         // Release catalog per channel
+	"GET /api/v1/cli-releases/manifest":                                    "authenticated", // Hub-hosted CLI release manifest (behind hub.cli_releases)
+	"GET /api/v1/cli-releases/{tag}/SHA256SUMS":                            "authenticated", // Hub-hosted CLI release SHA256SUMS (behind hub.cli_releases)
+	"GET /api/v1/cli-releases/{tag}/assets/{os}/{arch}":                    "authenticated", // Hub-hosted CLI release archive download (behind hub.cli_releases)
+	"GET /api/v1/admin/maintenance/cli-releases":                           "admin",         // Admin inspect CLI release hosting config and catalog (behind hub.cli_releases)
+	"PUT /api/v1/admin/maintenance/cli-releases/config":                    "admin",         // Admin update CLI release hosting config (behind hub.cli_releases)
+	"POST /api/v1/admin/maintenance/cli-releases/mirror":                   "admin",         // Admin trigger GitHub CLI release mirror (behind hub.cli_releases)
+	"POST /api/v1/admin/maintenance/cli-releases/{tag}/assets/{os}/{arch}": "admin",         // Admin upload CLI release archive (behind hub.cli_releases)
+	"DELETE /api/v1/admin/maintenance/cli-releases/{tag}":                  "admin",         // Admin delete CLI release (behind hub.cli_releases)
+	"/api/v1/admin/scheduler":                                              "admin",         // Scheduler status
+	"/api/v1/admin/allow-list":                                             "admin",         // Allow list management
+	"/api/v1/admin/allow-list/":                                            "admin",         // Allow list by email
+	"/api/v1/admin/federated-workloads":                                    "admin",         // Federated workload registration and listing
+	"/api/v1/admin/federated-workloads/":                                   "admin",         // Federated workload read by ID
+	"/api/v1/admin/users/invite/bulk":                                      "admin",         // Bulk user invite
+	"/api/v1/admin/users/invite":                                           "admin",         // User invite
+	"/api/v1/admin/users/{userId}/identities":                              "admin",         // Admin list user's linked external identities (hub.multi_identity)
+	"/api/v1/admin/users/{userId}/identities/{id}":                         "admin",         // Admin unlink user's external identity (hub.multi_identity, session-only)
+	"/api/v1/admin/users/merge/preview":                                    "admin",         // Admin duplicate-user merge preview (hub.multi_identity, user.merge, session-only)
+	"/api/v1/admin/users/merge/commit":                                     "admin",         // Admin duplicate-user merge commit (hub.multi_identity, user.merge, session-only)
+	"/api/v1/admin/users/merges":                                           "admin",         // Admin list completed user merges (hub.multi_identity)
+	"/api/v1/admin/invites":                                                "admin",         // List invites
+	"/api/v1/admin/invites/":                                               "admin",         // Invite by ID
+	"/api/v1/admin/server-config/schema":                                   "admin",         // Server config schema
+	"/api/v1/admin/server-config/sections/":                                "admin",         // Server config section reset
+	"/api/v1/admin/server-config":                                          "admin",         // Server config
+	"/api/v1/admin/branding/normalize-asset":                               "admin",         // Branding image upload normalisation (session only)
+	"GET /api/v1/admin/branding/harness-icons":                             "admin",         // Branding custom harness icons list (session only)
+	"GET /api/v1/admin/branding/harness-icons/{key}":                       "admin",         // Branding custom harness icon read (session only)
+	"PUT /api/v1/admin/branding/harness-icons/{key}":                       "admin",         // Branding custom harness icon override write (session only)
+	"DELETE /api/v1/admin/branding/harness-icons/{key}":                    "admin",         // Branding custom harness icon override delete (session only)
+	"/api/v1/admin/project-defaults":                                       "admin",         // Project defaults
+	"/api/v1/admin/agents/reset-auth-all":                                  "admin",         // Reset all agent auth
+	"/api/v1/admin/gcp-quota":                                              "admin",         // GCP quota management
+	"/api/v1/admin/delegation-adoption":                                    "admin",         // Delegation-provenance adoption status
+	"/api/v1/admin/delegation-adoption/previews":                           "admin",         // Delegation-provenance adoption preview
+	"/api/v1/admin/delegation-adoption/commits":                            "admin",         // Delegation-provenance adoption commit
+	"/api/v1/admin/lifecycle-hooks":                                        "admin",         // Lifecycle hooks
+	"/api/v1/admin/lifecycle-hooks/":                                       "admin",         // Lifecycle hook by ID
+	"/api/v1/admin/validate-resources":                                     "admin",         // Validate resources
+	"/api/v1/admin/integrations":                                           "admin",         // Integrations management
+	"/api/v1/admin/integrations/teams/manifest":                            "admin",         // Teams manifest download
+	"/api/v1/admin/integrations/":                                          "admin",         // Integration by name
+	"/api/v1/admin/diagnostics/logs/stream":                                "admin",         // Diagnostics log stream
+	"/api/v1/admin/diagnostics/logs":                                       "admin",         // Diagnostics logs
+	"/api/v1/admin/health/summary":                                         "admin",         // Health summary
+	"/api/v1/admin/orphaned-agents":                                        "admin",         // Orphaned and revoked agents (session only)
+	"/api/v1/admin/runtime-orphans":                                        "admin",         // Runtime objects with no hub agent (session only)
+	"/api/v1/admin/messaging":                                              "admin",         // Admin messaging
+	"/api/v1/admin/messaging/divergence":                                   "admin",         // Admin messaging divergence check
+	"/api/v1/admin/experiments":                                            "admin",         // Admin experiment overrides
+	"/api/v1/admin/profiling":                                              "admin",         // Admin profiling switches (session only)
+	"/api/v1/admin/chat-retention":                                         "admin",         // Admin chat retention settings (session only)
+	"GET /api/v1/admin/voice":                                              "admin",         // Read Hub Voice Mode provider settings
+	"PUT /api/v1/admin/voice":                                              "admin",         // Update Hub Voice Mode provider settings (session only)
+	"DELETE /api/v1/admin/voice":                                           "admin",         // Reset Hub Voice Mode provider settings (session only)
+	"GET /api/v1/admin/voice/voices":                                       "admin",         // Read Hub Voice Mode preset voice catalog
+	"POST /api/v1/admin/voice/voices/refresh":                              "admin",         // Force refresh Hub Voice Mode preset voice catalog (session only)
+	"/api/v1/admin/decision-retention":                                     "admin",         // Admin decision retention settings (session only)
+	"/api/v1/admin/system-one/adapters":                                    "admin",         // System One provider adapter capabilities (session only; 404 when hub.system_one is off)
+	"/api/v1/admin/system-one/instances":                                   "admin",         // System One provider instances (session only; 404 when hub.system_one is off)
+	"/api/v1/admin/system-one/instances/":                                  "admin",         // System One provider instance by name, probe, and allowlisting projects (session only; 404 when hub.system_one is off)
+	"/api/v1/admin/conduit/grant-keys/rotate":                              "admin",         // POST: rotate the conduit grant signing key; returns kids and timestamps only; 404 when hub.conduit is off
+	"/api/v1/admin/conduit/grant-keys/revoke":                              "admin",         // POST {kid}: revoke a conduit grant key at once; returns the kid only; 404 when hub.conduit is off
+	"/api/v1/admin/keys/status":                                            "admin",         // GET: this instance's server key status report (IDs, deadlines, counts; never key material); platform admin only; 404 when server.secret_rotation is off
+	"/api/v1/admin/limits":                                                 "admin",         // Admin limits
+	"/api/v1/admin/limits/":                                                "admin",         // Admin limit by ID
+	"/api/v1/admin/entitlements/":                                          "admin",         // Admin entitlement by ID
+	"/api/v1/admin/pricing/overrides":                                      "admin",         // Hub pricing overrides (behind tokenomics.pricing)
+	"/api/v1/admin/pricing/overrides/":                                     "admin",         // Hub pricing override by ID (behind tokenomics.pricing)
+	"/api/v1/admin/pricing/aliases":                                        "admin",         // Hub pricing aliases (behind tokenomics.pricing)
+	"/api/v1/admin/pricing/aliases/":                                       "admin",         // Hub pricing alias by ID (behind tokenomics.pricing)
+	"/api/v1/admin/pricing/catalog":                                        "admin",         // Hub pricing catalog lookup (behind tokenomics.pricing)
+	"/api/v1/admin/pricing/quote":                                          "admin",         // Hub pricing quote preview (behind tokenomics.pricing)
+	"/api/v1/admin/pricing/export":                                         "admin",         // Hub pricing config export (behind tokenomics.pricing)
+	"/api/v1/admin/pricing/import":                                         "admin",         // Hub pricing config import (behind tokenomics.pricing)
+	"GET /api/v1/avatars/catalog":                                          "authenticated", // Installed portable avatar pack catalog
+	"GET /api/v1/avatars/packs/{id}/export":                                "authenticated", // Portable avatar pack export
+	"GET /api/v1/admin/avatar-packs":                                       "admin",         // Admin list installed avatar packs
+	"POST /api/v1/admin/avatar-packs/stage":                                "admin",         // Admin stage & validate avatar pack
+	"POST /api/v1/admin/avatar-packs/install":                              "admin",         // Admin install staged avatar pack
+	"DELETE /api/v1/admin/avatar-packs/{id}":                               "admin",         // Admin remove custom avatar pack version
+	"/api/v1/admin/usage":                                                  "admin",         // Admin usage
+	"/api/v1/admin/usage/":                                                 "admin",         // Admin usage by limit
+	"/api/v1/admin/roles":                                                  "admin",         // Admin roles
+	"/api/v1/admin/roles/":                                                 "admin",         // Admin role by ID
+	"/api/v1/admin/roles/export":                                           "admin",         // Admin roles export
+	"/api/v1/admin/roles/import":                                           "admin",         // Admin roles import
+	"/api/v1/admin/role-bindings":                                          "admin",         // Admin role bindings
+	"/api/v1/admin/role-bindings/replace":                                  "admin",         // Admin role binding atomic replace
+	"/api/v1/admin/role-bindings/":                                         "admin",         // Admin role binding by ID
+	"/api/v1/admin/permissions":                                            "admin",         // Admin permissions
+	"/api/v1/admin/access-constraints":                                     "admin",         // Admin access constraints
+	"/api/v1/admin/access-constraints/":                                    "admin",         // Admin access constraint by ID
+	"/api/v1/admin/access-constraint-previews":                             "admin",         // Admin access constraint previews
+	"/api/v1/admin/access-constraint-previews/":                            "admin",         // Admin access constraint preview by ID
+	"/api/v1/admin/effective-access":                                       "admin",         // Admin effective access
+	"/api/v1/admin/effective-permissions":                                  "admin",         // Admin effective permissions
 
 	// ── Access constraint audit (method-scoped) ────────────────────────
 	"GET /api/v1/admin/access-constraints/{id}/audit": "admin", // Constraint audit history — hub.audit.read (super-admin) via Decide in handler; denials return 404

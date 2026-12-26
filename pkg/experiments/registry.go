@@ -796,6 +796,13 @@ const HubPublicIngress = "hub.public_ingress"
 // primary identity, and merging duplicate profiles. Default off.
 const HubMultiIdentity = "hub.multi_identity"
 
+// HubCLIReleases gates Hub-hosted CLI binary mirroring, admin upload, and
+// authenticated client download endpoints (/api/v1/cli-releases/* and
+// /api/v1/admin/maintenance/cli-releases/*; ptone/scion#12743). Default off:
+// while off, all CLI release endpoints answer 404 and the cli-release-mirror
+// background job performs no work.
+const HubCLIReleases = "hub.cli_releases"
+
 // GitHubExtraRepos gates project-configured extra read-only repositories for
 // GitHub App tokens (ptone/scion#9334): PUT/DELETE
 // /api/v1/projects/{id}/github-extra-repos (404 while off), extra_read token
@@ -2210,6 +2217,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#12661",
 		Owner:       "hub-auth",
 		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        HubCLIReleases,
+		Title:       "Hub CLI Release Hosting",
+		Description: "Host and mirror matching Scion CLI release archives on the Hub for authenticated user downloads and CLI auto-update (ptone/scion#12743).",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageBeta,
+		Issue:       "ptone/scion#12743",
+		Owner:       "distribution",
+		ReviewBy:    "2027-03-31",
 	},
 }
 

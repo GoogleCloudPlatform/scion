@@ -442,3 +442,7 @@ func (plainAuditLogger) LogMaintenanceOverrideEvent(context.Context, *rebuildpre
 func (plainAuditLogger) LogMaintenanceAutoUpdateEvent(context.Context, *MaintenanceAutoUpdateEvent) error {
 	return nil
 }
+
+func (plainAuditLogger) LogCLIReleaseEvent(context.Context, *CLIReleaseEvent) error {
+	return nil
+}

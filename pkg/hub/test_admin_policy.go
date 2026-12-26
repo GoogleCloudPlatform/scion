@@ -516,6 +516,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.GitHubTriggers:                       testAdminPolicyDeny,
 	experiments.HubPublicIngress:                     testAdminPolicyDeny,
 	experiments.HubMultiIdentity:                     testAdminPolicyDeny,
+	experiments.HubCLIReleases:                       testAdminPolicyDeny,
 	experiments.JiraIntegration:                      testAdminPolicyDeny,
 	experiments.JiraTriggers:                         testAdminPolicyDeny,
 	experiments.SCIMProvisioning:                     testAdminPolicyDeny,

@@ -1988,6 +1988,9 @@ func (s *spySimulateAuditLogger) LogMaintenanceOverrideEvent(_ context.Context, 
 func (s *spySimulateAuditLogger) LogMaintenanceAutoUpdateEvent(_ context.Context, _ *MaintenanceAutoUpdateEvent) error {
 	return s.record("LogMaintenanceAutoUpdateEvent")
 }
+func (s *spySimulateAuditLogger) LogCLIReleaseEvent(_ context.Context, _ *CLIReleaseEvent) error {
+	return s.record("LogCLIReleaseEvent")
+}
 func (s *spySimulateAuditLogger) LogScheduledExecEvent(_ context.Context, _ *ScheduledExecEvent) error {
 	return s.record("LogScheduledExecEvent")
 }
