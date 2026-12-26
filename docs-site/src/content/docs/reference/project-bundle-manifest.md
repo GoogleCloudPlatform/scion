@@ -33,7 +33,7 @@ Entries are written deterministically: sorted by path, Unix epoch `mtime`, `uid`
 | `requirements` | object | No | Advisory prerequisites checked at import time (warn-only, never blocking). |
 | `project` | object | No | Portable project-level workspace, shared-dir declarations, and custom labels. |
 | `settings` | map | No | Portable subset of project settings (keyed by API JSON names). |
-| `templates` | list | No | Bundled agent templates under `templates/<slug>`. |
+| `templates` | list | No | Agent templates under `templates/<slug>` (local `path`) or external GitHub folder references (`uri`, `v1alpha2` source mode only). |
 | `harnessConfigs` | list | No | Bundled project harness-configs under `harness-configs/<slug>`. |
 | `skills` | list | No | Bundled project-scoped skills under `skills/<slug>/<version>` (archive mode) or `skills/<slug>` (source mode). |
 | `skillInjections` | list | No | Skill injections to apply on the imported project. |
@@ -98,17 +98,64 @@ All fields are advisory and surfaced during import dry-run planning when unmet:
 | `sharedDirs` | list | Shared directory declarations (`name`, `read_only`, `in_workspace`). Directory contents are never exported. |
 | `labels` | map | Custom project labels only. Reserved `scion.io/*` and derived labels are stripped. |
 
-### `templates` and `harnessConfigs`
+### `templates`
 
-Each entry in `templates` or `harnessConfigs` has:
+Each entry in `templates` declares either a bundle-local template directory (`path`) or an external GitHub template folder (`uri`). `path` and `uri` are **mutually exclusive**, and **exactly one** must be set:
 
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| `slug` | string | Yes | Resource slug. |
-| `name` | string | No | Resource name. |
+| `slug` | string | Yes | Template slug. |
+| `name` | string | No | Template name. |
 | `displayName` | string | No | Human-readable display name. |
-| `description` | string | No | Resource description. |
-| `path` | string | Yes | Bundle-relative directory under `templates/<slug>` or `harness-configs/<slug>`. |
+| `description` | string | No | Template description. |
+| `path` | string | Conditional | Required when `uri` is omitted; mutually exclusive with `uri`. Bundle-relative directory equal to `templates/<slug>` with at least one regular file present on disk. |
+| `uri` | string | Conditional | Required when `path` is omitted; mutually exclusive with `path`. External GitHub template folder reference. Supported only in `scion.dev/v1alpha2` source mode; rejected in `.scion-project.tgz` archive mode. |
+
+#### `templates[].uri` Grammar and Validation
+
+`templates[].uri` accepts two GitHub folder URI forms:
+
+1. **GitHub shorthand (`gh://`):**
+   ```text
+   gh://<owner>/<repo>/<path>[@<ref>]
+   ```
+   - **Scheme:** case-insensitive `gh://` (normalized to lowercase `gh://`).
+   - **Owner and repo:** valid GitHub owner (`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`) and repository (`^[A-Za-z0-9._-]{1,100}$`, rejecting `.`, `..`, and `.git`).
+   - **Folder path (`<path>`):** **literal** repo-relative folder path with at least 1 segment (unlike skill URIs, there is no 1-segment `skills/` shorthand). At most 16 segments, 1,024 bytes joined, and 255 bytes per segment.
+   - **Optional ref (`@<ref>`):** at most one `@` separator; max 255 bytes. Accepts a 40-hex commit SHA, tag, or branch (including slashed branch names such as `release/v1`). When omitted, the Hub resolves the repository's default branch at fetch time.
+
+2. **GitHub HTTPS folder URL (`https://github.com/.../tree/...`):**
+   ```text
+   https://github.com/<owner>/<repo>/tree/<ref>/<path>
+   ```
+   - **Scheme and host:** `https://` only, host `github.com` (empty port or `443`).
+   - **Explicit `/tree/<ref>/<path>`:** must include `/tree/`, a `<ref>`, and at least 1 folder path segment after `<ref>` (same 16-segment / 1,024-byte / 255-byte limits). When `/tree/` has more than two segments and the first segment is not a 40-hex commit SHA, slashed refs (e.g., `release/v1`) are disambiguated at fetch time.
+
+**Forbidden forms (rejected offline):**
+
+- Query strings and fragments (`?`, `#`), including `?token=...` (never embed tokens or credentials in `scion-project.yaml`).
+- Embedded credentials or userinfo (`user@host`).
+- Non-GitHub hosts or non-HTTPS schemes (`http://`, `ssh://`, `git://`, etc.).
+- Bare repository roots (`https://github.com/<owner>/<repo>`), ref-only URLs (`/tree/<ref>`), and non-folder URLs (`/blob/`, `/archive/`, `/releases/`).
+- Leading or trailing slashes, empty segments, `.` or `..` traversal, `.git` segments, leading/trailing whitespace, ASCII control characters, or forbidden path characters (`@:?#&\`).
+
+**Offline validation and local directory conflict guard:**
+
+- `scion project bundle validate --source <dir>` checks `path`/`uri` mutual exclusivity, `v1alpha2` source-mode eligibility, and `templates[].uri` grammar completely offline without contacting GitHub or a Hub.
+- In raw source mode, a `uri:` entry does not require files under `templates/<slug>/` on disk — and **must not** coexist with a local `templates/<slug>/` directory. If files or a directory exist at `templates/<slug>/` while `uri:` is declared, validation fails with `invalid_bundle` to prevent silent drift between local files and the external reference.
+- In `.scion-project.tgz` archive mode, `uri:` is rejected because bundle archives must remain self-contained (exporting a bound project with `--app-mode inline` writes materialized templates as local `path: templates/<slug>` entries).
+
+### `harnessConfigs`
+
+Each entry in `harnessConfigs` has:
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `slug` | string | Yes | Harness-config slug. |
+| `name` | string | No | Harness-config name. |
+| `displayName` | string | No | Human-readable display name. |
+| `description` | string | No | Harness-config description. |
+| `path` | string | Yes | Bundle-relative directory under `harness-configs/<slug>`. |
 
 ### `skills` and `skillInjections`
 
@@ -220,6 +267,7 @@ A **Scion Application** can be authored directly in a Git repository or local di
 - `application.source` is forbidden in source mode (it is reserved for reference-exported archives).
 - `project.workspace.gitRemote` and `project.workspace.defaultBranch` are forbidden in source mode.
 - Symlinks, hardlinks, devices, and FIFOs are forbidden anywhere in the source tree outside `.git/`.
+- `templates[].uri` is permitted only in `scion.dev/v1alpha2` source mode (up to 32 distinct external URIs per manifest). A `uri:` template must not have a local `templates/<slug>/` directory in the source tree. When the Hub builds an immutable application snapshot, resolved external template files are materialized under `templates/<slug>/` (subject to the same 1 MiB per-file cap and aggregate control-plane limits as local templates) and their provenance (`slug`, `uri`, `commit`, `contentHash`) is recorded in the snapshot manifest's `resolvedTemplates` list so the snapshot digest covers both local and external template bytes.
 
 ### Skill Version Resolution
 
