@@ -116,24 +116,57 @@ describe('scion-profile-voice-proactive', () => {
     return el;
   }
 
-  it('renders Account section and separate This device card with defaults and unverified timezone warning', async () => {
+  it('renders Allow this device inside Delivery mode below Spoken on allowed devices, with no separate device section', async () => {
     await mount();
 
     const accountCard = el.shadowRoot!.querySelector('[data-section="proactive-account"]')!;
-    const deviceCard = el.shadowRoot!.querySelector('[data-section="proactive-device"]')!;
     expect(accountCard.textContent).toContain('Allow proactive updates');
     expect(accountCard.textContent).toContain(
       'Agents you allow can send you updates even if you haven’t spoken before.'
     );
     expect(accountCard.textContent).toContain('Select a verified time zone to enable quiet hours');
 
-    const deviceText = (deviceCard.textContent ?? '').replace(/\s+/g, ' ');
-    expect(deviceText).toContain('This device');
-    expect(deviceText).toContain('This device · Cards only');
+    // No standalone "This device" section/card after Save.
+    expect(el.shadowRoot!.querySelectorAll('section')).toHaveLength(1);
+    expect(el.shadowRoot!.querySelector('.device-card')).toBeNull();
+
+    const delivery = Array.from(el.shadowRoot!.querySelectorAll('fieldset')).find(
+      (fs) => fs.querySelector('legend')?.textContent?.trim() === 'Delivery mode'
+    )!;
+    const deviceBlock = delivery.querySelector('[data-section="proactive-device"]')!;
+    expect(deviceBlock).toBeTruthy();
+    const spoken = delivery.querySelector('input[value="spoken_when_eligible"]')!;
+    const spokenRow = spoken.closest('label')!;
+    expect(spokenRow.nextElementSibling).toBe(deviceBlock);
+
+    const deviceText = (deviceBlock.textContent ?? '').replace(/\s+/g, ' ');
     expect(deviceText).toContain('Allow announcements on this device');
     expect(deviceText).toContain(
       'Applies only to this browser on this device. Never copied to other devices or accounts.'
     );
+  });
+
+  it('keeps Allow this device visible but disabled for Cards only and enabled for Spoken', async () => {
+    const installationId = store.getState().installationId;
+    await mount(makePrefs({ enabled: true }), makeDevicePerm(installationId, { revision: 1 }));
+    const deviceToggle = el.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-device-allow-announcements]'
+    )!;
+    expect(deviceToggle.disabled).toBe(true);
+
+    const spoken = el.shadowRoot!.querySelector<HTMLInputElement>(
+      'input[value="spoken_when_eligible"]'
+    )!;
+    spoken.checked = true;
+    spoken.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(deviceToggle.disabled).toBe(false);
+
+    const cards = el.shadowRoot!.querySelector<HTMLInputElement>('input[value="cards_only"]')!;
+    cards.checked = true;
+    cards.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(deviceToggle.disabled).toBe(true);
   });
 
   it('supports Save and Cancel on account settings and applies changes only after 200 OK', async () => {
@@ -194,14 +227,20 @@ describe('scion-profile-voice-proactive', () => {
     expect(toggle.checked).toBe(true);
   });
 
-  it('updates This device permission independently and handles 409 conflict Reload settings', async () => {
+  it('updates device permission independently without saving account preferences and handles 409 conflict', async () => {
     const installationId = store.getState().installationId;
-    await mount(makePrefs({ enabled: true }), makeDevicePerm(installationId, { revision: 1 }));
+    await mount(
+      makePrefs({ enabled: true, delivery_mode: 'spoken_when_eligible' }),
+      makeDevicePerm(installationId, { revision: 1 })
+    );
 
     const deviceToggle = el.shadowRoot!.querySelector<HTMLInputElement>(
       '[data-device-allow-announcements]'
     )!;
     expect(deviceToggle.checked).toBe(false);
+    expect(deviceToggle.disabled).toBe(false);
+
+    const callsBefore = fetchMock.mock.calls.length;
 
     // First attempt hits 409 revision_conflict.
     fetchMock.mockResolvedValueOnce(
@@ -223,9 +262,40 @@ describe('scion-profile-voice-proactive', () => {
     )!.click();
 
     await vi.waitFor(() => {
-      expect(el.shadowRoot?.querySelector('[data-device-status-badge]')?.textContent).toContain(
-        'This device · Allowed'
-      );
+      expect(el.shadowRoot?.querySelector('[data-proactive-device-conflict]')).toBeNull();
+      expect(deviceToggle.checked).toBe(true);
     });
+
+    // Only device-permission requests; never an account preference write, and no Save needed.
+    const newCalls = fetchMock.mock.calls.slice(callsBefore);
+    expect(newCalls.length).toBeGreaterThan(0);
+    for (const call of newCalls) {
+      expect(String(call[0])).toContain('/api/v1/voice/proactive/devices/');
+      expect(String(call[0])).not.toBe('/api/v1/voice/proactive/preferences');
+    }
+    expect(el.shadowRoot!.querySelector('[data-proactive-account-saved]')).toBeNull();
+  });
+
+  it('shows inline error with Retry on device save failure and keeps Live mute separate', async () => {
+    const installationId = store.getState().installationId;
+    await mount(
+      makePrefs({ enabled: true, delivery_mode: 'spoken_when_eligible' }),
+      makeDevicePerm(installationId, { revision: 1, muted: true })
+    );
+    const deviceToggle = el.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-device-allow-announcements]'
+    )!;
+    fetchMock.mockResolvedValueOnce(jsonRes({ error: { code: 'boom', message: 'nope' } }, 500));
+    deviceToggle.checked = true;
+    deviceToggle.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-proactive-device-error]')).toBeTruthy();
+    });
+    // No Live mute control lives in this card; the toggle only echoes the stored mute value.
+    expect(el.shadowRoot!.textContent).not.toMatch(/Live mute/);
+    expect(el.shadowRoot!.querySelector('[data-voice-mute], [aria-label*="mute" i]')).toBeNull();
+    const init = fetchMock.mock.calls.at(-1)![1] as { body: string };
+    const body = JSON.parse(init.body) as { muted: boolean };
+    expect(body.muted).toBe(true);
   });
 });

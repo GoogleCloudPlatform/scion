@@ -27,11 +27,12 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
     await page.goto('/profile/voice', { waitUntil: 'domcontentloaded' });
     await page.locator('scion-profile-voice-proactive').waitFor();
 
-    // Account section and visually separate This device card both render.
+    // Account section renders; Allow this device lives inside Delivery mode (disabled for Cards only).
     const accountCard = page.locator('[data-section="proactive-account"]');
     const deviceCard = page.locator('[data-section="proactive-device"]');
     await expect(accountCard).toBeVisible();
     await expect(deviceCard).toBeVisible();
+    await expect(page.locator('[data-device-allow-announcements]')).toBeDisabled();
     await expect(accountCard).toContainText(
       'Agents you allow can send you updates even if you haven’t spoken before.'
     );

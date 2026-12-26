@@ -15,8 +15,8 @@
  */
 
 /**
- * Profile -> Voice -> Agent updates & This device cards
- * (`<scion-profile-voice-proactive>`).
+ * Profile -> Voice -> Agent updates card (`<scion-profile-voice-proactive>`):
+ * account preferences plus the per-browser device toggle inside Delivery mode.
  *
  * Gated under existing `hub.voice_mode` (Slice 2 — card-only browser UX).
  * Keeps account-level opt-in strictly separate from per-browser-profile
@@ -197,15 +197,6 @@ export class ScionProfileVoiceProactive extends LitElement {
     .section-card {
       background: var(--scion-surface);
       border: 1px solid var(--scion-border);
-      border-radius: var(--scion-radius-lg);
-      padding: 1.5rem;
-      min-width: 0;
-    }
-
-    .device-card {
-      background: var(--scion-bg-subtle);
-      border: 1px solid var(--scion-border);
-      border-left: 3px solid var(--scion-primary);
       border-radius: var(--scion-radius-lg);
       padding: 1.5rem;
       min-width: 0;
@@ -494,8 +485,7 @@ export class ScionProfileVoiceProactive extends LitElement {
     }
 
     @media (max-width: 640px) {
-      .section-card,
-      .device-card {
+      .section-card {
         padding: 1rem;
       }
 
@@ -942,6 +932,69 @@ export class ScionProfileVoiceProactive extends LitElement {
                 />
                 <span>Spoken on allowed devices</span>
               </label>
+              <div class="device-allow" data-section="proactive-device">
+                ${this.renderDeviceBadge()}
+                ${this.deviceConflict
+                  ? html`
+                      <div class="inline-alert" role="alert" data-proactive-device-conflict>
+                        <span>
+                          This device’s setting changed in another tab. Reload settings before
+                          saving.
+                        </span>
+                        <button
+                          type="button"
+                          class="btn"
+                          ?disabled=${this.deviceSaving}
+                          @click=${(): void => void this.handleDeviceReload()}
+                        >
+                          Reload settings
+                        </button>
+                      </div>
+                    `
+                  : nothing}
+                ${this.deviceError
+                  ? html`
+                      <div class="inline-alert" role="alert" data-proactive-device-error>
+                        <span>${this.deviceError}</span>
+                        <button
+                          type="button"
+                          class="btn"
+                          ?disabled=${this.deviceSaving}
+                          @click=${(): void => void this.handleDeviceToggle(this.deviceAllowDraft)}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    `
+                  : nothing}
+                ${this.deviceSaved
+                  ? html`
+                      <div class="inline-success" role="status" data-proactive-device-saved>
+                        Device announcement permission updated.
+                      </div>
+                    `
+                  : nothing}
+
+                <label class="toggle-row">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    data-device-allow-announcements
+                    .checked=${this.deviceAllowDraft}
+                    ?disabled=${this.deviceSaving ||
+                    this.draft.deliveryMode !== 'spoken_when_eligible'}
+                    @change=${(e: Event): void =>
+                      void this.handleDeviceToggle((e.target as HTMLInputElement).checked)}
+                  />
+                  <span class="toggle-copy">
+                    <span class="toggle-title">Allow announcements on this device</span>
+                    <span class="helper-text">
+                      Applies only to this browser on this device. Never copied to other devices or
+                      accounts.
+                    </span>
+                  </span>
+                </label>
+              </div>
             </div>
           </fieldset>
 
@@ -1198,76 +1251,6 @@ export class ScionProfileVoiceProactive extends LitElement {
               Cancel
             </button>
           </div>
-        </section>
-
-        <section
-          class="device-card"
-          data-section="proactive-device"
-          aria-label="This device announcement permission"
-        >
-          <div class="card-header">
-            <h2>This device</h2>
-            ${this.renderDeviceBadge()}
-          </div>
-
-          ${this.deviceConflict
-            ? html`
-                <div class="inline-alert" role="alert" data-proactive-device-conflict>
-                  <span>
-                    This device’s setting changed in another tab. Reload settings before saving.
-                  </span>
-                  <button
-                    type="button"
-                    class="btn"
-                    ?disabled=${this.deviceSaving}
-                    @click=${(): void => void this.handleDeviceReload()}
-                  >
-                    Reload settings
-                  </button>
-                </div>
-              `
-            : nothing}
-          ${this.deviceError
-            ? html`
-                <div class="inline-alert" role="alert" data-proactive-device-error>
-                  <span>${this.deviceError}</span>
-                  <button
-                    type="button"
-                    class="btn"
-                    ?disabled=${this.deviceSaving}
-                    @click=${(): void => void this.handleDeviceToggle(this.deviceAllowDraft)}
-                  >
-                    Retry
-                  </button>
-                </div>
-              `
-            : nothing}
-          ${this.deviceSaved
-            ? html`
-                <div class="inline-success" role="status" data-proactive-device-saved>
-                  Device announcement permission updated.
-                </div>
-              `
-            : nothing}
-
-          <label class="toggle-row">
-            <input
-              type="checkbox"
-              role="switch"
-              data-device-allow-announcements
-              .checked=${this.deviceAllowDraft}
-              ?disabled=${this.deviceSaving}
-              @change=${(e: Event): void =>
-                void this.handleDeviceToggle((e.target as HTMLInputElement).checked)}
-            />
-            <span class="toggle-copy">
-              <span class="toggle-title">Allow announcements on this device</span>
-              <span class="helper-text">
-                Applies only to this browser on this device. Never copied to other devices or
-                accounts.
-              </span>
-            </span>
-          </label>
         </section>
       </div>
     `;
