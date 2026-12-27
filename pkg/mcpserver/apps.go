@@ -619,7 +619,7 @@ func (s *Server) handleOpenApp(ctx context.Context, req *mcp.CallToolRequest, in
 
 	out := OpenAppOutput{
 		ArtifactID:      launch.summary.ID,
-		ProjectID:       launch.summary.ScopeRef,
+		ProjectID:       artifactProjectID(launch.summary),
 		Title:           launch.summary.Title,
 		Seq:             launch.seq,
 		WebURL:          launch.webURL,
@@ -796,7 +796,7 @@ func (s *Server) handleOpenAppInPanel(ctx context.Context, req *mcp.CallToolRequ
 
 	out := OpenAppInPanelOutput{
 		ArtifactID:      launch.summary.ID,
-		ProjectID:       launch.summary.ScopeRef,
+		ProjectID:       artifactProjectID(launch.summary),
 		Title:           launch.summary.Title,
 		Seq:             launch.seq,
 		WebURL:          launch.webURL,
@@ -1131,6 +1131,13 @@ func clientSupportsMCPApps(req *mcp.CallToolRequest) bool {
 	return ok
 }
 
+func artifactProjectID(summary *ArtifactSummary) string {
+	if summary != nil && summary.ScopeKind == "project" {
+		return summary.ScopeRef
+	}
+	return ""
+}
+
 func (s *Server) buildArtifactWebURL(summary *ArtifactSummary, seq int, hubPublicURL string) string {
 	base := strings.TrimSpace(s.opts.WebBaseURL)
 	if base == "" {
@@ -1148,8 +1155,8 @@ func (s *Server) buildArtifactWebURL(summary *ArtifactSummary, seq int, hubPubli
 		return ""
 	}
 	var path string
-	if summary != nil && summary.ScopeKind == "project" && summary.ScopeRef != "" {
-		path = "/projects/" + url.PathEscape(summary.ScopeRef) + "/artifacts/" + url.PathEscape(summary.ID)
+	if projID := artifactProjectID(summary); projID != "" {
+		path = "/projects/" + url.PathEscape(projID) + "/artifacts/" + url.PathEscape(summary.ID)
 	} else if summary != nil {
 		path = "/artifacts/" + url.PathEscape(summary.ID)
 	}

@@ -575,6 +575,7 @@ func TestMCPApps_OpenLink_InlineAndPanelEndToEnd_Node(t *testing.T) {
 	ctx := context.Background()
 	artID := uuid.NewString()
 	projID := uuid.NewString()
+	nonProjArtID := uuid.NewString()
 	var appsEnabled atomic.Bool
 	appsEnabled.Store(true)
 
@@ -591,6 +592,16 @@ func TestMCPApps_OpenLink_InlineAndPanelEndToEnd_Node(t *testing.T) {
 					"scopeKind":  "project",
 					"scopeRef":   projID,
 					"currentSeq": 3,
+				},
+			})
+		case "/api/v1/artifacts/" + nonProjArtID:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"artifact": map[string]any{
+					"id":         nonProjArtID,
+					"title":      "Conversation Attachment App",
+					"scopeKind":  "conversation",
+					"scopeRef":   "conv-ref-123",
+					"currentSeq": 2,
 				},
 			})
 		default:
@@ -629,9 +640,40 @@ func TestMCPApps_OpenLink_InlineAndPanelEndToEnd_Node(t *testing.T) {
 		t.Fatalf("open_app_in_panel failed: err=%v res=%+v", err, panelRes)
 	}
 
-	wantWebURL := "https://hub.example.com/projects/" + projID + "/artifacts/" + artID + "/v/3"
+	nonProjInlineRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_app",
+		Arguments: map[string]any{"artifact_id": nonProjArtID, "seq": 2},
+	})
+	if err != nil || nonProjInlineRes.IsError {
+		t.Fatalf("open_app (non-project scope) failed: err=%v res=%+v", err, nonProjInlineRes)
+	}
+	nonProjPanelRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_app_in_panel",
+		Arguments: map[string]any{"artifact_id": nonProjArtID, "seq": 2},
+	})
+	if err != nil || nonProjPanelRes.IsError {
+		t.Fatalf("open_app_in_panel (non-project scope) failed: err=%v res=%+v", err, nonProjPanelRes)
+	}
+
+	wantProjWebURL := "https://hub.example.com/projects/" + projID + "/artifacts/" + artID + "/v/3"
+	wantNonProjWebURL := "https://hub.example.com/artifacts/" + nonProjArtID + "/v/2"
 	inlineSC, _ := json.Marshal(inlineRes.StructuredContent)
 	panelSC, _ := json.Marshal(panelRes.StructuredContent)
+	nonProjInlineSC, _ := json.Marshal(nonProjInlineRes.StructuredContent)
+	nonProjPanelSC, _ := json.Marshal(nonProjPanelRes.StructuredContent)
+
+	for name, rawSC := range map[string][]byte{
+		"non-project open_app":          nonProjInlineSC,
+		"non-project open_app_in_panel": nonProjPanelSC,
+	} {
+		var scMap map[string]any
+		if err := json.Unmarshal(rawSC, &scMap); err != nil {
+			t.Fatalf("unmarshal %s structuredContent: %v", name, err)
+		}
+		if got, ok := scMap["project_id"]; ok && got != "" {
+			t.Fatalf("%s must not populate project_id for non-project scope, got %q", name, got)
+		}
+	}
 
 	shellHTML := resRead.Contents[0].Text
 	startIdx := strings.Index(shellHTML, "<script>")
@@ -642,9 +684,12 @@ func TestMCPApps_OpenLink_InlineAndPanelEndToEnd_Node(t *testing.T) {
 	shellScript := shellHTML[startIdx+len("<script>") : endIdx]
 
 	payloadJSON, _ := json.Marshal(map[string]any{
-		"wantWebURL": wantWebURL,
-		"inlineSC":   json.RawMessage(inlineSC),
-		"panelSC":    json.RawMessage(panelSC),
+		"cases": []map[string]any{
+			{"label": "inline open_app (project scope)", "wantWebURL": wantProjWebURL, "sc": json.RawMessage(inlineSC)},
+			{"label": "panel open_app_in_panel (project scope)", "wantWebURL": wantProjWebURL, "sc": json.RawMessage(panelSC)},
+			{"label": "inline open_app (non-project scope)", "wantWebURL": wantNonProjWebURL, "sc": json.RawMessage(nonProjInlineSC)},
+			{"label": "panel open_app_in_panel (non-project scope)", "wantWebURL": wantNonProjWebURL, "sc": json.RawMessage(nonProjPanelSC)},
+		},
 	})
 
 	harness := `
@@ -677,7 +722,7 @@ class FakeNode {
   dispatchEvent(ev) { for (const fn of (this.listeners[ev.type] || [])) fn(ev); return !ev.defaultPrevented; }
 }
 
-async function exerciseSurface(label, sc) {
+async function exerciseSurface(label, sc, wantWebURL) {
   const posted = [];
   const winListeners = {};
   const ids = {
@@ -727,7 +772,7 @@ async function exerciseSurface(label, sc) {
   await flush();
 
   assert.strictEqual(ids["web-fallback-link"].hidden, false, label + ": link should be visible");
-  assert.strictEqual(ids["web-fallback-link"].href, input.wantWebURL, label + ": href should match canonical URL");
+  assert.strictEqual(ids["web-fallback-link"].href, wantWebURL, label + ": href should match canonical URL");
 
   const ev = { type: "click", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
   ids["web-fallback-link"].dispatchEvent(ev);
@@ -735,17 +780,18 @@ async function exerciseSurface(label, sc) {
 
   const openCalls = posted.filter((m) => m.method === "ui/open-link");
   assert.strictEqual(openCalls.length, 1, label + ": expected 1 ui/open-link call");
-  assert.deepStrictEqual(openCalls[0].params, { url: input.wantWebURL }, label + ": ui/open-link params");
+  assert.deepStrictEqual(openCalls[0].params, { url: wantWebURL }, label + ": ui/open-link params");
 
   dispatch({ jsonrpc: "2.0", id: openCalls[0].id, result: { isError: true } });
   await flush();
   assert.strictEqual(ids["web-link-fallback"].hidden, false, label + ": fallback URL must be shown on denial");
-  assert.strictEqual(ids["web-link-url"].textContent, input.wantWebURL, label + ": selectable fallback URL");
+  assert.strictEqual(ids["web-link-url"].textContent, wantWebURL, label + ": selectable fallback URL");
 }
 
 (async () => {
-  await exerciseSurface("inline open_app", input.inlineSC);
-  await exerciseSurface("panel open_app_in_panel", input.panelSC);
+  for (const tc of input.cases) {
+    await exerciseSurface(tc.label, tc.sc, tc.wantWebURL);
+  }
 })().catch((err) => {
   console.error(err);
   process.exit(1);
