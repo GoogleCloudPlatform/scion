@@ -266,3 +266,153 @@ func TestMCPFindApp_UnitAndFailClosed(t *testing.T) {
 		t.Fatalf("unexpected forward-compat output: %+v", fcOut)
 	}
 }
+
+func TestMCPFindApp_PreferredPlacementWireSemantics(t *testing.T) {
+	ctx := context.Background()
+	var appsEnabled atomic.Bool
+	appsEnabled.Store(true)
+
+	idInline := uuid.NewString()
+	idPanel := uuid.NewString()
+	idFull := uuid.NewString()
+	idAbsent := uuid.NewString()
+	idFuture := uuid.NewString()
+
+	var mode atomic.Int32 // 0=browse mixed, 1=unique with side_panel, 2=unique absent, 3=unknown future placement
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-ada", "email": "ada@example.com", "displayName": "Ada"})
+		case r.URL.Path == "/api/v1/artifacts/find-app" && r.Method == http.MethodPost:
+			switch mode.Load() {
+			case 0:
+				_ = json.NewEncoder(w).Encode(FindAppResult{
+					Status: artifacts.FindAppStatusMultiple,
+					Matches: []FindAppMatch{
+						{ArtifactID: idInline, Seq: 1, Title: "Inline App", PublishedAt: "2026-12-20T10:00:00Z", PreferredPlacement: artifacts.AppPreferredPlacementInline},
+						{ArtifactID: idPanel, Seq: 1, Title: "Panel App", PublishedAt: "2026-12-20T10:01:00Z", PreferredPlacement: artifacts.AppPreferredPlacementSidePanel},
+						{ArtifactID: idFull, Seq: 1, Title: "Full App", PublishedAt: "2026-12-20T10:02:00Z", PreferredPlacement: artifacts.AppPreferredPlacementFullscreen},
+						{ArtifactID: idAbsent, Seq: 1, Title: "Historical App", PublishedAt: "2026-12-20T10:03:00Z"},
+					},
+				})
+			case 1:
+				_ = json.NewEncoder(w).Encode(FindAppResult{
+					Status: artifacts.FindAppStatusUnique,
+					Matches: []FindAppMatch{{
+						ArtifactID:         idPanel,
+						Seq:                2,
+						Title:              "Panel App",
+						PublishedAt:        "2026-12-20T10:01:00Z",
+						PreferredPlacement: artifacts.AppPreferredPlacementSidePanel,
+					}},
+					OpenArgs: &FindAppOpenArgs{ArtifactID: idPanel, Seq: 2},
+				})
+			case 2:
+				_ = json.NewEncoder(w).Encode(FindAppResult{
+					Status: artifacts.FindAppStatusUnique,
+					Matches: []FindAppMatch{{
+						ArtifactID:  idAbsent,
+						Seq:         1,
+						Title:       "Historical App",
+						PublishedAt: "2026-12-20T10:03:00Z",
+					}},
+					OpenArgs: &FindAppOpenArgs{ArtifactID: idAbsent, Seq: 1},
+				})
+			case 3:
+				_, _ = w.Write([]byte(`{"status":"unique","matches":[{"artifact_id":"` + idFuture + `","seq":1,"title":"Future App","published_at":"2026-12-20T10:04:00Z","preferred_placement":"floating_window"}],"truncated":false,"open_args":{"artifact_id":"` + idFuture + `","seq":1}}`))
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	var logBuf syncBuffer
+	ts := newAppUnitTestServer(t, &appsEnabled, fakeHub, &logBuf)
+	sess := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", true)
+
+	parseRawMatches := func(res *mcp.CallToolResult) ([]map[string]any, []map[string]any) {
+		rawSC, err := json.Marshal(res.StructuredContent)
+		if err != nil {
+			t.Fatalf("marshal StructuredContent: %v", err)
+		}
+		var scObj struct {
+			Matches []map[string]any `json:"matches"`
+		}
+		if err := json.Unmarshal(rawSC, &scObj); err != nil {
+			t.Fatalf("unmarshal StructuredContent: %v", err)
+		}
+		tc, ok := res.Content[0].(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("expected *mcp.TextContent, got %T", res.Content[0])
+		}
+		var textObj struct {
+			Matches []map[string]any `json:"matches"`
+		}
+		if err := json.Unmarshal([]byte(tc.Text), &textObj); err != nil {
+			t.Fatalf("unmarshal text fallback: %v", err)
+		}
+		return scObj.Matches, textObj.Matches
+	}
+
+	// 1. browse=true preserves valid hints and omits absent ones on both structured and text wire formats.
+	mode.Store(0)
+	res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "find_app", Arguments: map[string]any{"browse": true}})
+	if err != nil || res.IsError {
+		t.Fatalf("browse failed: err=%v res=%+v", err, res)
+	}
+	scMatches, textMatches := parseRawMatches(res)
+	for label, matches := range map[string][]map[string]any{"structured": scMatches, "text": textMatches} {
+		if len(matches) != 4 {
+			t.Fatalf("%s matches len = %d, want 4", label, len(matches))
+		}
+		if matches[0]["preferred_placement"] != artifacts.AppPreferredPlacementInline ||
+			matches[1]["preferred_placement"] != artifacts.AppPreferredPlacementSidePanel ||
+			matches[2]["preferred_placement"] != artifacts.AppPreferredPlacementFullscreen {
+			t.Fatalf("%s unexpected preferred_placement values: %+v", label, matches)
+		}
+		if val, exists := matches[3]["preferred_placement"]; exists {
+			t.Fatalf("%s expected absent preferred_placement for historical row, got %q", label, val)
+		}
+	}
+
+	// 2. Unique match preserves side_panel.
+	mode.Store(1)
+	res, err = sess.CallTool(ctx, &mcp.CallToolParams{Name: "find_app", Arguments: map[string]any{"query": "Panel"}})
+	if err != nil || res.IsError {
+		t.Fatalf("unique side_panel failed: err=%v res=%+v", err, res)
+	}
+	scMatches, textMatches = parseRawMatches(res)
+	if scMatches[0]["preferred_placement"] != artifacts.AppPreferredPlacementSidePanel ||
+		textMatches[0]["preferred_placement"] != artifacts.AppPreferredPlacementSidePanel {
+		t.Fatalf("unique side_panel mismatch: sc=%+v text=%+v", scMatches, textMatches)
+	}
+
+	// 3. Unique match without hint keeps preferred_placement absent on wire.
+	mode.Store(2)
+	res, err = sess.CallTool(ctx, &mcp.CallToolParams{Name: "find_app", Arguments: map[string]any{"query": "Historical"}})
+	if err != nil || res.IsError {
+		t.Fatalf("unique absent failed: err=%v res=%+v", err, res)
+	}
+	scMatches, textMatches = parseRawMatches(res)
+	if _, exists := scMatches[0]["preferred_placement"]; exists {
+		t.Fatalf("structured output invented preferred_placement: %+v", scMatches[0])
+	}
+	if _, exists := textMatches[0]["preferred_placement"]; exists {
+		t.Fatalf("text fallback invented preferred_placement: %+v", textMatches[0])
+	}
+
+	// 4. Unknown future placement hint from Hub degrades cleanly to absent (not projected).
+	mode.Store(3)
+	res, err = sess.CallTool(ctx, &mcp.CallToolParams{Name: "find_app", Arguments: map[string]any{"query": "Future"}})
+	if err != nil || res.IsError {
+		t.Fatalf("future placement failed: err=%v res=%+v", err, res)
+	}
+	scMatches, textMatches = parseRawMatches(res)
+	if _, exists := scMatches[0]["preferred_placement"]; exists {
+		t.Fatalf("unknown future placement should be omitted from structured output: %+v", scMatches[0])
+	}
+	if _, exists := textMatches[0]["preferred_placement"]; exists {
+		t.Fatalf("unknown future placement should be omitted from text fallback: %+v", textMatches[0])
+	}
+}

@@ -511,13 +511,14 @@ func (s *Service) handleFindApp(w http.ResponseWriter, r *http.Request) {
 					pubDisplay = info.Slug
 				}
 				acc.add(appMatchCandidate{
-					ArtifactID:   c.ID,
-					Seq:          c.CurrentSeq,
-					Title:        c.Title,
-					Publisher:    pubDisplay,
-					OwnerAgentID: c.OwnerRef,
-					ProjectID:    c.ScopeRef,
-					EnabledAt:    c.EnabledAt,
+					ArtifactID:         c.ID,
+					Seq:                c.CurrentSeq,
+					Title:              c.Title,
+					Publisher:          pubDisplay,
+					OwnerAgentID:       c.OwnerRef,
+					ProjectID:          c.ScopeRef,
+					EnabledAt:          c.EnabledAt,
+					PreferredPlacement: c.PreferredPlacement,
 				})
 			}
 
@@ -604,13 +605,14 @@ func (w *appGrantsWindow) forRow(i int) ([]Grant, error) {
 }
 
 type appMatchCandidate struct {
-	ArtifactID   string
-	Seq          int
-	Title        string
-	Publisher    string
-	OwnerAgentID string
-	ProjectID    string
-	EnabledAt    time.Time
+	ArtifactID         string
+	Seq                int
+	Title              string
+	Publisher          string
+	OwnerAgentID       string
+	ProjectID          string
+	EnabledAt          time.Time
+	PreferredPlacement string
 }
 
 func appCandidateBetter(a, b appMatchCandidate) bool {
@@ -835,11 +837,12 @@ func candidatesToMatches(in []appMatchCandidate) []FindAppMatch {
 	out := make([]FindAppMatch, len(in))
 	for i, c := range in {
 		out[i] = FindAppMatch{
-			ArtifactID:  c.ArtifactID,
-			Seq:         c.Seq,
-			Title:       c.Title,
-			Publisher:   c.Publisher,
-			PublishedAt: c.EnabledAt.UTC().Format(time.RFC3339Nano),
+			ArtifactID:         c.ArtifactID,
+			Seq:                c.Seq,
+			Title:              c.Title,
+			Publisher:          c.Publisher,
+			PublishedAt:        c.EnabledAt.UTC().Format(time.RFC3339Nano),
+			PreferredPlacement: c.PreferredPlacement,
 		}
 	}
 	return out

@@ -124,6 +124,76 @@ func TestAppManifestV1_ValidAndRejections(t *testing.T) {
 	}
 }
 
+func TestAppManifestV1_PreferredPlacement(t *testing.T) {
+	baseAction := `[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"type":"boolean"}}}]`
+
+	// Omitted preferredPlacement must stay empty and be omitted from canonical JSON.
+	omittedRaw := `{"schemaVersion":1,"entry":"index.html","actions":` + baseAction + `}`
+	omittedContract, _, omittedJSON, err := ParseAndValidateAppManifest([]byte(omittedRaw), "index.html")
+	if err != nil {
+		t.Fatalf("omitted preferredPlacement: %v", err)
+	}
+	if omittedContract.PreferredPlacement != "" {
+		t.Fatalf("expected empty PreferredPlacement when omitted, got %q", omittedContract.PreferredPlacement)
+	}
+	if strings.Contains(omittedJSON, "preferredPlacement") {
+		t.Fatalf("expected preferredPlacement omitted from canonical JSON, got %s", omittedJSON)
+	}
+
+	// Each allowlisted value must parse, serialize, and round-trip cleanly.
+	for _, want := range []string{
+		AppPreferredPlacementInline,
+		AppPreferredPlacementSidePanel,
+		AppPreferredPlacementFullscreen,
+	} {
+		t.Run("valid/"+want, func(t *testing.T) {
+			raw := `{"schemaVersion":1,"entry":"index.html","preferredPlacement":"` + want + `","actions":` + baseAction + `}`
+			contract, _, contractJSON, err := ParseAndValidateAppManifest([]byte(raw), "index.html")
+			if err != nil {
+				t.Fatalf("ParseAndValidateAppManifest(%q): %v", want, err)
+			}
+			if contract.PreferredPlacement != want {
+				t.Fatalf("PreferredPlacement = %q, want %q", contract.PreferredPlacement, want)
+			}
+			v := &AppVersion{ContractJSON: contractJSON}
+			rt, err := v.ParseContract()
+			if err != nil {
+				t.Fatalf("ParseContract: %v", err)
+			}
+			if rt.PreferredPlacement != want {
+				t.Fatalf("round-trip PreferredPlacement = %q, want %q", rt.PreferredPlacement, want)
+			}
+		})
+	}
+
+	// Invalid, null, empty, duplicate, and non-string values must be rejected.
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{"null", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":null,"actions":` + baseAction + `}`},
+		{"empty", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":"","actions":` + baseAction + `}`},
+		{"whitespace", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":" inline ","actions":` + baseAction + `}`},
+		{"uppercase", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":"INLINE","actions":` + baseAction + `}`},
+		{"hyphenated", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":"side-panel","actions":` + baseAction + `}`},
+		{"unrecognized", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":"modal","actions":` + baseAction + `}`},
+		{"tool_name", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":"open_app","actions":` + baseAction + `}`},
+		{"url", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":"https://example.com","actions":` + baseAction + `}`},
+		{"number", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":1,"actions":` + baseAction + `}`},
+		{"boolean", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":true,"actions":` + baseAction + `}`},
+		{"object", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":{},"actions":` + baseAction + `}`},
+		{"array", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":["inline"],"actions":` + baseAction + `}`},
+		{"duplicate", `{"schemaVersion":1,"entry":"index.html","preferredPlacement":"inline","preferredPlacement":"fullscreen","actions":` + baseAction + `}`},
+	}
+	for _, tc := range invalidCases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			if _, _, _, err := ParseAndValidateAppManifest([]byte(tc.raw), "index.html"); !errors.Is(err, ErrInvalidAppManifest) {
+				t.Fatalf("expected ErrInvalidAppManifest for %s, got %v", tc.name, err)
+			}
+		})
+	}
+}
+
 func TestAppManifestV1_ZeroInputAction(t *testing.T) {
 	raw := `{
 		"schemaVersion": 1,

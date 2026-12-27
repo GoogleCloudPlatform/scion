@@ -17,6 +17,7 @@ package artifacts
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -52,7 +53,7 @@ func (s *sqlStore) WithReadSnapshot(ctx context.Context, fn func(snap Store) err
 
 // appCandidateColumns is the column list every arm of ListAppCandidates selects.
 const appCandidateColumns = `a.id, a.scope_kind, a.scope_ref, a.owner_kind, a.owner_ref, a."key", a.title,
-		a.current_seq, a.expires_at, a.created_at, a.updated_at, av.enabled_at`
+		a.current_seq, a.expires_at, a.created_at, a.updated_at, av.enabled_at, av.contract_json`
 
 // ListAppCandidates implements Store.
 func (s *sqlStore) ListAppCandidates(ctx context.Context, q AppCandidateQuery) ([]AppCandidate, error) {
@@ -78,9 +79,10 @@ func (s *sqlStore) ListAppCandidates(ctx context.Context, q AppCandidateQuery) (
 			key                                sql.NullString
 			seq                                sql.NullInt64
 			expires, created, updated, enabled dbTime
+			contractJSON                       string
 		)
 		if err := rows.Scan(&c.ID, &c.ScopeKind, &c.ScopeRef, &c.OwnerKind, &c.OwnerRef, &key, &c.Title,
-			&seq, &expires, &created, &updated, &enabled); err != nil {
+			&seq, &expires, &created, &updated, &enabled, &contractJSON); err != nil {
 			return nil, fmt.Errorf("artifacts: scan app candidate: %w", err)
 		}
 		c.Key = key.String
@@ -89,6 +91,7 @@ func (s *sqlStore) ListAppCandidates(ctx context.Context, q AppCandidateQuery) (
 		c.CreatedAt = created.Time
 		c.UpdatedAt = updated.Time
 		c.EnabledAt = enabled.Time
+		c.PreferredPlacement = extractPreferredPlacementFromContractJSON(contractJSON)
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -164,4 +167,23 @@ func (s *sqlStore) writeAppCandidateFilters(b *strings.Builder, args *[]any, q A
 		b.WriteString(" AND (a.updated_at < ? OR (a.updated_at = ? AND a.id < ?))")
 		*args = append(*args, at, at, q.After.ID)
 	}
+}
+
+// extractPreferredPlacementFromContractJSON projects only an allowlisted
+// preferredPlacement hint from stored contract_json, preserving absence for
+// historical rows or unrecognized values without exposing raw contract JSON.
+func extractPreferredPlacementFromContractJSON(contractJSON string) string {
+	if contractJSON == "" {
+		return ""
+	}
+	var c struct {
+		PreferredPlacement string `json:"preferredPlacement"`
+	}
+	if err := json.Unmarshal([]byte(contractJSON), &c); err != nil {
+		return ""
+	}
+	if !IsValidAppPreferredPlacement(c.PreferredPlacement) {
+		return ""
+	}
+	return c.PreferredPlacement
 }

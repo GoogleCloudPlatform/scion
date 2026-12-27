@@ -344,6 +344,16 @@ func TestArtifactPublishApp_PreValidatesManifestLocally(t *testing.T) {
 			files:     map[string][]byte{"index.html": validHTML, "scion-app.json": bytes.Repeat([]byte(" "), artifacts.MaxAppManifestBytes+1)},
 			wantError: "exceeds",
 		},
+		{
+			name:      "invalid preferredPlacement",
+			files:     map[string][]byte{"index.html": validHTML, "scion-app.json": []byte(`{"schemaVersion":1,"entry":"index.html","preferredPlacement":"modal","actions":[{"name":"a","label":"A","mode":"typed","input":{"x":{"type":"boolean"}},"output":{"y":{"type":"boolean"}}}]}`)},
+			wantError: "preferredPlacement",
+		},
+		{
+			name:      "null preferredPlacement",
+			files:     map[string][]byte{"index.html": validHTML, "scion-app.json": []byte(`{"schemaVersion":1,"entry":"index.html","preferredPlacement":null,"actions":[{"name":"a","label":"A","mode":"typed","input":{"x":{"type":"boolean"}},"output":{"y":{"type":"boolean"}}}]}`)},
+			wantError: "preferredPlacement",
+		},
 	}
 
 	for _, tc := range cases {
