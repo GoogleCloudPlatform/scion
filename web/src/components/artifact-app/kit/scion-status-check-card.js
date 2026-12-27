@@ -139,11 +139,7 @@
         if (typeof schema.maximum === 'number' && val > schema.maximum) return null;
         fields.push({ key: key, value: String(val) });
       } else if (schema.kind === 'enum') {
-        if (
-          typeof val !== 'string' ||
-          !Array.isArray(schema.enum) ||
-          schema.enum.indexOf(val) === -1
-        ) {
+        if (typeof val !== 'string' || !Array.isArray(schema.enum) || schema.enum.indexOf(val) === -1) {
           return null;
         }
         fields.push({ key: key, value: val });
@@ -270,8 +266,7 @@
     self._model = normalizeModel(null);
     self._reviewDraftSkip = false;
     self._lastReviewOpen = false;
-    self._root =
-      typeof self.attachShadow === 'function' ? self.attachShadow({ mode: 'open' }) : null;
+    self._root = typeof self.attachShadow === 'function' ? self.attachShadow({ mode: 'open' }) : null;
     return self;
   }
 
@@ -471,7 +466,9 @@
         detail.setAttribute('data-detail-state', sr.state);
 
         var dHead = this._el(doc, 'div', 'section-head');
-        dHead.appendChild(this._el(doc, 'span', 'section-title', sr.label || m.actionLabel));
+        dHead.appendChild(
+          this._el(doc, 'span', 'section-title', sr.label || m.actionLabel)
+        );
         dHead.appendChild(this._el(doc, 'span', 'badge', sr.state));
         detail.appendChild(dHead);
 
