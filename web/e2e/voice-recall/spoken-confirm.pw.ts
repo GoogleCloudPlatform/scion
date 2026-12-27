@@ -24,7 +24,7 @@
 
 import { AxeBuilder } from '@axe-core/playwright';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
-import { caption, installMockHub, openVoice, type MockHub } from './mock-hub.js';
+import { caption, installMockHub, openVoice, patchSubprotocol, type MockHub } from './mock-hub.js';
 
 const CAPTURE_DIR = process.env.SCION_CAPTURE_DIR ?? '';
 
@@ -84,7 +84,7 @@ function scriptReadbackAndReceipt(hub: MockHub): void {
 test.describe('Live has no manual send path', () => {
   test('active readback and receipt view: no composer, picker, editor, Save changes, Send or ask-for-update', async ({
     page,
-  }, testInfo) => {
+  }) => {
     const hub = await installMockHub(page);
     await openVoice(page, hub);
     scriptReadbackAndReceipt(hub);
@@ -99,7 +99,6 @@ test.describe('Live has no manual send path', () => {
     expect(hello.capabilities).not.toContain('draft');
     expect(hub.received.filter((m) => m.type === 'draft.action')).toHaveLength(0);
     expect(hub.received.filter((m) => m.type === 'input.start')).toHaveLength(0);
-    await capture(page, testInfo, 'live-active-readback-receipt');
   });
 
   test('Chat handoff stops Live, clears captions, keeps Chat drafts and passes no text in the URL', async ({
@@ -135,6 +134,62 @@ test.describe('Live has no manual send path', () => {
     expect(handoff.connection).not.toBe('connected');
     expect(handoff.draft).toBe('my unsent draft');
     await capture(page, testInfo, 'chat-handoff-after');
+  });
+});
+
+test.describe('hands-free capture armed before the exchange', () => {
+  test('readback and receipt appear on an already-listening session with zero taps', async ({
+    page,
+  }, testInfo) => {
+    const hub = await installMockHub(page, { capabilities: ['auto_turns'] });
+    await page.goto('/voice', { waitUntil: 'domcontentloaded' });
+    await page.locator('scion-page-voice').waitFor();
+    await patchSubprotocol(page, hub);
+    // Setup only (not part of the journey): hands-free preference and arming the mic once.
+    await page.evaluate(`(async () => {
+      const ev = await import('/src/client/voice-events.ts');
+      ev.setVoicePreferences({ mode: 'toggle_talk' });
+      ev.setVoiceTurnDetection('auto');
+      const m = await import('/src/client/voice-controller.ts');
+      await m.getVoiceController().toggleTalk();
+    })()`);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          `import('/src/client/voice-controller.ts').then((m) => m.getVoiceController().getState().micState)`
+        )
+      )
+      .toBe('on_device');
+    await expect(page.locator('scion-page-voice .state-pill')).not.toContainText('Mic off');
+
+    // From here on: no clicks, no keys, no taps.
+    hub.send(caption('user', 'Tell Scout in Atlas the build passed.', 'sp_user_1'));
+    hub.send(
+      caption(
+        'assistant',
+        'To Scout in Atlas. Message: the build passed. Say send it or confirm send to send, or cancel or stop to cancel.',
+        'sp_asst_1'
+      )
+    );
+    await expect(page.locator('scion-page-voice')).toContainText('To Scout in Atlas');
+    await capture(page, testInfo, 'live-handsfree-armed-readback');
+
+    hub.send(caption('user', 'Send it.', 'sp_user_2'));
+    hub.send({
+      type: 'tool.result',
+      request_id: 'req_spoken_1',
+      utterance_id: 'utt_2',
+      outcome: 'accepted',
+      message_id: 'msg_spoken_1',
+      recipient: 'Scout',
+      project: 'Atlas',
+    });
+    hub.send(caption('assistant', 'Sent to Scout in Atlas.', 'sp_asst_2'));
+    await expect(page.locator('[data-feed-item="dispatch"]').first()).toBeVisible();
+    await expect(page.locator('scion-page-voice .state-pill')).not.toContainText('Mic off');
+    expect(await liveSendControls(page)).toBe(0);
+    await capture(page, testInfo, 'live-handsfree-receipt');
+    expect(hub.received.filter((m) => m.type === 'draft.action')).toHaveLength(0);
   });
 });
 

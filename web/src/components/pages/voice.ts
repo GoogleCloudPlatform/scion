@@ -5603,16 +5603,23 @@ export class ScionPageVoice extends LitElement {
           </div>
 
           ${this.hotwordTestMode ||
+          this.voiceState.spokenUnsupportedNotice ||
           (getVoiceProviderStatus() === 'unconfigured' && connectionState !== 'connected')
             ? nothing
             : html`<p class="hint-text">
                 Use the microphone button in the top toolbar to talk from any view. Connect here to
                 receive replies without turning on the microphone.
               </p>`}
+          ${this.voiceState.spokenUnsupportedNotice
+            ? html`
+                <p class="scoped-warning" data-spoken-unsupported-notice role="status">
+                  ${this.voiceState.spokenUnsupportedNotice}
+                </p>
+              `
+            : nothing}
           <div class="chat-handoff" data-chat-handoff-hint>
             <p class="hint-text">
-              Live sends only by voice, after reading your message back. To write, edit or send a
-              message yourself, use Chat. Opening Chat stops Live and clears these captions.
+              Use Chat to write or edit messages. Opening Chat stops Live and clears these captions.
             </p>
             <button
               type="button"
@@ -5623,13 +5630,6 @@ export class ScionPageVoice extends LitElement {
               Open Chat
             </button>
           </div>
-          ${this.voiceState.spokenUnsupportedNotice
-            ? html`
-                <p class="scoped-warning" data-spoken-unsupported-notice role="status">
-                  ${this.voiceState.spokenUnsupportedNotice}
-                </p>
-              `
-            : nothing}
           ${failedAttempt
             ? html`
                 <div

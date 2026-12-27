@@ -2840,11 +2840,6 @@ export class VoiceController {
     if (this.micState !== 'mic_off' || this.acquiringMic) {
       this.stopCapture('cancel', 'discard');
     }
-    this.error = {
-      kind: 'protocol',
-      message: SPOKEN_UNSUPPORTED_COPY,
-      recoverable: false,
-    };
   }
 
   private async beginCapture(trigger: InputTrigger): Promise<void> {

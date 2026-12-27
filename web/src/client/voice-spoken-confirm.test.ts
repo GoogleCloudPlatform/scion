@@ -30,7 +30,12 @@ import {
 import { silence, tone } from './testing/synthetic-pcm.js';
 import { resetVoiceEventsStateForTests } from './voice-events.js';
 import { SPOKEN_UNSUPPORTED_COPY } from './voice-controller.js';
-import { defaultAudioFormat, encodeAudioFrame, FrameKind } from './voice-protocol.js';
+import {
+  decodeAudioFrame,
+  defaultAudioFormat,
+  encodeAudioFrame,
+  FrameKind,
+} from './voice-protocol.js';
 
 const speech = (ms: number) => tone(-20, ms);
 
@@ -220,6 +225,75 @@ describe('spoken_confirm_v1 on the web', () => {
       await h.feed([silence(200), speech(900), silence(1500)]);
       expect(obsoleteSendFrames(sock)).toEqual([]);
       expect(sock.controls('tool.result')).toEqual([]);
+    });
+  });
+
+  describe('echo tail timing (mock Hub trace; Hub-side fence verdicts live in the Go suites)', () => {
+    const ECHO_TAIL_MS = 700;
+    const MARGIN_MS = 300;
+
+    /** Plays a readback, renders its last frame and returns the controlled ack time. */
+    async function readbackAck(): Promise<number> {
+      await h.start();
+      const sock = h.socket();
+      playback(sock, 'pb_readback', 1, 3);
+      h.audio.renderedCallback?.(1, 0);
+      h.audio.renderedCallback?.(1, 1);
+      h.audio.renderedCallback?.(1, 2);
+      const completed = sock.sent.find(
+        (r) => r.control?.type === 'playback.ack' && r.control.status === 'completed'
+      );
+      expect(completed).toBeDefined();
+      return completed!.atMs;
+    }
+
+    function inputFrames(sock: RecordingSocket): Array<{ streamId: number; sequence: number }> {
+      return sock.sent
+        .filter((r) => r.binary)
+        .map((r) => decodeAudioFrame(r.binary!))
+        .map((f) => ({ streamId: f.streamId, sequence: f.sequence }));
+    }
+
+    it('a fresh request beyond the echo tail starts a new stream at sequence 0 or 1', async () => {
+      harness();
+      const ackAt = await readbackAck();
+      const sock = h.socket();
+      const firstStreamId = Number(sock.inputStarts.at(-1)?.stream_id ?? 0);
+
+      // Explicit controlled time: well past the 700 ms tail plus margin.
+      await vi.advanceTimersByTimeAsync(ECHO_TAIL_MS + MARGIN_MS);
+      await h.feed([speech(900), silence(1500)]);
+
+      const starts = sock.inputStarts;
+      const fresh = starts.at(-1)!;
+      const freshAt = sock.sent.find((r) => r.control === fresh)!.atMs;
+      expect(freshAt - ackAt).toBeGreaterThanOrEqual(ECHO_TAIL_MS + MARGIN_MS);
+      expect(Number(fresh.stream_id)).toBeGreaterThan(firstStreamId);
+      const frames = inputFrames(sock).filter((f) => f.streamId === Number(fresh.stream_id));
+      expect(frames.length).toBeGreaterThan(0);
+      expect([0, 1]).toContain(frames[0]!.sequence);
+    });
+
+    it('an early response inside the tail is sent as it happened: not delayed, not relabeled', async () => {
+      harness();
+      const ackAt = await readbackAck();
+      const sock = h.socket();
+      const priorStarts = sock.inputStarts.length;
+
+      // Speech begins 100 ms after the final ack, inside the echo tail.
+      await vi.advanceTimersByTimeAsync(100);
+      await h.feed([speech(900), silence(1500)]);
+
+      expect(sock.inputStarts.length).toBe(priorStarts + 1);
+      const early = sock.inputStarts.at(-1)!;
+      const earlyAt = sock.sent.find((r) => r.control === early)!.atMs;
+      // The browser neither holds the audio until the tail ends nor marks it as late:
+      // the Hub fence alone decides, so the early stream must not be able to succeed there.
+      expect(earlyAt - ackAt).toBeLessThan(ECHO_TAIL_MS);
+      const frames = inputFrames(sock).filter((f) => f.streamId === Number(early.stream_id));
+      expect([0, 1]).toContain(frames[0]!.sequence);
+      expect(sock.controls('card.action')).toEqual([]);
+      expect(obsoleteSendFrames(sock)).toEqual([]);
     });
   });
 

@@ -16,6 +16,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './profile-voice-confirm.js';
+import { POLICY_FRESH_MS } from './profile-voice-confirm.js';
 import type { ScionProfileVoiceConfirm } from './profile-voice-confirm.js';
 import type { UserPreferences } from '../../shared/types.js';
 import {
@@ -266,6 +267,48 @@ describe('scion-profile-voice-confirm', () => {
       policy = 'fail';
       Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
       document.dispatchEvent(new Event('visibilitychange'));
+      await vi.waitFor(() => expect(effective()).toBe('saved_off_unverified'));
+    });
+
+    it('a verified off expires while the tab stays visible: cleared at expiry, then re-read', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        me.preferences = { voiceConfirmBeforeSending: false };
+        policy = { confirm_hub_required: false };
+        await mount();
+        expect(effective()).toBe('off');
+        // The policy is unreadable when the freshness window ends.
+        policy = 'fail';
+        await vi.advanceTimersByTimeAsync(POLICY_FRESH_MS + 1);
+        await vi.waitFor(() => expect(effective()).toBe('saved_off_unverified'));
+        // A later successful read restores a verified answer.
+        policy = { confirm_hub_required: true };
+        await vi.advanceTimersByTimeAsync(POLICY_FRESH_MS + 1);
+        await vi.waitFor(() => expect(effective()).toBe('forced_on_saved_off'));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('toggling Live clears a verified off at once and re-reads only while enabled', async () => {
+      me.preferences = { voiceConfirmBeforeSending: false };
+      policy = { confirm_hub_required: false };
+      await mount();
+      expect(effective()).toBe('off');
+      el.liveEnabled = false;
+      await vi.waitFor(() => expect(effective()).toBe('saved_off_unverified'));
+      const calls = fetchMock.mock.calls.length;
+      el.liveEnabled = true;
+      await vi.waitFor(() => expect(effective()).toBe('off'));
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(calls);
+    });
+
+    it('window focus re-reads the policy', async () => {
+      me.preferences = { voiceConfirmBeforeSending: false };
+      policy = { confirm_hub_required: false };
+      await mount();
+      policy = {};
+      window.dispatchEvent(new Event('focus'));
       await vi.waitFor(() => expect(effective()).toBe('saved_off_unverified'));
     });
 

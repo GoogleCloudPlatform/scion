@@ -43,6 +43,13 @@ import {
   type SavedConfirmPref,
 } from '../../client/voice-confirm-pref.js';
 
+/**
+ * How long a verified Hub policy answer may back an "effective off" display.
+ * After this the indication is cleared and the policy is re-read, so a stale
+ * answer never persists while the tab stays open and visible.
+ */
+export const POLICY_FRESH_MS = 60_000;
+
 interface AuthMePayload {
   id?: string;
   preferences?: UserPreferences;
@@ -84,23 +91,40 @@ export class ScionProfileVoiceConfirm extends LitElement {
   @state() private savedNotice: string | null = null;
 
   private loadSeq = 0;
+  private policyTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly onVisibility = (): void => {
     if (document.visibilityState === 'visible') void this.refreshPolicy();
   };
 
+  private readonly onFocus = (): void => {
+    void this.refreshPolicy();
+  };
+
+  private clearPolicyTimer(): void {
+    if (this.policyTimer !== null) clearTimeout(this.policyTimer);
+    this.policyTimer = null;
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
     document.addEventListener('visibilitychange', this.onVisibility);
+    window.addEventListener('focus', this.onFocus);
     void this.load();
   }
 
   override willUpdate(changed: Map<string, unknown>): void {
     if (changed.has('preferences') && !this.loading) this.applyPreferences(this.preferences);
+    // A Live on/off change invalidates any earlier policy answer at once.
+    if (changed.has('liveEnabled') && changed.get('liveEnabled') !== undefined && !this.loading) {
+      void this.refreshPolicy();
+    }
   }
 
   override disconnectedCallback(): void {
     document.removeEventListener('visibilitychange', this.onVisibility);
+    window.removeEventListener('focus', this.onFocus);
+    this.clearPolicyTimer();
     this.loadSeq++;
     super.disconnectedCallback();
   }
@@ -228,17 +252,23 @@ export class ScionProfileVoiceConfirm extends LitElement {
   private async refreshPolicy(): Promise<void> {
     const seq = ++this.loadSeq;
     this.hubRequired = undefined;
+    this.clearPolicyTimer();
     if (!this.liveEnabled) return;
     try {
       const res = await apiFetch('/api/v1/voice/voices');
       if (seq !== this.loadSeq) return;
-      if (!res.ok) return;
-      const data = (await res.json()) as UserVoiceCatalogResponse;
-      if (seq !== this.loadSeq) return;
-      this.hubRequired = normalizeHubPolicy(data.confirm_hub_required);
+      if (res.ok) {
+        const data = (await res.json()) as UserVoiceCatalogResponse;
+        if (seq !== this.loadSeq) return;
+        this.hubRequired = normalizeHubPolicy(data.confirm_hub_required);
+      }
     } catch {
-      if (seq === this.loadSeq) this.hubRequired = undefined;
+      if (seq !== this.loadSeq) return;
+      this.hubRequired = undefined;
     }
+    // Whatever the outcome, the answer expires and is re-read; an unknown
+    // answer keeps retrying instead of waiting for a focus change.
+    this.policyTimer = setTimeout(() => void this.refreshPolicy(), POLICY_FRESH_MS);
   }
 
   private async load(): Promise<void> {

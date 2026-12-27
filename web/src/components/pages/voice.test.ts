@@ -22,6 +22,7 @@ import type { VoiceAudioCaptureSession, VoiceAudioEngine } from '../../client/vo
 import { VoiceController } from '../../client/voice-controller.js';
 import {
   getVoicePreferences,
+  hydrateVoicePreferences,
   resetVoiceEventsStateForTests,
   setVoicePreferences,
 } from '../../client/voice-events.js';
@@ -3174,6 +3175,28 @@ describe('<scion-page-voice>', () => {
       );
       expect(root.querySelector(BYPASS_SELECTOR)).toBeNull();
       expect(root.querySelector('[data-open-chat]')).not.toBeNull();
+      // One accessible notice, no repeated banner and no conflicting talk instructions.
+      const text = root.textContent ?? '';
+      expect(text.split("can't confirm spoken sends").length - 1).toBe(1);
+      expect(root.querySelector('.error-banner')).toBeNull();
+      expect(text).not.toContain('Use the microphone button');
+      expect(
+        (
+          controller as unknown as { wsClient: { sendInputStart: () => boolean } }
+        ).wsClient.sendInputStart()
+      ).toBe(false);
+    });
+
+    it('Chat copy is neutral and never promises readback, whatever the saved preference', async () => {
+      hydrateVoicePreferences({ voiceConfirmBeforeSending: false } as never);
+      const { el, controller } = await mountPage();
+      await controller.connect();
+      await el.updateComplete;
+      const hint = el.shadowRoot!.querySelector('[data-chat-handoff-hint]')!.textContent!;
+      expect(hint.replace(/\s+/g, ' ')).toContain(
+        'Use Chat to write or edit messages. Opening Chat stops Live and clears these captions.'
+      );
+      expect(hint).not.toMatch(/reading your message back|sends only by voice/i);
     });
   });
 });
