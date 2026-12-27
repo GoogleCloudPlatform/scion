@@ -70,6 +70,10 @@ type reincarnationMove struct {
 	// initially stopped agent that held no source reservation), so
 	// releaseFailedReincarnationCapacity can release it on failure.
 	createdTargetReservationID string
+	// chargedTargetBudget records that moveBrokerQuota charged the agent
+	// against TargetBrokerID's shared budget (ptone/scion#12807), so a
+	// failed move releases that charge (finishFailReincarnation).
+	chargedTargetBudget bool
 }
 
 // transferMode is the move's transfer mode, reading "" as export.
@@ -240,25 +244,49 @@ func (s *Server) moveBrokerQuota(ctx context.Context, a *store.Agent, mv *reinca
 	if s.quotaService == nil {
 		return nil
 	}
+	// The target's shared budget is charged before the count slot moves,
+	// so a budget refusal leaves the source slot untouched like a count
+	// refusal does; the source's charge, if any, is released once the
+	// count transfer has secured the target (a self-move keeps it).
+	chargedTarget, err := agentBudgetAdmit(ctx, s, withBroker(a, mv.TargetBrokerID))
+	if err != nil {
+		return err
+	}
+	mv.chargedTargetBudget = mv.chargedTargetBudget || chargedTarget
+	releaseTargetCharge := func() {
+		if chargedTarget {
+			agentBudgetRelease(ctx, s, mv.TargetBrokerID, a.ID)
+		}
+	}
+	releaseSourceCharge := func() {
+		if mv.SourceBrokerID != mv.TargetBrokerID {
+			agentBudgetRelease(ctx, s, mv.SourceBrokerID, a.ID)
+		}
+	}
 	res, limited, err := s.quotaService.TransferBroker(ctx, a.ID, mv.TargetBrokerID, TransferOpts{})
 	if h := moveBrokerQuotaTestHook.Load(); h != nil {
 		(*h)(ctx)
 	}
 	switch {
 	case err != nil:
+		releaseTargetCharge()
 		return err
 	case !limited:
+		releaseSourceCharge()
 		return nil
 	case res.Outcome == store.TransferAbsent:
 		created, err := s.checkAndReserveBrokerQuota(ctx, withBroker(a, mv.TargetBrokerID))
 		if err != nil {
+			releaseTargetCharge()
 			return err
 		}
 		if created {
 			mv.createdTargetReservationID = s.activeReservationID(ctx, store.LimitMaxAgentsPerBroker, a.ID, store.QuotaScopeBroker, mv.TargetBrokerID)
 		}
+		releaseSourceCharge()
 		return nil
 	case res.Outcome == store.TransferMoved:
+		releaseSourceCharge()
 		if res.FromScopeType == store.QuotaScopeBroker && res.FromScopeID == mv.SourceBrokerID {
 			mv.releasedSourceReservation = true
 		} else {

@@ -2068,6 +2068,9 @@ func (s *Server) failMoveAndRollBack(ctx context.Context, md agentMoveDispatcher
 		policy = failedMoveReservationSkip
 	}
 	s.reconcileFailedMoveWithPolicy(ctx, reincarnationID, policy)
+	if move != nil && move.chargedTargetBudget {
+		agentBudgetReleaseIdle(ctx, s, agentID, move.TargetBrokerID)
+	}
 }
 
 // failReincarnationUnknownState is failReincarnation's fallback for panic

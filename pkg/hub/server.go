@@ -4951,6 +4951,10 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		BudgetVersion: brokerbudget.SettingsBudgetVersion(s),
 		Drain:         brokerbudget.SettingsDrainChecker(),
 		Enforced:      srv.brokerQuotasEnforced,
+		// Agents holding capacity on a broker with a shared budget are
+		// charged by reconciliation when their launch was not (a budget
+		// added while they ran, a hub restart mid-launch).
+		AgentsHoldingCapacity: agentsHoldingBrokerCapacity,
 		// A charge whose desktop row never appeared is released only when
 		// the co-located desktop provider confirms it holds no such
 		// allocation (ptone/scion#13027).

@@ -95,6 +95,7 @@ const (
 	ErrCodePermissionRegistryChanged        = apierr.ErrCodePermissionRegistryChanged
 	ErrCodePullFailed                       = apierr.ErrCodePullFailed
 	ErrCodeQuotaExceeded                    = apierr.ErrCodeQuotaExceeded
+	ErrCodeBrokerBudgetUnavailable          = apierr.ErrCodeBrokerBudgetUnavailable
 	ErrCodeRateLimited                      = apierr.ErrCodeRateLimited
 	ErrCodeRecoveryDisabledImmutable        = apierr.ErrCodeRecoveryDisabledImmutable
 	ErrCodeReplayDetected                   = apierr.ErrCodeReplayDetected
