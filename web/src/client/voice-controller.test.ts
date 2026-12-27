@@ -2539,6 +2539,23 @@ describe('VoiceController', () => {
         expect(frames(sockets[0], 'app.readiness')).toHaveLength(base);
       });
 
+      it('does not re-arm when the interruption fires while hidden', async () => {
+        const { controller, sockets, audio } = createReadinessHarness([
+          'proactive',
+          'app_readiness_v1',
+        ]);
+        await controller.connect({ claimPlayback: true });
+        setVisibility('hidden');
+        audio.outputRunning = false;
+        audio.interruptionListener!();
+        audio.outputRunning = true;
+        setVisibility('visible');
+        vi.advanceTimersByTime(15000);
+        const positives = frames(sockets[0], 'app.readiness').filter((f) => f.audio_ready === true);
+        expect(positives).toHaveLength(1); // only the initial frame before hiding
+        expect(frames(sockets[0], 'input.start')).toHaveLength(0);
+      });
+
       it('does not re-arm on teardown or a new epoch', async () => {
         const { controller, sockets, audio } = await interrupted();
         sockets[0].drop(1006, 'network_drop');

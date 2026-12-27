@@ -6728,10 +6728,11 @@ export class VoiceController {
   private invalidateReadinessOnOutputLoss(): void {
     // Only an already-armed, renewing tab may auto-rearm after the context
     // recovers; a stale interruption must never arm anything else.
-    this.outputInterrupted = this.readinessTimer !== null && this.audioReadyValue;
+    const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+    this.outputInterrupted =
+      this.readinessTimer !== null && this.audioReadyValue && visible && !this.awayWhileHidden;
     this.audioReadyValue = false;
     if (this.readinessTimer === null) return;
-    const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
     this.wsClient.sendAppReadiness(visible, false, this.micState);
   }
 
