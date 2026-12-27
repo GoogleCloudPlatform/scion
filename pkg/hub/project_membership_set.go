@@ -1319,6 +1319,9 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 
 	if lossEnqueued {
 		svc.notifyMembershipLoss()
+		if len(result.After) == 0 {
+			svc.notifyMemberRemoved(ctx, req.ProjectID, req.PrincipalType, req.PrincipalID)
+		}
 	}
 	if membersGroupChanged {
 		svc.notifyGroupMembershipChanged(req.PrincipalType, req.PrincipalID)

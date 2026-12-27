@@ -225,8 +225,27 @@ func TestComponent_RealHubServer_FixedConsoleWatchOnlyBindingAndRetirement(t *te
 	var created desktops.DesktopResponse
 	require.NoError(t, json.Unmarshal(body, &created))
 
-	// Participant to pass to.
-	passTo := uuid.NewString()
+	// Participant to pass to (must be an active project member under SEC-7).
+	passToUser := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "passto-" + uuid.NewString()[:8] + "@example.com",
+		DisplayName: "Pass To",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, passToUser))
+	memberRD, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: memberRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      passToUser.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          bound.ID,
+	})
+	require.NoError(t, err)
+	passTo := passToUser.ID
 	code, _ = do(http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", desktops.AddParticipantRequest{
 		PrincipalID: passTo, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
 	})

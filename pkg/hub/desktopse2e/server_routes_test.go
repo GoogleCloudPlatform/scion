@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -464,9 +465,28 @@ func TestComponent_RealHubServer_AdminManagementAndBoundaryIsolation(t *testing.
 	assert.Equal(t, http.StatusForbidden, r.StatusCode, "non-participant Hub admin must not take control")
 	_ = r.Body.Close()
 
-	// 4. Non-participant Hub admin CAN manage participants and DELETE the desktop.
+	// 4. Non-participant Hub admin CAN manage participants (for eligible project members) and DELETE the desktop.
+	eligibleMember := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "eligible-member-" + uuid.NewString()[:8] + "@example.com",
+		DisplayName: "Eligible Member",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, eligibleMember))
+	memberRD, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: memberRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      eligibleMember.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          proj.ID,
+	})
+	require.NoError(t, err)
 	r = doReqWithToken(adminToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", desktops.AddParticipantRequest{
-		PrincipalID: nonAdminUser.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+		PrincipalID: eligibleMember.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
 	})
 	assert.Equal(t, http.StatusOK, r.StatusCode, "non-participant Hub admin must be able to manage participants")
 	_ = r.Body.Close()
@@ -961,10 +981,35 @@ func TestComponent_RealHubServer_AdminSelfEnrollForbiddenAndServerDerivedGrantSo
 	assert.Equal(t, http.StatusForbidden, r.StatusCode)
 	_ = r.Body.Close()
 
+	// Seed two eligible project members for the grant-source tests (SEC-7).
+	memberRD, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	otherUsers := make([]*store.User, 2)
+	for i := range otherUsers {
+		u := &store.User{
+			ID:          uuid.NewString(),
+			Email:       fmt.Sprintf("other-user-%d-%s@example.com", i+1, uuid.NewString()[:8]),
+			DisplayName: fmt.Sprintf("Other User %d", i+1),
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+		}
+		require.NoError(t, st.CreateUser(ctx, u))
+		_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               uuid.NewString(),
+			RoleDefinitionID: memberRD.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      u.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          proj.ID,
+		})
+		require.NoError(t, err)
+		otherUsers[i] = u
+	}
+
 	// 2. Non-owner Hub admin granting another principal with spoofed grant_source:"creator"
 	//    results in server-derived "admin_grant".
 	r = doReqWithToken(adminToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", map[string]any{
-		"principal_id":   "other-user-1",
+		"principal_id":   otherUsers[0].ID,
 		"principal_kind": store.DesktopPrincipalHuman,
 		"role":           store.DesktopRoleViewer,
 		"grant_source":   "creator",
@@ -978,7 +1023,7 @@ func TestComponent_RealHubServer_AdminSelfEnrollForbiddenAndServerDerivedGrantSo
 	// 3. Desktop owner granting another principal with spoofed grant_source:"creator"
 	//    results in server-derived "owner_grant".
 	r = doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", map[string]any{
-		"principal_id":   "other-user-2",
+		"principal_id":   otherUsers[1].ID,
 		"principal_kind": store.DesktopPrincipalHuman,
 		"role":           store.DesktopRoleOperator,
 		"grant_source":   "creator",

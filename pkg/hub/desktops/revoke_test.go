@@ -55,6 +55,7 @@ func (f *revokeFixture) createDesktop(t *testing.T, owner string) {
 
 func (f *revokeFixture) addParticipant(t *testing.T, owner, id, role string) {
 	t.Helper()
+	f.env.seedUser(t, id)
 	resp := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/participants", owner, store.DesktopPrincipalHuman, AddParticipantRequest{
 		PrincipalID: id, PrincipalKind: store.DesktopPrincipalHuman, Role: role,
 	})

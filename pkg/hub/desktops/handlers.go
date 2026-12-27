@@ -298,7 +298,7 @@ func (h *Handlers) HandleProjectDesktops(w http.ResponseWriter, r *http.Request,
 		if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
 			return
 		}
-		h.listProjectDesktops(w, r, project.ID)
+		h.listProjectDesktops(w, r, project.ID, caller)
 	case http.MethodPost:
 		if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
 			return
@@ -379,7 +379,7 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 			if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
 				return
 			}
-			resp, err := h.buildDesktopResponse(r.Context(), d, nil)
+			resp, err := h.buildDesktopResponse(r.Context(), d, caller, nil)
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, "store_error", "failed to build desktop response")
 				return
@@ -473,7 +473,7 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handlers) listProjectDesktops(w http.ResponseWriter, r *http.Request, projectID string) {
+func (h *Handlers) listProjectDesktops(w http.ResponseWriter, r *http.Request, projectID string, caller Caller) {
 	items, err := h.deps.Store().ListDesktopsByProject(r.Context(), projectID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to list desktops")
@@ -481,7 +481,7 @@ func (h *Handlers) listProjectDesktops(w http.ResponseWriter, r *http.Request, p
 	}
 	out := make([]DesktopResponse, 0, len(items))
 	for _, d := range items {
-		resp, err := h.buildDesktopResponse(r.Context(), d, nil)
+		resp, err := h.buildDesktopResponse(r.Context(), d, caller, nil)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "store_error", "failed to load desktop participants")
 			return
@@ -577,7 +577,7 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	resp, err := h.buildDesktopResponse(r.Context(), d, nil)
+	resp, err := h.buildDesktopResponse(r.Context(), d, caller, nil)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to build desktop response")
 		return
@@ -795,11 +795,50 @@ func (h *Handlers) RevokeProjectMember(ctx context.Context, projectID, principal
 			errs = append(errs, fmt.Errorf("desktop %s: %w", d.ID, pErr))
 			continue
 		}
+		// Unconditionally delete the participant row even if principalID is
+		// the sole Owner so project access loss takes precedence and rejoining
+		// the project requires a fresh grant.
+		if delErr := h.deps.Store().DeleteDesktopParticipant(ctx, d.ID, principalID); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+			errs = append(errs, fmt.Errorf("desktop %s: %w", d.ID, delErr))
+		}
 		if rErr := h.revokePrincipalAccess(ctx, d, principalID); rErr != nil {
 			errs = append(errs, fmt.Errorf("desktop %s: %w", d.ID, rErr))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// verifyParticipantEligible enforces SEC-7 grant eligibility without admin
+// bypass or generic read-visibility fallback:
+//   - human: active user record exists in the authoritative store AND holds
+//     effective project membership (owner or direct/group member).
+//   - agent: live (non-deleted) agent record exists and is bound to projectID.
+func (h *Handlers) verifyParticipantEligible(ctx context.Context, projectID, principalID, principalKind string) (bool, error) {
+	switch principalKind {
+	case store.DesktopPrincipalHuman:
+		u, err := h.deps.Store().GetUser(ctx, principalID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+				return false, nil
+			}
+			return false, err
+		}
+		if u.Status != store.UserStatusActive {
+			return false, nil
+		}
+		return h.deps.IsEffectiveProjectMember(ctx, principalID, projectID)
+	case store.DesktopPrincipalAgent:
+		ag, err := h.deps.Store().GetAgent(ctx, principalID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+				return false, nil
+			}
+			return false, err
+		}
+		return ag.ProjectID == projectID && ag.DeletedAt.IsZero(), nil
+	default:
+		return false, nil
+	}
 }
 
 func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
@@ -821,6 +860,18 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 		return
 	}
 
+	// SEC-7: verify target principal exists, matches kind, and belongs to this
+	// project (no admin bypass, uniform error to avoid an existence oracle).
+	eligible, err := h.verifyParticipantEligible(r.Context(), d.ProjectID, req.PrincipalID, req.PrincipalKind)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify participant eligibility")
+		return
+	}
+	if !eligible {
+		writeErr(w, http.StatusForbidden, "participant_not_eligible", "target principal is not an eligible member of this project")
+		return
+	}
+
 	grantSource := "admin_grant"
 	if isOwner {
 		grantSource = "owner_grant"
@@ -833,7 +884,31 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 		GrantSource:   grantSource,
 	}
 	if err := h.deps.Store().UpsertDesktopParticipant(r.Context(), p); err != nil {
+		if errors.Is(err, store.ErrLastDesktopOwner) {
+			writeErr(w, http.StatusConflict, "last_owner_required", "cannot demote the last remaining desktop owner; assign a successor first")
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "not_found", "desktop not found")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to save participant")
+		return
+	}
+
+	// Post-write recheck fences concurrent project member removal vs grant so
+	// a grant that raced with removal cannot leave a stale participant row.
+	stillEligible, recheckErr := h.verifyParticipantEligible(r.Context(), d.ProjectID, p.PrincipalID, p.PrincipalKind)
+	if recheckErr != nil || !stillEligible {
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancelCleanup()
+		_ = h.deps.Store().DeleteDesktopParticipant(cleanupCtx, d.ID, p.PrincipalID)
+		_ = h.revokePrincipalAccess(cleanupCtx, d, p.PrincipalID)
+		if recheckErr != nil {
+			writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify participant eligibility")
+			return
+		}
+		writeErr(w, http.StatusForbidden, "participant_not_eligible", "target principal is not an eligible member of this project")
 		return
 	}
 
@@ -869,7 +944,11 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 }
 
 func (h *Handlers) removeParticipant(w http.ResponseWriter, r *http.Request, d *store.Desktop, principalID string) {
-	if err := h.deps.Store().DeleteDesktopParticipant(r.Context(), d.ID, principalID); err != nil {
+	if err := h.deps.Store().DeleteDesktopParticipantGuarded(r.Context(), d.ID, principalID); err != nil {
+		if errors.Is(err, store.ErrLastDesktopOwner) {
+			writeErr(w, http.StatusConflict, "last_owner_required", "cannot remove the last remaining desktop owner; assign a successor first")
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "not_found", "participant not found")
 			return
@@ -904,6 +983,7 @@ func (h *Handlers) removeParticipant(w http.ResponseWriter, r *http.Request, d *
 }
 
 type controlTransitionOpts struct {
+	caller                  Caller
 	project                 *store.Project
 	requireUnoccupied       bool
 	requireActiveOperatorID string
@@ -961,6 +1041,7 @@ func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, pro
 		expectedGen = *req.ExpectedGeneration
 	}
 	h.executeControlTransition(w, r, d, expectedGen, part.PrincipalID, part.PrincipalKind, connID, false, controlTransitionOpts{
+		caller:            caller,
 		project:           project,
 		requireUnoccupied: true,
 	})
@@ -1010,6 +1091,7 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 		expectedGen = *req.ExpectedGeneration
 	}
 	h.executeControlTransition(w, r, d, expectedGen, targetPart.PrincipalID, targetPart.PrincipalKind, connID, false, controlTransitionOpts{
+		caller:                  caller,
 		project:                 project,
 		requireActiveOperatorID: caller.PrincipalID,
 	})
@@ -1037,7 +1119,7 @@ func (h *Handlers) handleControlPause(w http.ResponseWriter, r *http.Request, d 
 	if req.ExpectedGeneration != nil {
 		expectedGen = *req.ExpectedGeneration
 	}
-	opts := controlTransitionOpts{}
+	opts := controlTransitionOpts{caller: caller}
 	if callerPart.Role != store.DesktopRoleOwner {
 		opts.requireActiveOperatorID = caller.PrincipalID
 	}
@@ -1204,7 +1286,7 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 	}
 
 	if pauseOnly {
-		resp, err := h.buildDesktopResponse(r.Context(), updated, &ack)
+		resp, err := h.buildDesktopResponse(r.Context(), updated, opts.caller, &ack)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "store_error", "failed to build desktop response")
 			return
@@ -1259,12 +1341,12 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		Status:              store.DesktopStatusRunning,
 	})
 	if err != nil {
-		h.handleFailedControlCommit(w, r, d, updated, adapter, targetID, targetKind, drivingConnID, &ack, err)
+		h.handleFailedControlCommit(w, r, d, updated, adapter, opts.caller, targetID, targetKind, drivingConnID, &ack, err)
 		return
 	}
 
 	// Activate on host ONLY AFTER confirmed DB commit (zero input during pending).
-	h.activateCommittedControl(w, r, committed, adapter, targetID, targetKind, drivingConnID, &ack)
+	h.activateCommittedControl(w, r, committed, adapter, opts.caller, targetID, targetKind, drivingConnID, &ack)
 }
 
 // supersedeAbandonedPending atomically cancels an abandoned pending grant
@@ -1294,7 +1376,7 @@ func (h *Handlers) supersedeAbandonedPending(ctx context.Context, updated *store
 // owner performs one idempotent retry at the same committed generation; if the
 // host still fails, it conditionally supersedes the row to a paused generation
 // G+1 so the DB never remains stuck durable-active while the host is paused.
-func (h *Handlers) activateCommittedControl(w http.ResponseWriter, r *http.Request, committed *store.Desktop, adapter BrokerAdapter, targetID, targetKind, drivingConnID string, ack *desktop.ControlAck) {
+func (h *Handlers) activateCommittedControl(w http.ResponseWriter, r *http.Request, committed *store.Desktop, adapter BrokerAdapter, caller Caller, targetID, targetKind, drivingConnID string, ack *desktop.ControlAck) {
 	err := adapter.ActivateControl(r.Context(), committed.BrokerID, committed.ID, committed.AllocationID, committed.ControlGeneration, targetID, targetKind, drivingConnID)
 	if err != nil && !errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
 		// Non-speculative idempotent retry at the same committed generation.
@@ -1322,7 +1404,7 @@ func (h *Handlers) activateCommittedControl(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	resp, err := h.buildDesktopResponse(r.Context(), committed, ack)
+	resp, err := h.buildDesktopResponse(r.Context(), committed, caller, ack)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to build desktop response")
 		return
@@ -1332,7 +1414,7 @@ func (h *Handlers) activateCommittedControl(w http.ResponseWriter, r *http.Reque
 
 // handleFailedControlCommit reads authoritative DB state once and applies
 // strict 5-row durable-state precedence without speculative host mutations.
-func (h *Handlers) handleFailedControlCommit(w http.ResponseWriter, r *http.Request, orig, reserved *store.Desktop, adapter BrokerAdapter, targetID, targetKind, drivingConnID string, ack *desktop.ControlAck, commitErr error) {
+func (h *Handlers) handleFailedControlCommit(w http.ResponseWriter, r *http.Request, orig, reserved *store.Desktop, adapter BrokerAdapter, caller Caller, targetID, targetKind, drivingConnID string, ack *desktop.ControlAck, commitErr error) {
 	cur, getErr := h.deps.Store().GetDesktop(r.Context(), orig.ID)
 	// Row 5: missing, unreadable, inconsistent, or wrong instance -> zero host command.
 	if getErr != nil || cur == nil || cur.ID != orig.ID || cur.AllocationID != orig.AllocationID {
@@ -1359,7 +1441,7 @@ func (h *Handlers) handleFailedControlCommit(w http.ResponseWriter, r *http.Requ
 	// preserve the different winner with ZERO host mutation and return 409.
 	if !cur.ControlPaused && cur.ActiveOperatorID != "" {
 		if cur.ControlGeneration == reserved.ControlGeneration && cur.ActiveOperatorID == targetID {
-			h.activateCommittedControl(w, r, cur, adapter, targetID, targetKind, drivingConnID, ack)
+			h.activateCommittedControl(w, r, cur, adapter, caller, targetID, targetKind, drivingConnID, ack)
 			return
 		}
 		writeErr(w, http.StatusConflict, "control_generation_conflict", "control transition superseded by active operator")
@@ -1436,15 +1518,15 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter unavailable")
 		return
 	}
-	// Fence concurrent participant revocation or desktop deletion against
-	// in-flight WebSocket upgrades by rechecking authorization right before
-	// registering the viewer on the multiplexer.
+	// Fence concurrent participant revocation, project access loss, flag-off,
+	// or desktop deletion against in-flight WebSocket upgrades by rechecking
+	// full live access right before registering the viewer on the multiplexer.
+	streamCtx := context.WithoutCancel(r.Context())
 	recheck := func() (string, bool) {
-		cur, dErr := h.deps.Store().GetDesktop(context.Background(), d.ID)
-		if dErr != nil || cur.DeletedAt != nil {
+		if !h.streamAccessStillValid(streamCtx, d, caller) {
 			return "", false
 		}
-		latestPart, pErr := h.deps.Store().GetDesktopParticipant(context.Background(), d.ID, caller.PrincipalID)
+		latestPart, pErr := h.deps.Store().GetDesktopParticipant(streamCtx, d.ID, caller.PrincipalID)
 		if pErr != nil {
 			return "", false
 		}
@@ -1452,7 +1534,7 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 	}
 	done := make(chan struct{})
 	defer close(done)
-	go h.watchStreamAccess(context.WithoutCancel(r.Context()), done, d, caller)
+	go h.watchStreamAccess(streamCtx, done, d, caller)
 	_ = adapter.ServeStreamAuthorized(w, r, d.BrokerID, d.ID, desktop.ViewerIdentity{
 		PrincipalID:   part.PrincipalID,
 		PrincipalKind: part.PrincipalKind,
@@ -1471,10 +1553,26 @@ func (h *Handlers) requireDesktopOwnerOrAdmin(w http.ResponseWriter, r *http.Req
 	return false
 }
 
-func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, ack *desktop.ControlAck) (DesktopResponse, error) {
+func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, caller Caller, ack *desktop.ControlAck) (DesktopResponse, error) {
 	participants, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
 	if err != nil {
 		return DesktopResponse{}, err
+	}
+	// Retain server-derived grant_source ONLY for authorized desktop Owners
+	// and administrators with explicit desktop management authority.
+	canSeeGrantSource := caller.IsAdmin
+	if !canSeeGrantSource {
+		for _, p := range participants {
+			if p.PrincipalID == caller.PrincipalID && p.Role == store.DesktopRoleOwner {
+				canSeeGrantSource = true
+				break
+			}
+		}
+	}
+	if !canSeeGrantSource {
+		for _, p := range participants {
+			p.GrantSource = ""
+		}
 	}
 	var frameReady bool
 	grayDetected := true

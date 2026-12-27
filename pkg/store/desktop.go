@@ -16,8 +16,13 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrLastDesktopOwner is returned when an explicit participant removal or
+// role demotion would leave a Desktop with no remaining Owner.
+var ErrLastDesktopOwner = errors.New("last desktop owner required")
 
 // Desktop status values.
 const (
@@ -89,7 +94,7 @@ type DesktopParticipant struct {
 	PrincipalID   string    `json:"principal_id"`
 	PrincipalKind string    `json:"principal_kind"`
 	Role          string    `json:"role"`
-	GrantSource   string    `json:"grant_source"`
+	GrantSource   string    `json:"grant_source,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
@@ -160,8 +165,19 @@ type DesktopStore interface {
 	// newlyReleased=true for the single transition from false to true.
 	MarkDesktopCapacityReleased(ctx context.Context, id string) (desktop *Desktop, newlyReleased bool, err error)
 
+	// UpsertDesktopParticipant atomically creates or updates a participant's
+	// role on a Desktop, serializing on the desktop row. Demoting the final
+	// remaining Owner returns ErrLastDesktopOwner without mutating state.
 	UpsertDesktopParticipant(ctx context.Context, p *DesktopParticipant) error
 	GetDesktopParticipant(ctx context.Context, desktopID, principalID string) (*DesktopParticipant, error)
 	ListDesktopParticipants(ctx context.Context, desktopID string) ([]*DesktopParticipant, error)
+	// DeleteDesktopParticipantGuarded atomically removes a participant from
+	// desktopID, serializing on the desktop row and returning
+	// ErrLastDesktopOwner without mutating state if the target is the final
+	// remaining Owner.
+	DeleteDesktopParticipantGuarded(ctx context.Context, desktopID, principalID string) error
+	// DeleteDesktopParticipant unconditionally removes a participant from
+	// desktopID, even if they are the sole remaining Owner (used for project
+	// access loss and principal deletion).
 	DeleteDesktopParticipant(ctx context.Context, desktopID, principalID string) error
 }

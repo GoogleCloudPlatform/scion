@@ -1191,6 +1191,10 @@ func (r *ReadOnlyStore) DeleteDesktopParticipant(_ context.Context, _ string, _ 
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) DeleteDesktopParticipantGuarded(_ context.Context, _ string, _ string) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) DeleteEntitlementBinding(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
