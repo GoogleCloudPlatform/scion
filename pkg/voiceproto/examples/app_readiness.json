@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "type": "app.readiness",
+  "epoch": 1,
+  "visible": true,
+  "audio_ready": true,
+  "mic_state": "mic_off"
+}

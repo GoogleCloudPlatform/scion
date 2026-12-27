@@ -1580,3 +1580,47 @@ describe('voice-protocol JSON control envelopes', () => {
     expect(ackErr.type === 'session.error' && ackErr.code).toBe('ack_failed');
   });
 });
+
+describe('voice-protocol app.readiness', () => {
+  it('encodes the exact wire shape and rejects a zero epoch', () => {
+    const wire = encodeClientMessage({
+      v: 1,
+      type: 'app.readiness',
+      epoch: 4,
+      visible: true,
+      audio_ready: true,
+      mic_state: 'mic_off',
+    });
+    expect(JSON.parse(wire)).toEqual({
+      v: 1,
+      type: 'app.readiness',
+      epoch: 4,
+      visible: true,
+      audio_ready: true,
+      mic_state: 'mic_off',
+    });
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'app.readiness',
+        epoch: 0,
+        visible: true,
+        audio_ready: true,
+        mic_state: 'mic_off',
+      })
+    ).toThrow();
+  });
+
+  it('keeps app_readiness_v1 in hello only as a known capability', () => {
+    const hello = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'session.hello',
+        client_kind: 'web',
+        audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+        capabilities: ['proactive', 'app_readiness_v1'],
+      } as Parameters<typeof encodeClientMessage>[0])
+    ) as { capabilities: string[] };
+    expect(hello.capabilities).toEqual(['proactive', 'app_readiness_v1']);
+  });
+});

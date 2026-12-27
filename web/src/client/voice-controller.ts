@@ -599,6 +599,8 @@ const MAX_PLAYBACK_MESSAGE_IDS = 100;
 const MAX_PRECONNECT_FRAMES = 250;
 /** Input meter re-evaluation cadence (only notifies when the visible view changes). */
 
+const READINESS_RENEWAL_INTERVAL_MS = 5000;
+
 export class VoiceController {
   private readonly audioEngine: VoiceAudioEngine;
   private readonly wsClient: VoiceWSClient;
@@ -820,7 +822,21 @@ export class VoiceController {
   private unresolvedIntents: UnresolvedIntentSummary[] = [];
   private replayOfferedReplyIds = new Set<string>();
   private nextConnectClaimPlayback = false;
-  private audioReady = false;
+  private audioReadyValue = false;
+  private readinessTimer: ReturnType<typeof setInterval> | null = null;
+  /** Set when output was interrupted; cleared only by verified output recovery. */
+  private outputInterrupted = false;
+
+  private get audioReady(): boolean {
+    return this.audioReadyValue;
+  }
+
+  private set audioReady(value: boolean) {
+    if (!value) this.outputInterrupted = false;
+    const rising = value && !this.audioReadyValue;
+    this.audioReadyValue = value;
+    if (rising) this.sendReadiness();
+  }
   private reconcileDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
   private continuityFetchToken = 0;
 
@@ -877,6 +893,7 @@ export class VoiceController {
             resumed,
           });
           this.handleContinuityReady(ready);
+          this.startReadinessRenewal();
           if (
             ready.proactive_pending_count !== undefined ||
             ready.device_announcements_allowed !== undefined ||
@@ -952,6 +969,7 @@ export class VoiceController {
               'help_catalog_v1',
               'inbox_read_v1',
               'proactive',
+              'app_readiness_v1',
             ];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
@@ -984,6 +1002,7 @@ export class VoiceController {
       // Interrupt (no completion ack, queue flushed) so nothing renders or is
       // acknowledged after the context resumes.
       if (this.playbackActive) this.interruptPlayback('audio_interrupted');
+      this.invalidateReadinessOnOutputLoss();
     });
     this.audioEngine.setUnderrunListener?.((generation) => this.handlePlaybackUnderrun(generation));
     this.audioEngine.setGapListener?.((durationMs, generation) =>
@@ -1687,6 +1706,7 @@ export class VoiceController {
     this.nextConnectClaimPlayback = Boolean(opts.claimPlayback);
     if (opts.claimPlayback) {
       this.audioReady = true;
+      this.audioEngine.unlockPlayback?.();
     }
     this.error = null;
     this.errorIsTransientPlayback = false;
@@ -4917,6 +4937,7 @@ export class VoiceController {
       this.bulkDismissState = EMPTY_BULK_DISMISS_STATE;
       this.clearPlayedState = EMPTY_CLEAR_PLAYED_STATE;
       this.replyListAnnouncement = null;
+      this.stopReadinessRenewal();
       this.wsClient.resetSession();
       this.audioEngine.dispose();
       this.replyCards = [];
@@ -6543,6 +6564,7 @@ export class VoiceController {
   }
 
   private handleTransportClose(info: VoiceCloseInfo): void {
+    this.stopReadinessRenewal();
     this.sessionHelp = null;
     this.endLocalSessionActivity();
     if (info.ordinaryIdle) {
@@ -6634,6 +6656,7 @@ export class VoiceController {
   private readonly handleVisibilityChange = (): void => {
     const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
     const visible = !hidden;
+    if (hidden) this.outputInterrupted = false;
     if (this.autoListening || this.isAutoTurnMode() || this.awayWhileHidden) {
       if (hidden) {
         // Hands-free: leaving the tab ends capture at once and withholds playback.
@@ -6652,6 +6675,8 @@ export class VoiceController {
           audio_ready: this.audioReady,
           user_hesitating: this.lastUserHesitating,
         });
+        // Foreground state is restored; give the Hub fresh proof right away.
+        this.syncReadinessAfterVisibility(true);
       }
       return;
     }
@@ -6665,6 +6690,7 @@ export class VoiceController {
         user_hesitating: this.lastUserHesitating,
       }
     );
+    this.syncReadinessAfterVisibility(visible);
     if (hidden) {
       if (this.hotwordArmed || (this.acquiringMic && this.activeTrigger === 'hotword')) {
         this.disarmHotword('hidden');
@@ -6673,6 +6699,64 @@ export class VoiceController {
       }
     }
   };
+
+  /**
+   * Quiet mic-off readiness renewal. Runs on its own timer, never on the
+   * heartbeat, so it cannot start capture, send activity.update, or reset the
+   * idle clock. Sends nothing unless the Hub granted app_readiness_v1.
+   */
+  private startReadinessRenewal(): void {
+    this.stopReadinessRenewal();
+    if (!this.wsClient.appReadinessGranted) return;
+    this.readinessTimer = setInterval(() => this.sendReadiness(), READINESS_RENEWAL_INTERVAL_MS);
+    this.sendReadiness();
+  }
+
+  private stopReadinessRenewal(): void {
+    this.outputInterrupted = false;
+    if (this.readinessTimer !== null) {
+      clearInterval(this.readinessTimer);
+      this.readinessTimer = null;
+    }
+  }
+
+  /**
+   * Output suspension while quiet: mark output not-ready locally and tell the
+   * Hub immediately so it stops treating this tab as playable. Renewal resumes
+   * only after the output context is verifiably running again.
+   */
+  private invalidateReadinessOnOutputLoss(): void {
+    // Only an already-armed, renewing tab may auto-rearm after the context
+    // recovers; a stale interruption must never arm anything else.
+    const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+    this.outputInterrupted =
+      this.readinessTimer !== null && this.audioReadyValue && visible && !this.awayWhileHidden;
+    this.audioReadyValue = false;
+    if (this.readinessTimer === null) return;
+    this.wsClient.sendAppReadiness(visible, false, this.micState);
+  }
+
+  private syncReadinessAfterVisibility(visible: boolean): void {
+    if (visible) this.sendReadiness();
+  }
+
+  /** Sends one readiness frame iff foreground, audio-ready, mic-off and granted. */
+  private sendReadiness(): void {
+    if (this.readinessTimer === null) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (this.awayWhileHidden) return;
+    if (this.outputInterrupted && this.audioEngine.isOutputRunning?.() === true) {
+      // Output recovered on its own after an interruption of an armed tab.
+      this.outputInterrupted = false;
+      this.audioReadyValue = true;
+    }
+    if (!this.audioReadyValue) return;
+    // Fail closed: every positive frame needs a verifiably running output
+    // context. An engine that cannot report it never renews.
+    if (this.audioEngine.isOutputRunning?.() !== true) return;
+    if (this.micState !== 'mic_off' || this.acquiringMic || this.autoListening) return;
+    this.wsClient.sendAppReadiness(true, true, 'mic_off');
+  }
 
   private readonly handlePageHide = (): void => {
     if (

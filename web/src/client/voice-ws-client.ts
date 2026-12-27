@@ -628,6 +628,18 @@ export class VoiceWSClient {
     return this.grantedCapabilities.includes('proactive');
   }
 
+  /**
+   * True only on scion.voice.v1.ext when the Hub echoed both proactive and
+   * app_readiness_v1 for this session. No app.readiness is sent otherwise.
+   */
+  get appReadinessGranted(): boolean {
+    return (
+      this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL &&
+      this.grantedCapabilities.includes('proactive') &&
+      this.grantedCapabilities.includes('app_readiness_v1')
+    );
+  }
+
   get connectionState(): VoiceConnectionState {
     return this.state;
   }
@@ -986,6 +998,19 @@ export class VoiceWSClient {
       ...(includeExt && typeof ext.user_hesitating === 'boolean'
         ? { user_hesitating: ext.user_hesitating }
         : {}),
+    });
+  }
+
+  /** Sends a current-epoch app.readiness frame; a no-op unless granted. */
+  sendAppReadiness(visible: boolean, audioReady: boolean, micState: VoiceMicState): boolean {
+    if (!this.isReady() || !this.appReadinessGranted) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'app.readiness',
+      epoch: this.epoch,
+      visible,
+      audio_ready: audioReady,
+      mic_state: micState,
     });
   }
 

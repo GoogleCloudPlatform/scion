@@ -421,7 +421,8 @@ export type VoiceSessionCapability =
   | 'reply_state_v1'
   | 'help_catalog_v1'
   | 'inbox_read_v1'
-  | 'proactive';
+  | 'proactive'
+  | 'app_readiness_v1';
 
 /** Spoken rendition kind for single-reply playback and captions (reply_renderer_v1). */
 export type RenditionKind = 'summary' | 'full';
@@ -444,6 +445,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'help_catalog_v1',
   'inbox_read_v1',
   'proactive',
+  'app_readiness_v1',
 ]);
 
 /** Non-dispatch assistant caption outcome classification when direct_answers is negotiated. */
@@ -572,6 +574,19 @@ export interface ActivityUpdateMessage {
   user_hesitating?: boolean;
 }
 
+/**
+ * Quiet foreground readiness renewal. Sent only when the Hub echoed
+ * app_readiness_v1 on scion.voice.v1.ext. It is not user activity.
+ */
+export interface AppReadinessMessage {
+  v: 1;
+  type: 'app.readiness';
+  epoch: number;
+  visible: boolean;
+  audio_ready: boolean;
+  mic_state: VoiceMicState;
+}
+
 export interface SessionCancelMessage {
   v: 1;
   type: 'session.cancel';
@@ -614,6 +629,7 @@ export type ClientVoiceMessage =
   | CardActionMessage
   | DraftActionMessage
   | ActivityUpdateMessage
+  | AppReadinessMessage
   | SessionCancelMessage
   | SessionSilenceMessage
   | SessionCloseMessage;
@@ -1587,6 +1603,20 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       if (typeof msg.visible === 'boolean') out.visible = msg.visible;
       if (typeof msg.audio_ready === 'boolean') out.audio_ready = msg.audio_ready;
       if (typeof msg.user_hesitating === 'boolean') out.user_hesitating = msg.user_hesitating;
+      return JSON.stringify(out);
+    }
+    case 'app.readiness': {
+      if (msg.epoch < 1) {
+        throw new Error('Invalid app.readiness epoch');
+      }
+      const out: AppReadinessMessage = {
+        v: VOICE_PROTOCOL_VERSION,
+        type: 'app.readiness',
+        epoch: msg.epoch,
+        visible: msg.visible === true,
+        audio_ready: msg.audio_ready === true,
+        mic_state: msg.mic_state,
+      };
       return JSON.stringify(out);
     }
     case 'session.cancel': {

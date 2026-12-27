@@ -398,7 +398,13 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	if !fg.Connected || !fg.ProactiveGranted || !fg.Visible || !fg.AudioReady || fg.Presence != voiceproto.PresenceActive {
 		return false
 	}
-	if !fg.LastActivity.IsZero() && now.Sub(fg.LastActivity) > s.leaseTTL {
+	if fg.ReadinessRequired {
+		// Negotiated quiet mic-off playback needs a fresh current-epoch
+		// app.readiness receipt; activity and pongs cannot stand in for it.
+		if fg.LastReadiness.IsZero() || now.Sub(fg.LastReadiness) > s.leaseTTL {
+			return false
+		}
+	} else if !fg.LastActivity.IsZero() && now.Sub(fg.LastActivity) > s.leaseTTL {
 		return false
 	}
 	if fg.ForegroundBusy || fg.ForegroundClearAt.IsZero() || now.Sub(fg.ForegroundClearAt) < s.quietGate {
