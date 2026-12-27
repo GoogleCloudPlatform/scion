@@ -1153,11 +1153,26 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 			}
 		}
 
+		// Carry forward the earliest continuous effective start across active,
+		// membership-conferring bindings removed in this atomic plan so
+		// qualifying -> qualifying role swaps preserve desktop grant continuity.
+		var effectiveSince time.Time
+		for _, b := range plan1.Remove {
+			if b == nil || b.ScopeType != store.RoleScopeProject || !isBindingActive(b, now) {
+				continue
+			}
+			if rd := currentDefs1[b.RoleDefinitionID]; rd != nil && rd.ConfersProjectMembership() {
+				if start := b.EffectiveStart(); !start.IsZero() && (effectiveSince.IsZero() || start.Before(effectiveSince)) {
+					effectiveSince = start
+				}
+			}
+		}
+
 		// Apply the plan: every direct role-binding mutation for this request
 		// goes through applyRolePlanTx (project_membership_service.go), the
 		// one purpose-named step the authzop mutation catalog classifies for
 		// this engine (review r1 F3).
-		created, err := svc.applyRolePlanTx(ctx, tx, plan1, req.PrincipalType, req.PrincipalID, req.ProjectID, req.Actor.ID(), req.NotBefore, req.ExpiresAt)
+		created, err := svc.applyRolePlanTx(ctx, tx, plan1, req.PrincipalType, req.PrincipalID, req.ProjectID, req.Actor.ID(), req.NotBefore, req.ExpiresAt, effectiveSince)
 		if err != nil {
 			return err
 		}

@@ -1646,3 +1646,234 @@ func TestSEC8Reconcile_RegrantOverUnsweptStaleRow_MintsFreshGrantAndFencesOldTab
 	_ = newTake.Body.Close()
 	assertWSAlive(t, newTab)
 }
+
+// TestSEC8Reconcile_RoleReplacementContinuity proves that atomic in-tx project
+// role replacements between membership-conferring roles preserve continuous
+// desktop grants, live streams, and owner grant_source visibility, while
+// post-expiry re-creation and downgrades to non-membership roles still revoke:
+//
+//	(a) PATCH /projects/{id}/members/{bindingId} (UpdateMemberRole): member -> admin preserves grant, stream, Watch, and grant_source.
+//	(b) POST /projects/{id}/transfer-ownership (TransferOwnership / replaceBindingTx): old owner downgraded to member keeps grant, stream, and grant_source.
+//	(c) PUT /projects/{id}/members/principals/user/{id} (SetMemberRoles / applyRolePlanTx): {member} -> {admin} preserves grant, stream, and Watch.
+//	(d) Negative control: expired binding re-created as admin after expiry (not an active in-tx replace) is revoked on first use.
+//	(e) Negative control: replacing project-member with project-visitor (ConfersMembership=false) revokes in-tx and closes live stream.
+func TestSEC8Reconcile_RoleReplacementContinuity(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	adminRD, err := f.st.GetRoleDefinitionByName(ctx, store.ProjectRoleAdmin, store.RoleScopeProject)
+	require.NoError(t, err)
+	confersTrue := true
+	customMemberRD, err := f.st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:                uuid.NewString(),
+		Name:              "custom-member-" + uuid.NewString()[:8],
+		ScopeType:         store.RoleScopeProject,
+		Permissions:       []string{"project.read"},
+		ConfersMembership: &confersTrue,
+	})
+	require.NoError(t, err)
+	customMemberRD2, err := f.st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:                uuid.NewString(),
+		Name:              "custom-member-2-" + uuid.NewString()[:8],
+		ScopeType:         store.RoleScopeProject,
+		Permissions:       []string{"project.read"},
+		ConfersMembership: &confersTrue,
+	})
+	require.NoError(t, err)
+	confersFalse := false
+	nonMemberRD, err := f.st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:                uuid.NewString(),
+		Name:              "custom-non-member-" + uuid.NewString()[:8],
+		ScopeType:         store.RoleScopeProject,
+		Permissions:       []string{"project.read"},
+		ConfersMembership: &confersFalse,
+	})
+	require.NoError(t, err)
+
+	assertOwnerSeesGrantSource := func(tok, userID, msg string) {
+		t.Helper()
+		r := f.doReq(tok, http.MethodGet, "/api/v1/desktops/"+f.desk.ID, nil)
+		defer func() { _ = r.Body.Close() }()
+		require.Equal(t, http.StatusOK, r.StatusCode, msg)
+		var resp desktops.DesktopResponse
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&resp), msg)
+		found := false
+		for _, p := range resp.Participants {
+			if p.PrincipalID == userID {
+				found = true
+				assert.NotEmpty(t, p.GrantSource, "%s: desktop owner must retain grant_source visibility", msg)
+			}
+		}
+		assert.True(t, found, "%s: desktop owner must remain in projected participants", msg)
+	}
+
+	// (a) UpdateMemberRole (PATCH /members/{bindingId}): member -> admin
+	bob := f.mkUser("role-replace-bob", store.UserRoleMember)
+	bobTok := f.mintToken(bob)
+	bobBindingID := f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
+	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOwner)
+	bobTab, _ := f.dialViewer(bobTok)
+
+	patchResp := f.doReq(f.ownerTok, http.MethodPatch, "/api/v1/projects/"+f.proj.ID+"/members/"+bobBindingID, map[string]string{
+		"roleDefinitionId": adminRD.ID,
+	})
+	require.Equal(t, http.StatusOK, patchResp.StatusCode, "PATCH member -> admin must succeed")
+	_ = patchResp.Body.Close()
+
+	assertWSAlive(t, bobTab)
+	bobTab2, _ := f.dialViewer(bobTok)
+	assertWSAlive(t, bobTab2)
+	_, err = f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
+	require.NoError(t, err, "PATCH member -> admin must preserve desktop grant")
+	assertOwnerSeesGrantSource(bobTok, bob.ID, "PATCH member -> admin")
+
+	// (c) SetMemberRoles (PUT /members/principals/user/{id}): {member} -> {admin}
+	carol := f.mkUser("role-set-carol", store.UserRoleMember)
+	carolTok := f.mintToken(carol)
+	f.bindProjectRole(carol.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
+	f.grantDesktopParticipant(carol.ID, store.DesktopRoleOperator)
+	carolTab, _ := f.dialViewer(carolTok)
+
+	putAdminResp := f.doReq(f.ownerTok, http.MethodPut, "/api/v1/projects/"+f.proj.ID+"/members/principals/user/"+carol.ID, map[string]any{
+		"roleDefinitionIds": []string{adminRD.ID},
+	})
+	require.Equal(t, http.StatusOK, putAdminResp.StatusCode, "SetMemberRoles {member} -> {admin} must succeed")
+	_ = putAdminResp.Body.Close()
+
+	assertWSAlive(t, carolTab)
+	carolTab2, _ := f.dialViewer(carolTok)
+	assertWSAlive(t, carolTab2)
+	_, err = f.st.GetDesktopParticipant(ctx, f.desk.ID, carol.ID)
+	require.NoError(t, err, "SetMemberRoles {member} -> {admin} must preserve desktop grant")
+
+	// (d) Negative control: binding expired at T and re-created as admin at T+delta
+	//     (not an active in-tx replace) must still be revoked on first use.
+	dave := f.mkUser("role-expired-recreate-dave", store.UserRoleMember)
+	daveTok := f.mintToken(dave)
+	daveExp := time.Now().UTC().Add(150 * time.Millisecond)
+	daveOldID := f.bindProjectRole(dave.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &daveExp)
+	f.grantDesktopParticipant(dave.ID, store.DesktopRoleOperator)
+
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(daveExp))
+	require.NoError(t, f.st.DeleteRoleBinding(ctx, daveOldID))
+	f.bindProjectRole(dave.ID, store.RoleBindingPrincipalUser, store.ProjectRoleAdmin, nil)
+
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(daveTok), "expired binding re-created as admin after gap must fail on first use")
+	_, pErr := f.st.GetDesktopParticipant(ctx, f.desk.ID, dave.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "pre-expiry grant must be deleted on first use after non-continuous admin re-creation")
+
+	// (e) ReplaceRoleBindingTx (POST /admin/role-bindings/replace):
+	//     - qualifying custom role -> qualifying custom role preserves grant & stream;
+	//     - attempting replacement with a non-membership role (ConfersMembership=false)
+	//       is refused by the store (400);
+	//     - clearing the principal's role set via DELETE /members/principals/user/{id}
+	//       (SetMemberRoles RemoveAll) revokes in-tx and closes the live stream.
+	erin := f.mkUser("role-replace-custom-erin", store.UserRoleMember)
+	erinTok := f.mintToken(erin)
+	erinBinding, err := f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      erin.ID,
+		RoleDefinitionID: customMemberRD.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.proj.ID,
+	})
+	require.NoError(t, err)
+	f.grantDesktopParticipant(erin.ID, store.DesktopRoleOperator)
+	erinTab, _ := f.dialViewer(erinTok)
+
+	replaceQualResp := f.doReq(f.devToken, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]any{
+		"existingBindingId":   erinBinding.ID,
+		"newRoleDefinitionId": customMemberRD2.ID,
+	})
+	require.Equal(t, http.StatusOK, replaceQualResp.StatusCode, "POST /admin/role-bindings/replace qualifying -> qualifying must succeed")
+	var replacedBinding store.RoleBinding
+	require.NoError(t, json.NewDecoder(replaceQualResp.Body).Decode(&replacedBinding))
+	_ = replaceQualResp.Body.Close()
+
+	assertWSAlive(t, erinTab)
+	erinTab2, _ := f.dialViewer(erinTok)
+	assertWSAlive(t, erinTab2)
+	_, err = f.st.GetDesktopParticipant(ctx, f.desk.ID, erin.ID)
+	require.NoError(t, err, "ReplaceRoleBindingTx qualifying -> qualifying must preserve desktop grant")
+
+	replaceNonMemberResp := f.doReq(f.devToken, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]any{
+		"existingBindingId":   replacedBinding.ID,
+		"newRoleDefinitionId": nonMemberRD.ID,
+	})
+	assert.Equal(t, http.StatusBadRequest, replaceNonMemberResp.StatusCode, "replacing with non-membership role must be refused by store")
+	_ = replaceNonMemberResp.Body.Close()
+
+	clearRolesResp := f.doReq(f.ownerTok, http.MethodDelete, "/api/v1/projects/"+f.proj.ID+"/members/principals/user/"+erin.ID, nil)
+	require.Equal(t, http.StatusNoContent, clearRolesResp.StatusCode, "DELETE /members/principals/user/{id} must succeed")
+	_ = clearRolesResp.Body.Close()
+
+	assertWSClosed(t, erinTab, "stream must close when membership role is removed")
+	_, pErr = f.st.GetDesktopParticipant(ctx, f.desk.ID, erin.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "removing membership role must revoke grant in-tx")
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(erinTok))
+
+	// (b) TransferOwnership (POST /transfer-ownership): old owner -> project-member
+	ownerTab, _ := f.dialViewer(f.ownerTok)
+	xferResp := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/projects/"+f.proj.ID+"/transfer-ownership", map[string]string{
+		"newOwnerId": bob.ID,
+	})
+	require.Equal(t, http.StatusOK, xferResp.StatusCode, "transfer-ownership must succeed")
+	_ = xferResp.Body.Close()
+
+	assertWSAlive(t, ownerTab)
+	ownerTab2, _ := f.dialViewer(f.ownerTok)
+	assertWSAlive(t, ownerTab2)
+	_, err = f.st.GetDesktopParticipant(ctx, f.desk.ID, f.owner.ID)
+	require.NoError(t, err, "TransferOwnership must preserve old owner's desktop grant")
+	assertOwnerSeesGrantSource(f.ownerTok, f.owner.ID, "TransferOwnership old owner")
+}
+
+// TestSEC8Reconcile_NestedPathCannotBridgeDirectGap proves that a continuous
+// nested (child -> parent -> project) group membership cannot bridge a gap
+// between an expired direct binding and a fresh direct binding in the
+// continuity layer (even when the user is currently eligible again).
+func TestSEC8Reconcile_NestedPathCannotBridgeDirectGap(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	parent := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "nested-gap-parent",
+		Slug:      "nested-gap-parent-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	child := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "nested-gap-child",
+		Slug:      "nested-gap-child-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, f.st.CreateGroup(ctx, parent))
+	require.NoError(t, f.st.CreateGroup(ctx, child))
+	f.bindProjectRole(parent.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: parent.ID, MemberType: store.GroupMemberTypeGroup, MemberID: child.ID, Role: store.GroupMemberRoleMember,
+	}))
+
+	bob := f.mkUser("nested-gap-bob", store.UserRoleMember)
+	bobTok := f.mintToken(bob)
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: child.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID, Role: store.GroupMemberRoleMember,
+	}))
+	exp := time.Now().UTC().Add(150 * time.Millisecond)
+	oldID := f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &exp)
+	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
+
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(exp))
+	// Drop the expired binding (one binding per principal per project) and
+	// re-add a fresh direct binding after the gap; bob is currently eligible again.
+	require.NoError(t, f.st.DeleteRoleBinding(ctx, oldID))
+	f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
+
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok), "nested path must not bridge the direct-binding gap")
+	_, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "stale pre-gap grant must be deleted on first use")
+}

@@ -5762,6 +5762,26 @@ type RoleBinding struct {
 	// it only from the context's GrantShaping; a value supplied by the
 	// caller is ignored.
 	IssuanceID *string `json:"issuanceId,omitempty"`
+	// EffectiveSince, when non-zero, carries forward the continuous effective
+	// start instant from an active, membership-conferring RoleBinding being
+	// atomically replaced in the same transaction (for example member -> admin
+	// or ownership transfer). It is never JSON-serialized and is honored by
+	// CreateRoleBinding only inside an atomic transaction when strictly earlier
+	// than the current monotonic timestamp.
+	EffectiveSince time.Time `json:"-"`
+}
+
+// EffectiveStart returns the UTC instant when rb became effective for
+// membership continuity tracking: max(CreatedAt, NotBefore).
+func (rb *RoleBinding) EffectiveStart() time.Time {
+	if rb == nil {
+		return time.Time{}
+	}
+	start := rb.CreatedAt.UTC()
+	if rb.NotBefore != nil && rb.NotBefore.UTC().After(start) {
+		start = rb.NotBefore.UTC()
+	}
+	return start
 }
 
 // ProjectMembership is a convenience view of role bindings scoped to a project.

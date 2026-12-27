@@ -1429,6 +1429,16 @@ func (svc *ProjectMembershipService) UpdateMemberRole(ctx context.Context, req M
 			}
 		}
 
+		// Carry forward continuous effective start across an atomic
+		// qualifying -> qualifying role replacement so desktop grants backed
+		// by this binding do not experience a synthetic continuity gap.
+		var effectiveSince time.Time
+		if oldRoleDef != nil && newRoleDef != nil &&
+			oldRoleDef.ConfersProjectMembership() && newRoleDef.ConfersProjectMembership() &&
+			isBindingActive(existing, now) {
+			effectiveSince = existing.EffectiveStart()
+		}
+
 		// Delete old binding before creating replacement to satisfy the D4
 		// partial unique index (one binding per principal per project).
 		if err := tx.DeleteRoleBinding(ctx, req.BindingID); err != nil {
@@ -1443,6 +1453,7 @@ func (svc *ProjectMembershipService) UpdateMemberRole(ctx context.Context, req M
 			NotBefore:        existing.NotBefore,
 			ExpiresAt:        existing.ExpiresAt,
 			CreatedBy:        req.Actor.ID(),
+			EffectiveSince:   effectiveSince,
 		})
 		if err != nil {
 			return fmt.Errorf("create replacement binding: %w", err)
@@ -2246,6 +2257,26 @@ func (svc *ProjectMembershipService) replaceBindingTx(ctx context.Context, tx st
 	if primary == nil {
 		primary = old[0]
 	}
+	// Carry forward the earliest continuous effective start across active,
+	// membership-conferring project bindings being replaced atomically (for
+	// example ownership transfer downgrading the old owner to project-member).
+	var effectiveSince time.Time
+	if newRD, rdErr := tx.GetRoleDefinition(ctx, newRoleDefID); rdErr == nil && newRD != nil && newRD.ConfersProjectMembership() {
+		now := svc.nowFunc()
+		for _, b := range old {
+			if b == nil || b.ScopeType != store.RoleScopeProject || !isBindingActive(b, now) {
+				continue
+			}
+			oldRD, oErr := tx.GetRoleDefinition(ctx, b.RoleDefinitionID)
+			if oErr != nil || oldRD == nil || !oldRD.ConfersProjectMembership() {
+				continue
+			}
+			if start := b.EffectiveStart(); !start.IsZero() && (effectiveSince.IsZero() || start.Before(effectiveSince)) {
+				effectiveSince = start
+			}
+		}
+	}
+
 	// Delete all old bindings first to satisfy the D4 partial unique index
 	// (one binding per principal per project). Must delete before creating
 	// the replacement to avoid a constraint violation.
@@ -2264,6 +2295,7 @@ func (svc *ProjectMembershipService) replaceBindingTx(ctx context.Context, tx st
 		NotBefore:        primary.NotBefore,
 		ExpiresAt:        primary.ExpiresAt,
 		CreatedBy:        createdBy,
+		EffectiveSince:   effectiveSince,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create replacement: %w", err)
@@ -2328,7 +2360,7 @@ func (svc *ProjectMembershipService) highestAuthorityBindingFromStore(ctx contex
 //
 // Returns the created bindings keyed by role definition ID, for the caller's
 // audit rows and built-in-swap bookkeeping.
-func (svc *ProjectMembershipService) applyRolePlanTx(ctx context.Context, tx store.Store, plan rolePlan, principalType, principalID, projectID, createdBy string, notBefore, expiresAt *time.Time) (map[string]*store.RoleBinding, error) {
+func (svc *ProjectMembershipService) applyRolePlanTx(ctx context.Context, tx store.Store, plan rolePlan, principalType, principalID, projectID, createdBy string, notBefore, expiresAt *time.Time, effectiveSince time.Time) (map[string]*store.RoleBinding, error) {
 	for _, b := range plan.Remove {
 		if err := tx.DeleteRoleBinding(ctx, b.ID); err != nil {
 			return nil, fmt.Errorf("delete binding %s: %w", b.ID, err)
@@ -2350,6 +2382,9 @@ func (svc *ProjectMembershipService) applyRolePlanTx(ctx context.Context, tx sto
 		if plan.BuiltInChange != nil && plan.BuiltInChange.New.ID == d.ID {
 			nb.NotBefore = plan.BuiltInChange.Old.NotBefore
 			nb.ExpiresAt = plan.BuiltInChange.Old.ExpiresAt
+		}
+		if !effectiveSince.IsZero() && d.ConfersProjectMembership() {
+			nb.EffectiveSince = effectiveSince
 		}
 		cb, err := tx.CreateRoleBinding(ctx, nb)
 		if err != nil {

@@ -3849,9 +3849,9 @@ type GroupStore interface {
 	ListExpiredGroupMemberships(ctx context.Context, from, to time.Time) ([]*GroupMember, error)
 }
 
-// EffectiveGroupInterval represents one reachable group (direct or via nested
-// parent groups) and the [AddedAt, ExpiresAt) interval of the user's direct
-// group-membership edge that grants reachability to GroupID.
+// EffectiveGroupInterval represents one direct (1-hop) user group membership
+// and its [AddedAt, ExpiresAt) interval. Untimed group-in-group hops
+// (group_child_groups) are excluded.
 type EffectiveGroupInterval struct {
 	GroupID   string
 	AddedAt   time.Time

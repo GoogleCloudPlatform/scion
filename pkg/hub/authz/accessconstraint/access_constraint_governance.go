@@ -974,6 +974,23 @@ func (gs *GovernanceService) ReplaceRoleBindingTx(ctx context.Context, tx store.
 		}
 	}
 
+	// Carry forward continuous effective start across an atomic
+	// qualifying -> qualifying project role replacement for the same principal
+	// and scope so desktop grants backed by existing do not suffer a synthetic
+	// continuity gap.
+	if existing.ScopeType == store.RoleScopeProject &&
+		newBinding.ScopeType == store.RoleScopeProject &&
+		newBinding.ScopeID == existing.ScopeID &&
+		newBinding.PrincipalType == existing.PrincipalType &&
+		newBinding.PrincipalID == existing.PrincipalID &&
+		oldRD != nil && newRD != nil &&
+		oldRD.ConfersProjectMembership() && newRD.ConfersProjectMembership() &&
+		authzkernel.BindingActivationOK(existing, gs.nowFunc()) {
+		cp := *newBinding
+		cp.EffectiveSince = existing.EffectiveStart()
+		newBinding = &cp
+	}
+
 	// The create and the delete commit together or not at all.
 	created, err := tx.CreateRoleBinding(ctx, newBinding)
 	if err != nil {
