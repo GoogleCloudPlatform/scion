@@ -169,9 +169,12 @@ func (s *Session) handlePendingQueueAskLocked(
 	if wrongTool {
 		s.emitAnswerSourceLocked(in.UtteranceID, reqID, recallOutcome{state: state, text: text, asOf: s.clock().UTC()})
 	}
+	// Capture the hook while s.mu is held: emitLocalDirectOutcomeLocked
+	// releases it, and the hook is re-registered on reconnect.
+	notify := s.onOutboundReady
 	// emitLocalDirectOutcomeLocked releases s.mu.
 	err := s.emitLocalDirectOutcomeLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcome{Kind: kind, Text: text}, true)
-	if notify := s.onOutboundReady; notify != nil {
+	if notify != nil {
 		notify()
 	}
 	return err
