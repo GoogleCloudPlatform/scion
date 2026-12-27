@@ -229,22 +229,45 @@ func TestRecallRecovery_SpeaksAndCompletesWithoutHearingOriginal(t *testing.T) {
 					t.Fatalf("total frames = %d, want verified Hub wording (4)", pb.TotalFrames)
 				}
 				caps := assistantCaptions(msgs)
-				if len(caps) != 1 || (sc.wantCaption != "" && caps[0] != sc.wantCaption) {
-					t.Fatalf("captions = %q, want [%q]", caps, sc.wantCaption)
+				// Literal spec: the caption of local playback is the exact
+				// bundled line the listener hears.
+				bundled := map[recallRecoveryKind]string{
+					recallRecoveryClarify:    "Which agent or project did you mean?",
+					recallRecoveryUnverified: "I can't repeat that reliably.",
+				}[sc.kind]
+				wantCaps := 1
+				if mode.wantLocal {
+					wantCaps = 2
+					if len(caps) < 1 || caps[0] != bundled {
+						t.Fatalf("playback caption = %q, want the bundled line %q", caps, bundled)
+					}
+				}
+				if len(caps) != wantCaps {
+					t.Fatalf("captions = %q, want %d", caps, wantCaps)
+				}
+				if authorized := caps[len(caps)-1]; sc.wantCaption != "" && authorized != sc.wantCaption {
+					t.Fatalf("authorized written caption = %q, want %q", authorized, sc.wantCaption)
 				}
 				for _, c := range caps {
 					if c == sc.answer {
 						t.Fatal("model prose must never be shown or spoken")
 					}
 				}
-				if got := r.sess.VisibleAnswers(); len(got) != 1 || got[0].Delivery != VisibleDeliveryEmittedCaptionOnly || got[0].PlaybackID != pb.PlaybackID {
-					t.Fatalf("before ack visible = %+v", got)
+				va := r.sess.VisibleAnswers()
+				if len(va) != wantCaps || va[0].Delivery != VisibleDeliveryEmittedCaptionOnly || va[0].PlaybackID != pb.PlaybackID {
+					t.Fatalf("before ack visible = %+v", va)
+				}
+				if mode.wantLocal && (va[1].PlaybackID != "" || va[1].Delivery != VisibleDeliveryEmittedCaptionOnly) {
+					t.Fatalf("written context must be caption-only: %+v", va[1])
 				}
 
 				r.playOut(t, pb)
 				got := r.sess.VisibleAnswers()
-				if len(got) != 1 || got[0].Delivery != VisibleDeliveryPlaybackCompleted {
+				if len(got) != wantCaps || got[0].Delivery != VisibleDeliveryPlaybackCompleted {
 					t.Fatalf("after completion visible = %+v", got)
+				}
+				if mode.wantLocal && got[1].Delivery != VisibleDeliveryEmittedCaptionOnly {
+					t.Fatalf("written context became %q after playback completed", got[1].Delivery)
 				}
 				// A fallback or clarification never marks the original heard.
 				if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
@@ -269,8 +292,8 @@ func TestRecallRecovery_InterruptionIsNotCompletion(t *testing.T) {
 	r.ack(t, starts[0], PlaybackAckProgress, 0)
 	r.ack(t, starts[0], PlaybackAckInterrupted, 0)
 	got := r.sess.VisibleAnswers()
-	if len(got) != 1 || got[0].Delivery != VisibleDeliveryInterrupted {
-		t.Fatalf("visible = %+v, want interrupted", got)
+	if len(got) != 2 || got[0].Delivery != VisibleDeliveryInterrupted || got[1].Delivery != VisibleDeliveryEmittedCaptionOnly {
+		t.Fatalf("visible = %+v, want interrupted playback plus caption-only context", got)
 	}
 	if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
 		t.Fatalf("reply acks = %+v", acks)

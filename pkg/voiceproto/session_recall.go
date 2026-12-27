@@ -547,6 +547,10 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	var recallTranscript string
 	recovery := recallRecoveryFor(out, facts)
 	localLine := false
+	// playText is the caption of the audio actually played: the verified Hub
+	// wording, or the exact bundled line when that is what is heard.
+	playText := out.text
+	localPlayed := false
 	if out.speak && s.speechAllowedForTurnLocked() {
 		fc := out.frames
 		if fc <= 0 {
@@ -589,10 +593,10 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		}
 		if localLine {
 			if s.canEmitAudioLocked() && s.activePlayback == nil {
-				// The caption keeps the authorized wording; only the audio is
-				// the bundled neutral line.
-				if _, lf := recallRecoveryLocalLine(recovery, s.audioFormat); len(lf) > 0 {
-					frames, recallTranscript = lf, ""
+				// The caption of local playback is the exact bundled line, so
+				// the listener's audio and the shown wording match.
+				if text, lf := recallRecoveryLocalLine(recovery, s.audioFormat); len(lf) > 0 {
+					frames, recallTranscript, playText, localPlayed = lf, "", text, true
 				}
 			}
 		}
@@ -613,6 +617,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 				fallbackReason: recall.FallbackReasonAccessRevoked,
 			}
 			frames = nil
+			playText, localPlayed = out.text, false
 		}
 	}
 
@@ -669,15 +674,15 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	}
 	s.emitAnswerSourceLocked(in.UtteranceID, reqID, out)
 	rawRecallTr := recallTranscript
-	if rawRecallTr == "" {
+	if rawRecallTr == "" && !localPlayed {
 		rawRecallTr = spoken.RawProviderTranscript
 	}
 	if len(frames) > 0 && s.canEmitAudioLocked() {
-		if err := s.beginPlaybackWithFramesLocked(PlaybackKindReceipt, nil, out.text, frames, captionCorrelation{
+		if err := s.beginPlaybackWithFramesLocked(PlaybackKindReceipt, nil, playText, frames, captionCorrelation{
 			UtteranceID: in.UtteranceID,
 			VisibleKind: VisibleAnswerRecall,
 		}); err == nil {
-			s.recordDebugPlaybackStartedLocked(PlaybackKindReceipt, nil, out.text, rawRecallTr, captionCorrelation{
+			s.recordDebugPlaybackStartedLocked(PlaybackKindReceipt, nil, playText, rawRecallTr, captionCorrelation{
 				RequestID:   reqID,
 				UtteranceID: in.UtteranceID,
 			}, debugPlaybackMeta{
@@ -686,6 +691,11 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 				rawProviderTranscript: rawRecallTr,
 				hasRawTranscript:      rawRecallTr != "",
 			})
+			if localPlayed && playText != out.text {
+				// The authorized wording stays visible as written context,
+				// distinct from the caption of the audio that was played.
+				s.emitTextReceiptWithVisibleKindLocked("", in.UtteranceID, out.text, DirectOutcomeNone, VisibleAnswerRecall)
+			}
 			s.mu.Unlock()
 			s.recordAndObserveRecallFallback(fallbackObserver, facts, out, !allowed)
 			return nil

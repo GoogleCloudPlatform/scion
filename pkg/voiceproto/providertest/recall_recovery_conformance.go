@@ -90,15 +90,16 @@ func RecallRecoveryConformance(t *testing.T, f RecallFactory) {
 		tag   uint32
 		facts func() recall.Facts
 		state voiceproto.AnswerSourceState
+		line  string
 	}{
-		{"ambiguous", TagRecallETA, func() recall.Facts { return recoveryScenarioFacts()["ambiguous"] }, voiceproto.AnswerSourceUnavailable},
-		{"needs_target", TagRecallETA, func() recall.Facts { return recoveryScenarioFacts()["needs_target"] }, voiceproto.AnswerSourceUnavailable},
-		{"unverified_reply", TagRecallDoneClaim, func() recall.Facts { return recallFacts(DefaultRecallReply) }, voiceproto.AnswerSourceUnverifiedFallback},
+		{"ambiguous", TagRecallETA, func() recall.Facts { return recoveryScenarioFacts()["ambiguous"] }, voiceproto.AnswerSourceUnavailable, bundledClarifyLine},
+		{"needs_target", TagRecallETA, func() recall.Facts { return recoveryScenarioFacts()["needs_target"] }, voiceproto.AnswerSourceUnavailable, bundledClarifyLine},
+		{"unverified_reply", TagRecallDoneClaim, func() recall.Facts { return recallFacts(DefaultRecallReply) }, voiceproto.AnswerSourceUnverifiedFallback, bundledUnverifiedLine},
 	}
 	for _, c := range cases {
 		t.Run("Completes_"+c.name, func(t *testing.T) {
 			r, rt := recoveryAsk(t, f, c.tag, c.facts(), false)
-			run := recoveryRun(t, r, rt, "completes_"+c.name, c.state)
+			run := recoveryRun(t, r, rt, "completes_"+c.name, c.state, c.line)
 			pb := rt.start
 			if pb == nil {
 				t.Fatalf("%s: no playback.start: the turn was caption-only", c.name)
@@ -106,8 +107,9 @@ func RecallRecoveryConformance(t *testing.T, f RecallFactory) {
 			recoveryPlayOut(t, r, rt)
 			ackRecovery(t, r, pb, voiceproto.PlaybackAckCompleted, rt.last)
 			va := r.sess.VisibleAnswers()
-			if len(va) != 1 || va[0].Delivery != voiceproto.VisibleDeliveryPlaybackCompleted {
-				t.Fatalf("%s: visible = %+v, want playback_completed", c.name, va)
+			if len(va) != 2 || va[0].Delivery != voiceproto.VisibleDeliveryPlaybackCompleted ||
+				va[1].PlaybackID != "" || va[1].Delivery != voiceproto.VisibleDeliveryEmittedCaptionOnly {
+				t.Fatalf("%s: visible = %+v, want completed playback plus caption-only written context", c.name, va)
 			}
 			run.Delivery, run.FramesSent = string(va[0].Delivery), int(rt.last)+1
 			run.ReplyAcks = len(r.sess.DrainReplyAcks())
@@ -129,8 +131,9 @@ func RecallRecoveryConformance(t *testing.T, f RecallFactory) {
 		ackRecovery(t, r, rt.start, voiceproto.PlaybackAckProgress, 0)
 		ackRecovery(t, r, rt.start, voiceproto.PlaybackAckInterrupted, 0)
 		va := r.sess.VisibleAnswers()
-		if len(va) != 1 || va[0].Delivery != voiceproto.VisibleDeliveryInterrupted {
-			t.Fatalf("visible = %+v, want interrupted", va)
+		if len(va) != 2 || va[0].Delivery != voiceproto.VisibleDeliveryInterrupted ||
+			va[1].Delivery != voiceproto.VisibleDeliveryEmittedCaptionOnly {
+			t.Fatalf("visible = %+v, want interrupted playback plus caption-only context", va)
 		}
 		if n := len(r.sess.DrainReplyAcks()); n != 0 {
 			t.Fatalf("reply acks = %d", n)
@@ -168,7 +171,7 @@ func RecallRecoveryConformance(t *testing.T, f RecallFactory) {
 		if rt.start != nil {
 			t.Fatalf("revoked access still produced playback: %+v", rt.start)
 		}
-		run := recoveryRun(t, r, rt, "revoked_access", voiceproto.AnswerSourceAccessChanged)
+		run := recoveryRun(t, r, rt, "revoked_access", voiceproto.AnswerSourceAccessChanged, "")
 		logRecoveryRun(t, run)
 		for _, m := range rt.msgs {
 			if c, ok := m.(voiceproto.CaptionUpdateMessage); ok && c.Speaker == voiceproto.CaptionSpeakerAssistant && c.Text != voiceproto.RecallAccessChangedText {
@@ -198,15 +201,19 @@ func recoveryAsk(t *testing.T, f RecallFactory, tag uint32, facts recall.Facts, 
 	return r, rt
 }
 
-func recoveryRun(t *testing.T, r *recallRigState, rt *recoveryTurn, name string, want voiceproto.AnswerSourceState) RecallRecoveryRun {
+func recoveryRun(t *testing.T, r *recallRigState, rt *recoveryTurn, name string, want voiceproto.AnswerSourceState, wantLine string) RecallRecoveryRun {
 	t.Helper()
 	run := RecallRecoveryRun{Case: name, SendCount: len(r.disp.SentDMs())}
+	firstCaption := ""
 	for _, m := range rt.msgs {
 		switch v := m.(type) {
 		case voiceproto.AnswerSourceMessage:
 			run.AnswerState = string(v.State)
 		case voiceproto.CaptionUpdateMessage:
 			if v.Speaker == voiceproto.CaptionSpeakerAssistant {
+				if run.Captions == 0 {
+					firstCaption = v.Text
+				}
 				run.Captions++
 			}
 		case voiceproto.PlaybackStartMessage:
@@ -221,8 +228,15 @@ func recoveryRun(t *testing.T, r *recallRigState, rt *recoveryTurn, name string,
 	if run.AnswerState != string(want) {
 		t.Fatalf("%s: answer.source state = %q, want %q", name, run.AnswerState, want)
 	}
-	if run.Captions != 1 {
-		t.Fatalf("%s: captions = %d, want 1", name, run.Captions)
+	wantCaps := 2 // playback caption (exact bundled line) + authorized written context
+	if want == voiceproto.AnswerSourceAccessChanged {
+		wantCaps = 1
+	}
+	if run.Captions != wantCaps {
+		t.Fatalf("%s: captions = %d, want %d", name, run.Captions, wantCaps)
+	}
+	if wantLine != "" && firstCaption != wantLine {
+		t.Fatalf("%s: playback caption = %q, want the exact bundled line %q", name, firstCaption, wantLine)
 	}
 	if run.SendCount != 0 || r.disp.DispatchCalls("req_u1") != 0 {
 		t.Fatalf("%s: sends = %d, want 0", name, run.SendCount)
@@ -263,4 +277,22 @@ func recoveryPlayOut(t *testing.T, r *recallRigState, rt *recoveryTurn) {
 		rt.absorb(rt.start.StreamID, msgs, frames)
 	}
 	t.Fatalf("stream never finished: last=%d total=%d", rt.last, rt.start.TotalFrames)
+}
+
+// Literal bundled lines a listener hears when provider synthesis of Hub wording
+// is unavailable. The caption of that playback must equal them exactly.
+const (
+	bundledClarifyLine    = "Which agent or project did you mean?"
+	bundledUnverifiedLine = "I can't repeat that reliably."
+)
+
+// authorizedCaptions drops the leading caption of a bundled local recovery
+// line (asserting it is exactly one of the bundled lines) and returns the
+// authorized wording captions that remain.
+func authorizedCaptions(t *testing.T, caps []string) []string {
+	t.Helper()
+	if len(caps) == 2 && (caps[0] == bundledClarifyLine || caps[0] == bundledUnverifiedLine) {
+		return caps[1:]
+	}
+	return caps
 }

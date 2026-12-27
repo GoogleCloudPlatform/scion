@@ -168,8 +168,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     const turn = el.shadowRoot!.querySelector<HTMLElement>('[data-utterance-id="utt_co"]')!;
     expect(turn.querySelectorAll('[data-spoken-summary]')).toHaveLength(0);
     expect(turn.textContent).not.toContain('Spoken summary');
-    expect(turn.textContent).toContain('Written');
-    expect(turn.textContent).not.toContain('Spoken\n');
+    expect(turn.textContent).toContain('Caption only');
   });
 
   it('shows "Spoken summary" and matching caption once with "Read full reply", rendering S7 body via textContent only and restoring focus on Esc/Close', async () => {

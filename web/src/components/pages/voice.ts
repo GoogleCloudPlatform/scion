@@ -3919,7 +3919,14 @@ export class ScionPageVoice extends LitElement {
   ): string {
     if (c.interrupted) return 'Interrupted';
     if (!c.final) return isActivePlaying ? 'Playing' : 'Live';
-    if (c.speaker === 'assistant' && (c.outcomeKind || isAnswerTurn)) {
+    if (c.speaker === 'assistant' && isAnswerTurn) {
+      // A stream id proves neither completion nor summary content: report what
+      // the client actually acknowledged.
+      if (!c.playbackId) return 'Caption only';
+      if (c.playbackCompleted) return 'Completed';
+      return isActivePlaying ? 'Playing' : 'Playback unconfirmed';
+    }
+    if (c.speaker === 'assistant' && c.outcomeKind) {
       if (!c.playbackId) return 'Written';
       if (c.playbackCompleted) return 'Spoken';
     }
@@ -3933,9 +3940,17 @@ export class ScionPageVoice extends LitElement {
     isAnswerTurn = false
   ): TemplateResult {
     const statusLabel = this.captionStatusLabel(c, isActivePlaying, isAnswerTurn);
+    if (assistantLabel === 'Spoken summary' && c.speaker === 'assistant' && !c.playbackId) {
+      // A caption with no playback stream was never spoken.
+      assistantLabel = 'Assistant';
+    }
     if (c.rendition === 'summary' || c.rendition === 'full') {
       const isSummary = c.rendition === 'summary';
-      const label = isSummary ? 'Spoken summary' : 'Full reply caption';
+      const label = isSummary
+        ? c.playbackId
+          ? 'Spoken summary'
+          : 'Summary caption'
+        : 'Full reply caption';
       return html`
         <li
           class="caption-item ${isSummary ? 'caption-item--summary' : 'caption-item--full'}"
@@ -4848,11 +4863,20 @@ export class ScionPageVoice extends LitElement {
       : readMode.kind === 'full_read_in_feed'
         ? item.captions.filter((c) => c.speaker !== 'assistant')
         : item.captions;
-    // "Spoken summary" only when audio actually accompanied the caption: a
-    // caption-only turn (no playback stream) is never presented as spoken.
-    const wasSpoken = item.captions.some((c) => c.speaker === 'assistant' && !!c.playbackId);
-    const assistantLabel =
-      readMode.kind === 'spoken_summary' && wasSpoken ? 'Spoken summary' : 'Assistant';
+    // Labels are per caption: "Spoken summary" needs a verified answer whose
+    // caption came with its own playback stream. Recovery wording (clarification,
+    // unverified fallback, unavailable) is plain "Assistant", whatever played.
+    const lastStreamed = [...item.captions]
+      .reverse()
+      .find((c) => c.speaker === 'assistant' && c.playbackId && !c.playbackCompleted);
+    const answerVerified = item.answer?.message.state === 'verified';
+    const labelFor = (c: VoiceCaptionEntry): string =>
+      readMode.kind === 'spoken_summary' &&
+      answerVerified &&
+      c.speaker === 'assistant' &&
+      c.playbackId
+        ? 'Spoken summary'
+        : 'Assistant';
     return html`
       <li
         class="feed-standalone"
@@ -4863,7 +4887,12 @@ export class ScionPageVoice extends LitElement {
         ${visibleCaptions.length > 0
           ? html`<ul class="caption-list" aria-label="Turn captions">
               ${visibleCaptions.map((c) =>
-                this.renderCaptionItem(c, assistantLabel, false, item.answer !== undefined)
+                this.renderCaptionItem(
+                  c,
+                  labelFor(c),
+                  this.voiceState.playbackActive && c === lastStreamed,
+                  item.answer !== undefined
+                )
               )}
             </ul>`
           : nothing}

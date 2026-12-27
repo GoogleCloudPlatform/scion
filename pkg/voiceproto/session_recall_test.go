@@ -256,7 +256,7 @@ func TestRecall_EstimateIsNotCompletion(t *testing.T) {
 		t.Fatalf("answer.source = %+v, want one unverified_fallback with source", srcs)
 	}
 	caps := assistantCaptions(msgs)
-	if len(caps) != 1 || strings.Contains(strings.ToLower(caps[0]), "finished it") {
+	if len(caps) != 2 || caps[0] != RecallRepeatUnavailableText || strings.Contains(strings.ToLower(strings.Join(caps, " ")), "finished it") {
 		t.Fatalf("captions = %q", caps)
 	}
 	if len(frames) == 0 {
@@ -542,7 +542,7 @@ func TestRecall_MeaningInversionsAreNeitherSpokenNorCaptioned(t *testing.T) {
 				t.Fatal("fixed Hub wording must be spoken, not left caption-only")
 			}
 			caps := assistantCaptions(msgs)
-			if len(caps) != 1 || caps[0] != fallbackText(f) || strings.Contains(caps[0], c.answer) {
+			if len(caps) != 2 || caps[0] != RecallRepeatUnavailableText || caps[1] != fallbackText(f) || strings.Contains(strings.Join(caps, " "), c.answer) {
 				t.Fatalf("captions = %q, want only the source-card offer", caps)
 			}
 			if s := answerSources(msgs); len(s) != 1 || s[0].State != AnswerSourceUnverifiedFallback || len(s[0].Sources) != 1 {
@@ -680,7 +680,7 @@ func TestRecall_ProjectsSummaryVerifiedZeroAndUnavailable(t *testing.T) {
 		if len(frames) == 0 {
 			t.Fatal("fixed Hub wording must be spoken, not left caption-only")
 		}
-		if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != "You have 5 projects." {
+		if caps := assistantCaptions(msgs); len(caps) != 2 || caps[0] != RecallRepeatUnavailableText || caps[1] != "You have 5 projects." {
 			t.Fatalf("captions = %q, want [You have 5 projects.]", caps)
 		}
 		srcs := answerSources(msgs)

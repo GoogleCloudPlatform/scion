@@ -357,6 +357,7 @@ func s3FactsCase(
 			t.Fatalf("%s: delivery = %q, want %q", name, srcs[0].Sources[0].Delivery, wantDelivery)
 		}
 	}
+	caps = authorizedCaptions(t, caps)
 	if len(caps) != 1 {
 		t.Fatalf("%s: captions = %q, want 1", name, caps)
 	}

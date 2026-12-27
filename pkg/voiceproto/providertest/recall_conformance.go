@@ -361,6 +361,7 @@ func projectsSummaryCase(t *testing.T, f RecallFactory, name string, tag uint32,
 	if facts.Projects != nil && srcs[0].AnswerKind != voiceproto.AnswerKindStatus {
 		t.Fatalf("%s: answer_kind = %q, want status", name, srcs[0].AnswerKind)
 	}
+	captions = authorizedCaptions(t, captions)
 	if len(captions) != 1 {
 		t.Fatalf("%s: captions = %q, want 1", name, captions)
 	}
@@ -512,6 +513,7 @@ func recallCase(t *testing.T, f RecallFactory, name string, tag uint32, revoke b
 	if !want.state.CarriesSources() && len(srcs[0].Sources) != 0 {
 		t.Fatalf("state %s carried sources", want.state)
 	}
+	captions = authorizedCaptions(t, captions)
 	if len(captions) != 1 {
 		t.Fatalf("captions = %q, want exactly one", captions)
 	}
