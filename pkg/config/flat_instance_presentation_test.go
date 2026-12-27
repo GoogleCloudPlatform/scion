@@ -41,7 +41,7 @@ var fc4aRows = map[string]map[string]string{
 		"supported_workloads": fc4AsIs, "enabled_workloads": fc4AsIs,
 	},
 	"runtime_target": {
-		"type": fc4AsIs, "display_name": fc4AsIs, "namespace": fc4AsIs,
+		"type": fc4AsIs, "display_name": fc4AsIs, "hardened": fc4Never, "namespace": fc4AsIs,
 		"context": fc4Never, "kubeconfig": fc4Never,
 		"kubernetes_service_account_mappings": fc4Never, "kubernetes_block_service_account": fc4Never,
 		"workload_identity_pool": fc4Never, "create_service_accounts": fc4Never,
@@ -164,7 +164,7 @@ func fullyPopulatedInstance() V1RuntimeBrokerInstanceConfig {
 		Key:  "k8s-nfs-1",
 		Name: "k8s nfs one",
 		RuntimeTarget: &V1RuntimeTargetConfig{
-			Type: "kubernetes", DisplayName: "Cluster A", Namespace: "agents",
+			Type: "kubernetes", DisplayName: "Cluster A", Hardened: true, Namespace: "agents",
 			Context: "NEVER-context", Kubeconfig: "/NEVER-kubeconfig",
 			KubernetesBlockServiceAccount:    "NEVER-block-sa",
 			KubernetesServiceAccountMappings: map[string]string{"NEVER-gsa@example.iam.gserviceaccount.com": "NEVER-ksa"},

@@ -370,6 +370,10 @@ func foldProfile(st *convState, vs *VersionedSettings, configured func(string) b
 			fmt.Sprintf("runtime entry %s allows agents in additional namespaces (%s), but a flat Kubernetes Runtime Broker instance is one cluster and namespace; declare one instance per namespace", rtKey, strings.Join(rt.AllowedNamespaces, ", ")), name)
 		ok = false
 	}
+	if rt.Hardened && typ != "" && typ != RuntimeTargetTypeDocker {
+		st.add(ConversionFieldNotValidForTargetType, ConversionSeverityNotice, rp+"hardened",
+			fmt.Sprintf("%shardened is not valid for runtime target type %s; a %s runtime ignores it today, so it is not converted", rp, typ, typ), name)
+	}
 
 	// Keys with no effect today are reported, never dropped silently.
 	for _, f := range []struct {
@@ -469,6 +473,9 @@ func foldProfile(st *convState, vs *VersionedSettings, configured func(string) b
 	}
 
 	// runtime_target, rule 2: the profile's value, else the runtime entry's.
+	if typ == RuntimeTargetTypeDocker && rt.Hardened {
+		set("hardened", true, rp+"hardened")
+	}
 	if rt.GKE {
 		set("gke", true, rp+"gke")
 	}
@@ -1415,6 +1422,8 @@ func setInstanceField(t *V1RuntimeTargetConfig, d *V1InstanceAgentDefaults, fiel
 		return
 	}
 	switch field {
+	case "hardened":
+		t.Hardened = v.(bool)
 	case "gke":
 		t.GKE = v.(bool)
 	case "priority_class_name":

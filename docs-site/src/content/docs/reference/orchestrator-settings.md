@@ -119,6 +119,7 @@ runtimes:
 | :--- | :--- | :--- |
 | `type` | string | The runtime type: `docker`, `podman`, `container` (Apple), `kubernetes`, or `cloudrun` (Cloud Run Instances). |
 | `host` | string | (Docker/Podman) The daemon socket or TCP address. Optional for Podman (defaults to CLI). |
+| `hardened` | bool | (Docker, local workstation mode) Default: `false`. Opt-in hardened Docker mode: starts agent containers with `--security-opt no-new-privileges`, `--cap-drop ALL` adding back only the minimal capabilities `sciontool init` needs before dropping privileges (`SETUID`, `SETGID`, `CHOWN`, `FOWNER`, `DAC_OVERRIDE`, `KILL`; never `NET_ADMIN`, `NET_RAW`, or `SYS_ADMIN`; metadata interception and optional `init-firewall.sh` run in the short-lived `netns-setup` sidecar, and GCS FUSE mounts are refused), removes `/etc/sudoers.d` grants (`scion`, `scion-firewall`) and strips `sudo`'s setuid bit at container init, and fails closed if a root container cannot drop to a non-zero UID/GID. Operator-only: read from global settings only; ignored with a warning in a project's `.scion/settings.yaml`, and project-defined Docker runtime entries cannot weaken an operator-enabled hardened Docker runtime. For hosted Runtime Brokers, configure [`server.broker.instances[].runtime_target.hardened`](/scion/reference/server-config/#runtime-target-serverbrokerinstancesruntime_target) instead. |
 | `context` | string | (Kubernetes) The kubectl context name. |
 | `namespace` | string | (Kubernetes) The target namespace. |
 | `sync` | string | File sync strategy (e.g., `tar`). |

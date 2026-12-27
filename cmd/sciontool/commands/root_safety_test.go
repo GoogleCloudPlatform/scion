@@ -59,6 +59,19 @@ func TestRootSafety_FixupRootfsForScion_RefusesRealRoot(t *testing.T) {
 	fixupRootfsForScion("/", t.TempDir(), 1000, 1000)
 }
 
+func TestRootSafety_HardenSudoInRoot_RefusesRealRoot(t *testing.T) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("hardenSudoInRoot(\"/\") did not panic under go test")
+		}
+		if !strings.Contains(fmt.Sprint(r), "refusing to mutate real") {
+			t.Errorf("panic = %v, want message refusing to mutate real /", r)
+		}
+	}()
+	hardenSudoInRoot("/")
+}
+
 func TestRootSafety_FixupEnforcedHooksDirChain_RefusesRealRoot(t *testing.T) {
 	defer func() {
 		r := recover()

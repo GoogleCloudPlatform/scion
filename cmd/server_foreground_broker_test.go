@@ -16,13 +16,17 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -749,5 +753,268 @@ func TestValidateRuntimeBrokerStartupSettings_InitMachineDefaultsAllowed(t *test
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unconverted hosted profile settings")
 		assert.Contains(t, err.Error(), "scion runtime-broker convert")
+	})
+}
+
+func TestReloadColocatedBrokerRuntime_SwapsOnDockerHardenedToggle(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("CLOUD_RUN_INSTANCE", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+
+	prevOverlay := config.GetGlobalSettingsOverlay()
+	config.SetGlobalSettingsOverlay(nil)
+	t.Cleanup(func() { config.SetGlobalSettingsOverlay(prevOverlay) })
+
+	globalDir := filepath.Join(home, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: local
+runtimes:
+  docker:
+    type: docker
+    hardened: false
+profiles:
+  local:
+    runtime: docker
+`), 0o600))
+
+	initialRT, initialRec := scionruntime.GetRuntimeWithRecord(serverRuntimeProjectPath, "")
+	initialDocker, ok := initialRT.(*scionruntime.DockerRuntime)
+	require.True(t, ok, "expected initial *DockerRuntime, got %T", initialRT)
+	require.False(t, initialDocker.Hardened)
+
+	rhSrv := runtimebroker.New(runtimebroker.DefaultServerConfig(), agent.NewManager(initialRT), initialRT, initialRec)
+	assert.Equal(t, "docker", rhSrv.RuntimeIdentity())
+
+	// Unchanged settings must not swap.
+	assert.False(t, reloadColocatedBrokerRuntime(scionruntime.GetRuntimeWithRecord, rhSrv, nil))
+	assert.Equal(t, "docker", rhSrv.RuntimeIdentity())
+
+	// Toggling hardened: false -> true via the DB settings overlay must swap
+	// rhSrv's active runtime even though RuntimeName() stays "docker".
+	ov := config.NewSettingsOverlay()
+	ov.Update(
+		map[string]config.V1RuntimeConfig{"docker": {Type: "docker", Hardened: true}},
+		map[string]config.V1ProfileConfig{"local": {Runtime: "docker"}},
+		nil,
+	)
+	config.SetGlobalSettingsOverlay(ov)
+
+	assert.True(t, reloadColocatedBrokerRuntime(scionruntime.GetRuntimeWithRecord, rhSrv, nil))
+	assert.Equal(t, "docker|hardened=true", rhSrv.RuntimeIdentity())
+
+	// Repeated reload with hardened still true must not swap.
+	assert.False(t, reloadColocatedBrokerRuntime(scionruntime.GetRuntimeWithRecord, rhSrv, nil))
+
+	// Toggling hardened: true -> false must swap back.
+	ov.Update(
+		map[string]config.V1RuntimeConfig{"docker": {Type: "docker", Hardened: false}},
+		map[string]config.V1ProfileConfig{"local": {Runtime: "docker"}},
+		nil,
+	)
+	assert.True(t, reloadColocatedBrokerRuntime(scionruntime.GetRuntimeWithRecord, rhSrv, nil))
+	assert.Equal(t, "docker", rhSrv.RuntimeIdentity())
+
+	// Boot-time overlay reconciliation (ADV-02a): when pre-overlay startup
+	// resolved an unhardened file-based DockerRuntime and the DB overlay is
+	// then installed with hardened: true, a startup reload immediately swaps
+	// rhSrv to the hardened runtime before serving requests.
+	config.SetGlobalSettingsOverlay(nil)
+	preOverlayRT, preOverlayRec := scionruntime.GetRuntimeWithRecord(serverRuntimeProjectPath, "")
+	bootSrv := runtimebroker.New(runtimebroker.DefaultServerConfig(), agent.NewManager(preOverlayRT), preOverlayRT, preOverlayRec)
+	assert.Equal(t, "docker", bootSrv.RuntimeIdentity())
+
+	bootOverlay := config.NewSettingsOverlay()
+	bootOverlay.Update(
+		map[string]config.V1RuntimeConfig{"docker": {Type: "docker", Hardened: true}},
+		map[string]config.V1ProfileConfig{"local": {Runtime: "docker"}},
+		nil,
+	)
+	config.SetGlobalSettingsOverlay(bootOverlay)
+	assert.True(t, reconcileColocatedBrokerRuntimeOnBoot(scionruntime.GetRuntimeWithRecord, preOverlayRT, preOverlayRec, bootSrv, nil))
+	assert.Equal(t, "docker|hardened=true", bootSrv.RuntimeIdentity())
+}
+
+func TestReconcileColocatedBrokerRuntimeOnBoot_ActiveProfileError(t *testing.T) {
+	setupEnv := func(t *testing.T, settingsYAML string) {
+		t.Helper()
+		t.Setenv("PATH", "")
+		t.Setenv("K_SERVICE", "")
+		t.Setenv("CLOUD_RUN_INSTANCE", "")
+		t.Setenv("XDG_CONFIG_HOME", "")
+
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Chdir(t.TempDir())
+
+		prevOverlay := config.GetGlobalSettingsOverlay()
+		config.SetGlobalSettingsOverlay(nil)
+		t.Cleanup(func() { config.SetGlobalSettingsOverlay(prevOverlay) })
+
+		globalDir := filepath.Join(home, ".scion")
+		require.NoError(t, os.MkdirAll(globalDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(settingsYAML), 0o600))
+	}
+
+	t.Run("preserves pre-overlay Kubernetes runtime when multi-profile overlay triggers ActiveProfileError", func(t *testing.T) {
+		setupEnv(t, `schema_version: "1"
+active_profile: k8s
+runtimes:
+  k8s:
+    type: kubernetes
+profiles:
+  k8s:
+    runtime: k8s
+`)
+		// Install a multi-profile DB overlay that does not contain "k8s",
+		// causing vs.ResolveRuntime("") to return *config.ActiveProfileError.
+		ov := config.NewSettingsOverlay()
+		ov.Update(
+			map[string]config.V1RuntimeConfig{
+				"docker-a": {Type: "docker", Hardened: true},
+				"docker-b": {Type: "docker", Hardened: false},
+			},
+			map[string]config.V1ProfileConfig{
+				"alpha": {Runtime: "docker-a"},
+				"beta":  {Runtime: "docker-b"},
+			},
+			nil,
+		)
+		config.SetGlobalSettingsOverlay(ov)
+
+		// Confirm the fixture actually triggers *config.ActiveProfileError.
+		vs, _, err := config.LoadGlobalSettingsWithOverlay()
+		require.NoError(t, err)
+		_, _, resErr := vs.ResolveRuntime("")
+		var ape *config.ActiveProfileError
+		require.True(t, errors.As(resErr, &ape), "expected *config.ActiveProfileError, got %v", resErr)
+
+		k8sRT := &scionruntime.KubernetesRuntime{DefaultNamespace: "team-ns"}
+		k8sRec := config.RuntimeBuildRecord{Present: true, EntryName: "k8s"}
+		rhSrv := runtimebroker.New(runtimebroker.DefaultServerConfig(), agent.NewManager(k8sRT), k8sRT, k8sRec)
+		wantID := rhSrv.RuntimeIdentity()
+		require.Equal(t, "kubernetes|context=|namespace=team-ns", wantID)
+
+		getRuntimeCalled := false
+		guardedGetRuntime := func(projectPath, profileName string) (scionruntime.Runtime, config.RuntimeBuildRecord) {
+			getRuntimeCalled = true
+			return scionruntime.GetRuntimeWithRecord(projectPath, profileName)
+		}
+
+		swapped := reconcileColocatedBrokerRuntimeOnBoot(guardedGetRuntime, k8sRT, k8sRec, rhSrv, nil)
+		assert.False(t, swapped, "boot reconcile must not clobber pre-overlay Kubernetes runtime on ActiveProfileError")
+		assert.False(t, getRuntimeCalled, "boot reconcile must not call getRuntime on ActiveProfileError")
+		assert.Equal(t, wantID, rhSrv.RuntimeIdentity())
+	})
+
+	t.Run("upgrades unhardened Docker runtime in place on ActiveProfileError when overlay enforces hardened Docker", func(t *testing.T) {
+		setupEnv(t, `schema_version: "1"
+active_profile: local
+runtimes:
+  docker:
+    type: docker
+    hardened: false
+profiles:
+  local:
+    runtime: docker
+`)
+		ov := config.NewSettingsOverlay()
+		ov.Update(
+			map[string]config.V1RuntimeConfig{
+				"docker-sec": {Type: "docker", Hardened: true},
+				"docker-std": {Type: "docker", Hardened: false},
+			},
+			map[string]config.V1ProfileConfig{
+				"alpha": {Runtime: "docker-sec"},
+				"beta":  {Runtime: "docker-std"},
+			},
+			nil,
+		)
+		config.SetGlobalSettingsOverlay(ov)
+
+		vs, _, err := config.LoadGlobalSettingsWithOverlay()
+		require.NoError(t, err)
+		_, _, resErr := vs.ResolveRuntime("")
+		var ape *config.ActiveProfileError
+		require.True(t, errors.As(resErr, &ape), "expected *config.ActiveProfileError, got %v", resErr)
+
+		preRT := &scionruntime.DockerRuntime{
+			Command:  "custom-docker",
+			Host:     "tcp://127.0.0.1:2375",
+			Hardened: false,
+		}
+		preRec := config.RuntimeBuildRecord{Present: true, EntryName: "docker"}
+		rhSrv := runtimebroker.New(runtimebroker.DefaultServerConfig(), agent.NewManager(preRT), preRT, preRec)
+		require.Equal(t, "docker", rhSrv.RuntimeIdentity())
+
+		getRuntimeCalled := false
+		guardedGetRuntime := func(projectPath, profileName string) (scionruntime.Runtime, config.RuntimeBuildRecord) {
+			getRuntimeCalled = true
+			return scionruntime.GetRuntimeWithRecord(projectPath, profileName)
+		}
+
+		swapped := reconcileColocatedBrokerRuntimeOnBoot(guardedGetRuntime, preRT, preRec, rhSrv, nil)
+		assert.True(t, swapped, "boot reconcile must upgrade unhardened Docker runtime when overlay enforces hardened Docker")
+		assert.False(t, getRuntimeCalled, "in-place upgrade must not fall through to auto-detection via getRuntime")
+		assert.Equal(t, "docker|hardened=true", rhSrv.RuntimeIdentity())
+
+		cloned := cloneHardenedDockerRuntime(preRT)
+		assert.Equal(t, "custom-docker", cloned.Command)
+		assert.Equal(t, "tcp://127.0.0.1:2375", cloned.Host)
+		assert.True(t, cloned.Hardened)
+		assert.False(t, preRT.Hardened, "in-place clone must not mutate the original DockerRuntime")
+	})
+
+	t.Run("preserves unhardened Docker runtime on ActiveProfileError when overlay has no hardened Docker and podman is on PATH", func(t *testing.T) {
+		if goruntime.GOOS == "windows" {
+			t.Skip("shell mock script requires unix")
+		}
+		setupEnv(t, `schema_version: "1"
+active_profile: local
+runtimes:
+  docker:
+    type: docker
+    hardened: false
+profiles:
+  local:
+    runtime: docker
+`)
+		binDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(binDir, "podman"), []byte("#!/bin/sh\necho 'podman version 5.0.0'\n"), 0o755))
+		t.Setenv("PATH", binDir)
+
+		ov := config.NewSettingsOverlay()
+		ov.Update(
+			map[string]config.V1RuntimeConfig{
+				"docker-a": {Type: "docker", Hardened: false},
+				"docker-b": {Type: "docker", Hardened: false},
+			},
+			map[string]config.V1ProfileConfig{
+				"alpha": {Runtime: "docker-a"},
+				"beta":  {Runtime: "docker-b"},
+			},
+			nil,
+		)
+		config.SetGlobalSettingsOverlay(ov)
+
+		preRT := scionruntime.NewDockerRuntime()
+		preRec := config.RuntimeBuildRecord{Present: true, EntryName: "docker"}
+		rhSrv := runtimebroker.New(runtimebroker.DefaultServerConfig(), agent.NewManager(preRT), preRT, preRec)
+
+		getRuntimeCalled := false
+		guardedGetRuntime := func(projectPath, profileName string) (scionruntime.Runtime, config.RuntimeBuildRecord) {
+			getRuntimeCalled = true
+			return scionruntime.GetRuntimeWithRecord(projectPath, profileName)
+		}
+
+		swapped := reconcileColocatedBrokerRuntimeOnBoot(guardedGetRuntime, preRT, preRec, rhSrv, nil)
+		assert.False(t, swapped, "boot reconcile must not fall through to auto-detected podman on ActiveProfileError")
+		assert.False(t, getRuntimeCalled, "boot reconcile must not call getRuntime on ActiveProfileError")
+		assert.Equal(t, "docker", rhSrv.RuntimeIdentity())
 	})
 }

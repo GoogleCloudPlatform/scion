@@ -17,11 +17,13 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -74,6 +76,9 @@ type runtimeSelection struct {
 	// entryName is the runtimes key the resolved profile names, or "" when
 	// settings did not resolve the profile.
 	entryName string
+	// hardenedResolved reports whether selectRuntime already resolved
+	// rtConfig.Hardened from operator global settings for a Docker runtime.
+	hardenedResolved bool
 	// err, when set, is why no runtime may be built: build returns an
 	// ErrorRuntime carrying it instead of falling back.
 	err error
@@ -123,8 +128,12 @@ func globalEntryName(projectDir, name string) string {
 // builds, from one settings read.
 func selectRuntime(projectPath string, profileName string) runtimeSelection {
 	projectDir, _ := config.GetResolvedProjectDir(projectPath)
-	vs, warnings, _ := config.LoadEffectiveSettings(projectDir)
+	vs, warnings, loadErr := config.LoadEffectiveSettings(projectDir)
 	config.PrintDeprecationWarnings(warnings)
+	if loadErr != nil {
+		util.Debugf("GetRuntime: failed to load effective settings: %v", loadErr)
+		return runtimeSelection{projectDir: projectDir, profileName: profileName, err: loadErr}
+	}
 
 	util.Debugf("GetRuntime: projectPath=%q, profileName=%q, projectDir=%q, hasSettings=%v", projectPath, profileName, projectDir, vs != nil)
 
@@ -233,22 +242,39 @@ func selectRuntime(projectPath string, profileName string) runtimeSelection {
 		runtimeType = "kubernetes"
 	}
 
-	// AllowedNamespaces is operator-only: never trust a project-merged value.
-	// Populate it strictly from the broker's global settings (with Hub DB
-	// overlay, if installed) for the resolved runtime entry.
+	if !isKnownRuntimeType(runtimeType) {
+		err := fmt.Errorf("unsupported runtime type %q", runtimeType)
+		util.Debugf("GetRuntime: %v", err)
+		return runtimeSelection{vs: vs, projectDir: projectDir, profileName: profileName, err: err}
+	}
+
+	// AllowedNamespaces and Hardened are operator-only: never trust a
+	// project-merged value. Populate them strictly from global settings for
+	// the resolved runtime entry.
+	var hardenedResolved bool
 	if runtimeType == "kubernetes" || runtimeType == "k8s" {
 		rtConfig.AllowedNamespaces = resolveOperatorAllowedNamespaces(entryName)
+	}
+	if runtimeType == "docker" {
+		hardened, herr := ResolveOperatorHardened(entryName)
+		if herr != nil {
+			util.Debugf("GetRuntime: %v", herr)
+			return runtimeSelection{vs: vs, projectDir: projectDir, profileName: profileName, err: herr}
+		}
+		rtConfig.Hardened = hardened
+		hardenedResolved = true
 	}
 
 	util.Debugf("GetRuntime: final runtime type: %s", runtimeType)
 
 	return runtimeSelection{
-		vs:          vs,
-		projectDir:  projectDir,
-		profileName: profileName,
-		rtConfig:    rtConfig,
-		runtimeType: runtimeType,
-		entryName:   entryName,
+		vs:               vs,
+		projectDir:       projectDir,
+		profileName:      profileName,
+		rtConfig:         rtConfig,
+		runtimeType:      runtimeType,
+		entryName:        entryName,
+		hardenedResolved: hardenedResolved,
 	}
 }
 
@@ -311,6 +337,15 @@ func (s runtimeSelection) build() Runtime {
 		dr := NewDockerRuntime()
 		if rtConfig.Host != "" {
 			dr.Host = rtConfig.Host
+		}
+		if s.hardenedResolved {
+			dr.Hardened = rtConfig.Hardened
+		} else {
+			hardened, herr := ResolveOperatorHardened(s.entryName)
+			if herr != nil {
+				return &ErrorRuntime{Err: herr}
+			}
+			dr.Hardened = hardened
 		}
 		return dr
 	case "podman":
@@ -399,8 +434,9 @@ func (s runtimeSelection) build() Runtime {
 		return rt
 	}
 
-	// Fallback should not be reached if logic is correct, but default to Docker
-	return NewDockerRuntime()
+	// Unreachable for selections produced by selectRuntime; fail closed rather
+	// than falling back to an unconfigured DockerRuntime.
+	return &ErrorRuntime{Err: fmt.Errorf("unsupported runtime type %q", runtimeType)}
 }
 
 // kubernetesIsGKE reports whether client.IsGKE() auto-detection should run:
@@ -480,6 +516,76 @@ func resolveOperatorAllowedNamespaces(entryName string) []string {
 		return nil
 	}
 	return slices.Clone(rt.AllowedNamespaces)
+}
+
+// isKnownRuntimeType reports whether runtimeType is one of the canonical
+// runtime types constructed by runtimeSelection.build.
+func isKnownRuntimeType(runtimeType string) bool {
+	switch runtimeType {
+	case "container", "docker", dockerSandboxRuntimeName, "podman", "kubernetes", "k8s",
+		"cloudrun", "cloudrun-instances", "cloudrun-sandbox", "substrate":
+		return true
+	default:
+		return false
+	}
+}
+
+// isGlobalDockerRuntimeEntry reports whether a global runtime entry strictly
+// targets the Docker runtime (explicit type "docker", or implicit map key
+// "docker" when type is omitted).
+func isGlobalDockerRuntimeEntry(name string, rt config.V1RuntimeConfig) bool {
+	t := rt.Type
+	if t == "" {
+		t = name
+	}
+	return t == "docker"
+}
+
+// isGlobalDockerRuntimeEntryFold reports whether a global runtime entry
+// targets Docker using trimmed, case-insensitive matching. Used only on the
+// fail-closed scan of resolveOperatorHardened (where Hardened is true) so a
+// non-canonical global hardened entry still protects fallback paths without
+// letting a non-canonical unhardened entry opt out of hardening.
+func isGlobalDockerRuntimeEntryFold(name string, rt config.V1RuntimeConfig) bool {
+	t := strings.TrimSpace(rt.Type)
+	if t == "" {
+		t = strings.TrimSpace(name)
+	}
+	return strings.EqualFold(t, "docker")
+}
+
+// ResolveOperatorHardened returns whether the resolved Docker runtime must run
+// in hardened mode, strictly from operator-configured global settings or the
+// Hub DB overlay (excluding embedded defaults and retained built-ins), never
+// from a project's .scion/settings.yaml.
+//
+// If entryName matches a Docker runtime entry explicitly configured by the
+// operator, that entry's Hardened setting applies so operators can define both
+// hardened and non-hardened Docker runtime entries explicitly. Otherwise
+// (empty entryName from direct/auto-detected selection, a project-only runtime
+// alias absent from operator settings, an entry inherited only from embedded
+// defaults or retained built-ins, or a project entry that redefines a
+// non-Docker global entry such as kubernetes/podman/container as type: docker),
+// if any operator-defined Docker runtime entry enables hardened: true, this
+// fails closed to true so an untrusted project cannot downgrade
+// operator-enforced hardening. Returns an error if operator settings cannot be
+// loaded.
+func ResolveOperatorHardened(entryName string) (bool, error) {
+	runtimes, err := config.LoadExplicitOperatorRuntimes()
+	if err != nil {
+		return false, fmt.Errorf("resolving operator hardened Docker policy: %w", err)
+	}
+	if entryName != "" {
+		if rt, ok := runtimes[entryName]; ok && isGlobalDockerRuntimeEntry(entryName, rt) {
+			return rt.Hardened, nil
+		}
+	}
+	for name, rt := range runtimes {
+		if rt.Hardened && isGlobalDockerRuntimeEntryFold(name, rt) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // applyKubernetesRuntimeConfig applies rtConfig's Kubernetes-specific fields
