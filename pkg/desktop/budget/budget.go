@@ -299,7 +299,7 @@ func (b BrokerBudget) ChargeFor(kind WorkloadKind, req Request) (Charge, error) 
 	if err := req.Validate(); err != nil {
 		return Charge{}, err
 	}
-	return b.Default(kind).Max(Charge{CPUMillis: req.CPUMillis, MemoryMiB: req.MemoryMiB}), nil
+	return b.Default(kind).Max(Charge(req)), nil
 }
 
 // AddCharge returns a+b, or false when the sum overflows int64. Ledger
