@@ -100,6 +100,13 @@ function playback(
   );
 }
 
+function inputFrames(sock: RecordingSocket): Array<{ streamId: number; sequence: number }> {
+  return sock.sent
+    .filter((r) => r.binary)
+    .map((r) => decodeAudioFrame(r.binary!))
+    .map((f) => ({ streamId: f.streamId, sequence: f.sequence }));
+}
+
 function acks(sock: RecordingSocket): Array<{ status: string; seq: number; playback_id: string }> {
   return sock.controls('playback.ack').map((a) => ({
     status: String(a.status),
@@ -166,11 +173,26 @@ describe('spoken_confirm_v1 on the web', () => {
       // Cumulative progress never claims a frame beyond what rendered.
       expect(Math.max(...acks(sock).map((a) => a.seq))).toBe(2);
 
-      // 3. Spoken confirmation on the same, still-open capture.
-      await h.feed([silence(300), speech(900), silence(1500)]);
+      // 3. Spoken confirmation on the same, still-open capture, after an
+      // explicit controlled wait beyond the 700 ms echo tail plus margin.
+      const ackAt = sock.sent.find(
+        (r) => r.control?.type === 'playback.ack' && r.control.status === 'completed'
+      )!.atMs;
+      const firstStreamId = Number(sock.inputStarts[0].stream_id);
+      await vi.advanceTimersByTimeAsync(1000);
+      await h.feed([speech(900), silence(1500)]);
       expect(sock.inputStarts).toHaveLength(2);
-      const confirmId = String(sock.inputStarts[1].utterance_id);
+      const second = sock.inputStarts[1];
+      const confirmId = String(second.utterance_id);
       expect(confirmId).not.toBe(requestId);
+      const secondAt = sock.sent.find((r) => r.control === second)!.atMs;
+      expect(secondAt - ackAt).toBeGreaterThanOrEqual(700 + 300);
+      expect(Number(second.stream_id)).toBeGreaterThan(firstStreamId);
+      const confirmFrames = inputFrames(sock).filter(
+        (f) => f.streamId === Number(second.stream_id)
+      );
+      expect(confirmFrames.length).toBeGreaterThan(0);
+      expect([0, 1]).toContain(confirmFrames[0]!.sequence);
 
       // 4. Receipt, spoken back.
       sock.receive(
@@ -245,13 +267,6 @@ describe('spoken_confirm_v1 on the web', () => {
       );
       expect(completed).toBeDefined();
       return completed!.atMs;
-    }
-
-    function inputFrames(sock: RecordingSocket): Array<{ streamId: number; sequence: number }> {
-      return sock.sent
-        .filter((r) => r.binary)
-        .map((r) => decodeAudioFrame(r.binary!))
-        .map((f) => ({ streamId: f.streamId, sequence: f.sequence }));
     }
 
     it('a fresh request beyond the echo tail starts a new stream at sequence 0 or 1', async () => {
