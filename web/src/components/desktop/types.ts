@@ -27,6 +27,7 @@ export interface DesktopParticipant {
   desktop_id?: string;
   principal_id: string;
   principal_kind: string;
+  display_name?: string;
   role: DesktopRole;
   grant_source?: string;
   created_at?: string;
@@ -56,6 +57,7 @@ export interface DesktopSummary {
   control_generation: number;
   active_operator_id?: string;
   active_operator_kind?: string;
+  active_operator_display_name?: string;
   pending_operator_id?: string;
   pending_operator_kind?: string;
   control_paused: boolean;
@@ -100,6 +102,43 @@ export interface DesktopApiErrorBody {
     code?: string;
     message?: string;
   };
+}
+
+const UUID_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Returns a human-readable display label (display name or agent slug) for a
+ * desktop principal, falling back to neutral "Participant" / "Agent" if empty
+ * or UUID-shaped so raw identifiers never appear in visible UI or tooltips.
+ */
+export function formatPrincipalDisplayName(
+  displayName: string | undefined | null,
+  principalKind?: string
+): string {
+  const trimmed = (displayName ?? '').trim();
+  if (trimmed && !UUID_LIKE_RE.test(trimmed)) {
+    return trimmed;
+  }
+  return principalKind?.toLowerCase() === 'agent' ? 'Agent' : 'Participant';
+}
+
+/**
+ * Resolves the display label for a desktop's active operator using
+ * `active_operator_display_name` first, then the matching participant record,
+ * and finally neutral "Agent" / "Participant".
+ */
+export function formatActiveOperatorName(desktop: DesktopSummary): string {
+  if (desktop.active_operator_display_name) {
+    return formatPrincipalDisplayName(
+      desktop.active_operator_display_name,
+      desktop.active_operator_kind
+    );
+  }
+  const match = desktop.participants?.find((p) => p.principal_id === desktop.active_operator_id);
+  return formatPrincipalDisplayName(
+    match?.display_name,
+    match?.principal_kind ?? desktop.active_operator_kind
+  );
 }
 
 /** Formats a DesktopRole into its canonical display label. */

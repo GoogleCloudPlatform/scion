@@ -358,6 +358,10 @@ describe('scion-page-desktop-viewer surface masking and resize', () => {
     ws().emitText(marker(1, 16, 12, 'tok-old'));
     await new Promise((r) => setTimeout(r, 0));
 
+    (el.shadowRoot!.querySelector('[data-testid="desktop-disconnect-btn"]') as HTMLElement).click();
+    await vi.waitFor(() =>
+      expect(el.shadowRoot!.querySelector('[data-testid="desktop-reconnect-btn"]')).not.toBeNull()
+    );
     (el.shadowRoot!.querySelector('[data-testid="desktop-reconnect-btn"]') as HTMLElement).click();
     await vi.waitFor(() => expect(sockets.length).toBe(2));
     await vi.waitFor(() => expect(ws().readyState).toBe(1));
