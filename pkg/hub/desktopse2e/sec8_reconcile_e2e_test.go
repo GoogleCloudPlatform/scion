@@ -2022,3 +2022,201 @@ func TestSEC8Reconcile_ExpiredRoleReplacementDoesNotCarryContinuity(t *testing.T
 	_, pErr = f.st.GetDesktopParticipant(ctx, f.desk.ID, grace.ID)
 	assert.ErrorIs(t, pErr, store.ErrNotFound, "pre-expiry grant must be deleted on first use after expired SetMemberRoles swap")
 }
+
+// TestSEC8Reconcile_LastOwnerGuard_ExpiredCoOwnerCannotSatisfyGuard proves
+// end-to-end against real Hub + Ent + timed RoleBindings + LocalBrokerAdapter
+// that an unswept expired (or expired-then-re-entered discontinuous) co-owner
+// cannot satisfy last_owner_required on DELETE /participants/{id} or
+// POST /participants demotion, that concurrent live Owner removals/demotions
+// preserve at least one live eligible Owner under -race, and that unconditional
+// project access loss still revokes the sole live Owner.
+func TestSEC8Reconcile_LastOwnerGuard_ExpiredCoOwnerCannotSatisfyGuard(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	// Seed Hub Admin caller (not a project/desktop owner) with system hub-admin binding.
+	hubAdmin := f.mkUser("last-owner-hub-admin", store.UserRoleAdmin)
+	hubAdminRD, err := f.st.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: hubAdminRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      hubAdmin.ID,
+		ScopeType:        store.RoleScopeSystem,
+		ScopeID:          "",
+	})
+	require.NoError(t, err)
+	hubAdminTok := f.mintToken(hubAdmin)
+
+	// Owner A (f.owner) opens a live stream and takes active control.
+	ownerATab, ownerAMarker := f.dialViewer(f.ownerTok)
+	defer func() { _ = ownerATab.Close() }()
+	takeResp := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: ownerAMarker.ConnectionID,
+	})
+	require.Equal(t, http.StatusOK, takeResp.StatusCode)
+	_ = takeResp.Body.Close()
+
+	// Seed Owner B with a short-lived direct project binding and grant Owner role.
+	ownerB := f.mkUser("last-owner-stale-b", store.UserRoleMember)
+	expB := time.Now().UTC().Add(150 * time.Millisecond)
+	f.bindProjectRole(ownerB.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &expB)
+	f.grantDesktopParticipant(ownerB.ID, store.DesktopRoleOwner)
+
+	// Wait for Owner B's membership to expire without running the sweeper.
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(expB))
+
+	assert409LastOwner := func(resp *http.Response, msg string) {
+		t.Helper()
+		defer func() { _ = resp.Body.Close() }()
+		assert.Equal(t, http.StatusConflict, resp.StatusCode, msg)
+		var body struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		assert.Equal(t, "last_owner_required", body.Error.Code, msg)
+	}
+
+	assertOwnerAUnchanged := func(t *testing.T) {
+		t.Helper()
+		partA, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, f.owner.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DesktopRoleOwner, partA.Role)
+		st, ok := f.local.StreamStatus(ctx, f.broker.ID, f.desk.ID)
+		require.True(t, ok)
+		assert.False(t, st.ControlPaused, "rejected last-owner action must not pause control")
+		assert.Equal(t, f.owner.ID, st.ActiveOperatorID)
+		assertWSAlive(t, ownerATab)
+	}
+
+	// 1. Stale expired Owner B cannot satisfy last_owner_required on DELETE or demotion
+	//    (whether invoked by Owner A or by Hub Admin).
+	assert409LastOwner(f.doReq(f.ownerTok, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+f.owner.ID, nil),
+		"owner self-DELETE must return 409 when only expired co-owner remains")
+	assert409LastOwner(f.doReq(hubAdminTok, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+f.owner.ID, nil),
+		"hub-admin DELETE must return 409 when only expired co-owner remains")
+	for _, role := range []string{store.DesktopRoleOperator, store.DesktopRoleViewer} {
+		assert409LastOwner(f.doReq(f.ownerTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
+			PrincipalID: f.owner.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: role,
+		}), "owner self-demotion to "+role+" must return 409 when only expired co-owner remains")
+		assert409LastOwner(f.doReq(hubAdminTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
+			PrincipalID: f.owner.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: role,
+		}), "hub-admin demotion to "+role+" must return 409 when only expired co-owner remains")
+	}
+	assertOwnerAUnchanged(t)
+
+	// 2. Even if Owner B re-enters via a 1-hop group after expiry (discontinuous gap,
+	//    unswept), Owner B STILL cannot satisfy last_owner_required!
+	reentryGrp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "last-owner-reentry-grp",
+		Slug:      "last-owner-reentry-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, f.st.CreateGroup(ctx, reentryGrp))
+	f.bindProjectRole(reentryGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: reentryGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: ownerB.ID, Role: store.GroupMemberRoleMember,
+	}))
+
+	assert409LastOwner(f.doReq(f.ownerTok, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+f.owner.ID, nil),
+		"discontinuous re-entered co-owner must not satisfy last_owner_required on DELETE")
+	assert409LastOwner(f.doReq(f.ownerTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID: f.owner.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+	}), "discontinuous re-entered co-owner must not satisfy last_owner_required on demotion")
+	assertOwnerAUnchanged(t)
+
+	// 3. Permitted control: add live continuous Owner C -> demoting Owner A succeeds (200),
+	//    then restore Owner A to Owner for concurrent race test.
+	ownerC := f.mkUser("last-owner-live-c", store.UserRoleMember)
+	ownerCBindingID := f.bindProjectRole(ownerC.ID, store.RoleBindingPrincipalUser, store.ProjectRoleOwner, nil)
+	ownerCTok := f.mintToken(ownerC)
+	f.grantDesktopParticipant(ownerC.ID, store.DesktopRoleOwner)
+
+	okDemote := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID: f.owner.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, okDemote.StatusCode, "demotion must succeed when a live continuous co-owner exists")
+	_ = okDemote.Body.Close()
+
+	// Restore Owner A to Owner via Owner C.
+	okPromote := f.doReq(ownerCTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID: f.owner.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOwner,
+	})
+	require.Equal(t, http.StatusOK, okPromote.StatusCode)
+	_ = okPromote.Body.Close()
+
+	// 4. Concurrent race (-race): Owner A and Owner C concurrently remove each other
+	//    while stale discontinuous Owner B still exists -> exactly one succeeds (200),
+	//    the other gets 409 last_owner_required, and at least one live eligible Owner remains.
+	start := make(chan struct{})
+	codes := make([]int, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		r := f.doReq(f.ownerTok, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+ownerC.ID, nil)
+		codes[0] = r.StatusCode
+		_ = r.Body.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		r := f.doReq(ownerCTok, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+f.owner.ID, nil)
+		codes[1] = r.StatusCode
+		_ = r.Body.Close()
+	}()
+	close(start)
+	wg.Wait()
+
+	okCnt, conflictCnt := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusOK:
+			okCnt++
+		case http.StatusConflict:
+			conflictCnt++
+		}
+	}
+	assert.Equal(t, 1, okCnt, "at most one concurrent owner removal may succeed (codes=%v)", codes)
+	assert.Equal(t, 1, conflictCnt, "the losing concurrent owner removal must get 409 (codes=%v)", codes)
+
+	parts, err := f.st.ListDesktopParticipants(ctx, f.desk.ID)
+	require.NoError(t, err)
+	var survivorID, survivorBindingID string
+	for _, p := range parts {
+		if p.Role == store.DesktopRoleOwner && p.PrincipalID == f.owner.ID {
+			survivorID = f.owner.ID
+		}
+		if p.Role == store.DesktopRoleOwner && p.PrincipalID == ownerC.ID {
+			survivorID = ownerC.ID
+			survivorBindingID = ownerCBindingID
+		}
+	}
+	require.NotEmpty(t, survivorID, "at least one live eligible Owner must remain")
+
+	// 5. Unconditional project access loss STILL revokes the sole surviving live Owner
+	//    even while stale Owner B exists.
+	if survivorBindingID == "" {
+		bindings, bErr := f.st.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, survivorID)
+		require.NoError(t, bErr)
+		for _, b := range bindings {
+			if b.ScopeType == store.RoleScopeProject && b.ScopeID == f.proj.ID {
+				survivorBindingID = b.ID
+				break
+			}
+		}
+	}
+	require.NotEmpty(t, survivorBindingID)
+	delBind := f.doReq(f.devToken, http.MethodDelete, "/api/v1/projects/"+f.proj.ID+"/members/"+survivorBindingID, nil)
+	require.Equal(t, http.StatusNoContent, delBind.StatusCode)
+	_ = delBind.Body.Close()
+
+	_, err = f.st.GetDesktopParticipant(ctx, f.desk.ID, survivorID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "project access loss must unconditionally revoke sole live owner")
+}

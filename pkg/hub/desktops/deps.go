@@ -112,11 +112,18 @@ type Deps interface {
 	// group_child_groups hops), with no Hub-admin bypass or generic read
 	// visibility.
 	IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error)
+	// IsEffectiveProjectMemberInStore evaluates IsEffectiveProjectMember
+	// against st (for example, a transactional store.Store inside WithTx).
+	IsEffectiveProjectMemberInStore(ctx context.Context, st store.Store, userID, projectID string) (bool, error)
 	// HasContinuousProjectMembership reports whether the interval union of
 	// userID's Desktops-qualifying project membership paths in projectID
 	// (direct and timed 1-hop group paths) covers [since, now] with zero gap,
 	// rejecting pre-loss grants on first use even before any sweeper runs.
 	HasContinuousProjectMembership(ctx context.Context, userID, projectID string, since time.Time) (bool, error)
+	// HasContinuousProjectMembershipInStore evaluates
+	// HasContinuousProjectMembership against st (for example, a transactional
+	// store.Store inside WithTx).
+	HasContinuousProjectMembershipInStore(ctx context.Context, st store.Store, userID, projectID string, since time.Time) (bool, error)
 	// IsDevUser reports whether principalID is the synthetic workstation
 	// dev-auth user while DevAuthEnabled is true.
 	IsDevUser(principalID string) bool

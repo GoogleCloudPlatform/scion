@@ -922,15 +922,16 @@ func (h *Handlers) loadEligibleParticipant(ctx context.Context, d *store.Desktop
 	return part, true, nil
 }
 
-// verifyParticipantEligible enforces SEC-7 grant eligibility without admin
+// verifyParticipantEligibleInStore enforces SEC-7 grant eligibility against st
+// (which may be a transactional store.Store inside WithTx) without admin
 // bypass or generic read-visibility fallback:
 //   - human: active user record exists in the authoritative store AND holds
 //     effective project membership (owner or direct/group member).
 //   - agent: live (non-deleted) agent record exists and is bound to projectID.
-func (h *Handlers) verifyParticipantEligible(ctx context.Context, projectID, principalID, principalKind string) (bool, error) {
+func (h *Handlers) verifyParticipantEligibleInStore(ctx context.Context, st store.Store, projectID, principalID, principalKind string) (bool, error) {
 	switch principalKind {
 	case store.DesktopPrincipalHuman:
-		u, err := h.deps.Store().GetUser(ctx, principalID)
+		u, err := st.GetUser(ctx, principalID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 				return false, nil
@@ -940,9 +941,9 @@ func (h *Handlers) verifyParticipantEligible(ctx context.Context, projectID, pri
 		if u.Status != store.UserStatusActive {
 			return false, nil
 		}
-		return h.deps.IsEffectiveProjectMember(ctx, principalID, projectID)
+		return h.deps.IsEffectiveProjectMemberInStore(ctx, st, principalID, projectID)
 	case store.DesktopPrincipalAgent:
-		ag, err := h.deps.Store().GetAgent(ctx, principalID)
+		ag, err := st.GetAgent(ctx, principalID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 				return false, nil
@@ -953,6 +954,31 @@ func (h *Handlers) verifyParticipantEligible(ctx context.Context, projectID, pri
 	default:
 		return false, nil
 	}
+}
+
+func (h *Handlers) verifyParticipantEligible(ctx context.Context, projectID, principalID, principalKind string) (bool, error) {
+	return h.verifyParticipantEligibleInStore(ctx, h.deps.Store(), projectID, principalID, principalKind)
+}
+
+// isEligibleOwnerInStore reports whether an existing Owner participant row on
+// projectID is currently eligible and continuous inside st (typically a
+// desktop-row-locked transaction). An expired or discontinuous unswept
+// co-owner returns false so it cannot satisfy the last-owner guard.
+func (h *Handlers) isEligibleOwnerInStore(ctx context.Context, st store.Store, projectID string, p *store.DesktopParticipant) (bool, error) {
+	if p == nil || p.Role != store.DesktopRoleOwner {
+		return false, nil
+	}
+	if p.GrantSource == "creator" && h.deps.IsDevUser(p.PrincipalID) {
+		return true, nil
+	}
+	eligible, err := h.verifyParticipantEligibleInStore(ctx, st, projectID, p.PrincipalID, p.PrincipalKind)
+	if err != nil || !eligible {
+		return false, err
+	}
+	if p.PrincipalKind == store.DesktopPrincipalHuman && !p.CreatedAt.IsZero() {
+		return h.deps.HasContinuousProjectMembershipInStore(ctx, st, p.PrincipalID, projectID, p.CreatedAt)
+	}
+	return true, nil
 }
 
 func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
@@ -1033,7 +1059,12 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 		Role:          req.Role,
 		GrantSource:   grantSource,
 	}
-	if err := h.deps.Store().UpsertDesktopParticipant(r.Context(), p); err != nil {
+	err = h.deps.Store().WithTx(r.Context(), func(tx store.Store) error {
+		return tx.UpsertDesktopParticipantWithOwnerCheck(r.Context(), p, func(ctx context.Context, owner *store.DesktopParticipant) (bool, error) {
+			return h.isEligibleOwnerInStore(ctx, tx, d.ProjectID, owner)
+		})
+	})
+	if err != nil {
 		if errors.Is(err, store.ErrLastDesktopOwner) {
 			writeErr(w, http.StatusConflict, "last_owner_required", "cannot demote the last remaining desktop owner; assign a successor first")
 			return
@@ -1114,7 +1145,12 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 }
 
 func (h *Handlers) removeParticipant(w http.ResponseWriter, r *http.Request, d *store.Desktop, principalID string) {
-	if err := h.deps.Store().DeleteDesktopParticipantGuarded(r.Context(), d.ID, principalID); err != nil {
+	err := h.deps.Store().WithTx(r.Context(), func(tx store.Store) error {
+		return tx.DeleteDesktopParticipantGuardedWithOwnerCheck(r.Context(), d.ID, principalID, func(ctx context.Context, owner *store.DesktopParticipant) (bool, error) {
+			return h.isEligibleOwnerInStore(ctx, tx, d.ProjectID, owner)
+		})
+	})
+	if err != nil {
 		if errors.Is(err, store.ErrLastDesktopOwner) {
 			writeErr(w, http.StatusConflict, "last_owner_required", "cannot remove the last remaining desktop owner; assign a successor first")
 			return

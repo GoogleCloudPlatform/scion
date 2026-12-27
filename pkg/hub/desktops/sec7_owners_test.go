@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -577,4 +578,200 @@ func TestSEC7_PostWriteRollbackSurvivesRequestContextCancellation(t *testing.T) 
 	defer recorder.mu.Unlock()
 	assert.Equal(t, 1, recorder.calls, "post-write rollback must invoke revokePrincipalAccess / DisconnectPrincipal")
 	assert.False(t, recorder.canceled, "post-write rollback must pass a non-cancelled context to DisconnectPrincipal")
+}
+
+type spyBrokerAdapter struct {
+	BrokerAdapter
+	mu              sync.Mutex
+	pauseCalls      int
+	disconnectCalls int
+	roleUpdateCalls int
+}
+
+func (s *spyBrokerAdapter) PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error) {
+	s.mu.Lock()
+	s.pauseCalls++
+	s.mu.Unlock()
+	return s.BrokerAdapter.PauseAndAckControl(ctx, brokerID, desktopID, allocationID, newControlGen)
+}
+
+func (s *spyBrokerAdapter) DisconnectPrincipal(ctx context.Context, brokerID, desktopID, principalID string) error {
+	s.mu.Lock()
+	s.disconnectCalls++
+	s.mu.Unlock()
+	return s.BrokerAdapter.DisconnectPrincipal(ctx, brokerID, desktopID, principalID)
+}
+
+func (s *spyBrokerAdapter) DisconnectPrincipalBefore(ctx context.Context, brokerID, desktopID, principalID string, cutoff time.Time) error {
+	s.mu.Lock()
+	s.disconnectCalls++
+	s.mu.Unlock()
+	if br, ok := s.BrokerAdapter.(BoundedRevoker); ok {
+		return br.DisconnectPrincipalBefore(ctx, brokerID, desktopID, principalID, cutoff)
+	}
+	return s.BrokerAdapter.DisconnectPrincipal(ctx, brokerID, desktopID, principalID)
+}
+
+func (s *spyBrokerAdapter) UpdatePrincipalRole(ctx context.Context, brokerID, desktopID, principalID, newRole string) error {
+	s.mu.Lock()
+	s.roleUpdateCalls++
+	s.mu.Unlock()
+	return s.BrokerAdapter.UpdatePrincipalRole(ctx, brokerID, desktopID, principalID, newRole)
+}
+
+func (s *spyBrokerAdapter) snapshot() (pause, disconnect, roleUpdate int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pauseCalls, s.disconnectCalls, s.roleUpdateCalls
+}
+
+func TestLastOwnerGuard_StaleExpiredCoOwnerCannotSatisfyGuard(t *testing.T) {
+	f := newRevokeFixture(t, "stale-co-owner-guard")
+	f.env.seedUser(t, "owner-a")
+	f.env.seedUser(t, "owner-b-stale")
+	f.env.seedUser(t, "owner-c-live")
+	f.createDesktop(t, "owner-a")
+	f.driveAs(t, "owner-a")
+
+	// Seed owner-b-stale as Owner, then simulate membership expiry (unswept row).
+	f.addParticipant(t, "owner-a", "owner-b-stale", store.DesktopRoleOwner)
+	f.env.deps.denyProjectAccess("owner-b-stale")
+
+	// Wrap adapter with call spy to prove zero broker side effects on 409.
+	spy := &spyBrokerAdapter{BrokerAdapter: f.env.deps.adapter}
+	f.env.deps.adapter = spy
+
+	assert409LastOwner := func(resp *http.Response) {
+		t.Helper()
+		defer func() { _ = resp.Body.Close() }()
+		assert.Equal(t, http.StatusConflict, resp.StatusCode)
+		var errResp struct {
+			Error apiError `json:"error"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&errResp))
+		assert.Equal(t, "last_owner_required", errResp.Error.Code)
+	}
+
+	adminReq := func(method, path, body string) *http.Response {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(method, f.env.srv.URL+path, rdr)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Test-Principal-ID", "hub-admin-1")
+		req.Header.Set("X-Test-Principal-Kind", store.DesktopPrincipalHuman)
+		req.Header.Set("X-Test-Is-Admin", "true")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		return resp
+	}
+
+	// 1. DELETE owner-a (by owner-a and by Hub admin) MUST return 409 last_owner_required
+	//    with zero DB or broker side effects.
+	assert409LastOwner(f.env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+f.d.ID+"/participants/owner-a", "owner-a", store.DesktopPrincipalHuman, nil))
+	assert409LastOwner(adminReq(http.MethodDelete, "/api/v1/desktops/"+f.d.ID+"/participants/owner-a", ""))
+
+	// 2. POST /participants demoting owner-a to operator or viewer (by owner-a and by Hub admin)
+	//    MUST return 409 last_owner_required with zero DB or broker side effects.
+	for _, targetRole := range []string{store.DesktopRoleOperator, store.DesktopRoleViewer} {
+		assert409LastOwner(f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/participants", "owner-a", store.DesktopPrincipalHuman, AddParticipantRequest{
+			PrincipalID: "owner-a", PrincipalKind: store.DesktopPrincipalHuman, Role: targetRole,
+		}))
+		assert409LastOwner(adminReq(http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/participants",
+			`{"principal_id":"owner-a","principal_kind":"human","role":"`+targetRole+`"}`))
+	}
+
+	// Also verify discontinuous (expired-then-re-entered) co-owner cannot satisfy the guard.
+	f.env.deps.allowProjectAccess("owner-b-stale")
+	f.env.deps.hasContinuousMember = func(_ context.Context, userID, _ string, _ time.Time) (bool, error) {
+		return userID != "owner-b-stale", nil
+	}
+	assert409LastOwner(f.env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+f.d.ID+"/participants/owner-a", "owner-a", store.DesktopPrincipalHuman, nil))
+	assert409LastOwner(f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/participants", "owner-a", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: "owner-a", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+	}))
+	f.env.deps.hasContinuousMember = nil
+	f.env.deps.denyProjectAccess("owner-b-stale")
+
+	// Confirm ZERO DB mutations and ZERO broker calls fired across all rejected attempts.
+	pauseCalls, discCalls, roleCalls := spy.snapshot()
+	assert.Equal(t, 0, pauseCalls, "409 last_owner_required must not call PauseAndAckControl")
+	assert.Equal(t, 0, discCalls, "409 last_owner_required must not call DisconnectPrincipal")
+	assert.Equal(t, 0, roleCalls, "409 last_owner_required must not call UpdatePrincipalRole")
+
+	partA, err := f.env.st.GetDesktopParticipant(context.Background(), f.d.ID, "owner-a")
+	require.NoError(t, err)
+	assert.Equal(t, store.DesktopRoleOwner, partA.Role)
+	stored, err := f.env.st.GetDesktop(context.Background(), f.d.ID)
+	require.NoError(t, err)
+	assert.False(t, stored.ControlPaused)
+	assert.Equal(t, "owner-a", stored.ActiveOperatorID)
+
+	// 3. Permitted control: add live continuous owner-c-live -> demoting owner-a succeeds (200),
+	//    then restore owner-a to owner and race concurrent removals of owner-a and owner-c-live
+	//    while owner-b-stale is still present.
+	f.addParticipant(t, "owner-a", "owner-c-live", store.DesktopRoleOwner)
+	demoteOK := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/participants", "owner-a", store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID: "owner-a", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
+	})
+	assert.Equal(t, http.StatusOK, demoteOK.StatusCode)
+	_ = demoteOK.Body.Close()
+
+	// Restore owner-a to owner for concurrent removal race.
+	f.addParticipant(t, "owner-c-live", "owner-a", store.DesktopRoleOwner)
+
+	// 4. Concurrent race (-race): owner-a and owner-c-live concurrently removing each other
+	//    while owner-b-stale exists -> exactly one succeeds (200), the other gets 409,
+	//    and at least one live eligible Owner remains.
+	start := make(chan struct{})
+	codes := make([]int, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		r := f.env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+f.d.ID+"/participants/owner-c-live", "owner-a", store.DesktopPrincipalHuman, nil)
+		codes[0] = r.StatusCode
+		_ = r.Body.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		r := f.env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+f.d.ID+"/participants/owner-a", "owner-c-live", store.DesktopPrincipalHuman, nil)
+		codes[1] = r.StatusCode
+		_ = r.Body.Close()
+	}()
+	close(start)
+	wg.Wait()
+
+	okCount, conflictCount := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusOK:
+			okCount++
+		case http.StatusConflict:
+			conflictCount++
+		}
+	}
+	assert.Equal(t, 1, okCount, "at most one concurrent owner removal may succeed (codes=%v)", codes)
+	assert.Equal(t, 1, conflictCount, "losing concurrent owner removal must get 409 (codes=%v)", codes)
+
+	parts, err := f.env.st.ListDesktopParticipants(context.Background(), f.d.ID)
+	require.NoError(t, err)
+	var survivingLiveOwner string
+	for _, p := range parts {
+		if p.Role == store.DesktopRoleOwner && (p.PrincipalID == "owner-a" || p.PrincipalID == "owner-c-live") {
+			survivingLiveOwner = p.PrincipalID
+		}
+	}
+	require.NotEmpty(t, survivingLiveOwner, "at least one live eligible Owner must remain")
+
+	// 5. Unconditional RevokeProjectMember still revokes the sole surviving live Owner
+	//    even while owner-b-stale exists.
+	f.env.deps.denyProjectAccess(survivingLiveOwner)
+	require.NoError(t, f.env.handler.RevokeProjectMember(context.Background(), f.proj.ID, survivingLiveOwner))
+	_, err = f.env.st.GetDesktopParticipant(context.Background(), f.d.ID, survivingLiveOwner)
+	assert.ErrorIs(t, err, store.ErrNotFound, "RevokeProjectMember must unconditionally revoke sole live owner")
 }

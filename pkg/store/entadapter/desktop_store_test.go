@@ -535,3 +535,92 @@ func TestDesktopStore_DeleteParticipantBefore_AndBulkInTx(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, g2.ID, got.ID)
 }
+
+func TestDesktopStore_LastOwnerGuardWithOwnerCheck_IgnoresIneligibleCoOwners(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "owner-check-proj", Slug: "owner-check-proj"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	d := &store.Desktop{
+		ID: uuid.NewString(), ProjectID: proj.ID, Name: "desk",
+		Status: store.DesktopStatusRunning, ControlPaused: true,
+	}
+	require.NoError(t, st.CreateDesktop(ctx, d))
+	for _, pid := range []string{"live-a", "stale-b"} {
+		require.NoError(t, st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+			DesktopID: d.ID, PrincipalID: pid, PrincipalKind: store.DesktopPrincipalHuman,
+			Role: store.DesktopRoleOwner, GrantSource: "owner_grant",
+		}))
+	}
+
+	eligibleSet := map[string]bool{"live-a": true, "live-c": true}
+	checkFn := func(_ context.Context, owner *store.DesktopParticipant) (bool, error) {
+		return eligibleSet[owner.PrincipalID], nil
+	}
+
+	// Demoting or removing live-a when only stale-b remains must fail with ErrLastDesktopOwner.
+	err := st.UpsertDesktopParticipantWithOwnerCheck(ctx, &store.DesktopParticipant{
+		DesktopID: d.ID, PrincipalID: "live-a", PrincipalKind: store.DesktopPrincipalHuman,
+		Role: store.DesktopRoleViewer, GrantSource: "owner_grant",
+	}, checkFn)
+	assert.ErrorIs(t, err, store.ErrLastDesktopOwner)
+
+	err = st.DeleteDesktopParticipantGuardedWithOwnerCheck(ctx, d.ID, "live-a", checkFn)
+	assert.ErrorIs(t, err, store.ErrLastDesktopOwner)
+
+	gotA, err := st.GetDesktopParticipant(ctx, d.ID, "live-a")
+	require.NoError(t, err)
+	assert.Equal(t, store.DesktopRoleOwner, gotA.Role, "live-a must remain owner after rejected demotion/removal")
+
+	// Add an eligible co-owner live-c, then race concurrent removals of live-a and live-c
+	// while stale-b is still present: exactly one wins, the other gets ErrLastDesktopOwner.
+	require.NoError(t, st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+		DesktopID: d.ID, PrincipalID: "live-c", PrincipalKind: store.DesktopPrincipalHuman,
+		Role: store.DesktopRoleOwner, GrantSource: "owner_grant",
+	}))
+
+	start := make(chan struct{})
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		errs[0] = st.WithTx(ctx, func(tx store.Store) error {
+			return tx.DeleteDesktopParticipantGuardedWithOwnerCheck(ctx, d.ID, "live-a", checkFn)
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		errs[1] = st.WithTx(ctx, func(tx store.Store) error {
+			return tx.DeleteDesktopParticipantGuardedWithOwnerCheck(ctx, d.ID, "live-c", checkFn)
+		})
+	}()
+	close(start)
+	wg.Wait()
+
+	okCnt, guardCnt := 0, 0
+	for _, e := range errs {
+		if e == nil {
+			okCnt++
+		} else if errors.Is(e, store.ErrLastDesktopOwner) {
+			guardCnt++
+		}
+	}
+	assert.Equal(t, 1, okCnt, "errs=%v", errs)
+	assert.Equal(t, 1, guardCnt, "errs=%v", errs)
+
+	parts, err := st.ListDesktopParticipants(ctx, d.ID)
+	require.NoError(t, err)
+	liveOwners := 0
+	for _, p := range parts {
+		if p.Role == store.DesktopRoleOwner && eligibleSet[p.PrincipalID] {
+			liveOwners++
+		}
+	}
+	assert.Equal(t, 1, liveOwners, "at least one eligible owner must remain")
+}
