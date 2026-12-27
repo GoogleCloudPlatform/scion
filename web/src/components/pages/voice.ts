@@ -408,7 +408,7 @@ export class ScionPageVoice extends LitElement {
   private announcedHistoryIds = new Set<string>();
   private historySeeded = false;
   /** History request id that held focus before an update, to restore it afterwards. */
-  private focusedHistoryRequestId: string | null = null;
+  private focusedHistory: { request: string } | { outer: true } | null = null;
   @state() private historyAnnouncement = '';
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
   private lastReplyListAnnouncementSeq = 0;
@@ -1020,6 +1020,10 @@ export class ScionPageVoice extends LitElement {
     .reply-section-divider {
       border-top: 1px solid var(--scion-border);
       padding-top: 1.25rem;
+      margin-top: 1.25rem;
+    }
+
+    .pending-section {
       margin-top: 1.25rem;
     }
 
@@ -2400,20 +2404,54 @@ export class ScionPageVoice extends LitElement {
           : `${fresh.length} requests sent. Added to history (${entries.length}).`;
     }
     this.historySeeded = true;
-    const active = this.renderRoot?.querySelector?.('[data-feed-history-request]:focus-within');
-    this.focusedHistoryRequestId = active?.getAttribute('data-feed-history-request') ?? null;
+    const active = this.activeElementInRoot();
+    const request = active
+      ?.closest('[data-feed-history-request]')
+      ?.getAttribute('data-feed-history-request');
+    this.focusedHistory = request
+      ? { request }
+      : active?.hasAttribute('data-feed-history-summary')
+        ? { outer: true }
+        : null;
+  }
+
+  /**
+   * When the focused History entry (or the History summary itself) leaves the
+   * page, move focus to the item it became, else History, else a stable
+   * heading. Focus that is already somewhere else is never taken.
+   */
+  private activeElementInRoot(): Element | null {
+    try {
+      return (this.renderRoot as ShadowRoot | undefined)?.activeElement ?? null;
+    } catch {
+      // A root that is not attached yet has no focused element.
+      return null;
+    }
   }
 
   private restoreHistoryFocus(): void {
-    const id = this.focusedHistoryRequestId;
-    if (!id) return;
-    this.focusedHistoryRequestId = null;
+    const was = this.focusedHistory;
+    if (!was) return;
+    this.focusedHistory = null;
     const root = this.renderRoot;
-    const stillThere = [...root.querySelectorAll('[data-feed-history-request]')].some(
-      (el) => el.getAttribute('data-feed-history-request') === id
-    );
-    if (stillThere) return;
-    root.querySelector<HTMLElement>('[data-feed-history-summary]')?.focus();
+    if (this.activeElementInRoot()) return;
+    const outer = root.querySelector<HTMLElement>('[data-feed-history-summary]');
+    const heading = (): HTMLElement | null =>
+      root.querySelector<HTMLElement>('[data-pending-heading]');
+    let target: HTMLElement | null;
+    if ('request' in was) {
+      const present = [...root.querySelectorAll('[data-feed-history-request]')].some(
+        (el) => el.getAttribute('data-feed-history-request') === was.request
+      );
+      if (present) return;
+      const item = [
+        ...root.querySelectorAll<HTMLElement>('[data-voice-feed] [data-dispatch-id]'),
+      ].find((el) => el.getAttribute('data-dispatch-id') === was.request);
+      target = item ?? outer ?? heading();
+    } else {
+      target = outer ?? heading();
+    }
+    target?.focus();
   }
 
   override updated(): void {
@@ -4683,6 +4721,7 @@ export class ScionPageVoice extends LitElement {
     return html`
       <li
         class="feed-group"
+        tabindex="-1"
         data-feed-item="dispatch"
         data-dispatch-id=${item.id}
         data-dispatch-message-id=${item.messageId ?? ''}
@@ -5006,7 +5045,7 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
-  private renderHistoryEntry(entry: VoiceFeedHistoryEntry): TemplateResult {
+  private renderHistoryEntry(entry: VoiceFeedHistoryEntry, ordinal?: number): TemplateResult {
     const item = entry.item;
     const time = item.dispatchedAt ? formatInstant(item.dispatchedAt, 'time') : '';
     const recipient = item.recipient ?? 'agent';
@@ -5014,7 +5053,9 @@ export class ScionPageVoice extends LitElement {
       <li class="history-entry" data-feed-item="dispatch" data-feed-presentation="history">
         <details data-feed-history-request=${entry.requestId}>
           <summary data-feed-history-request-summary>
-            Sent to <strong>${recipient}</strong>${time ? html` · ${time}` : nothing}
+            Sent to <strong>${recipient}</strong>${time ? html` · ${time}` : nothing}${ordinal
+              ? html` · #${ordinal}`
+              : nothing}
           </summary>
           <ol class="history-detail" data-feed-history-detail aria-label="Details in time order">
             <li data-dispatch-id=${item.id} data-receipt-outcome=${item.outcome}>
@@ -5028,7 +5069,32 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  /**
+   * Entries that would read the same (recipient and minute) get a short ordinal,
+   * oldest first, so each disclosure has a unique accessible name. It uses the
+   * arrival order only, never message text or ids.
+   */
+  private historyOrdinals(entries: readonly VoiceFeedHistoryEntry[]): Map<string, number> {
+    const labelOf = (e: VoiceFeedHistoryEntry): string =>
+      `${e.item.recipient ?? ''}|${e.item.dispatchedAt ? formatInstant(e.item.dispatchedAt, 'time') : ''}`;
+    const groups = new Map<string, VoiceFeedHistoryEntry[]>();
+    for (const e of entries) {
+      const list = groups.get(labelOf(e)) ?? [];
+      list.push(e);
+      groups.set(labelOf(e), list);
+    }
+    const ordinals = new Map<string, number>();
+    for (const list of groups.values()) {
+      if (list.length < 2) continue;
+      [...list]
+        .sort((a, b) => a.item.sortOrderSeq - b.item.sortOrderSeq)
+        .forEach((e, i) => ordinals.set(e.requestId, i + 1));
+    }
+    return ordinals;
+  }
+
   private renderFeedHistory(entries: readonly VoiceFeedHistoryEntry[]): TemplateResult {
+    const ordinals = this.historyOrdinals(entries);
     return html`
       <div
         class="sr-only"
@@ -5047,7 +5113,7 @@ export class ScionPageVoice extends LitElement {
                 ${repeat(
                   entries,
                   (e) => e.requestId,
-                  (e) => this.renderHistoryEntry(e)
+                  (e) => this.renderHistoryEntry(e, ordinals.get(e.requestId))
                 )}
               </ul>
             </details>
@@ -5168,7 +5234,7 @@ export class ScionPageVoice extends LitElement {
           `
         : nothing}
 
-      <section aria-labelledby="voice-pending-heading" data-pending-section>
+      <section class="pending-section" aria-labelledby="voice-pending-heading" data-pending-section>
         <div class="reply-section-header">
           <h2
             id="voice-pending-heading"

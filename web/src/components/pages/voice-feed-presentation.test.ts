@@ -326,4 +326,78 @@ describe('Live feed presentation', () => {
     expect(root.querySelector('[data-reply-card="reply_b"]')).not.toBeNull();
     expect(root.querySelector('[data-pending-heading]')!.textContent).toContain('(2)');
   });
+
+  it('gives same-recipient, same-minute history entries unique accessible names', async () => {
+    const { el, sockets } = await mountPage();
+    send(sockets[0], accepted(1));
+    send(sockets[0], accepted(2));
+    send(sockets[0], accepted(3, 'other'));
+    await el.updateComplete;
+    const names = [...el.shadowRoot!.querySelectorAll('[data-feed-history-request-summary]')].map(
+      (n) => n.textContent!.replace(/\s+/g, ' ').trim()
+    );
+    expect(new Set(names).size).toBe(names.length);
+    expect(names.filter((n) => n.includes('#1'))).toHaveLength(1);
+    expect(names.filter((n) => n.includes('#2'))).toHaveLength(1);
+    expect(names.find((n) => n.includes('other'))).not.toMatch(/#/);
+  });
+
+  const warn = (n: number) => ({
+    type: 'session.error',
+    code: 'provider_error',
+    stage: 'speech_synthesis',
+    request_id: `req_${n}`,
+    message: 'speech failed',
+    recoverable: true,
+  });
+
+  it('moves focus to the visible item when the last focused history entry becomes a warning', async () => {
+    const { el, sockets } = await mountPage();
+    send(sockets[0], accepted(1));
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLDetailsElement>('[data-feed-history]')!.open = true;
+    const summary = root.querySelector<HTMLElement>('[data-feed-history-request-summary]')!;
+    summary.focus();
+    expect(root.activeElement).toBe(summary);
+    send(sockets[0], warn(1));
+    await el.updateComplete;
+    expect(root.querySelector('[data-feed-history]')).toBeNull();
+    const item = root.querySelector('[data-voice-feed] [data-dispatch-id="req_1"]');
+    expect(item).not.toBeNull();
+    expect(root.activeElement).toBe(item);
+  });
+
+  it('moves focus to a stable heading when the History summary itself disappears', async () => {
+    const { el, sockets } = await mountPage();
+    send(sockets[0], accepted(1));
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLElement>('[data-feed-history-summary]')!.focus();
+    send(sockets[0], warn(1));
+    await el.updateComplete;
+    expect(root.querySelector('[data-feed-history]')).toBeNull();
+    expect(root.activeElement).toBe(root.querySelector('[data-pending-heading]'));
+  });
+
+  it('keeps focus and expansion on an ordinary arrival and never steals focus elsewhere', async () => {
+    const { el, sockets } = await mountPage();
+    send(sockets[0], accepted(1));
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const history = root.querySelector<HTMLDetailsElement>('[data-feed-history]')!;
+    history.open = true;
+    const summary = root.querySelector<HTMLElement>('[data-feed-history-request-summary]')!;
+    summary.focus();
+    send(sockets[0], accepted(2));
+    await el.updateComplete;
+    expect(root.activeElement).toBe(summary);
+    expect(root.querySelector<HTMLDetailsElement>('[data-feed-history]')!.open).toBe(true);
+    // Focus elsewhere is left alone when History changes.
+    const other = root.querySelector<HTMLElement>('[data-pending-heading]')!;
+    other.focus();
+    send(sockets[0], warn(2));
+    await el.updateComplete;
+    expect(root.activeElement).toBe(other);
+  });
 });
