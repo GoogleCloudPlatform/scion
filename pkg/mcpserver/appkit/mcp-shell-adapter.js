@@ -44,6 +44,7 @@
   var selectSeq = 0;
   var waitTimer = null;
   var expiryTimer = null;
+  var pendingToolInput = null;
 
   var state = createEmptyState();
   var cardEl = null;
@@ -54,6 +55,10 @@
       artifactId: '',
       seq: 0,
       title: 'Scion App Preview',
+      visiblePinnedTitle: '',
+      visiblePinnedSeq: 0,
+      boundArtifactId: '',
+      boundSeq: 0,
       webUrl: '',
       interactiveEligible: false,
       cardMode: '', // 'status-check' | 'typed-app'
@@ -136,6 +141,53 @@
       clearTimeout(expiryTimer);
       expiryTimer = null;
     }
+  }
+
+  function discardInflightForOldGenerations() {
+    inflight.forEach(function (entry, id) {
+      if (id !== initId && entry.gen !== generation) {
+        inflight.delete(id);
+      }
+    });
+  }
+
+  function clearWebLink() {
+    var link = document.getElementById('web-fallback-link');
+    if (link) {
+      link.removeAttribute('href');
+      link.hidden = true;
+    }
+  }
+
+  function resetMountState() {
+    generation++;
+    loadSeq++;
+    listSeq++;
+    selectSeq++;
+    clearTimers();
+    discardInflightForOldGenerations();
+    unmountCards();
+    state = createEmptyState();
+    clearWebLink();
+    var mount = document.getElementById('interactive-mount');
+    if (mount) mount.hidden = true;
+    var note = document.getElementById('preview-only-note');
+    if (note) note.hidden = true;
+  }
+
+  function showUnboundPanelState(message) {
+    var titleEl = document.getElementById('app-title');
+    if (titleEl) titleEl.textContent = 'Scion Apps';
+    clearWebLink();
+    var statusEl = document.getElementById('app-status');
+    if (statusEl) {
+      statusEl.textContent = message || 'Ask your agent to open an app in this panel';
+    }
+    var mount = document.getElementById('interactive-mount');
+    if (mount) mount.hidden = true;
+    var note = document.getElementById('preview-only-note');
+    if (note) note.hidden = true;
+    notifySizeChanged();
   }
 
   function applyHostTheme(hostContext) {
@@ -282,6 +334,8 @@
     selectSeq++;
     state.signedToken = '';
     state.expiresAtMs = 0;
+    state.boundArtifactId = '';
+    state.boundSeq = 0;
     state.skipConfirmationActive = false;
     state.skipConfirmationByAction = Object.create(null);
     state.pendingReview = null;
@@ -364,8 +418,17 @@
   }
 
   function hasValidBindingNow() {
+    var titleEl = document.getElementById('app-title');
+    var titleMatches = !titleEl || titleEl.textContent === state.visiblePinnedTitle;
     return Boolean(
       !state.accessDenied &&
+        state.artifactId &&
+        state.seq > 0 &&
+        state.boundArtifactId === state.artifactId &&
+        state.boundSeq === state.seq &&
+        state.visiblePinnedSeq === state.seq &&
+        state.visiblePinnedTitle === state.title &&
+        titleMatches &&
         state.signedToken &&
         state.digest &&
         state.expiresAtMs > Date.now() &&
@@ -465,6 +528,8 @@
       if (gen !== generation) return;
       state.signedToken = '';
       state.expiresAtMs = 0;
+      state.boundArtifactId = '';
+      state.boundSeq = 0;
       state.skipConfirmationActive = false;
       state.skipConfirmationByAction = Object.create(null);
       state.pendingReview = null;
@@ -494,6 +559,8 @@
       var bindingChanged = state.signedToken !== '' && state.signedToken !== signedToken;
       state.signedToken = signedToken;
       state.expiresAtMs = expMs;
+      state.boundArtifactId = state.artifactId;
+      state.boundSeq = loaded.seq;
       scheduleBindingExpiry(gen, expMs);
       if (bindingChanged && state.reviewOpen) {
         state.pendingReview = null;
@@ -504,6 +571,8 @@
     }
     state.signedToken = '';
     state.expiresAtMs = 0;
+    state.boundArtifactId = '';
+    state.boundSeq = 0;
     if (state.reviewOpen) {
       state.pendingReview = null;
       state.reviewOpen = false;
@@ -1294,21 +1363,139 @@
     setInteractiveVisible(false);
   }
 
+  function classifyToolInput(params) {
+    if (!isPlainObject(params)) {
+      return { kind: 'invalid', artifactId: '', seq: 0 };
+    }
+    if (params.arguments === undefined) {
+      return { kind: 'empty', artifactId: '', seq: 0 };
+    }
+    if (!isPlainObject(params.arguments)) {
+      return { kind: 'invalid', artifactId: '', seq: 0 };
+    }
+    var args = params.arguments;
+    var keys = Object.keys(args);
+    if (keys.length === 0) {
+      return { kind: 'empty', artifactId: '', seq: 0 };
+    }
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i] !== 'artifact_id' && keys[i] !== 'seq') {
+        return { kind: 'invalid', artifactId: '', seq: 0 };
+      }
+    }
+    if (typeof args.artifact_id !== 'string' || !args.artifact_id.trim()) {
+      return { kind: 'invalid', artifactId: '', seq: 0 };
+    }
+    var seqVal = 0;
+    if (args.seq !== undefined) {
+      if (!Number.isSafeInteger(args.seq) || args.seq <= 0) {
+        return { kind: 'invalid', artifactId: '', seq: 0 };
+      }
+      seqVal = args.seq;
+    }
+    return {
+      kind: 'pinned',
+      artifactId: args.artifact_id.trim(),
+      seq: seqVal,
+    };
+  }
+
+  function handleToolInput(params) {
+    // Invalidate prior content immediately on a new tool input so pending,
+    // rejected, malformed, empty, or superseded launches never expose old detail.
+    resetMountState();
+    var classified = classifyToolInput(params);
+    pendingToolInput = {
+      gen: generation,
+      kind: classified.kind,
+      artifactId: classified.artifactId,
+      seq: classified.seq,
+    };
+    var titleEl = document.getElementById('app-title');
+    if (titleEl) {
+      titleEl.textContent = classified.kind === 'empty' ? 'Scion Apps' : 'Scion App Preview';
+    }
+    var statusEl = document.getElementById('app-status');
+    if (statusEl) {
+      statusEl.textContent =
+        classified.kind === 'empty' ? 'Opening panel…' : 'Loading app…';
+    }
+    notifySizeChanged();
+  }
+
+  function handleToolCancelled() {
+    pendingToolInput = null;
+    resetMountState();
+    showUnboundPanelState('App launch was canceled. Ask your agent to open an app in this panel');
+  }
+
   function handleToolResult(params) {
-    // Reject malformed results.
-    if (!params || !params.structuredContent || typeof params.structuredContent !== 'object') {
+    var expectedInput = pendingToolInput;
+    pendingToolInput = null;
+
+    // Always reset prior state before applying, even without a prior tool-input
+    // event or when the incoming result is an error, unbound, or malformed.
+    resetMountState();
+
+    if (!isPlainObject(params)) {
+      showUnboundPanelState(
+        'Received an invalid app launch result. Ask your agent to open an app in this panel'
+      );
       return;
     }
-    var sc = params.structuredContent;
 
-    // New structured open_app result increments generation and clears all prior state.
-    generation++;
-    loadSeq++;
-    listSeq++;
-    selectSeq++;
-    clearTimers();
-    unmountCards();
-    state = createEmptyState();
+    if (params.isError === true) {
+      showUnboundPanelState(
+        extractToolText(params) ||
+          'Could not open app. Ask your agent to open an app in this panel'
+      );
+      return;
+    }
+
+    var sc = isPlainObject(params.structuredContent) ? params.structuredContent : null;
+    var meta =
+      isPlainObject(params._meta) && isPlainObject(params._meta['scion/app'])
+        ? params._meta['scion/app']
+        : null;
+
+    if ((sc && sc.unbound === true) || (meta && meta.unbound === true)) {
+      if (expectedInput && expectedInput.kind === 'pinned') {
+        showUnboundPanelState(
+          'App launch input and result did not match. Ask your agent to open an app in this panel'
+        );
+        return;
+      }
+      showUnboundPanelState('Ask your agent to open an app in this panel');
+      return;
+    }
+
+    if (
+      !sc ||
+      typeof sc.artifact_id !== 'string' ||
+      !sc.artifact_id.trim() ||
+      (sc.seq !== undefined && (!Number.isSafeInteger(sc.seq) || sc.seq < 0))
+    ) {
+      showUnboundPanelState(
+        'Received an invalid app launch result. Ask your agent to open an app in this panel'
+      );
+      return;
+    }
+
+    var resArtifactId = sc.artifact_id.trim();
+    var resSeq = sc.seq !== undefined ? Number(sc.seq) : 0;
+
+    if (expectedInput !== null) {
+      var inputMatches =
+        expectedInput.kind === 'pinned' &&
+        expectedInput.artifactId === resArtifactId &&
+        (expectedInput.seq === 0 || expectedInput.seq === resSeq);
+      if (!inputMatches) {
+        showUnboundPanelState(
+          'App launch input and result did not match. Ask your agent to select and open an app again.'
+        );
+        return;
+      }
+    }
 
     var noteEl = document.getElementById('preview-only-note');
     if (noteEl) {
@@ -1319,8 +1506,10 @@
 
     var title = sc.title ? String(sc.title) : 'Scion App Preview';
     state.title = title;
+    state.visiblePinnedTitle = title;
+    state.visiblePinnedSeq = resSeq;
     var titleEl = document.getElementById('app-title');
-    if (titleEl && sc.title) titleEl.textContent = title;
+    if (titleEl) titleEl.textContent = title;
 
     var link = document.getElementById('web-fallback-link');
     var url = sc.web_url ? String(sc.web_url) : '';
@@ -1336,21 +1525,18 @@
     }
 
     var statusEl = document.getElementById('app-status');
-    if (sc.artifact_id) {
-      state.artifactId = String(sc.artifact_id);
-      state.seq = Number(sc.seq || 0);
-      state.mountId = generateUUID();
-      var prefix =
-        state.seq > 0 ? 'Preview link card for version ' + state.seq + '. ' : 'Preview link card. ';
-      if (statusEl) {
-        statusEl.textContent =
-          link && link.hidden
-            ? prefix + 'Scion Web link is unavailable because the Hub public URL is not configured.'
-            : prefix + 'Open in Scion Web to use this app.';
-      }
+    state.artifactId = resArtifactId;
+    state.seq = resSeq;
+    state.mountId = generateUUID();
+    var prefix =
+      state.seq > 0 ? 'Preview link card for version ' + state.seq + '. ' : 'Preview link card. ';
+    if (statusEl) {
+      statusEl.textContent =
+        link && link.hidden
+          ? prefix + 'Scion Web link is unavailable because the Hub public URL is not configured.'
+          : prefix + 'Open in Scion Web to use this app.';
     }
 
-    var meta = params._meta && params._meta['scion/app'];
     var eligible = Boolean(meta && meta.interactiveEligible === true);
     state.interactiveEligible = eligible;
     notifySizeChanged();
@@ -1463,6 +1649,9 @@
     if (msg.id != null && inflight.has(msg.id)) {
       var h = inflight.get(msg.id);
       inflight.delete(msg.id);
+      if (msg.id !== initId && h.gen !== generation) {
+        return;
+      }
       if (msg.error) {
         h.reject(msg.error);
         return;
@@ -1479,19 +1668,29 @@
       h.resolve(msg.result);
       return;
     }
+    if (msg.method === "ui/notifications/tool-input") {
+      handleToolInput(msg.params);
+      return;
+    }
+    if (msg.method === "ui/notifications/tool-cancelled") {
+      handleToolCancelled();
+      return;
+    }
+    if (msg.method === "ui/notifications/host-context-changed") {
+      if (isPlainObject(msg.params)) {
+        applyHostTheme(msg.params);
+      }
+      notifySizeChanged();
+      return;
+    }
     if (msg.method === "ui/notifications/tool-result" && msg.params) {
       handleToolResult(msg.params);
     }
   });
 
   window.addEventListener('pagehide', function () {
-    generation++;
-    loadSeq++;
-    listSeq++;
-    selectSeq++;
-    clearTimers();
-    unmountCards();
-    state = createEmptyState();
+    pendingToolInput = null;
+    resetMountState();
   });
 
   observeSizeChanges();
