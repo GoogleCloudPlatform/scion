@@ -550,6 +550,9 @@ func TestSEC7_PostWriteRollbackSurvivesRequestContextCancellation(t *testing.T) 
 
 	var calls atomic.Int32
 	env.deps.isEffectiveMember = func(ctx context.Context, userID, projectID string) (bool, error) {
+		if userID != target.ID {
+			return true, nil
+		}
 		if calls.Add(1) == 1 {
 			return true, nil
 		}
