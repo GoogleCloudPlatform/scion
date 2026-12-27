@@ -142,6 +142,6 @@ func bangIsOperator(rs []rune, i int) bool {
 	if j < len(rs) && rs[j] == '=' {
 		return true
 	}
-	prefix := i == 0 || !(unicode.IsLetter(rs[i-1]) || unicode.IsDigit(rs[i-1]))
+	prefix := i == 0 || (!unicode.IsLetter(rs[i-1]) && !unicode.IsDigit(rs[i-1]))
 	return prefix && i+1 < len(rs) && !unicode.IsSpace(rs[i+1])
 }
