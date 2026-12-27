@@ -3836,11 +3836,12 @@ type GroupStore interface {
 	// inside WithTx.
 	LockInvitedHubRoleGuard(ctx context.Context) error
 
-	// ListUserGroupMembershipIntervals returns all groups (direct and via
-	// transitive parent groups) reachable from userID's stored direct group
-	// memberships along with each direct edge's [AddedAt, ExpiresAt) window,
-	// including expired rows still present in the store so interval-union
-	// continuity checks can distinguish overlapping handoffs from gaps.
+	// ListUserGroupMembershipIntervals returns userID's direct (1-hop) stored
+	// user group memberships along with each direct edge's [AddedAt, ExpiresAt)
+	// window, including expired rows still present in the store so
+	// interval-union continuity checks can distinguish overlapping handoffs
+	// from gaps. Untimed group-in-group hops (group_child_groups) are
+	// excluded.
 	ListUserGroupMembershipIntervals(ctx context.Context, userID string) ([]EffectiveGroupInterval, error)
 
 	// ListExpiredGroupMemberships returns user group memberships whose

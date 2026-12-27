@@ -107,14 +107,19 @@ type Deps interface {
 	// AuthorizeProjectAccess used to re-verify open streams.
 	ProjectAccessAllowed(ctx context.Context, project *store.Project) bool
 	// IsEffectiveProjectMember reports whether userID holds an active
-	// project membership role in projectID (direct or via an effective
-	// group), with no Hub-admin bypass or generic read visibility.
+	// Desktops-qualifying project membership role in projectID (direct project
+	// binding or timed 1-hop user -> group -> project path, excluding untimed
+	// group_child_groups hops), with no Hub-admin bypass or generic read
+	// visibility.
 	IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error)
-	// HasContinuousProjectMembership reports whether userID holds at least one
-	// qualifying project membership path in projectID whose every binding and
-	// group-membership edge existed at <= since and remained active through
-	// now, rejecting pre-loss grants on first use even before any sweeper runs.
+	// HasContinuousProjectMembership reports whether the interval union of
+	// userID's Desktops-qualifying project membership paths in projectID
+	// (direct and timed 1-hop group paths) covers [since, now] with zero gap,
+	// rejecting pre-loss grants on first use even before any sweeper runs.
 	HasContinuousProjectMembership(ctx context.Context, userID, projectID string, since time.Time) (bool, error)
+	// IsDevUser reports whether principalID is the synthetic workstation
+	// dev-auth user while DevAuthEnabled is true.
+	IsDevUser(principalID string) bool
 	CheckOrigin(r *http.Request) bool
 	BrokerAdapter() BrokerAdapter
 }

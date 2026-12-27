@@ -1174,10 +1174,10 @@ func (s *GroupStore) GetEffectiveGroups(ctx context.Context, userID string) ([]s
 	return s.walkEffectiveGroups(ctx, seedIDs)
 }
 
-// ListUserGroupMembershipIntervals returns all groups (direct and via
-// transitive parent groups) reachable from userID's stored direct group
-// memberships along with each direct edge's [AddedAt, ExpiresAt) window,
-// including expired rows still present in the store.
+// ListUserGroupMembershipIntervals returns userID's direct (1-hop) stored user
+// group memberships along with each edge's [AddedAt, ExpiresAt) window,
+// including expired rows still present in the store. Untimed group-in-group
+// hops (group_child_groups) are excluded.
 func (s *GroupStore) ListUserGroupMembershipIntervals(ctx context.Context, userID string) ([]store.EffectiveGroupInterval, error) {
 	uid, err := parseUUID(userID)
 	if err != nil {
@@ -1194,33 +1194,21 @@ func (s *GroupStore) ListUserGroupMembershipIntervals(ctx context.Context, userI
 		return nil, nil
 	}
 
-	reachableCache := make(map[uuid.UUID][]string, len(memberships))
-	var out []store.EffectiveGroupInterval
+	out := make([]store.EffectiveGroupInterval, 0, len(memberships))
 	for _, m := range memberships {
 		if m == nil {
 			continue
 		}
-		groups, ok := reachableCache[m.GroupID]
-		if !ok {
-			var wErr error
-			groups, wErr = s.walkEffectiveGroups(ctx, []uuid.UUID{m.GroupID})
-			if wErr != nil {
-				return nil, wErr
-			}
-			reachableCache[m.GroupID] = groups
+		var expCopy *time.Time
+		if m.ExpiresAt != nil {
+			t := m.ExpiresAt.UTC()
+			expCopy = &t
 		}
-		for _, gid := range groups {
-			var expCopy *time.Time
-			if m.ExpiresAt != nil {
-				t := m.ExpiresAt.UTC()
-				expCopy = &t
-			}
-			out = append(out, store.EffectiveGroupInterval{
-				GroupID:   gid,
-				AddedAt:   m.AddedAt.UTC(),
-				ExpiresAt: expCopy,
-			})
-		}
+		out = append(out, store.EffectiveGroupInterval{
+			GroupID:   m.GroupID.String(),
+			AddedAt:   m.AddedAt.UTC(),
+			ExpiresAt: expCopy,
+		})
 	}
 	return out, nil
 }

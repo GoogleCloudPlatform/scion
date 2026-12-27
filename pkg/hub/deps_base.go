@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubdeps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
@@ -321,12 +322,15 @@ func (d desktopDeps) ProjectAccessAllowed(ctx context.Context, project *store.Pr
 }
 
 func (d desktopDeps) IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error) {
-	res := d.s.CheckEffectiveMembership(ctx, userID, projectID)
-	return res.IsMember, res.Err
+	return userHasDesktopProjectMembership(ctx, d.s.store, d.s.authzService, userID, projectID)
 }
 
 func (d desktopDeps) HasContinuousProjectMembership(ctx context.Context, userID, projectID string, since time.Time) (bool, error) {
 	return userHadQualifyingMembershipContinuous(ctx, d.s.store, d.s.authzService, userID, projectID, since, timeNow().UTC())
+}
+
+func (d desktopDeps) IsDevUser(principalID string) bool {
+	return d.s.authConfig.DevAuthEnabled && principalID == DevUserID
 }
 
 func (d desktopDeps) CheckOrigin(r *http.Request) bool {
@@ -404,16 +408,121 @@ func desktopClampFn(authzSvc *AuthzService) func(context.Context, store.Store, s
 	}
 }
 
-// revokeDesktopGrantsOnFinalLossTx evaluates each user's effective membership
-// in projectID inside tx (immediately after the membership mutation). If a
-// second qualifying path (e.g. overlapping direct + group membership) remains
-// uninterrupted, the user's desktop grants and streams are preserved. When the
-// final qualifying path is lost, pre-loss desktop participant rows are deleted
-// unconditionally inside tx (under the transaction lock, zero cutoff so no
-// clock skew can miss a pre-loss row) and a desktopMemberLoss entry carrying a
-// strictly monotonic cutoff (scoped to the supported single-Hub-process
-// LocalBrokerAdapter pilot topology; multi-replica HA is tracked in
-// ptone/scion#12816) is returned for bounded post-commit broker fencing.
+// userHasDesktopProjectMembership evaluates Desktops-scoped project
+// membership for userID in projectID. Only independently qualifying direct
+// project paths (direct user RoleBinding) and timed 1-hop user -> group ->
+// project paths are accepted; paths that depend on an untimed group-in-group
+// hop (group_child_groups) are excluded (tracked in ptone/scion#12808).
+func userHasDesktopProjectMembership(
+	ctx context.Context,
+	st store.Store,
+	authzSvc *AuthzService,
+	userID, projectID string,
+) (bool, error) {
+	if st == nil || userID == "" || projectID == "" {
+		return false, nil
+	}
+	now := timeNow().UTC()
+	clamp := desktopClampFn(authzSvc)
+
+	directRaw, err := st.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, userID)
+	if err != nil {
+		return false, fmt.Errorf("list direct bindings for user %s: %w", userID, err)
+	}
+	directRaw, err = clamp(ctx, st, userID, directRaw)
+	if err != nil {
+		return false, fmt.Errorf("clamp direct bindings for user %s: %w", userID, err)
+	}
+
+	rdCache := make(map[string]*store.RoleDefinition)
+	getRoleDef := func(rdID string) (*store.RoleDefinition, error) {
+		if rd, ok := rdCache[rdID]; ok {
+			return rd, nil
+		}
+		rd, rdErr := st.GetRoleDefinition(ctx, rdID)
+		if rdErr != nil {
+			return nil, fmt.Errorf("get role definition %s: %w", rdID, rdErr)
+		}
+		if rd == nil {
+			return nil, fmt.Errorf("role definition %s is nil", rdID)
+		}
+		rdCache[rdID] = rd
+		return rd, nil
+	}
+
+	for _, rb := range directRaw {
+		if rb == nil || rb.ScopeType != store.RoleScopeProject || rb.ScopeID != projectID {
+			continue
+		}
+		if !authz.IsBindingActive(rb, now) {
+			continue
+		}
+		rd, rdErr := getRoleDef(rb.RoleDefinitionID)
+		if rdErr != nil {
+			return false, rdErr
+		}
+		if rd.ConfersProjectMembership() {
+			return true, nil
+		}
+	}
+
+	// 1-hop direct user -> group memberships only (no group_child_groups walk).
+	groupIntervals, err := st.ListUserGroupMembershipIntervals(ctx, userID)
+	if err != nil {
+		return false, fmt.Errorf("list direct group memberships for user %s: %w", userID, err)
+	}
+	seenGroups := make(map[string]struct{}, len(groupIntervals))
+	var principals []store.PrincipalRef
+	for _, gi := range groupIntervals {
+		if gi.ExpiresAt != nil && !gi.ExpiresAt.After(now) {
+			continue
+		}
+		if _, seen := seenGroups[gi.GroupID]; !seen {
+			seenGroups[gi.GroupID] = struct{}{}
+			principals = append(principals, store.PrincipalRef{Type: store.RoleBindingPrincipalGroup, ID: gi.GroupID})
+		}
+	}
+	if len(principals) == 0 {
+		return false, nil
+	}
+	groupRaw, err := st.ListRoleBindingsForPrincipals(ctx, principals, nil, nil)
+	if err != nil {
+		return false, fmt.Errorf("list 1-hop group bindings for user %s: %w", userID, err)
+	}
+	groupRaw, err = clamp(ctx, st, userID, groupRaw)
+	if err != nil {
+		return false, fmt.Errorf("clamp 1-hop group bindings for user %s: %w", userID, err)
+	}
+	for _, rb := range groupRaw {
+		if rb == nil || rb.ScopeType != store.RoleScopeProject || rb.ScopeID != projectID {
+			continue
+		}
+		if !authz.IsBindingActive(rb, now) {
+			continue
+		}
+		rd, rdErr := getRoleDef(rb.RoleDefinitionID)
+		if rdErr != nil {
+			return false, rdErr
+		}
+		if builtInRoleName(rd) == store.ProjectRoleOwner || !rd.ConfersProjectMembership() {
+			continue
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// revokeDesktopGrantsOnFinalLossTx evaluates each user's Desktops-scoped
+// project membership (direct or 1-hop timed group path) in projectID inside tx
+// immediately after the membership mutation. If a second qualifying direct or
+// 1-hop path remains uninterrupted, the user's desktop grants and streams are
+// preserved. When the final qualifying path is lost, pre-loss desktop
+// participant rows are deleted unconditionally inside tx (under the transaction
+// lock, zero cutoff so no clock skew can miss a pre-loss row) and a
+// desktopMemberLoss entry carrying a strictly monotonic cutoff (scoped to the
+// supported single-Hub-process LocalBrokerAdapter pilot topology; multi-replica
+// HA is tracked in ptone/scion#12816) is returned for bounded post-commit
+// broker fencing.
 func revokeDesktopGrantsOnFinalLossTx(
 	ctx context.Context,
 	tx store.Store,
@@ -424,17 +533,16 @@ func revokeDesktopGrantsOnFinalLossTx(
 	if projectID == "" || len(userIDs) == 0 {
 		return nil, nil
 	}
-	clamp := desktopClampFn(authzSvc)
 	var losses []desktopMemberLoss
 	for _, uid := range userIDs {
 		if uid == "" {
 			continue
 		}
-		res := checkEffectiveMembershipWith(ctx, tx, clamp, uid, projectID)
-		if res.Err != nil {
-			return nil, fmt.Errorf("check effective desktop membership for user %s in project %s: %w", uid, projectID, res.Err)
+		isMember, err := userHasDesktopProjectMembership(ctx, tx, authzSvc, uid, projectID)
+		if err != nil {
+			return nil, fmt.Errorf("check desktop project membership for user %s in project %s: %w", uid, projectID, err)
 		}
-		if res.IsMember {
+		if isMember {
 			continue
 		}
 		cutoff := store.NextMonotonicTimestamp()
@@ -452,9 +560,10 @@ func revokeDesktopGrantsOnFinalLossTx(
 
 // revokeDesktopGrantsOnGroupChangeTx inspects every project where each
 // affected user currently holds a desktop participant row inside tx. For any
-// project where the user's final qualifying membership was lost, pre-loss
-// participant rows are deleted unconditionally inside tx; projects where a
-// second qualifying path remained uninterrupted are untouched.
+// project where the user's final qualifying direct or 1-hop membership was
+// lost, pre-loss participant rows are deleted unconditionally inside tx;
+// projects where a second qualifying direct or 1-hop path remained
+// uninterrupted are untouched.
 func revokeDesktopGrantsOnGroupChangeTx(
 	ctx context.Context,
 	tx store.Store,
@@ -464,7 +573,6 @@ func revokeDesktopGrantsOnGroupChangeTx(
 	if len(userIDs) == 0 {
 		return nil, nil
 	}
-	clamp := desktopClampFn(authzSvc)
 	var losses []desktopMemberLoss
 	for _, uid := range userIDs {
 		if uid == "" {
@@ -475,11 +583,11 @@ func revokeDesktopGrantsOnGroupChangeTx(
 			return nil, fmt.Errorf("list desktop participant projects for user %s: %w", uid, err)
 		}
 		for _, pid := range projects {
-			res := checkEffectiveMembershipWith(ctx, tx, clamp, uid, pid)
-			if res.Err != nil {
-				return nil, fmt.Errorf("check effective desktop membership for user %s in project %s: %w", uid, pid, res.Err)
+			isMember, err := userHasDesktopProjectMembership(ctx, tx, authzSvc, uid, pid)
+			if err != nil {
+				return nil, fmt.Errorf("check desktop project membership for user %s in project %s: %w", uid, pid, err)
 			}
-			if res.IsMember {
+			if isMember {
 				continue
 			}
 			cutoff := store.NextMonotonicTimestamp()
@@ -608,8 +716,10 @@ func intersectMembershipInterval(startA time.Time, endA *time.Time, startB time.
 }
 
 // userHadQualifyingMembershipContinuous reports whether the interval union of
-// all qualifying membership paths for userID in projectID covers [since, until]
-// with zero gap. Each path's active interval is
+// all Desktops-qualifying membership paths (direct project RoleBindings and
+// timed 1-hop user -> group -> project paths; untimed group_child_groups hops
+// are excluded) for userID in projectID covers [since, until] with zero gap.
+// Each path's active interval is
 // [max(edge CreatedAt/AddedAt, NotBefore), min(edge ExpiresAt or +inf)).
 //
 // Because coverage is computed as an interval union across all qualifying

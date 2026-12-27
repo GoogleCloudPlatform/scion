@@ -1087,47 +1087,37 @@ func TestSEC8Reconcile_DirectBindingExpiry_ReentryViaPreExistingGroup_FirstUseAn
 	require.NoError(t, err, "uninterrupted alternate group path must preserve grant after sweep")
 }
 
-// TestSEC8Reconcile_GroupMemberExpiry_NestedAndSameGroupReentry_FirstUseAndSweep
-// proves full GroupMember.ExpiresAt coverage (including nested groups):
-//   - Expiring a user's sole qualifying GroupMember edge (via nested child->parent
-//     group) with zero open tabs and re-adding to the SAME group (refreshing
-//     AddedAt) fails on FIRST Watch/Take BEFORE the sweep runs, and stays denied
-//     AFTER the sweep runs.
+// TestSEC8Reconcile_GroupMemberExpiry_OneHopReentryAndSweep proves full
+// GroupMember.ExpiresAt coverage for timed 1-hop user -> group -> project
+// membership:
+//   - Expiring a user's sole qualifying 1-hop GroupMember edge with zero open
+//     tabs and re-adding to the SAME group (refreshing AddedAt) fails on FIRST
+//     Watch/Take BEFORE the sweep runs, and stays denied AFTER the sweep runs.
 //   - When the delayed sweep runs before re-add, ListExpiredGroupMemberships
 //     revokes the pre-expiry grant while preserving any fresh post-return grant.
 //   - An uninterrupted direct binding active at <= grant.CreatedAt preserves
 //     the grant and live stream across GroupMember expiry and sweep.
-func TestSEC8Reconcile_GroupMemberExpiry_NestedAndSameGroupReentry_FirstUseAndSweep(t *testing.T) {
+func TestSEC8Reconcile_GroupMemberExpiry_OneHopReentryAndSweep(t *testing.T) {
 	f := newReconcileFixture(t, nil)
 	ctx := context.Background()
 
-	// Nested group chain: childGrp -> parentGrp -> project RoleBinding.
-	parentGrp := &store.Group{
+	// Timed 1-hop group: grp -> project RoleBinding.
+	grp := &store.Group{
 		ID:        uuid.NewString(),
-		Name:      "nested-parent",
-		Slug:      "nested-parent-" + uuid.NewString()[:8],
+		Name:      "one-hop-expiry-group",
+		Slug:      "one-hop-expiry-" + uuid.NewString()[:8],
 		GroupType: store.GroupTypeExplicit,
 	}
-	childGrp := &store.Group{
-		ID:        uuid.NewString(),
-		Name:      "nested-child",
-		Slug:      "nested-child-" + uuid.NewString()[:8],
-		GroupType: store.GroupTypeExplicit,
-	}
-	require.NoError(t, f.st.CreateGroup(ctx, parentGrp))
-	require.NoError(t, f.st.CreateGroup(ctx, childGrp))
-	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
-		GroupID: parentGrp.ID, MemberType: store.GroupMemberTypeGroup, MemberID: childGrp.ID, Role: store.GroupMemberRoleMember,
-	}))
-	f.bindProjectRole(parentGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+	require.NoError(t, f.st.CreateGroup(ctx, grp))
+	f.bindProjectRole(grp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
 
-	// Subcase A: Zero open tabs -> GroupMember expires -> re-added to SAME childGrp
+	// Subcase A: Zero open tabs -> GroupMember expires -> re-added to SAME grp
 	// BEFORE sweeper runs -> FIRST Watch MUST FAIL immediately before sweep!
 	bob := f.mkUser("gm-exp-readd-bob", store.UserRoleMember)
 	bobTok := f.mintToken(bob)
 	bobExp := time.Now().UTC().Add(150 * time.Millisecond)
 	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
-		GroupID: childGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID,
+		GroupID: grp.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID,
 		Role: store.GroupMemberRoleMember, ExpiresAt: &bobExp,
 	}))
 	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
@@ -1135,9 +1125,9 @@ func TestSEC8Reconcile_GroupMemberExpiry_NestedAndSameGroupReentry_FirstUseAndSw
 	time.Sleep(250 * time.Millisecond)
 	require.True(t, time.Now().UTC().After(bobExp))
 
-	// Re-add bob to the SAME childGrp (deletes expired row and inserts fresh AddedAt > grant.CreatedAt).
+	// Re-add bob to the SAME grp (deletes expired row and inserts fresh AddedAt > grant.CreatedAt).
 	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
-		GroupID: childGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID,
+		GroupID: grp.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID,
 		Role: store.GroupMemberRoleMember,
 	}))
 
@@ -1163,7 +1153,7 @@ func TestSEC8Reconcile_GroupMemberExpiry_NestedAndSameGroupReentry_FirstUseAndSw
 	dave := f.mkUser("gm-exp-sweep-dave", store.UserRoleMember)
 	daveExp := time.Now().UTC().Add(150 * time.Millisecond)
 	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
-		GroupID: childGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: dave.ID,
+		GroupID: grp.ID, MemberType: store.GroupMemberTypeUser, MemberID: dave.ID,
 		Role: store.GroupMemberRoleMember, ExpiresAt: &daveExp,
 	}))
 	f.grantDesktopParticipant(dave.ID, store.DesktopRoleViewer)
@@ -1182,7 +1172,7 @@ func TestSEC8Reconcile_GroupMemberExpiry_NestedAndSameGroupReentry_FirstUseAndSw
 	erinExp := time.Now().UTC().Add(150 * time.Millisecond)
 	f.bindProjectRole(erin.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
 	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
-		GroupID: childGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: erin.ID,
+		GroupID: grp.ID, MemberType: store.GroupMemberTypeUser, MemberID: erin.ID,
 		Role: store.GroupMemberRoleMember, ExpiresAt: &erinExp,
 	}))
 	f.grantDesktopParticipant(erin.ID, store.DesktopRoleViewer)
@@ -1279,4 +1269,318 @@ func TestSEC8Reconcile_IntervalUnion_OverlappingHandoffSurvives_GapFailsOnFirstU
 	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok), "gap (B.start > A.ExpiresAt) must fail on first use before sweeper runs")
 	_, pErr := f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
 	assert.ErrorIs(t, pErr, store.ErrNotFound, "first-use interval-union check must delete stale grant when a gap occurred")
+}
+
+// TestSEC8Reconcile_NestedGroupExcludedFailClosed proves Desktops-only
+// direct + 1-hop timed group eligibility (excluding untimed group_child_groups):
+//  1. Nested-only grant refusal (POST /participants and POST /projects/{id}/desktops -> 403 participant_not_eligible).
+//  2. Zero-tab post-expiry nesting (unbound child group nested into project-bound parent group before sweep) CANNOT revive access.
+//  3. Removing a user's direct binding revokes their desktop grant & live stream even when nested-group membership remains.
+//  4. A simultaneous valid timed 1-hop group alternative survives direct-binding expiry/removal.
+func TestSEC8Reconcile_NestedGroupExcludedFailClosed(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	parentGrp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "nested-excl-parent",
+		Slug:      "nested-excl-parent-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	childGrp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "nested-excl-child",
+		Slug:      "nested-excl-child-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	oneHopGrp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "one-hop-valid-group",
+		Slug:      "one-hop-valid-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, f.st.CreateGroup(ctx, parentGrp))
+	require.NoError(t, f.st.CreateGroup(ctx, childGrp))
+	require.NoError(t, f.st.CreateGroup(ctx, oneHopGrp))
+	f.bindProjectRole(parentGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+	f.bindProjectRole(oneHopGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+
+	// 1. Nested-only grant & desktop-create refusal:
+	//    nestedOnly belongs ONLY via childGrp -> parentGrp -> project.
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: parentGrp.ID, MemberType: store.GroupMemberTypeGroup, MemberID: childGrp.ID, Role: store.GroupMemberRoleMember,
+	}))
+	nestedOnly := f.mkUser("nested-only-user", store.UserRoleMember)
+	nestedOnlyTok := f.mintToken(nestedOnly)
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: childGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: nestedOnly.ID, Role: store.GroupMemberRoleMember,
+	}))
+
+	grantResp := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID:   nestedOnly.ID,
+		PrincipalKind: store.DesktopPrincipalHuman,
+		Role:          store.DesktopRoleViewer,
+	})
+	defer func() { _ = grantResp.Body.Close() }()
+	require.Equal(t, http.StatusForbidden, grantResp.StatusCode, "nested-only user must be refused desktop participant grant")
+	var grantErr map[string]any
+	require.NoError(t, json.NewDecoder(grantResp.Body).Decode(&grantErr))
+	if errObj, ok := grantErr["error"].(map[string]any); ok {
+		assert.Equal(t, "participant_not_eligible", errObj["code"])
+	}
+
+	createResp := f.doReq(nestedOnlyTok, http.MethodPost, "/api/v1/projects/"+f.proj.ID+"/desktops", desktops.CreateDesktopRequest{
+		Name: "nested-only-desktop",
+	})
+	defer func() { _ = createResp.Body.Close() }()
+	assert.Equal(t, http.StatusForbidden, createResp.StatusCode, "nested-only user must be refused desktop creation")
+
+	// 2. Zero-tab post-expiry nesting CANNOT revive access:
+	//    bob has an expiring direct binding + membership in an UNBOUND child group.
+	unboundChild := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "unbound-child",
+		Slug:      "unbound-child-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, f.st.CreateGroup(ctx, unboundChild))
+	bob := f.mkUser("post-exp-nest-bob", store.UserRoleMember)
+	bobTok := f.mintToken(bob)
+	bobExp := time.Now().UTC().Add(150 * time.Millisecond)
+	f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &bobExp)
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: unboundChild.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID, Role: store.GroupMemberRoleMember,
+	}))
+	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
+
+	// Wait for direct binding to expire (zero open tabs, sweeper frozen).
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(bobExp))
+
+	// Nest unboundChild into project-bound parentGrp BEFORE sweeper runs.
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: parentGrp.ID, MemberType: store.GroupMemberTypeGroup, MemberID: unboundChild.ID, Role: store.GroupMemberRoleMember,
+	}))
+
+	// First Watch BEFORE sweep MUST FAIL (nested hop cannot revive access).
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok), "post-expiry nesting must not revive desktop access before sweep")
+	_, pErr := f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "stale grant must be deleted on first use")
+
+	// Still denied after sweep.
+	require.NoError(t, hub.RunMembershipExpiryScan(ctx, f.srv, time.Now().UTC()))
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok))
+
+	// 3. Direct removal revokes even when nested membership remains:
+	//    carol has direct binding + nested childGrp -> parentGrp -> project.
+	carol := f.mkUser("direct-plus-nested-carol", store.UserRoleMember)
+	carolTok := f.mintToken(carol)
+	carolBindingID := f.bindProjectRole(carol.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: childGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: carol.ID, Role: store.GroupMemberRoleMember,
+	}))
+	f.grantDesktopParticipant(carol.ID, store.DesktopRoleOperator)
+	carolTab, _ := f.dialViewer(carolTok)
+
+	// Remove carol's direct binding -> nested membership remains, but Desktops
+	// must revoke her grant and disconnect her stream immediately!
+	rmResp := f.doReq(f.ownerTok, http.MethodDelete, "/api/v1/projects/"+f.proj.ID+"/members/"+carolBindingID, nil)
+	require.Equal(t, http.StatusNoContent, rmResp.StatusCode)
+	_ = rmResp.Body.Close()
+
+	assertWSClosed(t, carolTab, "stream must close when last direct/1-hop path is removed even if nested membership remains")
+	_, pErr = f.st.GetDesktopParticipant(ctx, f.desk.ID, carol.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "removing last direct/1-hop path must revoke grant even when nested membership remains")
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(carolTok))
+
+	// 4. Simultaneous valid timed 1-hop group alternative survives direct removal:
+	//    dave has direct binding + valid 1-hop oneHopGrp -> project.
+	dave := f.mkUser("direct-plus-onehop-dave", store.UserRoleMember)
+	daveTok := f.mintToken(dave)
+	daveBindingID := f.bindProjectRole(dave.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: oneHopGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: dave.ID, Role: store.GroupMemberRoleMember,
+	}))
+	f.grantDesktopParticipant(dave.ID, store.DesktopRoleOperator)
+	daveTab, _ := f.dialViewer(daveTok)
+
+	rmDave := f.doReq(f.ownerTok, http.MethodDelete, "/api/v1/projects/"+f.proj.ID+"/members/"+daveBindingID, nil)
+	require.Equal(t, http.StatusNoContent, rmDave.StatusCode)
+	_ = rmDave.Body.Close()
+
+	assertWSAlive(t, daveTab)
+	_, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, dave.ID)
+	require.NoError(t, err, "valid timed 1-hop group alternative must preserve grant and stream")
+}
+
+// TestSEC8Reconcile_ExpiredOwnerDeniedManagementAndGrantSource proves that an
+// expired-then-re-entered Desktop Owner cannot retain management authority
+// (POST /participants, DELETE /participants/{id}, DELETE /desktops/{id}) or
+// grant_source visibility on GET /desktops/{id}, both before and after sweep.
+func TestSEC8Reconcile_ExpiredOwnerDeniedManagementAndGrantSource(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	// Pre-existing 1-hop project-bound group for post-expiry re-entry.
+	reentryGrp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "owner-reentry-grp",
+		Slug:      "owner-reentry-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, f.st.CreateGroup(ctx, reentryGrp))
+	f.bindProjectRole(reentryGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+
+	// Innocent bystander participant and eligible target user.
+	bystander := f.mkUser("mgmt-bystander", store.UserRoleMember)
+	f.bindProjectRole(bystander.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
+	f.grantDesktopParticipant(bystander.ID, store.DesktopRoleViewer)
+
+	otherTarget := f.mkUser("mgmt-other-target", store.UserRoleMember)
+	f.bindProjectRole(otherTarget.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
+
+	// Create 4 separate owners so each management/read endpoint independently
+	// encounters an unswept stale owner row BEFORE any sweep runs.
+	exp := time.Now().UTC().Add(600 * time.Millisecond)
+	mkExpiringOwner := func(name string) (*store.User, string) {
+		u := f.mkUser(name, store.UserRoleMember)
+		f.bindProjectRole(u.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &exp)
+		f.grantDesktopParticipant(u.ID, store.DesktopRoleOwner)
+		return u, f.mintToken(u)
+	}
+	ownerPost, tokPost := mkExpiringOwner("stale-owner-post")
+	ownerDelPart, tokDelPart := mkExpiringOwner("stale-owner-delpart")
+	ownerDelDesk, tokDelDesk := mkExpiringOwner("stale-owner-deldesk")
+	ownerGet, tokGet := mkExpiringOwner("stale-owner-get")
+
+	// Wait for all 4 direct bindings to expire (sweeper frozen).
+	time.Sleep(700 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(exp))
+
+	// Re-enter all 4 into the project via the pre-existing 1-hop group BEFORE sweep.
+	for _, u := range []*store.User{ownerPost, ownerDelPart, ownerDelDesk, ownerGet} {
+		require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+			GroupID: reentryGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: u.ID, Role: store.GroupMemberRoleMember,
+		}))
+	}
+
+	// 1. BEFORE sweep: POST /participants (both self-launder & enrolling another) -> 403!
+	selfPost := f.doReq(tokPost, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID:   ownerPost.ID,
+		PrincipalKind: store.DesktopPrincipalHuman,
+		Role:          store.DesktopRoleOwner,
+	})
+	assert.Equal(t, http.StatusForbidden, selfPost.StatusCode, "expired-then-re-entered owner must not launder their own grant via POST /participants")
+	_ = selfPost.Body.Close()
+
+	otherPost := f.doReq(tokPost, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID:   otherTarget.ID,
+		PrincipalKind: store.DesktopPrincipalHuman,
+		Role:          store.DesktopRoleViewer,
+	})
+	assert.Equal(t, http.StatusForbidden, otherPost.StatusCode, "expired-then-re-entered owner must not enroll others via POST /participants")
+	_ = otherPost.Body.Close()
+
+	// 2. BEFORE sweep: DELETE /participants/{id} -> 403!
+	delPart := f.doReq(tokDelPart, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+bystander.ID, nil)
+	assert.Equal(t, http.StatusForbidden, delPart.StatusCode, "expired-then-re-entered owner must be denied DELETE /participants/{id}")
+	_ = delPart.Body.Close()
+
+	// 3. BEFORE sweep: DELETE /desktops/{id} -> 403!
+	delDesk := f.doReq(tokDelDesk, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID, nil)
+	assert.Equal(t, http.StatusForbidden, delDesk.StatusCode, "expired-then-re-entered owner must be denied DELETE /desktops/{id}")
+	_ = delDesk.Body.Close()
+
+	// 4. BEFORE sweep: GET /desktops/{id} excludes stale owner & hides grant_source!
+	getDesk := f.doReq(tokGet, http.MethodGet, "/api/v1/desktops/"+f.desk.ID, nil)
+	defer func() { _ = getDesk.Body.Close() }()
+	require.Equal(t, http.StatusOK, getDesk.StatusCode)
+	var resp desktops.DesktopResponse
+	require.NoError(t, json.NewDecoder(getDesk.Body).Decode(&resp))
+	for _, p := range resp.Participants {
+		assert.NotEqual(t, ownerGet.ID, p.PrincipalID, "stale expired owner must be excluded from GET /desktops/{id} participants")
+		assert.Empty(t, p.GrantSource, "stale expired owner must not receive grant_source visibility")
+	}
+
+	// 5. AFTER sweep: all 3 management actions remain denied!
+	require.NoError(t, hub.RunMembershipExpiryScan(ctx, f.srv, time.Now().UTC()))
+	for _, tc := range []struct {
+		name   string
+		tok    string
+		method string
+		path   string
+		body   any
+	}{
+		{"POST /participants", tokPost, http.MethodPost, "/api/v1/desktops/" + f.desk.ID + "/participants", desktops.AddParticipantRequest{PrincipalID: otherTarget.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer}},
+		{"DELETE /participants/{id}", tokDelPart, http.MethodDelete, "/api/v1/desktops/" + f.desk.ID + "/participants/" + bystander.ID, nil},
+		{"DELETE /desktops/{id}", tokDelDesk, http.MethodDelete, "/api/v1/desktops/" + f.desk.ID, nil},
+	} {
+		r := f.doReq(tc.tok, tc.method, tc.path, tc.body)
+		assert.Equal(t, http.StatusForbidden, r.StatusCode, "%s must remain denied after sweep", tc.name)
+		_ = r.Body.Close()
+	}
+}
+
+// TestSEC8Reconcile_RegrantOverUnsweptStaleRow_MintsFreshGrantAndFencesOldTab
+// proves that re-granting a participant over an unswept stale expired row
+// deletes the stale row first, mints a brand-new grant ID and CreatedAt, and
+// fences any lingering pre-expiry connection so the old tab cannot inherit the
+// fresh grant.
+func TestSEC8Reconcile_RegrantOverUnsweptStaleRow_MintsFreshGrantAndFencesOldTab(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	reentryGrp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "regrant-reentry-grp",
+		Slug:      "regrant-reentry-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, f.st.CreateGroup(ctx, reentryGrp))
+	f.bindProjectRole(reentryGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+
+	alice := f.mkUser("regrant-stale-alice", store.UserRoleMember)
+	aliceTok := f.mintToken(alice)
+	exp := time.Now().UTC().Add(150 * time.Millisecond)
+	f.bindProjectRole(alice.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &exp)
+	f.grantDesktopParticipant(alice.ID, store.DesktopRoleOperator)
+
+	g1, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, alice.ID)
+	require.NoError(t, err)
+
+	// Open a live stream under Grant 1 before expiry.
+	oldTab, oldMarker := f.dialViewer(aliceTok)
+
+	// Wait for binding to expire (sweeper frozen) and re-enter via 1-hop group,
+	// leaving g1 unswept in the store.
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(exp))
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: reentryGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: alice.ID, Role: store.GroupMemberRoleMember,
+	}))
+
+	// Admin explicitly re-grants Alice over the unswept stale row.
+	f.grantDesktopParticipant(alice.ID, store.DesktopRoleOperator)
+
+	g2, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, alice.ID)
+	require.NoError(t, err)
+	assert.NotEqual(t, g1.ID, g2.ID, "re-granting over an unswept stale row must mint a fresh grant ID")
+	assert.True(t, g2.CreatedAt.After(g1.CreatedAt), "re-granting over an unswept stale row must advance CreatedAt")
+
+	// The lingering pre-expiry tab must be fenced/disconnected and cannot Take!
+	assertWSClosed(t, oldTab, "old pre-expiry connection must be closed when re-granting over unswept stale row")
+	oldTake := f.doReq(aliceTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: oldMarker.ConnectionID,
+	})
+	assert.Equal(t, http.StatusConflict, oldTake.StatusCode, "old pre-expiry connection must not inherit fresh grant")
+	_ = oldTake.Body.Close()
+
+	// A brand-new tab under Grant 2 succeeds in Watch & Take!
+	newTab, newMarker := f.dialViewer(aliceTok)
+	newTake := f.doReq(aliceTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: newMarker.ConnectionID,
+	})
+	require.Equal(t, http.StatusOK, newTake.StatusCode)
+	_ = newTake.Body.Close()
+	assertWSAlive(t, newTab)
 }

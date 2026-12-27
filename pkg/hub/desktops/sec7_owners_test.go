@@ -67,13 +67,13 @@ func TestSEC7_GrantEligibility_UniformDenialNoOracleNoAdminBypass(t *testing.T) 
 	}
 	require.NoError(t, env.st.CreateAgent(context.Background(), deletedAgentA))
 
-	// Only memberA and suspendedMember are effective members of projA.
+	// Only owner-1, memberA, and suspendedMember are effective members of projA.
 	// hubAdminNonMember and nonMember are NOT members of projA.
 	env.deps.isEffectiveMember = func(_ context.Context, userID, projectID string) (bool, error) {
 		if projectID != projA.ID {
 			return false, nil
 		}
-		return userID == memberA.ID || userID == suspendedMember.ID, nil
+		return userID == "owner-1" || userID == memberA.ID || userID == suspendedMember.ID, nil
 	}
 
 	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+projA.ID+"/desktops", "owner-1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "SEC7"})

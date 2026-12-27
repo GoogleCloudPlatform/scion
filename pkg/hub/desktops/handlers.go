@@ -503,6 +503,18 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	if !caller.IsDevUser {
+		eligible, err := h.verifyParticipantEligible(r.Context(), project.ID, caller.PrincipalID, caller.PrincipalKind)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify creator eligibility")
+			return
+		}
+		if !eligible {
+			writeErr(w, http.StatusForbidden, "participant_not_eligible", "caller is not an eligible desktop participant in this project")
+			return
+		}
+	}
+
 	broker, errCode, errMsg, status := h.resolveEligibleBroker(r.Context(), project.ID, req.BrokerID)
 	if errCode != "" {
 		writeErr(w, status, errCode, errMsg)
@@ -955,8 +967,12 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 		return
 	}
 
-	callerPart, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
-	isOwner := err == nil && callerPart.Role == store.DesktopRoleOwner
+	callerPart, callerEligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify caller participant eligibility")
+		return
+	}
+	isOwner := callerEligible && callerPart.Role == store.DesktopRoleOwner
 	if !isOwner && strings.EqualFold(req.PrincipalID, caller.PrincipalID) {
 		writeErr(w, http.StatusForbidden, "admin_self_enroll_forbidden", "administrators cannot self-enroll as desktop participants")
 		return
@@ -974,8 +990,37 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 		return
 	}
 
-	_, existingErr := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, req.PrincipalID)
+	existingPart, existingErr := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, req.PrincipalID)
+	if existingErr != nil && !errors.Is(existingErr, store.ErrNotFound) {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to inspect existing participant")
+		return
+	}
 	wasNewGrant := errors.Is(existingErr, store.ErrNotFound)
+	if existingErr == nil {
+		// If an unswept stale row exists (e.g. human whose project membership
+		// expired and was re-added before the sweeper ran, or whose principal
+		// kind changed), delete the stale row first so UpsertDesktopParticipant
+		// mints a fresh grant ID and CreatedAt and fences pre-loss connections.
+		staleExisting := existingPart.PrincipalKind != req.PrincipalKind
+		if !staleExisting && existingPart.PrincipalKind == store.DesktopPrincipalHuman && !existingPart.CreatedAt.IsZero() {
+			continuous, cErr := h.deps.HasContinuousProjectMembership(r.Context(), existingPart.PrincipalID, d.ProjectID, existingPart.CreatedAt)
+			if cErr != nil {
+				writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify existing participant continuity")
+				return
+			}
+			if !continuous {
+				staleExisting = true
+			}
+		}
+		if staleExisting {
+			if delErr := h.deps.Store().DeleteDesktopParticipantBefore(r.Context(), d.ID, existingPart.PrincipalID, existingPart.CreatedAt); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+				writeErr(w, http.StatusInternalServerError, "store_error", "failed to clear stale participant grant")
+				return
+			}
+			_ = h.revokePrincipalAccessBefore(r.Context(), d, existingPart.PrincipalID, existingPart.CreatedAt)
+			wasNewGrant = true
+		}
+	}
 
 	grantSource := "admin_grant"
 	if isOwner {
@@ -1702,7 +1747,12 @@ func (h *Handlers) requireDesktopOwnerOrAdmin(w http.ResponseWriter, r *http.Req
 	if caller.IsAdmin {
 		return true
 	}
-	if part, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID); err == nil && part.Role == store.DesktopRoleOwner {
+	part, eligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify desktop owner eligibility")
+		return false
+	}
+	if eligible && part.Role == store.DesktopRoleOwner {
 		return true
 	}
 	writeErr(w, http.StatusForbidden, "owner_required", "desktop owner role is required for this action")
@@ -1710,9 +1760,39 @@ func (h *Handlers) requireDesktopOwnerOrAdmin(w http.ResponseWriter, r *http.Req
 }
 
 func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, caller Caller, ack *desktop.ControlAck) (DesktopResponse, error) {
-	participants, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
+	rawParticipants, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
 	if err != nil {
 		return DesktopResponse{}, err
+	}
+	// Exclude unswept stale participants (e.g. expired-then-re-entered humans)
+	// before computing grant_source visibility or projecting the roster.
+	participants := make([]*store.DesktopParticipant, 0, len(rawParticipants))
+	for _, p := range rawParticipants {
+		if p.GrantSource == "creator" && h.deps.IsDevUser(p.PrincipalID) {
+			participants = append(participants, p)
+			continue
+		}
+		eligible, eErr := h.verifyParticipantEligible(ctx, d.ProjectID, p.PrincipalID, p.PrincipalKind)
+		if eErr != nil {
+			return DesktopResponse{}, eErr
+		}
+		if eligible && p.PrincipalKind == store.DesktopPrincipalHuman && !p.CreatedAt.IsZero() {
+			continuous, cErr := h.deps.HasContinuousProjectMembership(ctx, p.PrincipalID, d.ProjectID, p.CreatedAt)
+			if cErr != nil {
+				return DesktopResponse{}, cErr
+			}
+			if !continuous {
+				eligible = false
+			}
+		}
+		if !eligible {
+			if delErr := h.deps.Store().DeleteDesktopParticipantBefore(ctx, d.ID, p.PrincipalID, p.CreatedAt); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+				slog.Warn("desktop stale participant cleanup failed", "desktop_id", d.ID, "principal_id", p.PrincipalID, "error", delErr)
+			}
+			_ = h.revokePrincipalAccessBefore(ctx, d, p.PrincipalID, p.CreatedAt)
+			continue
+		}
+		participants = append(participants, p)
 	}
 	// Retain server-derived grant_source ONLY for authorized desktop Owners
 	// and administrators with explicit desktop management authority.
