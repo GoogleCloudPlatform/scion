@@ -93,6 +93,11 @@ export interface VoiceAudioEngine {
    */
   unlockPlayback?(): void;
   /**
+   * Optional: true only while the playback AudioContext is verifiably running.
+   * Absent engines are treated as recovered once a user gesture re-arms audio.
+   */
+  isOutputRunning?(): boolean;
+  /**
    * Optional: routes playback audio to the chosen output device via
    * `AudioContext.setSinkId` when supported. Returns `true` when applied, or
    * `false` when unsupported/fallback to system default output. Never throws.
@@ -301,6 +306,10 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
       },
       [copy.buffer]
     );
+  }
+
+  isOutputRunning(): boolean {
+    return this.audioCtx?.state === 'running';
   }
 
   unlockPlayback(): void {

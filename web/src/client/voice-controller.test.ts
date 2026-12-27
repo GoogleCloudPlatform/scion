@@ -145,6 +145,16 @@ class FakeAudioEngine implements VoiceAudioEngine {
     this.gapListener = listener;
   }
 
+  interruptionListener: (() => void) | null = null;
+  setOutputInterruptionListener(listener: (() => void) | null): void {
+    this.interruptionListener = listener;
+  }
+
+  outputRunning = true;
+  isOutputRunning(): boolean {
+    return this.outputRunning;
+  }
+
   queueDropListener: ((total: number) => void) | null = null;
   setQueueDropListener(listener: ((total: number) => void) | null): void {
     this.queueDropListener = listener;
@@ -2313,7 +2323,7 @@ describe('VoiceController', () => {
         },
       });
       controllers.push(controller);
-      return { controller, sockets };
+      return { controller, sockets, audio };
     }
 
     const frames = (sock: MockSocket, type: string) =>
@@ -2392,6 +2402,56 @@ describe('VoiceController', () => {
       expect(frames(sockets[0], 'app.readiness')).toHaveLength(1);
       setVisibility('visible');
       expect(frames(sockets[0], 'app.readiness')).toHaveLength(2);
+    });
+
+    it('invalidates at the Hub on quiet output loss and resumes only after verified recovery', async () => {
+      const { controller, sockets, audio } = createReadinessHarness([
+        'proactive',
+        'app_readiness_v1',
+      ]);
+      await controller.connect({ claimPlayback: true });
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(1);
+
+      // Quiet: mic off, no active playback, empty outbox.
+      audio.outputRunning = false;
+      audio.interruptionListener!();
+      const afterLoss = frames(sockets[0], 'app.readiness');
+      expect(afterLoss).toHaveLength(2);
+      expect(afterLoss[1]).toMatchObject({
+        visible: true,
+        audio_ready: false,
+        mic_state: 'mic_off',
+      });
+      expect(controller.getState().micState).toBe('mic_off');
+
+      // No renewal while output is down, and a re-arm gesture alone is not recovery.
+      vi.advanceTimersByTime(20000);
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(2);
+      controller.claimPlayback();
+      vi.advanceTimersByTime(5000);
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(2);
+
+      // Verified recovery resumes fresh readiness on the next tick.
+      audio.outputRunning = true;
+      vi.advanceTimersByTime(5000);
+      const resumed = frames(sockets[0], 'app.readiness');
+      expect(resumed).toHaveLength(3);
+      expect(resumed[2]).toMatchObject({ visible: true, audio_ready: true, mic_state: 'mic_off' });
+    });
+
+    it('sends fresh readiness immediately on hands-free hidden-to-visible return, without a mic restart', async () => {
+      const { controller, sockets } = createReadinessHarness(['proactive', 'app_readiness_v1']);
+      await controller.connect({ claimPlayback: true });
+      (controller as unknown as { awayWhileHidden: boolean }).awayWhileHidden = true;
+      const before = frames(sockets[0], 'app.readiness').length;
+      setVisibility('hidden');
+      vi.advanceTimersByTime(3000);
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(before);
+      setVisibility('visible');
+      // Immediately, before the next 5s tick.
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(before + 1);
+      expect(controller.getState().micState).toBe('mic_off');
+      expect(frames(sockets[0], 'input.start')).toHaveLength(0);
     });
 
     it('stops renewing when the transport closes', async () => {

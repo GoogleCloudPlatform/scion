@@ -824,6 +824,8 @@ export class VoiceController {
   private nextConnectClaimPlayback = false;
   private audioReadyValue = false;
   private readinessTimer: ReturnType<typeof setInterval> | null = null;
+  /** Set when output was interrupted; cleared only by verified output recovery. */
+  private outputInterrupted = false;
 
   private get audioReady(): boolean {
     return this.audioReadyValue;
@@ -999,6 +1001,7 @@ export class VoiceController {
       // Interrupt (no completion ack, queue flushed) so nothing renders or is
       // acknowledged after the context resumes.
       if (this.playbackActive) this.interruptPlayback('audio_interrupted');
+      this.invalidateReadinessOnOutputLoss();
     });
     this.audioEngine.setUnderrunListener?.((generation) => this.handlePlaybackUnderrun(generation));
     this.audioEngine.setGapListener?.((durationMs, generation) =>
@@ -6651,7 +6654,6 @@ export class VoiceController {
   private readonly handleVisibilityChange = (): void => {
     const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
     const visible = !hidden;
-    this.syncReadinessAfterVisibility(visible);
     if (this.autoListening || this.isAutoTurnMode() || this.awayWhileHidden) {
       if (hidden) {
         // Hands-free: leaving the tab ends capture at once and withholds playback.
@@ -6670,6 +6672,8 @@ export class VoiceController {
           audio_ready: this.audioReady,
           user_hesitating: this.lastUserHesitating,
         });
+        // Foreground state is restored; give the Hub fresh proof right away.
+        this.syncReadinessAfterVisibility(true);
       }
       return;
     }
@@ -6683,6 +6687,7 @@ export class VoiceController {
         user_hesitating: this.lastUserHesitating,
       }
     );
+    this.syncReadinessAfterVisibility(visible);
     if (hidden) {
       if (this.hotwordArmed || (this.acquiringMic && this.activeTrigger === 'hotword')) {
         this.disarmHotword('hidden');
@@ -6711,6 +6716,19 @@ export class VoiceController {
     }
   }
 
+  /**
+   * Output suspension while quiet: mark output not-ready locally and tell the
+   * Hub immediately so it stops treating this tab as playable. Renewal resumes
+   * only after the output context is verifiably running again.
+   */
+  private invalidateReadinessOnOutputLoss(): void {
+    this.outputInterrupted = true;
+    this.audioReadyValue = false;
+    if (this.readinessTimer === null) return;
+    const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+    this.wsClient.sendAppReadiness(visible, false, this.micState);
+  }
+
   private syncReadinessAfterVisibility(visible: boolean): void {
     if (visible) this.sendReadiness();
   }
@@ -6720,6 +6738,10 @@ export class VoiceController {
     if (this.readinessTimer === null) return;
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     if (!this.audioReadyValue || this.awayWhileHidden) return;
+    if (this.outputInterrupted) {
+      if (this.audioEngine.isOutputRunning?.() === false) return;
+      this.outputInterrupted = false;
+    }
     if (this.micState !== 'mic_off' || this.acquiringMic || this.autoListening) return;
     this.wsClient.sendAppReadiness(true, true, 'mic_off');
   }
