@@ -16,7 +16,9 @@ package voiceproto
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -580,6 +582,347 @@ func TestSpokenConfirm_CapabilityGrantedOnlyWhenRequested(t *testing.T) {
 			}
 			if got := ready.HasCapability(CapabilitySpokenConfirmV1); got != tc.want {
 				t.Fatalf("granted = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Confirmation evidence comes from the capture that was actually admitted:
+// audio that began inside the echo tail, replayed stream numbers and streams
+// that began before the window opened all fail through the Session.
+func TestSpokenConfirm_On_CaptureBindingRejectsEarlyReplayedAndPreWindowStreams(t *testing.T) {
+	t.Run("capture started inside echo tail", func(t *testing.T) {
+		h := newSpokenHarness(t, true, spoken.ModeOn)
+		requestAndReadback(t, h)
+		h.clk.Advance(100 * time.Millisecond) // still inside the echo tail
+		h.say(spokenEvidencePlan("send it", true))
+		if h.sent() != 0 || h.sess.SpokenPending() {
+			t.Fatalf("sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
+		}
+	})
+	t.Run("replayed stream number", func(t *testing.T) {
+		h := newSpokenHarness(t, true, spoken.ModeOn)
+		requestAndReadback(t, h) // request used stream 1
+		h.afterEchoGuard()
+		h.sayOn(1, spokenEvidencePlan("send it", true))
+		if h.sent() != 0 || h.sess.SpokenPending() {
+			t.Fatalf("sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
+		}
+	})
+	t.Run("stream that began before the window opened", func(t *testing.T) {
+		h := newSpokenHarness(t, true, spoken.ModeOn)
+		h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+		h.sess.mu.Lock()
+		h.sess.activeInput = &activeInputState{UtteranceID: "utt_pre", StreamID: 9, StartedAt: h.clk.Now(), AudioFormat: DefaultAudioFormat()}
+		h.sess.spokenBindInputStartLocked(h.sess.activeInput)
+		binding := h.sess.spokenCaptureBindingLocked(h.sess.activeInput)
+		h.sess.activeInput = nil
+		h.sess.mu.Unlock()
+		if binding.Challenge != "" {
+			t.Fatalf("pre-window stream must carry no challenge, got %q", binding.Challenge)
+		}
+		_ = h.playOut()
+		if !h.sess.spokenWindowOpen() {
+			t.Fatal("window should be open after verified playback")
+		}
+		h.sess.mu.Lock()
+		w := h.sess.spokenConfirm.pending.Window
+		err := h.sess.spokenConfirm.fence.Consume(spoken.Evidence{
+			Challenge: binding.Challenge, Device: binding.Device, Stream: binding.Stream, StreamID: binding.StreamID,
+			Turn: 99, Seq: binding.Seq, CaptureStart: h.clk.Now().Add(time.Second), CaptureEnd: h.clk.Now().Add(2 * time.Second),
+		}, h.clk.Now())
+		h.sess.mu.Unlock()
+		if err == nil || w == nil {
+			t.Fatalf("pre-window capture must not consume the window (err=%v)", err)
+		}
+	})
+	t.Run("fresh stream after the echo tail still confirms", func(t *testing.T) {
+		h := newSpokenHarness(t, true, spoken.ModeOn)
+		requestAndReadback(t, h)
+		h.afterEchoGuard()
+		h.sayOn(7, spokenEvidencePlan("send it", true))
+		if h.sent() != 1 {
+			t.Fatalf("dispatches = %d, want 1", h.sent())
+		}
+	})
+}
+
+// The readback is released only when the provider's reported output equals the
+// whole authorized text. Anything else withdraws the request before a frame is
+// emitted or the fence armed, speaks one fixed limitation, and nothing sends.
+func TestSpokenConfirm_On_UnverifiedReadbackNeverArmsOrSends(t *testing.T) {
+	mutations := map[string]func(string) string{
+		"missing transcript": func(string) string { return "" },
+		"truncated":          func(s string) string { return s[:len(s)/2] },
+		"swapped recipient":  func(s string) string { return strings.Replace(s, "Scout", "Orbit", 1) },
+		"swapped project":    func(s string) string { return strings.Replace(s, "Atlas", "Orbit", 1) },
+		"altered body":       func(s string) string { return strings.Replace(s, "passed", "failed", 1) },
+		"dropped negation":   func(s string) string { return strings.Replace(s, "Message", "Message not", 1) },
+		"instructions cut":   func(s string) string { return strings.TrimSuffix(s, SpokenInstructionsText) },
+		"reversed": func(s string) string {
+			w := strings.Fields(s)
+			for i, j := 0, len(w)-1; i < j; i, j = i+1, j-1 {
+				w[i], w[j] = w[j], w[i]
+			}
+			return strings.Join(w, " ")
+		},
+	}
+	for name, mut := range mutations {
+		t.Run(name, func(t *testing.T) {
+			h := newSpokenHarness(t, true, spoken.ModeOn)
+			h.prov.transcript = mut
+			gen := h.sess.spokenConfirm.fence.Generation()
+			h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+			if h.sess.SpokenPending() {
+				t.Fatal("pending must be withdrawn")
+			}
+			if got := h.sess.spokenConfirm.fence.Generation(); got != gen+0 {
+				t.Fatalf("fence armed for an unverified readback (gen %d -> %d)", gen, got)
+			}
+			// Exactly one playback, and it is the fixed limitation, never the readback.
+			var starts int
+			for _, m := range h.sess.OutboundMessages() {
+				if c, ok := m.(CaptionUpdateMessage); ok && c.Speaker == CaptionSpeakerAssistant {
+					if strings.Contains(c.Text, "the build passed") {
+						t.Fatalf("readback text surfaced: %q", c.Text)
+					}
+				}
+				if _, ok := m.(PlaybackStartMessage); ok {
+					starts++
+				}
+			}
+			if starts != 1 {
+				t.Fatalf("playbacks = %d, want exactly the one fixed limitation", starts)
+			}
+			if got := h.playOut(); got != SpokenReadbackUnavailableText {
+				t.Fatalf("spoken = %q", got)
+			}
+			h.afterEchoGuard()
+			h.say(spokenEvidencePlan("send it", true))
+			if h.sent() != 0 {
+				t.Fatalf("dispatches = %d", h.sent())
+			}
+			if c := h.sess.SpokenCounters(); c.WindowsOpened != 0 {
+				t.Fatalf("windows opened = %d", c.WindowsOpened)
+			}
+		})
+	}
+}
+
+// A provider that cannot report what it synthesized can never verify a readback.
+type plainSynthProvider struct{ *scriptedSpokenProvider }
+
+func (p plainSynthProvider) SynthesizeSpeechWithTranscript() {} // shadow: not a TranscriptSynthesizer
+
+func TestSpokenConfirm_On_ProviderWithoutOutputTranscriptNeverReadsBack(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	h.sess.mu.Lock()
+	h.sess.provider = plainSynthProvider{h.prov}
+	h.sess.mu.Unlock()
+	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+	if h.sess.SpokenPending() || h.sent() != 0 {
+		t.Fatalf("pending=%v sent=%d", h.sess.SpokenPending(), h.sent())
+	}
+	if got := h.playOut(); got != SpokenReadbackUnavailableText {
+		t.Fatalf("spoken = %q", got)
+	}
+}
+
+type spokenDebugSink struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (r *spokenDebugSink) Active() bool { return true }
+func (r *spokenDebugSink) RecordTurn(ev TurnCaptureEvent) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, fmt.Sprintf("%+v", ev))
+}
+func (r *spokenDebugSink) UpdatePlaybackStatus(id string, st PlaybackStatus) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, fmt.Sprintf("%s %+v", id, st))
+}
+func (r *spokenDebugSink) dump() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(r.events, "\n")
+}
+
+// The spoken-send flow carries the recipient, project and message body in its
+// readback and receipt; none of it may reach the opt-in debug capture.
+func TestSpokenConfirm_NeverReachesDebugCapture(t *testing.T) {
+	const sentinel = "zebra-sentinel-8841"
+	run := func(t *testing.T, mode spoken.Mode, script func(h *spokenHarness)) {
+		h := newSpokenHarness(t, true, mode)
+		sink := &spokenDebugSink{}
+		h.sess.SetDebugTranscriptSink(sink, nil)
+		script(h)
+		if out := sink.dump(); strings.Contains(out, sentinel) || strings.Contains(out, "Scout in Atlas") {
+			t.Fatalf("spoken-send content reached debug capture:\n%s", out)
+		}
+	}
+	plan := func(h *spokenHarness) {
+		h.say(spokenSendPlan("tell scout in atlas "+sentinel, true, "scout", "atlas", sentinel))
+	}
+	t.Run("on success", func(t *testing.T) {
+		run(t, spoken.ModeOn, func(h *spokenHarness) {
+			plan(h)
+			h.playOut()
+			h.afterEchoGuard()
+			h.say(spokenEvidencePlan("send it", true))
+			if h.sent() != 1 {
+				t.Fatalf("sent=%d", h.sent())
+			}
+		})
+	})
+	t.Run("on cancel", func(t *testing.T) {
+		run(t, spoken.ModeOn, func(h *spokenHarness) {
+			plan(h)
+			h.playOut()
+			h.afterEchoGuard()
+			h.say(spokenEvidencePlan("cancel", true))
+		})
+	})
+	t.Run("on unverified readback", func(t *testing.T) {
+		run(t, spoken.ModeOn, func(h *spokenHarness) {
+			h.prov.transcript = func(s string) string { return s[:len(s)/2] }
+			plan(h)
+			h.playOut()
+		})
+	})
+	t.Run("off success", func(t *testing.T) {
+		run(t, spoken.ModeOff, func(h *spokenHarness) {
+			plan(h)
+			h.playOut()
+			if h.sent() != 1 {
+				t.Fatalf("sent=%d", h.sent())
+			}
+		})
+	})
+	t.Run("on refusal", func(t *testing.T) {
+		run(t, spoken.ModeOn, func(h *spokenHarness) {
+			h.say(spokenSendPlan("tell scout in atlas "+sentinel, false, "scout", "atlas", sentinel))
+		})
+	})
+}
+
+// While sending is spoken only, a recall answer keeps its read controls but
+// issues no tap-to-send action, and a forged, stale or replayed ask_update
+// frame is refused before any claim: nothing dispatches.
+func TestSpokenConfirm_AskUpdateIsNotAnActionInEitherMode(t *testing.T) {
+	for _, mode := range []spoken.Mode{spoken.ModeOn, spoken.ModeOff} {
+		t.Run(string(mode), func(t *testing.T) {
+			agents := []DirectoryAgent{{AgentID: "designer", DisplayName: "Designer", Project: "alpha", Allowed: true}}
+			cfg := &SpokenConfirmConfig{Authority: &fakeTripleAuthority{t: spoken.Triple{Mode: mode, PrefRev: 1, PolicyRev: 1}}}
+			rig := newAskUpdateRigWith(t, agents, cfg)
+			ans := rig.runRecall(t, "when is the report ready", replyFact("designer", "designer", "alpha", "I expect it by three."), "The designer said I expect it by three.")
+			if ans.AskUpdate != nil {
+				t.Fatalf("ask_update issued while sending is spoken only: %+v", ans.AskUpdate)
+			}
+			if len(ans.Sources) == 0 {
+				t.Fatalf("read controls (sources) must be preserved: %+v", ans)
+			}
+			err := rig.sess.HandleCardAction(context.Background(), CardActionMessage{
+				V: ProtocolVersion, Type: TypeCardAction, Epoch: rig.epoch,
+				Action: CardActionAskUpdate, ActionID: "act_forged",
+			})
+			if !errors.Is(err, ErrAskUpdateObsolete) {
+				t.Fatalf("err = %v, want ErrAskUpdateObsolete", err)
+			}
+			if n := len(rig.disp.SentDMs()); n != 0 {
+				t.Fatalf("dispatches = %d", n)
+			}
+		})
+	}
+}
+
+// A refused tap neither dispatches nor consumes the pending spoken approval.
+func TestSpokenConfirm_On_AskUpdateTapDoesNotConsumePendingApproval(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	h.sess.SetRecall(&fakeRecaller{allow: true}, true)
+	requestAndReadback(t, h)
+	err := h.sess.HandleCardAction(context.Background(), CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: h.epoch,
+		Action: CardActionAskUpdate, ActionID: "act_old",
+	})
+	if !errors.Is(err, ErrAskUpdateObsolete) || h.sent() != 0 {
+		t.Fatalf("err=%v sent=%d", err, h.sent())
+	}
+	if !h.sess.SpokenPending() || !h.sess.spokenWindowOpen() {
+		t.Fatal("a tap must not consume or close the pending approval")
+	}
+	h.afterEchoGuard()
+	h.say(spokenEvidencePlan("send it", true))
+	if h.sent() != 1 {
+		t.Fatalf("dispatches = %d, want 1", h.sent())
+	}
+}
+
+// Off mode gets the same acoustic protection: capture that begins while the
+// assistant is speaking, or inside the echo tail after it, never sends.
+func TestSpokenConfirm_Off_CaptureOverlappingAssistantAudioNeverSends(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOff)
+	h.say(spokenSendPlan("tell scout in atlas the build passed first", true, "scout", "atlas", "the build passed first"))
+	if h.sent() != 1 {
+		t.Fatalf("dispatches = %d, want 1", h.sent())
+	}
+	// The receipt is still playing: a request that starts now overlaps it.
+	h.say(spokenSendPlan("tell scout in atlas the build passed second", true, "scout", "atlas", "the build passed second"))
+	if h.sent() != 1 {
+		t.Fatalf("overlapping capture dispatched: %d", h.sent())
+	}
+	if got := h.playOut(); got != SpokenOverlapText {
+		t.Fatalf("spoken = %q, want the overlap refusal", got)
+	}
+	// Inside the echo tail after the refusal finished: still refused.
+	h.clk.Advance(100 * time.Millisecond)
+	h.say(spokenSendPlan("tell scout in atlas the build passed third", true, "scout", "atlas", "the build passed third"))
+	if h.sent() != 1 {
+		t.Fatalf("echo-tail capture dispatched: %d", h.sent())
+	}
+	h.playOut()
+	// Once the tail has passed, a fresh request sends.
+	h.afterEchoGuard()
+	h.say(spokenSendPlan("tell scout in atlas the build passed fourth", true, "scout", "atlas", "the build passed fourth"))
+	if h.sent() != 2 {
+		t.Fatalf("dispatches = %d, want 2", h.sent())
+	}
+	if bodies := h.disp.SentDMs(); bodies[1].Body != "the build passed fourth" {
+		t.Fatalf("second send body = %q", bodies[1].Body)
+	}
+}
+
+// A change that lands only at the last-moment read (after the DispatchAuthorization
+// was minted) still stops the send and aborts the committed intent.
+func TestSpokenConfirm_LastMomentAuthorityChangeStopsDispatch(t *testing.T) {
+	for _, mode := range []spoken.Mode{spoken.ModeOn, spoken.ModeOff} {
+		t.Run(string(mode), func(t *testing.T) {
+			h := newSpokenHarness(t, true, mode)
+			var lastRead int
+			if mode == spoken.ModeOn {
+				requestAndReadback(t, h)
+				h.afterEchoGuard()
+				lastRead = 4 // create, claim, first final check, last moment
+			} else {
+				lastRead = 3 // create, first final check, last moment
+			}
+			h.auth.onRead = func(n int, a *fakeTripleAuthority) {
+				if n == lastRead {
+					a.set(spoken.Triple{Mode: mode, PrefRev: 9, PolicyRev: 7})
+				}
+			}
+			if mode == spoken.ModeOn {
+				h.say(spokenEvidencePlan("send it", true))
+			} else {
+				h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+			}
+			if h.sent() != 0 {
+				t.Fatalf("dispatched after a last-moment change: %d", h.sent())
+			}
+			if c := h.sess.SpokenCounters(); c.FinalCheckFailed != 1 {
+				t.Fatalf("counters = %+v", c)
 			}
 		})
 	}

@@ -77,6 +77,9 @@ type CommittedTurn struct {
 	AdmittedAt  time.Time
 	// InputStartedAt is when the Hub accepted this turn's input.start.
 	InputStartedAt time.Time
+	// SpokenCapture is the authorized capture identity recorded when this
+	// turn's input stream was admitted (see spokenBindInputStartLocked).
+	SpokenCapture SpokenCaptureBinding
 }
 
 // ExecGate is consulted by RunCommittedTurn before planning and immediately
@@ -215,6 +218,7 @@ func (s *Session) AdmitCommit(ctx context.Context, msg InputEndMessage) (AdmitRe
 		AdmittedAt:  s.clock(),
 
 		InputStartedAt: in.StartedAt,
+		SpokenCapture:  s.spokenCaptureBindingLocked(in),
 	}
 	s.turnQueue = append(s.turnQueue, turn)
 	s.queuedBytes += int64(len(pcm))

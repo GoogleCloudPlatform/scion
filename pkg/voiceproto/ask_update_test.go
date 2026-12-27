@@ -87,12 +87,18 @@ type askUpdateRig struct {
 
 func newAskUpdateRig(t *testing.T, agents []DirectoryAgent) *askUpdateRig {
 	t.Helper()
+	return newAskUpdateRigWith(t, agents, nil)
+}
+
+func newAskUpdateRigWith(t *testing.T, agents []DirectoryAgent, spokenCfg *SpokenConfirmConfig) *askUpdateRig {
+	t.Helper()
 	sim := NewSimProvider()
 	disp := newGatedDispatcher(agents)
 	sess := NewSession(sim, disp, SessionConfig{
 		SessionID:       "vs_ask_0001",
 		FeedCorrelation: true,
 		Directory:       agents,
+		SpokenConfirm:   spokenCfg,
 	})
 	rec := &fakeRecaller{allow: true}
 	sess.SetRecall(rec, true)

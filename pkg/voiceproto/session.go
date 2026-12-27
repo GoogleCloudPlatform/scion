@@ -304,6 +304,11 @@ type activeInputState struct {
 	// StartedAt is when the Hub accepted input.start, used to check capture
 	// boundaries against playback windows.
 	StartedAt time.Time
+	// WindowChallenge is the spoken-confirmation window challenge that was
+	// open when this stream started ("" when none was). FirstSeq is the
+	// sequence number of the first audio frame actually received.
+	WindowChallenge string
+	FirstSeq        uint64
 }
 
 // maxPendingCues bounds how many unacked cue streams are remembered.
@@ -1528,6 +1533,7 @@ func (s *Session) HandleInputStart(msg InputStartMessage, requestID string, tran
 		AudioFormat: inAudio,
 		StartedAt:   s.clock(),
 	}
+	s.spokenBindInputStartLocked(s.activeInput)
 	return nil
 }
 
@@ -1568,6 +1574,9 @@ func (s *Session) HandleInputFrame(frame AudioFrame) error {
 	}
 
 	s.lastActivity = s.clock()
+	if s.activeInput.FrameCount == 0 {
+		s.activeInput.FirstSeq = frame.Sequence
+	}
 	s.activeInput.NextSeq = frame.Sequence + 1
 	s.activeInput.FrameCount++
 	s.activeInput.ByteCount += int64(len(frame.Payload))
@@ -1912,6 +1921,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		deliberateCommit := in.Trigger == TriggerPTT || in.Reason == InputEndStop || in.Reason == InputEndRelease
 		outcome, sendErr := s.guardedSend(turnCtx, SendInput{
 			Origin:           ground.OriginSpeech,
+			CaptureStart:     in.InputStartedAt,
 			TurnEpoch:        turnEpoch,
 			TurnID:           turnID,
 			TurnKey:          evKey,
@@ -2907,6 +2917,7 @@ func (s *Session) stopActivePlaybackLocked(opts stopPlaybackOptions) {
 		return
 	}
 	s.activePlayback = nil
+	s.spokenNotePlaybackStoppedLocked()
 	s.spokenReadbackStoppedLocked(pb)
 
 	if opts.emitCancel && s.connected && s.reconciled {
@@ -3956,6 +3967,7 @@ func (s *Session) pumpPlaybackFramesLocked() {
 			return
 		}
 		pb.LastSentSeq = nextSeq
+		s.spokenNoteAudioEmittedLocked(pb, int(nextSeq))
 		s.spokenNoteFrameEmittedLocked(pb, int(nextSeq), lastFrameIdx == nextSeq)
 		if !pb.FirstAudioLog {
 			pb.FirstAudioLog = true

@@ -17,6 +17,7 @@ package entadapter
 import (
 	"context"
 	"fmt"
+	"github.com/google/uuid"
 	"strconv"
 	"strings"
 	"time"
@@ -538,12 +539,66 @@ func (s *UserStore) GetUserBySCIMExternalID(ctx context.Context, externalID stri
 	return entUserToStore(u), nil
 }
 
-// UpdateUser updates an existing user.
+// UpdateUser updates an existing user. The write runs in a transaction (or the
+// caller's) that holds the user row, so the voice confirmation preference and
+// its revision can be pinned against a concurrent or stale writer.
 func (s *UserStore) UpdateUser(ctx context.Context, u *store.User) error {
+	return withEntTx(ctx, s.client, func(c *ent.Client) error {
+		return (&UserStore{client: c}).updateUser(ctx, u)
+	})
+}
+
+// pinVoiceConfirmPrefs returns the preferences to store for a generic user
+// write. The confirmation preference and its monotonic revision are only
+// changed by a writer that holds the row and advances the revision (the
+// preferences handler); any other write, including one built from a stale
+// snapshot or a wholesale rewrite, keeps the stored values, so a revision can
+// never be reused and a preference can never be reverted.
+func pinVoiceConfirmPrefs(stored *entschema.UserPreferences, in *store.UserPreferences) *store.UserPreferences {
+	var storedRev int64
+	var storedVal *bool
+	if stored != nil {
+		storedRev, storedVal = stored.VoicePrefRevision, cloneBoolPtr(stored.VoiceConfirmBeforeSending)
+	}
+	if in != nil && in.VoicePrefRevision > storedRev {
+		return in
+	}
+	if in == nil && storedRev == 0 && storedVal == nil {
+		return nil
+	}
+	out := store.UserPreferences{}
+	if in != nil {
+		out = *in
+	}
+	out.VoiceConfirmBeforeSending = storedVal
+	out.VoicePrefRevision = storedRev
+	return &out
+}
+
+// lockedStoredPrefs reads the user's stored preferences, taking the row lock
+// on PostgreSQL (SQLite serializes writers already).
+func lockedStoredPrefs(ctx context.Context, client *ent.Client, uid uuid.UUID) (*entschema.UserPreferences, error) {
+	q := client.User.Query().Where(user.IDEQ(uid))
+	if client.Driver().Dialect() == dialect.Postgres {
+		q = q.ForUpdate()
+	}
+	row, err := q.Select(user.FieldPreferences).Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return row.Preferences, nil
+}
+
+func (s *UserStore) updateUser(ctx context.Context, u *store.User) error {
 	uid, err := parseUUID(u.ID)
 	if err != nil {
 		return err
 	}
+	storedPrefs, err := lockedStoredPrefs(ctx, s.client, uid)
+	if err != nil {
+		return err
+	}
+	prefsToWrite := pinVoiceConfirmPrefs(storedPrefs, u.Preferences)
 
 	u.Email = normalizeEmail(u.Email)
 
@@ -620,8 +675,8 @@ func (s *UserStore) UpdateUser(ctx context.Context, u *store.User) error {
 	} else {
 		update.ClearInviteNote()
 	}
-	if u.Preferences != nil {
-		update.SetPreferences(storePrefsToEnt(u.Preferences))
+	if prefsToWrite != nil {
+		update.SetPreferences(storePrefsToEnt(prefsToWrite))
 	} else {
 		update.ClearPreferences()
 	}

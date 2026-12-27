@@ -244,6 +244,9 @@ type SendInput struct {
 	// TurnEpoch pins the session epoch expected for this send. When zero on
 	// non-speech origins, the session's current epoch is used.
 	TurnEpoch uint64
+	// CaptureStart is when the authorized input stream behind a speech send
+	// began; spoken sends are refused when it overlaps assistant audio.
+	CaptureStart time.Time
 	// TurnID, when non-zero, requires the committed turn to remain current
 	// (checked via isTurnCurrentLocked) immediately before dispatch.
 	TurnID uint64
@@ -437,6 +440,12 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	// valid DraftRef bound to this session and request plus a configured DraftSink.
 	pinnedID := strings.TrimSpace(in.PinnedAgentID)
 	pinnedFP := strings.TrimSpace(in.PinnedFingerprint)
+	if in.Origin == ground.OriginUIGesture && s.spokenConfirm != nil {
+		// Sending in Live is spoken only: no tap, button or card action may
+		// dispatch, in either confirmation mode.
+		s.spokenConfirm.counters.Refusals++
+		return s.denyNonSpeechAndUnlockLocked(in, "ui gesture sends are not available when sending is spoken only")
+	}
 	if in.Origin == ground.OriginUIGesture || in.Origin == ground.OriginDraftConfirmed {
 		if pinnedID == "" || pinnedFP == "" {
 			return s.denyNonSpeechAndUnlockLocked(in, "pinned destination and fingerprint required")
@@ -897,6 +906,22 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		delete(s.sendingRequests, dispatchReqID)
 		s.mu.Unlock()
 	}()
+
+	// Last-moment triple check, after the DispatchAuthorization is minted and
+	// with nothing but the dispatch call left. The remaining window between
+	// this read and the delegate message commit cannot be closed from here;
+	// it is bounded to the dispatcher call itself. A failure neither dispatches
+	// nor restores the claim, and the committed intent is aborted.
+	if in.SpokenTriple != nil && s.spokenConfirm != nil {
+		if err := spoken.Recheck(ctx, s.spokenConfirm.authority, s.userID, *in.SpokenTriple); err != nil {
+			settleConsumedDraft(DraftOutcomeAborted, nil, "spoken_authority_changed")
+			s.mu.Lock()
+			s.spokenConfirm.counters.FinalCheckFailed++
+			s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", "spoken_authority_changed")
+			s.mu.Unlock()
+			return spokenRefusal(in, verdict, SpokenUnverifiedText), nil
+		}
+	}
 
 	// Step 6: Single production Dispatcher.Dispatch call site (s.mu released).
 	intentDispatched = true

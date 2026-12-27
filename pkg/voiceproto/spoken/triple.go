@@ -67,8 +67,8 @@ func EffectiveMode(pref *bool, hubRequiresConfirmation bool) Mode {
 	return ModeOn
 }
 
-// Valid reports whether t carries a known mode and positive revisions; a zero
-// triple is treated as unverified.
+// Valid reports whether t carries a known mode and non-negative revisions. A
+// zero Mode is unverified; revision 0 is a legitimate value (nothing stored yet).
 func (t Triple) Valid() bool {
 	return (t.Mode == ModeOn || t.Mode == ModeOff) && t.PrefRev >= 0 && t.PolicyRev >= 0
 }

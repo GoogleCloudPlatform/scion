@@ -52,11 +52,11 @@ func TestFenceValidCompleteAndWindow(t *testing.T) {
 	if !ok || !end.Equal(at(1100).Add(700*time.Millisecond)) {
 		t.Fatalf("echo end %v %v", end, ok)
 	}
-	w, err := f.OpenWindow("dev", "stream", 4, at(1100))
+	w, err := f.OpenWindow("dev", "stream", 0, 4, at(1100))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ev := Evidence{Challenge: w.Challenge, Device: "dev", Stream: "stream", Turn: 5, Seq: 1,
+	ev := Evidence{Challenge: w.Challenge, Device: "dev", Stream: "stream", StreamID: 1, Turn: 5, Seq: 1,
 		CaptureStart: at(1900), CaptureEnd: at(2500)}
 	if err := f.Consume(ev, at(3000)); err != nil {
 		t.Fatalf("valid evidence: %v", err)
@@ -117,7 +117,7 @@ func TestFenceRejects(t *testing.T) {
 			if _, ok := f.EchoEnd(); ok {
 				t.Fatal("fence must stay closed")
 			}
-			if _, err := f.OpenWindow("d", "s", 0, at(5000)); err == nil {
+			if _, err := f.OpenWindow("d", "s", 0, 0, at(5000)); err == nil {
 				t.Fatal("window must not open")
 			}
 		})
@@ -173,10 +173,10 @@ func TestFenceNewGenerationInvalidatesWindowAndInterruptCloses(t *testing.T) {
 	g := playTwo(t, f)
 	_ = f.Ack(g, 2, at(1100))
 	_ = f.Complete(g, at(1100))
-	w, _ := f.OpenWindow("d", "s", 0, at(1100))
+	w, _ := f.OpenWindow("d", "s", 0, 0, at(1100))
 	// A new playback generation closes the old window.
 	f.Begin()
-	ev := Evidence{Challenge: w.Challenge, Device: "d", Stream: "s", Turn: 1, Seq: 1, CaptureStart: at(5000), CaptureEnd: at(5100)}
+	ev := Evidence{Challenge: w.Challenge, Device: "d", Stream: "s", StreamID: 1, Turn: 1, Seq: 1, CaptureStart: at(5000), CaptureEnd: at(5100)}
 	if err := f.Consume(ev, at(5200)); !errors.Is(err, ErrWindowClosed) {
 		t.Fatalf("old window: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestFenceNewGenerationInvalidatesWindowAndInterruptCloses(t *testing.T) {
 	g = playTwo(t, f)
 	_ = f.Ack(g, 2, at(1100))
 	_ = f.Complete(g, at(1100))
-	_, _ = f.OpenWindow("d", "s", 0, at(1100))
+	_, _ = f.OpenWindow("d", "s", 0, 0, at(1100))
 	f.Invalidate()
 	if _, ok := f.EchoEnd(); ok {
 		t.Fatal("interrupted fence must be closed")
@@ -198,14 +198,14 @@ func TestWindowEvidenceRejections(t *testing.T) {
 		g := playTwo(t, f)
 		_ = f.Ack(g, 2, at(1100))
 		_ = f.Complete(g, at(1100))
-		w, err := f.OpenWindow("d", "s", 2, at(1100))
+		w, err := f.OpenWindow("d", "s", 0, 2, at(1100))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return f, w
 	}
 	good := func(w Window) Evidence {
-		return Evidence{Challenge: w.Challenge, Device: "d", Stream: "s", Turn: 3, Seq: 1, CaptureStart: at(2000), CaptureEnd: at(2400)}
+		return Evidence{Challenge: w.Challenge, Device: "d", Stream: "s", StreamID: 1, Turn: 3, Seq: 1, CaptureStart: at(2000), CaptureEnd: at(2400)}
 	}
 	cases := map[string]struct {
 		mut  func(e *Evidence)
@@ -217,6 +217,8 @@ func TestWindowEvidenceRejections(t *testing.T) {
 		"cross stream":        {func(e *Evidence) { e.Stream = "other" }, at(2500), ErrWindowEvidence},
 		"earlier turn":        {func(e *Evidence) { e.Turn = 2 }, at(2500), ErrWindowEvidence},
 		"bad sequence":        {func(e *Evidence) { e.Seq = 2 }, at(2500), ErrWindowEvidence},
+		"no challenge":        {func(e *Evidence) { e.Challenge = "" }, at(2500), ErrWindowEvidence},
+		"replayed stream id":  {func(e *Evidence) { e.StreamID = 0 }, at(2500), ErrWindowEvidence},
 		"delayed past ttl":    {func(e *Evidence) {}, at(1100 + 21000), ErrWindowEvidence},
 		"capture inside echo": {func(e *Evidence) { e.CaptureStart = at(1500) }, at(2500), ErrFenceOverlap},
 		"capture began early": {func(e *Evidence) { e.CaptureStart = at(500) }, at(2500), ErrFenceOverlap},
@@ -240,11 +242,11 @@ func TestWindowEvidenceRejections(t *testing.T) {
 
 func TestOpenWindowRequiresVerifiedPlayback(t *testing.T) {
 	f := NewFence(Config{})
-	if _, err := f.OpenWindow("d", "s", 0, at(0)); !errors.Is(err, ErrFenceIncomplete) {
+	if _, err := f.OpenWindow("d", "s", 0, 0, at(0)); !errors.Is(err, ErrFenceIncomplete) {
 		t.Fatalf("idle: %v", err)
 	}
 	f.Begin()
-	if _, err := f.OpenWindow("d", "s", 0, at(0)); !errors.Is(err, ErrFenceIncomplete) {
+	if _, err := f.OpenWindow("d", "s", 0, 0, at(0)); !errors.Is(err, ErrFenceIncomplete) {
 		t.Fatalf("playing: %v", err)
 	}
 }

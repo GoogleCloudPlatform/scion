@@ -101,13 +101,14 @@ type Fence struct {
 }
 
 type window struct {
-	challenge string
-	device    string
-	stream    string
-	gen       uint64
-	afterTurn uint64
-	opensAt   time.Time
-	expires   time.Time
+	challenge   string
+	device      string
+	streamNS    string
+	streamFloor uint32
+	gen         uint64
+	afterTurn   uint64
+	opensAt     time.Time
+	expires     time.Time
 }
 
 // NewFence returns a closed fence.
@@ -252,6 +253,9 @@ func (f *Fence) Complete(gen uint64, now time.Time) error {
 	return nil
 }
 
+// EchoTail returns the configured quiet period after assistant audio.
+func (f *Fence) EchoTail() time.Duration { return f.cfg.EchoTail }
+
 // EchoEnd returns when the echo guard after a verified completion ends.
 func (f *Fence) EchoEnd() (time.Time, bool) {
 	if f.state != fenceComplete {
@@ -264,9 +268,15 @@ func (f *Fence) EchoEnd() (time.Time, bool) {
 // confirmation turn. Capture times come from the authorized input stream, not
 // from when transcription finished.
 type Evidence struct {
-	Challenge    string
-	Device       string
+	// Challenge is the window challenge that was open when the authorized
+	// input stream started (empty when none was open).
+	Challenge string
+	Device    string
+	// Stream is the namespace of the authorized input stream (session and
+	// epoch) and StreamID is the stream's own number, both taken from the
+	// admitted capture, never supplied by the consumer.
 	Stream       string
+	StreamID     uint32
 	Turn         uint64
 	Seq          uint64
 	CaptureStart time.Time
@@ -281,15 +291,16 @@ type Window struct {
 	Expires   time.Time
 }
 
-// OpenWindow opens the single-use confirmation window for an already active
-// authorized input stream. It requires verified completion of the whole
+// OpenWindow opens the single-use confirmation window for the authorized
+// input stream namespace. It requires verified completion of the whole
 // readback; it never starts or unmutes capture. afterTurn is the highest turn
-// already used so earlier turns can never qualify.
-func (f *Fence) OpenWindow(device, stream string, afterTurn uint64, now time.Time) (Window, error) {
+// already used and streamFloor the highest input stream already seen, so
+// earlier turns and replayed streams can never qualify.
+func (f *Fence) OpenWindow(device, streamNS string, streamFloor uint32, afterTurn uint64, now time.Time) (Window, error) {
 	if f.state != fenceComplete {
 		return Window{}, ErrFenceIncomplete
 	}
-	if device == "" || stream == "" {
+	if device == "" || streamNS == "" {
 		return Window{}, ErrWindowEvidence
 	}
 	var b [16]byte
@@ -298,8 +309,8 @@ func (f *Fence) OpenWindow(device, stream string, afterTurn uint64, now time.Tim
 	}
 	echoEnd := f.completeAt.Add(f.cfg.EchoTail)
 	w := &window{
-		challenge: hex.EncodeToString(b[:]), device: device, stream: stream,
-		gen: f.gen, afterTurn: afterTurn, opensAt: echoEnd, expires: now.Add(f.cfg.WindowTTL),
+		challenge: hex.EncodeToString(b[:]), device: device, streamNS: streamNS,
+		streamFloor: streamFloor, gen: f.gen, afterTurn: afterTurn, opensAt: echoEnd, expires: now.Add(f.cfg.WindowTTL),
 	}
 	f.win = w
 	return Window{Challenge: w.challenge, Gen: w.gen, OpensAt: w.opensAt, Expires: w.expires}, nil
@@ -315,9 +326,11 @@ func (f *Fence) Consume(ev Evidence, now time.Time) error {
 	}
 	f.win = nil
 	switch {
-	case ev.Challenge != w.challenge, ev.Device != w.device, ev.Stream != w.stream:
+	case w.challenge == "" || ev.Challenge != w.challenge, ev.Device != w.device, ev.Stream != w.streamNS:
 		return ErrWindowEvidence
-	case ev.Turn <= w.afterTurn, ev.Seq != 1:
+	case ev.StreamID <= w.streamFloor:
+		return ErrWindowEvidence
+	case ev.Turn <= w.afterTurn, ev.Seq > 1:
 		return ErrWindowEvidence
 	case now.After(w.expires):
 		return ErrWindowEvidence

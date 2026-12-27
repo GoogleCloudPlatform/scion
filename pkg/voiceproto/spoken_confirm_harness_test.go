@@ -31,6 +31,9 @@ type scriptedSpokenProvider struct {
 	plans    []func() ProviderPlan
 	verified bool
 	planned  int
+	// transcript, when set, maps the requested text to the transcript the
+	// provider reports for the synthesized audio (default: faithful).
+	transcript func(text string) string
 }
 
 func (p *scriptedSpokenProvider) HasVerifiedSpeechInput() bool { return p.verified }
@@ -55,6 +58,17 @@ func (p *scriptedSpokenProvider) PlanUtterance(context.Context, UtteranceRequest
 
 func (p *scriptedSpokenProvider) RespondToReceipt(context.Context, string, ToolResultMessage) (SpokenResponse, error) {
 	return SpokenResponse{Text: "Okay, I sent it.", FrameCount: 2}, nil
+}
+
+func (p *scriptedSpokenProvider) SynthesizeSpeechWithTranscript(ctx context.Context, ref string, text string, format AudioFormat, frameCount int) ([][]byte, string, error) {
+	frames, err := p.SynthesizeSpeech(ctx, ref, text, format, frameCount)
+	if err != nil {
+		return nil, "", err
+	}
+	if p.transcript != nil {
+		return frames, p.transcript(text), nil
+	}
+	return frames, text, nil
 }
 
 func (p *scriptedSpokenProvider) SynthesizeSpeech(_ context.Context, _ string, text string, format AudioFormat, frameCount int) ([][]byte, error) {
@@ -193,16 +207,23 @@ func spokenEvidencePlan(text string, final bool) func() ProviderPlan {
 func (h *spokenHarness) turn() {
 	h.t.Helper()
 	h.utt++
-	id := "utt_" + string(rune('a'+h.utt))
+	h.turnWith(uint32(h.utt), 300*time.Millisecond)
+}
+
+// turnWith runs one spoken turn on an explicit stream number whose capture
+// lasts the given duration after input.start.
+func (h *spokenHarness) turnWith(streamID uint32, capture time.Duration) {
+	h.t.Helper()
+	id := "utt_" + string(rune('a'+streamID)) + "_" + string(rune('a'+h.utt))
 	if err := h.sess.HandleInputStart(InputStartMessage{
-		V: ProtocolVersion, Type: TypeInputStart, Epoch: h.epoch, UtteranceID: id, StreamID: uint32(h.utt),
+		V: ProtocolVersion, Type: TypeInputStart, Epoch: h.epoch, UtteranceID: id, StreamID: streamID,
 		Trigger: TriggerToggle, Audio: DefaultAudioFormat(),
 	}, "req_"+id, ""); err != nil {
 		h.t.Fatalf("HandleInputStart: %v", err)
 	}
-	h.clk.Advance(300 * time.Millisecond)
+	h.clk.Advance(capture)
 	if err := h.sess.HandleInputEnd(context.Background(), InputEndMessage{
-		V: ProtocolVersion, Type: TypeInputEnd, Epoch: h.epoch, UtteranceID: id, StreamID: uint32(h.utt),
+		V: ProtocolVersion, Type: TypeInputEnd, Epoch: h.epoch, UtteranceID: id, StreamID: streamID,
 		Disposition: InputDispositionCommit, Reason: InputEndStop,
 	}); err != nil && !errors.Is(err, ErrUnmatchedInputEnd) {
 		h.t.Fatalf("HandleInputEnd: %v", err)
@@ -214,6 +235,14 @@ func (h *spokenHarness) say(plan func() ProviderPlan) {
 	h.t.Helper()
 	h.prov.push(plan)
 	h.turn()
+}
+
+// sayOn scripts the provider and runs the turn on an explicit stream number.
+func (h *spokenHarness) sayOn(streamID uint32, plan func() ProviderPlan) {
+	h.t.Helper()
+	h.prov.push(plan)
+	h.utt++
+	h.turnWith(streamID, 300*time.Millisecond)
 }
 
 // playOut acks every frame of the active playback in real (fake-clock) time

@@ -15,11 +15,13 @@ package voiceproto
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/spoken"
 )
 
@@ -27,15 +29,17 @@ import (
 // (ptone/scion#12763). None of them embeds model text, transcript text or a
 // name the user is not authorized to see.
 const (
-	SpokenInstructionsText    = "Say send it or confirm send to send, or cancel or stop to cancel."
-	SpokenRestrictionText     = "This Hub requires confirmation before sending."
-	SpokenCancelledText       = "Okay, I didn't send it."
-	SpokenNotConfirmedText    = "I didn't send that. Nothing was sent."
-	SpokenUnsupportedText     = "This app version can't confirm spoken sends. Please update the app. I didn't send anything."
-	SpokenUnverifiedText      = "I can't verify spoken sends in this session. I didn't send anything."
-	SpokenNothingPendingText  = "There's nothing waiting to send. I didn't send anything."
-	SpokenDeliveryUnknownText = "I can't confirm delivery. Check the conversation before trying again."
-	SpokenSendFailedText      = "I couldn't send that."
+	SpokenInstructionsText        = "Say send it or confirm send to send, or cancel or stop to cancel."
+	SpokenRestrictionText         = "This Hub requires confirmation before sending."
+	SpokenCancelledText           = "Okay, I didn't send it."
+	SpokenNotConfirmedText        = "I didn't send that. Nothing was sent."
+	SpokenUnsupportedText         = "This app version can't confirm spoken sends. Please update the app. I didn't send anything."
+	SpokenReadbackUnavailableText = "I couldn't read that back reliably, so I didn't send anything. Please ask again."
+	SpokenOverlapText             = "I may have heard my own voice while you were speaking, so I didn't send anything. Please ask again."
+	SpokenUnverifiedText          = "I can't verify spoken sends in this session. I didn't send anything."
+	SpokenNothingPendingText      = "There's nothing waiting to send. I didn't send anything."
+	SpokenDeliveryUnknownText     = "I can't confirm delivery. Check the conversation before trying again."
+	SpokenSendFailedText          = "I couldn't send that."
 )
 
 // SpokenConfirmConfig enables the spoken confirmation flow on a Session.
@@ -80,7 +84,13 @@ type spokenConfirmState struct {
 	// begin, so the next playback created for it feeds the fence.
 	armed    string
 	lastTurn uint64
-	counters SpokenCounters
+	// maxStreamID is the highest input stream number seen; a window only
+	// accepts a stream numbered above the value at its opening.
+	maxStreamID uint32
+	// audibleUntil is an upper bound on when assistant audio last stopped
+	// sounding (frames are assumed to play in real time from emission).
+	audibleUntil time.Time
+	counters     SpokenCounters
 }
 
 func newSpokenConfirmState(cfg SpokenConfirmConfig) *spokenConfirmState {
@@ -191,7 +201,7 @@ func (s *Session) spokenNoteAckLocked(pb *activePlaybackState, seq int64, comple
 		s.spokenInvalidateLocked("complete")
 		return
 	}
-	w, err := sp.fence.OpenWindow(s.sessionID, s.spokenStream(), sp.lastTurn, now)
+	w, err := sp.fence.OpenWindow(s.sessionID, s.spokenStream(), sp.maxStreamID, sp.lastTurn, now)
 	if err != nil {
 		s.spokenInvalidateLocked("window")
 		return
@@ -200,7 +210,49 @@ func (s *Session) spokenNoteAckLocked(pb *activePlaybackState, seq int64, comple
 	sp.counters.WindowsOpened++
 }
 
-func (s *Session) spokenStream() string { return s.sessionID + "/input" }
+// spokenStream is the input stream namespace (session and epoch). The
+// individual stream number comes from the admitted capture.
+func (s *Session) spokenStream() string {
+	return fmt.Sprintf("%s/input/%d", s.sessionID, s.epoch)
+}
+
+// SpokenCaptureBinding is the authorized capture identity recorded when an
+// input stream is admitted, so confirmation evidence is taken from what was
+// actually captured rather than supplied by the consumer.
+type SpokenCaptureBinding struct {
+	Challenge string
+	Device    string
+	Stream    string
+	StreamID  uint32
+	Seq       uint64
+}
+
+// spokenBindInputStartLocked records, at input.start, whether a confirmation
+// window was open and the highest input stream seen. Caller holds s.mu.
+func (s *Session) spokenBindInputStartLocked(in *activeInputState) {
+	sp := s.spokenConfirm
+	if sp == nil || in == nil {
+		return
+	}
+	if in.StreamID > sp.maxStreamID {
+		sp.maxStreamID = in.StreamID
+	}
+	if sp.pending != nil && sp.pending.Window != nil && !s.clock().After(sp.pending.Expires) {
+		in.WindowChallenge = sp.pending.Window.Challenge
+	}
+}
+
+// spokenCaptureBindingLocked captures the identity of an admitted input
+// stream. Caller holds s.mu.
+func (s *Session) spokenCaptureBindingLocked(in *activeInputState) SpokenCaptureBinding {
+	if s.spokenConfirm == nil || in == nil {
+		return SpokenCaptureBinding{}
+	}
+	return SpokenCaptureBinding{
+		Challenge: in.WindowChallenge, Device: s.sessionID, Stream: s.spokenStream(),
+		StreamID: in.StreamID, Seq: in.FirstSeq,
+	}
+}
 
 func (s *Session) spokenReadbackStoppedLocked(pb *activePlaybackState) {
 	if s.spokenConfirm == nil || !pb.SpokenReadback {
@@ -299,6 +351,18 @@ func (s *Session) spokenPrepare(ctx context.Context, in SendInput, turnEpoch uin
 		return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenUnverifiedText), nil
 	}
 	if triple.Mode == spoken.ModeOff {
+		// Immediate sends get the same acoustic protection as confirmed ones:
+		// capture that overlaps assistant audio or its echo tail never sends.
+		s.mu.Lock()
+		overlap := s.spokenCaptureOverlapsAudioLocked(in.CaptureStart)
+		if overlap {
+			sp.counters.Refusals++
+			s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", "spoken_capture_overlaps_audio")
+		}
+		s.mu.Unlock()
+		if overlap {
+			return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenOverlapText), nil
+		}
 		return spokenActImmediate, triple, SendOutcome{}, nil
 	}
 
@@ -357,13 +421,122 @@ func (s *Session) speakSpokenLocked(turnCtx context.Context, provider Provider, 
 	if readback && sp != nil && sp.pending != nil {
 		sp.armed = sp.pending.DraftID
 	}
-	err := s.emitInboxConfirmSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcome{Kind: kind, Text: text})
+	err := s.emitSpokenSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, text, kind, readback)
 	if readback && sp != nil {
 		s.mu.Lock()
 		sp.armed = ""
 		s.mu.Unlock()
 	}
 	return err
+}
+
+// emitSpokenSpeechLocked speaks (and captions) text for the spoken-send flow.
+// It deliberately bypasses the shared Inbox helper: the text can carry the
+// recipient, project and message body, so nothing here reaches the debug
+// capture, even when a debug session is opted in.
+//
+// A readback is only released when the provider reports a transcript that
+// equals the whole authorized text. Any other outcome (no audio, no
+// transcript, truncated, swapped, reordered or altered output, text-only
+// delivery) invalidates the pending request before a single frame is emitted
+// or the fence armed, and speaks one fixed limitation instead. A caption alone
+// never arms confirmation. Caller holds s.mu; it is released before return.
+func (s *Session) emitSpokenSpeechLocked(
+	turnCtx context.Context,
+	provider Provider,
+	in *CommittedTurn,
+	turnEpoch, turnID uint64,
+	text string,
+	kind DirectOutcomeKind,
+	readback bool,
+) error {
+	discardLocalSpeech(provider, in.UtteranceID)
+	notify := s.onOutboundReady
+	pbKind := PlaybackKindReceipt
+	if kind == DirectOutcomeClarification {
+		pbKind = PlaybackKindClarification
+	}
+	caption := func(t string, k DirectOutcomeKind) {
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, t, k, visibleAnswerKindForOutcome(k), true)
+	}
+	finish := func() error {
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return nil
+	}
+	// failReadback withdraws the pending request and tells the user once,
+	// with fixed text, that nothing was sent.
+	failReadback := func(reason string) error {
+		s.spokenInvalidateLocked(reason)
+		if sp := s.spokenConfirm; sp != nil {
+			sp.counters.Refusals++
+		}
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			s.mu.Unlock()
+			return nil
+		}
+		return s.emitSpokenSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, SpokenReadbackUnavailableText, DirectOutcomeLimitation, false)
+	}
+
+	if !s.speechAllowedForTurnLocked() {
+		if readback {
+			s.spokenInvalidateLocked("readback_text_only")
+			caption(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
+			return finish()
+		}
+		caption(text, kind)
+		return finish()
+	}
+	frames, transcript, checked, synthErr := s.synthesizeVerifiedLocked(WithSynthesisPurpose(turnCtx, SynthesisPurposeClarification), "", text, 4, readback)
+	if synthErr != nil {
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_speech")
+			s.mu.Unlock()
+			return nil
+		}
+		if readback {
+			s.spokenInvalidateLocked("readback_synthesis_failed")
+			if !errors.Is(synthErr, errPlaybackSuperseded) {
+				caption(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
+			}
+			return finish()
+		}
+		caption(text, kind)
+		return finish()
+	}
+	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_speech")
+		s.mu.Unlock()
+		return nil
+	}
+	if readback {
+		if !checked || speech.VerifyExactTranscript(text, transcript) != speech.VerifyOK {
+			// Frames are dropped without ever being emitted.
+			return failReadback("readback_unverified")
+		}
+	}
+	if !s.canEmitAudioLocked() || s.activePlayback != nil {
+		if readback {
+			s.spokenInvalidateLocked("readback_no_audio")
+			caption(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
+			return finish()
+		}
+		caption(text, kind)
+		return finish()
+	}
+	corr := captionCorrelation{UtteranceID: in.UtteranceID, OutcomeKind: kind, SkipVisibleRecord: true}
+	if err := s.beginPlaybackWithFramesLocked(pbKind, nil, text, frames, corr); err != nil {
+		if readback {
+			s.spokenInvalidateLocked("readback_playback_failed")
+			caption(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
+			return finish()
+		}
+		caption(text, kind)
+		return finish()
+	}
+	return finish()
 }
 
 func spokenReceiptText(rec DispatchReceipt, p *pendingSpoken) string {
@@ -434,8 +607,9 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 	var consumeErr error
 	if verified {
 		consumeErr = sp.fence.Consume(spoken.Evidence{
-			Challenge: windowChallenge(p), Device: s.sessionID, Stream: s.spokenStream(),
-			Turn: in.TurnID, Seq: 1, CaptureStart: in.InputStartedAt, CaptureEnd: in.AdmittedAt,
+			Challenge: in.SpokenCapture.Challenge, Device: in.SpokenCapture.Device,
+			Stream: in.SpokenCapture.Stream, StreamID: in.SpokenCapture.StreamID,
+			Turn: in.TurnID, Seq: in.SpokenCapture.Seq, CaptureStart: in.InputStartedAt, CaptureEnd: in.AdmittedAt,
 		}, now)
 	}
 	cancelDraft := func(reason DraftCancelReason) {
@@ -537,9 +711,46 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 	}
 }
 
-func windowChallenge(p *pendingSpoken) string {
-	if p == nil || p.Window == nil {
-		return ""
+// spokenWindowOpen reports whether the pending request has an open window.
+func (s *Session) spokenWindowOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.spokenConfirm != nil && s.spokenConfirm.pending != nil && s.spokenConfirm.pending.Window != nil
+}
+
+// spokenNoteAudioEmittedLocked extends the audible bound for one emitted
+// assistant frame under a real-time playback model.
+func (s *Session) spokenNoteAudioEmittedLocked(pb *activePlaybackState, seq int) {
+	sp := s.spokenConfirm
+	if sp == nil || seq < 0 || seq >= len(pb.Frames) {
+		return
 	}
-	return p.Window.Challenge
+	base := s.clock()
+	if sp.audibleUntil.After(base) {
+		base = sp.audibleUntil
+	}
+	sp.audibleUntil = base.Add(s.spokenFrameDurationLocked(pb.Frames[seq]))
+}
+
+// spokenNotePlaybackStoppedLocked records that the client was told to stop, so
+// nothing more is audible after now (the echo tail still applies).
+func (s *Session) spokenNotePlaybackStoppedLocked() {
+	sp := s.spokenConfirm
+	if sp == nil {
+		return
+	}
+	if now := s.clock(); sp.audibleUntil.After(now) {
+		sp.audibleUntil = now
+	}
+}
+
+// spokenCaptureOverlapsAudioLocked reports whether capture that began at
+// start overlaps assistant playback or the echo tail after it. An unknown
+// start fails closed.
+func (s *Session) spokenCaptureOverlapsAudioLocked(start time.Time) bool {
+	sp := s.spokenConfirm
+	if sp == nil || start.IsZero() || s.activePlayback != nil {
+		return true
+	}
+	return start.Before(sp.audibleUntil.Add(sp.fence.EchoTail()))
 }
