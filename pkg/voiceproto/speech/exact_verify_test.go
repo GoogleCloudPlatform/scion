@@ -45,3 +45,34 @@ func TestVerifyExactTranscript(t *testing.T) {
 		t.Fatalf("empty approved text must never verify, got %q", got)
 	}
 }
+
+// Material symbols and units are never lost by normalization.
+func TestVerifyExactTranscript_PreservesSymbolsAndUnits(t *testing.T) {
+	cases := []struct {
+		name, approved, transcript string
+		want                       VerifyReason
+	}{
+		{"sign dropped", "set offset to -5", "set offset to 5", VerifyPartial},
+		{"percent dropped", "set threshold to 5%", "set threshold to 5", VerifyPartial},
+		{"plus plus dropped", "use C++", "use C", VerifyPartial},
+		{"sign flipped to word", "set offset to -5", "set offset to plus 5", VerifyMismatch},
+		{"sign spoken", "set offset to -5", "set offset to minus five", VerifyOK},
+		{"sign kept literally", "set offset to -5", "set offset to -5", VerifyOK},
+		{"percent spoken", "set threshold to 5%", "set threshold to 5 percent", VerifyOK},
+		{"plus spoken", "use C++", "use C plus plus", VerifyOK},
+		{"currency symbol vs words", "pay $5", "pay 5 dollars", VerifyOK},
+		{"currency dropped", "pay $5", "pay 5", VerifyPartial},
+		{"unlisted symbol dropped", "email a@b", "email a b", VerifyPartial},
+		{"unlisted symbol kept", "email a@b", "email a@b", VerifyOK},
+		{"hash dropped", "use #5", "use 5", VerifyPartial},
+		{"hyphenated word", "a well-known fix", "a well known fix", VerifyOK},
+		{"range hyphen kept", "run 5-10 times", "run 5 10 times", VerifyPartial},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := VerifyExactTranscript(tc.approved, tc.transcript); got != tc.want {
+				t.Fatalf("got %q want %q", got, tc.want)
+			}
+		})
+	}
+}

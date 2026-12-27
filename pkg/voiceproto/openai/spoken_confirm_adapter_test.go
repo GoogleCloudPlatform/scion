@@ -17,6 +17,7 @@ package openai
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -46,6 +47,12 @@ type spokenMock struct {
 	synthTranscript func(text string) string
 	synthRequests   []string
 	synthFrames     int
+	// synthTags records the PCM marker of each synthesized utterance (index
+	// matches synthRequests), so tests can tell exactly whose audio was heard.
+	synthTags []uint32
+	// receiptTags records the PCM marker of each model-spoken receipt on the
+	// main connection (the legacy tool-result narration path).
+	receiptTags []uint32
 }
 
 type spokenMockTurn struct {
@@ -65,6 +72,7 @@ func startSpokenMock(t *testing.T, m *spokenMock) string {
 		_ = conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{"type": "realtime"}})
 		var audioSeen bool
 		var userText string
+		var awaitingReceipt bool
 		var itemID string
 		var turn spokenMockTurn
 		seq := 0
@@ -101,6 +109,9 @@ func startSpokenMock(t *testing.T, m *spokenMock) string {
 			case "conversation.item.create":
 				var ci conversationItemCreateEvent
 				if err := json.Unmarshal(mustMarshal(raw), &ci); err == nil {
+					if ci.Item.Type == "function_call_output" {
+						awaitingReceipt = true
+					}
 					for _, c := range ci.Item.Content {
 						if c.Text != "" {
 							userText = c.Text
@@ -123,11 +134,27 @@ func startSpokenMock(t *testing.T, m *spokenMock) string {
 					if frames <= 0 {
 						frames = 3
 					}
-					pcm := makeDeterministicPCM(0xBEEF0001, voiceproto.DefaultAudioFormat(), frames)
+					m.mu.Lock()
+					tag := 0xBEEF0000 + uint32(len(m.synthRequests))
+					m.synthTags = append(m.synthTags, tag)
+					m.mu.Unlock()
+					pcm := makeDeterministicPCM(tag, voiceproto.DefaultAudioFormat(), frames)
 					_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "response_id": respID, "delta": base64.StdEncoding.EncodeToString(pcm)})
 					if tr != "" {
 						_ = conn.WriteJSON(map[string]any{"type": "response.output_audio_transcript.done", "response_id": respID, "transcript": tr})
 					}
+					_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": respID, "status": "completed"}})
+					continue
+				}
+				if awaitingReceipt {
+					awaitingReceipt = false
+					m.mu.Lock()
+					tag := 0xCAFE0000 + uint32(len(m.receiptTags)+1)
+					m.receiptTags = append(m.receiptTags, tag)
+					m.mu.Unlock()
+					pcm := makeDeterministicPCM(tag, voiceproto.DefaultAudioFormat(), 3)
+					_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "response_id": respID, "delta": base64.StdEncoding.EncodeToString(pcm)})
+					_ = conn.WriteJSON(map[string]any{"type": "response.output_audio_transcript.delta", "response_id": respID, "delta": "Sent to Scout in project Atlas."})
 					_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": respID, "status": "completed"}})
 					continue
 				}
@@ -228,28 +255,53 @@ func (r *spokenAdapterRig) speak() {
 	r.sess.RunQueuedTurns(context.Background(), nil, nil)
 }
 
-// playOut acknowledges the active playback in (fake) real time and returns the caption.
-func (r *spokenAdapterRig) playOut() string {
-	r.t.Helper()
-	var start *voiceproto.PlaybackStartMessage
-	caption := ""
-	for _, m := range r.sess.OutboundMessages() {
+// heard is what the client actually received for one playback.
+type heard struct {
+	caption string
+	frames  [][]byte
+	total   int
+}
+
+// pull drains outbound items, recording any playback start, caption and frames.
+func (r *spokenAdapterRig) pull(h *heard, start **voiceproto.PlaybackStartMessage) {
+	msgs, frames := r.sess.DrainOutbound()
+	for _, m := range msgs {
 		switch v := m.(type) {
 		case voiceproto.PlaybackStartMessage:
 			c := v
-			start = &c
+			*start = &c
 		case voiceproto.CaptionUpdateMessage:
 			if v.Speaker == voiceproto.CaptionSpeakerAssistant {
-				caption = v.Text
+				h.caption = v.Text
 			}
 		}
 	}
-	r.sess.DrainOutbound()
-	if start == nil {
-		return caption
+	for _, f := range frames {
+		h.frames = append(h.frames, append([]byte(nil), f.Payload...))
 	}
+}
+
+// listen plays the active playback out like a client: it acknowledges only
+// frames it actually received, in fake real time, and fails if the advertised
+// frame count and the emitted frames disagree. ok is false when no playback
+// started (a caption-only outcome).
+func (r *spokenAdapterRig) listen() (heard, bool) {
+	r.t.Helper()
+	var h heard
+	var start *voiceproto.PlaybackStartMessage
+	r.pull(&h, &start)
+	if start == nil {
+		return h, false
+	}
+	h.total = start.TotalFrames
 	fd := time.Duration(voiceproto.DefaultAudioFormat().FrameDurationMs) * time.Millisecond
 	for i := 0; i < start.TotalFrames; i++ {
+		if i >= len(h.frames) {
+			r.pull(&h, &start)
+		}
+		if i >= len(h.frames) {
+			r.t.Fatalf("playback advertises %d frames but only %d were emitted", start.TotalFrames, len(h.frames))
+		}
 		r.advance(fd)
 		st := voiceproto.PlaybackAckProgress
 		if i == start.TotalFrames-1 {
@@ -259,20 +311,96 @@ func (r *spokenAdapterRig) playOut() string {
 			V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck, Epoch: r.epoch,
 			PlaybackID: start.PlaybackID, Generation: start.Generation, Seq: int64(i), Status: st,
 		}); err != nil {
-			r.t.Fatalf("ack: %v", err)
+			r.t.Fatalf("ack %d: %v", i, err)
 		}
 	}
-	return caption
+	r.pull(&h, &start)
+	if len(h.frames) != start.TotalFrames {
+		r.t.Fatalf("emitted %d frames, advertised %d", len(h.frames), start.TotalFrames)
+	}
+	return h, true
+}
+
+// speakWith scripts one more committed turn and speaks it.
+func (r *spokenAdapterRig) speakWith(turn spokenMockTurn) {
+	r.t.Helper()
+	r.mock.mu.Lock()
+	r.mock.turns = append(r.mock.turns, turn)
+	r.mock.mu.Unlock()
+	r.advance(spoken.DefaultConfig().EchoTail + 50*time.Millisecond)
+	r.speak()
+}
+
+// playOut requires an audible playback.
+func (r *spokenAdapterRig) playOut() heard {
+	r.t.Helper()
+	h, ok := r.listen()
+	if !ok {
+		r.t.Fatalf("no playback started (caption=%q)", h.caption)
+	}
+	return h
+}
+
+// synth returns the n-th (1-based) synthesis request text and PCM marker.
+func (r *spokenAdapterRig) synth(n int) (string, uint32) {
+	r.t.Helper()
+	r.mock.mu.Lock()
+	defer r.mock.mu.Unlock()
+	if n < 1 || n > len(r.mock.synthRequests) || n > len(r.mock.synthTags) {
+		r.t.Fatalf("synthesis #%d not requested (have %d)", n, len(r.mock.synthRequests))
+	}
+	return r.mock.synthRequests[n-1], r.mock.synthTags[n-1]
+}
+
+func (r *spokenAdapterRig) synthCount() int {
+	r.mock.mu.Lock()
+	defer r.mock.mu.Unlock()
+	return len(r.mock.synthRequests)
+}
+
+// assertAudio requires every received frame to carry the marker of the expected
+// synthesis, in order.
+func assertAudio(t *testing.T, h heard, tag uint32) {
+	t.Helper()
+	if len(h.frames) == 0 {
+		t.Fatal("no audio frames were heard")
+	}
+	for i, f := range h.frames {
+		if len(f) < 8 || binary.BigEndian.Uint32(f[:4]) != tag {
+			t.Fatalf("frame %d does not carry marker %#x", i, tag)
+		}
+		if got := binary.BigEndian.Uint32(f[4:8]); got != uint32(i+1) {
+			t.Fatalf("frame %d out of order (counter %d)", i, got)
+		}
+	}
+}
+
+func (r *spokenAdapterRig) onlyTarget(body string) {
+	r.t.Helper()
+	dms := r.disp.SentDMs()
+	if len(dms) != 1 || dms[0].Recipient != "scout-atlas" || dms[0].Body != body {
+		r.t.Fatalf("sent = %+v, want exactly one DM to scout-atlas with %q", dms, body)
+	}
 }
 
 const adapterSpokenRequest = "Tell Scout in Atlas the build passed"
 
 var adapterTool = &struct{ Target, Project, Body string }{"scout", "atlas", "the build passed"}
 
+// readbackOnly applies a transcript mutation to the readback utterance only.
+func readbackOnly(mut func(string) string) func(string) string {
+	return func(s string) string {
+		if strings.Contains(s, voiceproto.SpokenInstructionsText) {
+			return mut(s)
+		}
+		return s
+	}
+}
+
 // Through the real OpenAI adapter (scripted WebSocket audio, transcription and
-// synthesis events): the readback is released only with a matching output
-// transcript, and only a verified whole-answer confirmation sends, once.
-func TestOpenAISpokenConfirm_OnModeReadbackAndConfirm(t *testing.T) {
+// synthesis events): the readback and the receipt are heard with the right
+// markers, and only a verified whole-answer confirmation sends, once.
+func TestOpenAISpokenConfirm_OnModeReadbackConfirmAndReceiptAudio(t *testing.T) {
 	m := &spokenMock{turns: []spokenMockTurn{
 		{evidence: adapterSpokenRequest, tool: adapterTool},
 		{evidence: "send it"},
@@ -282,46 +410,113 @@ func TestOpenAISpokenConfirm_OnModeReadbackAndConfirm(t *testing.T) {
 	if len(r.disp.SentDMs()) != 0 {
 		t.Fatalf("dispatched before confirmation: %d", len(r.disp.SentDMs()))
 	}
-	if got := r.playOut(); !strings.Contains(got, "the build passed") || !strings.Contains(got, "Say send it") {
-		t.Fatalf("readback = %q", got)
+	rb := r.playOut()
+	text, tag := r.synth(1)
+	if !strings.HasPrefix(text, "To Scout in Atlas. Message — the build passed.") || !strings.HasSuffix(text, voiceproto.SpokenInstructionsText) {
+		t.Fatalf("readback text = %q", text)
 	}
-	m.mu.Lock()
-	asked := append([]string(nil), m.synthRequests...)
-	m.mu.Unlock()
-	if len(asked) != 1 || !strings.Contains(asked[0], "To Scout in Atlas") {
-		t.Fatalf("synthesis requests = %q", asked)
+	assertAudio(t, rb, tag)
+	if rb.total != len(rb.frames) {
+		t.Fatalf("heard %d of %d frames", len(rb.frames), rb.total)
 	}
+
 	r.advance(spoken.DefaultConfig().EchoTail + 50*time.Millisecond)
 	r.speak()
-	if n := len(r.disp.SentDMs()); n != 1 {
-		t.Fatalf("dispatches = %d, want 1", n)
+	r.onlyTarget("the build passed")
+	rc := r.playOut()
+	rtext, rtag := r.synth(2)
+	if !strings.HasPrefix(rtext, "Sent to Scout in Atlas") {
+		t.Fatalf("receipt text = %q", rtext)
 	}
-	if body := r.disp.SentDMs()[0].Body; body != "the build passed" {
-		t.Fatalf("body = %q", body)
+	assertAudio(t, rc, rtag)
+	if rtag == tag {
+		t.Fatal("receipt must be its own synthesis")
 	}
+	if n := r.synthCount(); n != 2 {
+		t.Fatalf("synthesis requests = %d, want readback and receipt only", n)
+	}
+	// A repeated confirmation sends nothing more.
+	r.speakWith(spokenMockTurn{evidence: "send it"})
+	r.onlyTarget("the build passed")
 }
 
-func TestOpenAISpokenConfirm_AlteredOutputTranscriptNeverArmsOrSends(t *testing.T) {
+func TestOpenAISpokenConfirm_AlteredReadbackNeverArmsSpeaksRefusalAndSendsNothing(t *testing.T) {
 	muts := map[string]func(string) string{
 		"missing":   func(string) string { return "" },
 		"truncated": func(s string) string { return s[:len(s)/2] },
 		"swapped":   func(s string) string { return strings.Replace(s, "Scout", "Orbit", 1) },
 		"body":      func(s string) string { return strings.Replace(s, "passed", "failed", 1) },
+		"reversed": func(s string) string {
+			w := strings.Fields(s)
+			for i, j := 0, len(w)-1; i < j; i, j = i+1, j-1 {
+				w[i], w[j] = w[j], w[i]
+			}
+			return strings.Join(w, " ")
+		},
 	}
 	for name, mut := range muts {
 		t.Run(name, func(t *testing.T) {
 			m := &spokenMock{turns: []spokenMockTurn{
 				{evidence: adapterSpokenRequest, tool: adapterTool},
 				{evidence: "send it"},
-			}, synthTranscript: mut}
+			}, synthTranscript: readbackOnly(mut)}
 			r := newSpokenAdapterRig(t, spoken.ModeOn, m)
 			r.speak()
 			if r.sess.SpokenPending() {
 				t.Fatal("pending must be withdrawn")
 			}
-			if got := r.playOut(); got != voiceproto.SpokenReadbackUnavailableText {
-				t.Fatalf("spoken = %q", got)
+			refusal := r.playOut()
+			readbackText, readbackTag := r.synth(1)
+			refusalText, refusalTag := r.synth(2)
+			if !strings.Contains(readbackText, voiceproto.SpokenInstructionsText) {
+				t.Fatalf("first synthesis was not the readback: %q", readbackText)
 			}
+			if refusalText != voiceproto.SpokenReadbackUnavailableText {
+				t.Fatalf("refusal text = %q", refusalText)
+			}
+			assertAudio(t, refusal, refusalTag)
+			for _, f := range refusal.frames {
+				if binary.BigEndian.Uint32(f[:4]) == readbackTag {
+					t.Fatal("rejected readback audio reached the client")
+				}
+			}
+			r.advance(spoken.DefaultConfig().EchoTail + 50*time.Millisecond)
+			r.speak()
+			if n := len(r.disp.SentDMs()); n != 0 {
+				t.Fatalf("dispatches = %d", n)
+			}
+			if n := r.synthCount(); n != 2 {
+				t.Fatalf("synthesis requests = %d, want readback and one refusal (no retry)", n)
+			}
+		})
+	}
+}
+
+// Symbols and units are part of the authorized message: audio that drops them
+// is rejected at the adapter, with no arming and no send after "send it".
+func TestOpenAISpokenConfirm_ReadbackDroppingSymbolsIsRejected(t *testing.T) {
+	cases := []struct {
+		name, say, body string
+		mut             func(string) string
+	}{
+		{"sign", "Tell Scout in Atlas set the offset to -5", "set the offset to -5", func(s string) string { return strings.Replace(s, "-5", "5", 1) }},
+		{"percent", "Tell Scout in Atlas set the threshold to 5%", "set the threshold to 5%", func(s string) string { return strings.Replace(s, "5%", "5", 1) }},
+		{"plus plus", "Tell Scout in Atlas use C++", "use C++", func(s string) string { return strings.Replace(s, "C++", "C", 1) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := &struct{ Target, Project, Body string }{"scout", "atlas", tc.body}
+			m := &spokenMock{turns: []spokenMockTurn{{evidence: tc.say, tool: tool}, {evidence: "send it"}}, synthTranscript: readbackOnly(tc.mut)}
+			r := newSpokenAdapterRig(t, spoken.ModeOn, m)
+			r.speak()
+			if r.sess.SpokenPending() {
+				t.Fatal("an altered readback must not leave a pending request")
+			}
+			text, _ := r.synth(1)
+			if !strings.Contains(text, tc.body) {
+				t.Skipf("body was not carried into the readback (%q); grounding changed it", text)
+			}
+			r.playOut()
 			r.advance(spoken.DefaultConfig().EchoTail + 50*time.Millisecond)
 			r.speak()
 			if n := len(r.disp.SentDMs()); n != 0 {
@@ -331,19 +526,39 @@ func TestOpenAISpokenConfirm_AlteredOutputTranscriptNeverArmsOrSends(t *testing.
 	}
 }
 
-func TestOpenAISpokenConfirm_OffModeSingleVerifiedTurnSendsOnce(t *testing.T) {
+// If even the refusal cannot be verified it is shown, never played or retried.
+func TestOpenAISpokenConfirm_UnverifiableRefusalIsCaptionOnly(t *testing.T) {
+	m := &spokenMock{turns: []spokenMockTurn{{evidence: adapterSpokenRequest, tool: adapterTool}},
+		synthTranscript: func(string) string { return "" }}
+	r := newSpokenAdapterRig(t, spoken.ModeOn, m)
+	r.speak()
+	h, ok := r.listen()
+	if ok || len(h.frames) != 0 {
+		t.Fatalf("unverified audio reached the client (ok=%v frames=%d)", ok, len(h.frames))
+	}
+	if h.caption != voiceproto.SpokenReadbackUnavailableText {
+		t.Fatalf("caption = %q", h.caption)
+	}
+	if n := r.synthCount(); n != 2 || len(r.disp.SentDMs()) != 0 {
+		t.Fatalf("synthesis=%d dispatches=%d", n, len(r.disp.SentDMs()))
+	}
+}
+
+func TestOpenAISpokenConfirm_OffModeSingleVerifiedTurnSendsOnceWithReceiptAudio(t *testing.T) {
 	m := &spokenMock{turns: []spokenMockTurn{{evidence: adapterSpokenRequest, tool: adapterTool}}}
 	r := newSpokenAdapterRig(t, spoken.ModeOff, m)
 	r.speak()
-	if n := len(r.disp.SentDMs()); n != 1 {
-		t.Fatalf("dispatches = %d, want 1", n)
-	}
+	r.onlyTarget("the build passed")
+	rc := r.playOut()
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, s := range m.synthRequests {
-		if strings.Contains(s, "Say send it") {
-			t.Fatalf("off mode must not read back: %q", s)
-		}
+	receipts := append([]uint32(nil), m.receiptTags...)
+	m.mu.Unlock()
+	if len(receipts) != 1 {
+		t.Fatalf("receipt narrations = %d, want 1", len(receipts))
+	}
+	assertAudio(t, rc, receipts[0])
+	if n := r.synthCount(); n != 0 {
+		t.Fatalf("off mode must not synthesize a readback or prompt (%d syntheses)", n)
 	}
 	if r.sess.SpokenPending() {
 		t.Fatal("off mode leaves nothing pending")
@@ -359,6 +574,38 @@ func TestOpenAISpokenConfirm_NoTranscriptEvidenceNeverSends(t *testing.T) {
 			if n := len(r.disp.SentDMs()); n != 0 || r.sess.SpokenPending() {
 				t.Fatalf("dispatches=%d pending=%v", n, r.sess.SpokenPending())
 			}
+			h, ok := r.listen()
+			if ok {
+				assertAudio(t, h, func() uint32 { _, tag := r.synth(1); return tag }())
+				if text, _ := r.synth(1); text != voiceproto.SpokenUnverifiedText {
+					t.Fatalf("spoken %q, want the unverified refusal", text)
+				}
+			}
 		})
 	}
+}
+
+// Positive control: a faithful readback that speaks the symbols in words is
+// accepted and the confirmed send carries the symbols exactly.
+func TestOpenAISpokenConfirm_ReadbackSpeakingSymbolsAsWordsIsAccepted(t *testing.T) {
+	tool := &struct{ Target, Project, Body string }{"scout", "atlas", "use C++ at 5%"}
+	m := &spokenMock{turns: []spokenMockTurn{
+		{evidence: "Tell Scout in Atlas use C++ at 5%", tool: tool},
+		{evidence: "send it"},
+	}, synthTranscript: readbackOnly(func(s string) string {
+		return strings.NewReplacer("C++", "C plus plus", "5%", "5 percent").Replace(s)
+	})}
+	r := newSpokenAdapterRig(t, spoken.ModeOn, m)
+	r.speak()
+	if !r.sess.SpokenPending() {
+		t.Fatal("a faithful readback must arm the confirmation")
+	}
+	text, tag := r.synth(1)
+	assertAudio(t, r.playOut(), tag)
+	if !strings.Contains(text, "use C++ at 5%") {
+		t.Fatalf("readback text = %q", text)
+	}
+	r.advance(spoken.DefaultConfig().EchoTail + 50*time.Millisecond)
+	r.speak()
+	r.onlyTarget("use C++ at 5%")
 }

@@ -647,6 +647,17 @@ func TestSpokenConfirm_On_CaptureBindingRejectsEarlyReplayedAndPreWindowStreams(
 	})
 }
 
+// onlyReadback applies a transcript mutation to the readback utterance only,
+// so the fixed limitation that follows is rendered faithfully.
+func onlyReadback(mut func(string) string) func(string) string {
+	return func(s string) string {
+		if strings.Contains(s, SpokenInstructionsText) {
+			return mut(s)
+		}
+		return s
+	}
+}
+
 // The readback is released only when the provider's reported output equals the
 // whole authorized text. Anything else withdraws the request before a frame is
 // emitted or the fence armed, speaks one fixed limitation, and nothing sends.
@@ -670,7 +681,7 @@ func TestSpokenConfirm_On_UnverifiedReadbackNeverArmsOrSends(t *testing.T) {
 	for name, mut := range mutations {
 		t.Run(name, func(t *testing.T) {
 			h := newSpokenHarness(t, true, spoken.ModeOn)
-			h.prov.transcript = mut
+			h.prov.transcript = onlyReadback(mut)
 			gen := h.sess.spokenConfirm.fence.Generation()
 			h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
 			if h.sess.SpokenPending() {
@@ -714,7 +725,7 @@ type plainSynthProvider struct{ *scriptedSpokenProvider }
 
 func (p plainSynthProvider) SynthesizeSpeechWithTranscript() {} // shadow: not a TranscriptSynthesizer
 
-func TestSpokenConfirm_On_ProviderWithoutOutputTranscriptNeverReadsBack(t *testing.T) {
+func TestSpokenConfirm_On_ProviderWithoutOutputTranscriptNeverSpeaksAnything(t *testing.T) {
 	h := newSpokenHarness(t, true, spoken.ModeOn)
 	h.sess.mu.Lock()
 	h.sess.provider = plainSynthProvider{h.prov}
@@ -723,8 +734,34 @@ func TestSpokenConfirm_On_ProviderWithoutOutputTranscriptNeverReadsBack(t *testi
 	if h.sess.SpokenPending() || h.sent() != 0 {
 		t.Fatalf("pending=%v sent=%d", h.sess.SpokenPending(), h.sent())
 	}
-	if got := h.playOut(); got != SpokenReadbackUnavailableText {
-		t.Fatalf("spoken = %q", got)
+	// Nothing can be verified, so nothing is played: the limitation is a caption only.
+	for _, m := range h.sess.OutboundMessages() {
+		if _, ok := m.(PlaybackStartMessage); ok {
+			t.Fatal("unverifiable speech was played")
+		}
+	}
+	if got := h.lastCaption(); got != SpokenReadbackUnavailableText {
+		t.Fatalf("caption = %q", got)
+	}
+}
+
+// When even the fixed limitation cannot be verified it is shown, not played, and
+// not retried.
+func TestSpokenConfirm_On_UnverifiableLimitationIsCaptionOnlyAndNotRetried(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	synths := 0
+	h.prov.transcript = func(s string) string { synths++; return "" }
+	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+	if synths != 2 {
+		t.Fatalf("synthesis attempts = %d, want the readback and one limitation only", synths)
+	}
+	for _, m := range h.sess.OutboundMessages() {
+		if _, ok := m.(PlaybackStartMessage); ok {
+			t.Fatal("unverified audio was played")
+		}
+	}
+	if got := h.lastCaption(); got != SpokenReadbackUnavailableText {
+		t.Fatalf("caption = %q", got)
 	}
 }
 
@@ -787,7 +824,7 @@ func TestSpokenConfirm_NeverReachesDebugCapture(t *testing.T) {
 	})
 	t.Run("on unverified readback", func(t *testing.T) {
 		run(t, spoken.ModeOn, func(h *spokenHarness) {
-			h.prov.transcript = func(s string) string { return s[:len(s)/2] }
+			h.prov.transcript = onlyReadback(func(s string) string { return s[:len(s)/2] })
 			plan(h)
 			h.playOut()
 		})
@@ -925,5 +962,64 @@ func TestSpokenConfirm_LastMomentAuthorityChangeStopsDispatch(t *testing.T) {
 				t.Fatalf("counters = %+v", c)
 			}
 		})
+	}
+}
+
+// A receipt whose audio does not say what was authorized is never played and
+// never retried; the true receipt is shown as text and the send happened once.
+func TestSpokenConfirm_On_ContraryReceiptAudioIsNeverPlayed(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	requestAndReadback(t, h)
+	h.afterEchoGuard()
+	receiptSynth := 0
+	h.prov.transcript = func(s string) string {
+		if strings.HasPrefix(s, "Sent to") {
+			receiptSynth++
+			return "I did not send that."
+		}
+		return s
+	}
+	h.say(spokenEvidencePlan("send it", true))
+	if h.sent() != 1 {
+		t.Fatalf("dispatches = %d, want 1", h.sent())
+	}
+	if receiptSynth != 1 {
+		t.Fatalf("receipt synthesis attempts = %d, want 1 (no retry)", receiptSynth)
+	}
+	for _, m := range h.sess.OutboundMessages() {
+		if _, ok := m.(PlaybackStartMessage); ok {
+			t.Fatal("contrary receipt audio was played")
+		}
+	}
+	if got := h.lastCaption(); !strings.HasPrefix(got, "Sent to Scout in Atlas") {
+		t.Fatalf("caption = %q", got)
+	}
+}
+
+// Assistant audio that plays inside the open window (here a second utterance
+// started after the readback completed) disqualifies a confirmation captured
+// over it, even though the readback itself finished cleanly.
+func TestSpokenConfirm_On_OtherAssistantAudioInsideWindowDisqualifiesCapture(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	requestAndReadback(t, h)
+	h.afterEchoGuard()
+	// Simulate a reply / proactive update / offer sounding inside the window.
+	h.sess.mu.Lock()
+	h.sess.spokenConfirm.audibleUntil = h.clk.Now().Add(2 * time.Second)
+	h.sess.mu.Unlock()
+	h.say(spokenEvidencePlan("send it", true))
+	if h.sent() != 0 || h.sess.SpokenPending() {
+		t.Fatalf("sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
+	}
+}
+
+// The same capture is accepted once nothing else was audible (positive control).
+func TestSpokenConfirm_On_NoOtherAudioInsideWindowStillConfirms(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	requestAndReadback(t, h)
+	h.afterEchoGuard()
+	h.say(spokenEvidencePlan("send it", true))
+	if h.sent() != 1 {
+		t.Fatalf("dispatches = %d, want 1", h.sent())
 	}
 }

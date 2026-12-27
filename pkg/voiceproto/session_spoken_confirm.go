@@ -489,33 +489,44 @@ func (s *Session) emitSpokenSpeechLocked(
 		caption(text, kind)
 		return finish()
 	}
-	frames, transcript, checked, synthErr := s.synthesizeVerifiedLocked(WithSynthesisPurpose(turnCtx, SynthesisPurposeClarification), "", text, 4, readback)
+	// Every spoken-send utterance (readback, receipt, refusal) is verified
+	// against its authorized text before any frame is released: an unverified
+	// or contrary rendition is never played and never retried.
+	frames, transcript, checked, synthErr := s.synthesizeVerifiedLocked(WithSynthesisPurpose(turnCtx, SynthesisPurposeClarification), "", text, 4, true)
+	if synthErr == nil && !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_speech")
+		s.mu.Unlock()
+		return nil
+	}
 	if synthErr != nil {
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_speech")
 			s.mu.Unlock()
 			return nil
 		}
-		if readback {
-			s.spokenInvalidateLocked("readback_synthesis_failed")
-			if !errors.Is(synthErr, errPlaybackSuperseded) {
-				caption(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
+		if errors.Is(synthErr, errPlaybackSuperseded) {
+			if readback {
+				s.spokenInvalidateLocked("readback_superseded")
 			}
-			return finish()
+			s.mu.Unlock()
+			return nil
+		}
+		if readback {
+			// Withdraw first, then offer the fixed limitation audibly once.
+			return failReadback("readback_synthesis_failed")
 		}
 		caption(text, kind)
 		return finish()
 	}
-	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
-		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_speech")
-		s.mu.Unlock()
-		return nil
-	}
-	if readback {
-		if !checked || speech.VerifyExactTranscript(text, transcript) != speech.VerifyOK {
+	if !checked || speech.VerifyExactTranscript(text, transcript) != speech.VerifyOK {
+		if readback {
 			// Frames are dropped without ever being emitted.
 			return failReadback("readback_unverified")
 		}
+		// An unverifiable receipt or limitation is shown, never played.
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "spoken_speech_unverified")
+		caption(text, kind)
+		return finish()
 	}
 	if !s.canEmitAudioLocked() || s.activePlayback != nil {
 		if readback {
@@ -611,6 +622,11 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 			Stream: in.SpokenCapture.Stream, StreamID: in.SpokenCapture.StreamID,
 			Turn: in.TurnID, Seq: in.SpokenCapture.Seq, CaptureStart: in.InputStartedAt, CaptureEnd: in.AdmittedAt,
 		}, now)
+	}
+	if verified && consumeErr == nil && s.spokenCaptureOverlapsAudioLocked(in.InputStartedAt) {
+		// Any assistant audio inside the window (replies, proactive updates,
+		// offers) disqualifies the capture, not just the readback itself.
+		consumeErr = spoken.ErrFenceOverlap
 	}
 	cancelDraft := func(reason DraftCancelReason) {
 		if draftLive {
