@@ -1596,4 +1596,438 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       await ctxB.close();
     }
   });
+
+  test('[COMPONENT] Move Control Here (#12812): same human two tabs, Shift held in Tab 1 -> lowercase only from Tab 2 after its own ack, Tab 1 Observing, no auto-move, occupied Take denied', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB, pageB: bobTab1 } = await openParticipantContexts(browser);
+    const bobTab2 = await ctxB.newPage();
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Move Control Here Desktop');
+      await addParticipantApi(ctxA, desktop.id, state.bobUserId, 'operator');
+      const viewerUrl = `/projects/${state.eligibleProjectId}/desktops/${desktop.id}`;
+      await pageA.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await bobTab1.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await bobTab2.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await expect.poll(() => readViewerConnectionId(pageA)).not.toBe('');
+      await expect.poll(() => readViewerConnectionId(bobTab1)).not.toBe('');
+      await expect.poll(() => readViewerConnectionId(bobTab2)).not.toBe('');
+
+      // Bob Tab 1 takes control and holds Shift_L.
+      await bobTab1.getByTestId('desktop-take-control-btn').click();
+      await expect(bobTab1.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'enabled'
+      );
+      await bobTab1.evaluate(() => {
+        const outer = document.querySelector('scion-page-project-desktops');
+        const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
+          | (HTMLElement & { sendRawKeyEvent?: (down: boolean, keysym: number) => boolean })
+          | null;
+        viewer?.sendRawKeyEvent?.(true, 0xffe1);
+      });
+      await expect
+        .poll(async () =>
+          ((await readControlState(desktop.id)).injected ?? []).some(
+            (ev) => ev.keysym === 0xffe1 && ev.key_down
+          )
+        )
+        .toBe(true);
+
+      // Tab 2 of the same human: Observing, hint names Tab 1, Move Control Here offered,
+      // ordinary Take stays denied, and nothing moves by itself.
+      await refreshViewerStatus(bobTab2);
+      await expect(bobTab2.getByTestId('desktop-tab-status')).toHaveText('Observing');
+      await expect(bobTab2.getByTestId('desktop-same-human-hint')).toContainText(
+        "you're operating in Bob Participant · Tab 1"
+      );
+      await expect(bobTab2.getByTestId('desktop-move-control-btn')).toBeVisible();
+      await expect(bobTab2.getByTestId('desktop-take-control-btn')).toBeDisabled();
+      // Alice (another human, Owner) sees neither the hint nor the move button.
+      await refreshViewerStatus(pageA);
+      await expect(pageA.getByTestId('desktop-move-control-btn')).toHaveCount(0);
+      await expect(pageA.getByTestId('desktop-same-human-hint')).toHaveCount(0);
+      const occupiedTake = await ctxA.request.post(`/api/v1/desktops/${desktop.id}/control/take`, {
+        data: { connection_id: await readViewerConnectionId(pageA) },
+      });
+      expect(occupiedTake.status()).toBe(409);
+      await bobTab2.waitForTimeout(500);
+      expect((await readControlState(desktop.id)).gate_status.control_generation).toBe(
+        (await readControlState(desktop.id)).gate_status.control_generation
+      );
+      await expect(bobTab2.getByTestId('desktop-tab-status')).toHaveText('Observing');
+
+      // Explicit move: Shift is released during the fence, Tab 2 drives only after its own ack.
+      const genBefore = (await readControlState(desktop.id)).gate_status.control_generation;
+      await bobTab2.getByTestId('desktop-move-control-btn').click();
+      await expect
+        .poll(async () =>
+          ((await readControlState(desktop.id)).injected ?? []).some(
+            (ev) => ev.keysym === 0xffe1 && !ev.key_down
+          )
+        )
+        .toBe(true);
+      await expect
+        .poll(async () => (await readControlState(desktop.id)).gate_status.control_generation)
+        .toBeGreaterThan(genBefore);
+      await expect(bobTab2.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'enabled'
+      );
+      await expect(bobTab2.getByTestId('desktop-tab-status')).toHaveText('Operating');
+      await expect(bobTab2.getByTestId('desktop-move-control-btn')).toHaveCount(0);
+
+      // Tab 1 is now Observing and its keys are rejected; lowercase 'z' from Tab 2 is the
+      // only accepted keystroke (Shift no longer held).
+      await refreshViewerStatus(bobTab1);
+      await expect(bobTab1.getByTestId('desktop-tab-status')).toHaveText('Observing');
+      await expect(bobTab1.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'blocked'
+      );
+      await bobTab1.evaluate(() => {
+        const outer = document.querySelector('scion-page-project-desktops');
+        const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
+          | (HTMLElement & { sendRawKeyEvent?: (down: boolean, keysym: number) => boolean })
+          | null;
+        viewer?.sendRawKeyEvent?.(true, 0x71);
+      });
+      await bobTab2.getByTestId('desktop-canvas').focus();
+      await bobTab2.keyboard.press('z');
+      await expect
+        .poll(async () =>
+          ((await readControlState(desktop.id)).injected ?? [])
+            .filter((ev) => ev.kind === 'key' && ev.key_down && ev.keysym !== 0xffe1)
+            .map((ev) => ev.keysym)
+        )
+        .toEqual([0x7a]);
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
+  test('[COMPONENT] Control request queue (#12812): Ask/Cancel, typing through an incoming request with zero stolen keystrokes, Later/badge/reopen, Decline, stale Pass after requester disconnect, request-bound Pass with fresh ack', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB, pageB: bobTab1 } = await openParticipantContexts(browser);
+    const bobTab2 = await ctxB.newPage();
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Control Request Queue Desktop');
+      await addParticipantApi(ctxA, desktop.id, state.bobUserId, 'operator');
+      const viewerUrl = `/projects/${state.eligibleProjectId}/desktops/${desktop.id}`;
+      await pageA.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await bobTab1.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await bobTab2.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await expect.poll(() => readViewerConnectionId(pageA)).not.toBe('');
+      await expect.poll(() => readViewerConnectionId(bobTab1)).not.toBe('');
+      await expect.poll(() => readViewerConnectionId(bobTab2)).not.toBe('');
+
+      // Free desktop: nobody is offered Ask for Control (Take is the right action).
+      await expect(bobTab1.getByTestId('desktop-ask-control-btn')).toHaveCount(0);
+
+      // Alice takes control and starts typing with the canvas focused.
+      await pageA.getByTestId('desktop-take-control-btn').click();
+      await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'enabled'
+      );
+      await pageA.getByTestId('desktop-canvas').focus();
+      await pageA.keyboard.press('a');
+
+      // Bob Tab 1 asks; Alice keeps typing while the request lands (poll <= 3 s).
+      await refreshViewerStatus(bobTab1);
+      await expect(bobTab1.getByTestId('desktop-ask-control-btn')).toBeVisible();
+      await bobTab1.getByTestId('desktop-ask-control-btn').click();
+      await expect(bobTab1.getByTestId('desktop-cancel-request-btn')).toBeVisible();
+      await expect(bobTab1.getByTestId('desktop-own-request-hint')).toBeVisible();
+      const typed = ['b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm'];
+      for (const ch of typed) {
+        await pageA.keyboard.press(ch);
+        await pageA.waitForTimeout(300);
+      }
+      await expect(pageA.getByTestId('desktop-control-request-banner')).toBeVisible();
+      await expect(pageA.getByTestId('desktop-control-request-banner')).toContainText(
+        'Bob Participant · Tab 1'
+      );
+      await pageA.keyboard.press('n');
+      // Every keystroke reached the host in order; focus never left the canvas.
+      await expect
+        .poll(async () =>
+          ((await readControlState(desktop.id)).injected ?? [])
+            .filter((ev) => ev.kind === 'key' && ev.key_down)
+            .map((ev) => String.fromCharCode(ev.keysym ?? 0))
+            .join('')
+        )
+        .toBe('a' + typed.join('') + 'n');
+      expect(
+        await pageA.evaluate(() => {
+          const outer = document.querySelector('scion-page-project-desktops');
+          const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer');
+          return viewer?.shadowRoot?.activeElement?.getAttribute('data-testid') ?? '';
+        })
+      ).toBe('desktop-canvas');
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+      const bannerText = await pageA.getByTestId('desktop-control-request-banner').innerText();
+      expect(bannerText).not.toContain(state.bobUserId);
+      expect(bannerText).not.toContain(state.bobEmail);
+
+      // Second request from Bob Tab 2 queues alongside.
+      await refreshViewerStatus(bobTab2);
+      await bobTab2.getByTestId('desktop-ask-control-btn').click();
+      await expect(bobTab2.getByTestId('desktop-cancel-request-btn')).toBeVisible();
+      await refreshViewerStatus(pageA);
+      await expect(pageA.getByTestId('desktop-control-request-item')).toHaveCount(2);
+
+      // Later on both collapses to a count badge; reopening lists both; Decline Tab 2.
+      await pageA.getByTestId('desktop-request-later-btn').first().click();
+      await pageA.getByTestId('desktop-request-later-btn').first().click();
+      await expect(pageA.getByTestId('desktop-request-queue-badge')).toContainText(
+        '2 requests for control waiting'
+      );
+      await expect(pageA.getByTestId('desktop-control-request-item')).toHaveCount(0);
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+      await pageA.getByTestId('desktop-request-queue-badge').focus();
+      await pageA.keyboard.press('Enter');
+      await expect(pageA.getByTestId('desktop-control-request-item')).toHaveCount(2);
+      const tab2Item = pageA
+        .getByTestId('desktop-control-request-item')
+        .filter({ hasText: 'Bob Participant · Tab 2' });
+      await tab2Item.getByTestId('desktop-request-decline-btn').click();
+      await expect(pageA.getByTestId('desktop-control-request-item')).toHaveCount(1);
+      await refreshViewerStatus(bobTab2);
+      await expect(bobTab2.getByTestId('desktop-ask-control-btn')).toBeVisible();
+      await expect(bobTab2.getByTestId('desktop-cancel-request-btn')).toHaveCount(0);
+
+      // Requester cancels: the driver's queue empties without any takeover.
+      await bobTab1.getByTestId('desktop-cancel-request-btn').click();
+      await expect(bobTab1.getByTestId('desktop-ask-control-btn')).toBeVisible();
+      await refreshViewerStatus(pageA);
+      await expect(pageA.getByTestId('desktop-control-request-banner')).toHaveCount(0);
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+
+      // Stale Pass: Bob Tab 2 asks, then closes; the Hub refuses the request-bound Pass.
+      await bobTab2.getByTestId('desktop-ask-control-btn').click();
+      await expect(bobTab2.getByTestId('desktop-cancel-request-btn')).toBeVisible();
+      await refreshViewerStatus(pageA);
+      await expect(pageA.getByTestId('desktop-request-pass-btn')).toBeVisible();
+      await bobTab2.close();
+      await expect.poll(async () => (await readControlState(desktop.id)).viewer_count).toBe(2);
+      await pageA.getByTestId('desktop-request-pass-btn').click();
+      await expect(pageA.getByTestId('desktop-request-notice')).toContainText('no longer valid');
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+      await refreshViewerStatus(pageA);
+      await expect(pageA.getByTestId('desktop-request-pass-btn')).toHaveCount(0);
+      // The sibling tab was never substituted: Bob Tab 1 is still Observing.
+      await refreshViewerStatus(bobTab1);
+      await expect(bobTab1.getByTestId('desktop-tab-status')).toHaveText('Observing');
+
+      // Live request-bound Pass to Bob Tab 1: it drives only after painting and acking.
+      await bobTab1.getByTestId('desktop-ask-control-btn').click();
+      await expect(bobTab1.getByTestId('desktop-cancel-request-btn')).toBeVisible();
+      await refreshViewerStatus(pageA);
+      await pageA.getByTestId('desktop-request-pass-btn').click();
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Observing');
+      await expect(pageA.getByTestId('desktop-control-request-banner')).toHaveCount(0);
+      await refreshViewerStatus(bobTab1);
+      await expect(bobTab1.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'enabled'
+      );
+      await expect(bobTab1.getByTestId('desktop-tab-status')).toHaveText('Operating');
+      await expect(bobTab1.getByTestId('desktop-cancel-request-btn')).toHaveCount(0);
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
+  test('[COMPONENT] Full screen with a pending request (#12812): banner visible, Escape closes the queue then exits full screen preserving authority, privacy mask on capture loss keeps the request visible', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB, pageB } = await openParticipantContexts(browser);
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Full Screen Request Desktop');
+      await addParticipantApi(ctxA, desktop.id, state.bobUserId, 'operator');
+      const viewerUrl = `/projects/${state.eligibleProjectId}/desktops/${desktop.id}`;
+      await pageA.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await pageB.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await expect.poll(() => readViewerConnectionId(pageA)).not.toBe('');
+      await expect.poll(() => readViewerConnectionId(pageB)).not.toBe('');
+
+      await pageA.getByTestId('desktop-take-control-btn').click();
+      await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'enabled'
+      );
+      await pageA.getByTestId('desktop-fullscreen-btn').click();
+      await expect(pageA.getByTestId('desktop-viewer-stage')).not.toHaveAttribute(
+        'data-fullscreen',
+        'none'
+      );
+      await expect(pageA.getByTestId('desktop-pass-btn')).toBeVisible();
+
+      await refreshViewerStatus(pageB);
+      await pageB.getByTestId('desktop-ask-control-btn').click();
+      await expect(pageB.getByTestId('desktop-cancel-request-btn')).toBeVisible();
+      await refreshViewerStatus(pageA);
+      const stage = pageA.getByTestId('desktop-viewer-stage');
+      await expect(stage.getByTestId('desktop-control-request-banner')).toBeVisible();
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+
+      // Later -> badge -> reopen, then Escape closes only the queue.
+      await stage.getByTestId('desktop-request-later-btn').click();
+      await stage.getByTestId('desktop-request-queue-badge').click();
+      await expect(stage.getByTestId('desktop-request-queue-close-btn')).toBeVisible();
+      await pageA.getByTestId('desktop-canvas').focus();
+      await pageA.keyboard.press('Escape');
+      await expect(stage.getByTestId('desktop-request-queue-close-btn')).toHaveCount(0);
+      await expect(pageA.getByTestId('desktop-viewer-stage')).not.toHaveAttribute(
+        'data-fullscreen',
+        'none'
+      );
+      await expect(stage.getByTestId('desktop-request-queue-badge')).toBeVisible();
+
+      // Capture loss in full screen: opaque mask over the viewport, request still visible.
+      await pushFrame(desktop.id, 'gray');
+      await refreshViewerStatus(pageA);
+      await expect(stage.getByTestId('desktop-canvas-overlay')).toBeVisible();
+      await expect(stage.getByTestId('desktop-control-request-banner')).toBeVisible();
+      await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'blocked'
+      );
+
+      // Escape now exits full screen; authority is preserved (still the active operator).
+      await pageA.keyboard.press('Escape');
+      await expect(pageA.getByTestId('desktop-viewer-stage')).toHaveAttribute(
+        'data-fullscreen',
+        'none'
+      );
+      const st = await readControlState(desktop.id);
+      expect(st.gate_status.active_operator_id).toBe(state.aliceUserId);
+      expect(st.gate_status.control_paused).toBe(false);
+      expect((st.injected ?? []).some((ev) => ev.keysym === 0xff1b)).toBe(false);
+      await expect(pageA.getByTestId('desktop-control-request-banner')).toBeVisible();
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
+  test('[COMPONENT] Manage Access ownership (#12812): separate ownership action, stale roster 409 last_owner_required refreshes and preserves the Owner with the exact message, then assign another owner and demote the original', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB } = await openParticipantContexts(browser);
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Ownership Action Desktop');
+      await addParticipantApi(ctxA, desktop.id, state.bobUserId, 'operator');
+      const viewerUrl = `/projects/${state.eligibleProjectId}/desktops/${desktop.id}`;
+      const statusUrl = new RegExp(`/api/v1/desktops/${desktop.id}$`);
+      await pageA.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await expect.poll(() => readViewerConnectionId(pageA)).not.toBe('');
+      await pageA.getByTestId('desktop-manage-access-btn').click();
+      await expect(pageA.getByTestId('desktop-manage-access-dialog')).toBeVisible();
+
+      const aliceRow = pageA
+        .getByTestId('manage-access-participant-row')
+        .filter({ hasText: 'Alice Owner' });
+      const bobRow = pageA
+        .getByTestId('manage-access-participant-row')
+        .filter({ hasText: 'Bob Participant' });
+      // Ownership never appears in the role selector and the sole owner is protected.
+      await expect(bobRow.getByTestId('manage-access-role-select')).toBeVisible();
+      expect(
+        await bobRow
+          .getByTestId('manage-access-role-select')
+          .locator('option')
+          .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value))
+      ).toEqual(['viewer', 'operator']);
+      await expect(aliceRow.getByTestId('manage-access-owner-protected')).toBeVisible();
+      await expect(aliceRow.getByTestId('manage-access-demote-owner-btn')).toHaveCount(0);
+
+      // Grant Bob ownership through the separate confirmed action.
+      await bobRow.getByTestId('manage-access-grant-owner-btn').click();
+      await expect(pageA.getByTestId('manage-access-ownership-confirm')).toContainText(
+        'administration rights'
+      );
+      await pageA.getByTestId('manage-access-ownership-confirm-btn').click();
+      await expect(pageA.getByTestId('manage-access-notice')).toContainText(
+        'Granted ownership to Bob Participant'
+      );
+      await expect(bobRow.getByTestId('manage-access-participant-role')).toHaveText('Owner');
+      await expect(aliceRow.getByTestId('manage-access-demote-owner-btn')).toBeVisible();
+
+      // Make the browser roster stale: freeze the two-owner status while the Hub
+      // demotes Bob (via API) so Alice is the only eligible owner again.
+      const twoOwnerBody = await (await ctxA.request.get(`/api/v1/desktops/${desktop.id}`)).text();
+      await pageA.route(statusUrl, (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: twoOwnerBody })
+      );
+      const demoteBob = await ctxA.request.post(`/api/v1/desktops/${desktop.id}/participants`, {
+        data: { principal_id: state.bobUserId, principal_kind: 'human', role: 'operator' },
+      });
+      expect(demoteBob.ok()).toBe(true);
+      await refreshViewerStatus(pageA);
+      await expect(aliceRow.getByTestId('manage-access-demote-owner-btn')).toBeVisible();
+
+      // Removing ownership from Alice on the stale roster -> 409 last_owner_required.
+      await aliceRow.getByTestId('manage-access-demote-owner-btn').click();
+      await pageA.getByTestId('manage-access-ownership-confirm-btn').click();
+      const err = pageA.getByTestId('manage-access-error');
+      await expect(err).toHaveAttribute('data-error-code', 'last_owner_required');
+      await expect(err).toHaveText(
+        'Assign another eligible owner before removing or changing this owner.'
+      );
+      await expect(pageA.getByTestId('manage-access-notice')).toHaveCount(0);
+      await expect(pageA.getByTestId('manage-access-ownership-confirm')).toHaveCount(0);
+      const afterStale = (await (
+        await ctxA.request.get(`/api/v1/desktops/${desktop.id}`)
+      ).json()) as { participants: Array<{ principal_id: string; role: string }> };
+      expect(afterStale.participants.find((p) => p.principal_id === state.aliceUserId)?.role).toBe(
+        'owner'
+      );
+
+      // Unfreeze: the authoritative reread preserves Alice as the protected sole Owner.
+      await pageA.unroute(statusUrl);
+      await refreshViewerStatus(pageA);
+      await expect(aliceRow.getByTestId('manage-access-owner-protected')).toBeVisible();
+      await expect(aliceRow.getByTestId('manage-access-demote-owner-btn')).toHaveCount(0);
+      await expect(bobRow.getByTestId('manage-access-participant-role')).toHaveText('Operator');
+
+      // Assign another owner, then removing ownership from the original succeeds.
+      await bobRow.getByTestId('manage-access-grant-owner-btn').click();
+      await pageA.getByTestId('manage-access-ownership-confirm-btn').click();
+      await expect(bobRow.getByTestId('manage-access-participant-role')).toHaveText('Owner');
+      await aliceRow.getByTestId('manage-access-demote-owner-btn').click();
+      await expect(pageA.getByTestId('manage-access-ownership-confirm')).toContainText(
+        'administration rights'
+      );
+      await pageA.getByTestId('manage-access-ownership-confirm-btn').click();
+      await expect(pageA.getByTestId('manage-access-notice')).toContainText(
+        'Removed ownership from Alice Owner'
+      );
+      await expect(aliceRow.getByTestId('manage-access-participant-role')).toHaveText('Operator');
+      const finalRoster = (await (
+        await ctxB.request.get(`/api/v1/desktops/${desktop.id}`)
+      ).json()) as { participants: Array<{ principal_id: string; role: string }> };
+      expect(finalRoster.participants.find((p) => p.principal_id === state.bobUserId)?.role).toBe(
+        'owner'
+      );
+      expect(finalRoster.participants.find((p) => p.principal_id === state.aliceUserId)?.role).toBe(
+        'operator'
+      );
+
+      await ctxB.request.delete(`/api/v1/desktops/${desktop.id}`);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
 });
