@@ -89,12 +89,28 @@ type DrainController interface {
 }
 
 // AllocationReporter is an optional BrokerAdapter capability that
-// positively confirms a broker holds no allocation for a desktop, so the
-// budget ledger may release a charge whose desktop row never appeared
-// (ptone/scion#13027). "Not known" (an unregistered or unreachable broker)
-// is (false, nil): the charge stays.
+// positively confirms a broker holds no allocation, in-flight create or
+// placement intent for a desktop, so the budget ledger may release a
+// charge whose desktop row never appeared (ptone/scion#13027). "Not known"
+// (an unregistered or unreachable broker) is (false, nil): the charge
+// stays. It is called inside the ledger's reconciliation transaction under
+// the broker lock, so an implementation must answer from in-process memory
+// and never block on I/O.
 type AllocationReporter interface {
 	DesktopAllocationAbsent(ctx context.Context, brokerID, desktopID string) (bool, error)
+}
+
+// PlacementIntentController is an optional BrokerAdapter capability paired
+// with AllocationReporter: a Hub request registers its intent to allocate
+// a desktop before charging it, holds it across the charge and
+// CreateDesktop, and withdraws it only after the allocation is registered
+// or the attempt is compensated. While held, DesktopAllocationAbsent is
+// false for that desktop, so reconciliation never releases a charge in the
+// window between the durable charge and the broker allocation. ok is false
+// when the broker has no local provider (nothing to protect: CreateDesktop
+// fails there and the charge is handed back).
+type PlacementIntentController interface {
+	BeginDesktopPlacement(brokerID, desktopID string) (withdraw func(), ok bool)
 }
 
 // WatchOnlyReporter is an optional BrokerAdapter capability reporting that a

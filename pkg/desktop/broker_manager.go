@@ -91,9 +91,18 @@ type BrokerDesktopManager struct {
 	byDesktopID        map[string]*BrokerAllocation  // keyed by desktopID
 	pending            map[string]*pendingAllocation // in-flight creates keyed by desktopID
 	allocationReleases map[string]int                // per-allocation release count (strictly 0 -> 1)
-	usedSlots          int
-	releaseCount       int // total capacity slots released (for audit/verification)
-	closed             bool
+	// intents are placement intents keyed by desktopID: the owned tokens
+	// of Hub requests that have charged the desktop against the shared
+	// budget but not yet reached ReserveAndCreate (ptone/scion#13027).
+	// KnowsDesktop reads intents, pending and byDesktopID in one snapshot
+	// under mu, so a desktop is never "absent" between its charge and its
+	// allocation. Single-Hub scope: intents live in this process, next to
+	// the co-located provider they protect.
+	intents      map[string]map[uint64]struct{}
+	nextIntent   uint64
+	usedSlots    int
+	releaseCount int // total capacity slots released (for audit/verification)
+	closed       bool
 	// draining is the operator-set drain gate, distinct from closed
 	// (shutdown): it refuses new allocations only. It is pushed from the
 	// Hub's persisted broker settings (SetDraining), never from heartbeat.
@@ -119,6 +128,40 @@ func NewBrokerDesktopManager(cfg BrokerDesktopConfig) *BrokerDesktopManager {
 		byDesktopID:        make(map[string]*BrokerAllocation),
 		pending:            make(map[string]*pendingAllocation),
 		allocationReleases: make(map[string]int),
+		intents:            make(map[string]map[uint64]struct{}),
+	}
+}
+
+// BeginPlacementIntent records that a Hub request intends to allocate
+// desktopID and returns the function that withdraws exactly this intent
+// (idempotent; another attempt's intent is never cleared). The caller holds
+// the intent across its budget charge and ReserveAndCreate, withdrawing it
+// only after the allocation is registered or the attempt is compensated,
+// so the handoff intent -> pending/byDesktopID is covered without a gap.
+// The manager's mutex is a leaf lock: nothing else is acquired under it.
+func (m *BrokerDesktopManager) BeginPlacementIntent(desktopID string) (withdraw func()) {
+	m.mu.Lock()
+	m.nextIntent++
+	token := m.nextIntent
+	set, ok := m.intents[desktopID]
+	if !ok {
+		set = make(map[uint64]struct{})
+		m.intents[desktopID] = set
+	}
+	set[token] = struct{}{}
+	m.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if set, ok := m.intents[desktopID]; ok {
+				delete(set, token)
+				if len(set) == 0 {
+					delete(m.intents, desktopID)
+				}
+			}
+		})
 	}
 }
 
@@ -291,17 +334,21 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 }
 
 // KnowsDesktop reports whether the broker holds an allocation for
-// desktopID, active or still being created. It is the broker-side
+// desktopID (active or still being created) or a placement intent for it,
+// in one snapshot under the manager's mutex. It is the broker-side
 // confirmation the Hub's budget reconciliation needs before it releases a
-// charge whose desktop row never appeared.
+// charge whose desktop row never appeared; it blocks on nothing but that
+// mutex.
 func (m *BrokerDesktopManager) KnowsDesktop(desktopID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.byDesktopID[desktopID]; ok {
 		return true
 	}
-	_, pending := m.pending[desktopID]
-	return pending
+	if _, ok := m.pending[desktopID]; ok {
+		return true
+	}
+	return len(m.intents[desktopID]) > 0
 }
 
 // GetByDesktopID looks up an active allocation by Desktop ID.

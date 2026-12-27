@@ -49,8 +49,9 @@ type Handlers struct {
 
 	deps Deps
 
-	hookMu           sync.RWMutex
-	beforeCommitHook func()
+	hookMu               sync.RWMutex
+	beforeCommitHook     func()
+	afterBudgetAdmitHook func(brokerID, desktopID string)
 
 	deleteMu    sync.Mutex
 	deleteLocks map[string]*desktopDeleteLock
@@ -90,6 +91,15 @@ func NewHandlers(deps Deps) *Handlers {
 		adapter.SetOnSessionGeneration(h.syncSessionGeneration)
 	}
 	return h
+}
+
+// SetAfterBudgetAdmitHook installs an optional synchronization hook invoked
+// after a desktop's durable budget charge and before the broker allocation
+// (for deterministic concurrency testing of that window).
+func (h *Handlers) SetAfterBudgetAdmitHook(fn func(brokerID, desktopID string)) {
+	h.hookMu.Lock()
+	defer h.hookMu.Unlock()
+	h.afterBudgetAdmitHook = fn
 }
 
 // SetBeforeControlCommitHook installs an optional synchronization hook invoked
@@ -678,7 +688,15 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 	}
 
 	// The budget charge, keyed by the desktop ID, precedes the broker
-	// allocation; every failure below hands it back.
+	// allocation; every failure below hands it back. The placement intent
+	// registered first, and withdrawn only when this handler returns (after
+	// the allocation or its compensation), keeps reconciliation from
+	// reading the desktop as absent in between (ptone/scion#13027).
+	if pc, ok := adapter.(PlacementIntentController); ok {
+		if withdraw, ok := pc.BeginDesktopPlacement(broker.ID, desktopID); ok {
+			defer withdraw()
+		}
+	}
 	charged, errCode, errMsg, status := h.admitDesktopBudget(r.Context(), adapter, broker, desktopID)
 	if errCode != "" {
 		writeErr(w, status, errCode, errMsg)
@@ -689,9 +707,22 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 			h.releaseDesktopBudget(r.Context(), broker.ID, desktopID)
 		}
 	}
+	if charged {
+		h.hookMu.RLock()
+		hook := h.afterBudgetAdmitHook
+		h.hookMu.RUnlock()
+		if hook != nil {
+			hook(broker.ID, desktopID)
+		}
+	}
 
 	allocationID, err := adapter.CreateDesktop(r.Context(), broker.ID, targetID, project.ID, desktopID, req.Name, 1, 1)
 	if err != nil {
+		// A CreateDesktop error means no allocation exists: true for the
+		// in-process adapter, whose ReserveAndCreate fails before or
+		// atomically with the reservation. A remote adapter whose error
+		// can leave an allocation behind must not be wired to this path
+		// without confirming the absence first.
 		releaseCharge()
 		switch {
 		case errors.Is(err, desktop.ErrUnverifiedSource):

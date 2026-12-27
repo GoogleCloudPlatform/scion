@@ -132,15 +132,30 @@ func (a *LocalBrokerAdapter) lookup(brokerID string) (*desktop.BrokerDesktopMana
 }
 
 // DesktopAllocationAbsent reports true only when brokerID's registered
-// desktop provider is reachable and holds no allocation, active or in
-// flight, for desktopID. An unregistered or unreachable broker is not
-// known (false, nil).
+// desktop provider is reachable and holds no allocation, in-flight create
+// or placement intent for desktopID, read in one snapshot under the
+// manager's mutex. An unregistered or unreachable broker is not known
+// (false, nil). In-memory only: it never blocks on I/O.
+//
+// Lock order (acyclic): ledger reconcile mutex -> ledger per-broker lock
+// -> store transaction -> adapter mu (read) -> manager mu; the manager
+// acquires nothing under its mutex.
 func (a *LocalBrokerAdapter) DesktopAllocationAbsent(ctx context.Context, brokerID, desktopID string) (bool, error) {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
 		return false, nil
 	}
 	return !mgr.KnowsDesktop(desktopID), nil
+}
+
+// BeginDesktopPlacement registers a placement intent for desktopID on
+// brokerID's local provider (PlacementIntentController).
+func (a *LocalBrokerAdapter) BeginDesktopPlacement(brokerID, desktopID string) (func(), bool) {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return nil, false
+	}
+	return mgr.BeginPlacementIntent(desktopID), true
 }
 
 // CreateDesktop reserves capacity and creates a desktop session on brokerID.

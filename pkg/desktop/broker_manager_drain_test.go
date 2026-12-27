@@ -92,3 +92,37 @@ func TestBrokerDesktopManager_DrainBeforeFirstReserve(t *testing.T) {
 	_, err = m.ReserveAndCreate(context.Background(), "proj", "d1", "D1", 1, 1)
 	require.ErrorIs(t, err, ErrBrokerDesktopManagerClosed)
 }
+
+func TestBrokerDesktopManager_PlacementIntentCoversPreRegistration(t *testing.T) {
+	m := newDrainTestManager()
+	const id = "desk-intent"
+	assert.False(t, m.KnowsDesktop(id))
+
+	withdrawA := m.BeginPlacementIntent(id)
+	assert.True(t, m.KnowsDesktop(id), "an intent alone makes the desktop known")
+
+	// A second attempt for the same desktop owns its own token: withdrawing
+	// it leaves A's intent in place; withdrawing twice is harmless.
+	withdrawB := m.BeginPlacementIntent(id)
+	withdrawB()
+	withdrawB()
+	assert.True(t, m.KnowsDesktop(id), "B's withdrawal does not clear A's intent")
+
+	// Handoff: the allocation registers while A's intent is still held,
+	// then the intent is withdrawn; the desktop stays known throughout.
+	alloc, err := m.ReserveAndCreate(context.Background(), "proj", id, "A", 1, 1)
+	require.NoError(t, err)
+	assert.True(t, m.KnowsDesktop(id))
+	withdrawA()
+	assert.True(t, m.KnowsDesktop(id), "known by its allocation after the intent is gone")
+
+	// An aborted attempt withdraws its intent and leaves nothing behind.
+	withdrawC := m.BeginPlacementIntent("desk-aborted")
+	withdrawC()
+	assert.False(t, m.KnowsDesktop("desk-aborted"))
+
+	released, err := m.DeleteAllocation(alloc.AllocationID)
+	require.NoError(t, err)
+	assert.True(t, released)
+	assert.False(t, m.KnowsDesktop(id))
+}

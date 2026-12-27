@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -645,4 +646,85 @@ func TestComponent_Budget_AutoPlacementSkipsDrainedAndUnconfigured(t *testing.T)
 		env.putBrokerSettings(t, drained.ID, twoDesktopBudget(), true)
 		env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D"}, http.StatusServiceUnavailable, "broker_draining")
 	})
+}
+
+// TestComponent_Budget_PreRegistrationWindowKeepsInFlightCharge pins the
+// window between a desktop's durable charge and its broker allocation
+// (ptone/scion#13027): request A is paused there while reconciliation runs
+// and request B competes for the last capacity. A's charge must survive
+// (the broker does not know A yet, but A is in flight), B must be refused,
+// and A must complete without oversubscribing the budget of two.
+func TestComponent_Budget_PreRegistrationWindowKeepsInFlightCharge(t *testing.T) {
+	env := newComponentEnv(t, true)
+	ledger := newLedger(t, env)
+	env.deps.setBudget(ledger, true)
+	proj := env.seedProject(t, "window-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, mgr := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
+	env.putBrokerSettings(t, broker.ID, twoDesktopBudget(), false)
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D1"}, http.StatusCreated, "")
+
+	paused := make(chan string, 1)
+	resume := make(chan struct{})
+	var resumeOnce sync.Once
+	resumeA := func() { resumeOnce.Do(func() { close(resume) }) }
+	// A failing assertion must not leave A parked, or the test server
+	// cannot drain on cleanup.
+	t.Cleanup(resumeA)
+	var pausedOnce atomic.Bool
+	env.handler.SetAfterBudgetAdmitHook(func(_, desktopID string) {
+		if pausedOnce.CompareAndSwap(false, true) {
+			paused <- desktopID
+			<-resume
+		}
+	})
+	defer env.handler.SetAfterBudgetAdmitHook(nil)
+
+	// A: charged, then parked before adapter.CreateDesktop.
+	aDone := make(chan DesktopResponse, 1)
+	go func() {
+		aDone <- env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "A"}, http.StatusCreated, "")
+	}()
+	var aID string
+	select {
+	case aID = <-paused:
+	case <-time.After(10 * time.Second):
+		t.Fatal("request A never reached the window")
+	}
+	_, allocated := mgr.GetByDesktopID(aID)
+	assert.False(t, allocated, "A has no allocation on the broker yet")
+	assert.True(t, mgr.KnowsDesktop(aID), "A's placement intent is registered")
+	assert.EqualValues(t, 2, desktopCount(t, ledger, broker.ID))
+
+	// Reconciliation during the window (as after a budget edit): A has no
+	// row and the broker does not know it, yet A is in flight, so its
+	// charge is kept.
+	ledger.InvalidateBroker(broker.ID)
+	rep := reconcile(t, ledger, broker.ID)
+	assert.Zero(t, rep.Released, "A's in-flight charge must not be released")
+	assert.Equal(t, 1, rep.Unresolved)
+	assert.EqualValues(t, 2, desktopCount(t, ledger, broker.ID))
+
+	// B competes for the last capacity: the budget is full.
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "B"}, http.StatusConflict, "desktop_budget_exhausted")
+
+	// A resumes and completes; nothing was dispatched twice.
+	resumeA()
+	select {
+	case a := <-aDone:
+		assert.Equal(t, aID, a.ID)
+	case <-time.After(10 * time.Second):
+		t.Fatal("request A did not complete")
+	}
+	assert.EqualValues(t, 2, desktopCount(t, ledger, broker.ID))
+	used, _, _ := mgr.CapacitySnapshot()
+	assert.Equal(t, 2, used, "two live allocations on a budget of two")
+	items, err := env.st.ListDesktopsByProject(context.Background(), proj.ID)
+	require.NoError(t, err)
+	assert.Len(t, items, 2)
+
+	// After A's allocation, the window has closed: a reconciliation sees
+	// the live row and keeps the charge the ordinary way.
+	rep = reconcile(t, ledger, broker.ID)
+	assert.Equal(t, 2, rep.Kept)
+	assert.Zero(t, rep.Released+rep.Unresolved)
 }
