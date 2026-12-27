@@ -1048,7 +1048,7 @@ func (s *Server) handleOpenAppFullscreen(ctx context.Context, req *mcp.CallToolR
 
 	out := OpenAppOutput{
 		ArtifactID:      launch.summary.ID,
-		ProjectID:       launch.summary.ScopeRef,
+		ProjectID:       artifactProjectID(launch.summary),
 		Title:           launch.summary.Title,
 		Seq:             launch.seq,
 		WebURL:          launch.webURL,
@@ -1148,7 +1148,7 @@ func (s *Server) handleAppSelect(ctx context.Context, req *mcp.CallToolRequest, 
 
 	out := OpenAppOutput{
 		ArtifactID:      launch.summary.ID,
-		ProjectID:       launch.summary.ScopeRef,
+		ProjectID:       artifactProjectID(launch.summary),
 		Title:           launch.summary.Title,
 		Seq:             launch.seq,
 		WebURL:          launch.webURL,

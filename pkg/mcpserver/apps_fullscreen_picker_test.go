@@ -447,6 +447,60 @@ func TestMCPAppsFullscreenAndPicker_AuthzAndPlacementMeta(t *testing.T) {
 	}
 }
 
+func TestMCPAppsFullscreenAndPicker_NonProjectScopeOmitsProjectID(t *testing.T) {
+	ctx := context.Background()
+	artID := uuid.NewString()
+	var appsEnabled atomic.Bool
+	appsEnabled.Store(true)
+
+	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-ada", "email": "ada@example.com"})
+		case "/api/v1/artifacts/" + artID:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"artifact": map[string]any{
+					"id":         artID,
+					"title":      "Personal Status App",
+					"scopeKind":  "user",
+					"scopeRef":   "user-private-123",
+					"currentSeq": 2,
+				},
+			})
+		case "/api/v1/artifacts/" + artID + "/app/requests":
+			_ = json.NewEncoder(w).Encode(map[string]any{"requests": []any{}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	ts := newAppUnitTestServer(t, &appsEnabled, fakeHub, nil)
+	sess := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", true)
+
+	for _, toolName := range []string{"open_app_fullscreen", "app_select"} {
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      toolName,
+			Arguments: map[string]any{"artifact_id": artID, "seq": 2},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("%s failed: err=%v res=%+v", toolName, err, res)
+		}
+		var out OpenAppOutput
+		rawSC, _ := json.Marshal(res.StructuredContent)
+		if err := json.Unmarshal(rawSC, &out); err != nil {
+			t.Fatalf("%s unmarshal structuredContent: %v", toolName, err)
+		}
+		if out.ProjectID != "" {
+			t.Fatalf("%s leaked non-project scopeRef as project_id: got %q, want empty", toolName, out.ProjectID)
+		}
+		wantURL := "https://hub.example.com/artifacts/" + artID + "/v/2"
+		if out.WebURL != wantURL {
+			t.Fatalf("%s web_url = %q, want %q", toolName, out.WebURL, wantURL)
+		}
+	}
+}
+
 const nodeShellHarnessPrefix = `
 const assert = require("assert");
 const fs = require("fs");
