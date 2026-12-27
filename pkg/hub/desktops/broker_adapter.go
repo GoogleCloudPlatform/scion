@@ -97,6 +97,27 @@ func (a *LocalBrokerAdapter) SetBrokerUnreachable(brokerID string, unreachable b
 	}
 }
 
+// SetBrokerDraining pushes the operator drain to brokerID's registered
+// desktop manager. An unregistered broker is a no-op: it has no gate to set
+// and placement on it fails closed anyway.
+func (a *LocalBrokerAdapter) SetBrokerDraining(brokerID string, draining bool) {
+	a.mu.RLock()
+	mgr, ok := a.brokers[brokerID]
+	a.mu.RUnlock()
+	if ok {
+		mgr.SetDraining(draining)
+	}
+}
+
+// BrokerDraining reports brokerID's local drain gate (false when the broker
+// is not registered).
+func (a *LocalBrokerAdapter) BrokerDraining(brokerID string) bool {
+	a.mu.RLock()
+	mgr, ok := a.brokers[brokerID]
+	a.mu.RUnlock()
+	return ok && mgr.Draining()
+}
+
 func (a *LocalBrokerAdapter) lookup(brokerID string) (*desktop.BrokerDesktopManager, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()

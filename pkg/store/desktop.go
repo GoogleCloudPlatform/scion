@@ -159,6 +159,13 @@ type DesktopStore interface {
 	CreateDesktop(ctx context.Context, d *Desktop) error
 	GetDesktop(ctx context.Context, id string) (*Desktop, error)
 	ListDesktopsByProject(ctx context.Context, projectID string) ([]*Desktop, error)
+	// ListDesktopsByBroker returns the desktops pinned to brokerID that
+	// still hold broker capacity (capacity_released = false), in any
+	// status and whether or not deleted_at is set, ordered by created_at
+	// ascending. It is the restart-reconcile view of the shared broker
+	// budget ledger (ptone/scion#12807). Safe to call on the store passed
+	// to WithTx.
+	ListDesktopsByBroker(ctx context.Context, brokerID string) ([]*Desktop, error)
 
 	// AdvanceDesktopControl atomically checks that the desktop is not deleted
 	// and has control_generation == expectedGen, increments control_generation

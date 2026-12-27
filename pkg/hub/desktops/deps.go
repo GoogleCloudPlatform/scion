@@ -78,6 +78,15 @@ type SourceVerificationReporter interface {
 	DesktopSourceUnverified(brokerID string) bool
 }
 
+// DrainController is an optional BrokerAdapter capability that pushes the
+// Hub's persisted operator drain (broker settings desktopDrain,
+// ptone/scion#12807) to a broker's local desktop gate, so the broker
+// refuses new reservations under its own lock as well. The settings
+// document stays authoritative: placement re-reads it on every create.
+type DrainController interface {
+	SetBrokerDraining(brokerID string, draining bool)
+}
+
 // WatchOnlyReporter is an optional BrokerAdapter capability reporting that a
 // live desktop is immutably Watch only (no Take, Pass or input).
 type WatchOnlyReporter interface {

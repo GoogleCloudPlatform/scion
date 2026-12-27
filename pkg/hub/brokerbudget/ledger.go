@@ -77,7 +77,15 @@ type Ledger struct {
 	enforce func() bool
 
 	mu          sync.Mutex
-	brokerLocks map[string]*sync.Mutex
+	brokerLocks map[string]*brokerLock
+}
+
+// brokerLock is one broker's in-process admission mutex with a holder
+// count, so the map entry is dropped when no caller holds or waits on it
+// and the map never grows with the number of broker IDs ever seen.
+type brokerLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // New returns a Ledger or an error when Store or Budgets is missing.
@@ -98,7 +106,7 @@ func New(cfg Config) (*Ledger, error) {
 		budgets:     cfg.Budgets,
 		drain:       cfg.Drain,
 		enforce:     cfg.Enforced,
-		brokerLocks: make(map[string]*sync.Mutex),
+		brokerLocks: make(map[string]*brokerLock),
 	}, nil
 }
 
@@ -207,9 +215,8 @@ func (l *Ledger) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, erro
 		return AdmitResult{}, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
 	}
 
-	lock := l.lockFor(req.BrokerID)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := l.lockBroker(req.BrokerID)
+	defer unlock()
 
 	var res AdmitResult
 	err = l.st.WithTx(ctx, func(tx store.Store) error {
@@ -372,9 +379,8 @@ func (l *Ledger) Release(ctx context.Context, brokerID string, kind budget.Workl
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
 	}
-	lock := l.lockFor(brokerID)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := l.lockBroker(brokerID)
+	defer unlock()
 
 	err = l.st.WithTx(ctx, func(tx store.Store) error {
 		if err := tx.LockBrokerBudget(ctx, brokerID); err != nil {
@@ -470,38 +476,75 @@ func (l *Ledger) isEnforced() bool {
 	return l.enforce == nil || l.enforce()
 }
 
-// lockFor returns the process-local mutex for brokerID, creating it on
-// first use. Locks are never removed; the key space is one entry per broker
-// that has ever been charged.
-func (l *Ledger) lockFor(brokerID string) *sync.Mutex {
+// lockBroker takes brokerID's process-local admission mutex and returns the
+// function that releases it. The entry is reference counted and removed
+// when the last holder or waiter releases it, so the map is bounded by the
+// number of brokers with an admission in flight, not by the IDs ever seen
+// (callers pass broker IDs from Hub desktop, agent or broker records, but
+// the map does not rely on that).
+func (l *Ledger) lockBroker(brokerID string) (unlock func()) {
+	l.mu.Lock()
+	bl, ok := l.brokerLocks[brokerID]
+	if !ok {
+		bl = &brokerLock{}
+		l.brokerLocks[brokerID] = bl
+	}
+	bl.refs++
+	l.mu.Unlock()
+
+	bl.mu.Lock()
+	return func() {
+		bl.mu.Unlock()
+		l.mu.Lock()
+		bl.refs--
+		if bl.refs == 0 {
+			delete(l.brokerLocks, brokerID)
+		}
+		l.mu.Unlock()
+	}
+}
+
+// heldBrokerLocks reports the number of broker lock entries, for tests.
+func (l *Ledger) heldBrokerLocks() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	m, ok := l.brokerLocks[brokerID]
-	if !ok {
-		m = &sync.Mutex{}
-		l.brokerLocks[brokerID] = m
-	}
-	return m
+	return len(l.brokerLocks)
 }
 
 // loadDefinitions resolves both budget limit definitions by name, failing
-// closed when either is missing.
+// closed when either is missing (ErrLimitDefinitionMissing) or is not the
+// ledger's own definition (ErrLimitDefinitionIncompatible: a pre-existing
+// same-name row that is not a system row, or has another resource type or
+// unit, is never adopted as a ledger key).
 func loadDefinitions(ctx context.Context, st store.Store) (definitions, error) {
 	var defs definitions
 	for _, d := range []struct {
-		name string
+		spec store.LimitDefinition
 		dst  **store.LimitDefinition
-	}{{store.LimitBrokerBudgetCPUMillis, &defs.cpu}, {store.LimitBrokerBudgetMemoryMiB, &defs.mem}} {
-		def, err := st.GetLimitDefinitionByName(ctx, d.name)
+	}{{LimitDefinitionSpecs[0], &defs.cpu}, {LimitDefinitionSpecs[1], &defs.mem}} {
+		def, err := st.GetLimitDefinitionByName(ctx, d.spec.Name)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return definitions{}, fmt.Errorf("%w: %s", ErrLimitDefinitionMissing, d.name)
+				return definitions{}, fmt.Errorf("%w: %s", ErrLimitDefinitionMissing, d.spec.Name)
 			}
-			return definitions{}, fmt.Errorf("brokerbudget: lookup limit definition %s: %w", d.name, err)
+			return definitions{}, fmt.Errorf("brokerbudget: lookup limit definition %s: %w", d.spec.Name, err)
+		}
+		if err := checkDefinitionCompatible(*def, d.spec); err != nil {
+			return definitions{}, err
 		}
 		*d.dst = def
 	}
 	return defs, nil
+}
+
+// checkDefinitionCompatible verifies that an existing limit definition is
+// the ledger's: a system row with the spec's resource type and unit.
+func checkDefinitionCompatible(def, spec store.LimitDefinition) error {
+	if !def.System || def.ResourceType != spec.ResourceType || def.Unit != spec.Unit {
+		return fmt.Errorf("%w: %s exists with system=%t resource_type=%q unit=%q, want system=true resource_type=%q unit=%q",
+			ErrLimitDefinitionIncompatible, def.Name, def.System, def.ResourceType, def.Unit, spec.ResourceType, spec.Unit)
+	}
+	return nil
 }
 
 // activeRow returns key's active reservation for a limit, or nil when none.

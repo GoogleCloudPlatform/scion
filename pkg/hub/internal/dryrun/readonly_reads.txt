@@ -319,6 +319,7 @@ ListDelegatePendingReplies
 ListDelegateRepliesForRecall
 ListDelegationAdoptions
 ListDelegationDescendants
+ListDesktopsByBroker
 ListDueSchedules
 ListEmailDomains
 ListEntitlementBindings

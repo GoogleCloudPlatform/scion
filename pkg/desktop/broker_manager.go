@@ -35,6 +35,10 @@ var (
 	// provider backs a broker. Desktop sessions never run directly on the Hub
 	// or Runtime Broker host, and nothing re-enables that.
 	ErrIsolatedProviderRequired = errors.New("desktop sessions require an isolated provider; running on the Hub or Runtime Broker host is prohibited")
+	// ErrBrokerDraining is returned by ReserveAndCreate while the operator
+	// has set the broker draining (ptone/scion#12807): no new desktop is
+	// admitted, existing allocations are untouched.
+	ErrBrokerDraining = errors.New("runtime broker is draining; new desktops are refused")
 )
 
 // SourceFactory creates a CaptureSource for a newly provisioned desktop
@@ -90,6 +94,10 @@ type BrokerDesktopManager struct {
 	usedSlots          int
 	releaseCount       int // total capacity slots released (for audit/verification)
 	closed             bool
+	// draining is the operator-set drain gate, distinct from closed
+	// (shutdown): it refuses new allocations only. It is pushed from the
+	// Hub's persisted broker settings (SetDraining), never from heartbeat.
+	draining bool
 }
 
 // NewBrokerDesktopManager creates a flat Runtime Broker desktop manager.
@@ -156,6 +164,22 @@ func (m *BrokerDesktopManager) checkEligibilityLocked() error {
 	return nil
 }
 
+// SetDraining sets or clears the operator drain gate. While set,
+// ReserveAndCreate refuses with ErrBrokerDraining; nothing else changes:
+// existing allocations keep streaming, control, cleanup and delete.
+func (m *BrokerDesktopManager) SetDraining(draining bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.draining = draining
+}
+
+// Draining reports the operator drain gate.
+func (m *BrokerDesktopManager) Draining() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.draining
+}
+
 // ReserveAndCreate atomically checks workload eligibility and capacity,
 // reserves one desktop slot (coalescing concurrent creates for the same
 // desktopID onto one allocation and one slot), starts the single-capture
@@ -198,6 +222,14 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 		m.mu.Unlock()
 		<-pend.ready
 		return pend.alloc, pend.err
+	}
+	// Drain is checked under m.mu after the idempotent lookups above, so a
+	// retry of an already accepted desktop still returns its allocation
+	// while every new reservation is refused, whichever of reserve or
+	// drain came first.
+	if m.draining {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("%w (broker=%s)", ErrBrokerDraining, m.cfg.BrokerID)
 	}
 	if m.usedSlots >= m.cfg.MaxDesktops {
 		m.mu.Unlock()

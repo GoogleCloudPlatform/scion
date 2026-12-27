@@ -26,6 +26,7 @@ import (
 	"maps"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -85,10 +86,34 @@ var KubernetesServiceAccountMappings = KeyDef{
 	Scope:       ScopeBroker,
 }
 
+// DesktopDrain is the operator-set drain of a broker's desktop workload
+// (ptone/scion#12807): while true, no new desktop is placed on the broker,
+// explicit placement included; existing desktops keep streaming, control,
+// cleanup and delete. It is persisted in the settings document, which the
+// broker heartbeat never writes, so a heartbeat cannot clear it.
+var DesktopDrain = KeyDef{
+	Name:        "desktopDrain",
+	Description: "Drain the broker's desktop workload: refuse new desktop placement (explicit placement included) while keeping existing desktops running. Heartbeats never change it.",
+	Permission:  "broker.update",
+	Scope:       ScopeBroker,
+}
+
+// DesktopBudget is a broker's shared CPU/memory budget for desktops and
+// agents (ptone/scion#12807, pkg/desktop/budget.BrokerBudget). Unset means
+// no shared budget (legacy slot-count desktops and count-only agent quota).
+var DesktopBudget = KeyDef{
+	Name:        "desktopBudget",
+	Description: "Shared CPU (millicores) and memory (MiB) budget for desktops and agents on this broker, with host headroom, per-class ceilings and workload default charges. Unset means no shared budget.",
+	Permission:  "broker.update",
+	Scope:       ScopeBroker,
+}
+
 // allKeys lists every registered key in deterministic order.
 var allKeys = []KeyDef{
 	MaxAgents,
 	KubernetesServiceAccountMappings,
+	DesktopDrain,
+	DesktopBudget,
 }
 
 // registry indexes every known key by name, for the "unknown key -> 400"
@@ -96,6 +121,8 @@ var allKeys = []KeyDef{
 var registry = map[string]KeyDef{
 	MaxAgents.Name:                        MaxAgents,
 	KubernetesServiceAccountMappings.Name: KubernetesServiceAccountMappings,
+	DesktopDrain.Name:                     DesktopDrain,
+	DesktopBudget.Name:                    DesktopBudget,
 }
 
 // All returns every registered broker-settings key in deterministic order.
@@ -144,6 +171,38 @@ func ValidateKubernetesServiceAccountMappings(mappings map[string]string) error 
 	return config.ValidateKubernetesServiceAccountMappings(mappings)
 }
 
+// DesktopBudgetModel converts a settings-document budget to the admission
+// model. nil in, nil out.
+func DesktopBudgetModel(b *store.BrokerDesktopBudget) *budget.BrokerBudget {
+	if b == nil {
+		return nil
+	}
+	return &budget.BrokerBudget{
+		AllocatableCPUMillis: b.AllocatableCPUMillis,
+		AllocatableMemoryMiB: b.AllocatableMemoryMiB,
+		HeadroomCPUMillis:    b.HeadroomCPUMillis,
+		HeadroomMemoryMiB:    b.HeadroomMemoryMiB,
+		DesktopDefault:       budget.Charge{CPUMillis: b.DesktopDefaultCPUMillis, MemoryMiB: b.DesktopDefaultMemoryMiB},
+		AgentDefault:         budget.Charge{CPUMillis: b.AgentDefaultCPUMillis, MemoryMiB: b.AgentDefaultMemoryMiB},
+		Desktops:             budget.ClassCeiling{MaxCount: b.MaxDesktops, MaxCPUMillis: b.MaxDesktopCPUMillis, MaxMemoryMiB: b.MaxDesktopMemoryMiB},
+		Agents:               budget.ClassCeiling{MaxCount: b.MaxAgents, MaxCPUMillis: b.MaxAgentCPUMillis, MaxMemoryMiB: b.MaxAgentMemoryMiB},
+	}
+}
+
+// ValidateDesktopBudget validates a decoded desktopBudget value. nil (no
+// shared budget) is always valid; otherwise the budget must admit work
+// (budget.BrokerBudget.Validate), so a document can never store a budget
+// the ledger would refuse as unknown capacity.
+func ValidateDesktopBudget(b *store.BrokerDesktopBudget) error {
+	if b == nil {
+		return nil
+	}
+	if err := DesktopBudgetModel(b).Validate(); err != nil {
+		return fmt.Errorf("desktopBudget: %w", err)
+	}
+	return nil
+}
+
 // ChangedKeys returns the registry KeyDef for every field that differs between
 // oldSettings and newSettings, in deterministic registry order.
 func ChangedKeys(oldSettings, newSettings store.BrokerSettings) []KeyDef {
@@ -157,7 +216,20 @@ func ChangedKeys(oldSettings, newSettings store.BrokerSettings) []KeyDef {
 	) {
 		changed = append(changed, KubernetesServiceAccountMappings)
 	}
+	if oldSettings.DesktopDrain != newSettings.DesktopDrain {
+		changed = append(changed, DesktopDrain)
+	}
+	if !desktopBudgetEqual(oldSettings.DesktopBudget, newSettings.DesktopBudget) {
+		changed = append(changed, DesktopBudget)
+	}
 	return changed
+}
+
+func desktopBudgetEqual(a, b *store.BrokerDesktopBudget) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func int64PtrEqual(a, b *int64) bool {
