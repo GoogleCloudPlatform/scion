@@ -147,7 +147,7 @@ func (p *AgentPendingConfig) ResponseViewForGitHubPolicy(canAttach, installation
 }
 
 // MarshalJSON is the response encoding: it drops KeySavers, and
-// redacts config.env and config.telemetry.cloud.headers unless ResponseView
+// redacts config.env and the telemetry cloud-export headers unless ResponseView
 // allowed them (GITHUB_TOKEN is always dropped from env; installation-only
 // agents drop all api.IsBlockedInstallationGitHubEnvKey keys).
 func (p AgentPendingConfig) MarshalJSON() ([]byte, error) {
@@ -291,8 +291,8 @@ func redactPendingConfigForResponse(cfg map[string]json.RawMessage, canAttach, i
 }
 
 // redactTelemetryHeaders returns raw (a telemetry object) with every
-// cloud.headers entry removed, matching both keys case-insensitively. ok is
-// false when raw is not the expected shape.
+// cloud.headers and cloud.logs.headers entry removed, matching the keys
+// case-insensitively. ok is false when raw is not the expected shape.
 func redactTelemetryHeaders(raw json.RawMessage) (json.RawMessage, bool) {
 	var tel map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &tel); err != nil {
@@ -307,9 +307,17 @@ func redactTelemetryHeaders(raw json.RawMessage) (json.RawMessage, bool) {
 			delete(tel, tk)
 			continue
 		}
-		for ck := range cloud {
-			if strings.EqualFold(ck, "headers") {
+		for ck, v := range cloud {
+			switch {
+			case strings.EqualFold(ck, "headers"):
 				delete(cloud, ck)
+			case strings.EqualFold(ck, "logs") && string(v) != "null":
+				logs, ok := withoutKeys(v, "headers")
+				if !ok {
+					delete(cloud, ck)
+					continue
+				}
+				cloud[ck] = logs
 			}
 		}
 		b, err := json.Marshal(cloud)

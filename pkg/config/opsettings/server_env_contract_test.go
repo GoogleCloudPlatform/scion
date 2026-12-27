@@ -101,6 +101,7 @@ var envContractStructuredKeys = map[string]bool{
 	"server.shared_dir_storage.nfs.shares":        true, // list of objects
 	"server.workspace_storage.nfs.shares":         true, // list of objects
 	"telemetry.cloud.headers":                     true, // map
+	"telemetry.cloud.logs.headers":                true, // map
 	"telemetry.filter.sampling.rates":             true, // map
 	"telemetry.resource":                          true, // map
 }

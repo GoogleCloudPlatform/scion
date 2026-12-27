@@ -43,6 +43,21 @@ const (
 	EnvKeyFile = "SCION_OTEL_KEY_FILE"
 	// EnvHeaders is a JSON object mapping OTLP export header names to values.
 	EnvHeaders = "SCION_OTEL_HEADERS"
+	// EnvLogEndpoint is a log-only OTLP destination, such as Grafana Loki's
+	// OTLP endpoint. When set, the agent's logs go there instead of to the
+	// cloud destination, which keeps the traces and metrics. The
+	// SCION_OTEL_LOG_* variables are the ones the server's log bridge reads
+	// (pkg/util/logging); none of the cloud destination's headers or TLS
+	// settings apply to this destination.
+	EnvLogEndpoint = "SCION_OTEL_LOG_ENDPOINT"
+	// EnvLogProtocol is the log destination's protocol: "grpc" (the
+	// default) or "http" (OTLP/HTTP, which Loki requires).
+	EnvLogProtocol = "SCION_OTEL_LOG_PROTOCOL"
+	// EnvLogHeaders is a JSON object of headers sent to the log destination
+	// (for example Loki's X-Scope-OrgID tenant).
+	EnvLogHeaders = "SCION_OTEL_LOG_HEADERS"
+	// EnvLogInsecure selects plaintext transport to the log destination.
+	EnvLogInsecure = "SCION_OTEL_LOG_INSECURE"
 	// EnvGRPCPort is the local gRPC receiver port.
 	EnvGRPCPort = "SCION_OTEL_GRPC_PORT"
 	// EnvHTTPPort is the local HTTP receiver port.
@@ -135,6 +150,17 @@ type Config struct {
 	// headersErr holds any parse error from EnvHeaders so NewCloudExporter
 	// can fail with a clear error when cloud export is active.
 	headersErr error
+	// LogEndpoint is the log-only OTLP destination (EnvLogEndpoint); empty
+	// sends the logs to the cloud destination.
+	LogEndpoint string
+	// LogProtocol is the log destination's protocol ("grpc" or "http").
+	LogProtocol string
+	// LogInsecure selects plaintext transport to the log destination.
+	LogInsecure bool
+	// LogHeaders are the headers sent to the log destination.
+	LogHeaders map[string]string
+	// logHeadersErr holds any parse error from EnvLogHeaders.
+	logHeadersErr error
 	// GRPCPort is the local gRPC receiver port.
 	GRPCPort int
 	// HTTPPort is the local HTTP receiver port.
@@ -246,6 +272,7 @@ func loadConfig(lookup, stagedLookup func(string) (string, bool)) *Config {
 	}
 
 	headers, headersErr := otlptls.ParseHeaders(getenv(EnvHeaders))
+	logHeaders, logHeadersErr := otlptls.ParseHeaders(getenv(EnvLogHeaders))
 	cloudEnabled, cloudEnabledExplicit := util.ParseBool(getenv(EnvCloudEnabled))
 	if !cloudEnabledExplicit {
 		cloudEnabled = true
@@ -265,6 +292,11 @@ func loadConfig(lookup, stagedLookup func(string) (string, bool)) *Config {
 		KeyFile:              getenv(EnvKeyFile),
 		Headers:              headers,
 		headersErr:           headersErr,
+		LogEndpoint:          strings.TrimSpace(getenv(EnvLogEndpoint)),
+		LogProtocol:          strings.TrimSpace(getenv(EnvLogProtocol)),
+		LogInsecure:          parseBoolFrom(getenv, EnvLogInsecure, false),
+		LogHeaders:           logHeaders,
+		logHeadersErr:        logHeadersErr,
 		GRPCPort:             parseIntFrom(getenv, EnvGRPCPort, DefaultGRPCPort),
 		HTTPPort:             parseIntFrom(getenv, EnvHTTPPort, DefaultHTTPPort),
 		ProjectID:            envProjectID,
@@ -355,6 +387,9 @@ func loadConfig(lookup, stagedLookup func(string) (string, bool)) *Config {
 		cfg.gcpCredentialsFromFallback = false
 		cfg.Headers = nil
 		cfg.headersErr = nil
+		cfg.LogEndpoint = ""
+		cfg.LogHeaders = nil
+		cfg.logHeadersErr = nil
 	}
 
 	return cfg
@@ -365,16 +400,26 @@ func MetricsDebugEnabled() bool {
 	return util.ParseBoolEnv(EnvMetricsDebug, false)
 }
 
-// IsCloudConfigured returns true if cloud forwarding is properly configured.
+// IsCloudConfigured returns true if cloud forwarding is properly configured:
+// cloud export is enabled and there is a cloud destination, or a log-only one.
+func (c *Config) IsCloudConfigured() bool {
+	return c != nil && c.CloudEnabled && (c.hasCloudDestination() || c.LogEndpoint != "")
+}
+
+// isLogsOnly reports whether the log destination is the only one, so traces
+// and metrics have nowhere to go.
+func (c *Config) isLogsOnly() bool {
+	return c != nil && c.LogEndpoint != "" && !c.hasCloudDestination()
+}
+
+// hasCloudDestination reports whether the cloud destination, the one that
+// takes traces and metrics, is usable.
 // For GCP provider, no endpoint is required — GCP-native SDKs handle routing
 // and support Application Default Credentials (ADC) when no explicit
 // credentials file is provided.
 // For generic OTLP, an endpoint must be specified.
-func (c *Config) IsCloudConfigured() bool {
+func (c *Config) hasCloudDestination() bool {
 	if c == nil {
-		return false
-	}
-	if !c.CloudEnabled {
 		return false
 	}
 	// GCP mode: require a non-empty ProjectID so incomplete setups (e.g.
@@ -389,7 +434,6 @@ func (c *Config) IsCloudConfigured() bool {
 		}
 		return c.ProjectID != ""
 	}
-	// Generic OTLP mode: endpoint is required
 	return c.Endpoint != ""
 }
 
