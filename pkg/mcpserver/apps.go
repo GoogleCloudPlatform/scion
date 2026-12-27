@@ -180,8 +180,8 @@ p{margin:6px 0 0}
       <h1 id="app-title">Scion App Preview</h1>
       <a id="web-fallback-link" class="primary-link" rel="noopener noreferrer" target="_blank" hidden>Open in Scion Web</a>
     </div>
-    <p id="app-status" class="muted">Waiting for preview details via MCP Apps bridge (io.modelcontextprotocol/ui).</p>
-    <p id="preview-only-note" class="muted">This preview card does not render interactive controls in the host; interactive controls are only in Scion Web.</p>
+    <p id="app-status" class="muted">Waiting for app details via MCP Apps bridge (io.modelcontextprotocol/ui).</p>
+    <p id="preview-only-note" class="muted" hidden>This app contract is not supported for inline controls in this MCP host yet, so a preview is shown here.</p>
     <div id="interactive-mount" hidden></div>
   </section>
 </main>
@@ -592,14 +592,14 @@ func (s *Server) handleOpenApp(ctx context.Context, req *mcp.CallToolRequest, in
 	if launch.uiSupported {
 		if launch.interactiveEligible {
 			if launch.webURL != "" {
-				text = fmt.Sprintf("Showing Scion app card for artifact %q (version %d). Supported typed controls load inline in the host; you can also open the full app in Scion Web: %s", launch.summary.Title, launch.seq, launch.webURL)
+				text = fmt.Sprintf("Showing Scion app card for artifact %q (version %d). Interactive controls are available inline in this host for supported app contracts; you can also open the full app in Scion Web: %s", launch.summary.Title, launch.seq, launch.webURL)
 			} else {
-				text = fmt.Sprintf("Showing Scion app card for artifact %q (version %d). Supported typed controls load inline in the host; no Scion Web link is available because the Hub public URL is not configured.", launch.summary.Title, launch.seq)
+				text = fmt.Sprintf("Showing Scion app card for artifact %q (version %d). Interactive controls are available inline in this host for supported app contracts; no Scion Web link is available because the Hub public URL is not configured.", launch.summary.Title, launch.seq)
 			}
 		} else if launch.webURL != "" {
-			text = fmt.Sprintf("Showing preview link card for Scion artifact %q (version %d). Interactive controls are only in Scion Web. Open in Scion Web to use this app: %s", launch.summary.Title, launch.seq, launch.webURL)
+			text = fmt.Sprintf("Showing preview link card for Scion artifact %q (version %d). This app's interactive contract is not supported in this MCP host, so only a preview is shown here. Open in Scion Web to use this app: %s", launch.summary.Title, launch.seq, launch.webURL)
 		} else {
-			text = fmt.Sprintf("Showing preview link card for Scion artifact %q (version %d). Interactive controls are only in Scion Web, and no Scion Web link is available because the Hub public URL is not configured.", launch.summary.Title, launch.seq)
+			text = fmt.Sprintf("Showing preview link card for Scion artifact %q (version %d). This app's interactive contract is not supported in this MCP host, so only a preview is shown here, and no Scion Web link is available because the Hub public URL is not configured.", launch.summary.Title, launch.seq)
 		}
 	} else {
 		if launch.webURL != "" {
@@ -769,14 +769,14 @@ func (s *Server) handleOpenAppInPanel(ctx context.Context, req *mcp.CallToolRequ
 	if launch.uiSupported {
 		if launch.interactiveEligible {
 			if launch.webURL != "" {
-				text = fmt.Sprintf("Requested Scion app card for artifact %q (version %d) for the side panel. Supported typed controls load in the host UI when supported; you can also open the full app in Scion Web: %s", launch.summary.Title, launch.seq, launch.webURL)
+				text = fmt.Sprintf("Requested Scion app card for artifact %q (version %d) for the side panel. Interactive controls are available in this host for supported app contracts; you can also open the full app in Scion Web: %s", launch.summary.Title, launch.seq, launch.webURL)
 			} else {
-				text = fmt.Sprintf("Requested Scion app card for artifact %q (version %d) for the side panel. Supported typed controls load in the host UI when supported; no Scion Web link is available because the Hub public URL is not configured.", launch.summary.Title, launch.seq)
+				text = fmt.Sprintf("Requested Scion app card for artifact %q (version %d) for the side panel. Interactive controls are available in this host for supported app contracts; no Scion Web link is available because the Hub public URL is not configured.", launch.summary.Title, launch.seq)
 			}
 		} else if launch.webURL != "" {
-			text = fmt.Sprintf("Requested preview link card for Scion artifact %q (version %d) for the side panel. Interactive controls are only in Scion Web. Open in Scion Web to use this app: %s", launch.summary.Title, launch.seq, launch.webURL)
+			text = fmt.Sprintf("Requested preview link card for Scion artifact %q (version %d) for the side panel. This app's interactive contract is not supported in this MCP host, so only a preview is shown here. Open in Scion Web to use this app: %s", launch.summary.Title, launch.seq, launch.webURL)
 		} else {
-			text = fmt.Sprintf("Requested preview link card for Scion artifact %q (version %d) for the side panel. Interactive controls are only in Scion Web, and no Scion Web link is available because the Hub public URL is not configured.", launch.summary.Title, launch.seq)
+			text = fmt.Sprintf("Requested preview link card for Scion artifact %q (version %d) for the side panel. This app's interactive contract is not supported in this MCP host, so only a preview is shown here, and no Scion Web link is available because the Hub public URL is not configured.", launch.summary.Title, launch.seq)
 		}
 	} else {
 		if launch.webURL != "" {

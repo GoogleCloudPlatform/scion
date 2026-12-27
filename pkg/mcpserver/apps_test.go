@@ -493,8 +493,15 @@ func TestMCPApps_OpenAppPreviewCopy(t *testing.T) {
 			if !strings.Contains(text, title) || !strings.Contains(text, "version 2") {
 				t.Errorf("tool text should identify artifact title and version: %q", text)
 			}
-			if !strings.Contains(text, "Interactive controls are only in Scion Web") && !strings.Contains(text, "interactive controls are only in Scion Web") {
-				t.Errorf("tool text should state interactive controls are only in Scion Web: %q", text)
+			if tc.withUI {
+				if strings.Contains(lower, "interactive controls are only in scion web") {
+					t.Errorf("UI preview-only tool text must not falsely claim interactive controls are only in Scion Web: %q", text)
+				}
+				if !strings.Contains(lower, "not supported in this mcp host") || !strings.Contains(lower, "only a preview") {
+					t.Errorf("UI preview-only tool text should state unsupported-contract preview reason: %q", text)
+				}
+			} else if !strings.Contains(lower, "interactive controls are only in scion web") {
+				t.Errorf("non-UI tool text should keep existing Web-only fallback wording: %q", text)
 			}
 			if strings.Contains(lower, "opened") {
 				t.Errorf("tool text must not claim interactive app opened in host: %q", text)
@@ -549,6 +556,9 @@ func TestMCPApps_OpenAppPreviewCopy(t *testing.T) {
 		}
 		if strings.Contains(lower, "open the authenticated scion web") {
 			t.Errorf("shell HTML must not repeat alternate Web handoff wording")
+		}
+		if strings.Contains(lower, "interactive controls are only in scion web") {
+			t.Errorf("shell HTML must not claim interactive controls are only in Scion Web")
 		}
 		const handoff = "Open in Scion Web to use this app"
 		if count := strings.Count(html, handoff); count != 1 {
@@ -1346,9 +1356,12 @@ func TestMCPApps_ShellSizeChangedAndLayoutFallback(t *testing.T) {
 	if strings.Contains(appShellHTML, `overflow:hidden`) || strings.Contains(appShellHTML, `overflow-y:hidden`) {
 		t.Fatal("appShellHTML must preserve vertical scrolling for narrow/short fallback hosts")
 	}
-	// Ensure #12829 preview-only wording remains intact.
-	if !strings.Contains(appShellHTML, "This preview card does not render interactive controls in the host; interactive controls are only in Scion Web.") {
-		t.Fatal("appShellHTML missing #12829 preview-only copy")
+	// Ensure contract-aware preview-only note starts hidden and does not claim all controls are Web-only.
+	if !strings.Contains(appShellHTML, `id="preview-only-note" class="muted" hidden>This app contract is not supported for inline controls in this MCP host yet, so a preview is shown here.</p>`) {
+		t.Fatal("appShellHTML missing contract-aware hidden #preview-only-note markup")
+	}
+	if strings.Contains(strings.ToLower(appShellHTML), "interactive controls are only in scion web") {
+		t.Fatal("appShellHTML must not claim interactive controls are only in Scion Web")
 	}
 
 	startTag := "<script>"
@@ -1628,4 +1641,545 @@ function runSandbox(opts = {}) {
 			t.Fatalf("node size-changed test failed: %v\noutput:\n%s", err, string(out))
 		}
 	})
+}
+
+func TestMCPApps_ContractAwareCopyMatrix(t *testing.T) {
+	ctx := context.Background()
+	artID := uuid.NewString()
+	projID := uuid.NewString()
+	title := "Status Monitor"
+	wantWebURL := "https://hub.example.com/projects/" + projID + "/artifacts/" + artID + "/v/2"
+
+	newServer := func(t *testing.T, publicURL string, eligible bool) *httptest.Server {
+		t.Helper()
+		fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/auth/me":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":           "user-ada",
+					"email":        "ada@example.com",
+					"hubPublicURL": publicURL,
+				})
+			case "/api/v1/artifacts/" + artID:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"artifact": map[string]any{
+						"id":         artID,
+						"title":      title,
+						"scopeKind":  "project",
+						"scopeRef":   projID,
+						"currentSeq": 2,
+					},
+				})
+			case "/api/v1/artifacts/" + artID + "/app/requests":
+				if !eligible {
+					w.WriteHeader(http.StatusNotFound)
+					_ = json.NewEncoder(w).Encode(map[string]any{"error": "unsupported contract"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"requests": []any{}})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		backend := NewBackend(BackendOptions{
+			HubBaseURL: "http://in-process",
+			Transport:  &InProcessTransport{Handler: fakeHub},
+			ExperimentChecker: func(_ context.Context, _ Credential, name string) (bool, error) {
+				return name == experiments.MCPServer || name == experiments.ArtifactsApps, nil
+			},
+			DisableTransportAuth: true,
+		})
+		srv, err := New(Options{
+			PublicURL:  publicURL,
+			WebBaseURL: publicURL,
+			Backend:    backend,
+			VerifyInteractiveHost: func(_ context.Context, _ *mcp.CallToolRequest) bool {
+				return true
+			},
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		t.Cleanup(ts.Close)
+		return ts
+	}
+
+	tools := []struct {
+		name string
+		args map[string]any
+	}{
+		{name: "open_app", args: map[string]any{"artifact_id": artID}},
+		{name: "open_app_in_panel", args: map[string]any{"artifact_id": artID, "seq": 2}},
+	}
+
+	cases := []struct {
+		name      string
+		kind      string // "supported" | "unsupported" | "no_ui_host"
+		withUI    bool
+		eligible  bool
+		publicURL string
+		wantURL   bool
+	}{
+		{name: "supported_with_url", kind: "supported", withUI: true, eligible: true, publicURL: "https://hub.example.com/mcp", wantURL: true},
+		{name: "supported_without_url", kind: "supported", withUI: true, eligible: true, publicURL: "", wantURL: false},
+		{name: "unsupported_with_url", kind: "unsupported", withUI: true, eligible: false, publicURL: "https://hub.example.com/mcp", wantURL: true},
+		{name: "unsupported_without_url", kind: "unsupported", withUI: true, eligible: false, publicURL: "", wantURL: false},
+		{name: "no_ui_host_with_url", kind: "no_ui_host", withUI: false, eligible: true, publicURL: "https://hub.example.com/mcp", wantURL: true},
+		{name: "no_ui_host_without_url", kind: "no_ui_host", withUI: false, eligible: true, publicURL: "", wantURL: false},
+	}
+
+	for _, tool := range tools {
+		for _, tc := range cases {
+			t.Run(tool.name+"/"+tc.name, func(t *testing.T) {
+				ts := newServer(t, tc.publicURL, tc.eligible)
+				sess := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", tc.withUI)
+				res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+					Name:      tool.name,
+					Arguments: tool.args,
+				})
+				if err != nil {
+					t.Fatalf("%s: %v", tool.name, err)
+				}
+				if res.IsError {
+					t.Fatalf("%s returned IsError: %+v", tool.name, res.Content)
+				}
+				text := res.Content[0].(*mcp.TextContent).Text
+				lower := strings.ToLower(text)
+
+				if !strings.Contains(text, title) || !strings.Contains(text, "version 2") {
+					t.Errorf("tool text missing title/version: %q", text)
+				}
+
+				switch tc.kind {
+				case "supported":
+					if strings.Contains(lower, "interactive controls are only in scion web") {
+						t.Errorf("supported %s must not claim controls are Web-only: %q", tool.name, text)
+					}
+					if strings.Contains(lower, "preview link card") {
+						t.Errorf("supported %s must not describe card as preview link card: %q", tool.name, text)
+					}
+					if !strings.Contains(lower, "interactive controls are available") || !strings.Contains(lower, "in this host") {
+						t.Errorf("supported %s should state interactive controls are available in this host: %q", tool.name, text)
+					}
+					if tc.wantURL {
+						if !strings.Contains(lower, "you can also open the full app in scion web") {
+							t.Errorf("supported %s with URL should mention Scion Web as optional alternative: %q", tool.name, text)
+						}
+						if !strings.Contains(text, wantWebURL) {
+							t.Errorf("supported %s missing web URL %q: %q", tool.name, wantWebURL, text)
+						}
+					} else {
+						if strings.Contains(lower, "you can also open") {
+							t.Errorf("supported %s without URL must not offer Web link: %q", tool.name, text)
+						}
+						if !strings.Contains(lower, "no scion web link is available") {
+							t.Errorf("supported %s without URL should state no Scion Web link is available: %q", tool.name, text)
+						}
+					}
+
+				case "unsupported":
+					if strings.Contains(lower, "interactive controls are only in scion web") {
+						t.Errorf("unsupported %s must not falsely claim controls are Web-only: %q", tool.name, text)
+					}
+					if !strings.Contains(lower, "not supported in this mcp host") || !strings.Contains(lower, "only a preview") {
+						t.Errorf("unsupported %s must explain preview-only reason: %q", tool.name, text)
+					}
+					if tc.wantURL {
+						if !strings.Contains(text, "Open in Scion Web to use this app") || !strings.Contains(text, wantWebURL) {
+							t.Errorf("unsupported %s with URL must offer Web link: %q", tool.name, text)
+						}
+					} else {
+						if strings.Contains(text, "Open in Scion Web to use this app") {
+							t.Errorf("unsupported %s without URL must not offer Web handoff: %q", tool.name, text)
+						}
+						if !strings.Contains(lower, "no scion web link is available") {
+							t.Errorf("unsupported %s without URL should state no Scion Web link is available: %q", tool.name, text)
+						}
+					}
+
+				case "no_ui_host":
+					if !strings.Contains(text, MCPAppsExtensionID) {
+						t.Errorf("no-UI-host %s must mention %s: %q", tool.name, MCPAppsExtensionID, text)
+					}
+					if !strings.Contains(lower, "interactive controls are only in scion web") {
+						t.Errorf("no-UI-host %s should preserve existing fallback wording: %q", tool.name, text)
+					}
+					if tc.wantURL {
+						if !strings.Contains(text, "Open in Scion Web to use this app") || !strings.Contains(text, wantWebURL) {
+							t.Errorf("no-UI-host %s with URL must offer Web link: %q", tool.name, text)
+						}
+					} else {
+						if strings.Contains(text, "Open in Scion Web to use this app") {
+							t.Errorf("no-UI-host %s without URL must not offer Web handoff: %q", tool.name, text)
+						}
+						if !strings.Contains(lower, "no scion web link is available") {
+							t.Errorf("no-UI-host %s without URL should state no Scion Web link is available: %q", tool.name, text)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestMCPApps_ShellAdapterContractAwareCopy_Node(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available in PATH")
+	}
+
+	startTag := "<script>"
+	endTag := "</script>"
+	startIdx := strings.Index(appShellHTML, startTag)
+	endIdx := strings.Index(appShellHTML, endTag)
+	if startIdx < 0 || endIdx <= startIdx {
+		t.Fatal("appShellHTML missing inline <script> block")
+	}
+	shellScript := appShellHTML[startIdx+len(startTag) : endIdx]
+
+	harness := `
+const vm = require("vm");
+const assert = require("assert");
+const fs = require("fs");
+const crypto = require("crypto");
+
+const shellScript = fs.readFileSync(0, "utf8");
+
+class FakeNode {
+  constructor(tag) {
+    this.tagName = tag ? tag.toUpperCase() : "#TEXT";
+    this.children = [];
+    this.attrs = {};
+    this.listeners = {};
+    this.textContent = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.selected = false;
+    this.value = "";
+    this.id = "";
+    this.type = "";
+    this.className = "";
+    this.href = "";
+    this.style = {};
+    this.dataset = {};
+    this.shadowRoot = null;
+    this.ownerDocument = null;
+    this.parentNode = null;
+  }
+  get firstChild() { return this.children[0] || null; }
+  appendChild(ch) {
+    ch.parentNode = this;
+    if (!ch.ownerDocument) ch.ownerDocument = this.ownerDocument;
+    this.children.push(ch);
+    if (typeof ch.connectedCallback === "function") ch.connectedCallback();
+    return ch;
+  }
+  removeChild(ch) {
+    const idx = this.children.indexOf(ch);
+    if (idx >= 0) this.children.splice(idx, 1);
+    return ch;
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") this.id = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; if (k === "href") this.href = ""; }
+  addEventListener(type, fn) {
+    this.listeners[type] = this.listeners[type] || [];
+    this.listeners[type].push(fn);
+  }
+  dispatchEvent(ev) {
+    const list = this.listeners[ev.type] || [];
+    for (const fn of list) fn(ev);
+    if (ev.bubbles && this.parentNode) this.parentNode.dispatchEvent(ev);
+    return true;
+  }
+  attachShadow() {
+    this.shadowRoot = new FakeNode("#SHADOW");
+    this.shadowRoot.ownerDocument = this.ownerDocument;
+    return this.shadowRoot;
+  }
+}
+
+function createHarness() {
+  const posted = [];
+  const winListeners = {};
+  const registry = new Map();
+  const ids = {
+    "scion-app-shell": new FakeNode("main"),
+    "app-title": new FakeNode("h1"),
+    "web-fallback-link": new FakeNode("a"),
+    "app-status": new FakeNode("p"),
+    "preview-only-note": new FakeNode("p"),
+    "interactive-mount": new FakeNode("div")
+  };
+  ids["web-fallback-link"].hidden = true;
+  ids["preview-only-note"].hidden = true;
+  ids["interactive-mount"].hidden = true;
+
+  const doc = {
+    documentElement: { style: {}, dataset: {} },
+    body: { scrollWidth: 600, scrollHeight: 200, getBoundingClientRect: () => ({ width: 600, height: 200 }) },
+    getElementById: (id) => ids[id] || null,
+    createElement: (tag) => {
+      const Ctor = registry.get(String(tag).toLowerCase());
+      const el = Ctor ? new Ctor() : new FakeNode(tag);
+      el.ownerDocument = doc;
+      return el;
+    },
+    createTextNode: (t) => { const n = new FakeNode("#TEXT"); n.textContent = String(t); return n; }
+  };
+  for (const k of Object.keys(ids)) ids[k].ownerDocument = doc;
+
+  const parentObj = { postMessage(msg) { posted.push(msg); } };
+  const win = {
+    parent: parentObj,
+    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); }
+  };
+  const customElements = {
+    define(name, ctor) { registry.set(name, ctor); },
+    get(name) { return registry.get(name); }
+  };
+
+  class CustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.detail = init.detail;
+      this.bubbles = Boolean(init.bubbles);
+    }
+  }
+
+  const sandbox = {
+    window: win,
+    document: doc,
+    HTMLElement: FakeNode,
+    CustomEvent,
+    customElements,
+    crypto: { randomUUID: () => crypto.randomUUID() },
+    setTimeout,
+    clearTimeout,
+    Map,
+    Promise,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    JSON,
+    RegExp,
+    isFinite
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(shellScript, sandbox);
+
+  function dispatch(data) {
+    for (const fn of (winListeners.message || [])) {
+      fn({ source: parentObj, data });
+    }
+  }
+  function latestLoadCall() {
+    return posted.filter((m) => m.method === "tools/call" && m.params.name === "app_load").pop();
+  }
+  const flush = () => new Promise((r) => setImmediate(r));
+  return { ids, posted, dispatch, latestLoadCall, flush };
+}
+
+(async () => {
+  const h = createHarness();
+  h.dispatch({ jsonrpc: "2.0", id: h.posted[0].id, result: { protocolVersion: "2026-01-26" } });
+  await h.flush();
+
+  const webUrl = "https://hub.example.com/projects/p1/artifacts/art-1/v/2";
+  const futureExp = new Date(Date.now() + 300000).toISOString();
+  const checkOwnerActions = [
+    { name: "checkOwner", label: "Check owner", mode: "request", input: {}, output: { status: { kind: "string" } } }
+  ];
+  const typedActions = [
+    { name: "add_item", label: "Add item", mode: "typed", input: { title: { kind: "string" } }, output: { ok: { kind: "boolean" } } }
+  ];
+  const unsupportedActions = [
+    { name: "future_v2", label: "Future", mode: "typed", input: { x: { kind: "string", type: "integer" } }, output: { ok: { kind: "boolean" } } }
+  ];
+
+  // 1. Supported checkOwner contract WITH public URL
+  h.dispatch({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: { artifact_id: "art-1", title: "Status App", seq: 2, web_url: webUrl },
+      _meta: { "scion/app": { interactiveEligible: true } }
+    }
+  });
+  await h.flush();
+  // While loading: preview-only-note stays hidden and status never claims Web-only.
+  assert.strictEqual(h.ids["preview-only-note"].hidden, true);
+  assert.ok(h.ids["app-status"].textContent.includes("Loading interactive controls"));
+  assert.ok(!h.ids["app-status"].textContent.toLowerCase().includes("only in scion web"));
+
+  h.dispatch({
+    jsonrpc: "2.0",
+    id: h.latestLoadCall().id,
+    result: {
+      _meta: {
+        "scion/app": {
+          seq: 2, enabled: true, ownerDisplayName: "Owner", ownerAvailability: "available",
+          digest: "sha256:ok", binding: "ab1.ok.sig", expiresAt: futureExp,
+          actions: checkOwnerActions
+        }
+      }
+    }
+  });
+  await h.flush();
+  assert.strictEqual(h.ids["interactive-mount"].hidden, false);
+  assert.strictEqual(h.ids["preview-only-note"].hidden, true);
+  assert.strictEqual(h.ids["web-fallback-link"].hidden, false);
+  assert.ok(h.ids["app-status"].textContent.includes("Interactive controls are available in this host for version 2"));
+  assert.ok(h.ids["app-status"].textContent.includes("You can also open the full app in Scion Web"));
+  assert.ok(!h.ids["app-status"].textContent.toLowerCase().includes("only in scion web"));
+
+  // 2. Supported checkOwner contract WITHOUT public URL
+  h.dispatch({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: { artifact_id: "art-1", title: "Status App", seq: 2 },
+      _meta: { "scion/app": { interactiveEligible: true } }
+    }
+  });
+  await h.flush();
+  h.dispatch({
+    jsonrpc: "2.0",
+    id: h.latestLoadCall().id,
+    result: {
+      _meta: {
+        "scion/app": {
+          seq: 2, enabled: true, ownerDisplayName: "Owner", ownerAvailability: "available",
+          digest: "sha256:ok", binding: "ab1.ok.sig", expiresAt: futureExp,
+          actions: checkOwnerActions
+        }
+      }
+    }
+  });
+  await h.flush();
+  assert.strictEqual(h.ids["interactive-mount"].hidden, false);
+  assert.strictEqual(h.ids["preview-only-note"].hidden, true);
+  assert.strictEqual(h.ids["web-fallback-link"].hidden, true);
+  assert.ok(h.ids["app-status"].textContent.includes("Interactive controls are available in this host for version 2"));
+  assert.ok(h.ids["app-status"].textContent.includes("No Scion Web link is available"));
+  assert.ok(!h.ids["app-status"].textContent.includes("You can also open"));
+
+  // 3. Supported typed contract WITH public URL
+  h.dispatch({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: { artifact_id: "art-2", title: "Todo App", seq: 1, web_url: webUrl },
+      _meta: { "scion/app": { interactiveEligible: true } }
+    }
+  });
+  await h.flush();
+  h.dispatch({
+    jsonrpc: "2.0",
+    id: h.latestLoadCall().id,
+    result: {
+      _meta: {
+        "scion/app": {
+          seq: 1, enabled: true, ownerDisplayName: "Owner", ownerAvailability: "available",
+          digest: "sha256:typed", binding: "ab1.typed.sig", expiresAt: futureExp,
+          actions: typedActions
+        }
+      }
+    }
+  });
+  await h.flush();
+  assert.strictEqual(h.ids["interactive-mount"].hidden, false);
+  assert.strictEqual(h.ids["preview-only-note"].hidden, true);
+  assert.ok(h.ids["app-status"].textContent.includes("Interactive controls are available in this host for version 1"));
+  assert.ok(h.ids["app-status"].textContent.includes("You can also open the full app in Scion Web"));
+
+  // 4. Unsupported contract WITH public URL
+  h.dispatch({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: { artifact_id: "art-3", title: "Future App", seq: 3, web_url: webUrl },
+      _meta: { "scion/app": { interactiveEligible: true } }
+    }
+  });
+  await h.flush();
+  h.dispatch({
+    jsonrpc: "2.0",
+    id: h.latestLoadCall().id,
+    result: {
+      _meta: {
+        "scion/app": {
+          seq: 3, enabled: true, ownerDisplayName: "Owner", ownerAvailability: "available",
+          digest: "sha256:bad", binding: "ab1.bad.sig", expiresAt: futureExp,
+          actions: unsupportedActions
+        }
+      }
+    }
+  });
+  await h.flush();
+  assert.strictEqual(h.ids["interactive-mount"].hidden, true);
+  assert.strictEqual(h.ids["preview-only-note"].hidden, false);
+  assert.strictEqual(h.ids["web-fallback-link"].hidden, false);
+  assert.ok(h.ids["preview-only-note"].textContent.includes("not supported for inline controls in this MCP host yet"));
+  assert.ok(!h.ids["preview-only-note"].textContent.toLowerCase().includes("only in scion web"));
+  assert.ok(h.ids["app-status"].textContent.includes("Preview link card for version 3"));
+  assert.ok(h.ids["app-status"].textContent.includes("Open in Scion Web to use this app"));
+
+  // 5. Unsupported contract WITHOUT public URL
+  h.dispatch({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: { artifact_id: "art-3", title: "Future App", seq: 3 },
+      _meta: { "scion/app": { interactiveEligible: true } }
+    }
+  });
+  await h.flush();
+  h.dispatch({
+    jsonrpc: "2.0",
+    id: h.latestLoadCall().id,
+    result: {
+      _meta: {
+        "scion/app": {
+          seq: 3, enabled: true, ownerDisplayName: "Owner", ownerAvailability: "available",
+          digest: "sha256:bad", binding: "ab1.bad.sig", expiresAt: futureExp,
+          actions: unsupportedActions
+        }
+      }
+    }
+  });
+  await h.flush();
+  assert.strictEqual(h.ids["interactive-mount"].hidden, true);
+  assert.strictEqual(h.ids["preview-only-note"].hidden, false);
+  assert.strictEqual(h.ids["web-fallback-link"].hidden, true);
+  assert.ok(h.ids["preview-only-note"].textContent.includes("not supported for inline controls in this MCP host yet"));
+  assert.ok(h.ids["preview-only-note"].textContent.includes("no Scion Web link is available"));
+  assert.ok(!h.ids["preview-only-note"].textContent.toLowerCase().includes("only in scion web"));
+  assert.ok(h.ids["app-status"].textContent.includes("Scion Web link is unavailable"));
+  assert.ok(!h.ids["app-status"].textContent.includes("Open in Scion Web to use this app"));
+
+  // 6. Bridge unavailable error does not falsely claim controls are only in Scion Web
+  const hErr = createHarness();
+  hErr.dispatch({ jsonrpc: "2.0", id: hErr.posted[0].id, error: { code: -32601, message: "unsupported" } });
+  await hErr.flush();
+  assert.ok(hErr.ids["app-status"].textContent.includes("Host bridge unavailable"));
+  assert.ok(!hErr.ids["app-status"].textContent.toLowerCase().includes("only in scion web"));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`
+	cmd := exec.Command(nodePath, "-e", harness)
+	cmd.Stdin = strings.NewReader(shellScript)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node contract-aware copy test failed: %v\noutput:\n%s", err, string(out))
+	}
 }

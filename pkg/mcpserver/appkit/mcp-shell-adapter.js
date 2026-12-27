@@ -1353,14 +1353,56 @@
     pollOnce();
   }
 
-  function showUnsupportedContractFallback() {
+  function hasWebLink() {
+    var link = document.getElementById('web-fallback-link');
+    return Boolean(link && !link.hidden && state.webUrl);
+  }
+
+  function showPreviewFallback(noteWithLink, noteWithoutLink) {
+    var statusEl = document.getElementById('app-status');
     var note = document.getElementById('preview-only-note');
+    var prefix =
+      state.seq > 0 ? 'Preview link card for version ' + state.seq + '. ' : 'Preview link card. ';
+    var linked = hasWebLink();
+    if (statusEl) {
+      statusEl.textContent = linked
+        ? prefix + 'Open in Scion Web to use this app.'
+        : prefix + 'Scion Web link is unavailable because the Hub public URL is not configured.';
+    }
     if (note) {
-      note.textContent = state.webUrl
-        ? 'This app contract is not supported for inline controls in this host. Use the Scion Web link above to open it.'
-        : 'This app contract is not supported for inline controls in this host, and no Scion Web link is available.';
+      note.textContent = linked ? noteWithLink : noteWithoutLink;
     }
     setInteractiveVisible(false);
+  }
+
+  function showUnsupportedContractFallback() {
+    showPreviewFallback(
+      'This app contract is not supported for inline controls in this MCP host yet, so a preview is shown here. Use the Scion Web link above to open it.',
+      'This app contract is not supported for inline controls in this MCP host yet, so a preview is shown here, and no Scion Web link is available because the Hub public URL is not configured.'
+    );
+  }
+
+  function showIneligiblePreviewFallback() {
+    showPreviewFallback(
+      'Interactive controls for this app are not available in this MCP host, so only a preview is shown here. Use the Scion Web link above to open it.',
+      'Interactive controls for this app are not available in this MCP host, so only a preview is shown here, and no Scion Web link is available because the Hub public URL is not configured.'
+    );
+  }
+
+  function setSupportedInteractiveStatus() {
+    var statusEl = document.getElementById('app-status');
+    if (!statusEl) return;
+    if (hasWebLink()) {
+      statusEl.textContent =
+        'Interactive controls are available in this host for version ' +
+        state.seq +
+        '. You can also open the full app in Scion Web.';
+    } else {
+      statusEl.textContent =
+        'Interactive controls are available in this host for version ' +
+        state.seq +
+        '. No Scion Web link is available because the Hub public URL is not configured.';
+    }
   }
 
   function classifyToolInput(params) {
@@ -1497,13 +1539,6 @@
       }
     }
 
-    var noteEl = document.getElementById('preview-only-note');
-    if (noteEl) {
-      noteEl.textContent =
-        'This preview card does not render interactive controls in the host; interactive controls are only in Scion Web.';
-    }
-    setInteractiveVisible(false);
-
     var title = sc.title ? String(sc.title) : 'Scion App Preview';
     state.title = title;
     state.visiblePinnedTitle = title;
@@ -1528,22 +1563,23 @@
     state.artifactId = resArtifactId;
     state.seq = resSeq;
     state.mountId = generateUUID();
-    var prefix =
-      state.seq > 0 ? 'Preview link card for version ' + state.seq + '. ' : 'Preview link card. ';
-    if (statusEl) {
-      statusEl.textContent =
-        link && link.hidden
-          ? prefix + 'Scion Web link is unavailable because the Hub public URL is not configured.'
-          : prefix + 'Open in Scion Web to use this app.';
-    }
 
     var eligible = Boolean(meta && meta.interactiveEligible === true);
     state.interactiveEligible = eligible;
-    notifySizeChanged();
 
     if (!eligible || !state.artifactId || state.seq <= 0 || !state.mountId) {
+      showIneligiblePreviewFallback();
       return;
     }
+
+    var mountEl = document.getElementById('interactive-mount');
+    if (mountEl) mountEl.hidden = true;
+    var noteEl = document.getElementById('preview-only-note');
+    if (noteEl) noteEl.hidden = true;
+    if (statusEl) {
+      statusEl.textContent = 'Loading interactive controls for version ' + state.seq + '…';
+    }
+    notifySizeChanged();
 
     var gen = generation;
     var myLoadSeq = ++loadSeq;
@@ -1555,12 +1591,18 @@
       function (res) {
         if (gen !== generation || myLoadSeq !== loadSeq) return;
         if (!res || res.isError) {
-          // Stay in preview-only mode on denial or error.
+          showIneligiblePreviewFallback();
           return;
         }
         var loaded = res._meta && res._meta['scion/app'];
-        if (!loaded || typeof loaded !== 'object') return;
-        if (loaded.seq !== state.seq) return;
+        if (!loaded || typeof loaded !== 'object') {
+          showIneligiblePreviewFallback();
+          return;
+        }
+        if (loaded.seq !== state.seq) {
+          showIneligiblePreviewFallback();
+          return;
+        }
 
         // 1. Preserve existing single-action diagnostic element on its exact contract
         // without letting it hide multi-action apps.
@@ -1590,9 +1632,7 @@
             state.statusMessage = '';
           }
 
-          if (statusEl) {
-            statusEl.textContent = 'Interactive controls loaded for version ' + state.seq + '.';
-          }
+          setSupportedInteractiveStatus();
           ensureCardElement();
           setInteractiveVisible(true);
           renderCard();
@@ -1630,15 +1670,14 @@
           state.statusMessage = '';
         }
 
-        if (statusEl) {
-          statusEl.textContent = 'Interactive controls loaded for version ' + state.seq + '.';
-        }
+        setSupportedInteractiveStatus();
         ensureTypedCardElement();
         setInteractiveVisible(true);
         renderCard();
       },
       function () {
-        // Keep preview-only fallback on transport failure.
+        if (gen !== generation || myLoadSeq !== loadSeq) return;
+        showIneligiblePreviewFallback();
       }
     );
   }
@@ -1704,7 +1743,7 @@
     var statusEl = document.getElementById('app-status');
     if (statusEl) {
       statusEl.textContent =
-        'Host bridge unavailable. Interactive controls are only in Scion Web.';
+        'Host bridge unavailable. Interactive controls cannot load in this host; open this app in Scion Web instead.';
     }
   });
 })();
