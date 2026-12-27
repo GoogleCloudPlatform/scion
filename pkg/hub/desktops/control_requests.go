@@ -406,7 +406,7 @@ func (h *Handlers) handleControlRequestCreate(w http.ResponseWriter, r *http.Req
 		h.requests.add(cr)
 	}
 	requesterName := ""
-	if names, nErr := h.rosterDisplayNames(r.Context(), d); nErr == nil {
+	if names, nErr := h.loadRosterDisplayNames(r.Context(), d); nErr == nil {
 		requesterName = names[cr.RequesterPrincipalID]
 	}
 	if requesterName == "" {

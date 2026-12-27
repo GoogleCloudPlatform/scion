@@ -49,30 +49,43 @@ func (h *Handlers) resolvePrincipalDisplayName(ctx context.Context, principalID,
 	return desktop.SanitizeDisplayName(raw, principalKind)
 }
 
-// rosterDisplayNames returns the roster display name for every eligible
-// participant of d: sanitized, then disambiguated in grant order by
-// disambiguateDisplayNames. It is the single numbering source for the roster,
-// the active operator summary, control requests and (through
+// rosterDisplayNames returns the display name for every participant row in
+// participants: sanitized, then disambiguated in grant order by
+// disambiguateDisplayNames. It is a pure read over the rows it is given (no
+// eligibility queries, no sweep, no host revocation), so it is safe on the
+// stream connect and Ask for Control paths. It is the single numbering source
+// for the roster, the active operator summary, control requests and (through
 // resolveViewerDisplayIdentity at stream registration) the gate's tab labels
 // and recipient picker, so all four surfaces agree even when participants
-// connect in a different order than they were granted. Follow-on edge, not
+// connect in a different order than they were granted. An unswept stale row
+// keeps its ordinal until the next status read sweeps it. Follow-on edge, not
 // solved here: removing an earlier duplicate re-numbers the roster on the next
 // read while already-registered tabs keep the label they connected with.
-func (h *Handlers) rosterDisplayNames(ctx context.Context, d *store.Desktop) (map[string]string, error) {
-	eligible, err := h.eligibleParticipants(ctx, d)
+func (h *Handlers) rosterDisplayNames(ctx context.Context, participants []*store.DesktopParticipant) map[string]string {
+	rows := make([]*DesktopParticipantResponse, 0, len(participants))
+	for _, p := range participants {
+		rows = append(rows, &DesktopParticipantResponse{
+			PrincipalID: p.PrincipalID,
+			DisplayName: h.resolvePrincipalDisplayName(ctx, p.PrincipalID, p.PrincipalKind),
+			CreatedAt:   p.CreatedAt,
+		})
+	}
+	disambiguateDisplayNames(rows)
+	out := make(map[string]string, len(rows))
+	for _, pr := range rows {
+		out[pr.PrincipalID] = pr.DisplayName
+	}
+	return out
+}
+
+// loadRosterDisplayNames lists d's participant rows (a single read) and
+// numbers them with rosterDisplayNames.
+func (h *Handlers) loadRosterDisplayNames(ctx context.Context, d *store.Desktop) (map[string]string, error) {
+	raw, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
 	if err != nil {
 		return nil, err
 	}
-	participants := make([]*DesktopParticipantResponse, 0, len(eligible))
-	for _, p := range eligible {
-		participants = append(participants, h.toParticipantResponse(ctx, p, false))
-	}
-	disambiguateDisplayNames(participants)
-	out := make(map[string]string, len(participants))
-	for _, pr := range participants {
-		out[pr.PrincipalID] = pr.DisplayName
-	}
-	return out, nil
+	return h.rosterDisplayNames(ctx, raw), nil
 }
 
 // disambiguateDisplayNames suffixes duplicate display names (compared

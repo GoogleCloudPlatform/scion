@@ -2054,7 +2054,7 @@ func (h *Handlers) watchStreamAccess(ctx context.Context, done <-chan struct{}, 
 // allocate tab labels; it shares resolvePrincipalDisplayName so the receiving
 // tab, roster and picker never disagree and never carry raw identifiers.
 func (h *Handlers) resolveViewerDisplayIdentity(ctx context.Context, d *store.Desktop, principalID, principalKind string) string {
-	if names, err := h.rosterDisplayNames(ctx, d); err == nil {
+	if names, err := h.loadRosterDisplayNames(ctx, d); err == nil {
 		if name := names[principalID]; name != "" {
 			return name
 		}
@@ -2138,15 +2138,11 @@ func (h *Handlers) toParticipantResponse(ctx context.Context, p *store.DesktopPa
 	return resp
 }
 
-// eligibleParticipants lists d's participants in grant order, excluding (and
-// sweeping) unswept stale grants such as expired-then-re-entered humans, so
-// grant_source visibility, the roster and display-name numbering all see the
-// same set.
-func (h *Handlers) eligibleParticipants(ctx context.Context, d *store.Desktop) ([]*store.DesktopParticipant, error) {
-	rawParticipants, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
-	if err != nil {
-		return nil, err
-	}
+// sweepIneligibleParticipants filters rawParticipants (grant order) down to
+// the eligible ones, deleting and revoking unswept stale grants such as
+// expired-then-re-entered humans along the way. It is the only place that
+// sweeps; it runs on status reads, never on the stream connect path.
+func (h *Handlers) sweepIneligibleParticipants(ctx context.Context, d *store.Desktop, rawParticipants []*store.DesktopParticipant) ([]*store.DesktopParticipant, error) {
 	eligibleParticipants := make([]*store.DesktopParticipant, 0, len(rawParticipants))
 	for _, p := range rawParticipants {
 		if p.GrantSource == "creator" && h.deps.IsDevUser(p.PrincipalID) {
@@ -2179,7 +2175,14 @@ func (h *Handlers) eligibleParticipants(ctx context.Context, d *store.Desktop) (
 }
 
 func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, caller Caller, ack *desktop.ControlAck) (DesktopResponse, error) {
-	eligibleParticipants, err := h.eligibleParticipants(ctx, d)
+	rawParticipants, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
+	if err != nil {
+		return DesktopResponse{}, err
+	}
+	// Number display names over the same raw rows the connect path sees, so
+	// the roster agrees with labels allocated before this read's sweep.
+	displayByID := h.rosterDisplayNames(ctx, rawParticipants)
+	eligibleParticipants, err := h.sweepIneligibleParticipants(ctx, d, rawParticipants)
 	if err != nil {
 		return DesktopResponse{}, err
 	}
@@ -2196,12 +2199,11 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 	}
 	participants := make([]*DesktopParticipantResponse, 0, len(eligibleParticipants))
 	for _, p := range eligibleParticipants {
-		participants = append(participants, h.toParticipantResponse(ctx, p, canSeeGrantSource))
-	}
-	disambiguateDisplayNames(participants)
-	displayByID := make(map[string]string, len(participants))
-	for _, pr := range participants {
-		displayByID[pr.PrincipalID] = pr.DisplayName
+		pr := h.toParticipantResponse(ctx, p, canSeeGrantSource)
+		if name := displayByID[pr.PrincipalID]; name != "" {
+			pr.DisplayName = name
+		}
+		participants = append(participants, pr)
 	}
 	var frameReady bool
 	grayDetected := true

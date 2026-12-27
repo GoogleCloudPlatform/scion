@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -219,6 +220,86 @@ func TestComponent_DuplicateNameNumbering_GrantOrderDiffersFromConnectOrder(t *t
 	for _, r := range recBody.Recipients {
 		assert.Equal(t, roster[r.PrincipalID], r.DisplayName, "picker name for %s", r.ConnectionID)
 		assert.True(t, strings.HasPrefix(r.TabLabel, r.DisplayName+" · "), "picker %q vs tab label %q", r.DisplayName, r.TabLabel)
+	}
+}
+
+// TestComponent_StreamConnectAndAskForControl_NeverSweepOtherParticipants pins
+// that the display-name numbering performed on the stream connect path and on
+// Ask for Control is a pure read: an unswept stale participant row (expired
+// membership, live tab) survives another principal's connect and request, and
+// is swept only by a status read.
+func TestComponent_StreamConnectAndAskForControl_NeverSweepOtherParticipants(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "no-sweep-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, _ := env.seedBroker(t, proj.ID, "flat-no-sweep", []string{store.BrokerWorkloadDesktops}, []string{store.BrokerWorkloadDesktops}, 4)
+
+	ownerID, bobID, staleID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	seedNamedUser(t, env, ownerID, "Owner One", "owner@example.com")
+	seedNamedUser(t, env, bobID, "Participant Person", "bob@example.com")
+	seedNamedUser(t, env, staleID, "Participant Person", "stale@example.com")
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", ownerID, store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "NoSweep"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+	for _, id := range []string{staleID, bobID} {
+		r := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", ownerID, store.DesktopPrincipalHuman, AddParticipantRequest{PrincipalID: id, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator})
+		require.Equal(t, http.StatusOK, r.StatusCode)
+		_ = r.Body.Close()
+	}
+
+	ownerTab, _, mOwner := dialCorrelatedStream(t, env.srv.URL, d.ID, ownerID, store.DesktopPrincipalHuman)
+	defer func() { _ = ownerTab.Close() }()
+	staleTab, _, _ := dialCorrelatedStream(t, env.srv.URL, d.ID, staleID, store.DesktopPrincipalHuman)
+	defer func() { _ = staleTab.Close() }()
+	take := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", ownerID, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: mOwner.ConnectionID})
+	require.Equal(t, http.StatusOK, take.StatusCode)
+	_ = take.Body.Close()
+
+	// The stale participant loses membership but the row is not yet swept.
+	env.deps.denyProjectAccess(staleID)
+	viewersBefore := func() int {
+		st, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+		require.True(t, ok)
+		return st.ViewerCount
+	}()
+	require.Equal(t, 2, viewersBefore)
+
+	// Bob connects (numbering runs at registration) and asks for control.
+	bobTab, _, mBob := dialCorrelatedStream(t, env.srv.URL, d.ID, bobID, store.DesktopPrincipalHuman)
+	defer func() { _ = bobTab.Close() }()
+	ask := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/requests", bobID, store.DesktopPrincipalHuman, CreateControlRequestRequest{ConnectionID: mBob.ConnectionID})
+	require.Equal(t, http.StatusCreated, ask.StatusCode)
+	created := decodeControlRequest(t, ask)
+	// The unswept row still occupies its grant-order ordinal.
+	assert.Equal(t, "Participant Person (2)", created.RequesterDisplayName)
+	assert.Equal(t, "Participant Person (2) · Tab 1", mBob.TabLabel)
+
+	rows, err := env.st.ListDesktopParticipants(context.Background(), d.ID)
+	require.NoError(t, err)
+	ids := map[string]bool{}
+	for _, p := range rows {
+		ids[p.PrincipalID] = true
+	}
+	assert.True(t, ids[staleID], "connect and Ask for Control must not delete another participant's row")
+	st, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	assert.Equal(t, viewersBefore+1, st.ViewerCount, "the stale participant's live tab must not be revoked by another principal's connect")
+
+	// A status read is where the sweep belongs.
+	get := env.getDesktop(t, d.ID, ownerID)
+	for _, p := range get.Participants {
+		assert.NotEqual(t, staleID, p.PrincipalID)
+	}
+	require.Eventually(t, func() bool {
+		st, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+		return ok && st.ViewerCount == viewersBefore
+	}, 2*time.Second, 15*time.Millisecond, "status read sweeps the stale row and revokes its tab")
+	rows, err = env.st.ListDesktopParticipants(context.Background(), d.ID)
+	require.NoError(t, err)
+	for _, p := range rows {
+		assert.NotEqual(t, staleID, p.PrincipalID)
 	}
 }
 
