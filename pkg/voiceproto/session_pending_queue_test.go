@@ -97,9 +97,7 @@ func newPendingQueueRig(t *testing.T, tool pendingQueueTool, replies []IncomingR
 type pendingQueueCase struct {
 	name        string
 	replies     []IncomingReply
-	linked      bool
 	want        string // exact spoken text; empty when the grouped recap speaks
-	wantRecap   bool
 	wantPending int
 }
 
