@@ -832,6 +832,7 @@ export class VoiceController {
   }
 
   private set audioReady(value: boolean) {
+    if (!value) this.outputInterrupted = false;
     const rising = value && !this.audioReadyValue;
     this.audioReadyValue = value;
     if (rising) this.sendReadiness();
@@ -6655,6 +6656,7 @@ export class VoiceController {
   private readonly handleVisibilityChange = (): void => {
     const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
     const visible = !hidden;
+    if (hidden) this.outputInterrupted = false;
     if (this.autoListening || this.isAutoTurnMode() || this.awayWhileHidden) {
       if (hidden) {
         // Hands-free: leaving the tab ends capture at once and withholds playback.
@@ -6711,6 +6713,7 @@ export class VoiceController {
   }
 
   private stopReadinessRenewal(): void {
+    this.outputInterrupted = false;
     if (this.readinessTimer !== null) {
       clearInterval(this.readinessTimer);
       this.readinessTimer = null;
@@ -6723,7 +6726,9 @@ export class VoiceController {
    * only after the output context is verifiably running again.
    */
   private invalidateReadinessOnOutputLoss(): void {
-    this.outputInterrupted = true;
+    // Only an already-armed, renewing tab may auto-rearm after the context
+    // recovers; a stale interruption must never arm anything else.
+    this.outputInterrupted = this.readinessTimer !== null && this.audioReadyValue;
     this.audioReadyValue = false;
     if (this.readinessTimer === null) return;
     const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
@@ -6738,15 +6743,17 @@ export class VoiceController {
   private sendReadiness(): void {
     if (this.readinessTimer === null) return;
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-    if (!this.audioReadyValue || this.awayWhileHidden) return;
-    // Fail closed: every positive frame needs a verifiably running output
-    // context. An engine that cannot report it never renews.
-    if (this.audioEngine.isOutputRunning?.() !== true) return;
-    if (this.outputInterrupted) {
-      // Output recovered on its own after an interruption; re-arm without a click.
+    if (this.awayWhileHidden) return;
+    if (this.outputInterrupted && this.audioEngine.isOutputRunning?.() === true) {
+      // Output recovered on its own after an interruption of an armed tab.
       this.outputInterrupted = false;
       this.audioReadyValue = true;
     }
+    if (!this.audioReadyValue) return;
+    // Fail closed: every positive frame needs a verifiably running output
+    // context. An engine that cannot report it never renews.
+    if (this.audioEngine.isOutputRunning?.() !== true) return;
+    if (this.micState !== 'mic_off' || this.acquiringMic || this.autoListening) return;
     this.wsClient.sendAppReadiness(true, true, 'mic_off');
   }
 

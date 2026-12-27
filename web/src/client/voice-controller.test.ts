@@ -2474,6 +2474,82 @@ describe('VoiceController', () => {
       expect(frames(sockets[0], 'input.start')).toHaveLength(0);
     });
 
+    it('sends no positive readiness while capture is active in any form', async () => {
+      type Priv = { micState: string; acquiringMic: boolean; autoListening: boolean };
+      for (const patch of [
+        { micState: 'on_device' },
+        { micState: 'sending' },
+        { acquiringMic: true },
+        { autoListening: true },
+      ] as Array<Partial<Priv>>) {
+        const { controller, sockets } = createReadinessHarness(['proactive', 'app_readiness_v1']);
+        await controller.connect({ claimPlayback: true });
+        const before = frames(sockets[0], 'app.readiness').length;
+        Object.assign(controller as unknown as Priv, patch);
+        vi.advanceTimersByTime(20000);
+        expect(frames(sockets[0], 'app.readiness'), JSON.stringify(patch)).toHaveLength(before);
+        Object.assign(controller as unknown as Priv, {
+          micState: 'mic_off',
+          acquiringMic: false,
+          autoListening: false,
+        });
+      }
+    });
+
+    describe('auto re-arm after output interruption', () => {
+      async function interrupted() {
+        const h = createReadinessHarness(['proactive', 'app_readiness_v1']);
+        await h.controller.connect({ claimPlayback: true });
+        h.audio.outputRunning = false;
+        h.audio.interruptionListener!();
+        vi.advanceTimersByTime(10000);
+        const base = frames(h.sockets[0], 'app.readiness').length;
+        return { ...h, base };
+      }
+
+      it('resumes one fresh positive frame with no gesture and no mic start', async () => {
+        const { controller, sockets, audio, base } = await interrupted();
+        audio.outputRunning = true;
+        vi.advanceTimersByTime(5000);
+        const sent = frames(sockets[0], 'app.readiness');
+        expect(sent).toHaveLength(base + 1);
+        expect(sent.at(-1)).toMatchObject({
+          visible: true,
+          audio_ready: true,
+          mic_state: 'mic_off',
+        });
+        expect(frames(sockets[0], 'input.start')).toHaveLength(0);
+        expect(controller.getState().micState).toBe('mic_off');
+      });
+
+      it('does not re-arm after an explicit disarm', async () => {
+        const { controller, sockets, audio, base } = await interrupted();
+        (controller as unknown as { audioReady: boolean }).audioReady = false;
+        audio.outputRunning = true;
+        vi.advanceTimersByTime(15000);
+        expect(frames(sockets[0], 'app.readiness')).toHaveLength(base);
+      });
+
+      it('does not re-arm across a hidden period', async () => {
+        const { sockets, audio, base } = await interrupted();
+        setVisibility('hidden');
+        audio.outputRunning = true;
+        setVisibility('visible');
+        vi.advanceTimersByTime(15000);
+        expect(frames(sockets[0], 'app.readiness')).toHaveLength(base);
+      });
+
+      it('does not re-arm on teardown or a new epoch', async () => {
+        const { controller, sockets, audio } = await interrupted();
+        sockets[0].drop(1006, 'network_drop');
+        audio.outputRunning = true;
+        await controller.connect(); // new epoch, no claimPlayback gesture
+        vi.advanceTimersByTime(15000);
+        expect(sockets).toHaveLength(2);
+        expect(frames(sockets[1], 'app.readiness')).toHaveLength(0);
+      });
+    });
+
     it('never renews when the engine cannot report output state', async () => {
       const { controller, sockets, audio } = createReadinessHarness([
         'proactive',
