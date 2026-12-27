@@ -136,7 +136,7 @@ func TestTriggerRender_HiddenStoredEventReturns404(t *testing.T) {
 	ctx := context.Background()
 
 	trPayload, err := json.Marshal(firepayload.MessageEventPayload{
-		AgentID: f.agent.ID,
+		AgentID: api.NewUUID(),
 		Message: "User ${event.attributes.user_id} is ${event.attributes.edge}",
 	})
 	require.NoError(t, err)
