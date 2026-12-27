@@ -15,12 +15,35 @@
 package mcpoauth
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 )
+
+type scopeValidationError struct {
+	reason RefusalReason
+	msg    string
+}
+
+func (e *scopeValidationError) Error() string { return e.msg }
+
+func newScopeError(reason RefusalReason, format string, args ...any) error {
+	return &scopeValidationError{
+		reason: reason,
+		msg:    fmt.Sprintf(format, args...),
+	}
+}
+
+func scopeErrorReason(err error) RefusalReason {
+	var se *scopeValidationError
+	if errors.As(err, &se) {
+		return sanitizeRefusalReason(se.reason)
+	}
+	return refusalReasonUnknown
+}
 
 const (
 	// ScopeMessagingRead grants read-only MCP messaging access.
@@ -222,10 +245,10 @@ func ValidateAndNormalizeScopesWithPolicy(raw string, explicit bool, allowedScop
 	fields := strings.Fields(raw)
 	if len(fields) == 0 {
 		if explicit {
-			return nil, fmt.Errorf("scope parameter must not be empty")
+			return nil, newScopeError(RefusalReasonEmptyScope, "scope parameter must not be empty")
 		}
 		if allowedSet != nil && !allowedSet[ScopeMessaging] {
-			return nil, fmt.Errorf("scope %q is not allowed for this client", ScopeMessaging)
+			return nil, newScopeError(RefusalReasonIneligibleClient, "scope %q is not allowed for this client", ScopeMessaging)
 		}
 		fields = []string{ScopeMessaging}
 		if artifactsAppsEnabled && (allowedSet == nil || allowedSet[ScopeArtifactRead]) {
@@ -236,15 +259,18 @@ func ValidateAndNormalizeScopesWithPolicy(raw string, explicit bool, allowedScop
 	seen := make(map[string]bool, len(fields))
 	for _, s := range fields {
 		if !isAdvertisedScope(s, artifactsAppsEnabled) {
-			return nil, fmt.Errorf("unsupported scope %q", s)
+			if isKnownScope(s) {
+				return nil, newScopeError(RefusalReasonFeatureDisabled, "unsupported scope %q", s)
+			}
+			return nil, newScopeError(RefusalReasonUnknownScope, "unsupported scope %q", s)
 		}
 		if allowedSet != nil && !allowedSet[s] {
-			return nil, fmt.Errorf("scope %q is not allowed for this client", s)
+			return nil, newScopeError(RefusalReasonIneligibleClient, "scope %q is not allowed for this client", s)
 		}
 		seen[s] = true
 	}
 	if seen[ScopeArtifactInvoke] && !seen[ScopeArtifactRead] {
-		return nil, fmt.Errorf("scope %q requires %q", ScopeArtifactInvoke, ScopeArtifactRead)
+		return nil, newScopeError(RefusalReasonScopeDependency, "scope %q requires %q", ScopeArtifactInvoke, ScopeArtifactRead)
 	}
 
 	out := make([]string, 0, len(seen))
@@ -266,12 +292,12 @@ func ValidateAndNormalizeScopesWithPolicy(raw string, explicit bool, allowedScop
 // from currently advertised scopes so rollbacks never break existing grants.
 func ResolveRefreshScopes(raw string, grantScopes []string) ([]string, error) {
 	if HasUnpairedArtifactInvoke(grantScopes) {
-		return nil, fmt.Errorf("grant contains unpaired scope %q without %q", ScopeArtifactInvoke, ScopeArtifactRead)
+		return nil, newScopeError(RefusalReasonScopeDependency, "grant contains unpaired scope %q without %q", ScopeArtifactInvoke, ScopeArtifactRead)
 	}
 	allowed := make(map[string]bool, len(grantScopes)+1)
 	for _, s := range grantScopes {
 		if !isKnownScope(s) {
-			return nil, fmt.Errorf("grant contains unsupported scope %q", s)
+			return nil, newScopeError(RefusalReasonUnknownScope, "grant contains unsupported scope %q", s)
 		}
 		allowed[s] = true
 		if s == ScopeMessaging {
@@ -279,7 +305,7 @@ func ResolveRefreshScopes(raw string, grantScopes []string) ([]string, error) {
 		}
 	}
 	if len(allowed) == 0 {
-		return nil, fmt.Errorf("grant has no valid scopes")
+		return nil, newScopeError(RefusalReasonEmptyScope, "grant has no valid scopes")
 	}
 
 	fields := strings.Fields(raw)
@@ -300,15 +326,15 @@ func ResolveRefreshScopes(raw string, grantScopes []string) ([]string, error) {
 	seen := make(map[string]bool, len(fields))
 	for _, s := range fields {
 		if !isKnownScope(s) {
-			return nil, fmt.Errorf("unsupported scope %q", s)
+			return nil, newScopeError(RefusalReasonUnknownScope, "unsupported scope %q", s)
 		}
 		if !allowed[s] {
-			return nil, fmt.Errorf("requested scope %q exceeds granted scopes", s)
+			return nil, newScopeError(RefusalReasonScopeEscalation, "requested scope %q exceeds granted scopes", s)
 		}
 		seen[s] = true
 	}
 	if seen[ScopeArtifactInvoke] && !seen[ScopeArtifactRead] {
-		return nil, fmt.Errorf("scope %q requires %q", ScopeArtifactInvoke, ScopeArtifactRead)
+		return nil, newScopeError(RefusalReasonScopeDependency, "scope %q requires %q", ScopeArtifactInvoke, ScopeArtifactRead)
 	}
 
 	out := make([]string, 0, len(seen))

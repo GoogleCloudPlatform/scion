@@ -48,24 +48,24 @@ const (
 // redirecting (open-redirect protection).
 func (s *Service) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if !s.enabled() {
-		http.NotFound(w, r)
+		s.refuseNotFound(w, r, RefusalEndpointAuthorize, RefusalReasonFeatureDisabled)
 		return
 	}
 	ep, ok := s.canonicalEndpoints()
 	if !ok {
-		http.NotFound(w, r)
+		s.refuseNotFound(w, r, RefusalEndpointAuthorize, RefusalReasonEndpointsUnconfigured)
 		return
 	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		renderDirectError(w, http.StatusMethodNotAllowed, "Method not allowed.")
+		s.refuseDirect(w, r, RefusalEndpointAuthorize, http.StatusMethodNotAllowed, "invalid_request", RefusalReasonMethodNotAllowed, "", "Method not allowed.")
 		return
 	}
 
 	now := s.now()
 	if s.rt != nil && s.rt.authorizeLimiter != nil && !s.rt.authorizeLimiter.allow(s.extractClientIP(r), now) {
 		w.Header().Set("Retry-After", "2")
-		renderDirectError(w, http.StatusTooManyRequests, "Too many authorization requests. Please try again shortly.")
+		s.refuseDirect(w, r, RefusalEndpointAuthorize, http.StatusTooManyRequests, "temporarily_unavailable", RefusalReasonRateLimited, "", "Too many authorization requests. Please try again shortly.")
 		return
 	}
 
@@ -76,43 +76,43 @@ func (s *Service) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 
 	client, found := s.ResolveClient(r.Context(), clientID)
 	if !found {
-		renderDirectError(w, http.StatusBadRequest, "Unknown or invalid OAuth client_id.")
+		s.refuseDirect(w, r, RefusalEndpointAuthorize, http.StatusBadRequest, "invalid_client", RefusalReasonUnknownClient, clientID, "Unknown or invalid OAuth client_id.")
 		return
 	}
 	if !ValidateRedirectURI(client.RedirectURIs, redirectURI) {
-		renderDirectError(w, http.StatusBadRequest, "Invalid or unregistered redirect_uri.")
+		s.refuseDirect(w, r, RefusalEndpointAuthorize, http.StatusBadRequest, "invalid_request", RefusalReasonBadRedirect, client.ClientID, "Invalid or unregistered redirect_uri.")
 		return
 	}
 
 	// client_id and redirect_uri are verified; protocol errors may now redirect.
 	responseType := strings.TrimSpace(q.Get("response_type"))
 	if responseType != "code" {
-		redirectOAuthError(w, r, redirectURI, "unsupported_response_type", "response_type must be code", state)
+		s.refuseRedirect(w, r, RefusalEndpointAuthorize, redirectURI, "unsupported_response_type", "response_type must be code", state, RefusalReasonUnsupportedResponseType, client.ClientID)
 		return
 	}
 
 	codeChallengeMethod := strings.TrimSpace(q.Get("code_challenge_method"))
 	codeChallenge := strings.TrimSpace(q.Get("code_challenge"))
 	if codeChallengeMethod != "S256" || !isValidPKCEChallenge(codeChallenge) {
-		redirectOAuthError(w, r, redirectURI, "invalid_request", "PKCE S256 code_challenge is required", state)
+		s.refuseRedirect(w, r, RefusalEndpointAuthorize, redirectURI, "invalid_request", "PKCE S256 code_challenge is required", state, RefusalReasonInvalidPKCE, client.ClientID)
 		return
 	}
 
 	resource := strings.TrimSpace(q.Get("resource"))
 	if resource != ep.ResourceURL {
-		redirectOAuthError(w, r, redirectURI, "invalid_target", "resource must match the canonical MCP server URL", state)
+		s.refuseRedirect(w, r, RefusalEndpointAuthorize, redirectURI, "invalid_target", "resource must match the canonical MCP server URL", state, RefusalReasonResourceMismatch, client.ClientID)
 		return
 	}
 
 	scopes, err := ValidateAndNormalizeScopesWithPolicy(q.Get("scope"), q.Has("scope"), client.AllowedScopes, client.ScopeRestricted, s.artifactsAppsEnabled())
 	if err != nil {
-		redirectOAuthError(w, r, redirectURI, "invalid_scope", err.Error(), state)
+		s.refuseRedirect(w, r, RefusalEndpointAuthorize, redirectURI, "invalid_scope", err.Error(), state, scopeErrorReason(err), client.ClientID)
 		return
 	}
 
 	st := s.deps.Store()
 	if st == nil {
-		renderDirectError(w, http.StatusServiceUnavailable, "Authorization server storage unavailable.")
+		s.refuseDirect(w, r, RefusalEndpointAuthorize, http.StatusServiceUnavailable, "server_error", RefusalReasonStoreUnavailable, client.ClientID, "Authorization server storage unavailable.")
 		return
 	}
 
@@ -131,7 +131,7 @@ func (s *Service) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:     now,
 	}
 	if err := st.CreateMCPOAuthAuthRequest(r.Context(), authReq); err != nil {
-		renderDirectError(w, http.StatusInternalServerError, "Failed to persist authorization request.")
+		s.refuseDirect(w, r, RefusalEndpointAuthorize, http.StatusInternalServerError, "server_error", RefusalReasonStoreError, client.ClientID, "Failed to persist authorization request.")
 		return
 	}
 
@@ -175,11 +175,11 @@ type ConsentDecisionResponse struct {
 // HandleConsent dispatches GET and POST /api/v1/oauth/consent/{id}.
 func (s *Service) HandleConsent(w http.ResponseWriter, r *http.Request, requestID string) {
 	if !s.enabled() {
-		http.NotFound(w, r)
+		s.refuseNotFound(w, r, RefusalEndpointConsent, RefusalReasonFeatureDisabled)
 		return
 	}
 	if _, ok := s.canonicalEndpoints(); !ok {
-		http.NotFound(w, r)
+		s.refuseNotFound(w, r, RefusalEndpointConsent, RefusalReasonEndpointsUnconfigured)
 		return
 	}
 	switch r.Method {
@@ -189,32 +189,32 @@ func (s *Service) HandleConsent(w http.ResponseWriter, r *http.Request, requestI
 		s.handleConsentPost(w, r, requestID)
 	default:
 		w.Header().Set("Allow", "GET, POST")
-		writeOAuthError(w, http.StatusMethodNotAllowed, "invalid_request", "method not allowed")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusMethodNotAllowed, "invalid_request", "method not allowed", RefusalReasonMethodNotAllowed, "")
 	}
 }
 
 func (s *Service) handleConsentGet(w http.ResponseWriter, r *http.Request, requestID string) {
 	if _, err := s.deps.InteractiveHumanCaller(r); err != nil {
-		writeCallerAuthError(w, err)
+		s.refuseCallerAuth(w, r, RefusalEndpointConsent, err)
 		return
 	}
 	st := s.deps.Store()
 	if st == nil {
-		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "store unavailable")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusServiceUnavailable, "server_error", "store unavailable", RefusalReasonStoreUnavailable, "")
 		return
 	}
 	authReq, err := st.GetMCPOAuthAuthRequest(r.Context(), requestID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			writeOAuthError(w, http.StatusNotFound, "not_found", "authorization request not found")
+			s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusNotFound, "not_found", "authorization request not found", RefusalReasonAuthRequestNotFound, "")
 			return
 		}
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to load authorization request")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusInternalServerError, "server_error", "failed to load authorization request", RefusalReasonStoreError, "")
 		return
 	}
 	now := s.now()
 	if authReq.ConsumedAt != nil || !now.Before(authReq.ExpiresAt) {
-		writeOAuthError(w, http.StatusGone, "invalid_request", "authorization request has expired or was already used")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusGone, "invalid_request", "authorization request has expired or was already used", RefusalReasonAuthRequestExpired, authReq.ClientID)
 		return
 	}
 
@@ -238,21 +238,21 @@ func (s *Service) handleConsentGet(w http.ResponseWriter, r *http.Request, reque
 
 func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requestID string) {
 	if isCrossSiteConsentRequest(r) {
-		writeOAuthError(w, http.StatusForbidden, "access_denied", "cross-site request rejected")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusForbidden, "access_denied", "cross-site request rejected", RefusalReasonCrossSiteRequest, "")
 		return
 	}
 	if !isJSONContentType(r) {
-		writeOAuthError(w, http.StatusUnsupportedMediaType, "invalid_request", "Content-Type must be application/json")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusUnsupportedMediaType, "invalid_request", "Content-Type must be application/json", RefusalReasonInvalidContentType, "")
 		return
 	}
 	user, err := s.deps.InteractiveHumanCaller(r)
 	if err != nil {
-		writeCallerAuthError(w, err)
+		s.refuseCallerAuth(w, r, RefusalEndpointConsent, err)
 		return
 	}
 	st := s.deps.Store()
 	if st == nil {
-		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "store unavailable")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusServiceUnavailable, "server_error", "store unavailable", RefusalReasonStoreUnavailable, "")
 		return
 	}
 
@@ -260,41 +260,42 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 	dec := json.NewDecoder(io.LimitReader(r.Body, maxConsentBodyBytes+1))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request body")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusBadRequest, "invalid_request", "invalid JSON request body", RefusalReasonInvalidBody, "")
 		return
 	}
 	decision := strings.TrimSpace(strings.ToLower(body.Decision))
 	if decision != "approve" && decision != "deny" {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "decision must be approve or deny")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusBadRequest, "invalid_request", "decision must be approve or deny", RefusalReasonInvalidDecision, "")
 		return
 	}
 
 	authReq, err := st.GetMCPOAuthAuthRequest(r.Context(), requestID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-			writeOAuthError(w, http.StatusNotFound, "not_found", "authorization request not found")
+			s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusNotFound, "not_found", "authorization request not found", RefusalReasonAuthRequestNotFound, "")
 			return
 		}
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to load authorization request")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusInternalServerError, "server_error", "failed to load authorization request", RefusalReasonStoreError, "")
 		return
 	}
 
 	now := s.now()
 	if authReq.ConsumedAt != nil || !now.Before(authReq.ExpiresAt) {
-		writeOAuthError(w, http.StatusConflict, "invalid_request", "authorization request has expired or was already used")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusConflict, "invalid_request", "authorization request has expired or was already used", RefusalReasonAuthRequestExpired, authReq.ClientID)
 		return
 	}
 
 	if decision == "deny" {
 		consumed, err := st.ConsumeMCPOAuthAuthRequest(r.Context(), authReq.ID, now)
 		if err != nil {
-			writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to consume authorization request")
+			s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusInternalServerError, "server_error", "failed to consume authorization request", RefusalReasonStoreError, authReq.ClientID)
 			return
 		}
 		if !consumed {
-			writeOAuthError(w, http.StatusConflict, "invalid_request", "authorization request has expired or was already used")
+			s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusConflict, "invalid_request", "authorization request has expired or was already used", RefusalReasonAuthRequestExpired, authReq.ClientID)
 			return
 		}
+		s.logRefusal(r.Context(), RefusalEndpointConsent, http.StatusOK, "access_denied", RefusalReasonUserDenied, authReq.ClientID)
 		s.deps.EmitAuditEvent(r.Context(), "mcp_oauth.consent_denied", user.ID(), map[string]any{
 			"client_id": authReq.ClientID,
 		})
@@ -313,28 +314,28 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 		boundaryKind = string(permissions.BoundaryKindHub)
 	}
 	if !permissions.ValidBoundary(permissions.BoundaryKind(boundaryKind), projectID) {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid boundary_kind or project_id")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusBadRequest, "invalid_request", "invalid boundary_kind or project_id", RefusalReasonInvalidBoundary, authReq.ClientID)
 		return
 	}
 	if boundaryKind == string(permissions.BoundaryKindProject) {
 		if _, err := uuid.Parse(projectID); err != nil {
-			writeOAuthError(w, http.StatusBadRequest, "invalid_request", "project_id must be a valid UUID")
+			s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusBadRequest, "invalid_request", "project_id must be a valid UUID", RefusalReasonInvalidBoundary, authReq.ClientID)
 			return
 		}
 		allowed, err := s.deps.CanAccessProject(r.Context(), user, projectID)
 		if err != nil {
-			writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to verify project membership")
+			s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusInternalServerError, "server_error", "failed to verify project membership", RefusalReasonStoreError, authReq.ClientID)
 			return
 		}
 		if !allowed {
-			writeOAuthError(w, http.StatusForbidden, "access_denied", "caller cannot access the selected project")
+			s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusForbidden, "access_denied", "caller cannot access the selected project", RefusalReasonProjectAccessDenied, authReq.ClientID)
 			return
 		}
 	}
 
 	ep, ok := s.canonicalEndpoints()
 	if !ok || authReq.Resource != ep.ResourceURL {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "authorization request resource does not match this MCP server")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusBadRequest, "invalid_target", "authorization request resource does not match this MCP server", RefusalReasonResourceMismatch, authReq.ClientID)
 		return
 	}
 
@@ -344,12 +345,12 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 	// setting it to false drops only mcp:artifact:invoke, and attempts to add
 	// unrequested mcp:artifact:invoke are rejected.
 	if HasUnpairedArtifactInvoke(authReq.Scopes) {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "scope \"mcp:artifact:invoke\" requires \"mcp:artifact:read\"")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusBadRequest, "invalid_scope", "scope \"mcp:artifact:invoke\" requires \"mcp:artifact:read\"", RefusalReasonScopeDependency, authReq.ClientID)
 		return
 	}
 	requestedInvoke := slices.Contains(authReq.Scopes, ScopeArtifactInvoke)
 	if !requestedInvoke && body.ApproveArtifactInvoke != nil && *body.ApproveArtifactInvoke {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "cannot add unrequested scope \"mcp:artifact:invoke\"")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusBadRequest, "invalid_scope", "cannot add unrequested scope \"mcp:artifact:invoke\"", RefusalReasonScopeEscalation, authReq.ClientID)
 		return
 	}
 	approvedScopes := slices.Clone(authReq.Scopes)
@@ -359,32 +360,32 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 		})
 	}
 	if len(approvedScopes) == 0 {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "no approved scopes remaining")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusBadRequest, "invalid_scope", "no approved scopes remaining", RefusalReasonEmptyScope, authReq.ClientID)
 		return
 	}
 	if HasArtifactAppsScope(approvedScopes) && !s.artifactsAppsEnabled() {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "artifact app scopes are not enabled")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusBadRequest, "invalid_scope", "artifact app scopes are not enabled", RefusalReasonFeatureDisabled, authReq.ClientID)
 		return
 	}
 	activeClient, err := s.isActiveClientForScopes(r.Context(), st, authReq.ClientKind, authReq.ClientID, approvedScopes)
 	if err != nil {
-		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "failed to verify client registration")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusServiceUnavailable, "server_error", "failed to verify client registration", RefusalReasonStoreError, authReq.ClientID)
 		return
 	}
 	if !activeClient {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "client is not eligible for the approved scopes")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusBadRequest, "invalid_scope", "client is not eligible for the approved scopes", RefusalReasonIneligibleClient, authReq.ClientID)
 		return
 	}
 
 	ceiling, ok := CeilingForScopes(approvedScopes)
 	if !ok {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "failed to compute permission ceiling for approved scopes")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusBadRequest, "invalid_scope", "failed to compute permission ceiling for approved scopes", RefusalReasonInvalidCeiling, authReq.ClientID)
 		return
 	}
 
 	rawCode, codeHash, err := generateRandomSecret("")
 	if err != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to generate authorization code")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusInternalServerError, "server_error", "failed to generate authorization code", RefusalReasonInternalError, authReq.ClientID)
 		return
 	}
 
@@ -421,11 +422,11 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 
 	approved, err := st.ApproveMCPOAuthConsent(r.Context(), authReq.ID, now, grant, codeRow)
 	if err != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "failed to record consent approval")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusInternalServerError, "server_error", "failed to record consent approval", RefusalReasonStoreError, authReq.ClientID)
 		return
 	}
 	if !approved {
-		writeOAuthError(w, http.StatusConflict, "invalid_request", "authorization request has expired or was already used")
+		s.refuseJSON(w, r, RefusalEndpointConsent, http.StatusConflict, "invalid_request", "authorization request has expired or was already used", RefusalReasonAuthRequestExpired, authReq.ClientID)
 		return
 	}
 
