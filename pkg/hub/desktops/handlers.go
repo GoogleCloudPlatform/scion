@@ -200,6 +200,8 @@ type DesktopResponse struct {
 	ActiveOperatorID          string                        `json:"active_operator_id,omitempty"`
 	ActiveOperatorKind        string                        `json:"active_operator_kind,omitempty"`
 	ActiveOperatorDisplayName string                        `json:"active_operator_display_name,omitempty"`
+	ActiveOperatorTabLabel    string                        `json:"active_operator_tab_label,omitempty"`
+	ActiveDrivingConnectionID string                        `json:"active_driving_connection_id,omitempty"`
 	PendingOperatorID         string                        `json:"pending_operator_id,omitempty"`
 	PendingOperatorKind       string                        `json:"pending_operator_kind,omitempty"`
 	ControlPaused             bool                          `json:"control_paused"`
@@ -1949,24 +1951,11 @@ func (h *Handlers) watchStreamAccess(ctx context.Context, done <-chan struct{}, 
 	}
 }
 
-// resolveViewerDisplayIdentity looks up a human-readable display name for
-// principalID so tab labels never leak raw principal/connection UUIDs or
-// private contact data (such as email addresses).
+// resolveViewerDisplayIdentity returns the sanitized display identity used to
+// allocate tab labels; it shares resolvePrincipalDisplayName so the receiving
+// tab, roster and picker never disagree and never carry raw identifiers.
 func (h *Handlers) resolveViewerDisplayIdentity(ctx context.Context, principalID, principalKind string) string {
-	switch principalKind {
-	case store.DesktopPrincipalHuman:
-		if u, err := h.deps.Store().GetUser(ctx, principalID); err == nil && u != nil {
-			return strings.TrimSpace(u.DisplayName)
-		}
-		return "Participant"
-	case store.DesktopPrincipalAgent:
-		if ag, err := h.deps.Store().GetAgent(ctx, principalID); err == nil && ag != nil && strings.TrimSpace(ag.Name) != "" {
-			return strings.TrimSpace(ag.Name)
-		}
-		return "Agent"
-	default:
-		return "Participant"
-	}
+	return h.resolvePrincipalDisplayName(ctx, principalID, principalKind)
 }
 
 func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
@@ -2026,25 +2015,6 @@ func (h *Handlers) requireDesktopOwnerOrAdmin(w http.ResponseWriter, r *http.Req
 	}
 	writeErr(w, http.StatusForbidden, "owner_required", "desktop owner role is required for this action")
 	return false
-}
-
-func (h *Handlers) resolvePrincipalDisplayName(ctx context.Context, principalID, principalKind string) string {
-	switch principalKind {
-	case store.DesktopPrincipalHuman:
-		u, err := h.deps.Store().GetUser(ctx, principalID)
-		if err == nil && u != nil {
-			return strings.TrimSpace(u.DisplayName)
-		}
-	case store.DesktopPrincipalAgent:
-		ag, err := h.deps.Store().GetAgent(ctx, principalID)
-		if err == nil && ag != nil {
-			if slug := strings.TrimSpace(ag.Slug); slug != "" {
-				return slug
-			}
-			return strings.TrimSpace(ag.Name)
-		}
-	}
-	return ""
 }
 
 func (h *Handlers) toParticipantResponse(ctx context.Context, p *store.DesktopParticipant, includeGrantSource bool) *DesktopParticipantResponse {
@@ -2111,13 +2081,13 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 		}
 	}
 	participants := make([]*DesktopParticipantResponse, 0, len(eligibleParticipants))
-	displayByID := make(map[string]string, len(eligibleParticipants))
 	for _, p := range eligibleParticipants {
-		pr := h.toParticipantResponse(ctx, p, canSeeGrantSource)
-		participants = append(participants, pr)
-		if pr.DisplayName != "" {
-			displayByID[pr.PrincipalID] = pr.DisplayName
-		}
+		participants = append(participants, h.toParticipantResponse(ctx, p, canSeeGrantSource))
+	}
+	disambiguateDisplayNames(participants)
+	displayByID := make(map[string]string, len(participants))
+	for _, pr := range participants {
+		displayByID[pr.PrincipalID] = pr.DisplayName
 	}
 	var frameReady bool
 	grayDetected := true
@@ -2176,10 +2146,30 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 	}
 
 	activeOpDisplayName := ""
+	activeOpTabLabel := ""
+	activeDrivingConnID := ""
 	if activeOpID != "" {
 		activeOpDisplayName = displayByID[activeOpID]
 		if activeOpDisplayName == "" {
 			activeOpDisplayName = h.resolvePrincipalDisplayName(ctx, activeOpID, activeOpKind)
+		}
+		if hostStatus.DrivingConnID != "" {
+			if adapter := h.deps.BrokerAdapter(); adapter != nil {
+				if live, lErr := adapter.LiveViewers(ctx, d.BrokerID, d.ID, d.AllocationID); lErr == nil {
+					for _, v := range live {
+						if v.ConnectionID == hostStatus.DrivingConnID && v.PrincipalID == activeOpID {
+							activeOpTabLabel = v.TabLabel
+							break
+						}
+					}
+				}
+			}
+			// The driving connection id is disclosed only to the same
+			// authenticated human so a sibling tab can bind an explicit
+			// Move Control Here to it; other participants never see it.
+			if caller.PrincipalID == activeOpID && caller.PrincipalKind == activeOpKind {
+				activeDrivingConnID = hostStatus.DrivingConnID
+			}
 		}
 	}
 
@@ -2197,6 +2187,8 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 		ActiveOperatorID:          activeOpID,
 		ActiveOperatorKind:        activeOpKind,
 		ActiveOperatorDisplayName: activeOpDisplayName,
+		ActiveOperatorTabLabel:    activeOpTabLabel,
+		ActiveDrivingConnectionID: activeDrivingConnID,
 		PendingOperatorID:         d.PendingOperatorID,
 		PendingOperatorKind:       d.PendingOperatorKind,
 		ControlPaused:             controlPaused,

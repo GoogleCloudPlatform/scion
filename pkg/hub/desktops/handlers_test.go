@@ -2647,7 +2647,7 @@ func TestComponent_ParticipantDisplayNamesAndGrantSourceBoundary(t *testing.T) {
 	var addedViewer DesktopParticipantResponse
 	require.NoError(t, json.NewDecoder(addViewer.Body).Decode(&addedViewer))
 	_ = addViewer.Body.Close()
-	assert.Empty(t, addedViewer.DisplayName, "blank human display name must stay empty (never UUID or email)")
+	assert.Equal(t, "Participant", addedViewer.DisplayName, "blank human display name must use the neutral label (never UUID or email)")
 	assert.Equal(t, "owner_grant", addedViewer.GrantSource)
 
 	addAgent := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", ownerID, store.DesktopPrincipalHuman, AddParticipantRequest{
@@ -2681,7 +2681,7 @@ func TestComponent_ParticipantDisplayNamesAndGrantSourceBoundary(t *testing.T) {
 	}
 	assert.Equal(t, "Maya Chen", byID[ownerID].DisplayName)
 	assert.Equal(t, "creator", byID[ownerID].GrantSource)
-	assert.Empty(t, byID[blankID].DisplayName)
+	assert.Equal(t, "Participant", byID[blankID].DisplayName)
 	assert.Equal(t, "owner_grant", byID[blankID].GrantSource)
 	assert.Equal(t, "qa-bot", byID[agentID].DisplayName)
 	assert.Equal(t, "owner_grant", byID[agentID].GrantSource)
