@@ -477,7 +477,7 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 				}
 				h.handleControlRecipients(w, r, project, d, caller)
 				return
-			case "take", "pass", "pause", "confirm-target", "ack-observation":
+			case "take", "pass", "move", "pause", "confirm-target", "ack-observation":
 				if r.Method != http.MethodPost {
 					w.Header().Set("Allow", http.MethodPost)
 					writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
@@ -491,6 +491,8 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 					h.handleControlTake(w, r, project, d, caller)
 				case "pass":
 					h.handleControlPass(w, r, project, d, caller)
+				case "move":
+					h.handleControlMove(w, r, project, d, caller)
 				case "pause":
 					h.handleControlPause(w, r, d, caller)
 				case "confirm-target":
