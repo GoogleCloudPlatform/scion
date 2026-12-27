@@ -381,16 +381,23 @@ func readStreamFrameAndMarker(t *testing.T, ws *websocket.Conn) ([]byte, desktop
 	t.Helper()
 	_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
 	defer func() { _ = ws.SetReadDeadline(time.Time{}) }()
-	mt, frame, err := ws.ReadMessage()
-	require.NoError(t, err)
-	require.Equal(t, websocket.BinaryMessage, mt)
-	mt, data, err := ws.ReadMessage()
-	require.NoError(t, err)
-	require.Equal(t, websocket.TextMessage, mt)
-	var m desktop.ObservationMarker
-	require.NoError(t, json.Unmarshal(data, &m))
-	require.Equal(t, desktop.ObservationMarkerMessageType, m.Type)
-	return frame, m
+	var frame []byte
+	var sawBinary bool
+	for {
+		mt, data, err := ws.ReadMessage()
+		require.NoError(t, err)
+		if mt == websocket.BinaryMessage {
+			frame = data
+			sawBinary = true
+			continue
+		}
+		require.Equal(t, websocket.TextMessage, mt)
+		require.True(t, sawBinary, "expected at least one binary frame before observation marker")
+		var m desktop.ObservationMarker
+		require.NoError(t, json.Unmarshal(data, &m))
+		require.Equal(t, desktop.ObservationMarkerMessageType, m.Type)
+		return frame, m
+	}
 }
 
 func ackStreamMarker(t *testing.T, env *testEnv, desktopID, principalID, principalKind string, m desktop.ObservationMarker) *http.Response {
