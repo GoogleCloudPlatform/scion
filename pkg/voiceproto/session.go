@@ -1312,6 +1312,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		if s.replyStateV1 {
 			granted = append(granted, CapabilityReplyStateV1)
 		}
+		if s.spokenNegotiated {
+			granted = append(granted, CapabilitySpokenConfirmV1)
+		}
 		if s.draftNegotiated {
 			granted = append(granted, CapabilityDraft)
 		}

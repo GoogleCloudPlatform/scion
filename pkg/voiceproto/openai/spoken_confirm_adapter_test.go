@@ -622,10 +622,12 @@ func TestOpenAISpokenConfirm_NoTranscriptEvidenceNeverSends(t *testing.T) {
 			if n := len(r.disp.SentDMs()); n != 0 || r.sess.SpokenPending() {
 				t.Fatalf("dispatches=%d pending=%v", n, r.sess.SpokenPending())
 			}
-			// Whatever is said (or nothing), it is never provider audio.
-			if h, ok := r.listen(); ok {
-				assertBundled(t, h)
+			// The refusal is spoken once, from bundled audio only.
+			h, ok := r.listen()
+			if !ok {
+				t.Fatal("a missing-evidence send must be refused aloud")
 			}
+			assertBundled(t, h)
 			if n := r.synthCount(); n != 0 {
 				t.Fatalf("provider synthesis calls = %d, want none", n)
 			}

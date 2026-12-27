@@ -492,6 +492,117 @@ func TestSpokenConfirm_On_ProviderThatCannotVerifyAnswersNeverPrompts(t *testing
 	}
 }
 
+// A proposed send whose transcript evidence is missing, empty or not final is
+// refused out loud once with the bundled limitation line and a matching
+// caption: no dispatch, no armed window, no provider synthesis.
+func TestSpokenConfirm_MissingTranscriptEvidenceRefusesAloudOnce(t *testing.T) {
+	// Built fresh per run: the session clears the evidence it consumed.
+	evidence := map[string]func() *InputEvidence{
+		"nil":         func() *InputEvidence { return nil },
+		"empty final": func() *InputEvidence { return &InputEvidence{Text: "", Final: false, Source: "scripted"} },
+		"partial only": func() *InputEvidence {
+			return &InputEvidence{Text: "tell scout in atlas", Final: false, Source: "scripted"}
+		},
+		"unavailable": func() *InputEvidence { return &InputEvidence{Unavailable: true, Source: "scripted"} },
+		"whitespace":  func() *InputEvidence { return &InputEvidence{Text: "  ", Final: true, Source: "scripted"} },
+	}
+	for _, mode := range []spoken.Mode{spoken.ModeOn, spoken.ModeOff} {
+		for name, mk := range evidence {
+			t.Run(string(mode)+"/"+name, func(t *testing.T) {
+				h := newSpokenHarness(t, true, mode)
+				h.prov.transcript = func(string) string { return "" } // any provider synthesis would fail verification
+				h.say(func() ProviderPlan {
+					return ProviderPlan{
+						ToolCall: &ProviderToolCall{TargetHint: "scout", ProjectHint: "atlas", Body: "the build passed", ProviderToolCallID: "call_1"},
+						Evidence: mk(),
+					}
+				})
+				if h.sent() != 0 || h.sess.SpokenPending() {
+					t.Fatalf("sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
+				}
+				msgs := h.sess.OutboundMessages()
+				starts, caption := 0, ""
+				for _, m := range msgs {
+					switch mm := m.(type) {
+					case PlaybackStartMessage:
+						starts++
+					case CaptionUpdateMessage:
+						if mm.Speaker == CaptionSpeakerAssistant {
+							caption = mm.Text
+						}
+					}
+				}
+				if starts != 1 || caption != SpokenUnverifiedText {
+					t.Fatalf("playbacks=%d caption=%q, want one bundled %q", starts, caption, SpokenUnverifiedText)
+				}
+				if h.prov.synthCalls() != 0 {
+					t.Fatalf("provider synthesis calls = %d, want 0", h.prov.synthCalls())
+				}
+				if c := h.sess.SpokenCounters(); c.Readbacks != 0 {
+					t.Fatalf("readback armed: %+v", c)
+				}
+			})
+		}
+	}
+}
+
+// The missing-evidence refusal keeps the usual audio rules: an away user gets
+// the caption alone, and user speech interrupts the bundled audio.
+func TestSpokenConfirm_MissingTranscriptEvidenceRefusalHonorsPresenceAndInterruption(t *testing.T) {
+	plan := func() ProviderPlan {
+		return ProviderPlan{
+			ToolCall: &ProviderToolCall{TargetHint: "scout", ProjectHint: "atlas", Body: "the build passed", ProviderToolCallID: "call_1"},
+			Evidence: &InputEvidence{Text: "", Final: false, Source: "scripted"},
+		}
+	}
+	t.Run("away user gets caption only", func(t *testing.T) {
+		h := newSpokenHarness(t, true, spoken.ModeOff)
+		// The user steps away while the turn is being planned.
+		h.say(func() ProviderPlan {
+			h.sess.mu.Lock()
+			h.sess.userPresent = false
+			h.sess.mu.Unlock()
+			return plan()
+		})
+		starts, caption := 0, ""
+		for _, m := range h.sess.OutboundMessages() {
+			switch mm := m.(type) {
+			case PlaybackStartMessage:
+				starts++
+			case CaptionUpdateMessage:
+				if mm.Speaker == CaptionSpeakerAssistant {
+					caption = mm.Text
+				}
+			}
+		}
+		if starts != 0 || caption != SpokenUnverifiedText || h.sent() != 0 {
+			t.Fatalf("playbacks=%d caption=%q sent=%d", starts, caption, h.sent())
+		}
+	})
+	t.Run("user speech interrupts the refusal", func(t *testing.T) {
+		h := newSpokenHarness(t, true, spoken.ModeOff)
+		h.say(plan)
+		h.sess.mu.Lock()
+		playing := h.sess.activePlayback != nil
+		h.sess.mu.Unlock()
+		if !playing {
+			t.Fatal("refusal should be playing")
+		}
+		if err := h.sess.HandleInputStart(InputStartMessage{
+			V: ProtocolVersion, Type: TypeInputStart, Epoch: h.epoch, UtteranceID: "utt_barge", StreamID: 40,
+			Trigger: TriggerToggle, Audio: DefaultAudioFormat(),
+		}, "req_barge", ""); err != nil {
+			t.Fatal(err)
+		}
+		h.sess.mu.Lock()
+		playing = h.sess.activePlayback != nil
+		h.sess.mu.Unlock()
+		if playing {
+			t.Fatal("user speech must interrupt the refusal")
+		}
+	})
+}
+
 func TestSpokenConfirm_UnknownDeliveryIsTruthfulAndNeverRetried(t *testing.T) {
 	var ud *unknownDispatcher
 	h := newSpokenHarnessWith(t, true, spoken.ModeOn, func(d Dispatcher) Dispatcher {
@@ -584,6 +695,41 @@ func TestSpokenConfirm_CapabilityGrantedOnlyWhenRequested(t *testing.T) {
 				t.Fatalf("granted = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The extended subprotocol (what a browser selects when it offers continuity)
+// grants the spoken-confirmation capability exactly like the base one, in both
+// confirmation modes, and still grants nothing that was not offered.
+func TestSpokenConfirm_CapabilityGrantedOverExtSubprotocol(t *testing.T) {
+	for _, mode := range []spoken.Mode{spoken.ModeOn, spoken.ModeOff} {
+		for _, tc := range []struct {
+			name string
+			caps []string
+			want bool
+		}{
+			{"offered", []string{CapabilityContinuity, CapabilitySpokenConfirmV1}, true},
+			{"not offered", []string{CapabilityContinuity}, false},
+		} {
+			t.Run(string(mode)+"/"+tc.name, func(t *testing.T) {
+				sess := NewSession(&scriptedSpokenProvider{verified: true}, NewSimDispatcher(nil), SessionConfig{
+					SessionID: "vs_cap_0002", UserID: "u", SpokenConfirm: &SpokenConfirmConfig{Authority: &fakeTripleAuthority{t: spoken.Triple{Mode: mode, PrefRev: 1, PolicyRev: 1}}},
+				})
+				sess.SetExtSubprotocol(true)
+				ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+					V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), Capabilities: tc.caps,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := ready.HasCapability(CapabilitySpokenConfirmV1); got != tc.want {
+					t.Fatalf("spoken_confirm_v1 granted = %v, want %v (caps %v)", got, tc.want, ready.Capabilities)
+				}
+				if !ready.HasCapability(CapabilityContinuity) {
+					t.Fatalf("continuity must still be granted: %v", ready.Capabilities)
+				}
+			})
+		}
 	}
 }
 

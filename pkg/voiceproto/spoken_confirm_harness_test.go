@@ -34,6 +34,7 @@ type scriptedSpokenProvider struct {
 	// transcript, when set, maps the requested text to the transcript the
 	// provider reports for the synthesized audio (default: faithful).
 	transcript func(text string) string
+	synth      int
 }
 
 func (p *scriptedSpokenProvider) HasVerifiedSpeechInput() bool { return p.verified }
@@ -71,7 +72,16 @@ func (p *scriptedSpokenProvider) SynthesizeSpeechWithTranscript(ctx context.Cont
 	return frames, text, nil
 }
 
+func (p *scriptedSpokenProvider) synthCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.synth
+}
+
 func (p *scriptedSpokenProvider) SynthesizeSpeech(_ context.Context, _ string, text string, format AudioFormat, frameCount int) ([][]byte, error) {
+	p.mu.Lock()
+	p.synth++
+	p.mu.Unlock()
 	// Roughly 40ms of speech per character, like real synthesis.
 	if n := 2 * len(text); n > frameCount {
 		frameCount = n

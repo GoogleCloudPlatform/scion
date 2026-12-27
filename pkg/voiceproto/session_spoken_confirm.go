@@ -324,7 +324,10 @@ func (s *Session) spokenPrepare(ctx context.Context, in SendInput, turnEpoch uin
 			return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenNothingPendingText), nil
 		}
 	}
-	if ev == nil || ev.Unavailable {
+	// A proposed send without usable final transcript evidence (absent, empty,
+	// partial-only or conflicting) is refused aloud with the bundled line. A
+	// canceled turn stays on the interruption path and is not narrated.
+	if ev == nil || ev.Unavailable || (!ev.Canceled && (!ev.Final || ev.Conflicting || strings.TrimSpace(ev.Text) == "")) {
 		s.mu.Lock()
 		sp.counters.Refusals++
 		s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", "spoken_unverifiable_input")
