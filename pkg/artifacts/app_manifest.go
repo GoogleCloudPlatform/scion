@@ -55,6 +55,25 @@ const (
 	AppStateScopeViewer = "viewer"
 )
 
+// App placement preferences declared in scion-app.json preferredPlacement
+// (ptone/scion#12970).
+const (
+	AppPreferredPlacementInline     = "inline"
+	AppPreferredPlacementSidePanel  = "side_panel"
+	AppPreferredPlacementFullscreen = "fullscreen"
+)
+
+// IsValidAppPreferredPlacement reports whether s is one of the allowlisted
+// schemaVersion 1 preferredPlacement values.
+func IsValidAppPreferredPlacement(s string) bool {
+	switch s {
+	case AppPreferredPlacementInline, AppPreferredPlacementSidePanel, AppPreferredPlacementFullscreen:
+		return true
+	default:
+		return false
+	}
+}
+
 // AppActionModify is the reserved Hub-owned action name used for trusted-chrome
 // in-app modification requests (POST /api/v1/artifacts/{id}/app/modify). It
 // cannot be declared in scion-app.json because appIdentifierPattern requires a
@@ -131,10 +150,11 @@ type AppStateContract struct {
 // AppManifestContract is the normalized, validated v1 manifest stored on
 // artifact_app_versions.contract_json.
 type AppManifestContract struct {
-	SchemaVersion int                 `json:"schemaVersion"`
-	Entry         string              `json:"entry"`
-	State         *AppStateContract   `json:"state,omitempty"`
-	Actions       []AppActionContract `json:"actions"`
+	SchemaVersion      int                 `json:"schemaVersion"`
+	Entry              string              `json:"entry"`
+	PreferredPlacement string              `json:"preferredPlacement,omitempty"`
+	State              *AppStateContract   `json:"state,omitempty"`
+	Actions            []AppActionContract `json:"actions"`
 }
 
 // ActionByName returns the declared action matching name, if present.
@@ -184,7 +204,7 @@ func ParseAndValidateAppManifest(raw []byte, expectedEntry string) (*AppManifest
 	// Reject unknown root members.
 	for k := range root {
 		switch k {
-		case "schemaVersion", "entry", "state", "actions":
+		case "schemaVersion", "entry", "preferredPlacement", "state", "actions":
 		default:
 			return nil, "", "", fmt.Errorf("%w: unknown root member %q", ErrInvalidAppManifest, k)
 		}
@@ -241,6 +261,16 @@ func ParseAndValidateAppManifest(raw []byte, expectedEntry string) (*AppManifest
 		actions = append(actions, act)
 	}
 
+	var preferredPlacement string
+	if ppRaw, hasPP := root["preferredPlacement"]; hasPP {
+		pp, ok := ppRaw.(string)
+		if !ok || !IsValidAppPreferredPlacement(pp) {
+			return nil, "", "", fmt.Errorf("%w: preferredPlacement must be %q, %q, or %q",
+				ErrInvalidAppManifest, AppPreferredPlacementInline, AppPreferredPlacementSidePanel, AppPreferredPlacementFullscreen)
+		}
+		preferredPlacement = pp
+	}
+
 	var stateContract *AppStateContract
 	if stateRaw, hasState := root["state"]; hasState {
 		stateObj, ok := stateRaw.(map[string]any)
@@ -255,10 +285,11 @@ func ParseAndValidateAppManifest(raw []byte, expectedEntry string) (*AppManifest
 	}
 
 	contract := &AppManifestContract{
-		SchemaVersion: AppSchemaVersionV1,
-		Entry:         entry,
-		State:         stateContract,
-		Actions:       actions,
+		SchemaVersion:      AppSchemaVersionV1,
+		Entry:              entry,
+		PreferredPlacement: preferredPlacement,
+		State:              stateContract,
+		Actions:            actions,
 	}
 	contractBytes, err := json.Marshal(contract)
 	if err != nil {

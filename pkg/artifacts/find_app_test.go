@@ -792,3 +792,264 @@ func TestFindAppHTTP_DeadlineDuringAuthorizeOnFinalPage(t *testing.T) {
 		t.Fatalf("deadline during Authorize on final page = %+v, want status=incomplete with no partial winner", resp)
 	}
 }
+
+func TestFindAppHTTP_PreferredPlacement(t *testing.T) {
+	ctx := context.Background()
+	projID := uuid.NewString()
+	agentID := uuid.NewString()
+	userID := uuid.NewString()
+
+	host := &findAppTestHost{
+		principalKind: PrincipalKindUser,
+		principalRef:  userID,
+		principalName: "Ada",
+		authed:        true,
+		appEnabled:    true,
+		memberScopes:  []string{projID},
+		permits:       map[string]bool{projID: true},
+		authorized:    map[string]bool{projID: true},
+		publishers: map[AppPublisherKey]AppPublisherInfo{
+			{AgentID: agentID, ProjectID: projID}: {Name: "Ops Lead", Slug: "ops-lead"},
+		},
+		projects: map[string]string{projID: "Alpha"},
+	}
+
+	svc, st, db := newFindAppFixture(t, host)
+	t0 := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+
+	makeContract := func(placement string) (string, string) {
+		ppPart := ""
+		if placement != "" {
+			ppPart = `,"preferredPlacement":"` + placement + `"`
+		}
+		raw := `{"schemaVersion":1,"entry":"index.html"` + ppPart + `,"actions":[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"type":"boolean"}}}]}`
+		_, digest, canonical, err := ParseAndValidateAppManifest([]byte(raw), "index.html")
+		if err != nil {
+			t.Fatalf("ParseAndValidateAppManifest(%q): %v", placement, err)
+		}
+		return digest, canonical
+	}
+
+	publishWithPlacement := func(title, key, placement string, at time.Time) string {
+		artID := uuid.NewString()
+		verID := uuid.NewString()
+		digest, canonical := makeContract(placement)
+		if err := st.CreatePending(ctx, &Artifact{
+			ID:        artID,
+			ScopeKind: ScopeKindProject,
+			ScopeRef:  projID,
+			OwnerKind: PrincipalKindAgent,
+			OwnerRef:  agentID,
+			Key:       key,
+			Title:     title,
+			CreatedAt: at,
+			UpdatedAt: at,
+		}, &Version{
+			ID:            verID,
+			ArtifactID:    artID,
+			Seq:           1,
+			Kind:          VersionKindPublish,
+			EntryPath:     "index.html",
+			CreatedByKind: PrincipalKindAgent,
+			CreatedByRef:  agentID,
+			CreatedAt:     at,
+			State:         VersionStatePending,
+		}, []File{{
+			VersionID: verID,
+			Path:      "index.html",
+			Size:      10,
+			SHA256:    strings.Repeat("a", 64),
+			MediaType: "text/html",
+			Origin:    FileOriginUpload,
+		}}, nil); err != nil {
+			t.Fatalf("CreatePending: %v", err)
+		}
+		claim, err := st.ClaimFinalize(ctx, artID, 1, at.Add(-time.Minute))
+		if err != nil {
+			t.Fatalf("ClaimFinalize: %v", err)
+		}
+		if _, _, err := st.FinalizeVersionWithApp(ctx, artID, 1, claim, nil, 0, &AppVersionDecl{
+			ProjectID:      projID,
+			OwnerAgentID:   agentID,
+			ManifestDigest: digest,
+			ContractJSON:   canonical,
+		}); err != nil {
+			t.Fatalf("FinalizeVersionWithApp: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE artifact_app_versions SET enabled_at = ? WHERE artifact_id = ? AND seq = 1`, at.UTC().Format(time.RFC3339Nano), artID); err != nil {
+			t.Fatalf("update enabled_at: %v", err)
+		}
+		if _, err := st.PutGrant(ctx, &Grant{
+			ID:          uuid.NewString(),
+			ArtifactID:  artID,
+			SubjectKind: SubjectScope,
+			SubjectRef:  projID,
+			Permission:  GrantRead,
+			CreatedAt:   at,
+		}, 100, true, &Actor{Kind: PrincipalKindAgent, Ref: agentID, Authority: "owner"}); err != nil {
+			t.Fatalf("PutGrant: %v", err)
+		}
+		return artID
+	}
+
+	inlineID := publishWithPlacement("Inline Widget", "inline-widget", AppPreferredPlacementInline, t0)
+	sideID := publishWithPlacement("Ops Dashboard", "ops-dash-side", AppPreferredPlacementSidePanel, t0.Add(1*time.Minute))
+	fullID := publishWithPlacement("Ops Dashboard", "ops-dash-full", AppPreferredPlacementFullscreen, t0.Add(2*time.Minute))
+	absentID := publishWithPlacement("Legacy Notes", "legacy-notes", "", t0.Add(3*time.Minute))
+
+	decodeRawMatches := func(rec *httptest.ResponseRecorder) (string, []map[string]any) {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		// Never leak raw contract JSON fields on the wire.
+		if strings.Contains(rec.Body.String(), "schemaVersion") || strings.Contains(rec.Body.String(), `"actions"`) {
+			t.Fatalf("response leaked raw contract JSON: %s", rec.Body.String())
+		}
+		var raw struct {
+			Status  string           `json:"status"`
+			Matches []map[string]any `json:"matches"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("unmarshal raw response: %v", err)
+		}
+		return raw.Status, raw.Matches
+	}
+
+	// 1. Unique inline app surfaces preferred_placement="inline".
+	stInline, mInline := decodeRawMatches(callFindApp(t, svc, http.MethodPost, `{"query":"Inline Widget"}`))
+	if stInline != FindAppStatusUnique || len(mInline) != 1 || mInline[0]["artifact_id"] != inlineID || mInline[0]["preferred_placement"] != AppPreferredPlacementInline {
+		t.Fatalf("inline match = status=%s matches=%+v", stInline, mInline)
+	}
+
+	// 2. Absent historical row omits preferred_placement key on wire (never invents "inline").
+	stAbsent, mAbsent := decodeRawMatches(callFindApp(t, svc, http.MethodPost, `{"query":"Legacy Notes"}`))
+	if stAbsent != FindAppStatusUnique || len(mAbsent) != 1 || mAbsent[0]["artifact_id"] != absentID {
+		t.Fatalf("absent match = status=%s matches=%+v", stAbsent, mAbsent)
+	}
+	if val, exists := mAbsent[0]["preferred_placement"]; exists {
+		t.Fatalf("expected preferred_placement absent on wire for historical row, got %q", val)
+	}
+
+	// 3. Same-name apps with different preferences stay ambiguous (multiple), each keeping its own hint.
+	stSame, mSame := decodeRawMatches(callFindApp(t, svc, http.MethodPost, `{"query":"Ops Dashboard"}`))
+	if stSame != FindAppStatusMultiple || len(mSame) != 2 {
+		t.Fatalf("same-name match = status=%s matches=%+v", stSame, mSame)
+	}
+	byID := map[string]map[string]any{}
+	for _, m := range mSame {
+		byID[m["artifact_id"].(string)] = m
+	}
+	if byID[sideID]["preferred_placement"] != AppPreferredPlacementSidePanel || byID[fullID]["preferred_placement"] != AppPreferredPlacementFullscreen {
+		t.Fatalf("same-name preferences mismatch: %+v", byID)
+	}
+
+	// 4. browse=true preserves preferred_placement where set and omits where absent.
+	stBrowse, mBrowse := decodeRawMatches(callFindApp(t, svc, http.MethodPost, `{"browse":true}`))
+	if stBrowse != FindAppStatusMultiple || len(mBrowse) != 4 {
+		t.Fatalf("browse = status=%s len=%d", stBrowse, len(mBrowse))
+	}
+	browseByID := map[string]map[string]any{}
+	for _, m := range mBrowse {
+		browseByID[m["artifact_id"].(string)] = m
+	}
+	if browseByID[inlineID]["preferred_placement"] != AppPreferredPlacementInline ||
+		browseByID[sideID]["preferred_placement"] != AppPreferredPlacementSidePanel ||
+		browseByID[fullID]["preferred_placement"] != AppPreferredPlacementFullscreen {
+		t.Fatalf("browse preferences mismatch: %+v", browseByID)
+	}
+	if val, exists := browseByID[absentID]["preferred_placement"]; exists {
+		t.Fatalf("browse must omit preferred_placement when absent, got %q", val)
+	}
+
+	// 5. Pending upload does not affect search; publishing a new version updates
+	// preferred_placement (and omitting it in a subsequent version clears it).
+	v2ID := uuid.NewString()
+	v2Time := t0.Add(10 * time.Minute)
+	if err := st.CreateVersion(ctx, &Version{
+		ID:            v2ID,
+		ArtifactID:    inlineID,
+		Seq:           2,
+		Kind:          VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: PrincipalKindAgent,
+		CreatedByRef:  agentID,
+		CreatedAt:     v2Time,
+		State:         VersionStatePending,
+	}, []File{{
+		VersionID: v2ID,
+		Path:      "index.html",
+		Size:      12,
+		SHA256:    strings.Repeat("c", 64),
+		MediaType: "text/html",
+		Origin:    FileOriginUpload,
+	}}, 10); err != nil {
+		t.Fatalf("CreateVersion v2: %v", err)
+	}
+	// While v2 is pending, search still returns v1 with "inline".
+	_, mPending := decodeRawMatches(callFindApp(t, svc, http.MethodPost, `{"query":"Inline Widget"}`))
+	if len(mPending) != 1 || mPending[0]["seq"] != float64(1) || mPending[0]["preferred_placement"] != AppPreferredPlacementInline {
+		t.Fatalf("pending v2 should not alter search: %+v", mPending)
+	}
+	// Finalize v2 with "fullscreen".
+	d2, c2 := makeContract(AppPreferredPlacementFullscreen)
+	claim2, err := st.ClaimFinalize(ctx, inlineID, 2, v2Time.Add(-time.Minute))
+	if err != nil {
+		t.Fatalf("ClaimFinalize v2: %v", err)
+	}
+	if _, _, err := st.FinalizeVersionWithApp(ctx, inlineID, 2, claim2, nil, 0, &AppVersionDecl{
+		ProjectID:      projID,
+		OwnerAgentID:   agentID,
+		ManifestDigest: d2,
+		ContractJSON:   c2,
+	}); err != nil {
+		t.Fatalf("FinalizeVersionWithApp v2: %v", err)
+	}
+	_, mV2 := decodeRawMatches(callFindApp(t, svc, http.MethodPost, `{"query":"Inline Widget"}`))
+	if len(mV2) != 1 || mV2[0]["seq"] != float64(2) || mV2[0]["preferred_placement"] != AppPreferredPlacementFullscreen {
+		t.Fatalf("finalized v2 match = %+v, want seq=2 preferred_placement=fullscreen", mV2)
+	}
+
+	// Finalize v3 with omitted preferredPlacement -> absent on wire again.
+	v3ID := uuid.NewString()
+	v3Time := t0.Add(20 * time.Minute)
+	if err := st.CreateVersion(ctx, &Version{
+		ID:            v3ID,
+		ArtifactID:    inlineID,
+		Seq:           3,
+		Kind:          VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: PrincipalKindAgent,
+		CreatedByRef:  agentID,
+		CreatedAt:     v3Time,
+		State:         VersionStatePending,
+	}, []File{{
+		VersionID: v3ID,
+		Path:      "index.html",
+		Size:      14,
+		SHA256:    strings.Repeat("d", 64),
+		MediaType: "text/html",
+		Origin:    FileOriginUpload,
+	}}, 10); err != nil {
+		t.Fatalf("CreateVersion v3: %v", err)
+	}
+	d3, c3 := makeContract("")
+	claim3, err := st.ClaimFinalize(ctx, inlineID, 3, v3Time.Add(-time.Minute))
+	if err != nil {
+		t.Fatalf("ClaimFinalize v3: %v", err)
+	}
+	if _, _, err := st.FinalizeVersionWithApp(ctx, inlineID, 3, claim3, nil, 0, &AppVersionDecl{
+		ProjectID:      projID,
+		OwnerAgentID:   agentID,
+		ManifestDigest: d3,
+		ContractJSON:   c3,
+	}); err != nil {
+		t.Fatalf("FinalizeVersionWithApp v3: %v", err)
+	}
+	_, mV3 := decodeRawMatches(callFindApp(t, svc, http.MethodPost, `{"query":"Inline Widget"}`))
+	if len(mV3) != 1 || mV3[0]["seq"] != float64(3) {
+		t.Fatalf("finalized v3 match = %+v, want seq=3", mV3)
+	}
+	if val, exists := mV3[0]["preferred_placement"]; exists {
+		t.Fatalf("finalized v3 omitted preferredPlacement must stay absent on wire, got %q", val)
+	}
+}

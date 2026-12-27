@@ -1145,10 +1145,12 @@ type AppCandidateQuery struct {
 }
 
 // AppCandidate is one ListAppCandidates row: the artifact together with its
-// current ready interactive app declaration's publication timestamp.
+// current ready interactive app declaration's publication timestamp and
+// optional allowlisted preferredPlacement hint.
 type AppCandidate struct {
 	Artifact
-	EnabledAt time.Time
+	EnabledAt          time.Time
+	PreferredPlacement string
 }
 
 // NewStore returns the Store for db. driverName selects the SQL dialect:

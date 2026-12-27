@@ -118,9 +118,18 @@ func TestMCPFindApp_Integration_EmbeddedStandaloneAndReadOnlyOAuth(t *testing.T)
 		}
 	}
 
-	seedApp := func(projectID, ownerID, title, key string, enabledAt time.Time) string {
+	seedApp := func(projectID, ownerID, title, key, preferredPlacement string, enabledAt time.Time) string {
 		artID := uuid.NewString()
 		verID := uuid.NewString()
+		ppPart := ""
+		if preferredPlacement != "" {
+			ppPart = `,"preferredPlacement":"` + preferredPlacement + `"`
+		}
+		rawManifest := `{"schemaVersion":1,"entry":"index.html"` + ppPart + `,"actions":[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"type":"boolean"}}}]}`
+		_, digest, canonical, err := artifacts.ParseAndValidateAppManifest([]byte(rawManifest), "index.html")
+		if err != nil {
+			t.Fatalf("ParseAndValidateAppManifest: %v", err)
+		}
 		if err := artStore.CreatePending(ctx, &artifacts.Artifact{
 			ID:        artID,
 			ScopeKind: artifacts.ScopeKindProject,
@@ -158,8 +167,8 @@ func TestMCPFindApp_Integration_EmbeddedStandaloneAndReadOnlyOAuth(t *testing.T)
 		if _, _, err := artStore.FinalizeVersionWithApp(ctx, artID, 1, claim, nil, 0, &artifacts.AppVersionDecl{
 			ProjectID:      projectID,
 			OwnerAgentID:   ownerID,
-			ManifestDigest: strings.Repeat("b", 64),
-			ContractJSON:   `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"type":"boolean"}}}]}`,
+			ManifestDigest: digest,
+			ContractJSON:   canonical,
 		}); err != nil {
 			t.Fatalf("FinalizeVersionWithApp: %v", err)
 		}
@@ -177,9 +186,9 @@ func TestMCPFindApp_Integration_EmbeddedStandaloneAndReadOnlyOAuth(t *testing.T)
 	}
 
 	t0 := time.Now().UTC().Add(-2 * time.Hour)
-	todoID := seedApp(projA, todoAgent, "Interactive To-Do List", "todo-list", t0)
-	_ = seedApp(projA, opsLeadA, "Ops Dashboard", "ops-dash-a", t0.Add(10*time.Minute))
-	_ = seedApp(projB, opsLeadB, "Ops Dashboard", "ops-dash-b", t0.Add(20*time.Minute))
+	todoID := seedApp(projA, todoAgent, "Interactive To-Do List", "todo-list", artifacts.AppPreferredPlacementSidePanel, t0)
+	dashAID := seedApp(projA, opsLeadA, "Ops Dashboard", "ops-dash-a", artifacts.AppPreferredPlacementFullscreen, t0.Add(10*time.Minute))
+	dashBID := seedApp(projB, opsLeadB, "Ops Dashboard", "ops-dash-b", "", t0.Add(20*time.Minute))
 
 	aliceJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
 		UserID:      aliceID,
@@ -246,6 +255,9 @@ func TestMCPFindApp_Integration_EmbeddedStandaloneAndReadOnlyOAuth(t *testing.T)
 			if out.Status != artifacts.FindAppStatusUnique || out.OpenArgs == nil || out.OpenArgs.ArtifactID != todoID || out.OpenArgs.Seq != 1 {
 				t.Fatalf("unexpected unique find_app result: %+v", out)
 			}
+			if len(out.Matches) != 1 || out.Matches[0].PreferredPlacement != artifacts.AppPreferredPlacementSidePanel {
+				t.Fatalf("expected preferred_placement=%q on Todo match, got %+v", artifacts.AppPreferredPlacementSidePanel, out.Matches)
+			}
 
 			openRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
 				Name:      "open_app",
@@ -255,7 +267,8 @@ func TestMCPFindApp_Integration_EmbeddedStandaloneAndReadOnlyOAuth(t *testing.T)
 				t.Fatalf("open_app with open_args failed: err=%v res=%+v", err, openRes)
 			}
 
-			// 2. Namesake publisher with latest=true refuses silent winner.
+			// 2. Namesake publisher with latest=true refuses silent winner,
+			// preserving preferred_placement where set and omitting where absent.
 			nameRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
 				Name:      "find_app",
 				Arguments: map[string]any{"query": "Dashboard", "publisher": "operations-lead", "latest": true},
@@ -269,8 +282,26 @@ func TestMCPFindApp_Integration_EmbeddedStandaloneAndReadOnlyOAuth(t *testing.T)
 			if nameOut.Status != artifacts.FindAppStatusMultiple || nameOut.OpenArgs != nil || len(nameOut.Matches) != 2 {
 				t.Fatalf("expected multiple without open_args for namesake latest, got %+v", nameOut)
 			}
+			var rawNameObj struct {
+				Matches []map[string]any `json:"matches"`
+			}
+			_ = json.Unmarshal(rawN, &rawNameObj)
+			for _, m := range rawNameObj.Matches {
+				switch m["artifact_id"] {
+				case dashAID:
+					if m["preferred_placement"] != artifacts.AppPreferredPlacementFullscreen {
+						t.Fatalf("dashA preferred_placement = %v, want fullscreen", m["preferred_placement"])
+					}
+				case dashBID:
+					if val, exists := m["preferred_placement"]; exists {
+						t.Fatalf("dashB must omit preferred_placement on wire, got %v", val)
+					}
+				default:
+					t.Fatalf("unexpected dashboard match ID: %v", m["artifact_id"])
+				}
+			}
 
-			// 3. Browse mode returns list-only with no open_args.
+			// 3. Browse mode returns list-only with no open_args and omits absent preferred_placement.
 			browseRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
 				Name:      "find_app",
 				Arguments: map[string]any{"browse": true, "project_id": projB},
@@ -283,6 +314,13 @@ func TestMCPFindApp_Integration_EmbeddedStandaloneAndReadOnlyOAuth(t *testing.T)
 			_ = json.Unmarshal(rawB, &browseOut)
 			if browseOut.Status != artifacts.FindAppStatusMultiple || browseOut.OpenArgs != nil || len(browseOut.Matches) != 1 {
 				t.Fatalf("unexpected browse result: %+v", browseOut)
+			}
+			var rawBrowseObj struct {
+				Matches []map[string]any `json:"matches"`
+			}
+			_ = json.Unmarshal(rawB, &rawBrowseObj)
+			if val, exists := rawBrowseObj.Matches[0]["preferred_placement"]; exists {
+				t.Fatalf("browse must omit absent preferred_placement on wire, got %v", val)
 			}
 
 			// 4. OAuth token lacking mcp:artifact:read gets 403 insufficient_scope at HTTP boundary.

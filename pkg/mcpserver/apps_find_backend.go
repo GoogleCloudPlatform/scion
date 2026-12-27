@@ -114,9 +114,14 @@ func decodeAndValidateFindAppResponse(raw []byte, browse bool) (*FindAppResult, 
 	if out.Matches == nil {
 		return nil, errors.New("unexpected response from Hub app discovery")
 	}
-	for _, m := range out.Matches {
+	for i := range out.Matches {
+		m := &out.Matches[i]
 		if m.ArtifactID == "" || m.Seq <= 0 {
 			return nil, errors.New("unexpected response from Hub app discovery")
+		}
+		if m.PreferredPlacement != "" && !artifacts.IsValidAppPreferredPlacement(m.PreferredPlacement) {
+			// Unknown or future placement hints degrade to absent (host defaults to inline).
+			m.PreferredPlacement = ""
 		}
 	}
 	switch out.Status {
