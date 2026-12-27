@@ -453,3 +453,343 @@ func TestMCPApps_Integration_SurfaceCrossUseAndCrossChannelRecovery(t *testing.T
 		t.Fatalf("unexpected extra queued request after recovery: claimed=%+v err=%v", claimed, err)
 	}
 }
+
+func TestMCPApps_Integration_SharedStateSnapshotAndTypedActionReload(t *testing.T) {
+	ctx := context.Background()
+
+	hubSrv, st, ops := newAppIntegrationHub(t)
+	setHubExperiments(t, ctx, st, ops, map[string]bool{
+		experiments.MCPServer:     true,
+		experiments.ArtifactsApps: true,
+	})
+	artStore := attachArtifactStoreForTest(t, hubSrv)
+
+	projectID := uuid.NewString()
+	agentID := uuid.NewString()
+	adaID := uuid.NewString()
+
+	if err := st.CreateProject(ctx, &store.Project{
+		ID:   projectID,
+		Name: "Typed State Integration Project",
+		Slug: "typed-state-proj-" + projectID[:8],
+	}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if err := st.CreateAgent(ctx, &store.Agent{
+		ID:              agentID,
+		Slug:            "typed-owner",
+		Name:            "Typed Owner",
+		ProjectID:       projectID,
+		OwnerID:         adaID,
+		CreatedBy:       adaID,
+		RuntimeBrokerID: "broker-1",
+		Phase:           "running",
+		MessageMode:     "project",
+		RunID:           "run-1",
+	}); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	if err := st.CreateUser(ctx, &store.User{
+		ID:          adaID,
+		Email:       "ada-state-" + adaID[:8] + "@example.com",
+		DisplayName: "Ada Lovelace",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindHuman,
+	}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	appRole, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "typed-state-invoker-" + projectID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read", "artifact.read", "artifact.app.invoke", "artifact.app.respond", "agent.read", "agent.message"},
+	})
+	if err != nil {
+		t.Fatalf("CreateRoleDefinition: %v", err)
+	}
+	if _, err := st.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: appRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      adaID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        adaID,
+	}); err != nil {
+		t.Fatalf("CreateRoleBinding: %v", err)
+	}
+	if err := st.CreateDelegationEdge(ctx, &store.DelegationEdge{
+		DelegatorType: store.DelegationPrincipalUser,
+		DelegatorID:   adaID,
+		DelegateType:  store.DelegationPrincipalAgent,
+		DelegateID:    agentID,
+		ScopeType:     store.RoleScopeProject,
+		ScopeID:       projectID,
+		Role:          string(hub.AgentRoleFull),
+		Active:        true,
+		EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+		AuthorityProvenance: store.AuthorityProvenance{
+			ProvenanceVersion:    store.ProvenanceVersionV1,
+			SourceCredentialKind: store.SourceCredentialSession,
+		},
+	}); err != nil {
+		t.Fatalf("CreateDelegationEdge: %v", err)
+	}
+	if _, err := st.UpsertHubSetting(ctx, "migration_delegation_edge_backfill_v1", json.RawMessage(`{"completed":true}`), "test", -1, "seeded"); err != nil {
+		t.Fatalf("UpsertHubSetting(backfill): %v", err)
+	}
+	agentRole, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "typed-state-owner-agent-" + projectID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"artifact.read", "artifact.app.respond"},
+	})
+	if err != nil {
+		t.Fatalf("CreateRoleDefinition(agent): %v", err)
+	}
+	if _, err := st.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: agentRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalAgent,
+		PrincipalID:      agentID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        adaID,
+	}); err != nil {
+		t.Fatalf("CreateRoleBinding(agent): %v", err)
+	}
+
+	adaJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      adaID,
+		Email:       "ada-state-" + adaID[:8] + "@example.com",
+		DisplayName: "Ada Lovelace",
+		Role:        store.UserRoleMember,
+		ClientType:  hub.ClientTypeCLI,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken(Ada): %v", err)
+	}
+	agentToken, agentCred, err := hubSrv.SignAgentToken(hub.AgentTokenGrant{
+		AgentID:   agentID,
+		ProjectID: projectID,
+		Ancestry:  []string{adaID},
+		Scopes: []hub.AgentTokenScope{
+			hub.ScopeProjectRead,
+			hub.ScopeProjectArtifactRead,
+			hub.ScopeProjectArtifactAppRespond,
+		},
+	}, "run-1")
+	if err != nil {
+		t.Fatalf("SignAgentToken: %v", err)
+	}
+	if err := st.CreateAgentCredential(ctx, agentCred); err != nil {
+		t.Fatalf("CreateAgentCredential: %v", err)
+	}
+
+	transport := &countingAppTransport{
+		placement: artifactapps.TargetPlacement{
+			AgentID:    agentID,
+			ProjectID:  projectID,
+			RunID:      "run-1",
+			BrokerID:   "broker-1",
+			Running:    true,
+			Compatible: true,
+		},
+		dispatched: make(chan artifactapps.AppReferenceDelivery, 8),
+	}
+	hubSrv.SetArtifactAppTransport(transport)
+
+	// Publish a multi-action shared-state manifest (non-todo renamed keys).
+	now := time.Now().UTC()
+	artID := uuid.NewString()
+	verID := uuid.NewString()
+	contractJSON := `{
+		"schemaVersion": 1,
+		"entry": "index.html",
+		"state": {
+			"scope": "shared",
+			"fields": {
+				"entry_01_ref": {"kind": "integer", "type": "integer", "minimum": 0},
+				"entry_01_label": {"kind": "string", "type": "string", "maxLength": 120},
+				"entry_01_active": {"kind": "boolean", "type": "boolean"},
+				"total_open": {"kind": "integer", "type": "integer", "minimum": 0}
+			}
+		},
+		"actions": [
+			{
+				"name": "register_entry",
+				"label": "Register entry",
+				"mode": "typed",
+				"input": {"label": {"kind": "string", "type": "string", "maxLength": 120}},
+				"output": {"ref_id": {"kind": "integer", "type": "integer", "minimum": 1}}
+			},
+			{
+				"name": "toggle_entry",
+				"label": "Toggle entry",
+				"mode": "typed",
+				"input": {"ref_id": {"kind": "integer", "type": "integer", "minimum": 1}},
+				"output": {"ref_id": {"kind": "integer", "type": "integer", "minimum": 1}, "active": {"kind": "boolean", "type": "boolean"}}
+			}
+		]
+	}`
+
+	if err := artStore.CreatePending(ctx, &artifacts.Artifact{
+		ID:        artID,
+		ScopeKind: artifacts.ScopeKindProject,
+		ScopeRef:  projectID,
+		OwnerKind: artifacts.PrincipalKindAgent,
+		OwnerRef:  agentID,
+		Title:     "Shared Registry App",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, &artifacts.Version{
+		ID:            verID,
+		ArtifactID:    artID,
+		Seq:           1,
+		Kind:          artifacts.VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: artifacts.PrincipalKindAgent,
+		CreatedByRef:  agentID,
+		CreatedAt:     now,
+		State:         artifacts.VersionStatePending,
+	}, []artifacts.File{{
+		VersionID: verID,
+		Path:      "index.html",
+		Size:      10,
+		SHA256:    strings.Repeat("c", 64),
+		MediaType: "text/html",
+		Origin:    artifacts.FileOriginUpload,
+	}}, nil); err != nil {
+		t.Fatalf("CreatePending: %v", err)
+	}
+	claim, err := artStore.ClaimFinalize(ctx, artID, 1, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("ClaimFinalize: %v", err)
+	}
+	if _, _, err := artStore.FinalizeVersionWithApp(ctx, artID, 1, claim, nil, 0, &artifacts.AppVersionDecl{
+		ProjectID:      projectID,
+		OwnerAgentID:   agentID,
+		ManifestDigest: "digest-shared-registry-v1",
+		ContractJSON:   contractJSON,
+	}); err != nil {
+		t.Fatalf("FinalizeVersionWithApp: %v", err)
+	}
+
+	backend := mcpserver.NewBackend(mcpserver.BackendOptions{
+		HubBaseURL: "http://in-process",
+		Transport:  &mcpserver.InProcessTransport{Handler: hubSrv.Handler()},
+		ExperimentChecker: func(_ context.Context, _ mcpserver.Credential, name string) (bool, error) {
+			return hubSrv.ExperimentEnabled(name), nil
+		},
+		DisableTransportAuth: true,
+	})
+	mcpSrv, err := mcpserver.New(mcpserver.Options{
+		PublicURL:  "https://mcp.example.com/mcp",
+		WebBaseURL: "https://web.example.com",
+		Backend:    backend,
+		VerifyInteractiveHost: func(_ context.Context, _ *mcp.CallToolRequest) bool {
+			return true
+		},
+	})
+	if err != nil {
+		t.Fatalf("mcpserver.New: %v", err)
+	}
+	mcpTS := httptest.NewServer(mcpSrv.Handler())
+	t.Cleanup(mcpTS.Close)
+
+	sess := connectIntegrationMCPClient(t, ctx, mcpTS.URL+"/mcp", adaJWT, true)
+	mountID := uuid.NewString()
+
+	// 1. Initial app_load before any shared state row is written: stateScope="shared", state empty, revision 0.
+	load1Res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_load",
+		Arguments: map[string]any{"artifact_id": artID, "seq": 1, "mount_id": mountID},
+	})
+	if err != nil || load1Res.IsError {
+		t.Fatalf("initial app_load: err=%v res=%+v", err, load1Res)
+	}
+	var loaded1 mcpserver.AppLoadResult
+	raw1, _ := json.Marshal(load1Res.Meta["scion/app"])
+	if err := json.Unmarshal(raw1, &loaded1); err != nil {
+		t.Fatalf("unmarshal loaded1: %v", err)
+	}
+	if loaded1.StateScope != artifacts.AppStateScopeShared || len(loaded1.State) != 0 || loaded1.StateRevision != 0 {
+		t.Fatalf("initial state projection unexpected: scope=%q state=%s rev=%d", loaded1.StateScope, string(loaded1.State), loaded1.StateRevision)
+	}
+
+	// 2. Submit typed action register_entry via MCP binding.
+	actRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_action",
+		Arguments: map[string]any{
+			"artifact_id":  artID,
+			"binding":      loaded1.Binding,
+			"mount_id":     mountID,
+			"operation_id": uuid.NewString(),
+			"action":       "register_entry",
+			"input":        map[string]any{"label": "SecretSharedLabel"},
+		},
+	})
+	if err != nil || actRes.IsError {
+		t.Fatalf("app_action(register_entry): err=%v res=%+v", err, actRes)
+	}
+	var created mcpserver.AppCreateRequestResult
+	rawCreated, _ := json.Marshal(actRes.Meta["scion/app"])
+	_ = json.Unmarshal(rawCreated, &created)
+
+	// 3. Owner claims, reads, and responds with result + shared state snapshot.
+	claimed, err := artStore.ClaimNextAppRequest(ctx, agentID, "run-1", "broker-1", 30*time.Second, time.Now().UTC())
+	if err != nil || claimed == nil || claimed.ID != created.ID {
+		t.Fatalf("ClaimNextAppRequest: claimed=%+v err=%v", claimed, err)
+	}
+	getRec := httptest.NewRecorder()
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+artID+"/app/requests/"+created.ID, nil)
+	getReq.Header.Set("X-Scion-Agent-Token", agentToken)
+	hubSrv.Handler().ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("owner GET request: status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	respBody, _ := json.Marshal(map[string]any{
+		"result": map[string]any{"ref_id": 77},
+		"state": map[string]any{
+			"entry_01_ref":    77,
+			"entry_01_label":  "SecretSharedLabel",
+			"entry_01_active": false,
+			"total_open":      1,
+		},
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+artID+"/app/requests/"+created.ID+"/response", bytes.NewReader(respBody))
+	req.Header.Set("X-Scion-Agent-Token", agentToken)
+	req.Header.Set("Content-Type", "application/json")
+	hubSrv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner respond: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Read-only app_load reload returns persisted shared state & revision 1 in _meta["scion/app"] ONLY.
+	load2Res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_load",
+		Arguments: map[string]any{"artifact_id": artID, "seq": 1, "mount_id": mountID},
+	})
+	if err != nil || load2Res.IsError {
+		t.Fatalf("reload app_load: err=%v res=%+v", err, load2Res)
+	}
+	load2Text := load2Res.Content[0].(*mcp.TextContent).Text
+	load2SC, _ := json.Marshal(load2Res.StructuredContent)
+	if strings.Contains(load2Text, "SecretSharedLabel") || strings.Contains(string(load2SC), "SecretSharedLabel") {
+		t.Fatalf("state snapshot leaked into model-visible text/StructuredContent: text=%q sc=%s", load2Text, string(load2SC))
+	}
+	var loaded2 mcpserver.AppLoadResult
+	raw2, _ := json.Marshal(load2Res.Meta["scion/app"])
+	if err := json.Unmarshal(raw2, &loaded2); err != nil {
+		t.Fatalf("unmarshal loaded2: %v", err)
+	}
+	if loaded2.StateScope != artifacts.AppStateScopeShared || loaded2.StateRevision != 1 {
+		t.Fatalf("reload state projection unexpected: scope=%q rev=%d state=%s", loaded2.StateScope, loaded2.StateRevision, string(loaded2.State))
+	}
+	var stateMap map[string]any
+	if err := json.Unmarshal(loaded2.State, &stateMap); err != nil {
+		t.Fatalf("unmarshal loaded2.State: %v", err)
+	}
+	if stateMap["entry_01_label"] != "SecretSharedLabel" || stateMap["entry_01_active"] != false {
+		t.Fatalf("unexpected state map: %+v", stateMap)
+	}
+}
