@@ -499,3 +499,48 @@ func TestCatalogHandler_OpenAIStaticCatalogAndUserPresets(t *testing.T) {
 		t.Fatalf("unexpected filtered voices: len=%d total=%d", len(uresp.Voices), uresp.TotalCount)
 	}
 }
+
+func TestCatalogHandler_UserListConfirmHubRequired(t *testing.T) {
+	now := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	fetcher := &stubCatalogFetcher{voices: []PresetVoice{{ID: "Aoede", DisplayName: "Aoede"}}}
+
+	cases := []struct {
+		name    string
+		require bool
+		caller  string
+		want    string
+	}{
+		{"policy true, member caller", true, "member-1", `"confirm_hub_required":true`},
+		{"policy true, admin caller", true, "admin-1", `"confirm_hub_required":true`},
+		{"policy false is explicit, member caller", false, "member-1", `"confirm_hub_required":false`},
+		{"policy unset defaults to explicit false, admin caller", false, "admin-1", `"confirm_hub_required":false`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, deps := newTestCatalogHandler(t, fetcher, &now)
+			deps.snap.Stored.RequireConfirmation = tc.require
+			deps.callerID = tc.caller
+
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/voice/voices", nil)
+			rec := httptest.NewRecorder()
+			h.HandleUserList(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			if !strings.Contains(body, tc.want) {
+				t.Fatalf("body missing %s: %s", tc.want, body)
+			}
+			for _, forbidden := range []string{
+				"voice_confirm_before_sending",
+				"confirm_before_sending",
+				"require_confirmation",
+				"preferences",
+			} {
+				if strings.Contains(body, forbidden) {
+					t.Fatalf("body must not contain %q: %s", forbidden, body)
+				}
+			}
+		})
+	}
+}

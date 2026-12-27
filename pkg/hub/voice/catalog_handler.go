@@ -98,6 +98,11 @@ type UserVoiceCatalogResponse struct {
 	HubVoiceCompatible  bool          `json:"hub_voice_compatible"`
 	UnavailableReason   string        `json:"unavailable_reason"`
 	AppliesAt           string        `json:"applies_at"`
+	// ConfirmHubRequired is the effective Hub require_confirmation policy.
+	// It is always serialized (no omitempty) so false is distinguishable from
+	// absent. Only this one policy bit is exposed; no user preferences or other
+	// admin settings are.
+	ConfirmHubRequired bool `json:"confirm_hub_required"`
 }
 
 type adminVoiceCatalogRefreshRequest struct {
@@ -358,6 +363,7 @@ func (h *CatalogHandler) HandleUserList(w http.ResponseWriter, r *http.Request) 
 		HubVoiceCompatible:  resolved.HubVoiceCompatible,
 		UnavailableReason:   resolved.UnavailableReason,
 		AppliesAt:           UserVoiceAppliesAtNextSession,
+		ConfirmHubRequired:  snap.Stored.RequireConfirmation,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
