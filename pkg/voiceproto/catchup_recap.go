@@ -750,6 +750,12 @@ func formatCountOnlyOverview(groups []CatchupRecapGroup, total int) string {
 	if total <= 0 {
 		return "You have replies waiting. Select a reply to play it."
 	}
+	return formatCountLead(groups, total) + ". Select a reply to play it."
+}
+
+// formatCountLead is the count-and-names sentence of the overview, without a
+// trailing period or any screen-dependent next step.
+func formatCountLead(groups []CatchupRecapGroup, total int) string {
 	noun := "replies"
 	if total == 1 {
 		noun = "reply"
@@ -757,10 +763,10 @@ func formatCountOnlyOverview(groups []CatchupRecapGroup, total int) string {
 	if len(groups) == 1 {
 		g := groups[0]
 		if g.Sender != "" && g.Project != "" {
-			return fmt.Sprintf("You have %d %s waiting from %s in the %s project. Select a reply to play it.", total, noun, g.Sender, g.Project)
+			return fmt.Sprintf("You have %d %s waiting from %s in the %s project", total, noun, g.Sender, g.Project)
 		}
 		if g.Sender != "" {
-			return fmt.Sprintf("You have %d %s waiting from %s. Select a reply to play it.", total, noun, g.Sender)
+			return fmt.Sprintf("You have %d %s waiting from %s", total, noun, g.Sender)
 		}
 	}
 	if len(groups) > 1 {
@@ -775,13 +781,13 @@ func formatCountOnlyOverview(groups []CatchupRecapGroup, total int) string {
 			}
 		}
 		if len(labels) == 2 {
-			return fmt.Sprintf("You have %d %s waiting from %s and %s. Select a reply to play it.", total, noun, labels[0], labels[1])
+			return fmt.Sprintf("You have %d %s waiting from %s and %s", total, noun, labels[0], labels[1])
 		}
 		if len(labels) > 2 {
-			return fmt.Sprintf("You have %d %s waiting from %s, and %s. Select a reply to play it.", total, noun, strings.Join(labels[:len(labels)-1], ", "), labels[len(labels)-1])
+			return fmt.Sprintf("You have %d %s waiting from %s, and %s", total, noun, strings.Join(labels[:len(labels)-1], ", "), labels[len(labels)-1])
 		}
 	}
-	return fmt.Sprintf("You have %d %s waiting. Select a reply to play it.", total, noun)
+	return fmt.Sprintf("You have %d %s waiting", total, noun)
 }
 
 // ActiveRecapSenderAgentIDs returns the unique non-empty sender agent IDs

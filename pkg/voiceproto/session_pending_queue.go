@@ -88,6 +88,26 @@ func slicesDeleteSettled(recs []*ReplyRecord) []*ReplyRecord {
 	return out
 }
 
+// recapCoversQueue reports whether the grouped recap would speak the entire
+// authorized pending queue: at least two items and no authorized pending reply
+// left out (unlinked, already recapped, or past the recap cap). Otherwise the
+// complete count overview is spoken instead of a partial recap.
+func recapCoversQueue(eligible, pending []*ReplyRecord) bool {
+	if len(eligible) < 2 || len(eligible) != len(pending) {
+		return false
+	}
+	in := make(map[string]bool, len(eligible))
+	for _, rec := range eligible {
+		in[rec.MessageID] = true
+	}
+	for _, rec := range pending {
+		if !in[rec.MessageID] {
+			return false
+		}
+	}
+	return true
+}
+
 // handlePendingQueueAskLocked answers a plural or bare pending ask aloud. It
 // never reads a source, never dispatches and never marks a reply heard: a
 // grouped recap settles through its own playback acknowledgement, and the count
@@ -131,7 +151,7 @@ func (s *Session) handlePendingQueueAskLocked(
 		text, detail = NoPendingRepliesText, pendingQueueDetailNone
 	default:
 		if s.catchupRecapV1 && s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 &&
-			len(s.eligibleCatchupRecapRecordsLocked()) >= 2 {
+			recapCoversQueue(s.eligibleCatchupRecapRecordsLocked(), pending) {
 			// Speak the grouped Live recap: no read, no send.
 			s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", pendingQueueDetailRecap)
 			if s.inFlightTurnID == turnID {
@@ -143,7 +163,7 @@ func (s *Session) handlePendingQueueAskLocked(
 			return nil
 		}
 		req, ids, _ := s.buildCatchupRecapRequestLocked(pending)
-		text, detail = formatCountOnlyOverview(req.Groups, len(ids)), pendingQueueDetailOverview
+		text, detail = formatCountLead(req.Groups, len(ids))+".", pendingQueueDetailOverview
 	}
 	s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", detail)
 	if wrongTool {

@@ -140,8 +140,11 @@ var (
 			`|(?:are|is) there(?: any)?` +
 			`|(?:any)` +
 			`|how many` +
-			`)? ?(?:of )?(?:my |the |our )?(?:(?:pending|waiting|unread|new) (?:agent |voice )?(?:messages|replies)` +
-			`|(?:agent |voice )?(?:messages|replies) (?:that are |which are |are )?(?:pending|waiting)` +
+			`)? ?(?:of )?(?:my |the |our )?(?:` +
+			`pending (?:agent |voice )?(?:messages|replies)` +
+			`|(?:waiting|unread|new) (?:agent|voice) (?:messages|replies)` +
+			`|(?:agent |voice )?(?:messages|replies) (?:that are |which are |are )?pending` +
+			`|(?:agent|voice) (?:messages|replies) (?:that are |which are |are )?waiting` +
 			`)(?: (?:do i have|are there|are waiting|are pending|i have))?(?: please)?$`,
 	)
 

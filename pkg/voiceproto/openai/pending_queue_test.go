@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	openaiOneOverview  = "You have 1 reply waiting from garden planner in the yard project. Select a reply to play it."
-	openaiManyOverview = "You have 3 replies waiting from garden planner and deploy bot. Select a reply to play it."
+	openaiOneOverview  = "You have 1 reply waiting from garden planner in the yard project."
+	openaiManyOverview = "You have 3 replies waiting from garden planner and deploy bot."
 )
 
 func openaiPendingReplies(n int) []voiceproto.IncomingReply {

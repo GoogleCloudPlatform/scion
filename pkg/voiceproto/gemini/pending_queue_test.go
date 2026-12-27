@@ -30,8 +30,8 @@ import (
 )
 
 const (
-	geminiOneOverview  = "You have 1 reply waiting from garden planner in the yard project. Select a reply to play it."
-	geminiManyOverview = "You have 3 replies waiting from garden planner and deploy bot. Select a reply to play it."
+	geminiOneOverview  = "You have 1 reply waiting from garden planner in the yard project."
+	geminiManyOverview = "You have 3 replies waiting from garden planner and deploy bot."
 )
 
 // startGeminiPendingQueueServer is an offline Gemini Live mock. On a planning

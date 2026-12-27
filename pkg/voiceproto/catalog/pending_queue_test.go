@@ -24,11 +24,23 @@ func TestClassifyPendingQueueAsk(t *testing.T) {
 	for _, u := range []string{
 		"pending agent messages", "What are my pending agent messages?", "Do I have any pending agent messages?",
 		"any pending replies", "how many pending agent messages do I have", "Read me my pending agent messages",
-		"what agent messages are pending", "Summarize the pending agent replies please", "are there any waiting replies",
+		"what agent messages are pending", "Summarize the pending agent replies please", "are there any waiting agent replies",
 		"What's pending agent messages", "recap my pending messages",
 	} {
 		if got := ClassifyPendingQueueAsk(u); got != PendingQueuePlural {
 			t.Errorf("%q: got %v, want plural", u, got)
+		}
+	}
+	// Cue-bearing new/unread asks match; the same words without a pending or
+	// agent cue stay with existing source routing.
+	for _, u := range []string{"what are my new agent messages", "do I have any unread agent replies", "any unread voice messages"} {
+		if got := ClassifyPendingQueueAsk(u); got != PendingQueuePlural {
+			t.Errorf("%q: got %v, want plural", u, got)
+		}
+	}
+	for _, u := range []string{"new messages", "unread messages", "what are my unread messages", "do I have any new messages", "any new replies", "messages waiting"} {
+		if got := ClassifyPendingQueueAsk(u); got != PendingQueueNone {
+			t.Errorf("%q: got %v, want none", u, got)
 		}
 	}
 	for _, u := range []string{"pending", "Pending.", "what's pending", "anything pending", "is anything pending", "please pending"} {

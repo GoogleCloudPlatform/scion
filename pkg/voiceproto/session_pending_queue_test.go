@@ -110,8 +110,8 @@ func pendingQueueCases() []pendingQueueCase {
 	}
 	return []pendingQueueCase{
 		{name: "zero", want: NoPendingRepliesText},
-		{name: "one", replies: one, want: "You have 1 reply waiting from garden planner in the yard project. Select a reply to play it.", wantPending: 1},
-		{name: "many_mixed_senders", replies: many, want: "You have 3 replies waiting from garden planner and deploy bot. Select a reply to play it.", wantPending: 3},
+		{name: "one", replies: one, want: "You have 1 reply waiting from garden planner in the yard project.", wantPending: 1},
+		{name: "many_mixed_senders", replies: many, want: "You have 3 replies waiting from garden planner and deploy bot.", wantPending: 3},
 	}
 }
 
@@ -238,7 +238,7 @@ func TestPendingQueue_BarePending(t *testing.T) {
 			r, _ := newPendingQueueRig(t, tool, many, true)
 			msgs, frames := r.ask(t, "what's pending")
 			assertNoWrites(t, r, msgs)
-			want := "You have 2 replies waiting from garden planner and deploy bot. Select a reply to play it."
+			want := "You have 2 replies waiting from garden planner and deploy bot."
 			if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != want || len(frames) == 0 || r.rec.reads != 0 {
 				t.Fatalf("captions=%q frames=%d reads=%d", caps, len(frames), r.rec.reads)
 			}
@@ -279,5 +279,62 @@ func TestPendingQueue_RevokedSenderIsNeitherCountedNorNamed(t *testing.T) {
 	caps := assistantCaptions(msgs)
 	if len(caps) != 1 || strings.Contains(caps[0], "deploy-bot") || !strings.Contains(caps[0], "You have 1 reply waiting from garden planner") {
 		t.Fatalf("captions = %q", caps)
+	}
+}
+
+// A grouped recap is only the whole answer when it covers every authorized
+// pending reply; otherwise the complete count overview is spoken and no sender
+// is left out.
+func TestPendingQueue_PartialRecapEligibilitySpeaksCompleteOverview(t *testing.T) {
+	capped := make([]IncomingReply, 0, 13)
+	for i := range 13 {
+		capped = append(capped, pendingReply("c"+string(rune('a'+i)), "garden-planner", "agent_gp", "yard", true))
+	}
+	cases := []struct {
+		name    string
+		replies []IncomingReply
+		want    string
+	}{
+		{"two_linked_one_unlinked", []IncomingReply{
+			pendingReply("m1", "garden-planner", "agent_gp", "yard", true),
+			pendingReply("m2", "garden-planner", "agent_gp", "yard", true),
+			pendingReply("m3", "deploy-bot", "agent_db", "ops", false),
+		}, "You have 3 replies waiting from garden planner and deploy bot."},
+		{"queue_over_recap_cap", capped, "You have 13 replies waiting from garden planner in the yard project."},
+	}
+	for _, tool := range []pendingQueueTool{toolInbox, toolReplies, toolNone} {
+		for _, tc := range cases {
+			t.Run(string(tool)+"/"+tc.name, func(t *testing.T) {
+				r, prov := newPendingQueueRig(t, tool, tc.replies, true)
+				if tool != toolNone {
+					script := InboxReadScript()
+					if tool == toolReplies {
+						script = ReadScript{Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies}}}}
+					}
+					r.sim.RegisterReadRoute("pending agent messages", script)
+				}
+				msgs, frames := r.ask(t, "What are my pending agent messages?")
+				assertNoWrites(t, r, msgs)
+				if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != tc.want || strings.Contains(caps[0], "Select a reply") {
+					t.Fatalf("captions = %q, want [%q]", caps, tc.want)
+				}
+				if prov.recapCalls != 0 || recapStarted(msgs) || len(frames) == 0 || r.rec.reads != 0 {
+					t.Fatalf("recaps=%d started=%v frames=%d reads=%d", prov.recapCalls, recapStarted(msgs), len(frames), r.rec.reads)
+				}
+				var starts []PlaybackStartMessage
+				for _, ps := range playbackStarts(msgs) {
+					if ps.Kind != PlaybackKindCue {
+						starts = append(starts, ps)
+					}
+				}
+				if len(starts) != 1 || starts[0].Kind != PlaybackKindReceipt {
+					t.Fatalf("starts = %+v", starts)
+				}
+				completePlayback(t, r.sess, r.epoch, starts[0])
+				if n := len(r.sess.PendingReplyIDs()); n != len(tc.replies) {
+					t.Fatalf("pending = %d, want %d", n, len(tc.replies))
+				}
+			})
+		}
 	}
 }
