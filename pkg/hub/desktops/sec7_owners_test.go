@@ -211,7 +211,9 @@ func TestLastOwnerRequired_RejectsBeforeSideEffectsAndSerializesConcurrency(t *t
 	assert.False(t, alloc.Mux.Status().ControlPaused)
 	assert.Equal(t, 1, alloc.Mux.LiveViewerCount())
 
-	// 4. Add a second owner, then race concurrent mutual demotions under -race.
+	// 4. Add a second owner, then race concurrent self-demotions under -race so
+	//    both callers remain authorized owners when they reach the store lock
+	//    and the losing request deterministically receives 409 last_owner_required.
 	f.addParticipant(t, "owner-1", "owner-2", store.DesktopRoleOwner)
 
 	start := make(chan struct{})
@@ -222,7 +224,7 @@ func TestLastOwnerRequired_RejectsBeforeSideEffectsAndSerializesConcurrency(t *t
 		defer wg.Done()
 		<-start
 		r := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, AddParticipantRequest{
-			PrincipalID: "owner-2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+			PrincipalID: "owner-1", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
 		})
 		codes[0] = r.StatusCode
 		_ = r.Body.Close()
@@ -231,7 +233,7 @@ func TestLastOwnerRequired_RejectsBeforeSideEffectsAndSerializesConcurrency(t *t
 		defer wg.Done()
 		<-start
 		r := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/participants", "owner-2", store.DesktopPrincipalHuman, AddParticipantRequest{
-			PrincipalID: "owner-1", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+			PrincipalID: "owner-2", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
 		})
 		codes[1] = r.StatusCode
 		_ = r.Body.Close()
