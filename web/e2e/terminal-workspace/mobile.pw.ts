@@ -337,3 +337,140 @@ test('with no terminal open, the list stays on screen', async ({ page }) => {
   await expect(rail(page)).toBeVisible();
   await expect(page.locator('#terminal-workspace > scion-header')).toBeVisible();
 });
+
+test('suspended agent shows Option A compact two-row banner and full-height read-only snapshot without layout jump', async ({
+  page,
+}) => {
+  const suspendedId = '33333333-3333-4333-8333-333333333333';
+  const suspendedAgent = {
+    id: suspendedId,
+    name: 'suspended-worker',
+    phase: 'suspended',
+    suspendReason: 'idle',
+    projectId: 'p1',
+    project: 'demo',
+    _capabilities: { actions: ['read', 'lifecycle', 'attach'] },
+  };
+  const screenContent =
+    '\x1b[32mok\x1b[0m pkg/example/worker 0.12s\nWaiting for input: ready to continue\n';
+
+  let resolveScreen!: () => void;
+  const screenGate = new Promise<void>((resolve) => {
+    resolveScreen = resolve;
+  });
+
+  await installEventSourceStub(page);
+  await page.addInitScript(() => {
+    (window as unknown as { __copiedText: string }).__copiedText = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          (window as unknown as { __copiedText: string }).__copiedText = text;
+          return Promise.resolve();
+        },
+        readText: () =>
+          Promise.resolve((window as unknown as { __copiedText: string }).__copiedText),
+      },
+    });
+  });
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ json: { id: 'fixture-user', email: 'fixture@example.test' } })
+  );
+  await page.route('**/api/v1/system/status', (route) =>
+    route.fulfill({ json: { complete: true } })
+  );
+  await page.route('**/api/v1/users/me/terminal-workspace', (route) =>
+    route.fulfill({
+      json: {
+        agentIds: [suspendedId],
+        frontmostAgentId: suspendedId,
+        revision: 1,
+        updatedAt: new Date().toISOString(),
+        pruned: 0,
+      },
+    })
+  );
+  await page.route(`**/api/v1/projects/p1/agents/${suspendedId}/screen`, async (route) => {
+    await screenGate;
+    await route.fulfill({
+      json: {
+        agentId: suspendedId,
+        content: screenContent,
+        capturedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+        truncated: true,
+        phase: 'suspended',
+      },
+    });
+  });
+  await page.route('**/api/v1/agents/**', (route) => {
+    const url = route.request().url();
+    if (url.endsWith(`/agents/${suspendedId}`)) {
+      return route.fulfill({ json: suspendedAgent });
+    }
+    return route.fulfill({ status: 404, json: { error: 'not found' } });
+  });
+
+  await page.goto(`/terminals/${suspendedId}`);
+
+  const banner = page.locator(
+    'scion-terminal-pane:not([hidden]) [data-testid="terminal-suspended-banner"]'
+  );
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText('Agent suspended');
+
+  // Measure banner top before capture resolves (loading/empty canvas state).
+  const bannerBoxBefore = await box(page, banner);
+  const emptyCanvas = page.locator(
+    'scion-terminal-pane:not([hidden]) [data-testid="suspend-screen-empty-canvas"]'
+  );
+  await expect(emptyCanvas).toBeVisible();
+
+  // Release /screen response and verify no layout jump at banner top.
+  resolveScreen();
+
+  const snapshotPane = page.locator(
+    'scion-terminal-pane:not([hidden]) [data-testid="suspend-screen-pane"]'
+  );
+  await expect(snapshotPane).toBeVisible();
+  await expect(
+    page.locator('scion-terminal-pane:not([hidden]) [data-testid="terminal-snapshot-pill"]')
+  ).toContainText('Snapshot ·');
+  await expect(
+    page.locator('scion-terminal-pane:not([hidden]) [data-testid="terminal-snapshot-truncated"]')
+  ).toHaveText('truncated');
+
+  const bannerBoxAfter = await box(page, banner);
+  expect(Math.abs(bannerBoxAfter.y - bannerBoxBefore.y)).toBeLessThanOrEqual(1);
+
+  // Two-row compact stack on 390px phone viewport: actions row sits below status text row,
+  // and nothing overflows horizontally.
+  const leftBox = await box(
+    page,
+    page.locator('scion-terminal-pane:not([hidden]) .suspended-banner-left')
+  );
+  const actionsBox = await box(
+    page,
+    page.locator('scion-terminal-pane:not([hidden]) .suspended-banner-actions')
+  );
+  expect(actionsBox.y).toBeGreaterThanOrEqual(leftBox.y + leftBox.height - 1);
+  expect(bannerBoxAfter.x + bannerBoxAfter.width).toBeLessThanOrEqual(391);
+
+  // Captured screen fills remaining pane height with no max-height cap.
+  const snapshotBox = await box(page, snapshotPane);
+  expect(snapshotBox.y + snapshotBox.height).toBeGreaterThanOrEqual(840);
+  const maxHeight = await page
+    .locator('scion-terminal-pane:not([hidden]) [data-testid="suspend-screen-viewport"]')
+    .evaluate((el) => getComputedStyle(el).maxHeight);
+  expect(maxHeight).toBe('none');
+
+  // Copy text copies ANSI-stripped content.
+  const copyBtn = page.locator(
+    'scion-terminal-pane:not([hidden]) [data-testid="suspend-screen-copy"]'
+  );
+  await expect(copyBtn).toBeVisible();
+  await copyBtn.click();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __copiedText: string }).__copiedText))
+    .toBe('ok pkg/example/worker 0.12s\nWaiting for input: ready to continue\n');
+});

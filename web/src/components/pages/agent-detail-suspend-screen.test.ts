@@ -326,15 +326,25 @@ describe('scion-agent-suspend-screen component', () => {
     expect(el.shadowRoot?.querySelector('[data-testid="agent-last-screen-card"]')).toBeNull();
   });
 
-  it('renders a dimmed, non-interactive underlay with a caption when variant="underlay"', async () => {
-    const payload = makeScreenPayload();
+  it('renders a full-contrast, scrollable, selectable snapshot with Copy text when variant="pane"', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const payload = makeScreenPayload({ truncated: true });
     apiFetch.mockResolvedValue(jsonResponse(200, payload));
 
     const el = document.createElement('scion-agent-suspend-screen') as ScionAgentSuspendScreen;
     el.agentId = AGENT_ID;
     el.projectId = PROJECT_ID;
     el.phase = 'suspended';
-    el.variant = 'underlay';
+    el.variant = 'pane' as typeof el.variant;
+    const stateEvents: Array<Record<string, unknown>> = [];
+    el.addEventListener('suspend-screen-state', (e) => {
+      stateEvents.push((e as CustomEvent<Record<string, unknown>>).detail);
+    });
     document.body.appendChild(el);
     mounted.push(el);
 
@@ -346,34 +356,81 @@ describe('scion-agent-suspend-screen component', () => {
       expect(xtermMock.instances).toHaveLength(1);
     });
 
-    // No card chrome in underlay mode.
+    // No card chrome in pane mode.
     expect(el.shadowRoot?.querySelector('[data-testid="agent-last-screen-card"]')).toBeNull();
 
-    const underlay = el.shadowRoot?.querySelector('[data-testid="suspend-screen-underlay"]');
-    expect(underlay).not.toBeNull();
+    const pane = el.shadowRoot?.querySelector<HTMLElement>('[data-testid="suspend-screen-pane"]');
+    expect(pane).not.toBeNull();
+    expect(pane?.getAttribute('role')).toBe('region');
+    expect(pane?.getAttribute('aria-label')).toBe('Read-only terminal snapshot');
 
     const viewport = el.shadowRoot?.querySelector<HTMLElement>(
       '[data-testid="suspend-screen-viewport"]'
     );
     expect(viewport).not.toBeNull();
-    expect(viewport?.getAttribute('aria-hidden')).toBe('true');
-    expect(viewport?.hasAttribute('inert')).toBe(true);
+    expect(viewport?.getAttribute('aria-hidden')).toBeNull();
+    expect(viewport?.hasAttribute('inert')).toBe(false);
 
-    // Caption is outside aria-hidden so assistive tech can announce it sensibly,
-    // and contains no focusable controls.
-    const caption = el.shadowRoot?.querySelector<HTMLElement>(
-      '[data-testid="suspend-screen-caption"]'
+    const tag = el.shadowRoot?.querySelector('[data-testid="suspend-screen-tag"]');
+    expect(tag?.textContent?.trim()).toBe('Read-only snapshot');
+
+    const copyBtn = el.shadowRoot?.querySelector<HTMLButtonElement>(
+      '[data-testid="suspend-screen-copy"]'
     );
-    expect(caption).not.toBeNull();
-    expect(caption?.closest('[aria-hidden="true"]')).toBeNull();
-    expect(caption?.textContent?.trim()).toMatch(/^Last seen before suspend/);
-    expect(caption?.getAttribute('title')).toBeTruthy();
-    expect(
-      el.shadowRoot?.querySelectorAll('a, button, input, select, textarea, [tabindex]')
-    ).toHaveLength(0);
+    expect(copyBtn).not.toBeNull();
+    expect(copyBtn?.textContent?.trim()).toContain('Copy text');
+
+    copyBtn!.click();
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('PASS all tests\nline 2\n');
+      expect(copyBtn?.textContent?.trim()).toContain('Copied');
+    });
+
+    const lastEvent = stateEvents[stateEvents.length - 1];
+    expect(lastEvent).toEqual({
+      status: 'loaded',
+      capturedAt: payload.capturedAt,
+      truncated: true,
+    });
   });
 
-  it('renders nothing in underlay mode when loading, 404, empty, or error', async () => {
+  it('retains snapshot while retainSnapshot is true across phase transitions and clears when released', async () => {
+    const payload = makeScreenPayload();
+    apiFetch.mockResolvedValue(jsonResponse(200, payload));
+
+    const el = document.createElement('scion-agent-suspend-screen') as ScionAgentSuspendScreen & {
+      retainSnapshot: boolean;
+    };
+    el.agentId = AGENT_ID;
+    el.projectId = PROJECT_ID;
+    el.phase = 'suspended';
+    el.variant = 'pane' as typeof el.variant;
+    document.body.appendChild(el);
+    mounted.push(el);
+
+    await vi.waitFor(() => {
+      expect(xtermMock.instances).toHaveLength(1);
+    });
+    const term = xtermMock.instances[0];
+
+    el.retainSnapshot = true;
+    el.phase = 'starting';
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-testid="suspend-screen-pane"]')).not.toBeNull();
+    expect(term.dispose).not.toHaveBeenCalled();
+
+    el.phase = 'running';
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-testid="suspend-screen-pane"]')).not.toBeNull();
+    expect(term.dispose).not.toHaveBeenCalled();
+
+    el.retainSnapshot = false;
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[data-testid="suspend-screen-pane"]')).toBeNull();
+    expect(term.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders quiet empty canvas with no error text in pane mode when 404, empty, or error', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     for (const res of [
@@ -386,7 +443,7 @@ describe('scion-agent-suspend-screen component', () => {
       el.agentId = AGENT_ID;
       el.projectId = PROJECT_ID;
       el.phase = 'suspended';
-      el.variant = 'underlay';
+      el.variant = 'pane' as typeof el.variant;
       document.body.appendChild(el);
       mounted.push(el);
 
@@ -394,9 +451,12 @@ describe('scion-agent-suspend-screen component', () => {
       await flushAsync();
       await el.updateComplete;
 
-      expect(el.shadowRoot?.querySelector('[data-testid="suspend-screen-underlay"]')).toBeNull();
+      expect(el.shadowRoot?.querySelector('[data-testid="suspend-screen-pane"]')).toBeNull();
       expect(el.shadowRoot?.querySelector('[data-testid="suspend-screen-empty"]')).toBeNull();
       expect(el.shadowRoot?.querySelector('[data-testid="suspend-screen-loading"]')).toBeNull();
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="suspend-screen-empty-canvas"]')
+      ).not.toBeNull();
       expect(el.shadowRoot?.textContent?.trim()).toBe('');
       el.remove();
     }
@@ -404,17 +464,16 @@ describe('scion-agent-suspend-screen component', () => {
     expect(warnSpy).toHaveBeenCalled();
   });
 
-  it('renders capture text as inert text without HTML injection in underlay fallback mode', async () => {
+  it('renders capture text as inert text without HTML injection in pane fallback mode', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const malicious = '<img src=x onerror=alert(1)><script>window.__xss=1</script>hello';
     apiFetch.mockResolvedValue(jsonResponse(200, makeScreenPayload({ content: malicious })));
 
-    // Force xterm open() to throw so the plain-text fallback path is exercised.
     const el = document.createElement('scion-agent-suspend-screen') as ScionAgentSuspendScreen;
     el.agentId = AGENT_ID;
     el.projectId = PROJECT_ID;
     el.phase = 'suspended';
-    el.variant = 'underlay';
+    el.variant = 'pane' as typeof el.variant;
     document.body.appendChild(el);
     mounted.push(el);
 

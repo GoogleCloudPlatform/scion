@@ -73,6 +73,10 @@ import '../shared/breadcrumb.js';
 import type { Crumb } from '../shared/breadcrumb.js';
 import '../shared/status-badge.js';
 import '../shared/agent-suspend-screen.js';
+import type { SuspendScreenStateDetail } from '../shared/agent-suspend-screen.js';
+import { visibleInterval } from '../../client/visible-interval.js';
+import { DisplayZoneController } from '../../utils/display-zone-controller.js';
+import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { showToast } from '../../utils/toast.js';
 import { copyToClipboard, copyWithToast } from '../../utils/clipboard.js';
 import { buildAgentDMKey, chatConversationPath } from '../../client/chat-routes.js';
@@ -344,6 +348,14 @@ export class ScionTerminalPane extends LitElement {
   /** Error message from a failed Resume attempt or an agent that stopped before connecting. */
   @state()
   private resumeError: string | null = null;
+
+  /** Latest snapshot metadata reported by the embedded pane suspend-screen element. */
+  @state()
+  private suspendScreenState: SuspendScreenStateDetail | null = null;
+
+  // Re-render snapshot tooltips when display-timezone preference changes.
+  private readonly displayZone = new DisplayZoneController(this);
+  private stopSnapshotTimeTick: (() => void) | null = null;
 
   /** Monotonic sequence guarding async resume responses against disposal or supersession. */
   private resumeRequestSeq = 0;
@@ -1134,14 +1146,167 @@ export class ScionTerminalPane extends LitElement {
       overflow: hidden;
     }
 
-    .error-state > * {
-      position: relative;
-      z-index: 1;
+    .error-state.suspended-state {
+      padding: 0;
+      align-items: stretch;
+      justify-content: flex-start;
+      text-align: left;
+      min-height: 0;
+      container-type: inline-size;
+      container-name: suspended-pane;
     }
 
-    .error-state > scion-agent-suspend-screen {
-      position: absolute;
-      z-index: 0;
+    .error-state-header {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 100%;
+    }
+
+    .error-state-body {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .error-state-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-top: 0.25rem;
+    }
+
+    .error-state.suspended-state .suspended-banner {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.625rem 0.875rem;
+      padding: 0.5625rem 0.75rem;
+      background: var(--scion-warning-bg);
+      border-bottom: 1px solid var(--scion-warning-border);
+      flex-shrink: 0;
+      width: 100%;
+      box-sizing: border-box;
+    }
+
+    .error-state.suspended-state .suspended-banner-left {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.125rem;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .suspended-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+      min-height: 1.5rem;
+    }
+
+    .suspended-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--scion-warning-text);
+      white-space: nowrap;
+    }
+
+    .suspended-banner .resume-progress {
+      display: inline-flex;
+      flex-direction: row;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .banner-spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid var(--scion-warning-border);
+      border-top-color: var(--scion-warning-text);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+
+    .snapshot-pill {
+      display: inline-flex;
+      align-items: center;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      padding: 0.0625rem 0.4375rem;
+      border-radius: var(--scion-radius-full);
+      background: var(--scion-badge-warning-bg);
+      color: var(--scion-badge-warning-text);
+      border: 1px solid var(--scion-warning-border);
+      white-space: nowrap;
+      cursor: help;
+    }
+
+    .suspended-banner .suspend-hint {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      margin: 0;
+      max-width: none;
+      line-height: 1.35;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .suspended-banner .resume-unauthorized {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      margin: 0.125rem 0 0;
+      max-width: none;
+      line-height: 1.35;
+    }
+
+    .suspended-banner .resume-error {
+      font-size: 0.75rem;
+      color: var(--scion-badge-danger-text);
+      margin: 0.125rem 0 0;
+      max-width: none;
+      line-height: 1.35;
+    }
+
+    .suspended-banner-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-shrink: 0;
+    }
+
+    .suspended-empty-canvas {
+      flex: 1;
+      min-height: 0;
+      background: var(--scion-surface);
+    }
+
+    @container suspended-pane (max-width: 560px) {
+      .error-state.suspended-state .suspended-banner {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0.5rem;
+        padding: 0.5rem 0.625rem;
+      }
+
+      .suspended-banner .suspend-hint {
+        white-space: normal;
+      }
+
+      .suspended-banner-actions {
+        width: 100%;
+      }
+
+      .suspended-banner-actions sl-button[data-testid='terminal-resume-btn'] {
+        flex: 1;
+      }
     }
 
     .loading-state p {
@@ -1564,11 +1729,17 @@ export class ScionTerminalPane extends LitElement {
     this.readKeyBarHidden();
     this.readSelectionHintDismissed();
     this.updateFrontmost();
+    this.stopSnapshotTimeTick = visibleInterval(() => {
+      if (this.suspendScreenState?.capturedAt) this.requestUpdate();
+    }, 15000);
+    void this.displayZone;
     void this.reveal();
   }
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.stopSnapshotTimeTick?.();
+    this.stopSnapshotTimeTick = null;
     // DOM placement is not session lifetime. The retained owner explicitly closes.
     this.removeEventListener('focusin', this._onFocusIn);
     this.removeEventListener('focusout', this._onFocusOut);
@@ -1834,9 +2005,11 @@ export class ScionTerminalPane extends LitElement {
       this.resumeState = 'idle';
       this.resumeError = null;
       this.resumeSawTransition = false;
+      this.suspendScreenState = null;
     } else if (state.connection === 'disconnected' || state.disconnectReason === 'agent-deleted') {
       this.resumeState = 'idle';
       this.resumeSawTransition = false;
+      this.suspendScreenState = null;
     }
     if (newlyConnected) {
       // A one-shot modifier armed before a drop must not hit the first key
@@ -3230,14 +3403,48 @@ export class ScionTerminalPane extends LitElement {
     return this.resumeState === 'resuming' || this.resumeState === 'starting';
   }
 
-  private get showSuspendScreenUnderlay(): boolean {
+  private get showSuspendScreenPane(): boolean {
     return (
-      this.isSuspended &&
-      !this.isResumingOrStarting &&
+      (this.isSuspended || this.isResumingOrStarting) &&
       !this.connected &&
       !!this.agent &&
       can(this.agent._capabilities, 'attach')
     );
+  }
+
+  private get showSuspendedOptionA(): boolean {
+    return this.isSuspended || this.isResumingOrStarting;
+  }
+
+  private handleSuspendScreenState = (e: CustomEvent<SuspendScreenStateDetail>): void => {
+    this.suspendScreenState = e.detail;
+  };
+
+  private renderSnapshotPills() {
+    if (!this.showSuspendScreenPane || this.suspendScreenState?.status !== 'loaded') {
+      return nothing;
+    }
+    const capturedAt = this.suspendScreenState.capturedAt;
+    const relativeTime = capturedAt ? formatRelative(capturedAt) : '';
+    const absoluteTime = capturedAt ? formatInstantWithZone(capturedAt) || capturedAt : '';
+    const pillText = relativeTime ? `Snapshot · ${relativeTime}` : 'Snapshot';
+
+    return html`
+      ${absoluteTime
+        ? html`
+            <sl-tooltip content=${absoluteTime}>
+              <span class="snapshot-pill" data-testid="terminal-snapshot-pill">${pillText}</span>
+            </sl-tooltip>
+          `
+        : html`<span class="snapshot-pill" data-testid="terminal-snapshot-pill">${pillText}</span>`}
+      ${this.suspendScreenState.truncated
+        ? html`
+            <sl-badge variant="warning" pill data-testid="terminal-snapshot-truncated"
+              >truncated</sl-badge
+            >
+          `
+        : nothing}
+    `;
   }
 
   private async handleResume(): Promise<void> {
@@ -3646,6 +3853,7 @@ export class ScionTerminalPane extends LitElement {
     if (this.session?.state.error && !this.terminal) {
       const suspendHint =
         this.isSuspended && this.agent ? suspendReasonHint(this.agent) : undefined;
+      const optionA = this.showSuspendedOptionA;
       return html`
         <div class="toolbar-container">
           <div class=${this.toolbarClass}>
@@ -3663,92 +3871,134 @@ export class ScionTerminalPane extends LitElement {
               : nothing}
           </div>
         </div>
-        <div class="error-state">
-          ${this.showSuspendScreenUnderlay && this.agent
-            ? html`
-                <scion-agent-suspend-screen
-                  variant="underlay"
-                  .agentId=${this.agent.id}
-                  .projectId=${this.agent.projectId || this.projectId || ''}
-                  .phase=${this.agent.phase ?? ''}
-                ></scion-agent-suspend-screen>
-              `
-            : nothing}
+        <div
+          class="error-state ${optionA ? 'suspended-state' : ''}"
+          data-testid=${optionA ? 'terminal-suspended-view' : 'terminal-error-view'}
+        >
           <div
-            class="resume-progress ${this.isResumingOrStarting ? '' : 'idle'}"
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
+            class=${optionA ? 'suspended-banner' : 'error-state-header'}
+            role=${ifDefined(optionA ? 'region' : undefined)}
+            aria-label=${ifDefined(optionA ? 'Suspended agent status' : undefined)}
+            data-testid=${ifDefined(optionA ? 'terminal-suspended-banner' : undefined)}
           >
-            ${this.isResumingOrStarting
-              ? html`
-                  <div class="spinner"></div>
-                  <p class="resume-status-title">
-                    ${this.resumeState === 'resuming' ? 'Resuming Agent' : 'Starting Agent'}
-                  </p>
-                  <div class="error-detail">
-                    ${this.resumeState === 'resuming'
-                      ? 'Sending resume request...'
-                      : 'Waiting for agent to start. Terminal will connect automatically.'}
-                  </div>
-                `
-              : nothing}
-          </div>
-          ${this.isResumingOrStarting
-            ? nothing
-            : html`
-                <p>${this.isUnavailableState ? 'Agent Unavailable' : 'Terminal Unavailable'}</p>
-                <div class="error-detail">${this.error}</div>
-                ${suspendHint ? html`<div class="suspend-hint">${suspendHint}</div>` : nothing}
-              `}
-          <div
-            class="resume-error ${!this.isResumingOrStarting && this.resumeError ? '' : 'idle'}"
-            role="alert"
-            data-testid="terminal-resume-error"
-          >
-            ${!this.isResumingOrStarting && this.resumeError ? this.resumeError : nothing}
-          </div>
-          ${this.isResumingOrStarting
-            ? nothing
-            : html`
-                ${this.showResumeUnauthorizedHint
-                  ? html`<div
-                      class="resume-unauthorized"
-                      data-testid="terminal-resume-unauthorized"
-                    >
-                      Only the agent's owner or a project owner/admin can resume it.
-                    </div>`
-                  : nothing}
-                ${this.canResumeAgent
+            <div class=${optionA ? 'suspended-banner-left' : 'error-state-body'}>
+              <div class=${optionA ? 'suspended-title-row' : ''}>
+                <div
+                  class="resume-progress ${this.isResumingOrStarting ? '' : 'idle'}"
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  ${this.isResumingOrStarting
+                    ? html`
+                        <span class="banner-spinner" aria-hidden="true"></span>
+                        <span class="suspended-title">
+                          ${this.resumeState === 'resuming' ? 'Resuming agent…' : 'Starting agent…'}
+                        </span>
+                      `
+                    : nothing}
+                </div>
+                ${optionA
                   ? html`
-                      <div class="error-actions">
-                        <sl-button
-                          variant="success"
-                          size="small"
-                          data-testid="terminal-resume-btn"
-                          @click=${() => void this.handleResume()}
+                      ${this.isResumingOrStarting
+                        ? nothing
+                        : html`
+                            <span class="suspended-title" data-testid="terminal-suspended-title">
+                              <sl-icon name="pause-circle" aria-hidden="true"></sl-icon>
+                              Agent suspended
+                            </span>
+                          `}
+                      ${this.renderSnapshotPills()}
+                    `
+                  : nothing}
+              </div>
+              ${optionA
+                ? html`
+                    ${this.isResumingOrStarting
+                      ? html`
+                          <div class="suspend-hint">
+                            ${this.resumeState === 'resuming'
+                              ? 'Sending resume request...'
+                              : 'Waiting for agent to start. Terminal will connect automatically.'}
+                          </div>
+                        `
+                      : suspendHint
+                        ? html`<div class="suspend-hint">${suspendHint}</div>`
+                        : nothing}
+                    ${!this.isResumingOrStarting && this.showResumeUnauthorizedHint
+                      ? html`<div
+                          class="resume-unauthorized"
+                          data-testid="terminal-resume-unauthorized"
                         >
-                          <sl-icon slot="prefix" name="play-circle"></sl-icon>
-                          Resume
-                        </sl-button>
-                        <button
-                          class="secondary-retry-btn"
-                          ?disabled=${this.reconnectDisabled}
-                          @click=${() => this.handleReconnect()}
-                        >
-                          ${this.reconnectInProgress ? 'Reconnecting...' : 'Retry'}
-                        </button>
-                      </div>
+                          Only the agent's owner or a project owner/admin can resume it.
+                        </div>`
+                      : nothing}
+                  `
+                : html`
+                    <p>${this.isUnavailableState ? 'Agent Unavailable' : 'Terminal Unavailable'}</p>
+                    <div class="error-detail">${this.error}</div>
+                  `}
+              <div
+                class="resume-error ${!this.isResumingOrStarting && this.resumeError ? '' : 'idle'}"
+                role="alert"
+                data-testid="terminal-resume-error"
+              >
+                ${!this.isResumingOrStarting && this.resumeError ? this.resumeError : nothing}
+              </div>
+            </div>
+            <div class=${optionA ? 'suspended-banner-actions' : 'error-state-actions'}>
+              ${this.isResumingOrStarting
+                ? nothing
+                : optionA && this.canResumeAgent
+                  ? html`
+                      <sl-button
+                        variant="success"
+                        size="small"
+                        data-testid="terminal-resume-btn"
+                        @click=${() => void this.handleResume()}
+                      >
+                        <sl-icon slot="prefix" name="play-circle"></sl-icon>
+                        Resume
+                      </sl-button>
+                      <button
+                        type="button"
+                        class="secondary-retry-btn"
+                        ?disabled=${this.reconnectDisabled}
+                        @click=${() => this.handleReconnect()}
+                      >
+                        ${this.reconnectInProgress ? 'Reconnecting...' : 'Retry'}
+                      </button>
                     `
                   : html`
                       <button
+                        type="button"
+                        class=${optionA ? 'secondary-retry-btn' : ''}
                         ?disabled=${this.reconnectDisabled}
                         @click=${() => this.handleReconnect()}
                       >
                         ${this.reconnectInProgress ? 'Reconnecting...' : 'Retry'}
                       </button>
                     `}
-              `}
+            </div>
+          </div>
+          ${optionA
+            ? this.showSuspendScreenPane && this.agent
+              ? html`
+                  <scion-agent-suspend-screen
+                    variant="pane"
+                    .agentId=${this.agent.id}
+                    .projectId=${this.agent.projectId || this.projectId || ''}
+                    .phase=${this.agent.phase ?? ''}
+                    .retainSnapshot=${this.isResumingOrStarting}
+                    @suspend-screen-state=${this.handleSuspendScreenState}
+                  ></scion-agent-suspend-screen>
+                `
+              : html`<div
+                  class="suspended-empty-canvas"
+                  data-testid="suspend-screen-empty-canvas"
+                  aria-hidden="true"
+                ></div>`
+            : nothing}
         </div>
         ${this.renderHelpDialog()}
       `;
