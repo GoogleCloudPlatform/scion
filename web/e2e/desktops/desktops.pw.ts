@@ -1642,7 +1642,7 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
         "you're operating in Bob Participant · Tab 1"
       );
       await expect(bobTab2.getByTestId('desktop-move-control-btn')).toBeVisible();
-      await expect(bobTab2.getByTestId('desktop-take-control-btn')).toBeDisabled();
+      await expect(bobTab2.getByTestId('desktop-take-control-btn')).toHaveAttribute('disabled', '');
       // Alice (another human, Owner) sees neither the hint nor the move button.
       await refreshViewerStatus(pageA);
       await expect(pageA.getByTestId('desktop-move-control-btn')).toHaveCount(0);
@@ -1670,6 +1670,9 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       await expect
         .poll(async () => (await readControlState(desktop.id)).gate_status.control_generation)
         .toBeGreaterThan(genBefore);
+      // Keep the synthetic capture healthy (it stalls without frames) while Tab 2 paints
+      // the fresh generation and acks it.
+      await pushFrame(desktop.id, 'live');
       await expect(bobTab2.getByTestId('desktop-canvas')).toHaveAttribute(
         'data-input-state',
         'enabled'
@@ -1692,6 +1695,7 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
           | null;
         viewer?.sendRawKeyEvent?.(true, 0x71);
       });
+      await pushFrame(desktop.id, 'live');
       await bobTab2.getByTestId('desktop-canvas').focus();
       await bobTab2.keyboard.press('z');
       await expect
@@ -1743,8 +1747,11 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       await bobTab1.getByTestId('desktop-ask-control-btn').click();
       await expect(bobTab1.getByTestId('desktop-cancel-request-btn')).toBeVisible();
       await expect(bobTab1.getByTestId('desktop-own-request-hint')).toBeVisible();
+      // Live frames keep the synthetic capture healthy during the typing window (the
+      // source stalls without frames); unmarked frames never re-arm the ack gate.
       const typed = ['b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm'];
       for (const ch of typed) {
+        await pushFrame(desktop.id, 'live');
         await pageA.keyboard.press(ch);
         await pageA.waitForTimeout(300);
       }
@@ -1752,6 +1759,7 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       await expect(pageA.getByTestId('desktop-control-request-banner')).toContainText(
         'Bob Participant · Tab 1'
       );
+      await pushFrame(desktop.id, 'live');
       await pageA.keyboard.press('n');
       // Every keystroke reached the host in order; focus never left the canvas.
       await expect
@@ -1831,6 +1839,7 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       await pageA.getByTestId('desktop-request-pass-btn').click();
       await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Observing');
       await expect(pageA.getByTestId('desktop-control-request-banner')).toHaveCount(0);
+      await pushFrame(desktop.id, 'live');
       await refreshViewerStatus(bobTab1);
       await expect(bobTab1.getByTestId('desktop-canvas')).toHaveAttribute(
         'data-input-state',
@@ -1869,15 +1878,17 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
         'data-fullscreen',
         'none'
       );
-      await expect(pageA.getByTestId('desktop-pass-btn')).toBeVisible();
+      const stage = pageA.getByTestId('desktop-viewer-stage');
+      await expect(stage.getByTestId('desktop-pass-btn')).toBeVisible();
+      // In full screen the handoff actions live in the stage top bar only.
+      await expect(pageA.getByTestId('desktop-pass-btn')).toHaveCount(1);
 
       await refreshViewerStatus(pageB);
       await pageB.getByTestId('desktop-ask-control-btn').click();
       await expect(pageB.getByTestId('desktop-cancel-request-btn')).toBeVisible();
       await refreshViewerStatus(pageA);
-      const stage = pageA.getByTestId('desktop-viewer-stage');
       await expect(stage.getByTestId('desktop-control-request-banner')).toBeVisible();
-      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+      await expect(stage.getByTestId('desktop-tab-status')).toHaveText('Operating');
 
       // Later -> badge -> reopen, then Escape closes only the queue.
       await stage.getByTestId('desktop-request-later-btn').click();

@@ -2472,7 +2472,7 @@ export class ScionPageDesktopViewer extends LitElement {
         <sl-icon slot="prefix" name="pause-circle"></sl-icon>
         Release Control
       </sl-button>
-      ${this.renderHandoffButtons(canOperateRole)}
+      ${this.isFullscreen ? nothing : this.renderHandoffButtons(canOperateRole)}
     `;
   }
 
