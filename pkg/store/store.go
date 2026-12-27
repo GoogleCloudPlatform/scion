@@ -6275,6 +6275,24 @@ type QuotaStore interface {
 	// released_at < cutoff, oldest first. Active (unreleased) reservations
 	// are never deleted. Returns ErrInvalidInput if batchSize <= 0.
 	PurgeReleasedUsageReservations(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
+
+	// AggregateActiveReservations counts the active (non-released)
+	// reservations for a limit and scope, across every subject, and sums
+	// their Reserved amounts, in one query. resourceIDPrefix, when not
+	// empty, restricts the aggregate to reservations whose resource_id
+	// starts with it (a workload class, see pkg/desktop/budget.ResourceKey).
+	// Safe to call on the store passed to WithTx (ptone/scion#12807).
+	AggregateActiveReservations(ctx context.Context, limitDefinitionID, scopeType, scopeID, resourceIDPrefix string) (ReservationAggregate, error)
+
+	// LockBrokerBudget serializes shared-budget admission and release for
+	// one Runtime Broker until the surrounding transaction ends
+	// (ptone/scion#12807). Must be called inside WithTx, before the budget
+	// reads (returns ErrInvalidInput outside WithTx). On PostgreSQL it
+	// acquires the transaction-scoped two-key advisory lock
+	// (LockBrokerBudget, StableProjectHash(brokerID)); on SQLite, which
+	// serializes write transactions, it is a no-op once inside WithTx and
+	// the caller's in-process broker mutex provides the exclusion.
+	LockBrokerBudget(ctx context.Context, brokerID string) error
 }
 
 // BrokerReservationTransfer asks TransferBrokerReservation to leave AgentID

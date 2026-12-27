@@ -375,6 +375,7 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.SCIMTokenStore.inTx = true
 	txStore.MCPOAuthStore.inTx = true
 	txStore.JiraProjectLinkStore.inTx = true
+	txStore.QuotaStore.inTx = true
 	return txStore
 }
 

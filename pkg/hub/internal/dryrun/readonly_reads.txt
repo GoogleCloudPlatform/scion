@@ -6,6 +6,7 @@
 # handled structurally by hack/genreadonlystore and must not be listed here.
 #
 # After editing this file, regenerate with: make gen-readonly-store
+AggregateActiveReservations
 CheckUsageHourlyConsistency
 ConversationHasDelegateMessage
 CountAccessConstraints

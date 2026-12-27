@@ -107,6 +107,13 @@ func (r *ReadOnlyStore) AgentRunReportedSince(_ context.Context, _ string, _ str
 	return false, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) AggregateActiveReservations(p0 context.Context, p1 string, p2 string, p3 string, p4 string) (store.ReservationAggregate, error) {
+	if r == nil || r.inner == nil {
+		return store.ReservationAggregate{}, ErrReadOnly
+	}
+	return r.inner.AggregateActiveReservations(p0, p1, p2, p3, p4)
+}
+
 func (r *ReadOnlyStore) AggregateAgentHealth(_ context.Context) (*store.AgentHealthAggregate, error) {
 	return nil, ErrReadOnly
 }
@@ -4655,6 +4662,10 @@ func (r *ReadOnlyStore) LockAgentDelegationIssuer(_ context.Context, _ string) e
 }
 
 func (r *ReadOnlyStore) LockAgentRows(_ context.Context, _ []string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) LockBrokerBudget(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 

@@ -2376,6 +2376,12 @@ func seedLimitDefinitions(ctx context.Context, s store.Store) {
 		{store.LimitMaxProjectsPerUser, "project", "count", "Maximum projects per user", 0},
 		{store.LimitMaxMembersPerGroup, "group", "count", "Maximum members per group", 0},
 		{store.LimitMaxAgentsPerBroker, "agent", "count", "Maximum concurrently live agents per runtime broker (crash-prevention ceiling, ptone/scion#1303)", 100},
+		// Shared broker budget ledger keys (ptone/scion#12807). Capacity is
+		// configured per broker (pkg/desktop/budget.BrokerBudget), so the
+		// default value is not consulted; brokerbudget.SeedLimitDefinitions
+		// seeds the same rows for a store the hub has not started on.
+		{store.LimitBrokerBudgetCPUMillis, store.LimitResourceTypeBrokerBudget, store.LimitUnitCPUMillis, "Shared CPU budget ledger per runtime broker, in millicores (desktops and agents on a mixed broker; capacity is configured per broker, ptone/scion#12807)", 0},
+		{store.LimitBrokerBudgetMemoryMiB, store.LimitResourceTypeBrokerBudget, store.LimitUnitMemoryMiB, "Shared memory budget ledger per runtime broker, in MiB (desktops and agents on a mixed broker; capacity is configured per broker, ptone/scion#12807)", 0},
 	}
 
 	for _, lim := range systemLimits {
