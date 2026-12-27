@@ -804,6 +804,18 @@ func TestPutEntitlement_MovePooledGroupPersistsSubjectAndHandsOffEpisode(t *test
 	assert.NoError(t, err, "groupC episode must be opened after If-Match move")
 }
 
+// nextMonthSeederClock returns a seeder timestamp 5 days into the UTC month
+// immediately following createdAt, along with that month's [monthStart, monthEnd)
+// window. Anchoring on the 1st of the following month avoids Go's AddDate(0, 1, 5)
+// normalization overshoot when createdAt falls late in a month (e.g. Dec 27-31
+// or Jan 24-31).
+func nextMonthSeederClock(createdAt time.Time) (nextMonth, monthStart, monthEnd time.Time) {
+	_, nextMonthStart := utcMonthWindow(createdAt)
+	nextMonth = nextMonthStart.AddDate(0, 0, 5)
+	monthStart, monthEnd = utcMonthWindow(nextMonth)
+	return nextMonth, monthStart, monthEnd
+}
+
 // TestPooledGroupSeeder_ReconcileMissingSeedsPriorMonthBinding verifies that
 // ReconcileMissingSeeds Step 2 recovers active pooled group bindings created
 // before the start of the current UTC month (e.g. created inactive and later
@@ -811,6 +823,71 @@ func TestPutEntitlement_MovePooledGroupPersistsSubjectAndHandsOffEpisode(t *test
 // skipping them, and anchors the recovered episode at now so mid-month
 // uncharged usage is seeded.
 func TestPooledGroupSeeder_ReconcileMissingSeedsPriorMonthBinding(t *testing.T) {
+	t.Run("clock_derivation_date_independent", func(t *testing.T) {
+		cases := []struct {
+			name           string
+			createdAt      time.Time
+			wantMonthStart time.Time
+		}{
+			{
+				name:           "dec_27",
+				createdAt:      time.Date(2026, 12, 27, 0, 11, 0, 0, time.UTC),
+				wantMonthStart: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+			},
+			{
+				name:           "dec_31_year_rollover",
+				createdAt:      time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC),
+				wantMonthStart: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+			},
+			{
+				name:           "jan_24_before_short_feb",
+				createdAt:      time.Date(2026, 1, 24, 12, 0, 0, 0, time.UTC),
+				wantMonthStart: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
+			},
+			{
+				name:           "jan_31_non_leap",
+				createdAt:      time.Date(2026, 1, 31, 23, 59, 59, 0, time.UTC),
+				wantMonthStart: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
+			},
+			{
+				name:           "jan_31_leap",
+				createdAt:      time.Date(2028, 1, 31, 23, 59, 59, 0, time.UTC),
+				wantMonthStart: time.Date(2028, 2, 1, 0, 0, 0, 0, time.UTC),
+			},
+			{
+				name:           "feb_28_leap_year",
+				createdAt:      time.Date(2028, 2, 28, 23, 59, 59, 0, time.UTC),
+				wantMonthStart: time.Date(2028, 3, 1, 0, 0, 0, 0, time.UTC),
+			},
+			{
+				name:           "feb_29_leap_day",
+				createdAt:      time.Date(2028, 2, 29, 23, 59, 59, 0, time.UTC),
+				wantMonthStart: time.Date(2028, 3, 1, 0, 0, 0, 0, time.UTC),
+			},
+			{
+				name:           "mar_31",
+				createdAt:      time.Date(2026, 3, 31, 23, 59, 59, 0, time.UTC),
+				wantMonthStart: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC),
+			},
+			{
+				name:           "jan_1",
+				createdAt:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+				wantMonthStart: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				nextMonth, monthStart, monthEnd := nextMonthSeederClock(tc.createdAt)
+				evTS := monthStart.Add(48 * time.Hour)
+				assert.Equal(t, tc.wantMonthStart, monthStart)
+				assert.True(t, tc.createdAt.Before(monthStart), "binding must precede monthStart")
+				assert.True(t, evTS.After(monthStart.Add(2*time.Minute)), "evTS must be after monthStart + 2m")
+				assert.True(t, evTS.Before(nextMonth), "evTS must precede seeder clock nextMonth")
+				assert.True(t, nextMonth.Before(monthEnd), "seeder clock must remain within monthEnd")
+			})
+		}
+	})
+
 	srv, st := testServer(t)
 	ctx := context.Background()
 	setTokenomicsExperimentsForTest(t, srv, true, true)
@@ -845,9 +922,9 @@ func TestPooledGroupSeeder_ReconcileMissingSeedsPriorMonthBinding(t *testing.T) 
 	_, err = st.UpdateEntitlementBinding(ctx, created)
 	require.NoError(t, err)
 
-	// Advance seeder clock to the next UTC month so binding.CreatedAt < monthStart.
-	nextMonth := created.CreatedAt.UTC().AddDate(0, 1, 5).Truncate(time.Microsecond)
-	monthStart, monthEnd := utcMonthWindow(nextMonth)
+	// Advance seeder clock to the next UTC month so binding.CreatedAt < monthStart
+	// and evTS < nextMonth regardless of wall-clock day of month.
+	nextMonth, monthStart, monthEnd := nextMonthSeederClock(created.CreatedAt.UTC())
 
 	// Record uncharged member usage earlier in nextMonth (after monthStart + 2m,
 	// before nextMonth) to verify the recovered episode covers mid-month spend.
