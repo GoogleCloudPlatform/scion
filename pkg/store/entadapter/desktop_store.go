@@ -17,6 +17,7 @@ package entadapter
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -31,6 +32,7 @@ import (
 // DesktopStore implements store.DesktopStore using Ent.
 type DesktopStore struct {
 	client *ent.Client
+	inTx   bool
 }
 
 // NewDesktopStore constructs a new DesktopStore.
@@ -431,13 +433,31 @@ func (s *DesktopStore) MarkDesktopCapacityReleased(ctx context.Context, id strin
 	return entDesktopToStore(row), affected == 1, nil
 }
 
+func (s *DesktopStore) withDesktopTx(ctx context.Context, fn func(c *ent.Client) error) error {
+	if s.inTx {
+		return fn(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx.Client()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return mapError(err)
+	}
+	return nil
+}
+
 // lockDesktopRowTx acquires an exclusive row-level serialization lock on
-// desktopID within tx: SELECT ... FOR UPDATE on Postgres, and an immediate
+// desktopID within c: SELECT ... FOR UPDATE on Postgres, and an immediate
 // write-first touch on SQLite so concurrent participant mutations serialize
 // cleanly without deferred-read upgrade conflicts.
-func (s *DesktopStore) lockDesktopRowTx(ctx context.Context, tx *ent.Tx, desktopID string, now time.Time) (*ent.Desktop, error) {
+func (s *DesktopStore) lockDesktopRowTx(ctx context.Context, c *ent.Client, desktopID string, now time.Time) (*ent.Desktop, error) {
 	if s.client.Driver().Dialect() == dialect.Postgres {
-		row, err := tx.Desktop.Query().
+		row, err := c.Desktop.Query().
 			Where(desktop.IDEQ(desktopID)).
 			ForUpdate().
 			Only(ctx)
@@ -446,7 +466,7 @@ func (s *DesktopStore) lockDesktopRowTx(ctx context.Context, tx *ent.Tx, desktop
 		}
 		return row, nil
 	}
-	affected, err := tx.Desktop.Update().
+	affected, err := c.Desktop.Update().
 		Where(desktop.IDEQ(desktopID)).
 		SetUpdatedAt(now).
 		Save(ctx)
@@ -456,7 +476,7 @@ func (s *DesktopStore) lockDesktopRowTx(ctx context.Context, tx *ent.Tx, desktop
 	if affected == 0 {
 		return nil, store.ErrNotFound
 	}
-	row, err := tx.Desktop.Get(ctx, desktopID)
+	row, err := c.Desktop.Get(ctx, desktopID)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -479,78 +499,74 @@ func (s *DesktopStore) UpsertDesktopParticipant(ctx context.Context, p *store.De
 	if p.GrantSource == "" {
 		p.GrantSource = "direct"
 	}
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := store.NextMonotonicTimestamp()
 
-	tx, err := s.client.Tx(ctx)
-	if err != nil {
-		return mapError(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := s.lockDesktopRowTx(ctx, tx, p.DesktopID, now); err != nil {
-		return err
-	}
-
-	existing, err := tx.DesktopParticipant.Query().
-		Where(
-			desktopparticipant.DesktopIDEQ(p.DesktopID),
-			desktopparticipant.PrincipalIDEQ(p.PrincipalID),
-		).
-		Only(ctx)
-	if err == nil {
-		if existing.Role == store.DesktopRoleOwner && p.Role != store.DesktopRoleOwner {
-			ownerCount, countErr := tx.DesktopParticipant.Query().
-				Where(
-					desktopparticipant.DesktopIDEQ(p.DesktopID),
-					desktopparticipant.RoleEQ(store.DesktopRoleOwner),
-				).
-				Count(ctx)
-			if countErr != nil {
-				return mapError(countErr)
-			}
-			if ownerCount <= 1 {
-				return store.ErrLastDesktopOwner
-			}
+	var saved *ent.DesktopParticipant
+	err := s.withDesktopTx(ctx, func(c *ent.Client) error {
+		if _, err := s.lockDesktopRowTx(ctx, c, p.DesktopID, now); err != nil {
+			return err
 		}
-		row, updErr := tx.DesktopParticipant.UpdateOneID(existing.ID).
+
+		existing, err := c.DesktopParticipant.Query().
+			Where(
+				desktopparticipant.DesktopIDEQ(p.DesktopID),
+				desktopparticipant.PrincipalIDEQ(p.PrincipalID),
+			).
+			Only(ctx)
+		if err == nil {
+			if existing.Role == store.DesktopRoleOwner && p.Role != store.DesktopRoleOwner {
+				ownerCount, countErr := c.DesktopParticipant.Query().
+					Where(
+						desktopparticipant.DesktopIDEQ(p.DesktopID),
+						desktopparticipant.RoleEQ(store.DesktopRoleOwner),
+					).
+					Count(ctx)
+				if countErr != nil {
+					return mapError(countErr)
+				}
+				if ownerCount <= 1 {
+					return store.ErrLastDesktopOwner
+				}
+			}
+			row, updErr := c.DesktopParticipant.UpdateOneID(existing.ID).
+				SetPrincipalKind(p.PrincipalKind).
+				SetRole(p.Role).
+				SetGrantSource(p.GrantSource).
+				SetUpdatedAt(now).
+				Save(ctx)
+			if updErr != nil {
+				return mapError(updErr)
+			}
+			saved = row
+			return nil
+		}
+		if !ent.IsNotFound(err) {
+			return mapError(err)
+		}
+
+		if p.ID == "" {
+			p.ID = uuid.NewString()
+		}
+		row, err := c.DesktopParticipant.Create().
+			SetID(p.ID).
+			SetDesktopID(p.DesktopID).
+			SetPrincipalID(p.PrincipalID).
 			SetPrincipalKind(p.PrincipalKind).
 			SetRole(p.Role).
 			SetGrantSource(p.GrantSource).
+			SetCreatedAt(now).
 			SetUpdatedAt(now).
 			Save(ctx)
-		if updErr != nil {
-			return mapError(updErr)
+		if err != nil {
+			return mapError(err)
 		}
-		if commitErr := tx.Commit(); commitErr != nil {
-			return mapError(commitErr)
-		}
-		*p = *entDesktopParticipantToStore(row)
+		saved = row
 		return nil
-	}
-	if !ent.IsNotFound(err) {
-		return mapError(err)
-	}
-
-	if p.ID == "" {
-		p.ID = uuid.NewString()
-	}
-	row, err := tx.DesktopParticipant.Create().
-		SetID(p.ID).
-		SetDesktopID(p.DesktopID).
-		SetPrincipalID(p.PrincipalID).
-		SetPrincipalKind(p.PrincipalKind).
-		SetRole(p.Role).
-		SetGrantSource(p.GrantSource).
-		SetCreatedAt(now).
-		SetUpdatedAt(now).
-		Save(ctx)
+	})
 	if err != nil {
-		return mapError(err)
+		return err
 	}
-	if commitErr := tx.Commit(); commitErr != nil {
-		return mapError(commitErr)
-	}
-	*p = *entDesktopParticipantToStore(row)
+	*p = *entDesktopParticipantToStore(saved)
 	return nil
 }
 
@@ -598,84 +614,222 @@ func (s *DesktopStore) DeleteDesktopParticipantGuarded(ctx context.Context, desk
 	if desktopID == "" || principalID == "" {
 		return store.ErrNotFound
 	}
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := store.NextMonotonicTimestamp()
 
-	tx, err := s.client.Tx(ctx)
-	if err != nil {
-		return mapError(err)
-	}
-	defer func() { _ = tx.Rollback() }()
+	return s.withDesktopTx(ctx, func(c *ent.Client) error {
+		if _, err := s.lockDesktopRowTx(ctx, c, desktopID, now); err != nil {
+			return err
+		}
 
-	if _, err := s.lockDesktopRowTx(ctx, tx, desktopID, now); err != nil {
-		return err
-	}
-
-	target, err := tx.DesktopParticipant.Query().
-		Where(
-			desktopparticipant.DesktopIDEQ(desktopID),
-			desktopparticipant.PrincipalIDEQ(principalID),
-		).
-		Only(ctx)
-	if err != nil {
-		return mapError(err)
-	}
-	if target.Role == store.DesktopRoleOwner {
-		ownerCount, countErr := tx.DesktopParticipant.Query().
+		target, err := c.DesktopParticipant.Query().
 			Where(
 				desktopparticipant.DesktopIDEQ(desktopID),
-				desktopparticipant.RoleEQ(store.DesktopRoleOwner),
+				desktopparticipant.PrincipalIDEQ(principalID),
 			).
-			Count(ctx)
-		if countErr != nil {
-			return mapError(countErr)
+			Only(ctx)
+		if err != nil {
+			return mapError(err)
 		}
-		if ownerCount <= 1 {
-			return store.ErrLastDesktopOwner
+		if target.Role == store.DesktopRoleOwner {
+			ownerCount, countErr := c.DesktopParticipant.Query().
+				Where(
+					desktopparticipant.DesktopIDEQ(desktopID),
+					desktopparticipant.RoleEQ(store.DesktopRoleOwner),
+				).
+				Count(ctx)
+			if countErr != nil {
+				return mapError(countErr)
+			}
+			if ownerCount <= 1 {
+				return store.ErrLastDesktopOwner
+			}
 		}
-	}
 
-	if err := tx.DesktopParticipant.DeleteOneID(target.ID).Exec(ctx); err != nil {
-		return mapError(err)
-	}
-	if err := tx.Commit(); err != nil {
-		return mapError(err)
-	}
-	return nil
+		if err := c.DesktopParticipant.DeleteOneID(target.ID).Exec(ctx); err != nil {
+			return mapError(err)
+		}
+		return nil
+	})
 }
 
 // DeleteDesktopParticipant unconditionally removes a participant from
 // desktopID, serializing on the desktop row without the last-owner guard
 // (used for project access loss and principal deletion).
 func (s *DesktopStore) DeleteDesktopParticipant(ctx context.Context, desktopID, principalID string) error {
+	return s.DeleteDesktopParticipantBefore(ctx, desktopID, principalID, time.Time{})
+}
+
+// DeleteDesktopParticipantBefore removes a participant from desktopID only
+// when its CreatedAt <= cutoff (or unconditionally when cutoff is zero),
+// serializing on the desktop row without the last-owner guard.
+func (s *DesktopStore) DeleteDesktopParticipantBefore(ctx context.Context, desktopID, principalID string, cutoff time.Time) error {
 	if desktopID == "" || principalID == "" {
 		return store.ErrNotFound
 	}
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := store.NextMonotonicTimestamp()
 
-	tx, err := s.client.Tx(ctx)
+	return s.withDesktopTx(ctx, func(c *ent.Client) error {
+		if _, err := s.lockDesktopRowTx(ctx, c, desktopID, now); err != nil {
+			return err
+		}
+
+		del := c.DesktopParticipant.Delete().
+			Where(
+				desktopparticipant.DesktopIDEQ(desktopID),
+				desktopparticipant.PrincipalIDEQ(principalID),
+			)
+		if !cutoff.IsZero() {
+			del = del.Where(desktopparticipant.CreatedAtLTE(cutoff.UTC()))
+		}
+		affected, err := del.Exec(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if affected == 0 {
+			return store.ErrNotFound
+		}
+		return nil
+	})
+}
+
+// ListDesktopParticipantProjects returns the sorted, deduplicated project IDs
+// of live desktops on which principalID currently holds a participant row.
+func (s *DesktopStore) ListDesktopParticipantProjects(ctx context.Context, principalID string) ([]string, error) {
+	if principalID == "" {
+		return nil, nil
+	}
+	parts, err := s.client.DesktopParticipant.Query().
+		Where(desktopparticipant.PrincipalIDEQ(principalID)).
+		All(ctx)
 	if err != nil {
-		return mapError(err)
+		return nil, mapError(err)
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := s.lockDesktopRowTx(ctx, tx, desktopID, now); err != nil {
-		return err
+	if len(parts) == 0 {
+		return nil, nil
 	}
-
-	affected, err := tx.DesktopParticipant.Delete().
+	desktopIDSet := make(map[string]struct{}, len(parts))
+	desktopIDs := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if _, seen := desktopIDSet[p.DesktopID]; !seen {
+			desktopIDSet[p.DesktopID] = struct{}{}
+			desktopIDs = append(desktopIDs, p.DesktopID)
+		}
+	}
+	desks, err := s.client.Desktop.Query().
 		Where(
-			desktopparticipant.DesktopIDEQ(desktopID),
-			desktopparticipant.PrincipalIDEQ(principalID),
+			desktop.IDIn(desktopIDs...),
+			desktop.DeletedAtIsNil(),
 		).
-		Exec(ctx)
+		All(ctx)
 	if err != nil {
-		return mapError(err)
+		return nil, mapError(err)
 	}
-	if affected == 0 {
-		return store.ErrNotFound
+	projSet := make(map[string]struct{}, len(desks))
+	projects := make([]string, 0, len(desks))
+	for _, d := range desks {
+		if d.ProjectID == "" {
+			continue
+		}
+		if _, seen := projSet[d.ProjectID]; !seen {
+			projSet[d.ProjectID] = struct{}{}
+			projects = append(projects, d.ProjectID)
+		}
 	}
-	if err := tx.Commit(); err != nil {
-		return mapError(err)
+	sort.Strings(projects)
+	return projects, nil
+}
+
+// DeleteDesktopParticipantsForPrincipal deletes participant rows for
+// principalID across live desktops in projectID (or all projects when
+// projectID is empty), bounded to CreatedAt <= cutoff when cutoff is non-zero.
+func (s *DesktopStore) DeleteDesktopParticipantsForPrincipal(ctx context.Context, projectID, principalID string, cutoff time.Time) (int, []string, error) {
+	if principalID == "" {
+		return 0, nil, nil
 	}
-	return nil
+	now := store.NextMonotonicTimestamp()
+	var totalDeleted int
+	projSet := make(map[string]struct{})
+
+	err := s.withDesktopTx(ctx, func(c *ent.Client) error {
+		var desks []*ent.Desktop
+		if projectID != "" {
+			rows, qErr := c.Desktop.Query().
+				Where(
+					desktop.ProjectIDEQ(projectID),
+					desktop.DeletedAtIsNil(),
+				).
+				Order(ent.Asc(desktop.FieldID)).
+				All(ctx)
+			if qErr != nil {
+				return mapError(qErr)
+			}
+			desks = rows
+		} else {
+			parts, pErr := c.DesktopParticipant.Query().
+				Where(desktopparticipant.PrincipalIDEQ(principalID)).
+				All(ctx)
+			if pErr != nil {
+				return mapError(pErr)
+			}
+			if len(parts) == 0 {
+				return nil
+			}
+			seen := make(map[string]struct{}, len(parts))
+			ids := make([]string, 0, len(parts))
+			for _, p := range parts {
+				if _, ok := seen[p.DesktopID]; !ok {
+					seen[p.DesktopID] = struct{}{}
+					ids = append(ids, p.DesktopID)
+				}
+			}
+			rows, qErr := c.Desktop.Query().
+				Where(
+					desktop.IDIn(ids...),
+					desktop.DeletedAtIsNil(),
+				).
+				Order(ent.Asc(desktop.FieldID)).
+				All(ctx)
+			if qErr != nil {
+				return mapError(qErr)
+			}
+			desks = rows
+		}
+
+		for _, d := range desks {
+			if _, lErr := s.lockDesktopRowTx(ctx, c, d.ID, now); lErr != nil {
+				if lErr == store.ErrNotFound {
+					continue
+				}
+				return lErr
+			}
+			del := c.DesktopParticipant.Delete().
+				Where(
+					desktopparticipant.DesktopIDEQ(d.ID),
+					desktopparticipant.PrincipalIDEQ(principalID),
+				)
+			if !cutoff.IsZero() {
+				del = del.Where(desktopparticipant.CreatedAtLTE(cutoff.UTC()))
+			}
+			affected, dErr := del.Exec(ctx)
+			if dErr != nil {
+				return mapError(dErr)
+			}
+			if affected > 0 {
+				totalDeleted += affected
+				if d.ProjectID != "" {
+					projSet[d.ProjectID] = struct{}{}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	projects := make([]string, 0, len(projSet))
+	for pid := range projSet {
+		projects = append(projects, pid)
+	}
+	sort.Strings(projects)
+	return totalDeleted, projects, nil
 }

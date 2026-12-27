@@ -452,7 +452,7 @@ func TestForceDeleteUser_BlockersChangedWritesNothing(t *testing.T) {
 	actor := NewAuthenticatedUser(DevUserID, "dev@test.com", "Dev", "admin", string(ClientTypeAPI))
 
 	err := f.s.WithTx(ctx, func(tx store.Store) error {
-		_, _, err := f.srv.forceDeleteUserTx(ctx, tx, actor, false, f.dave, map[string]bool{a.ID: true}, AuditActor{})
+		_, _, _, err := f.srv.forceDeleteUserTx(ctx, tx, actor, false, f.dave, map[string]bool{a.ID: true}, AuditActor{})
 		return err
 	})
 	require.ErrorIs(t, err, errUserDeleteBlockersChanged, "agent %s blocks but was not authorized", late.Slug)

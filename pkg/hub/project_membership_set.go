@@ -1015,8 +1015,10 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 	result := SetMemberRolesResult{Created: len(current0) == 0}
 	lossEnqueued := false
 	membersGroupChanged := false
+	var desktopLosses []desktopMemberLoss
 	txErr := svc.store.WithTx(ctx, func(tx store.Store) error {
 		lossEnqueued = false
+		desktopLosses = nil
 		// A request that touches a role carrying access_constraint.admin
 		// takes the admin-guard lock before the project lock, the order
 		// user delete uses.
@@ -1151,11 +1153,26 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 			}
 		}
 
+		// Carry forward the earliest continuous effective start across active,
+		// membership-conferring bindings removed in this atomic plan so
+		// qualifying -> qualifying role swaps preserve desktop grant continuity.
+		var effectiveSince time.Time
+		for _, b := range plan1.Remove {
+			if b == nil || b.ScopeType != store.RoleScopeProject || !isBindingActive(b, now) {
+				continue
+			}
+			if rd := currentDefs1[b.RoleDefinitionID]; rd != nil && rd.ConfersProjectMembership() {
+				if start := b.EffectiveStart(); !start.IsZero() && (effectiveSince.IsZero() || start.Before(effectiveSince)) {
+					effectiveSince = start
+				}
+			}
+		}
+
 		// Apply the plan: every direct role-binding mutation for this request
 		// goes through applyRolePlanTx (project_membership_service.go), the
 		// one purpose-named step the authzop mutation catalog classifies for
 		// this engine (review r1 F3).
-		created, err := svc.applyRolePlanTx(ctx, tx, plan1, req.PrincipalType, req.PrincipalID, req.ProjectID, req.Actor.ID(), req.NotBefore, req.ExpiresAt)
+		created, err := svc.applyRolePlanTx(ctx, tx, plan1, req.PrincipalType, req.PrincipalID, req.ProjectID, req.Actor.ID(), req.NotBefore, req.ExpiresAt, effectiveSince)
 		if err != nil {
 			return err
 		}
@@ -1167,6 +1184,14 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 				lossTrigger = store.MembershipLossTriggerMemberPrincipalDelete
 			}
 			if err := enqueueMembershipLossForPrincipalTx(ctx, tx, req.PrincipalType, req.PrincipalID, req.ProjectID, lossTrigger, auditActorFromContext(ctx)); err != nil {
+				return err
+			}
+			affectedUsers, err := resolveAffectedUsersForPrincipalTx(ctx, tx, req.PrincipalType, req.PrincipalID)
+			if err != nil {
+				return err
+			}
+			desktopLosses, err = revokeDesktopGrantsOnFinalLossTx(ctx, tx, svc.authz, req.ProjectID, affectedUsers)
+			if err != nil {
 				return err
 			}
 			lossEnqueued = true
@@ -1319,6 +1344,7 @@ func (svc *ProjectMembershipService) SetMemberRoles(ctx context.Context, req Set
 
 	if lossEnqueued {
 		svc.notifyMembershipLoss()
+		svc.notifyDesktopMemberLosses(ctx, desktopLosses)
 		if len(result.After) == 0 {
 			svc.notifyMemberRemoved(ctx, req.ProjectID, req.PrincipalType, req.PrincipalID)
 		}

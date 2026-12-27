@@ -503,6 +503,18 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	if !caller.IsDevUser {
+		eligible, err := h.verifyParticipantEligible(r.Context(), project.ID, caller.PrincipalID, caller.PrincipalKind)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify creator eligibility")
+			return
+		}
+		if !eligible {
+			writeErr(w, http.StatusForbidden, "participant_not_eligible", "caller is not an eligible desktop participant in this project")
+			return
+		}
+	}
+
 	broker, errCode, errMsg, status := h.resolveEligibleBroker(r.Context(), project.ID, req.BrokerID)
 	if errCode != "" {
 		writeErr(w, status, errCode, errMsg)
@@ -751,22 +763,79 @@ func (h *Handlers) pauseControlIfPrincipalActive(ctx context.Context, desktopID,
 	return errors.New("pause control: too many concurrent control changes")
 }
 
+func (h *Handlers) disconnectPrincipalBefore(ctx context.Context, brokerID, desktopID, principalID string, cutoff time.Time) error {
+	adapter := h.deps.BrokerAdapter()
+	if adapter == nil {
+		return nil
+	}
+	if br, ok := adapter.(BoundedRevoker); ok {
+		return br.DisconnectPrincipalBefore(ctx, brokerID, desktopID, principalID, cutoff)
+	}
+	if !cutoff.IsZero() {
+		// Adapter does not support bounded disconnect; only disconnect if no
+		// newer grant exists in the store.
+		if p, err := h.deps.Store().GetDesktopParticipant(ctx, desktopID, principalID); err == nil && p.CreatedAt.After(cutoff) {
+			return nil
+		}
+	}
+	return adapter.DisconnectPrincipal(ctx, brokerID, desktopID, principalID)
+}
+
+func (h *Handlers) checkLiveViewerGrant(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, expectedGrantID string) error {
+	adapter := h.deps.BrokerAdapter()
+	if adapter == nil {
+		return nil
+	}
+	if gc, ok := adapter.(LiveViewerGrantChecker); ok {
+		return gc.CheckLiveViewerGrant(ctx, brokerID, desktopID, allocationID, connectionID, principalID, expectedGrantID)
+	}
+	return adapter.CheckLiveViewer(ctx, brokerID, desktopID, allocationID, connectionID, principalID)
+}
+
 // revokePrincipalAccess pauses control when principalID is the active or
 // pending operator and then closes all of its live streams on the host. It
 // does not touch the participant row. The returned error means the host side
 // of the revocation is not confirmed.
 func (h *Handlers) revokePrincipalAccess(ctx context.Context, d *store.Desktop, principalID string) error {
-	pauseErr := h.pauseControlIfPrincipalActive(ctx, d.ID, d.BrokerID, principalID)
-	var discErr error
-	if adapter := h.deps.BrokerAdapter(); adapter != nil {
-		discErr = adapter.DisconnectPrincipal(ctx, d.BrokerID, d.ID, principalID)
+	return h.revokePrincipalAccessBefore(ctx, d, principalID, time.Time{})
+}
+
+// revokePrincipalAccessBefore closes live streams for principalID whose grant
+// predates or equals cutoff (or all streams when cutoff is zero), and pauses
+// active/pending control when no fresh post-return grant exists (or when an
+// old pre-loss driving connection is unregistered by DisconnectPrincipalBefore).
+func (h *Handlers) revokePrincipalAccessBefore(ctx context.Context, d *store.Desktop, principalID string, cutoff time.Time) error {
+	var pauseErr error
+	hasFreshGrant := false
+	if !cutoff.IsZero() {
+		if p, pErr := h.deps.Store().GetDesktopParticipant(ctx, d.ID, principalID); pErr == nil && p.CreatedAt.After(cutoff) {
+			hasFreshGrant = true
+		}
 	}
+	if !hasFreshGrant {
+		pauseErr = h.pauseControlIfPrincipalActive(ctx, d.ID, d.BrokerID, principalID)
+	}
+	discErr := h.disconnectPrincipalBefore(ctx, d.BrokerID, d.ID, principalID, cutoff)
 	err := errors.Join(pauseErr, discErr)
 	if err != nil {
 		slog.Warn("desktop principal revocation not confirmed on host",
 			"desktop_id", d.ID, "broker_id", d.BrokerID, "principal_id", principalID, "error", err)
 	}
 	return err
+}
+
+// DisableAllLiveDesktops immediately pauses control and closes all open viewer
+// streams across every broker when hub.desktops is disabled live, leaving
+// desktop allocations intact so authorized Owners/Admins can still DELETE them.
+func (h *Handlers) DisableAllLiveDesktops(ctx context.Context) error {
+	adapter := h.deps.BrokerAdapter()
+	if adapter == nil {
+		return nil
+	}
+	if fencer, ok := adapter.(LiveDesktopFencer); ok {
+		return fencer.PauseAndCloseAllLiveDesktops(ctx)
+	}
+	return nil
 }
 
 // RevokeProjectMember immediately revokes every live desktop stream and any
@@ -776,6 +845,16 @@ func (h *Handlers) revokePrincipalAccess(ctx context.Context, d *store.Desktop, 
 // owner; the desktop itself is preserved. The returned error joins every
 // desktop whose host-side revocation could not be confirmed.
 func (h *Handlers) RevokeProjectMember(ctx context.Context, projectID, principalID string) error {
+	return h.RevokeProjectMemberBefore(ctx, projectID, principalID, time.Time{})
+}
+
+// RevokeProjectMemberBefore revokes pre-loss desktop grants and connections
+// for principalID in projectID created at or before cutoff (or unconditionally
+// when cutoff is zero). A delayed or duplicate notification with an older
+// cutoff invalidates only pre-loss grants and pre-loss connections, leaving a
+// genuinely new post-return explicit grant (CreatedAt > cutoff) and its new
+// connections intact.
+func (h *Handlers) RevokeProjectMemberBefore(ctx context.Context, projectID, principalID string, cutoff time.Time) error {
 	if projectID == "" || principalID == "" {
 		return nil
 	}
@@ -788,24 +867,59 @@ func (h *Handlers) RevokeProjectMember(ctx context.Context, projectID, principal
 		if d.DeletedAt != nil {
 			continue
 		}
-		if _, pErr := h.deps.Store().GetDesktopParticipant(ctx, d.ID, principalID); pErr != nil {
-			if errors.Is(pErr, store.ErrNotFound) {
-				continue
-			}
-			errs = append(errs, fmt.Errorf("desktop %s: %w", d.ID, pErr))
-			continue
-		}
-		// Unconditionally delete the participant row even if principalID is
-		// the sole Owner so project access loss takes precedence and rejoining
-		// the project requires a fresh grant.
-		if delErr := h.deps.Store().DeleteDesktopParticipant(ctx, d.ID, principalID); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+		// Delete any pre-loss participant row (CreatedAt <= cutoff), bypassing
+		// the last-owner guard so project access loss always takes precedence.
+		// ErrNotFound is expected when the row was already deleted in-tx at
+		// the membership transition OR when a newer post-return grant exists.
+		if delErr := h.deps.Store().DeleteDesktopParticipantBefore(ctx, d.ID, principalID, cutoff); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
 			errs = append(errs, fmt.Errorf("desktop %s: %w", d.ID, delErr))
 		}
-		if rErr := h.revokePrincipalAccess(ctx, d, principalID); rErr != nil {
+		if rErr := h.revokePrincipalAccessBefore(ctx, d, principalID, cutoff); rErr != nil {
 			errs = append(errs, fmt.Errorf("desktop %s: %w", d.ID, rErr))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// loadEligibleParticipant loads principalID's participant row on d and
+// re-verifies live project eligibility (covering membership expiry at
+// expires_at <= now before any background sweeper runs). If the principal is
+// no longer eligible, it immediately invalidates ONLY the observed stale grant
+// (bounded to part.CreatedAt) and disconnects pre-loss streams.
+// When allowDevCreator is true (workstation dev-auth identity with no DB user
+// or role binding) and the row is a creator grant, eligibility passes.
+func (h *Handlers) loadEligibleParticipant(ctx context.Context, d *store.Desktop, principalID string, allowDevCreator bool) (*store.DesktopParticipant, bool, error) {
+	part, err := h.deps.Store().GetDesktopParticipant(ctx, d.ID, principalID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if allowDevCreator && part.GrantSource == "creator" {
+		return part, true, nil
+	}
+	eligible, err := h.verifyParticipantEligible(ctx, d.ProjectID, part.PrincipalID, part.PrincipalKind)
+	if err != nil {
+		return nil, false, err
+	}
+	if eligible && part.PrincipalKind == store.DesktopPrincipalHuman && !part.CreatedAt.IsZero() {
+		continuous, cErr := h.deps.HasContinuousProjectMembership(ctx, part.PrincipalID, d.ProjectID, part.CreatedAt)
+		if cErr != nil {
+			return nil, false, cErr
+		}
+		if !continuous {
+			eligible = false
+		}
+	}
+	if !eligible {
+		if delErr := h.deps.Store().DeleteDesktopParticipantBefore(ctx, d.ID, part.PrincipalID, part.CreatedAt); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+			slog.Warn("desktop stale participant cleanup failed", "desktop_id", d.ID, "principal_id", part.PrincipalID, "error", delErr)
+		}
+		_ = h.revokePrincipalAccessBefore(ctx, d, part.PrincipalID, part.CreatedAt)
+		return nil, false, nil
+	}
+	return part, true, nil
 }
 
 // verifyParticipantEligible enforces SEC-7 grant eligibility without admin
@@ -853,9 +967,13 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 		return
 	}
 
-	callerPart, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
-	isOwner := err == nil && callerPart.Role == store.DesktopRoleOwner
-	if !isOwner && req.PrincipalID == caller.PrincipalID {
+	callerPart, callerEligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify caller participant eligibility")
+		return
+	}
+	isOwner := callerEligible && callerPart.Role == store.DesktopRoleOwner
+	if !isOwner && strings.EqualFold(req.PrincipalID, caller.PrincipalID) {
 		writeErr(w, http.StatusForbidden, "admin_self_enroll_forbidden", "administrators cannot self-enroll as desktop participants")
 		return
 	}
@@ -870,6 +988,38 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 	if !eligible {
 		writeErr(w, http.StatusForbidden, "participant_not_eligible", "target principal is not an eligible member of this project")
 		return
+	}
+
+	existingPart, existingErr := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, req.PrincipalID)
+	if existingErr != nil && !errors.Is(existingErr, store.ErrNotFound) {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to inspect existing participant")
+		return
+	}
+	wasNewGrant := errors.Is(existingErr, store.ErrNotFound)
+	if existingErr == nil {
+		// If an unswept stale row exists (e.g. human whose project membership
+		// expired and was re-added before the sweeper ran, or whose principal
+		// kind changed), delete the stale row first so UpsertDesktopParticipant
+		// mints a fresh grant ID and CreatedAt and fences pre-loss connections.
+		staleExisting := existingPart.PrincipalKind != req.PrincipalKind
+		if !staleExisting && existingPart.PrincipalKind == store.DesktopPrincipalHuman && !existingPart.CreatedAt.IsZero() {
+			continuous, cErr := h.deps.HasContinuousProjectMembership(r.Context(), existingPart.PrincipalID, d.ProjectID, existingPart.CreatedAt)
+			if cErr != nil {
+				writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify existing participant continuity")
+				return
+			}
+			if !continuous {
+				staleExisting = true
+			}
+		}
+		if staleExisting {
+			if delErr := h.deps.Store().DeleteDesktopParticipantBefore(r.Context(), d.ID, existingPart.PrincipalID, existingPart.CreatedAt); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+				writeErr(w, http.StatusInternalServerError, "store_error", "failed to clear stale participant grant")
+				return
+			}
+			_ = h.revokePrincipalAccessBefore(r.Context(), d, existingPart.PrincipalID, existingPart.CreatedAt)
+			wasNewGrant = true
+		}
 	}
 
 	grantSource := "admin_grant"
@@ -900,16 +1050,36 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 	// a grant that raced with removal cannot leave a stale participant row.
 	stillEligible, recheckErr := h.verifyParticipantEligible(r.Context(), d.ProjectID, p.PrincipalID, p.PrincipalKind)
 	if recheckErr != nil || !stillEligible {
-		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
-		defer cancelCleanup()
-		_ = h.deps.Store().DeleteDesktopParticipant(cleanupCtx, d.ID, p.PrincipalID)
-		_ = h.revokePrincipalAccess(cleanupCtx, d, p.PrincipalID)
+		if !stillEligible || wasNewGrant {
+			cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+			defer cancelCleanup()
+			if delErr := h.deps.Store().DeleteDesktopParticipantBefore(cleanupCtx, d.ID, p.PrincipalID, p.CreatedAt); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+				slog.Warn("desktop post-write recheck cleanup delete failed",
+					"desktop_id", d.ID, "principal_id", p.PrincipalID, "error", delErr)
+			}
+			if revErr := h.revokePrincipalAccessBefore(cleanupCtx, d, p.PrincipalID, p.CreatedAt); revErr != nil {
+				slog.Warn("desktop post-write recheck cleanup revoke failed",
+					"desktop_id", d.ID, "principal_id", p.PrincipalID, "error", revErr)
+			}
+		}
 		if recheckErr != nil {
 			writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify participant eligibility")
 			return
 		}
 		writeErr(w, http.StatusForbidden, "participant_not_eligible", "target principal is not an eligible member of this project")
 		return
+	}
+
+	// When issuing a brand-new grant (e.g. post-return after membership loss),
+	// fence any lingering pre-loss connections whose grant predates p.CreatedAt
+	// so an old tab can never inherit the new grant even if a prior removal
+	// notification is still in flight.
+	if wasNewGrant && !p.CreatedAt.IsZero() {
+		preCutoff := p.CreatedAt.Add(-time.Microsecond)
+		if discErr := h.disconnectPrincipalBefore(r.Context(), d.BrokerID, d.ID, p.PrincipalID, preCutoff); discErr != nil {
+			slog.Warn("desktop pre-grant connection fence failed",
+				"desktop_id", d.ID, "broker_id", d.BrokerID, "principal_id", p.PrincipalID, "error", discErr)
+		}
 	}
 
 	// Propagate role updates to live viewer sessions immediately; if downgraded
@@ -1008,8 +1178,12 @@ func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, pro
 		return
 	}
 
-	part, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
+	part, eligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser)
 	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify participant eligibility")
+		return
+	}
+	if !eligible {
 		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
 		return
 	}
@@ -1029,11 +1203,9 @@ func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, pro
 		writeErr(w, http.StatusConflict, "control_occupied", "desktop control is currently occupied or transferring")
 		return
 	}
-	if adapter := h.deps.BrokerAdapter(); adapter != nil {
-		if err := adapter.CheckLiveViewer(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, part.PrincipalID); errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
-			writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection is not connected on this desktop")
-			return
-		}
+	if err := h.checkLiveViewerGrant(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, part.PrincipalID, part.ID); errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
+		writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection is not connected on this desktop")
+		return
 	}
 
 	expectedGen := d.ControlGeneration
@@ -1053,7 +1225,10 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 		writeErr(w, http.StatusBadRequest, "invalid_input", "target_principal_id is required")
 		return
 	}
-	if _, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID); err != nil {
+	if _, eligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser); err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify participant eligibility")
+		return
+	} else if !eligible {
 		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
 		return
 	}
@@ -1065,8 +1240,12 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 		return
 	}
 
-	targetPart, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, req.TargetPrincipalID)
+	targetPart, targetEligible, err := h.loadEligibleParticipant(r.Context(), d, req.TargetPrincipalID, false)
 	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify target participant eligibility")
+		return
+	}
+	if !targetEligible {
 		writeErr(w, http.StatusNotFound, "target_not_found", "target participant not found on this desktop")
 		return
 	}
@@ -1079,11 +1258,9 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 		writeErr(w, http.StatusBadRequest, "invalid_input", "connection_id is required to pass control")
 		return
 	}
-	if adapter := h.deps.BrokerAdapter(); adapter != nil {
-		if err := adapter.CheckLiveViewer(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, targetPart.PrincipalID); errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
-			writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection is not connected on this desktop")
-			return
-		}
+	if err := h.checkLiveViewerGrant(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, targetPart.PrincipalID, targetPart.ID); errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
+		writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection is not connected on this desktop")
+		return
 	}
 
 	expectedGen := d.ControlGeneration
@@ -1104,8 +1281,12 @@ func (h *Handlers) handleControlPause(w http.ResponseWriter, r *http.Request, d 
 		return
 	}
 
-	callerPart, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
+	callerPart, eligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser)
 	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify participant eligibility")
+		return
+	}
+	if !eligible {
 		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
 		return
 	}
@@ -1132,8 +1313,12 @@ func (h *Handlers) handleControlConfirmTarget(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusBadRequest, "invalid_input", "target_id is required")
 		return
 	}
-	part, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
+	part, eligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser)
 	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify participant eligibility")
+		return
+	}
+	if !eligible {
 		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
 		return
 	}
@@ -1185,7 +1370,10 @@ func (h *Handlers) handleControlAckObservation(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusBadRequest, "invalid_input", "connection_id and correlation_token from the viewer stream marker are required")
 		return
 	}
-	if _, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID); err != nil {
+	if _, eligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser); err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify participant eligibility")
+		return
+	} else if !eligible {
 		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
 		return
 	}
@@ -1318,13 +1506,14 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	targetPart, partErr := h.deps.Store().GetDesktopParticipant(r.Context(), updated.ID, targetID)
-	if partErr != nil || !store.DesktopRoleCanOperate(targetPart.Role) {
+	allowDevCreator := targetID == opts.caller.PrincipalID && opts.caller.IsDevUser
+	targetPart, targetEligible, partErr := h.loadEligibleParticipant(r.Context(), updated, targetID, allowDevCreator)
+	if partErr != nil || !targetEligible || !store.DesktopRoleCanOperate(targetPart.Role) {
 		h.supersedeAbandonedPending(r.Context(), updated, adapter)
 		writeErr(w, http.StatusForbidden, "target_ineligible", "target participant is no longer eligible to operate")
 		return
 	}
-	if liveErr := adapter.CheckLiveViewer(r.Context(), updated.BrokerID, updated.ID, updated.AllocationID, drivingConnID, targetID); errors.Is(liveErr, desktop.ErrTargetConnectionUnavailable) {
+	if liveErr := h.checkLiveViewerGrant(r.Context(), updated.BrokerID, updated.ID, updated.AllocationID, drivingConnID, targetID, targetPart.ID); errors.Is(liveErr, desktop.ErrTargetConnectionUnavailable) {
 		h.supersedeAbandonedPending(r.Context(), updated, adapter)
 		writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection disconnected before control activation")
 		return
@@ -1470,8 +1659,10 @@ var streamRevalidateInterval = 15 * time.Second
 
 // streamAccessStillValid reports whether caller may keep an open stream on d:
 // hub.desktops still enabled, project still eligible, live project read
-// access, and the desktop participant row present on a live desktop.
-func (h *Handlers) streamAccessStillValid(ctx context.Context, d *store.Desktop, caller Caller) bool {
+// access, live effective project membership (including expiry), and the exact
+// desktop participant grant (expectedGrantID, when non-empty) present on a live
+// desktop.
+func (h *Handlers) streamAccessStillValid(ctx context.Context, d *store.Desktop, caller Caller, expectedGrantID string) bool {
 	if !h.deps.GlobalDesktopsExperimentEnabled() {
 		return false
 	}
@@ -1483,7 +1674,11 @@ func (h *Handlers) streamAccessStillValid(ctx context.Context, d *store.Desktop,
 	if err != nil || cur.DeletedAt != nil {
 		return false
 	}
-	if _, err := h.deps.Store().GetDesktopParticipant(ctx, d.ID, caller.PrincipalID); err != nil {
+	part, eligible, err := h.loadEligibleParticipant(ctx, d, caller.PrincipalID, caller.IsDevUser)
+	if err != nil || !eligible {
+		return false
+	}
+	if expectedGrantID != "" && part.ID != expectedGrantID {
 		return false
 	}
 	return h.deps.ProjectAccessAllowed(ctx, curProject)
@@ -1491,7 +1686,7 @@ func (h *Handlers) streamAccessStillValid(ctx context.Context, d *store.Desktop,
 
 // watchStreamAccess re-verifies access on every tick until done is closed and
 // revokes the caller's streams and control as soon as access is lost.
-func (h *Handlers) watchStreamAccess(ctx context.Context, done <-chan struct{}, d *store.Desktop, caller Caller) {
+func (h *Handlers) watchStreamAccess(ctx context.Context, done <-chan struct{}, d *store.Desktop, caller Caller, grant *store.DesktopParticipant) {
 	ticker := time.NewTicker(streamRevalidateInterval)
 	defer ticker.Stop()
 	for {
@@ -1500,16 +1695,20 @@ func (h *Handlers) watchStreamAccess(ctx context.Context, done <-chan struct{}, 
 			return
 		case <-ticker.C:
 		}
-		if h.streamAccessStillValid(ctx, d, caller) {
+		if h.streamAccessStillValid(ctx, d, caller, grant.ID) {
 			continue
 		}
-		_ = h.revokePrincipalAccess(ctx, d, caller.PrincipalID)
+		_ = h.revokePrincipalAccessBefore(ctx, d, caller.PrincipalID, grant.CreatedAt)
 	}
 }
 
 func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
-	part, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
+	part, eligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser)
 	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify participant eligibility")
+		return
+	}
+	if !eligible {
 		writeErr(w, http.StatusForbidden, "not_a_participant", "only authorized desktop participants may open the stream")
 		return
 	}
@@ -1523,22 +1722,24 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 	// full live access right before registering the viewer on the multiplexer.
 	streamCtx := context.WithoutCancel(r.Context())
 	recheck := func() (string, bool) {
-		if !h.streamAccessStillValid(streamCtx, d, caller) {
+		if !h.streamAccessStillValid(streamCtx, d, caller, part.ID) {
 			return "", false
 		}
 		latestPart, pErr := h.deps.Store().GetDesktopParticipant(streamCtx, d.ID, caller.PrincipalID)
-		if pErr != nil {
+		if pErr != nil || latestPart.ID != part.ID {
 			return "", false
 		}
 		return latestPart.Role, true
 	}
 	done := make(chan struct{})
 	defer close(done)
-	go h.watchStreamAccess(streamCtx, done, d, caller)
+	go h.watchStreamAccess(streamCtx, done, d, caller, part)
 	_ = adapter.ServeStreamAuthorized(w, r, d.BrokerID, d.ID, desktop.ViewerIdentity{
-		PrincipalID:   part.PrincipalID,
-		PrincipalKind: part.PrincipalKind,
-		Role:          part.Role,
+		PrincipalID:    part.PrincipalID,
+		PrincipalKind:  part.PrincipalKind,
+		Role:           part.Role,
+		GrantID:        part.ID,
+		GrantCreatedAt: part.CreatedAt,
 	}, h.deps.CheckOrigin, recheck)
 }
 
@@ -1546,7 +1747,12 @@ func (h *Handlers) requireDesktopOwnerOrAdmin(w http.ResponseWriter, r *http.Req
 	if caller.IsAdmin {
 		return true
 	}
-	if part, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID); err == nil && part.Role == store.DesktopRoleOwner {
+	part, eligible, err := h.loadEligibleParticipant(r.Context(), d, caller.PrincipalID, caller.IsDevUser)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify desktop owner eligibility")
+		return false
+	}
+	if eligible && part.Role == store.DesktopRoleOwner {
 		return true
 	}
 	writeErr(w, http.StatusForbidden, "owner_required", "desktop owner role is required for this action")
@@ -1554,9 +1760,39 @@ func (h *Handlers) requireDesktopOwnerOrAdmin(w http.ResponseWriter, r *http.Req
 }
 
 func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, caller Caller, ack *desktop.ControlAck) (DesktopResponse, error) {
-	participants, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
+	rawParticipants, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
 	if err != nil {
 		return DesktopResponse{}, err
+	}
+	// Exclude unswept stale participants (e.g. expired-then-re-entered humans)
+	// before computing grant_source visibility or projecting the roster.
+	participants := make([]*store.DesktopParticipant, 0, len(rawParticipants))
+	for _, p := range rawParticipants {
+		if p.GrantSource == "creator" && h.deps.IsDevUser(p.PrincipalID) {
+			participants = append(participants, p)
+			continue
+		}
+		eligible, eErr := h.verifyParticipantEligible(ctx, d.ProjectID, p.PrincipalID, p.PrincipalKind)
+		if eErr != nil {
+			return DesktopResponse{}, eErr
+		}
+		if eligible && p.PrincipalKind == store.DesktopPrincipalHuman && !p.CreatedAt.IsZero() {
+			continuous, cErr := h.deps.HasContinuousProjectMembership(ctx, p.PrincipalID, d.ProjectID, p.CreatedAt)
+			if cErr != nil {
+				return DesktopResponse{}, cErr
+			}
+			if !continuous {
+				eligible = false
+			}
+		}
+		if !eligible {
+			if delErr := h.deps.Store().DeleteDesktopParticipantBefore(ctx, d.ID, p.PrincipalID, p.CreatedAt); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+				slog.Warn("desktop stale participant cleanup failed", "desktop_id", d.ID, "principal_id", p.PrincipalID, "error", delErr)
+			}
+			_ = h.revokePrincipalAccessBefore(ctx, d, p.PrincipalID, p.CreatedAt)
+			continue
+		}
+		participants = append(participants, p)
 	}
 	// Retain server-derived grant_source ONLY for authorized desktop Owners
 	// and administrators with explicit desktop management authority.

@@ -82,9 +82,13 @@ func (d *userAdversarialDeps) CheckUserRemovalAdminLockoutTx(context.Context, st
 func (d *userAdversarialDeps) RevokeUserAccessTokensForUserTx(context.Context, store.Store, string) (int, error) {
 	return 0, nil
 }
-func (d *userAdversarialDeps) DeleteUserRowCascadeTx(context.Context, store.Store, string, time.Time) error {
-	return d.deleteCascade
+func (d *userAdversarialDeps) DeleteUserRowCascadeTx(context.Context, store.Store, string, time.Time) ([]DesktopMemberLoss, error) {
+	return nil, d.deleteCascade
 }
+func (d *userAdversarialDeps) RevokeDesktopGrantsForUserTx(context.Context, store.Store, string) ([]DesktopMemberLoss, error) {
+	return nil, nil
+}
+func (d *userAdversarialDeps) NotifyDesktopMemberLosses(context.Context, []DesktopMemberLoss) {}
 func (d *userAdversarialDeps) PublishConduitAuthzChanged(uid string) {
 	d.conduitUsers = append(d.conduitUsers, uid)
 }

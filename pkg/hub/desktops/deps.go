@@ -37,6 +37,7 @@ type Caller struct {
 	PrincipalID   string
 	PrincipalKind string // store.DesktopPrincipalHuman or store.DesktopPrincipalAgent
 	IsAdmin       bool
+	IsDevUser     bool
 }
 
 // BrokerAdapter abstracts the Hub-to-Runtime-Broker desktop lifecycle, control
@@ -72,6 +73,27 @@ type WatchOnlyReporter interface {
 	DesktopWatchOnly(ctx context.Context, brokerID, desktopID string) bool
 }
 
+// BoundedRevoker is an optional BrokerAdapter capability disconnecting only
+// viewer streams whose grant predates or equals cutoff (preserving streams
+// opened under a fresh post-return grant).
+type BoundedRevoker interface {
+	DisconnectPrincipalBefore(ctx context.Context, brokerID, desktopID, principalID string, cutoff time.Time) error
+}
+
+// LiveViewerGrantChecker is an optional BrokerAdapter capability verifying
+// that a live viewer connection belongs to the current participant grant ID
+// so an old pre-loss tab cannot inherit a fresh post-return grant.
+type LiveViewerGrantChecker interface {
+	CheckLiveViewerGrant(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, expectedGrantID string) error
+}
+
+// LiveDesktopFencer is an optional BrokerAdapter capability used when
+// hub.desktops is disabled live to immediately pause control and close all
+// open viewer streams while preserving allocations for Owner/Admin DELETE.
+type LiveDesktopFencer interface {
+	PauseAndCloseAllLiveDesktops(ctx context.Context) error
+}
+
 // Deps supplies the Hub server capabilities required by pkg/hub/desktops
 // without importing pkg/hub (enforced by hack/check-areadag.sh).
 type Deps interface {
@@ -85,9 +107,19 @@ type Deps interface {
 	// AuthorizeProjectAccess used to re-verify open streams.
 	ProjectAccessAllowed(ctx context.Context, project *store.Project) bool
 	// IsEffectiveProjectMember reports whether userID holds an active
-	// project membership role in projectID (direct or via an effective
-	// group), with no Hub-admin bypass or generic read visibility.
+	// Desktops-qualifying project membership role in projectID (direct project
+	// binding or timed 1-hop user -> group -> project path, excluding untimed
+	// group_child_groups hops), with no Hub-admin bypass or generic read
+	// visibility.
 	IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error)
+	// HasContinuousProjectMembership reports whether the interval union of
+	// userID's Desktops-qualifying project membership paths in projectID
+	// (direct and timed 1-hop group paths) covers [since, now] with zero gap,
+	// rejecting pre-loss grants on first use even before any sweeper runs.
+	HasContinuousProjectMembership(ctx context.Context, userID, projectID string, since time.Time) (bool, error)
+	// IsDevUser reports whether principalID is the synthetic workstation
+	// dev-auth user while DevAuthEnabled is true.
+	IsDevUser(principalID string) bool
 	CheckOrigin(r *http.Request) bool
 	BrokerAdapter() BrokerAdapter
 }

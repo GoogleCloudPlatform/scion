@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -192,6 +193,13 @@ func (a *LocalBrokerAdapter) PauseAndAckControl(ctx context.Context, brokerID, d
 // CheckLiveViewer verifies that connectionID is an active viewer connection on
 // allocationID belonging to principalID before control activation.
 func (a *LocalBrokerAdapter) CheckLiveViewer(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID string) error {
+	return a.CheckLiveViewerGrant(ctx, brokerID, desktopID, allocationID, connectionID, principalID, "")
+}
+
+// CheckLiveViewerGrant verifies that connectionID is an active viewer
+// connection on allocationID belonging to principalID and (when
+// expectedGrantID is non-empty) opened under that exact participant grant.
+func (a *LocalBrokerAdapter) CheckLiveViewerGrant(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID, expectedGrantID string) error {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
 		return err
@@ -200,7 +208,7 @@ func (a *LocalBrokerAdapter) CheckLiveViewer(ctx context.Context, brokerID, desk
 	if !ok || alloc.Mux == nil {
 		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
 	}
-	return alloc.Mux.CheckLiveViewer(allocationID, connectionID, principalID)
+	return alloc.Mux.CheckLiveViewerGrant(allocationID, connectionID, principalID, expectedGrantID)
 }
 
 // ActivateControl enables principalID on the host input gate for allocationID,
@@ -280,6 +288,13 @@ func (a *LocalBrokerAdapter) UpdatePrincipalRole(ctx context.Context, brokerID, 
 
 // DisconnectPrincipal immediately closes all live viewer streams for principalID.
 func (a *LocalBrokerAdapter) DisconnectPrincipal(ctx context.Context, brokerID, desktopID, principalID string) error {
+	return a.DisconnectPrincipalBefore(ctx, brokerID, desktopID, principalID, time.Time{})
+}
+
+// DisconnectPrincipalBefore immediately closes all live viewer streams for
+// principalID whose grant predates or equals cutoff (or all streams when
+// cutoff is zero), preserving connections opened under a newer post-return grant.
+func (a *LocalBrokerAdapter) DisconnectPrincipalBefore(ctx context.Context, brokerID, desktopID, principalID string, cutoff time.Time) error {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
 		return err
@@ -288,7 +303,26 @@ func (a *LocalBrokerAdapter) DisconnectPrincipal(ctx context.Context, brokerID, 
 	if !ok || alloc.Mux == nil {
 		return nil
 	}
-	alloc.Mux.DisconnectPrincipal(principalID)
+	alloc.Mux.DisconnectPrincipalBefore(principalID, cutoff)
+	return nil
+}
+
+// PauseAndCloseAllLiveDesktops immediately pauses control (releasing held
+// input) and closes all live viewer streams across every registered broker
+// without tearing down the underlying desktop allocations.
+func (a *LocalBrokerAdapter) PauseAndCloseAllLiveDesktops(ctx context.Context) error {
+	a.mu.RLock()
+	mgrs := make([]*desktop.BrokerDesktopManager, 0, len(a.brokers))
+	for id, mgr := range a.brokers {
+		if a.unreachable[id] || mgr == nil {
+			continue
+		}
+		mgrs = append(mgrs, mgr)
+	}
+	a.mu.RUnlock()
+	for _, mgr := range mgrs {
+		mgr.PauseAndCloseAllViewers()
+	}
 	return nil
 }
 

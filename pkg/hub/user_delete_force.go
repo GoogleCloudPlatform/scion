@@ -186,8 +186,9 @@ func (s *Server) forceDeleteUser(w http.ResponseWriter, r *http.Request, actor U
 
 	auditActor := s.buildAuditActorFromContext(ctx)
 	var (
-		d      *store.UserDeletion
-		joined bool
+		d             *store.UserDeletion
+		joined        bool
+		desktopLosses []desktopMemberLoss
 	)
 	err = s.store.WithTx(ctx, func(tx store.Store) error {
 		if err := s.checkLastSuperAdminTx(ctx, tx, user.ID, superAdminRD); err != nil {
@@ -197,7 +198,7 @@ func (s *Server) forceDeleteUser(w http.ResponseWriter, r *http.Request, actor U
 			return err
 		}
 		var err error
-		d, joined, err = s.forceDeleteUserTx(ctx, tx, actor, byToken, user, authorized, auditActor)
+		d, joined, desktopLosses, err = s.forceDeleteUserTx(ctx, tx, actor, byToken, user, authorized, auditActor)
 		return err
 	})
 	if err != nil {
@@ -236,6 +237,7 @@ func (s *Server) forceDeleteUser(w http.ResponseWriter, r *http.Request, actor U
 		// re-check it, and HA ProxyUserCache replicas drop the user.
 		s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: user.ID})
 		s.InvalidateProxyUserCache(user.Email)
+		notifyDesktopMemberLosses(ctx, s, desktopLosses)
 		// The user is deleting, so every fire under the user's recorded
 		// authority would be refused: pause those schedules and triggers with
 		// creator_deleted (they do not block the delete).
@@ -255,32 +257,32 @@ func (s *Server) forceDeleteUser(w http.ResponseWriter, r *http.Request, actor U
 // the token's system-binding rule on the bindings it deletes
 // (tokenDeleteBindingsCheck), and the deletion records the token
 // credential kind, so its completion applies the same rule.
-func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor UserIdentity, byToken bool, user *store.User, authorized map[string]bool, auditActor AuditActor) (*store.UserDeletion, bool, error) {
+func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor UserIdentity, byToken bool, user *store.User, authorized map[string]bool, auditActor AuditActor) (*store.UserDeletion, bool, []desktopMemberLoss, error) {
 	// User row first, exclusively: agent create, restore and the
 	// completion serialize on it (lockAgentGuardUserTx).
 	if err := tx.LockUserRow(ctx, user.ID, true); err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	if existing, err := tx.GetUserDeletionByUser(ctx, user.ID); err == nil {
 		if existing.State != store.UserDeletionStateStopping {
-			return nil, false, fmt.Errorf("user %s has a completed deletion but its row exists", user.ID)
+			return nil, false, nil, fmt.Errorf("user %s has a completed deletion but its row exists", user.ID)
 		}
-		return existing, true, nil
+		return existing, true, nil, nil
 	} else if !errors.Is(err, store.ErrNotFound) {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	current, err := tx.GetUser(ctx, user.ID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 
 	cur, err := collectUserDeleteBlockers(ctx, tx, user.ID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	for i := range cur.agents {
 		if !authorized[cur.agents[i].ID] {
-			return nil, false, errUserDeleteBlockersChanged
+			return nil, false, nil, errUserDeleteBlockersChanged
 		}
 	}
 
@@ -294,40 +296,44 @@ func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor Us
 		credentialKind = userDeletionTokenCredentialKind
 	}
 	if err := guardAndCascadeUserRoleBindingsCheckTx(ctx, tx, user.ID, s.membershipNow(), bindingsCheck); err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	tokens, err := revokeUserAccessTokensForUserTx(ctx, tx, user.ID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	oauthGrants, err := tx.RevokeMCPOAuthForUser(ctx, user.ID, ts.UTC())
 	if err != nil {
-		return nil, false, fmt.Errorf("revoke mcp oauth grants of user: %w", err)
+		return nil, false, nil, fmt.Errorf("revoke mcp oauth grants of user: %w", err)
 	}
 	if _, err := tx.PurgeDelegateRepliesByOwner(ctx, user.ID); err != nil {
-		return nil, false, fmt.Errorf("purge delegate pending replies of user: %w", err)
+		return nil, false, nil, fmt.Errorf("purge delegate pending replies of user: %w", err)
 	}
 	if ps := proactiveStoreFrom(tx); ps != nil {
 		if err := ps.DeleteUserProactiveData(ctx, user.ID); err != nil {
-			return nil, false, fmt.Errorf("delete voice proactive data of user: %w", err)
+			return nil, false, nil, fmt.Errorf("delete voice proactive data of user: %w", err)
 		}
 	}
+	desktopLosses, err := revokeAllDesktopGrantsForUserTx(ctx, tx, user.ID)
+	if err != nil {
+		return nil, false, nil, err
+	}
 	if err := tx.MarkUserDeleting(ctx, user.ID); err != nil {
-		return nil, false, fmt.Errorf("mark user deleting: %w", err)
+		return nil, false, nil, fmt.Errorf("mark user deleting: %w", err)
 	}
 
 	opID := uuid.NewString()
 	deact := store.Deactivation{Cause: store.EdgeDeactivationUserDeleteCascade, OpID: opID}
 	if _, err := tx.DeactivateDelegationEdgesForDelegator(ctx, store.DelegationPrincipalUser, user.ID, deact); err != nil {
-		return nil, false, fmt.Errorf("deactivate delegation edges of user: %w", err)
+		return nil, false, nil, fmt.Errorf("deactivate delegation edges of user: %w", err)
 	}
 	for i := range cur.agents {
 		a := &cur.agents[i]
 		if _, err := tx.DeactivateDelegationEdgesForDelegate(ctx, store.DelegationPrincipalAgent, a.ID, deact); err != nil {
-			return nil, false, fmt.Errorf("deactivate delegation edges of agent %s: %w", a.ID, err)
+			return nil, false, nil, fmt.Errorf("deactivate delegation edges of agent %s: %w", a.ID, err)
 		}
 		if _, err := tx.DeactivateAgentServiceAccountAssignments(ctx, a.ID, deact); err != nil {
-			return nil, false, fmt.Errorf("deactivate service-account assignments of agent %s: %w", a.ID, err)
+			return nil, false, nil, fmt.Errorf("deactivate service-account assignments of agent %s: %w", a.ID, err)
 		}
 	}
 
@@ -337,11 +343,11 @@ func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor Us
 	}
 	orphanedJSON, err := json.Marshal(orphaned)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	before, err := json.Marshal(map[string]string{"role": current.Role, "status": current.Status, "kind": current.Kind})
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	d := &store.UserDeletion{
 		ID:               opID,
@@ -354,7 +360,7 @@ func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor Us
 		OrphanedByRevoke: string(orphanedJSON),
 	}
 	if err := tx.CreateUserDeletion(ctx, d); err != nil {
-		return nil, false, fmt.Errorf("record user deletion: %w", err)
+		return nil, false, nil, fmt.Errorf("record user deletion: %w", err)
 	}
 	for i := range cur.agents {
 		a := &cur.agents[i]
@@ -362,7 +368,7 @@ func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor Us
 			DeletionID: d.ID, AgentID: a.ID, Slug: a.Slug, ProjectID: a.ProjectID,
 			Outcome: store.UserDeletionOutcomePending, UpdatedAt: ts,
 		}); err != nil {
-			return nil, false, fmt.Errorf("record user deletion agent %s: %w", a.ID, err)
+			return nil, false, nil, fmt.Errorf("record user deletion agent %s: %w", a.ID, err)
 		}
 	}
 
@@ -377,7 +383,7 @@ func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor Us
 		"oauthGrantsRevoked": oauthGrants,
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	record := &store.MutationAuditRecord{
 		MutationType:  "user_delete_requested",
@@ -388,9 +394,9 @@ func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor Us
 	}
 	auditActor.ApplyActor(record)
 	if err := tx.CreateMutationAudit(ctx, record); err != nil {
-		return nil, false, fmt.Errorf("audit user delete request: %w", err)
+		return nil, false, nil, fmt.Errorf("audit user delete request: %w", err)
 	}
-	return d, false, nil
+	return d, false, desktopLosses, nil
 }
 
 // ---------------------------------------------------------------------------

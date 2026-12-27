@@ -643,7 +643,7 @@ func (s *Server) completeUserDeletion(ctx context.Context, d *store.UserDeletion
 			if _, err := tx.DeactivateDelegationEdgesForDelegator(ctx, store.DelegationPrincipalUser, d.UserID, deact); err != nil {
 				return fmt.Errorf("deactivate delegation edges of user: %w", err)
 			}
-			if err := deleteUserRowCascadeModeTx(ctx, tx, d.UserID, s.membershipNow(), true, completionBindingsCheck(d)); err != nil {
+			if _, err := deleteUserRowCascadeModeTx(ctx, tx, d.UserID, s.membershipNow(), true, completionBindingsCheck(d)); err != nil {
 				return err
 			}
 			b, err := json.Marshal(map[string]string{"email": u.Email, "role": u.Role, "status": u.Status})

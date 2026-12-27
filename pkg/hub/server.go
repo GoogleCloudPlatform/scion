@@ -188,6 +188,10 @@ type ServerConfig struct {
 	// Desktops. When nil, the server uses a fail-closed LocalBrokerAdapter
 	// that rejects unregistered brokers.
 	DesktopBrokerAdapter desktops.BrokerAdapter
+	// OnDesktopMemberRevoke optionally intercepts post-commit desktop
+	// membership-loss notifications (for deterministic barrier/replay tests).
+	// Production leaves it nil so notifications deliver synchronously.
+	OnDesktopMemberRevoke func(ctx context.Context, projectID, userID string, cutoff time.Time, deliver func())
 	// AgentTokenConfig holds configuration for agent JWT tokens.
 	// If SigningKey is empty, a random key is generated.
 	AgentTokenConfig AgentTokenConfig
@@ -4800,12 +4804,9 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	)
 	srv.membershipService.onMemberRemoved = func(ctx context.Context, projectID, userID string) {
 		_ = srv.PresenceService().NotifyMemberRemoved(ctx, projectID, userID)
-		// Close the removed user's open desktop streams and pause any control
-		// they hold now, without waiting for a periodic access recheck.
-		if err := desktopsArea(srv).RevokeProjectMember(context.WithoutCancel(ctx), projectID, userID); err != nil {
-			slog.Warn("desktop revocation after project member removal not fully confirmed",
-				"project_id", projectID, "principal_id", userID, "error", err)
-		}
+	}
+	srv.membershipService.onDesktopMemberLosses = func(ctx context.Context, losses []desktopMemberLoss) {
+		notifyDesktopMemberLosses(ctx, srv, losses)
 	}
 	// Process membership loss checks right after the removal commits
 	// (ptone/scion#3433).

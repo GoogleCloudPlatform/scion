@@ -322,6 +322,23 @@ func (m *BrokerDesktopManager) Shutdown() error {
 	return m.Close()
 }
 
+// PauseAndCloseAllViewers pauses control on every live desktop allocation
+// (releasing held input) and closes all open viewer streams without tearing
+// down the allocations (used when hub.desktops is disabled live).
+func (m *BrokerDesktopManager) PauseAndCloseAllViewers() {
+	m.mu.Lock()
+	allocs := make([]*BrokerAllocation, 0, len(m.allocations))
+	for _, alloc := range m.allocations {
+		if !alloc.released && alloc.Mux != nil {
+			allocs = append(allocs, alloc)
+		}
+	}
+	m.mu.Unlock()
+	for _, alloc := range allocs {
+		alloc.Mux.PauseAndCloseAllViewers()
+	}
+}
+
 // CapacitySnapshot returns (usedSlots, maxSlots, totalReleases) for
 // verification of atomic reservation and exactly-once capacity release.
 func (m *BrokerDesktopManager) CapacitySnapshot() (used, max, releases int) {

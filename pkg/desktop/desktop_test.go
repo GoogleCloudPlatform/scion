@@ -2664,3 +2664,32 @@ func TestUnit_ViewerMailbox_PreservesImmediateRenewalOverUnmarkedAndOlderFrames(
 		assert.Equal(t, fresher, got, "fresher immediate renewal for same epoch should replace pending renewal")
 	})
 }
+
+func TestSessionMultiplexer_CheckLiveViewerGrant_RejectsMismatchedGrantID(t *testing.T) {
+	src := NewSyntheticCaptureSource(MakeLiveTestFrame(32, 24, 1, 0x42))
+	mux := NewSessionMultiplexer("alloc-grant-check", "Grant Check", 1, 1, src)
+	defer func() { _ = mux.Close() }()
+
+	// Register a viewer directly on the multiplexer and input gate with GrantID="grant-A".
+	vc := &viewerConn{
+		id: "conn-grant-a",
+		identity: ViewerIdentity{
+			ViewerID:       "conn-grant-a",
+			PrincipalID:    "user-1",
+			PrincipalKind:  "human",
+			Role:           "operator",
+			GrantID:        "grant-A",
+			GrantCreatedAt: time.Now().UTC(),
+		},
+		notifyCh: make(chan struct{}, 1),
+		closedCh: make(chan struct{}),
+	}
+	mux.mu.Lock()
+	mux.viewers[vc.id] = vc
+	mux.gate.RegisterViewer(vc.id, vc.identity.PrincipalID, vc.identity.PrincipalKind, vc.identity.Role)
+	mux.mu.Unlock()
+
+	require.NoError(t, mux.CheckLiveViewerGrant("alloc-grant-check", vc.id, "user-1", "grant-A"))
+	err := mux.CheckLiveViewerGrant("alloc-grant-check", vc.id, "user-1", "grant-B")
+	assert.ErrorIs(t, err, ErrTargetConnectionUnavailable)
+}

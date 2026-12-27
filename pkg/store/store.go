@@ -3835,6 +3835,27 @@ type GroupStore interface {
 	// SQLite, which serializes write transactions, it is a no-op once
 	// inside WithTx.
 	LockInvitedHubRoleGuard(ctx context.Context) error
+
+	// ListUserGroupMembershipIntervals returns userID's direct (1-hop) stored
+	// user group memberships along with each direct edge's [AddedAt, ExpiresAt)
+	// window, including expired rows still present in the store so
+	// interval-union continuity checks can distinguish overlapping handoffs
+	// from gaps. Untimed group-in-group hops (group_child_groups) are
+	// excluded.
+	ListUserGroupMembershipIntervals(ctx context.Context, userID string) ([]EffectiveGroupInterval, error)
+
+	// ListExpiredGroupMemberships returns user group memberships whose
+	// ExpiresAt falls in (from, to] (i.e. from < ExpiresAt <= to).
+	ListExpiredGroupMemberships(ctx context.Context, from, to time.Time) ([]*GroupMember, error)
+}
+
+// EffectiveGroupInterval represents one direct (1-hop) user group membership
+// and its [AddedAt, ExpiresAt) interval. Untimed group-in-group hops
+// (group_child_groups) are excluded.
+type EffectiveGroupInterval struct {
+	GroupID   string
+	AddedAt   time.Time
+	ExpiresAt *time.Time
 }
 
 // GroupFilter defines criteria for filtering groups.

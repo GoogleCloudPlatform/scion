@@ -466,3 +466,72 @@ func TestDesktopStore_LastOwnerGuard_SerializesConcurrentDemotionsAndRemovals(t 
 	assert.Equal(t, 1, okCnt, "errs=%v", errs3)
 	assert.Equal(t, 1, guardCnt, "errs=%v", errs3)
 }
+
+func TestDesktopStore_DeleteParticipantBefore_AndBulkInTx(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	projA := &store.Project{ID: uuid.NewString(), Name: "proj-a", Slug: "proj-a"}
+	projB := &store.Project{ID: uuid.NewString(), Name: "proj-b", Slug: "proj-b"}
+	require.NoError(t, st.CreateProject(ctx, projA))
+	require.NoError(t, st.CreateProject(ctx, projB))
+
+	dA := &store.Desktop{ID: uuid.NewString(), ProjectID: projA.ID, Name: "dA", Status: store.DesktopStatusRunning, ControlPaused: true}
+	dB := &store.Desktop{ID: uuid.NewString(), ProjectID: projB.ID, Name: "dB", Status: store.DesktopStatusRunning, ControlPaused: true}
+	require.NoError(t, st.CreateDesktop(ctx, dA))
+	require.NoError(t, st.CreateDesktop(ctx, dB))
+
+	// Grant 1 at T1.
+	g1 := &store.DesktopParticipant{
+		DesktopID: dA.ID, PrincipalID: "u1", PrincipalKind: store.DesktopPrincipalHuman,
+		Role: store.DesktopRoleOperator, GrantSource: "owner_grant",
+	}
+	require.NoError(t, st.UpsertDesktopParticipant(ctx, g1))
+	require.NoError(t, st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+		DesktopID: dB.ID, PrincipalID: "u1", PrincipalKind: store.DesktopPrincipalHuman,
+		Role: store.DesktopRoleViewer, GrantSource: "owner_grant",
+	}))
+
+	// ListDesktopParticipantProjects sees both projects.
+	projs, err := st.ListDesktopParticipantProjects(ctx, "u1")
+	require.NoError(t, err)
+	assert.Len(t, projs, 2)
+
+	// Cutoff T2 strictly after T1.
+	cutoff := store.NextMonotonicTimestamp()
+	assert.True(t, cutoff.After(g1.CreatedAt))
+
+	// Delete inside WithTx for projA only.
+	var deleted int
+	var affected []string
+	err = st.WithTx(ctx, func(tx store.Store) error {
+		var dErr error
+		deleted, affected, dErr = tx.DeleteDesktopParticipantsForPrincipal(ctx, projA.ID, "u1", cutoff)
+		return dErr
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, deleted)
+	assert.Equal(t, []string{projA.ID}, affected)
+
+	// Grant 1 on dA is gone; grant on dB remains.
+	_, err = st.GetDesktopParticipant(ctx, dA.ID, "u1")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	_, err = st.GetDesktopParticipant(ctx, dB.ID, "u1")
+	require.NoError(t, err)
+
+	// Fresh Grant 2 on dA at T3 > T2.
+	g2 := &store.DesktopParticipant{
+		DesktopID: dA.ID, PrincipalID: "u1", PrincipalKind: store.DesktopPrincipalHuman,
+		Role: store.DesktopRoleOperator, GrantSource: "owner_grant",
+	}
+	require.NoError(t, st.UpsertDesktopParticipant(ctx, g2))
+	assert.True(t, g2.CreatedAt.After(cutoff))
+
+	// Delayed/duplicate DeleteDesktopParticipantBefore with old cutoff MUST NOT delete Grant 2.
+	err = st.DeleteDesktopParticipantBefore(ctx, dA.ID, "u1", cutoff)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	got, err := st.GetDesktopParticipant(ctx, dA.ID, "u1")
+	require.NoError(t, err)
+	assert.Equal(t, g2.ID, got.ID)
+}

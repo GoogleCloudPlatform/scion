@@ -771,6 +771,7 @@ func (s *Server) replaceGovernedRoleBinding(
 		CreatedBy:        user.ID(),
 	}
 
+	var desktopLosses []desktopMemberLoss
 	created, err := s.governanceService.ReplaceRoleBindingWithOptions(ctx, existing.ID, newBinding, "", accessconstraint.ReplaceRoleBindingOptions{
 		PreMutationCheck: func(ctx context.Context, tx store.Store, txExisting *store.RoleBinding, txOldRD, txNewRD *store.RoleDefinition) error {
 			if txExisting.RoleDefinitionID == txNewRD.ID {
@@ -789,6 +790,14 @@ func (s *Server) replaceGovernedRoleBinding(
 			// membership-loss check in the same transaction as the mutation.
 			if txExisting.ScopeType == store.RoleScopeProject && txExisting.ScopeID != "" {
 				if err := enqueueMembershipLossForPrincipalTx(ctx, tx, txExisting.PrincipalType, txExisting.PrincipalID, txExisting.ScopeID, store.MembershipLossTriggerMemberRoleChange, auditActorFromContext(ctx)); err != nil {
+					return err
+				}
+				affectedUsers, err := resolveAffectedUsersForPrincipalTx(ctx, tx, txExisting.PrincipalType, txExisting.PrincipalID)
+				if err != nil {
+					return err
+				}
+				desktopLosses, err = revokeDesktopGrantsOnFinalLossTx(ctx, tx, s.authzService, txExisting.ScopeID, affectedUsers)
+				if err != nil {
 					return err
 				}
 			}
@@ -842,6 +851,7 @@ func (s *Server) replaceGovernedRoleBinding(
 	if existing.ScopeType == store.RoleScopeProject && s.membershipService != nil {
 		s.membershipService.notifyMembershipLoss()
 	}
+	notifyDesktopMemberLosses(ctx, s, desktopLosses)
 	s.publishConduitAuthzChanged(conduitAuthzMatchForRoleBinding(existing))
 	slog.Info("role binding replaced",
 		"old_binding_id", existing.ID, "new_binding_id", created.ID,

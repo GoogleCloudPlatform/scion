@@ -35,6 +35,7 @@ import (
 // RoleStore implements store.RoleStore using Ent ORM.
 type RoleStore struct {
 	client *ent.Client
+	inTx   bool
 	// now is the clock the project membership reads evaluate binding
 	// activation windows against. It is the Go wall clock, the same clock
 	// the authorization kernel is given; tests replace it.
@@ -987,7 +988,10 @@ func (r *RoleStore) createRoleBinding(ctx context.Context, rb *store.RoleBinding
 		rb = &stored
 	}
 
-	createdAt := time.Now().UTC().Truncate(time.Microsecond)
+	createdAt := store.NextMonotonicTimestamp()
+	if r.inTx && !rb.EffectiveSince.IsZero() && rb.EffectiveSince.Before(createdAt) {
+		createdAt = rb.EffectiveSince.UTC()
+	}
 	issuanceID := issuanceStamp(shaping)
 
 	builder := r.client.RoleBinding.Create().

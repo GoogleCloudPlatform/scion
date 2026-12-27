@@ -346,8 +346,10 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.ProjectWorkspaceMigrationStore.inTx = true
 	txStore.AgentStore.inTx = true
 	txStore.GroupStore.inTx = true
+	txStore.RoleStore.inTx = true
 	txStore.BrokerDispatchStore.inTx = true
 	txStore.AccessConstraintStore.inTx = true
+	txStore.DesktopStore.inTx = true
 	txStore.MembershipLossCheckStore.inTx = true
 	txStore.AgentHoldStore.inTx = true
 	txStore.ConversationStore.inTx = true

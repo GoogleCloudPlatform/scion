@@ -900,9 +900,15 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request, id string) 
 	// The group row, its memberships and child edges, the role bindings
 	// bound to it, and its audit record commit or roll back together. The
 	// loss enqueue and notification below run only after the commit.
+	var desktopLosses []desktopMemberLoss
 	if err := s.store.WithTx(ctx, func(tx store.Store) error {
 		if err := tx.DeleteGroup(ctx, group.ID); err != nil {
 			return err
+		}
+		var dErr error
+		desktopLosses, dErr = revokeDesktopGrantsOnGroupChangeTx(ctx, tx, s.authzService, lossUsers)
+		if dErr != nil {
+			return dErr
 		}
 		return s.auditGroupDeleteTx(ctx, tx, group)
 	}); err != nil {
@@ -910,6 +916,7 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 	s.enqueueGroupChangeLoss(ctx, lossUsers)
+	notifyDesktopMemberLosses(ctx, s, desktopLosses)
 
 	s.publishConduitAuthzChanged(conduitAuthzMatch{})
 	s.InvalidatePooledGroupCacheAll()
@@ -1576,9 +1583,15 @@ func (s *Server) removeGroupMember(w http.ResponseWriter, r *http.Request, group
 	// The removal and its audit record commit or roll back together. The
 	// loss enqueue, quota release and notification below run only after
 	// the commit.
+	var desktopLosses []desktopMemberLoss
 	if err := s.store.WithTx(ctx, func(tx store.Store) error {
 		if err := tx.RemoveGroupMember(ctx, group.ID, memberType, memberID); err != nil {
 			return err
+		}
+		var dErr error
+		desktopLosses, dErr = revokeDesktopGrantsOnGroupChangeTx(ctx, tx, s.authzService, lossUsers)
+		if dErr != nil {
+			return dErr
 		}
 		return s.auditGroupMemberRemoveTx(ctx, tx, group.ID, memberType, memberID)
 	}); err != nil {
@@ -1586,6 +1599,7 @@ func (s *Server) removeGroupMember(w http.ResponseWriter, r *http.Request, group
 		return
 	}
 	s.enqueueGroupChangeLoss(ctx, lossUsers)
+	notifyDesktopMemberLosses(ctx, s, desktopLosses)
 
 	// Release quota reservation for the removed member (best-effort).
 	s.releaseGroupMemberSlot(ctx, group.ID, memberType, memberID)

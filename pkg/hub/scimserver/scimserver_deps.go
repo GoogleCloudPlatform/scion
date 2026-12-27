@@ -58,6 +58,15 @@ const (
 	AuditTypeGroupDelete    = "scim_group_delete"
 )
 
+// DesktopMemberLoss records a principal whose final qualifying membership in
+// ProjectID ended inside a SCIM transaction so the Hub can fence live desktop
+// streams and control post-commit without affecting newer post-return grants.
+type DesktopMemberLoss struct {
+	ProjectID string
+	UserID    string
+	Cutoff    time.Time
+}
+
 // SCIMDeps is everything the SCIM 2.0 server endpoints need from the Hub.
 // Package hub implements it with a live view over *Server (deps_scimserver.go)
 // so configuration or service changes made after New() take effect immediately.
@@ -97,9 +106,11 @@ type SCIMDeps interface {
 	CheckLastSuperAdminTx(ctx context.Context, tx store.Store, userID string) error
 	CheckUserRemovalAdminLockoutTx(ctx context.Context, tx store.Store, now time.Time, userID string, forDelete bool) error
 	RevokeUserAccessTokensForUserTx(ctx context.Context, tx store.Store, userID string) (int, error)
-	DeleteUserRowCascadeTx(ctx context.Context, tx store.Store, userID string, at time.Time) error
+	DeleteUserRowCascadeTx(ctx context.Context, tx store.Store, userID string, at time.Time) ([]DesktopMemberLoss, error)
+	RevokeDesktopGrantsForUserTx(ctx context.Context, tx store.Store, userID string) ([]DesktopMemberLoss, error)
 	AfterUserDeleted(ctx context.Context, userID string)
 	AfterUserDeactivated(ctx context.Context, userID string)
+	NotifyDesktopMemberLosses(ctx context.Context, losses []DesktopMemberLoss)
 	PublishConduitAuthzChanged(userID string)
 	RevokeAgentDelegationGrantsForSuspendedUser(ctx context.Context, userID string)
 	InvalidateProxyUserCache(emails ...string)
@@ -108,6 +119,7 @@ type SCIMDeps interface {
 	GroupClosureAuthority(ctx context.Context, st store.Store, groupID string) (string, error)
 	RecheckGroupClosureTx(ctx context.Context, tx store.Store, groupID, expectedClosure string) error
 	TransitiveGroupMemberUsersTx(ctx context.Context, tx store.Store, groupID string) ([]string, error)
+	RevokeDesktopGrantsOnGroupChangeTx(ctx context.Context, tx store.Store, userIDs []string) ([]DesktopMemberLoss, error)
 	ReserveGroupMemberSlot(ctx context.Context, groupID, memberType, memberID string) (created bool, err error)
 	ReleaseGroupMemberSlot(ctx context.Context, groupID, memberType, memberID string)
 	EnqueueGroupChangeLoss(ctx context.Context, userIDs []string)

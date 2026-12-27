@@ -1231,11 +1231,13 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 	displayNameChanged := false
 	presenceOptedOut := false
 	presenceUsersOnly := false
+	var desktopLosses []desktopMemberLoss
 	err = s.store.WithTx(ctx, func(tx store.Store) error {
 		suspended = false
 		displayNameChanged = false
 		presenceOptedOut = false
 		presenceUsersOnly = false
+		desktopLosses = nil
 		// A preference write reads, bumps and writes the per-user revision, so
 		// concurrent writers (including on another Hub process) must
 		// serialize on the user row or two commits could reuse a revision.
@@ -1439,6 +1441,11 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 				if _, err := tx.PurgeDelegateRepliesByOwner(ctx, txUser.ID); err != nil {
 					return fmt.Errorf("purge delegate pending replies on suspend: %w", err)
 				}
+				var dErr error
+				desktopLosses, dErr = revokeAllDesktopGrantsForUserTx(ctx, tx, txUser.ID)
+				if dErr != nil {
+					return dErr
+				}
 			}
 			mutationType := "user_suspend"
 			// Kept inline: classifies the admin suspend/reactivate audit mutation label, not an access-control check.
@@ -1524,6 +1531,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		clearOwnerVoiceContinuity(ctx, s, user.ID)
 		_ = s.PresenceService().DisableUser(ctx, user.ID)
 		s.publishUserSessionRevoked(ctx, user.ID)
+		notifyDesktopMemberLosses(ctx, s, desktopLosses)
 	}
 	if presenceOptedOut {
 		_ = s.PresenceService().DisableUser(ctx, user.ID)
@@ -2147,7 +2155,9 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 	if token != nil {
 		bindingsCheck = tokenDeleteBindingsCheck
 	}
+	var deletedDesktopLosses []desktopMemberLoss
 	err = s.store.WithTx(ctx, func(tx store.Store) error {
+		deletedDesktopLosses = nil
 		// Last-admin guard based on bindings, not User.Role (R4-C2).
 		if err := s.checkLastSuperAdminTx(ctx, tx, user.ID, superAdminRD); err != nil {
 			return err
@@ -2160,8 +2170,10 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 
 		// Agent guard, binding cascade (with the token rule for a
 		// token), skill injections, group memberships and the user row.
-		if err := deleteUserRowCascadeModeTx(ctx, tx, user.ID, s.membershipNow(), false, bindingsCheck); err != nil {
-			return err
+		var delErr error
+		deletedDesktopLosses, delErr = deleteUserRowCascadeModeTx(ctx, tx, user.ID, s.membershipNow(), false, bindingsCheck)
+		if delErr != nil {
+			return delErr
 		}
 
 		// Synchronous audit record (R4-C3).
@@ -2199,6 +2211,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 
 	s.afterUserDeleted(ctx, id)
 	s.PresenceService().PublishOfflineToProjects(id, presenceProjects)
+	notifyDesktopMemberLosses(ctx, s, deletedDesktopLosses)
 	s.InvalidateProxyUserCache(user.Email)
 
 	w.WriteHeader(http.StatusNoContent)
@@ -2421,7 +2434,8 @@ func writeBindingStateDrift(w http.ResponseWriter, err error) {
 // errors with writeUserDeleteCascadeError, and calls afterUserDeleted once
 // the transaction commits.
 func deleteUserRowCascadeTx(ctx context.Context, tx store.Store, userID string, at time.Time) error {
-	return deleteUserRowCascadeModeTx(ctx, tx, userID, at, false, nil)
+	_, err := deleteUserRowCascadeModeTx(ctx, tx, userID, at, false, nil)
+	return err
 }
 
 // deleteUserRowCascadeModeTx is deleteUserRowCascadeTx. completing is set
@@ -2429,13 +2443,14 @@ func deleteUserRowCascadeTx(ctx context.Context, tx store.Store, userID string, 
 // which deletes a user whose status is deleting; every other caller
 // refuses such a user with *userDeletionInProgressError. A non-nil check
 // judges the bindings the cascade deletes before any is deleted
-// (guardAndCascadeUserRoleBindingsCheckTx).
-func deleteUserRowCascadeModeTx(ctx context.Context, tx store.Store, userID string, at time.Time, completing bool, check userBindingsCheck) error {
+// (guardAndCascadeUserRoleBindingsCheckTx). It returns the desktop member
+// losses recorded inside tx so callers can notify brokers post-commit.
+func deleteUserRowCascadeModeTx(ctx context.Context, tx store.Store, userID string, at time.Time, completing bool, check userBindingsCheck) ([]desktopMemberLoss, error) {
 	// Refuse while agents or active delegations depend on the user
 	// (ptone/scion#2769, ptone/scion#2143), or while a forced deletion
 	// of the user is in progress.
 	if err := checkUserDeleteBlockersModeTx(ctx, tx, userID, completing); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Last-project-owner guard plus role-binding cascade
@@ -2445,12 +2460,12 @@ func deleteUserRowCascadeModeTx(ctx context.Context, tx store.Store, userID stri
 	// delete with 409 conflict (a concurrent revoke does not; residual
 	// race: ptone/scion#2769).
 	if err := guardAndCascadeUserRoleBindingsCheckTx(ctx, tx, userID, at, check); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Clean up user-scoped skill injections.
 	if _, err := tx.DeleteSkillInjectionsByScope(ctx, store.SkillInjectionScopeUser, userID); err != nil {
-		return fmt.Errorf("delete skill injections: %w", err)
+		return nil, fmt.Errorf("delete skill injections: %w", err)
 	}
 
 	// Remove the user's group memberships before the user row: the
@@ -2464,7 +2479,7 @@ func deleteUserRowCascadeModeTx(ctx context.Context, tx store.Store, userID stri
 	// takes owned group rows before membership rows, like a concurrent
 	// project delete's group cascade (no 40P01 between the two).
 	if _, err := tx.DeleteGroupMembershipsForUser(ctx, userID); err != nil {
-		return fmt.Errorf("delete group memberships: %w", err)
+		return nil, fmt.Errorf("delete group memberships: %w", err)
 	}
 
 	// Deactivate every edge with the user as the delegator that is active
@@ -2472,35 +2487,42 @@ func deleteUserRowCascadeModeTx(ctx context.Context, tx store.Store, userID stri
 	// block, or one reactivated after the check read but before the sweep
 	// (deactivateUserDelegatorEdgesTx).
 	if err := deactivateUserDelegatorEdgesTx(ctx, tx, userID); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Revoke any MCP OAuth grants and tokens for this user so orphaned rows
 	// are marked revoked and eligible for retention sweep.
 	if _, err := tx.RevokeMCPOAuthForUser(ctx, userID, at.UTC()); err != nil {
-		return fmt.Errorf("revoke mcp oauth grants: %w", err)
+		return nil, fmt.Errorf("revoke mcp oauth grants: %w", err)
 	}
 
 	// Purge any containerless personal delegate pending replies and delete the
 	// user's personal delegate record (ptone/scion#12181).
 	if _, err := tx.PurgeDelegateRepliesByOwner(ctx, userID); err != nil {
-		return fmt.Errorf("purge delegate pending replies: %w", err)
+		return nil, fmt.Errorf("purge delegate pending replies: %w", err)
 	}
 	if err := tx.DeletePersonalDelegateByOwner(ctx, userID); err != nil {
-		return fmt.Errorf("delete personal delegate: %w", err)
+		return nil, fmt.Errorf("delete personal delegate: %w", err)
 	}
 	if ps := proactiveStoreFrom(tx); ps != nil {
 		if err := ps.DeleteUserProactiveData(ctx, userID); err != nil {
-			return fmt.Errorf("delete voice proactive data: %w", err)
+			return nil, fmt.Errorf("delete voice proactive data: %w", err)
 		}
+	}
+
+	// Revoke all desktop participant grants for the deleted user in the same
+	// transaction so no stale participant rows survive user deletion.
+	desktopLosses, err := revokeAllDesktopGrantsForUserTx(ctx, tx, userID)
+	if err != nil {
+		return nil, err
 	}
 
 	// Delete the user record.
 	if err := tx.DeleteUser(ctx, userID); err != nil {
-		return fmt.Errorf("delete user: %w", err)
+		return nil, fmt.Errorf("delete user: %w", err)
 	}
 
-	return nil
+	return desktopLosses, nil
 }
 
 // writeUserDeleteCascadeError writes the response for an error returned by

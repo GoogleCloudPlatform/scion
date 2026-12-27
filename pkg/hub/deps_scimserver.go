@@ -130,28 +130,74 @@ func (d scimDeps) RevokeUserAccessTokensForUserTx(ctx context.Context, tx store.
 	return revokeUserAccessTokensForUserTx(ctx, tx, userID)
 }
 
-func (d scimDeps) DeleteUserRowCascadeTx(ctx context.Context, tx store.Store, userID string, at time.Time) error {
-	err := deleteUserRowCascadeModeTx(ctx, tx, userID, at, false, tokenDeleteBindingsCheck)
-	if err == nil {
+func toSCIMDesktopLosses(losses []desktopMemberLoss) []scimserver.DesktopMemberLoss {
+	if len(losses) == 0 {
 		return nil
+	}
+	out := make([]scimserver.DesktopMemberLoss, len(losses))
+	for i, l := range losses {
+		out[i] = scimserver.DesktopMemberLoss{
+			ProjectID: l.ProjectID,
+			UserID:    l.UserID,
+			Cutoff:    l.Cutoff,
+		}
+	}
+	return out
+}
+
+func (d scimDeps) DeleteUserRowCascadeTx(ctx context.Context, tx store.Store, userID string, at time.Time) ([]scimserver.DesktopMemberLoss, error) {
+	losses, err := deleteUserRowCascadeModeTx(ctx, tx, userID, at, false, tokenDeleteBindingsCheck)
+	if err == nil {
+		return toSCIMDesktopLosses(losses), nil
 	}
 	var blockedErr *userDeleteBlockedError
 	var lastOwnerErr *lastProjectOwnerDeleteError
 	var inProgressErr *userDeletionInProgressError
 	switch {
 	case errors.Is(err, errDeleteTargetMissing):
-		return scimserver.ErrDeleteTargetMissing
+		return nil, scimserver.ErrDeleteTargetMissing
 	case errors.Is(err, errBindingStateDrift), errors.Is(err, errUserRoleBindingsChanged):
-		return scimserver.ErrBindingStateDrift
+		return nil, scimserver.ErrBindingStateDrift
 	case errors.As(err, &blockedErr):
-		return scimserver.ErrDeleteBlockedByAgents
+		return nil, scimserver.ErrDeleteBlockedByAgents
 	case errors.As(err, &lastOwnerErr):
-		return scimserver.ErrDeleteBlockedByProjectOwner
+		return nil, scimserver.ErrDeleteBlockedByProjectOwner
 	case errors.As(err, &inProgressErr):
-		return scimserver.ErrDeleteInProgress
+		return nil, scimserver.ErrDeleteInProgress
 	default:
-		return err
+		return nil, err
 	}
+}
+
+func (d scimDeps) RevokeDesktopGrantsForUserTx(ctx context.Context, tx store.Store, userID string) ([]scimserver.DesktopMemberLoss, error) {
+	losses, err := revokeAllDesktopGrantsForUserTx(ctx, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return toSCIMDesktopLosses(losses), nil
+}
+
+func (d scimDeps) RevokeDesktopGrantsOnGroupChangeTx(ctx context.Context, tx store.Store, userIDs []string) ([]scimserver.DesktopMemberLoss, error) {
+	losses, err := revokeDesktopGrantsOnGroupChangeTx(ctx, tx, d.s.authzService, userIDs)
+	if err != nil {
+		return nil, err
+	}
+	return toSCIMDesktopLosses(losses), nil
+}
+
+func (d scimDeps) NotifyDesktopMemberLosses(ctx context.Context, losses []scimserver.DesktopMemberLoss) {
+	if len(losses) == 0 {
+		return
+	}
+	converted := make([]desktopMemberLoss, len(losses))
+	for i, l := range losses {
+		converted[i] = desktopMemberLoss{
+			ProjectID: l.ProjectID,
+			UserID:    l.UserID,
+			Cutoff:    l.Cutoff,
+		}
+	}
+	notifyDesktopMemberLosses(ctx, d.s, converted)
 }
 
 func (d scimDeps) AfterUserDeleted(ctx context.Context, userID string) {
