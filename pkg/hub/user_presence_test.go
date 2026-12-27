@@ -410,3 +410,243 @@ func TestUserPresence_EndToEndAndSecurityInvariants(t *testing.T) {
 		t.Fatal("expected session_revoked membershipChangedEvent on afterUserDeleted")
 	}
 }
+
+func TestUserPresence_ChatMembersAndLegacyEndpointAndDeleteOffline(t *testing.T) {
+	srv, st := testServer(t)
+	pub := NewChannelEventPublisher()
+	defer pub.Close()
+	srv.SetEventPublisher(pub)
+	ctx := context.Background()
+
+	adminUser := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "admin-chatpres@example.com",
+		DisplayName: "Admin",
+		Role:        store.UserRoleAdmin,
+		Status:      store.UserStatusActive,
+	}
+	userA := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "usera-chatpres@example.com",
+		DisplayName: "User A",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	userB := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "userb-chatpres@example.com",
+		DisplayName: "User B",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	for _, u := range []*store.User{adminUser, userA, userB} {
+		require.NoError(t, st.CreateUser(ctx, u))
+	}
+
+	proj := &store.Project{
+		ID:      uuid.NewString(),
+		Name:    "Chat Presence Project",
+		Slug:    "chat-pres-proj-" + uuid.NewString()[:6],
+		OwnerID: adminUser.ID,
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	memberRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	for _, uid := range []string{adminUser.ID, userA.ID, userB.ID} {
+		_, err := st.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               uuid.NewString(),
+			RoleDefinitionID: memberRole.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      uid,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          proj.ID,
+		})
+		require.NoError(t, err)
+	}
+
+	// Enable hub.user_presence.
+	setServerExperimentDefault(t, srv, experiments.UserPresence, true)
+
+	sessionCred := CredentialContext{Kind: CredentialKindInteractive}
+	sameOrigin := map[string]string{"Origin": "http://hub.test"}
+	userAIdent := NewAuthenticatedUser(userA.ID, userA.Email, userA.DisplayName, store.UserRoleMember, "")
+	userBIdent := NewAuthenticatedUser(userB.ID, userB.Email, userB.DisplayName, store.UserRoleMember, "")
+
+	// 1. userA reports "away" via /api/v1/presence; userB reports via legacy POST /api/v1/chat/presence.
+	rec := doPresenceRequest(t, srv, userAIdent, sessionCred, http.MethodPost, "/api/v1/presence",
+		map[string]string{"clientId": "tab-a", "state": "away"}, sameOrigin)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	rec = doPresenceRequest(t, srv, userBIdent, sessionCred, http.MethodPost, "/api/v1/chat/presence",
+		map[string]any{"projectIds": []string{proj.ID}}, sameOrigin)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// 2. GET /api/v1/chat/spaces/{projectId}/members returns PresenceService states
+	//    and Cache-Control: no-store, private.
+	rec = doPresenceRequest(t, srv, userBIdent, sessionCred, http.MethodGet,
+		"/api/v1/chat/spaces/"+proj.ID+"/members?include=humans", nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "no-store, private", rec.Header().Get("Cache-Control"))
+
+	var resp struct {
+		Humans []struct {
+			ID            string `json:"id"`
+			PresenceState string `json:"presenceState"`
+		} `json:"humans"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	statesByID := make(map[string]string, len(resp.Humans))
+	for _, h := range resp.Humans {
+		statesByID[h.ID] = h.PresenceState
+	}
+	assert.Equal(t, "away", statesByID[userA.ID])
+	assert.Equal(t, "active", statesByID[userB.ID])
+	assert.Equal(t, "", statesByID[adminUser.ID])
+
+	// 3. Opt-out userB -> legacy POST /api/v1/chat/presence honors opt-out and returns disabled.
+	rec = doPresenceRequest(t, srv, userBIdent, sessionCred, http.MethodPatch, "/api/v1/users/"+userB.ID,
+		map[string]any{"preferences": map[string]any{"presence": map[string]any{"visibility": "hidden"}}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	rec = doPresenceRequest(t, srv, userBIdent, sessionCred, http.MethodPost, "/api/v1/chat/presence",
+		map[string]any{"projectIds": []string{proj.ID}}, sameOrigin)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"status":"ok","state":"disabled"}`, rec.Body.String())
+
+	// Members endpoint now omits presence for userB (empty string, indistinguishable from offline).
+	rec = doPresenceRequest(t, srv, userAIdent, sessionCred, http.MethodGet,
+		"/api/v1/chat/spaces/"+proj.ID+"/members?include=humans", nil, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	resp.Humans = nil
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	statesByID = make(map[string]string, len(resp.Humans))
+	for _, h := range resp.Humans {
+		statesByID[h.ID] = h.PresenceState
+	}
+	assert.Equal(t, "", statesByID[userB.ID])
+
+	// 4. Deleting active/away userA emits project.<proj>.presence offline SSE event.
+	presCh, unsubPres := srv.events.Subscribe("project." + proj.ID + ".presence")
+	defer unsubPres()
+
+	rec = doRequest(t, srv, http.MethodDelete, "/api/v1/users/"+userA.ID, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+
+	select {
+	case evt := <-presCh:
+		var payload struct {
+			UserID string `json:"userId"`
+			State  string `json:"state"`
+		}
+		require.NoError(t, json.Unmarshal(evt.Data, &payload))
+		assert.Equal(t, userA.ID, payload.UserID)
+		assert.Equal(t, "offline", payload.State)
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected offline presence SSE event on user deletion")
+	}
+}
+
+func TestUserPresence_LegacyChatEndpointHardeningAndActivityExemption(t *testing.T) {
+	srv, st := testServer(t)
+	pub := NewChannelEventPublisher()
+	defer pub.Close()
+	srv.SetEventPublisher(pub)
+	ctx := context.Background()
+
+	user := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "legacy-hardening@example.com",
+		DisplayName: "Legacy Hardening",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, user))
+
+	proj := &store.Project{
+		ID:      uuid.NewString(),
+		Name:    "Legacy Hardening Proj",
+		Slug:    "legacy-hardening-" + uuid.NewString()[:6],
+		OwnerID: user.ID,
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	memberRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: memberRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      user.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          proj.ID,
+	})
+	require.NoError(t, err)
+
+	userIdent := NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, store.UserRoleMember, "")
+	sessionCred := CredentialContext{Kind: CredentialKindInteractive}
+	uatCred := CredentialContext{Kind: CredentialKindUAT}
+	sameOrigin := map[string]string{"Origin": "http://hub.test"}
+
+	// 1. With hub.user_presence OFF: legacy behavior accepts POST /api/v1/chat/presence
+	//    without Origin header.
+	setServerExperimentDefault(t, srv, experiments.UserPresence, false)
+	rec := doPresenceRequest(t, srv, userIdent, sessionCred, http.MethodPost, "/api/v1/chat/presence",
+		map[string]any{"projectIds": []string{proj.ID}}, nil)
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	// 2. With hub.user_presence ON: full presence invariants apply.
+	setServerExperimentDefault(t, srv, experiments.UserPresence, true)
+
+	// Non-session UAT credential -> 403.
+	rec = doPresenceRequest(t, srv, userIdent, uatCred, http.MethodPost, "/api/v1/chat/presence",
+		map[string]any{"projectIds": []string{proj.ID}}, sameOrigin)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// Missing Origin -> 403.
+	rec = doPresenceRequest(t, srv, userIdent, sessionCred, http.MethodPost, "/api/v1/chat/presence",
+		map[string]any{"projectIds": []string{proj.ID}}, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// Cross-origin -> 403.
+	rec = doPresenceRequest(t, srv, userIdent, sessionCred, http.MethodPost, "/api/v1/chat/presence",
+		map[string]any{"projectIds": []string{proj.ID}}, map[string]string{"Origin": "https://evil.example"})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// Non-JSON Content-Type -> 415.
+	rec = doPresenceRequest(t, srv, userIdent, sessionCred, http.MethodPost, "/api/v1/chat/presence",
+		map[string]any{"projectIds": []string{proj.ID}},
+		map[string]string{"Origin": "http://hub.test", "Content-Type": "text/plain"})
+	assert.Equal(t, http.StatusUnsupportedMediaType, rec.Code)
+
+	// Valid interactive session + same-origin JSON -> 200 with Cache-Control: no-store, private.
+	// Run through full srv.Handler() middleware to verify users.last_seen is not updated.
+	webToken, _, _, err := srv.userTokenService.GenerateTokenPair(
+		user.ID, user.Email, user.DisplayName, user.Role, ClientTypeWeb,
+	)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "http://hub.test/api/v1/chat/presence", bytes.NewBufferString(`{"projectIds":[]}`))
+	req.Host = "hub.test"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://hub.test")
+	req.Header.Set("Authorization", "Bearer "+webToken)
+	wRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wRec, req)
+	require.Equal(t, http.StatusOK, wRec.Code)
+	assert.Equal(t, "no-store, private", wRec.Header().Get("Cache-Control"))
+	if srv.userActivity != nil {
+		srv.userActivity.Close(ctx)
+	}
+	gotUser, err := st.GetUser(ctx, user.ID)
+	require.NoError(t, err)
+	assert.True(t, gotUser.LastSeen.IsZero(), "POST /api/v1/chat/presence must not update users.last_seen when hub.user_presence is enabled")
+
+	// Rate-limit exhaustion: burst is 10; 1 request already succeeded above, so 9 more succeed and the next -> 429.
+	for i := 1; i < 10; i++ {
+		r := doPresenceRequest(t, srv, userIdent, sessionCred, http.MethodPost, "/api/v1/chat/presence",
+			map[string]any{"projectIds": []string{proj.ID}}, sameOrigin)
+		require.Equal(t, http.StatusOK, r.Code, "burst request %d should succeed", i+1)
+	}
+	throttled := doPresenceRequest(t, srv, userIdent, sessionCred, http.MethodPost, "/api/v1/chat/presence",
+		map[string]any{"projectIds": []string{proj.ID}}, sameOrigin)
+	assert.Equal(t, http.StatusTooManyRequests, throttled.Code)
+	assert.NotEmpty(t, throttled.Header().Get("Retry-After"))
+}

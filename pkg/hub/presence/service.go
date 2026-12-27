@@ -260,6 +260,45 @@ func (s *Service) NotifyMemberRemoved(ctx context.Context, projectID, userID str
 	return nil
 }
 
+// SnapshotActiveProjects returns the active project IDs for userID if the user
+// currently has an active or away presence state. Callers performing account
+// deletion or user merge call this before the cascade deletes role bindings,
+// then call PublishOfflineToProjects after commit so open Chat UIs clear any
+// indicator immediately.
+func (s *Service) SnapshotActiveProjects(ctx context.Context, userID string) []string {
+	if userID == "" {
+		return nil
+	}
+	ps := s.deps.PresenceStore()
+	if ps == nil {
+		return nil
+	}
+	st, err := ps.GetUserPresenceState(ctx, userID, s.now())
+	if err != nil || (st != store.PresenceStateActive && st != store.PresenceStateAway) {
+		return nil
+	}
+	projectIDs, err := ps.ListUserActiveProjectIDs(ctx, userID)
+	if err != nil || len(projectIDs) == 0 {
+		return nil
+	}
+	return projectIDs
+}
+
+// PublishOfflineToProjects publishes an offline transition for userID on each
+// project in projectIDs.
+func (s *Service) PublishOfflineToProjects(userID string, projectIDs []string) {
+	if userID == "" || len(projectIDs) == 0 {
+		return
+	}
+	evt := PresenceEvent{
+		UserID: userID,
+		State:  store.PresenceStateOffline,
+	}
+	for _, pid := range projectIDs {
+		s.deps.PublishProjectPresence(pid, evt)
+	}
+}
+
 // GetProjectStates returns active/away states for eligible members of
 // projectID.
 func (s *Service) GetProjectStates(ctx context.Context, projectID string, callerIsAgent bool) (map[string]State, error) {

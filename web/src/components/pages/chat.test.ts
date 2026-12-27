@@ -53,6 +53,7 @@ import { chatNotifications } from '../../client/chat-notifications.js';
 import { FakeEventSource } from '../../client/__fixtures__/agent-store-harness.js';
 import { stateManager as realStateManager } from '../../client/state.js';
 import { RESUME_REFRESH_AFTER_MS } from '../../client/resume-refresh.js';
+import { resetServerFlagStateForTests, setServerFlags } from '../../utils/feature-flags.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -5379,5 +5380,46 @@ describe('chat page — cross-conversation star jump closes search', () => {
     dropdown!.dispatchEvent(new Event('sl-hide', { bubbles: true }));
     expect(tooltip!.disabled).toBe(false);
     expect(tooltip!.open).toBe(false);
+  });
+
+  it('skips legacy startPresenceHeartbeat when hub.user_presence is enabled and handles user-presence-updated states', () => {
+    const el = createPage();
+    el._presenceProjectIds = ['p1'];
+    el.v2HumanMembers = [
+      { id: 'u1', kind: 'user', displayName: 'Alice', presenceState: '' },
+      { id: 'u2', kind: 'user', displayName: 'Bob', presenceState: 'active' },
+    ];
+
+    vi.mocked(apiFetch).mockClear();
+    setServerFlags({ 'hub.user_presence': true });
+    try {
+      el.startPresenceHeartbeat();
+      expect(apiFetch).not.toHaveBeenCalledWith('/api/v1/chat/presence', expect.anything());
+    } finally {
+      resetServerFlagStateForTests();
+      el.stopPresenceHeartbeat();
+    }
+
+    // Active -> Away -> Offline updates v2HumanMembers in place.
+    el.handlePresenceUpdated(
+      new CustomEvent('user-presence-updated', {
+        detail: { data: { projectId: 'p1', userId: 'u1', state: 'active' } },
+      })
+    );
+    expect(el.v2HumanMembers[0].presenceState).toBe('active');
+
+    el.handlePresenceUpdated(
+      new CustomEvent('user-presence-updated', {
+        detail: { data: { projectId: 'p1', userId: 'u1', state: 'away' } },
+      })
+    );
+    expect(el.v2HumanMembers[0].presenceState).toBe('away');
+
+    el.handlePresenceUpdated(
+      new CustomEvent('user-presence-updated', {
+        detail: { data: { projectId: 'p1', userId: 'u1', state: 'offline' } },
+      })
+    );
+    expect(el.v2HumanMembers[0].presenceState).toBe('');
   });
 });

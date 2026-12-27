@@ -128,10 +128,10 @@ export class ScionChatAvatar extends LitElement {
   @property({ type: Number })
   size = 32;
 
-  /** Optional presence state: "active" shows a green dot, "idle" shows
-   *  a moon/sleep overlay. Omit for no indicator. */
+  /** Optional presence state: "active" shows a green dot, "away" (and legacy
+   *  "idle") shows an amber dot. "offline" or empty omits the indicator. */
   @property({ attribute: 'presence-state' })
-  presenceState: 'active' | 'idle' | '' = '';
+  presenceState: 'active' | 'away' | 'idle' | 'offline' | '' = '';
 
   @state()
   private imageFailed = false;
@@ -181,6 +181,7 @@ export class ScionChatAvatar extends LitElement {
       background: #22c55e;
     }
 
+    .presence-dot.away,
     .presence-dot.idle {
       background: #f59e0b;
     }
@@ -211,7 +212,9 @@ export class ScionChatAvatar extends LitElement {
             />`
           : initials}
       </div>
-      ${this.presenceState
+      ${this.presenceState === 'active' ||
+      this.presenceState === 'away' ||
+      this.presenceState === 'idle'
         ? html`<span
             class="presence-dot ${this.presenceState}"
             style="width:${dotSize}px;height:${dotSize}px"

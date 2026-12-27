@@ -336,3 +336,67 @@ func TestPresenceHandlers_HardeningAndOptOut(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, throttled.Code)
 	assert.NotEmpty(t, throttled.Header().Get("Retry-After"))
 }
+
+func TestPresenceService_SnapshotAndPublishOfflineToProjects(t *testing.T) {
+	deps, svc, _, projID, userID := setupPresenceFixture(t)
+	ctx := context.Background()
+
+	// Offline user -> empty snapshot.
+	assert.Empty(t, svc.SnapshotActiveProjects(ctx, userID))
+
+	// Active user -> returns active project IDs.
+	_, err := svc.UpsertLease(ctx, userID, "tab-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	deps.takeEvents()
+
+	projects := svc.SnapshotActiveProjects(ctx, userID)
+	assert.Equal(t, []string{projID}, projects)
+
+	// Publishing offline emits offline event on each snapshotted project.
+	svc.PublishOfflineToProjects(userID, projects)
+	evts := deps.takeEvents()
+	require.Len(t, evts, 1)
+	assert.Equal(t, projID, evts[0].projectID)
+	assert.Equal(t, PresenceEvent{UserID: userID, State: store.PresenceStateOffline}, evts[0].evt)
+}
+
+func TestPresenceHandlers_HandleLegacyChatHardening(t *testing.T) {
+	deps, _, h, _, _ := setupPresenceFixture(t)
+
+	postLegacy := func(headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/presence", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.HandleLegacyChat(rec, req)
+		return rec
+	}
+
+	// Non-session caller -> 403.
+	savedUser := deps.writeUser
+	deps.writeUser = nil
+	assert.Equal(t, http.StatusForbidden, postLegacy(nil).Code)
+	deps.writeUser = savedUser
+
+	// Non-JSON Content-Type -> 415.
+	assert.Equal(t, http.StatusUnsupportedMediaType, postLegacy(map[string]string{"Content-Type": "text/plain"}).Code)
+
+	// Cross-site -> 403.
+	assert.Equal(t, http.StatusForbidden, postLegacy(map[string]string{"Sec-Fetch-Site": "cross-site"}).Code)
+
+	// Valid session + JSON + same-origin -> 200 with Cache-Control: no-store, private.
+	h.limiter = NewUserRateLimiter(DefaultRateBurst, DefaultRateInterval)
+	okRec := postLegacy(nil)
+	assert.Equal(t, http.StatusOK, okRec.Code)
+	assert.Equal(t, "no-store, private", okRec.Header().Get("Cache-Control"))
+
+	// Exhaust remaining burst (DefaultRateBurst - 1) then next request -> 429 with Retry-After.
+	for i := 1; i < DefaultRateBurst; i++ {
+		assert.Equal(t, http.StatusOK, postLegacy(nil).Code)
+	}
+	throttled := postLegacy(nil)
+	assert.Equal(t, http.StatusTooManyRequests, throttled.Code)
+	assert.NotEmpty(t, throttled.Header().Get("Retry-After"))
+}

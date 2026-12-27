@@ -126,6 +126,63 @@ func (h *Handlers) HandleUpsert(w http.ResponseWriter, r *http.Request) {
 	apierr.WriteJSON(w, http.StatusOK, map[string]string{"state": res.State})
 }
 
+// HandleLegacyChat serves POST /api/v1/chat/presence when hub.user_presence is
+// enabled. It enforces the same interactive-session, same-origin CSRF/JSON,
+// and per-user rate-limit invariants as HandleUpsert before delegating to
+// Service.UpsertLease with a fixed legacy-chat client token.
+func (h *Handlers) HandleLegacyChat(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		apierr.MethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	if !h.deps.ExperimentEnabled(experiments.UserPresence) {
+		apierr.WriteError(w, http.StatusNotFound, "experiment_disabled", "user presence is not enabled", nil)
+		return
+	}
+	user, ok := h.deps.RequireWriteSession(w, r)
+	if !ok {
+		return
+	}
+	if status, code, msg := h.deps.ValidateWriteOriginAndContentType(r); status != 0 {
+		apierr.WriteError(w, status, code, msg, nil)
+		return
+	}
+	if allowed, retryAfter := h.limiter.Allow(user.ID(), h.service.now()); !allowed {
+		secs := int(retryAfter.Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		apierr.WriteError(w, http.StatusTooManyRequests, "rate_limited", "too many presence requests", nil)
+		return
+	}
+
+	var sessionGen int64
+	if st := h.deps.Store(); st != nil {
+		if u, err := st.GetUser(r.Context(), user.ID()); err == nil && u != nil {
+			sessionGen = u.SessionGeneration
+		}
+	}
+
+	res, err := h.service.UpsertLease(r.Context(), user.ID(), "legacy-chat", store.PresenceStateActive, sessionGen)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrUserNotActive), errors.Is(err, store.ErrNotFound):
+			apierr.Forbidden(w)
+		default:
+			apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError, "failed to update presence", nil)
+		}
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store, private")
+	if res.Disabled {
+		apierr.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok", "state": "disabled"})
+		return
+	}
+	apierr.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
 // HandleOffline serves POST /api/v1/presence/offline.
 func (h *Handlers) HandleOffline(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {

@@ -353,6 +353,14 @@ func (d multiIdentityDeps) PublishUserMerged(sourceUserID string) {
 	publishUserMerged(d.s.getEventPublisher(), sourceUserID)
 }
 
+func (d multiIdentityDeps) SnapshotPresenceProjects(ctx context.Context, userID string) []string {
+	return d.s.PresenceService().SnapshotActiveProjects(ctx, userID)
+}
+
+func (d multiIdentityDeps) PublishPresenceOffline(userID string, projectIDs []string) {
+	d.s.PresenceService().PublishOfflineToProjects(userID, projectIDs)
+}
+
 func (d multiIdentityDeps) CleanupMergedSourcePostCommit(ctx context.Context, sourceUserID string, droppedSecretKeys []string) {
 	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), userScopedDataCleanupTimeout)
 	defer cancel()

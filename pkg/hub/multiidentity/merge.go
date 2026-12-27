@@ -1066,6 +1066,7 @@ func (s *Service) commitMerge(
 	ticketID string,
 ) (*MergeCommitResponse, error) {
 	now := s.deps.Now()
+	presenceProjects := s.deps.SnapshotPresenceProjects(ctx, sourceUserID)
 	var (
 		mergeRec      *store.UserMerge
 		execRes       *store.UserMergeExecResult
@@ -1189,6 +1190,7 @@ func (s *Service) commitMerge(
 	// Post-commit cleanup & stream invalidation (PR3-SEC-1, PR3-SEC-3, PR3-SEC-5, SEC-4).
 	s.deps.CleanupMergedSourcePostCommit(ctx, sourceUserID, execRes.DroppedSecretKeys)
 	s.deps.PublishUserMerged(sourceUserID)
+	s.deps.PublishPresenceOffline(sourceUserID, presenceProjects)
 	s.deps.PublishConduitAuthzChanged(sourceUserID)
 	s.deps.InvalidatePooledGroupCacheForUser(sourceUserID)
 	s.deps.InvalidatePooledGroupCacheForUser(targetUserID)
