@@ -2250,7 +2250,11 @@ func (s *Server) skillGitHubDoerForEndpoint(ep githubfetch.Endpoint) githubfetch
 	if s.workstation {
 		network = remotefetch.NetworkSystem
 	}
-	return githubfetch.NewDoer(ep, network, 16<<20, lim.RequestTimeout, s.resourceLog)
+	doer := githubfetch.NewDoer(ep, network, 16<<20, lim.RequestTimeout, s.resourceLog)
+	if githubDoerTestWrapper != nil {
+		return githubDoerTestWrapper(ep, doer)
+	}
+	return doer
 }
 
 // getSkillGitHubClient returns a githubfetch.Client for Hub skill resolution.

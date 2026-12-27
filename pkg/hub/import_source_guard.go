@@ -76,10 +76,17 @@ var githubArchiveHosts = []string{"github.com", "codeload.github.com"}
 // never sets it.
 var importDownloadOverride config.RemoteDownloadFunc
 
-// importGitHubClientOverride, when set, replaces the default githubfetch.Client
-// for Hub GitHub import/discover/reimport fetches when s.templateGitHubClient
-// is nil. It exists for pkg/hub tests; production code never sets it.
-var importGitHubClientOverride *githubfetch.Client
+// importGitHubClientOverride, when set, constructs the default
+// githubfetch.Client for Hub GitHub import/discover/reimport fetches when
+// s.templateGitHubClient is nil. It exists for pkg/hub tests; production code
+// never sets it.
+var importGitHubClientOverride func(s *Server) *githubfetch.Client
+
+// githubDoerTestWrapper, when set, wraps production githubfetch.Doer instances
+// created by pkg/hub (for skill resolution, template reimport, and drift
+// checks). It exists for pkg/hub tests to block accidental non-loopback
+// outbound GitHub requests; production code never sets it.
+var githubDoerTestWrapper func(githubfetch.Endpoint, githubfetch.Doer) githubfetch.Doer
 
 // sharedGitLabCooldown is the process-wide GitLab rate-limit cooldown tracker
 // (kept separate from GitHub's cooldown so anonymous GitLab rate limits never
@@ -601,7 +608,7 @@ func (s *Server) getImportSCMRegistry(lim scmfetch.Limits) *scmfetch.Registry {
 
 func (s *Server) getImportGitHubClient(lim githubfetch.Limits) *githubfetch.Client {
 	if s.templateGitHubClient == nil && importGitHubClientOverride != nil {
-		return importGitHubClientOverride
+		return importGitHubClientOverride(s)
 	}
 	return s.getTemplateGitHubClient(lim)
 }

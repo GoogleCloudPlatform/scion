@@ -25,6 +25,7 @@ import (
 	entgo "entgo.io/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hook"
+	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -88,6 +89,9 @@ func newTestHubServer(t testing.TB, cfg ServerConfig, s store.Store) (*Server, e
 	if err != nil {
 		return nil, err
 	}
+	// Isolate GitHub rate-limit cooldown state per test server so a 429 in one
+	// test cannot poison unrelated tests in the same shard (ptone/scion#12889).
+	srv.ghCooldown = githubfetch.NewCooldown(nil)
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 	return srv, nil
 }

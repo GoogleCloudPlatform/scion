@@ -179,7 +179,11 @@ func (s *Server) newTemplateGitHubDoer(ep githubfetch.Endpoint, lim githubfetch.
 	if reqTimeout <= 0 {
 		reqTimeout = lim.Timeout
 	}
-	return githubfetch.NewDoer(ep, network, lim.MaxDownload, reqTimeout, s.resourceLog)
+	doer := githubfetch.NewDoer(ep, network, lim.MaxDownload, reqTimeout, s.resourceLog)
+	if githubDoerTestWrapper != nil {
+		return githubDoerTestWrapper(ep, doer)
+	}
+	return doer
 }
 
 // targetTemplatePersistence is the template persistence used by reimport. It
