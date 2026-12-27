@@ -110,7 +110,9 @@ func TestLeaveBindingClass_Table(t *testing.T) {
 // here means leaveBindingClass must be reviewed for the new field,
 // constant or role kind, and the golden list updated with it.
 var (
-	leaveClassGoldenRoleBindingFields    = []string{"CreatedAt", "CreatedBy", "ExpiresAt", "ID", "IssuanceID", "NotBefore", "PrincipalID", "PrincipalType", "RoleDefinitionID", "ScopeID", "ScopeType", "SourceRuleID"}
+	// EffectiveSince is a non-serialized (json:"-") in-tx carry-over field for
+	// atomic role replacements and does not affect leave classification.
+	leaveClassGoldenRoleBindingFields    = []string{"CreatedAt", "CreatedBy", "EffectiveSince", "ExpiresAt", "ID", "IssuanceID", "NotBefore", "PrincipalID", "PrincipalType", "RoleDefinitionID", "ScopeID", "ScopeType", "SourceRuleID"}
 	leaveClassGoldenRoleDefinitionFields = []string{"ConfersMembership", "CreatedAt", "Description", "ID", "IssuanceID", "Name", "Permissions", "ScopeType", "System", "UpdatedAt"}
 	leaveClassGoldenConstants            = map[string]string{
 		"ProjectRoleAdmin":          store.ProjectRoleAdmin,

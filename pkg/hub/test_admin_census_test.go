@@ -175,6 +175,16 @@ var testAdminAuthorityReadCensus = map[string]string{
 
 	"internal/authz/authz.go:ActiveDirectProjectRoles:ListRoleBindingsForPrincipal": censusClamped,
 
+	// Desktops direct + 1-hop membership and interval-union continuity: clamped
+	// via desktopClampFn (hubClampBindingsForUser) with explicit activation /
+	// [NotBefore, ExpiresAt) interval enforcement.
+	"deps_base.go:userHadQualifyingMembershipContinuous:ListRoleBindingsForPrincipal":     "decision: desktop direct+1-hop interval-union continuity; clamps direct bindings via desktopClampFn (hubClampBindingsForUser) and evaluates [NotBefore, ExpiresAt) windows via intersectMembershipInterval/intervalsCover",
+	"deps_base.go:userHadQualifyingMembershipContinuous:ListRoleBindingsForPrincipals":    "decision: desktop direct+1-hop interval-union continuity; clamps 1-hop group bindings via desktopClampFn (hubClampBindingsForUser) and evaluates [NotBefore, ExpiresAt) windows via intersectMembershipInterval/intervalsCover",
+	"deps_base.go:userHadQualifyingMembershipContinuous:ListUserGroupMembershipIntervals": "decision: desktop 1-hop direct group membership [AddedAt, ExpiresAt) intervals fed to clamped group binding read and interval-union continuity",
+	"deps_base.go:userHasDesktopProjectMembership:ListRoleBindingsForPrincipal":           "decision: desktop direct+1-hop project membership; clamps direct bindings via desktopClampFn (hubClampBindingsForUser) and filters via authz.IsBindingActive",
+	"deps_base.go:userHasDesktopProjectMembership:ListRoleBindingsForPrincipals":          "decision: desktop direct+1-hop project membership; clamps 1-hop group bindings via desktopClampFn (hubClampBindingsForUser) and filters via authz.IsBindingActive",
+	"deps_base.go:userHasDesktopProjectMembership:ListUserGroupMembershipIntervals":       "decision: desktop 1-hop direct group membership intervals filtered to active (ExpiresAt > now) and fed to clamped group binding read",
+
 	// Inside the authorization service: group closures that feed the
 	// clamped binding read with the user principal in the same list (the
 	// clamps' invariant). Group membership itself carries no authority and
@@ -230,6 +240,7 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"quota.go:resolveEffectiveLimitWithSource:GetUserGroups":                                                  "restriction: quota limits by group",
 	"quota.go:loadSubjectBindings:GetUserGroups":                                                              "restriction: token budget limits by group",
 	"membership_loss.go:membershipExpiryScan:ListAllRoleBindings":                                             "revocation: finds expired bindings to process membership loss",
+	"membership_loss.go:membershipExpiryScan:ListExpiredGroupMemberships":                                     "revocation: finds expired user group memberships to process desktop membership loss",
 	"handlers_groups.go:authorizeGroupMemberGrant:GetGroupMembership":                                         "group governance: the caller's group role (not a role binding); the grant itself goes through CanDelegate with the grantee",
 	"handlers_groups.go:removeGroupMember:GetGroupMembership":                                                 "group governance: the caller's group role for a removal",
 	"handlers_groups.go:removeGroupMember:CountGroupMembersByRole":                                            "guard: last group owner on removal",
