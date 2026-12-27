@@ -34,16 +34,22 @@
   var inflight = new Map();
   var initId = null;
   var initialized = false;
+  var hostSupportsOpenLinks = false;
   var lastWidth = 0;
   var lastHeight = 0;
   var resizeObserver = null;
+
+  var OPEN_LINK_TIMEOUT_MS = 5000;
 
   var generation = 0;
   var loadSeq = 0;
   var listSeq = 0;
   var selectSeq = 0;
+  var openLinkSeq = 0;
   var waitTimer = null;
   var expiryTimer = null;
+  var openLinkTimer = null;
+  var openLinkInFlight = false;
   var pendingToolInput = null;
 
   var state = createEmptyState();
@@ -53,6 +59,7 @@
   function createEmptyState() {
     return {
       artifactId: '',
+      projectId: '',
       seq: 0,
       title: 'Scion App Preview',
       visiblePinnedTitle: '',
@@ -141,6 +148,10 @@
       clearTimeout(expiryTimer);
       expiryTimer = null;
     }
+    if (openLinkTimer !== null) {
+      clearTimeout(openLinkTimer);
+      openLinkTimer = null;
+    }
   }
 
   function discardInflightForOldGenerations() {
@@ -151,12 +162,260 @@
     });
   }
 
+  function validateAuthority(authority) {
+    if (!authority || authority.indexOf('@') !== -1) return false;
+    var host = authority;
+    var portStr = '';
+    if (authority.charAt(0) === '[') {
+      var closeBracket = authority.indexOf(']');
+      if (closeBracket <= 1) return false;
+      host = authority.slice(1, closeBracket);
+      if (!/^[0-9a-fA-F:.]+$/.test(host)) return false;
+      var rest = authority.slice(closeBracket + 1);
+      if (rest.length > 0) {
+        if (rest.charAt(0) !== ':') return false;
+        portStr = rest.slice(1);
+        if (!portStr) return false;
+      }
+    } else {
+      var colonIdx = authority.lastIndexOf(':');
+      if (colonIdx !== -1) {
+        if (authority.indexOf(':') !== colonIdx) return false;
+        host = authority.slice(0, colonIdx);
+        portStr = authority.slice(colonIdx + 1);
+        if (!portStr) return false;
+      }
+      if (!host || host.charAt(0) === '.' || host.indexOf('..') !== -1) return false;
+      if (!/^[A-Za-z0-9.-]+$/.test(host)) return false;
+    }
+    if (portStr) {
+      if (!/^[0-9]{1,5}$/.test(portStr)) return false;
+      var portNum = Number(portStr);
+      if (!Number.isSafeInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+    }
+    return true;
+  }
+
+  function validateCanonicalWebUrl(rawUrl, artifactId, seq, projectId) {
+    if (typeof rawUrl !== 'string' || !rawUrl) return '';
+    if (typeof artifactId !== 'string' || !artifactId) return '';
+    if (!Number.isSafeInteger(seq) || seq < 0) return '';
+    if (/[\x00-\x1f\x7f\s\\?#]/.test(rawUrl)) return '';
+
+    var m = /^(https?):\/\/([^/?#\\]+)(\/[^?#\\]*)$/i.exec(rawUrl);
+    if (!m) return '';
+    var scheme = m[1].toLowerCase();
+    var authority = m[2];
+    var path = m[3];
+    if (!validateAuthority(authority)) return '';
+
+    if (path.indexOf('//') !== -1) return '';
+    var segments = path.slice(1).split('/');
+    for (var i = 0; i < segments.length; i++) {
+      var seg = segments[i];
+      if (!seg || seg === '.' || seg === '..') return '';
+      if (/%2f|%5c/i.test(seg)) return '';
+    }
+
+    var encodedArtId = encodeURIComponent(artifactId);
+    var suffix = seq > 0 ? '/v/' + String(seq) : '';
+    var pathValid = false;
+
+    if (typeof projectId === 'string' && projectId) {
+      var expectedProjectPath =
+        '/projects/' + encodeURIComponent(projectId) + '/artifacts/' + encodedArtId + suffix;
+      pathValid = path === expectedProjectPath;
+    } else {
+      var expectedDirectPath = '/artifacts/' + encodedArtId + suffix;
+      if (path === expectedDirectPath) {
+        pathValid = true;
+      } else if (
+        segments[0] === 'projects' &&
+        segments.length >= 4 &&
+        segments[2] === 'artifacts' &&
+        segments[3] === encodedArtId
+      ) {
+        if (seq > 0) {
+          pathValid =
+            segments.length === 6 && segments[4] === 'v' && segments[5] === String(seq);
+        } else {
+          pathValid = segments.length === 4;
+        }
+      }
+    }
+    if (!pathValid) return '';
+
+    var normalized = scheme + '://' + authority + path;
+    if (typeof URL === 'function') {
+      try {
+        var parsed = new URL(normalized);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+        if (parsed.username || parsed.password || !parsed.hostname) return '';
+        if (parsed.search || parsed.hash) return '';
+        if (parsed.pathname !== path) return '';
+      } catch (_) {
+        return '';
+      }
+    }
+    return normalized;
+  }
+
+  function clearWebLinkFallback() {
+    var fallback = document.getElementById('web-link-fallback');
+    if (fallback) {
+      fallback.hidden = true;
+      if (fallback.dataset) delete fallback.dataset.state;
+    }
+    var statusEl = document.getElementById('web-link-status');
+    if (statusEl) statusEl.textContent = '';
+    var urlEl = document.getElementById('web-link-url');
+    if (urlEl) urlEl.textContent = '';
+  }
+
   function clearWebLink() {
+    openLinkSeq++;
+    openLinkInFlight = false;
+    if (openLinkTimer !== null) {
+      clearTimeout(openLinkTimer);
+      openLinkTimer = null;
+    }
     var link = document.getElementById('web-fallback-link');
     if (link) {
       link.removeAttribute('href');
       link.hidden = true;
     }
+    clearWebLinkFallback();
+  }
+
+  function showWebLinkFallback(statusText, url, stateTag) {
+    var fallback = document.getElementById('web-link-fallback');
+    var statusEl = document.getElementById('web-link-status');
+    var urlEl = document.getElementById('web-link-url');
+    if (statusEl) statusEl.textContent = statusText;
+    if (urlEl) urlEl.textContent = url;
+    if (fallback) {
+      if (fallback.dataset) fallback.dataset.state = stateTag || 'fallback';
+      fallback.hidden = false;
+    }
+    notifySizeChanged();
+  }
+
+  function requestOpenWebLink() {
+    var url = validateCanonicalWebUrl(
+      state.webUrl,
+      state.artifactId,
+      state.seq,
+      state.projectId
+    );
+    if (!url) {
+      state.webUrl = '';
+      clearWebLink();
+      return;
+    }
+    if (openLinkInFlight) return;
+
+    if (!initialized || !hostSupportsOpenLinks) {
+      showWebLinkFallback(
+        'This host does not support opening external links directly. Copy the Scion Web URL below to open it in your browser:',
+        url,
+        'unsupported'
+      );
+      return;
+    }
+
+    var gen = generation;
+    var mySeq = ++openLinkSeq;
+    openLinkInFlight = true;
+
+    var reqId = nextRpcId++;
+    var rpcPromise = new Promise(function (resolve, reject) {
+      inflight.set(reqId, { resolve: resolve, reject: reject, gen: gen });
+      window.parent.postMessage(
+        { jsonrpc: '2.0', id: reqId, method: 'ui/open-link', params: { url: url } },
+        '*'
+      );
+    });
+
+    if (openLinkTimer !== null) {
+      clearTimeout(openLinkTimer);
+      openLinkTimer = null;
+    }
+    if (typeof setTimeout === 'function') {
+      openLinkTimer = setTimeout(function () {
+        openLinkTimer = null;
+        if (gen !== generation || mySeq !== openLinkSeq) return;
+        inflight.delete(reqId);
+        openLinkInFlight = false;
+        showWebLinkFallback(
+          'Opening Scion Web timed out waiting for the host. Copy the URL below to open it in your browser:',
+          url,
+          'timeout'
+        );
+      }, OPEN_LINK_TIMEOUT_MS);
+    }
+
+    rpcPromise.then(
+      function (res) {
+        if (openLinkTimer !== null) {
+          clearTimeout(openLinkTimer);
+          openLinkTimer = null;
+        }
+        if (gen !== generation || mySeq !== openLinkSeq) return;
+        openLinkInFlight = false;
+
+        if (res && res.isError === true) {
+          showWebLinkFallback(
+            'The host declined or could not open Scion Web. Copy the URL below to open it in your browser:',
+            url,
+            'denied'
+          );
+          return;
+        }
+
+        showWebLinkFallback(
+          'Requested the host to open Scion Web. If a browser tab did not open, copy the URL below:',
+          url,
+          'accepted'
+        );
+      },
+      function (err) {
+        if (openLinkTimer !== null) {
+          clearTimeout(openLinkTimer);
+          openLinkTimer = null;
+        }
+        if (gen !== generation || mySeq !== openLinkSeq) return;
+        openLinkInFlight = false;
+
+        var isMethodUnsupported =
+          err &&
+          (err.code === -32601 ||
+            (typeof err.message === 'string' &&
+              /not found|unsupported|not supported/i.test(err.message)));
+        showWebLinkFallback(
+          isMethodUnsupported
+            ? 'This host does not support opening external links directly. Copy the Scion Web URL below to open it in your browser:'
+            : 'The host declined or could not open Scion Web. Copy the URL below to open it in your browser:',
+          url,
+          isMethodUnsupported ? 'unsupported' : 'error'
+        );
+      }
+    );
+  }
+
+  function bindWebLinkHandlers() {
+    var link = document.getElementById('web-fallback-link');
+    if (!link || typeof link.addEventListener !== 'function') return;
+    link.addEventListener('click', function (ev) {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      requestOpenWebLink();
+    });
+    link.addEventListener('keydown', function (ev) {
+      if (!ev || ev.repeat) return;
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+        requestOpenWebLink();
+      }
+    });
   }
 
   function resetMountState() {
@@ -1540,18 +1799,22 @@
     }
 
     var title = sc.title ? String(sc.title) : 'Scion App Preview';
+    var resProjectId =
+      typeof sc.project_id === 'string' && sc.project_id.trim() ? sc.project_id.trim() : '';
     state.title = title;
     state.visiblePinnedTitle = title;
     state.visiblePinnedSeq = resSeq;
+    state.projectId = resProjectId;
     var titleEl = document.getElementById('app-title');
     if (titleEl) titleEl.textContent = title;
 
     var link = document.getElementById('web-fallback-link');
-    var url = sc.web_url ? String(sc.web_url) : '';
-    state.webUrl = url;
+    var rawUrl = typeof sc.web_url === 'string' ? sc.web_url : '';
+    var validatedUrl = validateCanonicalWebUrl(rawUrl, resArtifactId, resSeq, resProjectId);
+    state.webUrl = validatedUrl;
     if (link) {
-      if (/^https?:\/\//i.test(url)) {
-        link.href = url;
+      if (validatedUrl) {
+        link.href = validatedUrl;
         link.hidden = false;
       } else {
         link.removeAttribute('href');
@@ -1697,6 +1960,16 @@
       }
       if (msg.id === initId && !initialized && 'result' in msg) {
         initialized = true;
+        var caps =
+          msg.result && isPlainObject(msg.result.hostCapabilities)
+            ? msg.result.hostCapabilities
+            : null;
+        hostSupportsOpenLinks = Boolean(
+          caps &&
+            caps.openLinks !== undefined &&
+            caps.openLinks !== null &&
+            caps.openLinks !== false
+        );
         if (msg.result && msg.result.hostContext) applyHostTheme(msg.result.hostContext);
         window.parent.postMessage(
           { jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} },
@@ -1732,6 +2005,7 @@
     resetMountState();
   });
 
+  bindWebLinkHandlers();
   observeSizeChanges();
 
   initId = nextRpcId;

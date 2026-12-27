@@ -318,8 +318,8 @@ func TestMCPApps_StaticShellTwoViewersZeroLeakage(t *testing.T) {
 			t.Fatalf("static shell HTML leaked or kept forbidden string %q", forbidden)
 		}
 	}
-	if !strings.Contains(cAda.Text, `/^https?:\/\//i.test(url)`) {
-		t.Fatal("static shell HTML missing /^https?:\\/\\//i URL scheme validation before assigning link.href")
+	if !strings.Contains(cAda.Text, `validateCanonicalWebUrl(`) {
+		t.Fatal("static shell HTML missing canonical URL validation before assigning link.href")
 	}
 }
 
@@ -2076,7 +2076,7 @@ function createHarness() {
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
     params: {
-      structuredContent: { artifact_id: "art-2", title: "Todo App", seq: 1, web_url: webUrl },
+      structuredContent: { artifact_id: "art-2", title: "Todo App", seq: 1, web_url: "https://hub.example.com/projects/p1/artifacts/art-2/v/1" },
       _meta: { "scion/app": { interactiveEligible: true } }
     }
   });
@@ -2105,7 +2105,7 @@ function createHarness() {
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
     params: {
-      structuredContent: { artifact_id: "art-3", title: "Future App", seq: 3, web_url: webUrl },
+      structuredContent: { artifact_id: "art-3", title: "Future App", seq: 3, web_url: "https://hub.example.com/projects/p1/artifacts/art-3/v/3" },
       _meta: { "scion/app": { interactiveEligible: true } }
     }
   });

@@ -166,10 +166,14 @@ body{margin:0;padding:12px;line-height:1.45;font-size:14px;background:var(--scio
 .card{border:1px solid var(--scion-border);border-radius:var(--scion-radius);padding:14px;background:var(--scion-surface)}
 .header{display:flex;align-items:baseline;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
 #app-title{margin:0;font-size:1.05rem;font-weight:600;line-height:1.3;overflow-wrap:anywhere;min-width:0;flex:1 1 12rem}
-.primary-link{display:inline-block;flex:0 0 auto;font-weight:600;font-size:0.86rem;color:var(--scion-primary);max-width:100%;overflow-wrap:anywhere}
+.primary-link{display:inline-block;flex:0 0 auto;font-weight:600;font-size:0.86rem;color:var(--scion-primary);max-width:100%;overflow-wrap:anywhere;cursor:pointer}
 .primary-link:focus-visible{outline:2px solid var(--scion-primary);outline-offset:2px;border-radius:4px}
 p{margin:6px 0 0}
 .muted{color:var(--scion-text-muted);font-size:0.86rem}
+.web-link-fallback{margin-top:8px;padding:8px 10px;border:1px solid var(--scion-border-subtle);border-radius:6px;background:var(--scion-surface-subtle)}
+.web-link-status{margin:0;font-size:0.84rem;color:var(--scion-text-muted)}
+.web-link-url{display:block;margin-top:4px;padding:4px 6px;border:1px solid var(--scion-border);border-radius:4px;background:var(--scion-surface);color:var(--scion-text);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.8rem;overflow-wrap:anywhere;word-break:break-all;user-select:all;-webkit-user-select:all}
+.web-link-url:focus-visible{outline:2px solid var(--scion-primary);outline-offset:2px}
 #interactive-mount{margin-top:10px}
 </style>
 </head>
@@ -178,9 +182,13 @@ p{margin:6px 0 0}
   <section class="card">
     <div class="header">
       <h1 id="app-title">Scion App Preview</h1>
-      <a id="web-fallback-link" class="primary-link" rel="noopener noreferrer" target="_blank" hidden>Open in Scion Web</a>
+      <a id="web-fallback-link" class="primary-link" rel="noopener noreferrer" hidden>Open in Scion Web</a>
     </div>
     <p id="app-status" class="muted">Waiting for app details via MCP Apps bridge (io.modelcontextprotocol/ui).</p>
+    <div id="web-link-fallback" class="web-link-fallback" role="status" aria-live="polite" hidden>
+      <p id="web-link-status" class="web-link-status"></p>
+      <code id="web-link-url" class="web-link-url" tabindex="0"></code>
+    </div>
     <p id="preview-only-note" class="muted" hidden>This app contract is not supported for inline controls in this MCP host yet, so a preview is shown here.</p>
     <div id="interactive-mount" hidden></div>
   </section>
