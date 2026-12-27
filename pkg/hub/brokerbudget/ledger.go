@@ -36,6 +36,8 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -66,6 +68,15 @@ type Config struct {
 	// refuses every shared-budget admission rather than admitting
 	// unchecked.
 	Enforced func() bool
+	// AgentsHoldingCapacity lists the agents on a broker that hold broker
+	// capacity, for ReconcileBroker to charge agents that have no charge
+	// yet. nil (this slice) leaves uncharged agents to the count-only
+	// quota; the agent-charging slice (S5) sets it so startup
+	// reconciliation covers both classes without redesign.
+	AgentsHoldingCapacity func(ctx context.Context, tx store.Store, brokerID string) ([]*store.Agent, error)
+	// Now is the clock ReconcileBroker ages charges with (PendingGrace).
+	// nil means time.Now.
+	Now func() time.Time
 }
 
 // Ledger admits and releases workload charges against a broker budget.
@@ -76,8 +87,16 @@ type Ledger struct {
 	drain   DrainChecker
 	enforce func() bool
 
+	agentsHoldingCapacity func(ctx context.Context, tx store.Store, brokerID string) ([]*store.Agent, error)
+	now                   func() time.Time
+
 	mu          sync.Mutex
 	brokerLocks map[string]*brokerLock
+
+	// ready is set once ReconcileAll has completed; readyMu serializes
+	// reconciliation runs.
+	readyMu sync.Mutex
+	ready   atomic.Bool
 }
 
 // brokerLock is one broker's in-process admission mutex with a holder
@@ -100,13 +119,20 @@ func New(cfg Config) (*Ledger, error) {
 	if logger == nil {
 		logger = slog.Default().With("component", "brokerbudget")
 	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &Ledger{
-		st:          cfg.Store,
-		logger:      logger,
-		budgets:     cfg.Budgets,
-		drain:       cfg.Drain,
-		enforce:     cfg.Enforced,
-		brokerLocks: make(map[string]*brokerLock),
+		st:      cfg.Store,
+		logger:  logger,
+		budgets: cfg.Budgets,
+		drain:   cfg.Drain,
+		enforce: cfg.Enforced,
+
+		agentsHoldingCapacity: cfg.AgentsHoldingCapacity,
+		now:                   now,
+		brokerLocks:           make(map[string]*brokerLock),
 	}, nil
 }
 
@@ -182,7 +208,9 @@ type definitions struct {
 // Before the transaction, a broker with no budget refuses a desktop with
 // ErrCapacityUnknown and reports an agent as OutcomeLegacy; an invalid
 // budget is ErrCapacityUnknown for both kinds; an off enforcement switch is
-// ErrEnforcementDisabled; a malformed request wraps store.ErrInvalidInput.
+// ErrEnforcementDisabled; a malformed request wraps store.ErrInvalidInput;
+// a ledger that has not reconciled since startup runs ReconcileAll first
+// and refuses with ErrReconcilePending when that fails.
 func (l *Ledger) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, error) {
 	if req.BrokerID == "" {
 		return AdmitResult{}, fmt.Errorf("%w: broker ID is required", store.ErrInvalidInput)
@@ -209,6 +237,12 @@ func (l *Ledger) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, erro
 	}
 	if !l.isEnforced() {
 		return AdmitResult{}, fmt.Errorf("%w: broker %s", ErrEnforcementDisabled, req.BrokerID)
+	}
+	// A shared budget admits nothing before the ledger has reconciled its
+	// rows with the desktop and agent records (ReconcileAll); legacy
+	// brokers, handled above, are not gated.
+	if err := l.ensureReady(ctx); err != nil {
+		return AdmitResult{}, err
 	}
 	charge, err := b.ChargeFor(req.Kind, req.Request)
 	if err != nil {
