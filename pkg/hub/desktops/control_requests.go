@@ -49,7 +49,7 @@ type DeclineControlRequestRequest struct {
 type ControlRequestResponse struct {
 	RequestID             string    `json:"request_id"`
 	RequesterPrincipalID  string    `json:"requester_principal_id"`
-	RequesterConnectionID string    `json:"requester_connection_id"`
+	RequesterConnectionID string    `json:"requester_connection_id,omitempty"`
 	RequesterDisplayName  string    `json:"requester_display_name"`
 	RequesterTabLabel     string    `json:"requester_tab_label"`
 	RequesterRole         string    `json:"requester_role"`
@@ -91,6 +91,13 @@ type controlRequestQueue struct {
 	byDesktop map[string][]*controlRequest
 }
 
+// maxPendingControlRequestsPerDesktop bounds Hub memory per desktop: live
+// connections are already capped by the multiplexer, but an entry whose tab
+// has since closed is only pruned lazily, so a churning requester could
+// otherwise accumulate stale entries between status reads. The oldest entry
+// is dropped when the cap is exceeded.
+const maxPendingControlRequestsPerDesktop = 32
+
 func (q *controlRequestQueue) add(r *controlRequest) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -103,7 +110,14 @@ func (q *controlRequestQueue) add(r *controlRequest) {
 			kept = append(kept, cur)
 		}
 	}
-	q.byDesktop[r.DesktopID] = append(kept, r)
+	kept = append(kept, r)
+	if excess := len(kept) - maxPendingControlRequestsPerDesktop; excess > 0 {
+		for i := 0; i < excess; i++ {
+			kept[i] = nil
+		}
+		kept = append(kept[:0], kept[excess:]...)
+	}
+	q.byDesktop[r.DesktopID] = kept
 }
 
 func (q *controlRequestQueue) list(desktopID string) []*controlRequest {
@@ -200,7 +214,10 @@ func (h *Handlers) controlRequestStillValid(ctx context.Context, d *store.Deskto
 // projection of those still valid. hostOK=false (host unreachable or on a
 // different allocation) returns no requests without pruning: nothing can be
 // verified, and control is unavailable anyway.
-func (h *Handlers) liveControlRequests(ctx context.Context, d *store.Desktop, st desktop.GateStatus, hostOK bool, displayByID map[string]string) []ControlRequestResponse {
+// The requester connection id is projected only to the audience that acts on
+// it: the current driver (who binds a Pass to it) and the requester's own
+// entry; unrelated viewers and administrators see the entry without it.
+func (h *Handlers) liveControlRequests(ctx context.Context, d *store.Desktop, st desktop.GateStatus, hostOK bool, displayByID map[string]string, callerID string, callerIsDriver bool) []ControlRequestResponse {
 	pending := h.requests.list(d.ID)
 	if len(pending) == 0 || !hostOK {
 		return nil
@@ -215,10 +232,14 @@ func (h *Handlers) liveControlRequests(ctx context.Context, d *store.Desktop, st
 		if name == "" {
 			name = h.resolvePrincipalDisplayName(ctx, r.RequesterPrincipalID, r.RequesterKind)
 		}
+		connID := ""
+		if callerIsDriver || callerID == r.RequesterPrincipalID {
+			connID = r.RequesterConnectionID
+		}
 		out = append(out, ControlRequestResponse{
 			RequestID:             r.ID,
 			RequesterPrincipalID:  r.RequesterPrincipalID,
-			RequesterConnectionID: r.RequesterConnectionID,
+			RequesterConnectionID: connID,
 			RequesterDisplayName:  name,
 			RequesterTabLabel:     r.RequesterTabLabel,
 			RequesterRole:         r.RequesterRole,
@@ -384,11 +405,18 @@ func (h *Handlers) handleControlRequestCreate(w http.ResponseWriter, r *http.Req
 		}
 		h.requests.add(cr)
 	}
+	requesterName := ""
+	if names, nErr := h.rosterDisplayNames(r.Context(), d); nErr == nil {
+		requesterName = names[cr.RequesterPrincipalID]
+	}
+	if requesterName == "" {
+		requesterName = h.resolvePrincipalDisplayName(r.Context(), cr.RequesterPrincipalID, cr.RequesterKind)
+	}
 	writeJSON(w, status, ControlRequestResponse{
 		RequestID:             cr.ID,
 		RequesterPrincipalID:  cr.RequesterPrincipalID,
 		RequesterConnectionID: cr.RequesterConnectionID,
-		RequesterDisplayName:  h.resolvePrincipalDisplayName(r.Context(), cr.RequesterPrincipalID, cr.RequesterKind),
+		RequesterDisplayName:  requesterName,
 		RequesterTabLabel:     cr.RequesterTabLabel,
 		RequesterRole:         cr.RequesterRole,
 		SessionGeneration:     cr.SessionGeneration,

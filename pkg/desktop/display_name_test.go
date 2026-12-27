@@ -17,6 +17,7 @@ package desktop
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -43,13 +44,20 @@ func TestSanitizeDisplayName_NeutralFallbackForPrivateOrIdentifierShapedNames(t 
 		{"whitespace collapsed", "Maya \t\n  Chen", "human", "Maya Chen"},
 		{"at sign without domain survives", "Maya @ HQ", "human", "Maya @ HQ"},
 		{"over long truncated to 64 runes", strings.Repeat("é", 80), "human", strings.Repeat("é", 64)},
+		{"over long name ending in an email is neutral, never a cut address", "Jonathan Alexander Montgomery-Williamson the Third jonathan.montgomery@corp.example.com", "human", "Participant"},
+		{"short email after a 50 rune prefix is neutral", strings.Repeat("A", 50) + " jm@corp.example.com", "human", "Participant"},
+		{"over long name ending in a uuid is neutral", strings.Repeat("B", 70) + " 11111111-2222-4333-8444-555555555555", "human", "Participant"},
+		{"truncation never leaves a trailing space", strings.Repeat("C", 63) + " DDD", "human", strings.Repeat("C", 63)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := SanitizeDisplayName(tc.raw, tc.kind)
 			assert.Equal(t, tc.want, got)
 			assert.NotContains(t, got, "@example.com")
+			assert.NotContains(t, got, "@corp")
+			assert.NotContains(t, got, "jonathan.mont")
 			assert.NotContains(t, got, "555555555555")
+			assert.LessOrEqual(t, utf8.RuneCountInString(got), maxTabDisplayNameRunes)
 		})
 	}
 }

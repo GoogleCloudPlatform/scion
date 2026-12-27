@@ -462,7 +462,9 @@ func (g *InputGate) allocateTabLabelLocked(principalID, principalKind, displayNa
 
 	g.principalTabSeq[principalID]++
 	seq := g.principalTabSeq[principalID]
-	return cleanName, fmt.Sprintf("%s · Tab %d", base, seq)
+	// The resolved display name is the desktop-unique base, so LiveViewers
+	// (recipient picker) reports the same string the tab label starts with.
+	return base, fmt.Sprintf("%s · Tab %d", base, seq)
 }
 
 // RegisterViewer registers a viewer connection with its authenticated

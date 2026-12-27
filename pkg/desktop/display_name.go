@@ -57,38 +57,48 @@ func looksLikePrivateIdentifier(name string) bool {
 }
 
 // SanitizeDisplayName strips control and Unicode format/BiDi characters,
-// collapses whitespace, bounds length to 64 runes, and falls back to a neutral
-// label ("Participant" or "Agent") when the result is blank or when any token
-// is email-shaped or UUID-shaped. It is the single sanitizer for every
-// user-visible desktop name surface (roster, active operator, control
-// requests, recipient picker and tab labels).
+// collapses whitespace, falls back to a neutral label ("Participant" or
+// "Agent") when the result is blank or when any token of the full cleaned
+// name is email-shaped or UUID-shaped, and only then bounds the length to 64
+// runes. The private-identifier check runs on the untruncated name so an
+// over-long IdP name that ends in an address can never leak a partial address
+// through the cut. It is the single sanitizer for every user-visible desktop
+// name surface (roster, active operator, control requests, recipient picker
+// and tab labels).
 func SanitizeDisplayName(raw, principalKind string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
 	lastSpace := true
-	runeCount := 0
 	for _, r := range raw {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if unicode.IsSpace(r) {
-			if !lastSpace && runeCount < maxTabDisplayNameRunes {
+			if !lastSpace {
 				b.WriteByte(' ')
-				runeCount++
 				lastSpace = true
 			}
 			continue
 		}
-		if runeCount >= maxTabDisplayNameRunes {
-			break
-		}
 		b.WriteRune(r)
-		runeCount++
 		lastSpace = false
 	}
 	cleaned := strings.TrimSpace(b.String())
 	if cleaned == "" || looksLikePrivateIdentifier(cleaned) {
 		return NeutralDisplayName(principalKind)
 	}
-	return cleaned
+	return truncateRunes(cleaned, maxTabDisplayNameRunes)
+}
+
+// truncateRunes bounds s to at most n runes and trims a trailing space left
+// by the cut.
+func truncateRunes(s string, n int) string {
+	count := 0
+	for i := range s {
+		if count == n {
+			return strings.TrimSpace(s[:i])
+		}
+		count++
+	}
+	return s
 }

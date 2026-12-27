@@ -188,6 +188,23 @@ func TestComponent_ControlRequests_QueueLifecycleAndStalePass(t *testing.T) {
 	raw, err := json.Marshal(driverView)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "bob.builder")
+	// Requester connection ids reach only the driver and the requester's own
+	// entries: an unrelated Viewer sees the queue without them.
+	assert.Equal(t, mB1.ConnectionID, driverView.ControlRequests[0].RequesterConnectionID)
+	carolView := env.getDesktop(t, d.ID, carolID)
+	require.Len(t, carolView.ControlRequests, 2)
+	for _, cr := range carolView.ControlRequests {
+		assert.Empty(t, cr.RequesterConnectionID, "viewer must not see another user's requester_connection_id")
+	}
+	carolRaw, err := json.Marshal(carolView)
+	require.NoError(t, err)
+	assert.NotContains(t, string(carolRaw), mB1.ConnectionID)
+	assert.NotContains(t, string(carolRaw), mB2.ConnectionID)
+	bobOwnView := env.getDesktop(t, d.ID, bobID)
+	require.Len(t, bobOwnView.ControlRequests, 2)
+	for _, cr := range bobOwnView.ControlRequests {
+		assert.NotEmpty(t, cr.RequesterConnectionID, "requester sees the connection id of their own entries")
+	}
 
 	// Decline: Bob may not, Alice (driver) may; a wrong driving tab may not.
 	bobDecline := env.doJSON(t, http.MethodPost, reqPath+"/"+req2.RequestID+"/decline", bobID, store.DesktopPrincipalHuman, nil)
@@ -204,15 +221,6 @@ func TestComponent_ControlRequests_QueueLifecycleAndStalePass(t *testing.T) {
 	assert.Equal(t, "request_not_found", decodeAPIErrorCode(t, again))
 	require.Len(t, env.getDesktop(t, d.ID, aliceID).ControlRequests, 1)
 
-	// Cancel: Alice may not cancel Bob's request; Bob may.
-	aliceCancel := env.doJSON(t, http.MethodDelete, reqPath+"/"+req1.RequestID, aliceID, store.DesktopPrincipalHuman, nil)
-	assert.Equal(t, http.StatusForbidden, aliceCancel.StatusCode)
-	assert.Equal(t, "not_requester", decodeAPIErrorCode(t, aliceCancel))
-	bobCancel := env.doJSON(t, http.MethodDelete, reqPath+"/"+req1.RequestID, bobID, store.DesktopPrincipalHuman, nil)
-	assert.Equal(t, http.StatusOK, bobCancel.StatusCode)
-	_ = bobCancel.Body.Close()
-	assert.Empty(t, env.getDesktop(t, d.ID, aliceID).ControlRequests)
-
 	passWith := func(rid, conn string) *http.Response {
 		return env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", aliceID, store.DesktopPrincipalHuman, ControlRequest{
 			ToPrincipalID:             bobID,
@@ -225,11 +233,36 @@ func TestComponent_ControlRequests_QueueLifecycleAndStalePass(t *testing.T) {
 		})
 	}
 
+	// A Pass that cites Bob Tab 1's request but addresses Bob Tab 2 is refused
+	// as stale while the request is still queued: the binding, not just the
+	// queue membership, is checked.
+	crossTab := passWith(req1.RequestID, mB2.ConnectionID)
+	assert.Equal(t, http.StatusConflict, crossTab.StatusCode)
+	assert.Equal(t, "request_stale", decodeAPIErrorCode(t, crossTab))
+	st, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	require.True(t, ok)
+	assert.Equal(t, mA1.ConnectionID, st.DrivingConnID)
+	assert.Equal(t, taken.ControlGeneration, st.ControlGeneration)
+	assert.Empty(t, env.getDesktop(t, d.ID, aliceID).ControlRequests, "a mismatched Pass drops the cited request")
+	req1b := decodeControlRequest(t, ask(bobID, store.DesktopPrincipalHuman, mB1.ConnectionID))
+	require.NotEqual(t, req1.RequestID, req1b.RequestID)
+	req1 = req1b
+	require.Len(t, env.getDesktop(t, d.ID, aliceID).ControlRequests, 1)
+
+	// Cancel: Alice may not cancel Bob's request; Bob may.
+	aliceCancel := env.doJSON(t, http.MethodDelete, reqPath+"/"+req1.RequestID, aliceID, store.DesktopPrincipalHuman, nil)
+	assert.Equal(t, http.StatusForbidden, aliceCancel.StatusCode)
+	assert.Equal(t, "not_requester", decodeAPIErrorCode(t, aliceCancel))
+	bobCancel := env.doJSON(t, http.MethodDelete, reqPath+"/"+req1.RequestID, bobID, store.DesktopPrincipalHuman, nil)
+	assert.Equal(t, http.StatusOK, bobCancel.StatusCode)
+	_ = bobCancel.Body.Close()
+	assert.Empty(t, env.getDesktop(t, d.ID, aliceID).ControlRequests)
+
 	// Stale Pass after cancel: refused, nothing moves.
 	stale := passWith(req1.RequestID, mB1.ConnectionID)
 	assert.Equal(t, http.StatusConflict, stale.StatusCode)
 	assert.Equal(t, "request_stale", decodeAPIErrorCode(t, stale))
-	st, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
+	st, ok = env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
 	require.True(t, ok)
 	assert.Equal(t, mA1.ConnectionID, st.DrivingConnID)
 	assert.Equal(t, taken.ControlGeneration, st.ControlGeneration)
@@ -244,10 +277,15 @@ func TestComponent_ControlRequests_QueueLifecycleAndStalePass(t *testing.T) {
 		st, ok := env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
 		return ok && st.ViewerCount == 5
 	}, 2*time.Second, 15*time.Millisecond)
-	assert.Empty(t, env.getDesktop(t, d.ID, aliceID).ControlRequests, "disconnected requester's request is dropped")
+	// No status read in between: the Pass itself must revalidate the request
+	// (still queued) against the live connection and refuse it as stale.
 	staleDisc := passWith(req3.RequestID, mB1.ConnectionID)
 	assert.Equal(t, http.StatusConflict, staleDisc.StatusCode)
-	assert.Contains(t, []string{"request_stale", "target_connection_unavailable"}, decodeAPIErrorCode(t, staleDisc))
+	assert.Equal(t, "request_stale", decodeAPIErrorCode(t, staleDisc))
+	assert.Empty(t, env.getDesktop(t, d.ID, aliceID).ControlRequests, "disconnected requester's request is dropped")
+	staleAgain := passWith(req3.RequestID, mB1.ConnectionID)
+	assert.Equal(t, http.StatusConflict, staleAgain.StatusCode)
+	assert.Equal(t, "request_stale", decodeAPIErrorCode(t, staleAgain))
 	st, _ = env.adapter.StreamStatus(context.Background(), broker.ID, d.ID)
 	assert.Equal(t, mA1.ConnectionID, st.DrivingConnID)
 

@@ -49,6 +49,32 @@ func (h *Handlers) resolvePrincipalDisplayName(ctx context.Context, principalID,
 	return desktop.SanitizeDisplayName(raw, principalKind)
 }
 
+// rosterDisplayNames returns the roster display name for every eligible
+// participant of d: sanitized, then disambiguated in grant order by
+// disambiguateDisplayNames. It is the single numbering source for the roster,
+// the active operator summary, control requests and (through
+// resolveViewerDisplayIdentity at stream registration) the gate's tab labels
+// and recipient picker, so all four surfaces agree even when participants
+// connect in a different order than they were granted. Follow-on edge, not
+// solved here: removing an earlier duplicate re-numbers the roster on the next
+// read while already-registered tabs keep the label they connected with.
+func (h *Handlers) rosterDisplayNames(ctx context.Context, d *store.Desktop) (map[string]string, error) {
+	eligible, err := h.eligibleParticipants(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	participants := make([]*DesktopParticipantResponse, 0, len(eligible))
+	for _, p := range eligible {
+		participants = append(participants, h.toParticipantResponse(ctx, p, false))
+	}
+	disambiguateDisplayNames(participants)
+	out := make(map[string]string, len(participants))
+	for _, pr := range participants {
+		out[pr.PrincipalID] = pr.DisplayName
+	}
+	return out, nil
+}
+
 // disambiguateDisplayNames suffixes duplicate display names (compared
 // case-insensitively) with " (2)", " (3)", … in stable grant order
 // (CreatedAt, then PrincipalID) so a roster never shows two identical labels

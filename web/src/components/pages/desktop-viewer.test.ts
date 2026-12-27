@@ -2045,6 +2045,20 @@ describe('scion-page-desktop-viewer Slice 3A states, display names, Manage acces
         active_operator_display_name: 'Maya Chen',
         active_operator_tab_label: 'Maya Chen · Tab 1',
         active_driving_connection_id: 'conn-other-tab',
+        // A pending request addressed to this human's driving tab: the
+        // observing sibling tab must not render the driver banner for it.
+        control_requests: [
+          {
+            request_id: 'req-sibling',
+            requester_principal_id: VIEWER_UUID,
+            requester_connection_id: 'conn-b1',
+            requester_display_name: 'Participant',
+            requester_tab_label: 'Participant · Tab 1',
+            requester_role: 'operator',
+            session_generation: 1,
+            control_generation: 2,
+          },
+        ],
       }),
       calls: [],
       drivingAck: false,
@@ -2074,6 +2088,9 @@ describe('scion-page-desktop-viewer Slice 3A states, display names, Manage acces
     expect(q(el, 'desktop-same-human-hint')?.textContent).toContain(
       "you're operating in Maya Chen · Tab 1"
     );
+    // The driver's observing sibling tab shows no incoming-request banner.
+    expect(q(el, 'desktop-control-request-banner')).toBeNull();
+    expect(q(el, 'desktop-request-pass-btn')).toBeNull();
     expect(q(el, 'desktop-canvas')?.getAttribute('data-input-state')).toBe('blocked');
     // Nothing moved on open / first paint: no POST /control/move yet.
     expect(scenario.calls.filter((c) => c.url.endsWith('/control/move'))).toHaveLength(0);
@@ -2103,6 +2120,8 @@ describe('scion-page-desktop-viewer Slice 3A states, display names, Manage acces
     expect(q(el, 'desktop-canvas')?.getAttribute('data-input-state')).toBe('enabled');
     expect(q(el, 'desktop-pass-btn')).not.toBeNull();
     expect(q(el, 'desktop-same-human-hint')).toBeNull();
+    // Now that this tab drives, the pending request banner belongs here.
+    expect(q(el, 'desktop-control-request-banner')).not.toBeNull();
   });
 
   it('Ask for Control toggles to Cancel Request for an observing operator while another human drives, and the pass picker is never offered to a non-driver', async () => {

@@ -2256,7 +2256,10 @@ export class ScionPageDesktopViewer extends LitElement {
    */
   private renderRequestBanner(): TemplateResult | typeof nothing {
     const requests = this.desktop?.control_requests ?? [];
-    if (requests.length === 0 || !this.isCurrentUserActiveOperator()) return nothing;
+    // Only the tab that actually drives can act on a request (Pass and
+    // Decline are bound to the driving connection), so the driver's other,
+    // observing tabs never show the banner.
+    if (requests.length === 0 || !this.isDrivingHere()) return nothing;
     const fresh = requests.filter((r) => !this.deferredRequestIds.has(r.request_id));
     const collapsed = fresh.length === 0 && !this.requestQueueOpen;
     const shown = this.requestQueueOpen ? requests : fresh;

@@ -2053,7 +2053,12 @@ func (h *Handlers) watchStreamAccess(ctx context.Context, done <-chan struct{}, 
 // resolveViewerDisplayIdentity returns the sanitized display identity used to
 // allocate tab labels; it shares resolvePrincipalDisplayName so the receiving
 // tab, roster and picker never disagree and never carry raw identifiers.
-func (h *Handlers) resolveViewerDisplayIdentity(ctx context.Context, principalID, principalKind string) string {
+func (h *Handlers) resolveViewerDisplayIdentity(ctx context.Context, d *store.Desktop, principalID, principalKind string) string {
+	if names, err := h.rosterDisplayNames(ctx, d); err == nil {
+		if name := names[principalID]; name != "" {
+			return name
+		}
+	}
 	return h.resolvePrincipalDisplayName(ctx, principalID, principalKind)
 }
 
@@ -2072,7 +2077,7 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter unavailable")
 		return
 	}
-	displayName := h.resolveViewerDisplayIdentity(r.Context(), part.PrincipalID, part.PrincipalKind)
+	displayName := h.resolveViewerDisplayIdentity(r.Context(), d, part.PrincipalID, part.PrincipalKind)
 	// Fence concurrent participant revocation, project access loss, flag-off,
 	// or desktop deletion against in-flight WebSocket upgrades by rechecking
 	// full live access right before registering the viewer on the multiplexer.
@@ -2133,13 +2138,15 @@ func (h *Handlers) toParticipantResponse(ctx context.Context, p *store.DesktopPa
 	return resp
 }
 
-func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, caller Caller, ack *desktop.ControlAck) (DesktopResponse, error) {
+// eligibleParticipants lists d's participants in grant order, excluding (and
+// sweeping) unswept stale grants such as expired-then-re-entered humans, so
+// grant_source visibility, the roster and display-name numbering all see the
+// same set.
+func (h *Handlers) eligibleParticipants(ctx context.Context, d *store.Desktop) ([]*store.DesktopParticipant, error) {
 	rawParticipants, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
 	if err != nil {
-		return DesktopResponse{}, err
+		return nil, err
 	}
-	// Exclude unswept stale participants (e.g. expired-then-re-entered humans)
-	// before computing grant_source visibility or projecting the roster.
 	eligibleParticipants := make([]*store.DesktopParticipant, 0, len(rawParticipants))
 	for _, p := range rawParticipants {
 		if p.GrantSource == "creator" && h.deps.IsDevUser(p.PrincipalID) {
@@ -2148,12 +2155,12 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 		}
 		eligible, eErr := h.verifyParticipantEligible(ctx, d.ProjectID, p.PrincipalID, p.PrincipalKind)
 		if eErr != nil {
-			return DesktopResponse{}, eErr
+			return nil, eErr
 		}
 		if eligible && p.PrincipalKind == store.DesktopPrincipalHuman && !p.CreatedAt.IsZero() {
 			continuous, cErr := h.deps.HasContinuousProjectMembership(ctx, p.PrincipalID, d.ProjectID, p.CreatedAt)
 			if cErr != nil {
-				return DesktopResponse{}, cErr
+				return nil, cErr
 			}
 			if !continuous {
 				eligible = false
@@ -2167,6 +2174,14 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 			continue
 		}
 		eligibleParticipants = append(eligibleParticipants, p)
+	}
+	return eligibleParticipants, nil
+}
+
+func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, caller Caller, ack *desktop.ControlAck) (DesktopResponse, error) {
+	eligibleParticipants, err := h.eligibleParticipants(ctx, d)
+	if err != nil {
+		return DesktopResponse{}, err
 	}
 	// Retain server-derived grant_source ONLY for authorized desktop Owners
 	// and administrators with explicit desktop management authority.
@@ -2274,7 +2289,8 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 
 	var controlRequests []ControlRequestResponse
 	if controlState == ControlStateActive {
-		controlRequests = h.liveControlRequests(ctx, d, hostStatus, hostMatched, displayByID)
+		callerIsDriver := caller.PrincipalID == activeOpID && caller.PrincipalKind == activeOpKind
+		controlRequests = h.liveControlRequests(ctx, d, hostStatus, hostMatched, displayByID, caller.PrincipalID, callerIsDriver)
 	}
 
 	return DesktopResponse{
