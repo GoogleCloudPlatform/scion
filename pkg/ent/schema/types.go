@@ -41,6 +41,10 @@ type UserPreferences struct {
 	VoicePresets map[string]string `json:"voicePresets,omitempty"`
 	// Presence: see store.UserPreferences.
 	Presence *PresencePreference `json:"presence,omitempty"`
+	// VoiceConfirmBeforeSending: see store.UserPreferences.
+	VoiceConfirmBeforeSending *bool `json:"voiceConfirmBeforeSending,omitempty"`
+	// VoicePrefRevision: see store.UserPreferences.
+	VoicePrefRevision int64 `json:"voicePrefRevision,omitempty"`
 }
 
 // DelegatedFromCondition specifies a delegation source for policy matching.

@@ -67,17 +67,19 @@ type DraftRecord struct {
 	DerivedReqID    string
 	UtteranceID     string
 	PendingActionID string
-	Dest            ResolvedTarget
-	Body            string
-	ReasonCategory  string
-	Revision        int
-	Seq             uint64
-	Token           string
-	State           DraftState
-	ExpiresAt       time.Time
-	MessageID       string
-	FailureCode     DraftFailureCode
-	CancelReason    DraftCancelReason
+	// Spoken marks a spoken-confirmation pending request; no wire snapshots.
+	Spoken         bool
+	Dest           ResolvedTarget
+	Body           string
+	ReasonCategory string
+	Revision       int
+	Seq            uint64
+	Token          string
+	State          DraftState
+	ExpiresAt      time.Time
+	MessageID      string
+	FailureCode    DraftFailureCode
+	CancelReason   DraftCancelReason
 }
 
 // draftStore is the in-memory, session-scoped draft state machine owned by a
@@ -246,7 +248,7 @@ func (s *Session) draftSnapshotLocked(d *DraftRecord, lastAction *DraftActionRes
 }
 
 func (s *Session) emitDraftSnapshotLocked(d *DraftRecord, lastAction *DraftActionResult) {
-	if !s.connected || !s.reconciled || !s.draftNegotiated {
+	if !s.connected || !s.reconciled || !s.draftNegotiated || d.Spoken {
 		return
 	}
 	_ = s.emitMessageLocked(s.draftSnapshotLocked(d, lastAction))
@@ -314,6 +316,12 @@ func (s *Session) pruneDraftsLocked() {
 // clearActiveDraftsOnReconnectLocked invalidates all in-memory drafts on
 // disconnect/reconnect/close (design §4.5, O13: drafts are never restored).
 func (s *Session) clearActiveDraftsOnReconnectLocked() {
+	if s.spokenConfirm != nil {
+		// Outstanding spoken approvals are never restored on resume.
+		s.spokenConfirm.pending = nil
+		s.spokenConfirm.armed = ""
+		s.spokenConfirm.fence.Invalidate()
+	}
 	if s.drafts == nil {
 		return
 	}
@@ -369,6 +377,7 @@ func (s *Session) createSessionDraftLocked(proposal DraftProposal) (string, erro
 		Token:          tok,
 		State:          DraftStateDraft,
 		ExpiresAt:      now.Add(ttl),
+		Spoken:         proposal.Spoken,
 	}
 	s.drafts.activeID = draftID
 	s.drafts.drafts[draftID] = rec
@@ -708,6 +717,10 @@ func (k *sessionDraftSink) SettleDraft(_ context.Context, sessionID string, ref 
 // session epoch that did not negotiate the "draft" capability.
 var ErrDraftNotNegotiated = errors.New("draft capability not negotiated")
 
+// ErrDraftObsolete is returned when a client sends draft.action to a session
+// that uses spoken confirmation, where manual and draft sends no longer exist.
+var ErrDraftObsolete = errors.New("draft actions are obsolete: sending is spoken only")
+
 // HandleDraftAction processes a client draft.action envelope against the
 // session's server-authoritative draft state machine or user-initiated blank
 // composer path.
@@ -729,6 +742,14 @@ func (s *Session) HandleDraftAction(ctx context.Context, msg DraftActionMessage)
 	s.lastActivity = s.clock()
 	if s.drafts == nil {
 		s.drafts = newDraftStore(s.clock())
+	}
+	if s.spokenConfirm != nil {
+		// Manual and draft sends are obsolete: sending is spoken only. No
+		// frame can send, edit or compose; nothing is claimed or dispatched.
+		s.spokenConfirm.counters.Refusals++
+		s.emitErrorLocked(ErrCodeInvalidMessage, "draft actions are not supported; sending is spoken only", false, "")
+		s.mu.Unlock()
+		return ErrDraftObsolete
 	}
 	s.sweepExpiredDraftsLocked()
 

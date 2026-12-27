@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/spoken"
 )
 
 // ErrInvalidSendInput indicates a non-speech guarded send request is missing a
@@ -80,6 +81,9 @@ type DraftProposal struct {
 	Body        string
 	Reason      ground.Reason
 	CreatedAt   time.Time
+	// Spoken marks a spoken-confirmation pending request: it never emits
+	// draft.update frames.
+	Spoken bool
 }
 
 // ConsumedDraft is the authoritative, atomically consumed draft snapshot
@@ -240,6 +244,9 @@ type SendInput struct {
 	// TurnEpoch pins the session epoch expected for this send. When zero on
 	// non-speech origins, the session's current epoch is used.
 	TurnEpoch uint64
+	// CaptureStart is when the authorized input stream behind a speech send
+	// began; spoken sends are refused when it overlaps assistant audio.
+	CaptureStart time.Time
 	// TurnID, when non-zero, requires the committed turn to remain current
 	// (checked via isTurnCurrentLocked) immediately before dispatch.
 	TurnID uint64
@@ -281,6 +288,11 @@ type SendInput struct {
 
 	// ExecGate, when non-nil, is invoked immediately before dispatch.
 	ExecGate func(context.Context) error
+
+	// SpokenTriple, when non-nil, is the effective-mode triple bound to this
+	// send; it is atomically re-read and compared immediately before
+	// dispatch. A mismatch or unknown authority dispatches nothing.
+	SpokenTriple *spoken.Triple
 }
 
 // SendOutcomeKind classifies the result of Session.guardedSend.
@@ -309,6 +321,12 @@ type SendOutcome struct {
 	ClarifyText string
 	Withdrawn   bool
 	Stale       bool
+
+	// SpokenText is a Hub-authored phrase the caller speaks (a readback or a
+	// truthful limitation). SpokenReadback marks it as the readback whose
+	// playback feeds the confirmation fence.
+	SpokenText     string
+	SpokenReadback bool
 }
 
 // WithdrawTurn marks key as withdrawn so any in-flight guardedSend for that
@@ -422,6 +440,12 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	// valid DraftRef bound to this session and request plus a configured DraftSink.
 	pinnedID := strings.TrimSpace(in.PinnedAgentID)
 	pinnedFP := strings.TrimSpace(in.PinnedFingerprint)
+	if in.Origin == ground.OriginUIGesture && s.spokenConfirm != nil {
+		// Sending in Live is spoken only: no tap, button or card action may
+		// dispatch, in either confirmation mode.
+		s.spokenConfirm.counters.Refusals++
+		return s.denyNonSpeechAndUnlockLocked(in, "ui gesture sends are not available when sending is spoken only")
+	}
 	if in.Origin == ground.OriginUIGesture || in.Origin == ground.OriginDraftConfirmed {
 		if pinnedID == "" || pinnedFP == "" {
 			return s.denyNonSpeechAndUnlockLocked(in, "pinned destination and fingerprint required")
@@ -437,7 +461,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 				strings.TrimSpace(in.DraftRef.RequestID) != in.RequestID {
 				return s.denyNonSpeechAndUnlockLocked(in, "invalid or unbound draft confirmation reference")
 			}
-			if s.draftSink == nil && !s.draftNegotiated {
+			if s.draftSink == nil && !s.draftNegotiated && s.spokenConfirm == nil {
 				return s.denyNonSpeechAndUnlockLocked(in, "draft confirmation unavailable on this session")
 			}
 		}
@@ -450,7 +474,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	dispatcher := s.dispatcher
 	enforce := s.enforcePreSendGround || in.ForcePreSendGround
 	draftSink := s.draftSink
-	if draftSink == nil && s.draftNegotiated {
+	if draftSink == nil && (s.draftNegotiated || s.spokenConfirm != nil) {
 		draftSink = &sessionDraftSink{s: s}
 	}
 	dir := slices.Clone(s.directory)
@@ -468,6 +492,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		verdict           ground.Verdict
 		draftConsumed     bool
 		draftSettled      bool
+		spokenImmediate   bool
 		intentCommitted   bool
 		intentDispatched  bool
 		committedReqID    string
@@ -656,6 +681,24 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			verdict.Kind = ground.VerdictDraft
 		}
 
+		// Spoken confirmation (ptone/scion#12763): replaces the draft card and
+		// composer. Gemini-style unverifiable input fails closed here.
+		if in.Origin == ground.OriginSpeech && s.spokenConfirm != nil {
+			act, trip, out, perr := s.spokenPrepare(ctx, in, turnEpoch, res, verdict)
+			switch act {
+			case spokenActDone:
+				return out, perr
+			case spokenActImmediate:
+				// Dispatch only the user's own grounded words, never the
+				// model's rewrite of them.
+				dispatchBody = verdict.DraftBody
+				verdict.Kind = ground.VerdictSend
+				spokenImmediate = true
+				immTriple := trip
+				in.SpokenTriple = &immTriple
+			}
+		}
+
 		// Binding design amendment 1 (Gemini blank composer): when a provider
 		// model proposes a send with unbound/unavailable evidence and the
 		// client negotiated the "draft" capability, offer the user-initiated
@@ -695,8 +738,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			if res.Target == nil ||
 				strings.TrimSpace(res.Target.AgentID) == "" ||
 				strings.TrimSpace(res.Target.Fingerprint) == "" ||
-				res.Target.AgentID != pinnedID ||
-				res.Target.Fingerprint != pinnedFP {
+				(in.Origin != ground.OriginSpeech && (res.Target.AgentID != pinnedID || res.Target.Fingerprint != pinnedFP)) {
 				settleConsumedDraft(DraftOutcomeFailed, nil, "pinned_target_mismatch")
 				s.mu.Lock()
 				toolMsg, emitErr := s.emitGateToolResultLocked(in.RequestID, in.UtteranceID, in.ActionID, ToolOutcomeDenied, nil, "no accessible agent matched request")
@@ -723,6 +765,12 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 				authKind = AuthorityUIGesture
 			case ground.OriginDraftConfirmed:
 				authKind = AuthorityDraftConfirmed
+			case ground.OriginSpeech:
+				if !spokenImmediate {
+					settleConsumedDraft(DraftOutcomeAborted, nil, "unexpected_origin")
+					return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, nil
+				}
+				authKind = AuthoritySpeech
 			default:
 				settleConsumedDraft(DraftOutcomeAborted, nil, "unexpected_origin")
 				return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, nil
@@ -767,6 +815,20 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 				ActionID:  in.ActionID,
 				Verdict:   verdict,
 			}, nil
+		}
+	}
+
+	// Final atomic recheck of the bound (mode, preference revision, Hub policy
+	// revision) triple immediately before dispatch. A failure after a claim
+	// neither dispatches nor restores the claim.
+	if in.SpokenTriple != nil && s.spokenConfirm != nil {
+		if err := spoken.Recheck(ctx, s.spokenConfirm.authority, s.userID, *in.SpokenTriple); err != nil {
+			settleConsumedDraft(DraftOutcomeAborted, nil, "spoken_authority_changed")
+			s.mu.Lock()
+			s.spokenConfirm.counters.FinalCheckFailed++
+			s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", "spoken_authority_changed")
+			s.mu.Unlock()
+			return spokenRefusal(in, verdict, SpokenUnverifiedText), nil
 		}
 	}
 
@@ -845,6 +907,22 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		s.mu.Unlock()
 	}()
 
+	// Last-moment triple check, after the DispatchAuthorization is minted and
+	// with nothing but the dispatch call left. The remaining window between
+	// this read and the delegate message commit cannot be closed from here;
+	// it is bounded to the dispatcher call itself. A failure neither dispatches
+	// nor restores the claim, and the committed intent is aborted.
+	if in.SpokenTriple != nil && s.spokenConfirm != nil {
+		if err := spoken.Recheck(ctx, s.spokenConfirm.authority, s.userID, *in.SpokenTriple); err != nil {
+			settleConsumedDraft(DraftOutcomeAborted, nil, "spoken_authority_changed")
+			s.mu.Lock()
+			s.spokenConfirm.counters.FinalCheckFailed++
+			s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", "spoken_authority_changed")
+			s.mu.Unlock()
+			return spokenRefusal(in, verdict, SpokenUnverifiedText), nil
+		}
+	}
+
 	// Step 6: Single production Dispatcher.Dispatch call site (s.mu released).
 	intentDispatched = true
 	dispatchTargetHint := in.Call.TargetHint
@@ -858,6 +936,9 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		s.drafts = newDraftStore(s.clock())
 	}
 	s.drafts.counters.Dispatches++
+	if spokenImmediate && s.spokenConfirm != nil {
+		s.spokenConfirm.counters.ImmediateSends++
+	}
 	s.mu.Unlock()
 
 	rec, dispatchErr := dispatcher.Dispatch(ctx, DispatchRequest{

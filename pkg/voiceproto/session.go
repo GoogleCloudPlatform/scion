@@ -249,6 +249,11 @@ type SessionConfig struct {
 	// Production Hub wiring keeps this OFF in G3b until the web draft card +
 	// blank composer slice (G6) is merged and owner confirms the flip.
 	EnforcePreSendGround bool
+	// SpokenConfirm, when non-nil, switches speech sends to the spoken
+	// confirmation flow (ptone/scion#12763): exact readback, a separate
+	// verified spoken confirmation, and atomic mode/revision rechecks. Obsolete
+	// manual and draft send frames are rejected while it is set.
+	SpokenConfirm *SpokenConfirmConfig
 	// DraftSink optionally overrides the built-in in-memory session draft store
 	// when receiving grounded Draft verdicts from Session.guardedSend.
 	DraftSink DraftSink
@@ -296,6 +301,14 @@ type activeInputState struct {
 	NextSeq     uint64
 	FrameCount  int
 	ByteCount   int64
+	// StartedAt is when the Hub accepted input.start, used to check capture
+	// boundaries against playback windows.
+	StartedAt time.Time
+	// WindowChallenge is the spoken-confirmation window challenge that was
+	// open when this stream started ("" when none was). FirstSeq is the
+	// sequence number of the first audio frame actually received.
+	WindowChallenge string
+	FirstSeq        uint64
 }
 
 // maxPendingCues bounds how many unacked cue streams are remembered.
@@ -335,6 +348,9 @@ type activePlaybackState struct {
 	RecapID       string
 	// StartedAt is when this playback began, used to bound the idle grace.
 	StartedAt time.Time
+	// SpokenReadback marks a spoken-confirmation readback stream whose
+	// emission and acknowledgements feed the playback fence.
+	SpokenReadback bool
 }
 
 type stopPlaybackOptions struct {
@@ -409,6 +425,9 @@ type Session struct {
 	replyStateV1     bool
 	draftAllowed     bool
 	draftNegotiated  bool
+	// spokenNegotiated records that the client advertised
+	// CapabilitySpokenConfirmV1 and this Hub runs spoken confirmation.
+	spokenNegotiated bool
 	recallAllowed    bool
 	recallNegotiated bool
 	recallFocusV1    bool
@@ -511,6 +530,7 @@ type Session struct {
 	onOutboundReady      func()
 	evidenceObserver     EvidenceObserver
 	enforcePreSendGround bool
+	spokenConfirm        *spokenConfirmState
 	draftSink            DraftSink
 	directory            []DirectoryAgent
 	withdrawnTurns       map[EvidenceTurnKey]struct{}
@@ -644,6 +664,10 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		sendingRequests:      make(map[string]struct{}),
 		userPresent:          true,
 		replies:              make(map[string]*ReplyRecord),
+	}
+	if cfg.SpokenConfirm != nil {
+		sess.spokenConfirm = newSpokenConfirmState(*cfg.SpokenConfirm)
+		sess.enforcePreSendGround = true
 	}
 	if cfg.CatalogFacts != nil {
 		facts := *cfg.CatalogFacts
@@ -1105,6 +1129,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	// never promise draft/confirmation flows on a Hub that is not enforcing,
 	// while preserving O5 independent hello/ready negotiation for old peers.
 	s.draftNegotiated = s.enforcePreSendGround && s.draftAllowed && hello.HasCapability(CapabilityDraft)
+	s.spokenNegotiated = s.spokenConfirm != nil && hello.HasCapability(CapabilitySpokenConfirmV1)
 	s.recallNegotiated = s.recallAllowed && hello.HasCapability(CapabilityRecall)
 	s.recallFocusV1 = s.recall.enabled && hello.HasCapability(CapabilityRecallFocusV1)
 	s.directAnswers = hello.HasCapability(CapabilityDirectAnswers)
@@ -1223,6 +1248,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	}
 
 	var grantedCaps []string
+	if s.spokenNegotiated {
+		grantedCaps = append(grantedCaps, CapabilitySpokenConfirmV1)
+	}
 	if s.directAnswers {
 		grantedCaps = append(grantedCaps, CapabilityDirectAnswers)
 	}
@@ -1283,6 +1311,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		}
 		if s.replyStateV1 {
 			granted = append(granted, CapabilityReplyStateV1)
+		}
+		if s.spokenNegotiated {
+			granted = append(granted, CapabilitySpokenConfirmV1)
 		}
 		if s.draftNegotiated {
 			granted = append(granted, CapabilityDraft)
@@ -1503,7 +1534,9 @@ func (s *Session) HandleInputStart(msg InputStartMessage, requestID string, tran
 		Transcript:  transcript,
 		RequestID:   requestID,
 		AudioFormat: inAudio,
+		StartedAt:   s.clock(),
 	}
+	s.spokenBindInputStartLocked(s.activeInput)
 	return nil
 }
 
@@ -1544,6 +1577,9 @@ func (s *Session) HandleInputFrame(frame AudioFrame) error {
 	}
 
 	s.lastActivity = s.clock()
+	if s.activeInput.FrameCount == 0 {
+		s.activeInput.FirstSeq = frame.Sequence
+	}
 	s.activeInput.NextSeq = frame.Sequence + 1
 	s.activeInput.FrameCount++
 	s.activeInput.ByteCount += int64(len(frame.Payload))
@@ -1792,6 +1828,12 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		return &ProviderStageError{Stage: ErrorStagePlanning, Err: err}
 	}
 
+	// Spoken send confirmation (ptone/scion#12763): the turn after a readback
+	// is evaluated against the pending request before any other handling.
+	if handled, spokenErr := s.tryHandleSpokenConfirmAfterPlanLocked(turnCtx, provider, in, turnEpoch, turnID, plan, sealedEv); handled {
+		return spokenErr
+	}
+
 	// Audio-only response to an active Inbox confirmation (using sealed input
 	// evidence). Every turn consumes the pending confirmation; confirmation
 	// never sends a message.
@@ -1882,6 +1924,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		deliberateCommit := in.Trigger == TriggerPTT || in.Reason == InputEndStop || in.Reason == InputEndRelease
 		outcome, sendErr := s.guardedSend(turnCtx, SendInput{
 			Origin:           ground.OriginSpeech,
+			CaptureStart:     in.InputStartedAt,
 			TurnEpoch:        turnEpoch,
 			TurnID:           turnID,
 			TurnKey:          evKey,
@@ -1902,6 +1945,18 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		if outcome.ToolResult == nil {
 			// Blocked, drafted, quiet, notice-nothing-sent, or open
 			// clarification: zero dispatch and no tool.result to narrate.
+			if outcome.SpokenText != "" {
+				s.mu.Lock()
+				if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+					s.mu.Unlock()
+					return nil
+				}
+				kind := DirectOutcomeLimitation
+				if outcome.SpokenReadback {
+					kind = DirectOutcomeClarification
+				}
+				return s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, outcome.SpokenText, kind, outcome.SpokenReadback, nil)
+			}
 			return nil
 		}
 
@@ -2537,6 +2592,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		if ack.Seq > pb.LastAckedSeq {
 			pb.LastAckedSeq = ack.Seq
 		}
+		s.spokenNoteAckLocked(pb, ack.Seq, false)
 		s.pumpPlaybackFramesLocked()
 		return nil
 
@@ -2565,6 +2621,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		if ack.Seq > pb.LastAckedSeq {
 			pb.LastAckedSeq = ack.Seq
 		}
+		s.spokenNoteAckLocked(pb, ack.Seq, true)
 		s.recordTimelineLocked(TimelineCompletion, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, "client_playback_completed")
 		s.recordDebugPlaybackAckLocked(pb.PlaybackID, PlaybackStatusOK, "", true)
 		finishedKind := pb.Kind
@@ -2863,6 +2920,8 @@ func (s *Session) stopActivePlaybackLocked(opts stopPlaybackOptions) {
 		return
 	}
 	s.activePlayback = nil
+	s.spokenNotePlaybackStoppedLocked()
+	s.spokenReadbackStoppedLocked(pb)
 
 	if opts.emitCancel && s.connected && s.reconciled {
 		_ = s.emitMessageLocked(PlaybackEndMessage{
@@ -3757,6 +3816,7 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 		LastAckedSeq: -1,
 		CaptionText:  text,
 	}
+	s.spokenBeginReadbackPlaybackLocked(pb)
 
 	startMsg := PlaybackStartMessage{
 		V:           ProtocolVersion,
@@ -3910,6 +3970,8 @@ func (s *Session) pumpPlaybackFramesLocked() {
 			return
 		}
 		pb.LastSentSeq = nextSeq
+		s.spokenNoteAudioEmittedLocked(pb, int(nextSeq))
+		s.spokenNoteFrameEmittedLocked(pb, int(nextSeq), lastFrameIdx == nextSeq)
 		if !pb.FirstAudioLog {
 			pb.FirstAudioLog = true
 			s.recordTimelineLocked(TimelineFirstPlayableAudio, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, fmt.Sprintf("seq=%d", nextSeq))

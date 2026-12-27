@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -373,6 +374,14 @@ func stripPreferencesForViewer(ctx context.Context, u *store.User, cap *Capabili
 	if userIdentity, ok := GetIdentityFromContext(ctx).(UserIdentity); ok && userIdentity.ID() == u.ID {
 		return
 	}
+	// The voice confirmation preference and its revision are self-only: no
+	// admin or delegated viewer ever sees them, whatever else they may read.
+	if u.Preferences.VoiceConfirmBeforeSending != nil || u.Preferences.VoicePrefRevision != 0 {
+		cloned := *u.Preferences
+		cloned.VoiceConfirmBeforeSending = nil
+		cloned.VoicePrefRevision = 0
+		u.Preferences = &cloned
+	}
 	// capabilityAllows already treats a nil cap as "no actions allowed", so
 	// this is a redundant, zero-risk guard, not a behavior change.
 	if cap != nil && capabilityAllows(cap, ActionUpdate) {
@@ -568,7 +577,64 @@ type userPreferencesPatch struct {
 	VoicePresetsClear           bool
 	VoicePresets                map[string]*string
 	PresenceVisibility          *store.PresenceVisibility
+	VoiceConfirm                hubvoice.ConfirmPrefPatch
 }
+
+// voiceConfirmWriteDenial returns a short reason code when the caller may not
+// write the protected voice confirmation preference, or "" when allowed. Only
+// an interactive human session of the owning account may write it: tokens,
+// agents, delegates, brokers (including on-behalf-of), federation, SCIM and
+// admins acting for another user are all denied, as are cross-site requests.
+func voiceConfirmWriteDenial(r *http.Request, actor UserIdentity, user *store.User, isSelf, viaToken bool) string {
+	ctx := r.Context()
+	switch {
+	case !isSelf:
+		return "not_self"
+	case viaToken:
+		return "token"
+	case !user.IsHumanKind():
+		return "not_human"
+	}
+	if _, obo := BrokerOnBehalfOfFromContext(ctx); obo {
+		return "on_behalf_of"
+	}
+	switch GetCredentialContextFromContext(ctx).Kind {
+	case CredentialKindInteractive, CredentialKindDev:
+	default:
+		return "credential_kind"
+	}
+	if status, _, _ := checkAdminVoiceWriteOriginAndContentType(r); status != 0 {
+		return "origin"
+	}
+	return ""
+}
+
+// auditDeniedVoiceConfirmWrite records a best-effort, content-free denied
+// write event (known actor, credential kind, target, outcome only). Unknown
+// identities are omitted, volume is bounded by voiceConfirmDeniedAudit, and a
+// recording failure never changes the denial.
+func auditDeniedVoiceConfirmWrite(ctx context.Context, st store.Store, actor UserIdentity, targetID, reason string) {
+	if st == nil || isNilIdentity(actor) || actor.ID() == "" {
+		return
+	}
+	if !voiceConfirmDeniedAudit.Allow(actor.ID(), targetID) {
+		return
+	}
+	record := &store.MutationAuditRecord{
+		MutationType:  "voice.confirm_before_sending.write_denied",
+		TargetType:    "user",
+		TargetID:      targetID,
+		BeforeSummary: "{}",
+		AfterSummary:  fmt.Sprintf(`{"outcome":"denied","reason":%q}`, reason),
+		Timestamp:     time.Now(),
+	}
+	auditActorFromContext(ctx).ApplyActor(record)
+	_ = st.CreateMutationAudit(ctx, record)
+}
+
+// voiceConfirmDeniedAudit bounds best-effort denied-write audit events for the
+// protected voice confirmation preference.
+var voiceConfirmDeniedAudit = hubvoice.NewDeniedWriteAuditLimiter(3, time.Minute, 30, 256)
 
 func decodePresencePref(rv json.RawMessage) (store.PresenceVisibility, error) {
 	dec := json.NewDecoder(strings.NewReader(string(rv)))
@@ -897,6 +963,24 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 					patch.VoicePresetsClear = clear
 					patch.VoicePresets = presets
 					hasFields = true
+				case "voiceConfirmBeforeSending":
+					if err := patch.VoiceConfirm.DecodeValue(rv); err != nil {
+						BadRequest(w, err.Error())
+						return
+					}
+					hasFields = true
+				case "voiceConfirmExpectedRevision":
+					if err := patch.VoiceConfirm.DecodeExpectedRevision(rv); err != nil {
+						BadRequest(w, err.Error())
+						return
+					}
+					hasFields = true
+				case "voiceConfirmOptOutAck":
+					if err := patch.VoiceConfirm.DecodeAck(rv); err != nil {
+						BadRequest(w, err.Error())
+						return
+					}
+					hasFields = true
 				case "presence":
 					vis, err := decodePresencePref(rv)
 					if err != nil {
@@ -942,6 +1026,23 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 	if prefsPatch != nil && prefsPatch.PresenceVisibility != nil {
 		if !isSelf {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Presence preferences can only be updated by the owning user", nil)
+			return
+		}
+	}
+
+	// The voice confirmation preference is protected and strictly self-only:
+	// an interactive human session on the owning account. Tokens, agents,
+	// delegates, brokers and admins acting for others are denied. Denials emit
+	// a bounded, content-free best-effort audit event.
+	if prefsPatch != nil && prefsPatch.VoiceConfirm.Touched() {
+		if reason := voiceConfirmWriteDenial(r, actor, user, isSelf, token != nil); reason != "" {
+			auditDeniedVoiceConfirmWrite(ctx, s.store, actor, user.ID, reason)
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, "The voice confirmation preference can only be changed by the owning user in an interactive session", nil)
+			return
+		}
+		if !s.experimentEnabled(experiments.VoiceMode) && prefsPatch.VoiceConfirm.ValueSet {
+			auditDeniedVoiceConfirmWrite(ctx, s.store, actor, user.ID, "live_disabled")
+			writeError(w, http.StatusConflict, ErrCodeConflict, hubvoice.ErrConfirmPrefLiveDisabled.Error(), map[string]interface{}{"reason": "live_disabled"})
 			return
 		}
 	}
@@ -1133,6 +1234,14 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		suspended = false
 		displayNameChanged = false
 		presenceOptedOut = false
+		// A preference write reads, bumps and writes the per-user revision, so
+		// concurrent writers (including on another Hub process) must
+		// serialize on the user row or two commits could reuse a revision.
+		if prefsPatch != nil {
+			if err := tx.LockUserRow(ctx, id, true); err != nil {
+				return fmt.Errorf("lock user row: %w", err)
+			}
+		}
 		// Re-read user inside the transaction for consistency.
 		txUser, err := tx.GetUser(ctx, id)
 		if err != nil {
@@ -1188,6 +1297,36 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		if prefsPatch != nil {
 			if txUser.Preferences == nil {
 				txUser.Preferences = &store.UserPreferences{}
+			}
+			// Validate the confirmation write against the transactional read
+			// (expected revision, opt-out acknowledgment, Live state), then
+			// bump the single per-user preference revision for every committed
+			// preferences write, including unrelated edits and resets.
+			beforeConfirm := store.EffectiveVoiceConfirmBeforeSending(txUser.Preferences)
+			if err := prefsPatch.VoiceConfirm.Validate(txUser.Preferences.VoicePrefRevision, s.experimentEnabled(experiments.VoiceMode)); err != nil {
+				return err
+			}
+			txUser.Preferences.VoicePrefRevision++
+			if prefsPatch.VoiceConfirm.ValueSet {
+				if v := prefsPatch.VoiceConfirm.Value; v != nil {
+					b := *v
+					txUser.Preferences.VoiceConfirmBeforeSending = &b
+				} else {
+					txUser.Preferences.VoiceConfirmBeforeSending = nil
+				}
+				afterConfirm := store.EffectiveVoiceConfirmBeforeSending(txUser.Preferences)
+				record := &store.MutationAuditRecord{
+					MutationType:  "voice.confirm_before_sending.updated",
+					TargetType:    "user",
+					TargetID:      txUser.ID,
+					BeforeSummary: fmt.Sprintf(`{"confirm_before_sending":%t}`, beforeConfirm),
+					AfterSummary:  fmt.Sprintf(`{"confirm_before_sending":%t}`, afterConfirm),
+					Timestamp:     time.Now(),
+				}
+				auditActor.ApplyActor(record)
+				if err := tx.CreateMutationAudit(ctx, record); err != nil {
+					return fmt.Errorf("audit voice confirmation change: %w", err)
+				}
 			}
 			if prefsPatch.DefaultTemplate != nil {
 				txUser.Preferences.DefaultTemplate = *prefsPatch.DefaultTemplate
@@ -1347,6 +1486,18 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 			// leaves deleting only when the deletion completes
 			// (ptone/scion#2143).
 			writeUserDeletionInProgress(w, userDeletionInProgressFor(ctx, s.store, user.ID))
+			return
+		}
+		if errors.Is(err, hubvoice.ErrConfirmPrefRevisionConflict) {
+			writeError(w, http.StatusConflict, ErrCodeConflict, err.Error(), map[string]interface{}{"reason": "preference_revision_conflict"})
+			return
+		}
+		if errors.Is(err, hubvoice.ErrConfirmPrefRevisionRequired) || errors.Is(err, hubvoice.ErrConfirmPrefAckRequired) || errors.Is(err, hubvoice.ErrConfirmPrefAckWithoutValue) {
+			BadRequest(w, err.Error())
+			return
+		}
+		if errors.Is(err, hubvoice.ErrConfirmPrefLiveDisabled) {
+			writeError(w, http.StatusConflict, ErrCodeConflict, err.Error(), map[string]interface{}{"reason": "live_disabled"})
 			return
 		}
 		if errors.Is(err, errSCIMManagedUserDisplayName) || errors.Is(err, errSCIMManagedUserReactivate) {

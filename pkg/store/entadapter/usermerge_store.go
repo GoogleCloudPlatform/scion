@@ -2136,6 +2136,13 @@ func (s *UserMergeStore) mergeSingleRowAndVoiceTx(ctx context.Context, srcUID, t
 
 	// Update target preferences if PQ5 display-field backfill produced changes.
 	if mergedPrefs != nil {
+		// The snapshot may predate a concurrent preference write: the stored
+		// confirmation preference and revision always win.
+		storedPrefs, err := lockedStoredPrefs(ctx, s.client, tgtUID)
+		if err != nil {
+			return err
+		}
+		mergedPrefs = pinVoiceConfirmPrefs(storedPrefs, mergedPrefs)
 		if err := s.client.User.UpdateOneID(tgtUID).SetPreferences(storePrefsToEnt(mergedPrefs)).Exec(ctx); err != nil {
 			return err
 		}

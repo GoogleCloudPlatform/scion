@@ -617,7 +617,8 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		s.mu.Unlock()
 		return nil
 	}
-	if hasAsk && askFP != "" && s.recall.enabled {
+	// No tap-to-send action is issued while sending is spoken only.
+	if hasAsk && askFP != "" && s.recall.enabled && s.spokenConfirm == nil {
 		rec := s.recordAnswerLocked(in.UtteranceID, askAgentID, askFP, askLabel)
 		out.askUpdate = &AnswerAskUpdate{ActionID: rec.ActionID, Label: rec.Label}
 	}
@@ -1036,6 +1037,10 @@ func askUpdateMessageBody(label string) string {
 	return fmt.Sprintf("Status update requested via Voice Mode: %s.", label)
 }
 
+// ErrAskUpdateObsolete is returned for an ask_update card action while sending
+// is spoken only.
+var ErrAskUpdateObsolete = errors.New("ask_update is obsolete: sending is spoken only")
+
 // handleAskUpdateAction dispatches a server-held ask_update UI gesture through
 // Session.GuardedSend (the single guardedSend choke point). The client supplies
 // only action_id; destination and body come strictly from the session's own
@@ -1052,6 +1057,15 @@ func (s *Session) handleAskUpdateAction(ctx context.Context, msg CardActionMessa
 		s.emitErrorLocked(ErrCodeForbidden, "voice recall is not enabled on this session", true, "")
 		s.mu.Unlock()
 		return errors.New("voice recall is not enabled on this session")
+	}
+
+	if s.spokenConfirm != nil {
+		// Refused before any claim, replay or state change: an old or
+		// replayed action can neither dispatch nor consume pending approval.
+		s.spokenConfirm.counters.Refusals++
+		s.emitErrorLocked(ErrCodeForbidden, "ask for an update is not available; ask by voice instead", true, "")
+		s.mu.Unlock()
+		return ErrAskUpdateObsolete
 	}
 
 	rec, ok := s.recall.answers[msg.ActionID]

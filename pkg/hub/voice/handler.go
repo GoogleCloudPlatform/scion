@@ -956,6 +956,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				MaxQueuedTurnBytes:   h.cfg.MaxQueuedTurnBytes,
 				EnforcePreSendGround: h.cfg.EnforcePreSendGround,
 				DraftSink:            h.cfg.DraftSink,
+				SpokenConfirm:        h.cfg.SpokenConfirm,
 				ReadKinds:            readKinds,
 			}, memoryNegotiated)
 		},
