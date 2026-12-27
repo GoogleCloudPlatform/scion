@@ -268,11 +268,21 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	// Cross-source mismatch guard (Inbox vs. Voice replies) before any read.
 	pendingLive := s.pendingCountLocked()
 	action, mismatchText := catalog.ClassifySourceMismatchWithPending(utteranceText, call.Args.Facts, catalogSnap, pendingLive)
-	if !hasCatalog && action != catalog.SourceMismatchRoutePendingReplies && action != catalog.SourceMismatchRejectInboxForSend && (action != catalog.SourceMismatchClarifyAmbiguous || pendingLive == 0) {
+	isPendingQueue := action == catalog.SourceMismatchPendingQueueRecap || action == catalog.SourceMismatchPendingQueueBare
+	if !hasCatalog && !isPendingQueue && action != catalog.SourceMismatchRoutePendingReplies && action != catalog.SourceMismatchRejectInboxForSend && (action != catalog.SourceMismatchClarifyAmbiguous || pendingLive == 0) {
 		// Without a session catalog only the pending-reply guards apply.
 		action = catalog.SourceMismatchNone
 	}
 	switch action {
+	case catalog.SourceMismatchPendingQueueRecap, catalog.SourceMismatchPendingQueueBare:
+		// The model proposed a read for a whole-queue pending ask: discard it
+		// and speak the queue recap (or clarification) with zero reads and sends.
+		s.catalogDiag.SourceMismatchRejections++
+		ask := catalog.PendingQueuePlural
+		if action == catalog.SourceMismatchPendingQueueBare {
+			ask = catalog.PendingQueueBare
+		}
+		return s.handlePendingQueueAskLocked(ctx, s.provider, in, turnEpoch, turnID, reqID, ask, true)
 	case catalog.SourceMismatchRoutePendingReplies:
 		s.catalogDiag.SourceMismatchRejections++
 		s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", string(action))
