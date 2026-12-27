@@ -41,7 +41,6 @@ import {
   type AudioFormat,
   type AudioFrame,
   type CardActionKind,
-  type ClientDraftActionKind,
   type ClientVoiceMessage,
   type InputDisposition,
   type InputEndReason,
@@ -521,7 +520,7 @@ export class VoiceWSClient {
   private catchupRecapV1 = false;
   private replyRendererV1 = false;
   private replyStateV1 = false;
-  private draft = false;
+  private spokenConfirm = false;
   private recall = false;
   private directAnswers = false;
   private helpCatalogV1 = false;
@@ -589,9 +588,9 @@ export class VoiceWSClient {
     return this.replyStateV1;
   }
 
-  /** True only when the Hub granted the draft capability for the current session. */
-  get draftGranted(): boolean {
-    return this.draft;
+  /** True only when the Hub granted spoken_confirm_v1 for the current session. */
+  get spokenConfirmGranted(): boolean {
+    return this.spokenConfirm;
   }
 
   /** True only when the Hub granted the recall capability for the current session. */
@@ -829,7 +828,7 @@ export class VoiceWSClient {
       this.autoTurns = false;
       this.continuity = false;
       this.continuityDegraded = false;
-      this.draft = false;
+      this.spokenConfirm = false;
       this.recall = false;
       this.directAnswers = false;
       this.playRetryV1 = false;
@@ -875,7 +874,7 @@ export class VoiceWSClient {
     this.autoTurns = false;
     this.continuity = false;
     this.continuityDegraded = false;
-    this.draft = false;
+    this.spokenConfirm = false;
     this.recall = false;
     this.directAnswers = false;
     this.replyStateV1 = false;
@@ -908,6 +907,9 @@ export class VoiceWSClient {
 
   sendInputStart(utteranceId: string, streamId: number, trigger: InputTrigger = 'ptt'): boolean {
     if (!this.isReady()) return false;
+    // A Hub that did not grant spoken_confirm_v1 may still dispatch a speech
+    // send without readback, so no capture is ever announced to it.
+    if (!this.spokenConfirm) return false;
     return this.sendRawControl({
       v: VOICE_PROTOCOL_VERSION,
       type: 'input.start',
@@ -1046,42 +1048,6 @@ export class VoiceWSClient {
     });
   }
 
-  /** Recall subprotocol: ask for an update. The Hub holds the destination; none is sent. */
-  sendAskUpdate(actionId: string): boolean {
-    if (!this.isReady()) return false;
-    return this.sendRawControl({
-      v: VOICE_PROTOCOL_VERSION,
-      type: 'card.action',
-      epoch: this.epoch,
-      action: 'ask_update',
-      action_id: actionId,
-    });
-  }
-
-  sendDraftAction(params: {
-    draftId?: string;
-    revision?: number;
-    token?: string;
-    actionId: string;
-    action: ClientDraftActionKind;
-    agentId?: string;
-    body?: string;
-  }): boolean {
-    if (!this.isReady() || !this.draft) return false;
-    return this.sendRawControl({
-      v: VOICE_PROTOCOL_VERSION,
-      type: 'draft.action',
-      epoch: this.epoch,
-      ...(params.draftId !== undefined ? { draft_id: params.draftId } : {}),
-      ...(params.revision !== undefined ? { revision: params.revision } : {}),
-      ...(params.token !== undefined ? { token: params.token } : {}),
-      action_id: params.actionId,
-      action: params.action,
-      ...(params.agentId !== undefined ? { agent_id: params.agentId } : {}),
-      ...(params.body !== undefined ? { body: params.body } : {}),
-    });
-  }
-
   sendCancelMemory(proposalId: string): boolean {
     if (!this.isReady() || !proposalId) return false;
     return this.sendRawControl({
@@ -1188,7 +1154,7 @@ export class VoiceWSClient {
     if (typeof data === 'string') {
       let msg: ServerVoiceMessage;
       try {
-        msg = decodeServerMessage(data, { draftGranted: this.draft });
+        msg = decodeServerMessage(data, { draftGranted: false });
       } catch (err) {
         this.callbacks.onProtocolError?.(err instanceof Error ? err : new Error(String(err)));
         return;
@@ -1234,7 +1200,7 @@ export class VoiceWSClient {
       this.replyRendererV1 =
         msg.reply_renderer_v1 === true || grantedCaps.includes('reply_renderer_v1');
       this.replyStateV1 = grantedCaps.includes('reply_state_v1');
-      this.draft = msg.draft === true || grantedCaps.includes('draft');
+      this.spokenConfirm = grantedCaps.includes('spoken_confirm_v1');
       this.recall = msg.recall === true || grantedCaps.includes('recall');
       this.directAnswers = grantedCaps.includes('direct_answers');
       this.helpCatalogV1 = grantedCaps.includes('help_catalog_v1');

@@ -300,6 +300,7 @@ export class InPageMockReceiver {
                 data: JSON.stringify({
                   v: 1,
                   type: 'session.ready',
+                  capabilities: ['spoken_confirm_v1'],
                   session_id: 'vs_hotword_inpage_mock_1',
                   epoch: 1,
                   audio: {

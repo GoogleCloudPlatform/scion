@@ -295,6 +295,7 @@ async function installMockHub(context: BrowserContext): Promise<MockHubControlle
             idle_timeout_ms: 60000,
             pending_count: 0,
             reconciled: true,
+            capabilities: ['spoken_confirm_v1'],
             auto_turns:
               Array.isArray(parsed.capabilities) && parsed.capabilities.includes('auto_turns'),
           })

@@ -28,7 +28,7 @@ interface Stage4MockVoiceHub {
 
 /**
  * Installs a deterministic offline MockWebSocket for /api/v1/voice/ws that
- * negotiates scion.voice.v1.ext with ['draft', 'proactive'] capabilities so
+ * negotiates scion.voice.v1.ext with ['spoken_confirm_v1', 'proactive'] capabilities so
  * Stage 4 catch-up digest offers and #12555 draft confirmation flows run
  * end-to-end in Chromium with zero real provider calls or credentials.
  */
@@ -112,8 +112,7 @@ async function installStage4MockVoiceWs(page: Page): Promise<void> {
               idle_timeout_ms: 60000,
               pending_count: 0,
               reconciled: true,
-              draft: true,
-              capabilities: ['draft', 'proactive'],
+              capabilities: ['spoken_confirm_v1', 'proactive'],
               proactive_account_enabled: true,
               proactive_delivery_mode: 'spoken_when_eligible',
               device_announcements_allowed: true,
@@ -178,7 +177,7 @@ async function getSentWsMessages(page: Page): Promise<Array<Record<string, unkno
 }
 
 test.describe('Voice proactive updates — Stage 4 Catch-Up Digest, Accessibility & Resilience', () => {
-  test('Proof #5: Catch-up digest — 10 notices across 2 projects -> 1 offer, 0 approvals, 0 sends on recall, 1 confirmed #12555 send & Later defer', async ({
+  test('Proof #5: Catch-up digest — 10 notices across 2 projects -> 1 offer, 0 approvals, 0 sends on recall, 0 browser send frames & Later defer', async ({
     context,
   }) => {
     const projAtlas = '44444444-4444-4444-8444-444444444444';
@@ -423,56 +422,12 @@ test.describe('Voice proactive updates — Stage 4 Catch-Up Digest, Accessibilit
     const sentBeforeConfirm = await getSentWsMessages(page);
     expect(sentBeforeConfirm.filter((m) => m.type === 'draft.action')).toHaveLength(0);
 
-    // 3. Follow-up "Tell Build to investigate the flaky checkout test" -> #12555 draft.update review card.
-    //    Still 0 sends until explicit unambiguous confirmation!
-    await emitWsFrame(page, {
-      v: 1,
-      type: 'draft.update',
-      epoch: 1,
-      seq: 1,
-      draft_id: 'dr_digest_followup_1',
-      revision: 1,
-      state: 'draft',
-      recipient_label: 'Build',
-      project_label: 'Atlas',
-      body: 'Investigate the flaky checkout test.',
-      actions: ['send', 'edit', 'cancel'],
-      token: 'tok_digest_confirm_1',
-      request_id: '',
-      expires_at_ms: Date.now() + 60_000,
-    });
-
-    const draftCard = page.locator('scion-voice-draft-card');
-    await expect(draftCard).toBeVisible();
-    await expect(draftCard).toContainText('Build');
-    await expect(draftCard).toContainText('Investigate the flaky checkout test.');
-
-    const sentWhilePending = await getSentWsMessages(page);
-    expect(sentWhilePending.filter((m) => m.type === 'draft.action')).toHaveLength(0);
-
-    // 4. Explicit unambiguous confirmation -> clicks Send -> exactly 1 draft.action(send) emitted!
-    await draftCard.locator('[data-draft-send]').click();
-    await expect
-      .poll(async () => {
-        const sent = await getSentWsMessages(page);
-        return sent.filter((m) => m.type === 'draft.action' && m.action === 'send').length;
-      })
-      .toBe(1);
-
-    await emitWsFrame(page, {
-      v: 1,
-      type: 'draft.update',
-      epoch: 1,
-      seq: 2,
-      draft_id: 'dr_digest_followup_1',
-      revision: 2,
-      state: 'accepted',
-      recipient_label: 'Build',
-      project_label: 'Atlas',
-      body: 'Investigate the flaky checkout test.',
-      token: 'tok_digest_confirm_1',
-      request_id: 'req_digest_1',
-    });
+    // 3. A spoken follow-up is read back and confirmed by voice (ptone/scion#12763): the
+    //    browser offers no draft card, composer or Send, and never emits a send frame.
+    await expect(page.locator('scion-voice-draft-card')).toHaveCount(0);
+    await expect(page.locator('scion-voice-blank-composer')).toHaveCount(0);
+    const sentAfterFollowUp = await getSentWsMessages(page);
+    expect(sentAfterFollowUp.filter((m) => m.type === 'draft.action')).toHaveLength(0);
 
     // 5. "Later" on a digest defers all 5 offered items without dismissing or marking them read.
     hub.updates = hub.updates.map((u) =>

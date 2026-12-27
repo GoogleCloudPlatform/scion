@@ -28,7 +28,6 @@
     "./project-files-tabs/*.ts",
     "./project-members-mobile/*.ts",
     "./secret-request/*.ts",
-    "./voice-draft/*.ts",
     "./voice-hotword/*.ts",
     "./project-template-bundles/*.ts",
     "./workspace-migration/*.ts",

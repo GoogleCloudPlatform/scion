@@ -92,9 +92,8 @@ test.describe('voice recall', () => {
     // Mentioned time is shown separately, as their words.
     await expect(block(page).locator('[data-source-mentions]')).toContainText('“by three”');
     await expect(block(page).locator('[data-source-mentions]')).toContainText('not checked');
-    await expect(
-      block(page).getByRole('button', { name: 'Ask Designer · Alpha for an update' })
-    ).toBeEnabled();
+    // The ask-for-an-update action no longer exists in Live.
+    await expect(block(page).getByRole('button', { name: /for an update/ })).toHaveCount(0);
 
     // A direct answer is never a send: no dispatch/receipt card, nothing sent.
     await expect(page.locator('[data-feed-item="dispatch"]')).toHaveCount(0);
@@ -187,9 +186,7 @@ test.describe('voice recall', () => {
       turn(page).locator('.item-body', { hasText: 'That is taking too long.' })
     ).toBeVisible();
     await expect(block(page)).toContainText("Couldn't check the Hub right now.");
-    await expect(
-      page.getByRole('button', { name: /Ask Designer · Alpha for an update/ })
-    ).toBeVisible();
+    await expect(page.getByRole('button', { name: /for an update/ })).toHaveCount(0);
 
     hub.send(
       answerSource('unverified_fallback', {
@@ -199,193 +196,6 @@ test.describe('voice recall', () => {
     );
     await expect(page.getByText('Summary unavailable')).toBeVisible();
     await expect(page.getByText('Not heard yet')).toBeVisible();
-  });
-
-  test('Ask for an update: double click sends exactly once and settles on the receipt', async ({
-    page,
-  }) => {
-    const hub = await installMockHub(page);
-    await openVoice(page, hub);
-    sendAnswer(hub);
-    const ask = page.getByRole('button', { name: 'Ask Designer · Alpha for an update' });
-    await ask.dblclick();
-    await expect.poll(() => hub.actions('ask_update').length).toBe(1);
-    expect(hub.actions('ask_update')[0]).toMatchObject({ action_id: 'act_1' });
-    // The client never supplies a destination.
-    expect(Object.keys(hub.actions('ask_update')[0]).sort()).toEqual([
-      'action',
-      'action_id',
-      'epoch',
-      'type',
-      'v',
-    ]);
-    await expect(page.getByRole('button', { name: 'Asking Designer · Alpha…' })).toBeVisible();
-
-    hub.send({
-      type: 'tool.result',
-      request_id: 'req_ask_act_1',
-      action_id: 'act_1',
-      outcome: 'accepted',
-      message_id: 'msg_ask',
-      recipient: 'designer',
-      project: 'alpha',
-    });
-    await expect(
-      page.getByRole('button', { name: 'Update requested from Designer · Alpha' })
-    ).toBeVisible();
-    await expect(
-      page.locator('[data-feed-item="dispatch"][data-dispatch-message-id="msg_ask"]')
-    ).toBeVisible();
-    await page
-      .getByRole('button', { name: 'Update requested from Designer · Alpha' })
-      .click({ force: true });
-    await page.getByRole('button', { name: 'View message' }).click();
-    expect(hub.actions('ask_update')).toHaveLength(1);
-  });
-
-  test('Ask for an update: reversed receipts for two actions settle the correct buttons and missing action_id fails safe', async ({
-    page,
-  }) => {
-    const hub = await installMockHub(page);
-    await openVoice(page, hub);
-    hub.send(
-      answerSource('verified', {
-        utterance_id: 'utt_a',
-        sources: [REPLY_SOURCE],
-        ask_update: { action_id: 'act_a', label: 'Designer · Alpha' },
-      })
-    );
-    hub.send(
-      answerSource('verified', {
-        utterance_id: 'utt_b',
-        sources: [
-          {
-            ...REPLY_SOURCE,
-            ref: 's2',
-            label: 'Reviewer · Beta',
-            agent: 'reviewer',
-            project: 'beta',
-          },
-        ],
-        ask_update: { action_id: 'act_b', label: 'Reviewer · Beta' },
-      })
-    );
-
-    await page.locator('[data-ask-update="act_a"]').click();
-    await page.locator('[data-ask-update="act_b"]').click();
-    await expect.poll(() => hub.actions('ask_update').length).toBe(2);
-    await expect(page.locator('[data-ask-update="act_a"]')).toHaveAttribute(
-      'data-ask-state',
-      'pending'
-    );
-    await expect(page.locator('[data-ask-update="act_b"]')).toHaveAttribute(
-      'data-ask-state',
-      'pending'
-    );
-
-    // A receipt without action_id (older Hub or speech send) must not settle either button.
-    hub.send({
-      type: 'tool.result',
-      request_id: 'req_speech',
-      outcome: 'accepted',
-      message_id: 'msg_speech',
-      recipient: 'ops',
-      project: 'gamma',
-    });
-    await expect(page.locator('[data-ask-update="act_a"]')).toHaveAttribute(
-      'data-ask-state',
-      'pending'
-    );
-    await expect(page.locator('[data-ask-update="act_b"]')).toHaveAttribute(
-      'data-ask-state',
-      'pending'
-    );
-
-    // Second action's receipt arrives first.
-    hub.send({
-      type: 'tool.result',
-      request_id: 'req_ask_act_b',
-      action_id: 'act_b',
-      outcome: 'accepted',
-      message_id: 'msg_b',
-      recipient: 'reviewer',
-      project: 'beta',
-    });
-    await expect(page.locator('[data-ask-update="act_b"]')).toHaveAttribute(
-      'data-ask-state',
-      'requested'
-    );
-    await expect(page.locator('[data-ask-update="act_a"]')).toHaveAttribute(
-      'data-ask-state',
-      'pending'
-    );
-
-    // First action's receipt arrives second.
-    hub.send({
-      type: 'tool.result',
-      request_id: 'req_ask_act_a',
-      action_id: 'act_a',
-      outcome: 'accepted',
-      message_id: 'msg_a',
-      recipient: 'designer',
-      project: 'alpha',
-    });
-    await expect(page.locator('[data-ask-update="act_a"]')).toHaveAttribute(
-      'data-ask-state',
-      'requested'
-    );
-  });
-
-  test('Ask for an update: a reconnect after an unconfirmed send never resends', async ({
-    page,
-  }) => {
-    const hub = await installMockHub(page);
-    await openVoice(page, hub);
-    sendAnswer(hub);
-    await page.getByRole('button', { name: 'Ask Designer · Alpha for an update' }).click();
-    await expect.poll(() => hub.actions('ask_update').length).toBe(1);
-
-    hub.drop();
-    await expect(
-      page.getByRole('button', { name: "Couldn't confirm the request was sent" })
-    ).toBeVisible();
-    await connectVoice(page, hub);
-    await expect.poll(() => hub.sockets.length).toBe(2);
-    const unknown = page.getByRole('button', { name: "Couldn't confirm the request was sent" });
-    await unknown.click({ force: true });
-    await page.keyboard.press('Enter');
-    await page.waitForTimeout(300);
-    expect(hub.actions('ask_update')).toHaveLength(1);
-  });
-
-  test('Ask for an update is disabled offline and sends nothing on reconnect', async ({
-    page,
-    context,
-  }) => {
-    const hub = await installMockHub(page);
-    await openVoice(page, hub);
-    sendAnswer(hub);
-    hub.drop();
-    await expect(page.locator('[data-ask-offline]')).toHaveText('Reconnect to ask');
-    await expect(page.locator('[data-ask-update]')).toBeDisabled();
-    await context.setOffline(true);
-    await context.setOffline(false);
-    await connectVoice(page, hub);
-    await expect(page.locator('[data-ask-update]')).toBeEnabled();
-    expect(hub.actions('ask_update')).toHaveLength(0);
-  });
-
-  test('keyboard only: Ask reachable and operable, focus stays on the control', async ({
-    page,
-  }) => {
-    const hub = await installMockHub(page);
-    await openVoice(page, hub);
-    sendAnswer(hub);
-    const ask = page.getByRole('button', { name: 'Ask Designer · Alpha for an update' });
-    await ask.focus();
-    await page.keyboard.press('Enter');
-    await expect.poll(() => hub.actions('ask_update').length).toBe(1);
-    await expect(page.getByRole('button', { name: 'Asking Designer · Alpha…' })).toBeFocused();
   });
 
   test('live region announces a live answer once; accessibility scan is clean', async ({
@@ -427,8 +237,7 @@ test.describe('voice recall', () => {
     });
     await expect(block(page)).toBeVisible();
     await noHorizontalOverflow(page);
-    const box = await page.locator('[data-ask-update]').boundingBox();
-    expect(box!.height).toBeGreaterThanOrEqual(44);
+    await expect(page.locator('[data-ask-update]')).toHaveCount(0);
   });
 
   test('reload: answer blocks are gone, nothing autoplays or takes focus, restored cards are inert', async ({
@@ -545,8 +354,7 @@ test.describe('voice recall', () => {
     await expect(page.locator('[data-reply-card="msg_hist_1"]')).toBeVisible();
     await expect(page.locator('[data-discuss]')).toHaveCount(0);
     sendAnswer(hub);
-    await expect(page.locator('[data-ask-update]')).toBeDisabled();
-    await page.locator('[data-ask-update]').click({ force: true });
+    await expect(page.locator('[data-ask-update]')).toHaveCount(0);
     expect(hub.actions('ask_update')).toHaveLength(0);
   });
 
@@ -641,8 +449,8 @@ test.describe('voice recall', () => {
     const hub = await installMockHub(page);
     await openVoice(page, hub);
     sendAnswer(hub);
-    await page.getByRole('button', { name: 'Ask Designer · Alpha for an update' }).click();
-    await expect.poll(() => hub.actions('ask_update').length).toBe(1);
+    await expect(page.locator('[data-ask-update]')).toHaveCount(0);
+    expect(hub.actions('ask_update')).toHaveLength(0);
     expect(hub.received.filter((m) => m.type === 'input.start')).toHaveLength(0);
     await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'connected');
   });

@@ -104,7 +104,7 @@ class StubSocket {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
-        capabilities: ['reply_state_v1'],
+        capabilities: ['spoken_confirm_v1', 'reply_state_v1'],
       }),
     } as MessageEvent);
   }

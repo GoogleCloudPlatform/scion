@@ -77,6 +77,13 @@ export interface VoiceAudioEngine {
    * underrun, with the measured silent duration (ms, render-quantum granularity).
    */
   setGapListener?(listener: ((durationMs: number, generation?: number) => void) | null): void;
+  /**
+   * Optional: fired when the playback AudioContext leaves `running` (suspended
+   * or iOS-interrupted) after it had been running. Frames still queued in the
+   * worklet were not played; the controller must interrupt rather than let
+   * them render and be acknowledged after the context resumes.
+   */
+  setOutputInterruptionListener?(listener: (() => void) | null): void;
   /** Optional: fired with the cumulative worklet queue-overflow drop count. */
   setQueueDropListener?(listener: ((totalDrops: number) => void) | null): void;
   /**
@@ -146,6 +153,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   private onUnderrunCallback: ((generation?: number) => void) | null = null;
   private onGapCallback: ((durationMs: number, generation?: number) => void) | null = null;
   private onQueueDropCallback: ((totalDrops: number) => void) | null = null;
+  private onInterruptionCallback: (() => void) | null = null;
   private onRenderedCallback:
     | ((generation: number, seq: number, queueDepth?: number) => void)
     | null = null;
@@ -301,6 +309,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
       if (!this.audioCtx || this.audioCtx.state === 'closed') {
         this.resetPlaybackGraph();
         this.audioCtx = new AudioContext();
+        this.watchContextState(this.audioCtx);
       }
       if (needsResume(this.audioCtx)) {
         void this.audioCtx.resume().catch(() => undefined);
@@ -316,6 +325,22 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
 
   setGapListener(listener: ((durationMs: number, generation?: number) => void) | null): void {
     this.onGapCallback = listener;
+  }
+
+  setOutputInterruptionListener(listener: (() => void) | null): void {
+    this.onInterruptionCallback = listener;
+  }
+
+  /** Reports a running -> not-running transition of the playback context. */
+  private watchContextState(ctx: AudioContext): void {
+    let wasRunning = ctx.state === 'running';
+    ctx.onstatechange = () => {
+      const running = ctx.state === 'running';
+      if (wasRunning && !running) {
+        this.onInterruptionCallback?.();
+      }
+      wasRunning = running;
+    };
   }
 
   setQueueDropListener(listener: ((totalDrops: number) => void) | null): void {
@@ -376,6 +401,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     this.onUnderrunCallback = null;
     this.onGapCallback = null;
     this.onQueueDropCallback = null;
+    this.onInterruptionCallback = null;
     if (this.audioCtx) {
       const ctx = this.audioCtx;
       this.audioCtx = null;
@@ -393,6 +419,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     if (!this.audioCtx || this.audioCtx.state === 'closed') {
       this.resetPlaybackGraph();
       this.audioCtx = new AudioContext();
+      this.watchContextState(this.audioCtx);
       if (this.selectedSinkId) {
         void this.applySinkIdToContext(this.audioCtx, this.selectedSinkId);
       }

@@ -66,7 +66,6 @@ import {
   CONTINUITY_STORAGE_UNAVAILABLE_COPY,
   CONTINUITY_UNCONFIRMED_COPY,
   getVoiceController,
-  type VoiceActionCounters,
   type VoiceCaptionEntry,
   type VoiceCardPlayState,
   type VoiceCatchupRecap,
@@ -74,7 +73,6 @@ import {
   type VoiceControllerState,
   type VoicePlaybackMetrics,
   type VoiceDispatchGroupItem,
-  type VoiceDraftFeedItem,
   type VoiceFeedItem,
   type VoiceFeedMemoryUsedEntry,
   type VoiceFeedReplyEntry,
@@ -103,7 +101,8 @@ import type {
 } from '../../client/voice-protocol.js';
 import { formatSourceExactTime, formatSourceTime } from '../../client/voice-time.js';
 import { hasRenderedCaptionSpan } from '../../client/voice-feed.js';
-import { replaceSearch } from '../../client/navigation.js';
+import { navigateTo, replaceSearch } from '../../client/navigation.js';
+import { trustedChatHandoffPath } from '../../client/voice-chat-handoff.js';
 import { stateManager } from '../../client/state.js';
 import {
   getVoiceProactiveStore,
@@ -125,8 +124,6 @@ import {
   voiceDebugTranscriptEnabled,
   voiceModeEnabled,
 } from '../../utils/feature-flags.js';
-import type { DraftActionDetail, DraftEditDetail } from '../shared/voice-draft-card.js';
-import type { ComposerSubmitDetail } from '../shared/voice-blank-composer.js';
 import { formatInstant } from '../../utils/time.js';
 import {
   CONNECTION_LOST_IDLE_MESSAGE,
@@ -140,7 +137,6 @@ interface VoiceStats {
   playbackMetrics: VoicePlaybackMetrics;
   inputMeter: SanitizedVoiceInputDiagnostics | null;
   diagnostics: VoiceDiagnosticsSnapshot;
-  actionCounters: VoiceActionCounters;
 }
 
 const EMPTY_DIAGNOSTICS: VoiceDiagnosticsSnapshot = {
@@ -175,14 +171,6 @@ export class ScionPageVoice extends LitElement {
   /** Injectable controller seam for unit tests; defaults to app-shell singleton. */
   @property({ attribute: false })
   controller: VoiceController | null = null;
-
-  /** Injectable lazy chunk loader seam for unit tests; defaults to dynamic import. */
-  @property({ attribute: false })
-  draftCardLoader: (() => Promise<unknown>) | null = null;
-
-  /** Injectable lazy chunk loader seam for blank composer unit tests; defaults to dynamic import. */
-  @property({ attribute: false })
-  composerLoader: (() => Promise<unknown>) | null = null;
 
   /** Injectable proactive store seam for unit tests; defaults to app singleton. */
   @property({ attribute: false })
@@ -261,7 +249,6 @@ export class ScionPageVoice extends LitElement {
     replyStateV1Granted: false,
     focusedMessageId: null,
     focusNotice: null,
-    askUpdates: {},
     midSpeechUnderruns: 0,
     playbackMetrics: {
       gapCount: 0,
@@ -289,23 +276,8 @@ export class ScionPageVoice extends LitElement {
       attempts: [],
       totalAttemptCount: 0,
     },
-    draftGranted: false,
-    drafts: [],
-    composer: {
-      phase: 'closed',
-      agentId: '',
-      recipientLabel: '',
-      projectLabel: '',
-      body: '',
-    },
-    unconfirmedComposeSubmissions: [],
-    composerNotice: null,
-    actionCounters: {
-      drafts: 0,
-      userComposedSends: 0,
-      cancellations: 0,
-      dispatches: 0,
-    },
+    spokenConfirmGranted: false,
+    spokenUnsupportedNotice: null,
     memoryStatus: null,
     memoryProposals: [],
     memoryAnnouncement: '',
@@ -389,18 +361,6 @@ export class ScionPageVoice extends LitElement {
   private debugTranscriptPanelLoaded = false;
 
   @state()
-  private draftCardLoaded = false;
-
-  @state()
-  private draftCardLoadError = false;
-
-  @state()
-  private composerLoaded = false;
-
-  @state()
-  private composerLoadError = false;
-
-  @state()
   private openDisclosure: {
     readonly openerKey: string;
     readonly utteranceId: string;
@@ -418,9 +378,6 @@ export class ScionPageVoice extends LitElement {
   private disclosureAbort: AbortController | null = null;
   private disclosureRequestSeq = 0;
 
-  private draftCardLoadPromise: Promise<void> | null = null;
-  private composerLoadPromise: Promise<void> | null = null;
-  private localComposeActive = false;
   private readonly onFeatureFlagsChanged = (): void => {
     this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
     if (this.debugTranscriptEnabled) {
@@ -1599,13 +1556,11 @@ export class ScionPageVoice extends LitElement {
       overflow-wrap: break-word;
     }
 
-    .composer-status-notice {
-      padding: 0.5rem 0.75rem;
-      border-radius: var(--scion-radius-sm);
-      border: 1px solid var(--scion-success-500);
-      background: var(--scion-surface);
-      color: var(--scion-text);
-      font-size: 0.8125rem;
+    .chat-handoff {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.5rem;
     }
 
     .caption-list {
@@ -2272,30 +2227,9 @@ export class ScionPageVoice extends LitElement {
     }
     const ctrl = this.activeController();
     this.unsubscribe = ctrl.subscribe((next) => {
-      const prevPhase = this.voiceState.composer.phase;
-      const nextPhase = next.composer.phase;
-      const shouldRestoreFocusOnAccept =
-        prevPhase === 'submitting' &&
-        nextPhase === 'closed' &&
-        this.localComposeActive &&
-        this.isFocusInsideComposer();
-      if (prevPhase === 'submitting' && nextPhase !== 'submitting') {
-        this.localComposeActive = false;
-      }
       const focusedCtx = this.captureFocusedCardContext();
       this.voiceState = next;
       this.updateAnnouncement(next);
-      if ((next.drafts?.length ?? 0) > 0 && !this.draftCardLoaded) {
-        void this.ensureDraftCardLoaded();
-      }
-      if (next.composer.phase !== 'closed' && !this.composerLoaded) {
-        void this.ensureComposerLoaded();
-      }
-      if (shouldRestoreFocusOnAccept) {
-        void this.updateComplete.then(() => {
-          this.shadowRoot?.querySelector<HTMLElement>('[data-voice-feed-heading]')?.focus();
-        });
-      }
       for (const card of next.replyCards) {
         if (card.playback_state !== 'completed') {
           ctrl.markCardDisplayed(card.message_id);
@@ -2323,7 +2257,6 @@ export class ScionPageVoice extends LitElement {
       playbackMetrics: ctrl.playbackMetricsSnapshot(),
       inputMeter: sanitizeVoiceInputDiagnostics(ctrl.inputDiagnostics),
       diagnostics: ctrl.diagnosticsSnapshot,
-      actionCounters: ctrl.getActionCounters(),
     });
     window.__scionVoiceStats = this.statsFn;
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
@@ -3596,68 +3529,10 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
-  private renderAskUpdate(msg: AnswerSourceMessage): TemplateResult | typeof nothing {
-    const ask = msg.ask_update;
-    if (!ask) return nothing;
-    const { recallNegotiated, connectionState, askUpdates } = this.voiceState;
-    const rec = askUpdates[ask.action_id];
-    const status = rec?.status;
-    const connected = connectionState === 'connected' && recallNegotiated;
-    // The button stays in the DOM through every state so keyboard focus is kept;
-    // once a send happened it is aria-disabled and the controller refuses a resend.
-    const sent = status === 'pending' || status === 'requested' || status === 'unknown';
-    const label =
-      status === 'pending'
-        ? `Asking ${ask.label}…`
-        : status === 'requested'
-          ? `Update requested from ${ask.label}`
-          : status === 'unknown'
-            ? "Couldn't confirm the request was sent"
-            : `Ask ${ask.label} for an update`;
-    const messageId = rec?.messageId;
-    return html`
-      ${status === 'failed'
-        ? html`<p class="scoped-warning" role="status" data-ask-state="failed">
-            Couldn't send the request. Try again.
-          </p>`
-        : nothing}
-      <button
-        type="button"
-        class="secondary-button"
-        data-ask-update=${ask.action_id}
-        data-ask-state=${status ?? 'idle'}
-        aria-disabled=${sent ? 'true' : 'false'}
-        ?disabled=${!connected && !sent}
-        @click=${(): void => {
-          if (!sent) this.activeController().askForUpdate(ask.action_id);
-        }}
-      >
-        ${label}
-      </button>
-      ${status === 'requested' && messageId
-        ? html`<button
-            type="button"
-            class="secondary-button"
-            @click=${(): void => this.scrollToDispatch(messageId)}
-          >
-            View message
-          </button>`
-        : nothing}
-      ${!connected && !sent
-        ? html`<span class="muted" data-ask-offline>Reconnect to ask</span>`
-        : nothing}
-    `;
-  }
-
-  private scrollToDispatch(messageId: string): void {
-    const target = this.renderRoot.querySelector<HTMLElement>(
-      `[data-dispatch-message-id="${CSS.escape(messageId)}"]`
-    );
-    if (!target) return;
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    target.setAttribute('tabindex', '-1');
-    target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
-    target.focus({ preventScroll: true });
+  /** Deliberate Chat handoff: Live stops and clears sensitive captions, then navigates. */
+  private openChat(): void {
+    this.activeController().prepareChatHandoff();
+    navigateTo(trustedChatHandoffPath());
   }
 
   private renderAnswerBlock(item: VoiceStandaloneTurnItem): TemplateResult | typeof nothing {
@@ -3726,7 +3601,6 @@ export class ScionPageVoice extends LitElement {
               Checked <time datetime=${msg.as_of}>${formatSourceTime(msg.as_of)}</time>
             </p>`
           : nothing}
-        <div class="answer-actions">${this.renderAskUpdate(msg)}</div>
       </div>
     `;
   }
@@ -4683,150 +4557,6 @@ export class ScionPageVoice extends LitElement {
     });
   }
 
-  private ensureDraftCardLoaded(): Promise<void> {
-    if (this.draftCardLoaded) return Promise.resolve();
-    if (!this.draftCardLoadPromise) {
-      this.draftCardLoadError = false;
-      const load = this.draftCardLoader ?? (() => import('../shared/voice-draft-card.js'));
-      this.draftCardLoadPromise = load()
-        .then(() => {
-          this.draftCardLoaded = true;
-          this.draftCardLoadError = false;
-        })
-        .catch(() => {
-          this.draftCardLoadPromise = null;
-          this.draftCardLoadError = true;
-        });
-    }
-    return this.draftCardLoadPromise;
-  }
-
-  private ensureComposerLoaded(): Promise<void> {
-    if (this.composerLoaded) return Promise.resolve();
-    if (!this.composerLoadPromise) {
-      this.composerLoadError = false;
-      const load = this.composerLoader ?? (() => import('../shared/voice-blank-composer.js'));
-      this.composerLoadPromise = load()
-        .then(() => {
-          this.composerLoaded = true;
-          this.composerLoadError = false;
-        })
-        .catch(() => {
-          this.composerLoadPromise = null;
-          this.composerLoadError = true;
-        });
-    }
-    return this.composerLoadPromise;
-  }
-
-  private isFocusInsideComposer(): boolean {
-    const composerEl = this.shadowRoot?.querySelector('scion-voice-blank-composer');
-    if (!composerEl) return false;
-    try {
-      if (this.shadowRoot?.activeElement === composerEl) return true;
-      if ((composerEl.shadowRoot?.activeElement ?? null) !== null) return true;
-    } catch {
-      return false;
-    }
-    return false;
-  }
-
-  private openComposer(offerDraftId: string): void {
-    this.activeController().openComposer(offerDraftId);
-    void this.ensureComposerLoaded();
-  }
-
-  private handleComposerSubmit(detail: ComposerSubmitDetail): void {
-    const actionId = this.activeController().submitComposedMessage(detail);
-    if (actionId !== null) {
-      this.localComposeActive = true;
-    }
-  }
-
-  private handleComposerCancel(): void {
-    const shouldRestoreFocus = this.isFocusInsideComposer();
-    this.localComposeActive = false;
-    this.activeController().cancelComposer();
-    if (shouldRestoreFocus) {
-      void this.updateComplete.then(() => {
-        this.shadowRoot?.querySelector<HTMLElement>('[data-voice-feed-heading]')?.focus();
-      });
-    }
-  }
-
-  private dismissDraftItem(draftId: string): void {
-    this.activeController().dismissDraft(draftId);
-    void this.updateComplete.then(() => {
-      this.shadowRoot?.querySelector<HTMLElement>('[data-voice-feed-heading]')?.focus();
-    });
-  }
-
-  private renderDraftFeedItem(item: VoiceDraftFeedItem): TemplateResult {
-    const ctrl = this.activeController();
-    return html`
-      <li class="feed-standalone" data-feed-item="draft" data-draft-item-id=${item.draft.draftId}>
-        ${this.draftCardLoaded
-          ? html`
-              <scion-voice-draft-card
-                .draft=${item.draft}
-                .continuityActive=${Boolean(
-                  this.voiceState.continuityGranted && !this.voiceState.continuityDegraded
-                )}
-                @voice-draft-send=${(e: CustomEvent<DraftActionDetail>): void => {
-                  ctrl.sendDraft(e.detail.draftId);
-                }}
-                @voice-draft-edit=${(e: CustomEvent<DraftEditDetail>): void => {
-                  ctrl.editDraft(e.detail.draftId, e.detail.body);
-                }}
-                @voice-draft-cancel=${(e: CustomEvent<DraftActionDetail>): void => {
-                  ctrl.cancelDraft(e.detail.draftId);
-                }}
-                @voice-draft-check-status=${(e: CustomEvent<DraftActionDetail>): void => {
-                  ctrl.checkDraftStatus(e.detail.draftId);
-                }}
-                @voice-draft-compose=${(e: CustomEvent<DraftActionDetail>): void => {
-                  this.openComposer(e.detail.draftId);
-                }}
-                @voice-draft-dismiss=${(e: CustomEvent<DraftActionDetail>): void => {
-                  this.dismissDraftItem(e.detail.draftId);
-                }}
-              ></scion-voice-draft-card>
-            `
-          : this.draftCardLoadError
-            ? html`
-                <div class="scoped-warning" role="alert" data-draft-load-error>
-                  <p class="item-body">
-                    Couldn't load the draft card. You can retry or dismiss it.
-                  </p>
-                  <div class="card-actions">
-                    <button
-                      type="button"
-                      class="secondary-button"
-                      data-draft-load-retry
-                      @click=${(): void => {
-                        void this.ensureDraftCardLoaded();
-                      }}
-                    >
-                      Retry
-                    </button>
-                    <button
-                      type="button"
-                      class="secondary-button"
-                      data-draft-load-dismiss
-                      @click=${(): void => {
-                        this.dismissDraftItem(item.draft.draftId);
-                      }}
-                    >
-                      Dismiss
-                    </button>
-                  </div>
-                </div>
-              `
-            : html`<p class="empty-note" role="status">Loading draft…</p>`}
-      </li>
-    `;
-  }
-
   private renderDispatchGroup(item: VoiceDispatchGroupItem): TemplateResult {
     const timeLabel = item.dispatchedAt ? formatInstant(item.dispatchedAt, 'time') : '';
     const outcomeBadgeLabel =
@@ -5141,8 +4871,6 @@ export class ScionPageVoice extends LitElement {
 
   private renderFeedItem(item: VoiceFeedItem): TemplateResult {
     switch (item.kind) {
-      case 'draft':
-        return this.renderDraftFeedItem(item);
       case 'dispatch':
         return this.renderDispatchGroup(item);
       case 'standalone_reply':
@@ -5881,12 +5609,24 @@ export class ScionPageVoice extends LitElement {
                 Use the microphone button in the top toolbar to talk from any view. Connect here to
                 receive replies without turning on the microphone.
               </p>`}
-          ${!this.hotwordTestMode &&
-          connectionState === 'connected' &&
-          !this.voiceState.draftGranted
+          <div class="chat-handoff" data-chat-handoff-hint>
+            <p class="hint-text">
+              Live sends only by voice, after reading your message back. To write, edit or send a
+              message yourself, use Chat. Opening Chat stops Live and clears these captions.
+            </p>
+            <button
+              type="button"
+              class="secondary-button"
+              data-open-chat
+              @click=${(): void => this.openChat()}
+            >
+              Open Chat
+            </button>
+          </div>
+          ${this.voiceState.spokenUnsupportedNotice
             ? html`
-                <p class="hint-text" data-draft-unsupported-notice role="status">
-                  Draft review isn't available here. Spoken requests may send immediately.
+                <p class="scoped-warning" data-spoken-unsupported-notice role="status">
+                  ${this.voiceState.spokenUnsupportedNotice}
                 </p>
               `
             : nothing}
@@ -6061,68 +5801,6 @@ export class ScionPageVoice extends LitElement {
                     </button>`}
             </div>`
           : nothing}
-        ${this.voiceState.composerNotice
-          ? html`
-              <div
-                class=${this.voiceState.composerNotice.startsWith('Message sent')
-                  ? 'composer-status-notice'
-                  : 'scoped-warning'}
-                role="status"
-                aria-live="polite"
-                data-composer-status-notice
-              >
-                ${this.voiceState.composerNotice}
-              </div>
-            `
-          : nothing}
-        ${this.voiceState.composer.phase !== 'closed'
-          ? this.composerLoaded
-            ? html`
-                <scion-voice-blank-composer
-                  .composer=${this.voiceState.composer}
-                  .connected=${connectionState === 'connected'}
-                  .draftGranted=${this.voiceState.draftGranted}
-                  @voice-composer-submit=${(e: CustomEvent<ComposerSubmitDetail>): void => {
-                    this.handleComposerSubmit(e.detail);
-                  }}
-                  @voice-composer-cancel=${(): void => {
-                    this.handleComposerCancel();
-                  }}
-                ></scion-voice-blank-composer>
-              `
-            : this.composerLoadError
-              ? html`
-                  <div class="scoped-warning" role="alert" data-composer-load-error>
-                    <p class="item-body">
-                      Couldn't load the blank composer. You can retry or close it.
-                    </p>
-                    <div class="card-actions">
-                      <button
-                        type="button"
-                        class="secondary-button"
-                        data-composer-load-retry
-                        @click=${(): void => {
-                          void this.ensureComposerLoaded();
-                        }}
-                      >
-                        Retry
-                      </button>
-                      <button
-                        type="button"
-                        class="secondary-button"
-                        data-composer-load-dismiss
-                        @click=${(): void => {
-                          this.handleComposerCancel();
-                        }}
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  </div>
-                `
-              : html`<p class="empty-note" role="status">Loading composer…</p>`
-          : nothing}
-
         <div
           class="sr-only"
           role="status"

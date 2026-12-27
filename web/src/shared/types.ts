@@ -62,6 +62,13 @@ export interface UserPreferences {
    */
   voiceTurnDetection?: 'manual' | 'auto' | undefined;
   /**
+   * Nullable explicit on/off for spoken readback before sending (self-only,
+   * ptone/scion#12763). Absent or null means on.
+   */
+  voiceConfirmBeforeSending?: boolean | null | undefined;
+  /** Monotonic per-user preference revision (self-only); absent means 0. */
+  voicePrefRevision?: number | undefined;
+  /**
    * Scion-wide coarse presence visibility (ptone/scion#12774). Absent means
    * 'shared_projects' (opt-out).
    */
@@ -125,6 +132,12 @@ export interface UserVoiceCatalogResponse {
   hub_voice_compatible: boolean;
   unavailable_reason: string;
   applies_at: string;
+  /**
+   * Hub policy: true when the Hub requires confirmation before sending. Absent
+   * means unknown (never "not required"); only an explicit false is a
+   * verified absence of the restriction.
+   */
+  confirm_hub_required?: boolean | undefined;
 }
 
 /**

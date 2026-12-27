@@ -147,35 +147,16 @@ import type {
 } from './voice-protocol.js';
 import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
 import {
-  MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS,
-  PENDING_ACTION_TIMEOUT_MS,
-  createInitialVoiceDraftMachineState,
-  reduceVoiceDraftState,
-  selectActionCounters,
-  type VoiceActionCounters,
-  type VoiceComposeLateStatus,
-  type VoiceComposerMachineState,
-  type VoiceComposerPhase,
-  type VoiceDraftEffect,
-  type VoiceDraftEvent,
-  type VoiceDraftMachineState,
-  type VoiceUnconfirmedComposeSubmission,
-} from './voice-draft-reducer.js';
-import {
   buildVoiceFeed,
   splitVoiceReplyLists,
   type VoiceAnswerSourceRecord,
   type VoiceCaptionEntry,
   type VoiceCaptionMeta,
   type VoiceDispatchGroupItem,
-  type VoiceDraftDisplayState,
-  type VoiceDraftFeedItem,
-  type VoiceDraftRecord,
   type VoiceFeedItem,
   type VoiceFeedLinkedQuestion,
   type VoiceFeedMemoryUsedEntry,
   type VoiceFeedReplyEntry,
-  type VoicePendingDraftAction,
   type VoiceReceiptRecord,
   type VoiceReceiptWarning,
   type VoiceReplyMeta,
@@ -187,26 +168,13 @@ export type {
   VoiceAnswerSourceRecord,
   VoiceCaptionEntry,
   VoiceDispatchGroupItem,
-  VoiceDraftDisplayState,
-  VoiceDraftFeedItem,
-  VoiceDraftRecord,
   VoiceFeedItem,
   VoiceFeedLinkedQuestion,
   VoiceFeedMemoryUsedEntry,
   VoiceFeedReplyEntry,
-  VoicePendingDraftAction,
   VoiceReceiptWarning,
   VoiceStandaloneReplyItem,
   VoiceStandaloneTurnItem,
-};
-
-export { MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS, PENDING_ACTION_TIMEOUT_MS };
-export type {
-  VoiceActionCounters,
-  VoiceComposeLateStatus,
-  VoiceComposerMachineState,
-  VoiceComposerPhase,
-  VoiceUnconfirmedComposeSubmission,
 };
 
 export interface VoiceMemoryStatusView {
@@ -344,17 +312,16 @@ export const CARD_PLAY_DISCONNECTED_COPY = 'Voice disconnected. Reconnect to pla
 export const CARD_PLAY_CAPTURE_ACTIVE_COPY = 'Finish speaking, then try again.';
 export const CARD_PLAY_AWAY_COPY = 'Return to Live, then try again.';
 export const CARD_PLAY_UNAVAILABLE_COPY = 'This reply is no longer available to play.';
+/**
+ * Truthful, content-free notice when the connected Hub did not grant
+ * spoken_confirm_v1. Such a Hub may dispatch speech without readback, so the
+ * browser never opens a send-capable input stream to it.
+ */
+export const SPOKEN_UNSUPPORTED_COPY =
+  "This Hub can't confirm spoken sends with this app version. Live won't listen, and nothing was sent.";
+
 export const CARD_PLAY_FORBIDDEN_COPY =
   'Audio unavailable for this reply. You can read the reply here.';
-
-/** Client-side lifecycle of one "Ask for an update" action (keyed by action_id). */
-export type VoiceAskUpdateStatus = 'pending' | 'requested' | 'failed' | 'unknown';
-
-export interface VoiceAskUpdateRecord {
-  readonly status: VoiceAskUpdateStatus;
-  /** Message id of the accepted dispatch the Hub reported, when known. */
-  readonly messageId?: string;
-}
 
 export interface VoiceErrorBanner {
   readonly kind: VoiceErrorKind;
@@ -461,7 +428,6 @@ export interface VoiceControllerState {
   readonly focusedMessageId: string | null;
   /** Set when the Hub could not resolve the requested focus. */
   readonly focusNotice: string | null;
-  readonly askUpdates: Readonly<Record<string, VoiceAskUpdateRecord>>;
   /** Integer count of mid-speech playback underruns (no audio or content). */
   readonly midSpeechUnderruns: number;
   /** Content-free measured playback buffering metrics (integers only). */
@@ -482,18 +448,13 @@ export interface VoiceControllerState {
   readonly cardPlayAnnouncement: VoiceCardPlayAnnouncement | null;
   /** Bounded, content-free diagnostics snapshot (tab memory only). */
   readonly diagnostics: VoiceDiagnosticsSnapshot;
-  /** True only when the Hub explicitly granted the draft capability for the current session. */
-  readonly draftGranted: boolean;
-  /** Session-scoped draft cards (never restored across reconnect/reload). */
-  readonly drafts: readonly VoiceDraftRecord[];
-  /** User-initiated blank composer state (never auto-opened by Hub events). */
-  readonly composer: VoiceComposerMachineState;
-  /** Bounded table of unconfirmed blank-composer submissions tracked for late receipts. */
-  readonly unconfirmedComposeSubmissions: readonly VoiceUnconfirmedComposeSubmission[];
-  /** Truthful status notice emitted after stopping wait on an in-flight compose. */
-  readonly composerNotice: string | null;
-  /** Separate counts for drafts, user-composed sends, cancellations, and dispatches. */
-  readonly actionCounters: VoiceActionCounters;
+  /**
+   * True only when the Hub granted spoken_confirm_v1 for the current session.
+   * Without it spoken sends are unavailable and capture is never started.
+   */
+  readonly spokenConfirmGranted: boolean;
+  /** Content-free, truthful notice shown while spoken sends are unsupported by the Hub. */
+  readonly spokenUnsupportedNotice: string | null;
   /** Personal memory session status (null when hub.voice_mode is inactive). */
   readonly memoryStatus: VoiceMemoryStatusView | null;
   /** Voice-initiated save preview cards (`memory.proposal`). */
@@ -631,7 +592,6 @@ const MAX_ANSWER_SOURCES = 30;
 /** A read faster than this never shows "Checking the Hub". */
 export const CHECKING_DEBOUNCE_MS = 300;
 /** A pending ask with no receipt this long becomes unknown (disabled, never resent). */
-export const ASK_PENDING_TIMEOUT_MS = 15_000;
 export const FOCUS_UNAVAILABLE_NOTICE = "Couldn't use this reply.";
 const MAX_RECEIPTS = 30;
 const MAX_PLAYBACK_MESSAGE_IDS = 100;
@@ -752,11 +712,6 @@ export class VoiceController {
   private supersededLookupUtteranceIds = new Set<string>();
   private focusedMessageId: string | null = null;
   private focusNotice: string | null = null;
-  private askUpdates: Record<string, VoiceAskUpdateRecord> = {};
-  private askTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private draftMachine: VoiceDraftMachineState = createInitialVoiceDraftMachineState();
-  private nextActionCounter = 1;
-  private draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   // Capture tracking
   private captureToken = 0;
@@ -798,6 +753,7 @@ export class VoiceController {
   private silentListeningTimer: ReturnType<typeof setTimeout> | null = null;
   private idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS;
   private micOffReason: string | null = null;
+  private spokenUnsupportedNotice: string | null = null;
   private micOffNoticePending = false;
   private pendingOnlySince: number | null = null;
   private longMessageWarning = false;
@@ -940,7 +896,6 @@ export class VoiceController {
           if (savedSink) {
             void this.setOutputSink(savedSink);
           }
-          this.dispatchDraftEvent({ kind: 'session.ready', sessionId: ready.session_id });
           this.error = null;
           this.errorIsTransientPlayback = false;
           if (!this.recallFocusNegotiated()) {
@@ -949,6 +904,7 @@ export class VoiceController {
           }
           this.clearOfferNotices();
           this.clearDisconnectedCardPlayStates();
+          this.applySpokenSupport();
           this.notify();
           if (this.hasHydratedOnce) {
             void this.hydratePendingReplies();
@@ -983,7 +939,7 @@ export class VoiceController {
           (() => {
             const caps: VoiceSessionCapability[] = [
               'continuity',
-              'draft',
+              'spoken_confirm_v1',
               'direct_answers',
               'offer_status_v1',
               'play_retry_v1',
@@ -1023,6 +979,12 @@ export class VoiceController {
           }),
       }
     );
+    this.audioEngine.setOutputInterruptionListener?.(() => {
+      // Output suspended or interrupted: frames still queued were not played.
+      // Interrupt (no completion ack, queue flushed) so nothing renders or is
+      // acknowledged after the context resumes.
+      if (this.playbackActive) this.interruptPlayback('audio_interrupted');
+    });
     this.audioEngine.setUnderrunListener?.((generation) => this.handlePlaybackUnderrun(generation));
     this.audioEngine.setGapListener?.((durationMs, generation) =>
       this.handlePlaybackGap(durationMs, generation)
@@ -1062,7 +1024,6 @@ export class VoiceController {
 
   getState(): VoiceControllerState {
     const feedItems = buildVoiceFeed({
-      drafts: this.draftMachine.drafts,
       receipts: this.receiptRecords,
       hydratedParents: this.hydratedParents,
       hydratedDispatches: this.hydratedDispatches,
@@ -1117,12 +1078,8 @@ export class VoiceController {
       pendingTurns: this.pendingTurnCount(),
       micOffReason: this.micOffReason,
       longMessageWarning: this.longMessageWarning,
-      draftGranted: this.wsClient.draftGranted,
-      drafts: this.draftMachine.drafts,
-      composer: this.draftMachine.composer,
-      unconfirmedComposeSubmissions: this.draftMachine.unconfirmedComposeSubmissions,
-      composerNotice: this.draftMachine.composerNotice ?? null,
-      actionCounters: this.getActionCounters(),
+      spokenConfirmGranted: this.wsClient.spokenConfirmGranted,
+      spokenUnsupportedNotice: this.spokenUnsupportedNotice,
       memoryStatus: this.memoryStatus,
       memoryProposals: this.memoryProposals,
       memoryAnnouncement: this.memoryAnnouncement,
@@ -1169,7 +1126,6 @@ export class VoiceController {
       sessionHelp: this.sessionHelp,
       focusedMessageId: this.recallFocusNegotiated() ? this.focusedMessageId : null,
       focusNotice: this.recallFocusNegotiated() ? this.focusNotice : null,
-      askUpdates: this.askUpdates,
       cardPlayStates: this.cardPlayStates,
       cardPlayAnnouncement: this.cardPlayAnnouncement,
       diagnostics: this.diagnosticsStore.snapshot(),
@@ -1245,66 +1201,6 @@ export class VoiceController {
     }
     this.focusedMessageId = null;
     this.notify();
-  }
-
-  /**
-   * "Ask for an update": exactly one send per action_id. The guard is
-   * synchronous, so a double click, or a click after a reconnect while the
-   * outcome is unknown, never sends twice. Only a request that was never sent
-   * ('failed') may be repeated. Nothing is replayed on reconnect.
-   */
-  askForUpdate(actionId: string): void {
-    if (!actionId || !this.recallNegotiated()) return;
-    const existing = this.askUpdates[actionId];
-    if (existing && existing.status !== 'failed') return;
-    const sent = this.wsClient.sendAskUpdate(actionId);
-    this.askUpdates = {
-      ...this.askUpdates,
-      [actionId]: { status: sent ? 'pending' : 'failed' },
-    };
-    if (sent) {
-      this.askTimers.set(
-        actionId,
-        setTimeout(() => {
-          this.askTimers.delete(actionId);
-          if (this.askUpdates[actionId]?.status !== 'pending') return;
-          this.askUpdates = { ...this.askUpdates, [actionId]: { status: 'unknown' } };
-          this.notify();
-        }, ASK_PENDING_TIMEOUT_MS)
-      );
-    }
-    this.notify();
-  }
-
-  /**
-   * Settles the matching Ask-for-an-update button strictly by `receipt.action_id`
-   * (S6 wire echo). Receipts without `action_id` (speech sends or older Hubs)
-   * never settle a pending ask — fail safe so the wrong button is never settled.
-   */
-  private settlePendingAsk(receipt: ToolResultMessage): void {
-    const actionId = receipt.action_id;
-    if (!actionId) return;
-    const existing = this.askUpdates[actionId];
-    if (!existing || (existing.status !== 'pending' && existing.status !== 'unknown')) return;
-    const timer = this.askTimers.get(actionId);
-    if (timer) clearTimeout(timer);
-    this.askTimers.delete(actionId);
-    if (receipt.outcome === 'accepted') {
-      this.askUpdates = {
-        ...this.askUpdates,
-        [actionId]: {
-          status: 'requested',
-          ...(receipt.message_id ? { messageId: receipt.message_id } : {}),
-        },
-      };
-      return;
-    }
-    if (existing.status === 'pending') {
-      this.askUpdates = {
-        ...this.askUpdates,
-        [actionId]: { status: 'unknown' },
-      };
-    }
   }
 
   private handleAnswerSource(msg: AnswerSourceMessage): void {
@@ -1420,19 +1316,6 @@ export class VoiceController {
     this.answerSources = {};
     this.focusedMessageId = null;
     this.focusNotice = null;
-    this.askUpdates = {};
-    for (const t of this.askTimers.values()) clearTimeout(t);
-    this.askTimers.clear();
-  }
-
-  /** Separate integer counters for drafts, user-composed sends, cancellations, and dispatches. */
-  getActionCounters(): VoiceActionCounters {
-    return selectActionCounters(this.draftMachine);
-  }
-
-  /** Returns the settled outcome for a specific action_id, if received. */
-  getSettledAction(actionId: string): { outcome: string; code?: string } | undefined {
-    return this.draftMachine.settledActionIds[actionId];
   }
 
   subscribe(listener: VoiceControllerListener): () => void {
@@ -1853,6 +1736,18 @@ export class VoiceController {
   }
 
   /**
+   * Deliberate handoff to Chat. Stops capture and local listening, closes the
+   * transport (the Hub invalidates any pending approval when the session ends)
+   * and clears sensitive captions before the page navigates. Never carries
+   * text anywhere and never reconnects.
+   */
+  prepareChatHandoff(): void {
+    this.disconnect();
+    this.captions = [];
+    this.notify();
+  }
+
+  /**
    * Explicitly claims single-device playback ownership for this tab ("Listen here").
    * Never steals focus on remote tabs; if disconnected, opens a session claiming playback.
    */
@@ -2055,6 +1950,7 @@ export class VoiceController {
    */
   async armHotword(): Promise<void> {
     if (getEffectiveVoiceMode() !== 'hotword') return;
+    if (this.spokenSendsBlocked()) return;
     const phraseState = resolveHotwordPhraseState(getVoicePreferences().hotwordPhrases);
     if (!phraseState.supported) {
       this.hotwordState = 'unavailable';
@@ -2922,10 +2818,40 @@ export class VoiceController {
     }
   }
 
+  /** True once a ready session lacks spoken_confirm_v1: no send-capable input may start. */
+  private spokenSendsBlocked(): boolean {
+    return this.connectionState === 'connected' && !this.wsClient.spokenConfirmGranted;
+  }
+
+  /**
+   * Applies the negotiated spoken_confirm_v1 outcome after session.ready. On a
+   * Hub without it, stops any capture or wake listening already opened (no
+   * restart, no input.start was sent) and shows a truthful notice.
+   */
+  private applySpokenSupport(): void {
+    if (this.wsClient.spokenConfirmGranted) {
+      this.spokenUnsupportedNotice = null;
+      return;
+    }
+    this.spokenUnsupportedNotice = SPOKEN_UNSUPPORTED_COPY;
+    if (this.hotwordArmed || this.localListening || this.hotwordState === 'preparing') {
+      this.disarmHotword('stop');
+    }
+    if (this.micState !== 'mic_off' || this.acquiringMic) {
+      this.stopCapture('cancel', 'discard');
+    }
+    this.error = {
+      kind: 'protocol',
+      message: SPOKEN_UNSUPPORTED_COPY,
+      recoverable: false,
+    };
+  }
+
   private async beginCapture(trigger: InputTrigger): Promise<void> {
     // Block activation when the saved mode is currently unavailable (e.g. hotword without detector).
     if (getEffectiveVoiceMode() === null) return;
     if (this.micState !== 'mic_off' || this.acquiringMic) return;
+    if (this.spokenSendsBlocked()) return;
 
     const token = ++this.captureToken;
     this.audioReady = true;
@@ -3354,6 +3280,7 @@ export class VoiceController {
    * automatic stop (hidden tab, silence limit, connection loss, overlong message).
    */
   private async beginListening(): Promise<void> {
+    if (this.spokenSendsBlocked()) return;
     if (getEffectiveVoiceMode() === null) return;
     if (this.micState !== 'mic_off' || this.acquiringMic || this.autoListening) return;
 
@@ -4958,190 +4885,6 @@ export class VoiceController {
     this.notify();
   }
 
-  private nextActionId(): string {
-    return `act_${Date.now().toString(36)}_${this.nextActionCounter++}`;
-  }
-
-  /** Single choke point that advances the pure draft reducer and executes its effects. */
-  private dispatchDraftEvent(event: VoiceDraftEvent): readonly VoiceDraftEffect[] {
-    const prev = this.draftMachine;
-    const { state: next, effects } = reduceVoiceDraftState(prev, event);
-    this.draftMachine = next;
-    for (const effect of effects) {
-      this.runDraftEffect(effect);
-    }
-    if (next !== prev) {
-      this.notify();
-    }
-    return effects;
-  }
-
-  private runDraftEffect(effect: VoiceDraftEffect): void {
-    switch (effect.kind) {
-      case 'send_draft_action':
-        this.wsClient.sendDraftAction(effect.payload);
-        break;
-      case 'arm_timer': {
-        const existing = this.draftTimers.get(effect.actionId);
-        if (existing !== undefined) clearTimeout(existing);
-        const timer = setTimeout(() => {
-          this.draftTimers.delete(effect.actionId);
-          this.dispatchDraftEvent({ kind: 'timer.timeout', actionId: effect.actionId });
-        }, PENDING_ACTION_TIMEOUT_MS);
-        this.draftTimers.set(effect.actionId, timer);
-        break;
-      }
-      case 'clear_timer': {
-        const timer = this.draftTimers.get(effect.actionId);
-        if (timer !== undefined) {
-          clearTimeout(timer);
-          this.draftTimers.delete(effect.actionId);
-        }
-        break;
-      }
-    }
-  }
-
-  /**
-   * Synchronously dispatches a single confirmed send for a grounded draft.
-   * Single-flight per draft: repeat activations while pending are ignored.
-   */
-  sendDraft(draftId: string): string | null {
-    const actionId = this.nextActionId();
-    const effects = this.dispatchDraftEvent({
-      kind: 'user.send',
-      draftId,
-      actionId,
-      nowMs: Date.now(),
-      connected: this.connectionState === 'connected',
-      draftGranted: this.wsClient.draftGranted,
-    });
-    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
-  }
-
-  /**
-   * Requests an inline body edit for a grounded draft.
-   * Single-flight per draft; never mutates the draft locally before the Hub
-   * issues the new revision and token.
-   */
-  editDraft(draftId: string, body: string): string | null {
-    const actionId = this.nextActionId();
-    const effects = this.dispatchDraftEvent({
-      kind: 'user.edit',
-      draftId,
-      body,
-      actionId,
-      nowMs: Date.now(),
-      connected: this.connectionState === 'connected',
-      draftGranted: this.wsClient.draftGranted,
-    });
-    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
-  }
-
-  /**
-   * Requests cancellation of a draft without overwriting any other in-flight
-   * action on that draft (each action is tracked independently by action_id).
-   */
-  cancelDraft(draftId: string): string | null {
-    const actionId = this.nextActionId();
-    const effects = this.dispatchDraftEvent({
-      kind: 'user.cancel',
-      draftId,
-      actionId,
-      nowMs: Date.now(),
-      connected: this.connectionState === 'connected',
-      draftGranted: this.wsClient.draftGranted,
-    });
-    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
-  }
-
-  /**
-   * Requests read-only reconciliation for a delivery_unconfirmed draft.
-   * Never re-dispatches or restores send authority.
-   */
-  checkDraftStatus(draftId: string): string | null {
-    const actionId = this.nextActionId();
-    const effects = this.dispatchDraftEvent({
-      kind: 'user.check_status',
-      draftId,
-      actionId,
-      nowMs: Date.now(),
-      connected: this.connectionState === 'connected',
-      draftGranted: this.wsClient.draftGranted,
-    });
-    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
-  }
-
-  /** Clears preserved draft snapshots when the signed-in identity changes. */
-  notifyIdentityChanged(userId?: string): void {
-    this.dispatchDraftEvent({ kind: 'session.identity_changed', userId });
-  }
-
-  /** Clears preserved draft snapshots when session access is lost. */
-  notifyAccessLost(reason?: string): void {
-    this.dispatchDraftEvent({ kind: 'session.access_lost', reason });
-  }
-
-  /** Dismisses a non-terminal draft card and clears any pending actions on it. */
-  dismissDraft(draftId: string): void {
-    this.dispatchDraftEvent({
-      kind: 'user.dismiss',
-      draftId,
-      actionId: this.nextActionId(),
-      connected: this.connectionState === 'connected',
-      draftGranted: this.wsClient.draftGranted,
-    });
-  }
-
-  /**
-   * Opens the blank composer on explicit user gesture from a current Hub
-   * composer offer when connected with the draft grant.
-   */
-  openComposer(offerDraftId: string): void {
-    if (this.connectionState !== 'connected' || !this.wsClient.draftGranted || !offerDraftId) {
-      return;
-    }
-    this.dispatchDraftEvent({
-      kind: 'user.composer_open',
-      offerDraftId,
-    });
-  }
-
-  /**
-   * Submits a user-composed message strictly via WebSocket draft.action(compose).
-   * Single-flight: repeat submissions while submitting are ignored.
-   */
-  submitComposedMessage(params: {
-    readonly agentId: string;
-    readonly body: string;
-    readonly recipientLabel: string;
-    readonly projectLabel?: string;
-    readonly offerDraftId?: string;
-  }): string | null {
-    const actionId = this.nextActionId();
-    const effects = this.dispatchDraftEvent({
-      kind: 'user.composer_submit',
-      actionId,
-      agentId: params.agentId,
-      body: params.body,
-      recipientLabel: params.recipientLabel,
-      ...(params.projectLabel !== undefined ? { projectLabel: params.projectLabel } : {}),
-      ...(params.offerDraftId !== undefined ? { offerDraftId: params.offerDraftId } : {}),
-      nowMs: Date.now(),
-      connected: this.connectionState === 'connected',
-      draftGranted: this.wsClient.draftGranted,
-    });
-    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
-  }
-
-  /**
-   * Cancels or dismisses the blank composer, or stops waiting mid-submit truthfully
-   * without claiming an already-transmitted message was canceled.
-   */
-  cancelComposer(): void {
-    this.dispatchDraftEvent({ kind: 'user.composer_cancel' });
-  }
-
   /** Tears down controller on logout/auth-expiry or tab unload. */
   teardown(reason: VoiceTeardownReason): void {
     if (this.hotwordArmed || (this.acquiringMic && this.activeTrigger === 'hotword')) {
@@ -5207,7 +4950,6 @@ export class VoiceController {
       this.clearAllCardPlayTimers();
       this.cardPlayStates = {};
       this.cardPlayAnnouncement = null;
-      this.dispatchDraftEvent({ kind: 'session.teardown' });
       this.memoryStatus = null;
       this.memoryProposals = [];
       this.memoryAnnouncement = '';
@@ -5563,8 +5305,8 @@ export class VoiceController {
 
   /** Settles the committed turn a receipt belongs to; the oldest pending turn when it names none. */
   private resolveCommittedTurn(msg: ToolResultMessage): void {
-    // C3 post-W6 guard: non-speech receipts (draft confirmations, composer dispatches,
-    // or ask_update carrying action_id or drf_/cmp_req_ request_id) must never pop an
+    // C3 post-W6 guard: non-speech receipts (manual dispatches
+    // carrying action_id or drf_/cmp_req_ request_id) must never pop an
     // unrelated speech utterance from uncertainUtteranceIds when utterance_id is absent.
     if (!msg.utterance_id) {
       if (
@@ -5592,16 +5334,19 @@ export class VoiceController {
     const nextMinGen = gen + 1;
 
     this.audioEngine.flushPlayback(nextMinGen);
-    this.wsClient.fencePlaybackGeneration(nextMinGen);
     this.playbackActive = false;
 
     if (playbackId && gen >= 1) {
+      // Acknowledge before fencing: the fence raises the local generation floor
+      // and would otherwise drop the interrupted ack for the very generation
+      // being interrupted.
       this.wsClient.ackPlayback(playbackId, gen, this.lastAckedSeq, 'interrupted', 0);
       this.wsClient.sendSessionCancel(gen, reason, playbackId);
       if (!this.supersededPlaybackIds.includes(playbackId)) {
         this.supersededPlaybackIds.push(playbackId);
       }
     }
+    this.wsClient.fencePlaybackGeneration(nextMinGen);
     if (shouldNotify) {
       this.notify();
     }
@@ -5674,15 +5419,12 @@ export class VoiceController {
         }
         this.receipts = this.receiptRecords.map((r) => r.receipt);
         this.settleUnresolvedIntentFromToolResult(msg);
-        this.settlePendingAsk(msg);
-        this.dispatchDraftEvent({ kind: 'wire.tool_result', msg });
         this.resolveCommittedTurn(msg);
         this.notify();
         break;
       }
 
       case 'draft.update': {
-        this.dispatchDraftEvent({ kind: 'wire.draft_update', msg, nowMs: Date.now() });
         break;
       }
 
@@ -6075,8 +5817,6 @@ export class VoiceController {
           }
           this.syncAutoSession();
         }
-
-        this.dispatchDraftEvent({ kind: 'wire.session_error', code: msg.code });
 
         if (
           msg.code === 'idle_timeout' &&
@@ -6762,7 +6502,7 @@ export class VoiceController {
    * listening immediately, discards outbound audio, preserves pending
    * replies/cards (clearing stale 'playing' state), and never auto-restarts.
    */
-  private endLocalSessionActivity(sessionEvicted = false): void {
+  private endLocalSessionActivity(): void {
     if (this.hotwordArmed || (this.acquiringMic && this.activeTrigger === 'hotword')) {
       this.disarmHotword('transport_lost');
     }
@@ -6803,27 +6543,13 @@ export class VoiceController {
         });
       }
     }
-    // The Hub-side focus is not assumed to survive; an ask whose send outcome is
-    // unknown must never be resent, so it stays disabled as "unknown".
+    // The Hub-side focus is not assumed to survive.
     this.focusedMessageId = null;
-    for (const t of this.askTimers.values()) clearTimeout(t);
-    this.askTimers.clear();
-    this.askUpdates = Object.fromEntries(
-      Object.entries(this.askUpdates).map(([id, a]) => [
-        id,
-        a.status === 'pending' ? { status: 'unknown' as const } : a,
-      ])
-    );
-    this.dispatchDraftEvent({
-      kind: 'transport.close',
-      ...(sessionEvicted ? { sessionEvicted: true } : {}),
-    });
   }
 
   private handleTransportClose(info: VoiceCloseInfo): void {
-    const sessionEvicted = info.errorCode === 'voice_config_changed' || info.code === 1001;
     this.sessionHelp = null;
-    this.endLocalSessionActivity(sessionEvicted);
+    this.endLocalSessionActivity();
     if (info.ordinaryIdle) {
       // Neutral mic-off with reconnect guidance. An error already on screen
       // (for example one that preceded this close) stays visible.

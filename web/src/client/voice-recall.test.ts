@@ -25,11 +25,7 @@ import {
   type AnswerSourceMessage,
 } from './voice-protocol.js';
 import type { VoiceAudioEngine } from './voice-audio.js';
-import {
-  ASK_PENDING_TIMEOUT_MS,
-  CHECKING_DEBOUNCE_MS,
-  VoiceController,
-} from './voice-controller.js';
+import { CHECKING_DEBOUNCE_MS, VoiceController } from './voice-controller.js';
 import { formatSourceTime } from './voice-time.js';
 
 const EXAMPLES = join(__dirname, '../../../pkg/voiceproto/examples');
@@ -199,7 +195,7 @@ class MockSocket {
       idle_timeout_ms: 60000,
       pending_count: 0,
       reconciled: true,
-      ...(capabilities !== undefined ? { capabilities } : {}),
+      capabilities: ['spoken_confirm_v1', ...(capabilities ?? [])],
     });
   }
   receive(o: unknown): void {
@@ -300,171 +296,25 @@ describe('VoiceController recall behaviour', () => {
     expect(item?.kind === 'standalone_turn' && item.answer?.checkingVisible).toBe(false);
   });
 
-  it('sends exactly one ask_update for a double click', async () => {
+  it('exposes no ask-for-update action and never emits an ask_update frame', async () => {
     const c = harness();
     const s = await connect(c);
-    c.askForUpdate('a1');
-    c.askForUpdate('a1');
-    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(1);
-    expect(s.actions()[0]).toEqual({
-      v: 1,
-      type: 'card.action',
-      epoch: 1,
-      action: 'ask_update',
-      action_id: 'a1',
-    });
-  });
-
-  it('never resends an ask whose outcome is unknown after a reconnect', async () => {
-    const c = harness();
-    const s1 = await connect(c);
-    c.askForUpdate('a1');
-    s1.close(1006, 'network_drop');
-    expect(c.getState().askUpdates.a1?.status).toBe('unknown');
-    const s2 = await connect(c);
-    c.askForUpdate('a1');
-    expect(s2.actions()).toHaveLength(0);
-    expect(s1.actions().filter((a) => a.action === 'ask_update')).toHaveLength(1);
-  });
-
-  it('settles the pending ask by its matching action_id (Go fixture 28)', async () => {
-    const c = harness();
-    const s = await connect(c);
-    const receipt = JSON.parse(fixture('28_tool_result_ask_update_accepted.json'));
-    c.askForUpdate(receipt.action_id);
-    s.receive(receipt);
-    expect(c.getState().askUpdates[receipt.action_id]).toEqual({
-      status: 'requested',
-      messageId: receipt.message_id,
-    });
-    c.askForUpdate(receipt.action_id);
-    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(1);
-  });
-
-  it('reversed receipts for two concurrent asks settle the correct buttons', async () => {
-    const c = harness();
-    const s = await connect(c);
-    c.askForUpdate('a1');
-    c.askForUpdate('a2');
-    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(2);
-    expect(c.getState().askUpdates.a1?.status).toBe('pending');
-    expect(c.getState().askUpdates.a2?.status).toBe('pending');
-
-    // Second action settles first.
-    s.receive({
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_ask_a2',
-      action_id: 'a2',
-      outcome: 'accepted',
-      message_id: 'm2',
-    });
-    expect(c.getState().askUpdates.a2).toEqual({ status: 'requested', messageId: 'm2' });
-    expect(c.getState().askUpdates.a1?.status).toBe('pending');
-
-    // First action settles second.
-    s.receive({
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_ask_a1',
-      action_id: 'a1',
-      outcome: 'accepted',
-      message_id: 'm1',
-    });
-    expect(c.getState().askUpdates.a1).toEqual({ status: 'requested', messageId: 'm1' });
-    expect(c.getState().askUpdates.a2).toEqual({ status: 'requested', messageId: 'm2' });
-  });
-
-  it('tolerates missing action_id safely: never settles the wrong button on older Hub or speech send', async () => {
-    const c = harness();
-    const s = await connect(c);
-    c.askForUpdate('a1');
-    // Accepted receipt without action_id (older Hub or concurrent speech send).
-    s.receive({
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'r_speech',
-      outcome: 'accepted',
-      message_id: 'm_speech',
-    });
-    expect(c.getState().askUpdates.a1?.status).toBe('pending');
-
-    // Without an action_id echo, it fails safe to unknown on timeout and never resends.
-    vi.advanceTimersByTime(ASK_PENDING_TIMEOUT_MS + 1);
-    expect(c.getState().askUpdates.a1?.status).toBe('unknown');
-    c.askForUpdate('a1');
-    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(1);
-  });
-
-  it('unrelated denied receipt never re-enables a pending ask; matched denied settles to unknown', async () => {
-    const c = harness();
-    const s = await connect(c);
-    c.askForUpdate('a1');
-    c.askForUpdate('a2');
-    s.receive({ v: 1, type: 'tool.result', epoch: 1, request_id: 'r7', outcome: 'denied' });
-    expect(c.getState().askUpdates.a1?.status).toBe('pending');
-    expect(c.getState().askUpdates.a2?.status).toBe('pending');
-
-    // Matched denied receipt settles only a1 to unknown (no resend).
-    s.receive({
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_ask_a1',
-      action_id: 'a1',
-      outcome: 'denied',
-    });
-    expect(c.getState().askUpdates.a1?.status).toBe('unknown');
-    expect(c.getState().askUpdates.a2?.status).toBe('pending');
-    c.askForUpdate('a1');
-    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(2);
-
-    // a2 still settles cleanly when its own accepted receipt arrives.
-    s.receive({
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_ask_a2',
-      action_id: 'a2',
-      outcome: 'accepted',
-      message_id: 'm2',
-    });
-    expect(c.getState().askUpdates.a2).toEqual({ status: 'requested', messageId: 'm2' });
-  });
-
-  it('settles an unknown ask if a matching accepted receipt replays after reconnect', async () => {
-    const c = harness();
-    const s1 = await connect(c);
-    c.askForUpdate('a1');
-    s1.close(1006, 'network_drop');
-    expect(c.getState().askUpdates.a1?.status).toBe('unknown');
-    const s2 = await connect(c);
-    s2.receive({
-      v: 1,
-      type: 'tool.result',
-      epoch: 1,
-      request_id: 'req_ask_a1',
-      action_id: 'a1',
-      outcome: 'accepted',
-      message_id: 'm1',
-    });
-    expect(c.getState().askUpdates.a1).toEqual({ status: 'requested', messageId: 'm1' });
-    expect(s2.actions()).toHaveLength(0);
-  });
-
-  it('a pending ask with no receipt becomes unknown and is never resent', async () => {
-    const c = harness();
-    const s = await connect(c);
-    c.askForUpdate('a1');
-    vi.advanceTimersByTime(ASK_PENDING_TIMEOUT_MS + 1);
-    expect(c.getState().askUpdates.a1?.status).toBe('unknown');
-    c.askForUpdate('a1');
-    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(1);
-    c.askForUpdate('a2');
-    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(2);
+    s.receive(
+      answer('verified', {
+        sources: [
+          {
+            ref: 's1',
+            kind: 'reply',
+            label: 'Designer · Alpha',
+            recorded_at: '2026-12-22T22:10:00Z',
+          },
+        ],
+        ask_update: { action_id: 'a1', label: 'Designer · Alpha' },
+      })
+    );
+    expect((c as unknown as Record<string, unknown>).askForUpdate).toBeUndefined();
+    expect('askUpdates' in c.getState()).toBe(false);
+    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(0);
   });
 
   it('access_changed after verified withdraws the source details', async () => {
@@ -491,18 +341,6 @@ describe('VoiceController recall behaviour', () => {
     s.receive(answer('verified', { sources: [] }));
     const again = turn(c);
     expect(again?.kind === 'standalone_turn' && again.answer?.message.state).toBe('access_changed');
-  });
-
-  it('does not send focus, clear_focus, or ask_update when recall is not negotiated (mixed-version)', async () => {
-    protocol = 'scion.voice.v1.feed';
-    const c = harness();
-    const s = await connect(c);
-    c.askForUpdate('a1');
-    c.focusCard('m1');
-    c.clearFocus();
-    expect(s.actions()).toHaveLength(0);
-    expect(c.getState().recallNegotiated).toBe(false);
-    expect(c.getState().focusedMessageId).toBeNull();
   });
 
   it('requests recall_focus_v1 in session.hello and blocks focus when Hub does not echo it', async () => {

@@ -130,6 +130,7 @@ async function installHub(context: BrowserContext): Promise<Hub> {
           JSON.stringify({
             v: 1,
             type: 'session.ready',
+            capabilities: ['spoken_confirm_v1'],
             session_id: `vs_${hub.hellos}`,
             epoch: 1,
             audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },

@@ -86,9 +86,21 @@ export class CountingAudioEngine implements VoiceAudioEngine {
       },
     });
   }
-  enqueuePlaybackFrame(): Promise<void> {
+  renderedCallback: ((generation: number, seq: number, queueDepth?: number) => void) | null = null;
+  interruptionListener: (() => void) | null = null;
+  enqueuePlaybackFrame(
+    _generation?: number,
+    _seq?: number,
+    _pcm?: Uint8Array,
+    _format?: AudioFormat,
+    onRendered?: (generation: number, seq: number, queueDepth?: number) => void
+  ): Promise<void> {
     this.playbackFrames++;
+    if (onRendered) this.renderedCallback = onRendered;
     return Promise.resolve();
+  }
+  setOutputInterruptionListener(listener: (() => void) | null): void {
+    this.interruptionListener = listener;
   }
   unlockPlayback(): void {
     this.unlockCalls++;
@@ -136,7 +148,11 @@ export class RecordingSocket {
     this.onclose?.({ code, reason } as CloseEvent);
   }
   completeHandshake(
-    options: { autoTurns?: boolean | undefined; idleTimeoutMs?: number | undefined } = {}
+    options: {
+      autoTurns?: boolean | undefined;
+      idleTimeoutMs?: number | undefined;
+      spokenConfirm?: boolean | undefined;
+    } = {}
   ): void {
     this.readyState = RecordingSocket.OPEN;
     this.onopen?.(new Event('open'));
@@ -144,6 +160,7 @@ export class RecordingSocket {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: options.spokenConfirm === false ? [] : ['spoken_confirm_v1'],
         session_id: 'vs_auto_1',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -196,7 +213,12 @@ export interface AutoHarness {
 }
 
 export function createAutoHarness(
-  options: { holdHandshake?: boolean; autoTurns?: boolean; autoEnabled?: boolean } = {}
+  options: {
+    holdHandshake?: boolean;
+    autoTurns?: boolean;
+    autoEnabled?: boolean;
+    spokenConfirm?: boolean;
+  } = {}
 ): AutoHarness {
   setVoicePreferences({ mode: 'toggle_talk' });
   setVoiceTurnDetection('auto');
@@ -211,7 +233,12 @@ export function createAutoHarness(
         const s = new RecordingSocket();
         sockets.push(s);
         if (!options.holdHandshake) {
-          queueMicrotask(() => s.completeHandshake({ autoTurns: options.autoTurns }));
+          queueMicrotask(() =>
+            s.completeHandshake({
+              autoTurns: options.autoTurns,
+              spokenConfirm: options.spokenConfirm,
+            })
+          );
         }
         return s as unknown as WebSocket;
       },

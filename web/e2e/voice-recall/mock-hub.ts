@@ -41,6 +41,8 @@ export interface MockHubOptions {
   subprotocol?: string;
   /** Session capabilities echoed in session.ready.capabilities. */
   capabilities?: string[];
+  /** False simulates a Hub that predates spoken_confirm_v1. Defaults to true. */
+  spokenConfirm?: boolean;
   completedReplies?: unknown[];
   /** Mocked responses for GET /api/v1/delegate/sources/{message_id} (S7 contract). */
   sources?: Record<string, { status: number; body: unknown }>;
@@ -52,6 +54,7 @@ export class MockHub {
   readonly received: ClientMessage[] = [];
   private sessionCounter = 0;
   private capabilities: string[] | undefined;
+  spokenConfirm = true;
 
   constructor(
     readonly page: Page,
@@ -106,7 +109,10 @@ export class MockHub {
             idle_timeout_ms: 60000,
             pending_count: 0,
             reconciled: true,
-            ...(this.capabilities !== undefined ? { capabilities: [...this.capabilities] } : {}),
+            capabilities: [
+              ...(this.spokenConfirm ? ['spoken_confirm_v1'] : []),
+              ...(this.capabilities ?? []),
+            ],
             ...(this.capabilities?.includes('play_retry_v1') ? { play_retry_v1: true } : {}),
             ...(this.capabilities?.includes('reply_renderer_v1')
               ? { reply_renderer_v1: true }
@@ -121,6 +127,7 @@ export class MockHub {
 export async function installMockHub(page: Page, opts: MockHubOptions = {}): Promise<MockHub> {
   const subprotocol = opts.subprotocol ?? RECALL_SUBPROTOCOL;
   const hub = new MockHub(page, subprotocol, opts.capabilities);
+  hub.spokenConfirm = opts.spokenConfirm ?? true;
 
   // Fixed clock (timers keep running) so "today at" is deterministic.
   await page.clock.setFixedTime(new Date(NOW));

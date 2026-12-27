@@ -279,6 +279,7 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_2',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -337,6 +338,7 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_3',
         epoch: 1,
         audio: defaultAudioFormat(),

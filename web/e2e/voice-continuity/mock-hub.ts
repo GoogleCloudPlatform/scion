@@ -130,7 +130,7 @@ export class MockContinuityHub {
             idle_timeout_ms: 60000,
             pending_count: 0,
             reconciled: true,
-            capabilities: ['continuity', 'draft', 'play_retry_v1', 'diag_v1'],
+            capabilities: ['spoken_confirm_v1', 'continuity', 'draft', 'play_retry_v1', 'diag_v1'],
             continuation_id: this.continuationId,
             continuation_verified: verified,
             playback_owner: this.continuityDegraded ? false : this.playbackOwner,

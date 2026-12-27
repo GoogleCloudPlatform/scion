@@ -42,7 +42,7 @@ describe('help_catalog_v1 & 6-way outcome wire protocol', () => {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
-        capabilities: ['direct_answers', 'help_catalog_v1'],
+        capabilities: ['spoken_confirm_v1', 'direct_answers', 'help_catalog_v1'],
         help: {
           revision: 1,
           status: 'ready',
