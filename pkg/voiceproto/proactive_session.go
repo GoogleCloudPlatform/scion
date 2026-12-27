@@ -47,6 +47,12 @@ type ProactiveForegroundState struct {
 	ForegroundBusy    bool
 	ForegroundClearAt time.Time
 	LastActivity      time.Time
+	// ReadinessRequired is true when app_readiness_v1 is negotiated and the
+	// client reports mic off: freshness then comes only from LastReadiness.
+	ReadinessRequired bool
+	// LastReadiness is the Hub receipt time of the latest valid positive
+	// app.readiness for the current epoch (zero when none or invalidated).
+	LastReadiness time.Time
 }
 
 // ProactiveSpeechOutcome classifies the outcome of attempting to synthesize
@@ -78,6 +84,14 @@ func (s *Session) ProactiveNegotiated() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.proactiveNegotiated
+}
+
+// AppReadinessNegotiated reports whether app_readiness_v1 was granted for the
+// current session epoch.
+func (s *Session) AppReadinessNegotiated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.appReadinessV1
 }
 
 // DrainProactiveAcks returns and clears pending proactive playback settlement
@@ -153,6 +167,8 @@ func (s *Session) ProactiveForegroundSnapshot() ProactiveForegroundState {
 		ForegroundBusy:    s.isForegroundBusyLocked(),
 		ForegroundClearAt: s.foregroundClearAt,
 		LastActivity:      s.lastActivity,
+		ReadinessRequired: s.appReadinessV1 && s.micState == MicStateOff,
+		LastReadiness:     s.lastReadiness,
 	}
 }
 

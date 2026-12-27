@@ -88,6 +88,7 @@ const (
 	TypeCardAction     MessageType = "card.action"
 	TypeDraftAction    MessageType = "draft.action"
 	TypeActivityUpdate MessageType = "activity.update"
+	TypeAppReadiness   MessageType = "app.readiness"
 	TypeSessionCancel  MessageType = "session.cancel"
 	TypeSessionSilence MessageType = "session.silence"
 
@@ -808,6 +809,14 @@ const CapabilityContinuity = "continuity"
 // signals over SubprotocolV1Ext (ptone/scion#12549).
 const CapabilityProactive = "proactive"
 
+// CapabilityAppReadinessV1 is the session capability that lets a foreground
+// client renew quiet mic-off proactive playback readiness with app.readiness.
+// It requires SubprotocolV1Ext and a granted CapabilityProactive: the Hub echoes
+// it only when the hello offered it, the ext subprotocol was selected, and the
+// proactive capability was granted. Clients must send no app.readiness frame
+// unless it is echoed in session.ready.capabilities.
+const CapabilityAppReadinessV1 = "app_readiness_v1"
+
 // CapabilityRecall is the independent session capability for voice recall
 // controls, negotiated orthogonally to auto_turns, draft, and continuity.
 const CapabilityRecall = "recall"
@@ -1433,6 +1442,47 @@ func (m ActivityUpdateMessage) Validate() error {
 		default:
 			return fmt.Errorf("invalid mic_state %q", m.MicState)
 		}
+	}
+	return nil
+}
+
+// AppReadinessMessage is the periodic foreground-readiness signal a client
+// sends under CapabilityAppReadinessV1. A valid positive signal (visible,
+// audio_ready, mic_state "mic_off") renews the Hub's proactive-readiness
+// receipt for the current epoch only. It never counts as user activity and
+// never changes the idle clock. A negative signal withdraws eligibility.
+type AppReadinessMessage struct {
+	V          int         `json:"v"`
+	Type       MessageType `json:"type"`
+	Epoch      uint64      `json:"epoch"`
+	Visible    *bool       `json:"visible"`
+	AudioReady *bool       `json:"audio_ready"`
+	MicState   MicState    `json:"mic_state"`
+}
+
+func (m AppReadinessMessage) MessageType() MessageType { return TypeAppReadiness }
+func (m AppReadinessMessage) Version() int             { return m.V }
+
+// Positive reports whether the signal asserts a quiet, foreground, audio-ready,
+// mic-off client.
+func (m AppReadinessMessage) Positive() bool {
+	return m.Visible != nil && *m.Visible && m.AudioReady != nil && *m.AudioReady && m.MicState == MicStateOff
+}
+
+func (m AppReadinessMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeAppReadiness); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.Visible == nil || m.AudioReady == nil {
+		return errors.New("visible and audio_ready are required")
+	}
+	switch m.MicState {
+	case MicStateOff, MicStateOnDevice, MicStateSending:
+	default:
+		return fmt.Errorf("invalid mic_state %q", m.MicState)
 	}
 	return nil
 }

@@ -121,6 +121,7 @@ func TestFrozenJSONExamplesRoundTripAndCoverage(t *testing.T) {
 		TypeCardAction,
 		TypeDraftAction,
 		TypeActivityUpdate,
+		TypeAppReadiness,
 		TypeSessionCancel,
 		TypeSessionClose,
 		TypeToolResult,

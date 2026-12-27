@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FrameKind,
   defaultAudioFormat,
@@ -2291,6 +2291,115 @@ describe('VoiceController', () => {
         end('pb_reply', 2, 'interrupted');
         expect(audio.flushedMinGenerations).toEqual([1, 3]);
       });
+    });
+  });
+
+  describe('app.readiness renewal', () => {
+    function createReadinessHarness(granted: string[], epoch = 3) {
+      const audio = new FakeAudioEngine();
+      const sockets: MockSocket[] = [];
+      const controller = new VoiceController({
+        audioEngine: audio,
+        wsOptions: {
+          url: 'ws://localhost:8080/api/v1/voice/ws',
+          wsFactory: (_url, protocols) => {
+            const sock = new MockSocket() as MockSocket & { protocol: string };
+            sock.protocol = 'scion.voice.v1.ext';
+            sock.protocols = [...protocols];
+            sockets.push(sock);
+            queueMicrotask(() => sock.completeHandshake(epoch, 'vs_ready_1', granted));
+            return sock as unknown as WebSocket;
+          },
+        },
+      });
+      controllers.push(controller);
+      return { controller, sockets };
+    }
+
+    const frames = (sock: MockSocket, type: string) =>
+      sock.sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => JSON.parse(m) as Record<string, unknown>)
+        .filter((m) => m.type === type);
+
+    const setVisibility = (state: 'visible' | 'hidden') => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    });
+
+    it('sends immediately on ready, then every 5s, stamped with the current epoch', async () => {
+      const { controller, sockets } = createReadinessHarness(['proactive', 'app_readiness_v1']);
+      await controller.connect({ claimPlayback: true });
+      expect(frames(sockets[0], 'app.readiness')).toEqual([
+        {
+          v: 1,
+          type: 'app.readiness',
+          epoch: 3,
+          visible: true,
+          audio_ready: true,
+          mic_state: 'mic_off',
+        },
+      ]);
+      vi.advanceTimersByTime(5000);
+      vi.advanceTimersByTime(5000);
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(3);
+    });
+
+    it('starts no mic and sends no activity.update while renewing', async () => {
+      const { controller, sockets } = createReadinessHarness(['proactive', 'app_readiness_v1']);
+      await controller.connect({ claimPlayback: true });
+      vi.advanceTimersByTime(60000);
+      expect(controller.getState().micState).toBe('mic_off');
+      expect(frames(sockets[0], 'activity.update')).toHaveLength(0);
+      expect(frames(sockets[0], 'input.start')).toHaveLength(0);
+    });
+
+    it('sends nothing when app_readiness_v1 is not granted', async () => {
+      const { controller, sockets } = createReadinessHarness(['proactive']);
+      await controller.connect({ claimPlayback: true });
+      vi.advanceTimersByTime(30000);
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(0);
+      expect(
+        (JSON.parse(sockets[0].sent[0] as string) as { capabilities: string[] }).capabilities
+      ).toContain('app_readiness_v1');
+    });
+
+    it('sends nothing before audio is ready, and resumes once it is', async () => {
+      const { controller, sockets } = createReadinessHarness(['proactive', 'app_readiness_v1']);
+      await controller.connect();
+      vi.advanceTimersByTime(15000);
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(0);
+      controller.claimPlayback();
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(1);
+    });
+
+    it('stops while hidden and sends fresh proof immediately on return', async () => {
+      const { controller, sockets } = createReadinessHarness(['proactive', 'app_readiness_v1']);
+      await controller.connect({ claimPlayback: true });
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(1);
+      setVisibility('hidden');
+      vi.advanceTimersByTime(30000);
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(1);
+      setVisibility('visible');
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(2);
+    });
+
+    it('stops renewing when the transport closes', async () => {
+      const { controller, sockets } = createReadinessHarness(['proactive', 'app_readiness_v1']);
+      await controller.connect({ claimPlayback: true });
+      sockets[0].drop(1006, 'network_drop');
+      vi.advanceTimersByTime(30000);
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(1);
     });
   });
 

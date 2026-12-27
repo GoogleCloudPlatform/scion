@@ -554,8 +554,15 @@ type Session struct {
 	activeRecapRelease  func()
 	activeRecapSynthIDs []string
 
-	proactiveAllowed     bool
-	proactiveNegotiated  bool
+	proactiveAllowed    bool
+	proactiveNegotiated bool
+	appReadinessV1      bool
+	// lastReadiness is the Hub receipt time of the latest valid positive
+	// app.readiness for the current epoch. It is independent of lastActivity
+	// (the idle clock) and is written only by HandleAppReadiness.
+	lastReadiness time.Time
+	// micState is the client-reported mic state; mic_off until reported.
+	micState             MicState
 	activeProactiveSynth bool
 	lastProactive        *lastProactiveRead
 	visible              bool
@@ -1039,6 +1046,7 @@ func (s *Session) BeginTransportConnect() {
 	s.connected = true
 	s.reconciled = false
 	s.lastActivity = s.clock()
+	s.lastReadiness = time.Time{}
 }
 
 // Disconnect simulates an abrupt transport drop before playback completion.
@@ -1138,6 +1146,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.continuity = s.extSubprotocol && hello.HasCapability(CapabilityContinuity)
 	s.memoryNegotiated = s.extSubprotocol && s.memoryAllowed && hello.HasCapability(CapabilityMemory)
 	s.proactiveNegotiated = s.extSubprotocol && s.proactiveAllowed && hello.HasCapability(CapabilityProactive)
+	s.appReadinessV1 = s.proactiveNegotiated && hello.HasCapability(CapabilityAppReadinessV1)
+	s.lastReadiness = time.Time{}
+	s.micState = MicStateOff
 	s.debugTranscriptNegotiated = s.debugTranscriptAllowed && hello.HasCapability(CapabilityDebugTranscriptV1)
 	if s.extSubprotocol {
 		s.visible = hello.Visible
@@ -1333,6 +1344,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		if s.proactiveNegotiated {
 			granted = append(granted, CapabilityProactive)
 		}
+		if s.appReadinessV1 {
+			granted = append(granted, CapabilityAppReadinessV1)
+		}
 		if s.recall.enabled || s.recallNegotiated {
 			granted = append(granted, CapabilityRecall)
 		}
@@ -1374,6 +1388,68 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	return ready, nil
 }
 
+// cancelProactiveIfIneligibleLocked cancels in-flight synthesis and any live
+// proactive playback once the device is no longer visible or audio-ready.
+func (s *Session) cancelProactiveIfIneligibleLocked() {
+	if s.visible && s.audioReady {
+		return
+	}
+	s.cancelInFlightSynthLocked()
+	if s.activePlayback != nil && (s.activePlayback.Kind == PlaybackKindProactiveUpdate || s.activePlayback.Kind == PlaybackKindProactiveDigest) {
+		s.stopActivePlaybackLocked(stopPlaybackOptions{
+			emitCancel:     true,
+			cancelMessage:  "stopped because device became ineligible",
+			timelineDetail: "proactive_ineligible",
+			replyState:     CardPlaybackInterrupted,
+			hasRemainder:   false,
+			emitCard:       false,
+		})
+	}
+}
+
+// invalidateReadinessIfIneligibleLocked drops the readiness receipt whenever the
+// session stops being a quiet, visible, audio-ready, mic-off, present foreground,
+// so returning to eligibility requires fresh proof from the client.
+func (s *Session) invalidateReadinessIfIneligibleLocked() {
+	if !s.visible || !s.audioReady || !s.userPresent || s.inBackground || s.micState != MicStateOff {
+		s.lastReadiness = time.Time{}
+	}
+}
+
+// HandleAppReadiness processes a current-epoch app.readiness signal. A valid
+// positive signal on an otherwise eligible session stamps lastReadiness with the
+// Hub clock. A negative signal withdraws eligibility. Neither touches
+// lastActivity, presence, or any other state that feeds the idle clock.
+func (s *Session) HandleAppReadiness(msg AppReadinessMessage) error {
+	if err := msg.Validate(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.refreshForegroundClearLocked()
+
+	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
+		return err
+	}
+	if !s.appReadinessV1 {
+		return ErrAppReadinessNotNegotiated
+	}
+	s.micState = msg.MicState
+	if !*msg.Visible {
+		s.visible = false
+	}
+	if !*msg.AudioReady {
+		s.audioReady = false
+	}
+	s.cancelProactiveIfIneligibleLocked()
+	s.invalidateReadinessIfIneligibleLocked()
+	if msg.Positive() && s.visible && s.audioReady && s.userPresent && !s.inBackground {
+		s.lastReadiness = s.clock()
+	}
+	return nil
+}
+
 // HandleActivityUpdate updates client presence, view, and talking state while
 // keeping confirmed user presence strictly independent from view state.
 func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMessage) error {
@@ -1384,6 +1460,7 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.refreshForegroundClearLocked()
+	defer s.invalidateReadinessIfIneligibleLocked()
 
 	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
 		return err
@@ -1401,19 +1478,11 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	if msg.UserHesitating != nil {
 		s.userHesitating = *msg.UserHesitating
 	}
-	if !s.visible || !s.audioReady {
-		s.cancelInFlightSynthLocked()
-		if s.activePlayback != nil && (s.activePlayback.Kind == PlaybackKindProactiveUpdate || s.activePlayback.Kind == PlaybackKindProactiveDigest) {
-			s.stopActivePlaybackLocked(stopPlaybackOptions{
-				emitCancel:     true,
-				cancelMessage:  "stopped because device became ineligible",
-				timelineDetail: "proactive_ineligible",
-				replyState:     CardPlaybackInterrupted,
-				hasRemainder:   false,
-				emitCard:       false,
-			})
-		}
+	if msg.MicState != "" {
+		s.micState = msg.MicState
 	}
+	s.cancelProactiveIfIneligibleLocked()
+	s.invalidateReadinessIfIneligibleLocked()
 
 	switch msg.Presence {
 	case PresenceAway:
@@ -2893,6 +2962,10 @@ func (s *Session) isTurnCurrentLocked(turnEpoch, turnID uint64, turnCtx context.
 func (s *Session) canEmitAudioLocked() bool {
 	return s.connected && s.reconciled && s.userPresent && !s.talking && s.activeInput == nil
 }
+
+// ErrAppReadinessNotNegotiated reports an app.readiness frame on a session that
+// was not granted CapabilityAppReadinessV1.
+var ErrAppReadinessNotNegotiated = errors.New("app_readiness_v1 not negotiated")
 
 func (s *Session) requireEpochAndReconciledLocked(epoch uint64) error {
 	if !s.connected || !s.reconciled {

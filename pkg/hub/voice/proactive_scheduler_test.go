@@ -292,6 +292,12 @@ func (h *parityHarness) advance(d time.Duration) {
 
 func newParityHarness(t *testing.T, providerName string, failSynth bool, badTranscript string) *parityHarness {
 	t.Helper()
+	return newParityHarnessCaps(t, providerName, failSynth, badTranscript, nil)
+}
+
+// newParityHarnessCaps is newParityHarness with extra hello capabilities.
+func newParityHarnessCaps(t *testing.T, providerName string, failSynth bool, badTranscript string, extraCaps []string) *parityHarness {
+	t.Helper()
 	ctx := context.Background()
 	client := enttest.NewClient(t)
 	ps := entadapter.NewVoiceProactiveStore(client)
@@ -368,7 +374,7 @@ func newParityHarness(t *testing.T, providerName string, failSynth bool, badTran
 		Type:           voiceproto.TypeSessionHello,
 		ClientKind:     voiceproto.ClientKindWeb,
 		Audio:          voiceproto.DefaultAudioFormat(),
-		Capabilities:   []string{voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive},
+		Capabilities:   append([]string{voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive}, extraCaps...),
 		DeviceID:       h.deviceID,
 		InstallationID: h.installationID,
 		Visible:        true,

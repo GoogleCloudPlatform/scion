@@ -2164,6 +2164,27 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					}
 				}
 
+			case voiceproto.AppReadinessMessage:
+				if !extNegotiated || !rec.Session.AppReadinessNegotiated() {
+					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "app.readiness not negotiated", websocket.CloseProtocolError, CloseReasonProtocolError)
+					return
+				}
+				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
+					return
+				}
+				_ = rec.Session.HandleAppReadiness(m)
+				if leaseCtrl != nil && leaseCtrl.Enabled() && m.Visible != nil && !*m.Visible {
+					if gen, released := leaseCtrl.Release(connCtx); released {
+						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+						rec.Session.InterruptActivePlayback("page_hidden")
+						if proactiveSched != nil {
+							proactiveSched.InterruptActive(connCtx, "page_hidden")
+						}
+						emitLeaseStatus(rec, false, gen, "released")
+					}
+				}
+
 			case voiceproto.SessionCancelMessage:
 				_ = rec.Session.HandleSessionCancel(m)
 				if proactiveSched != nil {

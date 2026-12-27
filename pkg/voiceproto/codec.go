@@ -79,6 +79,9 @@ func UnmarshalMessage(data []byte) (Message, error) {
 	case TypeActivityUpdate:
 		var m ActivityUpdateMessage
 		return decodeAndValidate(data, &m)
+	case TypeAppReadiness:
+		var m AppReadinessMessage
+		return decodeAndValidate(data, &m)
 	case TypeSessionCancel:
 		var m SessionCancelMessage
 		return decodeAndValidate(data, &m)
