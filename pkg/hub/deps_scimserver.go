@@ -162,7 +162,7 @@ func (d scimDeps) AfterUserDeactivated(ctx context.Context, userID string) {
 	if userID == "" {
 		return
 	}
-	_ = d.s.PresenceService().ClearUser(ctx, userID)
+	_ = d.s.PresenceService().DisableUser(ctx, userID)
 	d.s.publishUserSessionRevoked(ctx, userID)
 }
 

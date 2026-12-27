@@ -16,10 +16,12 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -36,6 +38,11 @@ import (
 // TriggerSourceAuthorizer performs fire-time association authorization for a
 // registered source kind whose SourceKindPolicy sets RequiresAssociationAuth.
 type TriggerSourceAuthorizer func(ctx context.Context, srv *Server, ev *store.TriggerEvent) (bool, error)
+
+// TriggerSourceRecordedAuthorityChecker performs fire-time recorded-authority
+// and source-invariant checks for a registered source kind whose
+// SourceKindPolicy sets AlwaysCheckRecordedAuthority.
+type TriggerSourceRecordedAuthorityChecker func(ctx context.Context, srv *Server, tr *store.Trigger) (refusal string, err error)
 
 // TriggerSourcePostEvalHook is invoked after trigger evaluation completes with
 // zero matches and zero recorded fires (e.g. GitHub unmatched slash-command
@@ -159,14 +166,15 @@ type TriggerSourcePresetProvider struct {
 // TriggerSourceHubRegistration groups all hub-layer hooks and sibling
 // registries for one trigger source kind.
 type TriggerSourceHubRegistration struct {
-	Authorizer      TriggerSourceAuthorizer
-	PostEvalHook    TriggerSourcePostEvalHook
-	PostEnqueueHook TriggerSourcePostEnqueueHook
-	Authoring       *TriggerSourceAuthoringHooks
-	AckComment      *TriggerSourceAckCommentHook
-	Dispatch        *TriggerSourceDispatchHooks
-	Presets         *TriggerSourcePresetProvider
-	SettingsHandler TriggerSourceSettingsHandler
+	Authorizer               TriggerSourceAuthorizer
+	RecordedAuthorityChecker TriggerSourceRecordedAuthorityChecker
+	PostEvalHook             TriggerSourcePostEvalHook
+	PostEnqueueHook          TriggerSourcePostEnqueueHook
+	Authoring                *TriggerSourceAuthoringHooks
+	AckComment               *TriggerSourceAckCommentHook
+	Dispatch                 *TriggerSourceDispatchHooks
+	Presets                  *TriggerSourcePresetProvider
+	SettingsHandler          TriggerSourceSettingsHandler
 }
 
 var (
@@ -226,6 +234,7 @@ func presetProviderEqual(a, b *TriggerSourcePresetProvider) bool {
 
 func triggerSourceHubRegEqual(a, b TriggerSourceHubRegistration) bool {
 	return hubFuncPtrEqual(a.Authorizer, b.Authorizer) &&
+		hubFuncPtrEqual(a.RecordedAuthorityChecker, b.RecordedAuthorityChecker) &&
 		hubFuncPtrEqual(a.PostEvalHook, b.PostEvalHook) &&
 		hubFuncPtrEqual(a.PostEnqueueHook, b.PostEnqueueHook) &&
 		authoringHooksEqual(a.Authoring, b.Authoring) &&
@@ -412,6 +421,7 @@ func (s *Server) handleProjectTriggerSourcesRoutes(w http.ResponseWriter, r *htt
 
 func init() {
 	registerLifecycleTriggerSource()
+	registerUserPresenceTriggerSource()
 }
 
 // registerLifecycleTriggerSource registers the built-in agent_lifecycle source
@@ -570,4 +580,293 @@ func authorizeLifecycleTriggerResume(w http.ResponseWriter, _ *http.Request, srv
 
 func lifecycleTriggerSourceLimitMessage() string {
 	return fmt.Sprintf("Agent lifecycle trigger source has reached the maximum of %d active triggers", store.MaxActiveTriggersPerSource)
+}
+
+// registerUserPresenceTriggerSource registers the built-in user_presence source
+// kind's SourceKindPolicy and hub-layer hooks (ptone/scion#12774 PR 4).
+func registerUserPresenceTriggerSource() {
+	trigger.RegisterSourceKind(store.TriggerSourceKindUserPresence, trigger.SourceKindPolicy{
+		ExperimentName:               experiments.PresenceTriggers,
+		RequiredExperiments:          []string{experiments.Triggers, experiments.UserPresence, experiments.PresenceTriggers},
+		RequiresAssociationAuth:      true,
+		AlwaysCheckRecordedAuthority: true,
+		MatchesAnySourceID:           false,
+		ReplayProtected:              false,
+		MetricsLabel:                 store.TriggerSourceKindUserPresence,
+		AuthoringSupported:           true,
+		DisplayName:                  "User presence",
+		FrameSourceLabel:             "User presence",
+		AgentCallerSelfTargetOnly:    true,
+		NonDispatchMessageOnly:       true,
+		HideStoredEvents:             true,
+	})
+
+	RegisterTriggerSourceHub(store.TriggerSourceKindUserPresence, TriggerSourceHubRegistration{
+		Authorizer:               authorizeUserPresenceEventSource,
+		RecordedAuthorityChecker: checkUserPresenceTriggerRecordedAuthority,
+		Authoring: &TriggerSourceAuthoringHooks{
+			ValidateCreate:                     validateUserPresenceTriggerCreate,
+			AuthorizeCreate:                    authorizeUserPresenceTriggerCreate,
+			ValidateAndAuthorizeUpdate:         validateAndAuthorizeUserPresenceTriggerUpdate,
+			ReauthorizeStored:                  reauthorizeUserPresenceTriggerStored,
+			ValidateSourceChangeWithoutActions: validateUserPresenceTriggerSourceChangeWithoutActions,
+			AuthorizeResume:                    authorizeUserPresenceTriggerResume,
+			SourceLimitMessage:                 userPresenceTriggerSourceLimitMessage,
+		},
+	})
+}
+
+func userPresenceTriggersEnabled(s *Server) bool {
+	if s == nil {
+		return false
+	}
+	return s.experimentEnabled(experiments.Triggers) &&
+		s.experimentEnabled(experiments.UserPresence) &&
+		s.experimentEnabled(experiments.PresenceTriggers)
+}
+
+// authorizeUserPresenceEventSource enforces fire-time audience, consent, user
+// status, and project-boundary invariants for user_presence events (SEC-4):
+//   - hub.triggers, hub.user_presence, and hub.presence_triggers must all be enabled.
+//   - ev.SourceID must equal ev.ProjectID.
+//   - target user_id must exist, have status == active, have
+//     presence.visibility == shared_projects, and still be an active member of
+//     ev.ProjectID.
+func authorizeUserPresenceEventSource(ctx context.Context, srv *Server, ev *store.TriggerEvent) (bool, error) {
+	if ev == nil {
+		return false, nil
+	}
+	if ev.SourceKind != store.TriggerSourceKindUserPresence {
+		return true, nil
+	}
+	if srv == nil || srv.store == nil || !userPresenceTriggersEnabled(srv) {
+		return false, nil
+	}
+	projID := strings.TrimSpace(ev.ProjectID)
+	if projID == "" || ev.SourceID != projID {
+		return false, nil
+	}
+	userID := strings.TrimSpace(ev.Attributes["user_id"])
+	if userID == "" {
+		return false, nil
+	}
+	u, err := srv.store.GetUser(ctx, userID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return false, nil
+		}
+		return false, err
+	}
+	if u == nil || u.Status != store.UserStatusActive {
+		return false, nil
+	}
+	if store.EffectivePresenceVisibility(u.Preferences) != store.PresenceVisibilitySharedProjects {
+		return false, nil
+	}
+	p, ok := srv.store.(presenceStoreProvider)
+	if !ok || p == nil || p.Presence() == nil {
+		return false, nil
+	}
+	projectIDs, err := p.Presence().ListUserActiveProjectIDs(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(projectIDs, projID), nil
+}
+
+// checkUserPresenceTriggerRecordedAuthority enforces per-trigger fire-time
+// invariants for user_presence triggers (SEC-4):
+//   - Every action must be a non-dispatch, non-wake message action.
+//   - Recorded owner/authority must still hold ActionRead on tr.ProjectID.
+//   - For agent-authored triggers, the agent must be in good standing in
+//     tr.ProjectID with ScopeProjectRead and every message action must target
+//     that agent itself.
+func checkUserPresenceTriggerRecordedAuthority(ctx context.Context, srv *Server, tr *store.Trigger) (string, error) {
+	if srv == nil || srv.store == nil || tr == nil {
+		return "", errors.New("user_presence recorded authority checker unavailable")
+	}
+	if !userPresenceTriggersEnabled(srv) {
+		return trigger.ErrFireRecordedAuthorityRefused, nil
+	}
+	actions, err := triggerActions(*tr)
+	if err != nil || len(actions) == 0 {
+		return trigger.ErrFireRecordedAuthorityRefused, nil
+	}
+	targetAgentIDs := make([]string, 0, len(actions))
+	for _, act := range actions {
+		if act.Type != store.TriggerActionMessage || trigger.ActionIsDispatchClass(act) {
+			return trigger.ErrFireRecordedAuthorityRefused, nil
+		}
+		var p MessageEventPayload
+		if err := json.Unmarshal([]byte(act.Payload), &p); err != nil || p.Wake {
+			return trigger.ErrFireRecordedAuthorityRefused, nil
+		}
+		targetAgentIDs = append(targetAgentIDs, strings.TrimSpace(p.AgentID))
+	}
+
+	initiator := srv.scheduledInitiator(tr.InitiatorAttribution)
+	if initiator.LegacyUnknown || initiator.PrincipalID == "" {
+		return trigger.ErrFireRecordedAuthorityRefused, nil
+	}
+	rec := hubfire.RecordedAuthority{
+		DefinitionKind: hubfire.DefinitionKindTrigger,
+		DefinitionID:   tr.ID,
+		Attribution:    tr.InitiatorAttribution,
+		Ceiling:        tr.AuthorityCeiling,
+	}
+
+	switch initiator.PrincipalKind {
+	case store.DelegationPrincipalAgent:
+		for _, tid := range targetAgentIDs {
+			if tid == "" || tid != initiator.PrincipalID {
+				return trigger.ErrFireRecordedAuthorityRefused, nil
+			}
+		}
+		if srv.authzService == nil {
+			return "", errors.New("authorization service is uninitialized")
+		}
+		auth := FireAuthority{
+			PrincipalKind:  initiator.PrincipalKind,
+			PrincipalID:    initiator.PrincipalID,
+			CredentialKind: initiator.CredentialKind,
+			CredentialID:   initiator.CredentialID,
+			Ceiling:        rec.Ceiling,
+			Revision:       rec.Attribution.AuthorizationRevision,
+			ProjectID:      tr.ProjectID,
+			Recorded:       rec,
+		}
+		if err := fireRevisionCeilingConsistent(auth.CredentialKind, auth.Ceiling); err != nil {
+			return trigger.ErrFireRecordedAuthorityRefused, nil
+		}
+		identity, err := srv.resolveFireAgent(ctx, &auth, tr.ProjectID)
+		if err != nil {
+			if errors.Is(err, errScheduledAuthorityDenied) || errors.Is(err, errScheduledAuthorityUnrecorded) {
+				return trigger.ErrFireRecordedAuthorityRefused, nil
+			}
+			return "", err
+		}
+		agentIdent, ok := identity.(AgentIdentity)
+		if !ok || !agentIdent.HasScope(ScopeProjectRead) {
+			return trigger.ErrFireRecordedAuthorityRefused, nil
+		}
+		if standErr := srv.agentStanding(ctx, initiator.PrincipalID); standErr != nil {
+			return trigger.ErrFireRecordedAuthorityRefused, nil
+		}
+		return "", nil
+
+	case store.DelegationPrincipalUser:
+		allowed, err := checkRecordedTriggerProjectReadAuthority(ctx, srv, tr.ProjectID, rec)
+		if err != nil {
+			return "", err
+		}
+		if !allowed {
+			return trigger.ErrFireRecordedAuthorityRefused, nil
+		}
+		return "", nil
+
+	default:
+		return trigger.ErrFireRecordedAuthorityRefused, nil
+	}
+}
+
+func validateUserPresenceTriggerCreate(w http.ResponseWriter, _ *http.Request, _ *Server, reqSourceID string) bool {
+	id := strings.TrimSpace(reqSourceID)
+	if id != "" {
+		if _, err := uuid.Parse(id); err != nil {
+			ValidationError(w, "source.id for user_presence triggers must match the project ID or be omitted", nil)
+			return false
+		}
+	}
+	return true
+}
+
+func authorizeUserPresenceTriggerSource(w http.ResponseWriter, srv *Server, projectID, reqSourceID string) (string, bool) {
+	if !userPresenceTriggersEnabled(srv) {
+		ValidationError(w, "User presence triggers require the "+experiments.PresenceTriggers+" experiment to be enabled", nil)
+		return "", false
+	}
+	projID := strings.TrimSpace(projectID)
+	if projID == "" {
+		ValidationError(w, "project is required for user_presence triggers", nil)
+		return "", false
+	}
+	id := strings.TrimSpace(reqSourceID)
+	if id == "" || id == projID {
+		return projID, true
+	}
+	ValidationError(w, "source.id for user_presence triggers must match the project ID or be omitted", nil)
+	return "", false
+}
+
+func authorizeUserPresenceTriggerCreate(w http.ResponseWriter, _ *http.Request, srv *Server, project *store.Project, reqSourceID string) (string, bool) {
+	if project == nil || strings.TrimSpace(project.ID) == "" {
+		ValidationError(w, "project is required for user_presence triggers", nil)
+		return "", false
+	}
+	return authorizeUserPresenceTriggerSource(w, srv, project.ID, reqSourceID)
+}
+
+func validateAndAuthorizeUserPresenceTriggerUpdate(
+	w http.ResponseWriter,
+	_ *http.Request,
+	srv *Server,
+	projectID, oldSourceKind, reqSourceID string,
+	matchTypesProvided bool,
+) (string, bool) {
+	if oldSourceKind != store.TriggerSourceKindUserPresence && !matchTypesProvided {
+		ValidationError(w, "match.types is required when changing source.kind to user_presence", nil)
+		return "", false
+	}
+	return authorizeUserPresenceTriggerSource(w, srv, projectID, reqSourceID)
+}
+
+func reauthorizeUserPresenceTriggerStored(w http.ResponseWriter, _ *http.Request, srv *Server, projectID string, tr *store.Trigger) bool {
+	if tr == nil || strings.TrimSpace(tr.SourceID) == "" {
+		ValidationError(w, "source.id for user_presence triggers must match the project ID", nil)
+		return false
+	}
+	_, ok := authorizeUserPresenceTriggerSource(w, srv, projectID, tr.SourceID)
+	return ok
+}
+
+func validateUserPresenceTriggerSourceChangeWithoutActions(
+	w http.ResponseWriter,
+	_ *http.Request,
+	_ string,
+	_ *store.Trigger,
+	oldActions []store.TriggerAction,
+) bool {
+	for _, act := range oldActions {
+		if act.Type != store.TriggerActionMessage {
+			ValidationError(w, "user_presence triggers only support non-dispatch message actions", nil)
+			return false
+		}
+		if trigger.ActionIsDispatchClass(act) {
+			ValidationError(w, "user_presence triggers do not allow dispatch-class or wake message actions", nil)
+			return false
+		}
+		var p MessageEventPayload
+		if err := json.Unmarshal([]byte(act.Payload), &p); err != nil {
+			ValidationError(w, "user_presence triggers require a valid non-dispatch message action payload", nil)
+			return false
+		}
+		if p.Wake {
+			ValidationError(w, "user_presence triggers do not allow dispatch-class or wake message actions", nil)
+			return false
+		}
+	}
+	return true
+}
+
+func authorizeUserPresenceTriggerResume(w http.ResponseWriter, _ *http.Request, srv *Server, projectID string, tr *store.Trigger) bool {
+	if tr == nil || strings.TrimSpace(tr.SourceID) == "" {
+		ValidationError(w, "source.id for user_presence triggers must match the project ID", nil)
+		return false
+	}
+	_, ok := authorizeUserPresenceTriggerSource(w, srv, projectID, tr.SourceID)
+	return ok
+}
+
+func userPresenceTriggerSourceLimitMessage() string {
+	return fmt.Sprintf("User presence trigger source has reached the maximum of %d active triggers", store.MaxActiveTriggersPerSource)
 }

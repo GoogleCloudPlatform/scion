@@ -302,6 +302,7 @@ func TestUATIntrinsic_CeilingReadersUseHopCeiling(t *testing.T) {
 			"authorizeExecFire":                            true, // scheduler/deferred ceiling: not a token hop
 			"authorizeProviderFire":                        true, // deferred trigger ceiling: not a token hop
 			"checkRecordedTriggerCreateAuthorityWithStore": true, // deferred trigger ceiling: not a token hop (M1 pre-egress)
+			"checkRecordedTriggerProjectReadAuthority":     true, // deferred trigger ceiling: not a token hop
 		},
 		"childRoleWithinCeiling": {
 			"planAgentDelegatorReissue":             true, // an agent parent's ceiling (agentRowEffectCeiling)

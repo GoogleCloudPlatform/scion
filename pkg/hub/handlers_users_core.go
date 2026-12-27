@@ -1230,10 +1230,12 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 	suspended := false
 	displayNameChanged := false
 	presenceOptedOut := false
+	presenceUsersOnly := false
 	err = s.store.WithTx(ctx, func(tx store.Store) error {
 		suspended = false
 		displayNameChanged = false
 		presenceOptedOut = false
+		presenceUsersOnly = false
 		// A preference write reads, bumps and writes the per-user revision, so
 		// concurrent writers (including on another Hub process) must
 		// serialize on the user row or two commits could reuse a revision.
@@ -1377,6 +1379,8 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 				}
 				if newVis == store.PresenceVisibilityHidden {
 					presenceOptedOut = true
+				} else if newVis == store.PresenceVisibilityUsersOnly {
+					presenceUsersOnly = true
 				}
 				record := &store.MutationAuditRecord{
 					MutationType:  "presence.preference.updated",
@@ -1518,11 +1522,13 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if suspended {
 		clearOwnerVoiceContinuity(ctx, s, user.ID)
-		_ = s.PresenceService().ClearUser(ctx, user.ID)
+		_ = s.PresenceService().DisableUser(ctx, user.ID)
 		s.publishUserSessionRevoked(ctx, user.ID)
 	}
 	if presenceOptedOut {
 		_ = s.PresenceService().DisableUser(ctx, user.ID)
+	} else if presenceUsersOnly {
+		_ = s.PresenceService().ResetTriggerHysteresis(ctx, user.ID)
 	}
 	if needsPromote || needsSuspend || suspended || displayNameChanged || !strings.EqualFold(beforeEmail, user.Email) {
 		s.InvalidateProxyUserCache(beforeEmail, user.Email)

@@ -2487,13 +2487,23 @@ type UserPresenceState struct {
 	UpdatedAt        time.Time     `json:"updatedAt"`
 }
 
+// PresenceTriggerEdge represents one debounced user_presence.online or
+// user_presence.offline trigger edge emitted by presence hysteresis.
+type PresenceTriggerEdge struct {
+	UserID     string    `json:"userId"`
+	Edge       string    `json:"edge"` // "online" or "offline"
+	EdgeSeq    int64     `json:"edgeSeq"`
+	OccurredAt time.Time `json:"occurredAt"`
+}
+
 // PresenceTransition reports the result of a lease mutation or expiry sweep
 // for a single user.
 type PresenceTransition struct {
-	UserID        string        `json:"userId"`
-	PreviousState PresenceState `json:"previousState"`
-	CurrentState  PresenceState `json:"currentState"`
-	Changed       bool          `json:"changed"`
+	UserID        string               `json:"userId"`
+	PreviousState PresenceState        `json:"previousState"`
+	CurrentState  PresenceState        `json:"currentState"`
+	Changed       bool                 `json:"changed"`
+	TriggerEdge   *PresenceTriggerEdge `json:"triggerEdge,omitempty"`
 }
 
 // UserPreferences holds user preferences.

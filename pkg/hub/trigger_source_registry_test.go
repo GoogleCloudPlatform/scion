@@ -138,6 +138,7 @@ func TestGitHubTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 			store.TriggerSourceKindGitHub,
 			store.TriggerSourceKindJira,
 			store.TriggerSourceKindAgentLifecycle,
+			store.TriggerSourceKindUserPresence,
 		},
 		trigger.SupportedAuthoringSourceKinds(),
 	)
@@ -529,4 +530,40 @@ func TestLifecycleTriggerSourceRegistration_Presets(t *testing.T) {
 			require.NoError(t, vErr, "preset=%s expr=%q", p.ID, compiled.Match.Rules[0].Expr)
 		}
 	}
+}
+
+func TestUserPresenceTriggerSourceRegistration_PolicyAndHooks(t *testing.T) {
+	assert.NotPanics(t, registerUserPresenceTriggerSource)
+
+	policy, ok := trigger.LookupSourceKind(store.TriggerSourceKindUserPresence)
+	require.True(t, ok)
+	assert.Equal(t, experiments.PresenceTriggers, policy.ExperimentName)
+	assert.Equal(t, []string{experiments.Triggers, experiments.UserPresence, experiments.PresenceTriggers}, policy.RequiredExperiments)
+	assert.True(t, policy.RequiresAssociationAuth)
+	assert.True(t, policy.AlwaysCheckRecordedAuthority)
+	assert.False(t, policy.MatchesAnySourceID)
+	assert.False(t, policy.ReplayProtected)
+	assert.True(t, policy.AuthoringSupported)
+	assert.True(t, policy.AgentCallerSelfTargetOnly)
+	assert.True(t, policy.NonDispatchMessageOnly)
+	assert.True(t, policy.HideStoredEvents)
+	assert.Equal(t, store.TriggerSourceKindUserPresence, policy.MetricsLabel)
+	assert.Equal(t, "User presence", policy.DisplayName)
+	assert.Equal(t,
+		"User presence triggers require the hub.presence_triggers experiment to be enabled",
+		policy.ExperimentDisabledMessage(store.TriggerSourceKindUserPresence),
+	)
+
+	reg, ok := LookupTriggerSourceHub(store.TriggerSourceKindUserPresence)
+	require.True(t, ok)
+	assert.NotNil(t, reg.Authorizer)
+	assert.NotNil(t, reg.RecordedAuthorityChecker)
+	require.NotNil(t, reg.Authoring)
+	assert.NotNil(t, reg.Authoring.ValidateCreate)
+	assert.NotNil(t, reg.Authoring.AuthorizeCreate)
+	assert.NotNil(t, reg.Authoring.ValidateAndAuthorizeUpdate)
+	assert.NotNil(t, reg.Authoring.ReauthorizeStored)
+	assert.NotNil(t, reg.Authoring.ValidateSourceChangeWithoutActions)
+	assert.NotNil(t, reg.Authoring.AuthorizeResume)
+	assert.NotNil(t, reg.Authoring.SourceLimitMessage)
 }

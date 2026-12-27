@@ -290,11 +290,28 @@ func (svc Service) AuthorizeTriggerActionSpecs(
 		return nil, nil, false
 	}
 
+	sourcePolicy, hasSourcePolicy := trigger.LookupSourceKind(sourceKind)
 	out := make([]store.TriggerAction, 0, len(specs))
 	var roleChanges []TriggerDispatchRoleChangeRecord
 	for i := range specs {
 		spec := specs[i]
 		actionType := strings.TrimSpace(spec.Type)
+		if hasSourcePolicy && sourcePolicy.NonDispatchMessageOnly {
+			if actionType != store.TriggerActionMessage {
+				apierr.ValidationError(w, fmt.Sprintf("%s triggers only support non-dispatch message actions", sourceKind), map[string]any{
+					"field":      "actions",
+					"actionType": actionType,
+				})
+				return nil, nil, false
+			}
+			if ActionSpecIsDispatchClass(spec) || spec.Wake {
+				apierr.ValidationError(w, fmt.Sprintf("%s triggers do not allow dispatch-class or wake message actions", sourceKind), map[string]any{
+					"field":      "actions",
+					"actionType": actionType,
+				})
+				return nil, nil, false
+			}
+		}
 		if !ValidateTriggerActionCrossFields(w, actionType, &spec) {
 			return nil, nil, false
 		}
@@ -1587,6 +1604,22 @@ func (svc Service) AuthorizeStoredTriggerAction(
 		return "", nil, false
 	}
 	spec := BuildTriggerActionSpecRaw(actionType, rawPayload)
+	if sourcePolicy, ok := trigger.LookupSourceKind(sourceKind); ok && sourcePolicy.NonDispatchMessageOnly {
+		if actionType != store.TriggerActionMessage {
+			apierr.ValidationError(w, fmt.Sprintf("%s triggers only support non-dispatch message actions", sourceKind), map[string]any{
+				"field":      "actions",
+				"actionType": actionType,
+			})
+			return "", nil, false
+		}
+		if trigger.ActionIsDispatchClass(store.TriggerAction{Type: actionType, Payload: rawPayload}) || spec.Wake {
+			apierr.ValidationError(w, fmt.Sprintf("%s triggers do not allow dispatch-class or wake message actions", sourceKind), map[string]any{
+				"field":      "actions",
+				"actionType": actionType,
+			})
+			return "", nil, false
+		}
+	}
 	switch actionType {
 	case store.TriggerActionMessage:
 		var prev *firepayload.DispatchAgentEventPayload

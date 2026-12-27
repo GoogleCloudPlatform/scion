@@ -137,11 +137,12 @@ func (svc Service) ListTriggerEvents(w http.ResponseWriter, r *http.Request, pro
 	}
 
 	filter := store.TriggerEventFilter{
-		ProjectID:  projectID,
-		SourceKind: sourceKind,
-		SourceID:   sourceID,
-		Status:     status,
-		Since:      since,
+		ProjectID:          projectID,
+		SourceKind:         sourceKind,
+		ExcludeSourceKinds: trigger.HiddenStoredEventSourceKinds(),
+		SourceID:           sourceID,
+		Status:             status,
+		Since:              since,
 	}
 	scope := ""
 	if svc.isAgentCaller(ctx) {
@@ -152,6 +153,18 @@ func (svc Service) ListTriggerEvents(w http.ResponseWriter, r *http.Request, pro
 		}
 		filter.VisibleToAgentID = identity.ID()
 		scope = "caller"
+	}
+
+	if sourceKind != "" {
+		if policy, ok := trigger.LookupSourceKind(sourceKind); ok && policy.HideStoredEvents {
+			apierr.WriteJSON(w, http.StatusOK, ListTriggerEventsResponse{
+				Scope:      scope,
+				Events:     []TriggerEventSummaryResponse{},
+				TotalCount: 0,
+				ServerTime: time.Now().UTC(),
+			})
+			return
+		}
 	}
 
 	result, err := st.ListTriggerEvents(ctx, filter, svc.d.ListOptionsFromQuery(query))
@@ -190,6 +203,10 @@ func (svc Service) GetTriggerEvent(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	if ev == nil || ev.ProjectID != projectID {
+		apierr.NotFound(w, "Trigger event")
+		return
+	}
+	if policy, ok := trigger.LookupSourceKind(ev.SourceKind); ok && policy.HideStoredEvents {
 		apierr.NotFound(w, "Trigger event")
 		return
 	}

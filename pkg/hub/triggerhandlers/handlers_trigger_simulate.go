@@ -243,6 +243,10 @@ func (svc Service) SimulateTriggers(w http.ResponseWriter, r *http.Request, proj
 			apierr.NotFound(w, "Trigger event")
 			return
 		}
+		if policy, ok := trigger.LookupSourceKind(ev.SourceKind); ok && policy.HideStoredEvents {
+			apierr.NotFound(w, "Trigger event")
+			return
+		}
 		if !svc.d.AuthorizeTriggerEventRow(w, r, projectID, authzkernel.ActionRead, ev) {
 			return
 		}

@@ -7097,6 +7097,18 @@ type PresenceStore interface {
 	// recomputes effective state across non-expired leases.
 	UpsertPresenceLease(ctx context.Context, userID, clientID string, state PresenceState, sessionGen int64, now, expiresAt time.Time, maxLeases int) (PresenceTransition, error)
 
+	// UpsertPresenceLeaseWithHysteresis performs UpsertPresenceLease and, when
+	// triggerEligible is true, computes a pending debounced online trigger edge
+	// (active-only, subject to onlineCooldown) without committing debounced_online
+	// or edge_seq yet. Callers must enqueue the edge first and then call
+	// CommitPresenceOnlineEdge.
+	UpsertPresenceLeaseWithHysteresis(ctx context.Context, userID, clientID string, state PresenceState, sessionGen int64, now, expiresAt time.Time, maxLeases int, triggerEligible bool, onlineCooldown time.Duration) (PresenceTransition, error)
+
+	// CommitPresenceOnlineEdge atomically commits debounced_online=true and
+	// edge_seq=edgeSeq for userID after the online trigger edge has been
+	// durably enqueued.
+	CommitPresenceOnlineEdge(ctx context.Context, userID string, edgeSeq int64, now time.Time) error
+
 	// DeletePresenceLease deletes a single (userID, clientID) lease and
 	// recomputes effective state from remaining non-expired leases.
 	DeletePresenceLease(ctx context.Context, userID, clientID string, now time.Time) (PresenceTransition, error)
@@ -7105,6 +7117,11 @@ type PresenceStore interface {
 	// user_presence_states to offline. When resetHysteresis is true, also
 	// clears reserved debounced_online and pending_offline_at columns.
 	ClearUserPresence(ctx context.Context, userID string, now time.Time, resetHysteresis bool) (PresenceTransition, error)
+
+	// ResetUserPresenceHysteresis silently clears debounced_online and
+	// pending_offline_at for userID without modifying leases or coarse state
+	// (used when a user switches visibility from shared_projects to users_only).
+	ResetUserPresenceHysteresis(ctx context.Context, userID string, now time.Time) error
 
 	// DeleteUserPresenceData hard-deletes all user_presence_leases and
 	// user_presence_states rows for userID (used in account deletion and
@@ -7115,6 +7132,17 @@ type PresenceStore interface {
 	// expires_at <= now under a transaction-scoped Postgres advisory lock
 	// (no-op on SQLite) and recomputes effective state for affected users.
 	SweepExpiredPresenceLeases(ctx context.Context, now time.Time, batchSize int) ([]PresenceTransition, error)
+
+	// ListDuePresenceOfflineEdges returns up to batchSize pending offline
+	// trigger edges whose debounced_online is true, state is non-active, and
+	// pending_offline_at <= now, without flipping hysteresis state. Callers must
+	// enqueue the edge first and then call CommitPresenceOfflineEdge.
+	ListDuePresenceOfflineEdges(ctx context.Context, now time.Time, batchSize int) ([]PresenceTriggerEdge, error)
+
+	// CommitPresenceOfflineEdge atomically commits debounced_online=false,
+	// clears pending_offline_at, and advances edge_seq=edgeSeq for userID after
+	// the offline trigger edge has been durably enqueued.
+	CommitPresenceOfflineEdge(ctx context.Context, userID string, edgeSeq int64, now time.Time) error
 
 	// GetUserPresenceState returns the current effective state for userID from
 	// non-expired leases (active > away > offline).

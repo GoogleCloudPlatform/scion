@@ -63,6 +63,7 @@ leaf        trigger/chat            # imports trigger/source
 leaf        trigger/github          # imports trigger/source
 leaf        trigger/jira            # imports trigger/source
 leaf        trigger/lifecycle       # imports trigger/source
+leaf        trigger/userpresence    # content-free user_presence trigger events
 leaf        trigger/source          # imports hubfire
 leaf        unitdrift               # imported by maintenance
 leaf        versionskew

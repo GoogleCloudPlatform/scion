@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/firepayload"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtest"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -124,4 +125,66 @@ func TestTriggerRender_GetProjectErrors(t *testing.T) {
 		rec := f.doTrigger(t, f.memberAuth, renderSubPath, http.MethodPost, nil)
 		assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 	})
+}
+
+func TestTriggerRender_HiddenStoredEventReturns404(t *testing.T) {
+	trigger.RegisterTestSourceKind(t, store.TriggerSourceKindUserPresence, trigger.SourceKindPolicy{
+		AuthoringSupported: true,
+		HideStoredEvents:   true,
+	})
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+
+	trPayload, err := json.Marshal(firepayload.MessageEventPayload{
+		AgentID: api.NewUUID(),
+		Message: "User ${event.attributes.user_id} is ${event.attributes.edge}",
+	})
+	require.NoError(t, err)
+	tr := &store.Trigger{
+		ID:            api.NewUUID(),
+		ProjectID:     f.projectID,
+		Name:          "presence-render-trigger",
+		SourceKind:    store.TriggerSourceKindUserPresence,
+		SourceID:      f.projectID,
+		MatchTypes:    []string{"user_presence.online"},
+		ActionType:    store.TriggerActionMessage,
+		ActionPayload: string(trPayload),
+		SubjectMode:   store.TriggerSubjectModeNew,
+		Status:        store.TriggerStatusActive,
+		CreatedBy:     f.owner.ID,
+		InitiatorAttribution: store.InitiatorAttribution{
+			InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+			InitiatorPrincipalID:    f.owner.ID,
+			InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+			AttributionVersion:      1,
+			AuthorizationRevision:   1,
+		},
+	}
+	require.NoError(t, f.store.CreateTrigger(ctx, tr))
+
+	now := time.Now().UTC().Truncate(time.Second)
+	ev := &store.TriggerEvent{
+		ID:         api.NewUUID(),
+		ProjectID:  f.projectID,
+		SourceKind: store.TriggerSourceKindUserPresence,
+		SourceID:   f.projectID,
+		Type:       "user_presence.online",
+		Subject:    "user:" + f.owner.ID,
+		DedupKey:   "user_presence:" + f.projectID + ":" + f.owner.ID + ":1",
+		OccurredAt: now,
+		ReceivedAt: now,
+		Attributes: map[string]string{
+			"user_id":        f.owner.ID,
+			"edge":           "online",
+			"previous_state": "offline",
+			"current_state":  "online",
+		},
+		Status:    store.TriggerEventStatusProcessed,
+		CreatedAt: now,
+	}
+	require.NoError(t, f.store.CreateTriggerEvent(ctx, ev))
+
+	renderSubPath := tr.ID + "/render?eventId=" + url.QueryEscape(ev.ID)
+	rec := f.doTrigger(t, f.memberAuth, renderSubPath, http.MethodPost, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 }

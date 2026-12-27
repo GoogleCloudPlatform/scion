@@ -576,6 +576,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.VoiceMode:                  testAdminPolicyDeny,
 	experiments.VoiceDebugTranscript:       testAdminPolicyDeny,
 	experiments.UserPresence:               testAdminPolicyDeny,
+	experiments.PresenceTriggers:           testAdminPolicyDeny,
 	experiments.Desktops:                   testAdminPolicyDeny,
 }
 
