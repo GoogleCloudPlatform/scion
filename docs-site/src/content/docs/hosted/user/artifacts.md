@@ -132,6 +132,10 @@ Opening an artifact shows its page with three tabs:
 
 The clipboard button next to the reference in the header (**Copy reference**) copies the version's `scion://artifact/` reference, ready to paste into a message or a command. For a single-file version, **Download** in the header downloads the file; for a version with more than one file, download individual files or **Download all (.zip)** from the **Files** tab.
 
+### Live refresh (experimental)
+
+When the [`hub.artifacts_live_refresh`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled on the Hub (alpha, off by default), the artifact viewer header includes a **Live** toggle. Turning it on subscribes to `GET /api/v1/artifacts/{id}/changes` over Server-Sent Events (SSE) to detect newly published versions and reload the preview in place. Auto-reload automatically pauses while you are editing, reviewing, uploading a new version, or interacting with an app so in-progress work is never disrupted.
+
 ### How HTML artifacts render
 
 An artifact whose entry file is HTML, such as a single page or a small site published as a folder, renders in a **sandboxed frame**:
@@ -316,7 +320,9 @@ When the [`hub.artifacts_apps`](/scion/reference/experiments/#server-experiments
 - **Views & fullscreen:** Interactive apps open in an expanded full-window view on the artifact page, and fullscreen mode keeps the app's toolbar and action panels accessible. Interactive apps also work in the installed web app (PWA), the standalone artifact view, and chat previews.
 - **Authoring kit:** Copy `interactive-app/scion-app-helper.js` from the bundled `scion-artifacts` platform skill into the HTML folder bundle (`<script src="./scion-app-helper.js"></script>`). The helper handles the `scion.app.v1:bootstrap` `MessageChannel` handshake, theme tokens, Hub-managed state snapshots (`window.scionApp.onState`), and action proposals (`window.scionApp.propose`), while staying inert outside Scion's viewer.
 - **Independent of HTML reviews:** Interactive artifact apps work alongside [`hub.artifacts_html_reviews`](/scion/hosted/user/html-artifact-reviews/) on the same bundle; the helper multiplexes review messages on the same `MessagePort` and exposes `window.scionApp.isReviewArmed()` so action handlers do not fire while Review mode is armed.
-- **Owner availability:** When `lifecycle.idle_suspend` is enabled, `idle`- or `stalled`-suspended owning agents wake automatically on action invocation; `user`-suspended or stopped owners are never woken and surface an unavailable notice.
+- **Owner availability & status-check card:** When `lifecycle.idle_suspend` is enabled, `idle`- or `stalled`-suspended owning agents wake automatically on action invocation; `user`-suspended or stopped owners are never woken and surface an unavailable notice. Web and MCP share an inline status-check card with recent-check recovery and owner availability.
+- **Upfront viewer eligibility:** Viewer eligibility is checked up front when loading an interactive app (as well as on action admission): an ineligible viewer is refused immediately with `403 viewer_ineligible` rather than being accepted and rejected later.
+- **MCP Apps clients (OAuth 2.1):** When `hub.mcp_server` and `hub.mcp_oauth` are also enabled, OAuth MCP Apps clients can request `mcp:artifact:read` to open artifact previews, and `mcp:artifact:read` paired with `mcp:artifact:invoke` to interact with apps. Interactive app invocation grants no general messaging rights (`agent:message` or `inbox:write`). See [MCP server — Scopes, consent, and token lifecycle](/scion/hosted/user/mcp-server/#scopes-consent-and-token-lifecycle).
 
 ## Attach artifacts in chat
 
