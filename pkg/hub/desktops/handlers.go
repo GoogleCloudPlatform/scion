@@ -41,6 +41,9 @@ type desktopDeleteLock struct {
 
 // Handlers serves all Project Desktops HTTP and WebSocket endpoints.
 type Handlers struct {
+	// requests holds pending Ask for Control requests per desktop.
+	requests controlRequestQueue
+
 	deps Deps
 
 	hookMu           sync.RWMutex
@@ -116,6 +119,34 @@ type ControlRequest struct {
 	TargetPrincipalID  string `json:"target_principal_id,omitempty"`
 	ConnectionID       string `json:"connection_id,omitempty"`
 	FromConnectionID   string `json:"from_connection_id,omitempty"`
+
+	// Explicit handoff aliases used by the browser Pass picker and request
+	// queue (ptone/scion#12812). Each alias fills its classic field when that
+	// field is empty.
+	ToPrincipalID             string `json:"to_principal_id,omitempty"`
+	ToConnectionID            string `json:"to_connection_id,omitempty"`
+	ExpectedAllocationID      string `json:"expected_allocation_id,omitempty"`
+	ExpectedSessionGeneration *int64 `json:"expected_session_generation,omitempty"`
+	ExpectedControlGeneration *int64 `json:"expected_control_generation,omitempty"`
+	// RequestID binds a Pass to one pending Ask for Control request; a stale
+	// request is refused with 409 request_stale and dropped.
+	RequestID string `json:"request_id,omitempty"`
+}
+
+// normalize folds the explicit handoff aliases into the classic fields.
+func (c *ControlRequest) normalize() {
+	if c.TargetPrincipalID == "" {
+		c.TargetPrincipalID = c.ToPrincipalID
+	}
+	if c.ConnectionID == "" {
+		c.ConnectionID = c.ToConnectionID
+	}
+	if c.AllocationID == "" {
+		c.AllocationID = c.ExpectedAllocationID
+	}
+	if c.ExpectedGeneration == nil {
+		c.ExpectedGeneration = c.ExpectedControlGeneration
+	}
 }
 
 // PassRecipient describes one live, eligible human Owner/Operator tab that can
@@ -211,6 +242,7 @@ type DesktopResponse struct {
 	ViewerCount               int                           `json:"viewer_count"`
 	StreamPath                string                        `json:"stream_path"`
 	Participants              []*DesktopParticipantResponse `json:"participants"`
+	ControlRequests           []ControlRequestResponse      `json:"control_requests,omitempty"`
 	ControlAck                *desktop.ControlAck           `json:"control_ack,omitempty"`
 }
 
@@ -260,6 +292,7 @@ func (h *Handlers) enforceExperimentAndProjectEligibility(w http.ResponseWriter,
 // host generation is strictly ahead of the DB generation, converging DB
 // directly to ack.ControlGeneration via target-generation CAS.
 func (h *Handlers) syncHostPause(desktopID string, ack desktop.ControlAck) {
+	h.requests.dropDesktop(desktopID)
 	ctx := context.Background()
 	for i := 0; i < 8; i++ {
 		cur, err := h.deps.Store().GetDesktop(ctx, desktopID)
@@ -464,6 +497,13 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "POST, DELETE")
 		writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	case "control":
+		if len(parts) >= 3 && parts[2] == "requests" {
+			if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
+				return
+			}
+			h.routeControlRequests(w, r, d, caller, parts[3:])
+			return
+		}
 		if len(parts) == 3 {
 			switch parts[2] {
 			case "recipients":
@@ -516,6 +556,35 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 	default:
 		writeErr(w, http.StatusNotFound, "not_found", "unknown desktop route")
+	}
+}
+
+// routeControlRequests dispatches /control/requests[/{requestId}[/decline]].
+func (h *Handlers) routeControlRequests(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller, rest []string) {
+	switch {
+	case len(rest) == 0:
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+			return
+		}
+		h.handleControlRequestCreate(w, r, d, caller)
+	case len(rest) == 1:
+		if r.Method != http.MethodDelete {
+			w.Header().Set("Allow", http.MethodDelete)
+			writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+			return
+		}
+		h.handleControlRequestCancel(w, r, d, caller, rest[0])
+	case len(rest) == 2 && rest[1] == "decline":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeErr(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+			return
+		}
+		h.handleControlRequestDecline(w, r, d, caller, rest[0])
+	default:
+		writeErr(w, http.StatusNotFound, "not_found", "unknown control request route")
 	}
 }
 
@@ -718,6 +787,7 @@ func checkBrokerDesktopEligibility(b *store.RuntimeBroker) (errCode, errMsg stri
 // broker teardown succeeds. Repeat DELETEs safely retry teardown while
 // capacity_released==false and are idempotent once released.
 func (h *Handlers) deleteDesktop(w http.ResponseWriter, r *http.Request, d *store.Desktop) {
+	h.requests.dropDesktop(d.ID)
 	unlock := h.lockDesktopDelete(d.ID)
 	defer unlock()
 
@@ -795,6 +865,7 @@ func (h *Handlers) pauseControlIfPrincipalActive(ctx context.Context, desktopID,
 			Status:        store.DesktopStatusPaused,
 		})
 		if err == nil {
+			h.requests.dropDesktop(desktopID)
 			if adapter := h.deps.BrokerAdapter(); adapter != nil {
 				if _, ackErr := adapter.PauseAndAckControl(ctx, brokerID, desktopID, paused.AllocationID, paused.ControlGeneration); ackErr != nil {
 					return fmt.Errorf("host pause acknowledgment: %w", ackErr)
@@ -851,6 +922,7 @@ func (h *Handlers) revokePrincipalAccess(ctx context.Context, d *store.Desktop, 
 // active/pending control when no fresh post-return grant exists (or when an
 // old pre-loss driving connection is unregistered by DisconnectPrincipalBefore).
 func (h *Handlers) revokePrincipalAccessBefore(ctx context.Context, d *store.Desktop, principalID string, cutoff time.Time) error {
+	h.requests.dropPrincipal(d.ID, principalID)
 	var pauseErr error
 	hasFreshGrant := false
 	if !cutoff.IsZero() {
@@ -1171,6 +1243,9 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 		}
 	}
 	if !store.DesktopRoleCanOperate(p.Role) {
+		// Demotion cancels the principal's outstanding requests before any
+		// host round trip so a Pass can never land on a demoted requester.
+		h.requests.dropPrincipal(d.ID, p.PrincipalID)
 		if err := h.pauseControlIfPrincipalActive(r.Context(), d.ID, d.BrokerID, p.PrincipalID); err != nil {
 			slog.Warn("desktop control pause on demotion not confirmed",
 				"desktop_id", d.ID, "broker_id", d.BrokerID, "principal_id", p.PrincipalID, "role", p.Role, "error", err)
@@ -1419,7 +1494,12 @@ func (h *Handlers) handleControlRecipients(w http.ResponseWriter, r *http.Reques
 
 func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) {
 	var req ControlRequest
-	if err := decodeBoundedJSON(w, r, &req, false); err != nil || strings.TrimSpace(req.TargetPrincipalID) == "" {
+	if err := decodeBoundedJSON(w, r, &req, false); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_input", "target_principal_id is required")
+		return
+	}
+	req.normalize()
+	if strings.TrimSpace(req.TargetPrincipalID) == "" {
 		writeErr(w, http.StatusBadRequest, "invalid_input", "target_principal_id is required")
 		return
 	}
@@ -1466,7 +1546,11 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 	}
 	if adapter := h.deps.BrokerAdapter(); adapter != nil {
 		var drivingConnID string
+		var hostStatus desktop.GateStatus
+		var hostOK bool
 		if st, ok := adapter.StreamStatus(r.Context(), d.BrokerID, d.ID); ok {
+			hostStatus, hostOK = st, true
+			d = h.reconcileSessionGeneration(r.Context(), d, st)
 			if d.AllocationID != "" && st.InstanceID != "" && st.InstanceID != d.AllocationID {
 				writeErr(w, http.StatusConflict, "allocation_mismatch", "desktop host allocation does not match current desktop allocation")
 				return
@@ -1482,6 +1566,16 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, pro
 				}
 			}
 			drivingConnID = st.DrivingConnID
+		}
+		if req.ExpectedSessionGeneration != nil && *req.ExpectedSessionGeneration != d.SessionGeneration {
+			writeErr(w, http.StatusConflict, "session_generation_mismatch", "expected_session_generation does not match the current desktop session generation")
+			return
+		}
+		if rid := strings.TrimSpace(req.RequestID); rid != "" {
+			if !hostOK || !h.validateRequestForPass(r.Context(), d, hostStatus, rid, caller, drivingConnID, targetPart, connID) {
+				writeErr(w, http.StatusConflict, "request_stale", "the control request is no longer valid (withdrawn, disconnected, revoked or superseded); it was removed from the queue")
+				return
+			}
 		}
 		if err := h.checkLiveViewerGrant(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, targetPart.PrincipalID, targetPart.ID); err != nil {
 			if errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
@@ -1700,6 +1794,9 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to advance control generation")
 		return
 	}
+	// The generation moved: every pending Ask for Control bound to the
+	// previous driver and generation is void.
+	h.requests.dropDesktop(d.ID)
 
 	adapter := h.deps.BrokerAdapter()
 	if adapter == nil {
@@ -2175,6 +2272,11 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 		}
 	}
 
+	var controlRequests []ControlRequestResponse
+	if controlState == ControlStateActive {
+		controlRequests = h.liveControlRequests(ctx, d, hostStatus, hostMatched, displayByID)
+	}
+
 	return DesktopResponse{
 		ID:                        d.ID,
 		ProjectID:                 d.ProjectID,
@@ -2200,6 +2302,7 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 		ViewerCount:               viewerCount,
 		StreamPath:                "/api/v1/desktops/" + d.ID + "/stream",
 		Participants:              participants,
+		ControlRequests:           controlRequests,
 		ControlAck:                ack,
 	}, nil
 }
