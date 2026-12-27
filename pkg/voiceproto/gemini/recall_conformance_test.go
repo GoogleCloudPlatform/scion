@@ -97,6 +97,13 @@ func startRecallServer(t *testing.T, scripts map[uint32]providertest.RecallScrip
 				}
 				continue
 			}
+			if _, ok := raw["clientContent"]; ok {
+				// An isolated synthesis turn (Hub-authored wording): the fake
+				// upstream has no speech to offer, so the Hub must recover with
+				// its bundled local line.
+				_ = conn.WriteJSON(audioChunkMsg(nil, "", true))
+				continue
+			}
 			rtRaw, ok := raw["realtimeInput"]
 			if !ok {
 				continue
@@ -179,6 +186,29 @@ func (s *recallServer) declaredTools() []string {
 // real adapter over a fake WebSocket (no network, no credentials).
 func TestRecallConformance_Gemini(t *testing.T) {
 	providertest.RecallConformance(t, func(t *testing.T, scripts map[uint32]providertest.RecallScript) providertest.RecallSubject {
+		rs, wsURL := startRecallServer(t, scripts)
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        providertest.Directory(),
+			RecallEnabled:    true,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		t.Cleanup(func() { _ = adapter.Close() })
+		return providertest.RecallSubject{
+			Subject:       providertest.Subject{Provider: adapter},
+			ToolResponses: rs.toolResponses,
+		}
+	})
+}
+
+// TestRecallRecoveryConformance_Gemini proves spoken clarification and
+// unverified-fallback recovery over the Gemini adapter when provider synthesis
+// of the Hub wording is unavailable.
+func TestRecallRecoveryConformance_Gemini(t *testing.T) {
+	providertest.RecallRecoveryConformance(t, func(t *testing.T, scripts map[uint32]providertest.RecallScript) providertest.RecallSubject {
 		rs, wsURL := startRecallServer(t, scripts)
 		adapter, err := NewAdapter(Config{
 			EndpointURL:      wsURL,

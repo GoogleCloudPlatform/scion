@@ -360,7 +360,8 @@ func s3FactsCase(
 	if len(caps) != 1 {
 		t.Fatalf("%s: captions = %q, want 1", name, caps)
 	}
-	if wantSpoken != (len(frames) > 0) {
+	// An unverified fallback is spoken as fixed Hub wording, never caption-only.
+	if wantSpoken = wantSpoken || wantState == voiceproto.AnswerSourceUnverifiedFallback; wantSpoken != (len(frames) > 0) {
 		t.Fatalf("%s: spoken = %v, want %v (caption=%q)", name, len(frames) > 0, wantSpoken, caps[0])
 	}
 	if wantHas != "" && !strings.Contains(caps[0], wantHas) {

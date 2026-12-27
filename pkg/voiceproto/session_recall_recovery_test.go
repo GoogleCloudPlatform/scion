@@ -1,0 +1,387 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+)
+
+// recoveryRig drives one recall turn through a provider whose transcript
+// verification behavior the test controls. All data is synthetic.
+type recoveryRig struct {
+	sess      *Session
+	rec       *fakeRecaller
+	prov      *offerTestProvider
+	disp      *SimDispatcher
+	asked     []AudioFrame
+	askedMsgs []Message
+	epoch     uint64
+	n         int
+}
+
+func newRecoveryRig(t *testing.T, facts recall.Facts, answer string) *recoveryRig {
+	t.Helper()
+	sim := NewSimProvider()
+	sim.RegisterReadRoute("what did the designer say", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "designer", Limit: 3}}},
+		Answer: func(recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: answer, FrameCount: 4}, nil
+		},
+	})
+	prov := &offerTestProvider{SimProvider: sim}
+	disp := NewSimDispatcher([]DirectoryAgent{{AgentID: "designer", Project: "alpha", Allowed: true}})
+	sess := NewSession(prov, disp, SessionConfig{SessionID: "vs_recovery_0001", FeedCorrelation: true})
+	rec := &fakeRecaller{facts: facts, allow: true}
+	sess.SetRecall(rec, true)
+	sess.SetRecallTuning(0, time.Hour, 0)
+	ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.DrainOutbound()
+	return &recoveryRig{sess: sess, rec: rec, prov: prov, disp: disp, epoch: ready.Epoch}
+}
+
+func (r *recoveryRig) ask(t *testing.T) []Message {
+	t.Helper()
+	rr := &recallRig{sess: r.sess, rec: r.rec, epoch: r.epoch, n: r.n}
+	msgs, frames := rr.ask(t, "what did the designer say")
+	r.n = rr.n
+	r.asked, r.askedMsgs = frames, msgs
+	return msgs
+}
+
+func (r *recoveryRig) assertNoSends(t *testing.T, msgs []Message) {
+	t.Helper()
+	assertNoSendArtifacts(t, &recallRig{disp: r.disp}, msgs)
+}
+
+func (r *recoveryRig) setPresence(t *testing.T, p PresenceState) {
+	t.Helper()
+	if err := r.sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{
+		V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: r.epoch, Presence: p,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *recoveryRig) ack(t *testing.T, pb PlaybackStartMessage, status PlaybackAckStatus, seq int64) {
+	t.Helper()
+	if err := r.sess.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: r.epoch,
+		PlaybackID: pb.PlaybackID, Generation: pb.Generation, Seq: seq, Status: status,
+	}); err != nil {
+		t.Fatalf("ack %s: %v", status, err)
+	}
+}
+
+// playOut delivers every frame of pb, acknowledging progress so the credit
+// window advances, then acknowledges completion of the final frame.
+func (r *recoveryRig) playOut(t *testing.T, pb PlaybackStartMessage) {
+	t.Helper()
+	last := int64(-1)
+	ended := false
+	for _, m := range r.askedMsgs {
+		if e, ok := m.(PlaybackEndMessage); ok && e.PlaybackID == pb.PlaybackID {
+			ended = true
+		}
+	}
+	for _, f := range r.asked {
+		if f.StreamID == pb.StreamID && int64(f.Sequence) > last {
+			last = int64(f.Sequence)
+		}
+	}
+	for range 400 {
+		msgs, frames := r.sess.DrainOutbound()
+		for _, f := range frames {
+			if f.StreamID == pb.StreamID && int64(f.Sequence) > last {
+				last = int64(f.Sequence)
+			}
+		}
+		for _, m := range msgs {
+			if e, ok := m.(PlaybackEndMessage); ok && e.PlaybackID == pb.PlaybackID {
+				ended = true
+			}
+		}
+		if ended {
+			break
+		}
+		if last >= 0 {
+			r.ack(t, pb, PlaybackAckProgress, last)
+		}
+	}
+	if !ended || last != int64(pb.TotalFrames-1) {
+		t.Fatalf("stream not fully delivered: ended=%v last=%d total=%d", ended, last, pb.TotalFrames)
+	}
+	r.ack(t, pb, PlaybackAckCompleted, last)
+}
+
+func playbackStarts(msgs []Message) (out []PlaybackStartMessage) {
+	for _, m := range msgs {
+		if ps, ok := m.(PlaybackStartMessage); ok {
+			out = append(out, ps)
+		}
+	}
+	return
+}
+
+func ambiguousFacts() recall.Facts {
+	return recall.Facts{
+		Status: recall.StatusAmbiguous,
+		AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
+		Candidates: []recall.Candidate{
+			{Agent: "designer", Project: "alpha"},
+			{Agent: "builder", Project: "beta"},
+		},
+	}
+}
+
+func needsTargetFacts() recall.Facts {
+	return recall.Facts{Status: recall.StatusNeedsTarget, AsOf: time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC)}
+}
+
+type recoveryScenario struct {
+	name   string
+	facts  func() recall.Facts
+	answer string
+	kind   recallRecoveryKind
+	// wantCaption is the authorized caption text (empty: any non-empty).
+	wantCaption string
+}
+
+func recoveryScenarios() []recoveryScenario {
+	return []recoveryScenario{
+		{"ambiguous", ambiguousFacts, "Sure.", recallRecoveryClarify, "Which one do you mean: designer in alpha or builder in beta?"},
+		{"needs_target", needsTargetFacts, "Sure.", recallRecoveryClarify, RecallNeedsTargetText},
+		{"unverified_reply", etaFacts, "Yes, the designer finished it.", recallRecoveryUnverified, ""},
+	}
+}
+
+// recoveryModes are the provider synthesis behaviors the Hub must survive.
+// Verified provider audio of the Hub wording is spoken; anything else falls
+// back to the bundled local line, never to the model's audio.
+func recoveryModes() []struct {
+	name      string
+	configure func(p *offerTestProvider)
+	wantLocal bool
+} {
+	return []struct {
+		name      string
+		configure func(p *offerTestProvider)
+		wantLocal bool
+	}{
+		{"verified_synthesis", func(*offerTestProvider) {}, false},
+		{"synthesis_error", func(p *offerTestProvider) {
+			p.transcriptFn = func(context.Context, string, string) (string, error) {
+				return "", errors.New("synthetic synthesis failure")
+			}
+		}, true},
+		{"transcript_mismatch", func(p *offerTestProvider) {
+			p.transcriptFn = func(context.Context, string, string) (string, error) { return "Something unrelated.", nil }
+		}, true},
+		{"empty_transcript", func(p *offerTestProvider) {
+			p.transcriptFn = func(context.Context, string, string) (string, error) { return "", nil }
+		}, true},
+	}
+}
+
+func TestRecallRecovery_SpeaksAndCompletesWithoutHearingOriginal(t *testing.T) {
+	for _, sc := range recoveryScenarios() {
+		for _, mode := range recoveryModes() {
+			t.Run(sc.name+"/"+mode.name, func(t *testing.T) {
+				r := newRecoveryRig(t, sc.facts(), sc.answer)
+				mode.configure(r.prov)
+				msgs := r.ask(t)
+
+				if n := len(r.rec.facts.Facts); n > 0 && r.rec.accessCalls == 0 {
+					t.Fatal("cited sources must be rechecked before speaking")
+				}
+				r.assertNoSends(t, msgs)
+				starts := playbackStarts(msgs)
+				if len(starts) != 1 {
+					t.Fatalf("playback starts = %d, want exactly 1 (caption-only is the bug)", len(starts))
+				}
+				pb := starts[0]
+				_, local := recallRecoveryLocalLine(sc.kind, DefaultAudioFormat())
+				if mode.wantLocal && pb.TotalFrames != len(local) {
+					t.Fatalf("total frames = %d, want bundled local line (%d)", pb.TotalFrames, len(local))
+				}
+				if !mode.wantLocal && pb.TotalFrames != 4 {
+					t.Fatalf("total frames = %d, want verified Hub wording (4)", pb.TotalFrames)
+				}
+				caps := assistantCaptions(msgs)
+				if len(caps) != 1 || (sc.wantCaption != "" && caps[0] != sc.wantCaption) {
+					t.Fatalf("captions = %q, want [%q]", caps, sc.wantCaption)
+				}
+				for _, c := range caps {
+					if c == sc.answer {
+						t.Fatal("model prose must never be shown or spoken")
+					}
+				}
+				if got := r.sess.VisibleAnswers(); len(got) != 1 || got[0].Delivery != VisibleDeliveryEmittedCaptionOnly || got[0].PlaybackID != pb.PlaybackID {
+					t.Fatalf("before ack visible = %+v", got)
+				}
+
+				r.playOut(t, pb)
+				got := r.sess.VisibleAnswers()
+				if len(got) != 1 || got[0].Delivery != VisibleDeliveryPlaybackCompleted {
+					t.Fatalf("after completion visible = %+v", got)
+				}
+				// A fallback or clarification never marks the original heard.
+				if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
+					t.Fatalf("reply acks = %+v, want none", acks)
+				}
+				if n := len(r.disp.SentDMs()); n != 0 {
+					t.Fatalf("sent %d DMs, want 0", n)
+				}
+			})
+		}
+	}
+}
+
+func TestRecallRecovery_InterruptionIsNotCompletion(t *testing.T) {
+	r := newRecoveryRig(t, ambiguousFacts(), "Sure.")
+	r.prov.transcriptFn = func(context.Context, string, string) (string, error) { return "", errors.New("synthetic") }
+	msgs := r.ask(t)
+	starts := playbackStarts(msgs)
+	if len(starts) != 1 {
+		t.Fatalf("playback starts = %d", len(starts))
+	}
+	r.ack(t, starts[0], PlaybackAckProgress, 0)
+	r.ack(t, starts[0], PlaybackAckInterrupted, 0)
+	got := r.sess.VisibleAnswers()
+	if len(got) != 1 || got[0].Delivery != VisibleDeliveryInterrupted {
+		t.Fatalf("visible = %+v, want interrupted", got)
+	}
+	if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
+		t.Fatalf("reply acks = %+v", acks)
+	}
+	// No late duplicate of the recovery line after the interruption.
+	r.sess.DrainOutbound()
+	if again := playbackStarts(drainMessages(r.sess)); len(again) != 0 {
+		t.Fatalf("late replay after interruption: %d starts", len(again))
+	}
+}
+
+func drainMessages(s *Session) []Message {
+	msgs, _ := s.DrainOutbound()
+	return msgs
+}
+
+func TestRecallRecovery_AwayDuringSynthesisStaysQuietAndCaptionOnly(t *testing.T) {
+	for _, sc := range recoveryScenarios() {
+		t.Run(sc.name, func(t *testing.T) {
+			r := newRecoveryRig(t, sc.facts(), sc.answer)
+			// The user goes away (muted or left) while the provider is
+			// synthesizing: no audio, no local line, no sends.
+			r.prov.transcriptFn = func(context.Context, string, string) (string, error) {
+				r.setPresence(t, PresenceAway)
+				return "", errors.New("synthetic")
+			}
+			msgs := r.ask(t)
+			if n := len(playbackStarts(msgs)); n != 0 {
+				t.Fatalf("playback started after the user left: %d", n)
+			}
+			r.assertNoSends(t, msgs)
+			for _, va := range r.sess.VisibleAnswers() {
+				if va.Delivery != VisibleDeliveryEmittedCaptionOnly || va.PlaybackID != "" {
+					t.Fatalf("caption-only turn recorded as %+v", va)
+				}
+			}
+			if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
+				t.Fatalf("reply acks = %+v", acks)
+			}
+		})
+	}
+}
+
+func TestRecallRecovery_AwayDuringPlaybackIsNotCompletion(t *testing.T) {
+	r := newRecoveryRig(t, ambiguousFacts(), "Sure.")
+	msgs := r.ask(t)
+	starts := playbackStarts(msgs)
+	if len(starts) != 1 {
+		t.Fatalf("playback starts = %d", len(starts))
+	}
+	r.ack(t, starts[0], PlaybackAckProgress, 0)
+	r.setPresence(t, PresenceAway)
+	for _, va := range r.sess.VisibleAnswers() {
+		if va.Delivery == VisibleDeliveryPlaybackCompleted {
+			t.Fatalf("away mid-playback recorded as completed: %+v", va)
+		}
+	}
+	if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
+		t.Fatalf("reply acks = %+v", acks)
+	}
+}
+
+func TestRecallRecovery_RevokedAccessIsNeutralAndSilent(t *testing.T) {
+	r := newRecoveryRig(t, etaFacts(), "Yes, the designer finished it.")
+	r.rec.setAllow(false)
+	msgs := r.ask(t)
+	if n := len(playbackStarts(msgs)); n != 0 {
+		t.Fatalf("revoked source produced %d playback starts", n)
+	}
+	srcs := answerSources(msgs)
+	if len(srcs) != 1 || srcs[0].State != AnswerSourceAccessChanged || len(srcs[0].Sources) != 0 {
+		t.Fatalf("answer.source = %+v", srcs)
+	}
+	if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != RecallAccessChangedText {
+		t.Fatalf("captions = %q", caps)
+	}
+	r.assertNoSends(t, msgs)
+}
+
+func TestRecallRecovery_VerifiedAnswerAndInboxUnchanged(t *testing.T) {
+	r := newRecoveryRig(t, etaFacts(), "The designer said I expect it by three. Want me to check with them?")
+	msgs := r.ask(t)
+	srcs := answerSources(msgs)
+	if len(srcs) != 1 || srcs[0].State != AnswerSourceVerified {
+		t.Fatalf("answer.source = %+v", srcs)
+	}
+	if len(playbackStarts(msgs)) != 1 {
+		t.Fatal("verified answer must still play once")
+	}
+}
+
+func TestRecallRecoveryFor(t *testing.T) {
+	cases := []struct {
+		name  string
+		out   recallOutcome
+		facts recall.Facts
+		want  recallRecoveryKind
+	}{
+		{"verified speaks already", recallOutcome{state: AnswerSourceVerified, speak: true}, recall.Facts{}, recallRecoveryNone},
+		{"unverified", recallOutcome{state: AnswerSourceUnverifiedFallback}, recall.Facts{}, recallRecoveryUnverified},
+		{"inbox unverified untouched", recallOutcome{state: AnswerSourceUnverifiedFallback, inbox: &recall.InboxSummary{}}, recall.Facts{}, recallRecoveryNone},
+		{"ambiguous", recallOutcome{state: AnswerSourceUnavailable}, recall.Facts{Status: recall.StatusAmbiguous}, recallRecoveryClarify},
+		{"needs target", recallOutcome{state: AnswerSourceAmbiguous}, recall.Facts{Status: recall.StatusNeedsTarget}, recallRecoveryClarify},
+		{"exact multi-source", recallOutcome{state: AnswerSourceUnavailable, fallbackReason: recall.FallbackReasonAmbiguousSource}, recall.Facts{Status: recall.StatusOK}, recallRecoveryClarify},
+		{"empty", recallOutcome{state: AnswerSourceUnavailable}, recall.Facts{Status: recall.StatusEmpty}, recallRecoveryNone},
+		{"access changed", recallOutcome{state: AnswerSourceAccessChanged}, recall.Facts{Status: recall.StatusAmbiguous}, recallRecoveryNone},
+		{"timeout", recallOutcome{state: AnswerSourceLookupTimeout}, recall.Facts{Status: recall.StatusTimeout}, recallRecoveryNone},
+	}
+	for _, c := range cases {
+		if got := recallRecoveryFor(c.out, c.facts); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}

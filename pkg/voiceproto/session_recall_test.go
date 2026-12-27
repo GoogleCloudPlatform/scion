@@ -259,8 +259,8 @@ func TestRecall_EstimateIsNotCompletion(t *testing.T) {
 	if len(caps) != 1 || strings.Contains(strings.ToLower(caps[0]), "finished it") {
 		t.Fatalf("captions = %q", caps)
 	}
-	if len(frames) != 0 {
-		t.Fatalf("fallback must be caption-only, got %d frames", len(frames))
+	if len(frames) == 0 {
+		t.Fatal("fixed Hub wording must be spoken, not left caption-only")
 	}
 
 	// A grounded answer that distinguishes estimate from completion and only
@@ -538,8 +538,8 @@ func TestRecall_MeaningInversionsAreNeitherSpokenNorCaptioned(t *testing.T) {
 			r := newRecallRig(t, f, c.answer, true)
 			msgs, frames := r.ask(t, "what did the designer say about the report")
 			assertNoSendArtifacts(t, r, msgs)
-			if len(frames) != 0 {
-				t.Fatalf("withheld answer was spoken: %d frames", len(frames))
+			if len(frames) == 0 {
+				t.Fatal("fixed Hub wording must be spoken, not left caption-only")
 			}
 			caps := assistantCaptions(msgs)
 			if len(caps) != 1 || caps[0] != fallbackText(f) || strings.Contains(caps[0], c.answer) {
@@ -677,8 +677,8 @@ func TestRecall_ProjectsSummaryVerifiedZeroAndUnavailable(t *testing.T) {
 		r := newProjRig(t, f, nil, "You have 3 projects.", true)
 		msgs, frames := r.ask(t, "how many projects do i have")
 		assertNoSendArtifacts(t, r, msgs)
-		if len(frames) != 0 {
-			t.Fatalf("wrong-count model audio must not be spoken, got %d frames", len(frames))
+		if len(frames) == 0 {
+			t.Fatal("fixed Hub wording must be spoken, not left caption-only")
 		}
 		if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != "You have 5 projects." {
 			t.Fatalf("captions = %q, want [You have 5 projects.]", caps)

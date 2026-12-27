@@ -134,6 +134,44 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     return { el, ctrl, sock };
   }
 
+  it('does not label a caption-only recall turn as a spoken summary', async () => {
+    const { el, sock } = await mount();
+
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'user',
+      span_id: 'sp_u_co',
+      seq: 1,
+      text: 'What did the designer say?',
+      final: true,
+      utterance_id: 'utt_co',
+    });
+    sock.receive({
+      type: 'answer.source',
+      utterance_id: 'utt_co',
+      state: 'unverified_fallback',
+      answer_kind: 'recall',
+      as_of: '2026-12-22T22:41:00Z',
+      sources: [],
+    });
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'sp_a_co',
+      seq: 2,
+      text: 'I found a reply, but I cannot repeat it reliably.',
+      final: true,
+      utterance_id: 'utt_co',
+    });
+    await el.updateComplete;
+
+    const turn = el.shadowRoot!.querySelector<HTMLElement>('[data-utterance-id="utt_co"]')!;
+    expect(turn.querySelectorAll('[data-spoken-summary]')).toHaveLength(0);
+    expect(turn.textContent).not.toContain('Spoken summary');
+    expect(turn.textContent).toContain('Written');
+    expect(turn.textContent).not.toContain('Spoken\n');
+  });
+
   it('shows "Spoken summary" and matching caption once with "Read full reply", rendering S7 body via textContent only and restoring focus on Esc/Close', async () => {
     const xssBody =
       '<script>window.__xss=1</script><img src=x onerror="window.__xss=2">[click](javascript:alert(1))\nLine 2 verbatim.';
@@ -190,6 +228,8 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       seq: 1,
       text: 'The designer expected it by three.',
       final: true,
+      playback_id: 'pb_1',
+      generation: 1,
       utterance_id: 'utt_1',
     });
     await el.updateComplete;

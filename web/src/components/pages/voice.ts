@@ -3912,10 +3912,14 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private captionStatusLabel(c: VoiceCaptionEntry, isActivePlaying = false): string {
+  private captionStatusLabel(
+    c: VoiceCaptionEntry,
+    isActivePlaying = false,
+    isAnswerTurn = false
+  ): string {
     if (c.interrupted) return 'Interrupted';
     if (!c.final) return isActivePlaying ? 'Playing' : 'Live';
-    if (c.speaker === 'assistant' && c.outcomeKind) {
+    if (c.speaker === 'assistant' && (c.outcomeKind || isAnswerTurn)) {
       if (!c.playbackId) return 'Written';
       if (c.playbackCompleted) return 'Spoken';
     }
@@ -3925,9 +3929,10 @@ export class ScionPageVoice extends LitElement {
   private renderCaptionItem(
     c: VoiceCaptionEntry,
     assistantLabel = 'Assistant',
-    isActivePlaying = false
+    isActivePlaying = false,
+    isAnswerTurn = false
   ): TemplateResult {
-    const statusLabel = this.captionStatusLabel(c, isActivePlaying);
+    const statusLabel = this.captionStatusLabel(c, isActivePlaying, isAnswerTurn);
     if (c.rendition === 'summary' || c.rendition === 'full') {
       const isSummary = c.rendition === 'summary';
       const label = isSummary ? 'Spoken summary' : 'Full reply caption';
@@ -4843,7 +4848,11 @@ export class ScionPageVoice extends LitElement {
       : readMode.kind === 'full_read_in_feed'
         ? item.captions.filter((c) => c.speaker !== 'assistant')
         : item.captions;
-    const assistantLabel = readMode.kind === 'spoken_summary' ? 'Spoken summary' : 'Assistant';
+    // "Spoken summary" only when audio actually accompanied the caption: a
+    // caption-only turn (no playback stream) is never presented as spoken.
+    const wasSpoken = item.captions.some((c) => c.speaker === 'assistant' && !!c.playbackId);
+    const assistantLabel =
+      readMode.kind === 'spoken_summary' && wasSpoken ? 'Spoken summary' : 'Assistant';
     return html`
       <li
         class="feed-standalone"
@@ -4853,7 +4862,9 @@ export class ScionPageVoice extends LitElement {
       >
         ${visibleCaptions.length > 0
           ? html`<ul class="caption-list" aria-label="Turn captions">
-              ${visibleCaptions.map((c) => this.renderCaptionItem(c, assistantLabel))}
+              ${visibleCaptions.map((c) =>
+                this.renderCaptionItem(c, assistantLabel, false, item.answer !== undefined)
+              )}
             </ul>`
           : nothing}
         ${readMode.kind === 'full_read_in_feed'

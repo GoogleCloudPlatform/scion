@@ -545,6 +545,8 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	// during synthesis suppresses source details, caption and audio.
 	var frames [][]byte
 	var recallTranscript string
+	recovery := recallRecoveryFor(out, facts)
+	localLine := false
 	if out.speak && s.speechAllowedForTurnLocked() {
 		fc := out.frames
 		if fc <= 0 {
@@ -559,6 +561,40 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_recall_synthesis")
 			s.mu.Unlock()
 			return nil
+		}
+	} else if recovery != recallRecoveryNone && s.speechAllowedForTurnLocked() {
+		// Hub-authored clarification or neutral disclosure: speak it through
+		// verified synthesis, else a bundled local line. The model's own audio
+		// is never used, and nothing is spoken when speech is gated.
+		discardLocalSpeech(rp, call.ProviderToolCallID)
+		f, tr, checked, synthErr := s.synthesizeVerifiedLocked(WithSynthesisPurpose(ctx, SynthesisPurposeClarification), "", out.text, 4, true)
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, ctx) {
+			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_recall_synthesis")
+			s.mu.Unlock()
+			return nil
+		}
+		switch {
+		case errors.Is(synthErr, errPlaybackSuperseded):
+			// The user spoke, muted or playback changed: stay quiet.
+		case synthErr != nil:
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_recovery_synthesis_failed")
+			localLine = true
+		default:
+			if ok, reason := recallRecoveryVerified(out.text, tr, checked); ok {
+				frames, recallTranscript = f, tr
+			} else {
+				s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", reason)
+				localLine = true
+			}
+		}
+		if localLine {
+			if s.canEmitAudioLocked() && s.activePlayback == nil {
+				// The caption keeps the authorized wording; only the audio is
+				// the bundled neutral line.
+				if _, lf := recallRecoveryLocalLine(recovery, s.audioFormat); len(lf) > 0 {
+					frames, recallTranscript = lf, ""
+				}
+			}
 		}
 	}
 	s.mu.Unlock()
