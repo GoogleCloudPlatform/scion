@@ -194,8 +194,8 @@ func TestMCPApps_ToolVisibilityAndExperimentGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools(on): %v", err)
 	}
-	if len(toolsOn.Tools) != 11 {
-		t.Fatalf("ListTools(on) count = %d, want 11 (5 messaging + 6 app)", len(toolsOn.Tools))
+	if len(toolsOn.Tools) != 12 {
+		t.Fatalf("ListTools(on) count = %d, want 12 (5 messaging + 7 app)", len(toolsOn.Tools))
 	}
 	byName := make(map[string]*mcp.Tool, len(toolsOn.Tools))
 	for _, tl := range toolsOn.Tools {

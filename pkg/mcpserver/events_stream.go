@@ -209,7 +209,7 @@ func (s *Server) missingOAuthScopeForRPC(ctx context.Context, auth requestAuth, 
 			return ""
 		}
 		switch params.Name {
-		case "open_app", "find_app":
+		case "open_app", "open_app_in_panel", "find_app":
 			if s.artifactsAppsEnabled(ctx, auth.Credential) && !slices.Contains(scopes, oauthScopeArtifactRead) {
 				return oauthScopeArtifactRead
 			}
