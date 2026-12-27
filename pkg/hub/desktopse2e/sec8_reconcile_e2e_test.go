@@ -37,6 +37,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/groupmembership"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
@@ -47,6 +49,7 @@ import (
 
 type reconcileFixture struct {
 	t        *testing.T
+	client   *ent.Client
 	st       *entadapter.CompositeStore
 	srv      *hub.Server
 	httpSrv  *httptest.Server
@@ -151,6 +154,7 @@ func newReconcileFixture(
 
 	f := &reconcileFixture{
 		t:        t,
+		client:   client,
 		st:       st,
 		srv:      srv,
 		httpSrv:  httpSrv,
@@ -171,6 +175,55 @@ func newReconcileFixture(
 	_ = resp.Body.Close()
 
 	return f
+}
+
+// expireRoleBindingNow deterministically expires bindingID at a strictly
+// monotonic instant after all preceding grants/edges and strictly before
+// time.Now(), eliminating wall-clock setup races under -race.
+func (f *reconcileFixture) expireRoleBindingNow(bindingID string) time.Time {
+	f.t.Helper()
+	exp := store.NextMonotonicTimestamp()
+	for !time.Now().UTC().After(exp) {
+		time.Sleep(time.Millisecond)
+	}
+	uid, err := uuid.Parse(bindingID)
+	require.NoError(f.t, err)
+	require.NoError(f.t, f.client.RoleBinding.UpdateOneID(uid).SetExpiresAt(exp).Exec(context.Background()))
+	return exp
+}
+
+// expireGroupMembershipNow deterministically expires (groupID, userID)'s
+// stored GroupMembership row at a strictly monotonic instant after all
+// preceding grants/edges and strictly before time.Now().
+func (f *reconcileFixture) expireGroupMembershipNow(groupID, userID string) time.Time {
+	f.t.Helper()
+	exp := store.NextMonotonicTimestamp()
+	for !time.Now().UTC().After(exp) {
+		time.Sleep(time.Millisecond)
+	}
+	ctx := context.Background()
+	gid, err := uuid.Parse(groupID)
+	require.NoError(f.t, err)
+	uid, err := uuid.Parse(userID)
+	require.NoError(f.t, err)
+	old, err := f.client.GroupMembership.Query().
+		Where(groupmembership.GroupIDEQ(gid), groupmembership.UserIDEQ(uid)).
+		Only(ctx)
+	require.NoError(f.t, err)
+	require.NoError(f.t, f.client.GroupMembership.DeleteOneID(old.ID).Exec(ctx))
+	create := f.client.GroupMembership.Create().
+		SetID(old.ID).
+		SetGroupID(old.GroupID).
+		SetUserID(*old.UserID).
+		SetRole(old.Role).
+		SetAddedAt(old.AddedAt).
+		SetExpiresAt(exp)
+	if old.AddedBy != "" {
+		create = create.SetAddedBy(old.AddedBy)
+	}
+	_, err = create.Save(ctx)
+	require.NoError(f.t, err)
+	return exp
 }
 
 func (f *reconcileFixture) doReq(token, method, path string, body any) *http.Response {
@@ -896,16 +949,16 @@ func TestSEC8Reconcile_DelayedExpirySweeper_RevokesPreExpiryGrantAfterReentry_Pr
 
 	bob := f.mkUser("exp-reentry-bob", store.UserRoleMember)
 
-	// 1. Grant desktop 1 while bob's initial membership is active (expires soon).
-	expiresAt := time.Now().UTC().Add(150 * time.Millisecond)
-	oldBindingID := f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &expiresAt)
+	// 1. Grant desktop 1 while bob's initial membership is active.
+	futureExp := time.Now().UTC().Add(time.Hour)
+	oldBindingID := f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &futureExp)
 	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
 	oldGrant, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
 	require.NoError(t, err)
-	require.True(t, oldGrant.CreatedAt.Before(expiresAt))
 
-	// 2. Wait for the initial binding to expire (before sweeper runs).
-	time.Sleep(250 * time.Millisecond)
+	// 2. Deterministically expire the initial binding (before sweeper runs).
+	expiresAt := f.expireRoleBindingNow(oldBindingID)
+	require.True(t, oldGrant.CreatedAt.Before(expiresAt))
 	require.True(t, time.Now().UTC().After(expiresAt))
 
 	// 3. Re-add bob via a fresh project membership binding BEFORE the delayed sweep runs.
@@ -1021,11 +1074,11 @@ func TestSEC8Reconcile_DirectBindingExpiry_ReentryViaPreExistingGroup_FirstUseAn
 	require.NoError(t, json.NewDecoder(resp2.Body).Decode(&desk2))
 	_ = resp2.Body.Close()
 
-	// Bob's only qualifying path is a direct binding expiring soon.
+	// Bob's only qualifying path is a direct binding that will expire.
 	bob := f.mkUser("direct-exp-pregrp-bob", store.UserRoleMember)
 	bobTok := f.mintToken(bob)
-	expiresAt := time.Now().UTC().Add(150 * time.Millisecond)
-	f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &expiresAt)
+	futureExp := time.Now().UTC().Add(time.Hour)
+	bobBindingID := f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &futureExp)
 
 	// Grant bob on desk 1 and desk 2 with ZERO open tabs.
 	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
@@ -1035,8 +1088,8 @@ func TestSEC8Reconcile_DirectBindingExpiry_ReentryViaPreExistingGroup_FirstUseAn
 	require.Equal(t, http.StatusOK, g2Resp.StatusCode)
 	_ = g2Resp.Body.Close()
 
-	// Wait for bob's direct binding to expire (sweeper frozen).
-	time.Sleep(250 * time.Millisecond)
+	// Deterministically expire bob's direct binding (sweeper frozen).
+	expiresAt := f.expireRoleBindingNow(bobBindingID)
 	require.True(t, time.Now().UTC().After(expiresAt))
 
 	// Bob re-enters via the PRE-EXISTING project-bound group (AddedAt > expiresAt > grant.CreatedAt).
@@ -1064,15 +1117,15 @@ func TestSEC8Reconcile_DirectBindingExpiry_ReentryViaPreExistingGroup_FirstUseAn
 	//    and live stream MUST survive both before and after sweep!
 	carol := f.mkUser("uninterrupted-carol", store.UserRoleMember)
 	carolTok := f.mintToken(carol)
-	carolExp := time.Now().UTC().Add(150 * time.Millisecond)
-	f.bindProjectRole(carol.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &carolExp)
+	carolFutureExp := time.Now().UTC().Add(time.Hour)
+	carolBindingID := f.bindProjectRole(carol.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &carolFutureExp)
 	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
 		GroupID: preExistingGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: carol.ID, Role: store.GroupMemberRoleMember,
 	}))
 	f.grantDesktopParticipant(carol.ID, store.DesktopRoleOperator)
 	carolTab, _ := f.dialViewer(carolTok)
 
-	time.Sleep(250 * time.Millisecond)
+	carolExp := f.expireRoleBindingNow(carolBindingID)
 	require.True(t, time.Now().UTC().After(carolExp))
 
 	// Before sweep: Carol's grant and stream survive.
@@ -1115,14 +1168,14 @@ func TestSEC8Reconcile_GroupMemberExpiry_OneHopReentryAndSweep(t *testing.T) {
 	// BEFORE sweeper runs -> FIRST Watch MUST FAIL immediately before sweep!
 	bob := f.mkUser("gm-exp-readd-bob", store.UserRoleMember)
 	bobTok := f.mintToken(bob)
-	bobExp := time.Now().UTC().Add(150 * time.Millisecond)
+	futureExp := time.Now().UTC().Add(time.Hour)
 	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
 		GroupID: grp.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID,
-		Role: store.GroupMemberRoleMember, ExpiresAt: &bobExp,
+		Role: store.GroupMemberRoleMember, ExpiresAt: &futureExp,
 	}))
 	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
 
-	time.Sleep(250 * time.Millisecond)
+	bobExp := f.expireGroupMembershipNow(grp.ID, bob.ID)
 	require.True(t, time.Now().UTC().After(bobExp))
 
 	// Re-add bob to the SAME grp (deletes expired row and inserts fresh AddedAt > grant.CreatedAt).
@@ -1151,14 +1204,13 @@ func TestSEC8Reconcile_GroupMemberExpiry_OneHopReentryAndSweep(t *testing.T) {
 	// Subcase B: GroupMember expires (still present in store, zero open tabs) ->
 	// delayed sweeper runs -> pre-expiry grant is revoked by GroupMember expiry sweep!
 	dave := f.mkUser("gm-exp-sweep-dave", store.UserRoleMember)
-	daveExp := time.Now().UTC().Add(150 * time.Millisecond)
 	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
 		GroupID: grp.ID, MemberType: store.GroupMemberTypeUser, MemberID: dave.ID,
-		Role: store.GroupMemberRoleMember, ExpiresAt: &daveExp,
+		Role: store.GroupMemberRoleMember, ExpiresAt: &futureExp,
 	}))
 	f.grantDesktopParticipant(dave.ID, store.DesktopRoleViewer)
 
-	time.Sleep(250 * time.Millisecond)
+	daveExp := f.expireGroupMembershipNow(grp.ID, dave.ID)
 	require.True(t, time.Now().UTC().After(daveExp))
 
 	require.NoError(t, hub.RunMembershipExpiryScan(ctx, f.srv, time.Now().UTC()))
@@ -1169,16 +1221,15 @@ func TestSEC8Reconcile_GroupMemberExpiry_OneHopReentryAndSweep(t *testing.T) {
 	// grant and live stream survive both before and after sweep!
 	erin := f.mkUser("gm-exp-uninterrupted-erin", store.UserRoleMember)
 	erinTok := f.mintToken(erin)
-	erinExp := time.Now().UTC().Add(150 * time.Millisecond)
 	f.bindProjectRole(erin.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
 	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
 		GroupID: grp.ID, MemberType: store.GroupMemberTypeUser, MemberID: erin.ID,
-		Role: store.GroupMemberRoleMember, ExpiresAt: &erinExp,
+		Role: store.GroupMemberRoleMember, ExpiresAt: &futureExp,
 	}))
 	f.grantDesktopParticipant(erin.ID, store.DesktopRoleViewer)
 	erinTab, _ := f.dialViewer(erinTok)
 
-	time.Sleep(250 * time.Millisecond)
+	erinExp := f.expireGroupMembershipNow(grp.ID, erin.ID)
 	require.True(t, time.Now().UTC().After(erinExp))
 
 	assertWSAlive(t, erinTab)
@@ -1215,23 +1266,21 @@ func TestSEC8Reconcile_IntervalUnion_OverlappingHandoffSurvives_GapFailsOnFirstU
 	//    AFTER grant.CreatedAt but BEFORE A expires -> grant SURVIVES!
 	alice := f.mkUser("interval-overlap-alice", store.UserRoleMember)
 	aliceTok := f.mintToken(alice)
-	aliceExp := time.Now().UTC().Add(300 * time.Millisecond)
-	f.bindProjectRole(alice.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &aliceExp)
+	futureExp := time.Now().UTC().Add(time.Hour)
+	aliceBindingID := f.bindProjectRole(alice.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &futureExp)
 	f.grantDesktopParticipant(alice.ID, store.DesktopRoleOperator)
 	aliceGrant, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, alice.ID)
 	require.NoError(t, err)
 
-	// Add path B strictly AFTER aliceGrant.CreatedAt and strictly BEFORE aliceExp.
-	time.Sleep(50 * time.Millisecond)
+	// Add path B strictly AFTER aliceGrant.CreatedAt, then expire path A
+	// strictly AFTER gmB.AddedAt so A and B overlap with zero gap.
 	gmB := &store.GroupMember{
 		GroupID: handoffGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: alice.ID, Role: store.GroupMemberRoleMember,
 	}
 	require.NoError(t, f.st.AddGroupMember(ctx, gmB))
+	aliceExp := f.expireRoleBindingNow(aliceBindingID)
 	require.True(t, gmB.AddedAt.After(aliceGrant.CreatedAt), "path B must start after grant.CreatedAt")
 	require.True(t, gmB.AddedAt.Before(aliceExp), "path B must start before path A expires")
-
-	// Wait for path A to expire (sweeper frozen).
-	time.Sleep(350 * time.Millisecond)
 	require.True(t, time.Now().UTC().After(aliceExp))
 
 	// First use BEFORE sweep: Watch & Take MUST SUCCEED because A ∪ B has zero gap!
@@ -1251,12 +1300,11 @@ func TestSEC8Reconcile_IntervalUnion_OverlappingHandoffSurvives_GapFailsOnFirstU
 	//    (B.start > A.ExpiresAt) -> MUST FAIL ON FIRST USE before any sweeper runs!
 	bob := f.mkUser("interval-gap-bob", store.UserRoleMember)
 	bobTok := f.mintToken(bob)
-	bobExp := time.Now().UTC().Add(150 * time.Millisecond)
-	f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &bobExp)
+	bobBindingID := f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &futureExp)
 	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
 
-	// Wait for path A to expire BEFORE adding path B.
-	time.Sleep(250 * time.Millisecond)
+	// Expire path A BEFORE adding path B.
+	bobExp := f.expireRoleBindingNow(bobBindingID)
 	require.True(t, time.Now().UTC().After(bobExp))
 
 	gmGap := &store.GroupMember{
@@ -1346,15 +1394,15 @@ func TestSEC8Reconcile_NestedGroupExcludedFailClosed(t *testing.T) {
 	require.NoError(t, f.st.CreateGroup(ctx, unboundChild))
 	bob := f.mkUser("post-exp-nest-bob", store.UserRoleMember)
 	bobTok := f.mintToken(bob)
-	bobExp := time.Now().UTC().Add(150 * time.Millisecond)
-	f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &bobExp)
+	futureExp := time.Now().UTC().Add(time.Hour)
+	bobBindingID := f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &futureExp)
 	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
 		GroupID: unboundChild.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID, Role: store.GroupMemberRoleMember,
 	}))
 	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
 
-	// Wait for direct binding to expire (zero open tabs, sweeper frozen).
-	time.Sleep(250 * time.Millisecond)
+	// Deterministically expire direct binding (zero open tabs, sweeper frozen).
+	bobExp := f.expireRoleBindingNow(bobBindingID)
 	require.True(t, time.Now().UTC().After(bobExp))
 
 	// Nest unboundChild into project-bound parentGrp BEFORE sweeper runs.
@@ -1464,10 +1512,12 @@ func TestSEC8Reconcile_ExpiredOwnerDeniedManagementAndGrantSource(t *testing.T) 
 	// Create 5 separate expiring owners (4 project-admins + 1 Hub admin) so
 	// each management/read seam independently encounters an unswept stale
 	// owner row BEFORE any sweep runs.
-	exp := time.Now().UTC().Add(800 * time.Millisecond)
+	futureExp := time.Now().UTC().Add(time.Hour)
+	var ownerBindingIDs []string
 	mkExpiringOwner := func(name, hubRole string) (*store.User, string) {
 		u := f.mkUser(name, hubRole)
-		f.bindProjectRole(u.ID, store.RoleBindingPrincipalUser, store.ProjectRoleAdmin, &exp)
+		bid := f.bindProjectRole(u.ID, store.RoleBindingPrincipalUser, store.ProjectRoleAdmin, &futureExp)
+		ownerBindingIDs = append(ownerBindingIDs, bid)
 		f.grantDesktopParticipant(u.ID, store.DesktopRoleOwner)
 		return u, f.mintToken(u)
 	}
@@ -1488,9 +1538,11 @@ func TestSEC8Reconcile_ExpiredOwnerDeniedManagementAndGrantSource(t *testing.T) 
 	})
 	require.NoError(t, err)
 
-	// Wait for all 5 direct bindings to expire (sweeper frozen).
-	time.Sleep(900 * time.Millisecond)
-	require.True(t, time.Now().UTC().After(exp))
+	// Deterministically expire all 5 direct bindings (sweeper frozen).
+	for _, bid := range ownerBindingIDs {
+		exp := f.expireRoleBindingNow(bid)
+		require.True(t, time.Now().UTC().After(exp))
+	}
 
 	// Re-enter all 5 into the project as project-admin via the pre-existing
 	// 1-hop group BEFORE sweep.
@@ -1603,8 +1655,8 @@ func TestSEC8Reconcile_RegrantOverUnsweptStaleRow_MintsFreshGrantAndFencesOldTab
 
 	alice := f.mkUser("regrant-stale-alice", store.UserRoleMember)
 	aliceTok := f.mintToken(alice)
-	exp := time.Now().UTC().Add(150 * time.Millisecond)
-	f.bindProjectRole(alice.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &exp)
+	futureExp := time.Now().UTC().Add(time.Hour)
+	aliceBindingID := f.bindProjectRole(alice.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &futureExp)
 	f.grantDesktopParticipant(alice.ID, store.DesktopRoleOperator)
 
 	g1, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, alice.ID)
@@ -1613,9 +1665,9 @@ func TestSEC8Reconcile_RegrantOverUnsweptStaleRow_MintsFreshGrantAndFencesOldTab
 	// Open a live stream under Grant 1 before expiry.
 	oldTab, oldMarker := f.dialViewer(aliceTok)
 
-	// Wait for binding to expire (sweeper frozen) and re-enter via 1-hop group,
-	// leaving g1 unswept in the store.
-	time.Sleep(250 * time.Millisecond)
+	// Deterministically expire binding (sweeper frozen) and re-enter via 1-hop
+	// group, leaving g1 unswept in the store.
+	exp := f.expireRoleBindingNow(aliceBindingID)
 	require.True(t, time.Now().UTC().After(exp))
 	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
 		GroupID: reentryGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: alice.ID, Role: store.GroupMemberRoleMember,
@@ -1750,11 +1802,11 @@ func TestSEC8Reconcile_RoleReplacementContinuity(t *testing.T) {
 	//     (not an active in-tx replace) must still be revoked on first use.
 	dave := f.mkUser("role-expired-recreate-dave", store.UserRoleMember)
 	daveTok := f.mintToken(dave)
-	daveExp := time.Now().UTC().Add(150 * time.Millisecond)
-	daveOldID := f.bindProjectRole(dave.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &daveExp)
+	futureExp := time.Now().UTC().Add(time.Hour)
+	daveOldID := f.bindProjectRole(dave.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &futureExp)
 	f.grantDesktopParticipant(dave.ID, store.DesktopRoleOperator)
 
-	time.Sleep(250 * time.Millisecond)
+	daveExp := f.expireRoleBindingNow(daveOldID)
 	require.True(t, time.Now().UTC().After(daveExp))
 	require.NoError(t, f.st.DeleteRoleBinding(ctx, daveOldID))
 	f.bindProjectRole(dave.ID, store.RoleBindingPrincipalUser, store.ProjectRoleAdmin, nil)
@@ -1862,11 +1914,11 @@ func TestSEC8Reconcile_NestedPathCannotBridgeDirectGap(t *testing.T) {
 	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
 		GroupID: child.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID, Role: store.GroupMemberRoleMember,
 	}))
-	exp := time.Now().UTC().Add(150 * time.Millisecond)
-	oldID := f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &exp)
+	futureExp := time.Now().UTC().Add(time.Hour)
+	oldID := f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &futureExp)
 	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
 
-	time.Sleep(250 * time.Millisecond)
+	exp := f.expireRoleBindingNow(oldID)
 	require.True(t, time.Now().UTC().After(exp))
 	// Drop the expired binding (one binding per principal per project) and
 	// re-add a fresh direct binding after the gap; bob is currently eligible again.
@@ -1876,4 +1928,97 @@ func TestSEC8Reconcile_NestedPathCannotBridgeDirectGap(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok), "nested path must not bridge the direct-binding gap")
 	_, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
 	assert.ErrorIs(t, err, store.ErrNotFound, "stale pre-gap grant must be deleted on first use")
+}
+
+// TestSEC8Reconcile_ExpiredRoleReplacementDoesNotCarryContinuity proves that
+// replacing an already-expired custom membership-conferring role binding via
+// either ReplaceRoleBindingTx (with a future expiresAt) or SetMemberRoles
+// (custom-role swap with no expiry) NEVER carries forward the expired binding's
+// EffectiveSince, so pre-expiry desktop grants fail closed on first use.
+func TestSEC8Reconcile_ExpiredRoleReplacementDoesNotCarryContinuity(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	confersTrue := true
+	customRD1, err := f.st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:                uuid.NewString(),
+		Name:              "exp-carry-custom-1-" + uuid.NewString()[:8],
+		ScopeType:         store.RoleScopeProject,
+		Permissions:       []string{"project.read"},
+		ConfersMembership: &confersTrue,
+	})
+	require.NoError(t, err)
+	customRD2, err := f.st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:                uuid.NewString(),
+		Name:              "exp-carry-custom-2-" + uuid.NewString()[:8],
+		ScopeType:         store.RoleScopeProject,
+		Permissions:       []string{"project.read"},
+		ConfersMembership: &confersTrue,
+	})
+	require.NoError(t, err)
+
+	futureExp := time.Now().UTC().Add(time.Hour)
+
+	// 1. ReplaceRoleBindingTx (POST /api/v1/admin/role-bindings/replace) with
+	//    an explicit future expiresAt on an expired custom binding must NOT
+	//    carry EffectiveSince.
+	frank := f.mkUser("exp-carry-replace-frank", store.UserRoleMember)
+	frankTok := f.mintToken(frank)
+	frankOld, err := f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      frank.ID,
+		RoleDefinitionID: customRD1.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.proj.ID,
+		ExpiresAt:        &futureExp,
+	})
+	require.NoError(t, err)
+	f.grantDesktopParticipant(frank.ID, store.DesktopRoleOperator)
+
+	frankExp := f.expireRoleBindingNow(frankOld.ID)
+	require.True(t, time.Now().UTC().After(frankExp))
+
+	newFutureExp := time.Now().UTC().Add(2 * time.Hour)
+	replaceResp := f.doReq(f.devToken, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]any{
+		"existingBindingId":   frankOld.ID,
+		"newRoleDefinitionId": customRD2.ID,
+		"expiresAt":           newFutureExp.Format(time.RFC3339Nano),
+	})
+	require.Equal(t, http.StatusOK, replaceResp.StatusCode, "governed replace of expired custom binding with future expiresAt must succeed")
+	_ = replaceResp.Body.Close()
+
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(frankTok), "ReplaceRoleBindingTx must not carry continuity from an expired binding")
+	_, pErr := f.st.GetDesktopParticipant(ctx, f.desk.ID, frank.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "pre-expiry grant must be deleted on first use after expired governed replace")
+
+	// 2. SetMemberRoles (PUT /api/v1/projects/{id}/members/principals/user/{id})
+	//    swapping an expired custom role to a second custom role with no expiry
+	//    must NOT carry EffectiveSince.
+	grace := f.mkUser("exp-carry-setroles-grace", store.UserRoleMember)
+	graceTok := f.mintToken(grace)
+	graceOld, err := f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      grace.ID,
+		RoleDefinitionID: customRD1.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.proj.ID,
+		ExpiresAt:        &futureExp,
+	})
+	require.NoError(t, err)
+	f.grantDesktopParticipant(grace.ID, store.DesktopRoleOperator)
+
+	graceExp := f.expireRoleBindingNow(graceOld.ID)
+	require.True(t, time.Now().UTC().After(graceExp))
+
+	setResp := f.doReq(f.ownerTok, http.MethodPut, "/api/v1/projects/"+f.proj.ID+"/members/principals/user/"+grace.ID, map[string]any{
+		"roleDefinitionIds": []string{customRD2.ID},
+	})
+	require.Equal(t, http.StatusOK, setResp.StatusCode, "SetMemberRoles swapping expired custom role must succeed")
+	_ = setResp.Body.Close()
+
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(graceTok), "SetMemberRoles must not carry continuity from an expired binding")
+	_, pErr = f.st.GetDesktopParticipant(ctx, f.desk.ID, grace.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "pre-expiry grant must be deleted on first use after expired SetMemberRoles swap")
 }
