@@ -19,6 +19,7 @@ package mcpoauth
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -80,6 +81,7 @@ type Runtime struct {
 	dcrLimiter       *ipRateLimiter
 	authorizeLimiter *ipRateLimiter
 	maxDCRClients    int
+	logger           *slog.Logger
 }
 
 // NewRuntime constructs a Runtime with production defaults (256-entry CIMD LRU
@@ -146,6 +148,14 @@ func WithAuthorizeRateLimit(perMinute float64, burst int, maxIPs int) RuntimeOpt
 func WithMaxActiveDCRClients(maxClients int) RuntimeOption {
 	return func(rt *Runtime) {
 		rt.maxDCRClients = maxClients
+	}
+}
+
+// WithLogger overrides the structured logger used by mcpoauth.Service.
+// When unset, slog.Default() is used.
+func WithLogger(logger *slog.Logger) RuntimeOption {
+	return func(rt *Runtime) {
+		rt.logger = logger
 	}
 }
 
