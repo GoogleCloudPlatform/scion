@@ -110,6 +110,11 @@ type Deps interface {
 	// project membership role in projectID (direct or via an effective
 	// group), with no Hub-admin bypass or generic read visibility.
 	IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error)
+	// HasContinuousProjectMembership reports whether userID holds at least one
+	// qualifying project membership path in projectID whose every binding and
+	// group-membership edge existed at <= since and remained active through
+	// now, rejecting pre-loss grants on first use even before any sweeper runs.
+	HasContinuousProjectMembership(ctx context.Context, userID, projectID string, since time.Time) (bool, error)
 	CheckOrigin(r *http.Request) bool
 	BrokerAdapter() BrokerAdapter
 }

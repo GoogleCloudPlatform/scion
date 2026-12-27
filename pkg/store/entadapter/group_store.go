@@ -677,11 +677,13 @@ func (s *GroupStore) AddGroupMember(ctx context.Context, member *store.GroupMemb
 		if federated {
 			return store.ErrFederatedAccountRefused
 		}
-		// An expired membership is no membership: it is replaced.
+		// An expired membership is no membership: it is replaced with a fresh
+		// monotonic AddedAt so re-entry never disguises an expired edge as
+		// uninterrupted continuity.
 		if err := s.deleteExpiredMembership(ctx, groupmembership.GroupIDEQ(groupUID), groupmembership.UserIDEQ(memberUID)); err != nil {
 			return err
 		}
-		addedAt := time.Now().UTC().Truncate(time.Microsecond)
+		addedAt := store.NextMonotonicTimestamp()
 		issuanceID := issuanceStamp(shaping)
 		// Single-row Create + OnConflictColumns + DoNothing emits
 		// INSERT ... ON CONFLICT (group_id, user_id) DO NOTHING RETURNING id:
@@ -717,7 +719,7 @@ func (s *GroupStore) AddGroupMember(ctx context.Context, member *store.GroupMemb
 		if err := s.deleteExpiredMembership(ctx, groupmembership.GroupIDEQ(groupUID), groupmembership.AgentIDEQ(memberUID)); err != nil {
 			return err
 		}
-		addedAt := time.Now().UTC().Truncate(time.Microsecond)
+		addedAt := store.NextMonotonicTimestamp()
 		issuanceID := issuanceStamp(shaping)
 		create := s.client.GroupMembership.Create().
 			SetGroupID(groupUID).
@@ -1170,6 +1172,89 @@ func (s *GroupStore) GetEffectiveGroups(ctx context.Context, userID string) ([]s
 		return []string{}, nil
 	}
 	return s.walkEffectiveGroups(ctx, seedIDs)
+}
+
+// ListUserGroupMembershipIntervals returns all groups (direct and via
+// transitive parent groups) reachable from userID's stored direct group
+// memberships along with each direct edge's [AddedAt, ExpiresAt) window,
+// including expired rows still present in the store.
+func (s *GroupStore) ListUserGroupMembershipIntervals(ctx context.Context, userID string) ([]store.EffectiveGroupInterval, error) {
+	uid, err := parseUUID(userID)
+	if err != nil {
+		return nil, err
+	}
+
+	memberships, err := s.client.GroupMembership.Query().
+		Where(groupmembership.UserIDEQ(uid)).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if len(memberships) == 0 {
+		return nil, nil
+	}
+
+	reachableCache := make(map[uuid.UUID][]string, len(memberships))
+	var out []store.EffectiveGroupInterval
+	for _, m := range memberships {
+		if m == nil {
+			continue
+		}
+		groups, ok := reachableCache[m.GroupID]
+		if !ok {
+			var wErr error
+			groups, wErr = s.walkEffectiveGroups(ctx, []uuid.UUID{m.GroupID})
+			if wErr != nil {
+				return nil, wErr
+			}
+			reachableCache[m.GroupID] = groups
+		}
+		for _, gid := range groups {
+			var expCopy *time.Time
+			if m.ExpiresAt != nil {
+				t := m.ExpiresAt.UTC()
+				expCopy = &t
+			}
+			out = append(out, store.EffectiveGroupInterval{
+				GroupID:   gid,
+				AddedAt:   m.AddedAt.UTC(),
+				ExpiresAt: expCopy,
+			})
+		}
+	}
+	return out, nil
+}
+
+// ListExpiredGroupMemberships returns user group memberships whose ExpiresAt
+// falls in (from, to] (i.e. from < ExpiresAt <= to).
+func (s *GroupStore) ListExpiredGroupMemberships(ctx context.Context, from, to time.Time) ([]*store.GroupMember, error) {
+	rows, err := s.client.GroupMembership.Query().
+		Where(
+			groupmembership.UserIDNotNil(),
+			groupmembership.ExpiresAtNotNil(),
+			groupmembership.ExpiresAtGT(from.UTC()),
+			groupmembership.ExpiresAtLTE(to.UTC()),
+		).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.GroupMember, 0, len(rows))
+	for _, m := range rows {
+		if m.UserID == nil {
+			continue
+		}
+		out = append(out, &store.GroupMember{
+			GroupID:    m.GroupID.String(),
+			MemberType: store.GroupMemberTypeUser,
+			MemberID:   m.UserID.String(),
+			Role:       string(m.Role),
+			AddedAt:    m.AddedAt,
+			AddedBy:    m.AddedBy,
+			ExpiresAt:  m.ExpiresAt,
+		})
+	}
+	return out, nil
 }
 
 // GetEffectiveGroupMemberUserIDs returns all distinct active (non-expired) user

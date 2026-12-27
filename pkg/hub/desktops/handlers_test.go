@@ -79,6 +79,10 @@ func (d *testDeps) IsEffectiveProjectMember(ctx context.Context, userID, project
 	return !denied, nil
 }
 
+func (d *testDeps) HasContinuousProjectMembership(ctx context.Context, userID, projectID string, _ time.Time) (bool, error) {
+	return d.IsEffectiveProjectMember(ctx, userID, projectID)
+}
+
 func (d *testDeps) Store() store.Store {
 	d.mu.RLock()
 	defer d.mu.RUnlock()

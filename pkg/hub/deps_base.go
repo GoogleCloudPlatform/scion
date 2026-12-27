@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -324,6 +325,10 @@ func (d desktopDeps) IsEffectiveProjectMember(ctx context.Context, userID, proje
 	return res.IsMember, res.Err
 }
 
+func (d desktopDeps) HasContinuousProjectMembership(ctx context.Context, userID, projectID string, since time.Time) (bool, error) {
+	return userHadQualifyingMembershipContinuous(ctx, d.s.store, d.s.authzService, userID, projectID, since, timeNow().UTC())
+}
+
 func (d desktopDeps) CheckOrigin(r *http.Request) bool {
 	return checkVoiceOrigin(r)
 }
@@ -519,20 +524,111 @@ func revokeAllDesktopGrantsForUserTx(
 	return losses, nil
 }
 
-// userHadQualifyingMembershipAt reports whether userID held an uninterrupted
-// qualifying membership in projectID at the exact instant at (excluding any
-// binding created strictly after at, and any binding whose window is inactive
-// at at, such as a binding expiring at at). Used by membershipExpiryScan so a
-// delayed sweep still revokes pre-expiry desktop grants even if the user
-// re-entered the project after expiry, while preserving grants when a second
-// qualifying path remained uninterrupted across the expiry instant.
-func userHadQualifyingMembershipAt(
+// membershipInterval represents one qualifying path's active half-open time
+// window [Start, End). A zero Start represents -infinity; hasEnd==false
+// represents +infinity (no expiry).
+type membershipInterval struct {
+	start  time.Time
+	end    time.Time
+	hasEnd bool
+}
+
+// intervalsCover reports whether the union of intervals covers every instant
+// in [since, until] with zero gap (using exclusive expiry semantics, so an
+// interval ending at t covers instants strictly < t; coverage through until
+// requires the union's frontier to be strictly > until or unbounded).
+func intervalsCover(intervals []membershipInterval, since, until time.Time) bool {
+	if len(intervals) == 0 {
+		return false
+	}
+	sorted := make([]membershipInterval, len(intervals))
+	copy(sorted, intervals)
+	sort.Slice(sorted, func(i, j int) bool {
+		if !sorted[i].start.Equal(sorted[j].start) {
+			return sorted[i].start.Before(sorted[j].start)
+		}
+		if sorted[i].hasEnd != sorted[j].hasEnd {
+			return !sorted[i].hasEnd // unbounded first on tie
+		}
+		return sorted[i].end.After(sorted[j].end)
+	})
+
+	covered := since
+	advanced := false
+	for _, iv := range sorted {
+		if iv.hasEnd && !iv.end.After(covered) {
+			continue
+		}
+		if !iv.start.IsZero() && iv.start.After(covered) {
+			// Strict gap (covered, iv.start): remaining intervals start even later.
+			return false
+		}
+		if !iv.hasEnd {
+			return true
+		}
+		if iv.end.After(covered) {
+			covered = iv.end
+			advanced = true
+			if covered.After(until) {
+				return true
+			}
+		}
+	}
+	return advanced && covered.After(until)
+}
+
+func intersectMembershipInterval(startA time.Time, endA *time.Time, startB time.Time, notBeforeB, endB *time.Time) (membershipInterval, bool) {
+	start := startA
+	if !startB.IsZero() && (start.IsZero() || startB.After(start)) {
+		start = startB
+	}
+	if notBeforeB != nil {
+		nb := notBeforeB.UTC()
+		if start.IsZero() || nb.After(start) {
+			start = nb
+		}
+	}
+	var end time.Time
+	hasEnd := false
+	if endA != nil {
+		end = endA.UTC()
+		hasEnd = true
+	}
+	if endB != nil {
+		eb := endB.UTC()
+		if !hasEnd || eb.Before(end) {
+			end = eb
+			hasEnd = true
+		}
+	}
+	if hasEnd && !start.IsZero() && !start.Before(end) {
+		return membershipInterval{}, false
+	}
+	return membershipInterval{start: start, end: end, hasEnd: hasEnd}, true
+}
+
+// userHadQualifyingMembershipContinuous reports whether the interval union of
+// all qualifying membership paths for userID in projectID covers [since, until]
+// with zero gap. Each path's active interval is
+// [max(edge CreatedAt/AddedAt, NotBefore), min(edge ExpiresAt or +inf)).
+//
+// Because coverage is computed as an interval union across all qualifying
+// paths, an overlapping handoff (path B added after grant.CreatedAt but before
+// path A expires) preserves the grant, while any gap (path B added strictly
+// after path A expires) fails immediately on first use even before any sweeper
+// runs.
+func userHadQualifyingMembershipContinuous(
 	ctx context.Context,
 	st store.Store,
 	authzSvc *AuthzService,
 	userID, projectID string,
-	at time.Time,
+	since, until time.Time,
 ) (bool, error) {
+	sinceUTC := since.UTC()
+	untilUTC := until.UTC()
+	if untilUTC.Before(sinceUTC) {
+		untilUTC = sinceUTC
+	}
 	clamp := desktopClampFn(authzSvc)
 	directRaw, err := st.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, userID)
 	if err != nil {
@@ -544,52 +640,50 @@ func userHadQualifyingMembershipAt(
 	}
 
 	rdCache := make(map[string]*store.RoleDefinition)
-	filterAt := func(in []*store.RoleBinding) ([]*store.RoleBinding, error) {
-		var out []*store.RoleBinding
-		for _, rb := range in {
-			if rb == nil || rb.ScopeType != store.RoleScopeProject || rb.ScopeID != projectID {
-				continue
-			}
-			// A binding created strictly after the expiry instant represents
-			// post-return re-entry, not uninterrupted continuity across at.
-			if !rb.CreatedAt.IsZero() && rb.CreatedAt.After(at) {
-				continue
-			}
-			if rb.NotBefore != nil && at.Before(*rb.NotBefore) {
-				continue
-			}
-			if rb.ExpiresAt != nil && !at.Before(*rb.ExpiresAt) {
-				continue
-			}
-			if _, ok := rdCache[rb.RoleDefinitionID]; !ok {
-				rd, rdErr := st.GetRoleDefinition(ctx, rb.RoleDefinitionID)
-				if rdErr != nil {
-					return nil, fmt.Errorf("get role definition %s: %w", rb.RoleDefinitionID, rdErr)
-				}
-				if rd == nil {
-					return nil, fmt.Errorf("role definition %s is nil", rb.RoleDefinitionID)
-				}
-				rdCache[rb.RoleDefinitionID] = rd
-			}
-			out = append(out, rb)
+	getRoleDef := func(rdID string) (*store.RoleDefinition, error) {
+		if rd, ok := rdCache[rdID]; ok {
+			return rd, nil
 		}
-		return out, nil
+		rd, rdErr := st.GetRoleDefinition(ctx, rdID)
+		if rdErr != nil {
+			return nil, fmt.Errorf("get role definition %s: %w", rdID, rdErr)
+		}
+		if rd == nil {
+			return nil, fmt.Errorf("role definition %s is nil", rdID)
+		}
+		rdCache[rdID] = rd
+		return rd, nil
 	}
 
-	directAt, err := filterAt(directRaw)
-	if err != nil {
-		return false, err
+	var intervals []membershipInterval
+	for _, rb := range directRaw {
+		if rb == nil || rb.ScopeType != store.RoleScopeProject || rb.ScopeID != projectID {
+			continue
+		}
+		rd, rdErr := getRoleDef(rb.RoleDefinitionID)
+		if rdErr != nil {
+			return false, rdErr
+		}
+		if !rd.ConfersProjectMembership() {
+			continue
+		}
+		if iv, ok := intersectMembershipInterval(time.Time{}, nil, rb.CreatedAt.UTC(), rb.NotBefore, rb.ExpiresAt); ok {
+			intervals = append(intervals, iv)
+		}
 	}
 
-	var groupAt []*store.RoleBinding
-	groupIDs, err := st.GetEffectiveGroups(ctx, userID)
+	groupIntervals, err := st.ListUserGroupMembershipIntervals(ctx, userID)
 	if err != nil {
-		return false, fmt.Errorf("get effective groups for user %s: %w", userID, err)
+		return false, fmt.Errorf("list user group membership intervals for user %s: %w", userID, err)
 	}
-	if len(groupIDs) > 0 {
-		principals := make([]store.PrincipalRef, 0, len(groupIDs))
-		for _, gid := range groupIDs {
-			principals = append(principals, store.PrincipalRef{Type: store.RoleBindingPrincipalGroup, ID: gid})
+	if len(groupIntervals) > 0 {
+		seenGroups := make(map[string]struct{}, len(groupIntervals))
+		principals := make([]store.PrincipalRef, 0, len(groupIntervals))
+		for _, gi := range groupIntervals {
+			if _, seen := seenGroups[gi.GroupID]; !seen {
+				seenGroups[gi.GroupID] = struct{}{}
+				principals = append(principals, store.PrincipalRef{Type: store.RoleBindingPrincipalGroup, ID: gi.GroupID})
+			}
 		}
 		groupRaw, gErr := st.ListRoleBindingsForPrincipals(ctx, principals, nil, nil)
 		if gErr != nil {
@@ -599,17 +693,30 @@ func userHadQualifyingMembershipAt(
 		if gErr != nil {
 			return false, fmt.Errorf("clamp group bindings for user %s: %w", userID, gErr)
 		}
-		groupAt, err = filterAt(groupRaw)
-		if err != nil {
-			return false, err
+		byGroup := make(map[string][]*store.RoleBinding)
+		for _, rb := range groupRaw {
+			if rb == nil || rb.ScopeType != store.RoleScopeProject || rb.ScopeID != projectID {
+				continue
+			}
+			rd, rdErr := getRoleDef(rb.RoleDefinitionID)
+			if rdErr != nil {
+				return false, rdErr
+			}
+			if builtInRoleName(rd) == store.ProjectRoleOwner || !rd.ConfersProjectMembership() {
+				continue
+			}
+			byGroup[rb.PrincipalID] = append(byGroup[rb.PrincipalID], rb)
+		}
+		for _, gi := range groupIntervals {
+			for _, rb := range byGroup[gi.GroupID] {
+				if iv, ok := intersectMembershipInterval(gi.AddedAt.UTC(), gi.ExpiresAt, rb.CreatedAt.UTC(), rb.NotBefore, rb.ExpiresAt); ok {
+					intervals = append(intervals, iv)
+				}
+			}
 		}
 	}
 
-	res := evaluateEffectiveMembership(userID, projectID, at, directAt, groupAt, rdCache)
-	if res.Err != nil {
-		return false, res.Err
-	}
-	return res.IsMember, nil
+	return intervalsCover(intervals, sinceUTC, untilUTC), nil
 }
 
 // notifyDesktopMemberLosses dispatches post-commit bounded broker stream and

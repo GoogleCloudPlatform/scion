@@ -891,6 +891,15 @@ func (h *Handlers) loadEligibleParticipant(ctx context.Context, d *store.Desktop
 	if err != nil {
 		return nil, false, err
 	}
+	if eligible && part.PrincipalKind == store.DesktopPrincipalHuman && !part.CreatedAt.IsZero() {
+		continuous, cErr := h.deps.HasContinuousProjectMembership(ctx, part.PrincipalID, d.ProjectID, part.CreatedAt)
+		if cErr != nil {
+			return nil, false, cErr
+		}
+		if !continuous {
+			eligible = false
+		}
+	}
 	if !eligible {
 		if delErr := h.deps.Store().DeleteDesktopParticipantBefore(ctx, d.ID, part.PrincipalID, part.CreatedAt); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
 			slog.Warn("desktop stale participant cleanup failed", "desktop_id", d.ID, "principal_id", part.PrincipalID, "error", delErr)

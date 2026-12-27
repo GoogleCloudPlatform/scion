@@ -987,7 +987,7 @@ func (r *RoleStore) createRoleBinding(ctx context.Context, rb *store.RoleBinding
 		rb = &stored
 	}
 
-	createdAt := time.Now().UTC().Truncate(time.Microsecond)
+	createdAt := store.NextMonotonicTimestamp()
 	issuanceID := issuanceStamp(shaping)
 
 	builder := r.client.RoleBinding.Create().

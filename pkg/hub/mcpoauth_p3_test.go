@@ -290,7 +290,7 @@ func TestMCPOAuth_ForceDeleteUserTxCascade(t *testing.T) {
 	err = s.WithTx(ctx, func(tx store.Store) error {
 		var joined bool
 		var txErr error
-		deletion, joined, txErr = srv.forceDeleteUserTx(ctx, tx, actor, false, targetUser, map[string]bool{}, AuditActor{
+		deletion, joined, _, txErr = srv.forceDeleteUserTx(ctx, tx, actor, false, targetUser, map[string]bool{}, AuditActor{
 			PrincipalKind:  "user",
 			PrincipalID:    adminID,
 			CredentialKind: string(CredentialKindInteractive),

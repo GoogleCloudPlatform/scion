@@ -3822,6 +3822,10 @@ func (r *ReadOnlyStore) ListExpiredCommandRuns(p0 context.Context, p1 time.Time,
 	return r.inner.ListExpiredCommandRuns(p0, p1, p2)
 }
 
+func (r *ReadOnlyStore) ListExpiredGroupMemberships(_ context.Context, _ time.Time, _ time.Time) ([]*store.GroupMember, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ListExpiredIdleSuspendClaims(p0 context.Context, p1 int) ([]store.Agent, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -4596,6 +4600,10 @@ func (r *ReadOnlyStore) ListUserDeletionsByState(p0 context.Context, p1 string, 
 		return nil, ErrReadOnly
 	}
 	return r.inner.ListUserDeletionsByState(p0, p1, p2)
+}
+
+func (r *ReadOnlyStore) ListUserGroupMembershipIntervals(_ context.Context, _ string) ([]store.EffectiveGroupInterval, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) ListUserMerges(_ context.Context, _ store.ListOptions) (*store.ListResult[store.UserMerge], error) {

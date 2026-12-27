@@ -306,17 +306,25 @@ func assertWSClosed(t *testing.T, ws *websocket.Conn, msg string) {
 
 func assertWSAlive(t *testing.T, ws *websocket.Conn) {
 	t.Helper()
-	// Send a non-incremental FramebufferUpdateRequest and expect a frame back.
+	// Send a non-incremental FramebufferUpdateRequest and expect a binary
+	// RFB framebuffer update back (ignoring any queued ObservationMarker text
+	// frames from prior control renewals).
 	req := make([]byte, 10)
 	req[0] = desktop.RFBMsgFramebufferUpdateRequest
 	req[1] = 0 // full frame
 	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, req))
 	require.NoError(t, ws.SetReadDeadline(time.Now().Add(2*time.Second)))
-	mt, data, err := ws.ReadMessage()
-	require.NoError(t, err, "expected live stream to remain open")
-	require.Equal(t, websocket.BinaryMessage, mt)
-	require.NotEmpty(t, data)
-	require.Equal(t, desktop.RFBMsgFramebufferUpdate, data[0])
+	for {
+		mt, data, err := ws.ReadMessage()
+		require.NoError(t, err, "expected live stream to remain open")
+		if mt == websocket.TextMessage {
+			continue
+		}
+		require.Equal(t, websocket.BinaryMessage, mt)
+		require.NotEmpty(t, data)
+		require.Equal(t, desktop.RFBMsgFramebufferUpdate, data[0])
+		break
+	}
 	_ = ws.SetReadDeadline(time.Time{})
 }
 
@@ -978,4 +986,297 @@ func TestSEC8Reconcile_StaleGrantTab_RejectedOnTakeWithoutDisconnect(t *testing.
 	})
 	assert.Equal(t, http.StatusConflict, takeResp.StatusCode, "stale-grant tab must be rejected on Take even while still connected")
 	_ = takeResp.Body.Close()
+}
+
+// TestSEC8Reconcile_DirectBindingExpiry_ReentryViaPreExistingGroup_FirstUseAndSweep
+// proves full-path continuity when a direct RoleBinding expires with zero open
+// tabs and the user re-enters via a PRE-EXISTING project-bound group (whose
+// RoleBinding existed before the grant, while the user's GroupMembership was
+// added after expiry):
+//   - With sweeper frozen, the FIRST Watch/Take attempt fails BEFORE the sweep
+//     runs and stays denied AFTER the sweep runs.
+//   - On a second desktop where no Watch/Take runs first, the delayed sweep
+//     itself revokes the pre-expiry grant even though the group binding existed
+//     before expiry.
+//   - An uninterrupted alternate group path (user already a member before grant)
+//     survives both before and after sweep.
+func TestSEC8Reconcile_DirectBindingExpiry_ReentryViaPreExistingGroup_FirstUseAndSweep(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	// Pre-existing group bound to the project BEFORE bob's desktop grant!
+	preExistingGrp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "pre-existing-proj-group",
+		Slug:      "pre-existing-proj-group-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, f.st.CreateGroup(ctx, preExistingGrp))
+	f.bindProjectRole(preExistingGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+
+	// Second desktop to verify delayed sweep without prior Watch/Take.
+	resp2 := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/projects/"+f.proj.ID+"/desktops", desktops.CreateDesktopRequest{Name: "Sweep-Only Desk"})
+	require.Equal(t, http.StatusCreated, resp2.StatusCode)
+	var desk2 desktops.DesktopResponse
+	require.NoError(t, json.NewDecoder(resp2.Body).Decode(&desk2))
+	_ = resp2.Body.Close()
+
+	// Bob's only qualifying path is a direct binding expiring soon.
+	bob := f.mkUser("direct-exp-pregrp-bob", store.UserRoleMember)
+	bobTok := f.mintToken(bob)
+	expiresAt := time.Now().UTC().Add(150 * time.Millisecond)
+	f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &expiresAt)
+
+	// Grant bob on desk 1 and desk 2 with ZERO open tabs.
+	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
+	g2Resp := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/desktops/"+desk2.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID: bob.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, g2Resp.StatusCode)
+	_ = g2Resp.Body.Close()
+
+	// Wait for bob's direct binding to expire (sweeper frozen).
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(expiresAt))
+
+	// Bob re-enters via the PRE-EXISTING project-bound group (AddedAt > expiresAt > grant.CreatedAt).
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: preExistingGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID, Role: store.GroupMemberRoleMember,
+	}))
+
+	// 1. BEFORE sweep runs: FIRST Watch and Take on desk 1 MUST FAIL immediately!
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok), "first Watch after expiry+re-entry via pre-existing group must fail before sweep")
+	_, pErr := f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "first-use continuity check must delete stale pre-loss grant on desk 1")
+
+	takeResp := f.doReq(bobTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/take", desktops.ControlRequest{ConnectionID: "c1"})
+	assert.Equal(t, http.StatusForbidden, takeResp.StatusCode)
+	_ = takeResp.Body.Close()
+
+	// 2. Run delayed sweep: desk 2's untouched pre-expiry grant MUST ALSO be revoked!
+	require.NoError(t, hub.RunMembershipExpiryScan(ctx, f.srv, time.Now().UTC()))
+	_, pErr = f.st.GetDesktopParticipant(ctx, desk2.ID, bob.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "delayed sweep must revoke pre-expiry grant when user joined pre-existing group only after expiry")
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok), "Watch must remain denied after sweep")
+
+	// 3. Uninterrupted alternate access control: Carol has BOTH direct (expiring)
+	//    AND pre-existing group membership BEFORE her desktop grant; her grant
+	//    and live stream MUST survive both before and after sweep!
+	carol := f.mkUser("uninterrupted-carol", store.UserRoleMember)
+	carolTok := f.mintToken(carol)
+	carolExp := time.Now().UTC().Add(150 * time.Millisecond)
+	f.bindProjectRole(carol.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &carolExp)
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: preExistingGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: carol.ID, Role: store.GroupMemberRoleMember,
+	}))
+	f.grantDesktopParticipant(carol.ID, store.DesktopRoleOperator)
+	carolTab, _ := f.dialViewer(carolTok)
+
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(carolExp))
+
+	// Before sweep: Carol's grant and stream survive.
+	assertWSAlive(t, carolTab)
+	_, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, carol.ID)
+	require.NoError(t, err, "uninterrupted alternate group path must preserve grant before sweep")
+
+	// After sweep: Carol's grant and stream still survive.
+	require.NoError(t, hub.RunMembershipExpiryScan(ctx, f.srv, time.Now().UTC()))
+	assertWSAlive(t, carolTab)
+	_, err = f.st.GetDesktopParticipant(ctx, f.desk.ID, carol.ID)
+	require.NoError(t, err, "uninterrupted alternate group path must preserve grant after sweep")
+}
+
+// TestSEC8Reconcile_GroupMemberExpiry_NestedAndSameGroupReentry_FirstUseAndSweep
+// proves full GroupMember.ExpiresAt coverage (including nested groups):
+//   - Expiring a user's sole qualifying GroupMember edge (via nested child->parent
+//     group) with zero open tabs and re-adding to the SAME group (refreshing
+//     AddedAt) fails on FIRST Watch/Take BEFORE the sweep runs, and stays denied
+//     AFTER the sweep runs.
+//   - When the delayed sweep runs before re-add, ListExpiredGroupMemberships
+//     revokes the pre-expiry grant while preserving any fresh post-return grant.
+//   - An uninterrupted direct binding active at <= grant.CreatedAt preserves
+//     the grant and live stream across GroupMember expiry and sweep.
+func TestSEC8Reconcile_GroupMemberExpiry_NestedAndSameGroupReentry_FirstUseAndSweep(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	// Nested group chain: childGrp -> parentGrp -> project RoleBinding.
+	parentGrp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "nested-parent",
+		Slug:      "nested-parent-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	childGrp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "nested-child",
+		Slug:      "nested-child-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, f.st.CreateGroup(ctx, parentGrp))
+	require.NoError(t, f.st.CreateGroup(ctx, childGrp))
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: parentGrp.ID, MemberType: store.GroupMemberTypeGroup, MemberID: childGrp.ID, Role: store.GroupMemberRoleMember,
+	}))
+	f.bindProjectRole(parentGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+
+	// Subcase A: Zero open tabs -> GroupMember expires -> re-added to SAME childGrp
+	// BEFORE sweeper runs -> FIRST Watch MUST FAIL immediately before sweep!
+	bob := f.mkUser("gm-exp-readd-bob", store.UserRoleMember)
+	bobTok := f.mintToken(bob)
+	bobExp := time.Now().UTC().Add(150 * time.Millisecond)
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: childGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID,
+		Role: store.GroupMemberRoleMember, ExpiresAt: &bobExp,
+	}))
+	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
+
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(bobExp))
+
+	// Re-add bob to the SAME childGrp (deletes expired row and inserts fresh AddedAt > grant.CreatedAt).
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: childGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID,
+		Role: store.GroupMemberRoleMember,
+	}))
+
+	// FIRST Watch MUST FAIL immediately before sweeper runs!
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok), "first Watch after GroupMember expiry+re-add must fail before sweep")
+	_, pErr := f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "first-use continuity check must delete pre-expiry grant after same-group re-add")
+
+	// After sweep, still denied until an explicit fresh grant is issued.
+	require.NoError(t, hub.RunMembershipExpiryScan(ctx, f.srv, time.Now().UTC()))
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok))
+
+	// Issuing an explicit fresh post-return grant succeeds and authorizes Watch & Take!
+	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
+	freshTab, freshMarker := f.dialViewer(bobTok)
+	takeResp := f.doReq(bobTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/take", desktops.ControlRequest{ConnectionID: freshMarker.ConnectionID})
+	require.Equal(t, http.StatusOK, takeResp.StatusCode)
+	_ = takeResp.Body.Close()
+	assertWSAlive(t, freshTab)
+
+	// Subcase B: GroupMember expires (still present in store, zero open tabs) ->
+	// delayed sweeper runs -> pre-expiry grant is revoked by GroupMember expiry sweep!
+	dave := f.mkUser("gm-exp-sweep-dave", store.UserRoleMember)
+	daveExp := time.Now().UTC().Add(150 * time.Millisecond)
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: childGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: dave.ID,
+		Role: store.GroupMemberRoleMember, ExpiresAt: &daveExp,
+	}))
+	f.grantDesktopParticipant(dave.ID, store.DesktopRoleViewer)
+
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(daveExp))
+
+	require.NoError(t, hub.RunMembershipExpiryScan(ctx, f.srv, time.Now().UTC()))
+	_, pErr = f.st.GetDesktopParticipant(ctx, f.desk.ID, dave.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "GroupMember expiry sweep must revoke pre-expiry grant with zero open tabs")
+
+	// Subcase C: Uninterrupted direct membership alongside expiring GroupMember ->
+	// grant and live stream survive both before and after sweep!
+	erin := f.mkUser("gm-exp-uninterrupted-erin", store.UserRoleMember)
+	erinTok := f.mintToken(erin)
+	erinExp := time.Now().UTC().Add(150 * time.Millisecond)
+	f.bindProjectRole(erin.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: childGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: erin.ID,
+		Role: store.GroupMemberRoleMember, ExpiresAt: &erinExp,
+	}))
+	f.grantDesktopParticipant(erin.ID, store.DesktopRoleViewer)
+	erinTab, _ := f.dialViewer(erinTok)
+
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(erinExp))
+
+	assertWSAlive(t, erinTab)
+	require.NoError(t, hub.RunMembershipExpiryScan(ctx, f.srv, time.Now().UTC()))
+	assertWSAlive(t, erinTab)
+	_, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, erin.ID)
+	require.NoError(t, err, "uninterrupted direct membership must preserve grant across GroupMember expiry and sweep")
+}
+
+// TestSEC8Reconcile_IntervalUnion_OverlappingHandoffSurvives_GapFailsOnFirstUse
+// proves the exact paired interval-union continuity invariant:
+//  1. Grant under path A ([t0, t_exp)), add path B AFTER grant.CreatedAt but
+//     BEFORE A expires (B.start <= A.ExpiresAt), then expire A -> grant
+//     SURVIVES (before and after sweep) because A union B covers
+//     [grant.CreatedAt, now] with zero gap.
+//  2. Move ONLY B's start to just AFTER A expires (B.start > A.ExpiresAt) ->
+//     the same grant FAILS ON FIRST USE (before any sweeper runs) because
+//     (A.ExpiresAt, B.start) is a gap in [grant.CreatedAt, now].
+func TestSEC8Reconcile_IntervalUnion_OverlappingHandoffSurvives_GapFailsOnFirstUse(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	// Pre-existing project-bound group for path B.
+	handoffGrp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "handoff-group",
+		Slug:      "handoff-group-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, f.st.CreateGroup(ctx, handoffGrp))
+	f.bindProjectRole(handoffGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+
+	// 1. Overlapping handoff: grant under path A ([t0, t_exp)), add path B
+	//    AFTER grant.CreatedAt but BEFORE A expires -> grant SURVIVES!
+	alice := f.mkUser("interval-overlap-alice", store.UserRoleMember)
+	aliceTok := f.mintToken(alice)
+	aliceExp := time.Now().UTC().Add(300 * time.Millisecond)
+	f.bindProjectRole(alice.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &aliceExp)
+	f.grantDesktopParticipant(alice.ID, store.DesktopRoleOperator)
+	aliceGrant, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, alice.ID)
+	require.NoError(t, err)
+
+	// Add path B strictly AFTER aliceGrant.CreatedAt and strictly BEFORE aliceExp.
+	time.Sleep(50 * time.Millisecond)
+	gmB := &store.GroupMember{
+		GroupID: handoffGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: alice.ID, Role: store.GroupMemberRoleMember,
+	}
+	require.NoError(t, f.st.AddGroupMember(ctx, gmB))
+	require.True(t, gmB.AddedAt.After(aliceGrant.CreatedAt), "path B must start after grant.CreatedAt")
+	require.True(t, gmB.AddedAt.Before(aliceExp), "path B must start before path A expires")
+
+	// Wait for path A to expire (sweeper frozen).
+	time.Sleep(350 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(aliceExp))
+
+	// First use BEFORE sweep: Watch & Take MUST SUCCEED because A ∪ B has zero gap!
+	aliceTab, aliceMarker := f.dialViewer(aliceTok)
+	takeAlice := f.doReq(aliceTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/take", desktops.ControlRequest{ConnectionID: aliceMarker.ConnectionID})
+	require.Equal(t, http.StatusOK, takeAlice.StatusCode, "overlapping handoff (B.start <= A.ExpiresAt) must survive on first use")
+	_ = takeAlice.Body.Close()
+	assertWSAlive(t, aliceTab)
+
+	// After sweep: grant and stream STILL survive!
+	require.NoError(t, hub.RunMembershipExpiryScan(ctx, f.srv, time.Now().UTC()))
+	assertWSAlive(t, aliceTab)
+	_, err = f.st.GetDesktopParticipant(ctx, f.desk.ID, alice.ID)
+	require.NoError(t, err, "overlapping handoff must survive delayed expiry sweep")
+
+	// 2. Paired gap case: move ONLY B's start to just AFTER A expires
+	//    (B.start > A.ExpiresAt) -> MUST FAIL ON FIRST USE before any sweeper runs!
+	bob := f.mkUser("interval-gap-bob", store.UserRoleMember)
+	bobTok := f.mintToken(bob)
+	bobExp := time.Now().UTC().Add(150 * time.Millisecond)
+	f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &bobExp)
+	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
+
+	// Wait for path A to expire BEFORE adding path B.
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(bobExp))
+
+	gmGap := &store.GroupMember{
+		GroupID: handoffGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID, Role: store.GroupMemberRoleMember,
+	}
+	require.NoError(t, f.st.AddGroupMember(ctx, gmGap))
+	require.True(t, gmGap.AddedAt.After(bobExp), "path B must start strictly after path A expired")
+
+	// First Watch BEFORE sweep MUST FAIL because (A.ExpiresAt, B.start) is a gap!
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok), "gap (B.start > A.ExpiresAt) must fail on first use before sweeper runs")
+	_, pErr := f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "first-use interval-union check must delete stale grant when a gap occurred")
 }
