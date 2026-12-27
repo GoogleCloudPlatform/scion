@@ -83,7 +83,7 @@ func exactTokens(s string) []string {
 		case r == '.' && !isWord(prev) && unicode.IsDigit(next):
 			flush()
 			cur = append(cur, r) // leading decimal: ".5" stays whole
-		case r == '!' && (next == '=' || (isWord(next) && !isWord(prev)) || unicode.IsDigit(prev)):
+		case r == '!' && bangIsOperator(rs, i):
 			flush()
 			raw = append(raw, "!") // "!=", prefix negation and "3!" are operators, not emphasis
 		case r == '-' && unicode.IsLetter(prev) && unicode.IsLetter(next):
@@ -124,4 +124,24 @@ func exactTokens(s string) []string {
 		}
 	}
 	return out
+}
+
+// bangIsOperator reports whether the '!' at rs[i] is an operator rather than
+// sentence emphasis: "!=" (even spaced), prefix negation before anything that
+// is not whitespace or the end of the text ("!x", "!(a)", "!$x", "!-1"), and a
+// postfix "!" directly after a digit ("3!"). Trailing emphasis ("it works!",
+// "wow! next") is harmless.
+func bangIsOperator(rs []rune, i int) bool {
+	if i > 0 && unicode.IsDigit(rs[i-1]) {
+		return true
+	}
+	j := i + 1
+	for j < len(rs) && unicode.IsSpace(rs[j]) {
+		j++
+	}
+	if j < len(rs) && rs[j] == '=' {
+		return true
+	}
+	prefix := i == 0 || !(unicode.IsLetter(rs[i-1]) || unicode.IsDigit(rs[i-1]))
+	return prefix && i+1 < len(rs) && !unicode.IsSpace(rs[i+1])
 }
