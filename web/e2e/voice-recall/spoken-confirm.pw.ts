@@ -88,7 +88,8 @@ test.describe('Live has no manual send path', () => {
     const hub = await installMockHub(page);
     await openVoice(page, hub);
     scriptReadbackAndReceipt(hub);
-    await expect(page.locator('[data-feed-item="dispatch"]').first()).toBeVisible();
+    await expect(page.locator('[data-feed-history] > summary')).toBeVisible();
+    await expect(page.locator('[data-feed-item="dispatch"]')).toHaveCount(1);
     expect(await liveSendControls(page)).toBe(0);
     await expect(page.locator('[data-open-chat]')).toBeVisible();
     // The browser advertised the spoken protocol and never the draft capability.
@@ -185,7 +186,8 @@ test.describe('hands-free capture armed before the exchange', () => {
       project: 'Atlas',
     });
     hub.send(caption('assistant', 'Sent to Scout in Atlas.', 'sp_asst_2'));
-    await expect(page.locator('[data-feed-item="dispatch"]').first()).toBeVisible();
+    await expect(page.locator('[data-feed-history] > summary')).toBeVisible();
+    await expect(page.locator('[data-feed-item="dispatch"]')).toHaveCount(1);
     await expect(page.locator('scion-page-voice .state-pill')).not.toContainText('Mic off');
     expect(await liveSendControls(page)).toBe(0);
     await capture(page, testInfo, 'live-handsfree-receipt');

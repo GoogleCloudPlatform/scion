@@ -101,6 +101,10 @@ import type {
 } from '../../client/voice-protocol.js';
 import { formatSourceExactTime, formatSourceTime } from '../../client/voice-time.js';
 import { hasRenderedCaptionSpan } from '../../client/voice-feed.js';
+import {
+  projectFeedPresentation,
+  type VoiceFeedHistoryEntry,
+} from '../../client/voice-feed-classify.js';
 import { navigateTo, replaceSearch } from '../../client/navigation.js';
 import { trustedChatHandoffPath } from '../../client/voice-chat-handoff.js';
 import { stateManager } from '../../client/state.js';
@@ -400,6 +404,12 @@ export class ScionPageVoice extends LitElement {
   private lastCardPlayAnnouncementSeq = 0;
   @state()
   private highlightedSpanId: string | null = null;
+  /** Request ids already present in History; a new live one is announced once. */
+  private announcedHistoryIds = new Set<string>();
+  private historySeeded = false;
+  /** History request id that held focus before an update, to restore it afterwards. */
+  private focusedHistoryRequestId: string | null = null;
+  @state() private historyAnnouncement = '';
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
   private lastReplyListAnnouncementSeq = 0;
   private unsubscribe: (() => void) | null = null;
@@ -1424,6 +1434,44 @@ export class ScionPageVoice extends LitElement {
       font-family: var(--scion-font-mono, monospace);
     }
 
+    .feed-caption-turn {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .feed-history > summary,
+    .history-entry summary {
+      cursor: pointer;
+      min-height: 2.75rem;
+      display: list-item;
+      line-height: 2.75rem;
+      font-weight: 600;
+    }
+
+    .history-entry summary {
+      font-weight: 400;
+      font-size: 0.875rem;
+    }
+
+    .history-entry {
+      border-left: 2px solid var(--scion-border);
+      padding-left: 0.75rem;
+      min-width: 0;
+    }
+
+    .history-detail {
+      font-size: 0.875rem;
+      margin: 0;
+      padding-left: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      overflow-wrap: anywhere;
+    }
+
     .feed-group,
     .feed-standalone {
       padding: 0.875rem;
@@ -2271,6 +2319,7 @@ export class ScionPageVoice extends LitElement {
   }
 
   override willUpdate(changed: PropertyValues<this>): void {
+    this.trackFeedHistory();
     if (changed.has('pageData')) {
       const nextUserId = this.pageData?.user?.id ?? null;
       if (this.lastPageUserId && this.lastPageUserId !== nextUserId) {
@@ -2329,7 +2378,46 @@ export class ScionPageVoice extends LitElement {
    */
   private keepConnectionFocus = 0;
 
+  /**
+   * Announces each newly recorded routine receipt once through the History live
+   * region. The first projection seeds the known set so hydration and remounts
+   * stay silent; leaving History (for example a warning arrives) forgets the id.
+   */
+  private trackFeedHistory(): void {
+    const items = this.voiceState.activityItems ?? this.voiceState.feedItems ?? [];
+    const entries = projectFeedPresentation(items).historyEntries;
+    const present = new Set(entries.map((e) => e.requestId));
+    for (const id of this.announcedHistoryIds) {
+      if (!present.has(id)) this.announcedHistoryIds.delete(id);
+    }
+    const fresh = entries.filter((e) => !this.announcedHistoryIds.has(e.requestId));
+    for (const e of fresh) this.announcedHistoryIds.add(e.requestId);
+    if (this.historySeeded && fresh.length > 0) {
+      const names = fresh.map((e) => e.item.recipient ?? 'agent');
+      this.historyAnnouncement =
+        fresh.length === 1
+          ? `Sent to ${names[0]}. Added to history (${entries.length}).`
+          : `${fresh.length} requests sent. Added to history (${entries.length}).`;
+    }
+    this.historySeeded = true;
+    const active = this.renderRoot?.querySelector?.('[data-feed-history-request]:focus-within');
+    this.focusedHistoryRequestId = active?.getAttribute('data-feed-history-request') ?? null;
+  }
+
+  private restoreHistoryFocus(): void {
+    const id = this.focusedHistoryRequestId;
+    if (!id) return;
+    this.focusedHistoryRequestId = null;
+    const root = this.renderRoot;
+    const stillThere = [...root.querySelectorAll('[data-feed-history-request]')].some(
+      (el) => el.getAttribute('data-feed-history-request') === id
+    );
+    if (stillThere) return;
+    root.querySelector<HTMLElement>('[data-feed-history-summary]')?.focus();
+  }
+
   override updated(): void {
+    this.restoreHistoryFocus();
     if (!this.keepConnectionFocus) return;
     if (performance.now() - this.keepConnectionFocus > 10_000) {
       this.keepConnectionFocus = 0;
@@ -4861,7 +4949,10 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
-  private renderStandaloneTurn(item: VoiceStandaloneTurnItem): TemplateResult {
+  private renderStandaloneTurn(
+    item: VoiceStandaloneTurnItem,
+    presentation: 'caption' | 'card' = 'card'
+  ): TemplateResult {
     // Once access changed, the assistant's answer text is withheld with its source.
     const withheld = item.answer?.message.state === 'access_changed';
     const readMode = classifyStandaloneTurnRead(
@@ -4884,8 +4975,9 @@ export class ScionPageVoice extends LitElement {
         : 'Assistant';
     return html`
       <li
-        class="feed-standalone"
+        class=${presentation === 'caption' ? 'feed-caption-turn' : 'feed-standalone'}
         data-feed-item="standalone-turn"
+        data-feed-presentation=${presentation}
         data-utterance-id=${item.utteranceId ?? ''}
         data-outcome-kind=${item.outcomeKind ?? ''}
       >
@@ -4911,6 +5003,56 @@ export class ScionPageVoice extends LitElement {
           : nothing}
         ${this.renderAnswerBlock(item)} ${this.renderInteractionDiag(item.interactionRef)}
       </li>
+    `;
+  }
+
+  private renderHistoryEntry(entry: VoiceFeedHistoryEntry): TemplateResult {
+    const item = entry.item;
+    const time = item.dispatchedAt ? formatInstant(item.dispatchedAt, 'time') : '';
+    const recipient = item.recipient ?? 'agent';
+    return html`
+      <li class="history-entry" data-feed-item="dispatch" data-feed-presentation="history">
+        <details data-feed-history-request=${entry.requestId}>
+          <summary data-feed-history-request-summary>
+            Sent to <strong>${recipient}</strong>${time ? html` · ${time}` : nothing}
+          </summary>
+          <ol class="history-detail" data-feed-history-detail aria-label="Details in time order">
+            <li data-dispatch-id=${item.id} data-receipt-outcome=${item.outcome}>
+              Request accepted${item.project ? html` · ${item.project}` : nothing}
+            </li>
+            ${item.captions.map((c) => this.renderCaptionItem(c))}
+          </ol>
+          ${this.renderInteractionDiag(item.interactionRef)}
+        </details>
+      </li>
+    `;
+  }
+
+  private renderFeedHistory(entries: readonly VoiceFeedHistoryEntry[]): TemplateResult {
+    return html`
+      <div
+        class="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-feed-history-announcer
+      >
+        ${this.historyAnnouncement}
+      </div>
+      ${entries.length > 0
+        ? html`
+            <details class="feed-history reply-section-divider" data-feed-history>
+              <summary data-feed-history-summary>History (${entries.length})</summary>
+              <ul class="feed-list" data-feed-history-list>
+                ${repeat(
+                  entries,
+                  (e) => e.requestId,
+                  (e) => this.renderHistoryEntry(e)
+                )}
+              </ul>
+            </details>
+          `
+        : nothing}
     `;
   }
 
@@ -4955,7 +5097,8 @@ export class ScionPageVoice extends LitElement {
       catchupRecap,
     } = this.voiceState;
 
-    const activityItems = rawActivityItems ?? feedItems;
+    const projection = projectFeedPresentation(rawActivityItems ?? feedItems);
+    const activityItems = projection.cardItems;
     const pendingHeadingLabel = pendingCountKnown ? `Pending (${pendingCount})` : 'Pending';
     const playedHeadingLabel =
       historyHydration === 'ready' || previouslyPlayedItems.length > 0
@@ -4973,7 +5116,42 @@ export class ScionPageVoice extends LitElement {
         : null;
 
     return html`
+      ${projection.captionTurns.length > 0
+        ? html`
+            <section aria-labelledby="voice-captions-heading" data-caption-section>
+              <h2 id="voice-captions-heading" class="section-heading">Captions</h2>
+              <ul class="feed-list feed-caption-stream" data-voice-caption-stream>
+                ${repeat(
+                  projection.captionTurns,
+                  (item) => item.id,
+                  (item) => this.renderStandaloneTurn(item, 'caption')
+                )}
+              </ul>
+            </section>
+          `
+        : nothing}
       ${this.renderContinuityIntents()}
+      ${activityItems.length > 0
+        ? html`
+            <section
+              class="reply-section-divider"
+              aria-labelledby="voice-activity-heading"
+              data-activity-section
+            >
+              <h2 id="voice-activity-heading" class="section-heading">
+                Needs attention
+                <span class="section-note">Warnings, questions, and answers with sources</span>
+              </h2>
+              <ul class="feed-list" data-voice-feed>
+                ${repeat(
+                  activityItems,
+                  (item) => item.id,
+                  (item) => this.renderFeedItem(item)
+                )}
+              </ul>
+            </section>
+          `
+        : nothing}
       ${pendingItems.length > 0 &&
       connectionState !== 'connected' &&
       !(
@@ -5187,27 +5365,7 @@ export class ScionPageVoice extends LitElement {
                 </p>`}
       </section>
 
-      ${activityItems.length > 0
-        ? html`
-            <section
-              class="reply-section-divider"
-              aria-labelledby="voice-activity-heading"
-              data-activity-section
-            >
-              <h2 id="voice-activity-heading" class="section-heading">
-                Recent activity
-                <span class="section-note">Dispatches, warnings, and live captions</span>
-              </h2>
-              <ul class="feed-list" data-voice-feed>
-                ${repeat(
-                  activityItems,
-                  (item) => item.id,
-                  (item) => this.renderFeedItem(item)
-                )}
-              </ul>
-            </section>
-          `
-        : nothing}
+      ${this.renderFeedHistory(projection.historyEntries)}
     `;
   }
 
