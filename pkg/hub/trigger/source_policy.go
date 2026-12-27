@@ -86,6 +86,10 @@ type SourceKindPolicy struct {
 	// RecordedAuthorityChecker before firing every candidate trigger for this
 	// source kind, even when the trigger has no System One rules.
 	AlwaysCheckRecordedAuthority bool
+	// HideStoredEvents prevents stored trigger_events of this source kind from
+	// being listed via GET /trigger-events, fetched via GET /trigger-events/{id},
+	// or replayed by eventId via POST /triggers/simulate.
+	HideStoredEvents bool
 }
 
 // CheckExperiments reports whether all experiment gates declared on p are
@@ -179,7 +183,8 @@ func sourceKindPolicyEqual(a, b SourceKindPolicy) bool {
 		a.FrameSourceLabel == b.FrameSourceLabel &&
 		a.AgentCallerSelfTargetOnly == b.AgentCallerSelfTargetOnly &&
 		a.NonDispatchMessageOnly == b.NonDispatchMessageOnly &&
-		a.AlwaysCheckRecordedAuthority == b.AlwaysCheckRecordedAuthority
+		a.AlwaysCheckRecordedAuthority == b.AlwaysCheckRecordedAuthority &&
+		a.HideStoredEvents == b.HideStoredEvents
 }
 
 // RegisterSourceKind registers dispatcher and hub policy for a trigger source
@@ -285,6 +290,20 @@ func SupportedAuthoringSourceKinds() []string {
 	out := make([]string, 0, len(sourceKindOrder))
 	for _, k := range sourceKindOrder {
 		if sourceKindPolicies[k].AuthoringSupported {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// HiddenStoredEventSourceKinds returns all registered source kinds that
+// declare HideStoredEvents, in deterministic registration order.
+func HiddenStoredEventSourceKinds() []string {
+	sourceKindPolicyMu.RLock()
+	defer sourceKindPolicyMu.RUnlock()
+	var out []string
+	for _, k := range sourceKindOrder {
+		if sourceKindPolicies[k].HideStoredEvents {
 			out = append(out, k)
 		}
 	}

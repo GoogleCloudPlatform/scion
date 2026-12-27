@@ -598,6 +598,7 @@ func registerUserPresenceTriggerSource() {
 		FrameSourceLabel:             "User presence",
 		AgentCallerSelfTargetOnly:    true,
 		NonDispatchMessageOnly:       true,
+		HideStoredEvents:             true,
 	})
 
 	RegisterTriggerSourceHub(store.TriggerSourceKindUserPresence, TriggerSourceHubRegistration{
@@ -861,7 +862,11 @@ func validateUserPresenceTriggerSourceChangeWithoutActions(
 			return false
 		}
 		var p MessageEventPayload
-		if json.Unmarshal([]byte(act.Payload), &p) == nil && p.Wake {
+		if err := json.Unmarshal([]byte(act.Payload), &p); err != nil {
+			ValidationError(w, "user_presence triggers require a valid non-dispatch message action payload", nil)
+			return false
+		}
+		if p.Wake {
 			ValidationError(w, "user_presence triggers do not allow dispatch-class or wake message actions", nil)
 			return false
 		}

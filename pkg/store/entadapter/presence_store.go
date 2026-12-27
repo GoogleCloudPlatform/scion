@@ -181,7 +181,9 @@ func recomputePresenceStateTx(
 			SetUpdatedAt(now)
 		var edge *store.PresenceTriggerEdge
 		if triggerEligible && effective == store.PresenceStateActive {
-			create = create.SetDebouncedOnline(true).SetEdgeSeq(1)
+			// Return pending online edge without committing debounced_online or
+			// edge_seq yet; caller commits via CommitPresenceOnlineEdge after
+			// durable enqueue succeeds.
 			edge = &store.PresenceTriggerEdge{
 				UserID:     uid.String(),
 				Edge:       "online",
@@ -208,8 +210,6 @@ func recomputePresenceStateTx(
 	var (
 		edge            *store.PresenceTriggerEdge
 		hysteresisDirty bool
-		setDebounced    *bool
-		setEdgeSeq      *int64
 		setPendingAt    *time.Time
 		clearPendingAt  bool
 	)
@@ -226,18 +226,15 @@ func recomputePresenceStateTx(
 		} else if triggerEligible {
 			cooldownSatisfied := existing.EdgeSeq == 0 || onlineCooldown <= 0 || now.Sub(existing.StateChangedAt) >= onlineCooldown
 			if cooldownSatisfied {
-				nextSeq := existing.EdgeSeq + 1
-				t := true
-				setDebounced = &t
-				setEdgeSeq = &nextSeq
-				if existing.PendingOfflineAt != nil {
-					clearPendingAt = true
-				}
-				hysteresisDirty = true
+				// Return pending online edge without committing debounced_online
+				// or edge_seq yet; caller commits via CommitPresenceOnlineEdge
+				// after durable enqueue succeeds. Keep state_changed_at until
+				// commit so retries after a transient enqueue error are not
+				// blocked by the online cooldown.
 				edge = &store.PresenceTriggerEdge{
 					UserID:     uid.String(),
 					Edge:       "online",
-					EdgeSeq:    nextSeq,
+					EdgeSeq:    existing.EdgeSeq + 1,
 					OccurredAt: now,
 				}
 			}
@@ -265,18 +262,16 @@ func recomputePresenceStateTx(
 			PreviousState: prev,
 			CurrentState:  effective,
 			Changed:       false,
+			TriggerEdge:   edge,
 		}, nil
 	}
 
 	upd := client.UserPresenceState.UpdateOneID(uid).SetUpdatedAt(now)
 	if stateChanged {
-		upd = upd.SetState(userpresencestate.State(effective)).SetStateChangedAt(now)
-	}
-	if setDebounced != nil {
-		upd = upd.SetDebouncedOnline(*setDebounced)
-	}
-	if setEdgeSeq != nil {
-		upd = upd.SetEdgeSeq(*setEdgeSeq)
+		upd = upd.SetState(userpresencestate.State(effective))
+		if edge == nil {
+			upd = upd.SetStateChangedAt(now)
+		}
 	}
 	if clearPendingAt {
 		upd = upd.ClearPendingOfflineAt()
@@ -653,11 +648,50 @@ func (s *PresenceStore) SweepExpiredPresenceLeases(
 	return transitions, err
 }
 
-// SweepDuePresenceOfflineEdges transitions up to batchSize users whose
-// debounced_online is true and pending_offline_at <= now to debounced offline
-// under the presence sweep advisory lock, incrementing edge_seq and returning
-// the emitted offline trigger edges.
-func (s *PresenceStore) SweepDuePresenceOfflineEdges(
+// CommitPresenceOnlineEdge atomically commits debounced_online=true and
+// edge_seq=edgeSeq for userID after the online trigger edge has been durably
+// enqueued.
+func (s *PresenceStore) CommitPresenceOnlineEdge(
+	ctx context.Context,
+	userID string,
+	edgeSeq int64,
+	now time.Time,
+) error {
+	uid, err := parseUUID(userID)
+	if err != nil {
+		return err
+	}
+	now = truncatePresenceTime(now)
+
+	return s.withTx(ctx, func(client *ent.Client) error {
+		if err := lockPresenceUser(ctx, client, uid.String()); err != nil {
+			return err
+		}
+		existing, err := client.UserPresenceState.Get(ctx, uid)
+		if err != nil {
+			if ent.IsNotFound(err) {
+				return nil
+			}
+			return mapError(err)
+		}
+		if existing.DebouncedOnline || existing.State != userpresencestate.StateActive || existing.EdgeSeq >= edgeSeq {
+			return nil
+		}
+		return mapError(client.UserPresenceState.UpdateOneID(uid).
+			SetDebouncedOnline(true).
+			ClearPendingOfflineAt().
+			SetEdgeSeq(edgeSeq).
+			SetStateChangedAt(now).
+			SetUpdatedAt(now).
+			Exec(ctx))
+	})
+}
+
+// ListDuePresenceOfflineEdges returns up to batchSize pending offline trigger
+// edges whose debounced_online is true, state is non-active, and
+// pending_offline_at <= now, without mutating hysteresis state. Callers must
+// enqueue each edge first and then call CommitPresenceOfflineEdge.
+func (s *PresenceStore) ListDuePresenceOfflineEdges(
 	ctx context.Context,
 	now time.Time,
 	batchSize int,
@@ -689,63 +723,63 @@ func (s *PresenceStore) SweepDuePresenceOfflineEdges(
 		if err != nil {
 			return mapError(err)
 		}
-		if len(due) == 0 {
-			return nil
-		}
-
-		userIDs := make([]uuid.UUID, 0, len(due))
 		for _, row := range due {
-			userIDs = append(userIDs, row.ID)
-		}
-		sort.Slice(userIDs, func(i, j int) bool {
-			return userIDs[i].String() < userIDs[j].String()
-		})
-		for _, uid := range userIDs {
-			if err := lockPresenceUser(ctx, client, uid.String()); err != nil {
-				return err
-			}
-		}
-
-		for _, uid := range userIDs {
-			existing, err := client.UserPresenceState.Get(ctx, uid)
-			if err != nil {
-				if ent.IsNotFound(err) {
-					continue
-				}
-				return mapError(err)
-			}
-			if !existing.DebouncedOnline || existing.PendingOfflineAt == nil || existing.PendingOfflineAt.After(now) {
-				continue
-			}
-			if existing.State == userpresencestate.StateActive {
-				// Defensive guard: active user must not emit offline edge.
-				if err := client.UserPresenceState.UpdateOneID(uid).
+			if row.State == userpresencestate.StateActive {
+				// Defensive cleanup: active user must not carry a pending offline deadline.
+				_ = client.UserPresenceState.UpdateOneID(row.ID).
 					ClearPendingOfflineAt().
 					SetUpdatedAt(now).
-					Exec(ctx); err != nil {
-					return mapError(err)
-				}
+					Exec(ctx)
 				continue
 			}
-			nextSeq := existing.EdgeSeq + 1
-			if err := client.UserPresenceState.UpdateOneID(uid).
-				SetDebouncedOnline(false).
-				ClearPendingOfflineAt().
-				SetEdgeSeq(nextSeq).
-				SetUpdatedAt(now).
-				Exec(ctx); err != nil {
-				return mapError(err)
-			}
 			edges = append(edges, store.PresenceTriggerEdge{
-				UserID:     uid.String(),
+				UserID:     row.ID.String(),
 				Edge:       "offline",
-				EdgeSeq:    nextSeq,
+				EdgeSeq:    row.EdgeSeq + 1,
 				OccurredAt: now,
 			})
 		}
 		return nil
 	})
 	return edges, err
+}
+
+// CommitPresenceOfflineEdge atomically commits debounced_online=false, clears
+// pending_offline_at, and advances edge_seq=edgeSeq for userID after the
+// offline trigger edge has been durably enqueued.
+func (s *PresenceStore) CommitPresenceOfflineEdge(
+	ctx context.Context,
+	userID string,
+	edgeSeq int64,
+	now time.Time,
+) error {
+	uid, err := parseUUID(userID)
+	if err != nil {
+		return err
+	}
+	now = truncatePresenceTime(now)
+
+	return s.withTx(ctx, func(client *ent.Client) error {
+		if err := lockPresenceUser(ctx, client, uid.String()); err != nil {
+			return err
+		}
+		existing, err := client.UserPresenceState.Get(ctx, uid)
+		if err != nil {
+			if ent.IsNotFound(err) {
+				return nil
+			}
+			return mapError(err)
+		}
+		if !existing.DebouncedOnline || existing.PendingOfflineAt == nil || existing.PendingOfflineAt.After(now) || existing.State == userpresencestate.StateActive || existing.EdgeSeq >= edgeSeq {
+			return nil
+		}
+		return mapError(client.UserPresenceState.UpdateOneID(uid).
+			SetDebouncedOnline(false).
+			ClearPendingOfflineAt().
+			SetEdgeSeq(edgeSeq).
+			SetUpdatedAt(now).
+			Exec(ctx))
+	})
 }
 
 // GetUserPresenceState returns the current effective state for userID from

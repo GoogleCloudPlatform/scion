@@ -2593,6 +2593,9 @@ func (s *TriggerStore) ListTriggerEvents(ctx context.Context, filter store.Trigg
 	if filter.SourceKind != "" {
 		query.Where(triggerevent.SourceKindEQ(filter.SourceKind))
 	}
+	if len(filter.ExcludeSourceKinds) > 0 {
+		query.Where(triggerevent.SourceKindNotIn(filter.ExcludeSourceKinds...))
+	}
 	if filter.SourceID != "" {
 		query.Where(triggerevent.SourceIDEQ(filter.SourceID))
 	}

@@ -546,6 +546,7 @@ func TestUserPresenceTriggerSourceRegistration_PolicyAndHooks(t *testing.T) {
 	assert.True(t, policy.AuthoringSupported)
 	assert.True(t, policy.AgentCallerSelfTargetOnly)
 	assert.True(t, policy.NonDispatchMessageOnly)
+	assert.True(t, policy.HideStoredEvents)
 	assert.Equal(t, store.TriggerSourceKindUserPresence, policy.MetricsLabel)
 	assert.Equal(t, "User presence", policy.DisplayName)
 	assert.Equal(t,

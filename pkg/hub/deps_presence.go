@@ -94,6 +94,19 @@ func (d presenceDeps) EnqueuePresenceTriggerEvent(ctx context.Context, built tri
 	if d.s == nil || d.s.store == nil {
 		return nil
 	}
+	// Do not persist user_presence trigger events in projects with zero active
+	// user_presence triggers.
+	activeCount, err := d.s.store.CountTriggers(ctx, store.TriggerFilter{
+		ProjectID:  built.ProjectID,
+		SourceKind: store.TriggerSourceKindUserPresence,
+		Status:     store.TriggerStatusActive,
+	})
+	if err != nil {
+		return err
+	}
+	if activeCount == 0 {
+		return nil
+	}
 	now := time.Now().UTC()
 	storeEv := store.TriggerEvent{
 		ID:           uuid.NewString(),

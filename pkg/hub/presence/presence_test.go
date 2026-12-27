@@ -54,6 +54,7 @@ type fakePresenceDeps struct {
 	events      []publishedEvent
 	trigMu      sync.Mutex
 	trigEvents  []trigpresence.BuiltEvent
+	enqueueErr  error
 	caller      principal.Identity
 	writeUser   principal.UserIdentity
 	readUser    principal.UserIdentity
@@ -103,6 +104,9 @@ func (d *fakePresenceDeps) PublishProjectPresence(projectID string, evt Presence
 func (d *fakePresenceDeps) EnqueuePresenceTriggerEvent(_ context.Context, ev trigpresence.BuiltEvent) error {
 	d.trigMu.Lock()
 	defer d.trigMu.Unlock()
+	if d.enqueueErr != nil {
+		return d.enqueueErr
+	}
 	d.trigEvents = append(d.trigEvents, ev)
 	return nil
 }
@@ -592,5 +596,62 @@ func TestPresenceService_TriggerSilenceForOptOutUsersOnlySuspendedAndFlagOff(t *
 	require.NotEmpty(t, projs)
 	svc.PublishOfflineToProjects(userID, projs)
 	assert.NotEmpty(t, deps.takeEvents())
+	assert.Empty(t, deps.takeTriggerEvents())
+}
+
+func TestPresenceService_TriggerEnqueueFailureRetriesWithoutDroppingEdge(t *testing.T) {
+	deps, svc, _, projID, userID := setupPresenceFixture(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 26, 15, 0, 0, 0, time.UTC)
+	deps.setNow(base)
+
+	// 1. Inject enqueue failure on online edge: UpsertLease must return the error
+	// and leave debounced_online / edge_seq uncommitted so the next attempt delivers
+	// the online edge with seq=1.
+	deps.enqueueErr = assert.AnError
+	_, err := svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateActive, 1)
+	require.Error(t, err)
+	assert.Empty(t, deps.takeTriggerEvents())
+
+	// Clear fault and retry 10s later -> online edge delivered once with seq=1.
+	deps.enqueueErr = nil
+	deps.setNow(base.Add(10 * time.Second))
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	evts := deps.takeTriggerEvents()
+	require.Len(t, evts, 1)
+	assert.Equal(t, "user_presence.online", evts[0].Type)
+	assert.Equal(t, "user_presence:"+projID+":"+userID+":1", evts[0].DedupKey)
+
+	// Subsequent active heartbeat emits zero duplicates.
+	deps.setNow(base.Add(30 * time.Second))
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	assert.Empty(t, deps.takeTriggerEvents())
+
+	// 2. Go offline and advance past 2m offline hysteresis with enqueue fault:
+	// SweepOnce must return the error and keep debounced_online=true / pending_offline_at
+	// uncommitted so the next sweep delivers offline edge with seq=2.
+	tOff := base.Add(1 * time.Minute)
+	deps.setNow(tOff)
+	require.NoError(t, svc.ClearClient(ctx, userID, "browser-1"))
+
+	deps.enqueueErr = assert.AnError
+	deps.setNow(tOff.Add(2 * time.Minute))
+	require.Error(t, svc.SweepOnce(ctx))
+	assert.Empty(t, deps.takeTriggerEvents())
+
+	// Clear fault and sweep again -> offline edge delivered once with seq=2.
+	deps.enqueueErr = nil
+	deps.setNow(tOff.Add(2*time.Minute + 30*time.Second))
+	require.NoError(t, svc.SweepOnce(ctx))
+	evts = deps.takeTriggerEvents()
+	require.Len(t, evts, 1)
+	assert.Equal(t, "user_presence.offline", evts[0].Type)
+	assert.Equal(t, "user_presence:"+projID+":"+userID+":2", evts[0].DedupKey)
+
+	// Subsequent sweep emits zero duplicates.
+	deps.setNow(tOff.Add(3 * time.Minute))
+	require.NoError(t, svc.SweepOnce(ctx))
 	assert.Empty(t, deps.takeTriggerEvents())
 }

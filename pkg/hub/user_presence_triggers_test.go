@@ -445,15 +445,37 @@ func TestUserPresenceTriggers_AuthoringCapsSelfTargetAuditAndFireAuthz(t *testin
 	})
 	require.NoError(t, err)
 
-	// 8. End-to-end UpsertLease enqueues content-free user_presence.online trigger event.
+	// 8. Projects with zero active user_presence triggers persist zero
+	// trigger_events rows; projects with an active user_presence trigger
+	// enqueue the content-free user_presence.online event.
+	// Give userA membership in proj2 (which has zero user_presence triggers).
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: ownerProjRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      userA.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          proj2.ID,
+	})
+	require.NoError(t, err)
+
 	_, err = srv.PresenceService().UpsertLease(ctx, userA.ID, "browser-e2e", store.PresenceStateActive, 1)
 	require.NoError(t, err)
+
+	evListProj2, err := st.ListTriggerEvents(ctx, store.TriggerEventFilter{
+		ProjectID:  proj2.ID,
+		SourceKind: store.TriggerSourceKindUserPresence,
+	}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, evListProj2.Items, "project with zero active user_presence triggers must persist zero events")
+
 	evList, err := st.ListTriggerEvents(ctx, store.TriggerEventFilter{
 		ProjectID:  proj1.ID,
 		SourceKind: store.TriggerSourceKindUserPresence,
 	}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, evList.Items, 1)
+	presenceEventID := evList.Items[0].ID
 	assert.Equal(t, "user_presence.online", evList.Items[0].Type)
 	assert.Equal(t, proj1.ID, evList.Items[0].SourceID)
 	assert.Equal(t, "user:"+userA.ID, evList.Items[0].Subject)
@@ -464,6 +486,47 @@ func TestUserPresenceTriggers_AuthoringCapsSelfTargetAuditAndFireAuthz(t *testin
 		"current_state":  "online",
 	}, evList.Items[0].Attributes)
 	assert.Empty(t, evList.Items[0].Payload)
+
+	// 8b. Stored user_presence events are excluded from GET /trigger-events,
+	// return 404 on GET /trigger-events/{id}, and return 404 on
+	// POST /triggers/simulate with eventId.
+	eventsURL := "/api/v1/projects/" + proj1.ID + "/trigger-events"
+	rec = doUserPresenceTriggerRequest(t, srv, userAIdent, http.MethodGet, eventsURL, nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+	var listResp struct {
+		Events     []json.RawMessage `json:"events"`
+		TotalCount int               `json:"totalCount"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+	assert.Empty(t, listResp.Events, "ListTriggerEvents must exclude user_presence events")
+	assert.Zero(t, listResp.TotalCount)
+
+	rec = doUserPresenceTriggerRequest(t, srv, userAIdent, http.MethodGet, eventsURL+"?source=user_presence", nil)
+	require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+	assert.Empty(t, listResp.Events, "ListTriggerEvents?source=user_presence must return empty list")
+	assert.Zero(t, listResp.TotalCount)
+
+	rec = doUserPresenceTriggerRequest(t, srv, userAIdent, http.MethodGet, eventsURL+"/"+presenceEventID, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code, "GetTriggerEvent must return 404 for user_presence events")
+
+	simulateURL := "/api/v1/projects/" + proj1.ID + "/triggers/simulate"
+	rec = doUserPresenceTriggerRequest(t, srv, userAIdent, http.MethodPost, simulateURL, map[string]any{
+		"eventId": presenceEventID,
+	})
+	assert.Equal(t, http.StatusNotFound, rec.Code, "SimulateTriggers by eventId must return 404 for user_presence events")
+
+	// 8c. validateUserPresenceTriggerSourceChangeWithoutActions fails closed on
+	// malformed JSON payloads.
+	badJSONRec := httptest.NewRecorder()
+	assert.False(t, validateUserPresenceTriggerSourceChangeWithoutActions(
+		badJSONRec,
+		httptest.NewRequest(http.MethodPatch, triggersURL, nil),
+		store.TriggerSourceKindWebhook,
+		nil,
+		[]store.TriggerAction{{Type: store.TriggerActionMessage, Payload: "{not-json"}},
+	))
+	assert.Equal(t, http.StatusBadRequest, badJSONRec.Code)
 
 	// 9. Delete trigger and verify metadata-only audit logs for create, update, delete (SEC-8).
 	rec = doUserPresenceTriggerRequest(t, srv, userAIdent, http.MethodDelete, triggersURL+"/"+created.ID, nil)

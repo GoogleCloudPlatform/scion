@@ -470,12 +470,13 @@ type TriggerEvent struct {
 
 // TriggerEventFilter selects trigger events in ListTriggerEvents.
 type TriggerEventFilter struct {
-	ProjectID        string
-	SourceKind       string
-	SourceID         string
-	Status           string
-	Since            *time.Time
-	VisibleToAgentID string
+	ProjectID          string
+	SourceKind         string
+	ExcludeSourceKinds []string
+	SourceID           string
+	Status             string
+	Since              *time.Time
+	VisibleToAgentID   string
 }
 
 // TriggerFire represents one per-(event, trigger) claim and history row (§4.4).
