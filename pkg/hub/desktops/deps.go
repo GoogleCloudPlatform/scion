@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -149,4 +150,14 @@ type Deps interface {
 	IsDevUser(principalID string) bool
 	CheckOrigin(r *http.Request) bool
 	BrokerAdapter() BrokerAdapter
+	// BudgetLedger is the shared broker budget ledger (ptone/scion#12807),
+	// or nil when the hub has none; a broker with a configured desktopBudget
+	// then refuses placement.
+	BudgetLedger() *brokerbudget.Ledger
+	// DesktopBudgetAdmissionEnabled reports the hub.desktops_broker_budget
+	// experiment: ledger-charged placement on brokers with a shared budget.
+	// Off, a broker with a configured budget refuses new desktops (its
+	// agents are not charged yet, so a charge could not be trusted), and a
+	// broker without one keeps slot-count placement.
+	DesktopBudgetAdmissionEnabled() bool
 }

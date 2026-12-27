@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -48,6 +49,8 @@ type testDeps struct {
 	mu                  sync.RWMutex
 	st                  store.Store
 	globalEnabled       bool
+	budgetEnabled       bool
+	ledger              *brokerbudget.Ledger
 	adapter             BrokerAdapter
 	authzProjectAccess  func(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool
 	isEffectiveMember   func(ctx context.Context, userID, projectID string) (bool, error)
@@ -117,6 +120,21 @@ func (d *testDeps) setGlobalEnabled(v bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.globalEnabled = v
+}
+func (d *testDeps) BudgetLedger() *brokerbudget.Ledger {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.ledger
+}
+func (d *testDeps) DesktopBudgetAdmissionEnabled() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.budgetEnabled
+}
+func (d *testDeps) setBudget(ledger *brokerbudget.Ledger, enabled bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ledger, d.budgetEnabled = ledger, enabled
 }
 func (d *testDeps) CallerIdentity(ctx context.Context) (Caller, bool) {
 	c, ok := ctx.Value(callerCtxKey{}).(Caller)

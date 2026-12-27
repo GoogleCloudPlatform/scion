@@ -29,6 +29,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -674,13 +676,29 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		targetID = broker.RuntimeTarget.Type + ":" + broker.ID
 	}
 
+	// The budget charge, keyed by the desktop ID, precedes the broker
+	// allocation; every failure below hands it back.
+	charged, errCode, errMsg, status := h.admitDesktopBudget(r.Context(), adapter, broker, desktopID)
+	if errCode != "" {
+		writeErr(w, status, errCode, errMsg)
+		return
+	}
+	releaseCharge := func() {
+		if charged {
+			h.releaseDesktopBudget(r.Context(), broker.ID, desktopID)
+		}
+	}
+
 	allocationID, err := adapter.CreateDesktop(r.Context(), broker.ID, targetID, project.ID, desktopID, req.Name, 1, 1)
 	if err != nil {
+		releaseCharge()
 		switch {
 		case errors.Is(err, desktop.ErrUnverifiedSource):
 			writeErr(w, http.StatusUnprocessableEntity, ErrCodeSourceUnverified, sourceUnverifiedMessage)
 		case errors.Is(err, desktop.ErrIsolatedProviderRequired):
 			writeErr(w, http.StatusUnprocessableEntity, ErrCodeIsolatedProviderRequired, "runtime broker has no isolated desktop provider; desktop sessions never run on the Hub or Runtime Broker host")
+		case errors.Is(err, desktop.ErrBrokerDraining):
+			writeErr(w, http.StatusServiceUnavailable, "broker_draining", "runtime broker is draining desktops; no new desktop placement")
 		case errors.Is(err, desktop.ErrDesktopWorkloadUnsupported):
 			writeErr(w, http.StatusUnprocessableEntity, "desktop_workload_unsupported", "runtime broker target does not support desktops workload")
 		case errors.Is(err, desktop.ErrDesktopWorkloadDisabled):
@@ -712,6 +730,7 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 	}
 	if err := h.deps.Store().CreateDesktop(r.Context(), d); err != nil {
 		_, _ = adapter.DeleteDesktop(r.Context(), broker.ID, allocationID)
+		releaseCharge()
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to persist desktop")
 		return
 	}
@@ -724,10 +743,15 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		GrantSource:   "creator",
 	}
 	if err := h.deps.Store().UpsertDesktopParticipant(r.Context(), owner); err != nil {
-		// Compensate so no ownerless desktop or leaked broker capacity remains.
+		// Compensate so no ownerless desktop or leaked broker capacity
+		// remains. The budget charge follows the capacity: it is handed
+		// back once the row says capacity_released, and otherwise stays
+		// with the deleting row for a later DELETE or reconciliation.
 		_, _ = h.deps.Store().MarkDesktopDeleting(r.Context(), d.ID, h.deps.Now())
 		if _, delErr := adapter.DeleteDesktop(r.Context(), broker.ID, allocationID); delErr == nil {
-			_, _, _ = h.deps.Store().MarkDesktopCapacityReleased(r.Context(), d.ID)
+			if _, _, markErr := h.deps.Store().MarkDesktopCapacityReleased(r.Context(), d.ID); markErr == nil {
+				releaseCharge()
+			}
 		}
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to persist desktop owner")
 		return
@@ -827,6 +851,96 @@ func checkBrokerDesktopEligibility(b *store.RuntimeBroker) (errCode, errMsg stri
 	return "", "", http.StatusOK
 }
 
+// admitDesktopBudget decides shared-budget placement of desktopID on broker
+// (ptone/scion#12807) from the broker settings document, which heartbeats
+// never write:
+//   - desktopDrain set: refused (broker_draining), for explicit and
+//     generic placement alike, and the local gate is told to refuse too;
+//   - shared budget admission enabled (hub.desktops_broker_budget) and a
+//     ledger present: the desktop is charged before the broker allocation,
+//     and the ledger's refusals map to fail-closed statuses;
+//   - admission disabled: a broker with a configured desktopBudget refuses
+//     (its agents are not charged, so a charge could not be trusted), and
+//     a broker without one keeps slot-count placement, uncharged.
+//
+// charged reports whether a ledger charge exists for desktopID.
+func (h *Handlers) admitDesktopBudget(ctx context.Context, adapter BrokerAdapter, broker *store.RuntimeBroker, desktopID string) (charged bool, errCode, errMsg string, status int) {
+	settings, err := h.brokerSettings(ctx, broker.ID)
+	if err != nil {
+		return false, "store_error", "failed to load runtime broker settings", http.StatusInternalServerError
+	}
+	if settings.DesktopDrain {
+		if dc, ok := adapter.(DrainController); ok {
+			dc.SetBrokerDraining(broker.ID, true)
+		}
+		return false, "broker_draining", fmt.Sprintf("runtime broker %q is draining desktops; no new desktop placement", broker.ID), http.StatusServiceUnavailable
+	}
+	ledger := h.deps.BudgetLedger()
+	if !h.deps.DesktopBudgetAdmissionEnabled() || ledger == nil {
+		if settings.DesktopBudget != nil {
+			return false, "desktop_budget_admission_disabled", fmt.Sprintf("runtime broker %q has a shared budget but shared budget admission is disabled (experiment hub.desktops_broker_budget)", broker.ID), http.StatusServiceUnavailable
+		}
+		return false, "", "", http.StatusOK
+	}
+	_, err = ledger.Admit(ctx, brokerbudget.AdmitRequest{BrokerID: broker.ID, Kind: budget.KindDesktop, ResourceID: desktopID})
+	if err == nil {
+		return true, "", "", http.StatusOK
+	}
+	var exceeded *brokerbudget.ExceededError
+	switch {
+	case errors.As(err, &exceeded):
+		scope := "shared budget"
+		if exceeded.Class {
+			scope = "desktop class ceiling"
+		}
+		return false, "desktop_budget_exhausted", fmt.Sprintf("runtime broker %q %s exhausted: %s used %d of %d, requested %d",
+			broker.ID, scope, exceeded.Dimension, exceeded.Used, exceeded.Limit, exceeded.Requested), http.StatusConflict
+	case errors.Is(err, brokerbudget.ErrBrokerDraining):
+		return false, "broker_draining", fmt.Sprintf("runtime broker %q is draining desktops; no new desktop placement", broker.ID), http.StatusServiceUnavailable
+	case errors.Is(err, brokerbudget.ErrReservationConflict):
+		return false, "desktop_budget_conflict", "desktop budget charge conflicts with an existing charge; retry", http.StatusConflict
+	case errors.Is(err, brokerbudget.ErrCapacityUnknown):
+		return false, "desktop_budget_unknown", fmt.Sprintf("runtime broker %q has no valid shared budget (broker settings desktopBudget); no desktop placement", broker.ID), http.StatusServiceUnavailable
+	case errors.Is(err, brokerbudget.ErrEnforcementDisabled):
+		return false, "desktop_budget_admission_disabled", "broker quota enforcement is disabled; shared budget admission refuses rather than admits unchecked", http.StatusServiceUnavailable
+	case errors.Is(err, brokerbudget.ErrReconcilePending):
+		return false, "desktop_budget_reconciling", "shared budget startup reconciliation has not completed; retry", http.StatusServiceUnavailable
+	case errors.Is(err, brokerbudget.ErrLimitDefinitionMissing), errors.Is(err, brokerbudget.ErrLimitDefinitionIncompatible):
+		return false, "desktop_budget_unavailable", "shared budget limit definitions are missing or incompatible; no desktop placement", http.StatusServiceUnavailable
+	default:
+		slog.Warn("desktop budget admission failed", "broker_id", broker.ID, "desktop_id", desktopID, "error", err)
+		return false, "store_error", "failed to charge the runtime broker shared budget", http.StatusInternalServerError
+	}
+}
+
+// brokerSettings returns brokerID's settings document, or the zero document
+// when the broker has none.
+func (h *Handlers) brokerSettings(ctx context.Context, brokerID string) (store.BrokerSettings, error) {
+	rec, err := h.deps.Store().GetBrokerSettings(ctx, brokerID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return store.BrokerSettings{}, nil
+		}
+		return store.BrokerSettings{}, err
+	}
+	return rec.Settings, nil
+}
+
+// releaseDesktopBudget hands desktopID's shared budget charge back. It is
+// idempotent, runs to completion when the request is already cancelled,
+// and on failure leaves the charge to the next DELETE retry or startup
+// reconciliation rather than failing the caller.
+func (h *Handlers) releaseDesktopBudget(ctx context.Context, brokerID, desktopID string) {
+	ledger := h.deps.BudgetLedger()
+	if ledger == nil {
+		return
+	}
+	if _, err := ledger.Release(context.WithoutCancel(ctx), brokerID, budget.KindDesktop, desktopID); err != nil {
+		slog.Warn("desktop budget charge not released; reconciliation will release it",
+			"broker_id", brokerID, "desktop_id", desktopID, "error", err)
+	}
+}
+
 // deleteDesktop marks the desktop deleting, tears down the broker allocation
 // and closes all live streams, and only marks capacity_released=true once
 // broker teardown succeeds. Repeat DELETEs safely retry teardown while
@@ -847,6 +961,11 @@ func (h *Handlers) deleteDesktop(w http.ResponseWriter, r *http.Request, d *stor
 	}
 
 	if deleting.CapacityReleased {
+		// Released earlier; the charge release is idempotent and covers a
+		// crash between the release mark and the charge release.
+		if deleting.BrokerID != "" {
+			h.releaseDesktopBudget(r.Context(), deleting.BrokerID, deleting.ID)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"id":                deleting.ID,
 			"status":            deleting.Status,
@@ -875,6 +994,9 @@ func (h *Handlers) deleteDesktop(w http.ResponseWriter, r *http.Request, d *stor
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to finalize desktop capacity release")
 		return
+	}
+	if finalized.BrokerID != "" {
+		h.releaseDesktopBudget(r.Context(), finalized.BrokerID, finalized.ID)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

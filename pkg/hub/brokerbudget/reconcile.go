@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
@@ -305,7 +306,11 @@ func (l *Ledger) ReconcileBroker(ctx context.Context, brokerID string) (Reconcil
 	if err != nil {
 		return rep, err
 	}
-	l.logger.Info("broker budget reconciled", "broker_id", brokerID,
+	level := slog.LevelDebug
+	if rep.Released+rep.Charged+rep.Repaired+rep.Unknown > 0 {
+		level = slog.LevelInfo
+	}
+	l.logger.Log(ctx, level, "broker budget reconciled", "broker_id", brokerID,
 		"kept", rep.Kept, "pending", rep.Pending, "released", rep.Released, "charged", rep.Charged, "repaired", rep.Repaired,
 		"unknown", rep.Unknown, "no_budget", rep.NoBudget, "retired", rep.Retired)
 	return rep, nil
