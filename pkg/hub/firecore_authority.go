@@ -451,6 +451,38 @@ func (s *Server) agentHasProjectPermissions(ctx context.Context, st store.Store,
 	return true, nil
 }
 
+// checkRecordedTriggerProjectReadAuthority verifies that a user-recorded
+// trigger's authority still resolves, is permitted by its frozen effect ceiling
+// for project.read, and holds live ActionRead on projectID. Contained in
+// firecore_authority.go per TestFireCoreAuthorityCallersContained and takes
+// hubfire.RecordedAuthority (never store.Trigger) per TestFireCoreContainment.
+func checkRecordedTriggerProjectReadAuthority(ctx context.Context, s *Server, projectID string, rec hubfire.RecordedAuthority) (bool, error) {
+	if s == nil || s.store == nil {
+		return false, errors.New("trigger recorded authority checker unavailable")
+	}
+	auth, identity, err := s.resolveRecordedAuthority(ctx, rec, projectID, "project.read")
+	if err != nil {
+		if errors.Is(err, errScheduledAuthorityDenied) || errors.Is(err, errScheduledAuthorityUnrecorded) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !EffectCeilingAllows(auth.Ceiling, "project.read", false) {
+		return false, nil
+	}
+	proj, err := s.store.GetProject(ctx, projectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return false, nil
+		}
+		return false, err
+	}
+	if s.authzService == nil {
+		return false, errors.New("authorization service is uninitialized")
+	}
+	return s.authzService.CheckAccess(ctx, identity, projectResource(proj), ActionRead).Allowed, nil
+}
+
 // checkRecordedTriggerCreateAuthority validates the recorded authority of a
 // System One-bearing trigger before any model evaluation or egress (T2 M1) and
 // again at action time for agent-recorded System One triggers (ptone/scion#10466).

@@ -26,7 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	hubpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/presence"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
-	trigpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/presence"
+	trigpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/userpresence"
 	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"

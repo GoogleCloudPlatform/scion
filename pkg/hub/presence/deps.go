@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
-	trigpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/presence"
+	trigpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/userpresence"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 

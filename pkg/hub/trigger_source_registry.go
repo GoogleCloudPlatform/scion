@@ -755,27 +755,11 @@ func checkUserPresenceTriggerRecordedAuthority(ctx context.Context, srv *Server,
 		return "", nil
 
 	case store.DelegationPrincipalUser:
-		auth, identity, err := srv.resolveRecordedAuthority(ctx, rec, tr.ProjectID, "project.read")
+		allowed, err := checkRecordedTriggerProjectReadAuthority(ctx, srv, tr.ProjectID, rec)
 		if err != nil {
-			if errors.Is(err, errScheduledAuthorityDenied) || errors.Is(err, errScheduledAuthorityUnrecorded) {
-				return trigger.ErrFireRecordedAuthorityRefused, nil
-			}
 			return "", err
 		}
-		if !EffectCeilingAllows(auth.Ceiling, "project.read", false) {
-			return trigger.ErrFireRecordedAuthorityRefused, nil
-		}
-		proj, err := srv.store.GetProject(ctx, tr.ProjectID)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-				return trigger.ErrFireRecordedAuthorityRefused, nil
-			}
-			return "", err
-		}
-		if srv.authzService == nil {
-			return "", errors.New("authorization service is uninitialized")
-		}
-		if !srv.authzService.CheckAccess(ctx, identity, projectResource(proj), ActionRead).Allowed {
+		if !allowed {
 			return trigger.ErrFireRecordedAuthorityRefused, nil
 		}
 		return "", nil

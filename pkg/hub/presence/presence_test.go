@@ -33,7 +33,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
-	trigpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/presence"
+	trigpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/userpresence"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"

@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package presence holds pure, store-free projection and event-building logic
-// for the built-in user_presence trigger source (ptone/scion#12774).
-package presence
+// Package userpresence holds pure, store-free projection and event-building
+// logic for the built-in user_presence trigger source (ptone/scion#12774).
+package userpresence
 
 import (
 	"errors"
