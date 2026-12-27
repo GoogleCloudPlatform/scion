@@ -764,6 +764,51 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 		}
 		trigAct := baseAct.WithTrigger(trigRef)
 
+		if sourcePolicy.AlwaysCheckRecordedAuthority {
+			if deps.RecordedAuthorityChecker == nil {
+				if isDryRun {
+					cand.Outcome = CandidateOutcomeUndetermined
+					cand.Reason = CandidateReasonFailed
+					results = append(results, cand)
+					continue
+				}
+				logger.Warn("trigger: recorded authority checker unavailable",
+					"eventID", baseEvent.ID, "projectID", baseEvent.ProjectID, "triggerID", tr.ID)
+				return EvalResult{
+					Candidates:    results,
+					BudgetUsed:    budget.Spent(),
+					EnrichedEvent: &baseEvent,
+				}, errors.New("trigger: recorded authority checker unavailable")
+			}
+			refusal, authErr := deps.RecordedAuthorityChecker.CheckRecordedAuthority(ctx, tr)
+			if authErr != nil {
+				if isDryRun {
+					cand.Outcome = CandidateOutcomeUndetermined
+					cand.Reason = CandidateReasonFailed
+					results = append(results, cand)
+					continue
+				}
+				logger.Warn("trigger: recorded authority check failed",
+					"eventID", baseEvent.ID, "projectID", baseEvent.ProjectID, "triggerID", tr.ID, "error", authErr)
+				return EvalResult{
+					Candidates:    results,
+					BudgetUsed:    budget.Spent(),
+					EnrichedEvent: &baseEvent,
+				}, errors.New("trigger: authority check failed")
+			}
+			if refusal != "" {
+				cand.Outcome = CandidateOutcomeSkipped
+				cand.Reason = CandidateReasonInitiatorNotAuthorized
+				cand.RefusedByAuthority = true
+				cand.CountAsMatch = true
+				cand.FireSubject = deriveFireSubject(baseEvent.Subject)
+				cand.SkipReason = refusal
+				cand.AuditReason = AuditReasonInitiatorNotAuthorized
+				results = append(results, cand)
+				continue
+			}
+		}
+
 		if len(matchRules) == 0 {
 			if budget.Exhausted() {
 				cand.Outcome = CandidateOutcomeSkipped
@@ -828,7 +873,7 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 			// refusal or transient lookup error). Runs in both EvalLive and
 			// EvalDryRun; in EvalDryRun a checker error classifies this candidate
 			// as undetermined/failed without aborting the remaining candidates.
-			if hasSystemOne {
+			if hasSystemOne && !sourcePolicy.AlwaysCheckRecordedAuthority {
 				if deps.RecordedAuthorityChecker == nil {
 					if isDryRun {
 						cand.Outcome = CandidateOutcomeUndetermined

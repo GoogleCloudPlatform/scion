@@ -77,6 +77,15 @@ type SourceKindPolicy struct {
 	// AgentCallerSelfTargetOnly restricts agent callers authoring message
 	// triggers for this source kind to target only themselves.
 	AgentCallerSelfTargetOnly bool
+	// NonDispatchMessageOnly restricts triggers for this source kind to
+	// non-dispatch, non-wake message actions only (rejecting all non-message
+	// action types, offline="start" message actions, and wake=true on create,
+	// update, and fire).
+	NonDispatchMessageOnly bool
+	// AlwaysCheckRecordedAuthority causes the evaluator to run
+	// RecordedAuthorityChecker before firing every candidate trigger for this
+	// source kind, even when the trigger has no System One rules.
+	AlwaysCheckRecordedAuthority bool
 }
 
 // CheckExperiments reports whether all experiment gates declared on p are
@@ -168,7 +177,9 @@ func sourceKindPolicyEqual(a, b SourceKindPolicy) bool {
 		a.AuthoringSupported == b.AuthoringSupported &&
 		a.DisplayName == b.DisplayName &&
 		a.FrameSourceLabel == b.FrameSourceLabel &&
-		a.AgentCallerSelfTargetOnly == b.AgentCallerSelfTargetOnly
+		a.AgentCallerSelfTargetOnly == b.AgentCallerSelfTargetOnly &&
+		a.NonDispatchMessageOnly == b.NonDispatchMessageOnly &&
+		a.AlwaysCheckRecordedAuthority == b.AlwaysCheckRecordedAuthority
 }
 
 // RegisterSourceKind registers dispatcher and hub policy for a trigger source

@@ -169,6 +169,16 @@ func (c serverTriggerCore) CheckRecordedAuthority(ctx context.Context, tr *store
 	if c.srv == nil || tr == nil {
 		return "", errors.New("trigger recorded authority checker unavailable")
 	}
+	if reg, ok := LookupTriggerSourceHub(tr.SourceKind); ok && reg.RecordedAuthorityChecker != nil {
+		refusal, err := reg.RecordedAuthorityChecker(ctx, c.srv, tr)
+		if err != nil || refusal != "" {
+			return refusal, err
+		}
+		rules, rErr := trigger.MatchRules(*tr)
+		if rErr != nil || !trigger.HasSystemOneMatchRule(rules) {
+			return "", nil
+		}
+	}
 	rec := hubfire.RecordedAuthority{
 		DefinitionKind: hubfire.DefinitionKindTrigger,
 		DefinitionID:   tr.ID,
