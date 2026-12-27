@@ -727,6 +727,20 @@ export function neverSuspendEnabled(): boolean {
 }
 
 /**
+ * User presence trigger source (hub.presence_triggers, ptone/scion#12774):
+ * gates the built-in user_presence trigger source kind and debounced
+ * user_presence.online / user_presence.offline edge events. Presentation only:
+ * the hub enforces hub.presence_triggers (alongside hub.triggers and
+ * hub.user_presence) on trigger authoring and fire evaluation. Default OFF.
+ */
+export const PRESENCE_TRIGGERS_FLAG = 'hub.presence_triggers';
+
+/** Whether the user_presence trigger source UI is enabled in this session. */
+export function presenceTriggersEnabled(): boolean {
+  return isFeatureEnabled(PRESENCE_TRIGGERS_FLAG);
+}
+
+/**
  * Editable profile display name (web.profile_display_name, ptone/scion#11176):
  * shows the Profile section and Display name field in Profile > Settings.
  * Presentation only: Hub validation, auditing, and live-row freshness apply

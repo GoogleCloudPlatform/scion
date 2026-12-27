@@ -82,6 +82,7 @@
         "experiments.hub.mcp_server:boolean",
         "experiments.hub.message_policies:boolean",
         "experiments.hub.multi_identity:boolean",
+        "experiments.hub.presence_triggers:boolean",
         "experiments.hub.project_template_overrides:boolean",
         "experiments.hub.scim_provisioning:boolean",
         "experiments.hub.system_one:boolean",

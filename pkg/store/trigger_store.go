@@ -87,6 +87,7 @@ const (
 	TriggerSourceKindJira           = "jira"
 	TriggerSourceKindChat           = "chat"
 	TriggerSourceKindAgentLifecycle = "agent_lifecycle"
+	TriggerSourceKindUserPresence   = "user_presence"
 
 	TriggerDialectCEL = "cel"
 

@@ -697,6 +697,13 @@ const AgentVersionSkewVisibility = "hub.agent_version_skew_visibility"
 // Profile Settings presence card is hidden.
 const UserPresence = "hub.user_presence"
 
+// PresenceTriggers gates the built-in user_presence trigger source kind,
+// authoring triggers with source.kind=user_presence, and enqueuing debounced
+// user_presence.online / user_presence.offline edge events (ptone/scion#12774).
+// Requires hub.triggers and hub.user_presence. Default off; also serves as the
+// Hub-admin global disable switch for user_presence triggers.
+const PresenceTriggers = "hub.presence_triggers"
+
 // VoiceMode gates the shared Hub WebSocket voice endpoint (/api/v1/voice/ws),
 // personal live-agent delegate principal and delegate DM routing, hands-free
 // automatic turn detection (auto_turns session capability), verified reply
@@ -2260,6 +2267,17 @@ var compiled = []Experiment{
 		Name:        UserPresence,
 		Title:       "Scion-wide user presence",
 		Description: "Enables Scion-wide coarse Active/Away user presence leases, project-scoped presence snapshots and SSE updates, and the Profile Settings presence visibility preference (ptone/scion#12774). While off, presence endpoints fail closed with 404 and the Profile presence card is hidden.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12774",
+		Owner:       "presence",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        PresenceTriggers,
+		Title:       "User presence trigger source",
+		Description: "Enables the built-in user_presence trigger source kind, authoring non-dispatch message triggers with source.kind=user_presence, and enqueuing debounced user_presence.online / user_presence.offline edge events (ptone/scion#12774). Requires hub.triggers and hub.user_presence; also acts as the Hub-admin global disable switch.",
 		Default:     false,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
