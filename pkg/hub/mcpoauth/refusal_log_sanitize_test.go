@@ -402,3 +402,111 @@ func TestAuthorizeRefusalLogs_NoSQLite(t *testing.T) {
 		})
 	}
 }
+
+func TestHostileClientIDSanitizedInHandlerLogs_NoSQLite(t *testing.T) {
+	newSvc := func(t *testing.T) (*Service, *syncLogBuffer) {
+		t.Helper()
+		buf := &syncLogBuffer{}
+		logger := slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		deps := &minimalDeps{
+			exps: map[string]bool{
+				experiments.MCPServer: true,
+				experiments.MCPOAuth:  true,
+			},
+			mcpPublicURL: "https://mcp.example.com/mcp",
+			mcpPath:      "/mcp",
+			webPublicURL: "https://hub.example.com",
+			now:          time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC),
+		}
+		return NewWithRuntime(deps, NewRuntime(WithLogger(logger))), buf
+	}
+
+	hostileCases := []struct {
+		name         string
+		rawClientID  string
+		wantClientID string
+		forbidden    []string
+	}{
+		{
+			name:         "refresh token shaped client_id",
+			rawClientID:  "scion_ort_secretrefreshtoken999",
+			wantClientID: "[redacted]",
+			forbidden:    []string{"scion_ort_secretrefreshtoken999", "secretrefreshtoken999"},
+		},
+		{
+			name:         "access token shaped client_id",
+			rawClientID:  "scion_oat_secretaccesstoken888",
+			wantClientID: "[redacted]",
+			forbidden:    []string{"scion_oat_secretaccesstoken888", "secretaccesstoken888"},
+		},
+		{
+			name:         "bearer token shaped client_id",
+			rawClientID:  "Bearer secretbearertoken777",
+			wantClientID: "[redacted]",
+			forbidden:    []string{"secretbearertoken777"},
+		},
+		{
+			name:         "url with userinfo query fragment and control chars",
+			rawClientID:  "https://alice:hunter2@evil.example.com/meta.json?token=qs_secret_123#frag_secret\ninjected=1",
+			wantClientID: "https://evil.example.com/meta.json",
+			forbidden:    []string{"alice", "hunter2", "qs_secret_123", "frag_secret", "injected=1"},
+		},
+		{
+			name:         "control characters stripped",
+			rawClientID:  "hostile-client\ninjected=true\r\t",
+			wantClientID: "hostile-clientinjected=true",
+			forbidden:    []string{"\ninjected"},
+		},
+	}
+
+	for _, tc := range hostileCases {
+		t.Run("authorize/"+tc.name, func(t *testing.T) {
+			svc, buf := newSvc(t)
+			q := url.Values{
+				"client_id":    {tc.rawClientID},
+				"redirect_uri": {"https://app.example.com/cb"},
+			}
+			req := httptest.NewRequest(http.MethodGet, "https://hub.example.com/oauth/authorize?"+q.Encode(), nil)
+			rec := httptest.NewRecorder()
+			svc.HandleAuthorize(rec, req)
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			recs := buf.Records(t)
+			require.Len(t, recs, 1, "expected exactly one log line")
+			assert.Equal(t, string(RefusalEndpointAuthorize), recs[0][AttrRefusalEndpoint])
+			assert.Equal(t, string(RefusalReasonUnknownClient), recs[0][AttrRefusalReason])
+			assert.Equal(t, tc.wantClientID, recs[0][AttrRefusalClientID])
+
+			rawLog := strings.TrimSpace(buf.String())
+			assert.Equal(t, 1, len(strings.Split(rawLog, "\n")), "log output must be a single line")
+			for _, f := range tc.forbidden {
+				assert.NotContains(t, rawLog, f)
+			}
+		})
+
+		t.Run("token_unsupported_grant/"+tc.name, func(t *testing.T) {
+			svc, buf := newSvc(t)
+			form := url.Values{
+				"grant_type": {"client_credentials"},
+				"client_id":  {tc.rawClientID},
+			}
+			req := httptest.NewRequest(http.MethodPost, "https://mcp.example.com/oauth/token", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			svc.HandleToken(rec, req)
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			recs := buf.Records(t)
+			require.Len(t, recs, 1, "expected exactly one log line")
+			assert.Equal(t, string(RefusalEndpointToken), recs[0][AttrRefusalEndpoint])
+			assert.Equal(t, string(RefusalReasonUnsupportedGrantType), recs[0][AttrRefusalReason])
+			assert.Equal(t, tc.wantClientID, recs[0][AttrRefusalClientID])
+
+			rawLog := strings.TrimSpace(buf.String())
+			assert.Equal(t, 1, len(strings.Split(rawLog, "\n")), "log output must be a single line")
+			for _, f := range tc.forbidden {
+				assert.NotContains(t, rawLog, f)
+			}
+		})
+	}
+}

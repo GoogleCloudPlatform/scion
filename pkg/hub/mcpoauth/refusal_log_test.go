@@ -481,4 +481,52 @@ func TestTokenRefusalLogs_AndNoSecretLeakage(t *testing.T) {
 		assert.Equal(t, string(mcpoauth.RefusalReasonInvalidRefreshToken), recs[0][mcpoauth.AttrRefusalReason])
 		assert.NotContains(t, logBuf.String(), fakeRefresh)
 	})
+
+	t.Run("hostile client_id sanitized on invalid refresh token and auth code", func(t *testing.T) {
+		svc, _, logBuf, _ := newRefusalTestEnv(t)
+
+		// Token-shaped client_id on invalid refresh token
+		hostileTokenClientID := store.MCPOAuthRefreshTokenPrefix + "hostile-client-secret-999"
+		fakeRefresh := store.MCPOAuthRefreshTokenPrefix + "unknown-refresh-token-value"
+		rec := postToken(svc, url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {fakeRefresh},
+			"client_id":     {hostileTokenClientID},
+		})
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		recs := logBuf.Records(t)
+		require.Len(t, recs, 1)
+		assert.Equal(t, string(mcpoauth.RefusalEndpointToken), recs[0][mcpoauth.AttrRefusalEndpoint])
+		assert.Equal(t, string(mcpoauth.RefusalReasonInvalidRefreshToken), recs[0][mcpoauth.AttrRefusalReason])
+		assert.Equal(t, "[redacted]", recs[0][mcpoauth.AttrRefusalClientID])
+		rawLog := strings.TrimSpace(logBuf.String())
+		assert.Equal(t, 1, len(strings.Split(rawLog, "\n")))
+		assert.NotContains(t, rawLog, hostileTokenClientID)
+		assert.NotContains(t, rawLog, fakeRefresh)
+
+		// Userinfo + query + control-char URL client_id on invalid auth code
+		hostileURLClientID := "https://u:pw@x.example/m.json?token=url_secret_xyz#frag\ninjected=true"
+		logBuf.Reset()
+		rec = postToken(svc, url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {"nonexistent-auth-code-secret"},
+			"client_id":     {hostileURLClientID},
+			"redirect_uri":  {"https://client.example.com/callback"},
+			"code_verifier": {secretVerifier},
+			"resource":      {"https://mcp.example.com/mcp"},
+		})
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		recs = logBuf.Records(t)
+		require.Len(t, recs, 1)
+		assert.Equal(t, string(mcpoauth.RefusalEndpointToken), recs[0][mcpoauth.AttrRefusalEndpoint])
+		assert.Equal(t, string(mcpoauth.RefusalReasonInvalidAuthCode), recs[0][mcpoauth.AttrRefusalReason])
+		assert.Equal(t, "https://x.example/m.json", recs[0][mcpoauth.AttrRefusalClientID])
+		rawLog = strings.TrimSpace(logBuf.String())
+		assert.Equal(t, 1, len(strings.Split(rawLog, "\n")))
+		assert.NotContains(t, rawLog, "u:pw")
+		assert.NotContains(t, rawLog, "url_secret_xyz")
+		assert.NotContains(t, rawLog, "injected=true")
+		assert.NotContains(t, rawLog, "nonexistent-auth-code-secret")
+		assert.NotContains(t, rawLog, secretVerifier)
+	})
 }
