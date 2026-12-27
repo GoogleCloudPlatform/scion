@@ -1120,6 +1120,12 @@ func TestVoiceMemory_TwoProcessHA_Postgres(t *testing.T) {
 		require.Len(t, listResp.Entries, 1)
 		assert.Equal(t, "fresh-note", listResp.Entries[0].Key)
 
+		// Hub B enforces a per-user provider-turn budget (burst 6, one token per
+		// 3s). Scenarios 1-3 spend it all, including the verified recall
+		// recovery synthesis in scenario 1, so let one token refill before this
+		// turn instead of racing the limiter.
+		time.Sleep(4 * time.Second)
+
 		const tagFresh uint32 = 0x5001
 		mockOpenAI.setScript(tagFresh, providerTurnScript{
 			toolName:   "list_memory",

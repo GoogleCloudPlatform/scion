@@ -148,6 +148,15 @@ func startRecallRealtimeServer(t *testing.T, scripts map[uint32]providertest.Rec
 					_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": respID, "status": "completed"}})
 					continue
 				}
+				if audio.Len() == 0 {
+					// A synthesis turn for Hub-authored wording (no captured
+					// utterance): the fake upstream has no speech to offer, so
+					// the Hub must recover with its bundled local line.
+					rs.mu.Unlock()
+					_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": respID}})
+					_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": respID, "status": "completed"}})
+					continue
+				}
 				rs.planTools = append(rs.planTools, toolNames(rc.Response.Tools))
 				tag, _ := providertest.TagOf(audio.Bytes())
 				audio.Reset()
@@ -224,6 +233,19 @@ func newRecallAdapter(t *testing.T, wsURL string, enabled bool) *Adapter {
 // real adapter over a fake WebSocket (no network, no credentials).
 func TestRecallConformance_OpenAI(t *testing.T) {
 	providertest.RecallConformance(t, func(t *testing.T, scripts map[uint32]providertest.RecallScript) providertest.RecallSubject {
+		rs, wsURL := startRecallRealtimeServer(t, scripts)
+		return providertest.RecallSubject{
+			Subject:       providertest.Subject{Provider: newRecallAdapter(t, wsURL, true)},
+			ToolResponses: rs.toolResponses,
+		}
+	})
+}
+
+// TestRecallRecoveryConformance_OpenAI proves spoken clarification and
+// unverified-fallback recovery over the OpenAI adapter when provider synthesis
+// of the Hub wording is unavailable.
+func TestRecallRecoveryConformance_OpenAI(t *testing.T) {
+	providertest.RecallRecoveryConformance(t, func(t *testing.T, scripts map[uint32]providertest.RecallScript) providertest.RecallSubject {
 		rs, wsURL := startRecallRealtimeServer(t, scripts)
 		return providertest.RecallSubject{
 			Subject:       providertest.Subject{Provider: newRecallAdapter(t, wsURL, true)},

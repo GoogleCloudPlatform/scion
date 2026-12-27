@@ -272,8 +272,8 @@ func TestRecall_LifecycleAnswerSourceValidationAndRateLimit(t *testing.T) {
 
 	msgs1, frames1 := r.ask(t, "what did the designer say")
 	assertNoSendArtifacts(t, r, msgs1)
-	if len(frames1) != 0 {
-		t.Fatal("fallback must be caption-only")
+	if len(frames1) == 0 {
+		t.Fatal("fixed Hub wording must be spoken, not left caption-only")
 	}
 	srcs := answerSources(msgs1)
 	if len(srcs) != 1 || srcs[0].State != AnswerSourceUnverifiedFallback || srcs[0].AnswerKind != AnswerKindStatus {
@@ -288,7 +288,7 @@ func TestRecall_LifecycleAnswerSourceValidationAndRateLimit(t *testing.T) {
 		t.Fatalf("lifecycle source = %+v", srcs[0].Sources)
 	}
 	caps := assistantCaptions(msgs1)
-	if len(caps) != 1 || !strings.Contains(caps[0], "marked completed in the Hub") || strings.Contains(caps[0], "finished the report") {
+	if len(caps) != 2 || caps[0] != RecallRepeatUnavailableText || !strings.Contains(caps[1], "marked completed in the Hub") || strings.Contains(caps[1], "finished the report") {
 		t.Fatalf("fallback caption = %q", caps)
 	}
 

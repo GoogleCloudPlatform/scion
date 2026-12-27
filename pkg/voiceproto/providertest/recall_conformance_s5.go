@@ -399,9 +399,11 @@ func runS5ExactReadConformance(t *testing.T, f RecallFactory) {
 		if len(srcs) == 0 || srcs[len(srcs)-1].State != voiceproto.AnswerSourceUnavailable || len(srcs[len(srcs)-1].Sources) != 0 {
 			t.Fatalf("ambiguous sources=%+v, want unavailable with no sources", srcs)
 		}
-		if len(caps) == 0 || !strings.Contains(caps[0].Text, "build-red") || !strings.Contains(caps[0].Text, "build-blue") ||
-			strings.Contains(caps[0].Text, "riddle") || strings.Contains(caps[0].Text, "teal") {
-			t.Fatalf("ambiguous caption=%+v, want clarification with no content", caps)
+		// The playback caption is the exact bundled line; the authorized
+		// clarification naming the candidates follows as written context.
+		if len(caps) != 2 || caps[0].Text != bundledClarifyLine || !strings.Contains(caps[1].Text, "build-red") || !strings.Contains(caps[1].Text, "build-blue") ||
+			strings.Contains(caps[1].Text, "riddle") || strings.Contains(caps[1].Text, "teal") {
+			t.Fatalf("ambiguous caption=%+v, want bundled line then clarification with no content", caps)
 		}
 		if len(reasons) == 0 || reasons[len(reasons)-1] != recall.FallbackReasonAmbiguousSource {
 			t.Fatalf("fallback reasons=%+v, want %q", reasons, recall.FallbackReasonAmbiguousSource)

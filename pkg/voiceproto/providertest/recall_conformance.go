@@ -361,10 +361,11 @@ func projectsSummaryCase(t *testing.T, f RecallFactory, name string, tag uint32,
 	if facts.Projects != nil && srcs[0].AnswerKind != voiceproto.AnswerKindStatus {
 		t.Fatalf("%s: answer_kind = %q, want status", name, srcs[0].AnswerKind)
 	}
+	captions = authorizedCaptions(t, captions)
 	if len(captions) != 1 {
 		t.Fatalf("%s: captions = %q, want 1", name, captions)
 	}
-	if wantSpoken != (len(frames) > 0) {
+	if wantSpoken = wantSpoken || wantState == voiceproto.AnswerSourceUnverifiedFallback; wantSpoken != (len(frames) > 0) {
 		t.Fatalf("%s: spoken = %v, want %v", name, len(frames) > 0, wantSpoken)
 	}
 	if wantHas != "" && !strings.Contains(captions[0], wantHas) {
@@ -512,11 +513,16 @@ func recallCase(t *testing.T, f RecallFactory, name string, tag uint32, revoke b
 	if !want.state.CarriesSources() && len(srcs[0].Sources) != 0 {
 		t.Fatalf("state %s carried sources", want.state)
 	}
+	captions = authorizedCaptions(t, captions)
 	if len(captions) != 1 {
 		t.Fatalf("captions = %q, want exactly one", captions)
 	}
-	if want.spoken != run.Spoken {
-		t.Fatalf("spoken = %v, want %v", run.Spoken, want.spoken)
+	// An unverified fallback is never caption-only: its fixed Hub wording is
+	// spoken (provider audio verified against the wording, else the bundled
+	// local line).
+	wantSpoken := want.spoken || want.state == voiceproto.AnswerSourceUnverifiedFallback
+	if wantSpoken != run.Spoken {
+		t.Fatalf("spoken = %v, want %v", run.Spoken, wantSpoken)
 	}
 	if want.captionHas != "" && !strings.Contains(captions[0], want.captionHas) {
 		t.Fatalf("caption %q lacks %q", captions[0], want.captionHas)

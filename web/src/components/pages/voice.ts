@@ -3912,9 +3912,20 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private captionStatusLabel(c: VoiceCaptionEntry, isActivePlaying = false): string {
+  private captionStatusLabel(
+    c: VoiceCaptionEntry,
+    isActivePlaying = false,
+    isAnswerTurn = false
+  ): string {
     if (c.interrupted) return 'Interrupted';
     if (!c.final) return isActivePlaying ? 'Playing' : 'Live';
+    if (c.speaker === 'assistant' && isAnswerTurn) {
+      // A stream id proves neither completion nor summary content: report what
+      // the client actually acknowledged.
+      if (!c.playbackId) return 'Caption only';
+      if (c.playbackCompleted) return 'Completed';
+      return isActivePlaying ? 'Playing' : 'Playback unconfirmed';
+    }
     if (c.speaker === 'assistant' && c.outcomeKind) {
       if (!c.playbackId) return 'Written';
       if (c.playbackCompleted) return 'Spoken';
@@ -3922,22 +3933,42 @@ export class ScionPageVoice extends LitElement {
     return 'Final';
   }
 
+  /** True only when this caption's own stream was acknowledged completed and not interrupted. */
+  private isCompletedSpoken(c: VoiceCaptionEntry): boolean {
+    return !!c.playbackId && c.playbackCompleted === true && !c.interrupted;
+  }
+
   private renderCaptionItem(
     c: VoiceCaptionEntry,
     assistantLabel = 'Assistant',
-    isActivePlaying = false
+    isActivePlaying = false,
+    isAnswerTurn = false
   ): TemplateResult {
-    const statusLabel = this.captionStatusLabel(c, isActivePlaying);
+    const statusLabel = this.captionStatusLabel(c, isActivePlaying, isAnswerTurn);
+    if (
+      assistantLabel === 'Spoken summary' &&
+      c.speaker === 'assistant' &&
+      !this.isCompletedSpoken(c)
+    ) {
+      // Only a stream the client acknowledged as completed, without
+      // interruption, was spoken.
+      assistantLabel = 'Assistant';
+    }
     if (c.rendition === 'summary' || c.rendition === 'full') {
       const isSummary = c.rendition === 'summary';
-      const label = isSummary ? 'Spoken summary' : 'Full reply caption';
+      const spokenSummary = isSummary && this.isCompletedSpoken(c);
+      const label = isSummary
+        ? spokenSummary
+          ? 'Spoken summary'
+          : 'Summary caption'
+        : 'Full reply caption';
       return html`
         <li
           class="caption-item ${isSummary ? 'caption-item--summary' : 'caption-item--full'}"
           data-caption-span=${c.spanId}
           data-caption-rendition=${c.rendition}
           data-caption-attempt=${c.attemptId ?? ''}
-          ?data-spoken-summary=${isSummary}
+          ?data-spoken-summary=${spokenSummary}
         >
           <div class="item-meta">
             <span
@@ -4843,7 +4874,14 @@ export class ScionPageVoice extends LitElement {
       : readMode.kind === 'full_read_in_feed'
         ? item.captions.filter((c) => c.speaker !== 'assistant')
         : item.captions;
-    const assistantLabel = readMode.kind === 'spoken_summary' ? 'Spoken summary' : 'Assistant';
+    // Labels are per caption: "Spoken summary" needs a verified answer whose
+    // caption came with its own playback stream. Recovery wording (clarification,
+    // unverified fallback, unavailable) is plain "Assistant", whatever played.
+    const answerVerified = item.answer?.message.state === 'verified';
+    const labelFor = (c: VoiceCaptionEntry): string =>
+      readMode.kind === 'spoken_summary' && answerVerified && this.isCompletedSpoken(c)
+        ? 'Spoken summary'
+        : 'Assistant';
     return html`
       <li
         class="feed-standalone"
@@ -4853,7 +4891,14 @@ export class ScionPageVoice extends LitElement {
       >
         ${visibleCaptions.length > 0
           ? html`<ul class="caption-list" aria-label="Turn captions">
-              ${visibleCaptions.map((c) => this.renderCaptionItem(c, assistantLabel))}
+              ${visibleCaptions.map((c) =>
+                this.renderCaptionItem(
+                  c,
+                  labelFor(c),
+                  !!c.playbackId && c.playbackId === this.voiceState.activePlaybackId,
+                  item.answer !== undefined
+                )
+              )}
             </ul>`
           : nothing}
         ${readMode.kind === 'full_read_in_feed'
