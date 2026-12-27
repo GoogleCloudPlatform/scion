@@ -89,11 +89,12 @@ var KubernetesServiceAccountMappings = KeyDef{
 // DesktopDrain is the operator-set drain of a broker's desktop workload
 // (ptone/scion#12807): while true, no new desktop is placed on the broker,
 // explicit placement included; existing desktops keep streaming, control,
-// cleanup and delete. It is persisted in the settings document, which the
-// broker heartbeat never writes, so a heartbeat cannot clear it.
+// cleanup and delete, and the broker's agent launches are unaffected. It is
+// persisted in the settings document, which the broker heartbeat never
+// writes, so a heartbeat cannot clear it.
 var DesktopDrain = KeyDef{
 	Name:        "desktopDrain",
-	Description: "Drain the broker's desktop workload: refuse new desktop placement (explicit placement included) while keeping existing desktops running. Heartbeats never change it.",
+	Description: "Drain the broker's desktop workload: refuse new desktop placement (explicit placement included) while keeping existing desktops running; agent launches are unaffected. Heartbeats never change it.",
 	Permission:  "broker.update",
 	Scope:       ScopeBroker,
 }

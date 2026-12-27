@@ -298,6 +298,16 @@ func (m *BrokerDesktopManager) BeginPlacementIntent(desktopID string) (withdraw 
 	}
 }
 
+// PlacementIntents reports how many placement intents (owned tokens from
+// BeginPlacementIntent not yet withdrawn) desktopID holds. A diagnostic for
+// tests and operators: the Hub's handler must leave zero behind once it
+// returns, whatever the outcome of the placement.
+func (m *BrokerDesktopManager) PlacementIntents(desktopID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.intents[desktopID])
+}
+
 // ExcludedFromAutoPlacement reports whether this broker's source is bound to
 // a project and must therefore never be chosen by generic placement.
 func (m *BrokerDesktopManager) ExcludedFromAutoPlacement() bool {

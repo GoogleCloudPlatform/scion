@@ -17,11 +17,13 @@
 package desktops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -871,4 +873,183 @@ func TestComponent_Budget_UncertainCreateFailureRetainsCharge(t *testing.T) {
 	assert.Zero(t, desktopCount(t, restarted, failing.ID), "a confirmed absence hands the charge back")
 	used, _, _ := failMgr.CapacitySnapshot()
 	assert.Zero(t, used)
+}
+
+// intentProbeAdapter is the local adapter with an injectable CreateDesktop
+// failure; unlike failCreateAdapter it embeds the concrete adapter, so the
+// handler still sees PlacementIntentController and registers its intent.
+type intentProbeAdapter struct {
+	*LocalBrokerAdapter
+	createErr error
+}
+
+func (a *intentProbeAdapter) CreateDesktop(ctx context.Context, brokerID, targetID, projectID, desktopID, name string, sessionGen, controlGen int64) (string, error) {
+	if a.createErr != nil {
+		return "", a.createErr
+	}
+	return a.LocalBrokerAdapter.CreateDesktop(ctx, brokerID, targetID, projectID, desktopID, name, sessionGen, controlGen)
+}
+
+// TestComponent_Budget_PlacementIntentWithdrawnOnEveryPath verifies the
+// handler's placement intent cleanup independently of the live allocation
+// and of the ledger charge, across the four outcomes of a placement: success,
+// client cancellation after the charge, broker creation failure and desktop
+// row insert failure. The intent must be gone once the handler returns in
+// every case, while the allocation and the charge follow their own rules
+// (kept on success, handed back or kept per the compensation path). Each
+// request is served by a handler wrapper that reports when the handler has
+// returned, so the assertion is not racing the deferred withdrawal.
+func TestComponent_Budget_PlacementIntentWithdrawnOnEveryPath(t *testing.T) {
+	env := newComponentEnv(t, true)
+	ledger := newLedger(t, env)
+	env.deps.setBudget(ledger, true)
+	proj := env.seedProject(t, "intent-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, mgr := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
+	env.putBrokerSettings(t, broker.ID, twoDesktopBudget(), false)
+	origStore := env.deps.Store()
+	localAdapter := env.adapter
+	probe := &intentProbeAdapter{LocalBrokerAdapter: localAdapter}
+	env.deps.setAdapter(probe)
+	defer env.deps.setAdapter(localAdapter)
+
+	// A server whose handler wrapper signals when the handler returned.
+	returned := make(chan struct{}, 8)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/projects/", func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), callerCtxKey{}, Caller{PrincipalID: "o1", PrincipalKind: store.DesktopPrincipalHuman})
+		env.handler.HandleProjectDesktops(w, r.WithContext(ctx), proj.ID)
+		returned <- struct{}{}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	var mu sync.Mutex
+	var lastID string
+	block := make(chan struct{})
+	var blockOnce sync.Once
+	blocking := false
+	env.handler.SetAfterBudgetAdmitHook(func(_, desktopID string) {
+		mu.Lock()
+		lastID = desktopID
+		b := blocking
+		mu.Unlock()
+		if b {
+			<-block
+		}
+	})
+	t.Cleanup(func() { env.handler.SetAfterBudgetAdmitHook(nil) })
+	currentID := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return lastID
+	}
+	create := func(ctx context.Context) (int, string, error) {
+		body, _ := json.Marshal(CreateDesktopRequest{Name: "D"})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/projects/"+proj.ID+"/desktops", bytes.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		code := ""
+		if e, ok := out["error"].(map[string]any); ok {
+			code, _ = e["code"].(string)
+		}
+		return resp.StatusCode, code, nil
+	}
+	waitReturned := func(t *testing.T) {
+		t.Helper()
+		select {
+		case <-returned:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the handler did not return")
+		}
+	}
+	charged := func(id string) bool {
+		for _, c := range chargedDesktopIDs(t, origStore, broker.ID) {
+			if c == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("success", func(t *testing.T) {
+		status, code, err := create(context.Background())
+		require.NoError(t, err)
+		waitReturned(t)
+		require.Equal(t, http.StatusCreated, status, code)
+		id := currentID()
+		assert.Zero(t, mgr.PlacementIntents(id), "no intent survives the handler")
+		_, ok := mgr.GetByDesktopID(id)
+		assert.True(t, ok, "the allocation is live")
+		assert.True(t, charged(id), "the charge is held")
+		assert.True(t, mgr.KnowsDesktop(id))
+	})
+
+	t.Run("cancellation after the charge", func(t *testing.T) {
+		mu.Lock()
+		blocking = true
+		mu.Unlock()
+		ctx, cancel := context.WithCancel(context.Background())
+		errc := make(chan error, 1)
+		go func() {
+			_, _, err := create(ctx)
+			errc <- err
+		}()
+		// The handler is parked after its charge with its intent held.
+		require.Eventually(t, func() bool { return currentID() != "" && mgr.PlacementIntents(currentID()) == 1 }, 5*time.Second, 10*time.Millisecond)
+		id := currentID()
+		cancel()
+		require.Error(t, <-errc, "the client gave up")
+		mu.Lock()
+		blocking = false
+		mu.Unlock()
+		blockOnce.Do(func() { close(block) })
+		waitReturned(t)
+		assert.Zero(t, mgr.PlacementIntents(id), "the intent is withdrawn when the handler returns, however it ended")
+		// The allocation and the charge follow the compensation rules of
+		// the path the cancelled request took; the intent is independent
+		// of them: whatever is left is a live allocation with its charge,
+		// or nothing at all.
+		_, live := mgr.GetByDesktopID(id)
+		assert.Equal(t, live, charged(id), "charge and allocation agree")
+		assert.Equal(t, live, mgr.KnowsDesktop(id), "known only by its allocation")
+	})
+
+	t.Run("broker creation failure", func(t *testing.T) {
+		probe.createErr = desktop.ErrDesktopCapacityExhausted
+		defer func() { probe.createErr = nil }()
+		status, code, err := create(context.Background())
+		require.NoError(t, err)
+		waitReturned(t)
+		require.Equal(t, http.StatusConflict, status)
+		assert.Equal(t, "desktop_capacity_exhausted", code)
+		id := currentID()
+		assert.Zero(t, mgr.PlacementIntents(id))
+		_, live := mgr.GetByDesktopID(id)
+		assert.False(t, live)
+		assert.False(t, charged(id), "the charge is handed back")
+		assert.False(t, mgr.KnowsDesktop(id))
+	})
+
+	t.Run("desktop row insert failure", func(t *testing.T) {
+		env.deps.setStore(&failCreateDesktopStore{Store: origStore})
+		defer env.deps.setStore(origStore)
+		status, code, err := create(context.Background())
+		require.NoError(t, err)
+		waitReturned(t)
+		require.Equal(t, http.StatusInternalServerError, status)
+		assert.Equal(t, "store_error", code)
+		id := currentID()
+		assert.Zero(t, mgr.PlacementIntents(id))
+		_, live := mgr.GetByDesktopID(id)
+		assert.False(t, live, "the allocation was torn down")
+		assert.False(t, charged(id), "the charge is handed back once the teardown is confirmed")
+		assert.False(t, mgr.KnowsDesktop(id))
+	})
 }
