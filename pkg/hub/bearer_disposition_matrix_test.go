@@ -1031,6 +1031,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact or the thread does not exist; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises scoped UAT thread reads",
 		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
 	},
+	{OperationID: "artifact.app.find", Method: "POST", Pattern: "/api/v1/artifacts/find-app"}: {
+		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and filters each row by artifact.read instead of refusing the request, so a token without artifact:read or bounded to another project gets 200 with status=none rather than 403 or 404 (no existence oracle); TestArtifactsFindAppRoute drives POST /api/v1/artifacts/find-app with session, agent, and scoped UAT callers",
+		Pin:    "TestArtifactsFindAppRoute",
+	},
 	{OperationID: "artifact.app.load", Method: "POST", Pattern: "/api/v1/artifacts/{id}/app/load"}: {
 		Reason: "the route is gated by default-off hub.artifacts_apps (404 while off) and answers 404 when the caller cannot read the artifact",
 		Pin:    "TestArtifactApp_HubWiringAndSigningKey",

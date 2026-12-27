@@ -2700,6 +2700,32 @@ var projectOperations = []OperationSpec{
 		Bearer: artifactVersionBearer,
 	},
 	{
+		ID:          "artifact.app.find",
+		Domain:      "artifact",
+		Description: "Discover readable current-version interactive HTML artifact apps by title/key, publisher agent name/slug, home project, optional latest ordering, or explicit browse=true (ptone/scion#12967); 404 while hub.artifacts_apps is off; each candidate passes artifact.read before matching or disclosure, so unauthorized apps are omitted without leaking existence, counts, or labels",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/find-app", Method: "POST"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},
+		ResourceResolver: "artifact-home-project",
+		BasePermission:   "artifact.read",
+		Effects:          []SecurityEffect{EffectListScoped},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestArtifactsFindAppRoute"},
+			{Package: "pkg/artifacts", Function: "TestFindAppHTTP"},
+		},
+		Bearer: BearerDisposition{
+			Kind:       BearerAdmit,
+			Target:     BearerTargetArtifactRecord,
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub},
+			Pin:        "TestArtifactsFindAppRoute",
+		},
+	},
+	{
 		ID:          "artifact.app.load",
 		Domain:      "artifact",
 		Description: "Resolve an opted-in interactive HTML artifact app version and issue a short-lived signed adapter binding (ptone/scion#12159); 404 while hub.artifacts_apps is off or caller cannot read; requires authenticated local human project member with artifact.app.invoke and viewer-to-owner message permission",

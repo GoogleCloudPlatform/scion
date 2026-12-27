@@ -53,6 +53,7 @@ type HubBackend interface {
 	ExperimentEnabled(ctx context.Context, c Credential, name string) (bool, error)
 	ProxyOAuth(ctx context.Context, method, hubPath string, headers http.Header, body io.Reader) (*http.Response, error)
 	GetArtifactInfo(ctx context.Context, c Credential, artifactID string) (*ArtifactSummary, error)
+	FindApps(ctx context.Context, c Credential, req FindAppRequest) (*FindAppResult, error)
 	AppLoad(ctx context.Context, c Credential, artifactID string, req AppLoadRequest) (*AppLoadResult, error)
 	AppCreateRequest(ctx context.Context, c Credential, artifactID string, req AppCreateRequestInput) (*AppCreateRequestResult, error)
 	AppListRequests(ctx context.Context, c Credential, artifactID string, seq, limit int) (*AppRecentChecksResult, error)

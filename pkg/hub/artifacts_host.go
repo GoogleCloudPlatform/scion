@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -1308,4 +1309,132 @@ func (h *artifactHost) PrincipalDisplayNames(ctx context.Context, refs []string)
 		}
 	}
 	return out
+}
+
+var _ artifacts.AppDiscoveryHost = (*artifactHost)(nil)
+
+func sanitizeArtifactLabel(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.Contains(s, "@") {
+		return ""
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return ""
+		}
+	}
+	return s
+}
+
+// LookupAppPublishers implements artifacts.AppDiscoveryHost: resolves live,
+// project-matching publishing agent names and slugs in batches for authorized
+// app candidates. Returns an error on store failure so callers abort instead
+// of silently promoting remaining rows.
+func (h *artifactHost) LookupAppPublishers(ctx context.Context, keys []artifacts.AppPublisherKey) (map[artifacts.AppPublisherKey]artifacts.AppPublisherInfo, error) {
+	out := make(map[artifacts.AppPublisherKey]artifacts.AppPublisherInfo, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	if h.server == nil || h.server.store == nil {
+		return nil, errors.New("artifacts: app publisher lookup: no store")
+	}
+
+	uniqueIDs := make([]string, 0, len(keys))
+	seenID := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		if _, err := uuid.Parse(k.AgentID); err != nil {
+			continue
+		}
+		lower := strings.ToLower(k.AgentID)
+		if _, ok := seenID[lower]; ok {
+			continue
+		}
+		seenID[lower] = struct{}{}
+		uniqueIDs = append(uniqueIDs, k.AgentID)
+	}
+	if len(uniqueIDs) == 0 {
+		return out, nil
+	}
+
+	const batchSize = 500
+	byID := make(map[string]store.Agent, len(uniqueIDs))
+	for start := 0; start < len(uniqueIDs); start += batchSize {
+		end := min(start+batchSize, len(uniqueIDs))
+		batch := uniqueIDs[start:end]
+		res, err := h.server.store.ListAgents(ctx, store.AgentFilter{IDs: batch},
+			store.ListOptions{Limit: len(batch), SkipTotalCount: true})
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range res.Items {
+			byID[strings.ToLower(a.ID)] = a
+		}
+	}
+
+	for _, k := range keys {
+		a, ok := byID[strings.ToLower(k.AgentID)]
+		if !ok || !a.DeletedAt.IsZero() || !strings.EqualFold(a.ProjectID, k.ProjectID) {
+			continue
+		}
+		name := sanitizeArtifactLabel(a.Name)
+		slug := sanitizeArtifactLabel(a.Slug)
+		if name == "" && slug == "" {
+			continue
+		}
+		out[k] = artifacts.AppPublisherInfo{Name: name, Slug: slug}
+	}
+	return out, nil
+}
+
+// LookupAppProjects implements artifacts.AppDiscoveryHost: resolves safe home
+// project names only for projects the caller has project-level read access to.
+// Returns an error on store failure so callers abort instead of hiding errors.
+func (h *artifactHost) LookupAppProjects(ctx context.Context, projectIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(projectIDs))
+	if len(projectIDs) == 0 {
+		return out, nil
+	}
+	if h.server == nil || h.server.store == nil {
+		return nil, errors.New("artifacts: app project lookup: no store")
+	}
+
+	allowed := make([]string, 0, len(projectIDs))
+	origByLower := make(map[string]string, len(projectIDs))
+	for _, id := range projectIDs {
+		if _, err := uuid.Parse(id); err != nil {
+			continue
+		}
+		lower := strings.ToLower(id)
+		if _, seen := origByLower[lower]; seen {
+			continue
+		}
+		if !h.Authorize(ctx, id, artifacts.PermissionRead) {
+			continue
+		}
+		origByLower[lower] = id
+		allowed = append(allowed, id)
+	}
+	if len(allowed) == 0 {
+		return out, nil
+	}
+
+	res, err := h.server.store.ListProjectSummaries(ctx, store.ProjectFilter{MemberProjectIDs: allowed},
+		store.ListOptions{Limit: len(allowed), SkipTotalCount: true})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range res.Items {
+		orig, ok := origByLower[strings.ToLower(p.ID)]
+		if !ok {
+			continue
+		}
+		name := sanitizeArtifactLabel(p.Name)
+		if name == "" {
+			name = sanitizeArtifactLabel(p.Slug)
+		}
+		if name != "" {
+			out[orig] = name
+		}
+	}
+	return out, nil
 }
