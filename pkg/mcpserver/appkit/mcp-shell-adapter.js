@@ -46,10 +46,16 @@
   var listSeq = 0;
   var selectSeq = 0;
   var openLinkSeq = 0;
+  var pickerSeq = 0;
   var waitTimer = null;
   var expiryTimer = null;
   var openLinkTimer = null;
   var openLinkInFlight = false;
+  var displayModeTimer = null;
+  var displayModeInFlight = false;
+  var hostDisplayMode = '';
+  var hostAvailableDisplayModes = [];
+  var returnToPickerAvailable = false;
   var pendingToolInput = null;
 
   var state = createEmptyState();
@@ -68,6 +74,12 @@
       boundSeq: 0,
       webUrl: '',
       interactiveEligible: false,
+      requestedPlacement: '',
+      fullscreenAttempted: false,
+      pickerMode: false,
+      pickerLoading: false,
+      pickerSelecting: false,
+      pickerMatches: [],
       cardMode: '', // 'status-check' | 'typed-app'
       mountId: '',
       digest: '',
@@ -152,6 +164,11 @@
       clearTimeout(openLinkTimer);
       openLinkTimer = null;
     }
+    if (displayModeTimer !== null) {
+      clearTimeout(displayModeTimer);
+      displayModeTimer = null;
+    }
+    displayModeInFlight = false;
   }
 
   function discardInflightForOldGenerations() {
@@ -418,16 +435,57 @@
     });
   }
 
+  function clearDisplayModeNotice() {
+    var bar = document.getElementById('display-mode-bar');
+    if (bar) bar.hidden = true;
+    var banner = document.getElementById('display-mode-banner');
+    if (banner) banner.textContent = '';
+    var btn = document.getElementById('expand-fullscreen-btn');
+    if (btn) {
+      btn.hidden = true;
+      btn.disabled = false;
+    }
+  }
+
+  function showDisplayModeNotice(message, showExpandBtn) {
+    var bar = document.getElementById('display-mode-bar');
+    var banner = document.getElementById('display-mode-banner');
+    var btn = document.getElementById('expand-fullscreen-btn');
+    if (banner) banner.textContent = message || '';
+    if (btn) {
+      btn.hidden = !showExpandBtn;
+      btn.disabled = Boolean(displayModeInFlight);
+    }
+    if (bar) bar.hidden = !(message || showExpandBtn);
+    notifySizeChanged();
+  }
+
+  function clearPickerUI() {
+    var pickerEl = document.getElementById('app-picker');
+    if (pickerEl) pickerEl.hidden = true;
+    var statusEl = document.getElementById('picker-status');
+    if (statusEl) statusEl.textContent = '';
+    var listEl = document.getElementById('picker-list');
+    if (listEl) {
+      while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+    }
+    var backBar = document.getElementById('picker-back-bar');
+    if (backBar) backBar.hidden = true;
+  }
+
   function resetMountState() {
     generation++;
     loadSeq++;
     listSeq++;
     selectSeq++;
+    pickerSeq++;
     clearTimers();
     discardInflightForOldGenerations();
     unmountCards();
     state = createEmptyState();
     clearWebLink();
+    clearDisplayModeNotice();
+    clearPickerUI();
     var mount = document.getElementById('interactive-mount');
     if (mount) mount.hidden = true;
     var note = document.getElementById('preview-only-note');
@@ -458,6 +516,380 @@
       if (document.documentElement.dataset) {
         document.documentElement.dataset.theme = hostContext.theme;
       }
+    }
+  }
+
+  function hostOffersFullscreen() {
+    return hostAvailableDisplayModes.indexOf('fullscreen') !== -1;
+  }
+
+  function applyHostContext(hostContext) {
+    if (!isPlainObject(hostContext)) return;
+    applyHostTheme(hostContext);
+    if (Array.isArray(hostContext.availableDisplayModes)) {
+      var modes = [];
+      for (var i = 0; i < hostContext.availableDisplayModes.length; i++) {
+        var m = hostContext.availableDisplayModes[i];
+        if (typeof m === 'string' && m) modes.push(m);
+      }
+      hostAvailableDisplayModes = modes;
+    }
+    if (typeof hostContext.displayMode === 'string' && hostContext.displayMode) {
+      var prevMode = hostDisplayMode;
+      hostDisplayMode = hostContext.displayMode;
+      if (document.documentElement && document.documentElement.dataset) {
+        document.documentElement.dataset.displayMode = hostDisplayMode;
+      }
+      if (hostDisplayMode === 'fullscreen') {
+        clearDisplayModeNotice();
+      } else if (prevMode === 'fullscreen') {
+        // Retain inline size reporting after exiting fullscreen without re-requesting.
+        lastWidth = 0;
+        lastHeight = 0;
+        if (state.requestedPlacement === 'fullscreen' && hostOffersFullscreen()) {
+          showDisplayModeNotice('Exited fullscreen to ' + hostDisplayMode + ' view.', true);
+        }
+      }
+    }
+  }
+
+  function negotiateFullscreenForCurrentLaunch(gen, isDeliberateExpand) {
+    if (gen !== generation) return;
+    if (!isDeliberateExpand) {
+      if (state.requestedPlacement !== 'fullscreen' || state.fullscreenAttempted) return;
+      state.fullscreenAttempted = true;
+    }
+    if (hostDisplayMode === 'fullscreen') {
+      clearDisplayModeNotice();
+      return;
+    }
+    if (!hostOffersFullscreen()) {
+      showDisplayModeNotice(
+        'Fullscreen mode is not available in this host. Showing app in the current view.',
+        false
+      );
+      return;
+    }
+    if (displayModeInFlight) return;
+    displayModeInFlight = true;
+    var expandBtn = document.getElementById('expand-fullscreen-btn');
+    if (expandBtn) expandBtn.disabled = true;
+
+    if (displayModeTimer !== null) {
+      clearTimeout(displayModeTimer);
+      displayModeTimer = null;
+    }
+    displayModeTimer = setTimeout(function () {
+      displayModeTimer = null;
+      if (gen !== generation || !displayModeInFlight) return;
+      displayModeInFlight = false;
+      showDisplayModeNotice(
+        'Fullscreen request timed out in this host. Showing app in the current view.',
+        hostOffersFullscreen()
+      );
+    }, 5000);
+
+    rpc('ui/request-display-mode', { mode: 'fullscreen' }).then(
+      function (res) {
+        if (displayModeTimer !== null) {
+          clearTimeout(displayModeTimer);
+          displayModeTimer = null;
+        }
+        if (gen !== generation) return;
+        displayModeInFlight = false;
+        var returnedMode = res && typeof res.mode === 'string' ? res.mode : '';
+        if (returnedMode === 'fullscreen') {
+          applyHostContext({ displayMode: 'fullscreen' });
+          clearDisplayModeNotice();
+          notifySizeChanged();
+          return;
+        }
+        if (returnedMode) {
+          applyHostContext({ displayMode: returnedMode });
+        }
+        var modeSuffix = returnedMode ? ' (active mode: ' + returnedMode + ')' : '';
+        showDisplayModeNotice(
+          'Fullscreen mode was declined by this host' + modeSuffix + '. Showing app in the current view.',
+          hostOffersFullscreen()
+        );
+      },
+      function () {
+        if (displayModeTimer !== null) {
+          clearTimeout(displayModeTimer);
+          displayModeTimer = null;
+        }
+        if (gen !== generation) return;
+        displayModeInFlight = false;
+        showDisplayModeNotice(
+          'Fullscreen mode could not be enabled in this host. Showing app in the current view.',
+          hostOffersFullscreen()
+        );
+      }
+    );
+  }
+
+  function parseFindAppResult(res) {
+    if (!res) return null;
+    if (isPlainObject(res.structuredContent)) return res.structuredContent;
+    var text = extractToolText(res);
+    if (!text) return null;
+    try {
+      var parsed = JSON.parse(text);
+      return isPlainObject(parsed) ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function formatPickerMatchMeta(match) {
+    var parts = ['v' + match.seq];
+    if (typeof match.publisher === 'string' && match.publisher) {
+      parts.push('by ' + match.publisher);
+    }
+    if (typeof match.project === 'string' && match.project) {
+      parts.push('project ' + match.project);
+    }
+    if (typeof match.published_at === 'string' && match.published_at) {
+      parts.push(match.published_at);
+    }
+    return parts.join(' · ');
+  }
+
+  function setPickerButtonsDisabled(disabled) {
+    var listEl = document.getElementById('picker-list');
+    if (listEl && listEl.children) {
+      for (var i = 0; i < listEl.children.length; i++) {
+        listEl.children[i].disabled = disabled;
+      }
+    }
+    var searchBtn = document.getElementById('picker-search-btn');
+    if (searchBtn) searchBtn.disabled = disabled;
+    var browseBtn = document.getElementById('picker-browse-btn');
+    if (browseBtn) browseBtn.disabled = disabled;
+  }
+
+  function renderPickerMatches(matches, statusText) {
+    var statusEl = document.getElementById('picker-status');
+    if (statusEl) statusEl.textContent = statusText || '';
+    var listEl = document.getElementById('picker-list');
+    if (!listEl) return;
+    while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+
+    for (var i = 0; i < matches.length; i++) {
+      (function (match) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'picker-item';
+        btn.setAttribute('role', 'listitem');
+        btn.setAttribute('data-artifact-id', match.artifact_id);
+        btn.setAttribute('data-seq', String(match.seq));
+
+        var titleSpan = document.createElement('span');
+        titleSpan.className = 'picker-item-title';
+        titleSpan.textContent =
+          typeof match.title === 'string' && match.title ? match.title : match.artifact_id;
+
+        var metaSpan = document.createElement('span');
+        metaSpan.className = 'picker-item-meta';
+        metaSpan.textContent = formatPickerMatchMeta(match);
+
+        btn.appendChild(titleSpan);
+        btn.appendChild(metaSpan);
+        btn.addEventListener('click', function () {
+          selectPickerMatch(match);
+        });
+        listEl.appendChild(btn);
+      })(matches[i]);
+    }
+    notifySizeChanged();
+  }
+
+  function runPickerFind(args, mode) {
+    if (!state.pickerMode) return;
+    var gen = generation;
+    var myPickerSeq = ++pickerSeq;
+    state.pickerLoading = true;
+    state.pickerSelecting = false;
+    state.pickerMatches = [];
+    renderPickerMatches([], mode === 'search' ? 'Searching readable apps…' : 'Loading readable apps…');
+    setPickerButtonsDisabled(true);
+
+    callTool('find_app', args).then(
+      function (res) {
+        if (gen !== generation || myPickerSeq !== pickerSeq) return;
+        state.pickerLoading = false;
+        setPickerButtonsDisabled(false);
+
+        if (!res || res.isError) {
+          var errText = extractToolText(res);
+          var msg = isAccessLossMessage(errText)
+            ? 'Access is currently unavailable. Reauthorize to browse Scion Apps.'
+            : errText || 'Could not load readable apps.';
+          renderPickerMatches([], msg);
+          return;
+        }
+
+        var found = parseFindAppResult(res);
+        if (!found || !Array.isArray(found.matches)) {
+          renderPickerMatches([], 'Received an invalid app discovery response.');
+          return;
+        }
+
+        var validMatches = [];
+        for (var i = 0; i < found.matches.length; i++) {
+          var m = found.matches[i];
+          if (
+            isPlainObject(m) &&
+            typeof m.artifact_id === 'string' &&
+            m.artifact_id.trim() &&
+            Number.isSafeInteger(m.seq) &&
+            m.seq > 0
+          ) {
+            validMatches.push(m);
+          }
+        }
+        state.pickerMatches = validMatches;
+
+        // Never auto-open even when a single match is returned.
+        var statusText = '';
+        if (found.status === 'incomplete') {
+          statusText = 'Search did not finish. Try a narrower search or retry.';
+        } else if (validMatches.length === 0) {
+          statusText =
+            mode === 'search' ? 'No apps matched your search.' : 'No readable apps found.';
+        } else if (found.truncated === true) {
+          statusText =
+            'Showing the first ' + validMatches.length + ' apps. Use search to narrow the list.';
+        } else if (validMatches.length === 1) {
+          statusText = '1 readable app available. Select it to open its pinned version.';
+        } else {
+          statusText =
+            validMatches.length + ' readable apps available. Select an app to open its pinned version.';
+        }
+        renderPickerMatches(validMatches, statusText);
+      },
+      function () {
+        if (gen !== generation || myPickerSeq !== pickerSeq) return;
+        state.pickerLoading = false;
+        setPickerButtonsDisabled(false);
+        renderPickerMatches([], 'Connection interrupted while loading apps. Try again.');
+      }
+    );
+  }
+
+  function selectPickerMatch(match) {
+    if (
+      !state.pickerMode ||
+      state.pickerSelecting ||
+      !match ||
+      typeof match.artifact_id !== 'string' ||
+      !match.artifact_id.trim() ||
+      !Number.isSafeInteger(match.seq) ||
+      match.seq <= 0
+    ) {
+      return;
+    }
+    var gen = generation;
+    var myPickerSeq = ++pickerSeq;
+    state.pickerSelecting = true;
+    setPickerButtonsDisabled(true);
+    var statusEl = document.getElementById('picker-status');
+    if (statusEl) {
+      var label = typeof match.title === 'string' && match.title ? match.title : match.artifact_id;
+      statusEl.textContent = 'Opening ' + label + ' (v' + match.seq + ')…';
+    }
+
+    callTool('app_select', {
+      artifact_id: match.artifact_id.trim(),
+      seq: match.seq,
+    }).then(
+      function (res) {
+        if (gen !== generation || myPickerSeq !== pickerSeq) return;
+        state.pickerSelecting = false;
+        if (!res || res.isError) {
+          setPickerButtonsDisabled(false);
+          var errText = extractToolText(res);
+          if (statusEl) {
+            statusEl.textContent = errText || 'Could not open selected app.';
+          }
+          return;
+        }
+        // Reset cleanly so no state is inherited from any prior selection,
+        // then feed the response into the common pinned binding lifecycle in place.
+        resetMountState();
+        returnToPickerAvailable = true;
+        var backBar = document.getElementById('picker-back-bar');
+        if (backBar) backBar.hidden = false;
+        applyPinnedLaunchResult(res, null);
+      },
+      function () {
+        if (gen !== generation || myPickerSeq !== pickerSeq) return;
+        state.pickerSelecting = false;
+        setPickerButtonsDisabled(false);
+        if (statusEl) {
+          statusEl.textContent = 'Connection interrupted while opening selected app.';
+        }
+      }
+    );
+  }
+
+  function showGlobalPicker() {
+    state.pickerMode = true;
+    state.requestedPlacement = 'global_picker';
+    var titleEl = document.getElementById('app-title');
+    if (titleEl) titleEl.textContent = 'Scion Apps';
+    var statusEl = document.getElementById('app-status');
+    if (statusEl) {
+      statusEl.textContent = 'Browse readable Scion interactive apps or search by title or key.';
+    }
+    var mount = document.getElementById('interactive-mount');
+    if (mount) mount.hidden = true;
+    var note = document.getElementById('preview-only-note');
+    if (note) note.hidden = true;
+    var backBar = document.getElementById('picker-back-bar');
+    if (backBar) backBar.hidden = true;
+    var searchInput = document.getElementById('picker-search-input');
+    if (searchInput) searchInput.value = '';
+    var pickerEl = document.getElementById('app-picker');
+    if (pickerEl) pickerEl.hidden = false;
+    runPickerFind({ browse: true }, 'browse');
+  }
+
+  function bindShellControls() {
+    var expandBtn = document.getElementById('expand-fullscreen-btn');
+    if (expandBtn) {
+      expandBtn.addEventListener('click', function () {
+        negotiateFullscreenForCurrentLaunch(generation, true);
+      });
+    }
+    var backBtn = document.getElementById('picker-back-btn');
+    if (backBtn) {
+      backBtn.addEventListener('click', function () {
+        returnToPickerAvailable = false;
+        resetMountState();
+        showGlobalPicker();
+      });
+    }
+    var searchForm = document.getElementById('picker-search-form');
+    if (searchForm) {
+      searchForm.addEventListener('submit', function (ev) {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+        var input = document.getElementById('picker-search-input');
+        var q = input && typeof input.value === 'string' ? input.value.trim() : '';
+        if (!q) {
+          runPickerFind({ browse: true }, 'browse');
+        } else {
+          runPickerFind({ query: q }, 'search');
+        }
+      });
+    }
+    var browseBtn = document.getElementById('picker-browse-btn');
+    if (browseBtn) {
+      browseBtn.addEventListener('click', function () {
+        var input = document.getElementById('picker-search-input');
+        if (input) input.value = '';
+        runPickerFind({ browse: true }, 'browse');
+      });
     }
   }
 
@@ -1704,6 +2136,7 @@
   function handleToolInput(params) {
     // Invalidate prior content immediately on a new tool input so pending,
     // rejected, malformed, empty, or superseded launches never expose old detail.
+    returnToPickerAvailable = false;
     resetMountState();
     var classified = classifyToolInput(params);
     pendingToolInput = {
@@ -1726,6 +2159,7 @@
 
   function handleToolCancelled() {
     pendingToolInput = null;
+    returnToPickerAvailable = false;
     resetMountState();
     showUnboundPanelState('App launch was canceled. Ask your agent to open an app in this panel');
   }
@@ -1733,6 +2167,7 @@
   function handleToolResult(params) {
     var expectedInput = pendingToolInput;
     pendingToolInput = null;
+    returnToPickerAvailable = false;
 
     // Always reset prior state before applying, even without a prior tool-input
     // event or when the incoming result is an error, unbound, or malformed.
@@ -1759,6 +2194,17 @@
         ? params._meta['scion/app']
         : null;
 
+    if ((sc && sc.picker === true) || (meta && meta.picker === true)) {
+      if (expectedInput && expectedInput.kind === 'pinned') {
+        showUnboundPanelState(
+          'App launch input and result did not match. Reopen Scion Apps to browse.'
+        );
+        return;
+      }
+      showGlobalPicker();
+      return;
+    }
+
     if ((sc && sc.unbound === true) || (meta && meta.unbound === true)) {
       if (expectedInput && expectedInput.kind === 'pinned') {
         showUnboundPanelState(
@@ -1769,6 +2215,16 @@
       showUnboundPanelState('Ask your agent to open an app in this panel');
       return;
     }
+
+    applyPinnedLaunchResult(params, expectedInput);
+  }
+
+  function applyPinnedLaunchResult(params, expectedInput) {
+    var sc = isPlainObject(params.structuredContent) ? params.structuredContent : null;
+    var meta =
+      isPlainObject(params._meta) && isPlainObject(params._meta['scion/app'])
+        ? params._meta['scion/app']
+        : null;
 
     if (
       !sc ||
@@ -1822,10 +2278,20 @@
       }
     }
 
+    var requestedPlacement =
+      meta && typeof meta.requestedPlacement === 'string' ? meta.requestedPlacement : '';
+    state.requestedPlacement = requestedPlacement;
+    state.fullscreenAttempted = false;
+
     var statusEl = document.getElementById('app-status');
     state.artifactId = resArtifactId;
     state.seq = resSeq;
     state.mountId = generateUUID();
+
+    var gen = generation;
+    if (requestedPlacement === 'fullscreen' && initialized) {
+      negotiateFullscreenForCurrentLaunch(gen, false);
+    }
 
     var eligible = Boolean(meta && meta.interactiveEligible === true);
     state.interactiveEligible = eligible;
@@ -1844,7 +2310,6 @@
     }
     notifySizeChanged();
 
-    var gen = generation;
     var myLoadSeq = ++loadSeq;
     callTool('app_load', {
       artifact_id: state.artifactId,
@@ -1970,12 +2435,15 @@
             caps.openLinks !== null &&
             caps.openLinks !== false
         );
-        if (msg.result && msg.result.hostContext) applyHostTheme(msg.result.hostContext);
+        if (msg.result && msg.result.hostContext) applyHostContext(msg.result.hostContext);
         window.parent.postMessage(
           { jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} },
           "*"
         );
         notifySizeChanged();
+        if (state.requestedPlacement === 'fullscreen' && !state.fullscreenAttempted) {
+          negotiateFullscreenForCurrentLaunch(generation, false);
+        }
       }
       h.resolve(msg.result);
       return;
@@ -1990,7 +2458,7 @@
     }
     if (msg.method === "ui/notifications/host-context-changed") {
       if (isPlainObject(msg.params)) {
-        applyHostTheme(msg.params);
+        applyHostContext(msg.params);
       }
       notifySizeChanged();
       return;
@@ -2002,16 +2470,18 @@
 
   window.addEventListener('pagehide', function () {
     pendingToolInput = null;
+    returnToPickerAvailable = false;
     resetMountState();
   });
 
   bindWebLinkHandlers();
+  bindShellControls();
   observeSizeChanges();
 
   initId = nextRpcId;
   rpc("ui/initialize", {
     appInfo: { name: "scion-app-shell", version: "1.0.0" },
-    appCapabilities: {},
+    appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
     protocolVersion: "2026-01-26",
   }).catch(function () {
     var statusEl = document.getElementById('app-status');
