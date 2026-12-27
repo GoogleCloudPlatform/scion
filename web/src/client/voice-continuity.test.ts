@@ -33,10 +33,6 @@ import {
 } from './voice-continuity-storage.js';
 import { VoiceWSClient, formatSessionErrorMessage } from './voice-ws-client.js';
 import { CONTINUITY_RECONCILE_WINDOW_MS, VoiceController } from './voice-controller.js';
-import {
-  createInitialVoiceDraftMachineState,
-  reduceVoiceDraftState,
-} from './voice-draft-reducer.js';
 import type { VoiceAudioCaptureSession, VoiceAudioEngine } from './voice-audio.js';
 
 class MemoryStorage implements Storage {
@@ -148,7 +144,7 @@ function makeReadyEnvelope(overrides: Partial<SessionReadyMessage> = {}): Sessio
     idle_timeout_ms: 60000,
     pending_count: 0,
     reconciled: true,
-    capabilities: ['continuity', 'draft'],
+    capabilities: ['spoken_confirm_v1', 'continuity', 'draft'],
     continuation_id: 'vc_token_abc',
     continuation_verified: false,
     playback_owner: true,
@@ -621,61 +617,5 @@ describe('VoiceController continuity state machine & C3 guards', () => {
     expect(controller.unknownUtteranceIds).toEqual([]);
 
     controller.destroyForTests();
-  });
-
-  it('C3 guard: voice-draft-reducer resets per-draft seq watermark when session_id changes across failover', () => {
-    let state = createInitialVoiceDraftMachineState(1, 'user-1');
-    state = reduceVoiceDraftState(state, { kind: 'session.ready', sessionId: 'vs_hub_a' }).state;
-
-    // Hub A sends draft at seq=5 in delivery_unconfirmed state.
-    state = reduceVoiceDraftState(state, {
-      kind: 'wire.draft_update',
-      nowMs: 1000,
-      msg: {
-        v: 1,
-        type: 'draft.update',
-        epoch: 1,
-        draft_id: 'drf-1',
-        revision: 2,
-        seq: 5,
-        state: 'delivery_unconfirmed',
-        recipient_label: 'atlas',
-        project_label: 'release',
-        body: 'Ship it',
-        actions: ['check_status', 'dismiss'],
-        token: '',
-        request_id: 'drf_aaa',
-      },
-    }).state;
-    expect(state.drafts[0].seq).toBe(5);
-    expect(state.drafts[0].state).toBe('delivery_unconfirmed');
-
-    // Hub failover -> new session_id vs_hub_b resets seq watermark to 0.
-    state = reduceVoiceDraftState(state, { kind: 'session.ready', sessionId: 'vs_hub_b' }).state;
-    expect(state.drafts[0].seq).toBe(0);
-
-    // Hub B sends reconciled accepted update starting at seq=1 -> accepted cleanly!
-    state = reduceVoiceDraftState(state, {
-      kind: 'wire.draft_update',
-      nowMs: 2000,
-      msg: {
-        v: 1,
-        type: 'draft.update',
-        epoch: 1,
-        draft_id: 'drf-1',
-        revision: 2,
-        seq: 1,
-        state: 'accepted',
-        recipient_label: 'atlas',
-        project_label: 'release',
-        body: 'Ship it',
-        actions: [],
-        token: '',
-        request_id: 'drf_aaa',
-        message_id: 'msg-reconciled-1',
-      },
-    }).state;
-    expect(state.drafts[0].state).toBe('accepted');
-    expect(state.drafts[0].messageId).toBe('msg-reconciled-1');
   });
 });

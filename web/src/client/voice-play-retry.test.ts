@@ -57,6 +57,7 @@ function sendReady(
     JSON.stringify({
       v: 1,
       type: 'session.ready',
+      capabilities: ['spoken_confirm_v1'],
       session_id: 'vs_play_retry_1',
       epoch: opts.epoch ?? 1,
       audio: defaultAudioFormat(),

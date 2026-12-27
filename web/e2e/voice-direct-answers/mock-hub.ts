@@ -66,7 +66,7 @@ export class MockDirectAnswersHub {
       this.received.push(msg);
       if (msg.type === 'session.hello') {
         const granted = (msg.capabilities ?? []).filter((c) =>
-          ['draft', 'direct_answers', 'recall'].includes(c)
+          ['spoken_confirm_v1', 'direct_answers', 'recall'].includes(c)
         );
         ws.send(
           JSON.stringify({

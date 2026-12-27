@@ -194,7 +194,7 @@ export class MockMemoryHub {
               channels: 1,
               frame_duration_ms: 20,
             },
-            capabilities: ['continuity', 'memory', 'recall'],
+            capabilities: ['spoken_confirm_v1', 'continuity', 'memory', 'recall'],
             credit_window_frames: 12,
             idle_timeout_ms: 60000,
             pending_count: 0,

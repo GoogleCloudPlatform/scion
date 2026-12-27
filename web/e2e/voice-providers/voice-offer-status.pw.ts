@@ -103,6 +103,7 @@ async function installMockOfferHub(
           JSON.stringify({
             v: 1,
             type: 'session.ready',
+            capabilities: ['spoken_confirm_v1'],
             session_id: `vs_offer_e2e_${sessionCounter}`,
             epoch: sessionCounter,
             audio: {

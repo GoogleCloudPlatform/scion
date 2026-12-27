@@ -78,7 +78,7 @@ class StubRecallSocket {
       idle_timeout_ms: 60000,
       pending_count: 0,
       reconciled: true,
-      ...(capabilities !== undefined ? { capabilities } : {}),
+      capabilities: ['spoken_confirm_v1', ...(capabilities ?? [])],
     });
   }
   receive(payload: Record<string, unknown>): void {
@@ -1230,7 +1230,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       reconciled: true,
       play_retry_v1: true,
       reply_renderer_v1: true,
-      capabilities: ['recall_focus_v1', 'reply_renderer_v1'],
+      capabilities: ['spoken_confirm_v1', 'recall_focus_v1', 'reply_renderer_v1'],
     });
     sock.receive({
       type: 'reply.card',
@@ -1422,7 +1422,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       reconciled: true,
       play_retry_v1: true,
       reply_renderer_v1: true,
-      capabilities: ['recall_focus_v1', 'reply_renderer_v1'],
+      capabilities: ['spoken_confirm_v1', 'recall_focus_v1', 'reply_renderer_v1'],
     });
     sock.receive({
       type: 'reply.card',
@@ -1480,7 +1480,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       reconciled: true,
       play_retry_v1: true,
       reply_renderer_v1: true,
-      capabilities: ['recall_focus_v1', 'reply_renderer_v1'],
+      capabilities: ['spoken_confirm_v1', 'recall_focus_v1', 'reply_renderer_v1'],
     });
     sock.receive({
       type: 'reply.card',

@@ -55,6 +55,7 @@ import type {
   UserPreferences,
   UserVoiceCatalogResponse,
 } from '../../shared/types.js';
+import '../profile/profile-voice-confirm.js';
 import '../profile/profile-voice-proactive.js';
 
 const VOICE_MAX_HOTWORD_PHRASES = 16;
@@ -119,6 +120,7 @@ export class ScionPageProfileVoice extends LitElement {
   @state() private loading = true;
   @state() private saving = false;
   @state() private userId: string | null = null;
+  @state() private userPreferences: UserPreferences | undefined = undefined;
   @state() private loadError: string | null = null;
   @state() private saveError: string | null = null;
   @state() private saveSuccess = false;
@@ -503,6 +505,7 @@ export class ScionPageProfileVoice extends LitElement {
       }
       const data = (await res.json()) as AuthMePayload;
       this.userId = data.id ?? null;
+      this.userPreferences = data.preferences;
       hydrateVoicePreferences(data.preferences);
       const current = getVoicePreferences();
       this.mode = current.mode;
@@ -909,6 +912,12 @@ export class ScionPageProfileVoice extends LitElement {
                   </sl-radio>
                 </sl-radio-group>
               </div>
+
+              <scion-profile-voice-confirm
+                .liveEnabled=${this.hubVoiceEnabled}
+                .userId=${this.userId}
+                .preferences=${this.userPreferences}
+              ></scion-profile-voice-confirm>
 
               <div class="section-card" id="safari-mic-help">
                 <h2>Browser microphone permission</h2>

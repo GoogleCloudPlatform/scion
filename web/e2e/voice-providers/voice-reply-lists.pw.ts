@@ -289,7 +289,10 @@ async function installReplyListsHub(
             play_retry_v1: caps.includes('play_retry_v1'),
             diag_v1: caps.includes('diag_v1'),
             catchup_recap_v1: caps.includes('catchup_recap_v1'),
-            capabilities: caps.includes('reply_state_v1') ? ['reply_state_v1'] : [],
+            capabilities: [
+              'spoken_confirm_v1',
+              ...(caps.includes('reply_state_v1') ? ['reply_state_v1'] : []),
+            ],
           })
         );
       }

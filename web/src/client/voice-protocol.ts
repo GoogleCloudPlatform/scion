@@ -408,6 +408,7 @@ export type VoiceSessionCapability =
   | 'auto_turns'
   | 'continuity'
   | 'draft'
+  | 'spoken_confirm_v1'
   | 'recall'
   | 'recall_focus_v1'
   | 'direct_answers'
@@ -429,6 +430,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'auto_turns',
   'continuity',
   'draft',
+  'spoken_confirm_v1',
   'recall',
   'recall_focus_v1',
   'direct_answers',

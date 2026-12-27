@@ -22,6 +22,7 @@ import type { VoiceAudioCaptureSession, VoiceAudioEngine } from '../../client/vo
 import { VoiceController } from '../../client/voice-controller.js';
 import {
   getVoicePreferences,
+  hydrateVoicePreferences,
   resetVoiceEventsStateForTests,
   setVoicePreferences,
 } from '../../client/voice-events.js';
@@ -86,6 +87,8 @@ class StubAudioEngine implements VoiceAudioEngine {
 
 class StubSocket {
   static readonly OPEN = 1;
+  /** When false the mock Hub behaves like a Hub that predates spoken_confirm_v1. */
+  static grantSpokenConfirm = true;
   binaryType: BinaryType = 'arraybuffer';
   readyState = StubSocket.OPEN;
   sent: Array<string | ArrayBuffer> = [];
@@ -113,7 +116,10 @@ class StubSocket {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
-        capabilities: ['reply_state_v1'],
+        capabilities: [
+          ...(StubSocket.grantSpokenConfirm ? ['spoken_confirm_v1'] : []),
+          'reply_state_v1',
+        ],
       }),
     } as MessageEvent);
   }
@@ -203,6 +209,7 @@ describe('<scion-page-voice>', () => {
   }
 
   afterEach(() => {
+    StubSocket.grantSpokenConfirm = true;
     while (mounted.length > 0) mounted.pop()!.remove();
     while (controllers.length > 0) controllers.pop()!.destroyForTests();
     resetVoiceEventsStateForTests();
@@ -349,7 +356,6 @@ describe('<scion-page-voice>', () => {
     expect(window.__scionVoiceStats?.()).toMatchObject({
       midSpeechUnderruns: 0,
       inputMeter: null,
-      actionCounters: { drafts: 0, userComposedSends: 0, cancellations: 0, dispatches: 0 },
       diagnostics: {
         schema_version: 1,
         currentAttempt: null,
@@ -381,7 +387,6 @@ describe('<scion-page-voice>', () => {
     expect(window.__scionVoiceStats?.()).toMatchObject({
       midSpeechUnderruns: 1,
       inputMeter: null,
-      actionCounters: { drafts: 0, userComposedSends: 0, cancellations: 0, dispatches: 0 },
       diagnostics: {
         schema_version: 1,
       },
@@ -1027,17 +1032,8 @@ describe('<scion-page-voice>', () => {
       longMessageWarning: false,
       cardPlayStates: {},
       cardPlayAnnouncement: null,
-      draftGranted: false,
-      drafts: [],
-      composer: {
-        phase: 'closed',
-        agentId: '',
-        recipientLabel: '',
-        projectLabel: '',
-        body: '',
-      },
-      composerNotice: undefined,
-      actionCounters: { drafts: 0, userComposedSends: 0, cancellations: 0, dispatches: 0 },
+      spokenConfirmGranted: true,
+      spokenUnsupportedNotice: null,
       memoryStatus: null,
       memoryProposals: [],
       memoryAnnouncement: '',
@@ -1632,20 +1628,10 @@ describe('<scion-page-voice>', () => {
       replyRendererNegotiated: false,
       focusedMessageId: null,
       focusNotice: null,
-      askUpdates: {},
       cardPlayStates: {},
       cardPlayAnnouncement: null,
-      draftGranted: false,
-      drafts: [],
-      composer: {
-        phase: 'closed',
-        agentId: '',
-        recipientLabel: '',
-        projectLabel: '',
-        body: '',
-      },
-      composerNotice: null,
-      actionCounters: { drafts: 0, userComposedSends: 0, cancellations: 0, dispatches: 0 },
+      spokenConfirmGranted: true,
+      spokenUnsupportedNotice: null,
       diagnostics: {
         schema_version: 1,
         build: 'test',
@@ -1847,224 +1833,6 @@ describe('<scion-page-voice>', () => {
     expect(invalidatedChip.tagName).toBe('SPAN');
     expect(invalidatedChip.textContent?.trim()).toBe('Memory no longer available');
     expect(root.querySelector('.answer-block')?.textContent).toContain('Atlas');
-  });
-
-  it('shows an honest failure state with Retry and Dismiss when the lazy draft card chunk fails to load', async () => {
-    let shouldFail = true;
-    const { el, sockets } = await mountPage();
-    el.draftCardLoader = () =>
-      shouldFail
-        ? Promise.reject(new Error('ChunkLoadError'))
-        : import('../shared/voice-draft-card.js');
-
-    // Connect with draft capability granted and emit a draft.update.
-    const connectPromise = el.controller!.connect();
-    await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(0));
-    sockets[0].onopen?.(new Event('open'));
-    sockets[0].receive(
-      JSON.stringify({
-        v: 1,
-        type: 'session.ready',
-        session_id: 'vs_chunk_err',
-        epoch: 1,
-        audio: defaultAudioFormat(),
-        credit_window_frames: 12,
-        idle_timeout_ms: 60000,
-        pending_count: 0,
-        reconciled: true,
-        draft: true,
-      })
-    );
-    await connectPromise;
-
-    sockets[0].receive(
-      JSON.stringify({
-        v: 1,
-        type: 'draft.update',
-        epoch: 1,
-        draft_id: 'dr_chunk_fail',
-        revision: 1,
-        seq: 1,
-        state: 'delivery_unconfirmed',
-        recipient_label: 'Build',
-        project_label: 'Atlas',
-        body: 'Status check',
-        actions: ['check_status', 'dismiss'],
-        token: '',
-        request_id: 'req_chunk_fail',
-      })
-    );
-
-    const root = el.shadowRoot!;
-    await vi.waitFor(() => expect(root.querySelector('[data-draft-load-error]')).not.toBeNull());
-    expect(root.textContent).not.toContain('Loading draft…');
-    expect(root.querySelector('[data-draft-load-retry]')).not.toBeNull();
-    expect(root.querySelector('[data-draft-load-dismiss]')).not.toBeNull();
-
-    // Clicking Retry when the chunk becomes available recovers and renders the card.
-    shouldFail = false;
-    root.querySelector<HTMLButtonElement>('[data-draft-load-retry]')!.click();
-    await vi.waitFor(() => expect(root.querySelector('scion-voice-draft-card')).not.toBeNull());
-    expect(root.querySelector('[data-draft-load-error]')).toBeNull();
-
-    // Fresh page with failing chunk: clicking Dismiss removes the draft item cleanly.
-    shouldFail = true;
-    const { el: el2, sockets: sockets2 } = await mountPage();
-    el2.draftCardLoader = () => Promise.reject(new Error('ChunkLoadError'));
-    const connectPromise2 = el2.controller!.connect();
-    await vi.waitFor(() => expect(sockets2.length).toBeGreaterThan(0));
-    sockets2[0].onopen?.(new Event('open'));
-    sockets2[0].receive(
-      JSON.stringify({
-        v: 1,
-        type: 'session.ready',
-        session_id: 'vs_chunk_err_2',
-        epoch: 1,
-        audio: defaultAudioFormat(),
-        credit_window_frames: 12,
-        idle_timeout_ms: 60000,
-        pending_count: 0,
-        reconciled: true,
-        draft: true,
-      })
-    );
-    await connectPromise2;
-
-    sockets2[0].receive(
-      JSON.stringify({
-        v: 1,
-        type: 'draft.update',
-        epoch: 1,
-        draft_id: 'dr_chunk_dismiss',
-        revision: 1,
-        seq: 1,
-        state: 'delivery_unconfirmed',
-        recipient_label: 'Build',
-        project_label: 'Atlas',
-        body: 'Dismiss on error',
-        actions: ['check_status', 'dismiss'],
-        token: '',
-        request_id: 'req_chunk_dismiss',
-      })
-    );
-
-    const root2 = el2.shadowRoot!;
-    await vi.waitFor(() => expect(root2.querySelector('[data-draft-load-dismiss]')).not.toBeNull());
-    root2.querySelector<HTMLButtonElement>('[data-draft-load-dismiss]')!.click();
-    await vi.waitFor(() =>
-      expect(root2.querySelector('[data-draft-item-id="dr_chunk_dismiss"]')).toBeNull()
-    );
-  });
-
-  it('wires Send from <scion-voice-draft-card> to draft.action(send), enforces single-flight, and settles on exact tool.result', async () => {
-    const { el, controller, sockets } = await mountPage();
-    const connectPromise = controller.connect();
-    await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(0));
-    sockets[0].onopen?.(new Event('open'));
-    sockets[0].receive(
-      JSON.stringify({
-        v: 1,
-        type: 'session.ready',
-        session_id: 'vs_send_wire',
-        epoch: 1,
-        audio: defaultAudioFormat(),
-        credit_window_frames: 12,
-        idle_timeout_ms: 60000,
-        pending_count: 0,
-        reconciled: true,
-        draft: true,
-      })
-    );
-    await connectPromise;
-
-    sockets[0].receive(
-      JSON.stringify({
-        v: 1,
-        type: 'draft.update',
-        epoch: 1,
-        draft_id: 'dr_page_send',
-        revision: 1,
-        seq: 1,
-        state: 'draft',
-        recipient_label: 'Build',
-        project_label: 'Atlas',
-        body: 'Deploy v3',
-        actions: ['send', 'edit', 'cancel'],
-        token: 'tok_page_send',
-        request_id: '',
-      })
-    );
-
-    const root = el.shadowRoot!;
-    await vi.waitFor(() => expect(root.querySelector('scion-voice-draft-card')).not.toBeNull());
-    const card = root.querySelector('scion-voice-draft-card')!;
-    await card.updateComplete;
-
-    const sendBtn = card.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-send]')!;
-    expect(sendBtn).not.toBeNull();
-    sendBtn.click();
-    sendBtn.click(); // double-tap must emit only one wire frame
-    await card.updateComplete;
-
-    const sentActions = sockets[0].sent
-      .filter((m): m is string => typeof m === 'string')
-      .map(
-        (s) =>
-          JSON.parse(s) as { type: string; action?: string; token?: string; action_id?: string }
-      )
-      .filter((m) => m.type === 'draft.action');
-    expect(sentActions).toHaveLength(1);
-    expect(sentActions[0]).toMatchObject({
-      type: 'draft.action',
-      action: 'send',
-      token: 'tok_page_send',
-    });
-
-    // Non-terminal sending(ok) captures request_id without settling.
-    sockets[0].receive(
-      JSON.stringify({
-        v: 1,
-        type: 'draft.update',
-        epoch: 1,
-        draft_id: 'dr_page_send',
-        revision: 1,
-        seq: 2,
-        state: 'sending',
-        recipient_label: 'Build',
-        project_label: 'Atlas',
-        body: 'Deploy v3',
-        actions: [],
-        token: '',
-        request_id: 'req_page_send',
-        last_action: { action_id: sentActions[0].action_id, outcome: 'ok' },
-      })
-    );
-    await el.updateComplete;
-    await card.updateComplete;
-    expect(
-      card.shadowRoot!.querySelector('[data-draft-card]')?.getAttribute('data-draft-state')
-    ).toBe('sending');
-
-    // Exact tool.result settles the card to accepted.
-    sockets[0].receive(
-      JSON.stringify({
-        v: 1,
-        type: 'tool.result',
-        epoch: 1,
-        request_id: 'req_page_send',
-        action_id: sentActions[0].action_id,
-        outcome: 'accepted',
-        message_id: 'msg_page_send',
-      })
-    );
-    await el.updateComplete;
-    await card.updateComplete;
-    expect(
-      card.shadowRoot!.querySelector('[data-draft-card]')?.getAttribute('data-draft-state')
-    ).toBe('accepted');
-    expect(card.shadowRoot!.querySelector('[data-draft-heading]')?.textContent).toContain(
-      'Sent to Build · Atlas'
-    );
   });
 
   describe('page controls', () => {
@@ -2282,6 +2050,7 @@ describe('<scion-page-voice>', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_no_focus_cap',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -2330,7 +2099,7 @@ describe('<scion-page-voice>', () => {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
-        capabilities: ['recall_focus_v1'],
+        capabilities: ['spoken_confirm_v1', 'recall_focus_v1'],
       })
     );
     await connectPromise2;
@@ -2360,6 +2129,7 @@ describe('<scion-page-voice>', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_rr_ui_1',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -2537,444 +2307,6 @@ describe('<scion-page-voice>', () => {
     controller.destroyForTests();
   });
 
-  it('wires Compose message toolbar button and composer offer card strictly over WebSocket (zero REST sends)', async () => {
-    const { el, controller, sockets } = await mountPage({ autoReady: false });
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
-      const url =
-        typeof input === 'string' ? input : input instanceof Request ? input.url : input.toString();
-      if (url.includes('/api/v1/agents')) {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              agents: [
-                {
-                  id: '11111111-1111-1111-1111-111111111111',
-                  name: 'Build',
-                  projectSlug: 'Atlas',
-                },
-              ],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          )
-        );
-      }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
-    });
-
-    try {
-      // No standing toolbar Compose button exists (neither disconnected nor connected with grant alone).
-      expect(el.shadowRoot!.querySelector('[data-voice-compose]')).toBeNull();
-
-      // Connect with draft grant: grant alone gives NO Compose entry point.
-      const connectPromise = controller.connect();
-      await vi.waitFor(() => expect(sockets).toHaveLength(1));
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'session.ready',
-          session_id: 'vs_compose_wire',
-          epoch: 1,
-          audio: defaultAudioFormat(),
-          credit_window_frames: 12,
-          idle_timeout_ms: 60000,
-          pending_count: 0,
-          reconciled: true,
-          draft: true,
-        })
-      );
-      await connectPromise;
-      await el.updateComplete;
-      expect(el.shadowRoot!.querySelector('[data-voice-compose]')).toBeNull();
-
-      // Hub sends content-free composer offer: composer must NOT auto-open.
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'draft.update',
-          epoch: 1,
-          draft_id: 'dr_offer_page',
-          revision: 1,
-          seq: 1,
-          state: 'composer',
-          recipient_label: '',
-          project_label: '',
-          body: '',
-          reason_category: 'evidence_unavailable',
-          actions: ['compose', 'dismiss'],
-          token: '',
-          request_id: '',
-        })
-      );
-      await el.updateComplete;
-      expect(controller.getState().composer.phase).toBe('closed');
-      expect(el.shadowRoot!.querySelector('scion-voice-blank-composer')).toBeNull();
-
-      // Explicit click on offer card's Compose message opens blank composer with zero preselection.
-      await vi.waitFor(() =>
-        expect(el.shadowRoot!.querySelector('scion-voice-draft-card')).not.toBeNull()
-      );
-      const card = el.shadowRoot!.querySelector('scion-voice-draft-card')!;
-      await (card as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-      card.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-compose]')!.click();
-      await el.updateComplete;
-      await vi.waitFor(() =>
-        expect(el.shadowRoot!.querySelector('scion-voice-blank-composer')).not.toBeNull()
-      );
-      const composerEl = el.shadowRoot!.querySelector(
-        'scion-voice-blank-composer'
-      )! as HTMLElement & {
-        updateComplete: Promise<boolean>;
-      };
-      await composerEl.updateComplete;
-      await vi.waitFor(() =>
-        expect(
-          composerEl.shadowRoot!.querySelectorAll('[data-composer-recipient] option').length
-        ).toBe(2)
-      );
-
-      const select = composerEl.shadowRoot!.querySelector<HTMLSelectElement>(
-        '[data-composer-recipient]'
-      )!;
-      expect(select.value).toBe(''); // Zero preselection even with 1 agent!
-
-      // Select recipient and enter body, then submit.
-      select.value = '11111111-1111-1111-1111-111111111111';
-      select.dispatchEvent(new Event('change'));
-      const textarea =
-        composerEl.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-composer-body]')!;
-      textarea.value = 'Check build output';
-      textarea.dispatchEvent(new Event('input'));
-      await composerEl.updateComplete;
-
-      composerEl.shadowRoot!.querySelector<HTMLButtonElement>('[data-composer-send]')!.click();
-      await el.updateComplete;
-
-      const sentCompose = sockets[0].sent
-        .map((s) => JSON.parse(s) as Record<string, unknown>)
-        .filter((f) => f.type === 'draft.action' && f.action === 'compose');
-      expect(sentCompose).toHaveLength(1);
-      expect(sentCompose[0]).toMatchObject({
-        type: 'draft.action',
-        action: 'compose',
-        draft_id: 'dr_offer_page',
-        agent_id: '11111111-1111-1111-1111-111111111111',
-        body: 'Check build output',
-      });
-      expect(sentCompose[0].token).toBeUndefined();
-
-      // Zero REST /api/v1/delegate/messages calls.
-      const restSends = fetchSpy.mock.calls.filter(([input]) => {
-        const url =
-          typeof input === 'string'
-            ? input
-            : input instanceof Request
-              ? input.url
-              : input.toString();
-        return url.includes('/api/v1/delegate/messages');
-      });
-      expect(restSends).toHaveLength(0);
-
-      // Accepted receipt closes composer, dismisses offer card, shows polite sent status, and increments userComposedSends separately from drafts.
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'tool.result',
-          epoch: 1,
-          request_id: 'req_page_comp_1',
-          action_id: sentCompose[0].action_id,
-          outcome: 'accepted',
-          message_id: 'msg_page_comp_1',
-        })
-      );
-      await el.updateComplete;
-      expect(controller.getState().composer.phase).toBe('closed');
-      const sentNotice = el.shadowRoot!.querySelector('[data-composer-status-notice]');
-      expect(sentNotice).not.toBeNull();
-      expect(sentNotice!.getAttribute('role')).toBe('status');
-      expect(sentNotice!.getAttribute('aria-live')).toBe('polite');
-      expect(sentNotice!.textContent).toContain('Message sent to Build · Atlas.');
-      expect(controller.getActionCounters()).toEqual({
-        drafts: 0,
-        userComposedSends: 1,
-        cancellations: 0,
-        dispatches: 1,
-      });
-    } finally {
-      fetchSpy.mockRestore();
-    }
-  });
-
-  it('eviction by voice_config_changed / WS 1001 while draft card and blank composer are open leaves no send authority and fresh reconnect starts with no stale composer or draft', async () => {
-    const { el, controller, sockets } = await mountPage({ autoReady: false });
-    const root = el.shadowRoot!;
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ agents: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      )
-    );
-
-    try {
-      const connect1 = controller.connect();
-      await vi.waitFor(() => expect(sockets).toHaveLength(1));
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'session.ready',
-          session_id: 'vs_evict_1',
-          epoch: 1,
-          audio: defaultAudioFormat(),
-          credit_window_frames: 12,
-          idle_timeout_ms: 60000,
-          pending_count: 0,
-          reconciled: true,
-          draft: true,
-        })
-      );
-      await connect1;
-
-      // Deliver an active draft card AND a composer offer card, then open the blank composer.
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'draft.update',
-          epoch: 1,
-          draft_id: 'dr_evict_open',
-          revision: 1,
-          seq: 1,
-          state: 'draft',
-          recipient_label: 'Build',
-          project_label: 'Atlas',
-          body: 'Deploy build 42',
-          actions: ['send', 'cancel', 'dismiss'],
-          token: 'tok_evict_1',
-          request_id: 'req_evict_1',
-        })
-      );
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'draft.update',
-          epoch: 1,
-          draft_id: 'dr_evict_offer',
-          revision: 1,
-          seq: 1,
-          state: 'composer',
-          recipient_label: '',
-          project_label: '',
-          body: '',
-          reason_category: 'evidence_unavailable',
-          actions: ['compose', 'dismiss'],
-          token: '',
-          request_id: '',
-        })
-      );
-      await el.updateComplete;
-      await vi.waitFor(() =>
-        expect(
-          root.querySelector('[data-draft-item-id="dr_evict_offer"] scion-voice-draft-card')
-        ).not.toBeNull()
-      );
-      const offerCard = root.querySelector(
-        '[data-draft-item-id="dr_evict_offer"] scion-voice-draft-card'
-      )!;
-      await (offerCard as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-      offerCard.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-compose]')!.click();
-      await el.updateComplete;
-      await vi.waitFor(() =>
-        expect(root.querySelector('scion-voice-blank-composer')).not.toBeNull()
-      );
-      expect(controller.getState().composer.phase).toBe('open');
-      expect(controller.getState().composer.offerDraftId).toBe('dr_evict_offer');
-
-      // Hub evicts the session with session.error(voice_config_changed) + WS 1001.
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'session.error',
-          epoch: 1,
-          code: 'voice_config_changed',
-          message: 'voice session closed because hub voice configuration changed',
-          recoverable: false,
-        })
-      );
-      sockets[0].onclose?.({ code: 1001, reason: 'voice_config_changed' } as CloseEvent);
-      await el.updateComplete;
-
-      // Single error banner (no duplicate notice banner), composer closed, drafts unavailable with zero tokens/actions.
-      expect(root.querySelectorAll('.error-banner')).toHaveLength(1);
-      expect(root.querySelectorAll('[data-mic-off-notice]')).toHaveLength(0);
-      expect(controller.getState().composer.phase).toBe('closed');
-      expect(controller.getState().composer.offerDraftId).toBeUndefined();
-      expect(root.querySelector('scion-voice-blank-composer')).toBeNull();
-      const evictedDraft = controller.getState().drafts.find((d) => d.draftId === 'dr_evict_open')!;
-      expect(evictedDraft.state).toBe('unavailable');
-      expect(evictedDraft.token).toBe('');
-      expect(evictedDraft.actions).toEqual([]);
-      const evictedOffer = controller
-        .getState()
-        .drafts.find((d) => d.draftId === 'dr_evict_offer')!;
-      expect(evictedOffer.state).toBe('unavailable');
-      expect(evictedOffer.actions).toEqual([]);
-
-      // Attempting to send the evicted draft emits zero wire frames.
-      const sentBefore = sockets[0].sent.length;
-      controller.sendDraft('dr_evict_open');
-      expect(sockets[0].sent.length).toBe(sentBefore);
-
-      // Fresh reconnect opens a new session without stale session_id, with no stale open composer or sendable draft.
-      const connect2 = controller.connect();
-      await vi.waitFor(() => expect(sockets).toHaveLength(2));
-      sockets[1].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'session.ready',
-          session_id: 'vs_evict_2',
-          epoch: 1,
-          audio: defaultAudioFormat(),
-          credit_window_frames: 12,
-          idle_timeout_ms: 60000,
-          pending_count: 0,
-          reconciled: true,
-          draft: true,
-        })
-      );
-      await connect2;
-      await el.updateComplete;
-      const freshHello = JSON.parse(sockets[1].sent[0]) as Record<string, unknown>;
-      expect(freshHello.type).toBe('session.hello');
-      expect(freshHello.session_id).toBeUndefined();
-      expect(controller.getState().composer.phase).toBe('closed');
-      expect(root.querySelector('scion-voice-blank-composer')).toBeNull();
-      expect(
-        controller
-          .getState()
-          .drafts.every((d) => d.state === 'unavailable' && d.actions.length === 0)
-      ).toBe(true);
-      const freshSentBefore = sockets[1].sent.length;
-      controller.sendDraft('dr_evict_open');
-      expect(sockets[1].sent.length).toBe(freshSentBefore);
-    } finally {
-      fetchSpy.mockRestore();
-    }
-  });
-
-  it('WS 1001 close without preceding session.error closes an open blank composer and leaves fresh reconnect with no stale composer or offer', async () => {
-    const { el, controller, sockets } = await mountPage({ autoReady: false });
-    const root = el.shadowRoot!;
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ agents: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      )
-    );
-
-    try {
-      const connect1 = controller.connect();
-      await vi.waitFor(() => expect(sockets).toHaveLength(1));
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'session.ready',
-          session_id: 'vs_ws1001_1',
-          epoch: 1,
-          audio: defaultAudioFormat(),
-          credit_window_frames: 12,
-          idle_timeout_ms: 60000,
-          pending_count: 0,
-          reconciled: true,
-          draft: true,
-        })
-      );
-      await connect1;
-
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'draft.update',
-          epoch: 1,
-          draft_id: 'dr_ws1001_offer',
-          revision: 1,
-          seq: 1,
-          state: 'composer',
-          recipient_label: '',
-          project_label: '',
-          body: '',
-          reason_category: 'evidence_unavailable',
-          actions: ['compose', 'dismiss'],
-          token: '',
-          request_id: '',
-        })
-      );
-      await el.updateComplete;
-      await vi.waitFor(() =>
-        expect(
-          root.querySelector('[data-draft-item-id="dr_ws1001_offer"] scion-voice-draft-card')
-        ).not.toBeNull()
-      );
-      const offerCard = root.querySelector(
-        '[data-draft-item-id="dr_ws1001_offer"] scion-voice-draft-card'
-      )!;
-      await (offerCard as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-      offerCard.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-compose]')!.click();
-      await el.updateComplete;
-      await vi.waitFor(() =>
-        expect(root.querySelector('scion-voice-blank-composer')).not.toBeNull()
-      );
-      expect(controller.getState().composer.phase).toBe('open');
-      expect(controller.getState().composer.offerDraftId).toBe('dr_ws1001_offer');
-
-      // Deliver ONLY WS close 1001 (no preceding session.error).
-      sockets[0].onclose?.({ code: 1001, reason: '' } as CloseEvent);
-      await el.updateComplete;
-
-      expect(controller.getState().composer.phase).toBe('closed');
-      expect(controller.getState().composer.offerDraftId).toBeUndefined();
-      expect(root.querySelector('scion-voice-blank-composer')).toBeNull();
-      const evictedOffer = controller
-        .getState()
-        .drafts.find((d) => d.draftId === 'dr_ws1001_offer')!;
-      expect(evictedOffer.state).toBe('unavailable');
-      expect(evictedOffer.actions).toEqual([]);
-
-      // Fresh reconnect starts without stale session_id, composer, or sendable offer.
-      const connect2 = controller.connect();
-      await vi.waitFor(() => expect(sockets).toHaveLength(2));
-      sockets[1].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'session.ready',
-          session_id: 'vs_ws1001_2',
-          epoch: 1,
-          audio: defaultAudioFormat(),
-          credit_window_frames: 12,
-          idle_timeout_ms: 60000,
-          pending_count: 0,
-          reconciled: true,
-          draft: true,
-        })
-      );
-      await connect2;
-      await el.updateComplete;
-      const freshHello = JSON.parse(sockets[1].sent[0]) as Record<string, unknown>;
-      expect(freshHello.type).toBe('session.hello');
-      expect(freshHello.session_id).toBeUndefined();
-      expect(controller.getState().composer.phase).toBe('closed');
-      expect(root.querySelector('scion-voice-blank-composer')).toBeNull();
-      expect(
-        controller
-          .getState()
-          .drafts.every((d) => d.state === 'unavailable' && d.actions.length === 0)
-      ).toBe(true);
-    } finally {
-      fetchSpy.mockRestore();
-    }
-  });
-
   it('renders direct answers, truthful limitations, project checking, and verified vs unrendered assistant source links', async () => {
     const listeners = new Set<(next: ReturnType<VoiceController['getState']>) => void>();
     const makeState = (
@@ -3005,7 +2337,6 @@ describe('<scion-page-voice>', () => {
       directAnswersNegotiated: true,
       focusedMessageId: null,
       focusNotice: null,
-      askUpdates: {},
       midSpeechUnderruns: 0,
       playbackMetrics: {
         gapCount: 0,
@@ -3033,23 +2364,8 @@ describe('<scion-page-voice>', () => {
         attempts: [],
         totalAttemptCount: 0,
       },
-      draftGranted: false,
-      drafts: [],
-      composer: {
-        phase: 'closed',
-        agentId: '',
-        recipientLabel: '',
-        projectLabel: '',
-        body: '',
-      },
-      unconfirmedComposeSubmissions: [],
-      composerNotice: null,
-      actionCounters: {
-        drafts: 0,
-        userComposedSends: 0,
-        cancellations: 0,
-        dispatches: 0,
-      },
+      spokenConfirmGranted: true,
+      spokenUnsupportedNotice: null,
       memoryStatus: null,
       memoryProposals: [],
       memoryAnnouncement: '',
@@ -3766,268 +3082,121 @@ describe('<scion-page-voice>', () => {
     );
     expect(root.querySelector('[data-reply-play-button="m_live_played"]')).not.toBeNull();
   });
+  describe('spoken-confirmation Live surface (ptone/scion#12763)', () => {
+    const BYPASS_SELECTOR = [
+      'scion-voice-blank-composer',
+      'scion-voice-draft-card',
+      '[data-composer-send]',
+      '[data-draft-send]',
+      '[data-draft-edit]',
+      '[data-ask-update]',
+      'textarea',
+      '[data-composer-recipient]',
+    ].join(',');
 
-  it('W6: late accepted receipt updates unconfirmed blank-composer status to Sent without resending and without disturbing a newer open composer', async () => {
-    const { el, controller, sockets } = await mountPage({ autoReady: false });
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
-      const url =
-        typeof input === 'string' ? input : input instanceof Request ? input.url : input.toString();
-      if (url.includes('/api/v1/agents')) {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              agents: [
-                {
-                  id: '11111111-1111-1111-1111-111111111111',
-                  name: 'Build',
-                  projectSlug: 'Atlas',
-                },
-                {
-                  id: '22222222-2222-2222-2222-222222222222',
-                  name: 'Ops',
-                  projectSlug: 'Core',
-                },
-              ],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          )
-        );
-      }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    it('renders no composer, picker, editor, Save changes, manual Send or ask-for-update control', async () => {
+      const { el, controller } = await mountPage();
+      await controller.connect();
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(root.querySelector(BYPASS_SELECTOR)).toBeNull();
+      const labels = Array.from(root.querySelectorAll('button')).map((b) =>
+        (b.textContent ?? '').trim()
+      );
+      expect(labels.some((t) => /^send$|save changes|compose message|for an update/i.test(t))).toBe(
+        false
+      );
+      expect(root.textContent).not.toMatch(/may send immediately|draft review/i);
     });
 
-    try {
-      const connectPromise = controller.connect();
-      await vi.waitFor(() => expect(sockets).toHaveLength(1));
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'session.ready',
-          session_id: 'vs_w6_late',
-          epoch: 1,
-          audio: defaultAudioFormat(),
-          credit_window_frames: 12,
-          idle_timeout_ms: 60000,
-          pending_count: 0,
-          reconciled: true,
-          draft: true,
-        })
-      );
-      await connectPromise;
+    it('keeps the deliberate Chat handoff available and never offers a send', async () => {
+      const { el, controller } = await mountPage();
+      await controller.connect();
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[data-open-chat]')).not.toBeNull();
+    });
 
-      // Offer 1 -> submit -> unknown receipt -> Delivery unconfirmed.
+    it('Chat handoff stops Live, clears captions, navigates to a fixed /chat path and never touches drafts or URLs', async () => {
+      const { el, controller, sockets } = await mountPage();
+      await controller.connect();
       sockets[0].receive(
         JSON.stringify({
           v: 1,
-          type: 'draft.update',
+          type: 'caption.update',
           epoch: 1,
-          draft_id: 'dr_w6_page_1',
-          revision: 1,
+          speaker: 'assistant',
+          span_id: 'span_1',
           seq: 1,
-          state: 'composer',
-          recipient_label: '',
-          project_label: '',
-          body: '',
-          reason_category: 'evidence_unavailable',
-          actions: ['compose', 'dismiss'],
-          token: '',
-          request_id: '',
+          text: 'To Scout. Message synthetic body.',
+          final: true,
         })
       );
       await el.updateComplete;
-      await vi.waitFor(() =>
-        expect(el.shadowRoot!.querySelector('scion-voice-draft-card')).not.toBeNull()
-      );
-      const card1 = el.shadowRoot!.querySelector('scion-voice-draft-card')!;
-      await (card1 as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-      card1.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-compose]')!.click();
-      await el.updateComplete;
-      await vi.waitFor(() =>
-        expect(el.shadowRoot!.querySelector('scion-voice-blank-composer')).not.toBeNull()
-      );
-      const composerEl = el.shadowRoot!.querySelector(
-        'scion-voice-blank-composer'
-      )! as HTMLElement & { updateComplete: Promise<boolean> };
-      await composerEl.updateComplete;
-      await vi.waitFor(() =>
-        expect(
-          composerEl.shadowRoot!.querySelectorAll('[data-composer-recipient] option').length
-        ).toBe(3)
-      );
+      expect(controller.getState().captions).toHaveLength(1);
 
-      const select = composerEl.shadowRoot!.querySelector<HTMLSelectElement>(
-        '[data-composer-recipient]'
-      )!;
-      select.value = '11111111-1111-1111-1111-111111111111';
-      select.dispatchEvent(new Event('change'));
-      const textarea =
-        composerEl.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-composer-body]')!;
-      textarea.value = 'Slow compose message';
-      textarea.dispatchEvent(new Event('input'));
-      await composerEl.updateComplete;
-      composerEl.shadowRoot!.querySelector<HTMLButtonElement>('[data-composer-send]')!.click();
-      await el.updateComplete;
+      const draftKey = 'scion:chat:draft:synthetic';
+      localStorage.setItem(draftKey, 'my unsent chat draft');
+      const storageWrites = vi.spyOn(Storage.prototype, 'setItem');
+      const navs: string[] = [];
+      const onNav = (e: Event): void => {
+        navs.push((e as CustomEvent<{ path: string }>).detail.path);
+      };
+      document.addEventListener('nav-click', onNav);
+      const urlBefore = window.location.href;
+      try {
+        (el.shadowRoot!.querySelector('[data-open-chat]') as HTMLButtonElement).click();
+        await el.updateComplete;
+      } finally {
+        document.removeEventListener('nav-click', onNav);
+      }
 
-      const sentFramesBefore = sockets[0].sent
-        .map((s) => JSON.parse(s) as { type: string; action?: string; action_id?: string })
-        .filter((f) => f.type === 'draft.action' && f.action === 'compose');
-      expect(sentFramesBefore).toHaveLength(1);
-      const actionId1 = sentFramesBefore[0].action_id!;
+      expect(navs).toEqual(['/chat']);
+      expect(controller.getState().captions).toEqual([]);
+      expect(controller.getState().micState).toBe('mic_off');
+      expect(controller.getState().connectionState).not.toBe('connected');
+      expect(localStorage.getItem(draftKey)).toBe('my unsent chat draft');
+      expect(storageWrites).not.toHaveBeenCalled();
+      expect(window.location.href).toBe(urlBefore);
+      expect(navs.join('')).not.toMatch(/[?#]|synthetic/);
+      localStorage.removeItem(draftKey);
+      storageWrites.mockRestore();
+    });
 
-      // Hub returns unknown -> Delivery unconfirmed.
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'tool.result',
-          epoch: 1,
-          request_id: 'req_w6_page_1',
-          action_id: actionId1,
-          outcome: 'unknown',
-          reason: 'delivery unconfirmed',
-        })
+    it('tells the truth on a Hub without spoken_confirm_v1 and offers no send path', async () => {
+      StubSocket.grantSpokenConfirm = false;
+      const { el, controller } = await mountPage();
+      await controller.connect();
+      await vi.waitFor(() =>
+        expect(el.shadowRoot!.querySelector('[data-spoken-unsupported-notice]')).not.toBeNull()
       );
-      await el.updateComplete;
-      await composerEl.updateComplete;
+      const root = el.shadowRoot!;
+      expect(root.querySelector('[data-spoken-unsupported-notice]')!.textContent).toContain(
+        "can't confirm spoken sends"
+      );
+      expect(root.querySelector(BYPASS_SELECTOR)).toBeNull();
+      expect(root.querySelector('[data-open-chat]')).not.toBeNull();
+      // One accessible notice, no repeated banner and no conflicting talk instructions.
+      const text = root.textContent ?? '';
+      expect(text.split("can't confirm spoken sends").length - 1).toBe(1);
+      expect(root.querySelector('.error-banner')).toBeNull();
+      expect(text).not.toContain('Use the microphone button');
       expect(
-        composerEl.shadowRoot!.querySelector('[data-composer-heading]')?.textContent
-      ).toContain('Delivery unconfirmed');
+        (
+          controller as unknown as { wsClient: { sendInputStart: () => boolean } }
+        ).wsClient.sendInputStart()
+      ).toBe(false);
+    });
 
-      // Late matching accepted receipt updates status to Sent with zero resend and polite aria-live.
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'tool.result',
-          epoch: 1,
-          request_id: 'req_w6_page_1',
-          action_id: actionId1,
-          outcome: 'accepted',
-          message_id: 'msg_w6_page_1',
-        })
-      );
+    it('Chat copy is neutral and never promises readback, whatever the saved preference', async () => {
+      hydrateVoicePreferences({ voiceConfirmBeforeSending: false } as never);
+      const { el, controller } = await mountPage();
+      await controller.connect();
       await el.updateComplete;
-      await composerEl.updateComplete;
-      expect(
-        composerEl.shadowRoot!.querySelector('[data-composer-heading]')?.textContent
-      ).toContain('Sent');
-      expect(
-        composerEl.shadowRoot!.querySelector('[data-composer-notice]')?.getAttribute('aria-live')
-      ).toBe('polite');
-      const sentFramesAfter = sockets[0].sent
-        .map((s) => JSON.parse(s) as { type: string; action?: string })
-        .filter((f) => f.type === 'draft.action' && f.action === 'compose');
-      expect(sentFramesAfter).toHaveLength(1);
-      expect(controller.getActionCounters().userComposedSends).toBe(1);
-
-      // Dismiss and open a newer composer; type text and select Ops; verify a late receipt for a second unconfirmed submission does not disturb the newer composer.
-      composerEl.shadowRoot!.querySelector<HTMLButtonElement>('[data-composer-dismiss]')!.click();
-      await el.updateComplete;
-
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'draft.update',
-          epoch: 1,
-          draft_id: 'dr_w6_page_2',
-          revision: 1,
-          seq: 2,
-          state: 'composer',
-          recipient_label: '',
-          project_label: '',
-          body: '',
-          reason_category: 'evidence_unavailable',
-          actions: ['compose', 'dismiss'],
-          token: '',
-          request_id: '',
-        })
+      const hint = el.shadowRoot!.querySelector('[data-chat-handoff-hint]')!.textContent!;
+      expect(hint.replace(/\s+/g, ' ')).toContain(
+        'Use Chat to write or edit messages. Opening Chat stops Live and clears these captions.'
       );
-      await el.updateComplete;
-      controller.openComposer('dr_w6_page_2');
-      const actionId2 = controller.submitComposedMessage({
-        agentId: '11111111-1111-1111-1111-111111111111',
-        body: 'Second slow msg',
-        recipientLabel: 'Build',
-        projectLabel: 'Atlas',
-        offerDraftId: 'dr_w6_page_2',
-      })!;
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'tool.result',
-          epoch: 1,
-          request_id: 'req_w6_page_2',
-          action_id: actionId2,
-          outcome: 'unknown',
-          reason: 'delivery unconfirmed',
-        })
-      );
-      await el.updateComplete;
-      controller.cancelComposer();
-
-      // Open newer composer #3 and start writing.
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'draft.update',
-          epoch: 1,
-          draft_id: 'dr_w6_page_3',
-          revision: 1,
-          seq: 3,
-          state: 'composer',
-          recipient_label: '',
-          project_label: '',
-          body: '',
-          reason_category: 'evidence_unavailable',
-          actions: ['compose', 'dismiss'],
-          token: '',
-          request_id: '',
-        })
-      );
-      controller.openComposer('dr_w6_page_3');
-      await el.updateComplete;
-      const composerEl3 = el.shadowRoot!.querySelector(
-        'scion-voice-blank-composer'
-      )! as HTMLElement & { updateComplete: Promise<boolean> };
-      await composerEl3.updateComplete;
-      await vi.waitFor(() =>
-        expect(
-          composerEl3.shadowRoot!.querySelectorAll('[data-composer-recipient] option').length
-        ).toBe(3)
-      );
-      const select3 = composerEl3.shadowRoot!.querySelector<HTMLSelectElement>(
-        '[data-composer-recipient]'
-      )!;
-      select3.value = '22222222-2222-2222-2222-222222222222';
-      select3.dispatchEvent(new Event('change'));
-      const textarea3 =
-        composerEl3.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-composer-body]')!;
-      textarea3.value = 'Work in progress';
-      textarea3.dispatchEvent(new Event('input'));
-      textarea3.focus();
-      await composerEl3.updateComplete;
-
-      // Late accepted for actionId2 arrives while user is writing in composer #3!
-      sockets[0].receive(
-        JSON.stringify({
-          v: 1,
-          type: 'tool.result',
-          epoch: 1,
-          request_id: 'req_w6_page_2',
-          action_id: actionId2,
-          outcome: 'accepted',
-          message_id: 'msg_w6_page_2',
-        })
-      );
-      await el.updateComplete;
-      await composerEl3.updateComplete;
-
-      expect(controller.getState().composer.phase).toBe('open');
-      expect(select3.value).toBe('22222222-2222-2222-2222-222222222222');
-      expect(textarea3.value).toBe('Work in progress');
-      expect(composerEl3.shadowRoot!.activeElement).toBe(textarea3);
-      expect(controller.getState().composerNotice).toBeNull();
-      expect(controller.getActionCounters().userComposedSends).toBe(2);
-    } finally {
-      fetchSpy.mockRestore();
-    }
+      expect(hint).not.toMatch(/reading your message back|sends only by voice/i);
+    });
   });
 });

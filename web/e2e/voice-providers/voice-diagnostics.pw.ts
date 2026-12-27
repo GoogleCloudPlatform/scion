@@ -184,6 +184,7 @@ async function installMockDiagHub(context: BrowserContext): Promise<MockDiagHub>
         JSON.stringify({
           v: 1,
           type: 'session.ready',
+          capabilities: ['spoken_confirm_v1'],
           session_id: SESSION_ID_SENTINEL,
           epoch: 1,
           audio: {

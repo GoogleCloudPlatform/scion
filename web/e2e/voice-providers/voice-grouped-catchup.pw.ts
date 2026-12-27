@@ -143,6 +143,7 @@ async function installCatchupHub(
           JSON.stringify({
             v: 1,
             type: 'session.ready',
+            capabilities: ['spoken_confirm_v1'],
             session_id: `vs_catchup_${sessionCounter}`,
             epoch: 1,
             audio: {

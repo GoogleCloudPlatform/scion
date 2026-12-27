@@ -883,7 +883,7 @@ describe('hands-free listening', () => {
       await h.start();
       expect(h.sockets[0].helloMessages[0].capabilities).toEqual([
         'continuity',
-        'draft',
+        'spoken_confirm_v1',
         'direct_answers',
         'offer_status_v1',
         'play_retry_v1',
@@ -904,7 +904,7 @@ describe('hands-free listening', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(h.sockets[0].helloMessages[0].capabilities).toEqual([
         'continuity',
-        'draft',
+        'spoken_confirm_v1',
         'direct_answers',
         'offer_status_v1',
         'play_retry_v1',

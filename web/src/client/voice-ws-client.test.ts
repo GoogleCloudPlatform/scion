@@ -129,6 +129,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_123',
         epoch: 4,
         audio: defaultAudioFormat(),
@@ -173,6 +174,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_old_1',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -210,6 +212,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_1',
         epoch: 5,
         audio: defaultAudioFormat(),
@@ -302,6 +305,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_1',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -360,6 +364,7 @@ describe('VoiceWSClient', () => {
         JSON.stringify({
           v: 1,
           type: 'session.ready',
+          capabilities: ['spoken_confirm_v1'],
           session_id: 'vs_1',
           epoch: 1,
           audio: defaultAudioFormat(),
@@ -533,6 +538,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_trig',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -623,6 +629,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_stale_1',
         epoch: 2,
         audio: defaultAudioFormat(),
@@ -675,6 +682,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_fresh_2',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -710,6 +718,7 @@ describe('VoiceWSClient', () => {
         JSON.stringify({
           v: 1,
           type: 'session.ready',
+          capabilities: ['spoken_confirm_v1'],
           session_id: 'vs_standing_1',
           epoch: 1,
           audio: defaultAudioFormat(),
@@ -963,6 +972,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_idle_1',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -999,6 +1009,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_idle_1',
         epoch: 2,
         audio: defaultAudioFormat(),
@@ -1058,6 +1069,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_gemini_1',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -1105,6 +1117,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_openai_2',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -1162,6 +1175,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_old_hub',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -1236,6 +1250,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_pr_1',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -1271,6 +1286,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_pr_old',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -1315,6 +1331,7 @@ describe('VoiceWSClient', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_rf_none',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -1348,7 +1365,7 @@ describe('VoiceWSClient', () => {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
-        capabilities: ['recall_focus_v1'],
+        capabilities: ['spoken_confirm_v1', 'recall_focus_v1'],
       })
     );
     await p2;
@@ -1397,7 +1414,7 @@ describe('VoiceWSClient', () => {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
-        capabilities: ['continuity'],
+        capabilities: ['spoken_confirm_v1', 'continuity'],
       })
     );
     await p1;
@@ -1423,7 +1440,7 @@ describe('VoiceWSClient', () => {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
-        capabilities: ['reply_state_v1'],
+        capabilities: ['spoken_confirm_v1', 'reply_state_v1'],
       })
     );
     await p2;

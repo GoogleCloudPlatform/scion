@@ -169,6 +169,7 @@ describe('VoiceDiagnosticsStore & protocol diag_v1', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_1',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -191,6 +192,7 @@ describe('VoiceDiagnosticsStore & protocol diag_v1', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_old',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -492,6 +494,7 @@ describe('VoiceDiagnosticsStore & protocol diag_v1', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'SENTINEL_SESSION_ID_999',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -564,6 +567,7 @@ describe('VoiceDiagnosticsStore & protocol diag_v1', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'vs_old_hub',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -603,6 +607,7 @@ describe('VoiceDiagnosticsStore & protocol diag_v1', () => {
       JSON.stringify({
         v: 1,
         type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
         session_id: 'SENTINEL_SESSION_ID_999',
         epoch: 1,
         audio: defaultAudioFormat(),

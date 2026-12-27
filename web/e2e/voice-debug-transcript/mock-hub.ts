@@ -224,6 +224,7 @@ export class MockDebugHub {
           JSON.stringify({
             v: 1,
             type: 'session.ready',
+            capabilities: ['spoken_confirm_v1'],
             session_id: 'vs_dt_1',
             epoch: 1,
             audio: {
