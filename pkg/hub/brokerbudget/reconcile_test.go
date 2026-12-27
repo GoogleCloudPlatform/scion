@@ -475,7 +475,7 @@ func TestSettingsResolvers(t *testing.T) {
 	b, err := e.ledger.budgets(ctx, brokerA)
 	require.NoError(t, err)
 	assert.Nil(t, b)
-	draining, err := e.ledger.drain(ctx, e.st, brokerA)
+	draining, err := e.ledger.drain(ctx, e.st, brokerA, budget.KindDesktop)
 	require.NoError(t, err)
 	assert.False(t, draining)
 	_, err = e.ledger.Admit(ctx, desktopReq("d1"))
@@ -493,11 +493,22 @@ func TestSettingsResolvers(t *testing.T) {
 	b, err = e.ledger.budgets(ctx, brokerA)
 	require.NoError(t, err)
 	assert.Equal(t, brokersettings.DesktopBudgetModel(desktopBudgetSettings()), b)
-	draining, err = e.ledger.drain(ctx, e.st, brokerA)
+	draining, err = e.ledger.drain(ctx, e.st, brokerA, budget.KindDesktop)
 	require.NoError(t, err)
 	assert.True(t, draining)
 	_, err = e.ledger.Admit(ctx, desktopReq("d1"))
 	require.ErrorIs(t, err, ErrBrokerDraining)
+	// desktopDrain drains desktops only: an agent launch on the same broker
+	// is still admitted and charged against the shared budget.
+	draining, err = e.ledger.drain(ctx, e.st, brokerA, budget.KindAgent)
+	require.NoError(t, err)
+	assert.False(t, draining)
+	agentRes, err := e.ledger.Admit(ctx, agentReq("a-drained"))
+	require.NoError(t, err)
+	assert.Equal(t, OutcomeAdmitted, agentRes.Outcome)
+	released, err := e.ledger.Release(ctx, brokerA, budget.KindAgent, "a-drained")
+	require.NoError(t, err)
+	assert.True(t, released)
 
 	_, err = e.st.PutBrokerSettings(ctx, brokerA, store.BrokerSettings{DesktopBudget: desktopBudgetSettings()}, rec.Revision, "test")
 	require.NoError(t, err)
@@ -615,4 +626,105 @@ func TestReconcile_PendingAdmissionCreateIsNeitherChargedNorReleased(t *testing.
 	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Unresolved: 1}, rep)
 	assert.Zero(t, e.charge(brokerA, mustKey(t, budget.KindDesktop, uncharged.ID)), "an unadmitted create is not charged by reconciliation")
 	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 2048}, e.charge(brokerA, mustKey(t, budget.KindDesktop, charged.ID)), "its in-flight charge is kept")
+}
+
+// TestReleaseAgentIf_ConditionOnLockedRow pins the conditional agent release
+// the hub's quota release sites use: the condition is evaluated on the agent
+// row inside the release transaction, a condition that does not hold (a run
+// minted since the caller read the row, a start-kind claim, capacity still
+// held) releases nothing, a missing row releases only with OnlyIfAgentAbsent,
+// and a second release of the same charge reports false.
+func TestReleaseAgentIf_ConditionOnLockedRow(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	proj := e.createProject()
+	a := e.createAgent(proj, brokerA, "stopped")
+
+	_, err := e.ledger.Admit(ctx, AdmitRequest{BrokerID: brokerA, Kind: budget.KindAgent, ResourceID: a.ID})
+	require.NoError(t, err)
+	require.Equal(t, 2, e.activeRows(brokerA))
+
+	idle := store.AgentReleaseCond{ExpectedRunID: a.RunID, NoStartKindClaim: true, NotCounted: true}
+
+	// A run minted since the caller read the row keeps the charge.
+	released, err := e.ledger.ReleaseAgentIf(ctx, brokerA, a.ID, store.AgentReleaseCond{ExpectedRunID: "stale-run", NoStartKindClaim: true, NotCounted: true})
+	require.NoError(t, err)
+	assert.False(t, released)
+	assert.Equal(t, 2, e.activeRows(brokerA))
+
+	// A row that holds capacity (the agent is running) keeps the charge.
+	require.NoError(t, e.st.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "running", ContainerStatus: "running"}))
+	released, err = e.ledger.ReleaseAgentIf(ctx, brokerA, a.ID, idle)
+	require.NoError(t, err)
+	assert.False(t, released, "a running agent holds its charge")
+	assert.Equal(t, 2, e.activeRows(brokerA))
+	require.NoError(t, e.st.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "stopped", ContainerStatus: "stopped"}))
+
+	// The idle row releases both dimensions once; a charge held on another
+	// broker is not released by a stale release naming this one.
+	other := e.createAgent(proj, brokerB, "stopped")
+	e.insertCharge(brokerB, mustKey(t, budget.KindAgent, other.ID), 1000, 1024)
+	released, err = e.ledger.ReleaseAgentIf(ctx, brokerA, a.ID, idle)
+	require.NoError(t, err)
+	assert.True(t, released)
+	assert.Equal(t, 0, e.activeRows(brokerA))
+	released, err = e.ledger.ReleaseAgentIf(ctx, brokerA, other.ID, store.AgentReleaseCond{ExpectedRunID: other.RunID, NoStartKindClaim: true, NotCounted: true})
+	require.NoError(t, err)
+	assert.False(t, released, "rows on another broker are left untouched")
+	assert.Equal(t, 2, e.activeRows(brokerB))
+	released, err = e.ledger.ReleaseAgentIf(ctx, brokerA, a.ID, idle)
+	require.NoError(t, err)
+	assert.False(t, released, "a second release reports false")
+
+	// A missing row releases nothing unless the caller asserts the absence.
+	ghost := uuid.NewString()
+	e.insertCharge(brokerA, mustKey(t, budget.KindAgent, ghost), 1000, 1024)
+	released, err = e.ledger.ReleaseAgentIf(ctx, brokerA, ghost, idle)
+	require.NoError(t, err)
+	assert.False(t, released)
+	released, err = e.ledger.ReleaseAgentIf(ctx, brokerA, ghost, store.AgentReleaseCond{OnlyIfAgentAbsent: true})
+	require.NoError(t, err)
+	assert.True(t, released)
+	assert.Equal(t, 0, e.activeRows(brokerA))
+}
+
+// TestReconcile_InFlightAgentChargeKept pins InFlightGrace: an agent charge
+// younger than the grace whose row is on the broker without capacity (a
+// launch that charged before its starting write) is kept, an older one is
+// released, and a charge whose row moved to another broker is released
+// whatever its age.
+func TestReconcile_InFlightAgentChargeKept(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	proj := e.createProject()
+	e.createBroker(brokerA)
+	agentKey := func(a *store.Agent) string { return mustKey(t, budget.KindAgent, a.ID) }
+
+	inFlight := e.createAgent(proj, brokerA, "stopped")
+	_, err := e.ledger.Admit(ctx, AdmitRequest{BrokerID: brokerA, Kind: budget.KindAgent, ResourceID: inFlight.ID})
+	require.NoError(t, err)
+	moved := e.createAgent(proj, brokerB, "stopped")
+	e.insertCharge(brokerA, agentKey(moved), 1000, 1024)
+
+	rep, err := e.ledger.ReconcileBroker(ctx, brokerA)
+	require.NoError(t, err)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, InFlight: 1, Released: 1}, rep)
+	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 1024}, e.charge(brokerA, agentKey(inFlight)), "a young idle charge is kept")
+	assert.Zero(t, e.charge(brokerA, agentKey(moved)))
+
+	// Once the launch lands (the row holds capacity), the charge is a
+	// kept live charge.
+	require.NoError(t, e.st.UpdateAgentStatus(ctx, inFlight.ID, store.AgentStatusUpdate{Phase: "running", ContainerStatus: "running"}))
+	rep, err = e.ledger.ReconcileBroker(ctx, brokerA)
+	require.NoError(t, err)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 1}, rep)
+	require.NoError(t, e.st.UpdateAgentStatus(ctx, inFlight.ID, store.AgentStatusUpdate{Phase: "stopped", ContainerStatus: "stopped"}))
+
+	// Past the grace, the idle row's evidence is trusted and the charge
+	// is released.
+	e.advance(InFlightGrace)
+	rep, err = e.ledger.ReconcileBroker(ctx, brokerA)
+	require.NoError(t, err)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Released: 1}, rep)
+	assert.Zero(t, e.charge(brokerA, agentKey(inFlight)))
 }

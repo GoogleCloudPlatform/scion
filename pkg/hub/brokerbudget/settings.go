@@ -58,9 +58,14 @@ func SettingsBudgetVersion(st store.Store) func(ctx context.Context, brokerID st
 
 // SettingsDrainChecker reads the operator drain (desktopDrain) from the
 // broker settings document through the admission transaction's store, so
-// the drain and the charge are decided on one snapshot.
+// the drain and the charge are decided on one snapshot. desktopDrain drains
+// the desktop workload only: an agent launch on the same broker is not
+// refused by it (agents drain through the Runtime Broker's own drain).
 func SettingsDrainChecker() DrainChecker {
-	return func(ctx context.Context, tx store.Store, brokerID string) (bool, error) {
+	return func(ctx context.Context, tx store.Store, brokerID string, kind budget.WorkloadKind) (bool, error) {
+		if kind != budget.KindDesktop {
+			return false, nil
+		}
 		doc, err := brokerSettings(ctx, tx, brokerID)
 		if err != nil {
 			return false, err

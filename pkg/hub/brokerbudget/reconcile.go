@@ -33,17 +33,30 @@ import (
 // cannot prove that no live allocation exists.
 const PendingGrace = 5 * time.Minute
 
+// InFlightGrace keeps a young agent charge whose agent row is on the broker
+// but does not hold capacity yet: an agent launch charges the budget before
+// its PhaseStarting write or start claim lands, and a reconciliation run in
+// that window (a budget change, the periodic pass) must not release the
+// charge the launch holds. Once the charge is older than this, the row's
+// evidence is trusted and the charge is released. Desktop charges have no
+// such window (a desktop's capacity_released flag is definitive) and
+// charges with no row at all are never released for their age
+// (PendingGrace).
+const InFlightGrace = 5 * time.Minute
+
 // ReconcileReport summarizes one broker's reconciliation.
 type ReconcileReport struct {
 	BrokerID string
 	// Kept charges matched a live workload. Unresolved charges have no
 	// desktop or agent row and no confirmed absence; they stay charged.
+	// InFlight charges belong to an agent row on the broker that holds no
+	// capacity yet and are younger than InFlightGrace; they stay charged.
 	// Released charges had a row saying the capacity is released, moved
 	// or no longer counted, or a confirmed absence. Charged live workloads
 	// had no charge and were charged at the class default (only under a
 	// valid budget). Repaired charges were missing one dimension. Unknown
 	// rows have a resource key of no known kind and are kept.
-	Kept, Unresolved, Released, Charged, Repaired, Unknown int
+	Kept, Unresolved, InFlight, Released, Charged, Repaired, Unknown int
 	// NoBudget is true when the broker has no valid shared budget (charges
 	// are kept and nothing new is charged); Retired when the broker row no
 	// longer exists (its charges are treated the same way).
@@ -210,7 +223,9 @@ func (p chargePair) createdAt() time.Time {
 //   - an agent charge is kept while the agent row is on the broker and
 //     holds broker capacity (store.AgentHoldsBrokerCapacity, which counts
 //     in-flight launches) and released when the row says it moved or is
-//     no longer counted;
+//     no longer counted, except that a charge younger than InFlightGrace
+//     whose row is on the broker without capacity is kept as in flight (a
+//     launch charges before its starting write lands);
 //   - a charge with no row at all stays charged (unresolved) unless
 //     Config.AbsenceConfirmer positively confirms the broker holds no such
 //     allocation, in which case it is released; an unresolved charge older
@@ -331,6 +346,17 @@ func (l *Ledger) reconcileBrokerLocked(ctx context.Context, brokerID string) (Re
 				}
 			}
 			switch state {
+			case workloadIdle:
+				if kind == budget.KindAgent && l.now().Sub(p.createdAt()) < InFlightGrace {
+					chargedKeys[key] = true
+					rep.InFlight++
+					continue
+				}
+				if err := releasePair(p); err != nil {
+					return err
+				}
+				rep.Released++
+				continue
 			case workloadGone:
 				if err := releasePair(p); err != nil {
 					return err
@@ -455,6 +481,10 @@ const (
 	// workloadGone: the row exists and says the capacity is released, or
 	// the workload is on another broker; or the absence is confirmed.
 	workloadGone
+	// workloadIdle: the row exists on the broker and holds no capacity
+	// (an agent that stopped, or one whose launch has charged but not yet
+	// written its starting state; see InFlightGrace).
+	workloadIdle
 	// workloadMissing: no row at all.
 	workloadMissing
 )
@@ -487,10 +517,13 @@ func workloadStateOf(ctx context.Context, tx store.Store, brokerID string, kind 
 			}
 			return workloadGone, fmt.Errorf("brokerbudget: read agent %s: %w", id, err)
 		}
-		if a.RuntimeBrokerID == brokerID && store.AgentHoldsBrokerCapacity(a) {
+		if a.RuntimeBrokerID != brokerID {
+			return workloadGone, nil
+		}
+		if store.AgentHoldsBrokerCapacity(a) {
 			return workloadLive, nil
 		}
-		return workloadGone, nil
+		return workloadIdle, nil
 	default:
 		return workloadGone, nil
 	}

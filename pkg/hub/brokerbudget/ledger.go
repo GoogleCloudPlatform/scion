@@ -47,12 +47,14 @@ import (
 // admission.
 type BudgetResolver func(ctx context.Context, brokerID string) (*budget.BrokerBudget, error)
 
-// DrainChecker reports whether brokerID is draining. It is evaluated inside
-// the admission transaction, under the broker serialization boundary, with
-// the transactional store, so an operator-set drain persisted in the
-// database is read in the same snapshot that the charge is written in. A
-// nil checker means no broker drains.
-type DrainChecker func(ctx context.Context, tx store.Store, brokerID string) (bool, error)
+// DrainChecker reports whether brokerID is draining workloads of kind. It
+// is evaluated inside the admission transaction, under the broker
+// serialization boundary, with the transactional store, so an operator-set
+// drain persisted in the database is read in the same snapshot that the
+// charge is written in. A nil checker means no broker drains. The kind lets
+// a drain of one workload class (the desktopDrain setting drains desktops)
+// leave the other class admissible.
+type DrainChecker func(ctx context.Context, tx store.Store, brokerID string, kind budget.WorkloadKind) (bool, error)
 
 // Config configures a Ledger.
 type Config struct {
@@ -295,7 +297,7 @@ func (l *Ledger) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, erro
 			return nil
 		}
 		if l.drain != nil {
-			draining, err := l.drain(ctx, tx, req.BrokerID)
+			draining, err := l.drain(ctx, tx, req.BrokerID, req.Kind)
 			if err != nil {
 				return fmt.Errorf("brokerbudget: drain check for broker %s: %w", req.BrokerID, err)
 			}
@@ -438,12 +440,62 @@ func (l *Ledger) Release(ctx context.Context, brokerID string, kind budget.Workl
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
 	}
+	return l.releaseKey(ctx, brokerID, kind, resourceID, key, nil)
+}
+
+// ReleaseAgentIf releases agentID's agent charge on brokerID only if cond
+// holds on the agent row, read and locked (store.LockAgentRows) inside the
+// release transaction, under the broker lock: the shared-budget twin of
+// store.ReleaseReservationIfAgent, so every conditional release site of the
+// count-only quota (a stop, a suspend, a rollback after a failed dispatch,
+// an idle release when a claim clears) releases the charge under the same
+// condition on the same locked row. A missing agent row releases nothing
+// unless cond.OnlyIfAgentAbsent is set. cond.Now, when zero, is the ledger
+// clock. It reports whether a charge was released; a condition that does
+// not hold or no charge is (false, nil).
+func (l *Ledger) ReleaseAgentIf(ctx context.Context, brokerID, agentID string, cond store.AgentReleaseCond) (released bool, err error) {
+	if brokerID == "" {
+		return false, fmt.Errorf("%w: broker ID is required", store.ErrInvalidInput)
+	}
+	key, err := budget.ResourceKey(budget.KindAgent, agentID)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+	holds := func(tx store.Store) (bool, error) {
+		if err := tx.LockAgentRows(ctx, []string{agentID}); err != nil {
+			return false, fmt.Errorf("brokerbudget: lock agent %s: %w", agentID, err)
+		}
+		row, err := tx.GetAgent(ctx, agentID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return cond.OnlyIfAgentAbsent, nil
+			}
+			return false, fmt.Errorf("brokerbudget: read agent %s: %w", agentID, err)
+		}
+		now := cond.Now
+		if now.IsZero() {
+			now = l.now()
+		}
+		return cond.HoldsAt(row, now), nil
+	}
+	return l.releaseKey(ctx, brokerID, budget.KindAgent, agentID, key, holds)
+}
+
+// releaseKey releases key's rows on brokerID in one transaction under the
+// broker lock, after cond (when set) holds inside that transaction.
+func (l *Ledger) releaseKey(ctx context.Context, brokerID string, kind budget.WorkloadKind, resourceID, key string, cond func(tx store.Store) (bool, error)) (released bool, err error) {
 	unlock := l.lockBroker(brokerID)
 	defer unlock()
 
 	err = l.st.WithTx(ctx, func(tx store.Store) error {
 		if err := tx.LockBrokerBudget(ctx, brokerID); err != nil {
 			return fmt.Errorf("brokerbudget: lock broker %s: %w", brokerID, err)
+		}
+		if cond != nil {
+			ok, err := cond(tx)
+			if err != nil || !ok {
+				return err
+			}
 		}
 		defs, err := loadDefinitions(ctx, tx)
 		if err != nil {

@@ -90,7 +90,7 @@ func newEnv(t *testing.T, opts ...func(*Config)) *env {
 			cp := *b
 			return &cp, nil
 		},
-		Drain: func(_ context.Context, tx store.Store, brokerID string) (bool, error) {
+		Drain: func(_ context.Context, tx store.Store, brokerID string, _ budget.WorkloadKind) (bool, error) {
 			if tx == nil {
 				return false, errors.New("drain checker ran without the transactional store")
 			}
@@ -599,7 +599,7 @@ func TestAdmit_Drain(t *testing.T) {
 	// A drain check error fails closed.
 	e.draining.Delete(brokerA)
 	e2 := newEnv(t, func(c *Config) {
-		c.Drain = func(context.Context, store.Store, string) (bool, error) {
+		c.Drain = func(context.Context, store.Store, string, budget.WorkloadKind) (bool, error) {
 			return false, errors.New("drain state unavailable")
 		}
 	})
