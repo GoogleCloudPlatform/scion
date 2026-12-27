@@ -23,7 +23,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"gopkg.in/yaml.v3"
@@ -168,8 +167,8 @@ func updateScionAgentConfig(tplDir *scionfs.Dir, agent *ImportedAgent) error {
 		return err
 	}
 
-	var cfg api.ScionConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	cfg, err := config.ParseScionAgentConfig("scion-agent.yaml", data)
+	if err != nil {
 		return err
 	}
 
@@ -190,7 +189,7 @@ func updateScionAgentConfig(tplDir *scionfs.Dir, agent *ImportedAgent) error {
 		cfg.DefaultHarnessConfig = harnessID
 	}
 
-	out, err := yaml.Marshal(&cfg)
+	out, err := yaml.Marshal(cfg)
 	if err != nil {
 		return err
 	}

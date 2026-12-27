@@ -18,13 +18,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokercontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
@@ -44,20 +47,65 @@ func checkRequestVolumes(runtimeKind string, volumeSets ...[]api.VolumeMount) er
 	return nil
 }
 
+const invalidVolumeText = "invalid volume configuration: type image requires a valid OCI reference and a unique absolute target other than / or /workspace; read_only defaults to true and cannot be false; pull_policy is only valid for image (Always, IfNotPresent or Never)"
+
 // volumeRefusalCode returns the API error code for a refusal from
 // checkRequestVolumes.
 func volumeRefusalCode(err error) string {
-	if errors.Is(err, runtime.ErrUnsupportedVolumeType) {
+	switch {
+	case errors.Is(err, runtime.ErrUnsupportedVolumeType):
 		return api.LaunchCodeUnsupportedVolumeType
+	case errors.Is(err, brokercontrol.ErrControlPathMount):
+		return brokercontrol.ErrorCode
+	default:
+		return ErrCodeValidationError
 	}
-	return brokercontrol.ErrorCode
 }
 
-// writeControlPathRefusal writes a refused mount source or unsupported volume
-// type as a 400 with its stable error code. The message names the source or
-// volume type as requested and never leaks a resolved host path.
+// writeControlPathRefusal writes a refused mount source, unsupported volume
+// type, or invalid volume configuration as a 400 with its stable error code.
 func writeControlPathRefusal(w http.ResponseWriter, err error) {
-	writeError(w, http.StatusBadRequest, volumeRefusalCode(err), err.Error(), nil)
+	message := invalidVolumeText
+	var unsupported *runtime.UnsupportedVolumeTypeError
+	var volume *runtime.VolumeControlPathError
+	var control *brokercontrol.RefusalError
+	switch {
+	case errors.As(err, &unsupported):
+		message = unsupported.PublicMessage()
+	case errors.As(err, &volume):
+		message = volume.Error()
+	case errors.As(err, &control):
+		message = control.Error()
+	}
+	writeError(w, http.StatusBadRequest, volumeRefusalCode(err), message, nil)
+}
+
+// writeVolumeStartRefusal writes safe HTTP responses for volume refusals
+// discovered only after merging operator defaults.
+func writeVolumeStartRefusal(w http.ResponseWriter, err error, details map[string]any) bool {
+	var failure *runtime.LaunchFailure
+	if errors.As(err, &failure) {
+		if hint := api.ImageVolumeFailureHint(failure.Code, failure.Reason); hint != "" {
+			extra := make(map[string]any, len(details)+1)
+			maps.Copy(extra, details)
+			extra[api.BrokerErrDetailReason] = failure.Reason
+			writeError(w, http.StatusUnprocessableEntity, failure.Code, hint, extra)
+			return true
+		}
+	}
+	switch {
+	case errors.Is(err, agent.ErrOCIImageVolumesDisabled):
+		extra := map[string]any{"experiment": experiments.K8sOCIImageVolumes}
+		maps.Copy(extra, details)
+		writeError(w, http.StatusPreconditionFailed, "experiment_disabled", agent.ErrOCIImageVolumesDisabled.Error(), extra)
+	case errors.Is(err, runtime.ErrInvalidVolumeConfig):
+		ValidationError(w, invalidVolumeText, details)
+	case errors.Is(err, runtime.ErrUnsupportedVolumeType):
+		writeError(w, http.StatusBadRequest, api.LaunchCodeUnsupportedVolumeType, launchFailureText[api.LaunchCodeUnsupportedVolumeType], details)
+	default:
+		return false
+	}
+	return true
 }
 
 // controlPathsOwner is the brokercontrol.SetExtraPaths owner for one

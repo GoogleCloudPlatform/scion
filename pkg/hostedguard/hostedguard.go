@@ -137,7 +137,7 @@ func volumeRefusal(v api.VolumeMount, o Origin, runtimeKind string) string {
 			return fmt.Sprintf("gcs volumes in %s are allowed on a hosted server only for agents run on Kubernetes, and this agent's runtime could not be determined; %s", o, volumeRemedy)
 		}
 		return fmt.Sprintf("gcs volumes in %s are allowed on a hosted server only for agents run on Kubernetes; %s", o, volumeRemedy)
-	case "nfs", "cloudrun-volume", "gke-shared-volume":
+	case "nfs", "cloudrun-volume", "gke-shared-volume", "image":
 		return fmt.Sprintf("%s volumes in %s are not allowed on a hosted server; %s", t, o, volumeRemedy)
 	default:
 		return fmt.Sprintf("volumes of this type in %s are not allowed on a hosted server; %s", o, volumeRemedy)

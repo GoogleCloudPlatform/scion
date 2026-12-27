@@ -300,7 +300,7 @@ func parseValidatedHarnessConfig(data []byte) (HarnessConfigEntry, error) {
 	}
 
 	var entry HarnessConfigEntry
-	if err := yaml.Unmarshal(data, &entry); err != nil {
+	if err := unmarshalHarnessConfigYAML(data, &entry); err != nil {
 		return HarnessConfigEntry{}, fmt.Errorf("failed to parse config.yaml: %w", err)
 	}
 	ApplyHarnessAuthTypeDefaults(&entry)
@@ -414,11 +414,86 @@ func ApplyHarnessAuthTypeDefaults(e *HarnessConfigEntry) {
 // HarnessConfigEntry without validation or path resolution.
 func ParseHarnessConfigYAML(data []byte) (HarnessConfigEntry, error) {
 	var entry HarnessConfigEntry
-	if err := yaml.Unmarshal(data, &entry); err != nil {
+	if err := unmarshalHarnessConfigYAML(data, &entry); err != nil {
 		return HarnessConfigEntry{}, err
 	}
 	ApplyHarnessAuthTypeDefaults(&entry)
 	return entry, nil
+}
+
+func unmarshalHarnessConfigYAML(data []byte, entry *HarnessConfigEntry) error {
+	var node yaml.Node
+	if err := yaml.Unmarshal(data, &node); err != nil {
+		return err
+	}
+	if node.Kind == 0 {
+		return nil
+	}
+	if err := node.Decode(entry); err != nil {
+		return err
+	}
+	applyImageVolumeReadOnlyDefaultsFromNode(entry.Volumes, &node)
+	return nil
+}
+
+// applyImageVolumeReadOnlyDefaultsFromNode sets ReadOnly=true on decoded
+// type "image" volume mounts whose raw YAML mapping in the top-level "volumes"
+// sequence omitted the read_only key (leaving explicit false or null as false
+// for validation).
+func applyImageVolumeReadOnlyDefaultsFromNode(vols []api.VolumeMount, root *yaml.Node) {
+	if len(vols) == 0 || root == nil {
+		return
+	}
+	doc := root
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {
+		doc = doc.Content[0]
+	}
+	if doc.Kind == yaml.AliasNode && doc.Alias != nil {
+		doc = doc.Alias
+	}
+	if doc.Kind != yaml.MappingNode {
+		return
+	}
+	var volumesSeq *yaml.Node
+	for i := 0; i+1 < len(doc.Content); i += 2 {
+		key := doc.Content[i]
+		if key.Kind == yaml.ScalarNode && strings.EqualFold(key.Value, "volumes") {
+			volumesSeq = doc.Content[i+1]
+			break
+		}
+	}
+	if volumesSeq == nil {
+		return
+	}
+	if volumesSeq.Kind == yaml.AliasNode && volumesSeq.Alias != nil {
+		volumesSeq = volumesSeq.Alias
+	}
+	if volumesSeq.Kind != yaml.SequenceNode {
+		return
+	}
+	for i := 0; i < len(vols) && i < len(volumesSeq.Content); i++ {
+		if !vols[i].IsOCIImage() {
+			continue
+		}
+		item := volumesSeq.Content[i]
+		if item.Kind == yaml.AliasNode && item.Alias != nil {
+			item = item.Alias
+		}
+		if item.Kind != yaml.MappingNode {
+			continue
+		}
+		hasReadOnly := false
+		for j := 0; j+1 < len(item.Content); j += 2 {
+			k := item.Content[j]
+			if k.Kind == yaml.ScalarNode && strings.EqualFold(k.Value, "read_only") {
+				hasReadOnly = true
+				break
+			}
+		}
+		if !hasReadOnly {
+			vols[i].ReadOnly = true
+		}
+	}
 }
 
 // FindHarnessConfigDir resolves a harness-config by name, checking template-level,
@@ -863,7 +938,7 @@ func SeedHarnessConfigFromDir(targetDir string, sourceFS fs.FS, sourcePath strin
 	}
 
 	var entry HarnessConfigEntry
-	if err := yaml.Unmarshal(configData, &entry); err != nil {
+	if err := unmarshalHarnessConfigYAML(configData, &entry); err != nil {
 		return fmt.Errorf("failed to parse config.yaml: %w", err)
 	}
 	ApplyHarnessAuthTypeDefaults(&entry)

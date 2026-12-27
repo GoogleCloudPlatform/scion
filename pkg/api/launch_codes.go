@@ -168,7 +168,7 @@ const (
 	// LaunchCodeInitContainerFailed: an init container exited non-zero or
 	// could not start.
 	LaunchCodeInitContainerFailed = "init_container_failed"
-	// LaunchCodeVolumeMountFailed: an NFS volume of the agent pod could
+	// LaunchCodeVolumeMountFailed: an NFS or image volume of the agent pod could
 	// not be mounted (Kubernetes FailedMount or FailedAttachVolume).
 	LaunchCodeVolumeMountFailed = "volume_mount_failed"
 	// LaunchCodeVolumeUnhealthy: an NFS volume of the agent pod mounted
@@ -235,3 +235,25 @@ const (
 	// storage (NFS) nor shared_dir_storage_class is configured.
 	LaunchCodeSharedDirStorageUnconfigured = "shared_dir_storage_unconfigured"
 )
+
+// Image volume reasons refine existing launch codes without changing client labels.
+const (
+	ImageVolumeRejected    = "ImageVolumeRejected"
+	ImageVolumeMountFailed = "ImageVolumeMountFailed"
+	ImageVolumePullFailed  = "ImageVolumePullFailed"
+)
+
+// ImageVolumeFailureHint returns fixed operator guidance for a known image
+// volume launch code and reason, or "" otherwise.
+func ImageVolumeFailureHint(code, reason string) string {
+	switch {
+	case code == LaunchCodeContainerConfig && reason == ImageVolumeRejected:
+		return "Kubernetes rejected an image volume; check cluster version and admission policies"
+	case code == LaunchCodeVolumeMountFailed && reason == ImageVolumePullFailed:
+		return "the image volume could not be pulled; check the image reference, pull policy and registry access (imagePullSecrets)"
+	case code == LaunchCodeVolumeMountFailed && reason == ImageVolumeMountFailed:
+		return "the image volume could not be mounted; check node runtime support and Pod events"
+	default:
+		return ""
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -170,6 +171,21 @@ func imageMatchesPrefix(image, prefix string) bool {
 	return false
 }
 
+// allowedImageReference returns the normalized image reference if it matches
+// any configured prefix at a reference boundary.
+func allowedImageReference(image string, prefixes []string) (string, bool) {
+	if strings.TrimSpace(image) == "" {
+		return "", false
+	}
+	normalized := normalizeImageReference(image)
+	for _, prefix := range prefixes {
+		if imageMatchesPrefix(normalized, normalizeImagePrefix(prefix)) {
+			return normalized, true
+		}
+	}
+	return "", false
+}
+
 // checkAgentPolicyImage checks image against allowed_image_prefixes and
 // returns the reference to use: the fully qualified form when a prefix list
 // is set, so the image checked is the image pulled and run whatever the
@@ -178,17 +194,53 @@ func checkAgentPolicyImage(p *config.V1AgentPolicy, agentName, image string) (st
 	if p == nil || len(p.AllowedImagePrefixes) == 0 {
 		return image, nil
 	}
+	if ref, ok := allowedImageReference(image, p.AllowedImagePrefixes); ok {
+		return ref, nil
+	}
 	if strings.TrimSpace(image) == "" {
 		return "", refuseAgentPolicy(agentName, NewAgentPolicyError("image", "agent_policy.allowed_image_prefixes", "no image is set"))
 	}
-	normalized := normalizeImageReference(image)
-	for _, prefix := range p.AllowedImagePrefixes {
-		if imageMatchesPrefix(normalized, normalizeImagePrefix(prefix)) {
-			return normalized, nil
-		}
-	}
 	return "", refuseAgentPolicy(agentName, NewAgentPolicyError("image", "agent_policy.allowed_image_prefixes",
 		"image %s is not from an allowed registry or repository", quotePolicyValue(config.RedactImageRegistry(image))))
+}
+
+// volumeImageSettings carries the agent's resolved registry, tag and digest
+// inputs so OCI image volumes follow the same rewrite rules.
+type volumeImageSettings struct {
+	registry string
+	tag      string
+	digests  map[string]string
+}
+
+// checkAgentPolicyVolumes rewrites and checks OCI image volume references
+// against allowed_image_prefixes without mutating vols or echoing the source.
+func checkAgentPolicyVolumes(p *config.V1AgentPolicy, agentName string, vols []api.VolumeMount, images volumeImageSettings) ([]api.VolumeMount, error) {
+	var out []api.VolumeMount
+	for i, v := range vols {
+		if !v.IsOCIImage() {
+			continue
+		}
+		ref := config.RewriteImageRefWithDigests(v.Source, images.registry, images.tag, images.digests)
+		if p != nil && len(p.AllowedImagePrefixes) > 0 {
+			var ok bool
+			ref, ok = allowedImageReference(ref, p.AllowedImagePrefixes)
+			if !ok {
+				return nil, refuseAgentPolicy(agentName, NewAgentPolicyError(fmt.Sprintf("volumes[%d].source", i),
+					"agent_policy.allowed_image_prefixes", "OCI image volume requires an allowed registry or repository"))
+			}
+		}
+		if ref == v.Source {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(vols)
+		}
+		out[i].Source = ref
+	}
+	if out == nil {
+		return vols, nil
+	}
+	return out, nil
 }
 
 // maxEchoedPolicyValue is how many characters of a requester's value an
@@ -396,13 +448,14 @@ func applyAgentPolicyResources(p *config.V1AgentPolicy, agentName, runtimeName s
 
 // enforceAgentPolicy applies the agent policy to the final RunConfig, just
 // before Runtime.Run. Refusals come first, so a refused start changes
-// nothing; then the image is pinned to its fully qualified form and missing
-// resource limits are filled.
-func enforceAgentPolicy(p *config.V1AgentPolicy, agentName, runtimeName string, cfg *runtime.RunConfig) error {
-	if p == nil {
-		return nil
-	}
+// nothing; then the image and OCI volume references are pinned to their
+// resolved forms and missing resource limits are filled.
+func enforceAgentPolicy(p *config.V1AgentPolicy, agentName, runtimeName string, cfg *runtime.RunConfig, images volumeImageSettings) error {
 	image, err := checkAgentPolicyImage(p, agentName, cfg.Image)
+	if err != nil {
+		return err
+	}
+	volumes, err := checkAgentPolicyVolumes(p, agentName, cfg.Volumes, images)
 	if err != nil {
 		return err
 	}
@@ -411,6 +464,7 @@ func enforceAgentPolicy(p *config.V1AgentPolicy, agentName, runtimeName string, 
 		return err
 	}
 	cfg.Image = image
+	cfg.Volumes = volumes
 	cfg.Resources = resources
 	return nil
 }

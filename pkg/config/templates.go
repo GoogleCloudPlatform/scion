@@ -208,8 +208,15 @@ func unmarshalYAMLNormalized(data []byte, cfg *api.ScionConfig) error {
 	if err := yaml.Unmarshal(data, &node); err != nil {
 		return err
 	}
+	if node.Kind == 0 {
+		return nil
+	}
 	normalizeYAMLMappingKeys(&node)
-	return node.Decode(cfg)
+	if err := node.Decode(cfg); err != nil {
+		return err
+	}
+	applyImageVolumeReadOnlyDefaultsFromNode(cfg.Volumes, &node)
+	return nil
 }
 
 // normalizeYAMLMappingKeys replaces hyphens with underscores in the

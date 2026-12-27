@@ -26,7 +26,7 @@ import (
 )
 
 func TestRealizeVolume_Matrix(t *testing.T) {
-	bindRuntimes := []string{"docker", "podman", "container", "apple-container", "", "DOCKER"}
+	bindRuntimes := []string{"docker", "podman", "docker-sandbox", "container", "apple-container", "", "DOCKER"}
 	for _, rt := range bindRuntimes {
 		t.Run("bind/"+rt, func(t *testing.T) {
 			cases := []struct {
@@ -51,6 +51,9 @@ func TestRealizeVolume_Matrix(t *testing.T) {
 				{"CLOUDRUN-VOLUME", api.VolumeMount{Type: "CLOUDRUN-VOLUME", VolumeName: "v", Target: "/mnt/cr"}, RealizeUnsupported},
 				{"gke-shared-volume", api.VolumeMount{Type: "gke-shared-volume", VolumeName: "v", Target: "/mnt/gke"}, RealizeUnsupported},
 				{"GKE-SHARED-VOLUME", api.VolumeMount{Type: "GKE-SHARED-VOLUME", VolumeName: "v", Target: "/mnt/gke"}, RealizeUnsupported},
+				{"image", api.VolumeMount{Type: "image", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, RealizeUnsupported},
+				{"IMAGE", api.VolumeMount{Type: "IMAGE", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, RealizeUnsupported},
+				{"image padded", api.VolumeMount{Type: " image ", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, RealizeUnsupported},
 				{"unknown type", api.VolumeMount{Type: "tmpfs", Target: "/mnt/t"}, RealizeUnsupported},
 			}
 			for _, tc := range cases {
@@ -70,6 +73,9 @@ func TestRealizeVolume_Matrix(t *testing.T) {
 				{api.VolumeMount{Type: "gcs", Bucket: "b", Target: "/mnt/g"}, RealizeCSI},
 				{api.VolumeMount{Type: "GCS", Bucket: "b", Target: "/mnt/g"}, RealizeCSI},
 				{api.VolumeMount{Type: " Gcs ", Bucket: "b", Target: "/mnt/g"}, RealizeCSI},
+				{api.VolumeMount{Type: "image", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, RealizeOCIImage},
+				{api.VolumeMount{Type: "IMAGE", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, RealizeOCIImage},
+				{api.VolumeMount{Type: " image ", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, RealizeOCIImage},
 				{api.VolumeMount{Type: "", Source: "/tmp/d", Target: "/mnt/d"}, RealizeUnsupported},
 				{api.VolumeMount{Type: "local", Source: "/tmp/d", Target: "/mnt/d"}, RealizeUnsupported},
 				{api.VolumeMount{Type: "LOCAL", Source: "/tmp/d", Target: "/mnt/d"}, RealizeUnsupported},
@@ -87,7 +93,7 @@ func TestRealizeVolume_Matrix(t *testing.T) {
 
 	for _, rt := range []string{"cloudrun", "cloudrun-instances", "cloudrun-sandbox", "substrate"} {
 		t.Run("other/"+rt, func(t *testing.T) {
-			for _, volType := range []string{"", "local", "LOCAL", "nfs", "gcs", "GCS", "cloudrun-volume", "gke-shared-volume"} {
+			for _, volType := range []string{"", "local", "LOCAL", "nfs", "gcs", "GCS", "cloudrun-volume", "gke-shared-volume", "image", "IMAGE"} {
 				v := api.VolumeMount{Type: volType, Source: "/tmp/d", Bucket: "b", VolumeName: "v", Target: "/mnt/x"}
 				if got := RealizeVolume(v, rt); got != RealizeUnsupported {
 					t.Errorf("RealizeVolume(type=%q, %q) = %s, want %s", volType, rt, got, RealizeUnsupported)
@@ -104,7 +110,7 @@ func TestVolumeRealization_BindRuntimes_ConfigAndLaunch(t *testing.T) {
 	_, global, outside := controlPathFixture(t)
 	controlSrc := filepath.Join(global, "settings.yaml")
 
-	bindRuntimes := []string{"docker", "podman", "container", "apple-container"}
+	bindRuntimes := []string{"docker", "podman", "docker-sandbox", "container", "apple-container"}
 	for _, rt := range bindRuntimes {
 		t.Run(rt, func(t *testing.T) {
 			// 1. Host-bind types: local, "", nfs, LOCAL must be guarded as host
@@ -172,12 +178,10 @@ func TestVolumeRealization_BindRuntimes_ConfigAndLaunch(t *testing.T) {
 				})
 			}
 
-			// 3. cloudrun-volume / gke-shared-volume: refused with typed error
-			// at config time AND launch time (wrapped in *LaunchFailure).
-			for _, volType := range []string{"cloudrun-volume", "gke-shared-volume"} {
+			for _, volType := range []string{"cloudrun-volume", "gke-shared-volume", "image"} {
 				t.Run("unsupported/"+volType, func(t *testing.T) {
-					v := api.VolumeMount{Type: volType, VolumeName: "shared-vol", Source: outside, Target: "/mnt/u"}
-					wsVol := api.VolumeMount{Type: volType, VolumeName: "shared-vol", Source: outside, Target: "/workspace"}
+					v := api.VolumeMount{Type: volType, VolumeName: "shared-vol", Source: outside, Target: "/mnt/u", ReadOnly: true}
+					wsVol := api.VolumeMount{Type: volType, VolumeName: "shared-vol", Source: outside, Target: "/workspace", ReadOnly: true}
 
 					// Config time
 					err := CheckVolumeSourcesForRuntime([]api.VolumeMount{v}, rt)
@@ -217,6 +221,7 @@ func TestVolumeRealization_BindRuntimes_ConfigAndLaunch(t *testing.T) {
 }
 
 func TestVolumeRealization_KubernetesAndCloudRun(t *testing.T) {
+	const imageRef = ociImageTestRef
 	_, global, outside := controlPathFixture(t)
 	controlSrc := filepath.Join(global, "settings.yaml")
 
@@ -224,6 +229,7 @@ func TestVolumeRealization_KubernetesAndCloudRun(t *testing.T) {
 		vols := []api.VolumeMount{
 			{Type: "gcs", Bucket: "b1", Target: "/mnt/g1"},
 			{Type: "GCS", Bucket: "b2", Target: "/mnt/g2"},
+			{Type: "image", Source: imageRef, Target: "/opt/scion-cli", ReadOnly: true},
 			{Type: "gke-shared-volume", VolumeName: "v", Target: "/mnt/gke"},
 			{Type: "cloudrun-volume", VolumeName: "v", Target: "/mnt/cr"},
 			{Type: "local", Source: outside, Target: "/mnt/local"},
@@ -236,12 +242,14 @@ func TestVolumeRealization_KubernetesAndCloudRun(t *testing.T) {
 		if err := CheckWorkspaceVolumeSourcesForRuntime([]api.VolumeMount{{Source: controlSrc, Target: "/workspace"}}, "kubernetes"); !errors.Is(err, brokercontrol.ErrControlPathMount) {
 			t.Fatalf("CheckWorkspaceVolumeSourcesForRuntime(kubernetes control path) = %v, want ErrControlPathMount", err)
 		}
+		if err := CheckWorkspaceVolumeSourcesForRuntime([]api.VolumeMount{{Type: "image", Source: "ghcr.io/org/cli:v1", Target: "/workspace", ReadOnly: true}}, "kubernetes"); !errors.Is(err, ErrInvalidVolumeConfig) {
+			t.Fatalf("CheckWorkspaceVolumeSourcesForRuntime(kubernetes image /workspace) = %v, want refusal", err)
+		}
 		// Workspace gke-shared-volume with no host Source is allowed on kubernetes.
 		if err := CheckWorkspaceVolumeSourcesForRuntime([]api.VolumeMount{{Type: "gke-shared-volume", VolumeName: "v", Target: "/workspace"}}, "kubernetes"); err != nil {
 			t.Fatalf("CheckWorkspaceVolumeSourcesForRuntime(kubernetes gke-shared-volume) = %v, want nil", err)
 		}
 
-		// Launch time: buildPod realizes both "gcs" and "GCS" as CSI volumes and skips others.
 		rt, _, _ := newTestK8sRuntime()
 		pod, err := rt.buildPod("default", RunConfig{
 			Name:         "test-agent",
@@ -253,13 +261,20 @@ func TestVolumeRealization_KubernetesAndCloudRun(t *testing.T) {
 			t.Fatalf("buildPod: %v", err)
 		}
 		var csiBuckets []string
+		var ociRefs []string
 		for _, pv := range pod.Spec.Volumes {
 			if pv.CSI != nil && pv.CSI.Driver == "gcsfuse.csi.storage.gke.io" {
 				csiBuckets = append(csiBuckets, pv.CSI.VolumeAttributes["bucketName"])
 			}
+			if pv.Image != nil {
+				ociRefs = append(ociRefs, pv.Image.Reference)
+			}
 		}
 		if len(csiBuckets) != 2 || csiBuckets[0] != "b1" || csiBuckets[1] != "b2" {
 			t.Fatalf("CSI buckets = %v, want [b1 b2]", csiBuckets)
+		}
+		if len(ociRefs) != 1 || ociRefs[0] != imageRef {
+			t.Fatalf("OCI image volume refs = %v, want [%s]", ociRefs, imageRef)
 		}
 	})
 
@@ -274,6 +289,12 @@ func TestVolumeRealization_KubernetesAndCloudRun(t *testing.T) {
 		}
 		if got := RealizeVolume(api.VolumeMount{Type: "GCS", Bucket: "b", Target: "/mnt/g"}, "remote"); got != RealizeCSI {
 			t.Fatalf("RealizeVolume(GCS, remote) = %s, want RealizeCSI", got)
+		}
+		if got := RealizeVolume(api.VolumeMount{Type: "IMAGE", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, "remote"); got != RealizeOCIImage {
+			t.Fatalf("RealizeVolume(IMAGE, remote) = %s, want RealizeOCIImage", got)
+		}
+		if err := CheckWorkspaceVolumeSourcesForRuntime([]api.VolumeMount{{Type: "image", Source: "ghcr.io/org/cli:v1", Target: "/workspace", ReadOnly: true}}, "remote"); err == nil {
+			t.Fatalf("CheckWorkspaceVolumeSourcesForRuntime(remote, image /workspace) = nil, want error")
 		}
 	})
 

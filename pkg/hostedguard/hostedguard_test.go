@@ -42,6 +42,12 @@ func TestCheckMemberConfig_Volumes(t *testing.T) {
 		{name: "nfs on kubernetes", vol: api.VolumeMount{Type: "nfs", Server: "10.0.0.1", Source: "/export", Target: "/n"}, runtimeKind: RuntimeKubernetes, wantRefused: true, wantReason: "nfs volumes"},
 		{name: "cloudrun volume", vol: api.VolumeMount{Type: "cloudrun-volume", VolumeName: "v", Target: "/c"}, runtimeKind: "cloudrun", wantRefused: true, wantReason: "cloudrun-volume volumes"},
 		{name: "gke shared volume", vol: api.VolumeMount{Type: "gke-shared-volume", VolumeName: "v", Target: "/g"}, runtimeKind: RuntimeKubernetes, wantRefused: true, wantReason: "gke-shared-volume volumes"},
+		{name: "image on kubernetes", vol: api.VolumeMount{Type: "image", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, runtimeKind: RuntimeKubernetes, wantRefused: true, wantReason: "image volumes"},
+		{name: "image upper case on kubernetes", vol: api.VolumeMount{Type: " IMAGE ", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, runtimeKind: RuntimeKubernetes, wantRefused: true, wantReason: "image volumes"},
+		{name: "image on docker", vol: api.VolumeMount{Type: "image", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, runtimeKind: "docker", wantRefused: true, wantReason: "image volumes"},
+		{name: "image on docker-sandbox", vol: api.VolumeMount{Type: "image", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, runtimeKind: "docker-sandbox", wantRefused: true, wantReason: "image volumes"},
+		{name: "image runtime unknown", vol: api.VolumeMount{Type: "image", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, wantRefused: true, wantReason: "image volumes"},
+		{name: "image runtime undetermined", vol: api.VolumeMount{Type: "image", Source: "ghcr.io/org/cli:v1", Target: "/opt/cli", ReadOnly: true}, runtimeKind: RuntimeUndetermined, wantRefused: true, wantReason: "image volumes"},
 		{name: "unknown type", vol: api.VolumeMount{Type: "tmpfs", Target: "/t"}, runtimeKind: RuntimeKubernetes, wantRefused: true, wantReason: "volumes of this type"},
 		{name: "gcs on docker", vol: api.VolumeMount{Type: "gcs", Bucket: "b", Target: "/b"}, runtimeKind: "docker", wantRefused: true, wantReason: "only for agents run on Kubernetes"},
 		{name: "gcs on podman", vol: api.VolumeMount{Type: "gcs", Bucket: "b", Target: "/b"}, runtimeKind: "podman", wantRefused: true, wantReason: "only for agents run on Kubernetes"},
@@ -92,6 +98,7 @@ func TestCheckMemberConfig_MessageNamesTargetOnly(t *testing.T) {
 		{Source: "/var/run/secret-host-path", Target: "/data"},
 		{Type: "nfs", Server: "nfs.internal.example", Source: "/secret-export", Target: "/data"},
 		{Type: "gcs", Bucket: "secret-bucket", Prefix: "secret-prefix", Target: "/data"},
+		{Type: "image", Source: "secret-registry.internal/team/secret-cli:v1", Target: "/data", ReadOnly: true},
 	}
 	for _, v := range vols {
 		err := CheckMemberConfig(&api.ScionConfig{Volumes: []api.VolumeMount{v}}, Origin{Kind: OriginAgentConfig}, "docker")

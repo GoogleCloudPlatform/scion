@@ -129,6 +129,19 @@ func sortedEnvVarKeys(envVars map[string]string) []string {
 	return keys
 }
 
+// ErrOCIImageVolumesDisabled is safe to return without exposing a registry or host path.
+var ErrOCIImageVolumesDisabled = errors.New("image volumes require the " + experiments.K8sOCIImageVolumes + " experiment on the Hub")
+
+// checkOCIImageExperiment refuses OCI image volumes unless the Hub dispatch
+// enabled broker.k8s_oci_image_volumes (missing dispatch state fails closed).
+func checkOCIImageExperiment(ctx context.Context, volumes []api.VolumeMount) error {
+	if slices.ContainsFunc(volumes, api.VolumeMount.IsOCIImage) &&
+		!api.HubAgentDefaultsFromContext(ctx).ExperimentEnabled(experiments.K8sOCIImageVolumes) {
+		return ErrOCIImageVolumesDisabled
+	}
+	return nil
+}
+
 func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.AgentInfo, error) {
 	// Refused before anything is provisioned or recorded (the broker
 	// refuses it earlier still, in buildStartContext).
@@ -788,7 +801,19 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 					settingsPullPolicy = settings.HarnessConfigs[harnessConfigName].ImagePullPolicy
 				}
 			}
-			settingsVolumes = hConfig.Volumes
+			if opts.HostedMode {
+				// On hosted servers, operator-controlled settings (global + Hub
+				// overlay + flat instance defaults) are the only settings tier
+				// allowed to supply volumes; project-tier .scion/settings.yaml
+				// must never inject mounts such as type: image.
+				var volErr error
+				settingsVolumes, volErr = resolveHostedSettingsVolumes(ctx, settingsProfile, harnessConfigName)
+				if volErr != nil {
+					return nil, volErr
+				}
+			} else {
+				settingsVolumes = hConfig.Volumes
+			}
 			if hConfig.User != "" {
 				unixUsername = hConfig.User
 			}
@@ -821,6 +846,9 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		// path or use an unsupported volume type for this runtime: refuse
 		// before anything below persists or runs.
 		if err := runtime.CheckVolumeSourcesWithPolicy(finalScionCfg.Volumes, m.runtimeName(), opts.GitHubTokenInstallationOnly); err != nil {
+			return nil, err
+		}
+		if err := checkOCIImageExperiment(ctx, finalScionCfg.Volumes); err != nil {
 			return nil, err
 		}
 	}
@@ -1157,6 +1185,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	// storage (docker, podman, container). Runtimes like kubernetes and cloudrun
 	// always return true from ImageExists (images are pulled on demand by the
 	// node), so we must skip the local check to ensure registry rewrite applies.
+	var imageRegistry string
 	if settings != nil && resolvedImage != "" {
 		// The profile-level image_registry is looked up with the
 		// provisioned profile recorded in broker-side provenance; legacy
@@ -1167,7 +1196,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		}
 		// The node env (this broker's SCION_IMAGE_REGISTRY) beats every
 		// settings layer (ptone/scion#3916).
-		imageRegistry := config.ResolveImageRegistryLayers(
+		imageRegistry = config.ResolveImageRegistryLayers(
 			settings.ImageRegistryLayers(registryProfile, config.ImageRegistryFromEnv())).Value
 		if imageRegistry != "" && imagecheck.IsBareImageName(resolvedImage) {
 			runtimeName := ""
@@ -3541,7 +3570,8 @@ authDone:
 	// The agent policy's single choke point: the RunConfig is final here,
 	// and Runtime.Run (below) is the only call that creates an agent
 	// container on any runtime.
-	if err := enforceAgentPolicy(agentPolicy, opts.Name, m.Runtime.Name(), &runCfg); err != nil {
+	volumeImages := volumeImageSettings{registry: imageRegistry, tag: imageTag, digests: imageDigests}
+	if err := enforceAgentPolicy(agentPolicy, opts.Name, m.Runtime.Name(), &runCfg, volumeImages); err != nil {
 		return nil, err
 	}
 	slog.Info("agent start: pre-runtime provisioning complete", "agent", opts.Name,
@@ -4875,7 +4905,7 @@ func resolveParentDir(p string) string {
 // This is used when an agent shares an existing worktree from another agent.
 func extractWorkspaceFromVolumes(volumes []api.VolumeMount) string {
 	for _, v := range volumes {
-		if v.Target == "/workspace" {
+		if v.Target == "/workspace" && !v.IsOCIImage() {
 			return v.Source
 		}
 	}
