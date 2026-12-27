@@ -309,6 +309,14 @@ func (d desktopDeps) AuthorizeProjectAccess(w http.ResponseWriter, r *http.Reque
 	return d.s.authorize(w, r, projectResource(project), action)
 }
 
+func (d desktopDeps) ProjectAccessAllowed(ctx context.Context, project *store.Project) bool {
+	id := GetIdentityFromContext(ctx)
+	if id == nil || project == nil {
+		return false
+	}
+	return d.s.authzService.CheckAccess(ctx, id, projectResource(project), ActionRead).Allowed
+}
+
 func (d desktopDeps) CheckOrigin(r *http.Request) bool {
 	return checkVoiceOrigin(r)
 }

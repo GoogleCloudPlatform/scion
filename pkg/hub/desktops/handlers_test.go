@@ -50,6 +50,20 @@ type testDeps struct {
 	globalEnabled      bool
 	adapter            BrokerAdapter
 	authzProjectAccess func(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool
+	deniedPrincipals   sync.Map // principal id -> struct{}: simulated project access loss
+}
+
+func (d *testDeps) denyProjectAccess(principalID string) {
+	d.deniedPrincipals.Store(principalID, struct{}{})
+}
+
+func (d *testDeps) ProjectAccessAllowed(ctx context.Context, project *store.Project) bool {
+	c, ok := ctx.Value(callerCtxKey{}).(Caller)
+	if !ok {
+		return false
+	}
+	_, denied := d.deniedPrincipals.Load(c.PrincipalID)
+	return !denied
 }
 
 func (d *testDeps) Store() store.Store {
@@ -62,8 +76,17 @@ func (d *testDeps) setStore(st store.Store) {
 	defer d.mu.Unlock()
 	d.st = st
 }
-func (d *testDeps) Now() time.Time                        { return time.Now().UTC() }
-func (d *testDeps) GlobalDesktopsExperimentEnabled() bool { return d.globalEnabled }
+func (d *testDeps) Now() time.Time { return time.Now().UTC() }
+func (d *testDeps) GlobalDesktopsExperimentEnabled() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.globalEnabled
+}
+func (d *testDeps) setGlobalEnabled(v bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.globalEnabled = v
+}
 func (d *testDeps) CallerIdentity(ctx context.Context) (Caller, bool) {
 	c, ok := ctx.Value(callerCtxKey{}).(Caller)
 	return c, ok
@@ -71,6 +94,10 @@ func (d *testDeps) CallerIdentity(ctx context.Context) (Caller, bool) {
 func (d *testDeps) AuthorizeProjectAccess(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool {
 	if d.authzProjectAccess != nil {
 		return d.authzProjectAccess(w, r, project, mutate)
+	}
+	if !d.ProjectAccessAllowed(r.Context(), project) {
+		writeErr(w, http.StatusForbidden, "forbidden", "project access denied")
+		return false
 	}
 	return true
 }

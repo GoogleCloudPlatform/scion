@@ -80,6 +80,10 @@ type Deps interface {
 	GlobalDesktopsExperimentEnabled() bool
 	CallerIdentity(ctx context.Context) (Caller, bool)
 	AuthorizeProjectAccess(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool
+	// ProjectAccessAllowed reports whether the identity carried by ctx
+	// currently holds read access to project. It is the non-HTTP form of
+	// AuthorizeProjectAccess used to re-verify open streams.
+	ProjectAccessAllowed(ctx context.Context, project *store.Project) bool
 	CheckOrigin(r *http.Request) bool
 	BrokerAdapter() BrokerAdapter
 }

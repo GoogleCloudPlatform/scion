@@ -20,9 +20,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -712,15 +714,23 @@ func (h *Handlers) deleteDesktop(w http.ResponseWriter, r *http.Request, d *stor
 
 // pauseControlIfPrincipalActive pauses control via a CAS retry loop against
 // the current control_generation whenever principalID is the active or pending
-// operator, and acknowledges the paused generation on the host gate.
-func (h *Handlers) pauseControlIfPrincipalActive(ctx context.Context, desktopID, brokerID, principalID string) {
+// operator, and acknowledges the paused generation on the host gate. It
+// returns an error when the pause could not be confirmed: a store failure, an
+// exhausted CAS retry, or a host acknowledgment failure.
+func (h *Handlers) pauseControlIfPrincipalActive(ctx context.Context, desktopID, brokerID, principalID string) error {
 	for i := 0; i < 8; i++ {
 		cur, err := h.deps.Store().GetDesktop(ctx, desktopID)
-		if err != nil || cur.DeletedAt != nil {
-			return
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			return fmt.Errorf("load desktop: %w", err)
+		}
+		if cur.DeletedAt != nil {
+			return nil
 		}
 		if cur.ActiveOperatorID != principalID && cur.PendingOperatorID != principalID {
-			return
+			return nil
 		}
 		paused, err := h.deps.Store().AdvanceDesktopControl(ctx, desktopID, cur.ControlGeneration, store.DesktopControlUpdate{
 			ControlPaused: true,
@@ -728,14 +738,68 @@ func (h *Handlers) pauseControlIfPrincipalActive(ctx context.Context, desktopID,
 		})
 		if err == nil {
 			if adapter := h.deps.BrokerAdapter(); adapter != nil {
-				_, _ = adapter.PauseAndAckControl(ctx, brokerID, desktopID, paused.AllocationID, paused.ControlGeneration)
+				if _, ackErr := adapter.PauseAndAckControl(ctx, brokerID, desktopID, paused.AllocationID, paused.ControlGeneration); ackErr != nil {
+					return fmt.Errorf("host pause acknowledgment: %w", ackErr)
+				}
 			}
-			return
+			return nil
 		}
 		if !errors.Is(err, store.ErrVersionConflict) {
-			return
+			return fmt.Errorf("pause control: %w", err)
 		}
 	}
+	return errors.New("pause control: too many concurrent control changes")
+}
+
+// revokePrincipalAccess pauses control when principalID is the active or
+// pending operator and then closes all of its live streams on the host. It
+// does not touch the participant row. The returned error means the host side
+// of the revocation is not confirmed.
+func (h *Handlers) revokePrincipalAccess(ctx context.Context, d *store.Desktop, principalID string) error {
+	pauseErr := h.pauseControlIfPrincipalActive(ctx, d.ID, d.BrokerID, principalID)
+	var discErr error
+	if adapter := h.deps.BrokerAdapter(); adapter != nil {
+		discErr = adapter.DisconnectPrincipal(ctx, d.BrokerID, d.ID, principalID)
+	}
+	err := errors.Join(pauseErr, discErr)
+	if err != nil {
+		slog.Warn("desktop principal revocation not confirmed on host",
+			"desktop_id", d.ID, "broker_id", d.BrokerID, "principal_id", principalID, "error", err)
+	}
+	return err
+}
+
+// RevokeProjectMember immediately revokes every live desktop stream and any
+// active or pending control held by principalID in projectID. The Hub calls it
+// after a project member is removed so access loss does not wait for a
+// periodic recheck. It revokes even when the principal is a desktop's last
+// owner; the desktop itself is preserved. The returned error joins every
+// desktop whose host-side revocation could not be confirmed.
+func (h *Handlers) RevokeProjectMember(ctx context.Context, projectID, principalID string) error {
+	if projectID == "" || principalID == "" {
+		return nil
+	}
+	list, err := h.deps.Store().ListDesktopsByProject(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("list project desktops: %w", err)
+	}
+	var errs []error
+	for _, d := range list {
+		if d.DeletedAt != nil {
+			continue
+		}
+		if _, pErr := h.deps.Store().GetDesktopParticipant(ctx, d.ID, principalID); pErr != nil {
+			if errors.Is(pErr, store.ErrNotFound) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("desktop %s: %w", d.ID, pErr))
+			continue
+		}
+		if rErr := h.revokePrincipalAccess(ctx, d, principalID); rErr != nil {
+			errs = append(errs, fmt.Errorf("desktop %s: %w", d.ID, rErr))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
@@ -776,11 +840,29 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 	// Propagate role updates to live viewer sessions immediately; if downgraded
 	// below operator, pause active/pending control via CAS retry against the
 	// current generation.
+	var hostErr error
 	if adapter := h.deps.BrokerAdapter(); adapter != nil {
-		_ = adapter.UpdatePrincipalRole(r.Context(), d.BrokerID, d.ID, p.PrincipalID, p.Role)
+		if err := adapter.UpdatePrincipalRole(r.Context(), d.BrokerID, d.ID, p.PrincipalID, p.Role); err != nil {
+			slog.Warn("desktop participant role update not applied on host",
+				"desktop_id", d.ID, "broker_id", d.BrokerID, "principal_id", p.PrincipalID, "role", p.Role, "error", err)
+			hostErr = err
+		}
 	}
 	if !store.DesktopRoleCanOperate(p.Role) {
-		h.pauseControlIfPrincipalActive(r.Context(), d.ID, d.BrokerID, p.PrincipalID)
+		if err := h.pauseControlIfPrincipalActive(r.Context(), d.ID, d.BrokerID, p.PrincipalID); err != nil {
+			slog.Warn("desktop control pause on demotion not confirmed",
+				"desktop_id", d.ID, "broker_id", d.BrokerID, "principal_id", p.PrincipalID, "role", p.Role, "error", err)
+			hostErr = errors.Join(hostErr, err)
+		}
+	} else {
+		// A stale higher-or-equal cached role on the host is the only risk of
+		// a failed update here, and it never exceeds what the Hub granted.
+		hostErr = nil
+	}
+	if hostErr != nil {
+		writeErr(w, http.StatusBadGateway, "host_revocation_unconfirmed",
+			"participant role was saved but the desktop host did not confirm the demotion; retry the request")
+		return
 	}
 
 	writeJSON(w, http.StatusOK, p)
@@ -798,10 +880,20 @@ func (h *Handlers) removeParticipant(w http.ResponseWriter, r *http.Request, d *
 
 	// Pause control against the latest generation if the revoked participant
 	// held or was pending active control, and immediately disconnect any live
-	// viewer sessions for this principal.
-	h.pauseControlIfPrincipalActive(r.Context(), d.ID, d.BrokerID, principalID)
-	if adapter := h.deps.BrokerAdapter(); adapter != nil {
-		_ = adapter.DisconnectPrincipal(r.Context(), d.BrokerID, d.ID, principalID)
+	// viewer sessions for this principal. A host failure must never be reported
+	// as a confirmed revocation.
+	if err := h.revokePrincipalAccess(r.Context(), d, principalID); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": map[string]any{
+				"code":    "host_revocation_unconfirmed",
+				"message": "participant was removed but the desktop host did not confirm the disconnect; open streams close at the next access recheck",
+			},
+			"desktop_id":   d.ID,
+			"principal_id": principalID,
+			"revoked":      false,
+			"removed":      true,
+		})
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1287,6 +1379,52 @@ func (h *Handlers) handleFailedControlCommit(w http.ResponseWriter, r *http.Requ
 	writeErr(w, http.StatusConflict, "control_state_uncertain", "desktop control state changed concurrently")
 }
 
+// streamRevalidateInterval is how often an open stream re-verifies its
+// caller's live access. Project-member removal and participant revocation
+// close streams immediately through their own hooks; this tick is the
+// backstop for access loss with no hook (group membership, hub.desktops being
+// turned off, project eligibility changes).
+var streamRevalidateInterval = 15 * time.Second
+
+// streamAccessStillValid reports whether caller may keep an open stream on d:
+// hub.desktops still enabled, project still eligible, live project read
+// access, and the desktop participant row present on a live desktop.
+func (h *Handlers) streamAccessStillValid(ctx context.Context, d *store.Desktop, caller Caller) bool {
+	if !h.deps.GlobalDesktopsExperimentEnabled() {
+		return false
+	}
+	curProject, err := h.deps.Store().GetProject(ctx, d.ProjectID)
+	if err != nil || curProject.Labels == nil || !strings.EqualFold(curProject.Labels[ProjectExperimentOptInLabel], "true") {
+		return false
+	}
+	cur, err := h.deps.Store().GetDesktop(ctx, d.ID)
+	if err != nil || cur.DeletedAt != nil {
+		return false
+	}
+	if _, err := h.deps.Store().GetDesktopParticipant(ctx, d.ID, caller.PrincipalID); err != nil {
+		return false
+	}
+	return h.deps.ProjectAccessAllowed(ctx, curProject)
+}
+
+// watchStreamAccess re-verifies access on every tick until done is closed and
+// revokes the caller's streams and control as soon as access is lost.
+func (h *Handlers) watchStreamAccess(ctx context.Context, done <-chan struct{}, d *store.Desktop, caller Caller) {
+	ticker := time.NewTicker(streamRevalidateInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+		if h.streamAccessStillValid(ctx, d, caller) {
+			continue
+		}
+		_ = h.revokePrincipalAccess(ctx, d, caller.PrincipalID)
+	}
+}
+
 func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
 	part, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
 	if err != nil {
@@ -1312,6 +1450,9 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 		}
 		return latestPart.Role, true
 	}
+	done := make(chan struct{})
+	defer close(done)
+	go h.watchStreamAccess(context.WithoutCancel(r.Context()), done, d, caller)
 	_ = adapter.ServeStreamAuthorized(w, r, d.BrokerID, d.ID, desktop.ViewerIdentity{
 		PrincipalID:   part.PrincipalID,
 		PrincipalKind: part.PrincipalKind,
