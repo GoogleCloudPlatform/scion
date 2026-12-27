@@ -104,7 +104,6 @@ func (b *hubBackend) FindApps(ctx context.Context, c Credential, req FindAppRequ
 
 func decodeAndValidateFindAppResponse(raw []byte, browse bool) (*FindAppResult, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
 	var out FindAppResult
 	if err := dec.Decode(&out); err != nil {
 		return nil, errors.New("unexpected response from Hub app discovery")

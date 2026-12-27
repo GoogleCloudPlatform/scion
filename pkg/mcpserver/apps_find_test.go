@@ -92,7 +92,7 @@ func TestMCPFindApp_UnitAndFailClosed(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"error":"not_found"}`))
 			case 3:
-				_, _ = w.Write([]byte(`{"status":"unique","unexpected_field":1,"matches":[]}`))
+				_, _ = w.Write([]byte(`{"artifacts":[]}`))
 			case 4:
 				_, _ = w.Write([]byte(`{"status":"unique","matches":[{"artifact_id":"` + artID + `","seq":2,"published_at":"2026-12-20T10:00:00Z"}],"truncated":false}`))
 			case 5:
@@ -106,6 +106,8 @@ func TestMCPFindApp_UnitAndFailClosed(t *testing.T) {
 					Truncated: false,
 					OpenArgs:  &FindAppOpenArgs{ArtifactID: artID, Seq: 2},
 				})
+			case 6:
+				_, _ = w.Write([]byte(`{"status":"unique","future_top_level":true,"matches":[{"artifact_id":"` + artID + `","seq":2,"title":"Interactive To-Do List","published_at":"2026-12-20T10:00:00Z","future_match_field":"ignored"}],"truncated":false,"open_args":{"artifact_id":"` + artID + `","seq":2}}`))
 			}
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -226,7 +228,7 @@ func TestMCPFindApp_UnitAndFailClosed(t *testing.T) {
 		mode int32
 		args map[string]any
 	}{
-		{"unknown_field", 3, map[string]any{"query": "Todo"}},
+		{"unknown_envelope", 3, map[string]any{"query": "Todo"}},
 		{"unique_missing_open_args", 4, map[string]any{"query": "Todo"}},
 		{"browse_returning_unique", 5, map[string]any{"browse": true}},
 	} {
@@ -240,5 +242,27 @@ func TestMCPFindApp_UnitAndFailClosed(t *testing.T) {
 				t.Fatalf("expected fail-closed tool error for %s, got %+v", tc.name, r)
 			}
 		})
+	}
+
+	// 6. Forward compatibility: additive unknown fields on a valid Hub response
+	// envelope are ignored rather than failing closed, and never projected.
+	hubMode.Store(6)
+	fcRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "find_app",
+		Arguments: map[string]any{"query": "Todo"},
+	})
+	if err != nil || fcRes.IsError {
+		t.Fatalf("forward-compatible find_app failed: err=%v res=%+v", err, fcRes)
+	}
+	rawFC, _ := json.Marshal(fcRes.StructuredContent)
+	if strings.Contains(string(rawFC), "future_top_level") || strings.Contains(string(rawFC), "future_match_field") {
+		t.Fatalf("unexpected additive fields leaked into StructuredContent: %s", rawFC)
+	}
+	var fcOut FindAppResult
+	if err := json.Unmarshal(rawFC, &fcOut); err != nil {
+		t.Fatalf("unmarshal forward-compat result: %v", err)
+	}
+	if fcOut.Status != artifacts.FindAppStatusUnique || fcOut.OpenArgs == nil || fcOut.OpenArgs.ArtifactID != artID || fcOut.OpenArgs.Seq != 2 {
+		t.Fatalf("unexpected forward-compat output: %+v", fcOut)
 	}
 }

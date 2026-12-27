@@ -41,14 +41,15 @@ type findAppTestHost struct {
 	principalName string
 	authed        bool
 
-	appEnabled   bool
-	memberScopes []string
-	permits      map[string]bool // scopeRef -> allowed for PermissionRead
-	authorized   map[string]bool // scopeRef -> allowed for PermissionRead
-	publishers   map[AppPublisherKey]AppPublisherInfo
-	projects     map[string]string
-	publisherErr error
-	projectErr   error
+	appEnabled    bool
+	memberScopes  []string
+	permits       map[string]bool // scopeRef -> allowed for PermissionRead
+	authorized    map[string]bool // scopeRef -> allowed for PermissionRead
+	publishers    map[AppPublisherKey]AppPublisherInfo
+	projects      map[string]string
+	publisherErr  error
+	projectErr    error
+	authorizeHook func(ctx context.Context, scopeRef string) bool
 }
 
 func (h *findAppTestHost) Principal(context.Context) (string, string, string, bool) {
@@ -65,9 +66,12 @@ func (h *findAppTestHost) Permits(_ context.Context, scopeRef, permission string
 	return h.permits[scopeRef]
 }
 
-func (h *findAppTestHost) Authorize(_ context.Context, scopeRef, permission string) bool {
+func (h *findAppTestHost) Authorize(ctx context.Context, scopeRef, permission string) bool {
 	if permission != PermissionRead {
 		return false
+	}
+	if h.authorizeHook != nil {
+		return h.authorizeHook(ctx, scopeRef)
 	}
 	return h.authorized[scopeRef]
 }
@@ -724,4 +728,67 @@ func TestFindAppHTTP_MultiPageBeyondTenAndIncomplete(t *testing.T) {
 
 	// Suppress unused import check if bytes is unused.
 	_ = bytes.NewReader
+}
+
+func TestFindAppHTTP_DeadlineDuringAuthorizeOnFinalPage(t *testing.T) {
+	projA := uuid.NewString()
+	projB := uuid.NewString()
+	agentA := uuid.NewString()
+	userID := uuid.NewString()
+
+	host := &findAppTestHost{
+		principalKind: PrincipalKindUser,
+		principalRef:  userID,
+		principalName: "Ada",
+		authed:        true,
+		appEnabled:    true,
+		memberScopes:  []string{projB},
+		permits:       map[string]bool{projA: true, projB: true},
+		authorized:    map[string]bool{projB: true},
+		publishers: map[AppPublisherKey]AppPublisherInfo{
+			{AgentID: agentA, ProjectID: projA}: {Name: "Ops", Slug: "ops"},
+			{AgentID: agentA, ProjectID: projB}: {Name: "Ops", Slug: "ops"},
+		},
+		projects: map[string]string{projA: "Alpha", projB: "Beta"},
+	}
+
+	svc, st, db := newFindAppFixture(t, host)
+	t0 := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	_ = seedInteractiveApp(t, st, db, publishAppOpts{
+		projectID: projA,
+		ownerID:   agentA,
+		title:     "Dashboard Alpha",
+		enabledAt: t0,
+		updatedAt: t0.Add(2 * time.Minute),
+		userGrant: userID,
+	})
+	_ = seedInteractiveApp(t, st, db, publishAppOpts{
+		projectID:  projB,
+		ownerID:    agentA,
+		title:      "Dashboard Beta",
+		enabledAt:  t0.Add(1 * time.Minute),
+		updatedAt:  t0.Add(1 * time.Minute),
+		scopeGrant: projB,
+	})
+
+	// Simulate scanCtx expiring during Authorize on the second row of the final
+	// page (len(rows) == 2 < findAppPageSize): Authorize returns false after
+	// scanCtx expires, and handleFindApp must return status=incomplete rather
+	// than silently promoting the first row as a false unique winner.
+	origTimeout := findAppTimeout
+	t.Cleanup(func() { findAppTimeout = origTimeout })
+	findAppTimeout = 25 * time.Millisecond
+
+	host.authorizeHook = func(ctx context.Context, scopeRef string) bool {
+		if scopeRef == projB {
+			<-ctx.Done()
+			return false
+		}
+		return host.authorized[scopeRef]
+	}
+
+	resp := decodeFindAppResp(t, callFindApp(t, svc, http.MethodPost, `{"query":"Dashboard"}`))
+	if resp.Status != FindAppStatusIncomplete || !resp.Truncated || resp.OpenArgs != nil || len(resp.Matches) != 0 {
+		t.Fatalf("deadline during Authorize on final page = %+v, want status=incomplete with no partial winner", resp)
+	}
 }

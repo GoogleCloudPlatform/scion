@@ -462,6 +462,13 @@ func (s *Service) handleFindApp(w http.ResponseWriter, r *http.Request) {
 				}
 				readable = append(readable, *c)
 			}
+			if scanCtx.Err() != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				incomplete = true
+				return nil
+			}
 
 			if len(readable) > 0 && hasDiscHost {
 				var missing []AppPublisherKey
