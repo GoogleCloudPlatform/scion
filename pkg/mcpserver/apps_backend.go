@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
@@ -49,7 +50,8 @@ type AppLoadRequest struct {
 }
 
 // AppLoadResult is the response body returned by POST /api/v1/artifacts/{id}/app/load.
-// Binding and ownerAvailability are kept out of model-visible tool text and logs.
+// Binding, ownerAvailability, and state snapshot fields are kept out of
+// model-visible tool text, StructuredContent, and logs.
 type AppLoadResult struct {
 	Seq               int             `json:"seq"`
 	OwnerDisplayName  string          `json:"ownerDisplayName,omitempty"`
@@ -59,6 +61,9 @@ type AppLoadResult struct {
 	Enabled           bool            `json:"enabled"`
 	Binding           string          `json:"binding,omitempty"`
 	ExpiresAt         string          `json:"expiresAt,omitempty"`
+	StateScope        string          `json:"stateScope,omitempty"`
+	State             json.RawMessage `json:"state,omitempty"`
+	StateRevision     int             `json:"stateRevision,omitempty"`
 }
 
 // AppCreateRequestInput is the request body sent to POST /api/v1/artifacts/{id}/app/requests.
@@ -180,6 +185,72 @@ func clampAppRequestState(raw string) string {
 	}
 }
 
+// sanitizeAppLoadState enforces fail-closed projection of optional flat shared
+// state snapshots onto AppLoadResult. Viewer-scoped state, disabled apps,
+// negative/invalid revisions, and non-flat payloads are omitted.
+func sanitizeAppLoadState(res *AppLoadResult) {
+	if res == nil {
+		return
+	}
+	if !res.Enabled || res.Binding == "" || res.StateScope != artifacts.AppStateScopeShared {
+		res.StateScope = ""
+		res.State = nil
+		res.StateRevision = 0
+		return
+	}
+	trimmed := bytes.TrimSpace(res.State)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		res.State = nil
+		res.StateRevision = 0
+		return
+	}
+	if res.StateRevision <= 0 {
+		res.State = nil
+		res.StateRevision = 0
+		return
+	}
+	var obj map[string]any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		res.State = nil
+		res.StateRevision = 0
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		res.State = nil
+		res.StateRevision = 0
+		return
+	}
+	for k, v := range obj {
+		if k == "" || k == "__proto__" || k == "constructor" || k == "prototype" {
+			res.State = nil
+			res.StateRevision = 0
+			return
+		}
+		switch val := v.(type) {
+		case string:
+			if strings.IndexByte(val, 0) >= 0 {
+				res.State = nil
+				res.StateRevision = 0
+				return
+			}
+		case bool:
+		case json.Number:
+			if _, err := val.Int64(); err != nil {
+				res.State = nil
+				res.StateRevision = 0
+				return
+			}
+		default:
+			res.State = nil
+			res.StateRevision = 0
+			return
+		}
+	}
+	res.State = json.RawMessage(trimmed)
+}
+
 func (b *hubBackend) AppLoad(ctx context.Context, c Credential, artifactID string, req AppLoadRequest) (*AppLoadResult, error) {
 	if err := validatePathSegment("artifact_id", artifactID); err != nil {
 		return nil, err
@@ -198,6 +269,7 @@ func (b *hubBackend) AppLoad(ctx context.Context, c Credential, artifactID strin
 		return nil, err
 	}
 	decoded.OwnerAvailability = clampAppOwnerAvailability(decoded.OwnerAvailability)
+	sanitizeAppLoadState(decoded)
 	return decoded, nil
 }
 

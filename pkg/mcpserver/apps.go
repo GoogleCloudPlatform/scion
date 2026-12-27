@@ -57,6 +57,9 @@ const (
 //go:embed appkit/scion-status-check-card.js
 var embeddedStatusCheckCardKitJS string
 
+//go:embed appkit/scion-typed-app-card.js
+var embeddedTypedAppCardKitJS string
+
 //go:embed appkit/mcp-shell-adapter.js
 var embeddedMCPShellAdapterJS string
 
@@ -85,16 +88,77 @@ func buildAppShellHTML() string {
 <title>Scion App Preview</title>
 <style>
 *,*::before,*::after{box-sizing:border-box}
-:root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif}
-html{margin:0;padding:0;overflow-y:auto}
-body{margin:0;padding:12px;line-height:1.4;font-size:14px}
-.card{border:1px solid currentColor;border-radius:8px;padding:12px}
+:root{
+  color-scheme:light dark;
+  font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+  --scion-bg:#f8fafc;
+  --scion-surface:#ffffff;
+  --scion-surface-subtle:#f1f5f9;
+  --scion-text:#0f172a;
+  --scion-text-muted:#475569;
+  --scion-border:#cbd5e1;
+  --scion-border-subtle:#e2e8f0;
+  --scion-primary:#1d4ed8;
+  --scion-primary-hover:#1e40af;
+  --scion-primary-text:#ffffff;
+  --scion-selected-bg:#eff6ff;
+  --scion-warning-bg:#fef3c7;
+  --scion-warning-border:#d97706;
+  --scion-warning-text:#92400e;
+  --scion-error-bg:#fee2e2;
+  --scion-error-border:#dc2626;
+  --scion-error-text:#991b1b;
+  --scion-radius:8px;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --scion-bg:#0f172a;
+    --scion-surface:#1e293b;
+    --scion-surface-subtle:#0f172a;
+    --scion-text:#f8fafc;
+    --scion-text-muted:#94a3b8;
+    --scion-border:#334155;
+    --scion-border-subtle:#334155;
+    --scion-primary:#3b82f6;
+    --scion-primary-hover:#2563eb;
+    --scion-primary-text:#ffffff;
+    --scion-selected-bg:#1e3a5f;
+    --scion-warning-bg:#451a03;
+    --scion-warning-border:#f59e0b;
+    --scion-warning-text:#fde68a;
+    --scion-error-bg:#450a0a;
+    --scion-error-border:#f87171;
+    --scion-error-text:#fecaca;
+  }
+}
+:root[data-theme="dark"]{
+  --scion-bg:#0f172a;
+  --scion-surface:#1e293b;
+  --scion-surface-subtle:#0f172a;
+  --scion-text:#f8fafc;
+  --scion-text-muted:#94a3b8;
+  --scion-border:#334155;
+  --scion-border-subtle:#334155;
+  --scion-primary:#3b82f6;
+  --scion-primary-hover:#2563eb;
+  --scion-primary-text:#ffffff;
+  --scion-selected-bg:#1e3a5f;
+  --scion-warning-bg:#451a03;
+  --scion-warning-border:#f59e0b;
+  --scion-warning-text:#fde68a;
+  --scion-error-bg:#450a0a;
+  --scion-error-border:#f87171;
+  --scion-error-text:#fecaca;
+}
+html{margin:0;padding:0;overflow-y:auto;background:var(--scion-bg);color:var(--scion-text)}
+body{margin:0;padding:12px;line-height:1.45;font-size:14px;background:var(--scion-bg);color:var(--scion-text)}
+.card{border:1px solid var(--scion-border);border-radius:var(--scion-radius);padding:14px;background:var(--scion-surface)}
 .header{display:flex;align-items:baseline;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
-#app-title{margin:0;font-size:1.05rem;line-height:1.3;overflow-wrap:anywhere;min-width:0;flex:1 1 12rem}
-.primary-link{display:inline-block;flex:0 0 auto;font-weight:600;max-width:100%;overflow-wrap:anywhere}
-.primary-link:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:2px}
+#app-title{margin:0;font-size:1.05rem;font-weight:600;line-height:1.3;overflow-wrap:anywhere;min-width:0;flex:1 1 12rem}
+.primary-link{display:inline-block;flex:0 0 auto;font-weight:600;font-size:0.86rem;color:var(--scion-primary);max-width:100%;overflow-wrap:anywhere}
+.primary-link:focus-visible{outline:2px solid var(--scion-primary);outline-offset:2px;border-radius:4px}
 p{margin:6px 0 0}
-.muted{opacity:0.75;font-size:0.88rem}
+.muted{color:var(--scion-text-muted);font-size:0.86rem}
 #interactive-mount{margin-top:10px}
 </style>
 </head>
@@ -111,7 +175,7 @@ p{margin:6px 0 0}
   </section>
 </main>
 <script>
-` + embeddedStatusCheckCardKitJS + "\n" + embeddedMCPShellAdapterJS + `
+` + embeddedStatusCheckCardKitJS + "\n" + embeddedTypedAppCardKitJS + "\n" + embeddedMCPShellAdapterJS + `
 </script>
 </body>
 </html>
@@ -424,11 +488,24 @@ func (s *Server) handleOpenApp(ctx context.Context, req *mcp.CallToolRequest, in
 	}
 	webURL := s.buildArtifactWebURL(summary, seq, auth.Principal.HubPublicURL)
 	uiSupported := clientSupportsMCPApps(req)
+	interactiveEligible := false
+	if uiSupported && s.interactiveCallerAuthorized(ctx, req, auth) && seq > 0 {
+		if _, eligErr := s.backend.AppListRequests(ctx, auth.Credential, summary.ID, seq, 1); eligErr == nil {
+			interactiveEligible = true
+		}
+	}
+
 	fallbackMode := "web_link"
 	var text string
 	if uiSupported {
 		fallbackMode = "ui_shell_with_web_fallback"
-		if webURL != "" {
+		if interactiveEligible {
+			if webURL != "" {
+				text = fmt.Sprintf("Showing Scion app card for artifact %q (version %d). Supported typed controls load inline in the host; you can also open the full app in Scion Web: %s", summary.Title, seq, webURL)
+			} else {
+				text = fmt.Sprintf("Showing Scion app card for artifact %q (version %d). Supported typed controls load inline in the host; no Scion Web link is available because the Hub public URL is not configured.", summary.Title, seq)
+			}
+		} else if webURL != "" {
 			text = fmt.Sprintf("Showing preview link card for Scion artifact %q (version %d). Interactive controls are only in Scion Web. Open in Scion Web to use this app: %s", summary.Title, seq, webURL)
 		} else {
 			text = fmt.Sprintf("Showing preview link card for Scion artifact %q (version %d). Interactive controls are only in Scion Web, and no Scion Web link is available because the Hub public URL is not configured.", summary.Title, seq)
@@ -454,13 +531,11 @@ func (s *Server) handleOpenApp(ctx context.Context, req *mcp.CallToolRequest, in
 	res := &mcp.CallToolResult{
 		Content: []mcp.Content{&mcp.TextContent{Text: text}},
 	}
-	if uiSupported && s.interactiveCallerAuthorized(ctx, req, auth) && seq > 0 {
-		if _, eligErr := s.backend.AppListRequests(ctx, auth.Credential, summary.ID, seq, 1); eligErr == nil {
-			res.Meta = mcp.Meta{
-				mcpAppMetaKey: map[string]any{
-					"interactiveEligible": true,
-				},
-			}
+	if interactiveEligible {
+		res.Meta = mcp.Meta{
+			mcpAppMetaKey: map[string]any{
+				"interactiveEligible": true,
+			},
 		}
 	}
 	s.auditToolCall(req, auth, "open_app", "", "ok", http.StatusOK, time.Since(start))
@@ -509,21 +584,26 @@ func (s *Server) handleAppLoad(ctx context.Context, req *mcp.CallToolRequest, in
 		return toolErrorResult(formatHubToolError(err)), AppLoadToolSummary{}, nil
 	}
 
-	actionCount := countJSONArray(loaded.Actions)
+	// Defense-in-depth: sanitize a shallow copy so even non-HTTP/mock backends
+	// never forward viewer-scoped, unbound, or non-flat state snapshots.
+	projected := *loaded
+	sanitizeAppLoadState(&projected)
+
+	actionCount := countJSONArray(projected.Actions)
 	summary := AppLoadToolSummary{
 		ArtifactID:       in.ArtifactID,
-		Seq:              loaded.Seq,
-		Enabled:          loaded.Enabled,
-		OwnerDisplayName: loaded.OwnerDisplayName,
+		Seq:              projected.Seq,
+		Enabled:          projected.Enabled,
+		OwnerDisplayName: projected.OwnerDisplayName,
 		ActionCount:      actionCount,
 	}
 
-	text := fmt.Sprintf("App version %d loaded (enabled=%t, actions=%d). Binding and action descriptors delivered to UI shell metadata.", loaded.Seq, loaded.Enabled, actionCount)
+	text := fmt.Sprintf("App version %d loaded (enabled=%t, actions=%d). Binding and action descriptors delivered to UI shell metadata.", projected.Seq, projected.Enabled, actionCount)
 	s.auditToolCall(req, auth, "app_load", "", "ok", http.StatusOK, time.Since(start))
 	return &mcp.CallToolResult{
 		Content: []mcp.Content{&mcp.TextContent{Text: text}},
 		Meta: mcp.Meta{
-			mcpAppMetaKey: loaded,
+			mcpAppMetaKey: &projected,
 		},
 	}, summary, nil
 }

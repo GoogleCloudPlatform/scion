@@ -13,18 +13,21 @@
 // limitations under the License.
 
 /*
- * MCP Apps inline shell adapter for ui://scion/app-shell (ptone/scion#12369, #12776).
+ * MCP Apps inline shell adapter for ui://scion/app-shell (ptone/scion#12369, #12776, #12965).
  *
- * Preserves #12829 preview-only fallback and #12754 sizing behavior.
- * When open_app delivers _meta["scion/app"].interactiveEligible === true,
- * loads the pinned version via app_load, mounts the shared <scion-status-check-card>
- * kit element, and mediates Run/Cancel/Confirm/Restore/Refresh/Inspect intents
- * through host tools/call with strict generation, list, and selection fencing.
+ * Preserves #12829 preview-only fallback, #12754 sizing behavior, and the
+ * internal single-action <scion-status-check-card> diagnostic contract.
+ * For any validated manifest v1 typed-action contract, mounts the generic
+ * <scion-typed-app-card> component with schema-driven typed controls, readable
+ * shared state, read-only reload after completion, and explicit recovery via
+ * app_recent_checks — with zero app-specific routing or literals.
  */
 (function () {
   'use strict';
 
-  var kit = (typeof globalThis !== 'undefined' ? globalThis : window).__scionStatusCheckCardKit;
+  var globalRoot = typeof globalThis !== 'undefined' ? globalThis : window;
+  var kit = globalRoot.__scionStatusCheckCardKit;
+  var typedKit = globalRoot.__scionTypedAppCardKit;
 
   // All private state is kept strictly in memory (never localStorage/sessionStorage/URLs).
   var nextRpcId = 1;
@@ -36,6 +39,7 @@
   var resizeObserver = null;
 
   var generation = 0;
+  var loadSeq = 0;
   var listSeq = 0;
   var selectSeq = 0;
   var waitTimer = null;
@@ -43,6 +47,7 @@
 
   var state = createEmptyState();
   var cardEl = null;
+  var typedCardEl = null;
 
   function createEmptyState() {
     return {
@@ -51,6 +56,7 @@
       title: 'Scion App Preview',
       webUrl: '',
       interactiveEligible: false,
+      cardMode: '', // 'status-check' | 'typed-app'
       mountId: '',
       digest: '',
       signedToken: '',
@@ -58,6 +64,16 @@
       ownerDisplayName: '',
       ownerAvailability: '',
       matchedAction: null,
+      typedActions: [],
+      typedActionsByName: Object.create(null),
+      pendingReview: null,
+      skipConfirmationByAction: Object.create(null),
+      stateStatus: 'unknown', // 'unknown' | 'empty_declared' | 'ready'
+      stateScope: '',
+      stateSnapshot: null,
+      stateRevision: 0,
+      syncState: 'idle', // 'idle' | 'reloading' | 'synced' | 'pending_sync' | 'error'
+      syncMessage: '',
       phase: 'idle',
       reviewOpen: false,
       skipConfirmationActive: false,
@@ -247,15 +263,36 @@
     );
   }
 
+  function isBindingInvalidationMessage(msg) {
+    var lower = String(msg || '').toLowerCase();
+    return (
+      lower.indexOf('409') !== -1 ||
+      lower.indexOf('digest') !== -1 ||
+      lower.indexOf('disabled') !== -1 ||
+      lower.indexOf('expired') !== -1 ||
+      lower.indexOf('binding') !== -1 ||
+      lower.indexOf('conflict') !== -1
+    );
+  }
+
   function clearPrivateStateForAccessLoss(message) {
     clearTimers();
+    loadSeq++;
     listSeq++;
     selectSeq++;
     state.signedToken = '';
     state.expiresAtMs = 0;
     state.skipConfirmationActive = false;
+    state.skipConfirmationByAction = Object.create(null);
+    state.pendingReview = null;
     state.reviewOpen = false;
     state.submitting = false;
+    state.stateStatus = 'unknown';
+    state.stateScope = '';
+    state.stateSnapshot = null;
+    state.stateRevision = 0;
+    state.syncState = 'idle';
+    state.syncMessage = '';
     state.recentChecks = [];
     state.recentByKey = Object.create(null);
     state.recentChecksLoaded = false;
@@ -280,9 +317,21 @@
     notifySizeChanged();
   }
 
+  function unmountCards() {
+    var mount = document.getElementById('interactive-mount');
+    if (mount) {
+      while (mount.firstChild) {
+        mount.removeChild(mount.firstChild);
+      }
+    }
+    cardEl = null;
+    typedCardEl = null;
+  }
+
   function ensureCardElement() {
     var mount = document.getElementById('interactive-mount');
     if (!mount) return null;
+    if (typedCardEl) unmountCards();
     if (!cardEl) {
       cardEl = document.createElement('scion-status-check-card');
       cardEl.addEventListener('scion-check-run', onRunIntent);
@@ -296,17 +345,87 @@
     return cardEl;
   }
 
-  function canRunNow() {
+  function ensureTypedCardElement() {
+    var mount = document.getElementById('interactive-mount');
+    if (!mount) return null;
+    if (cardEl) unmountCards();
+    if (!typedCardEl) {
+      typedCardEl = document.createElement('scion-typed-app-card');
+      typedCardEl.addEventListener('scion-app-run', onTypedRunIntent);
+      typedCardEl.addEventListener('scion-app-cancel', onTypedCancelIntent);
+      typedCardEl.addEventListener('scion-app-confirm', onTypedConfirmIntent);
+      typedCardEl.addEventListener('scion-app-restore-review', onTypedRestoreReviewIntent);
+      typedCardEl.addEventListener('scion-app-reload', onTypedReloadIntent);
+      typedCardEl.addEventListener('scion-app-refresh', onRefreshIntent);
+      typedCardEl.addEventListener('scion-app-inspect', onInspectIntent);
+      mount.appendChild(typedCardEl);
+    }
+    return typedCardEl;
+  }
+
+  function hasValidBindingNow() {
     return Boolean(
       !state.accessDenied &&
-        state.matchedAction &&
         state.signedToken &&
+        state.digest &&
         state.expiresAtMs > Date.now() &&
         state.ownerAvailability === 'available'
     );
   }
 
+  function canRunNow() {
+    if (state.cardMode === 'typed-app') {
+      return hasValidBindingNow() && state.typedActions.length > 0;
+    }
+    return hasValidBindingNow() && Boolean(state.matchedAction);
+  }
+
   function renderCard() {
+    if (state.cardMode === 'typed-app') {
+      if (!typedCardEl) return;
+      typedCardEl.model = {
+        title: state.title,
+        version: state.seq,
+        owner: state.ownerDisplayName,
+        availability: state.ownerAvailability,
+        phase: state.phase,
+        canRun: canRunNow(),
+        canReload: !state.accessDenied && state.typedActions.length > 0,
+        canRecover: !state.accessDenied && state.typedActions.length > 0,
+        actions: state.typedActions,
+        stateStatus: state.stateStatus,
+        stateScope: state.stateScope,
+        stateRevision: state.stateRevision,
+        stateSnapshot: state.stateSnapshot,
+        syncState: state.syncState,
+        syncMessage: state.syncMessage,
+        reviewOpen: state.reviewOpen,
+        pendingReview: state.pendingReview
+          ? {
+              actionName: state.pendingReview.actionName,
+              actionLabel: state.pendingReview.actionLabel,
+              inputFields: state.pendingReview.inputFields,
+            }
+          : null,
+        skipConfirmationByAction: state.skipConfirmationByAction,
+        recentChecks: state.recentChecks,
+        recentChecksLoaded: state.recentChecksLoaded,
+        recentChecksLoading: state.recentChecksLoading,
+        recentChecksEmptyMessage:
+          'No matching requests in the last five requests for this version.',
+        recentChecksError: state.recentChecksError,
+        recentChecksNotice: 'Showing up to 5 recent requests for this version.',
+        selectedCheckKey: state.selectedCheckKey,
+        selectedResult: state.selectedResult,
+        statusMessage: state.statusMessage,
+        liveAnnouncement: state.liveAnnouncement,
+        accessDenied: state.accessDenied,
+        reauthMessage: state.reauthMessage,
+      };
+      notifySizeChanged();
+      return;
+    }
+
     if (!cardEl) return;
     cardEl.model = {
       title: state.title,
@@ -347,17 +466,214 @@
       state.signedToken = '';
       state.expiresAtMs = 0;
       state.skipConfirmationActive = false;
+      state.skipConfirmationByAction = Object.create(null);
+      state.pendingReview = null;
       state.reviewOpen = false;
-      state.statusMessage = 'Session binding expired. Reopen this card to run a new check.';
+      state.statusMessage =
+        state.cardMode === 'typed-app'
+          ? 'Session binding expired. Reload state or reopen this card to run another action.'
+          : 'Session binding expired. Reopen this card to run a new check.';
       state.liveAnnouncement = state.statusMessage;
       renderCard();
     }, delay);
   }
 
+  function applyBindingFromLoaded(gen, loaded) {
+    var signedToken = typeof loaded.binding === 'string' ? loaded.binding : '';
+    var expMs = typeof loaded.expiresAt === 'string' ? Date.parse(loaded.expiresAt) : NaN;
+    var valid =
+      loaded.enabled === true &&
+      typeof loaded.digest === 'string' &&
+      loaded.digest.length > 0 &&
+      signedToken.length > 0 &&
+      signedToken.split('.').length === 3 &&
+      isFinite(expMs) &&
+      expMs > Date.now();
+
+    if (valid) {
+      var bindingChanged = state.signedToken !== '' && state.signedToken !== signedToken;
+      state.signedToken = signedToken;
+      state.expiresAtMs = expMs;
+      scheduleBindingExpiry(gen, expMs);
+      if (bindingChanged && state.reviewOpen) {
+        state.pendingReview = null;
+        state.reviewOpen = false;
+        state.phase = 'idle';
+      }
+      return true;
+    }
+    state.signedToken = '';
+    state.expiresAtMs = 0;
+    if (state.reviewOpen) {
+      state.pendingReview = null;
+      state.reviewOpen = false;
+      state.phase = 'idle';
+    }
+    return false;
+  }
+
+  function applyLoadedStateSnapshot(loaded, reason, expectedMinRev) {
+    if (loaded.stateScope !== 'shared') {
+      if (state.stateRevision === 0) {
+        state.stateStatus = 'unknown';
+        state.stateScope = '';
+        state.stateSnapshot = null;
+        state.syncState = 'synced';
+        state.syncMessage = '';
+      }
+      return;
+    }
+
+    state.stateScope = 'shared';
+    var hasStateObj = loaded.state !== undefined && loaded.state !== null;
+    if (hasStateObj) {
+      var validFlat = typedKit && typedKit.isFlatScalarState(loaded.state);
+      var validRev = Number.isSafeInteger(loaded.stateRevision) && loaded.stateRevision > 0;
+      if (!validFlat || !validRev) {
+        if (state.stateRevision === 0) {
+          state.stateStatus = 'unknown';
+          state.stateSnapshot = null;
+        }
+        state.syncState = 'pending_sync';
+        state.syncMessage = 'Shared state snapshot could not be verified. Use Reload state to check again.';
+        return;
+      }
+
+      if (loaded.stateRevision < state.stateRevision) {
+        // Never regress the snapshot revision within a mount.
+        state.syncState = 'pending_sync';
+        state.syncMessage =
+          'Received an older state revision; keeping current snapshot. Use Reload state to check again.';
+        return;
+      }
+
+      var dataChanged =
+        loaded.stateRevision !== state.stateRevision ||
+        JSON.stringify(loaded.state) !== JSON.stringify(state.stateSnapshot);
+      if (dataChanged && state.reviewOpen) {
+        state.pendingReview = null;
+        state.reviewOpen = false;
+        state.phase = 'idle';
+      }
+
+      state.stateStatus = 'ready';
+      state.stateSnapshot = loaded.state;
+      state.stateRevision = loaded.stateRevision;
+
+      if (reason === 'post-complete' && expectedMinRev > 0 && loaded.stateRevision <= expectedMinRev) {
+        state.syncState = 'pending_sync';
+        state.syncMessage =
+          'Action completed, but shared state revision has not advanced yet. Use Reload state to recheck.';
+      } else {
+        state.syncState = 'synced';
+        state.syncMessage = '';
+      }
+      return;
+    }
+
+    // State absent on a shared-state app: never regress from a known positive revision.
+    if (state.stateRevision > 0) {
+      state.syncState = 'pending_sync';
+      state.syncMessage =
+        'Shared state snapshot was not returned on reload; keeping current snapshot. Use Reload state to recheck.';
+      return;
+    }
+
+    state.stateStatus = 'empty_declared';
+    state.stateSnapshot = null;
+    state.stateRevision = 0;
+    if (reason === 'post-complete') {
+      state.syncState = 'pending_sync';
+      state.syncMessage =
+        'Action completed; shared state snapshot is not yet visible. Use Reload state to recheck.';
+    } else {
+      state.syncState = 'synced';
+      state.syncMessage = '';
+    }
+  }
+
+  function reloadAppLoad(reason, expectedMinRev) {
+    if (state.accessDenied || state.cardMode !== 'typed-app') return;
+    var gen = generation;
+    var myLoadSeq = ++loadSeq;
+    var pinnedArtifactId = state.artifactId;
+    var pinnedSeq = state.seq;
+    var pinnedDigest = state.digest;
+    var pinnedMountId = state.mountId;
+
+    state.syncState = 'reloading';
+    state.syncMessage = 'Refreshing shared state…';
+    renderCard();
+
+    callTool('app_load', {
+      artifact_id: pinnedArtifactId,
+      seq: pinnedSeq,
+      mount_id: pinnedMountId,
+    }).then(
+      function (res) {
+        if (gen !== generation || myLoadSeq !== loadSeq) return;
+
+        if (!res || res.isError) {
+          var errText = extractToolText(res);
+          if (isAccessLossMessage(errText)) {
+            clearPrivateStateForAccessLoss(
+              'Access or resource is unavailable. Reauthorize to continue.'
+            );
+            return;
+          }
+          state.syncState = 'error';
+          state.syncMessage = errText || 'Could not reload shared state. Use Reload state to try again.';
+          renderCard();
+          return;
+        }
+
+        var loaded = res._meta && res._meta['scion/app'];
+        if (!loaded || typeof loaded !== 'object') {
+          state.syncState = 'error';
+          state.syncMessage = 'Received an invalid reload response. Use Reload state to try again.';
+          renderCard();
+          return;
+        }
+
+        // Within a mount, require matching pinned identity (seq) and manifest digest.
+        if (loaded.seq !== pinnedSeq || loaded.digest !== pinnedDigest) {
+          state.signedToken = '';
+          state.expiresAtMs = 0;
+          state.pendingReview = null;
+          state.reviewOpen = false;
+          state.skipConfirmationByAction = Object.create(null);
+          state.syncState = 'error';
+          state.syncMessage =
+            'App version or manifest digest changed. Reopen this app to continue.';
+          state.liveAnnouncement = state.syncMessage;
+          renderCard();
+          return;
+        }
+
+        state.ownerDisplayName =
+          typeof loaded.ownerDisplayName === 'string' ? loaded.ownerDisplayName : state.ownerDisplayName;
+        state.ownerAvailability =
+          typeof loaded.ownerAvailability === 'string' ? loaded.ownerAvailability : '';
+
+        applyBindingFromLoaded(gen, loaded);
+        applyLoadedStateSnapshot(loaded, reason, expectedMinRev);
+        renderCard();
+      },
+      function () {
+        if (gen !== generation || myLoadSeq !== loadSeq) return;
+        state.syncState = 'error';
+        state.syncMessage = 'Connection interrupted while reloading shared state. Use Reload state to try again.';
+        renderCard();
+      }
+    );
+  }
+
+  // --- Status-check card handlers (preserved internal diagnostic path) ---
+
   function onRunIntent() {
     if (state.submitting || !canRunNow()) return;
     if (state.skipConfirmationActive) {
-      submitAction(true);
+      submitStatusCheckAction(true);
       return;
     }
     state.reviewOpen = true;
@@ -376,7 +692,7 @@
     if (state.submitting || !canRunNow()) return;
     var wantSkip = Boolean(ev && ev.detail && ev.detail.skipConfirmation);
     state.reviewOpen = false;
-    submitAction(wantSkip);
+    submitStatusCheckAction(wantSkip);
   }
 
   function onRestoreReviewIntent() {
@@ -387,24 +703,149 @@
     renderCard();
   }
 
-  function submitAction(wantSkip) {
+  function submitStatusCheckAction(wantSkip) {
+    if (!state.matchedAction) return;
+    submitActionInternal(state.matchedAction.name, {}, wantSkip, false);
+  }
+
+  // --- Typed-app card handlers ---
+
+  function formatInputFieldsForReview(inputObj) {
+    var keys = Object.keys(inputObj).sort();
+    var out = [];
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      out.push({ key: k, value: String(inputObj[k]) });
+    }
+    return out;
+  }
+
+  function onTypedRunIntent(ev) {
+    if (state.submitting || !canRunNow() || !typedKit) return;
+    var detail = ev && ev.detail ? ev.detail : null;
+    if (!detail || typeof detail.action !== 'string') return;
+    var action = state.typedActionsByName[detail.action];
+    if (!action) return;
+
+    var checked = typedKit.validateTypedInput(detail.input, action.input);
+    if (!checked.ok) {
+      state.statusMessage = checked.error;
+      state.liveAnnouncement = state.statusMessage;
+      renderCard();
+      return;
+    }
+
+    if (state.skipConfirmationByAction[action.name] === true) {
+      submitActionInternal(action.name, checked.value, true, true);
+      return;
+    }
+
+    state.pendingReview = {
+      actionName: action.name,
+      actionLabel: action.label,
+      input: checked.value,
+      inputFields: formatInputFieldsForReview(checked.value),
+      bindingSnapshot: state.signedToken,
+      digestSnapshot: state.digest,
+      stateRevisionSnapshot: state.stateRevision,
+    };
+    state.reviewOpen = true;
+    state.phase = 'review';
+    renderCard();
+  }
+
+  function onTypedCancelIntent() {
+    // Cancel sends zero calls and discards the draft skip choice.
+    state.pendingReview = null;
+    state.reviewOpen = false;
+    state.phase = 'idle';
+    renderCard();
+  }
+
+  function onTypedConfirmIntent(ev) {
+    if (state.submitting || !typedKit) return;
+    var pr = state.pendingReview;
+    state.pendingReview = null;
+    state.reviewOpen = false;
+
+    if (!pr || !canRunNow()) {
+      state.phase = 'idle';
+      state.statusMessage = 'Review is no longer valid. Please review and try again.';
+      state.liveAnnouncement = state.statusMessage;
+      renderCard();
+      return;
+    }
+
+    // Revalidate captured action, input, binding, digest, and state revision at confirm.
+    if (
+      state.signedToken !== pr.bindingSnapshot ||
+      state.digest !== pr.digestSnapshot ||
+      state.stateRevision !== pr.stateRevisionSnapshot
+    ) {
+      state.phase = 'idle';
+      state.statusMessage =
+        'App state or session binding changed while reviewing. Please review again before submitting.';
+      state.liveAnnouncement = state.statusMessage;
+      renderCard();
+      return;
+    }
+
+    var action = state.typedActionsByName[pr.actionName];
+    if (!action) {
+      state.phase = 'idle';
+      renderCard();
+      return;
+    }
+    var checked = typedKit.validateTypedInput(pr.input, action.input);
+    if (!checked.ok) {
+      state.phase = 'idle';
+      state.statusMessage = checked.error;
+      state.liveAnnouncement = state.statusMessage;
+      renderCard();
+      return;
+    }
+
+    var wantSkip = Boolean(ev && ev.detail && ev.detail.skipConfirmation);
+    submitActionInternal(action.name, checked.value, wantSkip, true);
+  }
+
+  function onTypedRestoreReviewIntent(ev) {
+    var actionName = ev && ev.detail && typeof ev.detail.action === 'string' ? ev.detail.action : '';
+    if (actionName) {
+      delete state.skipConfirmationByAction[actionName];
+    } else {
+      state.skipConfirmationByAction = Object.create(null);
+    }
+    state.pendingReview = null;
+    state.reviewOpen = false;
+    state.statusMessage = 'Confirmation restored for this action.';
+    state.liveAnnouncement = state.statusMessage;
+    renderCard();
+  }
+
+  function onTypedReloadIntent() {
+    reloadAppLoad('manual', state.stateRevision);
+  }
+
+  // --- Shared submission, recovery, and wait observation ---
+
+  function submitActionInternal(actionName, inputObj, wantSkip, isTypedMode) {
     if (state.submitting || !canRunNow()) return;
     var gen = generation;
     var opId = generateUUID();
     if (!opId) {
       state.phase = 'failed';
-      state.statusMessage = 'Cannot submit check without a secure random UUID generator.';
+      state.statusMessage = 'Cannot submit action without a secure random UUID generator.';
       state.liveAnnouncement = state.statusMessage;
       renderCard();
       return;
     }
-    var actionName = state.matchedAction.name;
     var submittedSeq = state.seq;
 
     state.submitting = true;
     state.phase = 'submitting';
-    state.statusMessage = 'Submitting check…';
-    state.liveAnnouncement = 'Submitting check.';
+    state.statusMessage = isTypedMode ? 'Submitting action…' : 'Submitting check…';
+    state.liveAnnouncement = state.statusMessage;
     renderCard();
 
     var actionArgs = {
@@ -412,7 +853,7 @@
       mount_id: state.mountId,
       operation_id: opId,
       action: actionName,
-      input: {},
+      input: inputObj,
     };
     actionArgs['binding'] = state.signedToken;
     callTool('app_action', actionArgs).then(
@@ -422,18 +863,29 @@
 
         if (!res || res.isError) {
           var errText = extractToolText(res);
-          state.skipConfirmationActive = false;
+          if (isTypedMode) {
+            delete state.skipConfirmationByAction[actionName];
+          } else {
+            state.skipConfirmationActive = false;
+          }
           if (isAccessLossMessage(errText)) {
             clearPrivateStateForAccessLoss(
               'Access or resource is unavailable. Reauthorize to continue.'
             );
             return;
           }
+          if (isBindingInvalidationMessage(errText)) {
+            state.signedToken = '';
+            state.expiresAtMs = 0;
+            state.pendingReview = null;
+            state.reviewOpen = false;
+          }
           // Invalidate list on uncertain/failed submit and expose Refresh.
           listSeq++;
           state.recentChecksLoaded = false;
           state.phase = 'failed';
-          state.statusMessage = errText || 'Could not submit check.';
+          state.statusMessage =
+            errText || (isTypedMode ? 'Could not submit action.' : 'Could not submit check.');
           state.liveAnnouncement = state.statusMessage;
           renderCard();
           return;
@@ -457,21 +909,31 @@
         state.recentChecksLoaded = false;
 
         if (!validAcceptance) {
-          state.skipConfirmationActive = false;
+          if (isTypedMode) {
+            delete state.skipConfirmationByAction[actionName];
+          } else {
+            state.skipConfirmationActive = false;
+          }
           state.phase = 'unknown';
           state.statusMessage =
-            'Submission outcome is unknown. Refresh recent checks to verify before trying again.';
+            'Submission outcome is unknown. Refresh recent activity to verify before trying again.';
           state.liveAnnouncement = state.statusMessage;
           renderCard();
           return;
         }
 
         if (wantSkip) {
-          state.skipConfirmationActive = true;
+          if (isTypedMode) {
+            state.skipConfirmationByAction[actionName] = true;
+          } else {
+            state.skipConfirmationActive = true;
+          }
         }
         state.phase = 'pending';
-        state.statusMessage = 'Check accepted. Waiting for owner response…';
-        state.liveAnnouncement = 'Check accepted. Waiting for owner response.';
+        state.statusMessage = isTypedMode
+          ? 'Action accepted. Waiting for owner response…'
+          : 'Check accepted. Waiting for owner response…';
+        state.liveAnnouncement = state.statusMessage;
         var deadlineMs = Date.parse(meta.deadline);
         if (!isFinite(deadlineMs)) {
           deadlineMs = Date.now() + 60000;
@@ -482,20 +944,37 @@
       function () {
         if (gen !== generation) return;
         state.submitting = false;
-        state.skipConfirmationActive = false;
+        if (isTypedMode) {
+          delete state.skipConfirmationByAction[actionName];
+        } else {
+          state.skipConfirmationActive = false;
+        }
         listSeq++;
         state.recentChecksLoaded = false;
         state.phase = 'unknown';
         state.statusMessage =
-          'Submission outcome is unknown due to a transport error. Refresh recent checks to verify.';
+          'Submission outcome is unknown due to a transport error. Refresh recent activity to verify.';
         state.liveAnnouncement = state.statusMessage;
         renderCard();
       }
     );
   }
 
+  function resolveActionDescriptor(actionName) {
+    if (state.cardMode === 'typed-app') {
+      return state.typedActionsByName[actionName] || null;
+    }
+    if (state.matchedAction && state.matchedAction.name === actionName) {
+      return state.matchedAction;
+    }
+    return null;
+  }
+
   function onRefreshIntent() {
-    if (state.accessDenied || !state.matchedAction) return;
+    if (state.accessDenied) return;
+    if (state.cardMode === 'typed-app' && state.typedActions.length === 0) return;
+    if (state.cardMode !== 'typed-app' && !state.matchedAction) return;
+
     var gen = generation;
     var myListSeq = ++listSeq;
     state.recentChecksLoading = true;
@@ -514,37 +993,39 @@
           var errText = extractToolText(res);
           if (isAccessLossMessage(errText)) {
             clearPrivateStateForAccessLoss(
-              'Access or resource is unavailable. Reauthorize to view recent checks.'
+              'Access or resource is unavailable. Reauthorize to view recent activity.'
             );
             return;
           }
-          state.recentChecksError = errText || 'Could not load recent checks.';
+          state.recentChecksError = errText || 'Could not load recent requests.';
           renderCard();
           return;
         }
 
         var meta = res._meta && res._meta['scion/app'];
         var rawList = meta && Array.isArray(meta.requests) ? meta.requests : [];
-        var actionName = state.matchedAction.name;
         var filtered = [];
         var byKey = Object.create(null);
 
         for (var i = 0; i < rawList.length && filtered.length < 5; i++) {
           var r = rawList[i];
           if (!r || typeof r.id !== 'string' || !r.id) continue;
-          if (r.seq !== state.seq || r.action !== actionName) continue;
+          if (r.seq !== state.seq) continue;
+          var actDesc = resolveActionDescriptor(r.action);
+          if (!actDesc) continue;
           var key = 'row-' + filtered.length;
           byKey[key] = {
             id: r.id,
             seq: r.seq,
             action: r.action,
+            label: actDesc.label,
             state: typeof r.state === 'string' ? r.state : 'unknown',
             revision: typeof r.revision === 'number' ? r.revision : 0,
             createdAt: typeof r.createdAt === 'string' ? r.createdAt : '',
           };
           filtered.push({
             key: key,
-            label: state.matchedAction.label + ' #' + (filtered.length + 1),
+            label: actDesc.label + ' #' + (filtered.length + 1),
             state: byKey[key].state,
             createdAtText: byKey[key].createdAt,
           });
@@ -559,25 +1040,27 @@
       function () {
         if (gen !== generation || myListSeq !== listSeq) return;
         state.recentChecksLoading = false;
-        state.recentChecksError = 'Could not load recent checks.';
+        state.recentChecksError = 'Could not load recent requests.';
         renderCard();
       }
     );
   }
 
   function onInspectIntent(ev) {
-    if (state.accessDenied || !state.matchedAction) return;
+    if (state.accessDenied) return;
     var key = ev && ev.detail && typeof ev.detail.key === 'string' ? ev.detail.key : '';
     var row = key ? state.recentByKey[key] : null;
     if (!row) return;
+    var actDesc = resolveActionDescriptor(row.action);
+    if (!actDesc) return;
 
     var gen = generation;
     state.selectedCheckKey = key;
     // Clear old detail immediately before reading.
     state.selectedResult = {
-      label: state.matchedAction.label,
+      label: actDesc.label,
       state: row.state,
-      statusText: 'Loading check details…',
+      statusText: 'Loading request details…',
       fields: [],
       timedOut: false,
       canInspectAgain: false,
@@ -585,6 +1068,14 @@
     renderCard();
     // Inspect starts at after=0.
     startObserve(gen, row.id, row.action, 0, Date.now() + 60000, false);
+  }
+
+  function validateOutputForAction(actDesc, rawResult) {
+    if (!actDesc) return null;
+    if (state.cardMode === 'typed-app') {
+      return typedKit ? typedKit.validateTypedOutput(rawResult, actDesc.output) : null;
+    }
+    return kit ? kit.validateResultOutput(rawResult, actDesc.output) : null;
   }
 
   function startObserve(gen, requestId, actionName, initialAfter, deadlineMs, isActiveSubmit) {
@@ -600,6 +1091,9 @@
 
     function pollOnce() {
       if (gen !== generation || mySelectSeq !== selectSeq) return;
+      var actDesc = resolveActionDescriptor(actionName);
+      var actLabel = actDesc ? actDesc.label : actionName;
+
       callTool('app_wait', {
         artifact_id: state.artifactId,
         request_id: requestId,
@@ -612,15 +1106,15 @@
             var errText = extractToolText(res);
             if (isAccessLossMessage(errText)) {
               clearPrivateStateForAccessLoss(
-                'Access or resource is unavailable. Reauthorize to view check results.'
+                'Access or resource is unavailable. Reauthorize to view results.'
               );
               return;
             }
             state.selectedResult = {
-              label: state.matchedAction ? state.matchedAction.label : actionName,
+              label: actLabel,
               state: 'failed',
               fields: [],
-              errorMessage: errText || 'Could not read check result.',
+              errorMessage: errText || 'Could not read request result.',
               timedOut: false,
               canInspectAgain: false,
             };
@@ -639,7 +1133,7 @@
             var stopAt = Math.min(knownDeadlineMs, startedAt + 60000);
             if (now >= stopAt) {
               state.selectedResult = {
-                label: state.matchedAction ? state.matchedAction.label : actionName,
+                label: actLabel,
                 state: 'pending',
                 statusText: 'Still waiting for owner response (wait timed out).',
                 fields: [],
@@ -648,7 +1142,8 @@
               };
               if (isActiveSubmit) {
                 state.phase = 'timeout';
-                state.statusMessage = 'Wait timed out. Refresh recent checks to inspect again.';
+                state.statusMessage =
+                  'Wait timed out. Refresh recent activity to inspect again.';
                 state.liveAnnouncement = state.statusMessage;
               }
               renderCard();
@@ -671,10 +1166,10 @@
             meta.revision <= cursor
           ) {
             state.selectedResult = {
-              label: state.matchedAction ? state.matchedAction.label : actionName,
+              label: actLabel,
               state: 'unknown',
               fields: [],
-              errorMessage: 'Received an unexpected response for this check.',
+              errorMessage: 'Received an unexpected response for this request.',
               timedOut: false,
               canInspectAgain: Boolean(state.selectedCheckKey),
             };
@@ -693,7 +1188,7 @@
           var reqState = typeof meta.state === 'string' ? meta.state : 'unknown';
           if (reqState === 'queued' || reqState === 'claimed' || reqState === 'sent') {
             state.selectedResult = {
-              label: state.matchedAction ? state.matchedAction.label : actionName,
+              label: actLabel,
               state: reqState,
               statusText: 'Waiting for owner response…',
               fields: [],
@@ -702,7 +1197,7 @@
             };
             if (isActiveSubmit) {
               state.phase = 'pending';
-              state.statusMessage = 'Check is ' + reqState + '. Waiting for owner response…';
+              state.statusMessage = 'Request is ' + reqState + '. Waiting for owner response…';
               state.liveAnnouncement = state.statusMessage;
             }
             renderCard();
@@ -712,13 +1207,10 @@
           }
 
           if (reqState === 'completed') {
-            var fields =
-              kit && state.matchedAction
-                ? kit.validateResultOutput(meta.result, state.matchedAction.output)
-                : null;
+            var fields = validateOutputForAction(actDesc, meta.result);
             if (!fields) {
               state.selectedResult = {
-                label: state.matchedAction ? state.matchedAction.label : actionName,
+                label: actLabel,
                 state: 'completed',
                 fields: [],
                 errorMessage: 'Completed response did not match the declared output contract.',
@@ -727,7 +1219,7 @@
               };
             } else {
               state.selectedResult = {
-                label: state.matchedAction ? state.matchedAction.label : actionName,
+                label: actLabel,
                 state: 'completed',
                 statusText: 'Completed.',
                 fields: fields,
@@ -737,20 +1229,29 @@
             }
             if (isActiveSubmit) {
               state.phase = 'completed';
-              state.statusMessage = fields ? 'Check completed.' : state.selectedResult.errorMessage;
+              state.statusMessage = fields
+                ? state.cardMode === 'typed-app'
+                  ? actLabel + ' completed.'
+                  : 'Check completed.'
+                : state.selectedResult.errorMessage;
               state.liveAnnouncement = state.statusMessage;
             }
             renderCard();
+
+            // Read-only app_load reload after completion for typed apps (never invokes owner).
+            if (isActiveSubmit && state.cardMode === 'typed-app') {
+              reloadAppLoad('post-complete', state.stateRevision);
+            }
             return;
           }
 
           // failed, canceled, expired: hide receipt.
-          var errMsg = 'Check did not complete (' + reqState + ').';
-          if (reqState === 'expired') errMsg = 'This check expired before the owner replied.';
-          else if (reqState === 'canceled') errMsg = 'This check was canceled.';
-          else if (reqState === 'failed') errMsg = 'The owner could not complete this check.';
+          var errMsg = 'Request did not complete (' + reqState + ').';
+          if (reqState === 'expired') errMsg = 'This request expired before the owner replied.';
+          else if (reqState === 'canceled') errMsg = 'This request was canceled.';
+          else if (reqState === 'failed') errMsg = 'The owner could not complete this request.';
           state.selectedResult = {
-            label: state.matchedAction ? state.matchedAction.label : actionName,
+            label: actLabel,
             state: reqState,
             fields: [],
             errorMessage: errMsg,
@@ -768,7 +1269,7 @@
           if (gen !== generation || mySelectSeq !== selectSeq) return;
           // Stop on transport failure; never infer cancellation.
           state.selectedResult = {
-            label: state.matchedAction ? state.matchedAction.label : actionName,
+            label: actLabel,
             state: 'unknown',
             fields: [],
             errorMessage: 'Connection interrupted while waiting. Inspect again to recheck.',
@@ -783,6 +1284,16 @@
     pollOnce();
   }
 
+  function showUnsupportedContractFallback() {
+    var note = document.getElementById('preview-only-note');
+    if (note) {
+      note.textContent = state.webUrl
+        ? 'This app contract is not supported for inline controls in this host. Use the Scion Web link above to open it.'
+        : 'This app contract is not supported for inline controls in this host, and no Scion Web link is available.';
+    }
+    setInteractiveVisible(false);
+  }
+
   function handleToolResult(params) {
     // Reject malformed results.
     if (!params || !params.structuredContent || typeof params.structuredContent !== 'object') {
@@ -792,10 +1303,18 @@
 
     // New structured open_app result increments generation and clears all prior state.
     generation++;
+    loadSeq++;
     listSeq++;
     selectSeq++;
     clearTimers();
+    unmountCards();
     state = createEmptyState();
+
+    var noteEl = document.getElementById('preview-only-note');
+    if (noteEl) {
+      noteEl.textContent =
+        'This preview card does not render interactive controls in the host; interactive controls are only in Scion Web.';
+    }
     setInteractiveVisible(false);
 
     var title = sc.title ? String(sc.title) : 'Scion App Preview';
@@ -836,18 +1355,19 @@
     state.interactiveEligible = eligible;
     notifySizeChanged();
 
-    if (!eligible || !state.artifactId || state.seq <= 0 || !state.mountId || !kit) {
+    if (!eligible || !state.artifactId || state.seq <= 0 || !state.mountId) {
       return;
     }
 
     var gen = generation;
+    var myLoadSeq = ++loadSeq;
     callTool('app_load', {
       artifact_id: state.artifactId,
       seq: state.seq,
       mount_id: state.mountId,
     }).then(
       function (res) {
-        if (gen !== generation) return;
+        if (gen !== generation || myLoadSeq !== loadSeq) return;
         if (!res || res.isError) {
           // Stay in preview-only mode on denial or error.
           return;
@@ -856,44 +1376,78 @@
         if (!loaded || typeof loaded !== 'object') return;
         if (loaded.seq !== state.seq) return;
 
-        var matched = kit.matchZeroInputStatusAction(loaded.actions);
-        if (!matched) {
-          // Unknown contract keeps preview-only fallback.
+        // 1. Preserve existing single-action diagnostic element on its exact contract
+        // without letting it hide multi-action apps.
+        var isSingleDiagnostic =
+          Array.isArray(loaded.actions) &&
+          loaded.actions.length === 1 &&
+          kit &&
+          kit.matchZeroInputStatusAction(loaded.actions);
+
+        if (isSingleDiagnostic) {
+          state.cardMode = 'status-check';
+          state.matchedAction = isSingleDiagnostic;
+          state.ownerDisplayName =
+            typeof loaded.ownerDisplayName === 'string' ? loaded.ownerDisplayName : '';
+          state.ownerAvailability =
+            typeof loaded.ownerAvailability === 'string' ? loaded.ownerAvailability : '';
+          state.digest = typeof loaded.digest === 'string' ? loaded.digest : '';
+
+          applyBindingFromLoaded(gen, loaded);
+
+          if (state.ownerAvailability !== 'available') {
+            state.statusMessage =
+              'Owner is currently ' +
+              (state.ownerAvailability || 'unavailable') +
+              '. You can still refresh recent checks.';
+          } else {
+            state.statusMessage = '';
+          }
+
+          if (statusEl) {
+            statusEl.textContent = 'Interactive controls loaded for version ' + state.seq + '.';
+          }
+          ensureCardElement();
+          setInteractiveVisible(true);
+          renderCard();
           return;
         }
 
-        state.matchedAction = matched;
+        // 2. Generic schema-driven typed controls for any validated manifest v1 contract.
+        var normalized = typedKit ? typedKit.normalizeTypedActions(loaded.actions) : null;
+        if (!normalized || normalized.length === 0) {
+          showUnsupportedContractFallback();
+          return;
+        }
+
+        state.cardMode = 'typed-app';
+        state.typedActions = normalized;
+        state.typedActionsByName = Object.create(null);
+        for (var i = 0; i < normalized.length; i++) {
+          state.typedActionsByName[normalized[i].name] = normalized[i];
+        }
         state.ownerDisplayName =
           typeof loaded.ownerDisplayName === 'string' ? loaded.ownerDisplayName : '';
         state.ownerAvailability =
           typeof loaded.ownerAvailability === 'string' ? loaded.ownerAvailability : '';
         state.digest = typeof loaded.digest === 'string' ? loaded.digest : '';
 
-        var signedToken = typeof loaded.binding === 'string' ? loaded.binding : '';
-        var expMs = typeof loaded.expiresAt === 'string' ? Date.parse(loaded.expiresAt) : NaN;
-        if (
-          loaded.enabled === true &&
-          state.digest &&
-          signedToken.length > 0 &&
-          signedToken.split('.').length === 3 &&
-          isFinite(expMs) &&
-          expMs > Date.now()
-        ) {
-          state.signedToken = signedToken;
-          state.expiresAtMs = expMs;
-          scheduleBindingExpiry(gen, expMs);
-        }
+        applyBindingFromLoaded(gen, loaded);
+        applyLoadedStateSnapshot(loaded, 'initial', 0);
 
         if (state.ownerAvailability !== 'available') {
           state.statusMessage =
             'Owner is currently ' +
             (state.ownerAvailability || 'unavailable') +
-            '. You can still refresh recent checks.';
+            '. You can still inspect shared state and refresh recent activity.';
         } else {
           state.statusMessage = '';
         }
 
-        ensureCardElement();
+        if (statusEl) {
+          statusEl.textContent = 'Interactive controls loaded for version ' + state.seq + '.';
+        }
+        ensureTypedCardElement();
         setInteractiveVisible(true);
         renderCard();
       },
@@ -932,9 +1486,11 @@
 
   window.addEventListener('pagehide', function () {
     generation++;
+    loadSeq++;
     listSeq++;
     selectSeq++;
     clearTimers();
+    unmountCards();
     state = createEmptyState();
   });
 
