@@ -16,15 +16,21 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	hubpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/presence"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	trigpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/presence"
+	"github.com/GoogleCloudPlatform/scion/pkg/rulefacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/google/uuid"
 )
 
 type presenceStoreProvider interface {
@@ -82,6 +88,53 @@ func (d presenceDeps) PublishProjectPresence(projectID string, evt hubpresence.P
 	if d.s.events != nil {
 		d.s.events.PublishRaw("project."+projectID+".presence", evt)
 	}
+}
+
+func (d presenceDeps) EnqueuePresenceTriggerEvent(ctx context.Context, built trigpresence.BuiltEvent) error {
+	if d.s == nil || d.s.store == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	storeEv := store.TriggerEvent{
+		ID:           uuid.NewString(),
+		ProjectID:    built.ProjectID,
+		SourceKind:   store.TriggerSourceKindUserPresence,
+		SourceID:     built.SourceID,
+		Type:         built.Type,
+		Subject:      built.Subject,
+		DedupKey:     built.DedupKey,
+		OccurredAt:   built.OccurredAt,
+		ReceivedAt:   now,
+		Attributes:   built.Attributes,
+		Headers:      map[string]string{},
+		Payload:      "",
+		PayloadBytes: 0,
+		Facts:        "",
+		Origin:       string(rulefacts.OriginSystem),
+		Status:       store.TriggerEventStatusPending,
+		CreatedAt:    now,
+	}
+	queue := d.s.TriggerEventQueue()
+	if queue == nil {
+		if err := d.s.store.CreateTriggerEvent(ctx, &storeEv); err != nil && !errors.Is(err, store.ErrAlreadyExists) {
+			return err
+		}
+		return nil
+	}
+	if err := d.s.store.WithTx(ctx, func(tx store.Store) error {
+		if lErr := tx.LockTriggerQuota(ctx, built.ProjectID); lErr != nil {
+			return lErr
+		}
+		_, eErr := trigger.EnqueueEvent(ctx, tx, tx, queue, &storeEv)
+		if errors.Is(eErr, store.ErrAlreadyExists) || errors.Is(eErr, durablequeue.ErrDuplicate) {
+			return nil
+		}
+		return eErr
+	}); err != nil {
+		return err
+	}
+	queue.Wake(trigger.EventQueueKind)
+	return nil
 }
 
 func (d presenceDeps) Now() time.Time { return time.Now().UTC() }

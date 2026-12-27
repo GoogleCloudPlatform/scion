@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	trigpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/presence"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -53,5 +54,6 @@ type Deps interface {
 	RequireHumanReadSession(w http.ResponseWriter, r *http.Request) (principal.UserIdentity, bool)
 	ValidateWriteOriginAndContentType(r *http.Request) (status int, code, msg string)
 	PublishProjectPresence(projectID string, evt PresenceEvent)
+	EnqueuePresenceTriggerEvent(ctx context.Context, ev trigpresence.BuiltEvent) error
 	Now() time.Time
 }

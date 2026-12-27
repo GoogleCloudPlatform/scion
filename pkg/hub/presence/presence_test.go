@@ -33,6 +33,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	trigpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/presence"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -51,6 +52,8 @@ type fakePresenceDeps struct {
 	now         time.Time
 	eventsMu    sync.Mutex
 	events      []publishedEvent
+	trigMu      sync.Mutex
+	trigEvents  []trigpresence.BuiltEvent
 	caller      principal.Identity
 	writeUser   principal.UserIdentity
 	readUser    principal.UserIdentity
@@ -96,6 +99,19 @@ func (d *fakePresenceDeps) PublishProjectPresence(projectID string, evt Presence
 	d.eventsMu.Lock()
 	defer d.eventsMu.Unlock()
 	d.events = append(d.events, publishedEvent{projectID: projectID, evt: evt})
+}
+func (d *fakePresenceDeps) EnqueuePresenceTriggerEvent(_ context.Context, ev trigpresence.BuiltEvent) error {
+	d.trigMu.Lock()
+	defer d.trigMu.Unlock()
+	d.trigEvents = append(d.trigEvents, ev)
+	return nil
+}
+func (d *fakePresenceDeps) takeTriggerEvents() []trigpresence.BuiltEvent {
+	d.trigMu.Lock()
+	defer d.trigMu.Unlock()
+	out := append([]trigpresence.BuiltEvent(nil), d.trigEvents...)
+	d.trigEvents = nil
+	return out
 }
 func (d *fakePresenceDeps) Now() time.Time {
 	d.nowMu.Lock()
@@ -399,4 +415,182 @@ func TestPresenceHandlers_HandleLegacyChatHardening(t *testing.T) {
 	throttled := postLegacy(nil)
 	assert.Equal(t, http.StatusTooManyRequests, throttled.Code)
 	assert.NotEmpty(t, throttled.Header().Get("Retry-After"))
+}
+
+func TestPresenceService_TriggerHysteresis_OnlineAwayOfflineAndAntiFlap(t *testing.T) {
+	deps, svc, _, projID, userID := setupPresenceFixture(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	deps.setNow(base)
+
+	// 1. offline -> active emits user_presence.online (seq=1).
+	_, err := svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	trigEvts := deps.takeTriggerEvents()
+	require.Len(t, trigEvts, 1)
+	assert.Equal(t, "user_presence.online", trigEvts[0].Type)
+	assert.Equal(t, projID, trigEvts[0].ProjectID)
+	assert.Equal(t, "user_presence:"+projID+":"+userID+":1", trigEvts[0].DedupKey)
+	assert.Equal(t, map[string]string{
+		"user_id":        userID,
+		"edge":           "online",
+		"previous_state": "offline",
+		"current_state":  "online",
+	}, trigEvts[0].Attributes)
+
+	// 2. Steady-state active heartbeat emits zero trigger events.
+	deps.setNow(base.Add(60 * time.Second))
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	assert.Empty(t, deps.takeTriggerEvents())
+
+	// 3. active -> away schedules pending_offline_at = +10m; returning to active
+	// before 10m cancels it with zero edges.
+	deps.setNow(base.Add(90 * time.Second))
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateAway, 1)
+	require.NoError(t, err)
+	assert.Empty(t, deps.takeTriggerEvents())
+
+	deps.setNow(base.Add(90*time.Second + 9*time.Minute))
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateAway, 1)
+	require.NoError(t, err)
+	require.NoError(t, svc.SweepOnce(ctx))
+	assert.Empty(t, deps.takeTriggerEvents(), "must not emit offline edge before 10m away hysteresis")
+
+	deps.setNow(base.Add(90*time.Second + 9*time.Minute + 30*time.Second))
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	assert.Empty(t, deps.takeTriggerEvents())
+
+	deps.setNow(base.Add(90*time.Second + 11*time.Minute))
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	require.NoError(t, svc.SweepOnce(ctx))
+	assert.Empty(t, deps.takeTriggerEvents())
+
+	// 4. Sustained away for 10m emits user_presence.offline (seq=2).
+	tAway := base.Add(15 * time.Minute)
+	deps.setNow(tAway)
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateAway, 1)
+	require.NoError(t, err)
+	for _, offset := range []time.Duration{4 * time.Minute, 8 * time.Minute} {
+		deps.setNow(tAway.Add(offset))
+		_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateAway, 1)
+		require.NoError(t, err)
+		require.NoError(t, svc.SweepOnce(ctx))
+		assert.Empty(t, deps.takeTriggerEvents())
+	}
+	deps.setNow(tAway.Add(10 * time.Minute))
+	require.NoError(t, svc.SweepOnce(ctx))
+	trigEvts = deps.takeTriggerEvents()
+	require.Len(t, trigEvts, 1)
+	assert.Equal(t, "user_presence.offline", trigEvts[0].Type)
+	assert.Equal(t, "user_presence:"+projID+":"+userID+":2", trigEvts[0].DedupKey)
+
+	// 5. Coming back active after offline edge fires user_presence.online (seq=3).
+	tBack := tAway.Add(10*time.Minute + 10*time.Second)
+	deps.setNow(tBack)
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	trigEvts = deps.takeTriggerEvents()
+	require.Len(t, trigEvts, 1)
+	assert.Equal(t, "user_presence.online", trigEvts[0].Type)
+	assert.Equal(t, "user_presence:"+projID+":"+userID+":3", trigEvts[0].DedupKey)
+
+	// 6. active -> offline (ClearClient) uses 2m offline hysteresis.
+	tOff := tBack.Add(30 * time.Second)
+	deps.setNow(tOff)
+	require.NoError(t, svc.ClearClient(ctx, userID, "browser-1"))
+	deps.setNow(tOff.Add(119 * time.Second))
+	require.NoError(t, svc.SweepOnce(ctx))
+	assert.Empty(t, deps.takeTriggerEvents(), "must not emit offline edge before 2m offline hysteresis")
+
+	deps.setNow(tOff.Add(2 * time.Minute))
+	require.NoError(t, svc.SweepOnce(ctx))
+	trigEvts = deps.takeTriggerEvents()
+	require.Len(t, trigEvts, 1)
+	assert.Equal(t, "user_presence.offline", trigEvts[0].Type)
+	assert.Equal(t, "user_presence:"+projID+":"+userID+":4", trigEvts[0].DedupKey)
+
+	// 7. 2m online cooldown after silent reset (opt-out/in flap).
+	tFlap := tOff.Add(5 * time.Minute)
+	deps.setNow(tFlap)
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	require.Len(t, deps.takeTriggerEvents(), 1) // seq=5 online
+
+	deps.setNow(tFlap.Add(10 * time.Second))
+	require.NoError(t, svc.ResetTriggerHysteresis(ctx, userID))
+	assert.Empty(t, deps.takeTriggerEvents())
+
+	deps.setNow(tFlap.Add(20 * time.Second))
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	assert.Empty(t, deps.takeTriggerEvents(), "online edge must be suppressed during 2m cooldown")
+
+	deps.setNow(tFlap.Add(2 * time.Minute))
+	_, err = svc.UpsertLease(ctx, userID, "browser-1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	trigEvts = deps.takeTriggerEvents()
+	require.Len(t, trigEvts, 1)
+	assert.Equal(t, "user_presence.online", trigEvts[0].Type)
+	assert.Equal(t, "user_presence:"+projID+":"+userID+":6", trigEvts[0].DedupKey)
+}
+
+func TestPresenceService_TriggerSilenceForOptOutUsersOnlySuspendedAndFlagOff(t *testing.T) {
+	deps, svc, _, _, userID := setupPresenceFixture(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	deps.setNow(base)
+
+	// 1. Flag disabled (global Hub-admin disable switch) -> zero trigger events.
+	deps.expEnabled = false
+	_, err := svc.UpsertLease(ctx, userID, "c1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	assert.Empty(t, deps.takeTriggerEvents())
+	deps.expEnabled = true
+
+	// 2. users_only user -> active state visible to humans, zero trigger events.
+	u, err := deps.cs.GetUser(ctx, userID)
+	require.NoError(t, err)
+	u.Preferences = &store.UserPreferences{
+		Presence: &store.PresencePreference{Visibility: store.PresenceVisibilityUsersOnly},
+	}
+	require.NoError(t, deps.cs.UpdateUser(ctx, u))
+	require.NoError(t, svc.ResetTriggerHysteresis(ctx, userID))
+
+	deps.setNow(base.Add(3 * time.Minute))
+	_, err = svc.UpsertLease(ctx, userID, "c1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	assert.Empty(t, deps.takeTriggerEvents())
+
+	// 3. Switch back to shared_projects -> online edge fires, then DisableUser
+	// (opt-out/suspension) clears hysteresis silently with zero offline trigger.
+	u.Preferences.Presence.Visibility = store.PresenceVisibilitySharedProjects
+	require.NoError(t, deps.cs.UpdateUser(ctx, u))
+	deps.setNow(base.Add(6 * time.Minute))
+	_, err = svc.UpsertLease(ctx, userID, "c1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	require.Len(t, deps.takeTriggerEvents(), 1)
+
+	deps.setNow(base.Add(7 * time.Minute))
+	require.NoError(t, svc.DisableUser(ctx, userID))
+	assert.Empty(t, deps.takeTriggerEvents())
+
+	deps.setNow(base.Add(20 * time.Minute))
+	require.NoError(t, svc.SweepOnce(ctx))
+	assert.Empty(t, deps.takeTriggerEvents())
+
+	// 4. SnapshotActiveProjects + PublishOfflineToProjects emits SSE only, zero trigger events.
+	deps.setNow(base.Add(25 * time.Minute))
+	_, err = svc.UpsertLease(ctx, userID, "c1", store.PresenceStateActive, 1)
+	require.NoError(t, err)
+	_ = deps.takeTriggerEvents()
+	_ = deps.takeEvents()
+
+	projs := svc.SnapshotActiveProjects(ctx, userID)
+	require.NotEmpty(t, projs)
+	svc.PublishOfflineToProjects(userID, projs)
+	assert.NotEmpty(t, deps.takeEvents())
+	assert.Empty(t, deps.takeTriggerEvents())
 }

@@ -35,6 +35,10 @@ import (
 const (
 	defaultPresenceMaxLeases     = 16
 	defaultPresenceSweepBatchMax = 500
+
+	// Presence trigger hysteresis windows (ptone/scion#12774 §3.7, POL-6).
+	presenceAwayOfflineHysteresis = 10 * time.Minute
+	presenceOfflineHysteresis     = 2 * time.Minute
 )
 
 // PresenceStore implements store.PresenceStore using Ent ORM.
@@ -128,7 +132,14 @@ func (s *PresenceStore) withTx(ctx context.Context, fn func(client *ent.Client) 
 	return nil
 }
 
-func recomputePresenceStateTx(ctx context.Context, client *ent.Client, uid uuid.UUID, now time.Time) (store.PresenceTransition, error) {
+func recomputePresenceStateTx(
+	ctx context.Context,
+	client *ent.Client,
+	uid uuid.UUID,
+	now time.Time,
+	triggerEligible bool,
+	onlineCooldown time.Duration,
+) (store.PresenceTransition, error) {
 	leases, err := client.UserPresenceLease.Query().
 		Where(
 			userpresencelease.UserIDEQ(uid),
@@ -163,12 +174,22 @@ func recomputePresenceStateTx(ctx context.Context, client *ent.Client, uid uuid.
 				Changed:       false,
 			}, nil
 		}
-		if err := client.UserPresenceState.Create().
+		create := client.UserPresenceState.Create().
 			SetID(uid).
 			SetState(userpresencestate.State(effective)).
 			SetStateChangedAt(now).
-			SetUpdatedAt(now).
-			Exec(ctx); err != nil {
+			SetUpdatedAt(now)
+		var edge *store.PresenceTriggerEdge
+		if triggerEligible && effective == store.PresenceStateActive {
+			create = create.SetDebouncedOnline(true).SetEdgeSeq(1)
+			edge = &store.PresenceTriggerEdge{
+				UserID:     uid.String(),
+				Edge:       "online",
+				EdgeSeq:    1,
+				OccurredAt: now,
+			}
+		}
+		if err := create.Exec(ctx); err != nil {
 			return store.PresenceTransition{}, mapError(err)
 		}
 		return store.PresenceTransition{
@@ -176,11 +197,68 @@ func recomputePresenceStateTx(ctx context.Context, client *ent.Client, uid uuid.
 			PreviousState: store.PresenceStateOffline,
 			CurrentState:  effective,
 			Changed:       true,
+			TriggerEdge:   edge,
 		}, nil
 	}
 
 	prev := store.PresenceState(existing.State)
-	if prev == effective {
+	stateChanged := prev != effective
+
+	// Evaluate asymmetric trigger hysteresis on the materialized row.
+	var (
+		edge            *store.PresenceTriggerEdge
+		hysteresisDirty bool
+		setDebounced    *bool
+		setEdgeSeq      *int64
+		setPendingAt    *time.Time
+		clearPendingAt  bool
+	)
+
+	switch effective {
+	case store.PresenceStateActive:
+		if existing.DebouncedOnline {
+			// Returning to active before pending_offline_at cancels the pending
+			// offline edge with zero emitted edges.
+			if existing.PendingOfflineAt != nil {
+				clearPendingAt = true
+				hysteresisDirty = true
+			}
+		} else if triggerEligible {
+			cooldownSatisfied := existing.EdgeSeq == 0 || onlineCooldown <= 0 || now.Sub(existing.StateChangedAt) >= onlineCooldown
+			if cooldownSatisfied {
+				nextSeq := existing.EdgeSeq + 1
+				t := true
+				setDebounced = &t
+				setEdgeSeq = &nextSeq
+				if existing.PendingOfflineAt != nil {
+					clearPendingAt = true
+				}
+				hysteresisDirty = true
+				edge = &store.PresenceTriggerEdge{
+					UserID:     uid.String(),
+					Edge:       "online",
+					EdgeSeq:    nextSeq,
+					OccurredAt: now,
+				}
+			}
+		}
+	case store.PresenceStateAway:
+		if existing.DebouncedOnline && (existing.PendingOfflineAt == nil || prev == store.PresenceStateOffline) {
+			deadline := truncatePresenceTime(now.Add(presenceAwayOfflineHysteresis))
+			setPendingAt = &deadline
+			hysteresisDirty = true
+		}
+	case store.PresenceStateOffline:
+		if existing.DebouncedOnline {
+			candidate := truncatePresenceTime(now.Add(presenceOfflineHysteresis))
+			if existing.PendingOfflineAt == nil || candidate.Before(*existing.PendingOfflineAt) {
+				setPendingAt = &candidate
+				hysteresisDirty = true
+			}
+		}
+	}
+
+	if !stateChanged && !hysteresisDirty {
 		// Steady-state heartbeat: skip writing user_presence_states.
 		return store.PresenceTransition{
 			UserID:        uid.String(),
@@ -190,18 +268,30 @@ func recomputePresenceStateTx(ctx context.Context, client *ent.Client, uid uuid.
 		}, nil
 	}
 
-	if err := client.UserPresenceState.UpdateOneID(uid).
-		SetState(userpresencestate.State(effective)).
-		SetStateChangedAt(now).
-		SetUpdatedAt(now).
-		Exec(ctx); err != nil {
+	upd := client.UserPresenceState.UpdateOneID(uid).SetUpdatedAt(now)
+	if stateChanged {
+		upd = upd.SetState(userpresencestate.State(effective)).SetStateChangedAt(now)
+	}
+	if setDebounced != nil {
+		upd = upd.SetDebouncedOnline(*setDebounced)
+	}
+	if setEdgeSeq != nil {
+		upd = upd.SetEdgeSeq(*setEdgeSeq)
+	}
+	if clearPendingAt {
+		upd = upd.ClearPendingOfflineAt()
+	} else if setPendingAt != nil {
+		upd = upd.SetPendingOfflineAt(*setPendingAt)
+	}
+	if err := upd.Exec(ctx); err != nil {
 		return store.PresenceTransition{}, mapError(err)
 	}
 	return store.PresenceTransition{
 		UserID:        uid.String(),
 		PreviousState: prev,
 		CurrentState:  effective,
-		Changed:       true,
+		Changed:       stateChanged,
+		TriggerEdge:   edge,
 	}, nil
 }
 
@@ -215,6 +305,22 @@ func (s *PresenceStore) UpsertPresenceLease(
 	sessionGen int64,
 	now, expiresAt time.Time,
 	maxLeases int,
+) (store.PresenceTransition, error) {
+	return s.UpsertPresenceLeaseWithHysteresis(ctx, userID, clientID, state, sessionGen, now, expiresAt, maxLeases, false, 0)
+}
+
+// UpsertPresenceLeaseWithHysteresis atomically upserts (userID, clientID),
+// enforces the per-user maxLeases cap, recomputes effective state, and when
+// triggerEligible is true evaluates the debounced online trigger edge.
+func (s *PresenceStore) UpsertPresenceLeaseWithHysteresis(
+	ctx context.Context,
+	userID, clientID string,
+	state store.PresenceState,
+	sessionGen int64,
+	now, expiresAt time.Time,
+	maxLeases int,
+	triggerEligible bool,
+	onlineCooldown time.Duration,
 ) (store.PresenceTransition, error) {
 	uid, err := parseUUID(userID)
 	if err != nil {
@@ -292,7 +398,7 @@ func (s *PresenceStore) UpsertPresenceLease(
 			}
 		}
 
-		tr, err = recomputePresenceStateTx(ctx, client, uid, now)
+		tr, err = recomputePresenceStateTx(ctx, client, uid, now, triggerEligible, onlineCooldown)
 		return err
 	})
 	return tr, err
@@ -327,7 +433,7 @@ func (s *PresenceStore) DeletePresenceLease(
 			Exec(ctx); err != nil {
 			return mapError(err)
 		}
-		tr, err = recomputePresenceStateTx(ctx, client, uid, now)
+		tr, err = recomputePresenceStateTx(ctx, client, uid, now, false, 0)
 		return err
 	})
 	return tr, err
@@ -374,7 +480,14 @@ func (s *PresenceStore) ClearUserPresence(
 
 		prev := store.PresenceState(existing.State)
 		changed := prev != store.PresenceStateOffline
-		needsUpdate := changed || (resetHysteresis && (existing.DebouncedOnline || existing.PendingOfflineAt != nil))
+		var setPendingAt *time.Time
+		if !resetHysteresis && existing.DebouncedOnline {
+			candidate := truncatePresenceTime(now.Add(presenceOfflineHysteresis))
+			if existing.PendingOfflineAt == nil || candidate.Before(*existing.PendingOfflineAt) {
+				setPendingAt = &candidate
+			}
+		}
+		needsUpdate := changed || setPendingAt != nil || (resetHysteresis && (existing.DebouncedOnline || existing.PendingOfflineAt != nil))
 		if needsUpdate {
 			upd := client.UserPresenceState.UpdateOneID(uid).
 				SetState(userpresencestate.StateOffline).
@@ -384,6 +497,8 @@ func (s *PresenceStore) ClearUserPresence(
 			}
 			if resetHysteresis {
 				upd = upd.SetDebouncedOnline(false).ClearPendingOfflineAt()
+			} else if setPendingAt != nil {
+				upd = upd.SetPendingOfflineAt(*setPendingAt)
 			}
 			if err := upd.Exec(ctx); err != nil {
 				return mapError(err)
@@ -398,6 +513,41 @@ func (s *PresenceStore) ClearUserPresence(
 		return nil
 	})
 	return tr, err
+}
+
+// ResetUserPresenceHysteresis silently clears debounced_online and
+// pending_offline_at for userID without touching leases or coarse state.
+func (s *PresenceStore) ResetUserPresenceHysteresis(
+	ctx context.Context,
+	userID string,
+	now time.Time,
+) error {
+	uid, err := parseUUID(userID)
+	if err != nil {
+		return err
+	}
+	now = truncatePresenceTime(now)
+
+	return s.withTx(ctx, func(client *ent.Client) error {
+		if err := lockPresenceUser(ctx, client, uid.String()); err != nil {
+			return err
+		}
+		existing, err := client.UserPresenceState.Get(ctx, uid)
+		if err != nil {
+			if ent.IsNotFound(err) {
+				return nil
+			}
+			return mapError(err)
+		}
+		if !existing.DebouncedOnline && existing.PendingOfflineAt == nil {
+			return nil
+		}
+		return mapError(client.UserPresenceState.UpdateOneID(uid).
+			SetDebouncedOnline(false).
+			ClearPendingOfflineAt().
+			SetUpdatedAt(now).
+			Exec(ctx))
+	})
 }
 
 // DeleteUserPresenceData hard-deletes all user_presence_leases and
@@ -490,7 +640,7 @@ func (s *PresenceStore) SweepExpiredPresenceLeases(
 		}
 
 		for _, uid := range userIDs {
-			tr, err := recomputePresenceStateTx(ctx, client, uid, now)
+			tr, err := recomputePresenceStateTx(ctx, client, uid, now, false, 0)
 			if err != nil {
 				return err
 			}
@@ -501,6 +651,101 @@ func (s *PresenceStore) SweepExpiredPresenceLeases(
 		return nil
 	})
 	return transitions, err
+}
+
+// SweepDuePresenceOfflineEdges transitions up to batchSize users whose
+// debounced_online is true and pending_offline_at <= now to debounced offline
+// under the presence sweep advisory lock, incrementing edge_seq and returning
+// the emitted offline trigger edges.
+func (s *PresenceStore) SweepDuePresenceOfflineEdges(
+	ctx context.Context,
+	now time.Time,
+	batchSize int,
+) ([]store.PresenceTriggerEdge, error) {
+	if batchSize <= 0 {
+		batchSize = defaultPresenceSweepBatchMax
+	}
+	now = truncatePresenceTime(now)
+
+	var edges []store.PresenceTriggerEdge
+	err := s.withTx(ctx, func(client *ent.Client) error {
+		acquired, err := tryLockPresenceSweep(ctx, client)
+		if err != nil {
+			return err
+		}
+		if !acquired {
+			return nil
+		}
+
+		due, err := client.UserPresenceState.Query().
+			Where(
+				userpresencestate.DebouncedOnlineEQ(true),
+				userpresencestate.PendingOfflineAtNotNil(),
+				userpresencestate.PendingOfflineAtLTE(now),
+			).
+			Order(ent.Asc(userpresencestate.FieldPendingOfflineAt)).
+			Limit(batchSize).
+			All(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if len(due) == 0 {
+			return nil
+		}
+
+		userIDs := make([]uuid.UUID, 0, len(due))
+		for _, row := range due {
+			userIDs = append(userIDs, row.ID)
+		}
+		sort.Slice(userIDs, func(i, j int) bool {
+			return userIDs[i].String() < userIDs[j].String()
+		})
+		for _, uid := range userIDs {
+			if err := lockPresenceUser(ctx, client, uid.String()); err != nil {
+				return err
+			}
+		}
+
+		for _, uid := range userIDs {
+			existing, err := client.UserPresenceState.Get(ctx, uid)
+			if err != nil {
+				if ent.IsNotFound(err) {
+					continue
+				}
+				return mapError(err)
+			}
+			if !existing.DebouncedOnline || existing.PendingOfflineAt == nil || existing.PendingOfflineAt.After(now) {
+				continue
+			}
+			if existing.State == userpresencestate.StateActive {
+				// Defensive guard: active user must not emit offline edge.
+				if err := client.UserPresenceState.UpdateOneID(uid).
+					ClearPendingOfflineAt().
+					SetUpdatedAt(now).
+					Exec(ctx); err != nil {
+					return mapError(err)
+				}
+				continue
+			}
+			nextSeq := existing.EdgeSeq + 1
+			if err := client.UserPresenceState.UpdateOneID(uid).
+				SetDebouncedOnline(false).
+				ClearPendingOfflineAt().
+				SetEdgeSeq(nextSeq).
+				SetUpdatedAt(now).
+				Exec(ctx); err != nil {
+				return mapError(err)
+			}
+			edges = append(edges, store.PresenceTriggerEdge{
+				UserID:     uid.String(),
+				Edge:       "offline",
+				EdgeSeq:    nextSeq,
+				OccurredAt: now,
+			})
+		}
+		return nil
+	})
+	return edges, err
 }
 
 // GetUserPresenceState returns the current effective state for userID from

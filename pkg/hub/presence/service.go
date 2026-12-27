@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	trigpresence "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/presence"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -35,6 +37,9 @@ const (
 	SweepInterval = 30 * time.Second
 	// SweepBatchSize caps leases expired per sweep tick.
 	SweepBatchSize = 500
+	// OnlineEdgeCooldown is the minimum cooldown between consecutive
+	// user_presence.online trigger edges (POL-6).
+	OnlineEdgeCooldown = 2 * time.Minute
 )
 
 var (
@@ -158,7 +163,8 @@ func (s *Service) UpsertLease(ctx context.Context, userID, clientID string, stat
 	if u.Status != store.UserStatusActive {
 		return UpsertResult{}, ErrUserNotActive
 	}
-	if store.EffectivePresenceVisibility(u.Preferences) == store.PresenceVisibilityHidden {
+	vis := store.EffectivePresenceVisibility(u.Preferences)
+	if vis == store.PresenceVisibilityHidden {
 		// Fail closed: refuse to write a lease and signal disabled to the
 		// caller so open tabs stop heartbeating.
 		return UpsertResult{State: "disabled", Disabled: true}, nil
@@ -170,13 +176,17 @@ func (s *Service) UpsertLease(ctx context.Context, userID, clientID string, stat
 		ttl = AwayLeaseTTL
 	}
 
-	tr, err := ps.UpsertPresenceLease(ctx, userID, clientID, state, sessionGen, now, now.Add(ttl), MaxLeasesPerUser)
+	triggerEligible := s.presenceTriggersEnabled() && vis == store.PresenceVisibilitySharedProjects
+	tr, err := ps.UpsertPresenceLeaseWithHysteresis(ctx, userID, clientID, state, sessionGen, now, now.Add(ttl), MaxLeasesPerUser, triggerEligible, OnlineEdgeCooldown)
 	if err != nil {
 		return UpsertResult{}, err
 	}
 
 	if tr.Changed {
 		s.fanOutUserTransition(ctx, userID, tr.CurrentState)
+	}
+	if tr.TriggerEdge != nil && triggerEligible {
+		s.enqueueTriggerEdge(ctx, *tr.TriggerEdge)
 	}
 	return UpsertResult{State: string(tr.CurrentState)}, nil
 }
@@ -235,6 +245,17 @@ func (s *Service) DisableUser(ctx context.Context, userID string) error {
 		s.fanOutUserTransition(ctx, userID, store.PresenceStateOffline)
 	}
 	return nil
+}
+
+// ResetTriggerHysteresis silently resets debounced_online and pending_offline_at
+// without clearing leases or emitting SSE or trigger events (used when a user
+// switches visibility from shared_projects to users_only).
+func (s *Service) ResetTriggerHysteresis(ctx context.Context, userID string) error {
+	ps := s.deps.PresenceStore()
+	if ps == nil || userID == "" {
+		return nil
+	}
+	return ps.ResetUserPresenceHysteresis(ctx, userID, s.now())
 }
 
 // NotifyMemberRemoved publishes an offline transition on projectID if userID
@@ -325,7 +346,8 @@ func (s *Service) SweepOnce(ctx context.Context) error {
 	if ps == nil {
 		return nil
 	}
-	transitions, err := ps.SweepExpiredPresenceLeases(ctx, s.now(), SweepBatchSize)
+	now := s.now()
+	transitions, err := ps.SweepExpiredPresenceLeases(ctx, now, SweepBatchSize)
 	if err != nil {
 		return err
 	}
@@ -344,7 +366,57 @@ func (s *Service) SweepOnce(ctx context.Context) error {
 		}
 		s.fanOutUserTransition(ctx, tr.UserID, emitState)
 	}
+
+	if s.presenceTriggersEnabled() {
+		edges, err := ps.SweepDuePresenceOfflineEdges(ctx, now, SweepBatchSize)
+		if err != nil {
+			return err
+		}
+		for _, edge := range edges {
+			if st != nil {
+				u, uErr := st.GetUser(ctx, edge.UserID)
+				if uErr != nil || u == nil || u.Status != store.UserStatusActive ||
+					store.EffectivePresenceVisibility(u.Preferences) != store.PresenceVisibilitySharedProjects {
+					continue
+				}
+			}
+			s.enqueueTriggerEdge(ctx, edge)
+		}
+	}
 	return nil
+}
+
+func (s *Service) presenceTriggersEnabled() bool {
+	if s.deps == nil {
+		return false
+	}
+	return s.deps.ExperimentEnabled(experiments.Triggers) &&
+		s.deps.ExperimentEnabled(experiments.UserPresence) &&
+		s.deps.ExperimentEnabled(experiments.PresenceTriggers)
+}
+
+func (s *Service) enqueueTriggerEdge(ctx context.Context, edge store.PresenceTriggerEdge) {
+	ps := s.deps.PresenceStore()
+	if ps == nil {
+		return
+	}
+	projectIDs, err := ps.ListUserActiveProjectIDs(ctx, edge.UserID)
+	if err != nil || len(projectIDs) == 0 {
+		return
+	}
+	for _, pid := range projectIDs {
+		built, bErr := trigpresence.BuildEvent(trigpresence.BuildInput{
+			ProjectID:  pid,
+			UserID:     edge.UserID,
+			Edge:       edge.Edge,
+			EdgeSeq:    edge.EdgeSeq,
+			OccurredAt: edge.OccurredAt,
+		})
+		if bErr != nil {
+			continue
+		}
+		_ = s.deps.EnqueuePresenceTriggerEvent(ctx, built)
+	}
 }
 
 func (s *Service) fanOutUserTransition(ctx context.Context, userID string, state State) {
