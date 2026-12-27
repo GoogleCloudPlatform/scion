@@ -1414,14 +1414,30 @@ func TestSEC8Reconcile_NestedGroupExcludedFailClosed(t *testing.T) {
 }
 
 // TestSEC8Reconcile_ExpiredOwnerDeniedManagementAndGrantSource proves that an
-// expired-then-re-entered Desktop Owner cannot retain management authority
-// (POST /participants, DELETE /participants/{id}, DELETE /desktops/{id}) or
-// grant_source visibility on GET /desktops/{id}, both before and after sweep.
+// expired-then-re-entered project-admin Desktop Owner cannot retain management
+// authority (POST /participants, DELETE /participants/{id}, DELETE
+// /desktops/{id}) or grant_source visibility on GET /desktops/{id}, both before
+// and after sweep — while a continuous project-admin Desktop Owner succeeds on
+// all three management operations. It also verifies an expired-then-re-entered
+// Hub-admin Desktop Owner is denied self-enrollment in addParticipant.
 func TestSEC8Reconcile_ExpiredOwnerDeniedManagementAndGrantSource(t *testing.T) {
 	f := newReconcileFixture(t, nil)
 	ctx := context.Background()
 
-	// Pre-existing 1-hop project-bound group for post-expiry re-entry.
+	assertForbiddenCode := func(r *http.Response, wantCode, msg string) {
+		t.Helper()
+		defer func() { _ = r.Body.Close() }()
+		require.Equal(t, http.StatusForbidden, r.StatusCode, msg)
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body), msg)
+		errObj, ok := body["error"].(map[string]any)
+		require.True(t, ok, "%s: expected error object in body %v", msg, body)
+		assert.Equal(t, wantCode, errObj["code"], msg)
+	}
+
+	// Pre-existing 1-hop project-bound group with project-admin role so
+	// re-entered owners pass AuthorizeProjectAccess(mutate=true) and reach
+	// requireDesktopOwnerOrAdmin and addParticipant's caller check.
 	reentryGrp := &store.Group{
 		ID:        uuid.NewString(),
 		Name:      "owner-reentry-grp",
@@ -1429,7 +1445,7 @@ func TestSEC8Reconcile_ExpiredOwnerDeniedManagementAndGrantSource(t *testing.T) 
 		GroupType: store.GroupTypeExplicit,
 	}
 	require.NoError(t, f.st.CreateGroup(ctx, reentryGrp))
-	f.bindProjectRole(reentryGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+	f.bindProjectRole(reentryGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleAdmin, nil)
 
 	// Innocent bystander participant and eligible target user.
 	bystander := f.mkUser("mgmt-bystander", store.UserRoleMember)
@@ -1439,57 +1455,84 @@ func TestSEC8Reconcile_ExpiredOwnerDeniedManagementAndGrantSource(t *testing.T) 
 	otherTarget := f.mkUser("mgmt-other-target", store.UserRoleMember)
 	f.bindProjectRole(otherTarget.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
 
-	// Create 4 separate owners so each management/read endpoint independently
-	// encounters an unswept stale owner row BEFORE any sweep runs.
-	exp := time.Now().UTC().Add(600 * time.Millisecond)
-	mkExpiringOwner := func(name string) (*store.User, string) {
-		u := f.mkUser(name, store.UserRoleMember)
-		f.bindProjectRole(u.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &exp)
+	// Permitted control: continuous project-admin Desktop Owner.
+	continuousOwner := f.mkUser("continuous-admin-owner", store.UserRoleMember)
+	f.bindProjectRole(continuousOwner.ID, store.RoleBindingPrincipalUser, store.ProjectRoleAdmin, nil)
+	f.grantDesktopParticipant(continuousOwner.ID, store.DesktopRoleOwner)
+	tokContinuous := f.mintToken(continuousOwner)
+
+	// Create 5 separate expiring owners (4 project-admins + 1 Hub admin) so
+	// each management/read seam independently encounters an unswept stale
+	// owner row BEFORE any sweep runs.
+	exp := time.Now().UTC().Add(800 * time.Millisecond)
+	mkExpiringOwner := func(name, hubRole string) (*store.User, string) {
+		u := f.mkUser(name, hubRole)
+		f.bindProjectRole(u.ID, store.RoleBindingPrincipalUser, store.ProjectRoleAdmin, &exp)
 		f.grantDesktopParticipant(u.ID, store.DesktopRoleOwner)
 		return u, f.mintToken(u)
 	}
-	ownerPost, tokPost := mkExpiringOwner("stale-owner-post")
-	ownerDelPart, tokDelPart := mkExpiringOwner("stale-owner-delpart")
-	ownerDelDesk, tokDelDesk := mkExpiringOwner("stale-owner-deldesk")
-	ownerGet, tokGet := mkExpiringOwner("stale-owner-get")
+	ownerPost, tokPost := mkExpiringOwner("stale-owner-post", store.UserRoleMember)
+	ownerDelPart, tokDelPart := mkExpiringOwner("stale-owner-delpart", store.UserRoleMember)
+	ownerDelDesk, tokDelDesk := mkExpiringOwner("stale-owner-deldesk", store.UserRoleMember)
+	ownerGet, tokGet := mkExpiringOwner("stale-owner-get", store.UserRoleMember)
+	hubAdminOwner, tokHubAdmin := mkExpiringOwner("stale-hub-admin-owner", store.UserRoleAdmin)
+	hubAdminRD, err := f.st.GetRoleDefinitionByName(ctx, "hub-admin", store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      hubAdminOwner.ID,
+		RoleDefinitionID: hubAdminRD.ID,
+		ScopeType:        store.RoleScopeSystem,
+		ScopeID:          "",
+	})
+	require.NoError(t, err)
 
-	// Wait for all 4 direct bindings to expire (sweeper frozen).
-	time.Sleep(700 * time.Millisecond)
+	// Wait for all 5 direct bindings to expire (sweeper frozen).
+	time.Sleep(900 * time.Millisecond)
 	require.True(t, time.Now().UTC().After(exp))
 
-	// Re-enter all 4 into the project via the pre-existing 1-hop group BEFORE sweep.
-	for _, u := range []*store.User{ownerPost, ownerDelPart, ownerDelDesk, ownerGet} {
+	// Re-enter all 5 into the project as project-admin via the pre-existing
+	// 1-hop group BEFORE sweep.
+	for _, u := range []*store.User{ownerPost, ownerDelPart, ownerDelDesk, ownerGet, hubAdminOwner} {
 		require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
 			GroupID: reentryGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: u.ID, Role: store.GroupMemberRoleMember,
 		}))
 	}
 
-	// 1. BEFORE sweep: POST /participants (both self-launder & enrolling another) -> 403!
+	// 1. BEFORE sweep: POST /participants (both self-launder & enrolling another)
+	//    must reach requireDesktopOwnerOrAdmin and fail with owner_required!
 	selfPost := f.doReq(tokPost, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
 		PrincipalID:   ownerPost.ID,
 		PrincipalKind: store.DesktopPrincipalHuman,
 		Role:          store.DesktopRoleOwner,
 	})
-	assert.Equal(t, http.StatusForbidden, selfPost.StatusCode, "expired-then-re-entered owner must not launder their own grant via POST /participants")
-	_ = selfPost.Body.Close()
+	assertForbiddenCode(selfPost, "owner_required", "expired-then-re-entered project-admin owner must not launder their own grant via POST /participants")
 
 	otherPost := f.doReq(tokPost, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
 		PrincipalID:   otherTarget.ID,
 		PrincipalKind: store.DesktopPrincipalHuman,
 		Role:          store.DesktopRoleViewer,
 	})
-	assert.Equal(t, http.StatusForbidden, otherPost.StatusCode, "expired-then-re-entered owner must not enroll others via POST /participants")
-	_ = otherPost.Body.Close()
+	assertForbiddenCode(otherPost, "owner_required", "expired-then-re-entered project-admin owner must not enroll others via POST /participants")
 
-	// 2. BEFORE sweep: DELETE /participants/{id} -> 403!
+	// 1b. BEFORE sweep: Hub admin with expired owner grant bypasses
+	//     requireDesktopOwnerOrAdmin (caller.IsAdmin) and hits addParticipant's
+	//     caller continuity check, failing with admin_self_enroll_forbidden!
+	hubAdminSelfPost := f.doReq(tokHubAdmin, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID:   hubAdminOwner.ID,
+		PrincipalKind: store.DesktopPrincipalHuman,
+		Role:          store.DesktopRoleOwner,
+	})
+	assertForbiddenCode(hubAdminSelfPost, "admin_self_enroll_forbidden", "expired-then-re-entered Hub admin owner must be rejected by addParticipant caller continuity check")
+
+	// 2. BEFORE sweep: DELETE /participants/{id} -> 403 owner_required!
 	delPart := f.doReq(tokDelPart, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+bystander.ID, nil)
-	assert.Equal(t, http.StatusForbidden, delPart.StatusCode, "expired-then-re-entered owner must be denied DELETE /participants/{id}")
-	_ = delPart.Body.Close()
+	assertForbiddenCode(delPart, "owner_required", "expired-then-re-entered project-admin owner must be denied DELETE /participants/{id}")
 
-	// 3. BEFORE sweep: DELETE /desktops/{id} -> 403!
+	// 3. BEFORE sweep: DELETE /desktops/{id} -> 403 owner_required!
 	delDesk := f.doReq(tokDelDesk, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID, nil)
-	assert.Equal(t, http.StatusForbidden, delDesk.StatusCode, "expired-then-re-entered owner must be denied DELETE /desktops/{id}")
-	_ = delDesk.Body.Close()
+	assertForbiddenCode(delDesk, "owner_required", "expired-then-re-entered project-admin owner must be denied DELETE /desktops/{id}")
 
 	// 4. BEFORE sweep: GET /desktops/{id} excludes stale owner & hides grant_source!
 	getDesk := f.doReq(tokGet, http.MethodGet, "/api/v1/desktops/"+f.desk.ID, nil)
@@ -1502,23 +1545,42 @@ func TestSEC8Reconcile_ExpiredOwnerDeniedManagementAndGrantSource(t *testing.T) 
 		assert.Empty(t, p.GrantSource, "stale expired owner must not receive grant_source visibility")
 	}
 
-	// 5. AFTER sweep: all 3 management actions remain denied!
+	// 5. AFTER sweep: all management actions remain denied with exact codes!
 	require.NoError(t, hub.RunMembershipExpiryScan(ctx, f.srv, time.Now().UTC()))
 	for _, tc := range []struct {
-		name   string
-		tok    string
-		method string
-		path   string
-		body   any
+		name     string
+		tok      string
+		method   string
+		path     string
+		body     any
+		wantCode string
 	}{
-		{"POST /participants", tokPost, http.MethodPost, "/api/v1/desktops/" + f.desk.ID + "/participants", desktops.AddParticipantRequest{PrincipalID: otherTarget.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer}},
-		{"DELETE /participants/{id}", tokDelPart, http.MethodDelete, "/api/v1/desktops/" + f.desk.ID + "/participants/" + bystander.ID, nil},
-		{"DELETE /desktops/{id}", tokDelDesk, http.MethodDelete, "/api/v1/desktops/" + f.desk.ID, nil},
+		{"POST /participants", tokPost, http.MethodPost, "/api/v1/desktops/" + f.desk.ID + "/participants", desktops.AddParticipantRequest{PrincipalID: otherTarget.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer}, "owner_required"},
+		{"POST /participants (hub admin self)", tokHubAdmin, http.MethodPost, "/api/v1/desktops/" + f.desk.ID + "/participants", desktops.AddParticipantRequest{PrincipalID: hubAdminOwner.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOwner}, "admin_self_enroll_forbidden"},
+		{"DELETE /participants/{id}", tokDelPart, http.MethodDelete, "/api/v1/desktops/" + f.desk.ID + "/participants/" + bystander.ID, nil, "owner_required"},
+		{"DELETE /desktops/{id}", tokDelDesk, http.MethodDelete, "/api/v1/desktops/" + f.desk.ID, nil, "owner_required"},
 	} {
 		r := f.doReq(tc.tok, tc.method, tc.path, tc.body)
-		assert.Equal(t, http.StatusForbidden, r.StatusCode, "%s must remain denied after sweep", tc.name)
-		_ = r.Body.Close()
+		assertForbiddenCode(r, tc.wantCode, tc.name+" must remain denied after sweep")
 	}
+
+	// 6. Permitted control: continuous project-admin Desktop Owner succeeds on
+	//    POST /participants, DELETE /participants/{id}, and DELETE /desktops/{id}!
+	okPost := f.doReq(tokContinuous, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID:   otherTarget.ID,
+		PrincipalKind: store.DesktopPrincipalHuman,
+		Role:          store.DesktopRoleViewer,
+	})
+	require.Equal(t, http.StatusOK, okPost.StatusCode, "continuous project-admin desktop owner must succeed on POST /participants")
+	_ = okPost.Body.Close()
+
+	okDelPart := f.doReq(tokContinuous, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+otherTarget.ID, nil)
+	require.Equal(t, http.StatusOK, okDelPart.StatusCode, "continuous project-admin desktop owner must succeed on DELETE /participants/{id}")
+	_ = okDelPart.Body.Close()
+
+	okDelDesk := f.doReq(tokContinuous, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID, nil)
+	require.Equal(t, http.StatusOK, okDelDesk.StatusCode, "continuous project-admin desktop owner must succeed on DELETE /desktops/{id}")
+	_ = okDelDesk.Body.Close()
 }
 
 // TestSEC8Reconcile_RegrantOverUnsweptStaleRow_MintsFreshGrantAndFencesOldTab
