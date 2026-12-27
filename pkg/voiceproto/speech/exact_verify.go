@@ -127,8 +127,8 @@ func exactTokens(s string) []string {
 }
 
 // bangIsOperator reports whether the '!' at rs[i] is an operator rather than
-// sentence emphasis: "!=" (even spaced), prefix negation before anything that
-// is not whitespace or the end of the text ("!x", "!(a)", "!$x", "!-1"), and a
+// sentence emphasis: "!=" (even spaced), prefix negation before any following operand, even
+// across spaces ("!x", "! x", "!(a)", "!$x", "!-1"), and a
 // postfix "!" directly after a digit ("3!"). Trailing emphasis ("it works!",
 // "wow! next") is harmless.
 func bangIsOperator(rs []rune, i int) bool {
@@ -143,5 +143,5 @@ func bangIsOperator(rs []rune, i int) bool {
 		return true
 	}
 	prefix := i == 0 || (!unicode.IsLetter(rs[i-1]) && !unicode.IsDigit(rs[i-1]))
-	return prefix && i+1 < len(rs) && !unicode.IsSpace(rs[i+1])
+	return prefix && j < len(rs)
 }
