@@ -69,6 +69,33 @@ var messagePolicyClientLoader = func(cmd *cobra.Command) (hubclient.MessagePolic
 	return hubCtx.Client.ProjectMessagePolicies(projectID), nil
 }
 
+// messagePolicyPresetsClientLoader resolves a MessagePolicyService for
+// Hub-level preset catalog queries (no project ID required).
+var messagePolicyPresetsClientLoader = func(cmd *cobra.Command) (hubclient.MessagePolicyService, error) {
+	hubCtx, err := requireHub(projectPath)
+	if err != nil {
+		return nil, err
+	}
+	if !messagePolicyWantJSON(cmd) {
+		PrintUsingHub(hubCtx.Endpoint)
+	}
+	return hubCtx.Client.ProjectMessagePolicies(""), nil
+}
+
+// messagePolicySystemOneLoader resolves the Hub SystemOneService and target
+// project ID for System One instance discovery during preset creation.
+var messagePolicySystemOneLoader = func(cmd *cobra.Command) (hubclient.SystemOneService, string, error) {
+	hubCtx, err := requireHub(projectPath)
+	if err != nil {
+		return nil, "", err
+	}
+	projectID, err := GetProjectID(hubCtx)
+	if err != nil {
+		return nil, "", wrapHubError(err)
+	}
+	return hubCtx.Client.SystemOne(), projectID, nil
+}
+
 // messagePolicyCmd is the top-level command group for project message policies.
 var messagePolicyCmd = newMessagePolicyCmd()
 
@@ -80,15 +107,15 @@ func newMessagePolicyCmd() *cobra.Command {
 
 Each Hub reports its active enforcement coverage (coverage.enforced_surfaces and
 coverage.uncovered_agent_paths) in list and get responses. Currently enforced
-outbound agent surfaces are agent_to_user and agent_to_conversation; uncovered
-agent paths (agent_dm, group_post, group_set, mention_fanout, mention_delivery),
+outbound agent surfaces are agent_to_user, agent_to_conversation, agent_dm, and
+mention_delivery; uncovered agent paths (group_post, group_set, mention_fanout),
 scheduled deliveries, user-originated sends, and inbound external
 bridges are NOT evaluated.
 
-In agent mode, read-only inspection ('list' and 'get') and sample evaluation
-('test') are available; policy authoring, updates, deletion, and decision log
-queries ('create', 'update', 'delete', and 'decisions') are human-mode
-operations requiring project owner/admin or Hub admin permissions.`,
+In agent mode, read-only inspection ('list', 'get', and 'presets') and sample
+evaluation ('test') are available; policy authoring, updates, deletion, and
+decision log queries ('create', 'update', 'delete', and 'decisions') are
+human-mode operations requiring project owner/admin or Hub admin permissions.`,
 		// Args/Run make this command Runnable so cobra validates subcommand
 		// names, as for "scion artifact" and "scion hub": an unrecognized
 		// subcommand, including one removed in agent mode (create, update,
@@ -110,6 +137,7 @@ operations requiring project owner/admin or Hub admin permissions.`,
 		newMessagePolicyDeleteCmd(),
 		newMessagePolicyTestCmd(),
 		newMessagePolicyDecisionsCmd(),
+		newMessagePolicyPresetsCmd(),
 	)
 	return cmd
 }

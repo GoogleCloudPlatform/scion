@@ -195,6 +195,7 @@ var windowsAllowed = map[string]bool{
 	"message-policy.delete":    true,
 	"message-policy.test":      true,
 	"message-policy.decisions": true,
+	"message-policy.presets":   true,
 
 	// Rule authoring proposals (ptone/scion#10467; agent/Windows availability
 	// confirmed by ptone, decision rule_proposals_cli_modes): pure Hub API calls,

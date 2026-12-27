@@ -355,18 +355,25 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
   });
 
   it('admission (a) P3-before-W negative: hides shadow, agent_dm, mention_delivery and still maps server 400 not_yet_supported', async () => {
-    fetchSpy.mockResolvedValueOnce(
-      jsonResponse(
-        {
-          error: {
-            code: 'not_yet_supported',
-            message: 'chain policies only support mode "enforce" in this phase',
-            details: { field: 'mode' },
+    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/message-policy-presets')) {
+        return Promise.resolve(jsonResponse({ presets: [] }));
+      }
+      return Promise.resolve(
+        jsonResponse(
+          {
+            error: {
+              code: 'not_yet_supported',
+              message: 'chain policies only support mode "enforce" in this phase',
+              details: { field: 'mode' },
+            },
           },
-        },
-        400
-      )
-    );
+          400
+        )
+      );
+    });
 
     const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
     form.projectId = 'proj-1';
@@ -399,8 +406,14 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
 
   it('admission (b) W-present positive: offers 4 surfaces x {enforce, shadow} and saves successfully', async () => {
     let sentBody: Record<string, unknown> | null = null;
-    fetchSpy.mockImplementationOnce((_url, init) => {
-      sentBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/message-policy-presets')) {
+        return Promise.resolve(jsonResponse({ presets: [] }));
+      }
+      const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+      sentBody = JSON.parse(rawBody) as Record<string, unknown>;
       return Promise.resolve(jsonResponse({ ...CHAIN_POLICY, id: 'pol-new', mode: 'shadow' }, 201));
     });
 
@@ -1473,5 +1486,302 @@ describe('CAP real-response-shape wiring (GET list + GET single, MOCK/component)
     expect(directIcons[0].getAttribute('name')).toBe('shield-check');
     expect(buttonIcon).not.toBeNull();
     expect(directIcons).not.toContain(buttonIcon);
+  });
+});
+
+describe('ScionMessagePolicyForm built-in presets', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  const SAMPLE_PRESET = {
+    id: 'use-decisions-for-choices',
+    title: 'Use decisions for choices',
+    summary:
+      'Require a decisions card when an agent asks the reader to pick between enumerated options.',
+    requires_system_one: true,
+    system_one_requirements: {
+      primitives: ['binary'],
+      requires_distribution: true,
+    },
+    policy: {
+      name: 'use-decisions-for-choices',
+      description: 'Agent messages with enumerated options must use a decisions card.',
+      mode: 'enforce' as const,
+      enabled: true,
+      scope: {
+        surfaces: ['agent_to_conversation', 'agent_to_user'],
+        sender: { all_agents: true },
+      },
+      on_uncertain: 'admit' as const,
+      on_failed: 'admit' as const,
+      reject_reason: 'Questions with choices must use a decisions card.',
+      reject_remediation: 'Resend with scion message --decisions-file.',
+      steps: [
+        {
+          id: 'no_decisions_card',
+          role: 'guard' as const,
+          dialect: 'cel' as const,
+          expr: '!message.has_choices',
+        },
+        {
+          id: 'asks_choice',
+          role: 'judgment' as const,
+          dialect: 'system_one' as const,
+          system_one: {
+            spec: {
+              version: 1,
+              questions: [
+                {
+                  id: 'asks_choice',
+                  type: 'binary',
+                  instructions: 'Does this ask the reader to pick between options?',
+                },
+              ],
+            },
+            inputs: ['message.body'],
+          },
+          reason: 'Sent as plain text.',
+          remediation: 'Use --decisions-file.',
+          verdict_mapping: {
+            question: 'asks_choice',
+            answer_match: { bool: true },
+            metric: 'p_top',
+            op: '>=' as const,
+            threshold: 0.8,
+            verdict: 'reject' as const,
+          },
+        },
+      ],
+    },
+  };
+
+  const JUDGMENT_CAPS = {
+    ...W_PRESENT_CHAIN_CAPABILITIES,
+    step_kinds: [
+      ...W_PRESENT_CHAIN_CAPABILITIES.step_kinds,
+      { role: 'judgment' as const, dialect: 'system_one' as const },
+    ],
+    max_judgment_steps: 2,
+    judgment_mapping: {
+      ops: ['>=', '>', '<=', '<'] as const,
+      verdicts: ['reject', 'skip_policy'] as const,
+      portable_metrics: [
+        {
+          name: 'p_top',
+          unit: 'probability',
+          min: 0,
+          max: 1,
+          direction: 'higher_stronger' as const,
+          primitives: ['bool', 'choice'],
+          requires: 'returns_distribution',
+        },
+      ],
+    },
+  };
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    fetchSpy = vi.spyOn(globalThis, 'fetch');
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    document.body.innerHTML = '';
+  });
+
+  function requestUrl(input: RequestInfo | URL): string {
+    if (typeof input === 'string') return input;
+    if (input instanceof URL) return input.toString();
+    return input.url;
+  }
+
+  it('loads presets in create mode, auto-binds sole eligible instance, and saves an ordinary editable policy', async () => {
+    let savedBody: Record<string, unknown> | null = null;
+    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input);
+      if (url.endsWith('/api/v1/message-policy-presets')) {
+        return Promise.resolve(jsonResponse({ presets: [SAMPLE_PRESET] }));
+      }
+      if (url.endsWith('/available-instances')) {
+        return Promise.resolve(
+          jsonResponse({
+            projectId: 'proj-1',
+            instances: [
+              {
+                name: 'gemini-sole',
+                adapter: 'gemini-decisions',
+                enabled: true,
+                questionTypes: ['binary', 'choice'],
+                distributionCompleteness: { binary: 'complete' },
+              },
+            ],
+          })
+        );
+      }
+      if (url.endsWith('/system-one/instances')) {
+        return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: ['gemini-sole'] }));
+      }
+      if (url.endsWith('/message-policies') && init?.method === 'POST') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        savedBody = JSON.parse(rawBody) as Record<string, unknown>;
+        return Promise.resolve(jsonResponse({ id: 'pol-new', ...savedBody, revision: 1 }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.chainCapabilities = JUDGMENT_CAPS;
+    form.systemOneEnabled = true;
+    document.body.appendChild(form);
+
+    await vi.waitFor(() => {
+      expect(form.shadowRoot!.querySelector('[data-preset-select]')).not.toBeNull();
+    });
+
+    const select = form.shadowRoot!.querySelector('[data-preset-select]') as HTMLInputElement;
+    select.value = 'use-decisions-for-choices';
+    select.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await form.updateComplete;
+
+    const nameInput = form.shadowRoot!.querySelector('[data-input-name]') as HTMLInputElement;
+    expect(nameInput.value).toBe('use-decisions-for-choices');
+    const modeGroup = form.shadowRoot!.querySelector('[data-input-mode]') as HTMLInputElement;
+    expect(modeGroup.value).toBe('enforce');
+    expect(form.shadowRoot!.querySelector('[data-preset-no-instance-warning]')).toBeNull();
+
+    // Edit name before saving to confirm it is an ordinary editable form.
+    nameInput.value = 'team-decisions-policy';
+    nameInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await form.updateComplete;
+
+    const formEl = form.shadowRoot!.querySelector('form')!;
+    formEl.dispatchEvent(new Event('submit', { cancelable: true }));
+    await form.updateComplete;
+
+    // Enforce-mode creation shows confirmation dialog; click Confirm & Save.
+    const confirmBtn = form.shadowRoot!.querySelector('[data-form-confirm-submit]') as HTMLElement;
+    if (confirmBtn) {
+      confirmBtn.click();
+    }
+
+    await vi.waitFor(() => {
+      expect(savedBody).not.toBeNull();
+    });
+    expect(savedBody!.name).toBe('team-decisions-policy');
+    expect(savedBody!.mode).toBe('enforce');
+    const steps = savedBody!.steps as Array<Record<string, unknown>>;
+    expect(steps).toHaveLength(2);
+    const s1 = steps[1].system_one as { spec: { binding?: { instance?: string } } };
+    expect(s1.spec.binding?.instance).toBe('gemini-sole');
+  });
+
+  it('shows warning when 0 eligible System One instances exist and leaves instance unset when 2+ exist', async () => {
+    // 0 eligible instances.
+    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
+      const url = requestUrl(input);
+      if (url.endsWith('/api/v1/message-policy-presets')) {
+        return Promise.resolve(jsonResponse({ presets: [SAMPLE_PRESET] }));
+      }
+      if (url.endsWith('/available-instances')) {
+        return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+      }
+      if (url.endsWith('/system-one/instances')) {
+        return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const formZero = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    formZero.projectId = 'proj-1';
+    formZero.chainCapabilities = JUDGMENT_CAPS;
+    formZero.systemOneEnabled = true;
+    document.body.appendChild(formZero);
+
+    await vi.waitFor(() => {
+      expect(formZero.shadowRoot!.querySelector('[data-preset-select]')).not.toBeNull();
+    });
+    const selZero = formZero.shadowRoot!.querySelector('[data-preset-select]') as HTMLInputElement;
+    selZero.value = 'use-decisions-for-choices';
+    selZero.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await formZero.updateComplete;
+    expect(formZero.shadowRoot!.querySelector('[data-preset-no-instance-warning]')).not.toBeNull();
+
+    // 2 eligible instances -> shows choose-instance hint and leaves binding.instance unset.
+    document.body.innerHTML = '';
+    fetchSpy.mockImplementation((input: RequestInfo | URL) => {
+      const url = requestUrl(input);
+      if (url.endsWith('/api/v1/message-policy-presets')) {
+        return Promise.resolve(jsonResponse({ presets: [SAMPLE_PRESET] }));
+      }
+      if (url.endsWith('/available-instances')) {
+        return Promise.resolve(
+          jsonResponse({
+            projectId: 'proj-1',
+            instances: [
+              {
+                name: 'inst-1',
+                adapter: 'gemini-decisions',
+                enabled: true,
+                questionTypes: ['binary'],
+                distributionCompleteness: { binary: 'complete' },
+              },
+              {
+                name: 'inst-2',
+                adapter: 'gemini-decisions',
+                enabled: true,
+                questionTypes: ['binary'],
+                distributionCompleteness: { binary: 'complete' },
+              },
+            ],
+          })
+        );
+      }
+      if (url.endsWith('/system-one/instances')) {
+        return Promise.resolve(
+          jsonResponse({ projectId: 'proj-1', instances: ['inst-1', 'inst-2'] })
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const formTwo = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    formTwo.projectId = 'proj-1';
+    formTwo.chainCapabilities = JUDGMENT_CAPS;
+    formTwo.systemOneEnabled = true;
+    document.body.appendChild(formTwo);
+
+    await vi.waitFor(() => {
+      expect(formTwo.shadowRoot!.querySelector('[data-preset-select]')).not.toBeNull();
+    });
+    const selTwo = formTwo.shadowRoot!.querySelector('[data-preset-select]') as HTMLInputElement;
+    selTwo.value = 'use-decisions-for-choices';
+    selTwo.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await formTwo.updateComplete;
+    expect(formTwo.shadowRoot!.querySelector('[data-preset-choose-instance-hint]')).not.toBeNull();
+    expect(formTwo.shadowRoot!.querySelector('[data-preset-no-instance-warning]')).toBeNull();
+  });
+
+  it('hides the preset bar gracefully when the Hub returns 404 or in edit mode', async () => {
+    fetchSpy.mockResolvedValue(jsonResponse({ error: 'not found' }, 404));
+
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+    document.body.appendChild(form);
+    await form.updateComplete;
+    await new Promise((r) => setTimeout(r, 10));
+    await form.updateComplete;
+    expect(form.shadowRoot!.querySelector('[data-preset-bar]')).toBeNull();
+
+    // Edit mode never shows preset bar even when endpoint returns presets.
+    document.body.innerHTML = '';
+    fetchSpy.mockResolvedValue(jsonResponse({ presets: [SAMPLE_PRESET] }));
+    const editForm = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    editForm.projectId = 'proj-1';
+    editForm.policy = CHAIN_POLICY;
+    editForm.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+    document.body.appendChild(editForm);
+    await editForm.updateComplete;
+    expect(editForm.shadowRoot!.querySelector('[data-preset-bar]')).toBeNull();
   });
 });

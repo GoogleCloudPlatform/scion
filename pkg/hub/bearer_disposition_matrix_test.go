@@ -1857,6 +1857,7 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"hub.injectedskills.read", http.MethodGet, "/api/v1/hub/settings/injected-skills"}:                                     "hub-level injected skills settings for any signed-in identity",
 	{"hub.conduitgrantkeys.read", http.MethodGet, "/api/v1/conduit/grant-keys"}:                                             "hub-level conduit grant public keys for any signed-in identity",
 	{"hub.triggerpresets.read", http.MethodGet, "/api/v1/trigger-presets"}:                                                  "hub-level trigger presets discovery, not a project read",
+	{"hub.messagepolicypresets.read", http.MethodGet, "/api/v1/message-policy-presets"}:                                     "hub-level message policy presets discovery, not a project read",
 	{"env.hub.list", http.MethodGet, "/api/v1/env"}:                                                                         "hub-level env listing, not a project read",
 	{"env.hub.read", http.MethodGet, "/api/v1/env/{key}"}:                                                                   "hub-level env key lookup, not a project read",
 	{"secret.hub.read", http.MethodGet, "/api/v1/secrets"}:                                                                  "hub-level secret listing, not a project read",

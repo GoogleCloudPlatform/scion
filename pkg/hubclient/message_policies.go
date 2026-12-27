@@ -68,6 +68,10 @@ type MessagePolicyService interface {
 	// ListPolicyDecisions lists content-free evaluation decisions for one
 	// policy by UUID or name (GET .../message-policies/{policyRef}/decisions).
 	ListPolicyDecisions(ctx context.Context, policyRef string, opts *ListMessagePolicyDecisionsOptions) (*ListMessagePolicyDecisionsResponse, error)
+
+	// ListPresets returns the Hub's built-in message policy preset catalog
+	// (GET /api/v1/message-policy-presets).
+	ListPresets(ctx context.Context) (*ListMessagePolicyPresetsResponse, error)
 }
 
 type messagePolicyService struct {
@@ -109,6 +113,12 @@ type ListMessagePoliciesResponse struct {
 	ChainAuthoring *messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring,omitempty"`
 	NextCursor     string                                 `json:"next_cursor,omitempty"`
 	TotalCount     int                                    `json:"total_count"`
+}
+
+// ListMessagePolicyPresetsResponse is the response body for
+// GET /api/v1/message-policy-presets.
+type ListMessagePolicyPresetsResponse struct {
+	Presets []messagepolicy.Preset `json:"presets"`
 }
 
 // ListMessagePolicyDecisionsOptions configures filtering and pagination on
@@ -475,4 +485,12 @@ func (s *messagePolicyService) ListPolicyDecisions(ctx context.Context, policyRe
 		return nil, err
 	}
 	return apiclient.DecodeRequired[ListMessagePolicyDecisionsResponse](resp)
+}
+
+func (s *messagePolicyService) ListPresets(ctx context.Context) (*ListMessagePolicyPresetsResponse, error) {
+	resp, err := s.c.get(ctx, "/api/v1/message-policy-presets", nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ListMessagePolicyPresetsResponse](resp)
 }

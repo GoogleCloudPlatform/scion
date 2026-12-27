@@ -504,6 +504,7 @@
 - [hub.injectedskills.read](#hubinjectedskillsread) — Read the hub injected skill references. Any signed-in identity reads them, and any token reads them
 - [hub.conduitgrantkeys.read](#hubconduitgrantkeysread) — Read the conduit grant verification keys (public halves only). Any signed-in identity reads them, and any token reads them; 404 while the hub.conduit experiment is off
 - [hub.triggerpresets.read](#hubtriggerpresetsread) — List static trigger rule preset field schemas. Any signed-in user or agent identity reads them, and any token reads them; 404 while no preset-providing trigger source is enabled
+- [hub.messagepolicypresets.read](#hubmessagepolicypresetsread) — List static built-in message policy presets. Any signed-in user or agent identity reads them, and any token reads them; 404 while hub.message_policies is disabled
 - [hub.triggerpresets.compile](#hubtriggerpresetscompile) — Compile a trigger rule preset form into match types, ordered CEL rules, subject policy, and suggested action without persisting anything. Any signed-in user or agent identity calls it, and any token calls it; 404 while no preset-providing trigger source is enabled. With an optional project_id it reads the project and requires project read access (an agent only for its own project and with the project read scope); an unreadable project answers 404 like a nonexistent one
 - [hub.prestarthooks.read](#hubprestarthooksread) — Read hub pre-start hooks. Any signed-in user reads them; the script body is returned only to a holder of hub.lifecycle_hooks.read on an interactive session or dev credential; every other credential, a user access token included, gets it redacted
 - [hub.policies.removed](#hubpoliciesremoved) — Removed policy API; every method and sub-path answers 410 Gone and points callers to role bindings
@@ -19288,6 +19289,41 @@
 ### Exemptions
 
 - **authentication_only:** Static server-side preset schemas only; reads no tenant records, mutates no state, and carries no authority (scope: trigger preset schemas) — waives: `base_permission`
+
+---
+
+## hub.messagepolicypresets.read
+
+**Domain:** hub
+
+**Description:** List static built-in message policy presets. Any signed-in user or agent identity reads them, and any token reads them; 404 while hub.message_policies is disabled
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/message-policy-presets` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit_self` (self filter `none`; pinned by `TestMessagePolicyPresets_AnyTokenReads`)
+
+**Resource Resolver:** none
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub/messagepolicypresets:TestHandleList_GET`
+- `pkg/hub:TestMessagePolicyPresets_AnyTokenReads`
+
+### Exemptions
+
+- **authentication_only:** Static server-side preset definitions only; reads no tenant records, mutates no state, and carries no authority (scope: message policy presets) — waives: `base_permission`
 
 ---
 

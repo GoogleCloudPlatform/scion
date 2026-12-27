@@ -708,15 +708,16 @@ func TestServerOpenCmd_HumanModeOnly(t *testing.T) {
 	assert.NotNil(t, resolveCommandPath(human, "server.open"), "human mode keeps server open")
 }
 
-// ptone/scion#8047, ptone/scion#12076: in agent mode, ONLY read-only
-// inspection and dry-run evaluation (message-policy, message-policy.list,
-// message-policy.get, message-policy.test) are available; create, update,
-// delete, and decisions are removed.
+// ptone/scion#8047, ptone/scion#12076, ptone/scion#12930: in agent mode, ONLY
+// read-only inspection and sample evaluation (message-policy,
+// message-policy.list, message-policy.get, message-policy.presets,
+// message-policy.test) are available; create, update, delete, and decisions
+// are removed.
 func TestMessagePolicyCommands_AgentModeReadOnly(t *testing.T) {
 	real := resolveCommandPath(rootCmd, "message-policy")
 	require.NotNil(t, real, "message-policy must exist in the real command tree")
 
-	for _, allowed := range []string{"message-policy", "message-policy.list", "message-policy.get", "message-policy.test"} {
+	for _, allowed := range []string{"message-policy", "message-policy.list", "message-policy.get", "message-policy.presets", "message-policy.test"} {
 		assert.True(t, agentAllowed[allowed], "agentAllowed must contain %s", allowed)
 		assert.NotNil(t, resolveCommandPath(rootCmd, allowed), "%s must resolve to a real command", allowed)
 	}
@@ -736,9 +737,9 @@ func TestMessagePolicyCommands_AgentModeReadOnly(t *testing.T) {
 	applyModeRestrictions(root, resolveMode())
 
 	assert.Equal(t,
-		[]string{"message-policy", "message-policy.get", "message-policy.list", "message-policy.test"},
+		[]string{"message-policy", "message-policy.get", "message-policy.list", "message-policy.presets", "message-policy.test"},
 		collectCommandNames(root),
-		"agent mode must keep ONLY message-policy, list, get, and test",
+		"agent mode must keep ONLY message-policy, list, get, presets, and test",
 	)
 }
 

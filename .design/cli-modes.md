@@ -229,7 +229,7 @@ The existing `TestCheckAgentContainerContext` tests should be extended to cover 
 | `message` | Y | Y (not with a target-hub profile) |
 | `message get` | Y | - |
 | `message status` | Y | Y |
-| `message-policy` (`list`, `get`, `test`) | Y | Y (read-only inspection and dry-run evaluation, stores nothing; Hub enforces `project:read` on same-project agent JWT, ptone/scion#8047, ptone/scion#12076) |
+| `message-policy` (`list`, `get`, `presets`, `test`) | Y | Y (read-only inspection and dry-run evaluation, stores nothing; Hub enforces `project:read` on same-project agent JWT for project routes and authenticated access for static presets, ptone/scion#8047, ptone/scion#12076, ptone/scion#12930) |
 | `message-policy` (`create`, `update`, `delete`, `decisions`) | Y | - (human-only; Hub requires `project.manage_message_policies` + active owner/admin or local Hub admin, ptone/scion#8047) |
 | `messages` | Y | - |
 | `messages read` | Y | - |
