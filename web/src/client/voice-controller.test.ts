@@ -2454,6 +2454,37 @@ describe('VoiceController', () => {
       expect(frames(sockets[0], 'input.start')).toHaveLength(0);
     });
 
+    it('sends no positive readiness while output is not running, then resumes automatically', async () => {
+      const { controller, sockets, audio } = createReadinessHarness([
+        'proactive',
+        'app_readiness_v1',
+      ]);
+      audio.outputRunning = false; // starts suspended; no interruption event ever fires
+      await controller.connect({ claimPlayback: true });
+      controller.claimPlayback(); // unlock attempt that does not resume the context
+      vi.advanceTimersByTime(30000);
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(0);
+
+      audio.outputRunning = true; // recovers with no extra click
+      vi.advanceTimersByTime(5000);
+      const sent = frames(sockets[0], 'app.readiness');
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ visible: true, audio_ready: true, mic_state: 'mic_off' });
+      expect(controller.getState().micState).toBe('mic_off');
+      expect(frames(sockets[0], 'input.start')).toHaveLength(0);
+    });
+
+    it('never renews when the engine cannot report output state', async () => {
+      const { controller, sockets, audio } = createReadinessHarness([
+        'proactive',
+        'app_readiness_v1',
+      ]);
+      Object.defineProperty(audio, 'isOutputRunning', { value: undefined });
+      await controller.connect({ claimPlayback: true });
+      vi.advanceTimersByTime(30000);
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(0);
+    });
+
     it('stops renewing when the transport closes', async () => {
       const { controller, sockets } = createReadinessHarness(['proactive', 'app_readiness_v1']);
       await controller.connect({ claimPlayback: true });

@@ -1705,6 +1705,7 @@ export class VoiceController {
     this.nextConnectClaimPlayback = Boolean(opts.claimPlayback);
     if (opts.claimPlayback) {
       this.audioReady = true;
+      this.audioEngine.unlockPlayback?.();
     }
     this.error = null;
     this.errorIsTransientPlayback = false;
@@ -6738,11 +6739,14 @@ export class VoiceController {
     if (this.readinessTimer === null) return;
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     if (!this.audioReadyValue || this.awayWhileHidden) return;
+    // Fail closed: every positive frame needs a verifiably running output
+    // context. An engine that cannot report it never renews.
+    if (this.audioEngine.isOutputRunning?.() !== true) return;
     if (this.outputInterrupted) {
-      if (this.audioEngine.isOutputRunning?.() === false) return;
+      // Output recovered on its own after an interruption; re-arm without a click.
       this.outputInterrupted = false;
+      this.audioReadyValue = true;
     }
-    if (this.micState !== 'mic_off' || this.acquiringMic || this.autoListening) return;
     this.wsClient.sendAppReadiness(true, true, 'mic_off');
   }
 
