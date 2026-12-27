@@ -750,13 +750,15 @@ However, to prevent premature deletion of agents with active or pending tasks, s
 
 ### 2. Hierarchical (Bottom-Up) Teardown
 
-When cleaning up a complex multi-agent hierarchy, teardown must proceed **bottom-up** to avoid leaving orphaned containers running:
+When cleaning up a complex multi-agent hierarchy, teardown must proceed **bottom-up** to avoid leaving orphaned containers running or breaking descendant delegation chains:
 
 1. The parent orchestrator learns its goal is reached and notifies the child sub-agents.
 2. The child sub-agents finish their current cycle, push their work, and signal completion.
 3. The parent orchestrator deletes the child worker agents.
 4. The parent orchestrator confirms its entire subtree is deleted and exits.
 5. The human operator or higher-level parent deletes the parent orchestrator.
+
+The Hub enforces this for active delegation chains: deleting an agent that still has live (non-deleted) descendant agents in the same project is refused with `409 agent_has_live_descendants` listing the affected descendants, because removing the ancestor would break their delegation chains and token refresh. Delete the descendants first, or pass `--force` (`force=true` in the API) to delete anyway (a forced delete is permanent and skips soft-delete retention). If a descendant's delegation chain is broken by a forced delete, a user with `agent.lifecycle` and delegation rights can repair it by reincarnating the descendant (`scion reincarnate <agent>`), which replaces the broken link with a delegation edge rooted at that user.
 
 ### 3. Safety Rules for Cleanup
 

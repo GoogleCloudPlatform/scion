@@ -209,6 +209,7 @@ those routes answer `403 credential_not_admitted`.
 - **Lifecycle changes revoke grants automatically:**
   - **Transactional:** deleting, restoring or reincarnating an agent, and deleting its project.
   - **Best effort:** suspending the agent (both manual suspension and idle auto-suspension, before releasing its start claim), and suspending or deleting the issuer. If the agent is resumed before a suspend's revocation runs, the grants issued to the resumed run are kept.
+- **Deleting an ancestor agent with live descendants:** For agent-to-agent delegation chains (an agent's creation/authority ancestry), the Hub refuses to delete an agent that still anchors live descendant agents in the same project (`409 agent_has_live_descendants`), because deleting it would break those descendants' delegation chains and token refresh. Delete descendants bottom-up first, or pass `--force` (`force=true`) to proceed anyway. If an agent's delegation chain is broken or its creator/ancestor was deleted, a user with `agent.lifecycle` and delegation rights for the agent's role can repair it by reincarnating the agent (`scion reincarnate <agent>`), which replaces the broken link with one rooted at that user.
 - **Unsuspending an issuer** makes their unrevoked, unexpired grants work again, as for access
   tokens. To end grants, use revoke-all.
 
