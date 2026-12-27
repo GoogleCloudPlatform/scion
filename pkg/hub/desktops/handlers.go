@@ -900,8 +900,10 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 	// a grant that raced with removal cannot leave a stale participant row.
 	stillEligible, recheckErr := h.verifyParticipantEligible(r.Context(), d.ProjectID, p.PrincipalID, p.PrincipalKind)
 	if recheckErr != nil || !stillEligible {
-		_ = h.deps.Store().DeleteDesktopParticipant(r.Context(), d.ID, p.PrincipalID)
-		_ = h.revokePrincipalAccess(r.Context(), d, p.PrincipalID)
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancelCleanup()
+		_ = h.deps.Store().DeleteDesktopParticipant(cleanupCtx, d.ID, p.PrincipalID)
+		_ = h.revokePrincipalAccess(cleanupCtx, d, p.PrincipalID)
 		if recheckErr != nil {
 			writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify participant eligibility")
 			return

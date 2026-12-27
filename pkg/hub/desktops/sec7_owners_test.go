@@ -21,8 +21,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -500,4 +502,74 @@ func TestGrantSourceProjection_RestrictedToOwnerAndAdmin(t *testing.T) {
 	require.NoError(t, err)
 	_ = pauseResp.Body.Close()
 	assertGrantSourcePresent(t, extractDetailParts(t, pauseRaw), false)
+}
+
+type ctxCheckingDisconnectAdapter struct {
+	BrokerAdapter
+	mu       sync.Mutex
+	calls    int
+	canceled bool
+}
+
+func (a *ctxCheckingDisconnectAdapter) DisconnectPrincipal(ctx context.Context, brokerID, desktopID, principalID string) error {
+	a.mu.Lock()
+	a.calls++
+	if ctx.Err() != nil {
+		a.canceled = true
+	}
+	a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return a.BrokerAdapter.DisconnectPrincipal(ctx, brokerID, desktopID, principalID)
+}
+
+func TestSEC7_PostWriteRollbackSurvivesRequestContextCancellation(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "sec7-ctx-cancel", map[string]string{ProjectExperimentOptInLabel: "true"})
+	env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "owner-1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "CtxCancel"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	target := env.seedUser(t, uuid.NewString())
+	recorder := &ctxCheckingDisconnectAdapter{BrokerAdapter: env.adapter}
+	env.deps.setAdapter(recorder)
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reqCtx = context.WithValue(reqCtx, callerCtxKey{}, Caller{
+		PrincipalID:   "owner-1",
+		PrincipalKind: store.DesktopPrincipalHuman,
+	})
+
+	var calls atomic.Int32
+	env.deps.isEffectiveMember = func(ctx context.Context, userID, projectID string) (bool, error) {
+		if calls.Add(1) == 1 {
+			return true, nil
+		}
+		// Simulate client disconnect / request cancellation during the post-write
+		// eligibility recheck after UpsertDesktopParticipant has committed.
+		cancel()
+		return false, ctx.Err()
+	}
+
+	body := `{"principal_id":"` + target.ID + `","principal_kind":"human","role":"operator"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", strings.NewReader(body)).WithContext(reqCtx)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	env.handler.HandleDesktopByID(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+	_, getErr := env.st.GetDesktopParticipant(context.Background(), d.ID, target.ID)
+	assert.ErrorIs(t, getErr, store.ErrNotFound, "post-write rollback must delete the participant row even when r.Context() is cancelled")
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	assert.Equal(t, 1, recorder.calls, "post-write rollback must invoke revokePrincipalAccess / DisconnectPrincipal")
+	assert.False(t, recorder.canceled, "post-write rollback must pass a non-cancelled context to DisconnectPrincipal")
 }
