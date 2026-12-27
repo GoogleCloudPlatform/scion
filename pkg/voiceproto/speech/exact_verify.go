@@ -80,6 +80,12 @@ func exactTokens(s string) []string {
 			// 1,000 -> 1000
 		case r == '.' && unicode.IsDigit(prev) && unicode.IsDigit(next):
 			cur = append(cur, r) // decimals stay whole
+		case r == '.' && !isWord(prev) && unicode.IsDigit(next):
+			flush()
+			cur = append(cur, r) // leading decimal: ".5" stays whole
+		case r == '!' && (next == '=' || (isWord(next) && !isWord(prev)) || unicode.IsDigit(prev)):
+			flush()
+			raw = append(raw, "!") // "!=", prefix negation and "3!" are operators, not emphasis
 		case r == '-' && unicode.IsLetter(prev) && unicode.IsLetter(next):
 			flush() // "well-known" reads as two words
 		case unicode.IsSpace(r) || strings.ContainsRune(".,;:!?\"'()[]{}\u2026\u2013\u2014\u201c\u201d\u2018\u2019`", r):
@@ -93,6 +99,9 @@ func exactTokens(s string) []string {
 	folded := foldNumbers(raw)
 	out := make([]string, 0, len(folded))
 	for _, t := range folded {
+		if strings.HasPrefix(t, ".") {
+			t = "0" + t // ".5" and "0.5" are the same number
+		}
 		switch t {
 		case "minus", "negative":
 			t = "-"
@@ -100,6 +109,8 @@ func exactTokens(s string) []string {
 			t = "%"
 		case "plus":
 			t = "+"
+		case "factorial":
+			t = "!"
 		case "dollar", "dollars":
 			t = "$"
 		}

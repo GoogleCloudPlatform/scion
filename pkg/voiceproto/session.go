@@ -1952,7 +1952,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 				if outcome.SpokenReadback {
 					kind = DirectOutcomeClarification
 				}
-				return s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, outcome.SpokenText, kind, outcome.SpokenReadback)
+				return s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, outcome.SpokenText, kind, outcome.SpokenReadback, nil)
 			}
 			return nil
 		}

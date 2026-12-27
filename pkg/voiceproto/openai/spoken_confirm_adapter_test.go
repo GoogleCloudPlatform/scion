@@ -375,6 +375,22 @@ func assertAudio(t *testing.T, h heard, tag uint32) {
 	}
 }
 
+// assertBundled requires audible frames that carry none of the provider markers:
+// the trusted bundled speech, never provider audio.
+func assertBundled(t *testing.T, h heard) {
+	t.Helper()
+	if len(h.frames) == 0 {
+		t.Fatal("no bundled audio was heard")
+	}
+	for i, f := range h.frames {
+		if len(f) >= 4 {
+			if p := binary.BigEndian.Uint32(f[:4]) >> 16; p == 0xBEEF || p == 0xCAFE {
+				t.Fatalf("frame %d is provider audio", i)
+			}
+		}
+	}
+}
+
 func (r *spokenAdapterRig) onlyTarget(body string) {
 	r.t.Helper()
 	dms := r.disp.SentDMs()
@@ -467,14 +483,13 @@ func TestOpenAISpokenConfirm_AlteredReadbackNeverArmsSpeaksRefusalAndSendsNothin
 			}
 			refusal := r.playOut()
 			readbackText, readbackTag := r.synth(1)
-			refusalText, refusalTag := r.synth(2)
 			if !strings.Contains(readbackText, voiceproto.SpokenInstructionsText) {
 				t.Fatalf("first synthesis was not the readback: %q", readbackText)
 			}
-			if refusalText != voiceproto.SpokenReadbackUnavailableText {
-				t.Fatalf("refusal text = %q", refusalText)
+			if refusal.caption != voiceproto.SpokenReadbackUnavailableText {
+				t.Fatalf("refusal caption = %q", refusal.caption)
 			}
-			assertAudio(t, refusal, refusalTag)
+			assertBundled(t, refusal)
 			for _, f := range refusal.frames {
 				if binary.BigEndian.Uint32(f[:4]) == readbackTag {
 					t.Fatal("rejected readback audio reached the client")
@@ -485,8 +500,8 @@ func TestOpenAISpokenConfirm_AlteredReadbackNeverArmsSpeaksRefusalAndSendsNothin
 			if n := len(r.disp.SentDMs()); n != 0 {
 				t.Fatalf("dispatches = %d", n)
 			}
-			if n := r.synthCount(); n != 2 {
-				t.Fatalf("synthesis requests = %d, want readback and one refusal (no retry)", n)
+			if n := r.synthCount(); n != 1 {
+				t.Fatalf("synthesis requests = %d, want the readback only (the refusal is bundled)", n)
 			}
 		})
 	}
@@ -501,6 +516,9 @@ func TestOpenAISpokenConfirm_ReadbackDroppingSymbolsIsRejected(t *testing.T) {
 	}{
 		{"sign", "Tell Scout in Atlas set the offset to -5", "set the offset to -5", func(s string) string { return strings.Replace(s, "-5", "5", 1) }},
 		{"percent", "Tell Scout in Atlas set the threshold to 5%", "set the threshold to 5%", func(s string) string { return strings.Replace(s, "5%", "5", 1) }},
+		// Leading decimals and operators such as "!=" are covered at the verifier:
+		// the grounding stage asks for the message again before such a body can
+		// reach a readback, so no readback exists to alter.
 		{"plus plus", "Tell Scout in Atlas use C++", "use C++", func(s string) string { return strings.Replace(s, "C++", "C", 1) }},
 	}
 	for _, tc := range cases {
@@ -526,21 +544,51 @@ func TestOpenAISpokenConfirm_ReadbackDroppingSymbolsIsRejected(t *testing.T) {
 	}
 }
 
-// If even the refusal cannot be verified it is shown, never played or retried.
-func TestOpenAISpokenConfirm_UnverifiableRefusalIsCaptionOnly(t *testing.T) {
+// The refusal after a rejected readback is bundled audio, so a provider that
+// verifies nothing never gets a second call and nothing unverified is heard.
+func TestOpenAISpokenConfirm_RefusalAfterRejectedReadbackIsBundledAudio(t *testing.T) {
 	m := &spokenMock{turns: []spokenMockTurn{{evidence: adapterSpokenRequest, tool: adapterTool}},
 		synthTranscript: func(string) string { return "" }}
 	r := newSpokenAdapterRig(t, spoken.ModeOn, m)
 	r.speak()
 	h, ok := r.listen()
-	if ok || len(h.frames) != 0 {
-		t.Fatalf("unverified audio reached the client (ok=%v frames=%d)", ok, len(h.frames))
+	if !ok {
+		t.Fatal("expected the bundled refusal to play")
 	}
+	assertBundled(t, h)
 	if h.caption != voiceproto.SpokenReadbackUnavailableText {
 		t.Fatalf("caption = %q", h.caption)
 	}
-	if n := r.synthCount(); n != 2 || len(r.disp.SentDMs()) != 0 {
-		t.Fatalf("synthesis=%d dispatches=%d", n, len(r.disp.SentDMs()))
+	if n := r.synthCount(); n != 1 || len(r.disp.SentDMs()) != 0 {
+		t.Fatalf("synthesis=%d dispatches=%d, want the readback only and no send", n, len(r.disp.SentDMs()))
+	}
+}
+
+// A receipt the provider cannot verify is replaced by the matching bundled
+// line; the send still happened exactly once.
+func TestOpenAISpokenConfirm_UnverifiableReceiptUsesBundledAcceptedLine(t *testing.T) {
+	m := &spokenMock{turns: []spokenMockTurn{
+		{evidence: adapterSpokenRequest, tool: adapterTool},
+		{evidence: "send it"},
+	}, synthTranscript: func(s string) string {
+		if strings.HasPrefix(s, "Sent to") {
+			return "I did not send that."
+		}
+		return s
+	}}
+	r := newSpokenAdapterRig(t, spoken.ModeOn, m)
+	r.speak()
+	r.playOut()
+	r.advance(spoken.DefaultConfig().EchoTail + 50*time.Millisecond)
+	r.speak()
+	r.onlyTarget("the build passed")
+	h, ok := r.listen()
+	if !ok {
+		t.Fatal("expected the bundled receipt to play")
+	}
+	assertBundled(t, h)
+	if h.caption != voiceproto.ReceiptFallbackSpokenText {
+		t.Fatalf("caption = %q", h.caption)
 	}
 }
 
@@ -574,12 +622,12 @@ func TestOpenAISpokenConfirm_NoTranscriptEvidenceNeverSends(t *testing.T) {
 			if n := len(r.disp.SentDMs()); n != 0 || r.sess.SpokenPending() {
 				t.Fatalf("dispatches=%d pending=%v", n, r.sess.SpokenPending())
 			}
-			h, ok := r.listen()
-			if ok {
-				assertAudio(t, h, func() uint32 { _, tag := r.synth(1); return tag }())
-				if text, _ := r.synth(1); text != voiceproto.SpokenUnverifiedText {
-					t.Fatalf("spoken %q, want the unverified refusal", text)
-				}
+			// Whatever is said (or nothing), it is never provider audio.
+			if h, ok := r.listen(); ok {
+				assertBundled(t, h)
+			}
+			if n := r.synthCount(); n != 0 {
+				t.Fatalf("provider synthesis calls = %d, want none", n)
 			}
 		})
 	}

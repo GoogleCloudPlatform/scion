@@ -66,6 +66,17 @@ func TestVerifyExactTranscript_PreservesSymbolsAndUnits(t *testing.T) {
 		{"unlisted symbol kept", "email a@b", "email a@b", VerifyOK},
 		{"hash dropped", "use #5", "use 5", VerifyPartial},
 		{"hyphenated word", "a well-known fix", "a well known fix", VerifyOK},
+		{"leading decimal dropped", "set delay to .5 seconds", "set delay to 5 seconds", VerifyMismatch},
+		{"leading decimal spoken as zero", "set delay to .5 seconds", "set delay to 0.5 seconds", VerifyOK},
+		{"leading decimal kept", "set delay to .5 seconds", "set delay to .5 seconds", VerifyOK},
+		{"not-equal operator weakened", "use x != y", "use x = y", VerifyPartial},
+		{"not-equal kept", "use x != y", "use x != y", VerifyOK},
+		{"prefix negation dropped", "enable !flag", "enable flag", VerifyPartial},
+		{"factorial dropped", "compute 3!", "compute 3", VerifyPartial},
+		{"factorial kept", "compute 3!", "compute 3!", VerifyOK},
+		{"factorial spoken", "compute 3!", "compute 3 factorial", VerifyOK},
+		{"emphasis bang is harmless", "it works!", "it works", VerifyOK},
+		{"less-than-or-equal weakened", "if a <= b", "if a < b", VerifyPartial},
 		{"range hyphen kept", "run 5-10 times", "run 5 10 times", VerifyPartial},
 	}
 	for _, tc := range cases {

@@ -17,7 +17,6 @@ package gemini
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/providertest"
@@ -41,7 +40,7 @@ func TestGeminiSpokenConfirm_FailsClosedInBothModes(t *testing.T) {
 			_, wsURL := startEvidenceMockServer(t, providertest.EvidenceScript{
 				Text: "Tell Build in Atlas the test passed", Mode: providertest.EvidenceBeforeTool,
 			}, "build", "atlas", "the test passed")
-			adapter, err := NewAdapter(Config{EndpointURL: wsURL, CredentialLookup: StaticCredentialLookup("test-key"), Directory: dir, TurnTimeout: 2 * time.Second})
+			adapter, err := NewAdapter(Config{EndpointURL: wsURL, CredentialLookup: StaticCredentialLookup("test-key"), Directory: dir})
 			if err != nil {
 				t.Fatalf("NewAdapter: %v", err)
 			}
@@ -87,19 +86,34 @@ func TestGeminiSpokenConfirm_FailsClosedInBothModes(t *testing.T) {
 			if sess.SpokenPending() {
 				t.Fatal("no request may be pending")
 			}
-			told := false
+			// The refusal is bundled local audio with a matching caption: played
+			// once, never through a second provider call.
+			starts, told := 0, false
+			var start voiceproto.PlaybackStartMessage
 			for _, m := range sess.OutboundMessages() {
 				switch v := m.(type) {
 				case voiceproto.DraftUpdateMessage:
 					t.Fatalf("draft.update emitted: %+v", v)
+				case voiceproto.PlaybackStartMessage:
+					starts++
+					start = v
 				case voiceproto.CaptionUpdateMessage:
 					if v.Text == voiceproto.SpokenUnverifiedText {
 						told = true
 					}
 				}
 			}
-			if !told {
-				t.Fatal("the user was not told that nothing was sent")
+			if starts != 1 || !told {
+				t.Fatalf("playbacks=%d caption=%v, want one bundled refusal with its caption", starts, told)
+			}
+			frames := sess.OutboundFrames()
+			if len(frames) == 0 || start.TotalFrames <= 0 {
+				t.Fatalf("no local audio frames observed (frames=%d total=%d)", len(frames), start.TotalFrames)
+			}
+			for i, f := range frames {
+				if len(f.Payload) == 0 {
+					t.Fatalf("frame %d is empty", i)
+				}
 			}
 		})
 	}
