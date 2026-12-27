@@ -52,8 +52,8 @@ const (
 	// DefaultChannels is mono audio.
 	DefaultChannels = 1
 
-	// DefaultIdleTimeoutMs is the default bounded session idle timeout (60s).
-	DefaultIdleTimeoutMs = 60000
+	// DefaultIdleTimeoutMs is the default bounded session idle timeout (5m).
+	DefaultIdleTimeoutMs = 300000
 	// MinIdleTimeoutMs is the shortest valid idle timeout.
 	MinIdleTimeoutMs = 1000
 	// MaxIdleTimeoutMs is the longest valid idle timeout (10m).

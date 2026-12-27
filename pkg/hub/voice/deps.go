@@ -375,7 +375,7 @@ func DefaultConfig() Config {
 		PingInterval:                30 * time.Second,
 		PongWait:                    60 * time.Second,
 		WriteWait:                   10 * time.Second,
-		IdleTimeout:                 60 * time.Second,
+		IdleTimeout:                 5 * time.Minute,
 		RecheckInterval:             15 * time.Second,
 		MaxConcurrentConnsPerUser:   3,
 		MaxRetainedSessionsPerUser:  4,

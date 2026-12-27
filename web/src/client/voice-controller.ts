@@ -611,7 +611,7 @@ const LONG_MESSAGE_WARN_MS = 90_000;
 const LONG_MESSAGE_STOP_MS = 110_000;
 /** Longest the keepalive runs for pending turns once the mic is off. */
 const PENDING_ONLY_HEARTBEAT_MAX_MS = 2 * LONG_MESSAGE_STOP_MS;
-const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
 const MAX_UNSENT_IDS = 30;
 
 const MIC_OFF_REASON_TEXT: Partial<Record<GateSource, string>> = {
