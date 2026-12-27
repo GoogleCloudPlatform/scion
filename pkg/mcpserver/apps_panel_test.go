@@ -609,9 +609,19 @@ function toolCallsOf(name) {
 
 (async () => {
   // Handshake.
+  await flush();
   const initReq = posted.find((m) => m.method === "ui/initialize");
   assert.ok(initReq, "missing ui/initialize");
-  sendFromParent({ jsonrpc: "2.0", id: initReq.id, result: { hostContext: { theme: "light" } } });
+  sendFromParent({
+    jsonrpc: "2.0",
+    id: initReq.id,
+    result: {
+      protocolVersion: "2026-01-26",
+      hostInfo: { name: "test-host", version: "1.0.0" },
+      hostCapabilities: {},
+      hostContext: { theme: "light" }
+    }
+  });
   await flush();
 
   // 1. Empty {} manual launch shows unbound message, hides card & link, makes 0 tool calls.

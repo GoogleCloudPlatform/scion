@@ -297,6 +297,15 @@ scion artifact view scion://artifact/<id> --check
 an HTML entry file, and cannot be combined with `--review`, inline single-file
 publish, or attachment references.
 
+- **MCP Apps SDK boundary:** For a Scion interactive artifact, keep the
+  manifest (`scion-app.json`), owner handler, and local `scion-app-helper.js`
+  for `scion.app.v1` — do not bundle `@modelcontextprotocol/ext-apps` into your
+  artifact. Scion bundles the official MCP Apps SDK once inside its own shared
+  MCP shell (`ui://scion/app-shell`), and adding the SDK to your artifact does
+  not make arbitrary HTML render in an MCP host. Only standalone MCP Apps that
+  serve their own custom UI resource bundle the SDK locally at build time
+  (see `references/interactive-app.md`).
+
 #### Manifest v1 schema rules (`scion-app.json`)
 
 - **File encoding & size:** Valid UTF-8 JSON without NUL bytes, `<= 64 KiB`,

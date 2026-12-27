@@ -696,13 +696,19 @@ func TestMCPAppsFullscreen_ShellAdapterNegotiation_Node(t *testing.T) {
   const artA = "11111111-1111-4111-8111-111111111111";
 
   // 1. Handshake advertises inline + fullscreen (never pip).
+  await flush();
   const initReq = posted.find((m) => m.method === "ui/initialize");
   assert.ok(initReq, "missing ui/initialize");
   assert.deepStrictEqual(initReq.params.appCapabilities.availableDisplayModes, ["inline", "fullscreen"]);
   sendFromParent({
     jsonrpc: "2.0",
     id: initReq.id,
-    result: { hostContext: { theme: "light", displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] } }
+    result: {
+      protocolVersion: "2026-01-26",
+      hostInfo: { name: "test-host", version: "1.0.0" },
+      hostCapabilities: {},
+      hostContext: { theme: "light", displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] }
+    }
   });
   await flush();
 
@@ -828,8 +834,18 @@ func TestMCPAppsGlobalPicker_ShellAdapterLifecycle_Node(t *testing.T) {
   const artA = "11111111-1111-4111-8111-111111111111";
   const artB = "22222222-2222-4222-8222-222222222222";
 
+  await flush();
   const initReq = posted.find((m) => m.method === "ui/initialize");
-  sendFromParent({ jsonrpc: "2.0", id: initReq.id, result: { hostContext: { theme: "light" } } });
+  sendFromParent({
+    jsonrpc: "2.0",
+    id: initReq.id,
+    result: {
+      protocolVersion: "2026-01-26",
+      hostInfo: { name: "test-host", version: "1.0.0" },
+      hostCapabilities: {},
+      hostContext: { theme: "light" }
+    }
+  });
   await flush();
 
   // 1. Empty scion_apps launch opens picker and issues find_app({browse:true}), 0 app_select / app_load / app_action.

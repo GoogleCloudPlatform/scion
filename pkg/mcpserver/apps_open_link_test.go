@@ -164,7 +164,13 @@ function createHarness(opts = {}) {
   const win = {
     parent: parentObj,
     open() { windowOpenCalls++; throw new Error("window.open must never be called"); },
-    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); }
+    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+    removeEventListener(type, fn) {
+      const arr = winListeners[type];
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    }
   };
   const customElements = {
     define(name, ctor) { registry.set(name, ctor); },
@@ -198,6 +204,7 @@ function createHarness(opts = {}) {
     HTMLElement: FakeNode,
     CustomEvent,
     customElements,
+    console: { debug() {}, log() {}, warn() {}, error() {} },
     URL,
     crypto: { randomUUID: () => crypto.randomUUID() },
     setTimeout: fakeSetTimeout,
@@ -213,9 +220,20 @@ function createHarness(opts = {}) {
     }
   }
   function initHost(hostCapabilities) {
-    const result = { protocolVersion: "2026-01-26" };
-    if (hostCapabilities !== undefined) result.hostCapabilities = hostCapabilities;
-    dispatch({ jsonrpc: "2.0", id: posted[0].id, result });
+    const send = () => {
+      const result = {
+        protocolVersion: "2026-01-26",
+        hostInfo: { name: "test-host", version: "1.0.0" },
+        hostCapabilities: hostCapabilities !== undefined ? hostCapabilities : {},
+        hostContext: {}
+      };
+      dispatch({ jsonrpc: "2.0", id: posted[0].id, result });
+    };
+    if (posted.length > 0) {
+      send();
+      return Promise.resolve();
+    }
+    return flush().then(send).then(flush);
   }
   function openLinkCalls() {
     return posted.filter((m) => m.method === "ui/open-link");
@@ -258,7 +276,7 @@ function createHarness(opts = {}) {
   // and URL kept accessible in selectable fallback even on silent host acceptance.
   {
     const h = createHarness();
-    h.initHost({ openLinks: {} });
+    await h.initHost({ openLinks: {} });
     await h.flush();
 
     h.dispatch({
@@ -323,7 +341,7 @@ function createHarness(opts = {}) {
   // 2. Host denial (isError: true): shows selectable canonical URL fallback, no auto-retry.
   {
     const h = createHarness();
-    h.initHost({ openLinks: {} });
+    await h.initHost({ openLinks: {} });
     await h.flush();
     h.dispatch({
       jsonrpc: "2.0",
@@ -349,7 +367,7 @@ function createHarness(opts = {}) {
   // 3. JSON-RPC error rejection: shows selectable canonical URL fallback, no auto-retry.
   {
     const h = createHarness();
-    h.initHost({ openLinks: {} });
+    await h.initHost({ openLinks: {} });
     await h.flush();
     h.dispatch({
       jsonrpc: "2.0",
@@ -381,7 +399,7 @@ function createHarness(opts = {}) {
   // immediately shows selectable canonical URL fallback.
   {
     const h = createHarness();
-    h.initHost({});
+    await h.initHost({});
     await h.flush();
     h.dispatch({
       jsonrpc: "2.0",
@@ -403,7 +421,7 @@ function createHarness(opts = {}) {
   // 5. Bounded timeout: shows selectable canonical URL fallback, ignores late response, no auto-retry.
   {
     const h = createHarness();
-    h.initHost({ openLinks: {} });
+    await h.initHost({ openLinks: {} });
     await h.flush();
     h.dispatch({
       jsonrpc: "2.0",
@@ -437,7 +455,7 @@ function createHarness(opts = {}) {
   // 6. Malformed, unsafe, mismatched, signed, and missing URLs are rejected and hidden.
   {
     const h = createHarness();
-    h.initHost({ openLinks: {} });
+    await h.initHost({ openLinks: {} });
     await h.flush();
 
     const badUrls = [
@@ -483,7 +501,7 @@ function createHarness(opts = {}) {
   // 7. Rebind / panel switch / unbound clears prior destination, fallback UI, and discards late replies.
   {
     const h = createHarness();
-    h.initHost({ openLinks: {} });
+    await h.initHost({ openLinks: {} });
     await h.flush();
 
     const artB = "33333333-3333-4333-8333-333333333333";
@@ -508,6 +526,7 @@ function createHarness(opts = {}) {
       method: "ui/notifications/tool-input",
       params: { arguments: { artifact_id: artB, seq: 1 } }
     });
+    await h.flush();
     assert.strictEqual(h.ids["web-fallback-link"].hidden, true);
     assert.strictEqual(h.ids["web-link-fallback"].hidden, true);
     assert.strictEqual(h.ids["web-link-url"].textContent, "");
@@ -746,7 +765,13 @@ async function exerciseSurface(label, sc, wantWebURL) {
   const parentObj = { postMessage(msg) { posted.push(JSON.parse(JSON.stringify(msg))); } };
   const win = {
     parent: parentObj,
-    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); }
+    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+    removeEventListener(type, fn) {
+      const arr = winListeners[type];
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    }
   };
   const sandbox = {
     window: win,
@@ -754,6 +779,7 @@ async function exerciseSurface(label, sc, wantWebURL) {
     HTMLElement: FakeNode,
     CustomEvent: class CustomEvent { constructor(t, i = {}) { this.type = t; this.detail = i.detail; } },
     customElements: { define() {}, get() {} },
+    console: { debug() {}, log() {}, warn() {}, error() {} },
     URL,
     crypto: { randomUUID: () => crypto.randomUUID() },
     setTimeout, clearTimeout,
@@ -765,7 +791,17 @@ async function exerciseSurface(label, sc, wantWebURL) {
   const dispatch = (data) => { for (const fn of (winListeners.message || [])) fn({ source: parentObj, data }); };
   const flush = () => new Promise((r) => setImmediate(r));
 
-  dispatch({ jsonrpc: "2.0", id: posted[0].id, result: { protocolVersion: "2026-01-26", hostCapabilities: { openLinks: {} } } });
+  await flush();
+  dispatch({
+    jsonrpc: "2.0",
+    id: posted[0].id,
+    result: {
+      protocolVersion: "2026-01-26",
+      hostInfo: { name: "test-host", version: "1.0.0" },
+      hostCapabilities: { openLinks: {} },
+      hostContext: {}
+    }
+  });
   await flush();
 
   dispatch({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { structuredContent: sc } });
