@@ -131,6 +131,18 @@ func (a *LocalBrokerAdapter) lookup(brokerID string) (*desktop.BrokerDesktopMana
 	return mgr, nil
 }
 
+// DesktopAllocationAbsent reports true only when brokerID's registered
+// desktop provider is reachable and holds no allocation, active or in
+// flight, for desktopID. An unregistered or unreachable broker is not
+// known (false, nil).
+func (a *LocalBrokerAdapter) DesktopAllocationAbsent(ctx context.Context, brokerID, desktopID string) (bool, error) {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return false, nil
+	}
+	return !mgr.KnowsDesktop(desktopID), nil
+}
+
 // CreateDesktop reserves capacity and creates a desktop session on brokerID.
 func (a *LocalBrokerAdapter) CreateDesktop(ctx context.Context, brokerID, targetID, projectID, desktopID, name string, sessionGen, controlGen int64) (string, error) {
 	mgr, err := a.lookup(brokerID)

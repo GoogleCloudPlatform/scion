@@ -36,7 +36,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
@@ -74,8 +73,21 @@ type Config struct {
 	// quota; the agent-charging slice (S5) sets it so startup
 	// reconciliation covers both classes without redesign.
 	AgentsHoldingCapacity func(ctx context.Context, tx store.Store, brokerID string) ([]*store.Agent, error)
-	// Now is the clock ReconcileBroker ages charges with (PendingGrace).
-	// nil means time.Now.
+	// BudgetVersion returns an opaque version of brokerID's budget
+	// configuration (for the settings document, its revision). Together
+	// with the budget's content it keys per-broker readiness: a changed
+	// version means the broker is reconciled again before it admits, even
+	// when the budget was removed and re-added unchanged, and on every hub
+	// replica. nil keys readiness on the budget's content alone.
+	BudgetVersion func(ctx context.Context, brokerID string) (string, error)
+	// AbsenceConfirmer positively confirms that the broker holds no
+	// allocation for a charged workload whose desktop or agent row does
+	// not exist (the charge precedes the row, so a missing row alone
+	// proves nothing). Only a confirmed absence releases such a charge;
+	// nil never confirms, and a (false, nil) answer means "not known".
+	AbsenceConfirmer func(ctx context.Context, brokerID string, kind budget.WorkloadKind, id string) (bool, error)
+	// Now is the clock ReconcileBroker ages unresolved charges with for
+	// its PendingGrace diagnostic. nil means time.Now.
 	Now func() time.Time
 }
 
@@ -88,15 +100,18 @@ type Ledger struct {
 	enforce func() bool
 
 	agentsHoldingCapacity func(ctx context.Context, tx store.Store, brokerID string) ([]*store.Agent, error)
+	budgetVersion         func(ctx context.Context, brokerID string) (string, error)
+	absenceConfirmer      func(ctx context.Context, brokerID string, kind budget.WorkloadKind, id string) (bool, error)
 	now                   func() time.Time
 
 	mu          sync.Mutex
 	brokerLocks map[string]*brokerLock
 
-	// ready is set once ReconcileAll has completed; readyMu serializes
-	// reconciliation runs.
-	readyMu sync.Mutex
-	ready   atomic.Bool
+	// reconciled maps a broker to the budget fingerprint its charges were
+	// last reconciled under; reconcileMu serializes reconciliation runs.
+	reconcileMu  sync.Mutex
+	reconciledMu sync.Mutex
+	reconciled   map[string]string
 }
 
 // brokerLock is one broker's in-process admission mutex with a holder
@@ -131,8 +146,11 @@ func New(cfg Config) (*Ledger, error) {
 		enforce: cfg.Enforced,
 
 		agentsHoldingCapacity: cfg.AgentsHoldingCapacity,
+		budgetVersion:         cfg.BudgetVersion,
+		absenceConfirmer:      cfg.AbsenceConfirmer,
 		now:                   now,
 		brokerLocks:           make(map[string]*brokerLock),
+		reconciled:            make(map[string]string),
 	}, nil
 }
 
@@ -209,8 +227,10 @@ type definitions struct {
 // ErrCapacityUnknown and reports an agent as OutcomeLegacy; an invalid
 // budget is ErrCapacityUnknown for both kinds; an off enforcement switch is
 // ErrEnforcementDisabled; a malformed request wraps store.ErrInvalidInput;
-// a ledger that has not reconciled since startup runs ReconcileAll first
-// and refuses with ErrReconcilePending when that fails.
+// a broker whose charges have not been reconciled under its current budget
+// configuration (startup, a budget added, changed or re-added) is
+// reconciled first (ReconcileBroker) and refused with ErrReconcilePending
+// when that fails.
 func (l *Ledger) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, error) {
 	if req.BrokerID == "" {
 		return AdmitResult{}, fmt.Errorf("%w: broker ID is required", store.ErrInvalidInput)
@@ -238,10 +258,10 @@ func (l *Ledger) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, erro
 	if !l.isEnforced() {
 		return AdmitResult{}, fmt.Errorf("%w: broker %s", ErrEnforcementDisabled, req.BrokerID)
 	}
-	// A shared budget admits nothing before the ledger has reconciled its
-	// rows with the desktop and agent records (ReconcileAll); legacy
-	// brokers, handled above, are not gated.
-	if err := l.ensureReady(ctx); err != nil {
+	// A shared budget admits nothing before the broker's charges have been
+	// reconciled with the desktop and agent records under this budget
+	// configuration; legacy brokers, handled above, are not gated.
+	if err := l.ensureBrokerReconciled(ctx, req.BrokerID, b); err != nil {
 		return AdmitResult{}, err
 	}
 	charge, err := b.ChargeFor(req.Kind, req.Request)

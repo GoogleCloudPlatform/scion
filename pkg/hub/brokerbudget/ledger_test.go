@@ -51,8 +51,13 @@ type env struct {
 	// draining brokers, consulted by the drain checker inside the tx.
 	draining sync.Map
 	enforced atomic.Bool
-	// skew is added to the ledger clock (ReconcileBroker's PendingGrace).
+	// skew is added to the ledger clock (ReconcileBroker's PendingGrace
+	// diagnostic).
 	skew atomic.Int64
+	// versions counts budget writes per broker (Config.BudgetVersion).
+	versions map[string]int
+	// absent holds "kind:id" keys the absence confirmer confirms absent.
+	absent sync.Map
 }
 
 // mixedBudget is a broker with 4000m / 8192MiB usable, desktops charged
@@ -71,7 +76,7 @@ func mixedBudget() *budget.BrokerBudget {
 func newEnv(t *testing.T, opts ...func(*Config)) *env {
 	t.Helper()
 	st := entadapter.NewCompositeStore(enttest.NewClient(t))
-	e := &env{t: t, st: st, budgets: map[string]*budget.BrokerBudget{brokerA: mixedBudget()}}
+	e := &env{t: t, st: st, budgets: map[string]*budget.BrokerBudget{brokerA: mixedBudget()}, versions: map[string]int{}}
 	e.enforced.Store(true)
 	cfg := Config{
 		Store: st,
@@ -94,6 +99,15 @@ func newEnv(t *testing.T, opts ...func(*Config)) *env {
 		},
 		Enforced: e.enforced.Load,
 		Now:      func() time.Time { return time.Now().Add(time.Duration(e.skew.Load())) },
+		BudgetVersion: func(_ context.Context, brokerID string) (string, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return fmt.Sprint(e.versions[brokerID]), nil
+		},
+		AbsenceConfirmer: func(_ context.Context, brokerID string, kind budget.WorkloadKind, id string) (bool, error) {
+			_, ok := e.absent.Load(brokerID + "/" + string(kind) + ":" + id)
+			return ok, nil
+		},
 	}
 	for _, o := range opts {
 		o(&cfg)
@@ -106,10 +120,12 @@ func newEnv(t *testing.T, opts ...func(*Config)) *env {
 	for _, id := range []string{brokerA, brokerB} {
 		e.createBroker(id)
 	}
-	// As after a hub's startup reconciliation; the readiness gate has its
-	// own tests.
-	l.ready.Store(true)
 	return e
+}
+
+// confirmAbsent makes the absence confirmer answer true for the workload.
+func (e *env) confirmAbsent(brokerID string, kind budget.WorkloadKind, id string) {
+	e.absent.Store(brokerID+"/"+string(kind)+":"+id, struct{}{})
 }
 
 // advance moves the ledger clock forward by d.
@@ -134,6 +150,7 @@ func (e *env) createBroker(id string) {
 func (e *env) setBudget(brokerID string, b *budget.BrokerBudget) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.versions[brokerID]++
 	if b == nil {
 		delete(e.budgets, brokerID)
 		return

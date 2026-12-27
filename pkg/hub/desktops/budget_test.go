@@ -21,7 +21,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,18 +42,74 @@ func twoDesktopBudget() *store.BrokerDesktopBudget {
 	}
 }
 
-// newLedger builds a settings-backed ledger over st, reconciled, as the hub
-// wires it.
-func newLedger(t *testing.T, st store.Store) *brokerbudget.Ledger {
+// ledgerClock is an adjustable clock for the ledger's PendingGrace
+// diagnostic.
+type ledgerClock struct{ skew atomic.Int64 }
+
+func (c *ledgerClock) now() time.Time { return time.Now().Add(time.Duration(c.skew.Load())) }
+
+// newLedgerOver builds a settings-backed ledger over st as the hub wires
+// it: budget, version and drain from the settings document, absence
+// confirmed by the environment's current broker adapter. It runs the
+// startup reconciliation pass.
+func newLedgerOver(t *testing.T, env *testEnv, st store.Store, clock *ledgerClock) *brokerbudget.Ledger {
 	t.Helper()
 	require.NoError(t, brokerbudget.SeedLimitDefinitions(context.Background(), st))
-	l, err := brokerbudget.New(brokerbudget.Config{
-		Store: st, Budgets: brokerbudget.SettingsBudgetResolver(st), Drain: brokerbudget.SettingsDrainChecker(),
-	})
+	cfg := brokerbudget.Config{
+		Store:         st,
+		Budgets:       brokerbudget.SettingsBudgetResolver(st),
+		BudgetVersion: brokerbudget.SettingsBudgetVersion(st),
+		Drain:         brokerbudget.SettingsDrainChecker(),
+		AbsenceConfirmer: func(ctx context.Context, brokerID string, kind budget.WorkloadKind, id string) (bool, error) {
+			if kind != budget.KindDesktop {
+				return false, nil
+			}
+			reporter, ok := env.deps.BrokerAdapter().(AllocationReporter)
+			if !ok {
+				return false, nil
+			}
+			return reporter.DesktopAllocationAbsent(ctx, brokerID, id)
+		},
+	}
+	if clock != nil {
+		cfg.Now = clock.now
+	}
+	l, err := brokerbudget.New(cfg)
 	require.NoError(t, err)
 	_, err = l.ReconcileAll(context.Background())
 	require.NoError(t, err)
 	return l
+}
+
+// newLedger is newLedgerOver on the environment's store.
+func newLedger(t *testing.T, env *testEnv) *brokerbudget.Ledger {
+	t.Helper()
+	return newLedgerOver(t, env, env.st, nil)
+}
+
+// reconcile runs one broker's reconciliation.
+func reconcile(t *testing.T, l *brokerbudget.Ledger, brokerID string) brokerbudget.ReconcileReport {
+	t.Helper()
+	rep, err := l.ReconcileBroker(context.Background(), brokerID)
+	require.NoError(t, err)
+	return rep
+}
+
+// chargedDesktopIDs lists the desktop IDs holding a CPU charge on brokerID.
+func chargedDesktopIDs(t *testing.T, st store.Store, brokerID string) []string {
+	t.Helper()
+	ctx := context.Background()
+	def, err := st.GetLimitDefinitionByName(ctx, store.LimitBrokerBudgetCPUMillis)
+	require.NoError(t, err)
+	rows, err := st.ListActiveReservations(ctx, def.ID, store.QuotaScopeBroker, brokerID)
+	require.NoError(t, err)
+	var ids []string
+	for _, r := range rows {
+		if kind, id, ok := budget.ParseResourceKey(r.ResourceID); ok && kind == budget.KindDesktop {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // putBrokerSettings writes the broker's desktop budget and drain.
@@ -103,7 +161,7 @@ func desktopCount(t *testing.T, l *brokerbudget.Ledger, brokerID string) int64 {
 
 func TestComponent_Budget_AdmissionDisabledRefusesBudgetBrokerOnly(t *testing.T) {
 	env := newComponentEnv(t, true)
-	ledger := newLedger(t, env.st)
+	ledger := newLedger(t, env)
 	env.deps.setBudget(ledger, false)
 	proj := env.seedProject(t, "budget-off-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
 	mixed, _ := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 2)
@@ -122,14 +180,29 @@ func TestComponent_Budget_AdmissionDisabledRefusesBudgetBrokerOnly(t *testing.T)
 	assert.Equal(t, legacy.ID, d.BrokerID)
 	assert.Zero(t, desktopCount(t, ledger, legacy.ID))
 
-	// No ledger at all: the same.
+	// Admission on without a ledger fails closed for every broker: no
+	// slot-count fallback.
 	env.deps.setBudget(nil, true)
-	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D", BrokerID: mixed.ID}, http.StatusServiceUnavailable, "desktop_budget_admission_disabled")
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D", BrokerID: mixed.ID}, http.StatusServiceUnavailable, "desktop_budget_unavailable")
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D", BrokerID: legacy.ID}, http.StatusServiceUnavailable, "desktop_budget_unavailable")
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D"}, http.StatusServiceUnavailable, "desktop_budget_unavailable")
+	used, _, _ := mgrOf(t, env, legacy.ID).CapacitySnapshot()
+	assert.Equal(t, 1, used, "only the desktop placed while admission was off")
+}
+
+// mgrOf returns the environment's registered manager for brokerID.
+func mgrOf(t *testing.T, env *testEnv, brokerID string) *desktop.BrokerDesktopManager {
+	t.Helper()
+	env.adapter.mu.RLock()
+	defer env.adapter.mu.RUnlock()
+	mgr, ok := env.adapter.brokers[brokerID]
+	require.True(t, ok)
+	return mgr
 }
 
 func TestComponent_Budget_ChargesReleasesAndDuplicateDeleteReleasesOnce(t *testing.T) {
 	env := newComponentEnv(t, true)
-	ledger := newLedger(t, env.st)
+	ledger := newLedger(t, env)
 	env.deps.setBudget(ledger, true)
 	proj := env.seedProject(t, "budget-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
 	broker, mgr := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
@@ -190,7 +263,7 @@ func (f *failCreateAdapter) CreateDesktop(ctx context.Context, brokerID, targetI
 
 func TestComponent_Budget_FailureAfterChargeReleasesCharge(t *testing.T) {
 	env := newComponentEnv(t, true)
-	ledger := newLedger(t, env.st)
+	ledger := newLedger(t, env)
 	env.deps.setBudget(ledger, true)
 	proj := env.seedProject(t, "budget-crash-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
 	broker, mgr := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
@@ -242,7 +315,7 @@ func TestComponent_Budget_FailureAfterChargeReleasesCharge(t *testing.T) {
 
 func TestComponent_Drain_BothOrderingsExplicitPlacementAndHeartbeat(t *testing.T) {
 	env := newComponentEnv(t, true)
-	ledger := newLedger(t, env.st)
+	ledger := newLedger(t, env)
 	env.deps.setBudget(ledger, true)
 	proj := env.seedProject(t, "drain-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
 	broker, mgr := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
@@ -288,22 +361,26 @@ func TestComponent_Drain_BothOrderingsExplicitPlacementAndHeartbeat(t *testing.T
 	assert.Zero(t, used)
 }
 
-// failListBrokersStore makes startup reconciliation fail while armed.
-type failListBrokersStore struct {
+// failListDesktopsStore makes a broker's reconciliation fail while armed.
+type failListDesktopsStore struct {
 	store.Store
-	armed bool
+	armed *atomic.Bool
 }
 
-func (f *failListBrokersStore) ListRuntimeBrokers(ctx context.Context, filter store.RuntimeBrokerFilter, opts store.ListOptions) (*store.ListResult[store.RuntimeBroker], error) {
-	if f.armed {
-		return nil, errors.New("injected broker list failure")
+func (f *failListDesktopsStore) ListDesktopsByBroker(ctx context.Context, brokerID string) ([]*store.Desktop, error) {
+	if f.armed.Load() {
+		return nil, errors.New("injected desktop list failure")
 	}
-	return f.Store.ListRuntimeBrokers(ctx, filter, opts)
+	return f.Store.ListDesktopsByBroker(ctx, brokerID)
+}
+
+func (f *failListDesktopsStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
+	return f.Store.WithTx(ctx, func(tx store.Store) error { return fn(&failListDesktopsStore{Store: tx, armed: f.armed}) })
 }
 
 func TestComponent_Budget_RestartReconcilesBeforeAdmitting(t *testing.T) {
 	env := newComponentEnv(t, true)
-	ledger := newLedger(t, env.st)
+	ledger := newLedger(t, env)
 	env.deps.setBudget(ledger, true)
 	proj := env.seedProject(t, "restart-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
 	broker, _ := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
@@ -311,18 +388,22 @@ func TestComponent_Budget_RestartReconcilesBeforeAdmitting(t *testing.T) {
 	ctx := context.Background()
 
 	d1 := env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D1"}, http.StatusCreated, "")
-	d2 := env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D2"}, http.StatusCreated, "")
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D2"}, http.StatusCreated, "")
 	// The process dies between the capacity release mark and the charge
-	// release of d1.
+	// release of d1: the row says released, which is definitive.
 	_, newly, err := env.st.MarkDesktopCapacityReleased(ctx, d1.ID)
 	require.NoError(t, err)
 	require.True(t, newly)
 	assert.EqualValues(t, 2, desktopCount(t, ledger, broker.ID))
 
-	// The next process: its ledger refuses until reconciliation completes.
-	flaky := &failListBrokersStore{Store: env.st, armed: true}
+	// The next process: its ledger refuses the broker until its
+	// reconciliation completes.
+	var armed atomic.Bool
+	armed.Store(true)
+	flaky := &failListDesktopsStore{Store: env.st, armed: &armed}
 	restarted, err := brokerbudget.New(brokerbudget.Config{
-		Store: flaky, Budgets: brokerbudget.SettingsBudgetResolver(flaky), Drain: brokerbudget.SettingsDrainChecker(),
+		Store: flaky, Budgets: brokerbudget.SettingsBudgetResolver(flaky), BudgetVersion: brokerbudget.SettingsBudgetVersion(flaky),
+		Drain: brokerbudget.SettingsDrainChecker(),
 	})
 	require.NoError(t, err)
 	_, err = restarted.ReconcileAll(ctx)
@@ -333,12 +414,235 @@ func TestComponent_Budget_RestartReconcilesBeforeAdmitting(t *testing.T) {
 
 	// Reconciliation releases d1's stale charge once; the DELETE retry of
 	// d1 then finds nothing more to release, and d3 fits.
-	flaky.armed = false
+	armed.Store(false)
 	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D3"}, http.StatusCreated, "")
 	assert.EqualValues(t, 2, desktopCount(t, restarted, broker.ID))
 	body := env.deleteDesktopExpect(t, d1.ID, "o1")
 	assert.Equal(t, true, body["already_deleted"])
 	assert.EqualValues(t, 2, desktopCount(t, restarted, broker.ID))
 	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D4"}, http.StatusConflict, "desktop_budget_exhausted")
-	_ = d2
+}
+
+// failDeleteAdapter fails DeleteDesktop while armed.
+type failDeleteAdapter struct {
+	BrokerAdapter
+	armed atomic.Bool
+}
+
+func (f *failDeleteAdapter) DeleteDesktop(ctx context.Context, brokerID, allocationID string) (bool, error) {
+	if f.armed.Load() {
+		return false, errors.New("injected teardown failure")
+	}
+	return f.BrokerAdapter.DeleteDesktop(ctx, brokerID, allocationID)
+}
+
+func TestComponent_Budget_InsertFailureKeepsChargeUntilTeardownConfirmed(t *testing.T) {
+	env := newComponentEnv(t, true)
+	ledger := newLedger(t, env)
+	env.deps.setBudget(ledger, true)
+	proj := env.seedProject(t, "insert-fail-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, mgr := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
+	env.putBrokerSettings(t, broker.ID, twoDesktopBudget(), false)
+	origStore := env.deps.Store()
+	origAdapter := env.deps.BrokerAdapter()
+
+	// The desktop insert fails and the broker teardown fails too: the
+	// allocation is live on the broker, so the charge stays held.
+	fault := &failDeleteAdapter{BrokerAdapter: origAdapter}
+	fault.armed.Store(true)
+	env.deps.setAdapter(fault)
+	env.deps.setStore(&failCreateDesktopStore{Store: origStore})
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D"}, http.StatusInternalServerError, "store_error")
+	env.deps.setStore(origStore)
+	assert.EqualValues(t, 1, desktopCount(t, ledger, broker.ID), "charge held while the allocation may be live")
+	used, _, _ := mgr.CapacitySnapshot()
+	assert.Equal(t, 1, used)
+	ids := chargedDesktopIDs(t, env.st, broker.ID)
+	require.Len(t, ids, 1)
+	alloc, ok := mgr.GetByDesktopID(ids[0])
+	require.True(t, ok, "the allocation outlived the failed insert")
+
+	// Reconciliation sees no row but the broker still knows the desktop:
+	// unresolved, kept, whatever its age.
+	rep := reconcile(t, ledger, broker.ID)
+	assert.Equal(t, 1, rep.Unresolved)
+	assert.Zero(t, rep.Released)
+	assert.EqualValues(t, 1, desktopCount(t, ledger, broker.ID))
+	// And it counts: only one more default desktop fits.
+	env.deps.setAdapter(origAdapter)
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D1"}, http.StatusCreated, "")
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D2"}, http.StatusConflict, "desktop_budget_exhausted")
+
+	// Late teardown on the broker: the absence is now confirmed, and the
+	// charge is released once.
+	released, err := mgr.DeleteAllocation(alloc.AllocationID)
+	require.NoError(t, err)
+	require.True(t, released)
+	rep = reconcile(t, ledger, broker.ID)
+	assert.Equal(t, 1, rep.Released)
+	assert.Equal(t, 1, rep.Kept)
+	rep = reconcile(t, ledger, broker.ID)
+	assert.Zero(t, rep.Released)
+	assert.EqualValues(t, 1, desktopCount(t, ledger, broker.ID))
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D2"}, http.StatusCreated, "")
+}
+
+func TestComponent_Budget_AgedRowlessLiveAllocationStaysCharged(t *testing.T) {
+	env := newComponentEnv(t, true)
+	clock := &ledgerClock{}
+	ledger := newLedgerOver(t, env, env.st, clock)
+	env.deps.setBudget(ledger, true)
+	proj := env.seedProject(t, "aged-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, mgr := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
+	env.putBrokerSettings(t, broker.ID, twoDesktopBudget(), false)
+	ctx := context.Background()
+
+	// A previous process charged and allocated this desktop and died
+	// before inserting its row.
+	const orphanID = "11111111-2222-4333-8444-555555555555"
+	_, err := ledger.Admit(ctx, brokerbudget.AdmitRequest{BrokerID: broker.ID, Kind: budget.KindDesktop, ResourceID: orphanID})
+	require.NoError(t, err)
+	alloc, err := mgr.ReserveAndCreate(ctx, proj.ID, orphanID, "orphan", 1, 1)
+	require.NoError(t, err)
+
+	// Restart, long after: the charge is older than PendingGrace, the
+	// allocation is live, and nothing releases it.
+	clock.skew.Store(int64(3 * brokerbudget.PendingGrace))
+	restarted := newLedgerOver(t, env, env.st, clock)
+	env.deps.setBudget(restarted, true)
+	rep := reconcile(t, restarted, broker.ID)
+	assert.Equal(t, 1, rep.Unresolved)
+	assert.Zero(t, rep.Released)
+	assert.EqualValues(t, 1, desktopCount(t, restarted, broker.ID))
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D1"}, http.StatusCreated, "")
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D2"}, http.StatusConflict, "desktop_budget_exhausted")
+
+	// Confirmed orphan cleanup: once the broker no longer holds the
+	// allocation, one reconciliation releases the charge, and only one.
+	released, err := mgr.DeleteAllocation(alloc.AllocationID)
+	require.NoError(t, err)
+	require.True(t, released)
+	rep = reconcile(t, restarted, broker.ID)
+	assert.Equal(t, 1, rep.Released)
+	rep = reconcile(t, restarted, broker.ID)
+	assert.Zero(t, rep.Released)
+	assert.EqualValues(t, 1, desktopCount(t, restarted, broker.ID))
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D2"}, http.StatusCreated, "")
+}
+
+func TestComponent_Budget_RemovalRestartReaddPreservesCharges(t *testing.T) {
+	env := newComponentEnv(t, true)
+	ledger := newLedger(t, env)
+	env.deps.setBudget(ledger, true)
+	proj := env.seedProject(t, "readd-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, _ := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
+	env.putBrokerSettings(t, broker.ID, twoDesktopBudget(), false)
+
+	d1 := env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D1"}, http.StatusCreated, "")
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D2"}, http.StatusCreated, "")
+
+	// Budget removed: nothing admits, the charges stay.
+	env.putBrokerSettings(t, broker.ID, nil, false)
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D3"}, http.StatusServiceUnavailable, "desktop_budget_unknown")
+	rep := reconcile(t, ledger, broker.ID)
+	assert.True(t, rep.NoBudget)
+	assert.Equal(t, 2, rep.Kept)
+	assert.EqualValues(t, 2, desktopCount(t, ledger, broker.ID))
+
+	// Restart, then the budget comes back: the first admission reconciles
+	// under the re-added budget and finds it already full.
+	restarted := newLedger(t, env)
+	env.deps.setBudget(restarted, true)
+	env.putBrokerSettings(t, broker.ID, twoDesktopBudget(), false)
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D3"}, http.StatusConflict, "desktop_budget_exhausted")
+	assert.EqualValues(t, 2, desktopCount(t, restarted, broker.ID))
+	env.deleteDesktopExpect(t, d1.ID, "o1")
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D3"}, http.StatusCreated, "")
+}
+
+func TestComponent_Budget_FirstBudgetAddAndFlagOnChargeExistingDesktops(t *testing.T) {
+	env := newComponentEnv(t, true)
+	ledger := newLedger(t, env)
+	env.deps.setBudget(ledger, false)
+	proj := env.seedProject(t, "first-add-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, mgr := env.seedBroker(t, proj.ID, "legacy-broker", []string{"desktops"}, []string{"desktops"}, 10)
+
+	// Admission off, no budget: two desktops by slot count, uncharged.
+	d1 := env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D1"}, http.StatusCreated, "")
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D2"}, http.StatusCreated, "")
+	assert.Zero(t, desktopCount(t, ledger, broker.ID))
+
+	// A budget appears while admission is still off: the broker refuses.
+	env.putBrokerSettings(t, broker.ID, twoDesktopBudget(), false)
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D3"}, http.StatusServiceUnavailable, "desktop_budget_admission_disabled")
+	assert.Zero(t, desktopCount(t, ledger, broker.ID))
+
+	// Admission turned on: the first placement reconciles the broker,
+	// charging the two live desktops before deciding, and the budget of
+	// two is full. Nothing was oversubscribed.
+	env.deps.setBudget(ledger, true)
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D3"}, http.StatusConflict, "desktop_budget_exhausted")
+	assert.EqualValues(t, 2, desktopCount(t, ledger, broker.ID))
+	used, _, _ := mgr.CapacitySnapshot()
+	assert.Equal(t, 2, used)
+	env.deleteDesktopExpect(t, d1.ID, "o1")
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D3"}, http.StatusCreated, "")
+	assert.EqualValues(t, 2, desktopCount(t, ledger, broker.ID))
+}
+
+// orderedBrokers seeds two desktop brokers for projectID and returns them
+// in generic placement order (GetProjectProviders), first candidate first.
+func orderedBrokers(t *testing.T, env *testEnv, projectID, nameA, nameB string) (first, second *store.RuntimeBroker) {
+	t.Helper()
+	a, _ := env.seedBroker(t, projectID, nameA, []string{"desktops"}, []string{"desktops"}, 10)
+	b, _ := env.seedBroker(t, projectID, nameB, []string{"desktops"}, []string{"desktops"}, 10)
+	providers, err := env.st.GetProjectProviders(context.Background(), projectID)
+	require.NoError(t, err)
+	require.Len(t, providers, 2)
+	if providers[0].BrokerID == a.ID {
+		return a, b
+	}
+	require.Equal(t, b.ID, providers[0].BrokerID)
+	return b, a
+}
+
+func TestComponent_Budget_AutoPlacementSkipsDrainedAndUnconfigured(t *testing.T) {
+	env := newComponentEnv(t, true)
+	ledger := newLedger(t, env)
+	env.deps.setBudget(ledger, true)
+
+	t.Run("drained first candidate", func(t *testing.T) {
+		proj := env.seedProject(t, "auto-drain-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+		// Roles follow the candidate order so the refusing broker is the
+		// first candidate.
+		drained, configured := orderedBrokers(t, env, proj.ID, "drained", "configured")
+		drainedMgr := mgrOf(t, env, drained.ID)
+		env.putBrokerSettings(t, drained.ID, twoDesktopBudget(), true)
+		env.putBrokerSettings(t, configured.ID, twoDesktopBudget(), false)
+
+		d := env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D"}, http.StatusCreated, "")
+		assert.Equal(t, configured.ID, d.BrokerID)
+		used, _, _ := drainedMgr.CapacitySnapshot()
+		assert.Zero(t, used)
+		assert.Zero(t, desktopCount(t, ledger, drained.ID))
+		env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D", BrokerID: drained.ID}, http.StatusServiceUnavailable, "broker_draining")
+	})
+	t.Run("unconfigured first candidate", func(t *testing.T) {
+		proj := env.seedProject(t, "auto-unconf-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+		unconfigured, configured := orderedBrokers(t, env, proj.ID, "unconfigured", "configured-2")
+		unconfMgr := mgrOf(t, env, unconfigured.ID)
+		env.putBrokerSettings(t, configured.ID, twoDesktopBudget(), false)
+
+		d := env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D"}, http.StatusCreated, "")
+		assert.Equal(t, configured.ID, d.BrokerID)
+		used, _, _ := unconfMgr.CapacitySnapshot()
+		assert.Zero(t, used)
+		env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D", BrokerID: unconfigured.ID}, http.StatusServiceUnavailable, "desktop_budget_unknown")
+	})
+	t.Run("no admitting candidate reports the first refusal", func(t *testing.T) {
+		proj := env.seedProject(t, "auto-none-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+		drained, _ := env.seedBroker(t, proj.ID, "drained-only", []string{"desktops"}, []string{"desktops"}, 10)
+		env.putBrokerSettings(t, drained.ID, twoDesktopBudget(), true)
+		env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D"}, http.StatusServiceUnavailable, "broker_draining")
+	})
 }

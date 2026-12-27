@@ -53,6 +53,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/cronzone"
 	"github.com/GoogleCloudPlatform/scion/pkg/cspreport"
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
@@ -4938,15 +4939,31 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	seedLimitDefinitions(ctx, s)
 
 	// Shared broker budget ledger (ptone/scion#12807): budget and operator
-	// drain come from the broker settings document; before it admits, it
-	// reconciles its charges with the desktop and agent records (a failure
-	// here is retried on the first admission).
+	// drain come from the broker settings document; before a broker admits,
+	// its charges are reconciled with the desktop and agent records under
+	// its current budget configuration (the startup pass here warms that;
+	// a failure is retried on the broker's first admission). Reconciliation
+	// writes only from admission and this pass, never from a read path.
 	if ledger, err := brokerbudget.New(brokerbudget.Config{
-		Store:    s,
-		Logger:   logging.Subsystem("hub.broker-budget"),
-		Budgets:  brokerbudget.SettingsBudgetResolver(s),
-		Drain:    brokerbudget.SettingsDrainChecker(),
-		Enforced: srv.brokerQuotasEnforced,
+		Store:         s,
+		Logger:        logging.Subsystem("hub.broker-budget"),
+		Budgets:       brokerbudget.SettingsBudgetResolver(s),
+		BudgetVersion: brokerbudget.SettingsBudgetVersion(s),
+		Drain:         brokerbudget.SettingsDrainChecker(),
+		Enforced:      srv.brokerQuotasEnforced,
+		// A charge whose desktop row never appeared is released only when
+		// the co-located desktop provider confirms it holds no such
+		// allocation (ptone/scion#13027).
+		AbsenceConfirmer: func(ctx context.Context, brokerID string, kind budget.WorkloadKind, id string) (bool, error) {
+			if kind != budget.KindDesktop {
+				return false, nil
+			}
+			reporter, ok := srv.desktopBrokerAdapter.(desktops.AllocationReporter)
+			if !ok {
+				return false, nil
+			}
+			return reporter.DesktopAllocationAbsent(ctx, brokerID, id)
+		},
 	}); err != nil {
 		slog.Warn("broker budget ledger unavailable; brokers with a shared budget refuse desktop placement", "error", err)
 	} else {

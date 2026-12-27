@@ -121,44 +121,63 @@ func mustKey(t *testing.T, kind budget.WorkloadKind, id string) string {
 	return k
 }
 
-func TestReconcile_StaleDesktopChargesReleasedOnce(t *testing.T) {
+func TestReconcile_RowlessChargesStayUntilAbsenceConfirmed(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	// Charges whose desktops never got a row: the crash window between the
-	// charge and the desktop insert, across a restart.
+	// charge and the desktop insert, across a restart. The broker
+	// allocation precedes the row, so a missing row proves nothing.
 	for _, id := range []string{"d1", "d2"} {
 		_, err := e.ledger.Admit(ctx, desktopReq(id))
 		require.NoError(t, err)
 	}
 	require.Equal(t, 4, e.activeRows(brokerA))
 
-	// Young charges may belong to an admission still inserting its row
-	// (on this or another hub replica): kept.
 	rep, err := e.ledger.ReconcileBroker(ctx, brokerA)
 	require.NoError(t, err)
-	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Pending: 2}, rep)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Unresolved: 2}, rep)
 	assert.Equal(t, 4, e.activeRows(brokerA))
 
-	e.advance(PendingGrace)
+	// Age is a diagnostic only: well past PendingGrace, still charged.
+	e.advance(2 * PendingGrace)
 	rep, err = e.ledger.ReconcileBroker(ctx, brokerA)
 	require.NoError(t, err)
-	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Released: 2}, rep)
-	assert.Zero(t, e.activeRows(brokerA))
-	assert.Zero(t, e.usage(brokerA).Pool)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Unresolved: 2}, rep)
+	assert.Equal(t, 4, e.activeRows(brokerA))
+	assert.Equal(t, budget.Charge{CPUMillis: 2000, MemoryMiB: 4096}, e.usage(brokerA).Pool, "unresolved charges still count against admission")
 
-	// A second pass after a clean one changes nothing: released once.
+	// A positively confirmed absence releases, once; the other stays.
+	e.confirmAbsent(brokerA, budget.KindDesktop, "d1")
 	rep, err = e.ledger.ReconcileBroker(ctx, brokerA)
 	require.NoError(t, err)
-	assert.Equal(t, ReconcileReport{BrokerID: brokerA}, rep)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Released: 1, Unresolved: 1}, rep)
+	assert.Equal(t, 2, e.activeRows(brokerA))
+	rep, err = e.ledger.ReconcileBroker(ctx, brokerA)
+	require.NoError(t, err)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Unresolved: 1}, rep)
 	assert.Zero(t, e.ledger.heldBrokerLocks())
+
+	// Late completion: the row of d2 arrives after reconciliation saw it
+	// missing; its charge was never lost and now matches a live desktop.
+	proj := e.createProject()
+	d := &store.Desktop{ID: "d2", ProjectID: proj, Name: "late", Status: store.DesktopStatusRunning,
+		BrokerID: brokerA, TargetID: "linux:" + brokerA, AllocationID: uuid.NewString(), CreatedByID: "owner"}
+	require.NoError(t, e.st.CreateDesktop(ctx, d))
+	rep, err = e.ledger.ReconcileBroker(ctx, brokerA)
+	require.NoError(t, err)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 1}, rep)
 }
 
 func TestReconcile_DesktopsKeptChargedRepairedReleased(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
+	// Reconciled once under this budget, as after startup; the rows below
+	// are then what a crashed process could have left behind.
+	_, err := e.ledger.ReconcileBroker(ctx, brokerA)
+	require.NoError(t, err)
 	proj := e.createProject()
 	kept := e.createDesktop(proj, brokerA, store.DesktopStatusRunning, false)
-	_, err := e.ledger.Admit(ctx, AdmitRequest{BrokerID: brokerA, Kind: budget.KindDesktop, ResourceID: kept.ID,
+	_, err = e.ledger.Admit(ctx, AdmitRequest{BrokerID: brokerA, Kind: budget.KindDesktop, ResourceID: kept.ID,
 		Request: budget.Request{CPUMillis: 1500, MemoryMiB: 2048}})
 	require.NoError(t, err)
 	uncharged := e.createDesktop(proj, brokerA, store.DesktopStatusProvisioning, false)
@@ -172,17 +191,13 @@ func TestReconcile_DesktopsKeptChargedRepairedReleased(t *testing.T) {
 	e.insertCharge(brokerA, mustKey(t, budget.KindDesktop, moved.ID), 1000, 2048)
 	e.insertCharge(brokerA, mustKey(t, budget.KindDesktop, "gone"), 1000, 2048)
 	e.insertCharge(brokerA, "mystery:row", 7, 7)
+	e.advance(2 * PendingGrace)
 
-	// Rows that exist are definitive at any age; only "gone" has no row
-	// and waits out the grace.
+	// Rows that exist are definitive; "gone" has no row and is unresolved
+	// whatever its age.
 	rep, err := e.ledger.ReconcileBroker(ctx, brokerA)
 	require.NoError(t, err)
-	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 2, Pending: 1, Released: 2, Charged: 1, Repaired: 1, Unknown: 1}, rep)
-	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 2048}, e.charge(brokerA, mustKey(t, budget.KindDesktop, "gone")))
-	e.advance(PendingGrace)
-	rep, err = e.ledger.ReconcileBroker(ctx, brokerA)
-	require.NoError(t, err)
-	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 4, Released: 1, Unknown: 1}, rep)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 2, Unresolved: 1, Released: 2, Charged: 1, Repaired: 1, Unknown: 1}, rep)
 
 	deskKey := func(d *store.Desktop) string { return mustKey(t, budget.KindDesktop, d.ID) }
 	assert.Equal(t, budget.Charge{CPUMillis: 1500, MemoryMiB: 2048}, e.charge(brokerA, deskKey(kept)), "kept at its admitted price")
@@ -191,21 +206,23 @@ func TestReconcile_DesktopsKeptChargedRepairedReleased(t *testing.T) {
 	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 2048}, e.charge(brokerA, deskKey(deleting)), "an unconfirmed teardown still holds capacity")
 	assert.Zero(t, e.charge(brokerA, deskKey(released)))
 	assert.Zero(t, e.charge(brokerA, deskKey(moved)))
-	assert.Zero(t, e.charge(brokerA, mustKey(t, budget.KindDesktop, "gone")))
+	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 2048}, e.charge(brokerA, mustKey(t, budget.KindDesktop, "gone")), "row-less charge kept")
 	assert.Equal(t, budget.Charge{CPUMillis: 7, MemoryMiB: 7}, e.charge(brokerA, "mystery:row"), "unknown kind kept")
-	u := e.usage(brokerA)
-	assert.EqualValues(t, 4, u.Desktops.Count)
+	assert.EqualValues(t, 5, e.usage(brokerA).Desktops.Count)
 
-	// A desktop whose budget cannot be charged within the ceilings is still
-	// recorded: reconciliation never refuses, admission does afterwards.
-	e.setBudget(brokerA, &budget.BrokerBudget{AllocatableCPUMillis: 1000, AllocatableMemoryMiB: 2048,
-		AgentDefault: budget.Charge{CPUMillis: 500, MemoryMiB: 512}, Desktops: budget.ClassCeiling{MaxCount: 10}})
+	// A second pass changes nothing.
 	rep, err = e.ledger.ReconcileBroker(ctx, brokerA)
 	require.NoError(t, err)
-	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 4, Unknown: 1}, rep)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 4, Unresolved: 1, Unknown: 1}, rep)
+
+	// A budget the charges no longer fit is still recorded in full:
+	// reconciliation never refuses, admission does afterwards.
+	e.setBudget(brokerA, &budget.BrokerBudget{AllocatableCPUMillis: 1000, AllocatableMemoryMiB: 2048,
+		AgentDefault: budget.Charge{CPUMillis: 500, MemoryMiB: 512}, Desktops: budget.ClassCeiling{MaxCount: 10}})
 	_, err = e.ledger.Admit(ctx, desktopReq("d-new"))
 	var exceeded *ExceededError
 	require.ErrorAs(t, err, &exceeded)
+	assert.EqualValues(t, 5, e.usage(brokerA).Desktops.Count)
 	assert.Zero(t, e.ledger.heldBrokerLocks())
 }
 
@@ -234,20 +251,23 @@ func TestReconcile_AgentChargesFollowCapacityRules(t *testing.T) {
 	e.insertCharge(brokerA, agentKey(stopped), 1000, 1024)
 	moved := e.createAgent(proj, brokerB, "running")
 	e.insertCharge(brokerA, agentKey(moved), 1000, 1024)
-	e.insertCharge(brokerA, mustKey(t, budget.KindAgent, uuid.NewString()), 1000, 1024)
+	rowless := uuid.NewString()
+	e.insertCharge(brokerA, mustKey(t, budget.KindAgent, rowless), 1000, 1024)
 	uncharged := e.createAgent(proj, brokerA, "running")
-	e.advance(PendingGrace)
+	e.advance(2 * PendingGrace)
 
 	// Without the agent hook (this slice), uncharged agents stay with the
-	// count-only quota; charged ones follow the capacity rules.
+	// count-only quota; charged ones follow the capacity rules; a charge
+	// with no agent row stays until its absence is confirmed.
 	rep, err := e.ledger.ReconcileBroker(ctx, brokerA)
 	require.NoError(t, err)
-	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 1, Repaired: 1, Released: 3}, rep)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 1, Repaired: 1, Released: 2, Unresolved: 1}, rep)
 	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 1024}, e.charge(brokerA, agentKey(running)))
 	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 1024}, e.charge(brokerA, agentKey(launching)), "in-flight launch holds capacity")
 	assert.Zero(t, e.charge(brokerA, agentKey(stopped)))
 	assert.Zero(t, e.charge(brokerA, agentKey(moved)))
 	assert.Zero(t, e.charge(brokerA, agentKey(uncharged)))
+	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 1024}, e.charge(brokerA, mustKey(t, budget.KindAgent, rowless)))
 
 	// With the hook (the agent-charging slice), live agents without a
 	// charge are charged at the agent default.
@@ -266,34 +286,40 @@ func TestReconcile_AgentChargesFollowCapacityRules(t *testing.T) {
 	}
 	rep, err = e.ledger.ReconcileBroker(ctx, brokerA)
 	require.NoError(t, err)
-	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 2, Charged: 1}, rep)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 2, Charged: 1, Unresolved: 1}, rep)
 	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 1024}, e.charge(brokerA, agentKey(uncharged)))
-	assert.EqualValues(t, 3, e.usage(brokerA).Agents.Count)
+	assert.EqualValues(t, 4, e.usage(brokerA).Agents.Count)
 
-	// A legacy agent-only broker (no budget) is untouched by the hook: its
-	// rows, if any, are released and nothing is charged.
+	// A legacy agent-only broker (no budget) is untouched by the hook:
+	// nothing is charged, and a stray half pair of no known price is kept.
 	e.setBudget(brokerB, nil)
+	e.insertCharge(brokerB, agentKey(moved), 1000, 0)
 	rep, err = e.ledger.ReconcileBroker(ctx, brokerB)
 	require.NoError(t, err)
-	assert.Equal(t, ReconcileReport{BrokerID: brokerB, NoBudget: true}, rep)
-	assert.Zero(t, e.activeRows(brokerB))
+	assert.Equal(t, ReconcileReport{BrokerID: brokerB, Kept: 1, NoBudget: true}, rep)
+	assert.Equal(t, 1, e.activeRows(brokerB))
 }
 
-func TestReconcileAll_NoBudgetAndRetiredBrokersReleased(t *testing.T) {
+func TestReconcileAll_NoBudgetAndRetiredBrokersKeepCharges(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	proj := e.createProject()
 	live := e.createDesktop(proj, brokerA, store.DesktopStatusRunning, false)
 	e.insertCharge(brokerA, mustKey(t, budget.KindDesktop, live.ID), 1000, 2048)
-	// brokerB exists but has no shared budget: a legacy broker whose stray
-	// rows (from a budget since removed) are released.
+	// brokerB exists but has no shared budget (removed): its charges stay,
+	// a released row is still released, nothing new is charged.
+	e.setBudget(brokerB, nil)
+	bLive := e.createDesktop(proj, brokerB, store.DesktopStatusRunning, false)
+	e.insertCharge(brokerB, mustKey(t, budget.KindDesktop, bLive.ID), 1000, 2048)
+	bUncharged := e.createDesktop(proj, brokerB, store.DesktopStatusRunning, false)
+	bReleased := e.createDesktop(proj, brokerB, store.DesktopStatusDeleting, true)
+	e.insertCharge(brokerB, mustKey(t, budget.KindDesktop, bReleased.ID), 1000, 2048)
 	e.insertCharge(brokerB, mustKey(t, budget.KindDesktop, "old"), 1000, 2048)
-	// brokerC has rows but no broker row: retired.
+	// brokerC has charges but no broker row: retired, charges kept.
 	e.setBudget(brokerC, mixedBudget())
 	e.insertCharge(brokerC, mustKey(t, budget.KindDesktop, "orphan"), 1000, 2048)
 	e.insertCharge(brokerC, mustKey(t, budget.KindAgent, "orphan"), 1000, 1024)
-	// Young rows: a retired broker or a broker without a budget releases
-	// them regardless of age.
+	e.advance(2 * PendingGrace)
 
 	reports, err := e.ledger.ReconcileAll(ctx)
 	require.NoError(t, err)
@@ -303,47 +329,66 @@ func TestReconcileAll_NoBudgetAndRetiredBrokersReleased(t *testing.T) {
 	}
 	assert.Len(t, byID, 3)
 	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 1}, byID[brokerA])
-	assert.Equal(t, ReconcileReport{BrokerID: brokerB, Released: 1, NoBudget: true}, byID[brokerB])
-	assert.Equal(t, ReconcileReport{BrokerID: brokerC, Released: 2, Retired: true}, byID[brokerC])
+	assert.Equal(t, ReconcileReport{BrokerID: brokerB, Kept: 1, Released: 1, Unresolved: 1, NoBudget: true}, byID[brokerB])
+	assert.Equal(t, ReconcileReport{BrokerID: brokerC, Unresolved: 2, Retired: true}, byID[brokerC])
 	assert.Equal(t, 2, e.activeRows(brokerA))
-	assert.Zero(t, e.activeRows(brokerB))
-	assert.Zero(t, e.activeRows(brokerC))
-	assert.True(t, e.ledger.Ready())
+	assert.Equal(t, 4, e.activeRows(brokerB))
+	assert.Zero(t, e.charge(brokerB, mustKey(t, budget.KindDesktop, bUncharged.ID)), "no budget: nothing new is charged")
+	assert.Equal(t, 4, e.activeRows(brokerC))
 	assert.Zero(t, e.ledger.heldBrokerLocks())
+	for _, id := range []string{brokerA, brokerB, brokerC} {
+		ok, err := e.ledger.Reconciled(ctx, id)
+		require.NoError(t, err)
+		assert.True(t, ok, id)
+	}
 
-	// Rerun: nothing to do, and the retired scope is no longer visited.
+	// Re-adding brokerB's budget: the next admission reconciles under the
+	// new configuration, charging the uncharged live desktop first.
+	e.setBudget(brokerB, mixedBudget())
+	ok, err := e.ledger.Reconciled(ctx, brokerB)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	_, err = e.ledger.Admit(ctx, AdmitRequest{BrokerID: brokerB, Kind: budget.KindDesktop, ResourceID: "b-new"})
+	require.NoError(t, err)
+	assert.Equal(t, budget.DefaultDesktopCharge, e.charge(brokerB, mustKey(t, budget.KindDesktop, bUncharged.ID)))
+	assert.EqualValues(t, 4, e.usage(brokerB).Desktops.Count, "live, unresolved and new charges all count")
+
+	// Rerun: nothing to do.
 	reports, err = e.ledger.ReconcileAll(ctx)
 	require.NoError(t, err)
-	require.Len(t, reports, 2)
+	require.Len(t, reports, 3)
 	for _, r := range reports {
-		assert.Equal(t, ReconcileReport{BrokerID: r.BrokerID, Kept: r.Kept, NoBudget: r.BrokerID == brokerB}, r)
+		assert.Zero(t, r.Released+r.Charged+r.Repaired, r.BrokerID)
 	}
 }
 
-// failListBrokers makes ListRuntimeBrokers fail while armed, so startup
-// reconciliation cannot complete.
-type failListBrokers struct {
+// failListDesktops makes ReconcileBroker fail while armed.
+type failListDesktops struct {
 	store.Store
 	armed bool
 }
 
-func (f *failListBrokers) ListRuntimeBrokers(ctx context.Context, filter store.RuntimeBrokerFilter, opts store.ListOptions) (*store.ListResult[store.RuntimeBroker], error) {
+func (f *failListDesktops) ListDesktopsByBroker(ctx context.Context, brokerID string) ([]*store.Desktop, error) {
 	if f.armed {
-		return nil, errors.New("injected broker list failure")
+		return nil, errors.New("injected desktop list failure")
 	}
-	return f.Store.ListRuntimeBrokers(ctx, filter, opts)
+	return f.Store.ListDesktopsByBroker(ctx, brokerID)
 }
 
-func TestAdmit_GatedUntilReconciled(t *testing.T) {
+func (f *failListDesktops) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
+	return f.Store.WithTx(ctx, func(tx store.Store) error { return fn(&failListDesktops{Store: tx, armed: f.armed}) })
+}
+
+func TestAdmit_GatedPerBrokerUntilReconciled(t *testing.T) {
 	raw := entadapter.NewCompositeStore(enttest.NewClient(t))
-	wrapped := &failListBrokers{Store: raw, armed: true}
+	wrapped := &failListDesktops{Store: raw, armed: true}
 	e := newEnv(t, func(c *Config) { c.Store = wrapped })
-	e.ledger.ready.Store(false)
 	ctx := context.Background()
-	// Rows left by a previous process for a desktop that was never inserted.
+	proj := e.createProject()
+	// A live desktop placed before the broker had a budget: uncharged.
+	existing := e.createDesktop(proj, brokerA, store.DesktopStatusRunning, false)
+	// And a charge left by a previous process for a desktop never inserted.
 	e.insertCharge(brokerA, mustKey(t, budget.KindDesktop, "stale"), 1000, 2048)
-	e.advance(PendingGrace)
-	assert.False(t, e.ledger.Ready())
 
 	// A legacy broker is not gated: agents on a broker without a budget
 	// are reported legacy without touching the ledger.
@@ -351,25 +396,52 @@ func TestAdmit_GatedUntilReconciled(t *testing.T) {
 	res, err := e.ledger.Admit(ctx, AdmitRequest{BrokerID: brokerB, Kind: budget.KindAgent, ResourceID: "a1"})
 	require.NoError(t, err)
 	assert.Equal(t, OutcomeLegacy, res.Outcome)
-	assert.False(t, e.ledger.Ready())
 
-	// A shared budget refuses until reconciliation has run, and the stale
-	// rows still count (nothing is admitted on unreconciled capacity).
+	// A shared budget refuses until the broker reconciles, and the stale
+	// charge still counts (nothing is admitted on unreconciled capacity).
 	_, err = e.ledger.Admit(ctx, desktopReq("d-new"))
 	require.ErrorIs(t, err, ErrReconcilePending)
-	assert.Contains(t, err.Error(), "injected broker list failure")
-	assert.False(t, e.ledger.Ready())
+	assert.Contains(t, err.Error(), "injected desktop list failure")
+	ok, err := e.ledger.Reconciled(ctx, brokerA)
+	require.NoError(t, err)
+	assert.False(t, ok)
 	assert.Equal(t, 2, e.activeRows(brokerA))
 
 	// Once the store recovers, the next admission reconciles first: the
-	// stale rows are released and the desktop admits.
+	// existing desktop is charged, the stale charge stays (no row, no
+	// confirmed absence), and the new desktop admits on what is left.
 	wrapped.armed = false
 	res, err = e.ledger.Admit(ctx, desktopReq("d-new"))
 	require.NoError(t, err)
 	assert.Equal(t, OutcomeAdmitted, res.Outcome)
-	assert.True(t, e.ledger.Ready())
-	assert.Zero(t, e.charge(brokerA, mustKey(t, budget.KindDesktop, "stale")))
-	assert.EqualValues(t, 1, e.usage(brokerA).Desktops.Count)
+	ok, err = e.ledger.Reconciled(ctx, brokerA)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, budget.DefaultDesktopCharge, e.charge(brokerA, mustKey(t, budget.KindDesktop, existing.ID)))
+	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 2048}, e.charge(brokerA, mustKey(t, budget.KindDesktop, "stale")))
+	assert.EqualValues(t, 3, e.usage(brokerA).Desktops.Count)
+	// 4000m usable: existing + stale + d-new leave one; the fifth refuses.
+	_, err = e.ledger.Admit(ctx, desktopReq("d-4"))
+	require.NoError(t, err)
+	_, err = e.ledger.Admit(ctx, desktopReq("d-5"))
+	var exceeded *ExceededError
+	require.ErrorAs(t, err, &exceeded)
+
+	// Changing the budget (or re-adding the same one) reconciles again
+	// before admitting; InvalidateBroker forces it without a change.
+	e.setBudget(brokerA, mixedBudget())
+	ok, err = e.ledger.Reconciled(ctx, brokerA)
+	require.NoError(t, err)
+	assert.False(t, ok, "a new budget version is not reconciled yet")
+	_, err = e.ledger.Admit(ctx, desktopReq("d-5"))
+	require.ErrorAs(t, err, &exceeded, "reconciled under the new version: still full")
+	ok, err = e.ledger.Reconciled(ctx, brokerA)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	e.ledger.InvalidateBroker(brokerA)
+	ok, err = e.ledger.Reconciled(ctx, brokerA)
+	require.NoError(t, err)
+	assert.False(t, ok)
 	assert.Zero(t, e.ledger.heldBrokerLocks())
 }
 
@@ -470,12 +542,10 @@ func TestSettings_HeartbeatCannotClearDrainOrFabricateCapacity(t *testing.T) {
 	// A heartbeat during and after reconciliation changes neither the
 	// budget nor the charges.
 	heartbeat()
-	e.advance(PendingGrace)
+	e.advance(2 * PendingGrace)
 	rep, err := e.ledger.ReconcileBroker(ctx, brokerA)
 	require.NoError(t, err)
-	assert.Equal(t, 2, rep.Released, "charges without desktop rows are released regardless of the heartbeat")
-	e.insertCharge(brokerA, mustKey(t, budget.KindDesktop, "d1"), 1000, 2048)
-	e.insertCharge(brokerA, mustKey(t, budget.KindDesktop, "d2"), 1000, 2048)
+	assert.Equal(t, 2, rep.Unresolved, "charges without desktop rows stay, whatever the heartbeat says")
 	heartbeat()
 	_, err = e.ledger.Admit(ctx, desktopReq("d3"))
 	require.ErrorAs(t, err, &exceeded, "a heartbeat does not fabricate capacity")
@@ -509,5 +579,6 @@ func TestLimitDefinitions_IncompatibleExistingRowFailsClosed(t *testing.T) {
 	require.ErrorIs(t, err, ErrLimitDefinitionIncompatible)
 	_, err = l.ReconcileAll(ctx)
 	require.ErrorIs(t, err, ErrLimitDefinitionIncompatible)
-	assert.False(t, l.Ready())
+	_, err = l.ReconcileBroker(ctx, brokerA)
+	require.ErrorIs(t, err, ErrLimitDefinitionIncompatible)
 }

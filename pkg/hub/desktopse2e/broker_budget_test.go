@@ -188,6 +188,28 @@ func TestComponent_RealHubServer_BrokerBudgetAdmissionDrainAndRestart(t *testing
 	require.Equal(t, http.StatusCreated, code, out)
 	ids = append(ids, out["id"].(string))
 
+	// Budget removed through the settings API: nothing admits, the charges
+	// stay; re-added, the broker is reconciled under the new revision and
+	// is still full.
+	code, out = do(t, httpSrv, cfg, http.MethodGet, settingsPath, nil)
+	require.Equal(t, http.StatusOK, code, out)
+	rev = int64(out["revision"].(float64))
+	code, out = do(t, httpSrv, cfg, http.MethodPatch, settingsPath, map[string]any{
+		"settings": map[string]any{"desktopBudget": nil}, "expectedRevision": rev,
+	})
+	require.Equal(t, http.StatusOK, code, out)
+	rev = int64(out["revision"].(float64))
+	code, out = do(t, httpSrv, cfg, http.MethodPost, desktopsPath, desktops.CreateDesktopRequest{Name: "D4"})
+	require.Equal(t, http.StatusServiceUnavailable, code, out)
+	assert.Equal(t, "desktop_budget_unknown", errCode(out))
+	code, out = do(t, httpSrv, cfg, http.MethodPatch, settingsPath, map[string]any{
+		"settings": map[string]any{"desktopBudget": budgetDoc}, "expectedRevision": rev,
+	})
+	require.Equal(t, http.StatusOK, code, out)
+	code, out = do(t, httpSrv, cfg, http.MethodPost, desktopsPath, desktops.CreateDesktopRequest{Name: "D4"})
+	require.Equal(t, http.StatusConflict, code, out)
+	assert.Equal(t, "desktop_budget_exhausted", errCode(out))
+
 	// Restart: the previous process released D2's capacity but died before
 	// handing back its charge. The new server reconciles at startup, so
 	// the stale charge is released once and a desktop fits again; the

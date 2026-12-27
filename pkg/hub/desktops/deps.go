@@ -88,6 +88,15 @@ type DrainController interface {
 	SetBrokerDraining(brokerID string, draining bool)
 }
 
+// AllocationReporter is an optional BrokerAdapter capability that
+// positively confirms a broker holds no allocation for a desktop, so the
+// budget ledger may release a charge whose desktop row never appeared
+// (ptone/scion#13027). "Not known" (an unregistered or unreachable broker)
+// is (false, nil): the charge stays.
+type AllocationReporter interface {
+	DesktopAllocationAbsent(ctx context.Context, brokerID, desktopID string) (bool, error)
+}
+
 // WatchOnlyReporter is an optional BrokerAdapter capability reporting that a
 // live desktop is immutably Watch only (no Take, Pass or input).
 type WatchOnlyReporter interface {

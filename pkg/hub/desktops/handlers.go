@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokersettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -729,8 +730,15 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		CreatedByID:       caller.PrincipalID,
 	}
 	if err := h.deps.Store().CreateDesktop(r.Context(), d); err != nil {
-		_, _ = adapter.DeleteDesktop(r.Context(), broker.ID, allocationID)
-		releaseCharge()
+		// The charge follows the allocation: it is handed back only once
+		// the broker confirms the teardown; otherwise it stays held until
+		// reconciliation confirms the allocation is gone.
+		if _, delErr := adapter.DeleteDesktop(r.Context(), broker.ID, allocationID); delErr == nil {
+			releaseCharge()
+		} else {
+			slog.Warn("desktop allocation teardown failed after a failed insert; budget charge kept",
+				"broker_id", broker.ID, "desktop_id", desktopID, "error", delErr)
+		}
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to persist desktop")
 		return
 	}
@@ -813,6 +821,19 @@ func (h *Handlers) resolveEligibleBroker(ctx context.Context, projectID, explici
 			}
 			continue
 		}
+		// Generic placement skips a candidate whose settings would refuse
+		// (draining, or no usable shared budget) when another may admit;
+		// an explicit broker_id above never skips and fails closed.
+		settings, err := h.brokerSettings(ctx, b.ID)
+		if err != nil {
+			return nil, "store_error", "failed to load runtime broker settings", http.StatusInternalServerError
+		}
+		if code, msg, st := h.budgetPlacementRefusal(settings, b.ID); code != "" {
+			if firstReasonCode == "" {
+				firstReasonCode, firstReasonMsg, firstReasonStatus = code, msg, st
+			}
+			continue
+		}
 		return b, "", "", http.StatusOK
 	}
 
@@ -851,19 +872,44 @@ func checkBrokerDesktopEligibility(b *store.RuntimeBroker) (errCode, errMsg stri
 	return "", "", http.StatusOK
 }
 
-// admitDesktopBudget decides shared-budget placement of desktopID on broker
-// (ptone/scion#12807) from the broker settings document, which heartbeats
-// never write:
-//   - desktopDrain set: refused (broker_draining), for explicit and
-//     generic placement alike, and the local gate is told to refuse too;
-//   - shared budget admission enabled (hub.desktops_broker_budget) and a
-//     ledger present: the desktop is charged before the broker allocation,
-//     and the ledger's refusals map to fail-closed statuses;
-//   - admission disabled: a broker with a configured desktopBudget refuses
-//     (its agents are not charged, so a charge could not be trusted), and
-//     a broker without one keeps slot-count placement, uncharged.
+// budgetPlacementRefusal is what the broker settings document alone says
+// about placing a desktop on brokerID (ptone/scion#12807):
+//   - desktopDrain set: broker_draining, for explicit and generic
+//     placement alike;
+//   - shared budget admission on (hub.desktops_broker_budget): no ledger
+//     is desktop_budget_unavailable and no valid desktopBudget is
+//     desktop_budget_unknown, both fail closed;
+//   - admission off: a broker with a configured desktopBudget refuses
+//     (desktop_budget_admission_disabled: its agents are not charged, so a
+//     charge could not be trusted), a broker without one keeps slot-count
+//     placement.
 //
-// charged reports whether a ledger charge exists for desktopID.
+// An empty code means the ledger (or, admission off, the slot count) decides.
+func (h *Handlers) budgetPlacementRefusal(settings store.BrokerSettings, brokerID string) (errCode, errMsg string, status int) {
+	if settings.DesktopDrain {
+		return "broker_draining", fmt.Sprintf("runtime broker %q is draining desktops; no new desktop placement", brokerID), http.StatusServiceUnavailable
+	}
+	if !h.deps.DesktopBudgetAdmissionEnabled() {
+		if settings.DesktopBudget != nil {
+			return "desktop_budget_admission_disabled", fmt.Sprintf("runtime broker %q has a shared budget but shared budget admission is disabled (experiment hub.desktops_broker_budget)", brokerID), http.StatusServiceUnavailable
+		}
+		return "", "", http.StatusOK
+	}
+	if h.deps.BudgetLedger() == nil {
+		return "desktop_budget_unavailable", "shared budget admission is enabled but the budget ledger is unavailable; no desktop placement", http.StatusServiceUnavailable
+	}
+	if settings.DesktopBudget == nil || brokersettings.ValidateDesktopBudget(settings.DesktopBudget) != nil {
+		return "desktop_budget_unknown", fmt.Sprintf("runtime broker %q has no valid shared budget (broker settings desktopBudget); no desktop placement", brokerID), http.StatusServiceUnavailable
+	}
+	return "", "", http.StatusOK
+}
+
+// admitDesktopBudget decides shared-budget placement of desktopID on broker
+// from the broker settings document (budgetPlacementRefusal; heartbeats
+// never write it), pushes a drain to the local gate, and with admission on
+// charges the desktop in the ledger before the broker allocation, mapping
+// the ledger's refusals to fail-closed statuses. charged reports whether a
+// ledger charge exists for desktopID.
 func (h *Handlers) admitDesktopBudget(ctx context.Context, adapter BrokerAdapter, broker *store.RuntimeBroker, desktopID string) (charged bool, errCode, errMsg string, status int) {
 	settings, err := h.brokerSettings(ctx, broker.ID)
 	if err != nil {
@@ -873,13 +919,12 @@ func (h *Handlers) admitDesktopBudget(ctx context.Context, adapter BrokerAdapter
 		if dc, ok := adapter.(DrainController); ok {
 			dc.SetBrokerDraining(broker.ID, true)
 		}
-		return false, "broker_draining", fmt.Sprintf("runtime broker %q is draining desktops; no new desktop placement", broker.ID), http.StatusServiceUnavailable
+	}
+	if code, msg, st := h.budgetPlacementRefusal(settings, broker.ID); code != "" {
+		return false, code, msg, st
 	}
 	ledger := h.deps.BudgetLedger()
 	if !h.deps.DesktopBudgetAdmissionEnabled() || ledger == nil {
-		if settings.DesktopBudget != nil {
-			return false, "desktop_budget_admission_disabled", fmt.Sprintf("runtime broker %q has a shared budget but shared budget admission is disabled (experiment hub.desktops_broker_budget)", broker.ID), http.StatusServiceUnavailable
-		}
 		return false, "", "", http.StatusOK
 	}
 	_, err = ledger.Admit(ctx, brokerbudget.AdmitRequest{BrokerID: broker.ID, Kind: budget.KindDesktop, ResourceID: desktopID})
@@ -904,7 +949,7 @@ func (h *Handlers) admitDesktopBudget(ctx context.Context, adapter BrokerAdapter
 	case errors.Is(err, brokerbudget.ErrEnforcementDisabled):
 		return false, "desktop_budget_admission_disabled", "broker quota enforcement is disabled; shared budget admission refuses rather than admits unchecked", http.StatusServiceUnavailable
 	case errors.Is(err, brokerbudget.ErrReconcilePending):
-		return false, "desktop_budget_reconciling", "shared budget startup reconciliation has not completed; retry", http.StatusServiceUnavailable
+		return false, "desktop_budget_reconciling", "shared budget reconciliation for this runtime broker has not completed; retry", http.StatusServiceUnavailable
 	case errors.Is(err, brokerbudget.ErrLimitDefinitionMissing), errors.Is(err, brokerbudget.ErrLimitDefinitionIncompatible):
 		return false, "desktop_budget_unavailable", "shared budget limit definitions are missing or incompatible; no desktop placement", http.StatusServiceUnavailable
 	default:

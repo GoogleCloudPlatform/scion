@@ -290,6 +290,20 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 	return alloc, nil
 }
 
+// KnowsDesktop reports whether the broker holds an allocation for
+// desktopID, active or still being created. It is the broker-side
+// confirmation the Hub's budget reconciliation needs before it releases a
+// charge whose desktop row never appeared.
+func (m *BrokerDesktopManager) KnowsDesktop(desktopID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.byDesktopID[desktopID]; ok {
+		return true
+	}
+	_, pending := m.pending[desktopID]
+	return pending
+}
+
 // GetByDesktopID looks up an active allocation by Desktop ID.
 func (m *BrokerDesktopManager) GetByDesktopID(desktopID string) (*BrokerAllocation, bool) {
 	m.mu.Lock()

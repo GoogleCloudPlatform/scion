@@ -395,6 +395,16 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 			dc.SetBrokerDraining(brokerID, newSettings.DesktopDrain)
 		}
 	}
+	// A changed (added, removed or re-added) budget reconciles the broker's
+	// charges before its next admission, so desktops placed before the
+	// budget existed are charged first (ptone/scion#13027).
+	if s.desktopBudgetLedger != nil {
+		for _, key := range changed {
+			if key.Name == brokersettings.DesktopBudget.Name {
+				s.desktopBudgetLedger.InvalidateBroker(brokerID)
+			}
+		}
+	}
 
 	writeJSON(w, http.StatusOK, s.buildBrokerSettingsResponse(r, broker, rec))
 }

@@ -39,6 +39,23 @@ func SettingsBudgetResolver(st store.Store) BudgetResolver {
 	}
 }
 
+// SettingsBudgetVersion keys per-broker readiness on the broker settings
+// revision, which every settings write bumps: removing and re-adding the
+// same budget, or adding one on another hub replica, reconciles the broker
+// again before it admits.
+func SettingsBudgetVersion(st store.Store) func(ctx context.Context, brokerID string) (string, error) {
+	return func(ctx context.Context, brokerID string) (string, error) {
+		rec, err := st.GetBrokerSettings(ctx, brokerID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return "0", nil
+			}
+			return "", fmt.Errorf("brokerbudget: read settings revision of broker %s: %w", brokerID, err)
+		}
+		return fmt.Sprint(rec.Revision), nil
+	}
+}
+
 // SettingsDrainChecker reads the operator drain (desktopDrain) from the
 // broker settings document through the admission transaction's store, so
 // the drain and the charge are decided on one snapshot.

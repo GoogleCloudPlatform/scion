@@ -25,62 +25,54 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// PendingGrace is how long a charge with no desktop or agent row at all is
-// kept as possibly in flight (charged, row not inserted yet, on this or
-// another hub replica) before reconciliation releases it. A row that does
-// exist is definitive at any age.
+// PendingGrace is a diagnostic threshold only: an unresolved charge (one
+// whose desktop or agent row does not exist and whose absence from the
+// broker is not confirmed) older than this is logged as a warning by
+// ReconcileBroker. Age never releases a charge: the broker allocation is
+// made before the row is inserted (ptone/scion#13027), so a missing row
+// cannot prove that no live allocation exists.
 const PendingGrace = 5 * time.Minute
 
-// ReconcileReport summarizes one broker's startup reconciliation.
+// ReconcileReport summarizes one broker's reconciliation.
 type ReconcileReport struct {
 	BrokerID string
-	// Kept charges matched a live workload; Pending charges have no row
-	// yet and are younger than PendingGrace, so they stay charged; Released
-	// charges had no live workload (or the broker has no budget, or no
-	// longer exists); Charged live workloads had no charge and were charged
-	// at the current class default; Repaired charges were missing one
-	// dimension. Unknown rows have a resource key of no known kind and are
-	// kept.
-	Kept, Pending, Released, Charged, Repaired, Unknown int
-	// NoBudget is true when the broker has no shared budget (every row
-	// released); Retired when the broker row no longer exists.
+	// Kept charges matched a live workload. Unresolved charges have no
+	// desktop or agent row and no confirmed absence; they stay charged.
+	// Released charges had a row saying the capacity is released, moved
+	// or no longer counted, or a confirmed absence. Charged live workloads
+	// had no charge and were charged at the class default (only under a
+	// valid budget). Repaired charges were missing one dimension. Unknown
+	// rows have a resource key of no known kind and are kept.
+	Kept, Unresolved, Released, Charged, Repaired, Unknown int
+	// NoBudget is true when the broker has no valid shared budget (charges
+	// are kept and nothing new is charged); Retired when the broker row no
+	// longer exists (its charges are treated the same way).
 	NoBudget, Retired bool
 }
 
-// ReconcileAll reconciles every broker's charges against the desktop and
-// agent records, then marks the ledger ready to admit. It covers every
-// registered Runtime Broker and every broker scope that still holds a
-// charge (a retired broker's charges are released). It is safe to run more
-// than once; a second run after a clean first run changes nothing.
+// ReconcileAll reconciles every broker that is registered or still holds a
+// charge, and records each success for admission readiness. It continues
+// past a failing broker and returns the joined errors.
 func (l *Ledger) ReconcileAll(ctx context.Context) ([]ReconcileReport, error) {
-	l.readyMu.Lock()
-	defer l.readyMu.Unlock()
-	reports, err := l.reconcileAllLocked(ctx)
-	if err != nil {
-		return reports, err
-	}
-	l.ready.Store(true)
-	return reports, nil
-}
-
-func (l *Ledger) reconcileAllLocked(ctx context.Context) ([]ReconcileReport, error) {
 	brokerIDs, err := l.brokersToReconcile(ctx)
 	if err != nil {
 		return nil, err
 	}
 	reports := make([]ReconcileReport, 0, len(brokerIDs))
+	var errs []error
 	for _, id := range brokerIDs {
 		rep, err := l.ReconcileBroker(ctx, id)
 		if err != nil {
-			return reports, err
+			errs = append(errs, err)
+			continue
 		}
 		reports = append(reports, rep)
 	}
-	return reports, nil
+	return reports, errors.Join(errs...)
 }
 
-// brokersToReconcile is the sorted union of registered broker IDs and the
-// broker scope IDs holding an active charge.
+// brokersToReconcile is the union of registered broker IDs and the broker
+// scope IDs holding an active charge.
 func (l *Ledger) brokersToReconcile(ctx context.Context) ([]string, error) {
 	seen := map[string]bool{}
 	var ids []string
@@ -120,30 +112,118 @@ func (l *Ledger) brokersToReconcile(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// budgetFingerprint identifies the budget configuration a broker's charges
+// were reconciled under: the budget's content plus its version.
+func (l *Ledger) budgetFingerprint(ctx context.Context, brokerID string, b *budget.BrokerBudget) (string, error) {
+	version := ""
+	if l.budgetVersion != nil {
+		v, err := l.budgetVersion(ctx, brokerID)
+		if err != nil {
+			return "", fmt.Errorf("brokerbudget: budget version of broker %s: %w", brokerID, err)
+		}
+		version = v
+	}
+	if b == nil {
+		return "none|" + version, nil
+	}
+	return fmt.Sprintf("%+v|%s", *b, version), nil
+}
+
+// InvalidateBroker forgets brokerID's reconciliation, so its next admission
+// reconciles first. The broker settings handler calls it when the budget
+// changes; the fingerprint comparison covers replicas that did not see the
+// write.
+func (l *Ledger) InvalidateBroker(brokerID string) {
+	l.reconciledMu.Lock()
+	defer l.reconciledMu.Unlock()
+	delete(l.reconciled, brokerID)
+}
+
+// Reconciled reports whether brokerID's charges were reconciled under its
+// current budget configuration by this ledger.
+func (l *Ledger) Reconciled(ctx context.Context, brokerID string) (bool, error) {
+	b, err := l.budgets(ctx, brokerID)
+	if err != nil {
+		return false, err
+	}
+	fp, err := l.budgetFingerprint(ctx, brokerID, b)
+	if err != nil {
+		return false, err
+	}
+	l.reconciledMu.Lock()
+	defer l.reconciledMu.Unlock()
+	return l.reconciled[brokerID] == fp, nil
+}
+
+// ensureBrokerReconciled reconciles brokerID when its charges have not been
+// reconciled under budget b's fingerprint, so pre-existing live workloads
+// are charged before any new admission. Concurrent callers wait for one
+// run.
+func (l *Ledger) ensureBrokerReconciled(ctx context.Context, brokerID string, b *budget.BrokerBudget) error {
+	fp, err := l.budgetFingerprint(ctx, brokerID, b)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrReconcilePending, err)
+	}
+	l.reconciledMu.Lock()
+	current := l.reconciled[brokerID]
+	l.reconciledMu.Unlock()
+	if current == fp {
+		return nil
+	}
+	l.reconcileMu.Lock()
+	defer l.reconcileMu.Unlock()
+	l.reconciledMu.Lock()
+	current = l.reconciled[brokerID]
+	l.reconciledMu.Unlock()
+	if current == fp {
+		return nil
+	}
+	if _, err := l.reconcileBrokerLocked(ctx, brokerID); err != nil {
+		return fmt.Errorf("%w: %w", ErrReconcilePending, err)
+	}
+	return nil
+}
+
 // chargePair is a workload's two ledger rows; either may be nil.
 type chargePair struct {
 	cpu, mem *store.UsageReservation
 }
 
-// ReconcileBroker reconciles brokerID's charges in one transaction under
-// the broker boundary:
-//   - no shared budget (or no broker row): every charge is released;
+// createdAt is the age reference of a pair: its oldest row.
+func (p chargePair) createdAt() time.Time {
+	var t time.Time
+	for _, row := range []*store.UsageReservation{p.cpu, p.mem} {
+		if row != nil && (t.IsZero() || row.CreatedAt.Before(t)) {
+			t = row.CreatedAt
+		}
+	}
+	return t
+}
+
+// ReconcileBroker reconciles brokerID's charges with the desktop and agent
+// records in one transaction under the broker boundary, and records the
+// budget fingerprint it ran under for admission readiness:
 //   - a desktop charge is kept while the desktop row is pinned to the
 //     broker with capacity_released = false (any status, deleting
 //     included: an unconfirmed teardown still holds capacity) and released
-//     when the row says otherwise;
+//     when the row says the capacity is released or the desktop moved;
 //   - an agent charge is kept while the agent row is on the broker and
 //     holds broker capacity (store.AgentHoldsBrokerCapacity, which counts
 //     in-flight launches) and released when the row says it moved or is
 //     no longer counted;
-//   - a charge with no row at all is kept while younger than PendingGrace
-//     (the admission may still be inserting the row) and released after;
+//   - a charge with no row at all stays charged (unresolved) unless
+//     Config.AbsenceConfirmer positively confirms the broker holds no such
+//     allocation, in which case it is released; an unresolved charge older
+//     than PendingGrace is logged, never released for its age;
 //   - a kept charge missing one dimension is completed at the class
-//     default; a desktop holding capacity with no charge is charged at the
-//     desktop default; agents holding capacity with no charge are charged
-//     when Config.AgentsHoldingCapacity is set (the S5 hook) and left to
-//     the count-only quota otherwise;
-//   - a row of unknown kind is kept.
+//     default; under a valid budget, a desktop holding capacity with no
+//     charge is charged at the desktop default and, when
+//     Config.AgentsHoldingCapacity is set (the agent-charging slice), so
+//     are agents holding capacity;
+//   - a row of unknown kind is kept;
+//   - a broker without a valid budget, or without a broker row, keeps its
+//     charges by the same rules and has nothing new charged: removing a
+//     budget or retiring a broker never erases unresolved costs.
 //
 // Reconciliation never refuses: it records what exists, over budget or not,
 // so admission refuses new work until capacity frees. A heartbeat touches
@@ -153,15 +233,26 @@ func (l *Ledger) ReconcileBroker(ctx context.Context, brokerID string) (Reconcil
 	if brokerID == "" {
 		return ReconcileReport{}, fmt.Errorf("%w: broker ID is required", store.ErrInvalidInput)
 	}
+	l.reconcileMu.Lock()
+	defer l.reconcileMu.Unlock()
+	return l.reconcileBrokerLocked(ctx, brokerID)
+}
+
+func (l *Ledger) reconcileBrokerLocked(ctx context.Context, brokerID string) (ReconcileReport, error) {
 	rep := ReconcileReport{BrokerID: brokerID}
 	b, err := l.budgets(ctx, brokerID)
 	if err != nil {
 		return rep, fmt.Errorf("brokerbudget: reconcile broker %s: resolve budget: %w", brokerID, err)
 	}
-	if b != nil && b.Validate() != nil {
-		// An invalid budget admits nothing; its existing charges are kept
-		// as recorded so a fixed budget sees the true usage.
-		l.logger.Warn("broker budget invalid during reconcile; charges kept", "broker_id", brokerID, "error", b.Validate())
+	fp, err := l.budgetFingerprint(ctx, brokerID, b)
+	if err != nil {
+		return rep, err
+	}
+	if b != nil {
+		if err := b.Validate(); err != nil {
+			l.logger.Warn("broker budget invalid during reconcile; charges kept, nothing charged", "broker_id", brokerID, "error", err)
+			b = nil
+		}
 	}
 	if _, err := l.st.GetRuntimeBroker(ctx, brokerID); err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -174,7 +265,7 @@ func (l *Ledger) ReconcileBroker(ctx context.Context, brokerID string) (Reconcil
 	defer unlock()
 
 	err = l.st.WithTx(ctx, func(tx store.Store) error {
-		rep = ReconcileReport{BrokerID: brokerID, Retired: rep.Retired}
+		rep = ReconcileReport{BrokerID: brokerID, Retired: rep.Retired, NoBudget: b == nil}
 		if err := tx.LockBrokerBudget(ctx, brokerID); err != nil {
 			return fmt.Errorf("brokerbudget: lock broker %s: %w", brokerID, err)
 		}
@@ -197,16 +288,6 @@ func (l *Ledger) ReconcileBroker(ctx context.Context, brokerID string) (Reconcil
 			}
 			return nil
 		}
-		if b == nil || rep.Retired {
-			rep.NoBudget = b == nil
-			for _, p := range pairs {
-				if err := releasePair(p); err != nil {
-					return err
-				}
-				rep.Released++
-			}
-			return nil
-		}
 
 		desktops, err := tx.ListDesktopsByBroker(ctx, brokerID)
 		if err != nil {
@@ -216,15 +297,11 @@ func (l *Ledger) ReconcileBroker(ctx context.Context, brokerID string) (Reconcil
 		for _, d := range desktops {
 			liveDesktops[d.ID] = d
 		}
-		var liveAgents map[string]*store.Agent
-		if l.agentsHoldingCapacity != nil {
-			agents, err := l.agentsHoldingCapacity(ctx, tx, brokerID)
+		var liveAgents []*store.Agent
+		if l.agentsHoldingCapacity != nil && b != nil {
+			liveAgents, err = l.agentsHoldingCapacity(ctx, tx, brokerID)
 			if err != nil {
 				return fmt.Errorf("brokerbudget: list agents of broker %s: %w", brokerID, err)
-			}
-			liveAgents = make(map[string]*store.Agent, len(agents))
-			for _, a := range agents {
-				liveAgents[a.ID] = a
 			}
 		}
 
@@ -240,26 +317,46 @@ func (l *Ledger) ReconcileBroker(ctx context.Context, brokerID string) (Reconcil
 			if err != nil {
 				return err
 			}
-			if state == workloadMissing && l.now().Sub(p.createdAt()) < PendingGrace {
-				state = workloadPending
+			if state == workloadMissing && l.absenceConfirmer != nil {
+				absent, err := l.absenceConfirmer(ctx, brokerID, kind, id)
+				if err != nil {
+					return fmt.Errorf("brokerbudget: confirm absence of %s on broker %s: %w", key, brokerID, err)
+				}
+				if absent {
+					l.logger.Info("broker budget charge released: workload confirmed absent", "broker_id", brokerID, "resource_id", key)
+					state = workloadGone
+				}
 			}
-			if state == workloadGone || state == workloadMissing {
+			switch state {
+			case workloadGone:
 				if err := releasePair(p); err != nil {
 					return err
 				}
 				rep.Released++
 				continue
-			}
-			chargedKeys[key] = true
-			if state == workloadPending {
-				rep.Pending++
+			case workloadMissing:
+				chargedKeys[key] = true
+				rep.Unresolved++
+				if age := l.now().Sub(p.createdAt()); age >= PendingGrace {
+					l.logger.Warn("broker budget charge unresolved: no record and no confirmed absence; kept",
+						"broker_id", brokerID, "resource_id", key, "age", age.Truncate(time.Second))
+				}
 				continue
 			}
+			chargedKeys[key] = true
 			if p.cpu != nil && p.mem != nil {
 				rep.Kept++
 				continue
 			}
-			def := b.Default(kind)
+			def := budget.DefaultDesktopCharge
+			if b != nil {
+				def = b.Default(kind)
+			} else if kind != budget.KindDesktop {
+				// No budget names an agent default: keep the half pair
+				// as it is rather than invent a price.
+				rep.Kept++
+				continue
+			}
 			if p.cpu == nil {
 				if _, err := insertRow(ctx, tx, defs.cpu.ID, brokerID, key, def.CPUMillis); err != nil {
 					return err
@@ -273,6 +370,9 @@ func (l *Ledger) ReconcileBroker(ctx context.Context, brokerID string) (Reconcil
 			rep.Repaired++
 		}
 
+		if b == nil {
+			return nil
+		}
 		charge := func(kind budget.WorkloadKind, id string) error {
 			key, err := budget.ResourceKey(kind, id)
 			if err != nil {
@@ -306,13 +406,16 @@ func (l *Ledger) ReconcileBroker(ctx context.Context, brokerID string) (Reconcil
 	if err != nil {
 		return rep, err
 	}
+	l.reconciledMu.Lock()
+	l.reconciled[brokerID] = fp
+	l.reconciledMu.Unlock()
 	level := slog.LevelDebug
-	if rep.Released+rep.Charged+rep.Repaired+rep.Unknown > 0 {
+	if rep.Released+rep.Charged+rep.Repaired+rep.Unknown+rep.Unresolved > 0 {
 		level = slog.LevelInfo
 	}
 	l.logger.Log(ctx, level, "broker budget reconciled", "broker_id", brokerID,
-		"kept", rep.Kept, "pending", rep.Pending, "released", rep.Released, "charged", rep.Charged, "repaired", rep.Repaired,
-		"unknown", rep.Unknown, "no_budget", rep.NoBudget, "retired", rep.Retired)
+		"kept", rep.Kept, "unresolved", rep.Unresolved, "released", rep.Released, "charged", rep.Charged,
+		"repaired", rep.Repaired, "unknown", rep.Unknown, "no_budget", rep.NoBudget, "retired", rep.Retired)
 	return rep, nil
 }
 
@@ -340,17 +443,6 @@ func activePairs(ctx context.Context, tx store.Store, defs definitions, brokerID
 	return pairs, nil
 }
 
-// createdAt is the age reference of a pair: its oldest row.
-func (p chargePair) createdAt() time.Time {
-	var t time.Time
-	for _, row := range []*store.UsageReservation{p.cpu, p.mem} {
-		if row != nil && (t.IsZero() || row.CreatedAt.Before(t)) {
-			t = row.CreatedAt
-		}
-	}
-	return t
-}
-
 // workloadState is what the records say about the workload behind a charge.
 type workloadState int
 
@@ -358,12 +450,10 @@ const (
 	// workloadLive: the row exists on the broker and holds capacity.
 	workloadLive workloadState = iota
 	// workloadGone: the row exists and says the capacity is released, or
-	// the workload is on another broker.
+	// the workload is on another broker; or the absence is confirmed.
 	workloadGone
 	// workloadMissing: no row at all.
 	workloadMissing
-	// workloadPending: no row yet, within PendingGrace.
-	workloadPending
 )
 
 func workloadStateOf(ctx context.Context, tx store.Store, brokerID string, kind budget.WorkloadKind, id string, liveDesktops map[string]*store.Desktop) (workloadState, error) {
@@ -394,27 +484,4 @@ func workloadStateOf(ctx context.Context, tx store.Store, brokerID string, kind 
 	default:
 		return workloadGone, nil
 	}
-}
-
-// Ready reports whether ReconcileAll has completed since this ledger was
-// created. Admit on a broker with a shared budget refuses until it has.
-func (l *Ledger) Ready() bool { return l.ready.Load() }
-
-// ensureReady runs ReconcileAll once when the ledger is not ready yet, so
-// an admission after a failed or skipped startup reconciliation retries it
-// rather than failing until restart. Concurrent callers wait for one run.
-func (l *Ledger) ensureReady(ctx context.Context) error {
-	if l.ready.Load() {
-		return nil
-	}
-	l.readyMu.Lock()
-	defer l.readyMu.Unlock()
-	if l.ready.Load() {
-		return nil
-	}
-	if _, err := l.reconcileAllLocked(ctx); err != nil {
-		return fmt.Errorf("%w: %w", ErrReconcilePending, err)
-	}
-	l.ready.Store(true)
-	return nil
 }
