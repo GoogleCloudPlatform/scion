@@ -1906,4 +1906,680 @@ describe('scion-page-desktop-viewer Slice 3A states, display names, Manage acces
     );
     expect(sent.length).toBe(sentBefore);
   });
+
+  interface HandoffScenario {
+    desktop: Record<string, unknown>;
+    calls: Array<{ url: string; method: string; body: Record<string, unknown> | null }>;
+    respond: (url: string, init?: RequestInit) => Response | undefined;
+    drivingAck: boolean;
+  }
+
+  function installHandoffFetch(scenario: HandoffScenario): void {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = init?.method ?? 'GET';
+      let body: Record<string, unknown> | null = null;
+      if (typeof init?.body === 'string') {
+        body = JSON.parse(init.body) as Record<string, unknown>;
+      }
+      if (!url.includes('/api/v1/auth/admin-status')) {
+        scenario.calls.push({ url, method, body });
+      }
+      if (url.includes('/api/v1/auth/admin-status')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ isAdmin: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.endsWith('/control/ack-observation')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ is_driving_connection: scenario.drivingAck }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      const custom = scenario.respond(url, init);
+      if (custom) return Promise.resolve(custom);
+      if (/\/api\/v1\/desktops\/desk-h$/.test(url)) {
+        return Promise.resolve(
+          new Response(JSON.stringify(scenario.desktop), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+  }
+
+  function jsonResponse(status: number, body: unknown): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  function handoffDesktop(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      id: 'desk-h',
+      project_id: 'proj-1',
+      name: 'Handoff Desktop',
+      status: 'active',
+      control_state: 'active',
+      allocation_id: 'alloc-1',
+      session_generation: 1,
+      control_generation: 2,
+      control_paused: false,
+      frame_ready: true,
+      gray_screen_detected: false,
+      watch_only: false,
+      viewer_count: 2,
+      stream_path: '/api/v1/desktops/desk-h/stream',
+      participants: [
+        {
+          principal_id: OWNER_UUID,
+          principal_kind: 'human',
+          display_name: 'Maya Chen',
+          role: 'owner',
+        },
+        {
+          principal_id: VIEWER_UUID,
+          principal_kind: 'human',
+          display_name: 'bob.builder@example.com',
+          role: 'operator',
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  function mountHandoffViewer(userId: string): ScionPageDesktopViewer {
+    const el = document.createElement('scion-page-desktop-viewer') as ScionPageDesktopViewer;
+    el.projectId = 'proj-1';
+    el.desktopId = 'desk-h';
+    el.pageData = {
+      path: '/projects/proj-1/desktops/desk-h',
+      title: 'Desktop',
+      user: { id: userId, email: 'user@example.com', name: 'User' },
+    };
+    document.body.appendChild(el);
+    return el;
+  }
+
+  function paintAndAck(
+    socket: { emitBytes(b: Uint8Array): void; emitText(t: string): void },
+    gen: number,
+    conn: string,
+    seq: number
+  ): void {
+    socket.emitBytes(fullFramePacket(16, 12));
+    socket.emitText(
+      JSON.stringify({
+        type: 'scion.observation_marker',
+        allocation_id: 'alloc-1',
+        connection_id: conn,
+        observation_seq: seq,
+        session_generation: 1,
+        control_generation: gen,
+        width: 16,
+        height: 12,
+        correlation_token: `tok-${gen}-${seq}`,
+      })
+    );
+  }
+
+  const q = (el: ScionPageDesktopViewer, testid: string): HTMLElement | null =>
+    el.shadowRoot?.querySelector(`[data-testid="${testid}"]`) as HTMLElement | null;
+  const tabStatus = (el: ScionPageDesktopViewer): string | undefined =>
+    q(el, 'desktop-tab-status')?.textContent?.trim();
+
+  it('Move Control Here: the same human observing in a second tab sees the hint and button, never auto-moves, submits bound intent, and operates only after its own fresh ack', async () => {
+    const { sockets } = installMockWS();
+    const scenario: HandoffScenario = {
+      desktop: handoffDesktop({
+        active_operator_id: OWNER_UUID,
+        active_operator_kind: 'human',
+        active_operator_display_name: 'Maya Chen',
+        active_operator_tab_label: 'Maya Chen · Tab 1',
+        active_driving_connection_id: 'conn-other-tab',
+      }),
+      calls: [],
+      drivingAck: false,
+      respond: (url, init) => {
+        if (url.endsWith('/control/move') && init?.method === 'POST') {
+          scenario.desktop = {
+            ...scenario.desktop,
+            control_generation: 3,
+            active_driving_connection_id: 'conn-1',
+            active_operator_tab_label: 'Maya Chen · Tab 2',
+          };
+          scenario.drivingAck = true;
+          return jsonResponse(200, scenario.desktop);
+        }
+        return undefined;
+      },
+    };
+    installHandoffFetch(scenario);
+    const el = mountHandoffViewer(OWNER_UUID);
+    await vi.waitFor(() => expect(sockets.length).toBe(1));
+    await vi.waitFor(() => expect(el.getConnectionId()).toBe('conn-1'));
+    // Initial observation at the current generation; ack says this tab does not drive.
+    paintAndAck(sockets[0], 2, 'conn-1', 1);
+    await vi.waitFor(() => expect(q(el, 'desktop-move-control-btn')).not.toBeNull());
+
+    expect(tabStatus(el)).toBe('Observing');
+    expect(q(el, 'desktop-same-human-hint')?.textContent).toContain(
+      "you're operating in Maya Chen · Tab 1"
+    );
+    expect(q(el, 'desktop-canvas')?.getAttribute('data-input-state')).toBe('blocked');
+    // Nothing moved on open / first paint: no POST /control/move yet.
+    expect(scenario.calls.filter((c) => c.url.endsWith('/control/move'))).toHaveLength(0);
+    // Occupied: ordinary Take stays disabled.
+    expect(q(el, 'desktop-take-control-btn')?.hasAttribute('disabled')).toBe(true);
+    expect(el.shadowRoot?.textContent).not.toContain('conn-other-tab');
+
+    q(el, 'desktop-move-control-btn')!.click();
+    await vi.waitFor(() =>
+      expect(scenario.calls.filter((c) => c.url.endsWith('/control/move'))).toHaveLength(1)
+    );
+    const move = scenario.calls.find((c) => c.url.endsWith('/control/move'))!;
+    expect(move.body).toEqual({
+      from_connection_id: 'conn-other-tab',
+      to_connection_id: 'conn-1',
+      expected_allocation_id: 'alloc-1',
+      expected_session_generation: 1,
+      expected_control_generation: 2,
+    });
+    // Still Observing until this tab paints the fresh generation and acks it.
+    await vi.waitFor(() => expect(q(el, 'desktop-move-control-btn')).toBeNull());
+    expect(tabStatus(el)).toBe('Observing');
+    expect(q(el, 'desktop-canvas')?.getAttribute('data-input-state')).toBe('blocked');
+
+    paintAndAck(sockets[0], 3, 'conn-1', 2);
+    await vi.waitFor(() => expect(tabStatus(el)).toBe('Operating'));
+    expect(q(el, 'desktop-canvas')?.getAttribute('data-input-state')).toBe('enabled');
+    expect(q(el, 'desktop-pass-btn')).not.toBeNull();
+    expect(q(el, 'desktop-same-human-hint')).toBeNull();
+  });
+
+  it('Ask for Control toggles to Cancel Request for an observing operator while another human drives, and the pass picker is never offered to a non-driver', async () => {
+    const { sockets } = installMockWS();
+    let requestId: string | null = null;
+    const scenario: HandoffScenario = {
+      desktop: handoffDesktop({
+        active_operator_id: OWNER_UUID,
+        active_operator_kind: 'human',
+        active_operator_display_name: 'Maya Chen',
+        active_operator_tab_label: 'Maya Chen · Tab 1',
+      }),
+      calls: [],
+      drivingAck: false,
+      respond: (url, init) => {
+        if (url.endsWith('/control/requests') && init?.method === 'POST') {
+          requestId = 'req-1';
+          scenario.desktop = {
+            ...scenario.desktop,
+            control_requests: [
+              {
+                request_id: 'req-1',
+                requester_principal_id: VIEWER_UUID,
+                requester_connection_id: 'conn-1',
+                requester_display_name: 'Participant',
+                requester_tab_label: 'Participant · Tab 1',
+                requester_role: 'operator',
+                session_generation: 1,
+                control_generation: 2,
+              },
+            ],
+          };
+          return jsonResponse(201, (scenario.desktop.control_requests as unknown[])[0]);
+        }
+        if (url.endsWith('/control/requests/req-1') && init?.method === 'DELETE') {
+          requestId = null;
+          scenario.desktop = { ...scenario.desktop, control_requests: undefined };
+          return jsonResponse(200, { canceled: true });
+        }
+        return undefined;
+      },
+    };
+    installHandoffFetch(scenario);
+    const el = mountHandoffViewer(VIEWER_UUID);
+    await vi.waitFor(() => expect(sockets.length).toBe(1));
+    await vi.waitFor(() => expect(el.getConnectionId()).toBe('conn-1'));
+    await vi.waitFor(() => expect(q(el, 'desktop-ask-control-btn')).not.toBeNull());
+    expect(q(el, 'desktop-pass-btn')).toBeNull();
+    expect(q(el, 'desktop-move-control-btn')).toBeNull();
+    expect(q(el, 'desktop-cancel-request-btn')).toBeNull();
+
+    q(el, 'desktop-ask-control-btn')!.click();
+    await vi.waitFor(() => expect(requestId).toBe('req-1'));
+    const ask = scenario.calls.find(
+      (c) => c.url.endsWith('/control/requests') && c.method === 'POST'
+    )!;
+    expect(ask.body).toEqual({
+      connection_id: 'conn-1',
+      allocation_id: 'alloc-1',
+      expected_session_generation: 1,
+      expected_control_generation: 2,
+    });
+    await vi.waitFor(() => expect(q(el, 'desktop-cancel-request-btn')).not.toBeNull());
+    expect(q(el, 'desktop-ask-control-btn')).toBeNull();
+    expect(q(el, 'desktop-own-request-hint')).not.toBeNull();
+    // The requester never sees the driver-side banner for their own request.
+    expect(q(el, 'desktop-control-request-banner')).toBeNull();
+    expect(tabStatus(el)).toBe('Observing');
+
+    q(el, 'desktop-cancel-request-btn')!.click();
+    await vi.waitFor(() => expect(requestId).toBeNull());
+    await vi.waitFor(() => expect(q(el, 'desktop-ask-control-btn')).not.toBeNull());
+    expect(q(el, 'desktop-cancel-request-btn')).toBeNull();
+    expect(
+      scenario.calls.filter(
+        (c) => c.url.endsWith('/control/requests/req-1') && c.method === 'DELETE'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('driver sees incoming requests without losing focus or keystrokes, Later collapses to a count badge with a reopenable queue, Decline removes, and a stale request-bound Pass refreshes the queue', async () => {
+    const { sockets, sent } = installMockWS();
+    const requests = [
+      {
+        request_id: 'req-a',
+        requester_principal_id: VIEWER_UUID,
+        requester_connection_id: 'conn-b1',
+        requester_display_name: 'Participant',
+        requester_tab_label: 'Participant · Tab 1',
+        requester_role: 'operator',
+        session_generation: 1,
+        control_generation: 2,
+      },
+      {
+        request_id: 'req-b',
+        requester_principal_id: VIEWER_UUID,
+        requester_connection_id: 'conn-b2',
+        requester_display_name: 'Participant',
+        requester_tab_label: 'Participant · Tab 2',
+        requester_role: 'operator',
+        session_generation: 1,
+        control_generation: 2,
+      },
+    ];
+    let declined: string[] = [];
+    let passStatus = 409;
+    const scenario: HandoffScenario = {
+      desktop: handoffDesktop({
+        active_operator_id: OWNER_UUID,
+        active_operator_kind: 'human',
+        active_operator_display_name: 'Maya Chen',
+        active_operator_tab_label: 'Maya Chen · Tab 1',
+        active_driving_connection_id: 'conn-1',
+      }),
+      calls: [],
+      drivingAck: true,
+      respond: (url, init) => {
+        const decline = /\/control\/requests\/([^/]+)\/decline$/.exec(url);
+        if (decline && init?.method === 'POST') {
+          declined = [...declined, decline[1]];
+          scenario.desktop = {
+            ...scenario.desktop,
+            control_requests: requests.filter((r) => !declined.includes(r.request_id)),
+          };
+          return jsonResponse(200, { declined: true });
+        }
+        if (url.endsWith('/control/pass') && init?.method === 'POST') {
+          if (passStatus === 409) {
+            // The requester's tab left: the hub drops the request.
+            scenario.desktop = {
+              ...scenario.desktop,
+              control_requests: (scenario.desktop.control_requests as typeof requests).filter(
+                (r) => r.request_id !== 'req-a'
+              ),
+            };
+            return jsonResponse(409, {
+              error: { code: 'request_stale', message: 'control request is no longer valid' },
+            });
+          }
+          scenario.drivingAck = false;
+          scenario.desktop = {
+            ...scenario.desktop,
+            control_generation: 3,
+            active_operator_id: VIEWER_UUID,
+            active_operator_display_name: 'Participant',
+            active_operator_tab_label: 'Participant · Tab 2',
+            active_driving_connection_id: undefined,
+            control_requests: undefined,
+          };
+          return jsonResponse(200, scenario.desktop);
+        }
+        return undefined;
+      },
+    };
+    installHandoffFetch(scenario);
+    const el = mountHandoffViewer(OWNER_UUID);
+    await vi.waitFor(() => expect(sockets.length).toBe(1));
+    await vi.waitFor(() => expect(el.getConnectionId()).toBe('conn-1'));
+    paintAndAck(sockets[0], 2, 'conn-1', 1);
+    await vi.waitFor(() => expect(tabStatus(el)).toBe('Operating'));
+    expect(q(el, 'desktop-control-request-banner')).toBeNull();
+
+    // Type with the canvas focused, then two requests arrive on the next status refresh.
+    const canvas = q(el, 'desktop-canvas')!;
+    canvas.focus();
+    expect(el.shadowRoot?.activeElement).toBe(canvas);
+    const sentBefore = sent.length;
+    scenario.desktop = { ...scenario.desktop, control_requests: requests };
+    await el.refreshStatus();
+    await vi.waitFor(() => expect(q(el, 'desktop-control-request-banner')).not.toBeNull());
+    const banner = q(el, 'desktop-control-request-banner')!;
+    expect(banner.getAttribute('role')).toBe('status');
+    expect(banner.getAttribute('aria-live')).toBe('polite');
+    expect(banner.querySelectorAll('[data-testid="desktop-control-request-item"]')).toHaveLength(2);
+    expect(banner.textContent).toContain('Participant · Tab 1');
+    expect(banner.textContent).toContain('Participant · Tab 2');
+    expect(el.shadowRoot?.textContent).not.toContain(VIEWER_UUID);
+    expect(el.shadowRoot?.textContent).not.toContain('conn-b1');
+    // Focus stayed on the canvas and typing keeps flowing to the host.
+    expect(el.shadowRoot?.activeElement).toBe(canvas);
+    expect(tabStatus(el)).toBe('Operating');
+    canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', bubbles: true }));
+    canvas.dispatchEvent(new KeyboardEvent('keyup', { key: 'a', code: 'KeyA', bubbles: true }));
+    expect(sent.length).toBe(sentBefore + 2);
+    expect(q(el, 'desktop-canvas')?.getAttribute('data-input-state')).toBe('enabled');
+
+    // Banner buttons refuse focus on mouse-down, so a click never steals the caret.
+    const laterBtns = banner.querySelectorAll('[data-testid="desktop-request-later-btn"]');
+    const md = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    laterBtns[0].dispatchEvent(md);
+    expect(md.defaultPrevented).toBe(true);
+    expect(el.shadowRoot?.activeElement).toBe(canvas);
+
+    // Later on both -> collapsed count badge; no takeover, no timeout, still Operating.
+    (laterBtns[0] as HTMLElement).click();
+    await el.updateComplete;
+    (
+      q(el, 'desktop-control-request-banner')!.querySelector(
+        '[data-testid="desktop-request-later-btn"]'
+      ) as HTMLElement
+    ).click();
+    await el.updateComplete;
+    expect(q(el, 'desktop-control-request-banner')?.getAttribute('data-collapsed')).toBe('true');
+    expect(q(el, 'desktop-request-queue-badge')?.textContent).toContain(
+      '2 requests for control waiting'
+    );
+    expect(q(el, 'desktop-control-request-item')).toBeNull();
+    expect(tabStatus(el)).toBe('Operating');
+
+    // The badge is a real button (keyboard reachable) that reopens the full queue.
+    expect(q(el, 'desktop-request-queue-badge')?.tagName).toBe('BUTTON');
+    q(el, 'desktop-request-queue-badge')!.click();
+    await el.updateComplete;
+    expect(
+      q(el, 'desktop-control-request-banner')!.querySelectorAll(
+        '[data-testid="desktop-control-request-item"]'
+      )
+    ).toHaveLength(2);
+
+    // Decline req-b.
+    const items = q(el, 'desktop-control-request-banner')!.querySelectorAll(
+      '[data-testid="desktop-control-request-item"]'
+    );
+    (items[1].querySelector('[data-testid="desktop-request-decline-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => expect(declined).toEqual(['req-b']));
+    await vi.waitFor(() =>
+      expect(
+        q(el, 'desktop-control-request-banner')!.querySelectorAll(
+          '[data-testid="desktop-control-request-item"]'
+        )
+      ).toHaveLength(1)
+    );
+
+    // Stale Pass to req-a: 409 request_stale -> inline notice, queue refreshed, still driving.
+    (
+      q(el, 'desktop-control-request-banner')!.querySelector(
+        '[data-testid="desktop-request-pass-btn"]'
+      ) as HTMLElement
+    ).click();
+    await vi.waitFor(() => expect(q(el, 'desktop-request-notice')).not.toBeNull());
+    expect(q(el, 'desktop-request-notice')?.textContent).toContain('no longer valid');
+    const stalePass = scenario.calls.filter((c) => c.url.endsWith('/control/pass'));
+    expect(stalePass).toHaveLength(1);
+    expect(stalePass[0].body).toMatchObject({
+      request_id: 'req-a',
+      to_principal_id: VIEWER_UUID,
+      to_connection_id: 'conn-b1',
+      from_connection_id: 'conn-1',
+      expected_allocation_id: 'alloc-1',
+      expected_session_generation: 1,
+      expected_control_generation: 2,
+    });
+    expect(tabStatus(el)).toBe('Operating');
+    // The stale row is gone after refresh; nothing was substituted for it.
+    await vi.waitFor(() => expect(q(el, 'desktop-control-request-banner')).toBeNull());
+
+    // A live request-bound Pass hands control away and this tab drops to Observing.
+    passStatus = 200;
+    scenario.desktop = { ...scenario.desktop, control_requests: [requests[1]] };
+    await el.refreshStatus();
+    await vi.waitFor(() => expect(q(el, 'desktop-request-pass-btn')).not.toBeNull());
+    q(el, 'desktop-request-pass-btn')!.click();
+    await vi.waitFor(() => expect(tabStatus(el)).toBe('Observing'));
+    expect(q(el, 'desktop-control-request-banner')).toBeNull();
+    expect(q(el, 'desktop-canvas')?.getAttribute('data-input-state')).toBe('blocked');
+  });
+
+  it('Pass picker lists server tab labels only, binds the Pass to the chosen tab, and on 409 refreshes the list and asks to re-choose instead of picking a sibling', async () => {
+    const { sockets } = installMockWS();
+    let recipientCalls = 0;
+    let passCalls = 0;
+    const scenario: HandoffScenario = {
+      desktop: handoffDesktop({
+        active_operator_id: OWNER_UUID,
+        active_operator_kind: 'human',
+        active_operator_display_name: 'Maya Chen',
+        active_operator_tab_label: 'Maya Chen · Tab 1',
+        active_driving_connection_id: 'conn-1',
+      }),
+      calls: [],
+      drivingAck: true,
+      respond: (url, init) => {
+        if (url.includes('/control/recipients')) {
+          recipientCalls += 1;
+          const list =
+            recipientCalls === 1
+              ? [
+                  {
+                    principal_id: VIEWER_UUID,
+                    connection_id: 'conn-b1',
+                    tab_label: 'Participant · Tab 1',
+                    display_name: 'Participant',
+                    role: 'operator',
+                  },
+                  {
+                    principal_id: VIEWER_UUID,
+                    connection_id: 'conn-b2',
+                    tab_label: 'Participant · Tab 2',
+                    display_name: 'Participant',
+                    role: 'operator',
+                  },
+                ]
+              : [
+                  {
+                    principal_id: VIEWER_UUID,
+                    connection_id: 'conn-b2',
+                    tab_label: 'Participant · Tab 2',
+                    display_name: 'Participant',
+                    role: 'operator',
+                  },
+                ];
+          return jsonResponse(200, {
+            desktop_id: 'desk-h',
+            allocation_id: 'alloc-1',
+            control_generation: 2,
+            recipients: list,
+          });
+        }
+        if (url.endsWith('/control/pass') && init?.method === 'POST') {
+          passCalls += 1;
+          if (passCalls === 1) {
+            return jsonResponse(409, {
+              error: {
+                code: 'target_connection_unavailable',
+                message: 'target connection is no longer connected',
+              },
+            });
+          }
+          scenario.drivingAck = false;
+          scenario.desktop = {
+            ...scenario.desktop,
+            control_generation: 3,
+            active_operator_id: VIEWER_UUID,
+            active_operator_display_name: 'Participant',
+            active_driving_connection_id: undefined,
+          };
+          return jsonResponse(200, scenario.desktop);
+        }
+        return undefined;
+      },
+    };
+    installHandoffFetch(scenario);
+    const el = mountHandoffViewer(OWNER_UUID);
+    await vi.waitFor(() => expect(sockets.length).toBe(1));
+    await vi.waitFor(() => expect(el.getConnectionId()).toBe('conn-1'));
+    paintAndAck(sockets[0], 2, 'conn-1', 1);
+    await vi.waitFor(() => expect(tabStatus(el)).toBe('Operating'));
+
+    // The legacy raw-connection form never renders.
+    expect(q(el, 'desktop-pass-controls')).toBeNull();
+    q(el, 'desktop-pass-btn')!.click();
+    await vi.waitFor(() => expect(recipientCalls).toBe(1));
+    const recipientsCall = scenario.calls.find((c) => c.url.includes('/control/recipients'))!;
+    expect(recipientsCall.url).toContain('connection_id=conn-1');
+    await vi.waitFor(() =>
+      expect(
+        q(el, 'desktop-pass-picker')!.querySelectorAll('[data-testid="desktop-pass-recipient"]')
+      ).toHaveLength(2)
+    );
+    const picker = q(el, 'desktop-pass-picker')!;
+    expect(picker.textContent).toContain('Participant · Tab 1');
+    expect(picker.textContent).toContain('Participant · Tab 2');
+    expect(picker.textContent).not.toContain('conn-b1');
+    expect(picker.textContent).not.toContain(VIEWER_UUID);
+    expect(picker.textContent).not.toContain('bob.builder');
+    expect(q(el, 'desktop-pass-submit-btn')?.hasAttribute('disabled')).toBe(true);
+
+    (picker.querySelectorAll('[data-testid="desktop-pass-recipient"]')[0] as HTMLElement).click();
+    await el.updateComplete;
+    expect(q(el, 'desktop-pass-submit-btn')?.hasAttribute('disabled')).toBe(false);
+    q(el, 'desktop-pass-submit-btn')!.click();
+    await vi.waitFor(() => expect(passCalls).toBe(1));
+    const firstPass = scenario.calls.filter((c) => c.url.endsWith('/control/pass'))[0];
+    expect(firstPass.body).toEqual({
+      to_principal_id: VIEWER_UUID,
+      to_connection_id: 'conn-b1',
+      from_connection_id: 'conn-1',
+      expected_allocation_id: 'alloc-1',
+      expected_session_generation: 1,
+      expected_control_generation: 2,
+    });
+    // 409: inline message, list refreshed (Tab 1 gone), selection cleared, still Operating.
+    await vi.waitFor(() => expect(recipientCalls).toBe(2));
+    await vi.waitFor(() =>
+      expect(
+        q(el, 'desktop-pass-picker')!.querySelectorAll('[data-testid="desktop-pass-recipient"]')
+      ).toHaveLength(1)
+    );
+    expect(q(el, 'desktop-pass-notice')?.textContent).toContain('choose a recipient again');
+    expect(q(el, 'desktop-pass-submit-btn')?.hasAttribute('disabled')).toBe(true);
+    expect(tabStatus(el)).toBe('Operating');
+    expect(passCalls).toBe(1);
+
+    // Explicit re-choice of the remaining tab succeeds and this tab becomes Observing.
+    (
+      q(el, 'desktop-pass-picker')!.querySelector(
+        '[data-testid="desktop-pass-recipient"]'
+      ) as HTMLElement
+    ).click();
+    await el.updateComplete;
+    q(el, 'desktop-pass-submit-btn')!.click();
+    await vi.waitFor(() => expect(passCalls).toBe(2));
+    expect(scenario.calls.filter((c) => c.url.endsWith('/control/pass'))[1].body).toMatchObject({
+      to_connection_id: 'conn-b2',
+    });
+    await vi.waitFor(() => expect(tabStatus(el)).toBe('Observing'));
+    expect(q(el, 'desktop-pass-picker')).toBeNull();
+  });
+
+  it('in full screen, Escape first closes the open request queue and only then exits full screen, never releasing control; the banner stays visible above the privacy mask', async () => {
+    const { sockets } = installMockWS();
+    const scenario: HandoffScenario = {
+      desktop: handoffDesktop({
+        active_operator_id: OWNER_UUID,
+        active_operator_kind: 'human',
+        active_operator_display_name: 'Maya Chen',
+        active_driving_connection_id: 'conn-1',
+        control_requests: [
+          {
+            request_id: 'req-a',
+            requester_principal_id: VIEWER_UUID,
+            requester_connection_id: 'conn-b1',
+            requester_display_name: 'Participant',
+            requester_tab_label: 'Participant · Tab 1',
+            requester_role: 'operator',
+            session_generation: 1,
+            control_generation: 2,
+          },
+        ],
+      }),
+      calls: [],
+      drivingAck: true,
+      respond: () => undefined,
+    };
+    installHandoffFetch(scenario);
+    const el = mountHandoffViewer(OWNER_UUID);
+    await vi.waitFor(() => expect(sockets.length).toBe(1));
+    await vi.waitFor(() => expect(el.getConnectionId()).toBe('conn-1'));
+    paintAndAck(sockets[0], 2, 'conn-1', 1);
+    await vi.waitFor(() => expect(tabStatus(el)).toBe('Operating'));
+    await vi.waitFor(() => expect(q(el, 'desktop-control-request-banner')).not.toBeNull());
+
+    q(el, 'desktop-fullscreen-btn')!.click();
+    await vi.waitFor(() =>
+      expect(q(el, 'desktop-viewer-stage')?.getAttribute('data-fullscreen')).toBe('expanded')
+    );
+    // Handoff actions and the request banner are inside the full-screen stage.
+    const stage = q(el, 'desktop-viewer-stage')!;
+    expect(stage.querySelector('[data-testid="desktop-pass-btn"]')).not.toBeNull();
+    expect(stage.querySelector('[data-testid="desktop-control-request-banner"]')).not.toBeNull();
+
+    // Later -> badge -> reopen the queue, then Escape closes only the queue.
+    (stage.querySelector('[data-testid="desktop-request-later-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+    (stage.querySelector('[data-testid="desktop-request-queue-badge"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(stage.querySelector('[data-testid="desktop-request-queue-close-btn"]')).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await el.updateComplete;
+    expect(q(el, 'desktop-viewer-stage')?.getAttribute('data-fullscreen')).toBe('expanded');
+    expect(stage.querySelector('[data-testid="desktop-request-queue-close-btn"]')).toBeNull();
+    expect(stage.querySelector('[data-testid="desktop-request-queue-badge"]')).not.toBeNull();
+
+    // Privacy mask (capture unready) covers the surface while the banner stays visible.
+    scenario.desktop = { ...scenario.desktop, frame_ready: false, gray_screen_detected: true };
+    await el.refreshStatus();
+    await vi.waitFor(() => expect(q(el, 'desktop-canvas-overlay')).not.toBeNull());
+    expect(stage.querySelector('[data-testid="desktop-control-request-banner"]')).not.toBeNull();
+    expect(stage.querySelector('[data-testid="desktop-canvas-overlay"]')).not.toBeNull();
+    expect(q(el, 'desktop-canvas')?.getAttribute('data-input-state')).toBe('blocked');
+
+    // Second Escape exits full screen; control authority is untouched (no pause call).
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await vi.waitFor(() =>
+      expect(q(el, 'desktop-viewer-stage')?.getAttribute('data-fullscreen')).toBe('none')
+    );
+    expect(scenario.calls.filter((c) => c.url.endsWith('/control/pause'))).toHaveLength(0);
+    expect(scenario.desktop.active_operator_id).toBe(OWNER_UUID);
+  });
 });
