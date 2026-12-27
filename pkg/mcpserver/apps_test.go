@@ -171,7 +171,7 @@ func TestMCPApps_ToolVisibilityAndExperimentGate(t *testing.T) {
 	if _, err := sessOff.ReadResource(ctx, &mcp.ReadResourceParams{URI: MCPAppShellResourceURI}); err == nil {
 		t.Fatal("ReadResource(ui://scion/app-shell) succeeded while hub.artifacts_apps disabled, want error")
 	}
-	for _, toolName := range []string{"find_app", "open_app", "app_load", "app_action", "app_recent_checks", "app_wait"} {
+	for _, toolName := range []string{"find_app", "open_app", "open_app_in_panel", "open_app_fullscreen", "scion_apps", "app_select", "app_load", "app_action", "app_recent_checks", "app_wait"} {
 		if _, err := sessOff.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: map[string]any{}}); err == nil {
 			t.Fatalf("CallTool(%s) succeeded while hub.artifacts_apps disabled, want error", toolName)
 		}
@@ -194,8 +194,8 @@ func TestMCPApps_ToolVisibilityAndExperimentGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools(on): %v", err)
 	}
-	if len(toolsOn.Tools) != 12 {
-		t.Fatalf("ListTools(on) count = %d, want 12 (5 messaging + 7 app)", len(toolsOn.Tools))
+	if len(toolsOn.Tools) != 15 {
+		t.Fatalf("ListTools(on) count = %d, want 15 (5 messaging + 10 app)", len(toolsOn.Tools))
 	}
 	byName := make(map[string]*mcp.Tool, len(toolsOn.Tools))
 	for _, tl := range toolsOn.Tools {
