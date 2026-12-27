@@ -25,6 +25,7 @@ leaf        auth
 leaf        authctx
 leaf        authzop                 # tests import permissions
 leaf        branding                # branding image upload normalisation
+leaf        brokerbudget            # shared broker CPU/memory budget ledger (#12807)
 leaf        brokersettings
 leaf        capacityplan
 leaf        eventfeed

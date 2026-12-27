@@ -1,0 +1,517 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package brokerbudget is the Hub-side durable ledger for the shared CPU and
+// memory budget of a mixed Runtime Broker (ptone/scion#12807): one broker
+// hosting desktops next to agents. It admits a workload by charging both
+// dimensions on usage_reservations in one database transaction under one
+// broker-scoped serialization boundary (an in-process broker mutex plus the
+// transaction-scoped advisory lock store.LockBrokerBudget), so a competing
+// agent and desktop can never both take the last unit of either dimension
+// and a crash can never strand a one-dimension charge.
+//
+// The ledger fails closed: no configured budget, an invalid budget, a
+// missing limit definition, a disabled enforcement switch, a draining
+// broker or a lock failure all refuse a desktop. An agent on a broker with
+// no shared budget is a legacy agent-only launch and is reported as such,
+// unchanged, so the count-only max_agents_per_broker quota keeps governing
+// it. The capacity itself (pkg/desktop/budget.BrokerBudget) is configuration
+// supplied by the resolver, never the limit definition's default value.
+package brokerbudget
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// BudgetResolver returns the shared budget configured for brokerID, or nil
+// when the broker has none (a legacy agent-only broker). An error refuses
+// admission.
+type BudgetResolver func(ctx context.Context, brokerID string) (*budget.BrokerBudget, error)
+
+// DrainChecker reports whether brokerID is draining. It is evaluated inside
+// the admission transaction, under the broker serialization boundary, with
+// the transactional store, so an operator-set drain persisted in the
+// database is read in the same snapshot that the charge is written in. A
+// nil checker means no broker drains.
+type DrainChecker func(ctx context.Context, tx store.Store, brokerID string) (bool, error)
+
+// Config configures a Ledger.
+type Config struct {
+	Store  store.Store
+	Logger *slog.Logger
+	// Budgets resolves the per-broker budget. Required.
+	Budgets BudgetResolver
+	// Drain is the drain check evaluated inside the admission boundary.
+	Drain DrainChecker
+	// Enforced reports whether broker quota enforcement is on. nil means
+	// enforced (the fail-safe default, as QuotaService); a false return
+	// refuses every shared-budget admission rather than admitting
+	// unchecked.
+	Enforced func() bool
+}
+
+// Ledger admits and releases workload charges against a broker budget.
+type Ledger struct {
+	st      store.Store
+	logger  *slog.Logger
+	budgets BudgetResolver
+	drain   DrainChecker
+	enforce func() bool
+
+	mu          sync.Mutex
+	brokerLocks map[string]*sync.Mutex
+}
+
+// New returns a Ledger or an error when Store or Budgets is missing.
+func New(cfg Config) (*Ledger, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("brokerbudget: store is required")
+	}
+	if cfg.Budgets == nil {
+		return nil, errors.New("brokerbudget: budget resolver is required")
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default().With("component", "brokerbudget")
+	}
+	return &Ledger{
+		st:          cfg.Store,
+		logger:      logger,
+		budgets:     cfg.Budgets,
+		drain:       cfg.Drain,
+		enforce:     cfg.Enforced,
+		brokerLocks: make(map[string]*sync.Mutex),
+	}, nil
+}
+
+// AdmitRequest asks to charge one workload against a broker budget.
+type AdmitRequest struct {
+	BrokerID string
+	Kind     budget.WorkloadKind
+	// ResourceID is the immutable launch identity: the desktop ID or the
+	// agent ID. A retry with the same identity on the same broker returns
+	// the existing outcome.
+	ResourceID string
+	// Request is the explicit per-launch resource request; zero means the
+	// class default in that dimension.
+	Request budget.Request
+}
+
+// Outcome classifies an admission.
+type Outcome string
+
+const (
+	// OutcomeAdmitted charged the workload now.
+	OutcomeAdmitted Outcome = "admitted"
+	// OutcomeReplayed found the workload already charged on this broker and
+	// charged nothing more.
+	OutcomeReplayed Outcome = "replayed"
+	// OutcomeLegacy is an agent on a broker with no shared budget: nothing
+	// is charged and the caller keeps the legacy count-only quota path.
+	OutcomeLegacy Outcome = "legacy"
+)
+
+// AdmitResult is the outcome of Admit.
+type AdmitResult struct {
+	Outcome Outcome
+	// Charge is the admitted charge (on replay, the charge admitted
+	// originally, never repriced). Zero for OutcomeLegacy.
+	Charge budget.Charge
+	// ResourceKey is the ledger resource key. Empty for OutcomeLegacy.
+	ResourceKey string
+	// CPU and Memory are the ledger rows. nil for OutcomeLegacy.
+	CPU    *store.UsageReservation
+	Memory *store.UsageReservation
+}
+
+// Dimension names a budget dimension in an ExceededError.
+type Dimension string
+
+const (
+	DimensionCPU    Dimension = "cpu"
+	DimensionMemory Dimension = "memory"
+	DimensionCount  Dimension = "count"
+)
+
+// definitions holds the two budget limit definitions.
+type definitions struct {
+	cpu *store.LimitDefinition
+	mem *store.LimitDefinition
+}
+
+// Admit charges req against its broker's shared budget, or refuses. It
+// takes the broker's in-process mutex, then inside one WithTx transaction
+// takes the transaction-scoped broker advisory lock and, in order: resolves
+// both limit definitions (missing: ErrLimitDefinitionMissing); looks for an
+// existing charge of the same resource key (both rows on this broker: the
+// existing outcome, charged nothing more, even while draining, since it is
+// accepted work; a partial pair, another broker, or an explicit request
+// larger than the admitted charge: ErrReservationConflict); evaluates the
+// drain check (ErrBrokerDraining); reads the pool and class aggregates of
+// both dimensions and compares them with the usable budget, the class
+// partition and the class count ceiling (*ExceededError); and inserts the
+// CPU and memory rows. Any error rolls the whole transaction back, so the
+// two rows exist together or not at all.
+//
+// Before the transaction, a broker with no budget refuses a desktop with
+// ErrCapacityUnknown and reports an agent as OutcomeLegacy; an invalid
+// budget is ErrCapacityUnknown for both kinds; an off enforcement switch is
+// ErrEnforcementDisabled; a malformed request wraps store.ErrInvalidInput.
+func (l *Ledger) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, error) {
+	if req.BrokerID == "" {
+		return AdmitResult{}, fmt.Errorf("%w: broker ID is required", store.ErrInvalidInput)
+	}
+	key, err := budget.ResourceKey(req.Kind, req.ResourceID)
+	if err != nil {
+		return AdmitResult{}, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+	if err := req.Request.Validate(); err != nil {
+		return AdmitResult{}, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+	b, err := l.budgets(ctx, req.BrokerID)
+	if err != nil {
+		return AdmitResult{}, fmt.Errorf("%w: broker %s: resolve budget: %v", ErrCapacityUnknown, req.BrokerID, err)
+	}
+	if b == nil {
+		if req.Kind == budget.KindAgent {
+			return AdmitResult{Outcome: OutcomeLegacy}, nil
+		}
+		return AdmitResult{}, fmt.Errorf("%w: broker %s has no shared budget", ErrCapacityUnknown, req.BrokerID)
+	}
+	if err := b.Validate(); err != nil {
+		return AdmitResult{}, fmt.Errorf("%w: broker %s: %v", ErrCapacityUnknown, req.BrokerID, err)
+	}
+	if !l.isEnforced() {
+		return AdmitResult{}, fmt.Errorf("%w: broker %s", ErrEnforcementDisabled, req.BrokerID)
+	}
+	charge, err := b.ChargeFor(req.Kind, req.Request)
+	if err != nil {
+		return AdmitResult{}, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+
+	lock := l.lockFor(req.BrokerID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	var res AdmitResult
+	err = l.st.WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockBrokerBudget(ctx, req.BrokerID); err != nil {
+			return fmt.Errorf("brokerbudget: lock broker %s: %w", req.BrokerID, err)
+		}
+		defs, err := loadDefinitions(ctx, tx)
+		if err != nil {
+			return err
+		}
+		held, err := l.heldCharge(ctx, tx, defs, req, key)
+		if err != nil {
+			return err
+		}
+		if held != nil {
+			res = *held
+			return nil
+		}
+		if l.drain != nil {
+			draining, err := l.drain(ctx, tx, req.BrokerID)
+			if err != nil {
+				return fmt.Errorf("brokerbudget: drain check for broker %s: %w", req.BrokerID, err)
+			}
+			if draining {
+				return fmt.Errorf("%w: broker %s", ErrBrokerDraining, req.BrokerID)
+			}
+		}
+		if err := checkCapacity(ctx, tx, defs, b, req, charge); err != nil {
+			return err
+		}
+		cpuRow, err := insertRow(ctx, tx, defs.cpu.ID, req.BrokerID, key, charge.CPUMillis)
+		if err != nil {
+			return err
+		}
+		memRow, err := insertRow(ctx, tx, defs.mem.ID, req.BrokerID, key, charge.MemoryMiB)
+		if err != nil {
+			return err
+		}
+		res = AdmitResult{Outcome: OutcomeAdmitted, Charge: charge, ResourceKey: key, CPU: cpuRow, Memory: memRow}
+		return nil
+	})
+	if err != nil {
+		return AdmitResult{}, err
+	}
+	l.logger.Debug("broker budget admission",
+		"broker_id", req.BrokerID, "kind", req.Kind, "resource_id", req.ResourceID,
+		"outcome", res.Outcome, "cpu_millis", res.Charge.CPUMillis, "memory_mib", res.Charge.MemoryMiB)
+	return res, nil
+}
+
+// heldCharge classifies an existing charge of key: nil when there is none,
+// the replayed outcome when both rows are held on this broker, else an
+// error. Rows are read in the transaction, under the broker lock.
+func (l *Ledger) heldCharge(ctx context.Context, tx store.Store, defs definitions, req AdmitRequest, key string) (*AdmitResult, error) {
+	cpuRow, err := activeRow(ctx, tx, defs.cpu.ID, key)
+	if err != nil {
+		return nil, err
+	}
+	memRow, err := activeRow(ctx, tx, defs.mem.ID, key)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case cpuRow == nil && memRow == nil:
+		return nil, nil
+	case cpuRow == nil || memRow == nil:
+		return nil, fmt.Errorf("%w: %s holds a charge in one dimension only (cpu=%v, memory=%v)",
+			ErrReservationConflict, key, cpuRow != nil, memRow != nil)
+	}
+	for _, row := range []*store.UsageReservation{cpuRow, memRow} {
+		if row.ScopeType != store.QuotaScopeBroker || row.ScopeID != req.BrokerID {
+			return nil, fmt.Errorf("%w: %s is charged on broker %s, not %s", ErrReservationConflict, key, row.ScopeID, req.BrokerID)
+		}
+	}
+	admitted := budget.Charge{CPUMillis: cpuRow.Reserved, MemoryMiB: memRow.Reserved}
+	// A retry is never repriced by a changed default, but an explicit
+	// request larger than the admitted charge is a different workload
+	// under the same identity.
+	if req.Request.CPUMillis > admitted.CPUMillis || req.Request.MemoryMiB > admitted.MemoryMiB {
+		return nil, fmt.Errorf("%w: %s requests %+v above its admitted charge %+v",
+			ErrReservationConflict, key, req.Request, admitted)
+	}
+	return &AdmitResult{Outcome: OutcomeReplayed, Charge: admitted, ResourceKey: key, CPU: cpuRow, Memory: memRow}, nil
+}
+
+// checkCapacity compares the active charges with the budget for one more
+// workload of req's kind and charge.
+func checkCapacity(ctx context.Context, tx store.Store, defs definitions, b *budget.BrokerBudget, req AdmitRequest, charge budget.Charge) error {
+	usable := b.Usable()
+	ceiling := b.Ceiling(req.Kind)
+	prefix := budget.ResourceKeyPrefix(req.Kind)
+	dims := []struct {
+		dim     Dimension
+		def     *store.LimitDefinition
+		amount  int64
+		pool    int64
+		class   int64
+		classOK bool
+	}{
+		{dim: DimensionCPU, def: defs.cpu, amount: charge.CPUMillis, pool: usable.CPUMillis, class: ceiling.MaxCPUMillis},
+		{dim: DimensionMemory, def: defs.mem, amount: charge.MemoryMiB, pool: usable.MemoryMiB, class: ceiling.MaxMemoryMiB},
+	}
+	var classCount int64
+	for i, d := range dims {
+		poolAgg, err := tx.AggregateActiveReservations(ctx, d.def.ID, store.QuotaScopeBroker, req.BrokerID, "")
+		if err != nil {
+			return fmt.Errorf("brokerbudget: aggregate %s pool for broker %s: %w", d.dim, req.BrokerID, err)
+		}
+		classAgg, err := tx.AggregateActiveReservations(ctx, d.def.ID, store.QuotaScopeBroker, req.BrokerID, prefix)
+		if err != nil {
+			return fmt.Errorf("brokerbudget: aggregate %s class for broker %s: %w", d.dim, req.BrokerID, err)
+		}
+		if i == 0 {
+			classCount = classAgg.Count
+		}
+		if next, ok := budget.AddCharge(poolAgg.Sum, d.amount); !ok || next > d.pool {
+			return &ExceededError{BrokerID: req.BrokerID, Kind: req.Kind, Dimension: d.dim, Used: poolAgg.Sum, Requested: d.amount, Limit: d.pool}
+		}
+		if next, ok := budget.AddCharge(classAgg.Sum, d.amount); !ok || next > d.class {
+			return &ExceededError{BrokerID: req.BrokerID, Kind: req.Kind, Dimension: d.dim, Class: true, Used: classAgg.Sum, Requested: d.amount, Limit: d.class}
+		}
+	}
+	if ceiling.MaxCount > 0 && classCount+1 > ceiling.MaxCount {
+		return &ExceededError{BrokerID: req.BrokerID, Kind: req.Kind, Dimension: DimensionCount, Class: true, Used: classCount, Requested: 1, Limit: ceiling.MaxCount}
+	}
+	return nil
+}
+
+// insertRow writes one ledger row. A unique-index violation means another
+// writer charged the key between the held-charge read and here, which the
+// broker lock excludes; it is reported as a conflict, never as success.
+func insertRow(ctx context.Context, tx store.Store, limitDefID, brokerID, key string, amount int64) (*store.UsageReservation, error) {
+	row, err := tx.CreateUsageReservation(ctx, &store.UsageReservation{
+		LimitDefinitionID: limitDefID,
+		SubjectID:         brokerID,
+		ScopeType:         store.QuotaScopeBroker,
+		ScopeID:           brokerID,
+		ResourceID:        key,
+		Reserved:          amount,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrActiveReservationExists) {
+			return nil, fmt.Errorf("%w: %s was charged concurrently", ErrReservationConflict, key)
+		}
+		return nil, fmt.Errorf("brokerbudget: charge %s on broker %s: %w", key, brokerID, err)
+	}
+	return row, nil
+}
+
+// Release releases the charge of (kind, resourceID) on brokerID: both rows
+// in one transaction under the broker lock, once. It reports whether a
+// charge was released; a second call, an unknown key or a charge held on
+// another broker (a stale release after a move) releases nothing and
+// reports false. Rows of another broker are left untouched.
+func (l *Ledger) Release(ctx context.Context, brokerID string, kind budget.WorkloadKind, resourceID string) (released bool, err error) {
+	if brokerID == "" {
+		return false, fmt.Errorf("%w: broker ID is required", store.ErrInvalidInput)
+	}
+	key, err := budget.ResourceKey(kind, resourceID)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+	lock := l.lockFor(brokerID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	err = l.st.WithTx(ctx, func(tx store.Store) error {
+		if err := tx.LockBrokerBudget(ctx, brokerID); err != nil {
+			return fmt.Errorf("brokerbudget: lock broker %s: %w", brokerID, err)
+		}
+		defs, err := loadDefinitions(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, def := range []*store.LimitDefinition{defs.cpu, defs.mem} {
+			row, err := activeRow(ctx, tx, def.ID, key)
+			if err != nil {
+				return err
+			}
+			if row == nil || row.ScopeType != store.QuotaScopeBroker || row.ScopeID != brokerID {
+				continue
+			}
+			if err := tx.ReleaseReservationByID(ctx, row.ID); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				return fmt.Errorf("brokerbudget: release %s on broker %s: %w", key, brokerID, err)
+			}
+			released = true
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if released {
+		l.logger.Debug("broker budget release", "broker_id", brokerID, "kind", kind, "resource_id", resourceID)
+	}
+	return released, nil
+}
+
+// ClassUsage is the active charge of one workload class on a broker.
+type ClassUsage struct {
+	Count     int64
+	CPUMillis int64
+	MemoryMiB int64
+}
+
+// Usage is a read-only snapshot of a broker's active charges. It is
+// advisory (placement ranking, operator views); admission never relies on
+// it.
+type Usage struct {
+	Pool     budget.Charge
+	Desktops ClassUsage
+	Agents   ClassUsage
+}
+
+// Usage reads brokerID's active charges. It takes no lock.
+func (l *Ledger) Usage(ctx context.Context, brokerID string) (Usage, error) {
+	if brokerID == "" {
+		return Usage{}, fmt.Errorf("%w: broker ID is required", store.ErrInvalidInput)
+	}
+	defs, err := loadDefinitions(ctx, l.st)
+	if err != nil {
+		return Usage{}, err
+	}
+	var u Usage
+	for _, dim := range []struct {
+		def  *store.LimitDefinition
+		set  func(*ClassUsage, int64)
+		pool *int64
+	}{
+		{defs.cpu, func(c *ClassUsage, v int64) { c.CPUMillis = v }, &u.Pool.CPUMillis},
+		{defs.mem, func(c *ClassUsage, v int64) { c.MemoryMiB = v }, &u.Pool.MemoryMiB},
+	} {
+		pool, err := l.st.AggregateActiveReservations(ctx, dim.def.ID, store.QuotaScopeBroker, brokerID, "")
+		if err != nil {
+			return Usage{}, fmt.Errorf("brokerbudget: aggregate pool for broker %s: %w", brokerID, err)
+		}
+		*dim.pool = pool.Sum
+		for _, class := range []struct {
+			kind budget.WorkloadKind
+			out  *ClassUsage
+		}{{budget.KindDesktop, &u.Desktops}, {budget.KindAgent, &u.Agents}} {
+			agg, err := l.st.AggregateActiveReservations(ctx, dim.def.ID, store.QuotaScopeBroker, brokerID, budget.ResourceKeyPrefix(class.kind))
+			if err != nil {
+				return Usage{}, fmt.Errorf("brokerbudget: aggregate %s class for broker %s: %w", class.kind, brokerID, err)
+			}
+			dim.set(class.out, agg.Sum)
+			class.out.Count = agg.Count
+		}
+	}
+	return u, nil
+}
+
+// isEnforced reports the enforcement switch; nil means enforced.
+func (l *Ledger) isEnforced() bool {
+	return l.enforce == nil || l.enforce()
+}
+
+// lockFor returns the process-local mutex for brokerID, creating it on
+// first use. Locks are never removed; the key space is one entry per broker
+// that has ever been charged.
+func (l *Ledger) lockFor(brokerID string) *sync.Mutex {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	m, ok := l.brokerLocks[brokerID]
+	if !ok {
+		m = &sync.Mutex{}
+		l.brokerLocks[brokerID] = m
+	}
+	return m
+}
+
+// loadDefinitions resolves both budget limit definitions by name, failing
+// closed when either is missing.
+func loadDefinitions(ctx context.Context, st store.Store) (definitions, error) {
+	var defs definitions
+	for _, d := range []struct {
+		name string
+		dst  **store.LimitDefinition
+	}{{store.LimitBrokerBudgetCPUMillis, &defs.cpu}, {store.LimitBrokerBudgetMemoryMiB, &defs.mem}} {
+		def, err := st.GetLimitDefinitionByName(ctx, d.name)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return definitions{}, fmt.Errorf("%w: %s", ErrLimitDefinitionMissing, d.name)
+			}
+			return definitions{}, fmt.Errorf("brokerbudget: lookup limit definition %s: %w", d.name, err)
+		}
+		*d.dst = def
+	}
+	return defs, nil
+}
+
+// activeRow returns key's active reservation for a limit, or nil when none.
+func activeRow(ctx context.Context, st store.Store, limitDefID, key string) (*store.UsageReservation, error) {
+	row, err := st.GetActiveReservation(ctx, limitDefID, key)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("brokerbudget: read charge %s: %w", key, err)
+	}
+	return row, nil
+}
