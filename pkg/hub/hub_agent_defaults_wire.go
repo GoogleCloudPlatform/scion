@@ -17,7 +17,9 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -184,6 +186,79 @@ func withDispatchLimitCeilings(h *RemoteHubAgentDefaults, ceilings opsettings.Ag
 	}
 	h.LimitCeilings = wire
 	return h
+}
+
+// withDispatchResourceCeiling returns h with ResourceCeiling set when c is
+// non-empty (ptone/scion#12807), allocating the wire value when the hub
+// has no other default to send. A nil or empty ceiling (the agent is not
+// charged against a shared budget) returns h unchanged, so the wire is
+// byte-identical to the one without it.
+func withDispatchResourceCeiling(h *RemoteHubAgentDefaults, c *api.ResourceCeiling) *RemoteHubAgentDefaults {
+	if c.IsEmpty() {
+		return h
+	}
+	if h == nil {
+		h = &RemoteHubAgentDefaults{}
+	}
+	cp := *c
+	h.ResourceCeiling = &cp
+	return h
+}
+
+// dispatchResourceCeiling is the shared-budget resource ceiling of a
+// dispatch of agent (SetBudgetCeilingProvider); nil when no provider is
+// wired or the agent is not charged against a shared budget. An error
+// means the ceiling cannot be established and the dispatch must not be
+// sent (errStartRequestNotSent: nothing reached the broker).
+func (d *HTTPAgentDispatcher) dispatchResourceCeiling(ctx context.Context, agent *store.Agent) (*api.ResourceCeiling, error) {
+	if d == nil || d.budgetCeilingProvider == nil {
+		return nil, nil
+	}
+	c, err := d.budgetCeilingProvider(ctx, agent)
+	if err != nil {
+		return nil, fmt.Errorf("failed to establish the shared budget resource ceiling: %w (%w)", err, errStartRequestNotSent)
+	}
+	return c, nil
+}
+
+// resourceCeilingBrokerPrecheck refuses dispatch when the dispatch carries
+// a shared-budget resource ceiling (the agent is charged against its
+// Runtime Broker's desktopBudget) and the broker does not advertise
+// Capabilities.ResourceCeiling: such a broker would resolve its own
+// resource tiers above the charge unchecked (ptone/scion#12807). A ceiling
+// that cannot be established refuses too.
+func (d *HTTPAgentDispatcher) resourceCeilingBrokerPrecheck(ctx context.Context, agent *store.Agent) error {
+	ceiling, err := d.dispatchResourceCeiling(ctx, agent)
+	if err != nil {
+		return err
+	}
+	if ceiling.IsEmpty() {
+		return nil
+	}
+	if d.store == nil || agent == nil || agent.RuntimeBrokerID == "" {
+		return &RuntimeTargetRefusal{
+			Code:    api.LaunchCodeResourceCeilingUnsupported,
+			Status:  http.StatusPreconditionFailed,
+			Message: "the runtime broker does not enforce shared budget resource ceilings; upgrade the runtime broker",
+		}
+	}
+	broker, err := d.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
+	if err != nil {
+		return fmt.Errorf("failed to load runtime broker for resource ceiling capability check: %w (%w)", err, errStartRequestNotSent)
+	}
+	if broker == nil || broker.Capabilities == nil || !broker.Capabilities.ResourceCeiling {
+		name := agent.RuntimeBrokerID
+		if broker != nil && broker.Name != "" {
+			name = broker.Name
+		}
+		return &RuntimeTargetRefusal{
+			Code:    api.LaunchCodeResourceCeilingUnsupported,
+			Status:  http.StatusPreconditionFailed,
+			Message: fmt.Sprintf("the runtime broker does not enforce shared budget resource ceilings (broker %s); upgrade the runtime broker", name),
+			Details: map[string]interface{}{"brokerId": agent.RuntimeBrokerID},
+		}
+	}
+	return nil
 }
 
 // withDispatchHomeStorage returns h with HomeStorage set when hs has at least

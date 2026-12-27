@@ -69,6 +69,22 @@ func TestStaticCapabilities_UnlimitedCountLimits(t *testing.T) {
 	}
 }
 
+// TestStaticCapabilities_ResourceCeiling verifies that this broker advertises
+// the resourceCeiling capability (ptone/scion#12807) in both
+// StaticCapabilities and StaticCapabilityNames, so a Hub that charged a
+// launch against a shared budget dispatches to it.
+func TestStaticCapabilities_ResourceCeiling(t *testing.T) {
+	if !StaticCapabilities(nil, "").ResourceCeiling {
+		t.Fatal("StaticCapabilities: ResourceCeiling = false")
+	}
+	for _, n := range StaticCapabilityNames(nil) {
+		if n == "resourceCeiling" {
+			return
+		}
+	}
+	t.Fatal("StaticCapabilityNames lacks resourceCeiling")
+}
+
 // TestStaticCapabilities_LimitCeilings verifies that this broker advertises
 // the limitCeilings capability in both StaticCapabilities and
 // StaticCapabilityNames.

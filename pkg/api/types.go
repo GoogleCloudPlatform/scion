@@ -1824,6 +1824,30 @@ type HubAgentDefaults struct {
 	// only operational timing/skeleton knobs on next start. Older brokers
 	// ignore the unknown JSON field.
 	HomeStorage *HubHomeStorageOverride `json:"homeStorage,omitempty"`
+	// ResourceCeiling is the CPU and memory the Hub charged this dispatch
+	// against its Runtime Broker's shared budget (ptone/scion#12807). The
+	// broker compares the resource request it resolves at start (its own
+	// settings default_resources, profile and harness-override tiers
+	// included, which the Hub cannot see) against it and refuses the launch
+	// before anything runs when the request exceeds it or cannot be parsed
+	// (LaunchCodeResourceCeilingExceeded). Sent only for a dispatch the Hub
+	// admitted against a shared budget; omitted otherwise.
+	ResourceCeiling *ResourceCeiling `json:"resourceCeiling,omitempty"`
+}
+
+// ResourceCeiling bounds the resource request a Runtime Broker may resolve
+// for one dispatch: CPU in millicores and memory in MiB, the units of the
+// Hub's shared budget ledger. A request is measured per dimension as its
+// requests value when set, else its limits value (the Kubernetes rule),
+// and an unset dimension measures zero.
+type ResourceCeiling struct {
+	CPUMillis int64 `json:"cpuMillis,omitempty"`
+	MemoryMiB int64 `json:"memoryMiB,omitempty"`
+}
+
+// IsEmpty reports whether no ceiling is set. Safe on a nil receiver.
+func (c *ResourceCeiling) IsEmpty() bool {
+	return c == nil || (c.CPUMillis <= 0 && c.MemoryMiB <= 0)
 }
 
 // HubHomeStorageOverride carries the Hub's live operational home_storage
@@ -1896,7 +1920,7 @@ func (d *HubAgentDefaults) IsEmpty() bool {
 	return d.MaxTurns == 0 && d.MaxModelCalls == 0 && d.MaxDuration == "" && d.Resources == nil &&
 		d.AutoExposePorts == nil && len(d.Experiments) == 0 && d.Telemetry == nil && d.ImageTag == "" &&
 		len(d.ImageDigests) == 0 && !d.CreateKSA && d.LimitCeilings.IsEmpty() && d.MappedKubernetesServiceAccount == "" &&
-		d.HomeStorage.IsEmpty()
+		d.HomeStorage.IsEmpty() && d.ResourceCeiling.IsEmpty()
 }
 
 // EnvAutoExposePorts is the env key that enables in-container port

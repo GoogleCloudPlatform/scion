@@ -18,7 +18,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -442,4 +445,317 @@ func TestBrokerBudget_AgentStartFailsClosedWhenEnforcementOff(t *testing.T) {
 	got, err := f.s.GetAgent(context.Background(), agent.ID)
 	require.NoError(t, err)
 	assert.Equal(t, string(state.PhaseStopped), got.Phase)
+}
+
+// newAgentWithResources is newAgent with the agent's own resources
+// (AppliedConfig.InlineConfig.Resources), the request admission charges.
+func (f *budgetAgentFixture) newAgentWithResources(t *testing.T, name string, phase state.Phase, res *api.ResourceSpec) *store.Agent {
+	t.Helper()
+	agent := &store.Agent{
+		ID: tid("agent-" + name), Slug: name, Name: name,
+		ProjectID: f.project.ID, RuntimeBrokerID: f.broker.ID, Phase: string(phase),
+		AppliedConfig: &store.AgentAppliedConfig{InlineConfig: &api.ScionConfig{Resources: res}},
+	}
+	require.NoError(t, f.s.CreateAgent(context.Background(), agent))
+	return agent
+}
+
+// insertAgentCharge writes raw ledger rows for agentID on the fixture's
+// broker with the given CreatedAt, bypassing admission (a charge left by an
+// earlier hub, or an old one for the sweep to judge).
+func (f *budgetAgentFixture) insertAgentCharge(t *testing.T, agentID string, c budget.Charge, createdAt time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	key, err := budget.ResourceKey(budget.KindAgent, agentID)
+	require.NoError(t, err)
+	for i, amount := range []int64{c.CPUMillis, c.MemoryMiB} {
+		def, err := f.s.GetLimitDefinitionByName(ctx, brokerbudget.LimitDefinitionSpecs[i].Name)
+		require.NoError(t, err)
+		_, err = f.s.CreateUsageReservation(ctx, &store.UsageReservation{
+			LimitDefinitionID: def.ID, SubjectID: f.broker.ID,
+			ScopeType: store.QuotaScopeBroker, ScopeID: f.broker.ID,
+			ResourceID: key, Reserved: amount, CreatedAt: createdAt,
+		})
+		require.NoError(t, err)
+	}
+}
+
+func (f *budgetAgentFixture) startAgentRec(t *testing.T, agentID string) (int, string) {
+	t.Helper()
+	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentID+"/start", nil)
+	return rec.Code, budgetErrorCodeOf(rec.Body.Bytes())
+}
+
+// TestBrokerBudget_AgentChargedAtEffectiveRequest pins SEC-1 of the S5
+// review: an agent is charged max(agent default, its effective request)
+// per dimension, where the effective request is the agent's own resources
+// over the hub's agent_defaults.resources (requests, else limits), so an
+// agent asking for more than the default is charged the larger amount and
+// exhausts the budget for the next default-sized launch, in CPU and in
+// memory independently.
+func TestBrokerBudget_AgentChargedAtEffectiveRequest(t *testing.T) {
+	t.Run("cpu request above the default is charged and exhausts the budget", func(t *testing.T) {
+		f := newBudgetAgentFixture(t, "req-cpu", mixedBudgetDoc(1400, 8192), true, &quotaLifecycleDispatcher{}, nil)
+		big := f.newAgentWithResources(t, "req-cpu-big", state.PhaseStopped, &api.ResourceSpec{Requests: api.ResourceList{CPU: "1"}})
+		require.Equal(t, http.StatusOK, f.startAgent(t, big.ID))
+		assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 512}, f.agentCharge(t, big.ID), "the larger CPU request is charged; memory floors at the default")
+		next := f.newAgent(t, "req-cpu-next", state.PhaseStopped)
+		code, errCode := f.startAgentRec(t, next.ID)
+		assert.Equal(t, http.StatusTooManyRequests, code)
+		assert.Equal(t, ErrCodeQuotaExceeded, errCode)
+		assert.Zero(t, f.agentCharge(t, next.ID))
+		assert.EqualValues(t, 1, brokerReservationCount(t, f.s, f.broker.ID), "the refused launch holds no count slot either")
+	})
+	t.Run("memory request above the default is charged and exhausts the budget", func(t *testing.T) {
+		// Memory 2500Mi: the desktop default (2048Mi) must fit a valid
+		// budget; a 2Gi agent leaves 452Mi, less than the 512Mi default.
+		f := newBudgetAgentFixture(t, "req-mem", mixedBudgetDoc(8000, 2500), true, &quotaLifecycleDispatcher{}, nil)
+		big := f.newAgentWithResources(t, "req-mem-big", state.PhaseStopped, &api.ResourceSpec{Requests: api.ResourceList{Memory: "2Gi"}})
+		require.Equal(t, http.StatusOK, f.startAgent(t, big.ID))
+		assert.Equal(t, budget.Charge{CPUMillis: 500, MemoryMiB: 2048}, f.agentCharge(t, big.ID))
+		next := f.newAgent(t, "req-mem-next", state.PhaseStopped)
+		code, errCode := f.startAgentRec(t, next.ID)
+		assert.Equal(t, http.StatusTooManyRequests, code)
+		assert.Equal(t, ErrCodeQuotaExceeded, errCode)
+	})
+	t.Run("limits fill an unset request and a smaller request is not discounted", func(t *testing.T) {
+		f := newBudgetAgentFixture(t, "req-lim", mixedBudgetDoc(8000, 8192), true, &quotaLifecycleDispatcher{}, nil)
+		lim := f.newAgentWithResources(t, "req-lim", state.PhaseStopped, &api.ResourceSpec{Limits: api.ResourceList{Memory: "2Gi"}})
+		require.Equal(t, http.StatusOK, f.startAgent(t, lim.ID))
+		assert.Equal(t, budget.Charge{CPUMillis: 500, MemoryMiB: 2048}, f.agentCharge(t, lim.ID))
+		small := f.newAgentWithResources(t, "req-small", state.PhaseStopped, &api.ResourceSpec{Requests: api.ResourceList{CPU: "100m", Memory: "64Mi"}})
+		require.Equal(t, http.StatusOK, f.startAgent(t, small.ID))
+		assert.Equal(t, agentDefaultCharge, f.agentCharge(t, small.ID))
+	})
+	t.Run("hub agent_defaults.resources count, below the agent's own", func(t *testing.T) {
+		f := newBudgetAgentFixture(t, "req-hub", mixedBudgetDoc(8000, 8192), true, &quotaLifecycleDispatcher{}, nil)
+		f.srv.mu.Lock()
+		f.srv.config.AgentDefaults.DefaultResources = &api.ResourceSpec{Requests: api.ResourceList{CPU: "750m", Memory: "3Gi"}}
+		f.srv.mu.Unlock()
+		plain := f.newAgent(t, "req-hub-plain", state.PhaseStopped)
+		require.Equal(t, http.StatusOK, f.startAgent(t, plain.ID))
+		assert.Equal(t, budget.Charge{CPUMillis: 750, MemoryMiB: 3072}, f.agentCharge(t, plain.ID))
+		own := f.newAgentWithResources(t, "req-hub-own", state.PhaseStopped, &api.ResourceSpec{Requests: api.ResourceList{Memory: "1Gi"}})
+		require.Equal(t, http.StatusOK, f.startAgent(t, own.ID))
+		assert.Equal(t, budget.Charge{CPUMillis: 750, MemoryMiB: 1024}, f.agentCharge(t, own.ID), "the agent's own memory overrides the hub default; CPU still comes from it")
+	})
+}
+
+// TestBrokerBudget_InvalidResourceRequestFailsClosed: a malformed or
+// negative resource quantity on an agent charged against a shared budget
+// refuses the start with 400 validation_error (fixed text, no ledger
+// detail), charges nothing, holds no count slot and leaves the agent
+// stopped.
+func TestBrokerBudget_InvalidResourceRequestFailsClosed(t *testing.T) {
+	f := newBudgetAgentFixture(t, "req-invalid", mixedBudgetDoc(8000, 8192), true, &quotaLifecycleDispatcher{}, nil)
+	for name, res := range map[string]*api.ResourceSpec{
+		"malformed": {Requests: api.ResourceList{CPU: "lots"}},
+		"negative":  {Limits: api.ResourceList{Memory: "-1Gi"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agent := f.newAgentWithResources(t, "req-invalid-"+name, state.PhaseStopped, res)
+			rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/start", nil)
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Equal(t, ErrCodeValidationError, budgetErrorCodeOf(rec.Body.Bytes()))
+			assert.Contains(t, rec.Body.String(), agentBudgetMsgInvalidRequest)
+			assert.NotContains(t, rec.Body.String(), "brokerbudget:", "the ledger's own error text never reaches the client")
+			assert.Zero(t, f.agentCharge(t, agent.ID))
+			assert.EqualValues(t, 0, brokerReservationCount(t, f.s, f.broker.ID))
+			got, err := f.s.GetAgent(context.Background(), agent.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(state.PhaseStopped), got.Phase)
+		})
+	}
+	t.Run("a raised request on a held charge is a conflict, not a larger run", func(t *testing.T) {
+		agent := f.newAgent(t, "req-raise", state.PhaseStopped)
+		require.Equal(t, http.StatusOK, f.startAgent(t, agent.ID))
+		require.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID))
+		row, err := f.s.GetAgent(context.Background(), agent.ID)
+		require.NoError(t, err)
+		row.AppliedConfig = &store.AgentAppliedConfig{InlineConfig: &api.ScionConfig{Resources: &api.ResourceSpec{Requests: api.ResourceList{CPU: "2"}}}}
+		require.NoError(t, f.s.UpdateAgent(context.Background(), row))
+		_, err = agentBudgetAdmit(context.Background(), f.srv, row)
+		var budgetErr *agentBudgetError
+		require.ErrorAs(t, err, &budgetErr)
+		assert.Equal(t, http.StatusConflict, budgetErr.Status)
+		assert.Equal(t, ErrCodeConflict, budgetErr.Code)
+		assert.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID), "the held charge is never repriced")
+	})
+}
+
+// TestClassifyAgentBudgetError pins the SEC-3 mapping of every ledger
+// refusal to its status, code and fixed message, and that
+// writeQuotaReserveError writes exactly that (the ledger error text, which
+// names brokers and internal state, stays server-side).
+func TestClassifyAgentBudgetError(t *testing.T) {
+	cases := []struct {
+		err    error
+		status int
+		code   string
+		msg    string
+	}{
+		{fmt.Errorf("%w: cpu", store.ErrInvalidInput), http.StatusBadRequest, ErrCodeValidationError, agentBudgetMsgInvalidRequest},
+		{fmt.Errorf("%w: x", brokerbudget.ErrReservationConflict), http.StatusConflict, ErrCodeConflict, agentBudgetMsgConflict},
+		{fmt.Errorf("%w: b", brokerbudget.ErrBrokerDraining), http.StatusServiceUnavailable, ErrCodeBrokerDraining, agentBudgetMsgDraining},
+		{brokerbudget.ErrCapacityUnknown, http.StatusServiceUnavailable, ErrCodeBrokerBudgetUnavailable, agentBudgetMsgUnavailable},
+		{brokerbudget.ErrReconcilePending, http.StatusServiceUnavailable, ErrCodeBrokerBudgetUnavailable, agentBudgetMsgUnavailable},
+		{brokerbudget.ErrEnforcementDisabled, http.StatusServiceUnavailable, ErrCodeBrokerBudgetUnavailable, agentBudgetMsgUnavailable},
+		{brokerbudget.ErrLimitDefinitionMissing, http.StatusServiceUnavailable, ErrCodeBrokerBudgetUnavailable, agentBudgetMsgUnavailable},
+		{brokerbudget.ErrLimitDefinitionIncompatible, http.StatusServiceUnavailable, ErrCodeBrokerBudgetUnavailable, agentBudgetMsgUnavailable},
+		{errors.New("sqlite: database is locked /var/lib/secret.db"), http.StatusServiceUnavailable, ErrCodeBrokerBudgetUnavailable, agentBudgetMsgUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			e := classifyAgentBudgetError("broker-1", tc.err)
+			assert.Equal(t, tc.status, e.Status)
+			assert.Equal(t, tc.code, e.Code)
+			assert.Equal(t, tc.msg, e.Message)
+			assert.ErrorIs(t, e, tc.err)
+			rec := httptest.NewRecorder()
+			writeQuotaReserveError(rec, store.LimitMaxAgentsPerBroker, e)
+			assert.Equal(t, tc.status, rec.Code)
+			assert.Equal(t, tc.code, budgetErrorCodeOf(rec.Body.Bytes()))
+			assert.Contains(t, rec.Body.String(), tc.msg)
+			assert.NotContains(t, rec.Body.String(), tc.err.Error())
+		})
+	}
+	t.Run("an exhausted budget stays 429 quota_exceeded", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		writeQuotaReserveError(rec, store.LimitMaxAgentsPerBroker, &brokerbudget.ExceededError{BrokerID: "b", Kind: budget.KindAgent, Dimension: brokerbudget.DimensionCPU, Used: 1, Requested: 1, Limit: 1})
+		assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+		assert.Equal(t, ErrCodeQuotaExceeded, budgetErrorCodeOf(rec.Body.Bytes()))
+	})
+}
+
+// TestBrokerBudget_PeriodicSweepInertWhileExperimentOff pins SEC-4: with
+// hub.desktops_broker_budget off, the periodic quota sweep neither charges
+// a live agent nor releases an existing charge on a broker with a budget;
+// once the experiment is on, the same sweep does both.
+func TestBrokerBudget_PeriodicSweepInertWhileExperimentOff(t *testing.T) {
+	f := newBudgetAgentFixture(t, "sweep-off", mixedBudgetDoc(8000, 8192), false, &quotaLifecycleDispatcher{}, nil)
+	ctx := context.Background()
+	running := f.newAgent(t, "sweep-running", state.PhaseRunning)
+	stale := f.newAgent(t, "sweep-stale", state.PhaseStopped)
+	old := budget.Charge{CPUMillis: 700, MemoryMiB: 700}
+	f.insertAgentCharge(t, stale.ID, old, time.Now().Add(-time.Hour))
+
+	f.srv.reconcileQuotaReservations(ctx)
+	assert.Zero(t, f.agentCharge(t, running.ID), "experiment off: the sweep charges nothing")
+	assert.Equal(t, old, f.agentCharge(t, stale.ID), "experiment off: the sweep releases nothing")
+
+	enableHubExperiments(t, f.srv, f.s, map[string]bool{experiments.Desktops: true, experiments.DesktopsBrokerBudget: true})
+	f.srv.reconcileQuotaReservations(ctx)
+	assert.Equal(t, agentDefaultCharge, f.agentCharge(t, running.ID), "experiment on: the live agent is charged")
+	assert.Zero(t, f.agentCharge(t, stale.ID), "experiment on: the stale charge of a stopped agent is released")
+}
+
+// TestBrokerBudget_DelayedCreatedLaunchKeepsChargeAcrossSweep pins SEC-2
+// end to end, in both count-quota accounting modes: a "created" agent whose
+// budget charge is older than the in-flight grace keeps it while its count
+// slot is live (and, in pre-dispatch accounting, even without one), the
+// kept charge still competes for the last CPU and for the last memory, and
+// a created row with neither slot nor pre-dispatch accounting loses the
+// charge once the grace has passed.
+func TestBrokerBudget_DelayedCreatedLaunchKeepsChargeAcrossSweep(t *testing.T) {
+	for _, countPreDispatch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("countPreDispatch=%v", countPreDispatch), func(t *testing.T) {
+			// CPU 1400m, memory 2500Mi (the desktop default must fit a
+			// valid budget): the kept charge below leaves 500m and 400Mi.
+			f := newBudgetAgentFixture(t, fmt.Sprintf("delayed-%v", countPreDispatch), mixedBudgetDoc(1400, 2500), true, &quotaLifecycleDispatcher{}, nil)
+			ctx := context.Background()
+			if countPreDispatch {
+				// An older hub replica without launch_commit_quota_v1 is
+				// live: the gate re-reads the registry once its TTL lapses.
+				origNow := launchCommitQuotaGateNow
+				t.Cleanup(func() { launchCommitQuotaGateNow = origNow })
+				cur := time.Now()
+				launchCommitQuotaGateNow = func() time.Time { return cur }
+				lcPR2SeedHubInstance(t, f.s, "old-"+f.broker.ID, "hub-old", []string{api.HubInstanceFeatureAsyncStartV1}, nil)
+				cur = cur.Add(launchCommitQuotaGateTTL + time.Second)
+				require.False(t, f.srv.launchCommitQuotaAllowed(ctx))
+			} else {
+				require.True(t, f.srv.launchCommitQuotaAllowed(ctx))
+			}
+
+			withSlot := f.newAgent(t, "delayed-slot", state.PhaseCreated)
+			reserveBrokerSlot(t, f.s, f.broker, withSlot.ID)
+			f.insertAgentCharge(t, withSlot.ID, budget.Charge{CPUMillis: 900, MemoryMiB: 2100}, time.Now().Add(-3*brokerbudget.InFlightGrace))
+			noSlot := f.newAgent(t, "delayed-noslot", state.PhaseCreated)
+			f.insertAgentCharge(t, noSlot.ID, budget.Charge{CPUMillis: 100, MemoryMiB: 100}, time.Now().Add(-3*brokerbudget.InFlightGrace))
+
+			f.srv.reconcileQuotaReservations(ctx)
+			assert.Equal(t, budget.Charge{CPUMillis: 900, MemoryMiB: 2100}, f.agentCharge(t, withSlot.ID), "a live count slot keeps the charge past the grace")
+			if countPreDispatch {
+				assert.Equal(t, budget.Charge{CPUMillis: 100, MemoryMiB: 100}, f.agentCharge(t, noSlot.ID), "pre-dispatch accounting: a created row holds capacity")
+			} else {
+				assert.Zero(t, f.agentCharge(t, noSlot.ID), "launch-commit accounting: a created row without a slot holds nothing past the grace")
+			}
+
+			// The kept charge is real capacity in each dimension: a
+			// 501m launch with a tiny memory request loses the last CPU
+			// (500m left of 1400m) and a 401Mi launch with a tiny CPU
+			// request loses the last memory (400Mi left of 2500Mi);
+			// both are measured against max(default, request).
+			rival := f.newAgentWithResources(t, "delayed-cpu-rival", state.PhaseStopped, &api.ResourceSpec{Requests: api.ResourceList{CPU: "501m", Memory: "1Mi"}})
+			code, errCode := f.startAgentRec(t, rival.ID)
+			assert.Equal(t, http.StatusTooManyRequests, code, "CPU alone refuses")
+			assert.Equal(t, ErrCodeQuotaExceeded, errCode)
+			memRival := f.newAgentWithResources(t, "delayed-mem-rival", state.PhaseStopped, &api.ResourceSpec{Requests: api.ResourceList{CPU: "1m", Memory: "401Mi"}})
+			code, errCode = f.startAgentRec(t, memRival.ID)
+			assert.Equal(t, http.StatusTooManyRequests, code, "memory alone also refuses")
+			assert.Equal(t, ErrCodeQuotaExceeded, errCode)
+		})
+	}
+}
+
+// TestBrokerBudget_SelfMoveTouchesNoCharge pins SEC-5: a move whose source
+// and target are the same broker neither re-admits nor releases the
+// agent's own live charge, and records no target charge for a later
+// rollback to release.
+func TestBrokerBudget_SelfMoveTouchesNoCharge(t *testing.T) {
+	f := newBudgetAgentFixture(t, "self-move", mixedBudgetDoc(8000, 8192), true, &quotaLifecycleDispatcher{}, nil)
+	ctx := context.Background()
+	agent := f.newAgent(t, "self-move", state.PhaseStopped)
+	require.Equal(t, http.StatusOK, f.startAgent(t, agent.ID))
+	require.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID))
+	row, err := f.s.GetAgent(ctx, agent.ID)
+	require.NoError(t, err)
+
+	mv := &reincarnationMove{SourceBrokerID: f.broker.ID, TargetBrokerID: f.broker.ID, SelfMove: true}
+	require.NoError(t, f.srv.moveBrokerQuota(ctx, row, mv))
+	assert.False(t, mv.chargedTargetBudget, "a self-move charges nothing a rollback could release")
+	assert.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID))
+	assert.EqualValues(t, 1, brokerReservationCount(t, f.s, f.broker.ID))
+	// The failed-move rollback path releases only a charge the move made.
+	if mv.chargedTargetBudget {
+		agentBudgetReleaseIdle(ctx, f.srv, agent.ID, mv.TargetBrokerID)
+	}
+	assert.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID))
+}
+
+// TestBrokerBudget_NilQuotaServiceFailsClosed pins SEC-6: a hub assembled
+// without the count quota service refuses a budgeted launch (nothing could
+// release its charge) while a legacy agent-only broker still launches.
+func TestBrokerBudget_NilQuotaServiceFailsClosed(t *testing.T) {
+	t.Run("budgeted broker refuses", func(t *testing.T) {
+		f := newBudgetAgentFixture(t, "nil-qs", mixedBudgetDoc(8000, 8192), true, &quotaLifecycleDispatcher{}, nil)
+		f.srv.quotaService = nil
+		agent := f.newAgent(t, "nil-qs", state.PhaseStopped)
+		code, errCode := f.startAgentRec(t, agent.ID)
+		assert.Equal(t, http.StatusServiceUnavailable, code)
+		assert.Equal(t, ErrCodeBrokerBudgetUnavailable, errCode)
+		assert.Zero(t, f.agentCharge(t, agent.ID))
+		mv := &reincarnationMove{SourceBrokerID: tid("elsewhere"), TargetBrokerID: f.broker.ID}
+		err := f.srv.moveBrokerQuota(context.Background(), agent, mv)
+		var budgetErr *agentBudgetError
+		require.ErrorAs(t, err, &budgetErr)
+		assert.Zero(t, f.agentCharge(t, agent.ID))
+	})
+	t.Run("legacy broker launches", func(t *testing.T) {
+		f := newBudgetAgentFixture(t, "nil-qs-legacy", nil, true, &quotaLifecycleDispatcher{}, nil)
+		f.srv.quotaService = nil
+		agent := f.newAgent(t, "nil-qs-legacy", state.PhaseStopped)
+		assert.Equal(t, http.StatusOK, f.startAgent(t, agent.ID))
+		assert.Zero(t, f.agentCharge(t, agent.ID))
+	})
 }

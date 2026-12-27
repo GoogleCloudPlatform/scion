@@ -19,6 +19,9 @@ package brokerbudget
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -727,4 +730,236 @@ func TestReconcile_InFlightAgentChargeKept(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Released: 1}, rep)
 	assert.Zero(t, e.charge(brokerA, agentKey(inFlight)))
+}
+
+// capacityHooks is the hub's liveness contract as the ledger sees it: the
+// count quota's predicate in a switchable accounting mode (countPreDispatch
+// true while any live hub replica still reserves before dispatch) and the
+// set of agents holding a live count slot per broker.
+type capacityHooks struct {
+	countPreDispatch atomic.Bool
+	slots            sync.Map // brokerID+"/"+agentID
+}
+
+func (h *capacityHooks) apply(cfg *Config) {
+	cfg.AgentHoldsCapacity = func(_ context.Context, tx store.Store, a *store.Agent) (bool, error) {
+		if tx == nil {
+			return false, errors.New("liveness hook ran without the transactional store")
+		}
+		return store.AgentHoldsBrokerCapacityAt(a, time.Now(), 30*time.Minute, h.countPreDispatch.Load()), nil
+	}
+	cfg.CountSlotHeld = func(_ context.Context, tx store.Store, brokerID, agentID string) (bool, error) {
+		if tx == nil {
+			return false, errors.New("count slot hook ran without the transactional store")
+		}
+		_, ok := h.slots.Load(brokerID + "/" + agentID)
+		return ok, nil
+	}
+}
+
+// TestReconcile_PreDispatchChargeFollowsCountAccountingMode pins SEC-2 of
+// the S5 review: a "created" agent whose charge is older than InFlightGrace
+// is kept while the count quota counts pre-dispatch rows (every live hub
+// replica has not yet moved to launch-commit accounting) and released once
+// it does not, so the budget never releases a charge whose count slot the
+// count sweep would keep, and age alone establishes nothing.
+func TestReconcile_PreDispatchChargeFollowsCountAccountingMode(t *testing.T) {
+	for _, countPreDispatch := range []bool{true, false} {
+		t.Run(fmt.Sprintf("countPreDispatch=%v", countPreDispatch), func(t *testing.T) {
+			hooks := &capacityHooks{}
+			hooks.countPreDispatch.Store(countPreDispatch)
+			e := newEnv(t, hooks.apply)
+			ctx := context.Background()
+			proj := e.createProject()
+			created := e.createAgent(proj, brokerA, "created")
+			key := mustKey(t, budget.KindAgent, created.ID)
+			e.insertCharge(brokerA, key, 1000, 1024)
+			e.advance(InFlightGrace + time.Minute)
+
+			rep, err := e.ledger.ReconcileBroker(ctx, brokerA)
+			require.NoError(t, err)
+			if countPreDispatch {
+				assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 1}, rep)
+				assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 1024}, e.charge(brokerA, key), "a pre-dispatch row holds capacity in this mode: its charge stays")
+			} else {
+				assert.Equal(t, ReconcileReport{BrokerID: brokerA, Released: 1}, rep)
+				assert.Zero(t, e.charge(brokerA, key), "past the grace, a created row without a count slot holds nothing")
+			}
+		})
+	}
+}
+
+// TestReconcile_LiveCountSlotKeepsChargeInEitherMode pins the second half
+// of SEC-2: a delayed "created" launch whose count slot is live keeps its
+// budget charge in both accounting modes and however old the charge is
+// (a replayed old charge included), and the charge is released only once
+// the count slot is gone. The kept charge competes for the last unit of
+// CPU and of memory independently.
+func TestReconcile_LiveCountSlotKeepsChargeInEitherMode(t *testing.T) {
+	for _, countPreDispatch := range []bool{true, false} {
+		t.Run(fmt.Sprintf("countPreDispatch=%v", countPreDispatch), func(t *testing.T) {
+			hooks := &capacityHooks{}
+			hooks.countPreDispatch.Store(countPreDispatch)
+			e := newEnv(t, hooks.apply)
+			ctx := context.Background()
+			proj := e.createProject()
+			// Budget: 2000m / 2048Mi usable; agent default 1000m / 1024Mi.
+			e.setBudget(brokerA, &budget.BrokerBudget{
+				AllocatableCPUMillis: 2000, AllocatableMemoryMiB: 2048,
+				AgentDefault: budget.Charge{CPUMillis: 1000, MemoryMiB: 1024},
+				Desktops:     budget.ClassCeiling{MaxCount: 10},
+			})
+			delayed := e.createAgent(proj, brokerA, "created")
+			key := mustKey(t, budget.KindAgent, delayed.ID)
+			hooks.slots.Store(brokerA+"/"+delayed.ID, struct{}{})
+			e.insertCharge(brokerA, key, 1500, 1024)
+			e.advance(3 * InFlightGrace)
+
+			// A replay of the old charge is still the same charge.
+			res, err := e.ledger.Admit(ctx, AdmitRequest{BrokerID: brokerA, Kind: budget.KindAgent, ResourceID: delayed.ID})
+			require.NoError(t, err)
+			assert.Equal(t, OutcomeReplayed, res.Outcome)
+
+			rep, err := e.ledger.ReconcileBroker(ctx, brokerA)
+			require.NoError(t, err)
+			assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 1}, rep, "a live count slot keeps the charge past every deadline")
+			assert.Equal(t, budget.Charge{CPUMillis: 1500, MemoryMiB: 1024}, e.charge(brokerA, key))
+
+			// The kept charge is real capacity: a competitor for the last
+			// CPU is refused (500m left of 2000m), and so is one for the
+			// last memory (1024Mi left, default 1024Mi fits only if CPU
+			// did; ask memory alone with a tiny CPU request).
+			cpuRival := e.createAgent(proj, brokerA, "stopped")
+			_, err = e.ledger.Admit(ctx, AdmitRequest{BrokerID: brokerA, Kind: budget.KindAgent, ResourceID: cpuRival.ID})
+			var exceeded *ExceededError
+			require.ErrorAs(t, err, &exceeded)
+			assert.Equal(t, DimensionCPU, exceeded.Dimension)
+			e.setBudget(brokerA, &budget.BrokerBudget{
+				AllocatableCPUMillis: 4000, AllocatableMemoryMiB: 2048,
+				AgentDefault: budget.Charge{CPUMillis: 1000, MemoryMiB: 1024},
+				Desktops:     budget.ClassCeiling{MaxCount: 10},
+			})
+			memRival := e.createAgent(proj, brokerA, "stopped")
+			_, err = e.ledger.Admit(ctx, AdmitRequest{BrokerID: brokerA, Kind: budget.KindAgent, ResourceID: memRival.ID, Request: budget.Request{MemoryMiB: 1025}})
+			require.ErrorAs(t, err, &exceeded)
+			assert.Equal(t, DimensionMemory, exceeded.Dimension)
+			assert.Equal(t, budget.Charge{CPUMillis: 1500, MemoryMiB: 1024}, e.charge(brokerA, key), "the budget change re-reconciled and kept the charge")
+
+			// Once the count slot is gone, a created row holds capacity
+			// only in pre-dispatch accounting.
+			hooks.slots.Delete(brokerA + "/" + delayed.ID)
+			rep, err = e.ledger.ReconcileBroker(ctx, brokerA)
+			require.NoError(t, err)
+			if countPreDispatch {
+				assert.Equal(t, ReconcileReport{BrokerID: brokerA, Kept: 1}, rep)
+			} else {
+				assert.Equal(t, ReconcileReport{BrokerID: brokerA, Released: 1}, rep)
+				assert.Zero(t, e.charge(brokerA, key))
+			}
+		})
+	}
+}
+
+// TestReconcile_LivenessHookErrorFailsReconcile: a liveness or count-slot
+// hook that cannot answer fails the broker's reconciliation rather than
+// releasing or keeping on a guess.
+func TestReconcile_LivenessHookErrorFailsReconcile(t *testing.T) {
+	boom := errors.New("registry unavailable")
+	e := newEnv(t, func(cfg *Config) {
+		cfg.AgentHoldsCapacity = func(context.Context, store.Store, *store.Agent) (bool, error) { return false, boom }
+	})
+	ctx := context.Background()
+	proj := e.createProject()
+	a := e.createAgent(proj, brokerA, "running")
+	key := mustKey(t, budget.KindAgent, a.ID)
+	e.insertCharge(brokerA, key, 1000, 1024)
+	_, err := e.ledger.ReconcileBroker(ctx, brokerA)
+	require.ErrorIs(t, err, boom)
+	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 1024}, e.charge(brokerA, key))
+}
+
+// TestReconcile_ChargesAgentAtKnownRequest pins the SEC-1 reconcile floor:
+// an uncharged live agent is charged at max(agent default, the request the
+// AgentRequest hook knows) per dimension, a half pair is completed the same
+// way, and a request the hook cannot read falls back to the default (a
+// floor, never less).
+func TestReconcile_ChargesAgentAtKnownRequest(t *testing.T) {
+	requests := sync.Map{}
+	e := newEnv(t, func(cfg *Config) {
+		cfg.AgentsHoldingCapacity = func(ctx context.Context, tx store.Store, brokerID string) ([]*store.Agent, error) {
+			page, err := tx.ListAgents(ctx, store.AgentFilter{RuntimeBrokerID: brokerID}, store.ListOptions{Limit: 100, SkipTotalCount: true})
+			if err != nil {
+				return nil, err
+			}
+			var out []*store.Agent
+			for i := range page.Items {
+				if store.AgentHoldsBrokerCapacity(&page.Items[i]) {
+					out = append(out, &page.Items[i])
+				}
+			}
+			return out, nil
+		}
+		cfg.AgentRequest = func(_ context.Context, a *store.Agent) (budget.Request, error) {
+			v, ok := requests.Load(a.ID)
+			if !ok {
+				return budget.Request{}, nil
+			}
+			if err, isErr := v.(error); isErr {
+				return budget.Request{}, err
+			}
+			return v.(budget.Request), nil
+		}
+	})
+	ctx := context.Background()
+	proj := e.createProject()
+	big := e.createAgent(proj, brokerA, "running")
+	requests.Store(big.ID, budget.Request{CPUMillis: 2500, MemoryMiB: 512})
+	small := e.createAgent(proj, brokerA, "running")
+	requests.Store(small.ID, budget.Request{CPUMillis: 100, MemoryMiB: 100})
+	broken := e.createAgent(proj, brokerA, "running")
+	requests.Store(broken.ID, errors.New("unparseable"))
+	half := e.createAgent(proj, brokerA, "running")
+	requests.Store(half.ID, budget.Request{MemoryMiB: 3072})
+	e.insertCharge(brokerA, mustKey(t, budget.KindAgent, half.ID), 1000, 0)
+
+	rep, err := e.ledger.ReconcileBroker(ctx, brokerA)
+	require.NoError(t, err)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Charged: 3, Repaired: 1}, rep)
+	assert.Equal(t, budget.Charge{CPUMillis: 2500, MemoryMiB: 1024}, e.charge(brokerA, mustKey(t, budget.KindAgent, big.ID)), "the larger request is charged, the default floors memory")
+	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 1024}, e.charge(brokerA, mustKey(t, budget.KindAgent, small.ID)), "a smaller request is never discounted below the default")
+	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 1024}, e.charge(brokerA, mustKey(t, budget.KindAgent, broken.ID)), "an unreadable request is charged at the default")
+	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 3072}, e.charge(brokerA, mustKey(t, budget.KindAgent, half.ID)), "the missing dimension is completed at max(default, request)")
+}
+
+// TestLedgerCharge reads the held charge of a workload: held only when both
+// rows are active on the named broker.
+func TestLedgerCharge(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	proj := e.createProject()
+	a := e.createAgent(proj, brokerA, "stopped")
+	_, held, err := e.ledger.Charge(ctx, brokerA, budget.KindAgent, a.ID)
+	require.NoError(t, err)
+	assert.False(t, held)
+
+	res, err := e.ledger.Admit(ctx, AdmitRequest{BrokerID: brokerA, Kind: budget.KindAgent, ResourceID: a.ID, Request: budget.Request{CPUMillis: 1500}})
+	require.NoError(t, err)
+	require.Equal(t, OutcomeAdmitted, res.Outcome)
+	c, held, err := e.ledger.Charge(ctx, brokerA, budget.KindAgent, a.ID)
+	require.NoError(t, err)
+	assert.True(t, held)
+	assert.Equal(t, budget.Charge{CPUMillis: 1500, MemoryMiB: 1024}, c)
+
+	_, held, err = e.ledger.Charge(ctx, brokerB, budget.KindAgent, a.ID)
+	require.NoError(t, err)
+	assert.False(t, held, "a charge on another broker is not held here")
+
+	b := e.createAgent(proj, brokerA, "stopped")
+	e.insertCharge(brokerA, mustKey(t, budget.KindAgent, b.ID), 1000, 0)
+	_, held, err = e.ledger.Charge(ctx, brokerA, budget.KindAgent, b.ID)
+	require.NoError(t, err)
+	assert.False(t, held, "a half pair is not a held charge")
+
+	_, _, err = e.ledger.Charge(ctx, brokerA, "nope", a.ID)
+	require.ErrorIs(t, err, store.ErrInvalidInput)
 }

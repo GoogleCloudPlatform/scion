@@ -25,6 +25,7 @@
     "reprovision",
     "reprovisionEmptyPerAgent",
     "reprovisionResetHomeRuntimes",
+    "resourceCeiling",
     "restartingRuntimes",
     "scmSkillProviders",
     "startEnvGather",

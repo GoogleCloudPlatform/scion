@@ -1780,6 +1780,12 @@ type BrokerCapabilities struct {
 	// limits back to the Hub (ptone/scion#9371). When Hub agent_limits
 	// ceilings are configured, the Hub refuses dispatch to brokers lacking it.
 	LimitCeilings bool `json:"limitCeilings,omitempty"`
+	// ResourceCeiling indicates the broker refuses a start whose resolved
+	// resource request exceeds the Hub-supplied shared-budget ceiling
+	// (api.HubAgentDefaults.ResourceCeiling) before anything runs
+	// (ptone/scion#12807). The Hub refuses to dispatch a launch charged
+	// against a shared budget to a broker lacking it.
+	ResourceCeiling bool `json:"resourceCeiling,omitempty"`
 	// ClearedResourceSubfields indicates the broker applies the resources
 	// sub-field entries of cleared_fields (resources.requests.cpu and the
 	// like, api.ResourceSubPaths) at start, so a resources edit that drops

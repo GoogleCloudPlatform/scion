@@ -63,6 +63,7 @@ const UNDECLARED_ALLOWED: readonly string[] = [
   'reprovision',
   'reprovisionEmptyPerAgent',
   'reprovisionResetHomeRuntimes',
+  'resourceCeiling',
   'restartingRuntimes',
   'scmSkillProviders',
   'startEnvGather',

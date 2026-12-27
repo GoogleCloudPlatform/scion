@@ -120,6 +120,9 @@ export const LAUNCH_CODE_LABELS: Readonly<Record<string, string>> = {
   previous_pod_unconfirmed: 'the previous agent pod has not finished terminating; retry later',
   shared_dir_storage_unconfigured:
     "shared directory storage is not configured: set shared_dir_storage_class to a ReadWriteMany storage class, configure NFS project storage, or disable default_scratchpad and remove the project's shared directories",
+  resource_ceiling_unsupported:
+    'the runtime broker does not enforce shared budget resource ceilings; upgrade the runtime broker',
+  resource_ceiling_exceeded: "the agent's resolved resource request exceeds the shared budget charge admitted for it",
 };
 
 function fallbackLabel(key: string): string {

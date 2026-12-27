@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -241,25 +242,36 @@ var moveBrokerQuotaTestHook atomic.Pointer[func(ctx context.Context)]
 // reservation (an idle release can free the source slot while the agent is
 // stopped for the move) gets the plain checked reservation on the target.
 func (s *Server) moveBrokerQuota(ctx context.Context, a *store.Agent, mv *reincarnationMove) error {
+	// A self-move touches no shared-budget charge: the agent's own live
+	// charge on the broker is neither re-admitted nor released here, so a
+	// failed self-move can never free it. The count reservation already on
+	// the target is left as it is below.
+	selfMove := mv.SourceBrokerID == mv.TargetBrokerID
+	chargedTarget := false
+	if !selfMove {
+		// The target's shared budget is charged before the count slot
+		// moves, so a budget refusal leaves the source slot untouched like
+		// a count refusal does (and a hub without a count quota service
+		// refuses a budgeted move instead of moving it unaccounted); the
+		// source's charge, if any, is released once the count transfer has
+		// secured the target. Only a charge this call made is rolled back.
+		outcome, err := agentBudgetAdmit(ctx, s, withBroker(a, mv.TargetBrokerID))
+		if err != nil {
+			return err
+		}
+		chargedTarget = outcome == brokerbudget.OutcomeAdmitted
+		mv.chargedTargetBudget = mv.chargedTargetBudget || chargedTarget
+	}
 	if s.quotaService == nil {
 		return nil
 	}
-	// The target's shared budget is charged before the count slot moves,
-	// so a budget refusal leaves the source slot untouched like a count
-	// refusal does; the source's charge, if any, is released once the
-	// count transfer has secured the target (a self-move keeps it).
-	chargedTarget, err := agentBudgetAdmit(ctx, s, withBroker(a, mv.TargetBrokerID))
-	if err != nil {
-		return err
-	}
-	mv.chargedTargetBudget = mv.chargedTargetBudget || chargedTarget
 	releaseTargetCharge := func() {
 		if chargedTarget {
 			agentBudgetRelease(ctx, s, mv.TargetBrokerID, a.ID)
 		}
 	}
 	releaseSourceCharge := func() {
-		if mv.SourceBrokerID != mv.TargetBrokerID {
+		if !selfMove {
 			agentBudgetRelease(ctx, s, mv.SourceBrokerID, a.ID)
 		}
 	}
