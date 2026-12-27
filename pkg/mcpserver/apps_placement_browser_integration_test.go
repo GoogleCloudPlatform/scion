@@ -520,7 +520,16 @@ body{margin:0;font-family:system-ui,sans-serif;background:#e2e8f0;color:#0f172a}
     if (msg.method === "ui/initialize") {
       const hc = { theme: "light", displayMode: currentMode };
       if (avail.length > 0) hc.availableDisplayModes = avail;
-      frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result: { hostContext: hc } }, "*");
+      frame.contentWindow.postMessage({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          protocolVersion: "2026-01-26",
+          hostInfo: { name: "chromium-test-host", version: "1.0.0" },
+          hostCapabilities: { openLinks: {} },
+          hostContext: hc,
+        },
+      }, "*");
       return;
     }
     if (msg.method === "ui/notifications/initialized") {

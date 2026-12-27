@@ -23,6 +23,7 @@ TEST_GEMINI_KEY
 
 # web frontend
 web/node_modules/
+pkg/mcpserver/appkit/shell-build/node_modules/
 web/dist/*
 !web/dist/client
 web/dist/client/*

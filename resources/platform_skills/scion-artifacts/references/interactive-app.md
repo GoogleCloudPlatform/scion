@@ -10,6 +10,22 @@ publish a self-contained HTML folder bundle backed by typed interactive actions.
 Viewers invoke actions privately through trusted Scion chrome while authorized
 HTML review stays completely independent on the same bundle.
 
+## Scion interactive artifacts vs. standalone MCP Apps
+
+For a Scion interactive artifact, declare typed actions in `scion-app.json` and
+register the owner handler. For the Web bundle, keep the local
+`scion-app-helper.js` for `scion.app.v1`. Scion packages the official MCP Apps
+SDK (`@modelcontextprotocol/ext-apps`) in its own shared MCP shell
+(`ui://scion/app-shell`) for supported controls — do not install npm packages,
+load a CDN, or bundle another copy of the SDK inside your artifact folder.
+Adding the SDK to your artifact does not make arbitrary HTML render in an MCP
+host.
+
+If you independently build and serve your own standalone MCP UI resource
+outside Scion's artifact shell, bundle the SDK locally in that resource at
+build time following the
+[official MCP Apps build guide](https://modelcontextprotocol.io/extensions/apps/build).
+
 ## Bundled helper script
 
 Copy `interactive-app/scion-app-helper.js` from this skill directory into your

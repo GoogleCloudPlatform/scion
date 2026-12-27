@@ -20,7 +20,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -318,8 +320,15 @@ func TestMCPApps_StaticShellTwoViewersZeroLeakage(t *testing.T) {
 			t.Fatalf("static shell HTML leaked or kept forbidden string %q", forbidden)
 		}
 	}
-	if !strings.Contains(cAda.Text, `validateCanonicalWebUrl(`) {
-		t.Fatal("static shell HTML missing canonical URL validation before assigning link.href")
+	srcBytes, err := os.ReadFile(filepath.Join("appkit", "shell-build", "src", "mcp-shell-adapter.js"))
+	if err != nil {
+		t.Fatalf("read readable shell adapter source: %v", err)
+	}
+	if !strings.Contains(string(srcBytes), `validateCanonicalWebUrl(`) {
+		t.Fatal("readable shell adapter source missing canonical URL validation before assigning link.href")
+	}
+	if !strings.Contains(cAda.Text, `/projects/`) || !strings.Contains(cAda.Text, `/artifacts/`) {
+		t.Fatal("static shell HTML missing canonical artifact URL path validation")
 	}
 }
 
@@ -915,6 +924,12 @@ function runSandbox() {
     addEventListener(type, fn) {
       listeners[type] = listeners[type] || [];
       listeners[type].push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = listeners[type];
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
     }
   };
   const sandbox = {
@@ -923,6 +938,10 @@ function runSandbox() {
       documentElement: docEl,
       getElementById(id) { return elements[id]; }
     },
+    console: { debug() {}, log() {}, warn() {}, error() {} },
+    URL,
+    setTimeout,
+    clearTimeout,
     Map,
     Promise,
     Number,
@@ -936,45 +955,53 @@ function runSandbox() {
       fn({ source, data });
     }
   }
-  return { posted, elements, docEl, parentObj, dispatchMessage };
+  const flush = () => new Promise((r) => setImmediate(r));
+  return { posted, elements, docEl, parentObj, dispatchMessage, flush };
 }
 
 (async () => {
   // 1. Happy path: ui/initialize -> host result -> ui/notifications/initialized + theme -> tool-result.
   {
     const s = runSandbox();
+    await s.flush();
     assert.strictEqual(s.posted.length, 1, "expected initial ui/initialize postMessage");
     const initMsg = s.posted[0].msg;
     assert.strictEqual(initMsg.jsonrpc, "2.0");
-    assert.strictEqual(initMsg.id, 1);
+    assert.strictEqual(typeof initMsg.id, "number");
     assert.strictEqual(initMsg.method, "ui/initialize");
     assert.strictEqual(initMsg.params.protocolVersion, "2026-01-26");
 
     // Messages from non-parent sources must be ignored.
     s.dispatchMessage({}, {
       jsonrpc: "2.0",
-      id: 1,
-      result: { hostContext: { theme: "dark" } }
+      id: initMsg.id,
+      result: {
+        protocolVersion: "2026-01-26",
+        hostInfo: { name: "other", version: "1.0.0" },
+        hostCapabilities: {},
+        hostContext: { theme: "dark" }
+      }
     });
+    await s.flush();
     assert.strictEqual(s.posted.length, 1, "non-parent response must not trigger initialized notification");
     assert.strictEqual(s.docEl.style.colorScheme, undefined);
 
     // Valid ui/initialize result from window.parent immediately posts ui/notifications/initialized and applies theme.
     s.dispatchMessage(s.parentObj, {
       jsonrpc: "2.0",
-      id: 1,
+      id: initMsg.id,
       result: {
         protocolVersion: "2026-01-26",
+        hostInfo: { name: "test-host", version: "1.0.0" },
+        hostCapabilities: {},
         hostContext: { theme: "dark" }
       }
     });
+    await s.flush();
     assert.strictEqual(s.posted.length, 2, "expected ui/notifications/initialized immediately after ui/initialize result");
     const notif = JSON.parse(JSON.stringify(s.posted[1].msg));
-    assert.deepStrictEqual(notif, {
-      jsonrpc: "2.0",
-      method: "ui/notifications/initialized",
-      params: {}
-    });
+    assert.strictEqual(notif.jsonrpc, "2.0");
+    assert.strictEqual(notif.method, "ui/notifications/initialized");
     assert.strictEqual("id" in notif, false, "JSON-RPC notification must not include id");
     assert.strictEqual(s.docEl.style.colorScheme, "dark");
     assert.strictEqual(s.docEl.dataset.theme, "dark");
@@ -982,9 +1009,15 @@ function runSandbox() {
     // Duplicate ui/initialize result must not re-send ui/notifications/initialized.
     s.dispatchMessage(s.parentObj, {
       jsonrpc: "2.0",
-      id: 1,
-      result: { hostContext: { theme: "light" } }
+      id: initMsg.id,
+      result: {
+        protocolVersion: "2026-01-26",
+        hostInfo: { name: "test-host", version: "1.0.0" },
+        hostCapabilities: {},
+        hostContext: { theme: "light" }
+      }
     });
+    await s.flush();
     assert.strictEqual(s.posted.length, 2, "duplicate ui/initialize result must not send second initialized notification");
 
     // Subsequent tool-result notification renders title and web link.
@@ -1000,6 +1033,7 @@ function runSandbox() {
         }
       }
     });
+    await s.flush();
     assert.strictEqual(s.elements["app-title"].textContent, "Variance Dashboard");
     assert.strictEqual(s.elements["web-fallback-link"].hidden, false);
     assert.strictEqual(s.elements["web-fallback-link"].href, "https://hub.example.com/artifacts/art-1/v/2");
@@ -1019,6 +1053,7 @@ function runSandbox() {
         }
       }
     });
+    await s.flush();
     assert.strictEqual(s.elements["web-fallback-link"].hidden, true);
     assert.strictEqual(s.elements["web-fallback-link"].href, "");
     assert.ok(s.elements["app-status"].textContent.includes("Preview link card for version 2"));
@@ -1029,16 +1064,18 @@ function runSandbox() {
   // 2. Error response to ui/initialize must NOT send ui/notifications/initialized.
   {
     const s = runSandbox();
+    await s.flush();
     assert.strictEqual(s.posted.length, 1);
     s.dispatchMessage(s.parentObj, {
       jsonrpc: "2.0",
-      id: 1,
+      id: s.posted[0].msg.id,
       error: { code: -32601, message: "method not found" }
     });
-    await new Promise((r) => setImmediate(r));
+    await s.flush();
     assert.strictEqual(s.posted.length, 1, "error response must not send ui/notifications/initialized");
     assert.ok(s.elements["app-status"].textContent.includes("Host bridge unavailable"));
   }
+  process.exit(0);
 })().catch((err) => {
   console.error(err);
   process.exit(1);
@@ -1094,30 +1131,45 @@ const sandbox = {
     addEventListener(type, fn) {
       listeners[type] = listeners[type] || [];
       listeners[type].push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = listeners[type];
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
     }
   },
   document: {
     documentElement: { style: {}, dataset: {} },
     getElementById(id) { return elements[id]; }
   },
+  console: { debug() {}, log() {}, warn() {}, error() {} },
+  URL,
+  setTimeout,
+  clearTimeout,
   Map, Promise, Number, String, Math, Date
 };
 vm.runInNewContext(input.script, sandbox);
-for (const fn of (listeners.message || [])) {
-  fn({
-    source: parentObj,
-    data: {
-      jsonrpc: "2.0",
-      method: "ui/notifications/tool-result",
-      params: { structuredContent: input.structuredContent }
-    }
-  });
-}
-process.stdout.write(JSON.stringify({
-  href: elements["web-fallback-link"].href,
-  hidden: elements["web-fallback-link"].hidden,
-  status: elements["app-status"].textContent
-}));
+(async () => {
+  await new Promise((r) => setImmediate(r));
+  for (const fn of (listeners.message || [])) {
+    fn({
+      source: parentObj,
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-result",
+        params: { structuredContent: input.structuredContent }
+      }
+    });
+  }
+  await new Promise((r) => setImmediate(r));
+  process.stdout.write(JSON.stringify({
+    href: elements["web-fallback-link"].href,
+    hidden: elements["web-fallback-link"].hidden,
+    status: elements["app-status"].textContent
+  }));
+  process.exit(0);
+})();
 `
 		payload, err := json.Marshal(map[string]any{
 			"script":            shellScript,
@@ -1421,6 +1473,12 @@ function runSandbox(opts = {}) {
     addEventListener(type, fn) {
       winListeners[type] = winListeners[type] || [];
       winListeners[type].push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = winListeners[type];
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
     }
   };
 
@@ -1450,6 +1508,10 @@ function runSandbox(opts = {}) {
   const sandbox = {
     window: winObj,
     document: docObj,
+    console: { debug() {}, log() {}, warn() {}, error() {} },
+    URL,
+    setTimeout,
+    clearTimeout,
     Map, Promise, Number, String, Math, Date
   };
   if (opts.withResizeObserver !== false) {
@@ -1476,6 +1538,7 @@ function runSandbox(opts = {}) {
       .map((p) => JSON.parse(JSON.stringify(p.msg)))
       .filter((m) => m.method === "ui/notifications/size-changed");
   }
+  const flush = () => new Promise((r) => setImmediate(r));
 
   return {
     posted,
@@ -1483,12 +1546,14 @@ function runSandbox(opts = {}) {
     elements,
     parentObj,
     observed,
+    roCallbacks,
     dispatchMessage,
     dispatchResize,
     triggerResizeObserver,
     triggerFontsLoadingDone,
     resolveFontsReady,
-    sizeNotifications
+    sizeNotifications,
+    flush
   };
 }
 
@@ -1496,20 +1561,30 @@ function runSandbox(opts = {}) {
   // 1. Initial size-changed sent only after ui/initialize completes, with integer ceiled dimensions and no id.
   {
     const s = runSandbox({ width: 600, height: 112.3 });
+    await s.flush();
+    assert.strictEqual(s.roCallbacks.length, 1, "expected exactly one ResizeObserver instance");
     assert.strictEqual(s.sizeNotifications().length, 0, "must not send size-changed before bridge is initialized");
 
     // Pre-init resize events must not emit size-changed.
     s.triggerResizeObserver();
     s.dispatchResize();
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 0, "pre-init resize must not send size-changed");
 
     // Complete ui/initialize handshake.
     s.dispatchMessage(s.parentObj, {
       jsonrpc: "2.0",
-      id: 1,
-      result: { protocolVersion: "2026-01-26", hostContext: { theme: "light" } }
+      id: s.posted[0].msg.id,
+      result: {
+        protocolVersion: "2026-01-26",
+        hostInfo: { name: "test-host", version: "1.0.0" },
+        hostCapabilities: {},
+        hostContext: { theme: "light" }
+      }
     });
+    await s.flush();
     assert.strictEqual(s.posted[1].msg.method, "ui/notifications/initialized");
+    assert.strictEqual(s.roCallbacks.length, 1, "SDK must not attach a second ResizeObserver after connect");
     const initSizes = s.sizeNotifications();
     assert.strictEqual(initSizes.length, 1, "expected initial size-changed right after initialized");
     assert.deepStrictEqual(initSizes[0], {
@@ -1522,6 +1597,7 @@ function runSandbox(opts = {}) {
     // 2. Duplicate consecutive identical dimensions must be suppressed.
     s.triggerResizeObserver();
     s.dispatchResize();
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 1, "duplicate identical dimensions must be suppressed");
 
     // 3. Tool-result rendering that changes content height emits updated size-changed.
@@ -1538,6 +1614,7 @@ function runSandbox(opts = {}) {
         }
       }
     });
+    await s.flush();
     assert.strictEqual(s.elements["web-fallback-link"].hidden, false);
     assert.strictEqual(s.sizeNotifications().length, 2, "expected size-changed after tool-result changed height");
     assert.deepStrictEqual(s.sizeNotifications()[1].params, { width: 600, height: 145 });
@@ -1555,6 +1632,7 @@ function runSandbox(opts = {}) {
         }
       }
     });
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 2, "unchanged size on repeated tool-result must be suppressed");
 
     // 4. Viewport width narrowing (e.g. 820x860 host) triggers ResizeObserver remeasurement.
@@ -1562,18 +1640,20 @@ function runSandbox(opts = {}) {
     s.bodyBox.width = 360;
     s.bodyBox.height = 188;
     s.triggerResizeObserver();
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 3, "expected size-changed on ResizeObserver callback");
     assert.deepStrictEqual(s.sizeNotifications()[2].params, { width: 360, height: 188 });
 
     // 5. Font loading completion remeasures and emits when dimensions change.
     s.bodyBox.height = 194;
     s.resolveFontsReady();
-    await new Promise((r) => setImmediate(r));
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 4, "expected size-changed after document.fonts.ready");
     assert.deepStrictEqual(s.sizeNotifications()[3].params, { width: 360, height: 194 });
 
     s.bodyBox.height = 198;
     s.triggerFontsLoadingDone();
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 5, "expected size-changed on document.fonts loadingdone");
     assert.deepStrictEqual(s.sizeNotifications()[4].params, { width: 360, height: 198 });
 
@@ -1581,6 +1661,7 @@ function runSandbox(opts = {}) {
     s.bodyBox.width = 600;
     s.bodyBox.height = 112.3;
     s.triggerResizeObserver();
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 6, "returning to an earlier size after a change must emit");
     assert.deepStrictEqual(s.sizeNotifications()[5].params, { width: 600, height: 113 });
   }
@@ -1588,47 +1669,65 @@ function runSandbox(opts = {}) {
   // 7. Safe fallback when ResizeObserver and document.fonts are unavailable: window resize still remeasures.
   {
     const s = runSandbox({ width: 500, height: 110, withResizeObserver: false, withFonts: false });
+    await s.flush();
     s.dispatchMessage(s.parentObj, {
       jsonrpc: "2.0",
-      id: 1,
-      result: { protocolVersion: "2026-01-26" }
+      id: s.posted[0].msg.id,
+      result: {
+        protocolVersion: "2026-01-26",
+        hostInfo: { name: "test-host", version: "1.0.0" },
+        hostCapabilities: {},
+        hostContext: {}
+      }
     });
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 1);
     assert.deepStrictEqual(s.sizeNotifications()[0].params, { width: 500, height: 110 });
 
     s.bodyBox.width = 320;
     s.bodyBox.height = 160;
     s.dispatchResize();
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 2, "window resize fallback must emit size-changed");
     assert.deepStrictEqual(s.sizeNotifications()[1].params, { width: 320, height: 160 });
 
     // Duplicate on fallback is also suppressed.
     s.dispatchResize();
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 2, "duplicate on window resize fallback must be suppressed");
   }
 
   // 8. Non-positive dimensions (0x0) must never be emitted.
   {
     const s = runSandbox({ width: 0, height: 0 });
+    await s.flush();
     s.dispatchMessage(s.parentObj, {
       jsonrpc: "2.0",
-      id: 1,
-      result: { protocolVersion: "2026-01-26" }
+      id: s.posted[0].msg.id,
+      result: {
+        protocolVersion: "2026-01-26",
+        hostInfo: { name: "test-host", version: "1.0.0" },
+        hostCapabilities: {},
+        hostContext: {}
+      }
     });
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 0, "zero dimensions must not emit size-changed");
   }
 
   // 9. Error response to ui/initialize must not emit size-changed.
   {
     const s = runSandbox({ width: 500, height: 110 });
+    await s.flush();
     s.dispatchMessage(s.parentObj, {
       jsonrpc: "2.0",
-      id: 1,
+      id: s.posted[0].msg.id,
       error: { code: -32601, message: "method not found" }
     });
-    await new Promise((r) => setImmediate(r));
+    await s.flush();
     assert.strictEqual(s.sizeNotifications().length, 0, "failed ui/initialize must not emit size-changed");
   }
+  process.exit(0);
 })().catch((err) => {
   console.error(err);
   process.exit(1);
@@ -1935,7 +2034,13 @@ function createHarness() {
   const parentObj = { postMessage(msg) { posted.push(msg); } };
   const win = {
     parent: parentObj,
-    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); }
+    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+    removeEventListener(type, fn) {
+      const arr = winListeners[type];
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    }
   };
   const customElements = {
     define(name, ctor) { registry.set(name, ctor); },
@@ -1957,6 +2062,8 @@ function createHarness() {
     CustomEvent,
     customElements,
     crypto: { randomUUID: () => crypto.randomUUID() },
+    console: { debug() {}, log() {}, warn() {}, error() {} },
+    URL,
     setTimeout,
     clearTimeout,
     Map,
@@ -1989,7 +2096,17 @@ function createHarness() {
 
 (async () => {
   const h = createHarness();
-  h.dispatch({ jsonrpc: "2.0", id: h.posted[0].id, result: { protocolVersion: "2026-01-26" } });
+  await h.flush();
+  h.dispatch({
+    jsonrpc: "2.0",
+    id: h.posted[0].id,
+    result: {
+      protocolVersion: "2026-01-26",
+      hostInfo: { name: "test-host", version: "1.0.0" },
+      hostCapabilities: {},
+      hostContext: {}
+    }
+  });
   await h.flush();
 
   const webUrl = "https://hub.example.com/projects/p1/artifacts/art-1/v/2";
@@ -2167,10 +2284,12 @@ function createHarness() {
 
   // 6. Bridge unavailable error does not falsely claim controls are only in Scion Web
   const hErr = createHarness();
+  await hErr.flush();
   hErr.dispatch({ jsonrpc: "2.0", id: hErr.posted[0].id, error: { code: -32601, message: "unsupported" } });
   await hErr.flush();
   assert.ok(hErr.ids["app-status"].textContent.includes("Host bridge unavailable"));
   assert.ok(!hErr.ids["app-status"].textContent.toLowerCase().includes("only in scion web"));
+  process.exit(0);
 })().catch((err) => {
   console.error(err);
   process.exit(1);

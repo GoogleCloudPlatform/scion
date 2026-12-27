@@ -499,6 +499,8 @@ const sandbox = {
   HTMLElement: FakeNode,
   CustomEvent: FakeCustomEvent,
   customElements,
+  console: { debug() {}, log() {}, warn() {}, error() {} },
+  URL,
   crypto,
   setTimeout,
   clearTimeout
@@ -516,7 +518,17 @@ function toolCalls(name) {
 
 (async () => {
   // Handshake
-  dispatchMsg({ jsonrpc: "2.0", id: posted[0].id, result: { protocolVersion: "2026-01-26" } });
+  await flush();
+  dispatchMsg({
+    jsonrpc: "2.0",
+    id: posted[0].id,
+    result: {
+      protocolVersion: "2026-01-26",
+      hostInfo: { name: "test-host", version: "1.0.0" },
+      hostCapabilities: {},
+      hostContext: {}
+    }
+  });
   await flush();
 
   // =========================================================================
@@ -1072,6 +1084,7 @@ function toolCalls(name) {
   assert.strictEqual(ids["interactive-mount"].hidden, true, "unsupported contract must stay hidden");
   assert.strictEqual(ids["preview-only-note"].hidden, false);
   assert.ok(ids["preview-only-note"].textContent.includes("not supported for inline controls"));
+  process.exit(0);
 })().catch((err) => {
   console.error(err);
   process.exit(1);

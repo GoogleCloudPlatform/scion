@@ -392,6 +392,12 @@ const winObj = {
   addEventListener(type, fn) {
     winListeners[type] = winListeners[type] || [];
     winListeners[type].push(fn);
+  },
+  removeEventListener(type, fn) {
+    const arr = winListeners[type];
+    if (!arr) return;
+    const idx = arr.indexOf(fn);
+    if (idx >= 0) arr.splice(idx, 1);
   }
 };
 
@@ -434,6 +440,8 @@ const sandbox = {
   HTMLElement: FakeNode,
   CustomEvent: FakeCustomEvent,
   customElements,
+  console: { debug() {}, log() {}, warn() {}, error() {} },
+  URL,
   crypto,
   setTimeout,
   clearTimeout
@@ -448,6 +456,7 @@ function flush() { return new Promise((r) => setImmediate(r)); }
 
 (async () => {
   // Handshake
+  await flush();
   assert.strictEqual(posted[0].method, "ui/initialize");
   // Non-plain-object JSON-RPC envelopes (arrays, null, primitives) must be ignored.
   dispatchMsg(null);
@@ -457,7 +466,16 @@ function flush() { return new Promise((r) => setImmediate(r)); }
   await flush();
   assert.strictEqual(posted.length, 1, "malformed envelopes must be ignored");
 
-  dispatchMsg({ jsonrpc: "2.0", id: posted[0].id, result: { protocolVersion: "2026-01-26" } });
+  dispatchMsg({
+    jsonrpc: "2.0",
+    id: posted[0].id,
+    result: {
+      protocolVersion: "2026-01-26",
+      hostInfo: { name: "test-host", version: "1.0.0" },
+      hostCapabilities: {},
+      hostContext: {}
+    }
+  });
   await flush();
 
   // 1. Without interactiveEligible=true: stays preview-only, zero tools/call sent.
@@ -702,6 +720,7 @@ function flush() { return new Promise((r) => setImmediate(r)); }
   assert.ok(card.find((n) => n.getAttribute("data-kit-denied") === "true"), "must show access denied notice");
   assert.strictEqual(card.findAll((n) => n.getAttribute("data-kit-action") === "inspect").length, 0, "must clear rows on access loss");
   assert.strictEqual(card.find((n) => n.getAttribute("data-kit-detail") === "true"), null, "must clear detail on access loss");
+  process.exit(0);
 })().catch((err) => {
   console.error(err);
   process.exit(1);
