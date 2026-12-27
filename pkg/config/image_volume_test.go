@@ -127,3 +127,46 @@ func TestImageVolumeFlatDefaults(t *testing.T) {
 		require.Equal(t, RuntimeBrokerInstancesToGlobal(instances), gc.RuntimeBroker.Instances)
 	}
 }
+
+// Goal: Default omitted read_only to true across direct YAML harness and template loaders.
+// Why: Standalone config.yaml and scion-agent.yaml bypass Koanf and server instance helpers.
+// Invariants: Explicit false and null stay false so validation still rejects writable image mounts.
+func TestImageVolumeDirectYAMLLoaders(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		readOnly string
+		wantRO   bool
+		wantOK   bool
+	}{
+		{name: "omitted", readOnly: "", wantRO: true, wantOK: true},
+		{name: "true", readOnly: "    read_only: true\n", wantRO: true, wantOK: true},
+		{name: "false", readOnly: "    read_only: false\n", wantRO: false, wantOK: false},
+		{name: "null", readOnly: "    read_only: null\n", wantRO: false, wantOK: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			harnessDoc := []byte("harness: claude\nimage: base:v1\nvolumes:\n  - type: image\n    source: ghcr.io/org/cli:v1\n    target: /opt/cli\n" + tc.readOnly)
+			parsed, err := ParseHarnessConfigYAML(harnessDoc)
+			require.NoError(t, err)
+			require.Len(t, parsed.Volumes, 1)
+			require.Equal(t, tc.wantRO, parsed.Volumes[0].ReadOnly)
+			require.Equal(t, tc.wantOK, parsed.Volumes[0].Validate() == nil)
+
+			validated, err := parseValidatedHarnessConfig(harnessDoc)
+			if tc.wantOK {
+				require.NoError(t, err)
+				require.Len(t, validated.Volumes, 1)
+				require.True(t, validated.Volumes[0].ReadOnly)
+				require.NoError(t, validated.Volumes[0].Validate())
+			} else {
+				require.Error(t, err)
+			}
+
+			tplDoc := []byte("image: base:v1\nvolumes:\n  - type: image\n    source: ghcr.io/org/cli:v1\n    target: /opt/cli\n" + tc.readOnly)
+			cfg, err := ParseScionAgentConfig("scion-agent.yaml", tplDoc)
+			require.NoError(t, err)
+			require.Len(t, cfg.Volumes, 1)
+			require.Equal(t, tc.wantRO, cfg.Volumes[0].ReadOnly)
+			require.Equal(t, tc.wantOK, cfg.Volumes[0].Validate() == nil)
+		})
+	}
+}

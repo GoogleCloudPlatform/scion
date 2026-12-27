@@ -95,14 +95,16 @@ func canonicalizeImageRef(ref string) string {
 	switch {
 	case !hasSlash:
 		name = "docker.io/library/" + name
-	case first == "index.docker.io" || first == "docker.io":
+	case strings.EqualFold(first, "index.docker.io") || strings.EqualFold(first, "docker.io"):
 		if !strings.Contains(rest, "/") {
 			name = "docker.io/library/" + rest
 		} else {
 			name = "docker.io/" + rest
 		}
-	case !strings.ContainsAny(first, ".:") && first != "localhost":
+	case !strings.ContainsAny(first, ".:") && !strings.EqualFold(first, "localhost"):
 		name = "docker.io/" + name
+	default:
+		name = strings.ToLower(first) + "/" + rest
 	}
 	if hasDigest {
 		return name + "@" + digest

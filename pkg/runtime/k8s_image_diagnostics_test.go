@@ -307,6 +307,7 @@ func TestImageVolumeCanonicalRefDiagnostics(t *testing.T) {
 		{name: "index_docker_io_library_short", volRef: "index.docker.io/cli", containerRef: "base:v1", msg: `failed to pull and unpack image "docker.io/library/cli:latest": denied`, wantVolume: true},
 		{name: "container_collision_normalized", volRef: "cli", containerRef: "docker.io/library/cli:latest", msg: `failed to pull and unpack image "docker.io/library/cli:latest": denied`, wantVolume: false},
 		{name: "docker_io_container_collision", volRef: "docker.io/cli", containerRef: "docker.io/library/cli:latest", msg: `failed to pull and unpack image "docker.io/library/cli:latest": denied`, wantVolume: false},
+		{name: "uppercase_registry_host", volRef: "MyReg.IO/team/cli:v1", containerRef: "base:v1", msg: `failed to pull and unpack image "myreg.io/team/cli:v1": denied`, wantVolume: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: mountTestPod, UID: mountTestUID}, Spec: corev1.PodSpec{
