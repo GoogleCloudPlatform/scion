@@ -415,7 +415,7 @@ export class ScionPageDesktopViewer extends LitElement {
     .handoff-btn.primary {
       background: var(--scion-primary-600);
       border-color: var(--scion-primary-600);
-      color: var(--scion-neutral-0, #fff);
+      color: var(--scion-neutral-50);
     }
 
     .handoff-btn[aria-pressed='true'] {
