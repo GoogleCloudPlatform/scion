@@ -602,7 +602,7 @@ scion label my-agent env=prod --remove tmp --project my-project
 
 ### `scion set-message-mode`
 
-Sets the message mode for an agent, controlling which users and agents can send messages to it. Full-role agents can also call this command programmatically, but only on their descendants (agents they started, directly or through their children); an agent changing its own mode or a peer's gets `403`.
+Sets the message mode for an agent, controlling which users and agents can send messages to it. Full-role agents can also call this command programmatically, but only on their descendants (agents they started, directly or through their children) within their own project; an agent changing its own mode, a peer's mode, or an agent outside its project gets `403`. Agent callers are also subject to a monotonic message-mode ceiling across `none < owner < direct < tree < project < hub`: an agent cannot grant or cascade a mode above its own, and cannot lift a quarantined (`none`-mode) descendant out of quarantine (cascades skip quarantined or above-ceiling descendants and report them). Human owners retain full control.
 
 **Usage:** `scion set-message-mode <agent-name> <mode>`
 
@@ -610,7 +610,7 @@ Sets the message mode for an agent, controlling which users and agents can send 
     - `<agent-name>`: The target agent.
     - `<mode>`: One of `none`, `owner`, `direct`, `tree`, `project` (default), or `hub`.
 
-See [Message Authorization & Modes](/scion/hosted/user/messaging/#message-authorization--modes) for details on each mode. The `hub` mode enables [cross-project messaging](/scion/hosted/user/messaging/#cross-project-messaging).
+See [Message Authorization & Modes](/scion/hosted/user/messaging/#message-authorization--modes) and [Message Authorization Reference](/scion/reference/messaging-authorization/) for details on each mode and the agent ceiling rules. The `hub` mode enables [cross-project messaging](/scion/hosted/user/messaging/#cross-project-messaging).
 
 ### `scion messages` (alias: `msgs`)
 
@@ -1167,7 +1167,7 @@ as stop, start, and restart); an agent can always reincarnate itself.
     - `--handoff-file <path>`: File whose content becomes the new generation's first task. Required for self-migration.
     - `--handoff-template`: Print the handoff template and exit. Ignores other flags and arguments, and does not contact the Hub.
     - `--harness <harness-config>`: Select a named harness-config (a single path component) and delete and rebuild the agent home, even if the name is unchanged. Requires the server-layer `hub.reincarnate_harness_switch` experiment (alpha, on by default). Run `--dry-run` first to review the HOME RESET warning; the real request proceeds without a confirmation prompt, and there is no rollback. Cannot combine with `--broker`. See [Switching harness-config](/scion/local/agent-lifecycle/#switching-harness-config) for losses, retained data, dropped settings, credentials, runtime support and recovery.
-    - `--dry-run`: Print the resolved plan (old → new template, image, harness config, model, effort/thinking level — rendering canonical shorthand levels `25`/`50`/`75`/`100` as `low`/`medium`/`high`/`max` and other integer levels verbatim — env key names, and branch; for legacy agents created before `createInputs` was recorded, any remaining inline env keys other than `SCION_AUTO_EXPOSE_PORTS` and adopted `TZ` are kept as explicit with a warning in the plan) without migrating anything.
+    - `--dry-run`: Print the resolved plan (old → new template, image, harness config, model, effort/thinking level — rendering canonical shorthand levels `25`/`50`/`75`/`100` as `low`/`medium`/`high`/`max` and other integer levels verbatim — env key names, branch, and under `hub.agent_edit_held`, any `Pending edits` (`pendingApplied`) and `Pending skipped` (`pendingSkipped` with reasons); for legacy agents created before `createInputs` was recorded, any remaining inline env keys other than `SCION_AUTO_EXPOSE_PORTS` and adopted `TZ` are kept as explicit with a warning in the plan) without migrating anything.
     - `--broker <name|id>`: Move the agent to another Runtime Broker (see [Moving to another Runtime Broker](#moving-to-another-runtime-broker) below). Selects the highest state-preserving transfer mode: `export` when both Runtime Brokers mount the same NFS export, `bundle` when [`hub.agent_move_bundle`](/scion/reference/experiments/#server-experiments-with-notes) is enabled and bundle preconditions hold, or `recreate` when `--force` is passed and neither preserving mode applies. The CLI dry-runs the move first and stops if it is refused; add `--dry-run` to only check it.
     - `--force`: With `--broker <name|id>`, allow a forced move that recreates a `clone-per-agent` or `empty-per-agent` workspace on the target (`transferMode: "recreate"`) when neither a shared NFS export nor bundle transfer applies. Passing `--force` never downgrades an eligible `export` or `bundle` move. Without `--dry-run`, the CLI runs the same checks as a dry run first and sends the move only if it is eligible; it does not print the verdict or consequences of an accepted move, so preview them first with `--dry-run --force`.
     - `--service-account <id|email|name>`: Patch the GCP service account of the new generation. Accepts the same forms and gets the same access checks as `scion create`.
@@ -1176,6 +1176,8 @@ as stop, start, and restart); an agent can always reincarnate itself.
     - `--harness-auth <method>`: Patch the harness auth method of the new generation: `api-key`, `oauth-token`, `auth-file`, `vertex-ai`, or `bedrock`, validated against the target harness-config. With `--harness`, also accepts `none` to deliberately run without credentials.
     - `--image <image>`, `-i`: Patch the container image of the new generation.
     - `--thinking-level <value>`: Patch the thinking level of the new generation. Accepts the same values as `scion start`: an integer from 0 to 100, or a case-insensitive shorthand: `low` (25), `medium` (50), `high` (75), `max` (100). The Hub receives the integer. Without the flag, the thinking level is not patched. An invalid value fails before contacting the Hub.
+
+**Held edits (`hub.agent_edit_held`).** When `hub.agent_edit_held` is enabled (on by default), reincarnation automatically folds in pending configuration edits saved while the agent was running — including held `agentRole` and `gcp_identity` edits, which are re-authorized against the requester at reincarnation time. Explicit patch flags on `scion reincarnate` take precedence over held values for the same key. The plan output lists folded keys under `Pending edits` (`pendingApplied` in JSON) and any unapplied keys with their reasons under `Pending skipped` (`pendingSkipped`). In the web UI, the agent Edit page offers **Save & Reincarnate**, and the Configuration tab displays a Held-edits card showing current and pending values.
 
 **Patch flags.** `--harness`, `--service-account`, `--role`, `--model`, `--thinking-level`, `--harness-auth`, and
 `--image` change that setting on the new generation, and later reincarnations keep the new value.
@@ -2037,7 +2039,7 @@ Publishes files as artifacts and fetches them by reference (`scion://artifact/<i
 - `scion artifact list`: List the artifacts you can read, newest first: those you own, those shared with you, and those homed in projects whose artifacts you may read. Each line shows the reference, title, current version, why you see it (`owned`, `project` or `shared`), its review state (`STATE` column: `review on latest`, `review requested`, `review in draft`, comma-joined when multiple apply, or `-` when none), and when it last changed; one page is printed unless `--all` is given.
     - Flags: `--mine` (only artifacts you own; mutually exclusive with `--owner`), `--owner <me|agent:<id>>` (only artifacts owned by `me` or the named agent; mutually exclusive with `--mine`), `--project-id <id>` (only artifacts homed in, or shared with, that project), `--shared` (only those shared with you, or with `--project-id` with that project, from elsewhere), `--reviewed` (only artifacts whose current version is a review), `--requested` (only artifacts where your review has been requested), `--drafts` (only artifacts where you have a saved review draft), `--query <query>` (unified [filter query](/scion/reference/filter-queries/) such as `is:reviewed project:my-proj owner:agent:<id>` or plain title/key text; max 512 bytes, 200 runes text, 20 distinct `project:` values; invalid queries return `400 invalid_filter_query`), `--limit <n>` (page size), `--all` (follow every page), `--cursor <c>` (start at the page a previous `--format json` list returned as `nextCursor`).
 - `scion artifact drafts [list|pull|rm]`: Manage your own saved artifact review drafts (requires the `hub.artifacts_review_drafts` experiment; available in human and agent modes). `scion artifact drafts` (or `scion artifact drafts list`) prints a metadata-only table of your saved drafts (omitting any artifact you can no longer read or review; `--json` prints the raw response). `scion artifact drafts pull <ref>` fetches your draft body and writes it to a private local file (`0600` on Unix, owner-only ACL on Windows) using a safe file name derived from the entry path (or `--out <path>`), refusing to overwrite an existing file without `--force`. `scion artifact drafts rm <ref> [--rev <n>]` deletes your saved draft (optionally conditional on revision `n`). There is no CLI push command. See [Review drafts](/scion/reference/artifacts/#review-drafts).
-- `scion artifact view <ref>`: Print a short-lived link that shows a version whose entry is HTML, the way the web UI shows it, and when it expires (30 minutes unless the Hub says otherwise). It never opens a browser. A version whose entry is not HTML has no view. In agent mode it prints the version and the expiry but not the link; `--show-link` prints the link too. In human mode the link is always printed.
+- `scion artifact view <ref>`: Print a short-lived link that shows a version whose entry is HTML, the way the web UI shows it, and when it expires (30 minutes unless the Hub says otherwise). When `server.hub.content_url` is configured on the Hub, the link opens on the content host (falling back to the Hub origin when unset). It never opens a browser. A version whose entry is not HTML has no view. In agent mode it prints the version and the expiry but not the link; `--show-link` prints the link too. In human mode the link is always printed.
     - Flags: `--show-link` (print the link in agent mode too), `--check` (also read the version's HTML files and report every `href` or `src` that names no file of the version, including links that start with `/` or climb above the bundle's top folder, and exit non-zero if there is one; links with a scheme, to another host or to a fragment of the same page are not checked, and a link that cannot be parsed is reported; a `<base href>` is not taken into account).
 - `scion artifact share <ref>`: Create a share link and print it, with its expiry and the command that revokes it. Active links can also be re-copied or extended by their creator in the web UI. Only the artifact's owner, a user with an admin grant, or, on an agent-owned artifact, a steward (the recorded delegating user while active and holding a role that reads in the home project, a home-project owner, or a super-admin) can share it; not available in agent mode, and the Hub refuses agents. See [Share links](/scion/reference/artifacts/#share-links).
     - Flags: `--ttl <n>h|<n>d` (link lifetime; default: the Hub's, 7 days unless changed; a lifetime above the Hub's maximum, 30 days unless changed, is rejected, not shortened), `--list` (list the active links instead), `--revoke <link-id>` (revoke one instead).
@@ -2747,13 +2749,36 @@ The command populates a structured JSON schema divided into two latency tiers:
 ##### Token scopes (requires `--full`; read locally, no Hub connectivity needed)
 - `scopes`: The scopes of the agent's current Hub token, decoded from the token itself (shown as `Scopes:` in plain text). For example, an agent without `project:artifact:write` cannot publish artifacts; see [Artifacts](/scion/reference/artifacts/).
 
+### `scion update`
+
+Checks for, verifies (checksum, archive containment, and self-check), and atomically replaces the `scion` CLI binary on Linux, macOS, and Windows, with single-step rollback. **Human-mode only** (unavailable inside agent containers, where binaries are managed by the container image).
+
+Configuration is read strictly from global `~/.scion/settings.yaml` (`cli.update.*`) and `SCION_CLI_UPDATE_*` environment variables; project `.scion/settings.yaml` cannot override update settings. See [CLI Updates & Hub Hosting](/scion/local/cli-updates/) for update sources (`github`, `hub`), precedence, passive check caching, and Hub CLI hosting.
+
+**Usage:** `scion update [flags]`
+
+- **Flags:**
+    - `--check`: Check the configured source for available updates without modifying the binary.
+    - `--dry-run`: Download and verify the archive and binary self-check without replacing the installed binary.
+    - `--source <source>`: Override the update source (`github`, `hub`, `custom_url`).
+    - `--channel <channel>`: Override the release channel (`stable`, `preview`, `nightly`).
+    - `--version <tag>`: Target a specific release tag (overrides `cli.update.pin` for this run).
+    - `--hub-endpoint <url|nickname>`: Override the Hub endpoint URL or nickname when `source` is `hub`.
+    - `--allow-downgrade`: Permit installing a version older than the current binary (`--yes` alone never bypasses this guard).
+    - `--rollback`: Restore the previous binary from backup (`~/.scion/update/backup/`). Mutually exclusive with `--check`, `--dry-run`, `--source`, `--channel`, `--version`, `--hub-endpoint`, and `--allow-downgrade`.
+    - `--yes`, `-y`: Skip interactive confirmation prompts (never bypasses `--allow-downgrade`).
+    - `--quiet`, `-q`: Suppress non-error output.
+    - `--force-replace`: Bypass the package-manager installation guard (Homebrew, Scoop, Winget, system paths).
+
 ### `scion version`
 
-Prints the Scion version information and optionally checks for available updates.
+Prints the Scion version information and optionally checks for available updates using the same update source configuration as [`scion update`](#scion-update).
 
 **Usage:** `scion version [flags]`
 
 - **Flags:**
-    - `--check`: Query the release manifest (`LATEST.json`) for available updates across release channels (stable, preview, nightly). Outputs update availability in plain text by default, or structured JSON when combined with `--format json`.
+    - `--check`: Query the configured update source (`github` by default, or `hub`) for available updates across release channels (`stable`, `preview`, `nightly`). Outputs update availability in plain text by default, or structured JSON when combined with `--format json`.
+    - `--source <source>`: Override the update source for `--check` (`github`, `hub`, `custom_url`).
+    - `--hub-endpoint <url|nickname>`: Override the Hub endpoint URL or nickname for `--check` when `source` is `hub`.
 
 
