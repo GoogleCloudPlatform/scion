@@ -2196,7 +2196,7 @@ describe('<scion-page-voice>', () => {
     // Spoken summary label stays visible beside its separate caption after playback.
     expect(
       root.querySelector('[data-caption-rendition-label="summary"]')?.textContent?.trim()
-    ).toBe('Spoken summary');
+    ).toBe('Summary caption'); // stream not yet acknowledged as completed
     expect(root.querySelector('[data-caption-text="cap_rr_sum"]')?.textContent).toBe(summaryText);
     // Caption list does NOT carry aria-live (avoids duplicate screen reader reading).
     expect(root.querySelector('ul.caption-list')?.getAttribute('aria-live')).toBeNull();
@@ -2609,6 +2609,92 @@ describe('<scion-page-voice>', () => {
     expect(capEl('sp_summary').textContent).toContain('Spoken summary');
     expect(capEl('sp_summary').textContent).toContain('Completed');
     expect(root.textContent).not.toContain('Heard');
+
+    // 2c. Strict completion for "Spoken summary", including the rendition badge,
+    // and "Playing" only for the caption whose own stream is active.
+    push(
+      makeState({
+        activePlaybackId: 'pb_now',
+        playbackActive: true,
+        feedItems: [
+          turn(
+            'utt_v_int',
+            'verified',
+            [
+              cap('sp_v_int', 'utt_v_int', 20, {
+                playbackId: 'pb_vi',
+                interrupted: true,
+                playbackCompleted: true,
+              }),
+            ],
+            20
+          ),
+          turn(
+            'utt_v_inc',
+            'verified',
+            [cap('sp_v_inc', 'utt_v_inc', 21, { playbackId: 'pb_vc' })],
+            21
+          ),
+          turn(
+            'utt_r_int',
+            'verified',
+            [
+              cap('sp_r_int', 'utt_r_int', 22, {
+                playbackId: 'pb_ri',
+                rendition: 'summary',
+                interrupted: true,
+              }),
+            ],
+            22
+          ),
+          turn(
+            'utt_r_inc',
+            'verified',
+            [cap('sp_r_inc', 'utt_r_inc', 23, { playbackId: 'pb_rc', rendition: 'summary' })],
+            23
+          ),
+          turn(
+            'utt_r_ok',
+            'verified',
+            [
+              cap('sp_r_ok', 'utt_r_ok', 24, {
+                playbackId: 'pb_ro',
+                rendition: 'summary',
+                playbackCompleted: true,
+              }),
+            ],
+            24
+          ),
+          turn(
+            'utt_other',
+            'verified',
+            [cap('sp_other', 'utt_other', 25, { playbackId: 'pb_other' })],
+            25
+          ),
+          turn(
+            'utt_active',
+            'verified',
+            [cap('sp_active', 'utt_active', 26, { playbackId: 'pb_now' })],
+            26
+          ),
+        ] as never,
+      })
+    );
+    await el.updateComplete;
+    for (const id of ['sp_v_int', 'sp_v_inc']) {
+      expect(capEl(id).hasAttribute('data-spoken-summary')).toBe(false);
+      expect(capEl(id).textContent).not.toContain('Spoken summary');
+    }
+    for (const id of ['sp_r_int', 'sp_r_inc']) {
+      expect(capEl(id).hasAttribute('data-spoken-summary')).toBe(false);
+      expect(capEl(id).textContent).toContain('Summary caption');
+      expect(capEl(id).textContent).not.toContain('Spoken summary');
+    }
+    expect(capEl('sp_r_int').textContent).toContain('Interrupted');
+    expect(capEl('sp_r_ok').textContent).toContain('Spoken summary');
+    expect(capEl('sp_other').textContent).toContain('Playback unconfirmed');
+    expect(capEl('sp_other').textContent).not.toContain('Playing');
+    expect(capEl('sp_active').textContent).toContain('Playing');
 
     // 3. Prior assistant answer: rendered span renders clickable button; unrendered (disconnected-before-render) span omits link.
     push(

@@ -16,7 +16,9 @@ package voiceproto
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,13 +38,17 @@ type recoveryRig struct {
 	n         int
 }
 
-func newRecoveryRig(t *testing.T, facts recall.Facts, answer string) *recoveryRig {
+// recoveryModelTranscript is a sentinel the scripted model reports as its own
+// audio transcript; it must never reach debug records of local playback.
+const recoveryModelTranscript = "SENTINEL model transcript"
+
+func newRecoveryRig(t *testing.T, facts recall.Facts, answer string, caps ...string) *recoveryRig {
 	t.Helper()
 	sim := NewSimProvider()
 	sim.RegisterReadRoute("what did the designer say", ReadScript{
 		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "designer", Limit: 3}}},
 		Answer: func(recall.Facts) (SpokenResponse, error) {
-			return SpokenResponse{Text: answer, FrameCount: 4}, nil
+			return SpokenResponse{Text: answer, FrameCount: 4, RawProviderTranscript: recoveryModelTranscript}, nil
 		},
 	})
 	prov := &offerTestProvider{SimProvider: sim}
@@ -51,8 +57,10 @@ func newRecoveryRig(t *testing.T, facts recall.Facts, answer string) *recoveryRi
 	rec := &fakeRecaller{facts: facts, allow: true}
 	sess.SetRecall(rec, true)
 	sess.SetRecallTuning(0, time.Hour, 0)
+	sess.SetDebugTranscriptAllowed(true)
 	ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
 		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		Capabilities: caps,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -405,6 +413,32 @@ func TestRecallRecoveryFor(t *testing.T) {
 	for _, c := range cases {
 		if got := recallRecoveryFor(c.out, c.facts); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Local playback must not record the model's own transcript as what was
+// spoken: the debug record carries the bundled line only.
+func TestRecallRecovery_LocalPlaybackDebugRecordHasNoModelTranscript(t *testing.T) {
+	r := newRecoveryRig(t, ambiguousFacts(), "Sure.", CapabilityDebugTranscriptV1)
+	sink := newRecordingDebugSink()
+	r.sess.SetDebugTranscriptSink(sink, nil)
+	r.prov.transcriptFn = func(context.Context, string, string) (string, error) { return "", errors.New("synthetic") }
+	msgs := r.ask(t)
+	if len(playbackStarts(msgs)) != 1 {
+		t.Fatal("local line did not play")
+	}
+	events := sink.snapshot()
+	if len(events) == 0 {
+		t.Fatal("no debug record for the local playback")
+	}
+	for _, ev := range events {
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), recoveryModelTranscript) {
+			t.Fatalf("debug record carries the model transcript: %s", raw)
 		}
 	}
 }

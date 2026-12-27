@@ -371,6 +371,8 @@ export interface VoiceControllerState {
   readonly sessionId: string | null;
   readonly epoch: number;
   readonly playbackActive: boolean;
+  /** Id of the stream currently playing, or null. Lets a caption show Playing only for its own stream. */
+  readonly activePlaybackId?: string | null;
   /** Reply message_ids currently playing when playbackActive && activePlaybackKind === 'reply'. */
   readonly activeReplyPlaybackMessageIds?: readonly string[];
   readonly error: VoiceErrorBanner | null;
@@ -1086,6 +1088,7 @@ export class VoiceController {
       sessionId: this.wsClient.currentSessionId,
       epoch: this.wsClient.currentEpoch,
       playbackActive: this.playbackActive,
+      activePlaybackId: this.playbackActive ? this.activePlaybackId : null,
       activeReplyPlaybackMessageIds:
         this.playbackActive && this.activePlaybackKind === 'reply'
           ? this.activePlaybackMessageIds

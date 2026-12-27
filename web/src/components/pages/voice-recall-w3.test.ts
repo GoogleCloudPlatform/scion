@@ -234,10 +234,12 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     await el.updateComplete;
 
     const root = el.shadowRoot!;
-    const summaryItems = root.querySelectorAll('[data-spoken-summary]');
-    expect(summaryItems).toHaveLength(1);
-    expect(summaryItems[0]?.textContent).toContain('Spoken summary');
-    expect(summaryItems[0]?.textContent).toContain('The designer expected it by three.');
+    // The stream has no completion ack yet, so the caption is not a spoken summary.
+    const captionItems = root.querySelectorAll('[data-caption-span="sp_a"]');
+    expect(captionItems).toHaveLength(1);
+    expect(captionItems[0]?.hasAttribute('data-spoken-summary')).toBe(false);
+    expect(captionItems[0]?.textContent).toContain('Playback unconfirmed');
+    expect(captionItems[0]?.textContent).toContain('The designer expected it by three.');
 
     const opener = root.querySelector<HTMLButtonElement>('[data-read-full-reply="msg_9"]')!;
     expect(opener).not.toBeNull();
@@ -1319,7 +1321,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     );
     expect(
       card.querySelector('[data-caption-rendition-label="summary"]')?.textContent?.trim()
-    ).toBe('Spoken summary');
+    ).toBe('Summary caption'); // stream not yet acknowledged as completed
 
     // 1. Tap Read full reply -> single card.action (rendition: 'full'), summary not relabeled as full.
     const readFullBtn = card.querySelector<HTMLButtonElement>(
@@ -1352,7 +1354,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     await Promise.resolve();
     expect(
       card.querySelector('[data-caption-rendition-label="summary"]')?.textContent?.trim()
-    ).toBe('Spoken summary');
+    ).toBe('Summary caption'); // stream not yet acknowledged as completed
     const statusEl = card.querySelector('[data-reply-play-status="msg_rr_flow"]');
     expect(statusEl?.getAttribute('role')).toBe('status');
     expect(statusEl?.textContent).toContain('Audio still unavailable');
@@ -1558,11 +1560,11 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     const card = el.shadowRoot!.querySelector('[data-reply-card="msg_rr_sum_exact"]')!;
     expect(
       card.querySelector('[data-caption-rendition-label="summary"]')?.textContent?.trim()
-    ).toBe('Spoken summary');
+    ).toBe('Summary caption'); // stream not yet acknowledged as completed
     expect(card.querySelector('[data-caption-text="cap_rr_sum_exact"]')?.textContent).toBe(
       bodyText
     );
-    expect(card.querySelector('[data-spoken-summary]')).not.toBeNull();
+    expect(card.querySelector('[data-caption-rendition="summary"]')).not.toBeNull();
     expect(card.hasAttribute('data-source-transcript-active')).toBe(false);
     expect(card.querySelector('[data-playback-transcript="source"]')).toBeNull();
     expect(card.querySelector('[data-reply-original-body="msg_rr_sum_exact"]')?.textContent).toBe(
