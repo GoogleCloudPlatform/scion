@@ -741,6 +741,7 @@ func (h *SCIMHandlers) applyGroupUpdate(w http.ResponseWriter, r *http.Request, 
 		addedUsers    []string
 		removedUsers  []string
 		reservedOrder []string
+		desktopLosses []DesktopMemberLoss
 	)
 
 	releaseSlots := func(groupID string, slots []string, except map[string]struct{}) {
@@ -858,6 +859,7 @@ func (h *SCIMHandlers) applyGroupUpdate(w http.ResponseWriter, r *http.Request, 
 
 			addedUsers = nil
 			removedUsers = nil
+			desktopLosses = nil
 			if spec.replaceMembers || spec.patchMemberOps != nil {
 				txMembers, err := tx.GetGroupMembers(ctx, txGroup.ID)
 				if err != nil {
@@ -927,6 +929,13 @@ func (h *SCIMHandlers) applyGroupUpdate(w http.ResponseWriter, r *http.Request, 
 						return fmt.Errorf("remove group member: %w", err)
 					}
 					removedUsers = append(removedUsers, uid)
+				}
+				if len(removedUsers) > 0 {
+					var dErr error
+					desktopLosses, dErr = h.d.RevokeDesktopGrantsOnGroupChangeTx(ctx, tx, removedUsers)
+					if dErr != nil {
+						return dErr
+					}
 				}
 			}
 
@@ -998,6 +1007,7 @@ func (h *SCIMHandlers) applyGroupUpdate(w http.ResponseWriter, r *http.Request, 
 	if len(removedUsers) > 0 {
 		h.d.EnqueueGroupChangeLoss(ctx, removedUsers)
 	}
+	h.d.NotifyDesktopMemberLosses(ctx, desktopLosses)
 	if len(addedUsers) > 0 || len(removedUsers) > 0 {
 		h.d.PublishConduitAuthzChanged("")
 		for _, uid := range addedUsers {
@@ -1127,8 +1137,10 @@ func (h *SCIMHandlers) HandleDeleteGroup(w http.ResponseWriter, r *http.Request)
 	var (
 		deletedMembers []store.GroupMember
 		lossUserIDs    []string
+		desktopLosses  []DesktopMemberLoss
 	)
 	err = st.WithTx(ctx, func(tx store.Store) error {
+		desktopLosses = nil
 		if err := tx.LockGroupRow(ctx, id); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return errSCIMNotFound
@@ -1170,6 +1182,13 @@ func (h *SCIMHandlers) HandleDeleteGroup(w http.ResponseWriter, r *http.Request)
 			}
 			return fmt.Errorf("delete group: %w", err)
 		}
+		if len(lossUserIDs) > 0 {
+			var dErr error
+			desktopLosses, dErr = h.d.RevokeDesktopGrantsOnGroupChangeTx(ctx, tx, lossUserIDs)
+			if dErr != nil {
+				return dErr
+			}
+		}
 
 		beforeSummary, _ := json.Marshal(struct {
 			Slug        string `json:"slug"`
@@ -1203,6 +1222,7 @@ func (h *SCIMHandlers) HandleDeleteGroup(w http.ResponseWriter, r *http.Request)
 	if len(lossUserIDs) > 0 {
 		h.d.EnqueueGroupChangeLoss(ctx, lossUserIDs)
 	}
+	h.d.NotifyDesktopMemberLosses(ctx, desktopLosses)
 	h.d.InvalidatePooledGroupCacheAll()
 	h.d.PublishConduitAuthzChanged("")
 

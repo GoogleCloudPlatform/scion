@@ -24,11 +24,16 @@ import (
 var lastDesktopMonotonicMicro atomic.Int64
 
 // NextMonotonicTimestamp returns a UTC timestamp truncated to microseconds that
-// is strictly greater than every previously returned timestamp in this process.
-// Both SQLite and Postgres TIMESTAMPTZ preserve microsecond precision losslessly,
-// so desktop participant grant creation and membership-loss cutoffs are strictly
-// ordered even when grant, loss, re-entry, and re-grant occur within the same
-// wall-clock microsecond.
+// is strictly greater than every previously returned timestamp in this Hub
+// process. Both SQLite and Postgres TIMESTAMPTZ preserve microsecond precision
+// losslessly, so desktop participant grant creation and post-commit
+// membership-loss cutoffs are strictly ordered even when grant, loss, re-entry,
+// and re-grant occur within the same wall-clock microsecond.
+//
+// Topology scope: this monotonic counter is process-local and targets the
+// supported single-Hub-process / LocalBrokerAdapter pilot topology. Multi-replica
+// Hub HA coordination across independent process clocks is outside pilot scope
+// and tracked separately in ptone/scion#12816.
 func NextMonotonicTimestamp() time.Time {
 	nowMicro := time.Now().UTC().UnixMicro()
 	for {

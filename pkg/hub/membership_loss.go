@@ -900,6 +900,12 @@ func (s *Server) registerMembershipStandingReconciler() {
 		})
 }
 
+// RunMembershipExpiryScan runs one membership-expiry scan pass on s at now.
+// Exported as a package-level helper for cross-package integration tests.
+func RunMembershipExpiryScan(ctx context.Context, s *Server, now time.Time) error {
+	return s.membershipExpiryScan(ctx, now)
+}
+
 // membershipExpiryScan enqueues a check for every principal whose project
 // role binding expired within membershipExpiryWindow before now.
 func (s *Server) membershipExpiryScan(ctx context.Context, now time.Time) error {
@@ -939,22 +945,33 @@ func (s *Server) membershipExpiryScan(ctx context.Context, now time.Time) error 
 		return err
 	}
 	// Revoke pre-expiry desktop grants and connections for principals whose
-	// expired project role binding ended their effective membership, bounded
-	// to *rb.ExpiresAt so any fresh post-return grant created after expiry
-	// survives a delayed sweeper run.
+	// expired project role binding was their final qualifying path at
+	// *rb.ExpiresAt. Checking continuity at *rb.ExpiresAt (rather than current
+	// membership at now) ensures pre-expiry grants do not survive when a user
+	// expires and is re-added before the delayed sweeper runs, while the
+	// cutoff (*rb.ExpiresAt) preserves any genuinely new post-return grant
+	// created after expiry and any uninterrupted second path active at expiry.
 	for _, rb := range expired {
 		users, uErr := resolveAffectedUsersForPrincipalTx(ctx, s.store, rb.PrincipalType, rb.PrincipalID)
 		if uErr != nil {
+			slog.Warn("desktop expiry scan: failed to resolve affected users for expired binding",
+				"binding_id", rb.ID, "project_id", rb.ScopeID, "principal_type", rb.PrincipalType, "principal_id", rb.PrincipalID, "error", uErr)
 			continue
 		}
+		expiresAt := rb.ExpiresAt.UTC()
 		for _, uid := range users {
-			res := s.CheckEffectiveMembership(ctx, uid, rb.ScopeID)
-			if res.Err != nil || res.IsMember {
+			hadOtherPath, mErr := userHadQualifyingMembershipAt(ctx, s.store, s.authzService, uid, rb.ScopeID, expiresAt)
+			if mErr != nil {
+				slog.Warn("desktop expiry scan: failed to evaluate uninterrupted membership at expiry",
+					"binding_id", rb.ID, "project_id", rb.ScopeID, "principal_id", uid, "expires_at", expiresAt, "error", mErr)
 				continue
 			}
-			if rErr := desktopsArea(s).RevokeProjectMemberBefore(context.WithoutCancel(ctx), rb.ScopeID, uid, rb.ExpiresAt.UTC()); rErr != nil {
+			if hadOtherPath {
+				continue
+			}
+			if rErr := desktopsArea(s).RevokeProjectMemberBefore(context.WithoutCancel(ctx), rb.ScopeID, uid, expiresAt); rErr != nil {
 				slog.Warn("desktop revocation on membership expiry scan not fully confirmed",
-					"project_id", rb.ScopeID, "principal_id", uid, "expires_at", rb.ExpiresAt, "error", rErr)
+					"project_id", rb.ScopeID, "principal_id", uid, "expires_at", expiresAt, "error", rErr)
 			}
 		}
 	}

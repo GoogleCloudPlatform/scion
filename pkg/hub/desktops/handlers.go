@@ -1452,13 +1452,14 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	targetPart, partErr := h.deps.Store().GetDesktopParticipant(r.Context(), updated.ID, targetID)
-	if partErr != nil || !store.DesktopRoleCanOperate(targetPart.Role) {
+	allowDevCreator := targetID == opts.caller.PrincipalID && opts.caller.IsDevUser
+	targetPart, targetEligible, partErr := h.loadEligibleParticipant(r.Context(), updated, targetID, allowDevCreator)
+	if partErr != nil || !targetEligible || !store.DesktopRoleCanOperate(targetPart.Role) {
 		h.supersedeAbandonedPending(r.Context(), updated, adapter)
 		writeErr(w, http.StatusForbidden, "target_ineligible", "target participant is no longer eligible to operate")
 		return
 	}
-	if liveErr := adapter.CheckLiveViewer(r.Context(), updated.BrokerID, updated.ID, updated.AllocationID, drivingConnID, targetID); errors.Is(liveErr, desktop.ErrTargetConnectionUnavailable) {
+	if liveErr := h.checkLiveViewerGrant(r.Context(), updated.BrokerID, updated.ID, updated.AllocationID, drivingConnID, targetID, targetPart.ID); errors.Is(liveErr, desktop.ErrTargetConnectionUnavailable) {
 		h.supersedeAbandonedPending(r.Context(), updated, adapter)
 		writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection disconnected before control activation")
 		return

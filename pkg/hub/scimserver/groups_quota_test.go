@@ -76,6 +76,10 @@ func (d *quotaTestDeps) RecheckGroupClosureTx(context.Context, store.Store, stri
 func (d *quotaTestDeps) TransitiveGroupMemberUsersTx(context.Context, store.Store, string) ([]string, error) {
 	return append([]string(nil), d.transitiveUsers...), nil
 }
+func (d *quotaTestDeps) RevokeDesktopGrantsOnGroupChangeTx(context.Context, store.Store, []string) ([]DesktopMemberLoss, error) {
+	return nil, nil
+}
+func (d *quotaTestDeps) NotifyDesktopMemberLosses(context.Context, []DesktopMemberLoss) {}
 func (d *quotaTestDeps) EnqueueGroupChangeLoss(_ context.Context, userIDs []string) {
 	d.lossEnqueued = append(d.lossEnqueued, userIDs...)
 }

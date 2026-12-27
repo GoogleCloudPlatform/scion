@@ -404,8 +404,11 @@ func desktopClampFn(authzSvc *AuthzService) func(context.Context, store.Store, s
 // second qualifying path (e.g. overlapping direct + group membership) remains
 // uninterrupted, the user's desktop grants and streams are preserved. When the
 // final qualifying path is lost, pre-loss desktop participant rows are deleted
-// atomically inside tx and a desktopMemberLoss entry with a strictly monotonic
-// cutoff is returned for post-commit broker fencing.
+// unconditionally inside tx (under the transaction lock, zero cutoff so no
+// clock skew can miss a pre-loss row) and a desktopMemberLoss entry carrying a
+// strictly monotonic cutoff (scoped to the supported single-Hub-process
+// LocalBrokerAdapter pilot topology; multi-replica HA is tracked in
+// ptone/scion#12816) is returned for bounded post-commit broker fencing.
 func revokeDesktopGrantsOnFinalLossTx(
 	ctx context.Context,
 	tx store.Store,
@@ -430,7 +433,7 @@ func revokeDesktopGrantsOnFinalLossTx(
 			continue
 		}
 		cutoff := store.NextMonotonicTimestamp()
-		if _, _, err := tx.DeleteDesktopParticipantsForPrincipal(ctx, projectID, uid, cutoff); err != nil {
+		if _, _, err := tx.DeleteDesktopParticipantsForPrincipal(ctx, projectID, uid, time.Time{}); err != nil {
 			return nil, fmt.Errorf("delete desktop participants for user %s in project %s: %w", uid, projectID, err)
 		}
 		losses = append(losses, desktopMemberLoss{
@@ -445,8 +448,8 @@ func revokeDesktopGrantsOnFinalLossTx(
 // revokeDesktopGrantsOnGroupChangeTx inspects every project where each
 // affected user currently holds a desktop participant row inside tx. For any
 // project where the user's final qualifying membership was lost, pre-loss
-// participant rows are deleted atomically inside tx; projects where a second
-// qualifying path remained uninterrupted are untouched.
+// participant rows are deleted unconditionally inside tx; projects where a
+// second qualifying path remained uninterrupted are untouched.
 func revokeDesktopGrantsOnGroupChangeTx(
 	ctx context.Context,
 	tx store.Store,
@@ -475,7 +478,7 @@ func revokeDesktopGrantsOnGroupChangeTx(
 				continue
 			}
 			cutoff := store.NextMonotonicTimestamp()
-			if _, _, err := tx.DeleteDesktopParticipantsForPrincipal(ctx, pid, uid, cutoff); err != nil {
+			if _, _, err := tx.DeleteDesktopParticipantsForPrincipal(ctx, pid, uid, time.Time{}); err != nil {
 				return nil, fmt.Errorf("delete desktop participants for user %s in project %s: %w", uid, pid, err)
 			}
 			losses = append(losses, desktopMemberLoss{
@@ -488,9 +491,10 @@ func revokeDesktopGrantsOnGroupChangeTx(
 	return losses, nil
 }
 
-// revokeAllDesktopGrantsForUserTx deletes all desktop participant rows for
-// userID across all live desktops inside tx (used on user suspension and user
-// deletion, where the principal loses eligibility across every project).
+// revokeAllDesktopGrantsForUserTx unconditionally deletes all desktop
+// participant rows for userID across all live desktops inside tx (used on user
+// suspension and user deletion, where the principal loses eligibility across
+// every project) and records a monotonic cutoff for post-commit broker fencing.
 func revokeAllDesktopGrantsForUserTx(
 	ctx context.Context,
 	tx store.Store,
@@ -500,7 +504,7 @@ func revokeAllDesktopGrantsForUserTx(
 		return nil, nil
 	}
 	cutoff := store.NextMonotonicTimestamp()
-	_, projects, err := tx.DeleteDesktopParticipantsForPrincipal(ctx, "", userID, cutoff)
+	_, projects, err := tx.DeleteDesktopParticipantsForPrincipal(ctx, "", userID, time.Time{})
 	if err != nil {
 		return nil, fmt.Errorf("delete all desktop participants for user %s: %w", userID, err)
 	}
@@ -513,6 +517,99 @@ func revokeAllDesktopGrantsForUserTx(
 		})
 	}
 	return losses, nil
+}
+
+// userHadQualifyingMembershipAt reports whether userID held an uninterrupted
+// qualifying membership in projectID at the exact instant at (excluding any
+// binding created strictly after at, and any binding whose window is inactive
+// at at, such as a binding expiring at at). Used by membershipExpiryScan so a
+// delayed sweep still revokes pre-expiry desktop grants even if the user
+// re-entered the project after expiry, while preserving grants when a second
+// qualifying path remained uninterrupted across the expiry instant.
+func userHadQualifyingMembershipAt(
+	ctx context.Context,
+	st store.Store,
+	authzSvc *AuthzService,
+	userID, projectID string,
+	at time.Time,
+) (bool, error) {
+	clamp := desktopClampFn(authzSvc)
+	directRaw, err := st.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, userID)
+	if err != nil {
+		return false, fmt.Errorf("list direct bindings for user %s: %w", userID, err)
+	}
+	directRaw, err = clamp(ctx, st, userID, directRaw)
+	if err != nil {
+		return false, fmt.Errorf("clamp direct bindings for user %s: %w", userID, err)
+	}
+
+	rdCache := make(map[string]*store.RoleDefinition)
+	filterAt := func(in []*store.RoleBinding) ([]*store.RoleBinding, error) {
+		var out []*store.RoleBinding
+		for _, rb := range in {
+			if rb == nil || rb.ScopeType != store.RoleScopeProject || rb.ScopeID != projectID {
+				continue
+			}
+			// A binding created strictly after the expiry instant represents
+			// post-return re-entry, not uninterrupted continuity across at.
+			if !rb.CreatedAt.IsZero() && rb.CreatedAt.After(at) {
+				continue
+			}
+			if rb.NotBefore != nil && at.Before(*rb.NotBefore) {
+				continue
+			}
+			if rb.ExpiresAt != nil && !at.Before(*rb.ExpiresAt) {
+				continue
+			}
+			if _, ok := rdCache[rb.RoleDefinitionID]; !ok {
+				rd, rdErr := st.GetRoleDefinition(ctx, rb.RoleDefinitionID)
+				if rdErr != nil {
+					return nil, fmt.Errorf("get role definition %s: %w", rb.RoleDefinitionID, rdErr)
+				}
+				if rd == nil {
+					return nil, fmt.Errorf("role definition %s is nil", rb.RoleDefinitionID)
+				}
+				rdCache[rb.RoleDefinitionID] = rd
+			}
+			out = append(out, rb)
+		}
+		return out, nil
+	}
+
+	directAt, err := filterAt(directRaw)
+	if err != nil {
+		return false, err
+	}
+
+	var groupAt []*store.RoleBinding
+	groupIDs, err := st.GetEffectiveGroups(ctx, userID)
+	if err != nil {
+		return false, fmt.Errorf("get effective groups for user %s: %w", userID, err)
+	}
+	if len(groupIDs) > 0 {
+		principals := make([]store.PrincipalRef, 0, len(groupIDs))
+		for _, gid := range groupIDs {
+			principals = append(principals, store.PrincipalRef{Type: store.RoleBindingPrincipalGroup, ID: gid})
+		}
+		groupRaw, gErr := st.ListRoleBindingsForPrincipals(ctx, principals, nil, nil)
+		if gErr != nil {
+			return false, fmt.Errorf("list group bindings for user %s: %w", userID, gErr)
+		}
+		groupRaw, gErr = clamp(ctx, st, userID, groupRaw)
+		if gErr != nil {
+			return false, fmt.Errorf("clamp group bindings for user %s: %w", userID, gErr)
+		}
+		groupAt, err = filterAt(groupRaw)
+		if err != nil {
+			return false, err
+		}
+	}
+
+	res := evaluateEffectiveMembership(userID, projectID, at, directAt, groupAt, rdCache)
+	if res.Err != nil {
+		return false, res.Err
+	}
+	return res.IsMember, nil
 }
 
 // notifyDesktopMemberLosses dispatches post-commit bounded broker stream and

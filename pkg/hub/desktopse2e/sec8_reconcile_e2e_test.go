@@ -19,7 +19,9 @@ package desktopse2e
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -71,10 +73,22 @@ func newReconcileFixture(
 		"overrides": map[string]bool{
 			experiments.Desktops:         true,
 			experiments.ProjectSelfLeave: true,
+			experiments.SCIMProvisioning: true,
 		},
 	})
 	require.NoError(t, err)
 	_, err = st.UpsertHubSetting(ctx, "experiments", expPayload, "test", 0, "managed")
+	require.NoError(t, err)
+
+	scimPayload, err := json.Marshal(map[string]any{
+		"enabled":               true,
+		"delete_mode":           "safe_delete",
+		"max_tokens":            10,
+		"token_max_expiry_days": 365,
+		"rate_limit_per_minute": 120,
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertHubSetting(ctx, "scim", scimPayload, "test", 0, "managed")
 	require.NoError(t, err)
 
 	proj := &store.Project{
@@ -117,6 +131,13 @@ func newReconcileFixture(
 	cfg.Debug = true
 	cfg.DesktopBrokerAdapter = local
 	cfg.OnDesktopMemberRevoke = onRevoke
+	cfg.SCIMConfig = hub.SCIMServerConfig{
+		Enabled:            true,
+		MaxTokens:          10,
+		TokenMaxExpiryDays: 365,
+		RateLimitPerMinute: 120,
+		DeleteMode:         "safe_delete",
+	}
 	srv, err := hub.New(cfg, st)
 	require.NoError(t, err)
 	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
@@ -694,4 +715,267 @@ func TestSEC8Reconcile_LiveFlagOff_ClosesStreamsAndPausesInput_PreservesOwnerDel
 	require.NoError(t, json.NewDecoder(delResp.Body).Decode(&delBody))
 	_ = delResp.Body.Close()
 	assert.True(t, delBody.CapacityReleased, "Owner DELETE must still release broker capacity while flag is off")
+}
+
+func (f *reconcileFixture) mintSCIMToken() string {
+	f.t.Helper()
+	raw := store.SCIMTokenPrefix + strings.ReplaceAll(uuid.NewString(), "-", "")
+	sum := sha256.Sum256([]byte(raw))
+	now := time.Now().UTC()
+	exp := now.Add(time.Hour)
+	require.NoError(f.t, f.st.CreateSCIMToken(context.Background(), &store.SCIMToken{
+		ID:        uuid.NewString(),
+		Name:      "scim-test-" + uuid.NewString()[:8],
+		Prefix:    raw[:len(store.SCIMTokenPrefix)+8],
+		KeyHash:   hex.EncodeToString(sum[:]),
+		CreatedBy: hub.DevUserID,
+		Created:   now,
+		ExpiresAt: &exp,
+	}))
+	return raw
+}
+
+func (f *reconcileFixture) doSCIMReq(token, method, path string, body any) *http.Response {
+	f.t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		require.NoError(f.t, json.NewEncoder(&buf).Encode(body))
+	}
+	req, err := http.NewRequest(method, f.httpSrv.URL+path, &buf)
+	require.NoError(f.t, err)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/scim+json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(f.t, err)
+	return resp
+}
+
+// TestSEC8Reconcile_SCIMGroupMemberRemoval_BarrierAndReadd_ZeroOpenTabs proves
+// that SCIM group-member removal deletes the pre-loss desktop participant row
+// atomically inside the SCIM transaction: even when the post-commit
+// notification is held behind a barrier, the user is immediately re-added, and
+// there are zero open tabs, the old pre-loss grant is already gone.
+func TestSEC8Reconcile_SCIMGroupMemberRemoval_BarrierAndReadd_ZeroOpenTabs(t *testing.T) {
+	var mu sync.Mutex
+	var held []func()
+	f := newReconcileFixture(t, func(_ context.Context, _, _ string, _ time.Time, deliver func()) {
+		mu.Lock()
+		held = append(held, deliver)
+		mu.Unlock()
+	})
+	ctx := context.Background()
+	scimTok := f.mintSCIMToken()
+
+	bob := f.mkUser("scim-bob", store.UserRoleMember)
+	bobTok := f.mintToken(bob)
+
+	grp := &store.Group{
+		ID:          uuid.NewString(),
+		Name:        "scim-group",
+		Slug:        "scim-group-" + uuid.NewString()[:8],
+		GroupType:   store.GroupTypeExplicit,
+		SCIMManaged: true,
+	}
+	require.NoError(t, f.st.CreateGroup(ctx, grp))
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: grp.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID, Role: store.GroupMemberRoleMember,
+	}))
+	f.bindProjectRole(grp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+
+	// Grant bob desktop access with ZERO open tabs.
+	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
+
+	// Remove bob from the SCIM group via PATCH /scim/v2/Groups/{id}.
+	patchResp := f.doSCIMReq(scimTok, http.MethodPatch, "/scim/v2/Groups/"+grp.ID, map[string]any{
+		"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
+		"Operations": []map[string]any{
+			{
+				"op":   "remove",
+				"path": `members[value eq "` + bob.ID + `"]`,
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, patchResp.StatusCode)
+	_ = patchResp.Body.Close()
+
+	mu.Lock()
+	require.Len(t, held, 1, "SCIM group removal must queue post-commit desktop notification")
+	deliver := held[0]
+	mu.Unlock()
+
+	// Re-add bob to the SCIM group BEFORE releasing the notification barrier,
+	// without issuing a new desktop grant.
+	readdResp := f.doSCIMReq(scimTok, http.MethodPatch, "/scim/v2/Groups/"+grp.ID, map[string]any{
+		"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
+		"Operations": []map[string]any{
+			{
+				"op":    "add",
+				"path":  "members",
+				"value": []map[string]any{{"value": bob.ID}},
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, readdResp.StatusCode)
+	_ = readdResp.Body.Close()
+
+	// Old pre-loss grant MUST ALREADY be gone before barrier delivery!
+	_, pErr := f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "SCIM group removal must delete pre-loss grant inside the tx")
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok), "Watch must fail before barrier delivery")
+
+	// Release barrier and confirm Watch still fails until a fresh grant is issued.
+	deliver()
+	assert.Equal(t, http.StatusForbidden, f.dialViewerStatus(bobTok), "Watch must still fail after barrier delivery")
+}
+
+// TestSEC8Reconcile_SCIMSafeDelete_ImmediatelyDisconnectsStreamsAndFencesControl
+// proves that DELETE /scim/v2/Users/{id} in safe_delete mode deletes desktop
+// participant rows in-tx and immediately notifies the broker post-commit to
+// close open streams and fence active control (without waiting for the 15s tick).
+func TestSEC8Reconcile_SCIMSafeDelete_ImmediatelyDisconnectsStreamsAndFencesControl(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+	scimTok := f.mintSCIMToken()
+
+	bob := f.mkUser("scim-del-bob", store.UserRoleMember)
+	f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
+	bobTok := f.mintToken(bob)
+	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
+
+	bobTab, bobMarker := f.dialViewer(bobTok)
+	takeResp := f.doReq(bobTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/take", desktops.ControlRequest{ConnectionID: bobMarker.ConnectionID})
+	require.Equal(t, http.StatusOK, takeResp.StatusCode)
+	_ = takeResp.Body.Close()
+
+	stBefore, ok := f.local.StreamStatus(ctx, f.broker.ID, f.desk.ID)
+	require.True(t, ok)
+	require.False(t, stBefore.ControlPaused)
+	require.Equal(t, bob.ID, stBefore.ActiveOperatorID)
+
+	// Delete bob via SCIM safe_delete.
+	delResp := f.doSCIMReq(scimTok, http.MethodDelete, "/scim/v2/Users/"+bob.ID, nil)
+	require.Equal(t, http.StatusNoContent, delResp.StatusCode)
+	_ = delResp.Body.Close()
+
+	// Immediately (not waiting for the 15s periodic tick):
+	assertWSClosed(t, bobTab, "SCIM safe-delete must immediately close open desktop stream")
+	_, pErr := f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
+	assert.ErrorIs(t, pErr, store.ErrNotFound, "SCIM safe-delete must delete participant row")
+
+	stAfter, ok := f.local.StreamStatus(ctx, f.broker.ID, f.desk.ID)
+	require.True(t, ok)
+	assert.True(t, stAfter.ControlPaused, "SCIM safe-delete must immediately pause active control")
+	assert.Empty(t, stAfter.ActiveOperatorID)
+}
+
+// TestSEC8Reconcile_DelayedExpirySweeper_RevokesPreExpiryGrantAfterReentry_PreservesFreshGrant
+// proves that when a user's sole qualifying binding expires and the user is
+// re-added BEFORE the delayed membershipExpiryScan runs, the delayed sweep
+// STILL revokes the pre-expiry desktop grant while preserving a fresh
+// post-return desktop grant created after expiry.
+func TestSEC8Reconcile_DelayedExpirySweeper_RevokesPreExpiryGrantAfterReentry_PreservesFreshGrant(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	// Create a second desktop so we can verify BOTH:
+	//   - desk 1: user has ONLY an old pre-expiry grant (must be revoked by delayed sweep)
+	//   - desk 2: user receives a fresh post-return grant after expiry (must survive delayed sweep)
+	resp2 := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/projects/"+f.proj.ID+"/desktops", desktops.CreateDesktopRequest{Name: "Reconcile Desk 2"})
+	require.Equal(t, http.StatusCreated, resp2.StatusCode)
+	var desk2 desktops.DesktopResponse
+	require.NoError(t, json.NewDecoder(resp2.Body).Decode(&desk2))
+	_ = resp2.Body.Close()
+
+	bob := f.mkUser("exp-reentry-bob", store.UserRoleMember)
+
+	// 1. Grant desktop 1 while bob's initial membership is active (expires soon).
+	expiresAt := time.Now().UTC().Add(150 * time.Millisecond)
+	oldBindingID := f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, &expiresAt)
+	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
+	oldGrant, err := f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
+	require.NoError(t, err)
+	require.True(t, oldGrant.CreatedAt.Before(expiresAt))
+
+	// 2. Wait for the initial binding to expire (before sweeper runs).
+	time.Sleep(250 * time.Millisecond)
+	require.True(t, time.Now().UTC().After(expiresAt))
+
+	// 3. Re-add bob via a fresh project membership binding BEFORE the delayed sweep runs.
+	//    (Delete expired binding ID first or create a group binding; here use a group binding
+	//    whose CreatedAt is strictly after expiresAt so both the expired direct binding and
+	//    the post-return group binding coexist when the sweeper runs.)
+	_ = oldBindingID
+	reentryGrp := &store.Group{
+		ID:        uuid.NewString(),
+		Name:      "reentry-group",
+		Slug:      "reentry-group-" + uuid.NewString()[:8],
+		GroupType: store.GroupTypeExplicit,
+	}
+	require.NoError(t, f.st.CreateGroup(ctx, reentryGrp))
+	require.NoError(t, f.st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: reentryGrp.ID, MemberType: store.GroupMemberTypeUser, MemberID: bob.ID, Role: store.GroupMemberRoleMember,
+	}))
+	f.bindProjectRole(reentryGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
+
+	// 4. Issue a genuinely new explicit desktop grant on desk2 AFTER expiresAt.
+	g2Resp := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/desktops/"+desk2.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID:   bob.ID,
+		PrincipalKind: store.DesktopPrincipalHuman,
+		Role:          store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, g2Resp.StatusCode)
+	_ = g2Resp.Body.Close()
+	freshGrant, err := f.st.GetDesktopParticipant(ctx, desk2.ID, bob.ID)
+	require.NoError(t, err)
+	require.True(t, freshGrant.CreatedAt.After(expiresAt))
+
+	// 5. Now run the delayed expiry sweeper!
+	require.NoError(t, hub.RunMembershipExpiryScan(ctx, f.srv, time.Now().UTC()))
+
+	// Old pre-expiry grant on desk 1 MUST be revoked despite re-entry!
+	_, err = f.st.GetDesktopParticipant(ctx, f.desk.ID, bob.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound, "delayed expiry sweep must revoke pre-expiry grant even after user re-entered")
+
+	// Fresh post-return grant on desk 2 MUST survive!
+	gotFresh, err := f.st.GetDesktopParticipant(ctx, desk2.ID, bob.ID)
+	require.NoError(t, err, "fresh post-return grant created after expiry must survive delayed expiry sweep")
+	assert.Equal(t, freshGrant.ID, gotFresh.ID)
+}
+
+// TestSEC8Reconcile_StaleGrantTab_RejectedOnTakeWithoutDisconnect proves that
+// even if a pre-loss viewer connection is still alive on the multiplexer under
+// Grant A while the store now holds Grant B, POST /control/take with the old
+// tab's connection_id is rejected via CheckLiveViewerGrant.
+func TestSEC8Reconcile_StaleGrantTab_RejectedOnTakeWithoutDisconnect(t *testing.T) {
+	f := newReconcileFixture(t, nil)
+	ctx := context.Background()
+
+	bob := f.mkUser("stale-grant-bob", store.UserRoleMember)
+	f.bindProjectRole(bob.ID, store.RoleBindingPrincipalUser, store.ProjectRoleMember, nil)
+	bobTok := f.mintToken(bob)
+	f.grantDesktopParticipant(bob.ID, store.DesktopRoleOperator)
+
+	// Bob opens a live tab bound to Grant A.
+	oldTab, oldMarker := f.dialViewer(bobTok)
+	defer func() { _ = oldTab.Close() }()
+
+	// Supersede Grant A with a brand-new Grant B directly in the store without
+	// disconnecting oldTab on the multiplexer.
+	require.NoError(t, f.st.DeleteDesktopParticipant(ctx, f.desk.ID, bob.ID))
+	require.NoError(t, f.st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+		DesktopID:     f.desk.ID,
+		PrincipalID:   bob.ID,
+		PrincipalKind: store.DesktopPrincipalHuman,
+		Role:          store.DesktopRoleOperator,
+		GrantSource:   "owner_grant",
+	}))
+
+	// Old tab is still live on the multiplexer, yet Take MUST reject it because
+	// its GrantID no longer matches the current participant row (Grant B).
+	assertWSAlive(t, oldTab)
+	takeResp := f.doReq(bobTok, http.MethodPost, "/api/v1/desktops/"+f.desk.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: oldMarker.ConnectionID,
+	})
+	assert.Equal(t, http.StatusConflict, takeResp.StatusCode, "stale-grant tab must be rejected on Take even while still connected")
+	_ = takeResp.Body.Close()
 }

@@ -696,14 +696,16 @@ func (h *SCIMHandlers) applyUserUpdate(w http.ResponseWriter, r *http.Request, i
 	st := h.d.Store()
 
 	var (
-		updatedUser  store.User
-		oldEmail     string
-		newEmail     string
-		emailChanged bool
-		deactivating bool
+		updatedUser   store.User
+		oldEmail      string
+		newEmail      string
+		emailChanged  bool
+		deactivating  bool
+		desktopLosses []DesktopMemberLoss
 	)
 
 	err := st.WithTx(ctx, func(tx store.Store) error {
+		desktopLosses = nil
 		txUser, err := h.lockAndLoadSCIMUserTx(ctx, tx, id)
 		if err != nil {
 			return err
@@ -807,6 +809,11 @@ func (h *SCIMHandlers) applyUserUpdate(w http.ResponseWriter, r *http.Request, i
 			if err := h.revokeUserSessionsAndTokensTx(ctx, tx, txUser.ID); err != nil {
 				return err
 			}
+			var dErr error
+			desktopLosses, dErr = h.d.RevokeDesktopGrantsForUserTx(ctx, tx, txUser.ID)
+			if dErr != nil {
+				return dErr
+			}
 		} else if emailChanged {
 			if err := tx.IncrementSessionGeneration(ctx, txUser.ID); err != nil {
 				return fmt.Errorf("increment session generation on email change: %w", err)
@@ -851,6 +858,7 @@ func (h *SCIMHandlers) applyUserUpdate(w http.ResponseWriter, r *http.Request, i
 		} else {
 			h.afterUserSuspended(ctx, updatedUser.ID, oldEmail)
 		}
+		h.d.NotifyDesktopMemberLosses(ctx, desktopLosses)
 		h.d.EmitSCIMAuditEvent(ctx, auditevent.SCIMEventInput{
 			Action:     auditevent.SCIMActionUserDeactivate,
 			Principal:  scimPrincipalFromContext(ctx),
@@ -1001,8 +1009,12 @@ func (h *SCIMHandlers) handleDeleteUserSafeDeleteMode(w http.ResponseWriter, r *
 		return
 	}
 
-	var userEmail string
+	var (
+		userEmail     string
+		desktopLosses []DesktopMemberLoss
+	)
 	err = st.WithTx(ctx, func(tx store.Store) error {
+		desktopLosses = nil
 		txUser, err := h.lockAndLoadSCIMUserTx(ctx, tx, id)
 		if err != nil {
 			return err
@@ -1023,8 +1035,10 @@ func (h *SCIMHandlers) handleDeleteUserSafeDeleteMode(w http.ResponseWriter, r *
 		if err := h.d.CheckUserRemovalAdminLockoutTx(ctx, tx, now, txUser.ID, true); err != nil {
 			return err
 		}
-		if err := h.d.DeleteUserRowCascadeTx(ctx, tx, txUser.ID, now); err != nil {
-			return err
+		var dErr error
+		desktopLosses, dErr = h.d.DeleteUserRowCascadeTx(ctx, tx, txUser.ID, now)
+		if dErr != nil {
+			return dErr
 		}
 
 		beforeSummary, _ := json.Marshal(struct {
@@ -1084,6 +1098,7 @@ func (h *SCIMHandlers) handleDeleteUserSafeDeleteMode(w http.ResponseWriter, r *
 	}
 
 	h.d.AfterUserDeleted(ctx, id)
+	h.d.NotifyDesktopMemberLosses(ctx, desktopLosses)
 	h.d.InvalidateProxyUserCache(userEmail)
 	h.d.EmitSCIMAuditEvent(ctx, auditevent.SCIMEventInput{
 		Action:     auditevent.SCIMActionUserDelete,
@@ -1175,8 +1190,12 @@ type scimSuspendResult struct {
 // delegation, and ProxyUserCache invalidations.
 func (h *SCIMHandlers) suspendAndRevokeNonPrivilegedUser(ctx context.Context, id string, now time.Time, afterSummary any) (scimSuspendResult, error) {
 	st := h.d.Store()
-	var res scimSuspendResult
+	var (
+		res           scimSuspendResult
+		desktopLosses []DesktopMemberLoss
+	)
 	err := st.WithTx(ctx, func(tx store.Store) error {
+		desktopLosses = nil
 		txUser, err := h.lockAndLoadSCIMUserTx(ctx, tx, id)
 		if err != nil {
 			return err
@@ -1215,6 +1234,11 @@ func (h *SCIMHandlers) suspendAndRevokeNonPrivilegedUser(ctx context.Context, id
 		if err := h.revokeUserSessionsAndTokensTx(ctx, tx, txUser.ID); err != nil {
 			return err
 		}
+		var dErr error
+		desktopLosses, dErr = h.d.RevokeDesktopGrantsForUserTx(ctx, tx, txUser.ID)
+		if dErr != nil {
+			return dErr
+		}
 
 		beforeJSON, _ := json.Marshal(struct {
 			Status string `json:"status"`
@@ -1238,6 +1262,7 @@ func (h *SCIMHandlers) suspendAndRevokeNonPrivilegedUser(ctx context.Context, id
 		return scimSuspendResult{}, err
 	}
 	h.afterUserSuspended(ctx, id, res.userEmail)
+	h.d.NotifyDesktopMemberLosses(ctx, desktopLosses)
 	return res, nil
 }
 
