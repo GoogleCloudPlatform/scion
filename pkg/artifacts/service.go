@@ -638,6 +638,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleListReviewDrafts(w, r)
 		return
 	}
+	if len(segs) == 1 && segs[0] == findAppSegment {
+		s.handleFindApp(w, r)
+		return
+	}
 	id := segs[0]
 	if !canonicalID(id) {
 		writeNotFound(w)

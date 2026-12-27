@@ -889,14 +889,17 @@ func TestMCPApps_Standalone_ExperimentAllowlistAndVisibility(t *testing.T) {
 		sess := connectIntegrationMCPClient(t, ctx, standaloneEP, userJWT, true)
 
 		tools := sortedToolNames(t, ctx, sess)
+		if !slices.Contains(tools, "find_app") {
+			t.Fatalf("standalone ListTools missing find_app when hub.artifacts_apps is enabled; got %v", tools)
+		}
 		if !slices.Contains(tools, "open_app") {
 			t.Fatalf("standalone ListTools missing open_app when hub.artifacts_apps is enabled; got %v", tools)
 		}
 		if !slices.Contains(tools, "app_recent_checks") {
 			t.Fatalf("standalone ListTools missing app_recent_checks when hub.artifacts_apps is enabled; got %v", tools)
 		}
-		if len(tools) != 10 {
-			t.Fatalf("standalone ListTools count = %d (%v), want 10", len(tools), tools)
+		if len(tools) != 11 {
+			t.Fatalf("standalone ListTools count = %d (%v), want 11", len(tools), tools)
 		}
 
 		resources := sortedResourceURIs(t, ctx, sess)
@@ -933,6 +936,9 @@ func TestMCPApps_Standalone_ExperimentAllowlistAndVisibility(t *testing.T) {
 		sess := connectIntegrationMCPClient(t, ctx, standaloneEP, userJWT, true)
 
 		tools := sortedToolNames(t, ctx, sess)
+		if slices.Contains(tools, "find_app") {
+			t.Fatalf("standalone ListTools exposed find_app when hub.artifacts_apps is off; got %v", tools)
+		}
 		if slices.Contains(tools, "open_app") {
 			t.Fatalf("standalone ListTools exposed open_app when hub.artifacts_apps is off; got %v", tools)
 		}
@@ -975,6 +981,9 @@ func TestMCPApps_Standalone_ExperimentAllowlistAndVisibility(t *testing.T) {
 		sess := connectIntegrationMCPClient(t, ctx, errEP, userJWT, true)
 
 		tools := sortedToolNames(t, ctx, sess)
+		if slices.Contains(tools, "find_app") {
+			t.Fatalf("standalone ListTools exposed find_app when hub.artifacts_apps is off; got %v", tools)
+		}
 		if slices.Contains(tools, "open_app") {
 			t.Fatalf("standalone ListTools exposed open_app when lookup errored; got %v", tools)
 		}

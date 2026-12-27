@@ -153,6 +153,7 @@
 - [artifact.review.request.withdraw](#artifactreviewrequestwithdraw) — Withdraw an open review request on an artifact (ptone/scion#9296, ptone/scion#9307); 404 while the hub.artifacts_review_requests experiment is off, when the caller cannot read the artifact, or when the request does not exist; allowed for the request's requester when their credential permits artifact.request_review in the artifact's home scope (agents may withdraw only requests they made, subject to the same check), or for the artifact owner, admin grantee, or steward via adminAuthorityWith (which requires artifact.manage in the home scope); 409 request_closed if the request is no longer open; raised grants are left in place
 - [artifact.review.request.dismiss](#artifactreviewrequestdismiss) — Dismiss the caller's own open review request on an artifact with an optional note (ptone/scion#9296, ptone/scion#9306); 404 while the hub.artifacts_review_requests experiment is off, when the caller's credential does not permit artifact.read in the artifact's home scope, or when no open request exists for the caller; session callers who lost read access via role or grant removal can still dismiss and receive only the request row; rate limited per user (LimitReviewRequestDismiss)
 - [artifact.review.mentions.check](#artifactreviewmentionscheck) — Pre-submit @mention access and same-project grant-at-submit eligibility check for artifact reviews (ptone/scion#5114, ptone/scion#11659); 404 while both hub.artifacts_review_mentions and hub.artifacts_html_reviews are off, requires review write access on the artifact, rate limited per principal (LimitMentionsCheck)
+- [artifact.app.find](#artifactappfind) — Discover readable current-version interactive HTML artifact apps by title/key, publisher agent name/slug, home project, optional latest ordering, or explicit browse=true (ptone/scion#12967); 404 while hub.artifacts_apps is off; each candidate passes artifact.read before matching or disclosure, so unauthorized apps are omitted without leaking existence, counts, or labels
 - [artifact.app.load](#artifactappload) — Resolve an opted-in interactive HTML artifact app version and issue a short-lived signed adapter binding (ptone/scion#12159); 404 while hub.artifacts_apps is off or caller cannot read; requires authenticated local human project member with artifact.app.invoke and viewer-to-owner message permission
 - [artifact.app.invoke](#artifactappinvoke) — Admit a viewer-private typed interactive app action request against the current ready app publication (ptone/scion#12159); 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent (503 agent_temporarily_unavailable without wake)
 - [artifact.app.modify](#artifactappmodify) — Admit a trusted-chrome reserved in-app modification request ($scion_modify_app) against the current ready app publication; 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, write (or admin) artifact grant, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent
@@ -6599,6 +6600,39 @@
 ### Tests
 
 - `pkg/hub:TestArtifactReviewMentions_CheckEndpoint`
+
+---
+
+## artifact.app.find
+
+**Domain:** artifact
+
+**Description:** Discover readable current-version interactive HTML artifact apps by title/key, publisher agent name/slug, home project, optional latest ordering, or explicit browse=true (ptone/scion#12967); 404 while hub.artifacts_apps is off; each candidate passes artifact.read before matching or disclosure, so unauthorized apps are omitted without leaking existence, counts, or labels
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/artifacts/find-app` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `artifact_record`; boundaries `project`, `hub`; pinned by `TestArtifactsFindAppRoute`)
+
+**Base Permission:** `artifact.read`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `not_found`
+
+### Tests
+
+- `pkg/hub:TestArtifactsFindAppRoute`
+- `pkg/artifacts:TestFindAppHTTP`
 
 ---
 

@@ -104,16 +104,29 @@ const ledgerPostgres = `CREATE TABLE IF NOT EXISTS artifact_migrations (
     applied_at TIMESTAMPTZ NOT NULL
 )`
 
+type sqlQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // sqlStore implements Store for both dialects. Queries are written with ?
 // placeholders and rebound to $N for Postgres; only the DDL and timestamp
 // encoding differ between dialects.
 type sqlStore struct {
 	db      *sql.DB
+	tx      *sql.Tx
 	dialect dialect
 	// beforeOrphanUpdate, when non-nil (tests only), runs in setOwnerOrphaned
 	// after selecting candidate artifact IDs and before the per-row UPDATE loop,
 	// so tests can simulate a concurrent ownership change in that window.
 	beforeOrphanUpdate func(tx *sql.Tx) error
+}
+
+func (s *sqlStore) queryer() sqlQueryer {
+	if s.tx != nil {
+		return s.tx
+	}
+	return s.db
 }
 
 // rebind rewrites ? placeholders to $1..$N for Postgres. Queries in this
@@ -1172,7 +1185,7 @@ func (s *sqlStore) ListGrantsFor(ctx context.Context, artifactIDs []string) (map
 }
 
 func (s *sqlStore) queryGrants(ctx context.Context, where string, args ...any) (map[string][]Grant, error) {
-	rows, err := s.db.QueryContext(ctx, s.rebind("SELECT "+grantColumns+", (encrypted_token IS NOT NULL) FROM artifact_grant WHERE "+where+
+	rows, err := s.queryer().QueryContext(ctx, s.rebind("SELECT "+grantColumns+", (encrypted_token IS NOT NULL) FROM artifact_grant WHERE "+where+
 		" ORDER BY artifact_id, created_at, id"), args...)
 	if err != nil {
 		return nil, fmt.Errorf("artifacts: list grants: %w", err)

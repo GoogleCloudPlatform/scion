@@ -606,10 +606,16 @@ func discoverArtifactSubRoutes(t *testing.T, repoRoot string) []discoveredSubRou
 	}
 
 	var out []discoveredSubRoute
-	out = append(out, discoveredSubRoute{
-		Method:  "GET",
-		Pattern: "/api/v1/artifacts/review-drafts",
-	})
+	out = append(out,
+		discoveredSubRoute{
+			Method:  "GET",
+			Pattern: "/api/v1/artifacts/review-drafts",
+		},
+		discoveredSubRoute{
+			Method:  "POST",
+			Pattern: "/api/v1/artifacts/find-app",
+		},
+	)
 	extractArtifactSwitchRoutes(t, mainSwitch, nil, consts, handlers, &out)
 	if len(out) == 0 {
 		t.Fatal("discovered 0 artifact sub-routes from pkg/artifacts/service.go — parser is broken")
@@ -626,6 +632,7 @@ var allowedArtifactPreSwitchSegs = map[string]bool{
 	"shared":        true,
 	"view":          true,
 	"review-drafts": true,
+	"find-app":      true,
 }
 
 // checkArtifactPreSwitchBranches inspects statements preceding the main

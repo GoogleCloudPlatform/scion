@@ -554,6 +554,19 @@ type Store interface {
 	// still pass the service's read check before it is shown.
 	ListCandidates(ctx context.Context, q CandidateQuery) ([]Candidate, error)
 
+	// ListAppCandidates returns live, non-orphaned, current-version interactive
+	// app candidates matching the query's principal owned, direct-grant, or
+	// scope-grant paths, joined on the ready current publish version and
+	// non-disabled app declaration matching project and current agent owner,
+	// ordered by UpdatedAt then ID, both descending. Every row must still pass
+	// the service's read check before matching or disclosure.
+	ListAppCandidates(ctx context.Context, q AppCandidateQuery) ([]AppCandidate, error)
+
+	// WithReadSnapshot runs fn with a snapshot-scoped Store where supported
+	// (REPEATABLE READ READ ONLY on Postgres; pass-through on SQLite so
+	// single-connection embedded databases never deadlock against Host queries).
+	WithReadSnapshot(ctx context.Context, fn func(snap Store) error) error
+
 	// CreateLink adds the share link g (SubjectLink, GrantRead, a non-nil
 	// ExpiresAt, SubjectRef the token hash) to its artifact. In the same
 	// transaction it drops the artifact's link grants that expired at or
@@ -1116,6 +1129,26 @@ type Candidate struct {
 	CurrentKind   string
 	RequestedByMe bool
 	MyDraft       bool
+}
+
+// AppCandidateQuery selects rows for ListAppCandidates.
+type AppCandidateQuery struct {
+	PrincipalKind string
+	PrincipalRef  string
+	ScopeRefs     []string
+	// HomeScope, when non-empty, narrows candidates to apps whose home project
+	// matches HomeScope.
+	HomeScope string
+	After     *Position
+	Limit     int
+	Now       time.Time
+}
+
+// AppCandidate is one ListAppCandidates row: the artifact together with its
+// current ready interactive app declaration's publication timestamp.
+type AppCandidate struct {
+	Artifact
+	EnabledAt time.Time
 }
 
 // NewStore returns the Store for db. driverName selects the SQL dialect:

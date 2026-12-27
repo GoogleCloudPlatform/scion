@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -170,7 +171,7 @@ func TestMCPApps_ToolVisibilityAndExperimentGate(t *testing.T) {
 	if _, err := sessOff.ReadResource(ctx, &mcp.ReadResourceParams{URI: MCPAppShellResourceURI}); err == nil {
 		t.Fatal("ReadResource(ui://scion/app-shell) succeeded while hub.artifacts_apps disabled, want error")
 	}
-	for _, toolName := range []string{"open_app", "app_load", "app_action", "app_recent_checks", "app_wait"} {
+	for _, toolName := range []string{"find_app", "open_app", "app_load", "app_action", "app_recent_checks", "app_wait"} {
 		if _, err := sessOff.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: map[string]any{}}); err == nil {
 			t.Fatalf("CallTool(%s) succeeded while hub.artifacts_apps disabled, want error", toolName)
 		}
@@ -193,8 +194,8 @@ func TestMCPApps_ToolVisibilityAndExperimentGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools(on): %v", err)
 	}
-	if len(toolsOn.Tools) != 10 {
-		t.Fatalf("ListTools(on) count = %d, want 10 (5 messaging + 5 app)", len(toolsOn.Tools))
+	if len(toolsOn.Tools) != 11 {
+		t.Fatalf("ListTools(on) count = %d, want 11 (5 messaging + 6 app)", len(toolsOn.Tools))
 	}
 	byName := make(map[string]*mcp.Tool, len(toolsOn.Tools))
 	for _, tl := range toolsOn.Tools {
@@ -214,6 +215,25 @@ func TestMCPApps_ToolVisibilityAndExperimentGate(t *testing.T) {
 		if len(vis) != 1 || vis[0] != "model" {
 			t.Fatalf("general tool %q visibility = %v, want [model]", name, vis)
 		}
+	}
+
+	findTool := byName["find_app"]
+	if findTool == nil {
+		t.Fatal("missing find_app tool")
+	}
+	if vis := extractToolVisibility(t, findTool); !slices.Equal(vis, []string{"model", "app"}) {
+		t.Fatalf("find_app visibility = %v, want [model app]", vis)
+	}
+	if uiMap, ok := findTool.Meta["ui"].(map[string]any); ok {
+		if _, hasRes := uiMap["resourceUri"]; hasRes {
+			t.Fatalf("find_app must not declare resourceUri, got %v", uiMap)
+		}
+	}
+	if findTool.Annotations == nil || !findTool.Annotations.ReadOnlyHint || findTool.Annotations.DestructiveHint == nil || *findTool.Annotations.DestructiveHint {
+		t.Fatalf("find_app annotations = %+v, want ReadOnlyHint=true DestructiveHint=false", findTool.Annotations)
+	}
+	if !strings.Contains(strings.ToLower(findTool.Description), "untrusted data") {
+		t.Fatalf("find_app description missing untrusted data note: %q", findTool.Description)
 	}
 
 	openTool := byName["open_app"]
