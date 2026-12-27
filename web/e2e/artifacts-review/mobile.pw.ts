@@ -748,6 +748,9 @@ async function assertStickyToolbarMobileLayout(
         backgroundColor: s.backgroundColor,
       };
     };
+    const toolGroup = Array.from(el.querySelectorAll('.g-tools sl-button'))
+      .map(toBox)
+      .filter((r) => r.width > 0 && r.height > 0);
     const actions = Array.from(el.querySelectorAll('.g-review-actions sl-button')).map(toBox);
     const actionGroup = Array.from(
       el.querySelectorAll('.g-review-actions sl-button, .g-review-actions sl-icon-button')
@@ -762,6 +765,11 @@ async function assertStickyToolbarMobileLayout(
     )
       .map(toBox)
       .filter((r) => r.width > 0 && r.height > 0);
+    const visibleRowItems = Array.from(
+      el.querySelectorAll('sl-button, sl-radio-button, sl-icon-button, .draft-status-icon')
+    )
+      .map(toBox)
+      .filter((r) => r.width > 0 && r.height > 0);
     const trackControls = el.querySelectorAll('.track-wrap, sl-switch.track').length;
     const cancelStyle = partStyle(el.querySelector('sl-button.cancel-review-btn'), 'base');
     const submitStyle = partStyle(el.querySelector('sl-button.submit-review-btn'), 'base');
@@ -771,6 +779,7 @@ async function assertStickyToolbarMobileLayout(
     );
     const downloadStyle = partStyle(el.querySelector('sl-button.draft-download-btn'), 'base');
     return {
+      display: cs.display,
       flexWrap: cs.flexWrap,
       clientWidth: el.clientWidth,
       scrollWidth: el.scrollWidth,
@@ -779,10 +788,12 @@ async function assertStickyToolbarMobileLayout(
       barTop: barRect.top,
       barBottom: barRect.bottom,
       viewportWidth: window.innerWidth,
+      toolGroup,
       actions,
       actionGroup,
       viewGroup,
       visibleControls,
+      visibleRowItems,
       trackControls,
       cancelStyle,
       submitStyle,
@@ -804,9 +815,9 @@ async function assertStickyToolbarMobileLayout(
     `${contextLabel}: consistent control height`
   ).toBeLessThanOrEqual(1);
 
-  // Group visible controls into visual rows by top edge.
-  const sortedByTop = [...metrics.visibleControls].sort((a, b) => a.top - b.top || a.left - b.left);
-  const rows: (typeof metrics.visibleControls)[] = [];
+  // Group visible row items (controls + draft status indicator) into visual rows by top edge.
+  const sortedByTop = [...metrics.visibleRowItems].sort((a, b) => a.top - b.top || a.left - b.left);
+  const rows: (typeof metrics.visibleRowItems)[] = [];
   for (const ctrl of sortedByTop) {
     const existing = rows.find((row) => Math.abs(row[0].top - ctrl.top) <= 6);
     if (existing) existing.push(ctrl);
@@ -832,7 +843,7 @@ async function assertStickyToolbarMobileLayout(
     rowRights.push(Math.max(...row.map((c) => c.right)));
   }
 
-  // Every row starts at the same left edge (no staggered right-shifted row).
+  // Every row starts at the same left edge and ends at the same right edge.
   if (rowLefts.length > 1) {
     expect(
       Math.max(...rowLefts) - Math.min(...rowLefts),
@@ -845,6 +856,47 @@ async function assertStickyToolbarMobileLayout(
       ).toBeLessThanOrEqual(1.5);
     }
   }
+
+  // Strict column-edge alignment across rows (ptone/scion#12648):
+  // - All 4 review actions share equal column widths.
+  // - Tool buttons align column-for-column with the review actions below them.
+  // - The view-toggle right edge aligns with the overflow button's right edge,
+  //   and its left edge aligns with Submit (columns 3-4) or Cancel (full width).
+  expect(metrics.actionGroup.length, `${contextLabel}: 4 review action columns`).toBe(4);
+  const actionWidths = metrics.actionGroup.map((c) => c.width);
+  expect(
+    Math.max(...actionWidths) - Math.min(...actionWidths),
+    `${contextLabel}: review action columns share equal width`
+  ).toBeLessThanOrEqual(1.5);
+
+  for (const [i, tool] of metrics.toolGroup.entries()) {
+    const colAction = metrics.actionGroup[i];
+    expect(
+      Math.abs(tool.left - colAction.left),
+      `${contextLabel}: tool col ${i + 1} left aligns with action col ${i + 1}`
+    ).toBeLessThanOrEqual(1.5);
+    expect(
+      Math.abs(tool.right - colAction.right),
+      `${contextLabel}: tool col ${i + 1} right aligns with action col ${i + 1}`
+    ).toBeLessThanOrEqual(1.5);
+  }
+
+  expect(metrics.viewGroup.length, `${contextLabel}: 2 view-toggle segments`).toBe(2);
+  const viewLeft = metrics.viewGroup[0].left;
+  const viewRight = metrics.viewGroup[metrics.viewGroup.length - 1].right;
+  const cancelCol = metrics.actionGroup[0];
+  const submitCol = metrics.actionGroup[2];
+  const overflowCol = metrics.actionGroup[3];
+  expect(
+    Math.abs(viewRight - overflowCol.right),
+    `${contextLabel}: view-toggle right edge aligns with overflow right edge`
+  ).toBeLessThanOrEqual(1.5);
+  const alignsWithSubmit = Math.abs(viewLeft - submitCol.left) <= 1.5;
+  const alignsWithCancel = Math.abs(viewLeft - cancelCol.left) <= 1.5;
+  expect(
+    alignsWithSubmit || alignsWithCancel,
+    `${contextLabel}: view-toggle left edge (${viewLeft}) aligns with Submit (${submitCol.left}) or Cancel (${cancelCol.left})`
+  ).toBe(true);
 
   // Consistent outline treatment: overflow (and download when visible) match
   // the bordered secondary button style; Submit stays visually distinct.
@@ -922,7 +974,7 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
   });
 
   for (const theme of ['light', 'dark'] as const) {
-    for (const width of [320, 375, 430]) {
+    for (const width of [320, 375, 390, 430]) {
       test(`aligned rows with >=44px targets, consistent outlines, and no overflow at ${width}px (${theme})`, async ({
         page,
       }) => {
@@ -980,13 +1032,19 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
         await expect(
           page.locator('scion-page-artifact-detail scion-code-editor.review-editor')
         ).toBeVisible();
-        await assertStickyToolbarMobileLayout(page, `${width}px ${theme} source`);
+        await assertStickyToolbarMobileLayout(page, `${width}px ${theme} source`, {
+          maxRows: 3,
+          matchRowRightEdge: true,
+        });
 
         // Trigger a source-view reviewHint (Delete with no selection) and verify
         // it renders in .hint-strip without overflowing .g-toolbar.
         await toolbar(page).locator('sl-button', { hasText: 'Delete' }).click();
         await expect(hint(page)).toBeVisible();
-        await assertStickyToolbarMobileLayout(page, `${width}px ${theme} source + reviewHint`);
+        await assertStickyToolbarMobileLayout(page, `${width}px ${theme} source + reviewHint`, {
+          maxRows: 3,
+          matchRowRightEdge: true,
+        });
       });
     }
   }

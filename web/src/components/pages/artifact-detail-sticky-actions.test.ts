@@ -598,7 +598,7 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
     });
   }
 
-  it('defines >=44px mobile/touch target sizing, aligned two-row layout, and consistent outlines for the review toolbar', async () => {
+  it('defines >=44px mobile/touch target sizing, aligned 4-column grid layout, and consistent outlines for the review toolbar', async () => {
     const { ScionPageArtifactDetail } = await import('./artifact-detail.js');
     const styles = Array.isArray(ScionPageArtifactDetail.styles)
       ? ScionPageArtifactDetail.styles
@@ -608,8 +608,8 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
     expect(cssText).toContain('@media (max-width: 640px), (pointer: coarse)');
     expect(cssText).toContain('min-width: 2.75rem');
     expect(cssText).toContain('min-height: 2.75rem');
-    expect(cssText).toContain('flex: 1 0 100%');
-    expect(cssText).toContain('justify-content: space-between');
+    expect(cssText).toContain('grid-template-columns: repeat(4, minmax(2.75rem, 1fr))');
+    expect(cssText).toContain('grid-column: 1 / -1');
     expect(cssText).toContain('.g-review-actions sl-icon-button::part(base)');
     expect(cssText).not.toMatch(/\.g-toolbar\s*\{[^}]*flex-wrap:\s*nowrap/);
   });
