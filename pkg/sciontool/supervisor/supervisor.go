@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -89,6 +90,15 @@ type Config struct {
 	// (the runtime environment wins, as on Docker), before the harness
 	// env overlay is merged, so it wins over the overlay.
 	AuthEnv map[string]string
+	// EnvSecrets are environment-type resolved secrets staged out-of-band by
+	// local container runtimes (Docker, Podman, Apple Container via
+	// SCION_STAGED_ENV_DIR) so secret values never enter container CLI argv or
+	// docker/podman inspect Config.Env. Applied to the harness child only (not
+	// PID 1, hooks, sidecars, or SSH sessions), replacing any lower-precedence
+	// resolved-auth or harness-template entry in base (the broker already
+	// enforced that config.Env wins over colliding secrets before staging),
+	// before EnvOverlay and SecretOverrides.
+	EnvSecrets map[string]string
 	// WorkingDir sets the child process's working directory (exec.Cmd.Dir).
 	// Empty (the zero value) leaves cmd.Dir unset, so the child inherits
 	// this process's own current working directory — exactly today's
@@ -450,6 +460,28 @@ func HarnessShellEnv(cfg Config, base []string) ([]string, error) {
 func childEnv(cfg Config, base []string, applySecrets, logSteps bool) ([]string, error) {
 	env := append([]string(nil), base...)
 
+	// Environment-type resolved secrets staged out-of-band by local container
+	// runtimes (harness child only). Applied at the base layer — before
+	// HOME/USER/LOGNAME/SHELL privilege-drop identity and before
+	// SCION_EXTRA_PATH/SCION_APPEND_PATH merging — so an env secret overrides
+	// lower-precedence resolved-auth or harness-template values in base
+	// (config.Env overrides were already respected by the runtime before
+	// staging) without clobbering privilege-drop identity or PATH composition,
+	// and before EnvOverlay and SecretOverrides.
+	if applySecrets && len(cfg.EnvSecrets) > 0 {
+		keys := make([]string, 0, len(cfg.EnvSecrets))
+		for k := range cfg.EnvSecrets {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			env = setEnvVar(env, k, cfg.EnvSecrets[k])
+		}
+		if logSteps {
+			log.Debug("Applied %d staged environment secret(s)", len(cfg.EnvSecrets))
+		}
+	}
+
 	// Set the child's user environment when dropping privileges OR in
 	// rootless mode. In rootless containers, init runs as UID 0 (which
 	// maps to the unprivileged host user), so no Credential is needed,
@@ -506,12 +538,28 @@ func childEnv(cfg Config, base []string, applySecrets, logSteps bool) ([]string,
 		}
 	}
 
+	// For native telemetry policy checks on sessions where secrets are not
+	// injected (SSHSessionEnv), still include cfg.EnvSecrets alongside
+	// cfg.SecretOverrides in the validation view (without exporting them into
+	// env), matching SSHSessionEnv's contract for SecretOverrides.
+	telemetrySecrets := cfg.SecretOverrides
+	if !applySecrets && len(cfg.EnvSecrets) > 0 {
+		merged := make(map[string]string, len(cfg.EnvSecrets)+len(cfg.SecretOverrides))
+		for k, v := range cfg.EnvSecrets {
+			merged[k] = v
+		}
+		for k, v := range cfg.SecretOverrides {
+			merged[k] = v
+		}
+		telemetrySecrets = merged
+	}
+
 	// Merge harness-generated env overlay. Runtime env wins on conflict so a
 	// container-script harness cannot mask a value set by the broker/CLI.
 	if len(cfg.EnvOverlay) > 0 {
 		before := len(env)
 		if cfg.NativeTelemetryPolicy != "" {
-			merged, err := hooks.MergeEnvOverlayWithNativeTelemetryPolicy(cfg.NativeTelemetryPolicy, env, cfg.EnvOverlay, cfg.SecretOverrides)
+			merged, err := hooks.MergeEnvOverlayWithNativeTelemetryPolicy(cfg.NativeTelemetryPolicy, env, cfg.EnvOverlay, telemetrySecrets)
 			if err != nil {
 				return nil, err
 			}
@@ -523,7 +571,7 @@ func childEnv(cfg Config, base []string, applySecrets, logSteps bool) ([]string,
 			log.Debug("Applied harness env overlay: %d entries (added %d)", len(cfg.EnvOverlay), len(env)-before)
 		}
 	} else if cfg.NativeTelemetryPolicy != "" {
-		if err := hooks.ValidateNativeTelemetryEnv(cfg.NativeTelemetryPolicy, env, nil, cfg.SecretOverrides); err != nil {
+		if err := hooks.ValidateNativeTelemetryEnv(cfg.NativeTelemetryPolicy, env, nil, telemetrySecrets); err != nil {
 			return nil, err
 		}
 	}

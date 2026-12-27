@@ -44,6 +44,7 @@ var harnessStripNameExprs = map[string]string{
 	"envHubTokenStaged":                       envHubTokenStaged,
 	"envResolvedAuthStaged":                   envResolvedAuthStaged,
 	"stagedsecrets.EnvVar":                    stagedsecrets.EnvVar,
+	"stagedsecrets.EnvSecretsDirEnv":          stagedsecrets.EnvSecretsDirEnv,
 	"stagedsecrets.GitSSHSourceDirEnv":        stagedsecrets.GitSSHSourceDirEnv,
 	"transportauth.EnvTransportToken":         transportauth.EnvTransportToken,
 	"transportauth.EnvTransportTokenExpiry":   transportauth.EnvTransportTokenExpiry,

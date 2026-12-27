@@ -124,10 +124,10 @@ var execAuditSymbolAllowlist = map[string]map[string]bool{
 	// and GitErrAuth/GitErrNotFound are error-kind constants compared against — none call
 	// exec.Cmd. GetHomeDir
 	// (used by pkg/sciontool/substrate for the agent-home convention) is a
-	// pure string/path join with no exec.Cmd involved either. ParseBoolEnv
-	// (pkg/util/env.go, the shared bool-env parser used by init.go and
-	// pkg/sciontool/{hub,telemetry,autoexpose}) only reads an environment
-	// variable and parses it, with no exec.Cmd. The package's actual
+	// pure string/path join with no exec.Cmd involved either. ParseBool and
+	// ParseBoolEnv (pkg/util/env.go, the shared bool parsers used by init.go
+	// and pkg/sciontool/{hub,telemetry,autoexpose}) only parse a string or
+	// environment variable, with no exec.Cmd. The package's actual
 	// exec.Command call sites (pkg/util/git.go) are listed in
 	// execAuditFileAllowlist above. HostGitArgs (pkg/util/git_host.go) returns a
 	// fresh []string of `-c` config arguments and makes no exec.Cmd call and does
@@ -135,7 +135,7 @@ var execAuditSymbolAllowlist = map[string]map[string]bool{
 	// consolidation), so that pure symbol is allowed here too. StripControlChars
 	// and StripANSI (pkg/util/terminal.go) are pure string sanitizers with no
 	// exec.Cmd and no I/O (used by doctor_gcp_passthrough.go and pkg/gcp/gcperrors).
-	"pkg/util": {"NormalizeGitRemote": true, "ClassifyGitError": true, "ClassifyGitErrorForURL": true, "GitErrAuth": true, "GitErrNotFound": true, "GetHomeDir": true, "ParseBoolEnv": true, "HostGitArgs": true, "StripControlChars": true, "StripANSI": true},
+	"pkg/util": {"NormalizeGitRemote": true, "ClassifyGitError": true, "ClassifyGitErrorForURL": true, "GitErrAuth": true, "GitErrNotFound": true, "GetHomeDir": true, "ParseBool": true, "ParseBoolEnv": true, "HostGitArgs": true, "StripControlChars": true, "StripANSI": true},
 	// init.go's uses of pkg/provision: GitTokenCredentialHelper is a
 	// string constant (the git credential helper value it writes to the
 	// agent's gitconfig); no exec.Cmd is reachable through it.

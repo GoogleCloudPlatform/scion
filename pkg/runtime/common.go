@@ -964,11 +964,27 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 		}
 	}
 
+	// Compute environment-type resolved secrets staged out-of-band before
+	// emitting ResolvedAuth or config.Env so copies of environment-type
+	// secrets in ResolvedAuth.EnvVars (e.g. ANTHROPIC_API_KEY copied by
+	// h.ResolveAuth) or Hub-premerged config.Env are omitted from `-e` args
+	// and delivered solely via the staged env secrets file (#4773).
+	//
+	// Deliberately do NOT call withheld.Record(k, false) for staged env
+	// secrets: because they are absent from PID 1's environment, any lower-
+	// precedence harness-template placeholder still present in PID 1's `-e`
+	// args must stay withheld from lifecycle hooks.
+	stagedEnvSecrets := collectStagedEnvSecrets(config)
+	isStagedEnvSecret := func(k string) bool {
+		_, ok := stagedEnvSecrets[k]
+		return ok
+	}
+
 	// Use Harness for file propagation and env
 	if config.Harness != nil {
 		// Apply resolved auth (env vars + files) from the new auth pipeline
 		if config.ResolvedAuth != nil {
-			if err := applyResolvedAuth(config, addEnv, addVolume, registerMount); err != nil {
+			if err := applyResolvedAuthWithTaken(config, addEnv, addVolume, registerMount, isStagedEnvSecret); err != nil {
 				return nil, err
 			}
 		}
@@ -1029,6 +1045,11 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 			// Runtime-owned: set below from config.MetadataInterception.
 			continue
 		}
+		if _, staged := stagedEnvSecrets[parts[0]]; staged {
+			// Hub-premerged copy of an environment-type ResolvedSecret: omit
+			// from container `-e` so values never appear in argv or Config.Env.
+			continue
+		}
 		if len(parts) == 2 {
 			addTrackedArgEnv(fmt.Sprintf("%s=%s", parts[0], parts[1]), withheld.IsConfigHC(parts[0]))
 		} else if !util.IsAgentRefusedHostEnvName(e) {
@@ -1036,26 +1057,6 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 			// this process's env; names refused for agents never are.
 			addTrackedArgEnv(e, withheld.IsConfigHC(e))
 		}
-	}
-
-	// Inject environment-type resolved secrets. config.Env, emitted above,
-	// always wins: skip any secret whose target collides with a key already
-	// present there, so a secret can never re-decide a value the caller (the
-	// broker or hub that built config.Env) already set for that name. This is
-	// explicit and symmetric with the k8s runtime's equivalent check.
-	envKeys := make(map[string]struct{}, len(config.Env))
-	for _, e := range config.Env {
-		key, _, _ := strings.Cut(e, "=")
-		envKeys[key] = struct{}{}
-	}
-	for _, s := range config.ResolvedSecrets {
-		if s.Type != "environment" && s.Type != "" {
-			continue
-		}
-		if _, collides := envKeys[s.Target]; collides || s.Target == SupplementalGIDsEnvVar || s.Target == MetadataInterceptionEnvVar || s.Target == MetadataInterceptionSourceEnvVar || reservedAgentEnvName(s.Target) {
-			continue
-		}
-		addTrackedArgEnv(fmt.Sprintf("%s=%s", s.Target, s.Value), false)
 	}
 
 	// Dev-mode binary override: if SCION_DEV_BINARIES points to a local
@@ -1170,6 +1171,20 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 		)
 	}
 
+	// Environment-type resolved secrets delivery (#4773): bind-mount the
+	// broker-host staging directory read-write at containerEnvSecretsDir so
+	// sciontool init can read and immediately unlink env-secrets.json before
+	// hooks, sidecars, or the harness start. No SELinux :z/:Z suffix is added,
+	// matching gitSSHHostStagingDir and every other bind mount in this file
+	// (and preserving compatibility with Apple Container). Only the fixed
+	// container path enters the container environment (never any secret value),
+	// emitted directly after addArg's reservedAgentEnvName filter.
+	if config.envSecretsHostStagingDir != "" {
+		addArg("-v", config.envSecretsHostStagingDir+":"+containerEnvSecretsDir)
+		addArg("--label", labelEnvSecretsStagingDir+"="+config.envSecretsHostStagingDir)
+		args = append(args, "-e", stagedsecrets.EnvSecretsDirEnv+"="+containerEnvSecretsDir)
+	}
+
 	// Tell sciontool whether runtime-managed metadata interception is required.
 	// The agent container itself receives no NET_ADMIN capability; the runtime
 	// installs the iptables rules from a short-lived setup container sharing
@@ -1206,16 +1221,17 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 		}
 	}
 
-	// LabelBindSources, LabelRunDeadline, and labelGitSSHStagingDir are
-	// broker-owned runtime metadata: no caller label/annotation source may set or spoof them.
+	// LabelBindSources, LabelRunDeadline, labelGitSSHStagingDir, and
+	// labelEnvSecretsStagingDir are broker-owned runtime metadata: no caller
+	// label/annotation source may set or spoof them.
 	for k, v := range config.Labels {
-		if k == LabelBindSources || k == api.LabelRunDeadline || k == labelGitSSHStagingDir {
+		if k == LabelBindSources || k == api.LabelRunDeadline || k == labelGitSSHStagingDir || k == labelEnvSecretsStagingDir {
 			continue
 		}
 		addArg("--label", fmt.Sprintf("%s=%s", k, v))
 	}
 	for k, v := range config.Annotations {
-		if k == LabelBindSources || k == api.LabelRunDeadline || k == labelGitSSHStagingDir {
+		if k == LabelBindSources || k == api.LabelRunDeadline || k == labelGitSSHStagingDir || k == labelEnvSecretsStagingDir {
 			continue
 		}
 		addArg("--label", fmt.Sprintf("%s=%s", k, v))
@@ -1286,8 +1302,13 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 	}
 
 	// The template env fallback (ptone/scion#4524) is the LAST user/template
-	// env step: only keys no source above emitted, never a suppressed key.
-	for _, e := range FallbackEnvEntries(config.FallbackEnv, config.SuppressedFallbackKeys, envKeysOfArgs(args)) {
+	// env step: only keys no source above emitted (including staged env
+	// secrets), never a suppressed key.
+	emitted := envKeysOfArgs(args)
+	for k := range stagedEnvSecrets {
+		emitted[k] = true
+	}
+	for _, e := range FallbackEnvEntries(config.FallbackEnv, config.SuppressedFallbackKeys, emitted) {
 		addTrackedArgEnv(e, false)
 	}
 
@@ -2624,11 +2645,18 @@ func BridgeExtraHosts(runtimeName string, env []string) []string {
 // args. For files, it either copies into HomeDir (file copy mode) or registers
 // a read-only bind mount (volume mount mode).
 func applyResolvedAuth(config RunConfig, addEnv func(string, string), addVolume func(api.VolumeMount), registerMount func(string, string, bool, bool)) error {
+	return applyResolvedAuthWithTaken(config, addEnv, addVolume, registerMount, nil)
+}
+
+// applyResolvedAuthWithTaken injects ResolvedAuth env vars (skipping any name
+// reported as taken, such as environment-type secrets staged out-of-band) and
+// files into the container args.
+func applyResolvedAuthWithTaken(config RunConfig, addEnv func(string, string), addVolume func(api.VolumeMount), registerMount func(string, string, bool, bool), taken func(string) bool) error {
 	ra := config.ResolvedAuth
 
-	// Inject env vars. Every later -e for the same name wins, so no name
-	// is taken yet here.
-	for _, e := range resolvedAuthEnvEntries(ra, nil) {
+	// Inject env vars. Every later -e for the same name wins, so only keys
+	// delivered out-of-band (staged environment secrets) are marked taken here.
+	for _, e := range resolvedAuthEnvEntries(ra, taken) {
 		k, v, _ := strings.Cut(e, "=")
 		addEnv(k, v)
 	}
@@ -2829,6 +2857,7 @@ var (
 	reservedAgentEnvExactNames = []string{
 		stagedsecrets.HubTokenStagedEnvVar,
 		stagedsecrets.ResolvedAuthStagedEnvVar,
+		stagedsecrets.EnvSecretsDirEnv,
 		stagedsecrets.GitSSHDirEnv,
 		stagedsecrets.GitSSHSourceDirEnv,
 		envpolicy.HookWithheldEnvVar,

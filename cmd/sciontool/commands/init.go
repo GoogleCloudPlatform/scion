@@ -506,6 +506,20 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// This is critical when running as PID 1 in a container.
 	startReaper()
 
+	// Ensure any out-of-band staged environment secrets file is unlinked on
+	// fatal early exits before takeStagedEnvSecrets consumes it. Disarmed
+	// right before an environ-purge re-exec (so the new PID 1 image can read
+	// it) and once takeStagedEnvSecrets takes ownership of unlinking.
+	earlyStagedEnvDir := os.Getenv(stagedsecrets.EnvSecretsDirEnv)
+	cleanupStagedEnvFile := earlyStagedEnvDir != ""
+	defer func() {
+		if cleanupStagedEnvFile {
+			if err := stagedsecrets.DiscardEnvSecrets(earlyStagedEnvDir); err != nil {
+				log.Warn("Failed to clean up staged environment secrets file on early exit: %v", err)
+			}
+		}
+	}()
+
 	// Extract the child command (everything after --)
 	childArgs := extractChildCommand(args)
 	if len(childArgs) == 0 {
@@ -788,7 +802,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 		//
 		// Skipped for an embedded caller (see InitRunOptions.DisableReExec).
 		if !opts.DisableReExec {
+			cleanupStagedEnvFile = false
 			if err := reExecWithCleanEnv(); err != nil {
+				cleanupStagedEnvFile = true
 				log.Error("Re-exec to clear /proc environ failed: %v (secret remains in /proc)", err)
 				// Fall through — child-process inheritance is still blocked by
 				// os.Unsetenv, so this degrades to the pre-fix behavior.
@@ -806,7 +822,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 		// so this branch is not taken again. Skipped for an embedded
 		// caller (see InitRunOptions.DisableReExec).
 		if !opts.DisableReExec {
+			cleanupStagedEnvFile = false
 			if err := reExecWithCleanEnv(); err != nil {
+				cleanupStagedEnvFile = true
 				log.Error("Re-exec with cleaned environment failed: %v", err)
 			}
 		} else {
@@ -835,6 +853,28 @@ func RunInit(args []string, opts InitRunOptions) int {
 		log.Error("Failed to read the staged resolved-auth environment entries: %v", err)
 		reportInitFailure(agentHome, fmt.Errorf("failed to read the staged resolved-auth environment entries: %w", err))
 		return 1
+	}
+
+	// Environment-type resolved secrets staged out-of-band by local container
+	// runtimes (Docker, Podman, Apple Container) arrive in SCION_STAGED_ENV_DIR
+	// so secret values never enter argv or container Config.Env. Read and
+	// immediately unlink the file now (after any environ-purge re-exec and
+	// before hooks, sidecar services, or the harness start), clear the path
+	// variable, and pass the entries explicitly to PID 1 consumers that need
+	// them (telemetry config, init firewall, git clone/GitHub App) and to the
+	// harness supervisor without placing them into PID 1's os.Environ().
+	stagedEnvDir := os.Getenv(stagedsecrets.EnvSecretsDirEnv)
+	_ = os.Unsetenv(stagedsecrets.EnvSecretsDirEnv)
+	stagedEnvSecrets, err := takeStagedEnvSecrets(stagedEnvDir)
+	cleanupStagedEnvFile = false
+	if err != nil {
+		log.Error("Failed to read the staged environment secrets: %v", err)
+		reportInitFailure(agentHome, fmt.Errorf("failed to read the staged environment secrets: %w", err))
+		return 1
+	}
+	if tok, ok := stagedEnvSecrets["GITHUB_TOKEN"]; ok {
+		initEnvPolicy.StagedGitToken = tok
+		initEnvPolicy.StagedGitTokenSet = true
 	}
 
 	// In shell execution containers, isolate the runtime agent token before
@@ -893,10 +933,12 @@ func RunInit(args []string, opts InitRunOptions) int {
 
 	// Start telemetry pipeline if configured. This must happen after
 	// staged secrets are written so that the GCP credentials file
-	// referenced by SCION_OTEL_GCP_CREDENTIALS exists on disk.
+	// referenced by SCION_OTEL_GCP_CREDENTIALS exists on disk, and passes
+	// stagedEnvSecrets explicitly so telemetry env secrets (e.g.
+	// SCION_OTEL_HEADERS) take effect without entering PID 1's os.Environ().
 	var telemetryPipeline *telemetry.Pipeline
 	telemetryCtx := context.Background()
-	if pipeline := telemetry.New(); pipeline != nil {
+	if pipeline := telemetry.NewWithEnv(stagedEnvSecrets); pipeline != nil {
 		// Usage analytics outbox: the agent home, owned by the agent user
 		// (init runs as root; hooks write the same outbox as that user).
 		pipeline.SetAnalyticsOutbox(agentHome, targetUID, targetGID)
@@ -1034,7 +1076,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 	if !runtimeManagedInterception {
 		warnIgnoredFirewallPolicyEnv()
 		var fwErr error
-		firewallInstalled, fwErr = setupInitFirewall(firewallpolicy.Policy{})
+		firewallInstalled, fwErr = setupInitFirewallWithEnv(firewallpolicy.Policy{}, stagedEnvSecrets)
 		if fwErr != nil {
 			reportInitFailure(agentHome, fwErr)
 			removeTransportTokenOnRefusal()
@@ -1545,6 +1587,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// Create supervisor with configuration
 	config := harnessSupervisorConfig(opts, gracePeriod, targetUID, targetGID, rootless, harnessEnvOverlay, nativeTelemetryPolicy, secretOverrides)
 	config.AuthEnv = resolvedAuthEnv
+	config.EnvSecrets = stagedEnvSecrets
 	config.WorkloadIsolation = shellIsolation
 	sup := supervisor.New(config)
 
@@ -1973,7 +2016,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 			// Write the initial token to the token file so consumers can read it.
 			// Init runs as root, so chown the file to the scion user so the
 			// credential helper (which runs as the scion user) can read it.
-			initialToken := os.Getenv("GITHUB_TOKEN")
+			initialToken := initEnvPolicy.ResolveGitToken(os.Getenv)
 			if initialToken != "" {
 				// Ownership is applied by WriteGitHubTokenFile itself
 				// (fchown on the open fd, before the rename onto the final
@@ -4395,7 +4438,7 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	currentEUID := os.Geteuid()
 	ensureWorkspaceOwnership(workspacePath, uid, gid, currentEUID, os.Chown)
 
-	token := os.Getenv("GITHUB_TOKEN")
+	token := policy.ResolveGitToken(os.Getenv)
 	branch := os.Getenv("SCION_GIT_BRANCH")
 	if branch == "" {
 		branch = "main"

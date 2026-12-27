@@ -138,6 +138,12 @@ func TestHarnessEnv_ParityDockerCloudRun(t *testing.T) {
 		t.Fatalf("buildCommonRunArgs: %v", err)
 	}
 	docker := effectiveArgsEnv(args, dcfg.Image)
+	if _, leaked := docker["EXAMPLE_SECRET"]; leaked && docker["EXAMPLE_SECRET"] == "from-secret" {
+		t.Error("docker: environment secret value leaked into container -e args")
+	}
+	for k, v := range collectStagedEnvSecrets(dcfg) {
+		docker[k] = v
+	}
 
 	plain, staged, _ := crEnvRun(t, harnessEnvParityFixture(crEnvCfg(nil)))
 

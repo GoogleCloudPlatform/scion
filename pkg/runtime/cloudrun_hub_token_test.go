@@ -386,17 +386,20 @@ func TestReservedSecretEnvTarget_HubTokenStagedMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildCommonRunArgs: %v", err)
 	}
-	sawOrdinary := false
 	for _, a := range args {
 		if strings.HasPrefix(a, stagedsecrets.HubTokenStagedEnvVar+"=") {
 			t.Error("buildCommonRunArgs let a secret set the staged-token marker")
 		}
 		if a == "EXAMPLE_API_KEY=placeholder" {
-			sawOrdinary = true
+			t.Error("buildCommonRunArgs leaked an environment secret into container -e args")
 		}
 	}
-	if !sawOrdinary {
-		t.Error("control: an ordinary environment secret was not emitted")
+	stagedEnv := collectStagedEnvSecrets(dockerCfg)
+	if _, ok := stagedEnv[stagedsecrets.HubTokenStagedEnvVar]; ok {
+		t.Error("collectStagedEnvSecrets let a secret set the staged-token marker")
+	}
+	if stagedEnv["EXAMPLE_API_KEY"] != "placeholder" {
+		t.Error("control: an ordinary environment secret was not staged")
 	}
 	if !reservedAgentEnvName(stagedsecrets.HubTokenStagedEnvVar) || reservedAgentEnvName("EXAMPLE_API_KEY") {
 		t.Error("reservedAgentEnvName does not single out the marker")

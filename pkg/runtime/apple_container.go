@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path"
 	"regexp"
@@ -37,6 +38,10 @@ import (
 
 type AppleContainerRuntime struct {
 	Command string
+
+	// envSecretsDirs tracks host staging directories for environment-type
+	// secrets by container ID/name so Stop and Delete remove them promptly.
+	envSecretsDirs hostEnvSecretsTracker
 }
 
 func NewAppleContainerRuntime() *AppleContainerRuntime {
@@ -74,6 +79,21 @@ func (r *AppleContainerRuntime) Run(ctx context.Context, config RunConfig) (stri
 	}
 	if err := prepareContainerSecretEnv(&config); err != nil {
 		return "", err
+	}
+
+	var hostEnvSecretsDir string
+	if stagedEnv := collectStagedEnvSecrets(config); len(stagedEnv) > 0 {
+		var err error
+		hostEnvSecretsDir, err = stageHostEnvSecretsDir(r.Name(), stagedEnv)
+		if err != nil {
+			return "", err
+		}
+		config.envSecretsHostStagingDir = hostEnvSecretsDir
+		defer func() {
+			if hostEnvSecretsDir != "" {
+				_ = os.RemoveAll(hostEnvSecretsDir)
+			}
+		}()
 	}
 
 	// buildCommonRunArgs emits the Apple-supported --tmpfs flag for the
@@ -191,11 +211,15 @@ func (r *AppleContainerRuntime) Run(ctx context.Context, config RunConfig) (stri
 			checkErr := fmt.Errorf("%w (container CLI version %s)", err, cliVersion)
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
-			if derr := r.Delete(cleanupCtx, RunRef{ID: id}); derr != nil {
+			if derr := r.deleteContainer(cleanupCtx, RunRef{ID: id}, false); derr != nil {
 				return "", errors.Join(checkErr, fmt.Errorf("removing container %s: %w; the container may still exist", id, derr))
 			}
 			return "", checkErr
 		}
+	}
+	if hostEnvSecretsDir != "" {
+		r.envSecretsDirs.Track(id, config.Name, hostEnvSecretsDir)
+		hostEnvSecretsDir = ""
 	}
 	return id, nil
 }
@@ -427,6 +451,7 @@ func (r *AppleContainerRuntime) Stop(ctx context.Context, ref RunRef) error {
 	if err := r.appleCheckRun(ctx, ref); err != nil {
 		return err
 	}
+	defer r.envSecretsDirs.CleanupAppleOrList(ctx, r.Command, ref.ID)
 	_, err := runSimpleCommand(ctx, r.Command, "stop", ref.ID)
 	return err
 }
@@ -437,8 +462,15 @@ func (r *AppleContainerRuntime) Stop(ctx context.Context, ref RunRef) error {
 // precondition: a container recreated between the listing and the kill is
 // still hit (a window of one CLI call).
 func (r *AppleContainerRuntime) Delete(ctx context.Context, ref RunRef) error {
+	return r.deleteContainer(ctx, ref, true)
+}
+
+func (r *AppleContainerRuntime) deleteContainer(ctx context.Context, ref RunRef, cleanupStagedEnv bool) error {
 	if err := r.appleCheckRun(ctx, ref); err != nil {
 		return err
+	}
+	if cleanupStagedEnv {
+		r.envSecretsDirs.CleanupAppleOrList(ctx, r.Command, ref.ID)
 	}
 	id := ref.ID
 	// Apple's `container rm` doesn't support -f and fails on running containers,

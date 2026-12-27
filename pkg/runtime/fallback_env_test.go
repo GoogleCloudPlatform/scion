@@ -121,7 +121,14 @@ func TestBuildCommonRunArgs_FallbackEnvIsLast(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildCommonRunArgs: %v", err)
 	}
-	assertFallbackOutcome(t, effectiveArgsEnv(args, cfg.Image), map[string]string{
+	env := effectiveArgsEnv(args, cfg.Image)
+	if v, ok := env["SECRET_KEY"]; ok {
+		t.Errorf("SECRET_KEY=%q must not appear in container -e args (neither secret value nor fallback)", v)
+	}
+	for k, v := range collectStagedEnvSecrets(cfg) {
+		env[k] = v
+	}
+	assertFallbackOutcome(t, env, map[string]string{
 		"AUTH_KEY": "auth", "SECRET_KEY": "secret", "CFG_KEY": "cfg", "HARNESS_KEY": "harness", "NEW_KEY": "from-template",
 	})
 	// Every env flag precedes the image argument.
