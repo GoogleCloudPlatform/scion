@@ -54,6 +54,44 @@ function sendAnswer(hub: MockHub, extra: Record<string, unknown> = {}): void {
   hub.send(caption('assistant', ANSWER, 'sp_asst'));
 }
 
+/**
+ * Plays a verified answer end to end: playback.start, a caption bound to that
+ * stream, real binary frames the browser renders, playback.end, and then waits
+ * for the browser's own completed playback.ack. "Spoken summary" is asserted
+ * only after this proof.
+ */
+async function sendSpokenAnswer(hub: MockHub, extra: Record<string, unknown> = {}): Promise<void> {
+  const playbackId = 'pb_ans_spoken';
+  hub.send(caption('user', QUESTION, 'sp_user'));
+  hub.send(
+    answerSource('verified', {
+      answer_kind: 'recall',
+      sources: [REPLY_SOURCE],
+      ask_update: ASK,
+      ...extra,
+    })
+  );
+  hub.send({
+    type: 'playback.start',
+    playback_id: playbackId,
+    stream_id: 1,
+    generation: 1,
+    message_ids: [],
+    kind: 'receipt',
+    audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+    start_seq: 0,
+  });
+  hub.send({ ...caption('assistant', ANSWER, 'sp_asst'), playback_id: playbackId, generation: 1 });
+  hub.sendPlaybackFrames(1, 1, 0, 2);
+  hub.send({
+    type: 'playback.end',
+    playback_id: playbackId,
+    generation: 1,
+    reason: 'generated',
+    last_sent_seq: 1,
+  });
+  await expect.poll(() => hub.playbackAck(playbackId, 'completed')).toBeTruthy();
+}
 async function noHorizontalOverflow(page: Page): Promise<void> {
   const overflow = await page.evaluate(() => {
     const host = document.querySelector('scion-page-voice');
@@ -485,7 +523,7 @@ test.describe('voice recall', () => {
       },
     });
     await openVoice(page, hub);
-    sendAnswer(hub);
+    await sendSpokenAnswer(hub);
 
     // "Spoken summary" and matching caption render once.
     const summaryItem = turn(page).locator('[data-spoken-summary]');
@@ -614,6 +652,50 @@ test.describe('voice recall', () => {
     await expect(page.locator('[data-source-disclosure-body]')).toHaveText(
       'Status update: waiting on review.'
     );
+  });
+
+  test('W3 caption-only and unconfirmed-stream answers are never labelled Spoken summary', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+
+    // Caption only (no playback stream).
+    sendAnswer(hub);
+    await expect(turn(page).getByText(ANSWER)).toBeVisible();
+    await expect(turn(page).locator('[data-spoken-summary]')).toHaveCount(0);
+    await expect(turn(page).locator('[data-caption-span="sp_asst"]')).toContainText('Caption only');
+    await expect(turn(page)).not.toContainText('Spoken summary');
+
+    // A stream that never completed: started, captioned, no frames delivered.
+    hub.send(caption('user', 'And the builder?', 'sp_user2'));
+    hub.send(
+      answerSource('verified', {
+        answer_kind: 'recall',
+        sources: [REPLY_SOURCE],
+        utterance_id: 'utt_2',
+      })
+    );
+    hub.send({
+      type: 'playback.start',
+      playback_id: 'pb_unconfirmed',
+      stream_id: 2,
+      generation: 2,
+      message_ids: [],
+      kind: 'receipt',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      start_seq: 0,
+    });
+    hub.send({
+      ...caption('assistant', 'The builder is done.', 'sp_unconfirmed'),
+      playback_id: 'pb_unconfirmed',
+      generation: 2,
+      utterance_id: 'utt_2',
+    });
+    const unconfirmed = page.locator('[data-caption-span="sp_unconfirmed"]');
+    await expect(unconfirmed).toBeVisible();
+    await expect(unconfirmed).not.toContainText('Spoken summary');
+    expect(hub.playbackAck('pb_unconfirmed', 'completed')).toBeUndefined();
   });
 
   test('W3 full read uses source card as visible transcript with playback indicator and immediate Stop; distinct speech stays accessible', async ({
@@ -815,7 +897,7 @@ test.describe('voice recall', () => {
         message_ids: ['msg_rr_e2e'],
         kind: 'reply',
         audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
-        start_seq: 1,
+        start_seq: 0,
         rendition: 'summary',
       });
       hub.send({
@@ -828,15 +910,18 @@ test.describe('voice recall', () => {
         playback_id: 'pb_rr_e2e_sum',
         rendition: 'summary',
       });
+      hub.sendPlaybackFrames(1, 1, 0, 2);
       hub.send({
         type: 'playback.end',
         playback_id: 'pb_rr_e2e_sum',
         generation: 1,
-        reason: 'completed',
+        reason: 'generated',
         last_sent_seq: 1,
       });
 
       const card = page.locator('[data-reply-card="msg_rr_e2e"]');
+      // Real frames were rendered: the browser itself acknowledges completion.
+      await expect.poll(() => hub.playbackAck('pb_rr_e2e_sum', 'completed')).toBeTruthy();
       await expect(card.locator('[data-reply-original-body="msg_rr_e2e"]')).toHaveText(
         originalBody
       );

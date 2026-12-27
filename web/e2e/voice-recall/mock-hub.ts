@@ -22,6 +22,8 @@
 
 import type { Page, WebSocketRoute } from '@playwright/test';
 
+import { FrameKind, encodeAudioFrame } from '../../src/client/voice-protocol.js';
+
 export const RECALL_SUBPROTOCOL = 'scion.voice.v1.recall';
 export const FEED_SUBPROTOCOL = 'scion.voice.v1.feed';
 /** The scripted "now": after the reply below and on the same local day. */
@@ -78,6 +80,37 @@ export class MockHub {
     const sock = this.sockets[this.sockets.length - 1];
     if (!sock) throw new Error('no voice socket');
     sock.send(JSON.stringify({ v: 1, epoch: 1, ...msg }));
+  }
+
+  /**
+   * Streams `count` silent PCM16 playback frames (seq `from`..`from+count-1`)
+   * on the newest connection, as binary frames the browser renders.
+   */
+  sendPlaybackFrames(streamId: number, generation: number, from: number, count: number): void {
+    const sock = this.sockets[this.sockets.length - 1];
+    if (!sock) throw new Error('no voice socket');
+    for (let i = 0; i < count; i++) {
+      const frame = encodeAudioFrame({
+        version: 1,
+        kind: FrameKind.Playback,
+        flags: 0,
+        streamId,
+        epoch: 1,
+        generation,
+        sequence: from + i,
+        payload: new Uint8Array(960), // 20 ms of 24 kHz mono PCM16 silence
+      });
+      sock.send(Buffer.from(frame));
+    }
+  }
+
+  /** The newest playback.ack of `status` the browser sent for `playbackId`. */
+  playbackAck(playbackId: string, status: string): ClientMessage | undefined {
+    return this.received
+      .filter(
+        (m) => m.type === 'playback.ack' && m.playback_id === playbackId && m.status === status
+      )
+      .pop();
   }
 
   /** Drops the newest connection from the server side (network loss). */

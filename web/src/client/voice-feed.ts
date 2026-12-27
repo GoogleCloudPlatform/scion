@@ -246,7 +246,7 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
     replyCards,
     historyReplyIds,
     replyMeta,
-    captions,
+    captions: rawCaptions,
     captionMeta,
     playbackMessageIds,
     receiptWarnings,
@@ -254,6 +254,13 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
     completedPlaybackIds,
   } = input;
   const answerSources = input.answerSources ?? {};
+  // A caption is completed when the client acknowledged its own playback stream
+  // as completed. This holds for every caption kind (reply, receipt, turn).
+  const captions: readonly VoiceCaptionEntry[] = rawCaptions.map((c) =>
+    c.playbackId && completedPlaybackIds?.has(c.playbackId) && !c.playbackCompleted
+      ? { ...c, playbackCompleted: true }
+      : c
+  );
 
   const replyIdSet = new Set(replyCards.map((c) => c.message_id));
   const liveReceiptRequestIds = new Set(receipts.map((r) => r.receipt.request_id));
