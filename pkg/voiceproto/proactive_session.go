@@ -243,10 +243,13 @@ func (s *Session) EmitProactiveDigest(digest ProactiveDigestMessage) error {
 
 // EmitProactiveAudioUnavailable emits a single display-only "Audio unavailable."
 // status span with no playback ID when eligible proactive speech fails
-// synthesis or transcript verification (#13056). Never mutates update status.
-func (s *Session) EmitProactiveAudioUnavailable() {
+// synthesis or transcript verification (#13056). When expectedEpoch > 0,
+// emission is fenced to that originating session epoch so a reconnect before
+// emission never leaks a stale status onto a newer epoch. Never mutates update
+// status.
+func (s *Session) EmitProactiveAudioUnavailable(expectedEpoch uint64) {
 	s.mu.Lock()
-	if !s.connected || !s.reconciled {
+	if !s.connected || !s.reconciled || (expectedEpoch > 0 && s.epoch != expectedEpoch) {
 		s.mu.Unlock()
 		return
 	}

@@ -130,10 +130,14 @@ type proactiveRenderKey struct {
 }
 
 type manualPlayRequest struct {
-	updateID       string
-	revision       int64
-	installationID string
-	dedupeKey      string
+	updateID        string
+	revision        int64
+	installationID  string
+	deviceID        string
+	sessionID       string
+	sessionEpoch    uint64
+	leaseGeneration int64
+	dedupeKey       string
 }
 
 const maxSeenManualPlays = 256
@@ -296,6 +300,24 @@ func (s *ProactiveScheduler) publishUpdateChanged(ctx context.Context, u *store.
 		Kind:       "update_changed",
 		CursorSeq:  u.CursorSeq,
 		TopicState: u.TopicState,
+	})
+}
+
+func (s *ProactiveScheduler) publishManualPlayRefused(ctx context.Context, req *manualPlayRequest, reason string) {
+	if s == nil || s.publishWake == nil || req == nil || reason == "" {
+		return
+	}
+	s.publishWake(ctx, s.userID, ProactiveWakeEvent{
+		Kind:            "update_changed",
+		Action:          "play_refused",
+		UpdateID:        req.updateID,
+		Revision:        req.revision,
+		Reason:          reason,
+		InstallationID:  req.installationID,
+		DeviceID:        req.deviceID,
+		SessionID:       req.sessionID,
+		SessionEpoch:    req.sessionEpoch,
+		LeaseGeneration: req.leaseGeneration,
 	})
 }
 
@@ -968,8 +990,14 @@ func (s *ProactiveScheduler) PlayPendingManual(ctx context.Context) bool {
 	s.mu.Lock()
 	req := s.pendingManualPlay
 	s.pendingManualPlay = nil
-	if req == nil || s.evaluating {
+	if req == nil {
 		s.mu.Unlock()
+		return false
+	}
+	if s.evaluating {
+		s.mu.Unlock()
+		s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeSkippedBusy)
+		s.publishManualPlayRefused(ctx, req, string(ProactiveSpeechOutcomeSkippedBusy))
 		return false
 	}
 	s.evaluating = true
@@ -981,94 +1009,103 @@ func (s *ProactiveScheduler) PlayPendingManual(ctx context.Context) bool {
 	}()
 
 	now := s.now()
-
-	// 1. Experiment & strict installation_id binding (never wildcard).
-	if !s.isExperimentEnabled() {
-		s.recordGate(GateReasonExperimentOff)
+	refuseGate := func(r ProactiveGateReason) bool {
+		s.recordGate(r)
+		s.publishManualPlayRefused(ctx, req, r.String())
 		return false
 	}
+
+	// 1. Experiment & strict binding (installation, tab/device, live session,
+	// session epoch, and lease generation — never wildcard).
+	if !s.isExperimentEnabled() {
+		return refuseGate(GateReasonExperimentOff)
+	}
 	if req.installationID == "" || s.installationID == "" || req.installationID != s.installationID {
-		s.recordGate(GateReasonDeviceUnknown)
-		return false
+		return refuseGate(GateReasonDeviceUnknown)
+	}
+	if req.deviceID == "" || req.sessionID == "" || strings.TrimSpace(s.rec.SessionID) != req.sessionID ||
+		req.sessionEpoch == 0 || req.leaseGeneration <= 0 {
+		return refuseGate(GateReasonDeviceUnknown)
 	}
 
 	// 2. Session foreground & readiness gates (no 1.5s quiet gate; allows
 	// superseding another proactive playback only after all validations pass).
 	fg := s.rec.Session.ProactiveForegroundSnapshot()
 	switch {
-	case !fg.Connected:
-		s.recordGate(GateReasonNotConnected)
-		return false
+	case !fg.Connected || fg.Epoch != req.sessionEpoch:
+		return refuseGate(GateReasonNotConnected)
 	case !fg.ProactiveGranted:
-		s.recordGate(GateReasonNotGranted)
-		return false
+		return refuseGate(GateReasonNotGranted)
 	case !fg.Visible:
-		s.recordGate(GateReasonNotVisible)
-		return false
+		return refuseGate(GateReasonNotVisible)
 	case !fg.AudioReady:
-		s.recordGate(GateReasonNotAudioReady)
-		return false
+		return refuseGate(GateReasonNotAudioReady)
 	case fg.Presence != voiceproto.PresenceActive:
-		s.recordGate(GateReasonAway)
-		return false
+		return refuseGate(GateReasonAway)
 	}
 	if fg.ReadinessRequired {
 		if fg.LastReadiness.IsZero() || now.Sub(fg.LastReadiness) > s.leaseTTL {
-			s.recordGate(GateReasonReadinessStale)
-			return false
+			return refuseGate(GateReasonReadinessStale)
 		}
 	} else if !fg.LastActivity.IsZero() && now.Sub(fg.LastActivity) > s.leaseTTL {
-		s.recordGate(GateReasonReadinessStale)
-		return false
+		return refuseGate(GateReasonReadinessStale)
 	}
 	if fg.NonProactiveForegroundBusy {
-		s.recordGate(GateReasonForegroundBusy)
-		return false
+		return refuseGate(GateReasonForegroundBusy)
 	}
 
-	// 3. Active playback lease ownership & strict installation binding.
+	// 3. Active playback lease ownership & strict tab/device/generation binding.
 	if s.leaseCtrl == nil || !s.leaseCtrl.Enabled() {
-		s.recordGate(GateReasonLeaseNotOwner)
-		return false
+		return refuseGate(GateReasonLeaseNotOwner)
 	}
 	leaseInst := strings.TrimSpace(s.leaseCtrl.InstallationID())
-	if leaseInst == "" || leaseInst != req.installationID {
-		s.recordGate(GateReasonDeviceUnknown)
-		return false
+	leaseDev := strings.TrimSpace(s.leaseCtrl.DeviceID())
+	if leaseInst == "" || leaseInst != req.installationID || leaseDev == "" || leaseDev != req.deviceID {
+		return refuseGate(GateReasonDeviceUnknown)
 	}
 	owner, leaseGen, degraded := s.leaseCtrl.Status()
 	if degraded {
-		s.recordGate(GateReasonLeaseDegraded)
-		return false
+		return refuseGate(GateReasonLeaseDegraded)
 	}
-	if !owner || leaseGen <= 0 {
-		s.recordGate(GateReasonLeaseNotOwner)
-		return false
+	if !owner || leaseGen <= 0 || leaseGen != req.leaseGeneration {
+		return refuseGate(GateReasonLeaseNotOwner)
 	}
 	ok, lostNow, latestGen, lostReason := s.leaseCtrl.VerifyForSynthesis(ctx)
 	if !ok {
 		if lostNow && s.onLeaseLost != nil {
 			s.onLeaseLost(latestGen, lostReason)
 		}
-		s.recordGate(GateReasonLeaseVerifyFailed)
-		return false
+		return refuseGate(GateReasonLeaseVerifyFailed)
+	}
+	if liveOwner, liveGen, liveDegraded := s.leaseCtrl.Status(); liveDegraded || !liveOwner || liveGen != req.leaseGeneration {
+		return refuseGate(GateReasonLeaseVerifyFailed)
 	}
 
-	// 4. Device mute still blocks; allow_announcements is not required.
+	// 4. Account proactive enablement (prefs.Enabled) still applies; automatic
+	// delivery gates (cards_only, quiet_hours, muted_agent_ids, categories) are
+	// bypassed for explicit manual Play on an existing authorized card.
+	prefs, pErr := s.store.GetPreferences(ctx, s.userID)
+	if pErr != nil || prefs == nil {
+		return refuseGate(GateReasonPreferencesUnavailable)
+	}
+	if !prefs.Enabled {
+		return refuseGate(GateReasonAccountDisabled)
+	}
+
+	// 5. Device mute still blocks; allow_announcements is not required.
 	perm, err := s.store.GetDevicePermission(ctx, s.userID, s.installationID)
 	if err != nil || perm == nil {
-		s.recordGate(GateReasonDevicePermissionUnavailable)
-		return false
+		return refuseGate(GateReasonDevicePermissionUnavailable)
 	}
 	if perm.Muted {
-		s.recordGate(GateReasonDeviceMuted)
-		return false
+		return refuseGate(GateReasonDeviceMuted)
 	}
 
-	// 5. Target update existence, revision match, and claimable state.
+	// 6. Target update existence, revision match, and claimable state.
 	target, err := s.store.GetUpdate(ctx, s.userID, req.updateID)
 	if err != nil || target == nil {
 		s.metrics.RecordRefusal(ProactiveRefusalNotClaimable)
+		s.publishManualPlayRefused(ctx, req, string(ProactiveRefusalNotClaimable))
 		return false
 	}
 	if target.Revision != req.revision ||
@@ -1078,22 +1115,21 @@ func (s *ProactiveScheduler) PlayPendingManual(ctx context.Context) bool {
 		!isActiveProactiveDeliveryStatus(target.DeliveryStatus) ||
 		target.DeliveryStatus == store.VoiceProactiveStatusClaiming {
 		s.metrics.RecordRefusal(ProactiveRefusalNotClaimable)
+		s.publishManualPlayRefused(ctx, req, string(ProactiveRefusalNotClaimable))
 		return false
 	}
 
-	// 6. Live source authorization (pre-synthesis).
+	// 7. Live source authorization (pre-synthesis).
 	snap := s.rec.CurrentAuthSnapshot()
 	acc, accErr := s.checkSourceAccess(ctx, snap, target)
 	if accErr != nil {
-		s.recordGate(GateReasonSourceAccessError)
-		return false
+		return refuseGate(GateReasonSourceAccessError)
 	}
 	if !acc.Allowed {
-		s.recordGate(GateReasonSourceAccessDenied)
-		return false
+		return refuseGate(GateReasonSourceAccessDenied)
 	}
 
-	// 7. All validations passed: supersede any currently active proactive
+	// 8. All validations passed: supersede any currently active proactive
 	// update or digest stream cleanly before synthesizing the new manual Play.
 	s.mu.Lock()
 	hasActiveProactive := s.activeUpdateID != "" || s.activeDigestID != ""
@@ -1128,14 +1164,28 @@ func (s *ProactiveScheduler) PlayPendingManual(ctx context.Context) bool {
 			return revalidateError{reason: GateReasonExperimentOff}
 		}
 		liveFG := s.rec.Session.ProactiveForegroundSnapshot()
-		if !liveFG.Connected {
+		if !liveFG.Connected || liveFG.Epoch != req.sessionEpoch {
 			return revalidateError{reason: GateReasonNotConnected}
 		}
 		if !liveFG.ProactiveGranted {
 			return revalidateError{reason: GateReasonNotGranted}
 		}
-		if strings.TrimSpace(s.leaseCtrl.InstallationID()) != req.installationID {
+		if strings.TrimSpace(s.rec.SessionID) != req.sessionID ||
+			strings.TrimSpace(s.leaseCtrl.InstallationID()) != req.installationID ||
+			strings.TrimSpace(s.leaseCtrl.DeviceID()) != req.deviceID {
 			return revalidateError{reason: GateReasonDeviceUnknown}
+		}
+		if curOwner, curGen, curDegraded := s.leaseCtrl.Status(); curDegraded {
+			return revalidateError{reason: GateReasonLeaseDegraded}
+		} else if !curOwner || curGen != req.leaseGeneration {
+			return revalidateError{reason: GateReasonLeaseNotOwner}
+		}
+		livePrefs, lPErr := s.store.GetPreferences(callCtx, s.userID)
+		if lPErr != nil || livePrefs == nil {
+			return revalidateError{reason: GateReasonPreferencesUnavailable}
+		}
+		if !livePrefs.Enabled {
+			return revalidateError{reason: GateReasonAccountDisabled}
 		}
 		livePerm, dErr := s.store.GetDevicePermission(callCtx, s.userID, s.installationID)
 		if dErr != nil || livePerm == nil {
@@ -1168,8 +1218,8 @@ func (s *ProactiveScheduler) PlayPendingManual(ctx context.Context) bool {
 		claimRes, claimErr := s.store.ClaimForManualSpeech(callCtx, store.VoiceProactiveSpeechClaimInput{
 			OwnerUserID:      s.userID,
 			UpdateID:         target.ID,
-			DeviceID:         s.leaseCtrl.DeviceID(),
-			LeaseGeneration:  leaseGen,
+			DeviceID:         req.deviceID,
+			LeaseGeneration:  req.leaseGeneration,
 			ExpectedRevision: req.revision,
 			Now:              s.now(),
 		})
@@ -1215,12 +1265,14 @@ func (s *ProactiveScheduler) PlayPendingManual(ctx context.Context) bool {
 
 	case voiceproto.ProactiveSpeechSynthFailed:
 		s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeSynthFailed)
-		s.rec.Session.EmitProactiveAudioUnavailable()
+		s.rec.Session.EmitProactiveAudioUnavailable(req.sessionEpoch)
+		s.publishManualPlayRefused(ctx, req, string(ProactiveSpeechOutcomeSynthFailed))
 		return false
 
 	case voiceproto.ProactiveSpeechVerifyRejected:
 		s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeVerifyRejected)
-		s.rec.Session.EmitProactiveAudioUnavailable()
+		s.rec.Session.EmitProactiveAudioUnavailable(req.sessionEpoch)
+		s.publishManualPlayRefused(ctx, req, string(ProactiveSpeechOutcomeVerifyRejected))
 		return false
 
 	case voiceproto.ProactiveSpeechInterruptedAfterClaim:
@@ -1236,14 +1288,27 @@ func (s *ProactiveScheduler) PlayPendingManual(ctx context.Context) bool {
 
 	case voiceproto.ProactiveSpeechClaimRejected:
 		s.recordClaimRefusal(speakErr)
+		var revErr revalidateError
+		switch {
+		case errors.As(speakErr, &revErr):
+			s.publishManualPlayRefused(ctx, req, revErr.reason.String())
+		case errors.Is(speakErr, store.ErrVoicePlaybackLeaseLost):
+			s.publishManualPlayRefused(ctx, req, string(ProactiveRefusalLeaseLost))
+		case errors.Is(speakErr, store.ErrVoiceProactiveNotClaimable):
+			s.publishManualPlayRefused(ctx, req, string(ProactiveRefusalNotClaimable))
+		default:
+			s.publishManualPlayRefused(ctx, req, string(ProactiveRefusalClaimError))
+		}
 		return false
 
 	case voiceproto.ProactiveSpeechInterrupted:
 		s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeInterruptedBeforeClaim)
+		s.publishManualPlayRefused(ctx, req, string(ProactiveSpeechOutcomeInterruptedBeforeClaim))
 		return false
 
 	case voiceproto.ProactiveSpeechSkippedBusy:
 		s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeSkippedBusy)
+		s.publishManualPlayRefused(ctx, req, string(ProactiveSpeechOutcomeSkippedBusy))
 		return false
 	}
 	return false
@@ -1280,12 +1345,32 @@ func (s *ProactiveScheduler) HandleWake(ctx context.Context, evt ProactiveWakeEv
 		return
 	}
 
+	if evt.Kind == "update_changed" && evt.Action == "play_refused" {
+		// Content-free UI feedback event emitted when a manual Play attempt is
+		// refused; never triggers automatic speech or interrupts active streams.
+		return
+	}
 	if evt.Kind == "update_changed" && evt.Action == "play" {
-		// Strict installation_id binding (never wildcard) and dedupe before
-		// queueing. Never interrupt an active stream or mark dirty for a
-		// rejected manual wake.
+		// Strict binding across installation_id, per-tab device_id, live
+		// session_id, session_epoch, and lease_generation (never wildcard),
+		// plus deduplication before queueing. Never interrupt an active stream
+		// or mark dirty for a rejected manual wake.
 		reqInst := strings.TrimSpace(evt.InstallationID)
+		reqDev := strings.TrimSpace(evt.DeviceID)
+		reqSess := strings.TrimSpace(evt.SessionID)
 		if reqInst == "" || s.installationID == "" || reqInst != s.installationID {
+			return
+		}
+		if reqDev == "" || s.leaseCtrl == nil || strings.TrimSpace(s.leaseCtrl.DeviceID()) != reqDev {
+			return
+		}
+		if reqSess == "" || strings.TrimSpace(s.rec.SessionID) != reqSess {
+			return
+		}
+		if evt.SessionEpoch == 0 || s.rec.Session.Epoch() != evt.SessionEpoch {
+			return
+		}
+		if evt.LeaseGeneration <= 0 {
 			return
 		}
 		uid := strings.TrimSpace(evt.UpdateID)
@@ -1299,10 +1384,14 @@ func (s *ProactiveScheduler) HandleWake(ctx context.Context, evt ProactiveWakeEv
 		s.mu.Lock()
 		if s.recordSeenManualPlayLocked(dedupeKey) {
 			s.pendingManualPlay = &manualPlayRequest{
-				updateID:       uid,
-				revision:       evt.Revision,
-				installationID: reqInst,
-				dedupeKey:      dedupeKey,
+				updateID:        uid,
+				revision:        evt.Revision,
+				installationID:  reqInst,
+				deviceID:        reqDev,
+				sessionID:       reqSess,
+				sessionEpoch:    evt.SessionEpoch,
+				leaseGeneration: evt.LeaseGeneration,
+				dedupeKey:       dedupeKey,
 			}
 		}
 		s.mu.Unlock()

@@ -112,6 +112,10 @@ type postUpdateActionRequest struct {
 	LaterMode        string `json:"later_mode,omitempty"` // "1h" | "next_session"
 	ExpectedRevision *int64 `json:"expected_revision"`
 	InstallationID   string `json:"installation_id,omitempty"`
+	DeviceID         string `json:"device_id,omitempty"`
+	SessionID        string `json:"session_id,omitempty"`
+	SessionEpoch     uint64 `json:"session_epoch,omitempty"`
+	LeaseGeneration  int64  `json:"lease_generation,omitempty"`
 }
 
 type postUpdateActionResponse struct {
@@ -670,6 +674,20 @@ func (h *ProactiveHTTPHandler) HandleUpdateAction(w http.ResponseWriter, r *http
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "invalid installation_id")
 		return
 	}
+	req.DeviceID = strings.TrimSpace(req.DeviceID)
+	if req.DeviceID != "" && !validateInstallationID(req.DeviceID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "invalid device_id")
+		return
+	}
+	req.SessionID = strings.TrimSpace(req.SessionID)
+	if req.SessionID != "" && !validateInstallationID(req.SessionID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "invalid session_id")
+		return
+	}
+	if req.LeaseGeneration < 0 {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "invalid lease_generation")
+		return
+	}
 
 	existing, err := h.deps.Store().GetUpdate(r.Context(), snap.UserID, updateID)
 	if err != nil {
@@ -733,14 +751,18 @@ func (h *ProactiveHTTPHandler) HandleUpdateAction(w http.ResponseWriter, r *http
 
 	if req.Action == "play" {
 		h.deps.PublishWake(r.Context(), snap.UserID, ProactiveWakeEvent{
-			Kind:           "update_changed",
-			Action:         "play",
-			UpdateID:       updated.ID,
-			Revision:       updated.Revision,
-			PlayToken:      uuid.NewString(),
-			CursorSeq:      updated.CursorSeq,
-			TopicState:     updated.TopicState,
-			InstallationID: req.InstallationID,
+			Kind:            "update_changed",
+			Action:          "play",
+			UpdateID:        updated.ID,
+			Revision:        updated.Revision,
+			PlayToken:       uuid.NewString(),
+			CursorSeq:       updated.CursorSeq,
+			TopicState:      updated.TopicState,
+			InstallationID:  req.InstallationID,
+			DeviceID:        req.DeviceID,
+			SessionID:       req.SessionID,
+			SessionEpoch:    req.SessionEpoch,
+			LeaseGeneration: req.LeaseGeneration,
 		})
 		h.activeMetrics().RecordManualPlay()
 	} else {

@@ -29,7 +29,7 @@ func TestSession_EmitProactiveAudioUnavailable_DisplayOnlyNoPlaybackID(t *testin
 	})
 
 	// Disconnected session: no-op.
-	sess.EmitProactiveAudioUnavailable()
+	sess.EmitProactiveAudioUnavailable(0)
 	require.Empty(t, sess.DrainOutboundOrdered())
 
 	// Connect session.
@@ -51,7 +51,16 @@ func TestSession_EmitProactiveAudioUnavailable_DisplayOnlyNoPlaybackID(t *testin
 	unreg := sess.SetOnOutboundReady(func() { notified++ })
 	defer unreg()
 
-	sess.EmitProactiveAudioUnavailable()
+	origEpoch := sess.Epoch()
+	require.Greater(t, origEpoch, uint64(0))
+
+	// Stale/wrong epoch is fenced: emits nothing and does not notify.
+	sess.EmitProactiveAudioUnavailable(origEpoch + 1)
+	require.Equal(t, 0, notified)
+	require.Empty(t, sess.DrainOutboundOrdered())
+
+	// Matching originating epoch emits display-only "Audio unavailable." once.
+	sess.EmitProactiveAudioUnavailable(origEpoch)
 	require.Equal(t, 1, notified)
 
 	items := sess.DrainOutboundOrdered()

@@ -95,14 +95,19 @@ type ProactiveEligibilityResponse struct {
 // ProactiveWakeEvent is a content-free invalidation hint published on
 // user.<ownerID>.voice.proactive after transaction commit.
 type ProactiveWakeEvent struct {
-	Kind           string `json:"kind"` // "update_changed" | "prefs_changed" | "device_changed"
-	Action         string `json:"action,omitempty"`
-	UpdateID       string `json:"update_id,omitempty"`
-	Revision       int64  `json:"revision,omitempty"`
-	PlayToken      string `json:"play_token,omitempty"`
-	CursorSeq      int64  `json:"cursor_seq,omitempty"`
-	TopicState     string `json:"topic_state,omitempty"`
-	InstallationID string `json:"installation_id,omitempty"`
+	Kind            string `json:"kind"` // "update_changed" | "prefs_changed" | "device_changed"
+	Action          string `json:"action,omitempty"`
+	UpdateID        string `json:"update_id,omitempty"`
+	Revision        int64  `json:"revision,omitempty"`
+	PlayToken       string `json:"play_token,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+	CursorSeq       int64  `json:"cursor_seq,omitempty"`
+	TopicState      string `json:"topic_state,omitempty"`
+	InstallationID  string `json:"installation_id,omitempty"`
+	DeviceID        string `json:"device_id,omitempty"`
+	SessionID       string `json:"session_id,omitempty"`
+	SessionEpoch    uint64 `json:"session_epoch,omitempty"`
+	LeaseGeneration int64  `json:"lease_generation,omitempty"`
 }
 
 // SourceAccessResult reports live authorization and source verification for a

@@ -1589,7 +1589,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if proactiveSched != nil {
 					proactiveSched.HandleWake(connCtx, wake)
 					_ = flushOutbound(rec)
-					if wake.Kind == "update_changed" && wake.Action == "play" {
+					if wake.Kind == "update_changed" && wake.Action == "play_refused" {
+						// Display-only refusal hint for the requesting UI; never
+						// triggers automatic speech.
+					} else if wake.Kind == "update_changed" && wake.Action == "play" {
 						if proactiveSched.HasPendingManualPlay() {
 							workerWG.Add(1)
 							go func() {
