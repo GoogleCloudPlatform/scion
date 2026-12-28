@@ -361,10 +361,10 @@ func TestOperationalQuotas_P2TuesdayOverlapAndReplicas_Postgres(t *testing.T) {
 	require.NoError(t, err)
 
 	parentCtx := context.WithValue(ctx, agentContextKey{}, &AgentTokenClaims{
-		Claims: jwt.Claims{Subject: parent.ID},
-		ProjectID:        atlas.ID,
-		RunID:            "run-pg-parent-1",
-		Scopes:           []AgentTokenScope{ScopeAgentCreate},
+		Claims:    jwt.Claims{Subject: parent.ID},
+		ProjectID: atlas.ID,
+		RunID:     "run-pg-parent-1",
+		Scopes:    []AgentTokenScope{ScopeAgentCreate},
 	})
 	child := &store.Agent{ID: tid("pg-p2-child"), Slug: "pg-child", Name: "pg-child", ProjectID: atlas.ID, OwnerID: nestedUser.ID, CreatedBy: parent.ID, HarnessConfig: "claude", Phase: string(state.PhaseRunning)}
 	require.NoError(t, srvA.commitAgentCreate(parentCtx, agentCreateWrite{

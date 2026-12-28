@@ -481,10 +481,10 @@ func TestOperationalQuotas_P2ChildOriginBindingAndPersistence(t *testing.T) {
 
 	// Build an authenticated agent context with matching run_id.
 	parentCtx := context.WithValue(ctx, agentContextKey{}, &AgentTokenClaims{
-		Claims: jwt.Claims{Subject: parent.ID},
-		ProjectID:        proj.ID,
-		RunID:            "run-parent-1",
-		Scopes:           []AgentTokenScope{ScopeAgentCreate},
+		Claims:    jwt.Claims{Subject: parent.ID},
+		ProjectID: proj.ID,
+		RunID:     "run-parent-1",
+		Scopes:    []AgentTokenScope{ScopeAgentCreate},
 	})
 
 	child := &store.Agent{
@@ -537,10 +537,10 @@ func TestOperationalQuotas_P2ChildOriginBindingAndPersistence(t *testing.T) {
 	p2EnsureRunAttr(t, st, "hub-p2-origin", proj.ID, liveParent.ID, "run-live-2", &sam.ID, fixedNow)
 
 	staleCtx := context.WithValue(ctx, agentContextKey{}, &AgentTokenClaims{
-		Claims: jwt.Claims{Subject: liveParent.ID},
-		ProjectID:        proj.ID,
-		RunID:            "run-live-OLD-STALE",
-		Scopes:           []AgentTokenScope{ScopeAgentCreate},
+		Claims:    jwt.Claims{Subject: liveParent.ID},
+		ProjectID: proj.ID,
+		RunID:     "run-live-OLD-STALE",
+		Scopes:    []AgentTokenScope{ScopeAgentCreate},
 	})
 
 	staleChild := &store.Agent{
@@ -576,10 +576,10 @@ func TestOperationalQuotas_P2ChildOriginBindingAndPersistence(t *testing.T) {
 	p2EnsureRunAttr(t, st, "hub-p2-origin", proj.ID, plessParent.ID, "run-pless-1", nil, fixedNow)
 
 	plessCtx := context.WithValue(ctx, agentContextKey{}, &AgentTokenClaims{
-		Claims: jwt.Claims{Subject: plessParent.ID},
-		ProjectID:        proj.ID,
-		RunID:            "run-pless-1",
-		Scopes:           []AgentTokenScope{ScopeAgentCreate},
+		Claims:    jwt.Claims{Subject: plessParent.ID},
+		ProjectID: proj.ID,
+		RunID:     "run-pless-1",
+		Scopes:    []AgentTokenScope{ScopeAgentCreate},
 	})
 
 	plessChild := &store.Agent{
@@ -847,9 +847,9 @@ func TestOperationalQuotas_P2DefaultOffAndRawUSDRegression(t *testing.T) {
 	require.NoError(t, st.CreateAgent(ctx, parent))
 
 	parentCtx := context.WithValue(ctx, agentContextKey{}, &AgentTokenClaims{
-		Claims: jwt.Claims{Subject: parent.ID},
-		ProjectID:        proj.ID,
-		Scopes:           []AgentTokenScope{ScopeAgentCreate},
+		Claims:    jwt.Claims{Subject: parent.ID},
+		ProjectID: proj.ID,
+		Scopes:    []AgentTokenScope{ScopeAgentCreate},
 	})
 	child := &store.Agent{ID: uuid.New().String(), Slug: "off-child", Name: "off-child", ProjectID: proj.ID, OwnerID: admin.ID, CreatedBy: parent.ID, Phase: string(state.PhaseCreated)}
 	require.NoError(t, srv.commitAgentCreate(parentCtx, agentCreateWrite{
