@@ -145,9 +145,7 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
     await expect(blockerCard.locator('[data-update-status-badge]')).toContainText('Cards only');
 
     const decCard = page.locator('[data-update-card="77777777-7777-4777-8777-777777777777"]');
-    await expect(decCard.locator('[data-update-status-badge]')).toContainText(
-      'Waiting until you finish'
-    );
+    await expect(decCard.locator('[data-update-status-badge]')).toContainText('Pending');
     await expect(decCard.locator('[data-review-decision]')).toBeVisible();
     await expect(blockerCard.locator('[data-open-thread]')).toHaveAttribute(
       'href',

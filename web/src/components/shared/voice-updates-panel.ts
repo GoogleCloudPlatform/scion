@@ -24,12 +24,15 @@ import { buildAgentDMKey, chatConversationPath } from '../../client/chat-routes.
 import {
   countUnreadPendingUpdates,
   fetchAllProactiveUpdates,
+  fetchProactivePreferences,
   getVoiceProactiveStore,
   postProactiveUpdateAction,
   reconcileProactiveUpdates,
   VoiceProactiveApiError,
   type ProactiveLaterMode,
   type VoiceProactiveCategory,
+  type VoiceProactiveChromeState,
+  type VoiceProactiveDeliveryMode,
   type VoiceProactiveDeliveryStatus,
   type VoiceProactiveStore,
   type VoiceProactiveUpdate,
@@ -42,10 +45,45 @@ interface StatusBadgeSpec {
   tone: 'neutral' | 'info' | 'success' | 'warning';
 }
 
-export function getUpdateStatusBadge(status: VoiceProactiveDeliveryStatus): StatusBadgeSpec {
+/**
+ * Current, authoritative evidence about why a pending update has not been
+ * announced. Every field is optional; absent, unknown, stale or unloaded
+ * evidence must be left undefined so it never produces a reason.
+ */
+export interface PendingReasonEvidence {
+  /** Account preference delivery mode, only when freshly loaded. */
+  deliveryMode?: VoiceProactiveDeliveryMode | undefined;
+  /** This device is muted; only when the device state is loaded. */
+  deviceMuted?: boolean | undefined;
+  /** Announcements are off for this device; only when the device state is loaded. */
+  announcementsOff?: boolean | undefined;
+  /** Quiet hours are authoritatively active right now. */
+  quietHoursActive?: boolean | undefined;
+}
+
+/** Returns the single most relevant setting for a pending update, or null. */
+export function pendingReasonLabel(evidence?: PendingReasonEvidence): string | null {
+  if (!evidence) return null;
+  if (evidence.deliveryMode === 'cards_only') return 'Cards only';
+  if (evidence.deviceMuted === true) return 'Muted on this device';
+  if (evidence.announcementsOff === true) return 'Announcements off on this device';
+  if (evidence.quietHoursActive === true) return 'Quiet hours active';
+  return null;
+}
+
+export function getUpdateStatusBadge(
+  status: VoiceProactiveDeliveryStatus,
+  evidence?: PendingReasonEvidence
+): StatusBadgeSpec {
   switch (status) {
-    case 'pending':
-      return { label: 'Waiting until you finish', icon: 'clock', tone: 'info' };
+    case 'pending': {
+      const reason = pendingReasonLabel(evidence);
+      return {
+        label: reason ? `Pending · ${reason}` : 'Pending',
+        icon: 'clock',
+        tone: 'info',
+      };
+    }
     case 'claiming':
       return { label: 'Playing', icon: 'volume-up', tone: 'info' };
     case 'spoken':
@@ -162,6 +200,12 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   private knownUpdateIds = new Set<string>();
   private hasInitialLoad = false;
   private unsubscribeWake: (() => void) | null = null;
+  private deliveryModeSeq = 0;
+  private deliveryModeLoading = false;
+  private connected = false;
+  private unsubscribeStore: (() => void) | null = null;
+  @state() private deliveryMode: VoiceProactiveDeliveryMode | null = null;
+  @state() private storeState: VoiceProactiveChromeState | null = null;
   private markingSeenIds = new Set<string>();
   private refreshInFlight = false;
   private refreshQueued = false;
@@ -409,8 +453,17 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.connected = true;
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     const store = this.activeStore();
+    this.storeState = store.getState();
+    this.unsubscribeStore = store.subscribe((state) => {
+      this.storeState = state;
+    });
     this.unsubscribeWake = store.subscribeWake((detail) => {
+      if (detail.kind === 'prefs_changed' || detail.kind === 'visibility') {
+        void this.refreshDeliveryMode();
+      }
       if (detail.kind !== 'device_changed') {
         void this.loadUpdates(true);
       }
@@ -418,9 +471,57 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     void this.loadUpdates(false);
   }
 
+  private readonly onVisibilityChange = (): void => {
+    if (document.visibilityState === 'visible') {
+      void this.refreshDeliveryMode();
+    }
+  };
+
+  /** Drops the current delivery-mode evidence immediately, then reloads it. */
+  private async refreshDeliveryMode(): Promise<void> {
+    this.deliveryMode = null;
+    await this.loadDeliveryMode();
+  }
+
+  /**
+   * Loads the delivery mode. Only the latest request while the panel is
+   * connected may apply; any failure leaves no evidence so no reason is shown.
+   */
+  private async loadDeliveryMode(): Promise<void> {
+    const seq = ++this.deliveryModeSeq;
+    this.deliveryModeLoading = true;
+    let mode: VoiceProactiveDeliveryMode | null;
+    try {
+      mode = (await fetchProactivePreferences()).delivery_mode;
+    } catch {
+      mode = null;
+    }
+    if (seq !== this.deliveryModeSeq) return;
+    this.deliveryModeLoading = false;
+    if (!this.connected) return;
+    this.deliveryMode = mode;
+  }
+
+  private currentEvidence(): PendingReasonEvidence {
+    const s = this.storeState;
+    const loaded = Boolean(s?.deviceLoaded);
+    return {
+      deliveryMode: this.deliveryMode ?? undefined,
+      deviceMuted: loaded ? s?.muted : undefined,
+      announcementsOff: loaded ? s?.allowAnnouncements === false : undefined,
+    };
+  }
+
   override disconnectedCallback(): void {
+    this.connected = false;
+    this.deliveryModeSeq++;
+    this.deliveryMode = null;
+    this.deliveryModeLoading = false;
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.unsubscribeWake?.();
     this.unsubscribeWake = null;
+    this.unsubscribeStore?.();
+    this.unsubscribeStore = null;
     super.disconnectedCallback();
   }
 
@@ -479,6 +580,16 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       this.activeStore().setUnreadPendingCount(unreadCount, true);
 
       void this.markVisibleUnseenCards(merged);
+      // Preferences are only needed to explain pending cards; load them lazily.
+      // A failed or cleared load is retried on the next refresh.
+      if (
+        this.connected &&
+        this.deliveryMode === null &&
+        !this.deliveryModeLoading &&
+        merged.some((u) => u.delivery_status === 'pending')
+      ) {
+        void this.loadDeliveryMode();
+      }
     } catch (err) {
       // Retain previously loaded authorized cards with a visible Stale · Retry banner.
       this.staleError = err instanceof Error ? err.message : 'Unable to refresh agent updates.';
@@ -654,7 +765,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     const timeLabel = update.created_at ? formatInstant(update.created_at, 'time') : '';
     const categoryLabel = formatCategoryLabel(update.category);
     const heading = [sender, project, timeLabel, categoryLabel].filter(Boolean).join(' · ');
-    const badge = getUpdateStatusBadge(update.delivery_status);
+    const badge = getUpdateStatusBadge(update.delivery_status, this.currentEvidence());
     const summaryText = update.summary?.trim() || 'There is a new update to review.';
     const busy = this.actionBusyId === update.id;
     const stale = Boolean(this.staleError);

@@ -21,7 +21,12 @@ import {
   type VoiceProactiveUpdate,
 } from '../../client/voice-proactive.js';
 import './voice-updates-panel.js';
-import type { ScionVoiceUpdatesPanel } from './voice-updates-panel.js';
+import {
+  getUpdateStatusBadge,
+  pendingReasonLabel,
+  type PendingReasonEvidence,
+  type ScionVoiceUpdatesPanel,
+} from './voice-updates-panel.js';
 
 function makeUpdate(over: Partial<VoiceProactiveUpdate> = {}): VoiceProactiveUpdate {
   return {
@@ -121,9 +126,7 @@ describe('scion-voice-updates-panel', () => {
     const card = el.shadowRoot!.querySelector('[data-update-card="upd-dec"]')!;
     expect(card.querySelector('.update-heading')?.textContent).toContain('Build · Atlas');
     expect(card.querySelector('.update-heading')?.textContent).toContain('Decision');
-    expect(card.querySelector('[data-update-status-badge]')?.textContent).toContain(
-      'Waiting until you finish'
-    );
+    expect(card.querySelector('[data-update-status-badge]')?.textContent).toContain('Pending');
 
     const openThread = card.querySelector<HTMLAnchorElement>('[data-open-thread="upd-dec"]')!;
     expect(openThread.getAttribute('href')).toContain('returnTo=%2Fvoice%3Ftab%3Dupdates');
@@ -360,5 +363,260 @@ describe('scion-voice-updates-panel', () => {
     const alert = el.shadowRoot!.querySelector('[data-updates-conflict-notice]')!;
     expect(alert.getAttribute('role')).toBe('alert');
     expect(alert.textContent).toContain('no longer available');
+  });
+
+  describe('pending reason rendering', () => {
+    const badgeText = (id: string): string =>
+      el
+        .shadowRoot!.querySelector(`[data-update-card="${id}"] [data-update-status-badge]`)!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+
+    type PrefsHandler = (call: number) => Promise<Response>;
+    let prefsCalls = 0;
+    const prefsRes = (mode: string): Response => jsonRes({ delivery_mode: mode });
+    const wake = (kind: string): void =>
+      (store as unknown as { handleLiveWake(d: { kind: string }): void }).handleLiveWake({ kind });
+
+    async function mountPending(deliveryMode?: string | PrefsHandler): Promise<void> {
+      prefsCalls = 0;
+      const updates = [makeUpdate({ id: 'upd-p', delivery_status: 'pending' })];
+      fetchMock.mockImplementation((input: string) => {
+        if (input.includes('/preferences')) {
+          const call = ++prefsCalls;
+          if (typeof deliveryMode === 'function') return deliveryMode(call);
+          if (!deliveryMode) return Promise.reject(new Error('prefs unavailable'));
+          return Promise.resolve(prefsRes(deliveryMode));
+        }
+        return Promise.resolve(
+          jsonRes({
+            updates,
+            next_cursor: 10,
+            server_time: '2026-12-23T09:45:00Z',
+            unread_pending_count: 0,
+          })
+        );
+      });
+      el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+      el.store = store;
+      document.body.appendChild(el);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-p"]')).toBeTruthy();
+      });
+    }
+
+    const devicePerm = (over: { allow_announcements: boolean; muted: boolean }) => ({
+      owner_user_id: 'user-1',
+      installation_id: store.getState().installationId,
+      device_label: 'Laptop',
+      revision: 1,
+      ...over,
+    });
+
+    it('ignores a stale slow response that finishes after a newer prefs change', async () => {
+      let resolveFirst: (r: Response) => void = () => undefined;
+      await mountPending((call) =>
+        call === 1
+          ? new Promise<Response>((r) => {
+              resolveFirst = r;
+            })
+          : Promise.resolve(prefsRes('spoken_when_eligible'))
+      );
+      wake('prefs_changed');
+      await vi.waitFor(() => expect(prefsCalls).toBe(2));
+      resolveFirst(prefsRes('cards_only'));
+      await new Promise((r) => setTimeout(r, 20));
+      await el.updateComplete;
+      expect(badgeText('upd-p')).toBe('Pending');
+    });
+
+    it('clears cards-only immediately on invalidation and shows the new mode', async () => {
+      let second: (r: Response) => void = () => undefined;
+      await mountPending((call) =>
+        call === 1
+          ? Promise.resolve(prefsRes('cards_only'))
+          : new Promise<Response>((r) => {
+              second = r;
+            })
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      wake('prefs_changed');
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+      second(prefsRes('cards_only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+    });
+
+    it('clears evidence when revalidation fails and recovers on a later refresh', async () => {
+      await mountPending((call) =>
+        call === 1
+          ? Promise.resolve(prefsRes('cards_only'))
+          : call === 2
+            ? Promise.reject(new Error('offline'))
+            : Promise.resolve(prefsRes('cards_only'))
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      wake('prefs_changed');
+      await vi.waitFor(() => expect(prefsCalls).toBe(2));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+      wake('update_changed');
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+    });
+
+    it('revalidates on return to visibility', async () => {
+      await mountPending((call) =>
+        Promise.resolve(prefsRes(call === 1 ? 'cards_only' : 'spoken_when_eligible'))
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+    });
+
+    it('drops a response that lands after the panel is removed', async () => {
+      let resolve: (r: Response) => void = () => undefined;
+      await mountPending(
+        () =>
+          new Promise<Response>((r) => {
+            resolve = r;
+          })
+      );
+      el.remove();
+      resolve(prefsRes('cards_only'));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(badgeText('upd-p')).toBe('Pending');
+    });
+
+    it('reloads preferences when the same panel is reattached after a settled load', async () => {
+      await mountPending('cards_only');
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      el.remove();
+      const before = prefsCalls;
+      document.body.appendChild(el);
+      await vi.waitFor(() => expect(prefsCalls).toBe(before + 1));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+    });
+
+    it('reloads preferences when reattached after detaching mid-request', async () => {
+      let resolveFirst: (r: Response) => void = () => undefined;
+      await mountPending((call) =>
+        call === 1
+          ? new Promise<Response>((r) => {
+              resolveFirst = r;
+            })
+          : Promise.resolve(prefsRes('cards_only'))
+      );
+      await vi.waitFor(() => expect(prefsCalls).toBe(1));
+      el.remove();
+      resolveFirst(prefsRes('spoken_when_eligible'));
+      await new Promise((r) => setTimeout(r, 20));
+      document.body.appendChild(el);
+      await vi.waitFor(() => expect(prefsCalls).toBe(2));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+    });
+
+    it('does not keep stale evidence across detach and reattach', async () => {
+      let mode = 'cards_only';
+      await mountPending(() => Promise.resolve(prefsRes(mode)));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      el.remove();
+      mode = 'spoken_when_eligible';
+      document.body.appendChild(el);
+      await vi.waitFor(() => expect(prefsCalls).toBe(2));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+    });
+
+    it('shows plain Pending when no evidence is available', async () => {
+      await mountPending();
+      expect(badgeText('upd-p')).toBe('Pending');
+    });
+
+    it('shows the cards-only delivery-mode reason', async () => {
+      await mountPending('cards_only');
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+    });
+
+    it('renders device mute, then clears once evidence is cleared', async () => {
+      await mountPending();
+      store.applyDevicePermissionFromServer(
+        devicePerm({ allow_announcements: true, muted: true }) as never,
+        false
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Muted on this device'));
+      store.applyDevicePermissionFromServer(
+        devicePerm({ allow_announcements: true, muted: false }) as never,
+        false
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+    });
+
+    it('renders announcements-off transitions and ignores an unconfirmed holder claim', async () => {
+      await mountPending();
+      store.setPlaybackOwnerElsewhere(true);
+      await el.updateComplete;
+      expect(badgeText('upd-p')).toBe('Pending');
+      store.applyDevicePermissionFromServer(
+        devicePerm({ allow_announcements: false, muted: false }) as never,
+        false
+      );
+      await vi.waitFor(() =>
+        expect(badgeText('upd-p')).toBe('Pending · Announcements off on this device')
+      );
+      store.setPlaybackOwnerElsewhere(false);
+      store.applyDevicePermissionFromServer(
+        devicePerm({ allow_announcements: true, muted: false }) as never,
+        false
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+    });
+  });
+});
+
+describe('pendingReasonLabel / getUpdateStatusBadge', () => {
+  const cases: Array<[string, PendingReasonEvidence | undefined, string]> = [
+    ['no evidence', undefined, 'Pending'],
+    ['empty evidence', {}, 'Pending'],
+    ['spoken mode only', { deliveryMode: 'spoken_when_eligible' }, 'Pending'],
+    ['cards only', { deliveryMode: 'cards_only' }, 'Pending · Cards only'],
+    ['muted', { deviceMuted: true }, 'Pending · Muted on this device'],
+    ['announcements off', { announcementsOff: true }, 'Pending · Announcements off on this device'],
+    ['quiet hours', { quietHoursActive: true }, 'Pending · Quiet hours active'],
+    [
+      'false flags',
+      { deviceMuted: false, announcementsOff: false, quietHoursActive: false },
+      'Pending',
+    ],
+    [
+      'priority: cards only beats all',
+      {
+        deliveryMode: 'cards_only',
+        deviceMuted: true,
+        announcementsOff: true,
+        quietHoursActive: true,
+      },
+      'Pending · Cards only',
+    ],
+    [
+      'priority: muted beats later',
+      { deviceMuted: true, announcementsOff: true },
+      'Pending · Muted on this device',
+    ],
+  ];
+  it.each(cases)('pending with %s', (_name, evidence, label) => {
+    expect(getUpdateStatusBadge('pending', evidence).label).toBe(label);
+  });
+
+  it('non-pending states ignore evidence', () => {
+    const ev: PendingReasonEvidence = { deviceMuted: true, deliveryMode: 'cards_only' };
+    for (const st of ['claiming', 'spoken', 'snoozed', 'dismissed', 'expired'] as const) {
+      expect(getUpdateStatusBadge(st, ev)).toEqual(getUpdateStatusBadge(st));
+    }
+    expect(getUpdateStatusBadge('card_only', ev).label).toBe('Cards only');
+  });
+
+  it('unknown status falls back to Cards only', () => {
+    expect(getUpdateStatusBadge('bogus' as never).label).toBe('Cards only');
+  });
+
+  it('exposes null when there is no reason', () => {
+    expect(pendingReasonLabel()).toBeNull();
   });
 });
