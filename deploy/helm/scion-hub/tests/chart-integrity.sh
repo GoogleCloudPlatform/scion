@@ -73,7 +73,7 @@ BASE=("${BASE_NO_SECRET[@]}" --set auth.sessionSecret=chart-integrity-not-a-real
 # honest encoding of the hold, and bumping it would be the defeat gd-p0-dev
 # warned about. Lifting the hold is a two-line change: 26 -> 35 here, and
 # 107 -> 116 in run-all.sh, in one diff.
-EXPECTED_TOTAL=86
+EXPECTED_TOTAL=92
 
 # TOOL-PRESENCE ARM. A MISSING TOOLCHAIN MUST NOT BE REPORTED AS A BROKEN CHART.
 # Without this every helm invocation fails, every assertion fails, and the output
@@ -1486,6 +1486,78 @@ if [ "$_e13_des" != "$_e13_dss" ] && [ "$_e13_dns" != "$_e13_dss" ]; then
 else
   fail "E13 explicit empty/null transition: checksum/settings stayed identical when moving from empty/null to secret (empty=${_e13_des} null=${_e13_dns} set=${_e13_dss})"
 fi
+
+# ---------------------------------------------------------------------------
+# E14. First-class auth.oidcLogin checksum/settings redaction + NOTES.txt.
+# ---------------------------------------------------------------------------
+# Verifies end-to-end that auth.oidcLogin.clientSecret is redacted from
+# checksum/settings (including short <12-char secrets), that mutating non-secret
+# auth.oidcLogin fields or transitioning from a public client (no clientSecret)
+# to a confidential client rotates checksum/settings, and that NOTES.txt prints
+# the rotation restart notice when clientSecret is set and omits it for public
+# OIDC clients.
+_e14_base=(--set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true --set-string auth.oidcLogin.issuerUrl=https://idp.example.com)
+_e14_run() { "$HELM" template t "$CHART" "${BASE[@]}" "${_e14_base[@]}" "$@"; }
+
+_e13_check_pair "auth.oidcLogin" \
+  "E14-OIDC-SECRET-ALPHA-01" "E14-OIDC-SECRET-BRAVO-02" \
+  "$(_e14_run --set-string auth.oidcLogin.clientId=e14-oidc-id-1 --set-string auth.oidcLogin.clientSecret=E14-OIDC-SECRET-ALPHA-01 2>&1)" \
+  "$(_e14_run --set-string auth.oidcLogin.clientId=e14-oidc-id-1 --set-string auth.oidcLogin.clientSecret=E14-OIDC-SECRET-BRAVO-02 2>&1)" \
+  "$(_e14_run --set-string auth.oidcLogin.clientId=e14-oidc-id-2 --set-string auth.oidcLogin.clientSecret=E14-OIDC-SECRET-ALPHA-01 2>&1)" \
+  "clientId"
+
+_e14_pub="$(_e14_run --set-string auth.oidcLogin.clientId=e14-oidc-id-1 2>&1)"
+_e14_conf="$(_e14_run --set-string auth.oidcLogin.clientId=e14-oidc-id-1 --set-string auth.oidcLogin.clientSecret=E14-OIDC-TRANSITION-01 2>&1)"
+_e14_dpub="$(_e9_dig "$_e14_pub")"; _e14_dconf="$(_e9_dig "$_e14_conf")"
+if [ "$(printf '%s\n' "$_e14_dpub" | grep -cE '^[0-9a-f]{64}$' || true)" -ne 1 ] \
+   || [ "$(printf '%s\n' "$_e14_dconf" | grep -cE '^[0-9a-f]{64}$' || true)" -ne 1 ]; then
+  echo "META-FAILURE: E14 public/confidential transition arms did not render 1 valid sha256 checksum/settings each." >&2
+  exit 2
+fi
+if [ "$_e14_dpub" != "$_e14_dconf" ]; then
+  pass "E14 auth.oidcLogin public-to-confidential transition rotates checksum/settings"
+else
+  fail "E14 auth.oidcLogin public-to-confidential transition left checksum/settings identical (${_e14_dpub})"
+fi
+
+_e14_short_a="$(_e14_run --set-string auth.oidcLogin.clientId=e14-oidc-id-1 --set-string auth.oidcLogin.clientSecret=def 2>&1)"
+_e14_short_b="$(_e14_run --set-string auth.oidcLogin.clientId=e14-oidc-id-1 --set-string auth.oidcLogin.clientSecret=ghi 2>&1)"
+_e14_dsa="$(_e9_dig "$_e14_short_a")"; _e14_dsb="$(_e9_dig "$_e14_short_b")"
+if [ "$(printf '%s\n' "$_e14_short_a" | grep -cF -- 'client_secret: def' || true)" -ne 1 ] \
+   || [ "$(printf '%s\n' "$_e14_short_b" | grep -cF -- 'client_secret: ghi' || true)" -ne 1 ]; then
+  echo "META-FAILURE: E14 sub-floor arms did not land distinct short secrets in the rendered Secret." >&2
+  exit 2
+fi
+if [ "$(printf '%s\n' "$_e14_dsa" | grep -cE '^[0-9a-f]{64}$' || true)" -eq 1 ] && [ "$_e14_dsa" = "$_e14_dsb" ]; then
+  pass "E14 sub-floor: short auth.oidcLogin.clientSecret renders without false refusal and stays redacted"
+else
+  fail "E14 sub-floor: short auth.oidcLogin.clientSecret failed to render or was not redacted (${_e14_dsa} vs ${_e14_dsb})"
+fi
+
+_e14_notes_sec="$(mktemp)"; _e14_notes_pub="$(mktemp)"
+_e11_render "$_e14_notes_sec" "${BASE[@]}" "${_e14_base[@]}" \
+  --set-string auth.oidcLogin.clientId=e14-oidc-id-1 \
+  --set-string auth.oidcLogin.clientSecret=E14-OIDC-NOTES-SECRET-01
+_e11_render "$_e14_notes_pub" "${BASE[@]}" "${_e14_base[@]}" \
+  --set-string auth.oidcLogin.clientId=e14-oidc-id-1
+for _e14_nf in "$_e14_notes_sec" "$_e14_notes_pub"; do
+  if [ ! -s "$_e14_nf" ] || ! grep -qF 'SCHEMA_VERSION IS LOAD-BEARING' "$_e14_nf"; then
+    echo "META-FAILURE: E14 NOTES probe rendered nothing usable." >&2
+    rm -f "$_e14_notes_sec" "$_e14_notes_pub"
+    exit 2
+  fi
+done
+if grep -qF 'ROTATING AN OAUTH CLIENT SECRET' "$_e14_notes_sec"; then
+  pass "E14 NOTES.txt prints OAuth rotation restart notice when auth.oidcLogin.clientSecret is set"
+else
+  fail "E14 NOTES.txt omitted OAuth rotation restart notice when auth.oidcLogin.clientSecret was set"
+fi
+if grep -qF 'ROTATING AN OAUTH CLIENT SECRET' "$_e14_notes_pub"; then
+  fail "E14 NOTES.txt printed OAuth rotation restart notice for a public auth.oidcLogin client with no clientSecret"
+else
+  pass "E14 NOTES.txt omits OAuth rotation restart notice for a public auth.oidcLogin client without clientSecret"
+fi
+rm -f "$_e14_notes_sec" "$_e14_notes_pub"
 
 # ---------------------------------------------------------------------------
 # Fail closed.

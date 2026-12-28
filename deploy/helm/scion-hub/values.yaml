@@ -597,9 +597,10 @@ config:
   # Not listed, because they refuse rather than go quiet: config.extra,
   # storage.bucket, agents.imageRegistry, hub.adminEmails, a non-local
   # secrets.backend and the secrets.gcpsm values, the database name, user and
-  # password, the OAuth web client credentials, auth.proxy.iap.audience, the
-  # three auth.transport values, runtime.gke set to anything but true,
-  # runtime.sharedDirStorageClass, runtime.gcpServiceAccount, the workspaceStorage.nfs values,
+  # password, the OAuth web client credentials, auth.oidcLogin.*,
+  # auth.proxy.iap.audience, the three auth.transport values, runtime.gke set
+  # to anything but true, runtime.sharedDirStorageClass,
+  # runtime.gcpServiceAccount, the workspaceStorage.nfs values,
   # conduit.relayMode/peerAuth/peerSecret, conduit.internalTls.serverName and
   # the relay settings values fail the render when set together with this
   # (NOTES.txt prints the exact list). Your file carries
@@ -1426,8 +1427,9 @@ auth:
   # credential being inside the digest - and that same side effect was the
   # verification oracle. The two were one mechanism and they are gone together.
   #
-  # So after any upgrade that changes a client secret under auth.oauth (or
-  # server.oauth.cli / server.oauth.device / server.oidc_login in config.extra):
+  # So after any upgrade that changes a client secret under auth.oauth,
+  # auth.oidcLogin, or server.oauth.cli / server.oauth.device /
+  # server.oidc_login in config.extra:
   #
   #   kubectl rollout restart deploy/<release>-scion-hub
   #
@@ -1456,6 +1458,48 @@ auth:
       github:
         clientId: ""
         clientSecret: ""
+
+  # EXTERNAL OIDC WEB LOGIN (Hub as Relying Party: Microsoft Entra ID, Okta,
+  # Keycloak, etc.). Rendered into settings.yaml as server.oidc_login when
+  # enabled is true (V1OIDCLoginConfig, pkg/config/settings_v1.go). Read only
+  # under auth.mode: oauth; setting any auth.oidcLogin.* field while enabled is
+  # false or while auth.mode is proxy is refused as inert.
+  #
+  # When auth.mode is oauth, enabling auth.oidcLogin (with issuerUrl and
+  # clientId) satisfies the browser-login provider requirement on its own - no
+  # Google or GitHub client under auth.oauth.web is needed. You may also enable
+  # auth.oidcLogin alongside auth.oauth.web providers.
+  #
+  # SNAKE_CASE IN settings.yaml, camelCase HERE. The chart maps displayName to
+  # display_name, issuerUrl to issuer_url, clientId to client_id, and
+  # clientSecret to client_secret. If you configure server.oidc_login through
+  # config.extra instead (with auth.oidcLogin.enabled: false), use snake_case;
+  # camelCase keys in settings.yaml bind nothing and are refused at render time.
+  #
+  # clientSecret IS OPTIONAL. Public OIDC clients (for example Keycloak public
+  # clients) legitimately have no client secret, so an empty clientSecret is
+  # omitted from settings.yaml rather than refused. When set, clientSecret is
+  # secret material rendered only into the settings Secret and redacted from
+  # checksum/settings; rotating it requires `kubectl rollout restart` just like
+  # auth.oauth above.
+  #
+  # Example (Microsoft Entra ID):
+  #
+  #   oidcLogin:
+  #     enabled: true
+  #     displayName: Microsoft
+  #     issuerUrl: https://login.microsoftonline.com/<tenant-id>/v2.0
+  #     clientId: <application-client-id>
+  #     clientSecret: <client-secret>
+  #     scopes: [openid, email, profile]
+  #
+  oidcLogin:
+    enabled: false
+    displayName: ""
+    issuerUrl: ""
+    clientId: ""
+    clientSecret: ""
+    scopes: []
 
   # When true the hub refuses to start rather than fall back to a signing key
   # generated per process. That fallback is fatal across replicas - each pod

@@ -536,6 +536,10 @@ THE SETTINGS FILE IS READ-ONLY. THIS IS DELIBERATE.
 {{- $oauthConfigured = true }}
 {{- end }}
 {{- end }}
+{{- $authOidcLogin := $auth.oidcLogin | default (dict) }}
+{{- if $authOidcLogin.clientSecret }}
+{{- $oauthConfigured = true }}
+{{- end }}
 {{- if and (not $oauthConfigured) (not .Values.config.existingSecret) }}
 {{- $extra := .Values.config.extra | default (dict) }}
 {{- if kindIs "map" $extra }}

@@ -201,12 +201,48 @@ auth:
 - `proxy` (default): Google IAP in front of the hub authenticates the user, and
   the hub verifies the signed IAP header. `auth.proxy.provider` accepts only
   `iap`.
-- `oauth`: the hub runs its own OAuth login. Set at least one complete web
-  client under `auth.oauth.web.google` or `auth.oauth.web.github` (`clientId`
-  and `clientSecret`). `auth.proxy.iap.audience` must not be set in this mode.
+- `oauth`: the hub runs its own OAuth or OIDC web login. Configure at least one
+  complete web client under `auth.oauth.web.google` or `auth.oauth.web.github`
+  (`clientId` and `clientSecret`), or enable an external OIDC provider under
+  `auth.oidcLogin` (or both). `auth.proxy.iap.audience` must not be set in this
+  mode.
 
 See [Proxy Auth (Google IAP)](/scion/hosted/ha/auth-proxy-iap/) for the IAP side
-of the setup.
+of the setup, or [Authentication](/scion/hosted/single-node/auth/) for OAuth and
+external OIDC login setup.
+
+### External OIDC login (`auth.oidcLogin`)
+
+When `auth.mode` is `oauth`, `auth.oidcLogin` configures an external OpenID
+Connect identity provider (such as Microsoft Entra ID, Okta, or Keycloak) as a
+browser login provider, rendered as `server.oidc_login` in `settings.yaml`. It
+satisfies `auth.mode: oauth` on its own without requiring Google or GitHub
+credentials under `auth.oauth.web`.
+
+```yaml
+auth:
+  mode: oauth
+  existingSecret: scion-hub-session
+  oidcLogin:
+    enabled: true
+    displayName: Microsoft
+    issuerUrl: https://login.microsoftonline.com/<tenant-id>/v2.0
+    clientId: <application-client-id>
+    clientSecret: <client-secret> # optional; omit for public OIDC clients
+    scopes:
+      - openid
+      - email
+      - profile
+```
+
+| Value | Requirement |
+| :--- | :--- |
+| `auth.oidcLogin.enabled` | Set `true` to render `server.oidc_login`. Setting any `auth.oidcLogin.*` field while `enabled` is `false` or while `auth.mode` is `proxy` is refused. |
+| `auth.oidcLogin.issuerUrl` | Required when `enabled` is `true`. Must use `https://` (or `http://localhost` / `http://127.0.0.1` for local dev) with no query string or fragment. |
+| `auth.oidcLogin.clientId` | Required when `enabled` is `true`. |
+| `auth.oidcLogin.clientSecret` | Optional (omit for public OIDC clients). Rendered only into the settings Secret and redacted from `checksum/settings`. |
+| `auth.oidcLogin.displayName` | Optional button label (defaults to `SSO` in the hub when omitted). |
+| `auth.oidcLogin.scopes` | Optional list of non-empty scopes (defaults to `openid email profile` in the hub when omitted). |
 
 ### IAP audience
 
@@ -740,8 +776,8 @@ the Secret but the running containers keep the old value:
   `auth.existingSecret`),
 - `database.password`, or the DSN in `database.existingSecret` /
   `relay.database.existingSecret`,
-- an OAuth client secret (`auth.oauth.web.google.clientSecret` or
-  `auth.oauth.web.github.clientSecret`).
+- an OAuth or OIDC client secret (`auth.oauth.web.google.clientSecret`,
+  `auth.oauth.web.github.clientSecret`, or `auth.oidcLogin.clientSecret`).
 
 After changing one of these, run:
 

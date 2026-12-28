@@ -2425,6 +2425,15 @@ declare -A PROBE_MUTATION=(
   [auth.oauth.web.google.clientSecret]='--set-string|auth.oauth.web.google.clientSecret=probe-oauth-mutated-secret'
   [auth.oauth.web.github.clientId]='--set-string|auth.oauth.web.github.clientId=probe-gh-id|--set-string|auth.oauth.web.github.clientSecret=probe-gh-secret'
   [auth.oauth.web.github.clientSecret]='--set-string|auth.oauth.web.github.clientId=probe-gh-id|--set-string|auth.oauth.web.github.clientSecret=probe-gh-secret2'
+  # auth.oidcLogin.* is refused under auth.mode: proxy and when enabled is false,
+  # so every leaf enables oauth mode + oidcLogin with its required companions
+  # (issuerUrl and clientId) and ends in its own leaf override.
+  [auth.oidcLogin.enabled]='--set-string|auth.mode=oauth|--set-string|auth.oidcLogin.issuerUrl=https://idp.example.com|--set-string|auth.oidcLogin.clientId=probe-oidc-id|--set|auth.oidcLogin.enabled=true'
+  [auth.oidcLogin.displayName]='--set-string|auth.mode=oauth|--set|auth.oidcLogin.enabled=true|--set-string|auth.oidcLogin.issuerUrl=https://idp.example.com|--set-string|auth.oidcLogin.clientId=probe-oidc-id|--set-string|auth.oidcLogin.displayName=Corporate SSO'
+  [auth.oidcLogin.issuerUrl]='--set-string|auth.mode=oauth|--set|auth.oidcLogin.enabled=true|--set-string|auth.oidcLogin.issuerUrl=https://idp.example.com|--set-string|auth.oidcLogin.clientId=probe-oidc-id|--set-string|auth.oidcLogin.issuerUrl=https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0'
+  [auth.oidcLogin.clientId]='--set-string|auth.mode=oauth|--set|auth.oidcLogin.enabled=true|--set-string|auth.oidcLogin.issuerUrl=https://idp.example.com|--set-string|auth.oidcLogin.clientId=probe-oidc-id|--set-string|auth.oidcLogin.clientId=probe-oidc-id-2'
+  [auth.oidcLogin.clientSecret]='--set-string|auth.mode=oauth|--set|auth.oidcLogin.enabled=true|--set-string|auth.oidcLogin.issuerUrl=https://idp.example.com|--set-string|auth.oidcLogin.clientId=probe-oidc-id|--set-string|auth.oidcLogin.clientSecret=probe-oidc-secret-value'
+  [auth.oidcLogin.scopes]='--set-string|auth.mode=oauth|--set|auth.oidcLogin.enabled=true|--set-string|auth.oidcLogin.issuerUrl=https://idp.example.com|--set-string|auth.oidcLogin.clientId=probe-oidc-id|--set|auth.oidcLogin.scopes={openid,email,profile,groups}'
   [hub.adminEmails]='--set|hub.adminEmails={probe-admin@example.com}'
   [hub.trustedProxies]='--set|hub.trustedProxies={10.0.0.0/8}'
   [hub.publicIngress.url]='--set-string|hub.publicIngress.url=https://public.example.com'

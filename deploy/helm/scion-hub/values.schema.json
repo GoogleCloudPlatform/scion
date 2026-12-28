@@ -36,6 +36,27 @@
         }
       }
     },
+    "oidcLoginComplete": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "issuerUrl",
+        "clientId"
+      ],
+      "properties": {
+        "enabled": {
+          "const": true
+        },
+        "issuerUrl": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "pdbBudgetValue": {
       "oneOf": [
         {"type": "integer", "minimum": 0},
@@ -1057,7 +1078,7 @@
         "mode": {
           "type": "string",
           "enum": ["proxy", "oauth"],
-          "description": "Selects which authentication subtree is rendered: server.auth.proxy (from auth.proxy) under proxy, server.oauth (from auth.oauth) under oauth. The hub's hosted-HA preflight checks the IAP and transport keys only under proxy; the keys it checks in both modes render identically."
+          "description": "Selects which authentication subtree is rendered: server.auth.proxy (from auth.proxy) under proxy, server.oauth (from auth.oauth) and/or server.oidc_login (from auth.oidcLogin) under oauth. The hub's hosted-HA preflight checks the IAP and transport keys only under proxy; the keys it checks in both modes render identically."
         },
         "existingSecret": {
           "type": "string",
@@ -1074,7 +1095,7 @@
         "oauth": {
           "type": "object",
           "additionalProperties": false,
-          "description": "OAuth client credentials, rendered into settings.yaml (a Secret) as server.oauth. Required when auth.mode is oauth. Only the web client is modelled here, because it is the browser login flow; server.oauth.cli and server.oauth.device are reachable through config.extra and are not refused.",
+          "description": "OAuth client credentials, rendered into settings.yaml (a Secret) as server.oauth. Required when auth.mode is oauth unless auth.oidcLogin is enabled. Only the web client is modelled here, because it is the browser login flow; server.oauth.cli and server.oauth.device are reachable through config.extra and are not refused.",
           "properties": {
             "web": {
               "type": "object",
@@ -1088,6 +1109,41 @@
                   "$ref": "#/$defs/oauthProvider"
                 }
               }
+            }
+          }
+        },
+        "oidcLogin": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "External OIDC web login provider (Hub as Relying Party: Microsoft Entra ID, Okta, Keycloak, etc.), rendered into settings.yaml (a Secret) as server.oidc_login when enabled is true. Read only under auth.mode: oauth; setting fields while enabled is false or while auth.mode is proxy is refused by the template.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Enable the external OIDC web login provider. Requires issuerUrl and clientId when true; clientSecret is optional for public OIDC clients."
+            },
+            "displayName": {
+              "type": "string",
+              "description": "Human-readable provider label shown on the sign-in button (defaults to SSO in the hub when omitted). Rendered as server.oidc_login.display_name."
+            },
+            "issuerUrl": {
+              "type": "string",
+              "description": "OIDC issuer URL used for discovery (/.well-known/openid-configuration). Must use https:// (or http://localhost / http://127.0.0.1 for local dev) with no query string or fragment. Rendered as server.oidc_login.issuer_url."
+            },
+            "clientId": {
+              "type": "string",
+              "description": "OIDC client ID. Required when auth.oidcLogin.enabled is true. Rendered as server.oidc_login.client_id."
+            },
+            "clientSecret": {
+              "type": "string",
+              "description": "Optional OIDC client secret (omitted for public OIDC clients). Secret material: rendered only into the settings Secret and redacted from checksum/settings. Rendered as server.oidc_login.client_secret."
+            },
+            "scopes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Optional OIDC scopes list (defaults to [openid, email, profile] in the hub when omitted). Rendered as server.oidc_login.scopes."
             }
           }
         },
@@ -1677,39 +1733,113 @@
       "then": {
         "properties": {
           "auth": {
-            "required": [
-              "oauth"
-            ],
-            "properties": {
-              "oauth": {
+            "anyOf": [
+              {
                 "required": [
-                  "web"
+                  "oauth"
                 ],
                 "properties": {
-                  "web": {
-                    "anyOf": [
-                      {
-                        "required": [
-                          "google"
-                        ],
-                        "properties": {
-                          "google": {
-                            "$ref": "#/$defs/oauthProviderComplete"
-                          }
-                        }
-                      },
-                      {
-                        "required": [
-                          "github"
-                        ],
-                        "properties": {
-                          "github": {
-                            "$ref": "#/$defs/oauthProviderComplete"
-                          }
-                        }
-                      }
+                  "oauth": {
+                    "required": [
+                      "web"
                     ],
-                    "description": "auth.mode oauth requires a complete web client credential - both clientId and clientSecret for google or for github. The hub copies these in without validating them, so a missing credential is not a startup failure: it is a hub that comes up green and answers every login with \"OAuth provider is not configured\"."
+                    "properties": {
+                      "web": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "google"
+                            ],
+                            "properties": {
+                              "google": {
+                                "$ref": "#/$defs/oauthProviderComplete"
+                              }
+                            }
+                          },
+                          {
+                            "required": [
+                              "github"
+                            ],
+                            "properties": {
+                              "github": {
+                                "$ref": "#/$defs/oauthProviderComplete"
+                              }
+                            }
+                          }
+                        ],
+                        "description": "auth.mode oauth requires a complete web client credential (both clientId and clientSecret for google or for github) or an enabled auth.oidcLogin provider (issuerUrl and clientId). The hub copies these in without validating them, so a missing credential is not a startup failure: it is a hub that comes up green and answers every login with \"OAuth provider is not configured\"."
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "required": [
+                  "oidcLogin"
+                ],
+                "properties": {
+                  "oidcLogin": {
+                    "$ref": "#/$defs/oidcLoginComplete"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "description": "When auth.oidcLogin.enabled is true and the chart renders settings.yaml (config.existingSecret is empty), issuerUrl and clientId are required (clientSecret is optional for public OIDC clients). Skipped under config.existingSecret so assertConfigSource reports the inline-settings refusal by name.",
+      "if": {
+        "properties": {
+          "auth": {
+            "properties": {
+              "oidcLogin": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "enabled"
+                ]
+              }
+            },
+            "required": [
+              "oidcLogin"
+            ]
+          },
+          "config": {
+            "properties": {
+              "existingSecret": {
+                "const": ""
+              }
+            },
+            "required": [
+              "existingSecret"
+            ]
+          }
+        },
+        "required": [
+          "auth",
+          "config"
+        ]
+      },
+      "then": {
+        "properties": {
+          "auth": {
+            "properties": {
+              "oidcLogin": {
+                "required": [
+                  "issuerUrl",
+                  "clientId"
+                ],
+                "properties": {
+                  "issuerUrl": {
+                    "minLength": 1
+                  },
+                  "clientId": {
+                    "minLength": 1
                   }
                 }
               }
