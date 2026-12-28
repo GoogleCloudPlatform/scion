@@ -97,6 +97,27 @@ func (a *LocalBrokerAdapter) SetBrokerUnreachable(brokerID string, unreachable b
 	}
 }
 
+// SetBrokerDraining pushes the operator drain to brokerID's registered
+// desktop manager. An unregistered broker is a no-op: it has no gate to set
+// and placement on it fails closed anyway.
+func (a *LocalBrokerAdapter) SetBrokerDraining(brokerID string, draining bool) {
+	a.mu.RLock()
+	mgr, ok := a.brokers[brokerID]
+	a.mu.RUnlock()
+	if ok {
+		mgr.SetDraining(draining)
+	}
+}
+
+// BrokerDraining reports brokerID's local drain gate (false when the broker
+// is not registered).
+func (a *LocalBrokerAdapter) BrokerDraining(brokerID string) bool {
+	a.mu.RLock()
+	mgr, ok := a.brokers[brokerID]
+	a.mu.RUnlock()
+	return ok && mgr.Draining()
+}
+
 func (a *LocalBrokerAdapter) lookup(brokerID string) (*desktop.BrokerDesktopManager, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -108,6 +129,39 @@ func (a *LocalBrokerAdapter) lookup(brokerID string) (*desktop.BrokerDesktopMana
 		return nil, fmt.Errorf("runtime broker %q has no registered desktop provider", brokerID)
 	}
 	return mgr, nil
+}
+
+// DesktopAllocationAbsent reports true only when brokerID's registered
+// desktop provider is reachable and positively settled desktopID without
+// a live allocation in its current incarnation (BrokerDesktopManager.
+// DesktopSettledAbsent): it handled the desktop itself and its source
+// failed to start or its allocation was torn down, and it holds no
+// allocation, in-flight create or placement intent for it now. Absence
+// from the manager's memory alone is never an answer: a desktop the
+// manager never handled, after a broker restart or a lost create reply,
+// is not known (false, nil), as is an unregistered or unreachable broker,
+// and its charge stays pending authoritative inspection
+// (ptone/scion#13120). In-memory only: it never blocks on I/O.
+//
+// Lock order (acyclic): ledger reconcile mutex -> ledger per-broker lock
+// -> store transaction -> adapter mu (read) -> manager mu; the manager
+// acquires nothing under its mutex.
+func (a *LocalBrokerAdapter) DesktopAllocationAbsent(ctx context.Context, brokerID, desktopID string) (bool, error) {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return false, nil
+	}
+	return mgr.DesktopSettledAbsent(desktopID), nil
+}
+
+// BeginDesktopPlacement registers a placement intent for desktopID on
+// brokerID's local provider (PlacementIntentController).
+func (a *LocalBrokerAdapter) BeginDesktopPlacement(brokerID, desktopID string) (func(), bool) {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return nil, false
+	}
+	return mgr.BeginPlacementIntent(desktopID), true
 }
 
 // CreateDesktop reserves capacity and creates a desktop session on brokerID.

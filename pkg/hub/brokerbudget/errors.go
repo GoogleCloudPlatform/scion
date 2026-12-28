@@ -30,6 +30,14 @@ var (
 	ErrCapacityUnknown = errors.New("brokerbudget: broker capacity unknown")
 	// ErrLimitDefinitionMissing: a budget limit definition is not seeded.
 	ErrLimitDefinitionMissing = errors.New("brokerbudget: budget limit definition missing")
+	// ErrLimitDefinitionIncompatible: a row with a budget definition's name
+	// exists but is not the ledger's (not a system row, or another resource
+	// type or unit). It is surfaced, never adopted.
+	ErrLimitDefinitionIncompatible = errors.New("brokerbudget: incompatible limit definition with a budget definition name")
+	// ErrReconcilePending: the ledger has not reconciled its rows against
+	// the desktop and agent records since this Hub started, so it admits
+	// nothing yet.
+	ErrReconcilePending = errors.New("brokerbudget: startup reconciliation pending")
 	// ErrEnforcementDisabled: broker quota enforcement is switched off.
 	// Unlike the count-only quota, the shared budget never admits
 	// unchecked.

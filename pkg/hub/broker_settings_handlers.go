@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokersettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -203,10 +205,14 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 	// checks yet, since permission is decided by what *changes*, computed
 	// below against the currently stored document).
 	var (
-		hasMaxAgents      bool
-		parsedMaxAgents   *int64
-		hasKSAMappings    bool
-		parsedKSAMappings map[string]string
+		hasMaxAgents        bool
+		parsedMaxAgents     *int64
+		hasKSAMappings      bool
+		parsedKSAMappings   map[string]string
+		hasDesktopDrain     bool
+		parsedDesktopDrain  bool
+		hasDesktopBudget    bool
+		parsedDesktopBudget *store.BrokerDesktopBudget
 	)
 	for key, raw := range req.Settings {
 		if _, ok := brokersettings.Lookup(key); !ok {
@@ -243,6 +249,29 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 			}
 			hasKSAMappings = true
 			parsedKSAMappings = mappings
+		case brokersettings.DesktopDrain.Name:
+			// null clears the drain, as for every other key.
+			var value *bool
+			if err := json.Unmarshal(raw, &value); err != nil {
+				BadRequest(w, fmt.Sprintf("invalid value for %q: must be a boolean or null", key))
+				return
+			}
+			hasDesktopDrain = true
+			parsedDesktopDrain = value != nil && *value
+		case brokersettings.DesktopBudget.Name:
+			var value *store.BrokerDesktopBudget
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&value); err != nil {
+				BadRequest(w, fmt.Sprintf("invalid value for %q: must be a desktop budget object or null", key))
+				return
+			}
+			if err := brokersettings.ValidateDesktopBudget(value); err != nil {
+				BadRequest(w, err.Error())
+				return
+			}
+			hasDesktopBudget = true
+			parsedDesktopBudget = value
 		}
 	}
 
@@ -265,6 +294,8 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 		newSettings = store.BrokerSettings{
 			MaxAgents:                        oldSettings.MaxAgents,
 			KubernetesServiceAccountMappings: brokersettings.NormalizeKubernetesServiceAccountMappings(oldSettings.KubernetesServiceAccountMappings),
+			DesktopDrain:                     oldSettings.DesktopDrain,
+			DesktopBudget:                    oldSettings.DesktopBudget,
 		}
 		if hasMaxAgents {
 			newSettings.MaxAgents = parsedMaxAgents
@@ -272,10 +303,18 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 		if hasKSAMappings {
 			newSettings.KubernetesServiceAccountMappings = parsedKSAMappings
 		}
+		if hasDesktopDrain {
+			newSettings.DesktopDrain = parsedDesktopDrain
+		}
+		if hasDesktopBudget {
+			newSettings.DesktopBudget = parsedDesktopBudget
+		}
 	} else {
 		newSettings = store.BrokerSettings{
 			MaxAgents:                        parsedMaxAgents,
 			KubernetesServiceAccountMappings: parsedKSAMappings,
+			DesktopDrain:                     parsedDesktopDrain,
+			DesktopBudget:                    parsedDesktopBudget,
 		}
 	}
 
@@ -346,6 +385,26 @@ func (s *Server) handlePutBrokerSettings(w http.ResponseWriter, r *http.Request,
 		TargetType:   "runtime_broker",
 		TargetID:     brokerID,
 	})
+
+	// Push the persisted drain to the co-located desktop provider's local
+	// gate (ptone/scion#12807). The settings document stays authoritative:
+	// desktop placement re-reads it on every create, so a missed push can
+	// only make the local gate stricter, never looser.
+	if oldSettings.DesktopDrain != newSettings.DesktopDrain {
+		if dc, ok := s.desktopBrokerAdapter.(desktops.DrainController); ok {
+			dc.SetBrokerDraining(brokerID, newSettings.DesktopDrain)
+		}
+	}
+	// A changed (added, removed or re-added) budget reconciles the broker's
+	// charges before its next admission, so desktops placed before the
+	// budget existed are charged first (ptone/scion#13027).
+	if s.desktopBudgetLedger != nil {
+		for _, key := range changed {
+			if key.Name == brokersettings.DesktopBudget.Name {
+				s.desktopBudgetLedger.InvalidateBroker(brokerID)
+			}
+		}
+	}
 
 	writeJSON(w, http.StatusOK, s.buildBrokerSettingsResponse(r, broker, rec))
 }

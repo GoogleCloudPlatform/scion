@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
@@ -281,6 +282,12 @@ func (d desktopDeps) Now() time.Time { return timeNow() }
 
 func (d desktopDeps) GlobalDesktopsExperimentEnabled() bool {
 	return d.s.experimentEnabled(experiments.Desktops)
+}
+
+func (d desktopDeps) BudgetLedger() *brokerbudget.Ledger { return d.s.desktopBudgetLedger }
+
+func (d desktopDeps) DesktopBudgetAdmissionEnabled() bool {
+	return d.s.experimentEnabled(experiments.DesktopsBrokerBudget)
 }
 
 func (d desktopDeps) CallerIdentity(ctx context.Context) (desktops.Caller, bool) {

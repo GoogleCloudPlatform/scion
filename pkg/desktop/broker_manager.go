@@ -35,6 +35,10 @@ var (
 	// provider backs a broker. Desktop sessions never run directly on the Hub
 	// or Runtime Broker host, and nothing re-enables that.
 	ErrIsolatedProviderRequired = errors.New("desktop sessions require an isolated provider; running on the Hub or Runtime Broker host is prohibited")
+	// ErrBrokerDraining is returned by ReserveAndCreate while the operator
+	// has set the broker draining (ptone/scion#12807): no new desktop is
+	// admitted, existing allocations are untouched.
+	ErrBrokerDraining = errors.New("runtime broker is draining; new desktops are refused")
 )
 
 // SourceFactory creates a CaptureSource for a newly provisioned desktop
@@ -87,9 +91,33 @@ type BrokerDesktopManager struct {
 	byDesktopID        map[string]*BrokerAllocation  // keyed by desktopID
 	pending            map[string]*pendingAllocation // in-flight creates keyed by desktopID
 	allocationReleases map[string]int                // per-allocation release count (strictly 0 -> 1)
-	usedSlots          int
-	releaseCount       int // total capacity slots released (for audit/verification)
-	closed             bool
+	// intents are placement intents keyed by desktopID: the owned tokens
+	// of Hub requests that have charged the desktop against the shared
+	// budget but not yet reached ReserveAndCreate (ptone/scion#13027).
+	// KnowsDesktop reads intents, pending and byDesktopID in one snapshot
+	// under mu, so a desktop is never "absent" between its charge and its
+	// allocation. Single-Hub scope: intents live in this process, next to
+	// the co-located provider they protect.
+	intents    map[string]map[uint64]struct{}
+	nextIntent uint64
+	// settled records, for this manager incarnation only, the desktop IDs
+	// whose placement this manager itself settled without a live
+	// allocation: a reservation whose source failed to start (the slot was
+	// handed back) or an allocation it tore down. It is the only basis on
+	// which DesktopSettledAbsent confirms an absence; an ID this
+	// incarnation never handled (after a restart, or when a create reply
+	// was lost before reaching it) is "not known", never absent
+	// (ptone/scion#13120). Bounded: the oldest entries are forgotten first,
+	// which only turns a confirmed absence back into "not known".
+	settled      map[string]struct{}
+	settledOrder []string
+	usedSlots    int
+	releaseCount int // total capacity slots released (for audit/verification)
+	closed       bool
+	// draining is the operator-set drain gate, distinct from closed
+	// (shutdown): it refuses new allocations only. It is pushed from the
+	// Hub's persisted broker settings (SetDraining), never from heartbeat.
+	draining bool
 }
 
 // NewBrokerDesktopManager creates a flat Runtime Broker desktop manager.
@@ -111,6 +139,60 @@ func NewBrokerDesktopManager(cfg BrokerDesktopConfig) *BrokerDesktopManager {
 		byDesktopID:        make(map[string]*BrokerAllocation),
 		pending:            make(map[string]*pendingAllocation),
 		allocationReleases: make(map[string]int),
+		intents:            make(map[string]map[uint64]struct{}),
+		settled:            make(map[string]struct{}),
+	}
+}
+
+// maxSettledDesktops bounds the settled set; beyond it the oldest entries
+// are forgotten (their desktops become "not known" again).
+const maxSettledDesktops = 4096
+
+// markSettledLocked records desktopID as settled without a live
+// allocation. Caller holds m.mu.
+func (m *BrokerDesktopManager) markSettledLocked(desktopID string) {
+	if _, ok := m.settled[desktopID]; ok {
+		return
+	}
+	m.settled[desktopID] = struct{}{}
+	m.settledOrder = append(m.settledOrder, desktopID)
+	for len(m.settledOrder) > maxSettledDesktops {
+		oldest := m.settledOrder[0]
+		m.settledOrder = m.settledOrder[1:]
+		delete(m.settled, oldest)
+	}
+}
+
+// BeginPlacementIntent records that a Hub request intends to allocate
+// desktopID and returns the function that withdraws exactly this intent
+// (idempotent; another attempt's intent is never cleared). The caller holds
+// the intent across its budget charge and ReserveAndCreate, withdrawing it
+// only after the allocation is registered or the attempt is compensated,
+// so the handoff intent -> pending/byDesktopID is covered without a gap.
+// The manager's mutex is a leaf lock: nothing else is acquired under it.
+func (m *BrokerDesktopManager) BeginPlacementIntent(desktopID string) (withdraw func()) {
+	m.mu.Lock()
+	m.nextIntent++
+	token := m.nextIntent
+	set, ok := m.intents[desktopID]
+	if !ok {
+		set = make(map[uint64]struct{})
+		m.intents[desktopID] = set
+	}
+	set[token] = struct{}{}
+	m.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if set, ok := m.intents[desktopID]; ok {
+				delete(set, token)
+				if len(set) == 0 {
+					delete(m.intents, desktopID)
+				}
+			}
+		})
 	}
 }
 
@@ -156,6 +238,22 @@ func (m *BrokerDesktopManager) checkEligibilityLocked() error {
 	return nil
 }
 
+// SetDraining sets or clears the operator drain gate. While set,
+// ReserveAndCreate refuses with ErrBrokerDraining; nothing else changes:
+// existing allocations keep streaming, control, cleanup and delete.
+func (m *BrokerDesktopManager) SetDraining(draining bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.draining = draining
+}
+
+// Draining reports the operator drain gate.
+func (m *BrokerDesktopManager) Draining() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.draining
+}
+
 // ReserveAndCreate atomically checks workload eligibility and capacity,
 // reserves one desktop slot (coalescing concurrent creates for the same
 // desktopID onto one allocation and one slot), starts the single-capture
@@ -199,6 +297,14 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 		<-pend.ready
 		return pend.alloc, pend.err
 	}
+	// Drain is checked under m.mu after the idempotent lookups above, so a
+	// retry of an already accepted desktop still returns its allocation
+	// while every new reservation is refused, whichever of reserve or
+	// drain came first.
+	if m.draining {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("%w (broker=%s)", ErrBrokerDraining, m.cfg.BrokerID)
+	}
 	if m.usedSlots >= m.cfg.MaxDesktops {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("%w (broker=%s, used=%d, max=%d)", ErrDesktopCapacityExhausted, m.cfg.BrokerID, m.usedSlots, m.cfg.MaxDesktops)
@@ -220,6 +326,7 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 		m.mu.Lock()
 		m.usedSlots--
 		delete(m.pending, desktopID)
+		m.markSettledLocked(desktopID)
 		pend.err = wrapped
 		close(pend.ready)
 		m.mu.Unlock()
@@ -232,6 +339,7 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 			m.usedSlots--
 		}
 		delete(m.pending, desktopID)
+		m.markSettledLocked(desktopID)
 		pend.err = ErrBrokerDesktopManagerClosed
 		close(pend.ready)
 		m.mu.Unlock()
@@ -252,10 +360,53 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 	m.allocations[allocationID] = alloc
 	m.byDesktopID[desktopID] = alloc
 	delete(m.pending, desktopID)
+	delete(m.settled, desktopID)
 	pend.alloc = alloc
 	close(pend.ready)
 	m.mu.Unlock()
 	return alloc, nil
+}
+
+// KnowsDesktop reports whether the broker holds an allocation for
+// desktopID (active or still being created) or a placement intent for it,
+// in one snapshot under the manager's mutex. It blocks on nothing but that
+// mutex. Not knowing a desktop is not evidence of its absence: see
+// DesktopSettledAbsent.
+func (m *BrokerDesktopManager) KnowsDesktop(desktopID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.knowsDesktopLocked(desktopID)
+}
+
+func (m *BrokerDesktopManager) knowsDesktopLocked(desktopID string) bool {
+	if _, ok := m.byDesktopID[desktopID]; ok {
+		return true
+	}
+	if _, ok := m.pending[desktopID]; ok {
+		return true
+	}
+	return len(m.intents[desktopID]) > 0
+}
+
+// DesktopSettledAbsent reports whether this manager incarnation positively
+// knows that desktopID holds no allocation: it handled the desktop itself
+// and settled it without a live allocation (its source failed to start, or
+// its allocation was torn down), and holds no allocation, in-flight create
+// or placement intent for it now. It is the broker-side confirmation the
+// Hub's budget reconciliation needs before it releases a charge whose
+// desktop row never appeared. A desktop this incarnation never handled,
+// for example after a broker restart or when the create reply was lost
+// before reaching this manager, is not absent, only unknown: the charge
+// stays until an authoritative inspection settles it (ptone/scion#13120).
+// One snapshot under the manager's mutex; blocks on nothing else.
+func (m *BrokerDesktopManager) DesktopSettledAbsent(desktopID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.knowsDesktopLocked(desktopID) {
+		return false
+	}
+	_, ok := m.settled[desktopID]
+	return ok
 }
 
 // GetByDesktopID looks up an active allocation by Desktop ID.
@@ -291,6 +442,7 @@ func (m *BrokerDesktopManager) DeleteAllocation(allocationID string) (released b
 	delete(m.allocations, allocationID)
 	if m.byDesktopID[alloc.DesktopID] == alloc {
 		delete(m.byDesktopID, alloc.DesktopID)
+		m.markSettledLocked(alloc.DesktopID)
 	}
 	if m.usedSlots > 0 {
 		m.usedSlots--

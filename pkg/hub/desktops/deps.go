@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -76,6 +77,45 @@ type PlacementPolicy interface {
 // Saved records on such a broker are masked and never streamed.
 type SourceVerificationReporter interface {
 	DesktopSourceUnverified(brokerID string) bool
+}
+
+// DrainController is an optional BrokerAdapter capability that pushes the
+// Hub's persisted operator drain (broker settings desktopDrain,
+// ptone/scion#12807) to a broker's local desktop gate, so the broker
+// refuses new reservations under its own lock as well. The settings
+// document stays authoritative: placement re-reads it on every create.
+type DrainController interface {
+	SetBrokerDraining(brokerID string, draining bool)
+}
+
+// AllocationReporter is an optional BrokerAdapter capability that
+// positively confirms a broker holds no allocation, in-flight create or
+// placement intent for a desktop, so the budget ledger may release a
+// charge whose desktop row never appeared (ptone/scion#13027). Only
+// knowledge the broker gained by handling that desktop itself in its
+// current run counts (a create it settled without an allocation, an
+// allocation it tore down); a desktop missing from its memory because the
+// broker restarted or never received the create is "not known", as is an
+// unregistered or unreachable broker: (false, nil), and the charge stays
+// pending authoritative inspection (ptone/scion#13120). It is called
+// inside the ledger's reconciliation transaction under the broker lock, so
+// an implementation must answer from in-process memory and never block on
+// I/O.
+type AllocationReporter interface {
+	DesktopAllocationAbsent(ctx context.Context, brokerID, desktopID string) (bool, error)
+}
+
+// PlacementIntentController is an optional BrokerAdapter capability paired
+// with AllocationReporter: a Hub request registers its intent to allocate
+// a desktop before charging it, holds it across the charge and
+// CreateDesktop, and withdraws it only after the allocation is registered
+// or the attempt is compensated. While held, DesktopAllocationAbsent is
+// false for that desktop, so reconciliation never releases a charge in the
+// window between the durable charge and the broker allocation. ok is false
+// when the broker has no local provider (nothing to protect: CreateDesktop
+// fails there and the charge is handed back).
+type PlacementIntentController interface {
+	BeginDesktopPlacement(brokerID, desktopID string) (withdraw func(), ok bool)
 }
 
 // WatchOnlyReporter is an optional BrokerAdapter capability reporting that a
@@ -140,4 +180,14 @@ type Deps interface {
 	IsDevUser(principalID string) bool
 	CheckOrigin(r *http.Request) bool
 	BrokerAdapter() BrokerAdapter
+	// BudgetLedger is the shared broker budget ledger (ptone/scion#12807),
+	// or nil when the hub has none; a broker with a configured desktopBudget
+	// then refuses placement.
+	BudgetLedger() *brokerbudget.Ledger
+	// DesktopBudgetAdmissionEnabled reports the hub.desktops_broker_budget
+	// experiment: ledger-charged placement on brokers with a shared budget.
+	// Off, a broker with a configured budget refuses new desktops (its
+	// agents are not charged yet, so a charge could not be trusted), and a
+	// broker without one keeps slot-count placement.
+	DesktopBudgetAdmissionEnabled() bool
 }

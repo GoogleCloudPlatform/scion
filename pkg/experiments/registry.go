@@ -258,6 +258,15 @@ const AgentPolicyTelemetryEnforcement = "agent_policy.telemetry_enforcement"
 // opt-in, and server-side exclusive operator handoff. Default off.
 const Desktops = "hub.desktops"
 
+// DesktopsBrokerBudget gates ledger-backed shared CPU/memory admission for
+// desktops on a mixed Runtime Broker (one with a desktopBudget broker
+// setting; ptone/scion#12807). Default off. While off, a broker with a
+// configured desktopBudget refuses new desktop placement (503
+// desktop_budget_admission_disabled) rather than admitting desktops next to
+// agents that are not yet charged against the same budget; brokers without
+// a desktopBudget keep their slot-count admission either way.
+const DesktopsBrokerBudget = "hub.desktops_broker_budget"
+
 // ProjectSSHKey gates project-scoped SSH git keys: the project SSH key and
 // known_hosts management API endpoints (/api/v1/projects/{id}/git/ssh-key,
 // /git/ssh-known-hosts, /git/ssh-known-hosts/scan) and Hub-side SSH git
@@ -2311,6 +2320,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#12795",
+		Owner:       "vdi-desktops",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        DesktopsBrokerBudget,
+		Title:       "Desktop broker budget admission",
+		Description: "Admit desktops on a mixed Runtime Broker against the broker's shared CPU/memory budget ledger (desktopBudget broker setting). While off, a broker with a configured budget refuses new desktop placement (ptone/scion#12807).",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12807",
 		Owner:       "vdi-desktops",
 		ReviewBy:    "2027-06-30",
 	},

@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,9 +34,11 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 )
 
+// Broker IDs are UUIDs because Runtime Broker rows exist for them (a broker
+// with charges but no row is retired, and reconciliation releases it).
 const (
-	brokerA = "broker-a"
-	brokerB = "broker-b"
+	brokerA = "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a"
+	brokerB = "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b"
 )
 
 // env is one ledger over a fresh store with a mutable per-broker budget map.
@@ -48,6 +51,13 @@ type env struct {
 	// draining brokers, consulted by the drain checker inside the tx.
 	draining sync.Map
 	enforced atomic.Bool
+	// skew is added to the ledger clock (ReconcileBroker's PendingGrace
+	// diagnostic).
+	skew atomic.Int64
+	// versions counts budget writes per broker (Config.BudgetVersion).
+	versions map[string]int
+	// absent holds "kind:id" keys the absence confirmer confirms absent.
+	absent sync.Map
 }
 
 // mixedBudget is a broker with 4000m / 8192MiB usable, desktops charged
@@ -66,7 +76,7 @@ func mixedBudget() *budget.BrokerBudget {
 func newEnv(t *testing.T, opts ...func(*Config)) *env {
 	t.Helper()
 	st := entadapter.NewCompositeStore(enttest.NewClient(t))
-	e := &env{t: t, st: st, budgets: map[string]*budget.BrokerBudget{brokerA: mixedBudget()}}
+	e := &env{t: t, st: st, budgets: map[string]*budget.BrokerBudget{brokerA: mixedBudget()}, versions: map[string]int{}}
 	e.enforced.Store(true)
 	cfg := Config{
 		Store: st,
@@ -88,6 +98,16 @@ func newEnv(t *testing.T, opts ...func(*Config)) *env {
 			return draining, nil
 		},
 		Enforced: e.enforced.Load,
+		Now:      func() time.Time { return time.Now().Add(time.Duration(e.skew.Load())) },
+		BudgetVersion: func(_ context.Context, brokerID string) (string, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return fmt.Sprint(e.versions[brokerID]), nil
+		},
+		AbsenceConfirmer: func(_ context.Context, brokerID string, kind budget.WorkloadKind, id string) (bool, error) {
+			_, ok := e.absent.Load(brokerID + "/" + string(kind) + ":" + id)
+			return ok, nil
+		},
 	}
 	for _, o := range opts {
 		o(&cfg)
@@ -95,13 +115,42 @@ func newEnv(t *testing.T, opts ...func(*Config)) *env {
 	l, err := New(cfg)
 	require.NoError(t, err)
 	e.ledger = l
-	require.NoError(t, SeedLimitDefinitions(context.Background(), st))
+	ctx := context.Background()
+	require.NoError(t, SeedLimitDefinitions(ctx, st))
+	for _, id := range []string{brokerA, brokerB} {
+		e.createBroker(id)
+	}
 	return e
+}
+
+// confirmAbsent makes the absence confirmer answer true for the workload.
+func (e *env) confirmAbsent(brokerID string, kind budget.WorkloadKind, id string) {
+	e.absent.Store(brokerID+"/"+string(kind)+":"+id, struct{}{})
+}
+
+// advance moves the ledger clock forward by d.
+func (e *env) advance(d time.Duration) { e.skew.Add(int64(d)) }
+
+// createBroker registers a Runtime Broker row for id (once per store: a
+// test's envs share one database).
+func (e *env) createBroker(id string) {
+	e.t.Helper()
+	if _, err := e.st.GetRuntimeBroker(context.Background(), id); err == nil {
+		return
+	}
+	require.NoError(e.t, e.st.CreateRuntimeBroker(context.Background(), &store.RuntimeBroker{
+		ID: id, Name: "broker " + id[:8], Slug: "broker-" + id[:8], Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			SupportedWorkloads: []string{store.BrokerWorkloadAgents, store.BrokerWorkloadDesktops},
+			EnabledWorkloads:   []string{store.BrokerWorkloadAgents, store.BrokerWorkloadDesktops},
+		},
+	}))
 }
 
 func (e *env) setBudget(brokerID string, b *budget.BrokerBudget) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.versions[brokerID]++
 	if b == nil {
 		delete(e.budgets, brokerID)
 		return

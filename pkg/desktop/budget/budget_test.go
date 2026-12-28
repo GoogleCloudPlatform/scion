@@ -17,6 +17,7 @@ package budget
 import (
 	"errors"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -207,6 +208,22 @@ func TestParseMemoryMiB(t *testing.T) {
 		_, err := ParseMemoryMiB(bad)
 		assert.True(t, errors.Is(err, ErrInvalidRequest), "%q: %v", bad, err)
 	}
+}
+
+func TestParseQuantity_LengthCap(t *testing.T) {
+	long := strings.Repeat("1", MaxQuantityLen+1)
+	for _, parse := range []func(string) (int64, error){ParseCPUMillis, ParseMemoryMiB} {
+		_, err := parse(long)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrInvalidRequest))
+		assert.NotContains(t, err.Error(), long[:10], "over-long input is not echoed")
+		// Exactly the cap is still parsed.
+		_, err = parse(strings.Repeat("0", MaxQuantityLen-1) + "1")
+		require.NoError(t, err)
+	}
+	// Whitespace counts toward the cap: it is checked before trimming.
+	_, err := ParseCPUMillis(strings.Repeat(" ", MaxQuantityLen) + "1")
+	assert.True(t, errors.Is(err, ErrInvalidRequest))
 }
 
 func TestParseRequest(t *testing.T) {

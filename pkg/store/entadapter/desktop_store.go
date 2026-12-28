@@ -169,6 +169,29 @@ func (s *DesktopStore) ListDesktopsByProject(ctx context.Context, projectID stri
 	return out, nil
 }
 
+// ListDesktopsByBroker returns the desktops pinned to brokerID whose
+// capacity_released is false, deleted or not, oldest first.
+func (s *DesktopStore) ListDesktopsByBroker(ctx context.Context, brokerID string) ([]*store.Desktop, error) {
+	if brokerID == "" {
+		return nil, fmt.Errorf("%w: broker_id is required", store.ErrInvalidInput)
+	}
+	rows, err := s.client.Desktop.Query().
+		Where(
+			desktop.BrokerIDEQ(brokerID),
+			desktop.CapacityReleased(false),
+		).
+		Order(ent.Asc(desktop.FieldCreatedAt)).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.Desktop, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, entDesktopToStore(r))
+	}
+	return out, nil
+}
+
 // CommitDesktopControl atomically commits active/pending operator and pause
 // state ONLY when control_generation == expectedGen, pending_operator_id ==
 // expectedPending, and deleted_at IS NULL. It never touches deleted_at or

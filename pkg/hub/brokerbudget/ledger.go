@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -66,6 +67,33 @@ type Config struct {
 	// refuses every shared-budget admission rather than admitting
 	// unchecked.
 	Enforced func() bool
+	// AgentsHoldingCapacity lists the agents on a broker that hold broker
+	// capacity, for ReconcileBroker to charge agents that have no charge
+	// yet. nil (this slice) leaves uncharged agents to the count-only
+	// quota; the agent-charging slice (S5) sets it so startup
+	// reconciliation covers both classes without redesign.
+	AgentsHoldingCapacity func(ctx context.Context, tx store.Store, brokerID string) ([]*store.Agent, error)
+	// BudgetVersion returns an opaque version of brokerID's budget
+	// configuration (for the settings document, its revision). Together
+	// with the budget's content it keys per-broker readiness: a changed
+	// version means the broker is reconciled again before it admits, even
+	// when the budget was removed and re-added unchanged, and on every hub
+	// replica. nil keys readiness on the budget's content alone.
+	BudgetVersion func(ctx context.Context, brokerID string) (string, error)
+	// AbsenceConfirmer positively confirms that the broker holds no
+	// allocation for a charged workload whose desktop or agent row does
+	// not exist (the charge precedes the row, so a missing row alone
+	// proves nothing). Only a confirmed absence releases such a charge;
+	// nil never confirms, and a (false, nil) answer means "not known". A
+	// confirmation must rest on what the broker did itself in its current
+	// run, never on the workload being missing from its memory: after a
+	// broker restart or a lost create reply the charge is uncertain and
+	// stays (reported Unresolved) until an authoritative inspection
+	// settles it (ptone/scion#13120).
+	AbsenceConfirmer func(ctx context.Context, brokerID string, kind budget.WorkloadKind, id string) (bool, error)
+	// Now is the clock ReconcileBroker ages unresolved charges with for
+	// its PendingGrace diagnostic. nil means time.Now.
+	Now func() time.Time
 }
 
 // Ledger admits and releases workload charges against a broker budget.
@@ -76,8 +104,27 @@ type Ledger struct {
 	drain   DrainChecker
 	enforce func() bool
 
+	agentsHoldingCapacity func(ctx context.Context, tx store.Store, brokerID string) ([]*store.Agent, error)
+	budgetVersion         func(ctx context.Context, brokerID string) (string, error)
+	absenceConfirmer      func(ctx context.Context, brokerID string, kind budget.WorkloadKind, id string) (bool, error)
+	now                   func() time.Time
+
 	mu          sync.Mutex
-	brokerLocks map[string]*sync.Mutex
+	brokerLocks map[string]*brokerLock
+
+	// reconciled maps a broker to the budget fingerprint its charges were
+	// last reconciled under; reconcileMu serializes reconciliation runs.
+	reconcileMu  sync.Mutex
+	reconciledMu sync.Mutex
+	reconciled   map[string]string
+}
+
+// brokerLock is one broker's in-process admission mutex with a holder
+// count, so the map entry is dropped when no caller holds or waits on it
+// and the map never grows with the number of broker IDs ever seen.
+type brokerLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // New returns a Ledger or an error when Store or Budgets is missing.
@@ -92,13 +139,23 @@ func New(cfg Config) (*Ledger, error) {
 	if logger == nil {
 		logger = slog.Default().With("component", "brokerbudget")
 	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &Ledger{
-		st:          cfg.Store,
-		logger:      logger,
-		budgets:     cfg.Budgets,
-		drain:       cfg.Drain,
-		enforce:     cfg.Enforced,
-		brokerLocks: make(map[string]*sync.Mutex),
+		st:      cfg.Store,
+		logger:  logger,
+		budgets: cfg.Budgets,
+		drain:   cfg.Drain,
+		enforce: cfg.Enforced,
+
+		agentsHoldingCapacity: cfg.AgentsHoldingCapacity,
+		budgetVersion:         cfg.BudgetVersion,
+		absenceConfirmer:      cfg.AbsenceConfirmer,
+		now:                   now,
+		brokerLocks:           make(map[string]*brokerLock),
+		reconciled:            make(map[string]string),
 	}, nil
 }
 
@@ -174,7 +231,11 @@ type definitions struct {
 // Before the transaction, a broker with no budget refuses a desktop with
 // ErrCapacityUnknown and reports an agent as OutcomeLegacy; an invalid
 // budget is ErrCapacityUnknown for both kinds; an off enforcement switch is
-// ErrEnforcementDisabled; a malformed request wraps store.ErrInvalidInput.
+// ErrEnforcementDisabled; a malformed request wraps store.ErrInvalidInput;
+// a broker whose charges have not been reconciled under its current budget
+// configuration (startup, a budget added, changed or re-added) is
+// reconciled first (ReconcileBroker) and refused with ErrReconcilePending
+// when that fails.
 func (l *Ledger) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, error) {
 	if req.BrokerID == "" {
 		return AdmitResult{}, fmt.Errorf("%w: broker ID is required", store.ErrInvalidInput)
@@ -202,14 +263,19 @@ func (l *Ledger) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, erro
 	if !l.isEnforced() {
 		return AdmitResult{}, fmt.Errorf("%w: broker %s", ErrEnforcementDisabled, req.BrokerID)
 	}
+	// A shared budget admits nothing before the broker's charges have been
+	// reconciled with the desktop and agent records under this budget
+	// configuration; legacy brokers, handled above, are not gated.
+	if err := l.ensureBrokerReconciled(ctx, req.BrokerID, b); err != nil {
+		return AdmitResult{}, err
+	}
 	charge, err := b.ChargeFor(req.Kind, req.Request)
 	if err != nil {
 		return AdmitResult{}, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
 	}
 
-	lock := l.lockFor(req.BrokerID)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := l.lockBroker(req.BrokerID)
+	defer unlock()
 
 	var res AdmitResult
 	err = l.st.WithTx(ctx, func(tx store.Store) error {
@@ -372,9 +438,8 @@ func (l *Ledger) Release(ctx context.Context, brokerID string, kind budget.Workl
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
 	}
-	lock := l.lockFor(brokerID)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := l.lockBroker(brokerID)
+	defer unlock()
 
 	err = l.st.WithTx(ctx, func(tx store.Store) error {
 		if err := tx.LockBrokerBudget(ctx, brokerID); err != nil {
@@ -470,38 +535,75 @@ func (l *Ledger) isEnforced() bool {
 	return l.enforce == nil || l.enforce()
 }
 
-// lockFor returns the process-local mutex for brokerID, creating it on
-// first use. Locks are never removed; the key space is one entry per broker
-// that has ever been charged.
-func (l *Ledger) lockFor(brokerID string) *sync.Mutex {
+// lockBroker takes brokerID's process-local admission mutex and returns the
+// function that releases it. The entry is reference counted and removed
+// when the last holder or waiter releases it, so the map is bounded by the
+// number of brokers with an admission in flight, not by the IDs ever seen
+// (callers pass broker IDs from Hub desktop, agent or broker records, but
+// the map does not rely on that).
+func (l *Ledger) lockBroker(brokerID string) (unlock func()) {
+	l.mu.Lock()
+	bl, ok := l.brokerLocks[brokerID]
+	if !ok {
+		bl = &brokerLock{}
+		l.brokerLocks[brokerID] = bl
+	}
+	bl.refs++
+	l.mu.Unlock()
+
+	bl.mu.Lock()
+	return func() {
+		bl.mu.Unlock()
+		l.mu.Lock()
+		bl.refs--
+		if bl.refs == 0 {
+			delete(l.brokerLocks, brokerID)
+		}
+		l.mu.Unlock()
+	}
+}
+
+// heldBrokerLocks reports the number of broker lock entries, for tests.
+func (l *Ledger) heldBrokerLocks() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	m, ok := l.brokerLocks[brokerID]
-	if !ok {
-		m = &sync.Mutex{}
-		l.brokerLocks[brokerID] = m
-	}
-	return m
+	return len(l.brokerLocks)
 }
 
 // loadDefinitions resolves both budget limit definitions by name, failing
-// closed when either is missing.
+// closed when either is missing (ErrLimitDefinitionMissing) or is not the
+// ledger's own definition (ErrLimitDefinitionIncompatible: a pre-existing
+// same-name row that is not a system row, or has another resource type or
+// unit, is never adopted as a ledger key).
 func loadDefinitions(ctx context.Context, st store.Store) (definitions, error) {
 	var defs definitions
 	for _, d := range []struct {
-		name string
+		spec store.LimitDefinition
 		dst  **store.LimitDefinition
-	}{{store.LimitBrokerBudgetCPUMillis, &defs.cpu}, {store.LimitBrokerBudgetMemoryMiB, &defs.mem}} {
-		def, err := st.GetLimitDefinitionByName(ctx, d.name)
+	}{{LimitDefinitionSpecs[0], &defs.cpu}, {LimitDefinitionSpecs[1], &defs.mem}} {
+		def, err := st.GetLimitDefinitionByName(ctx, d.spec.Name)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return definitions{}, fmt.Errorf("%w: %s", ErrLimitDefinitionMissing, d.name)
+				return definitions{}, fmt.Errorf("%w: %s", ErrLimitDefinitionMissing, d.spec.Name)
 			}
-			return definitions{}, fmt.Errorf("brokerbudget: lookup limit definition %s: %w", d.name, err)
+			return definitions{}, fmt.Errorf("brokerbudget: lookup limit definition %s: %w", d.spec.Name, err)
+		}
+		if err := checkDefinitionCompatible(*def, d.spec); err != nil {
+			return definitions{}, err
 		}
 		*d.dst = def
 	}
 	return defs, nil
+}
+
+// checkDefinitionCompatible verifies that an existing limit definition is
+// the ledger's: a system row with the spec's resource type and unit.
+func checkDefinitionCompatible(def, spec store.LimitDefinition) error {
+	if !def.System || def.ResourceType != spec.ResourceType || def.Unit != spec.Unit {
+		return fmt.Errorf("%w: %s exists with system=%t resource_type=%q unit=%q, want system=true resource_type=%q unit=%q",
+			ErrLimitDefinitionIncompatible, def.Name, def.System, def.ResourceType, def.Unit, spec.ResourceType, spec.Unit)
+	}
+	return nil
 }
 
 // activeRow returns key's active reservation for a limit, or nil when none.

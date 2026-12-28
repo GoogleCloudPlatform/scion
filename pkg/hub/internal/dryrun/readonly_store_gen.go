@@ -3794,6 +3794,13 @@ func (r *ReadOnlyStore) ListDesktopParticipants(_ context.Context, _ string) ([]
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) ListDesktopsByBroker(p0 context.Context, p1 string) ([]*store.Desktop, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListDesktopsByBroker(p0, p1)
+}
+
 func (r *ReadOnlyStore) ListDesktopsByProject(_ context.Context, _ string) ([]*store.Desktop, error) {
 	return nil, ErrReadOnly
 }

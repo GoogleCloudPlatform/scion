@@ -53,6 +53,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/cronzone"
 	"github.com/GoogleCloudPlatform/scion/pkg/cspreport"
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
@@ -65,6 +66,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	hubbranding "github.com/GoogleCloudPlatform/scion/pkg/hub/branding"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
@@ -3951,6 +3953,9 @@ type Server struct {
 	// desktopBrokerAdapter bridges Hub desktop routes to flat Runtime Broker
 	// desktop providers (ptone/scion#12795).
 	desktopBrokerAdapter desktops.BrokerAdapter
+	// desktopBudgetLedger charges desktops against a Runtime Broker's shared
+	// CPU/memory budget (ptone/scion#12807); nil when it could not be built.
+	desktopBudgetLedger *brokerbudget.Ledger
 
 	// reincarnationRequesterResolveTimeout bounds
 	// buildReincarnationRequesterContext's store calls (design Amendment
@@ -4932,6 +4937,41 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	// Seed system limit definitions for the quota/limits subsystem (Phase 2B).
 	// Shipped with unlimited defaults (DefaultValue=0) per sponsor decision OQ-2.
 	seedLimitDefinitions(ctx, s)
+
+	// Shared broker budget ledger (ptone/scion#12807): budget and operator
+	// drain come from the broker settings document; before a broker admits,
+	// its charges are reconciled with the desktop and agent records under
+	// its current budget configuration (the startup pass here warms that;
+	// a failure is retried on the broker's first admission). Reconciliation
+	// writes only from admission and this pass, never from a read path.
+	if ledger, err := brokerbudget.New(brokerbudget.Config{
+		Store:         s,
+		Logger:        logging.Subsystem("hub.broker-budget"),
+		Budgets:       brokerbudget.SettingsBudgetResolver(s),
+		BudgetVersion: brokerbudget.SettingsBudgetVersion(s),
+		Drain:         brokerbudget.SettingsDrainChecker(),
+		Enforced:      srv.brokerQuotasEnforced,
+		// A charge whose desktop row never appeared is released only when
+		// the co-located desktop provider confirms it holds no such
+		// allocation (ptone/scion#13027).
+		AbsenceConfirmer: func(ctx context.Context, brokerID string, kind budget.WorkloadKind, id string) (bool, error) {
+			if kind != budget.KindDesktop {
+				return false, nil
+			}
+			reporter, ok := srv.desktopBrokerAdapter.(desktops.AllocationReporter)
+			if !ok {
+				return false, nil
+			}
+			return reporter.DesktopAllocationAbsent(ctx, brokerID, id)
+		},
+	}); err != nil {
+		slog.Warn("broker budget ledger unavailable; brokers with a shared budget refuse desktop placement", "error", err)
+	} else {
+		srv.desktopBudgetLedger = ledger
+		if _, err := ledger.ReconcileAll(ctx); err != nil {
+			slog.Warn("broker budget startup reconciliation failed; retried on first admission", "error", err)
+		}
+	}
 
 	// Remove group memberships whose user and agent were both deleted
 	// (ON DELETE SET NULL leaves the row with both IDs NULL). Such rows are

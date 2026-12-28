@@ -5608,6 +5608,41 @@ type HubSetting struct {
 type BrokerSettings struct {
 	MaxAgents                        *int64            `json:"maxAgents,omitempty"`
 	KubernetesServiceAccountMappings map[string]string `json:"kubernetesServiceAccountMappings,omitempty"`
+	// DesktopDrain is the operator-set drain of the broker's desktop
+	// workload (ptone/scion#12807): while true, no new desktop is placed on
+	// the broker (explicit placement included) and existing desktops are
+	// untouched. It lives in the settings document, which heartbeats never
+	// write, so a heartbeat cannot clear it.
+	DesktopDrain bool `json:"desktopDrain,omitempty"`
+	// DesktopBudget is the broker's shared CPU/memory budget for desktops
+	// and agents (ptone/scion#12807). nil means the broker has no shared
+	// budget: desktops use the broker-local slot count and agents the
+	// count-only quota (legacy behavior).
+	DesktopBudget *BrokerDesktopBudget `json:"desktopBudget,omitempty"`
+}
+
+// BrokerDesktopBudget is the settings-document form of a broker's shared
+// budget (pkg/desktop/budget.BrokerBudget): CPU in millicores, memory in
+// MiB. Zero desktop defaults mean the product default (1000m / 2048 MiB);
+// zero class CPU/memory ceilings mean the whole usable budget; MaxAgents 0
+// leaves the agent count to max_agents_per_broker. The agent defaults and
+// MaxDesktops are required. Validation is budget.BrokerBudget.Validate via
+// pkg/hub/brokersettings.
+type BrokerDesktopBudget struct {
+	AllocatableCPUMillis    int64 `json:"allocatableCpuMillis"`
+	AllocatableMemoryMiB    int64 `json:"allocatableMemoryMib"`
+	HeadroomCPUMillis       int64 `json:"headroomCpuMillis,omitempty"`
+	HeadroomMemoryMiB       int64 `json:"headroomMemoryMib,omitempty"`
+	DesktopDefaultCPUMillis int64 `json:"desktopDefaultCpuMillis,omitempty"`
+	DesktopDefaultMemoryMiB int64 `json:"desktopDefaultMemoryMib,omitempty"`
+	AgentDefaultCPUMillis   int64 `json:"agentDefaultCpuMillis"`
+	AgentDefaultMemoryMiB   int64 `json:"agentDefaultMemoryMib"`
+	MaxDesktops             int64 `json:"maxDesktops"`
+	MaxDesktopCPUMillis     int64 `json:"maxDesktopCpuMillis,omitempty"`
+	MaxDesktopMemoryMiB     int64 `json:"maxDesktopMemoryMib,omitempty"`
+	MaxAgents               int64 `json:"maxAgents,omitempty"`
+	MaxAgentCPUMillis       int64 `json:"maxAgentCpuMillis,omitempty"`
+	MaxAgentMemoryMiB       int64 `json:"maxAgentMemoryMib,omitempty"`
 }
 
 // BrokerSettingsRecord is a BrokerSettings document plus the metadata needed

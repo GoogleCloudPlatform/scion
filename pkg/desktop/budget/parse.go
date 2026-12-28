@@ -52,11 +52,26 @@ var memorySuffixes = []struct {
 	{"m", bigMilli},
 }
 
+// MaxQuantityLen bounds the length of a quantity string. Longer input is
+// refused before parsing and never echoed in the error.
+const MaxQuantityLen = 64
+
+// checkQuantityLen refuses quantities longer than MaxQuantityLen.
+func checkQuantityLen(s string) error {
+	if len(s) > MaxQuantityLen {
+		return fmt.Errorf("%w: quantity longer than %d characters", ErrInvalidRequest, MaxQuantityLen)
+	}
+	return nil
+}
+
 // ParseCPUMillis parses a CPU quantity into millicores, rounding up: "500m"
 // is 500, "1" is 1000, "1.5" is 1500, "0.0001" is 1. An empty string is 0
-// (unspecified). Negative, non-numeric, malformed or overflowing values are
-// ErrInvalidRequest.
+// (unspecified). Negative, non-numeric, malformed, overflowing or over-long
+// (MaxQuantityLen) values are ErrInvalidRequest.
 func ParseCPUMillis(s string) (int64, error) {
+	if err := checkQuantityLen(s); err != nil {
+		return 0, err
+	}
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return 0, nil
@@ -70,9 +85,12 @@ func ParseCPUMillis(s string) (int64, error) {
 
 // ParseMemoryMiB parses a memory quantity into MiB, rounding up: "2Gi" is
 // 2048, "1.5Gi" is 1536, "100M" is 96, "1" (one byte) is 1. An empty string
-// is 0 (unspecified). Negative, non-numeric, malformed or overflowing values
-// are ErrInvalidRequest.
+// is 0 (unspecified). Negative, non-numeric, malformed, overflowing or
+// over-long (MaxQuantityLen) values are ErrInvalidRequest.
 func ParseMemoryMiB(s string) (int64, error) {
+	if err := checkQuantityLen(s); err != nil {
+		return 0, err
+	}
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return 0, nil

@@ -43,12 +43,17 @@ var LimitDefinitionSpecs = []store.LimitDefinition{
 }
 
 // SeedLimitDefinitions idempotently creates the budget limit definitions.
-// An existing row is left untouched; a concurrent seed by another Hub
-// replica is not an error.
+// An existing compatible row is left untouched; an existing row that is not
+// the ledger's (checkDefinitionCompatible) is ErrLimitDefinitionIncompatible
+// and nothing is written for it. A concurrent seed by another Hub replica is
+// not an error.
 func SeedLimitDefinitions(ctx context.Context, st store.Store) error {
 	for _, spec := range LimitDefinitionSpecs {
-		_, err := st.GetLimitDefinitionByName(ctx, spec.Name)
+		existing, err := st.GetLimitDefinitionByName(ctx, spec.Name)
 		if err == nil {
+			if err := checkDefinitionCompatible(*existing, spec); err != nil {
+				return err
+			}
 			continue
 		}
 		if !errors.Is(err, store.ErrNotFound) {
