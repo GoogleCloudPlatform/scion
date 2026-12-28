@@ -1,0 +1,350 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Validate Desktop Guest Image
+
+# Manual, read-only validation of image-build/desktop-linux. Nothing is pushed
+# anywhere: no registry login, no package write, no publication. Release is a
+# separate, separately authorized step. The local runtime checks use
+# --network=none and prove local capture only; guest Conduit connectivity is
+# tested independently with restricted connectivity.
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  validate-amd64:
+    name: Validate linux/amd64 candidate (build-only, local --network=none capture proofs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Prepare candidate output directory
+        run: mkdir -p "$RUNNER_TEMP/candidate"
+
+      - name: Build candidate OCI layout (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: image-build/desktop-linux
+          platforms: linux/amd64
+          push: false
+          provenance: false
+          sbom: false
+          build-args: GIT_COMMIT=${{ github.sha }}
+          outputs: type=oci,dest=${{ runner.temp }}/candidate/image.tar
+
+      - name: Load the exact OCI tarball into Docker
+        run: |
+          set -euo pipefail
+          out="$(docker load -i "$RUNNER_TEMP/candidate/image.tar")"
+          echo "$out"
+          ref="${out##*: }"
+          docker tag "$ref" scion-desktop-candidate:test
+          docker image inspect scion-desktop-candidate:test >/dev/null
+
+      - name: Record provenance
+        env:
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/report"
+          mkdir -p "$report"
+          df=image-build/desktop-linux/Dockerfile
+          base_ref="$(awk 'toupper($1)=="FROM"{print $2; exit}' "$df")"
+          base_digest="${base_ref##*@}"
+          case "$base_digest" in sha256:*) ;; *) echo "base image is not digest-pinned: $base_ref" >&2; exit 1;; esac
+
+          tar -C "$RUNNER_TEMP/candidate" -xOf "$RUNNER_TEMP/candidate/image.tar" index.json > "$report/oci-index.json"
+          oci_manifest_digest="$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1]))["manifests"]; assert len(m)==1, m; print(m[0]["digest"])' "$report/oci-index.json")"
+          local_image_id="$(docker image inspect --format '{{.Id}}' scion-desktop-candidate:test)"
+          # Tie the loaded image to the preserved OCI artifact: the manifest's
+          # config digest (classic image store ID) or the manifest digest
+          # (containerd image store ID) must equal the local image ID.
+          mhex="${oci_manifest_digest#sha256:}"
+          oci_config_digest="$(tar -C "$RUNNER_TEMP/candidate" -xOf "$RUNNER_TEMP/candidate/image.tar" "blobs/sha256/$mhex" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["config"]["digest"])')"
+          if [ "$local_image_id" = "$oci_config_digest" ]; then
+            id_tie="config digest"
+          elif [ "$local_image_id" = "$oci_manifest_digest" ]; then
+            id_tie="manifest digest"
+          else
+            echo "loaded image ID $local_image_id matches neither OCI config digest $oci_config_digest nor manifest digest $oci_manifest_digest" >&2
+            exit 1
+          fi
+          docker buildx imagetools inspect "$base_ref" --raw > "$report/base-index.json"
+          base_platform_digest="$(python3 -I -c '
+          import json,sys
+          for m in json.load(open(sys.argv[1])).get("manifests", []):
+              p = m.get("platform", {})
+              if p.get("os") == "linux" and p.get("architecture") == "amd64":
+                  print(m["digest"])
+          ' "$report/base-index.json")"
+          docker run --rm --network=none --entrypoint dpkg-query scion-desktop-candidate:test -W -f='${Package}=${Version}\n' > "$report/packages.txt"
+
+          {
+            echo "## Desktop guest image validation report"
+            echo
+            echo "- Git revision: \`$GIT_SHA\`"
+            echo "- Target architecture: \`linux/amd64\`"
+            echo "- Base image ref (from Dockerfile at this revision): \`$base_ref\`"
+            echo "- Base image pinned index digest: \`$base_digest\`"
+            echo "- Base image linux/amd64 platform manifest digest: \`${base_platform_digest:-unresolved}\`"
+            echo "- Candidate OCI manifest digest (from exported OCI layout, the artifact under test): \`$oci_manifest_digest\`"
+            echo "- Candidate OCI config digest: \`$oci_config_digest\`"
+            echo "- Local Docker image ID (runtime handle only; NOT a registry digest; verified equal to the OCI $id_tie): \`$local_image_id\`"
+            echo "- Resolved package versions: $(wc -l < "$report/packages.txt") packages, see \`packages.txt\`"
+            echo
+            echo "A local image ID cannot establish a published manifest digest. Release must verify the published digest and repeat the guest checks after a cold pull."
+          } | tee "$report/validation-report.md" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo
+            echo '<details><summary>Resolved packages (linux/amd64)</summary>'
+            echo
+            echo '```'
+            cat "$report/packages.txt"
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Local --network=none capture proofs
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/report"
+          img=scion-desktop-candidate:test
+          label="scion-validate=${GITHUB_RUN_ID}"
+          shim="$RUNNER_TEMP/shim"
+          mkdir -p "$shim"
+          chmod 755 "$shim"
+          printf '#!/bin/sh\nexit 1\n' > "$shim/wayvnc"
+          printf '#!/bin/sh\ntrap "exit 0" TERM\nwhile :; do sleep 0.1; done\n' > "$shim/sway-nosocket"
+          chmod 755 "$shim/wayvnc" "$shim/sway-nosocket"
+          # Isolation for every container: no network, no privileges, no
+          # capabilities, no host mounts, no display/socket/home.
+          iso=(--network=none --cap-drop=ALL --security-opt=no-new-privileges --label "$label"
+               --tmpfs /run/user/10001:uid=10001,gid=10001,mode=0700 --tmpfs /tmp)
+          results="$report/capture-proofs.md"
+          echo "### Local \`--network=none\` capture proofs (not Conduit connectivity checks)" > "$results"
+          pass() { echo "- PASS: $1" | tee -a "$results"; }
+          die() { echo "- FAIL: $1" | tee -a "$results"; docker ps -a --filter "label=$label" || true; docker logs "${2:-sv-main}" 2>&1 | tail -50 || true; exit 1; }
+
+          wait_exit() { # name timeout_seconds -> prints exit code
+            timeout "$2" docker wait "$1"
+          }
+
+          # --- A. Real guest: non-root, loopback-only listener, rendered frame.
+          docker run -d --name sv-main "${iso[@]}" "$img" >/dev/null
+          ok=0
+          for _ in $(seq 1 100); do
+            if docker exec sv-main sh -c 'grep -qi " 0100007F:170C .* 0A " /proc/net/tcp'; then ok=1; break; fi
+            [ "$(docker inspect -f '{{.State.Running}}' sv-main)" = true ] || die "guest exited before wayvnc listened"
+            sleep 0.2
+          done
+          [ "$ok" = 1 ] || die "wayvnc never listened on 127.0.0.1:5900"
+
+          uid="$(docker exec sv-main id -u)"
+          [ "$uid" != 0 ] && [ "$uid" = 10001 ] || die "guest main uid is $uid, want 10001"
+          pass "guest runs as non-root uid $uid"
+
+          listeners="$(docker exec sv-main sh -c 'cat /proc/net/tcp /proc/net/tcp6' | awk '$4=="0A"{print $2}' | sort -u)"
+          echo "listeners (hex addr:port): $listeners"
+          [ "$listeners" = "0100007F:170C" ] || die "listener set is not exactly 127.0.0.1:5900: $listeners"
+          pass "only listener is 127.0.0.1:5900 (no 0.0.0.0 or :: wildcard)"
+
+          pid="$(docker inspect -f '{{.State.Pid}}' sv-main)"
+          cat > "$RUNNER_TEMP/rfb.py" <<'PY'
+          import socket, struct, sys
+
+          def rd(s, n):
+              b = b""
+              while len(b) < n:
+                  c = s.recv(n - len(b))
+                  if not c:
+                      raise SystemExit("rfb: connection closed")
+                  b += c
+              return b
+
+          def capture():
+              s = socket.create_connection(("127.0.0.1", 5900), timeout=15)
+              rd(s, 12)
+              s.sendall(b"RFB 003.008\n")
+              n = rd(s, 1)[0]
+              types = rd(s, n)
+              if 1 not in types:
+                  raise SystemExit("rfb: no None security type offered: %r" % list(types))
+              s.sendall(b"\x01")
+              if struct.unpack(">I", rd(s, 4))[0] != 0:
+                  raise SystemExit("rfb: security failed")
+              s.sendall(b"\x01")
+              w, h = struct.unpack(">HH", rd(s, 4))
+              rd(s, 16)
+              rd(s, struct.unpack(">I", rd(s, 4))[0])
+              # 32bpp true colour, little endian, R<<16 G<<8 B.
+              s.sendall(struct.pack(">BxxxBBBBHHHBBBxxx", 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0))
+              s.sendall(struct.pack(">BxHi", 2, 1, 0))
+              s.sendall(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
+              fb = bytearray(w * h * 4)
+              got = 0
+              while got < w * h:
+                  t = rd(s, 1)[0]
+                  if t != 0:
+                      raise SystemExit("rfb: unexpected server message %d" % t)
+                  rd(s, 1)
+                  for _ in range(struct.unpack(">H", rd(s, 2))[0]):
+                      x, y, rw, rh, enc = struct.unpack(">HHHHi", rd(s, 12))
+                      if enc != 0:
+                          raise SystemExit("rfb: unexpected encoding %d" % enc)
+                      data = rd(s, rw * rh * 4)
+                      for row in range(rh):
+                          o = ((y + row) * w + x) * 4
+                          fb[o:o + rw * 4] = data[row * rw * 4:(row + 1) * rw * 4]
+                      got += rw * rh
+              return w, h, fb
+
+          def count(fb, rgb):
+              r, g, b = rgb
+              return bytes(fb).count(bytes([b, g, r, 0])) + bytes(fb).count(bytes([b, g, r, 255]))
+
+          if __name__ == "__main__":
+              marker = tuple(int(v) for v in sys.argv[1:4])
+              phase = sys.argv[4]
+              w, h, fb = capture()
+              colours = len({bytes(fb[i:i + 4]) for i in range(0, len(fb), 4)})
+              n = count(fb, marker)
+              print("frame %dx%d distinct_colours=%d marker_pixels=%d" % (w, h, colours, n))
+              if w <= 0 or h <= 0 or colours < 1:
+                  raise SystemExit("empty framebuffer")
+              if phase == "before" and n != 0:
+                  raise SystemExit("marker colour already present before launch")
+              if phase == "after" and n < 1000:
+                  raise SystemExit("marker not rendered in framebuffer")
+          PY
+          # Unique harmless marker colour for this run.
+          mr=$(( (GITHUB_RUN_ID % 200) + 30 )); mg=$(( (GITHUB_RUN_NUMBER % 200) + 30 )); mb=$(( (GITHUB_RUN_ATTEMPT * 37 + 11) % 200 + 30 ))
+          # Capture RFB from inside the guest's own network namespace (loopback only).
+          sudo nsenter -t "$pid" -n python3 -I "$RUNNER_TEMP/rfb.py" "$mr" "$mg" "$mb" before | tee "$report/rfb-before.txt" || die "baseline RFB capture failed"
+          pass "baseline RFB framebuffer captured over guest loopback"
+          docker exec -d -e WAYLAND_DISPLAY=wayland-1 sv-main foot -e sh -c "printf '\\033[48;2;${mr};${mg};${mb}m%*s\\033[0m' 4000 ''; echo MARKER-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}; sleep 600"
+          seen=0
+          for _ in $(seq 1 30); do
+            if sudo nsenter -t "$pid" -n python3 -I "$RUNNER_TEMP/rfb.py" "$mr" "$mg" "$mb" after > "$report/rfb-after.txt" 2>&1; then seen=1; break; fi
+            sleep 1
+          done
+          cat "$report/rfb-after.txt"
+          [ "$seen" = 1 ] || die "unique terminal marker never appeared in the RFB framebuffer"
+          pass "unique terminal marker (rgb $mr,$mg,$mb) rendered and read back through guest-loopback RFB"
+
+          # --- B. Steady-state SIGTERM: exit 0, nothing left behind.
+          start=$(date +%s)
+          docker kill -s TERM sv-main >/dev/null
+          rc="$(wait_exit sv-main 20)" || die "steady-state SIGTERM: container did not exit within 20s"
+          [ "$rc" = 0 ] || die "steady-state SIGTERM exit code $rc, want 0"
+          pass "steady-state SIGTERM exits 0 in $(( $(date +%s) - start ))s"
+          docker rm sv-main >/dev/null
+
+          # --- C. Persistent wayvnc failure: bounded, non-zero.
+          docker run -d --name sv-fail "${iso[@]}" -v "$shim:/shim:ro" \
+            -e PATH=/shim:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            -e WAYVNC_MAX_CONSECUTIVE_FAILURES=3 -e WAYVNC_RETRY_DELAY=0.1 "$img" >/dev/null
+          rc="$(wait_exit sv-fail 60)" || die "wayvnc failure loop did not terminate within 60s" sv-fail
+          [ "$rc" != 0 ] || die "persistent wayvnc failure exited 0" sv-fail
+          docker logs sv-fail 2>&1 | grep -q "failing closed" || die "no fail-closed message" sv-fail
+          pass "persistent wayvnc failure exits non-zero ($rc) after bounded retries"
+          docker rm sv-fail >/dev/null
+
+          # --- D. SIGTERM during startup (Wayland socket never appears).
+          cp "$shim/sway-nosocket" "$shim/sway"
+          docker run -d --name sv-start "${iso[@]}" -v "$shim:/shim:ro" \
+            -e PATH=/shim:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            -e SWAY_STARTUP_TICKS=600 "$img" >/dev/null
+          sleep 2
+          [ "$(docker inspect -f '{{.State.Running}}' sv-start)" = true ] || die "startup container exited early" sv-start
+          start=$(date +%s)
+          docker kill -s TERM sv-start >/dev/null
+          rc="$(wait_exit sv-start 20)" || die "startup SIGTERM: container did not exit within 20s" sv-start
+          [ "$rc" = 0 ] || die "startup SIGTERM exit code $rc, want 0" sv-start
+          pass "SIGTERM during startup exits 0 in $(( $(date +%s) - start ))s"
+          docker rm sv-start >/dev/null
+
+          # --- E. No leaked resources.
+          left="$(docker ps -aq --filter "label=$label")"
+          [ -z "$left" ] || die "leaked containers: $left"
+          pass "no leaked containers from this run"
+          cat "$results" >> "$GITHUB_STEP_SUMMARY"
+          cat "$results" >> "$report/validation-report.md"
+
+      - name: Remove any leftover test containers
+        if: always()
+        run: |
+          ids="$(docker ps -aq --filter "label=scion-validate=${GITHUB_RUN_ID}")"
+          if [ -n "$ids" ]; then docker rm -f $ids; fi
+
+      - name: Upload validation report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-image-validation-report-amd64
+          path: ${{ runner.temp }}/report
+          retention-days: 14
+
+      - name: Upload candidate OCI layout
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-image-candidate-oci-amd64
+          path: ${{ runner.temp }}/candidate/image.tar
+          retention-days: 7
+
+  build-multiarch-compile-only:
+    name: Multi-platform compile-only (linux/arm64 runtime UNVERIFIED)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build linux/amd64 and linux/arm64 (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: image-build/desktop-linux
+          platforms: linux/amd64,linux/arm64
+          push: false
+          build-args: GIT_COMMIT=${{ github.sha }}
+
+      - name: Summarize scope of this proof
+        run: |
+          {
+            echo "## Multi-platform compile-only"
+            echo
+            echo "This job proves **multi-platform compilation only** (linux/amd64 and linux/arm64 both build, QEMU-emulated, nothing pushed)."
+            echo "**linux/arm64 runtime remains unverified** until the guest checks are exercised on an arm64 runner; it cannot inherit the linux/amd64 runtime proof."
+          } >> "$GITHUB_STEP_SUMMARY"
