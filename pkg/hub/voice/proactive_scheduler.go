@@ -454,12 +454,30 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	if len(candidates) == 0 {
-		if len(digestExclusions) > 0 {
-			for _, r := range digestExclusions {
-				s.recordGate(r)
+	// Preserve every candidate exclusion observed during BuildDigestPlan once
+	// without double-counting exclusions re-observed by the single-item loop,
+	// persisting any IDs, changing speech, or issuing extra access reads.
+	var remainingDigestExclusions [gateReasonCount]int
+	for _, r := range digestExclusions {
+		if r < gateReasonCount {
+			remainingDigestExclusions[r]++
+		}
+	}
+	recordSingleExclusion := func(r ProactiveGateReason) {
+		if r < gateReasonCount && remainingDigestExclusions[r] > 0 {
+			remainingDigestExclusions[r]--
+		}
+		s.recordGate(r)
+	}
+	defer func() {
+		for r, n := range remainingDigestExclusions {
+			for range n {
+				s.recordGate(ProactiveGateReason(r))
 			}
-		} else {
+		}
+	}()
+	if len(candidates) == 0 {
+		if len(digestExclusions) == 0 {
 			s.recordGate(GateReasonNoCandidates)
 		}
 		return false
@@ -472,22 +490,22 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			continue
 		}
 		if slices.Contains(prefs.MutedAgentIDs, cand.SenderAgentID) {
-			s.recordGate(GateReasonSuppressed)
+			recordSingleExclusion(GateReasonSuppressed)
 			continue
 		}
 		if !slices.Contains(prefs.AllowedCategories, cand.Category) {
-			s.recordGate(GateReasonCategoryPolicy)
+			recordSingleExclusion(GateReasonCategoryPolicy)
 			continue
 		}
 
 		// Gate 7 (pre-synthesis): live source visibility & membership check.
 		acc, accErr := s.checkSourceAccess(ctx, snap, cand)
 		if accErr != nil {
-			s.recordGate(GateReasonSourceAccessError)
+			recordSingleExclusion(GateReasonSourceAccessError)
 			continue
 		}
 		if !acc.Allowed {
-			s.recordGate(GateReasonSourceAccessDenied)
+			recordSingleExclusion(GateReasonSourceAccessDenied)
 			continue
 		}
 
@@ -636,20 +654,14 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 		case voiceproto.ProactiveSpeechStarted:
 			return true
 
-		case voiceproto.ProactiveSpeechSynthFailed, voiceproto.ProactiveSpeechVerifyRejected:
-			if outcome == voiceproto.ProactiveSpeechSynthFailed {
-				s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeSynthFailed)
-			} else {
-				s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeVerifyRejected)
-			}
-			// Withhold audio, transition to card_only, zero automatic retries.
-			if _, mErr := s.store.MarkUpdateCardOnly(ctx, s.userID, cand.ID, s.now()); mErr != nil {
-				s.logger.Warn("voice proactive mark card_only failed",
-					"user_id", s.userID,
-					"update_id", cand.ID,
-					"error", mErr,
-				)
-			}
+		case voiceproto.ProactiveSpeechSynthFailed:
+			s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeSynthFailed)
+			s.markUpdateCardOnly(ctx, cand.ID)
+			return false
+
+		case voiceproto.ProactiveSpeechVerifyRejected:
+			s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeVerifyRejected)
+			s.markUpdateCardOnly(ctx, cand.ID)
 			return false
 
 		case voiceproto.ProactiveSpeechInterruptedAfterClaim:
@@ -681,6 +693,18 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 		}
 	}
 	return false
+}
+
+// markUpdateCardOnly withholds audio and transitions a failed-synth or
+// verification-rejected update to card_only with zero automatic retries.
+func (s *ProactiveScheduler) markUpdateCardOnly(ctx context.Context, updateID string) {
+	if _, mErr := s.store.MarkUpdateCardOnly(ctx, s.userID, updateID, s.now()); mErr != nil {
+		s.logger.Warn("voice proactive mark card_only failed",
+			"user_id", s.userID,
+			"update_id", updateID,
+			"error", mErr,
+		)
+	}
 }
 
 // emitArrivalCue plays at most one arrival cue for a batch of update

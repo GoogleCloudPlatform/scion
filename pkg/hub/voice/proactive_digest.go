@@ -508,7 +508,10 @@ func (s *ProactiveScheduler) recordClaimRefusal(err error) {
 	case errors.Is(err, store.ErrVoicePlaybackLeaseLost):
 		s.metrics.RecordRefusal(ProactiveRefusalLeaseLost)
 	case errors.Is(err, store.ErrVoiceProactiveNotClaimable):
-		s.metrics.RecordRefusal(ProactiveRefusalAlreadyClaimed)
+		// ErrVoiceProactiveNotClaimable covers missing row, closed topic,
+		// expiry, revision conflict, or concurrent claim without positive
+		// claim evidence; record the neutral not_claimable code.
+		s.metrics.RecordRefusal(ProactiveRefusalNotClaimable)
 	default:
 		s.metrics.RecordRefusal(ProactiveRefusalClaimError)
 	}

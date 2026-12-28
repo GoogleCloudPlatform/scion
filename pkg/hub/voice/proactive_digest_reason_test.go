@@ -338,6 +338,71 @@ func TestProactiveDigest_MixedBatchAndSingleItemFallbackExactCounts(t *testing.T
 		requireNoReasonOrMetricsLeak(t, h, eligible.ID, mutedAgent)
 	})
 
+	t.Run("mixed_fresh_eligible_before_muted_preserves_suppression_count", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		h.sched.metrics = NewProactiveMetrics()
+		mutedAgent := uuid.NewString()
+		setPrefs(t, h, func(p *store.VoiceProactivePreferences) {
+			p.MutedAgentIDs = []string{mutedAgent}
+		})
+
+		// Reverse order: eligible item sorts BEFORE the muted sibling
+		// (CreatedAt -10ms). Single-item speech returns after speaking the
+		// eligible item without visiting the muted sibling; the muted exclusion
+		// observed during BuildDigestPlan must still be recorded exactly once.
+		eligible := h.seedUpdate("Eligible fresh update first", h.clock().Add(-10*time.Millisecond))
+		_, err := h.ps.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+			OwnerUserID:          h.ownerID,
+			SourceKey:            "message:" + uuid.NewString(),
+			SourceMessageID:      uuid.NewString(),
+			SourceConversationID: uuid.NewString(),
+			ProjectID:            h.projectID,
+			SenderAgentID:        mutedAgent,
+			SenderAgentSlug:      "MutedBot",
+			ProjectSlug:          "Atlas",
+			Category:             store.VoiceProactiveCategoryBlocker,
+			TopicState:           store.VoiceProactiveTopicOpen,
+			Summary:              digestReasonSentinelSummary,
+			DeliveryStatus:       store.VoiceProactiveStatusPending,
+			AttemptState:         store.VoiceProactiveAttemptNone,
+			CreatedAt:            h.clock(),
+			ExpiresAt:            h.clock().Add(24 * time.Hour),
+		})
+		require.NoError(t, err)
+		h.advance(2 * time.Second)
+
+		require.True(t, h.sched.EvaluateAndSpeak(ctx))
+		require.Equal(t, map[string]int64{"suppressed": 1}, h.sched.GateReasonCounts())
+		calls, _, _ := h.mock.snapshot()
+		require.Equal(t, 1, calls)
+		requireNoReasonOrMetricsLeak(t, h, eligible.ID, mutedAgent)
+	})
+
+	t.Run("excluded_catch_up_plus_eligible_fresh_preserves_exclusion_and_speaks_fresh", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		h.sched.metrics = NewProactiveMetrics()
+
+		uCatchUpDenied := seedDigestCatchUpUpdate(t, h, "", "", store.VoiceProactiveCategoryBlocker, "cu-denied", digestReasonSentinelSummary)
+		uFreshOK := h.seedUpdate("Eligible fresh alongside excluded catch-up", h.clock())
+
+		var deniedAccessCalls atomic.Int32
+		h.sched.verifyAccess = func(_ context.Context, _ AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+			if u.ID == uCatchUpDenied.ID {
+				deniedAccessCalls.Add(1)
+				return SourceAccessResult{Allowed: false}, nil
+			}
+			return SourceAccessResult{Allowed: true, SenderAgentSlug: u.SenderAgentSlug, ProjectSlug: u.ProjectSlug}, nil
+		}
+		h.advance(2 * time.Second)
+
+		require.True(t, h.sched.EvaluateAndSpeak(ctx))
+		require.Equal(t, map[string]int64{"source_access_denied": 1}, h.sched.GateReasonCounts())
+		require.Equal(t, int32(1), deniedAccessCalls.Load(), "excluded catch-up item must not incur extra access reads")
+		calls, _, _ := h.mock.snapshot()
+		require.Equal(t, 1, calls)
+		requireNoReasonOrMetricsLeak(t, h, uCatchUpDenied.ID, uFreshOK.ID)
+	})
+
 	t.Run("mixed_catch_up_candidate_exclusions_plus_digest_spoken", func(t *testing.T) {
 		h := newParityHarness(t, "gemini", false, "")
 		h.sched.metrics = NewProactiveMetrics()
@@ -496,14 +561,15 @@ func TestProactiveScheduler_RevalidateFailureNeverCountsAsAlreadyClaimed(t *test
 		requireNoReasonOrMetricsLeak(t, h)
 	})
 
-	t.Run("positive_already_claimed_from_store_not_claimable", func(t *testing.T) {
+	t.Run("store_not_claimable_records_neutral_not_claimable_never_already_claimed", func(t *testing.T) {
 		h := newParityHarness(t, "gemini", false, "")
 		h.sched.metrics = NewProactiveMetrics()
 		u := h.seedUpdate(digestReasonSentinelSummary, h.clock())
 		h.advance(2 * time.Second)
 
 		// Dismiss the update after pre-synth verification so ClaimForSpeech
-		// returns store.ErrVoiceProactiveNotClaimable (positive store evidence).
+		// returns store.ErrVoiceProactiveNotClaimable (which also covers
+		// missing row, closed topic, expiry, and revision conflict).
 		dismissed := false
 		h.sched.verifyAccess = func(callCtx context.Context, _ AuthSnapshot, cand *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
 			if !dismissed {
@@ -518,9 +584,11 @@ func TestProactiveScheduler_RevalidateFailureNeverCountsAsAlreadyClaimed(t *test
 
 		require.False(t, h.sched.EvaluateAndSpeak(ctx))
 		require.Empty(t, h.sched.GateReasonCounts())
+		snap := h.sched.Metrics().Snapshot()
 		require.Equal(t, map[ProactiveRefusalReason]int64{
-			ProactiveRefusalAlreadyClaimed: 1,
-		}, h.sched.Metrics().Snapshot().ClaimRefusals)
+			ProactiveRefusalNotClaimable: 1,
+		}, snap.ClaimRefusals)
+		require.Zero(t, snap.ClaimRefusals[ProactiveRefusalAlreadyClaimed])
 		requireNoReasonOrMetricsLeak(t, h, u.ID)
 	})
 }

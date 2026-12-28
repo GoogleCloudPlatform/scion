@@ -56,6 +56,10 @@ const (
 func ClassifyProactiveInterruptReason(raw string) ProactiveInterruptReason {
 	norm := strings.ToLower(strings.TrimSpace(raw))
 	switch {
+	case norm == "client_interrupted":
+		return ProactiveInterruptClientInterrupted
+	case norm == "playback_error":
+		return ProactiveInterruptPlaybackError
 	case strings.Contains(norm, "barge"), strings.Contains(norm, "speech_start"), strings.Contains(norm, "ptt"), strings.Contains(norm, "user_stop"):
 		return ProactiveInterruptBargeIn
 	case strings.Contains(norm, "mute"):
@@ -101,7 +105,8 @@ func sanitizeProactiveInterruptReason(r ProactiveInterruptReason) ProactiveInter
 // duplicate-attempt or claim refusals.
 //
 // Closed vocabulary:
-//   - "already_claimed": store confirmed the update is no longer claimable (CAS/status)
+//   - "already_claimed": positive evidence that another attempt already claimed the update
+//   - "not_claimable": store returned ErrVoiceProactiveNotClaimable (missing row, closed topic, expiry, revision conflict, or concurrent claim)
 //   - "rate_limited": rate-budget check rejected the claim
 //   - "lease_lost": playback lease lost or superseded during claim
 //   - "duplicate_submission": duplicate proactive update submission rejected
@@ -110,6 +115,7 @@ type ProactiveRefusalReason string
 
 const (
 	ProactiveRefusalAlreadyClaimed      ProactiveRefusalReason = "already_claimed"
+	ProactiveRefusalNotClaimable        ProactiveRefusalReason = "not_claimable"
 	ProactiveRefusalRateLimited         ProactiveRefusalReason = "rate_limited"
 	ProactiveRefusalLeaseLost           ProactiveRefusalReason = "lease_lost"
 	ProactiveRefusalDuplicateSubmission ProactiveRefusalReason = "duplicate_submission"
@@ -119,6 +125,7 @@ const (
 func sanitizeProactiveRefusalReason(r ProactiveRefusalReason) ProactiveRefusalReason {
 	switch r {
 	case ProactiveRefusalAlreadyClaimed,
+		ProactiveRefusalNotClaimable,
 		ProactiveRefusalRateLimited,
 		ProactiveRefusalLeaseLost,
 		ProactiveRefusalDuplicateSubmission,
