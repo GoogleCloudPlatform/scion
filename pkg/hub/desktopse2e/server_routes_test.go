@@ -100,7 +100,8 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 		Status:     store.BrokerStatusOnline,
 	}))
 
-	// Unregistered broker on default Hub fails closed (502, never 201 fake desktop).
+	// Unregistered broker on default Hub is refused early with the stable
+	// isolated-provider code (never a late 502 and never a fake desktop).
 	failBody, _ := json.Marshal(desktops.CreateDesktopRequest{Name: "Unregistered Fail Closed"})
 	failReq, err := http.NewRequest(http.MethodPost, defaultHTTPSrv.URL+"/api/v1/projects/"+proj.ID+"/desktops", bytes.NewReader(failBody))
 	require.NoError(t, err)
@@ -108,7 +109,14 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 	failReq.Header.Set("Content-Type", "application/json")
 	failResp, err := http.DefaultClient.Do(failReq)
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusBadGateway, failResp.StatusCode)
+	assert.Equal(t, http.StatusUnprocessableEntity, failResp.StatusCode)
+	var failErr struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.NewDecoder(failResp.Body).Decode(&failErr)
+	assert.Equal(t, desktops.ErrCodeIsolatedProviderRequired, failErr.Error.Code)
 	_ = failResp.Body.Close()
 
 	// Now start a Hub Server with an explicitly registered BrokerDesktopManager.

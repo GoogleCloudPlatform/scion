@@ -580,6 +580,9 @@ func TestComponent_BrokerDesktopManager_EligibilityCapacityAndIdempotentDelete(t
 		SupportedWorkloads: []string{"desktops"},
 		EnabledWorkloads:   []string{"desktops"},
 		MaxDesktops:        1,
+		SourceFactory: func(context.Context, string, string) (CaptureSource, error) {
+			return NewSyntheticCaptureSource(MakeLiveTestFrame(32, 24, 1, 0x42)), nil
+		},
 	})
 	var wg sync.WaitGroup
 	var wins int
@@ -2036,6 +2039,9 @@ func TestBrokerDesktopManager_AllocationReleaseCount(t *testing.T) {
 		SupportedWorkloads: []string{"desktops"},
 		EnabledWorkloads:   []string{"desktops"},
 		MaxDesktops:        2,
+		SourceFactory: func(context.Context, string, string) (CaptureSource, error) {
+			return NewSyntheticCaptureSource(MakeLiveTestFrame(32, 24, 1, 0x42)), nil
+		},
 	})
 	t.Cleanup(func() { _ = mgr.Close() })
 
