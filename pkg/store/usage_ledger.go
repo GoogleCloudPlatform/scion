@@ -124,8 +124,9 @@ func ResolveRunAttributionHarness(ac *AgentAppliedConfig, ec *AgentEffectiveConf
 	return ""
 }
 
-// Usage ledger scope kinds for usage_scope_counters_daily and usage_budget_state.
+// Usage ledger scope kinds for usage_scope_counters_daily, quota_usage_daily, and usage_budget_state.
 const (
+	UsageScopeKindAgent       = "agent"
 	UsageScopeKindProject     = "project"
 	UsageScopeKindUser        = "user"
 	UsageScopeKindUserProject = "user_project"

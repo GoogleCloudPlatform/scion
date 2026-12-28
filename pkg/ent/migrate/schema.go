@@ -4460,6 +4460,51 @@ var (
 			},
 		},
 	}
+	// QuotaAgentOriginsColumns holds the columns for the "quota_agent_origins" table.
+	QuotaAgentOriginsColumns = []*schema.Column{
+		{Name: "child_agent_id", Type: field.TypeUUID},
+		{Name: "parent_agent_id", Type: field.TypeUUID},
+		{Name: "parent_run_id", Type: field.TypeString},
+		{Name: "inherited_user_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// QuotaAgentOriginsTable holds the schema information for the "quota_agent_origins" table.
+	QuotaAgentOriginsTable = &schema.Table{
+		Name:       "quota_agent_origins",
+		Columns:    QuotaAgentOriginsColumns,
+		PrimaryKey: []*schema.Column{QuotaAgentOriginsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "quota_agent_origins_parent_agent_id",
+				Unique:  false,
+				Columns: []*schema.Column{QuotaAgentOriginsColumns[1]},
+			},
+		},
+	}
+	// QuotaPoolObservationsColumns holds the columns for the "quota_pool_observations" table.
+	QuotaPoolObservationsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "group_id", Type: field.TypeString},
+		{Name: "project_scope_id", Type: field.TypeString, Default: ""},
+		{Name: "window_kind", Type: field.TypeString},
+		{Name: "started_at", Type: field.TypeTime},
+		{Name: "ended_at", Type: field.TypeTime, Nullable: true},
+		{Name: "had_gap", Type: field.TypeBool, Default: false},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// QuotaPoolObservationsTable holds the schema information for the "quota_pool_observations" table.
+	QuotaPoolObservationsTable = &schema.Table{
+		Name:       "quota_pool_observations",
+		Columns:    QuotaPoolObservationsColumns,
+		PrimaryKey: []*schema.Column{QuotaPoolObservationsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "quota_pool_observations_key",
+				Unique:  true,
+				Columns: []*schema.Column{QuotaPoolObservationsColumns[1], QuotaPoolObservationsColumns[2], QuotaPoolObservationsColumns[3]},
+			},
+		},
+	}
 	// QuotaUsageDailyColumns holds the columns for the "quota_usage_daily" table.
 	QuotaUsageDailyColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -7487,6 +7532,8 @@ var (
 		ProjectVisitorExclusionsTable,
 		ProjectVisitorRulesTable,
 		ProjectWorkspaceMigrationTable,
+		QuotaAgentOriginsTable,
+		QuotaPoolObservationsTable,
 		QuotaUsageDailyTable,
 		QuotaWeightHeadTable,
 		QuotaWeightRevisionsTable,
@@ -7859,6 +7906,12 @@ func init() {
 	}
 	ProjectWorkspaceMigrationTable.Annotation = &entsql.Annotation{
 		Table: "project_workspace_migration",
+	}
+	QuotaAgentOriginsTable.Annotation = &entsql.Annotation{
+		Table: "quota_agent_origins",
+	}
+	QuotaPoolObservationsTable.Annotation = &entsql.Annotation{
+		Table: "quota_pool_observations",
 	}
 	QuotaUsageDailyTable.Annotation = &entsql.Annotation{
 		Table: "quota_usage_daily",

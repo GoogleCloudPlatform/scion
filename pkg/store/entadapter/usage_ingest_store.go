@@ -257,8 +257,10 @@ func (s *UsageLedgerStore) ingestUsageBatchTx(ctx context.Context, client *ent.C
 		for _, ev := range uniqueEvents {
 			rev := batchQuotaWeights.Revision
 			ev.QuotaWeightRevision = &rev
-			if ev.QuotaGroupIDs == nil {
+			if ev.BillingUserID == nil || *ev.BillingUserID == "" {
 				ev.QuotaGroupIDs = []string{}
+			} else {
+				ev.QuotaGroupIDs = deduplicateQuotaGroupIDs(ev.QuotaGroupIDs)
 			}
 		}
 	}

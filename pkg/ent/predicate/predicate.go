@@ -339,6 +339,12 @@ type ProjectVisitorRule func(*sql.Selector)
 // ProjectWorkspaceMigration is the predicate function for projectworkspacemigration builders.
 type ProjectWorkspaceMigration func(*sql.Selector)
 
+// QuotaAgentOrigin is the predicate function for quotaagentorigin builders.
+type QuotaAgentOrigin func(*sql.Selector)
+
+// QuotaPoolObservation is the predicate function for quotapoolobservation builders.
+type QuotaPoolObservation func(*sql.Selector)
+
 // QuotaUsageDaily is the predicate function for quotausagedaily builders.
 type QuotaUsageDaily func(*sql.Selector)
 

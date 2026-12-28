@@ -116,6 +116,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaagentorigin"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotapoolobservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweightrevision"
@@ -4427,6 +4429,50 @@ func init() {
 	projectworkspacemigrationDescID := projectworkspacemigrationFields[0].Descriptor()
 	// projectworkspacemigration.DefaultID holds the default value on creation for the id field.
 	projectworkspacemigration.DefaultID = projectworkspacemigrationDescID.Default.(func() uuid.UUID)
+	quotaagentoriginFields := schema.QuotaAgentOrigin{}.Fields()
+	_ = quotaagentoriginFields
+	// quotaagentoriginDescParentRunID is the schema descriptor for parent_run_id field.
+	quotaagentoriginDescParentRunID := quotaagentoriginFields[2].Descriptor()
+	// quotaagentorigin.ParentRunIDValidator is a validator for the "parent_run_id" field. It is called by the builders before save.
+	quotaagentorigin.ParentRunIDValidator = quotaagentoriginDescParentRunID.Validators[0].(func(string) error)
+	// quotaagentoriginDescCreatedAt is the schema descriptor for created_at field.
+	quotaagentoriginDescCreatedAt := quotaagentoriginFields[4].Descriptor()
+	// quotaagentorigin.DefaultCreatedAt holds the default value on creation for the created_at field.
+	quotaagentorigin.DefaultCreatedAt = quotaagentoriginDescCreatedAt.Default.(func() time.Time)
+	// quotaagentoriginDescID is the schema descriptor for id field.
+	quotaagentoriginDescID := quotaagentoriginFields[0].Descriptor()
+	// quotaagentorigin.DefaultID holds the default value on creation for the id field.
+	quotaagentorigin.DefaultID = quotaagentoriginDescID.Default.(func() uuid.UUID)
+	quotapoolobservationFields := schema.QuotaPoolObservation{}.Fields()
+	_ = quotapoolobservationFields
+	// quotapoolobservationDescGroupID is the schema descriptor for group_id field.
+	quotapoolobservationDescGroupID := quotapoolobservationFields[1].Descriptor()
+	// quotapoolobservation.GroupIDValidator is a validator for the "group_id" field. It is called by the builders before save.
+	quotapoolobservation.GroupIDValidator = quotapoolobservationDescGroupID.Validators[0].(func(string) error)
+	// quotapoolobservationDescProjectScopeID is the schema descriptor for project_scope_id field.
+	quotapoolobservationDescProjectScopeID := quotapoolobservationFields[2].Descriptor()
+	// quotapoolobservation.DefaultProjectScopeID holds the default value on creation for the project_scope_id field.
+	quotapoolobservation.DefaultProjectScopeID = quotapoolobservationDescProjectScopeID.Default.(string)
+	// quotapoolobservationDescWindowKind is the schema descriptor for window_kind field.
+	quotapoolobservationDescWindowKind := quotapoolobservationFields[3].Descriptor()
+	// quotapoolobservation.WindowKindValidator is a validator for the "window_kind" field. It is called by the builders before save.
+	quotapoolobservation.WindowKindValidator = quotapoolobservationDescWindowKind.Validators[0].(func(string) error)
+	// quotapoolobservationDescStartedAt is the schema descriptor for started_at field.
+	quotapoolobservationDescStartedAt := quotapoolobservationFields[4].Descriptor()
+	// quotapoolobservation.DefaultStartedAt holds the default value on creation for the started_at field.
+	quotapoolobservation.DefaultStartedAt = quotapoolobservationDescStartedAt.Default.(func() time.Time)
+	// quotapoolobservationDescHadGap is the schema descriptor for had_gap field.
+	quotapoolobservationDescHadGap := quotapoolobservationFields[6].Descriptor()
+	// quotapoolobservation.DefaultHadGap holds the default value on creation for the had_gap field.
+	quotapoolobservation.DefaultHadGap = quotapoolobservationDescHadGap.Default.(bool)
+	// quotapoolobservationDescUpdatedAt is the schema descriptor for updated_at field.
+	quotapoolobservationDescUpdatedAt := quotapoolobservationFields[7].Descriptor()
+	// quotapoolobservation.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	quotapoolobservation.DefaultUpdatedAt = quotapoolobservationDescUpdatedAt.Default.(func() time.Time)
+	// quotapoolobservationDescID is the schema descriptor for id field.
+	quotapoolobservationDescID := quotapoolobservationFields[0].Descriptor()
+	// quotapoolobservation.DefaultID holds the default value on creation for the id field.
+	quotapoolobservation.DefaultID = quotapoolobservationDescID.Default.(func() uuid.UUID)
 	quotausagedailyFields := schema.QuotaUsageDaily{}.Fields()
 	_ = quotausagedailyFields
 	// quotausagedailyDescScopeKind is the schema descriptor for scope_kind field.

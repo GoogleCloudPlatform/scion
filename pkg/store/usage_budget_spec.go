@@ -217,6 +217,16 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 
 	// Operational weighted quotas (resource_type = "llm_units", unit = "quota_millis").
 	{
+		Name:                      LimitLLMUnitsPerAgentWeek,
+		ResourceType:              LimitResourceTypeLLMUnits,
+		Unit:                      LimitUnitQuotaMillis,
+		ScopeKind:                 UsageScopeKindAgent,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterQuotaMillis,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum weighted LLM quota units (in thousandths of a unit) per agent per UTC week (0 = unlimited)",
+	},
+	{
 		Name:                      LimitLLMUnitsPerUserWeek,
 		ResourceType:              LimitResourceTypeLLMUnits,
 		Unit:                      LimitUnitQuotaMillis,
@@ -225,6 +235,37 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 		CounterColumn:             UsageBudgetCounterQuotaMillis,
 		RequiresOperationalQuotas: true,
 		Description:               "Maximum weighted LLM quota units (in thousandths of a unit) per user per UTC week across all projects (0 = unlimited)",
+	},
+	{
+		Name:                      LimitLLMUnitsPerUserProjectWeek,
+		ResourceType:              LimitResourceTypeLLMUnits,
+		Unit:                      LimitUnitQuotaMillis,
+		ScopeKind:                 UsageScopeKindUserProject,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterQuotaMillis,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum weighted LLM quota units (in thousandths of a unit) per user within a project per UTC week (0 = unlimited)",
+	},
+	{
+		Name:                      LimitLLMUnitsPerProjectWeek,
+		ResourceType:              LimitResourceTypeLLMUnits,
+		Unit:                      LimitUnitQuotaMillis,
+		ScopeKind:                 UsageScopeKindProject,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterQuotaMillis,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum weighted LLM quota units (in thousandths of a unit) per project per UTC week (0 = unlimited)",
+	},
+	{
+		Name:                      LimitLLMUnitsPerGroupWeek,
+		ResourceType:              LimitResourceTypeLLMUnits,
+		Unit:                      LimitUnitQuotaMillis,
+		ScopeKind:                 UsageScopeKindGroup,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterQuotaMillis,
+		PooledGroup:               false, // Kept false so weighted pools stay independent of legacy raw/USD group seeding.
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum pooled weighted LLM quota units (in thousandths of a unit) across all effective members of a group per UTC week (0 = unlimited)",
 	},
 }
 
@@ -284,19 +325,42 @@ func UsageBudgetResourceRequiresOperationalQuotas(resourceType string) bool {
 	return false
 }
 
-// IsPooledGroupBudgetLimit reports whether name is a pooled user-group usage
-// budget limit (either raw-token or USD cost).
+// IsPooledGroupBudgetLimit reports whether name is a legacy pooled user-group
+// usage budget limit (raw-token or USD cost). Weighted operational quota pools
+// are intentionally excluded; use IsWeightedPooledGroupBudgetLimit for them.
 func IsPooledGroupBudgetLimit(name string) bool {
 	spec, ok := usageBudgetLimitSpecByName[name]
-	return ok && spec.PooledGroup
+	return ok && spec.PooledGroup && !spec.RequiresOperationalQuotas
 }
 
-// PooledGroupBudgetLimitNames returns all pooled user-group usage budget limit
-// names from the spec table in deterministic order.
+// PooledGroupBudgetLimitNames returns all legacy raw-token and USD pooled
+// user-group usage budget limit names from the spec table in deterministic
+// order. Weighted operational quota pools are intentionally excluded so they
+// never leak into legacy raw/USD seeding; use
+// WeightedPooledGroupBudgetLimitNames for weighted team pools.
 func PooledGroupBudgetLimitNames() []string {
 	out := make([]string, 0, 4)
 	for _, spec := range usageBudgetLimitSpecs {
-		if spec.PooledGroup {
+		if spec.PooledGroup && !spec.RequiresOperationalQuotas {
+			out = append(out, spec.Name)
+		}
+	}
+	return out
+}
+
+// IsWeightedPooledGroupBudgetLimit reports whether name is a weighted
+// operational quota pooled user-group limit (e.g. llm_units_per_group_week).
+func IsWeightedPooledGroupBudgetLimit(name string) bool {
+	spec, ok := usageBudgetLimitSpecByName[name]
+	return ok && spec.ScopeKind == UsageScopeKindGroup && spec.RequiresOperationalQuotas
+}
+
+// WeightedPooledGroupBudgetLimitNames returns all weighted operational quota
+// pooled user-group limit names from the spec table in deterministic order.
+func WeightedPooledGroupBudgetLimitNames() []string {
+	out := make([]string, 0, 3)
+	for _, spec := range usageBudgetLimitSpecs {
+		if spec.ScopeKind == UsageScopeKindGroup && spec.RequiresOperationalQuotas {
 			out = append(out, spec.Name)
 		}
 	}

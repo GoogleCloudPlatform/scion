@@ -123,6 +123,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaagentorigin"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotapoolobservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweightrevision"
@@ -359,6 +361,8 @@ func checkColumn(t, c string) error {
 			projectvisitorexclusion.Table:       projectvisitorexclusion.ValidColumn,
 			projectvisitorrule.Table:            projectvisitorrule.ValidColumn,
 			projectworkspacemigration.Table:     projectworkspacemigration.ValidColumn,
+			quotaagentorigin.Table:              quotaagentorigin.ValidColumn,
+			quotapoolobservation.Table:          quotapoolobservation.ValidColumn,
 			quotausagedaily.Table:               quotausagedaily.ValidColumn,
 			quotaweighthead.Table:               quotaweighthead.ValidColumn,
 			quotaweightrevision.Table:           quotaweightrevision.ValidColumn,

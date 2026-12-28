@@ -17,6 +17,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -38,6 +39,16 @@ const (
 // ErrBudgetStateConflict is returned by CompareAndSwapUsageBudgetState when
 // the stored state_version no longer matches expectedVersion.
 var ErrBudgetStateConflict = errors.New("usage budget state version conflict")
+
+// ErrStaleParentRun is returned by CreateAgentWithQuotaOrigin when the
+// authenticated parent agent's presented run ID or credential no longer matches
+// the locked parent row's active run or lacks authoritative run attribution.
+var ErrStaleParentRun = errors.New("stale or mismatched parent run")
+
+// ErrInvalidParentOrigin is returned by CreateAgentWithQuotaOrigin when the
+// trusted Hub-internal origin request is malformed (e.g. missing parent ID or
+// invalid UUID).
+var ErrInvalidParentOrigin = fmt.Errorf("%w: invalid parent quota origin", ErrInvalidInput)
 
 // Starter Hub-wide weighted quota schedule in thousandths of one quota unit,
 // and valid inclusive bounds for editable schedule weights (0.001–1000.000).
@@ -105,6 +116,38 @@ type QuotaUsageWindowSum struct {
 	ExcludedAnomalies     int64                        `json:"excludedAnomalies"`
 	UnmeteredCalls        int64                        `json:"unmeteredCalls"`
 	Revisions             []QuotaUsageRevisionSubtotal `json:"revisions,omitempty"`
+}
+
+// AgentQuotaOrigin is the immutable Hub-only billing origin record for an
+// agent-spawned child agent. Never projected onto store.Agent JSON or
+// credential claims.
+type AgentQuotaOrigin struct {
+	ChildAgentID    string    `json:"-"`
+	ParentAgentID   string    `json:"-"`
+	ParentRunID     string    `json:"-"`
+	InheritedUserID *string   `json:"-"`
+	CreatedAt       time.Time `json:"-"`
+}
+
+// AgentQuotaOriginRequest is the trusted Hub-internal input for atomic child
+// agent creation with quota origin binding. Never JSON-unmarshaled from client
+// requests.
+type AgentQuotaOriginRequest struct {
+	ParentAgentID         string `json:"-"`
+	PresentedRunID        string `json:"-"`
+	PresentedCredentialID string `json:"-"`
+}
+
+// QuotaPoolObservation tracks an observation episode for a weighted pooled
+// group quota keyed by (GroupID, ProjectScopeID, WindowKind).
+type QuotaPoolObservation struct {
+	GroupID        string     `json:"groupId"`
+	ProjectScopeID string     `json:"projectScopeId"`
+	WindowKind     string     `json:"windowKind"`
+	StartedAt      time.Time  `json:"startedAt"`
+	EndedAt        *time.Time `json:"endedAt,omitempty"`
+	HadGap         bool       `json:"hadGap"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
 // UsageBudgetStateKey uniquely identifies a usage_budget_state row.
@@ -354,4 +397,21 @@ type UsageBudgetStore interface {
 	// SweepQuotaUsageDaily deletes up to limit closed quota_usage_daily rows
 	// strictly older than cutoffDayUTC (day_utc < utcDayStart(cutoffDayUTC)).
 	SweepQuotaUsageDaily(ctx context.Context, cutoffDayUTC time.Time, limit int) (int64, error)
+
+	// RecordQuotaPoolObservationStart atomically records or preserves an active
+	// observation episode for (groupID, projectScopeID, windowKind). If no row
+	// exists, inserts with started_at=now, ended_at=nil, had_gap=false. If an
+	// active row exists (ended_at == nil), preserves started_at unchanged so cap
+	// edits never reset observation. If a previous episode ended (ended_at != nil),
+	// starts a fresh episode with started_at=now, ended_at=nil, had_gap=true.
+	RecordQuotaPoolObservationStart(ctx context.Context, groupID, projectScopeID, windowKind string, now time.Time) (*QuotaPoolObservation, error)
+
+	// EndQuotaPoolObservation sets ended_at=now on an active observation episode
+	// (ended_at IS NULL) for (groupID, projectScopeID, windowKind). Never touches
+	// quota_usage_daily.
+	EndQuotaPoolObservation(ctx context.Context, groupID, projectScopeID, windowKind string, now time.Time) error
+
+	// GetQuotaPoolObservation returns the observation record for
+	// (groupID, projectScopeID, windowKind), or ErrNotFound if never observed.
+	GetQuotaPoolObservation(ctx context.Context, groupID, projectScopeID, windowKind string) (*QuotaPoolObservation, error)
 }

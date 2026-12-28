@@ -1341,6 +1341,30 @@ func (f ProjectWorkspaceMigrationFunc) Mutate(ctx context.Context, m ent.Mutatio
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ProjectWorkspaceMigrationMutation", m)
 }
 
+// The QuotaAgentOriginFunc type is an adapter to allow the use of ordinary
+// function as QuotaAgentOrigin mutator.
+type QuotaAgentOriginFunc func(context.Context, *ent.QuotaAgentOriginMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f QuotaAgentOriginFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.QuotaAgentOriginMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.QuotaAgentOriginMutation", m)
+}
+
+// The QuotaPoolObservationFunc type is an adapter to allow the use of ordinary
+// function as QuotaPoolObservation mutator.
+type QuotaPoolObservationFunc func(context.Context, *ent.QuotaPoolObservationMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f QuotaPoolObservationFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.QuotaPoolObservationMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.QuotaPoolObservationMutation", m)
+}
+
 // The QuotaUsageDailyFunc type is an adapter to allow the use of ordinary
 // function as QuotaUsageDaily mutator.
 type QuotaUsageDailyFunc func(context.Context, *ent.QuotaUsageDailyMutation) (ent.Value, error)
