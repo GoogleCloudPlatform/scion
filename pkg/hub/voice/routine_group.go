@@ -218,6 +218,9 @@ type routineResolved struct {
 	// conflict is true when equal-revision snapshots disagree. The item stays
 	// individual and never collapses.
 	conflict bool
+	// tied holds every non-superseded (equal latest revision) snapshot, so
+	// conflicting associations are seen regardless of arrival order.
+	tied []RoutineReplyItem
 }
 
 // ProjectRoutine groups replies. It is pure and session-local: it takes only
@@ -271,8 +274,11 @@ func ProjectRoutine(parents []RoutineParentItem, replies []RoutineReplyItem) Rou
 		}
 		res := routineResolved{RoutineReplyItem: top}
 		for _, s := range snaps {
-			if s.Revision == top.Revision && routineKey(s) != routineKey(top) {
-				res.conflict = true
+			if s.Revision == top.Revision {
+				res.tied = append(res.tied, s)
+				if routineKey(s) != routineKey(top) {
+					res.conflict = true
+				}
 			}
 		}
 		live = append(live, res)
@@ -293,10 +299,16 @@ func ProjectRoutine(parents []RoutineParentItem, replies []RoutineReplyItem) Rou
 	// none of its replies may collapse.
 	markerParents := map[string]map[string]bool{}
 	for _, r := range live {
-		if markerParents[r.RoutineGroup] == nil {
-			markerParents[r.RoutineGroup] = map[string]bool{}
+		tied := r.tied
+		if len(tied) == 0 {
+			tied = []RoutineReplyItem{r.RoutineReplyItem}
 		}
-		markerParents[r.RoutineGroup][r.ParentID] = true
+		for _, t := range tied {
+			if markerParents[t.RoutineGroup] == nil {
+				markerParents[t.RoutineGroup] = map[string]bool{}
+			}
+			markerParents[t.RoutineGroup][t.ParentID] = true
+		}
 	}
 
 	buckets := map[string][]RoutineReplyItem{}

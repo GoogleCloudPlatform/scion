@@ -442,3 +442,29 @@ func TestRoutineGroupDuplicateParentSnapshots(t *testing.T) {
 		t.Errorf("duplicate clean parent: %+v", pr.Parents)
 	}
 }
+
+// Equal-latest snapshots of one reply under different parents must block
+// collapse of every reply sharing the marker, in either arrival order.
+func TestRoutineReplyTiedSnapshotParentConflictOrderIndependent(t *testing.T) {
+	g := routineGroupFor(t, "p", "build")
+	a := rItem("a", g, "p", 1, voiceproto.CardPlaybackCompleted)
+	b := rItem("b", g, "p", 2, voiceproto.CardPlaybackCompleted)
+	cp := rItem("c", g, "p", 3, voiceproto.CardPlaybackCompleted)
+	cq := cp
+	cq.ParentID = "q"
+	ps := []RoutineParentItem{{ID: "p"}, {ID: "q"}}
+	for name, in := range map[string][]RoutineReplyItem{"p,q": {a, b, cp, cq}, "q,p": {a, b, cq, cp}} {
+		pr := ProjectRoutine(ps, in)
+		noGroup(t, name, pr)
+		if len(pr.Entries) != 3 {
+			t.Errorf("%s: want 3 individual entries: %+v", name, pr.Entries)
+		}
+	}
+	// A superseded older revision under another parent is not a conflict.
+	old := cq
+	old.Revision = 0
+	pr := ProjectRoutine(ps, []RoutineReplyItem{a, b, old, cp})
+	if len(pr.Entries) != 1 || ids(pr.Entries[0]) != "a,b,c" {
+		t.Errorf("newer revision control: %+v", pr.Entries)
+	}
+}
