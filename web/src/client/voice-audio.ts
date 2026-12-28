@@ -43,6 +43,112 @@ export interface VoiceCaptureFrameMeta {
   readonly sourcePeak?: number | undefined;
 }
 
+/** Content-free per-frame consumption metadata reported by the playback AudioWorklet. */
+export interface VoicePlaybackRenderedMeta {
+  /** True only when the wire frame carried >= 1 PCM16 sample and was fully copied to output. */
+  readonly consumed: boolean;
+  /** True only when `consumed` is true and at least one post-resample output sample was !== 0. */
+  readonly nonzero: boolean;
+  /** True when the frame belonged to a cue playback (excluded from speech counters). */
+  readonly isCue: boolean;
+}
+
+/** Optional per-frame flags passed to the playback AudioWorklet or attempt tracker. */
+export interface VoicePlaybackFrameOptions {
+  /** Marks a frame or attempt as cue audio so it neither clears nor adds to speech counters. */
+  readonly isCue?: boolean | undefined;
+}
+
+/**
+ * Content-free snapshot of browser-side rendered PCM frame counters for the
+ * current or most recent non-cue playback attempt (wire PCM frame units, never
+ * WebAudio process() quanta). Contains zero audio, waveform, text, or IDs.
+ */
+export interface VoicePlaybackPcmFrameCounters {
+  readonly renderedPcmFrames: number;
+  readonly renderedNonzeroPcmFrames: number;
+}
+
+/**
+ * Attempt-local, content-free browser PCM frame counter.
+ *
+ * Counts fully copied non-cue wire PCM frames (and separately nonzero frames
+ * measured post-resample in the playback AudioWorklet), deduplicated by exact
+ * `(generation, seq)`. Retains the last non-cue attempt's totals after
+ * completion or interruption until the next accepted non-cue start/resume or
+ * teardown (`reset()`). Cues neither clear nor add.
+ */
+export class VoicePlaybackFrameCounter {
+  private renderedPcmFrames = 0;
+  private renderedNonzeroPcmFrames = 0;
+  private activeGeneration = 0;
+  private minGeneration = 0;
+  private attemptActive = false;
+  private readonly seenSeqs = new Set<number>();
+
+  get currentGeneration(): number {
+    return this.activeGeneration;
+  }
+
+  beginAttempt(generation: number, options?: VoicePlaybackFrameOptions): void {
+    if (options?.isCue) return;
+    if (generation < this.minGeneration || generation < this.activeGeneration) {
+      return;
+    }
+    this.renderedPcmFrames = 0;
+    this.renderedNonzeroPcmFrames = 0;
+    this.seenSeqs.clear();
+    this.activeGeneration = generation;
+    this.attemptActive = true;
+  }
+
+  recordRendered(generation: number, seq: number, meta: VoicePlaybackRenderedMeta): void {
+    if (!this.attemptActive) return;
+    if (meta.isCue) return;
+    if (generation < this.minGeneration || generation !== this.activeGeneration) {
+      return;
+    }
+    if (!meta.consumed) return;
+    if (this.seenSeqs.has(seq)) return;
+    this.seenSeqs.add(seq);
+    this.renderedPcmFrames++;
+    if (meta.nonzero) {
+      this.renderedNonzeroPcmFrames++;
+    }
+  }
+
+  endAttempt(generation?: number): void {
+    if (!this.attemptActive) return;
+    if (generation !== undefined && generation !== this.activeGeneration) return;
+    this.attemptActive = false;
+  }
+
+  flush(minGeneration: number): void {
+    if (minGeneration > this.minGeneration) {
+      this.minGeneration = minGeneration;
+    }
+    if (this.attemptActive && this.activeGeneration < this.minGeneration) {
+      this.attemptActive = false;
+    }
+  }
+
+  reset(): void {
+    this.renderedPcmFrames = 0;
+    this.renderedNonzeroPcmFrames = 0;
+    this.activeGeneration = 0;
+    this.minGeneration = 0;
+    this.attemptActive = false;
+    this.seenSeqs.clear();
+  }
+
+  snapshot(): VoicePlaybackPcmFrameCounters {
+    return {
+      renderedPcmFrames: this.renderedPcmFrames,
+      renderedNonzeroPcmFrames: this.renderedNonzeroPcmFrames,
+    };
+  }
+}
+
 export interface VoiceAudioCaptureSession {
   /** Stops all MediaStreamTracks and disconnects audio graph nodes immediately. */
   stop(): void;
@@ -65,8 +171,26 @@ export interface VoiceAudioEngine {
     seq: number,
     pcm: Uint8Array,
     format: AudioFormat,
-    onRendered: (generation: number, seq: number, queueDepth?: number) => void
+    onRendered: (
+      generation: number,
+      seq: number,
+      queueDepth?: number,
+      meta?: VoicePlaybackRenderedMeta
+    ) => void,
+    options?: VoicePlaybackFrameOptions
   ): Promise<void>;
+  /**
+   * Optional: marks an accepted playback start/resume for attempt-local PCM
+   * frame counting. Cue starts (`isCue: true`) neither clear nor add.
+   */
+  beginPlaybackAttempt?(generation: number, options?: VoicePlaybackFrameOptions): void;
+  /**
+   * Optional: marks the active non-cue attempt completed/interrupted while
+   * keeping its totals readable until the next non-cue start/resume or teardown.
+   */
+  endPlaybackAttempt?(generation?: number): void;
+  /** Optional: returns the content-free PCM frame counter snapshot for the last non-cue attempt. */
+  playbackFrameCountersSnapshot?(): VoicePlaybackPcmFrameCounters;
   /**
    * Optional: registers a payload-free callback fired when the playback queue runs
    * dry after audio was playing (includes normal end; the controller classifies it).
@@ -160,8 +284,14 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   private onQueueDropCallback: ((totalDrops: number) => void) | null = null;
   private onInterruptionCallback: (() => void) | null = null;
   private onRenderedCallback:
-    | ((generation: number, seq: number, queueDepth?: number) => void)
+    | ((
+        generation: number,
+        seq: number,
+        queueDepth?: number,
+        meta?: VoicePlaybackRenderedMeta
+      ) => void)
     | null = null;
+  private readonly frameCounter = new VoicePlaybackFrameCounter();
 
   async acquireMicrophone(): Promise<MediaStream> {
     if (
@@ -258,10 +388,19 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     seq: number,
     pcm: Uint8Array,
     format: AudioFormat,
-    onRendered: (generation: number, seq: number, queueDepth?: number) => void
+    onRendered: (
+      generation: number,
+      seq: number,
+      queueDepth?: number,
+      meta?: VoicePlaybackRenderedMeta
+    ) => void,
+    options?: VoicePlaybackFrameOptions
   ): Promise<void> {
     const ctx = await this.ensureAudioContextWithWorklet();
     this.onRenderedCallback = onRendered;
+    if (!options?.isCue && generation > this.frameCounter.currentGeneration) {
+      this.frameCounter.beginAttempt(generation);
+    }
     if (!this.playbackNode) {
       const node = new AudioWorkletNode(ctx, 'scion-voice-playback', {
         numberOfInputs: 0,
@@ -277,11 +416,21 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
           generation?: number;
           seq?: number;
           queueDepth?: number;
+          consumed?: boolean;
+          nonzero?: boolean;
+          isCue?: boolean;
           durationMs?: number;
           total?: number;
         };
         if (msg?.type === 'rendered' && msg.generation !== undefined && msg.seq !== undefined) {
-          this.onRenderedCallback?.(msg.generation, msg.seq, msg.queueDepth);
+          const consumed = Boolean(msg.consumed);
+          const meta: VoicePlaybackRenderedMeta = {
+            consumed,
+            nonzero: consumed && Boolean(msg.nonzero),
+            isCue: Boolean(msg.isCue),
+          };
+          this.frameCounter.recordRendered(msg.generation, msg.seq, meta);
+          this.onRenderedCallback?.(msg.generation, msg.seq, msg.queueDepth, meta);
         } else if (msg?.type === 'underrun') {
           this.onUnderrunCallback?.(msg.generation);
         } else if (msg?.type === 'gap' && typeof msg.durationMs === 'number') {
@@ -303,9 +452,22 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
         seq,
         pcm: copy.buffer,
         sourceSampleRateHz: format.sample_rate_hz,
+        ...(options?.isCue ? { isCue: true } : {}),
       },
       [copy.buffer]
     );
+  }
+
+  beginPlaybackAttempt(generation: number, options?: VoicePlaybackFrameOptions): void {
+    this.frameCounter.beginAttempt(generation, options);
+  }
+
+  endPlaybackAttempt(generation?: number): void {
+    this.frameCounter.endAttempt(generation);
+  }
+
+  playbackFrameCountersSnapshot(): VoicePlaybackPcmFrameCounters {
+    return this.frameCounter.snapshot();
   }
 
   isOutputRunning(): boolean {
@@ -382,6 +544,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   }
 
   flushPlayback(minGeneration: number): void {
+    this.frameCounter.flush(minGeneration);
     if (!this.playbackNode) return;
     try {
       this.playbackNode.port.postMessage({ type: 'flush', minGeneration });
@@ -406,6 +569,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
 
   dispose(): void {
     this.resetPlaybackGraph();
+    this.frameCounter.reset();
     this.onRenderedCallback = null;
     this.onUnderrunCallback = null;
     this.onGapCallback = null;
