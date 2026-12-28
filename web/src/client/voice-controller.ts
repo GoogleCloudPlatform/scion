@@ -1843,8 +1843,10 @@ export class VoiceController {
       });
       if (token !== this.continuityFetchToken) return;
       if (res.status === 503) {
-        this.continuityDegraded = true;
-        this.playbackOwner = false;
+        // An ownership message or reconnect that landed during the request is
+        // newer than this failure; only a current 503 fails closed.
+        if (leaseSeq !== this.playbackLeaseSeq) return;
+        this.markPlaybackDegraded();
         this.notify();
         return;
       }
@@ -7088,20 +7090,43 @@ export class VoiceController {
     }
   }
 
+  /** Fail-closed ownership state for degraded continuity; drops stale holder evidence. */
+  private markPlaybackDegraded(): void {
+    this.continuityDegraded = true;
+    this.playbackOwner = false;
+    this.playbackActiveElsewhere = false;
+    this.playbackLeaseAnnouncement = '';
+    this.playbackMovePending = false;
+  }
+
   private applyContinuityStatusResponse(body: ContinuityStatusResponse, applyLease = true): void {
-    this.continuityDegraded = body.degraded === true;
-    this.continuationVerified = body.continuation_verified === true;
     const lease = applyLease ? body.playback_lease : undefined;
-    if (
-      lease &&
+    const staleGeneration =
+      lease !== undefined &&
       typeof lease.generation === 'number' &&
-      lease.generation >= this.playbackLeaseGeneration
-    ) {
+      lease.generation < this.playbackLeaseGeneration;
+    // A response overtaken by a socket ownership message or a newer generation
+    // must not mutate ownership or degradation state.
+    const current = applyLease && !staleGeneration;
+    if (current) {
+      if (body.degraded === true) {
+        this.markPlaybackDegraded();
+      } else {
+        this.continuityDegraded = false;
+      }
+      this.continuationVerified = body.continuation_verified === true;
+    }
+    if (current && lease && typeof lease.generation === 'number' && body.degraded !== true) {
       this.playbackLeaseGeneration = lease.generation;
-      this.playbackOwner = body.degraded ? false : lease.owner === true;
-      this.playbackActiveElsewhere = body.degraded ? false : lease.active_elsewhere === true;
-      if (this.playbackActiveElsewhere && this.playbackMovePending) {
-        this.playbackLeaseAnnouncement = 'Another tab or device has audio control.';
+      this.playbackOwner = lease.owner === true;
+      this.playbackActiveElsewhere = lease.active_elsewhere === true;
+      if (this.playbackActiveElsewhere) {
+        if (this.playbackMovePending) {
+          this.playbackLeaseAnnouncement = 'Another tab or device has audio control.';
+        }
+      } else if (!this.playbackOwner) {
+        // No confirmed holder: drop a holder announcement that no longer holds.
+        this.playbackLeaseAnnouncement = '';
       }
       this.playbackMovePending = false;
     }
