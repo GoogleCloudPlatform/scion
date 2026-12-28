@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -39,4 +40,5 @@ func TestFormatBudgetConsumedCap_QuotaMillis(t *testing.T) {
 	assert.Equal(t, "340 / 1,000 units", formatBudgetConsumedCap(340_000, &cap1000, "quota_millis", "complete"))
 	assert.Equal(t, "340.5* / 1,000 units", formatBudgetConsumedCap(340_500, &cap1000, "quota_millis", "partial"))
 	assert.Equal(t, "0.05 units / unlimited", formatBudgetConsumedCap(50, nil, "quota_millis", "complete"))
+	assert.Equal(t, "-9,223,372,036,854,775.808", formatQuotaUnits(math.MinInt64))
 }

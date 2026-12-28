@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -668,7 +669,11 @@ func formatQuotaUnits(millis int64) string {
 	neg := millis < 0
 	var abs uint64
 	if neg {
-		abs = uint64(-millis)
+		if millis == math.MinInt64 {
+			abs = uint64(math.MaxInt64) + 1
+		} else {
+			abs = uint64(-millis)
+		}
 	} else {
 		abs = uint64(millis)
 	}
