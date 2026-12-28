@@ -64,7 +64,7 @@ export { clearAllAutoConfirmStorage };
 
 export const AUTO_CONFIRM_BURST_LIMIT = 10;
 export const AUTO_CONFIRM_BURST_WINDOW_MS = 60_000;
-export const AUTO_CONFIRM_PAUSED_BURST_REASON = 'Auto-confirm paused after rapid requests.';
+export const AUTO_CONFIRM_PAUSED_BURST_REASON = 'Confirmation turned back on after rapid requests.';
 
 const AUTO_CONFIRM_KEY_V1_PREFIX = `${AUTO_CONFIRM_STORAGE_PREFIX}v1:`;
 
@@ -213,6 +213,7 @@ export class ArtifactAppController {
   private activeCorrelationId = '';
   private activeMountId = '';
   private activeGeneration = 0;
+  private activeRequestTracksClosed = false;
   private polling = false;
   private pollAbort: AbortController | null = null;
   private loadAbort: AbortController | null = null;
@@ -327,16 +328,24 @@ export class ArtifactAppController {
   }
 
   /**
-   * Closes the app panel, disables auto-confirm (clearing sessionStorage so
-   * the persistent warning bar cannot disappear while active), and stops
-   * long-polling without canceling accepted work on the Hub.
+   * Closes the app panel while preserving Confirm: Off (toolbar indicator
+   * remains visible with one-tap restore). Stops long-polling unless an
+   * active request is tracking closed-panel progress or Confirm: Off is active.
    */
   closePanel(): void {
     this.panelOpen = false;
     this.modifyComposerOpen = false;
     this.modifyError = '';
-    this.disableAutoConfirm(true, '');
-    this.stopPolling();
+    if (
+      this.autoConfirm &&
+      this.activeRequest &&
+      !isTerminalAppRequestState(this.activeRequest.state)
+    ) {
+      this.activeRequestTracksClosed = true;
+    }
+    if (!this.autoConfirm && !this.activeRequestTracksClosed) {
+      this.stopPolling();
+    }
     this.emit();
   }
 
@@ -446,8 +455,10 @@ export class ArtifactAppController {
   }
 
   /**
-   * Enables or disables auto-confirm for the current artifact version.
-   * Must only be invoked from trusted chrome UI events in `<scion-app-panel>`.
+   * Enables or disables skipping confirmation prompts (Confirm: Off / On) for
+   * the current artifact version. Turning confirmation off requires the panel
+   * to be open; restoring confirmation on also works from the toolbar when the
+   * panel is closed.
    */
   setAutoConfirm(enabled: boolean): void {
     if (enabled) {
@@ -503,7 +514,7 @@ export class ArtifactAppController {
       this.suppressAutoConfirmRestore = true;
       this.pendingAutoConfirmResetReason =
         opts.autoConfirmResetReason ||
-        (priorAutoConfirm ? `Auto-confirm reset after update to v${opts.seq}.` : '');
+        (priorAutoConfirm ? `Confirmation turned back on after update to v${opts.seq}.` : '');
       this.autoConfirmPausedReason = this.pendingAutoConfirmResetReason;
     }
 
@@ -763,6 +774,7 @@ export class ArtifactAppController {
     this.activeCorrelationId = '';
     this.activeMountId = '';
     this.activeGeneration = 0;
+    this.activeRequestTracksClosed = false;
     this.statusError = '';
     this.autoConfirm = false;
     this.autoConfirmPausedReason = '';
@@ -810,12 +822,15 @@ export class ArtifactAppController {
       this.submitting = false;
       this.unavailableRetry = false;
       this.dialogError = '';
-      this.panelOpen = true;
+      if (!fromAutoConfirm) {
+        this.panelOpen = true;
+      }
       this.statusError = '';
 
       this.activeCorrelationId = p.correlationId;
       this.activeMountId = expectedMount;
       this.activeGeneration = expectedGen;
+      this.activeRequestTracksClosed = fromAutoConfirm && !this.panelOpen;
       this.activeRequest = {
         id: receipt.id,
         seq: receipt.seq,
@@ -870,7 +885,8 @@ export class ArtifactAppController {
   private async pollActiveRequest(): Promise<void> {
     this.stopPolling();
     const req = this.activeRequest;
-    if (!req || isTerminalAppRequestState(req.state) || !this.panelOpen) {
+    const canPoll = this.panelOpen || this.autoConfirm || this.activeRequestTracksClosed;
+    if (!req || isTerminalAppRequestState(req.state) || !canPoll) {
       return;
     }
 
@@ -886,7 +902,10 @@ export class ArtifactAppController {
     const corrId = this.activeCorrelationId;
 
     try {
-      while (!ctrl.signal.aborted && this.panelOpen) {
+      while (
+        !ctrl.signal.aborted &&
+        (this.panelOpen || this.autoConfirm || this.activeRequestTracksClosed)
+      ) {
         const current = this.activeRequest;
         if (!current || current.id !== expectedReqId || isTerminalAppRequestState(current.state)) {
           break;
@@ -897,11 +916,14 @@ export class ArtifactAppController {
           current.revision,
           ctrl.signal
         );
-        if (ctrl.signal.aborted || !this.panelOpen) {
+        if (
+          ctrl.signal.aborted ||
+          !(this.panelOpen || this.autoConfirm || this.activeRequestTracksClosed)
+        ) {
           break;
         }
         if (next === null) {
-          // 204 timeout with no change; continue polling while panel remains open.
+          // 204 timeout with no change; continue polling while panel or closed-panel tracking is active.
           continue;
         }
         if (this.activeRequest?.id !== expectedReqId) {
@@ -910,6 +932,9 @@ export class ArtifactAppController {
         this.activeRequest = next;
         if (typeof next.currentSeq === 'number' && next.currentSeq > this.observedCurrentSeq) {
           this.observedCurrentSeq = next.currentSeq;
+        }
+        if (isTerminalAppRequestState(next.state)) {
+          this.activeRequestTracksClosed = false;
         }
         this.emit();
 
@@ -1032,15 +1057,14 @@ export class ArtifactAppController {
       ownerUnavailable ||
       this.bridgeTimedOut ||
       Boolean(this.diagnostic) ||
-      restoredAutoConfirm ||
       Boolean(this.suppressAutoConfirmRestore && this.pendingAutoConfirmResetReason);
 
     // Stateful apps render their own UI inside the sandboxed frame, so keep
     // the Scion host panel collapsed on a clean load unless attention is needed.
-    if (needsImmediateAttention || (this.appEnabled && !this.stateDeclared)) {
+    if (needsImmediateAttention || (this.appEnabled && !this.stateDeclared && !prevDigest)) {
       this.panelOpen = true;
     }
-    if (this.appEnabled && this.isCurrentVersion && this.panelOpen) {
+    if (this.appEnabled && this.isCurrentVersion) {
       if (this.suppressAutoConfirmRestore) {
         this.autoConfirm = false;
         this.autoConfirmPausedReason = this.pendingAutoConfirmResetReason;
@@ -1056,7 +1080,7 @@ export class ArtifactAppController {
         );
         writeAutoConfirmStorage(autoConfirmKey, false);
         if (wasAuto) {
-          this.autoConfirmPausedReason = `Auto-confirm reset after app manifest changed on v${this.seq}.`;
+          this.autoConfirmPausedReason = `Confirmation turned back on after app manifest changed on v${this.seq}.`;
         }
       } else if (autoConfirmKey !== null) {
         this.autoConfirm = restoredAutoConfirm;
@@ -1197,16 +1221,15 @@ export class ArtifactAppController {
         return;
       }
 
-      // Panel-visible & foreground visibility gate: never auto-submit when
-      // panel is closed or tab is backgrounded.
+      // Foreground visibility gate: never skip confirmation when tab is backgrounded.
       const isVisible = typeof document !== 'undefined' && document.visibilityState === 'visible';
-      if (!this.panelOpen || !isVisible) {
+      if (!isVisible) {
         this.openConfirmDialogForProposal(proposal);
         return;
       }
 
-      // Client-side burst circuit breaker: >10 auto-confirmed requests in 60s
-      // disables auto-confirm, clears storage, and falls back to explicit dialog.
+      // Client-side burst circuit breaker: >10 rapid requests in 60s
+      // turns confirmation back on, clears storage, and falls back to explicit dialog.
       const now = Date.now();
       this.autoConfirmTimestamps = this.autoConfirmTimestamps.filter(
         (ts) => now - ts < AUTO_CONFIRM_BURST_WINDOW_MS
@@ -1221,6 +1244,7 @@ export class ArtifactAppController {
       this.submitting = true;
       this.unavailableRetry = false;
       this.dialogError = '';
+      this.statusError = '';
       this.emit();
       void this.submitProposalRequest(proposal, true);
       return;

@@ -31,6 +31,7 @@ import {
   clearAllAutoConfirmStorage,
   type ArtifactAppStateSnapshot,
 } from './app-controller.js';
+import { describeCompactAppFeedback } from './app-loader.js';
 import './app-confirm-dialog.js';
 import './app-panel.js';
 import type { ScionAppConfirmDialog } from './app-confirm-dialog.js';
@@ -1192,21 +1193,311 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     expect(window.sessionStorage.getItem('unrelated-key')).toBe('keep-me');
   });
 
-  it('disables autoConfirm and clears sessionStorage on closePanel() (SEC-12472-2)', async () => {
-    setupLoadAndRequestFetch({ digest: 'digest-close', seq: 1 });
+  it('preserves Confirm: Off and sessionStorage across closePanel(), runs move to completion without reopening panel, and restores On via setAutoConfirm(false)', async () => {
+    let resolveWait: ((res: Response) => void) | null = null;
+    let postCount = 0;
+    let loadCount = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          loadCount += 1;
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Game Agent',
+              ownerAvailability: 'available',
+              digest: 'digest-close',
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-close',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+              stateScope: 'shared',
+              state: { board: loadCount > 1 ? 'X--------' : '---------' },
+              stateRevision: loadCount,
+            })
+          );
+        }
+        if (url.endsWith('/app/requests') && method === 'POST') {
+          postCount += 1;
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                id: 'req-closed-1',
+                seq: 1,
+                state: 'queued',
+                revision: 1,
+                deadline: new Date(Date.now() + 60_000).toISOString(),
+              },
+              202
+            )
+          );
+        }
+        if (url.includes('/app/requests/req-closed-1/wait')) {
+          return new Promise<Response>((resolve) => {
+            resolveWait = resolve;
+          });
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
     const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    // Stateful app starts collapsed; open panel to set Confirm: Off.
+    expect(h.getSnap().panelOpen).toBe(false);
+    h.ctrl.openPanel();
     h.ctrl.setAutoConfirm(true);
     expect(h.getSnap().autoConfirm).toBe(true);
     expect(
       window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-1:1:digest-close')
     ).toBe('1');
 
+    // Closing the panel preserves Confirm: Off and sessionStorage.
     h.ctrl.closePanel();
+    expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().autoConfirm).toBe(true);
+    expect(
+      window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-1:1:digest-close')
+    ).toBe('1');
+
+    // Playing a move while panel is closed executes without a prompt and keeps panel closed.
+    h.propose('p-closed-1');
+    await flush();
+    expect(postCount).toBe(1);
+    expect(h.getSnap().pendingProposal).toBeNull();
+    expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().activeRequest?.state).toBe('queued');
+    expect(h.getSnap().polling).toBe(true);
+    expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+      variant: 'progress',
+      label: `${EXPLAIN_ACTION.label}…`,
+    });
+
+    // Complete the long-poll while panel stays closed.
+    resolveWait!(
+      makeJsonResponse({
+        id: 'req-closed-1',
+        seq: 1,
+        action: EXPLAIN_ACTION.name,
+        state: 'completed',
+        revision: 2,
+        result: { explanation: 'Move recorded' },
+      })
+    );
+    await flush();
+    expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().autoConfirm).toBe(true);
+    expect(h.getSnap().activeRequest?.state).toBe('completed');
+    expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+      variant: 'success',
+      label: `${EXPLAIN_ACTION.label} · Done`,
+    });
+    expect(
+      h.frameMessages.some((m) => m.type === 'completed' && m.correlationId === 'p-closed-1')
+    ).toBe(true);
+
+    // Reopening panel still shows Confirm: Off.
+    h.ctrl.openPanel();
+    expect(h.getSnap().panelOpen).toBe(true);
+    expect(h.getSnap().autoConfirm).toBe(true);
+    expect(describeCompactAppFeedback(h.getSnap())).toBeNull();
+
+    // Closing again and tapping toolbar restore (setAutoConfirm(false)) restores On without opening panel.
+    h.ctrl.closePanel();
+    expect(h.getSnap().panelOpen).toBe(false);
+    h.ctrl.setAutoConfirm(false);
     expect(h.getSnap().panelOpen).toBe(false);
     expect(h.getSnap().autoConfirm).toBe(false);
     expect(
       window.sessionStorage.getItem('scion:app:autoconfirm:v1:user-ada:art-1:1:digest-close')
     ).toBeNull();
+
+    h.ctrl.destroy();
+  });
+
+  it('blocks proposals during armed Review when Confirm: Off and panel is closed, then runs one move after exiting Review', async () => {
+    const { getPostCount } = setupLoadAndRequestFetch({ requestState: 'completed' });
+    const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    h.ctrl.setAutoConfirm(true);
+    h.ctrl.closePanel();
+    expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().autoConfirm).toBe(true);
+
+    // Armed Review with Confirm: Off and closed panel -> 0 proposals, 0 requests, panel stays closed.
+    h.ctrl.setReviewGestureBlocking(true, 'review_arm');
+    h.propose('p-armed-square');
+    await flush();
+    expect(getPostCount()).toBe(0);
+    expect(h.getSnap().pendingProposal).toBeNull();
+    expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().autoConfirm).toBe(true);
+    expect(
+      h.frameMessages.some(
+        (m) =>
+          m.type === 'declined' &&
+          m.correlationId === 'p-armed-square' &&
+          (m.payload as Record<string, unknown>).reason === 'review_active'
+      )
+    ).toBe(true);
+
+    // Exit Review, then play the same square once -> one move, no prompt, panel stays closed through completion.
+    h.ctrl.setReviewGestureBlocking(false);
+    h.propose('p-play-square');
+    await flush();
+    expect(getPostCount()).toBe(1);
+    expect(h.getSnap().pendingProposal).toBeNull();
+    expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().activeRequest?.state).toBe('completed');
+
+    h.ctrl.destroy();
+  });
+
+  it('produces compact closed-panel feedback for progress, auto_wake, completion, and failures', async () => {
+    setupLoadAndRequestFetch();
+    const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    const base = { ...h.getSnap(), panelOpen: false };
+
+    expect(describeCompactAppFeedback({ ...base, panelOpen: true, submitting: true })).toBeNull();
+    expect(describeCompactAppFeedback({ ...base, submitting: true })).toMatchObject({
+      variant: 'progress',
+      label: 'Sending…',
+    });
+    expect(
+      describeCompactAppFeedback({
+        ...base,
+        statusError: 'Action failed on server.',
+      })
+    ).toMatchObject({
+      variant: 'error',
+      label: 'Action failed on server.',
+    });
+    expect(
+      describeCompactAppFeedback({
+        ...base,
+        polling: true,
+        ownerAvailability: 'auto_wake',
+        activeRequest: {
+          id: 'r1',
+          seq: 1,
+          action: EXPLAIN_ACTION.name,
+          state: 'queued',
+          revision: 1,
+        },
+      })
+    ).toMatchObject({
+      variant: 'progress',
+      label: 'Waking agent…',
+    });
+    expect(
+      describeCompactAppFeedback({
+        ...base,
+        polling: false,
+        activeRequest: {
+          id: 'r1-untracked',
+          seq: 1,
+          action: EXPLAIN_ACTION.name,
+          state: 'queued',
+          revision: 1,
+        },
+      })
+    ).toBeNull();
+    expect(
+      describeCompactAppFeedback({
+        ...base,
+        activeRequest: {
+          id: 'r2',
+          seq: 1,
+          action: EXPLAIN_ACTION.name,
+          state: 'failed',
+          revision: 2,
+          error: 'agent_error',
+        },
+      })
+    ).toMatchObject({
+      variant: 'error',
+      label: `${EXPLAIN_ACTION.label} · Failed`,
+    });
+    expect(
+      describeCompactAppFeedback({
+        ...base,
+        autoConfirm: false,
+        autoConfirmPausedReason: AUTO_CONFIRM_PAUSED_BURST_REASON,
+      })
+    ).toMatchObject({
+      variant: 'error',
+      label: AUTO_CONFIRM_PAUSED_BURST_REASON,
+    });
+    expect(AUTO_CONFIRM_PAUSED_BURST_REASON).not.toMatch(/auto-confirm/i);
+
+    h.ctrl.destroy();
+  });
+
+  it('does not show stale progress feedback when closing the panel mid-flight on a manually confirmed request', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Game Agent',
+              ownerAvailability: 'available',
+              digest: 'digest-manual-close',
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-manual-close',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            })
+          );
+        }
+        if (url.endsWith('/app/requests') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                id: 'req-manual-1',
+                seq: 1,
+                state: 'queued',
+                revision: 1,
+                deadline: new Date(Date.now() + 60_000).toISOString(),
+              },
+              202
+            )
+          );
+        }
+        if (url.includes('/app/requests/req-manual-1/wait')) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('aborted', 'AbortError'));
+            });
+          });
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
+    const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    expect(h.getSnap().autoConfirm).toBe(false);
+
+    h.propose('p-manual-1');
+    await flush();
+    expect(h.getSnap().pendingProposal?.correlationId).toBe('p-manual-1');
+
+    await h.ctrl.confirmProposal();
+    await flush();
+    expect(h.getSnap().panelOpen).toBe(true);
+    expect(h.getSnap().polling).toBe(true);
+    expect(h.getSnap().activeRequest?.state).toBe('queued');
+
+    // Closing the panel stops polling on a manually confirmed request and must not leave a frozen progress chip.
+    h.ctrl.closePanel();
+    await flush();
+    expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().polling).toBe(false);
+    expect(describeCompactAppFeedback(h.getSnap())).toBeNull();
 
     h.ctrl.destroy();
   });
@@ -1371,7 +1662,8 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     ) as HTMLButtonElement | null;
     expect(toggleBtn).not.toBeNull();
     expect(toggleBtn!.getAttribute('aria-pressed')).toBe('true');
-    expect(toggleBtn!.textContent).toContain('Confirm actions: On');
+    expect(toggleBtn!.textContent).toContain('Confirm: On');
+    expect(toggleBtn!.textContent).not.toMatch(/auto-confirm/i);
     expect(panel.shadowRoot?.querySelector('[data-app-autoconfirm-notice]')).toBeNull();
 
     const events: boolean[] = [];
@@ -1381,22 +1673,24 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     toggleBtn!.click();
     expect(events).toEqual([true]);
 
-    // Flip autoConfirm ON -> consistent Confirm actions: Off polarity + warning bar + Turn off button
+    // Flip to Confirm: Off -> unambiguous Confirm: Off copy + warning bar + Turn on button
     panel.autoConfirm = true;
     await panel.updateComplete;
     expect(toggleBtn!.getAttribute('aria-pressed')).toBe('false');
-    expect(toggleBtn!.textContent).toContain('Confirm actions: Off');
+    expect(toggleBtn!.textContent).toContain('Confirm: Off');
     const notice = panel.shadowRoot?.querySelector('[data-app-autoconfirm-notice]');
     const noticeText = (notice?.textContent ?? '').replace(/\s+/g, ' ').trim();
-    expect(noticeText).toContain('Auto-confirm is on for v3');
+    expect(noticeText).toContain('Confirm: Off for v3');
     expect(noticeText).toContain('Todo Agent');
-    expect(noticeText).toContain('Closing this panel turns confirmation back on');
+    expect(noticeText).not.toMatch(/auto-confirm/i);
+    expect(noticeText).not.toContain('Closing this panel turns confirmation back on');
 
-    const turnOffBtn = panel.shadowRoot?.querySelector(
-      'button[data-app-autoconfirm-turn-off]'
+    const turnOnBtn = panel.shadowRoot?.querySelector(
+      'button[data-app-confirm-turn-on]'
     ) as HTMLButtonElement | null;
-    expect(turnOffBtn).not.toBeNull();
-    turnOffBtn!.click();
+    expect(turnOnBtn).not.toBeNull();
+    expect(turnOnBtn!.textContent?.trim()).toBe('Turn on');
+    turnOnBtn!.click();
     expect(events).toEqual([true, false]);
 
     // Older version -> toggle and warning bar hidden
@@ -1446,7 +1740,7 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     expect(snap!.stateDeclared).toBe(true);
     expect(snap!.panelOpen).toBe(false);
 
-    // Restored auto-confirm from sessionStorage auto-opens the panel so the warning bar is visible.
+    // Restored Confirm: Off from sessionStorage keeps stateful panel collapsed (toolbar indicator stays visible).
     ctrl.openPanel();
     ctrl.setAutoConfirm(true);
     expect(snap!.autoConfirm).toBe(true);
@@ -1464,7 +1758,7 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
       viewerId: 'user-ada',
       allowedFiles: ['index.html'],
     });
-    expect(snapReload!.panelOpen).toBe(true);
+    expect(snapReload!.panelOpen).toBe(false);
     expect(snapReload!.autoConfirm).toBe(true);
     ctrlReload.destroy();
 
@@ -1602,7 +1896,7 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
       viewerId: 'user-ada',
       allowedFiles: ['index.html'],
       previousSeq: 1,
-      autoConfirmResetReason: 'Auto-confirm reset after update to v2.',
+      autoConfirmResetReason: 'Confirmation turned back on after update to v2.',
     });
     await flush();
 
@@ -1614,7 +1908,9 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
 
     // autoConfirm unconditionally reset to false; old & pre-seeded keys cleared; reason surfaced.
     expect(h.getSnap().autoConfirm).toBe(false);
-    expect(h.getSnap().autoConfirmPausedReason).toBe('Auto-confirm reset after update to v2.');
+    expect(h.getSnap().autoConfirmPausedReason).toBe(
+      'Confirmation turned back on after update to v2.'
+    );
     expect(window.sessionStorage.getItem(v1Key)).toBeNull();
     expect(window.sessionStorage.getItem(v2Key)).toBeNull();
 

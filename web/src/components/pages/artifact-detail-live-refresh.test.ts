@@ -759,7 +759,7 @@ describe('artifact-detail live refresh (ptone/scion#12794)', () => {
     expect(loadCalls[1].mountId).not.toBe(loadCalls[0].mountId);
     expect(internal.appState?.autoConfirm).toBe(false);
     expect(internal.appState?.autoConfirmPausedReason).toBe(
-      'Auto-confirm reset after update to v2.'
+      'Confirmation turned back on after update to v2.'
     );
     expect(window.sessionStorage.getItem(v1Key)).toBeNull();
   });

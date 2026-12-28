@@ -96,7 +96,10 @@ function mockAppHub(
     isApp?: boolean;
     versionStatus?: number;
     viewUrl?: string;
+    stateScope?: 'shared' | 'viewer' | '';
     onAppLoad?: () => void;
+    onAppRequest?: () => Response | Promise<Response>;
+    onAppWait?: () => Response | Promise<Response>;
   } = {}
 ): void {
   const seq = opts.seq ?? 2;
@@ -153,10 +156,19 @@ function mockAppHub(
               enabled: true,
               binding: 'signed-binding-token',
               expiresAt: new Date(Date.now() + 300_000).toISOString(),
+              ...(opts.stateScope
+                ? { stateScope: opts.stateScope, state: { board: '---------' }, stateRevision: 1 }
+                : {}),
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           )
         );
+      }
+      if (url.endsWith('/app/requests') && method === 'POST' && opts.onAppRequest) {
+        return Promise.resolve(opts.onAppRequest());
+      }
+      if (url.includes('/app/requests/') && url.includes('/wait') && opts.onAppWait) {
+        return Promise.resolve(opts.onAppWait());
       }
       if (url.includes(`/api/v1/artifacts/${ID}/review-threads`) && method === 'GET') {
         return Promise.resolve(new Response(JSON.stringify({ threads: [] }), { status: 200 }));
@@ -619,5 +631,149 @@ describe('ScionPageArtifactDetail interactive app shell & fullscreen (ptone/scio
     } finally {
       document.body.removeEventListener('scion-immersive-mode', onImmersive);
     }
+  });
+
+  it('keeps Confirm: Off toolbar button visible when panel is closed, shows compact progress/completion without opening panel, and restores On on toolbar tap', async () => {
+    window.sessionStorage.clear();
+    let resolveWait: ((res: Response) => void) | null = null;
+    let requestCalls = 0;
+    mockAppHub({
+      seq: 2,
+      isApp: true,
+      stateScope: 'shared',
+      onAppRequest: () => {
+        requestCalls += 1;
+        return new Response(
+          JSON.stringify({
+            id: `req-${requestCalls}`,
+            seq: 2,
+            state: 'queued',
+            revision: 1,
+            deadline: new Date(Date.now() + 60_000).toISOString(),
+          }),
+          { status: 202, headers: { 'Content-Type': 'application/json' } }
+        );
+      },
+      onAppWait: () =>
+        new Promise<Response>((resolve) => {
+          resolveWait = resolve;
+        }),
+    });
+
+    const el = await mountPage(`/projects/proj-1/artifacts/${ID}/v/2`);
+    const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    const app = await bootstrapAppIframe(iframe);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('.app-mode-toggle')).not.toBeNull();
+    });
+    // Stateful app starts collapsed with no Confirm: Off toolbar button.
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-app-toolbar-confirm-off]')).toBeNull();
+
+    // Open panel and toggle Confirm: On -> Confirm: Off.
+    (el.shadowRoot!.querySelector('.app-mode-toggle') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-app-panel')).not.toBeNull();
+    });
+    const panel = el.shadowRoot!.querySelector('scion-app-panel') as HTMLElement;
+    const confirmToggle = panel.shadowRoot!.querySelector(
+      '[data-app-autoconfirm-toggle]'
+    ) as HTMLButtonElement;
+    expect(confirmToggle.textContent).toContain('Confirm: On');
+    confirmToggle.click();
+
+    await vi.waitFor(() => {
+      const toolbarBtn = el.shadowRoot!.querySelector('[data-app-toolbar-confirm-off]');
+      expect(toolbarBtn).not.toBeNull();
+      expect(toolbarBtn!.textContent).toContain('Confirm: Off');
+      expect(toolbarBtn!.textContent).not.toMatch(/auto-confirm/i);
+    });
+
+    // Close the app panel -> Confirm: Off toolbar button remains visible.
+    (panel.shadowRoot!.querySelector('[data-app-panel-close]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('[data-app-toolbar-confirm-off]')).not.toBeNull();
+
+    // Play a move while closed -> no dialog, panel stays closed, compact progress visible.
+    app.propose('move-1', 'add_task', { title: 'B2' });
+    await vi.waitFor(() => {
+      expect(requestCalls).toBe(1);
+      const compact = el.shadowRoot!.querySelector('[data-app-compact-status]');
+      expect(compact).not.toBeNull();
+      expect(compact!.getAttribute('data-status-kind')).toBe('progress');
+      expect(compact!.textContent).toContain('Add task…');
+    });
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+    expect(el.shadowRoot!.querySelector('scion-app-confirm-dialog')).toBeNull();
+
+    // Complete move -> compact feedback transitions to Done and panel stays closed.
+    resolveWait!(
+      new Response(
+        JSON.stringify({
+          id: 'req-1',
+          seq: 2,
+          action: 'add_task',
+          state: 'completed',
+          revision: 2,
+          result: { ok: true },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await vi.waitFor(() => {
+      const compact = el.shadowRoot!.querySelector('[data-app-compact-status]');
+      expect(compact?.getAttribute('data-status-kind')).toBe('success');
+      expect(compact?.textContent).toContain('Add task · Done');
+    });
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+
+    // Reopening panel still shows Confirm: Off.
+    (el.shadowRoot!.querySelector('.app-mode-toggle') as HTMLElement).click();
+    await vi.waitFor(() => {
+      const reopened = el.shadowRoot!.querySelector('scion-app-panel') as HTMLElement | null;
+      expect(reopened).not.toBeNull();
+      expect(
+        reopened!.shadowRoot!.querySelector('[data-app-autoconfirm-toggle]')?.textContent
+      ).toContain('Confirm: Off');
+    });
+
+    // Close panel again, then tap Confirm: Off in toolbar -> restores On WITHOUT opening panel.
+    (
+      el
+        .shadowRoot!.querySelector('scion-app-panel')!
+        .shadowRoot!.querySelector('[data-app-panel-close]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+    });
+    (el.shadowRoot!.querySelector('[data-app-toolbar-confirm-off]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-app-toolbar-confirm-off]')).toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+
+    // Next proposal now requires confirmation dialog again.
+    app.propose('move-2', 'add_task', { title: 'C3' });
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-app-confirm-dialog')).not.toBeNull();
+    });
+    expect(requestCalls).toBe(1);
+
+    app.port.close();
+  });
+
+  it('keeps toolbar Confirm: Off and compact status wrappable and truncatable for narrow/mobile viewports', () => {
+    const DetailCtor = customElements.get('scion-page-artifact-detail') as {
+      styles: Array<{ cssText: string }>;
+    };
+    const cssText = DetailCtor.styles.map((s) => s.cssText).join('\n');
+    expect(cssText).toContain('.app-toolbar-controls');
+    expect(cssText).toContain('flex-wrap: wrap');
+    expect(cssText).toContain('.app-confirm-off-btn');
+    expect(cssText).toContain('.app-compact-status-text');
+    expect(cssText).toContain('text-overflow: ellipsis');
   });
 });
