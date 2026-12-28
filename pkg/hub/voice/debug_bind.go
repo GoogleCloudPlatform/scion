@@ -71,16 +71,9 @@ func standingStopReason(res StandingResult) voiceproto.DebugTranscriptStopReason
 	}
 }
 
-// debugStateFrame derives the debug.transcript.state payload for owner from
-// the store. Active frames carry the capture cutoff and never a stop reason;
-// inactive frames carry the closed wire reason of the latest stop, if any.
-func debugStateFrame(st *DebugCaptureStore, owner string) (active bool, captureExpiresAt string, reason voiceproto.DebugTranscriptStopReason) {
-	status := st.Status(owner)
-	if status.Active && status.CaptureExpiresAt != nil {
-		return true, *status.CaptureExpiresAt, voiceproto.DebugStopReasonNone
-	}
-	return false, "", st.StopWireReason(owner)
-}
+// debugEmitterAfterSubscribe is a test seam run between the baseline snapshot
+// and its emission.
+var debugEmitterAfterSubscribe func()
 
 // runDebugStateEmitter keeps the owner's browser capture indicator
 // Hub-authoritative: it emits the current state once on ready and then every
@@ -96,8 +89,9 @@ func (h *Handler) runDebugStateEmitter(ctx context.Context, sess *voiceproto.Ses
 	if st == nil {
 		return
 	}
-	// Subscribe before the baseline read so no transition falls in the gap.
-	sub, unsub := st.SubscribeState(ownerUserID)
+	// The baseline and the registration are atomic in the store, so no
+	// transition can fall between them or be reordered around the baseline.
+	sub, baseline, unsub := st.SubscribeState(ownerUserID)
 	defer unsub()
 	var last *DebugStateEvent
 	emit := func(ev DebugStateEvent) {
@@ -109,8 +103,13 @@ func (h *Handler) runDebugStateEmitter(ctx context.Context, sess *voiceproto.Ses
 			last = &ev
 		}
 	}
-	a, exp, reason := debugStateFrame(st, ownerUserID)
-	emit(DebugStateEvent{Active: a, CaptureExpiresAt: exp, StopReason: reason})
+	if debugEmitterAfterSubscribe != nil {
+		debugEmitterAfterSubscribe()
+	}
+	emit(baseline)
+	for _, ev := range sub.Drain() {
+		emit(ev)
+	}
 	for {
 		select {
 		case <-ctx.Done():

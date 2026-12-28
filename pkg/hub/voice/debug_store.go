@@ -244,7 +244,7 @@ func (d *DebugStateSub) push(ev DebugStateEvent) {
 	if len(d.q) >= maxDebugStateQueue {
 		// Overflow: keep an inactive fence followed by the newest event so the
 		// consumer still sees the replacement of one capture by another.
-		d.q = append(d.q[:0], DebugStateEvent{}, d.q[len(d.q)-1])
+		d.q = append(d.q[:0], DebugStateEvent{})
 	}
 	d.q = append(d.q, ev)
 	d.mu.Unlock()
@@ -254,19 +254,26 @@ func (d *DebugStateSub) push(ev DebugStateEvent) {
 	}
 }
 
-// SubscribeState subscribes to the owner's capture lifecycle events. The store
-// never blocks on a subscriber.
-func (st *DebugCaptureStore) SubscribeState(owner string) (*DebugStateSub, func()) {
+// SubscribeState subscribes to the owner's capture lifecycle events and
+// returns, atomically with the registration, the owner's baseline state. Every
+// transition after the baseline is queued on the subscription, so the baseline
+// followed by the drained events is a gap-free, ordered stream. The store never
+// blocks on a subscriber.
+func (st *DebugCaptureStore) SubscribeState(owner string) (*DebugStateSub, DebugStateEvent, func()) {
 	sub := &DebugStateSub{ch: make(chan struct{}, 1)}
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	var baseline DebugStateEvent
+	if s := st.latestLocked(owner, st.now()); s != nil {
+		baseline = debugStateEventOf(s)
+	}
 	st.nextSub++
 	id := st.nextSub
 	if st.subs[owner] == nil {
 		st.subs[owner] = make(map[uint64]*DebugStateSub)
 	}
 	st.subs[owner][id] = sub
-	return sub, func() {
+	return sub, baseline, func() {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		delete(st.subs[owner], id)
@@ -276,16 +283,20 @@ func (st *DebugCaptureStore) SubscribeState(owner string) (*DebugStateSub, func(
 	}
 }
 
+func debugStateEventOf(s *debugSession) DebugStateEvent {
+	if s.active() {
+		return DebugStateEvent{Active: true, CaptureExpiresAt: s.captureEnd.UTC().Format(time.RFC3339Nano)}
+	}
+	return DebugStateEvent{StopReason: s.stopWire}
+}
+
 // notifyLocked publishes the state of s, a session that just changed, to the
 // owner's subscribers.
 func (st *DebugCaptureStore) notifyLocked(owner string, s *debugSession) {
 	if len(st.subs[owner]) == 0 {
 		return
 	}
-	ev := DebugStateEvent{StopReason: s.stopWire}
-	if s.active() {
-		ev = DebugStateEvent{Active: true, CaptureExpiresAt: s.captureEnd.UTC().Format(time.RFC3339Nano)}
-	}
+	ev := debugStateEventOf(s)
 	for _, sub := range st.subs[owner] {
 		sub.push(ev)
 	}

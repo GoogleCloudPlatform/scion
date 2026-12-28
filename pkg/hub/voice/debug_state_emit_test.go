@@ -216,7 +216,7 @@ func TestDebugTranscriptState_RecheckStandingReasonMapping(t *testing.T) {
 			h := NewHandler(&stubStandingDeps{debugFakeDeps: dd, res: tc.res}, DefaultConfig())
 			_, err := st.Start("alice")
 			require.NoError(t, err)
-			sub, unsub := st.SubscribeState("alice")
+			sub, _, unsub := st.SubscribeState("alice")
 			defer unsub()
 
 			assert.Equal(t, tc.res, h.recheckStanding(context.Background(), AuthSnapshot{UserID: "alice"}))
@@ -249,7 +249,7 @@ func TestDebugTranscriptState_StopThenStartKeepsInactiveFence(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			now := time.Date(2026, 12, 28, 7, 0, 0, 0, time.UTC)
 			st := NewDebugCaptureStore(DebugCaptureConfig{Clock: func() time.Time { return now }})
-			sub, unsub := st.SubscribeState("alice")
+			sub, _, unsub := st.SubscribeState("alice")
 			defer unsub()
 
 			_, err := st.Start("alice")
@@ -280,7 +280,7 @@ func TestDebugTranscriptState_DeleteAndRestartKeepsInactiveFence(t *testing.T) {
 	st := NewDebugCaptureStore(DebugCaptureConfig{})
 	first, err := st.Start("alice")
 	require.NoError(t, err)
-	sub, unsub := st.SubscribeState("alice")
+	sub, _, unsub := st.SubscribeState("alice")
 	defer unsub()
 	_, err = st.DeleteSession("alice", *first.LogSessionID)
 	require.NoError(t, err)
@@ -301,7 +301,7 @@ func TestDebugTranscriptState_DeleteActiveDoesNotLeakOlderReason(t *testing.T) {
 	st.Stop("alice") // older retained log stopped by the user
 	second, err := st.Start("alice")
 	require.NoError(t, err)
-	sub, unsub := st.SubscribeState("alice")
+	sub, _, unsub := st.SubscribeState("alice")
 	defer unsub()
 
 	st.DeleteAll("alice")
@@ -314,12 +314,46 @@ func TestDebugTranscriptState_DeleteActiveDoesNotLeakOlderReason(t *testing.T) {
 
 func TestDebugStateSub_OverflowKeepsFenceBeforeNewest(t *testing.T) {
 	sub := &DebugStateSub{ch: make(chan struct{}, 1)}
-	for i := 0; i < maxDebugStateQueue+5; i++ {
-		sub.push(DebugStateEvent{Active: i%2 == 0, CaptureExpiresAt: fmt.Sprint(i)})
+	// Every event before the overflow is active, so only the inactive fence
+	// can satisfy the assertion below.
+	for i := 0; i < maxDebugStateQueue+1; i++ {
+		sub.push(DebugStateEvent{Active: true, CaptureExpiresAt: fmt.Sprint(i)})
 	}
 	evs := sub.Drain()
 	require.LessOrEqual(t, len(evs), maxDebugStateQueue+1)
 	last := evs[len(evs)-1]
-	assert.Equal(t, fmt.Sprint(maxDebugStateQueue+4), last.CaptureExpiresAt)
+	assert.Equal(t, fmt.Sprint(maxDebugStateQueue), last.CaptureExpiresAt)
 	assert.False(t, evs[len(evs)-2].Active, "inactive fence precedes the newest event")
+}
+
+func TestDebugTranscriptState_BaselineAndSubscribeAreAtomic(t *testing.T) {
+	now := time.Date(2026, 12, 28, 7, 0, 0, 0, time.UTC)
+	for name, advance := range map[string]time.Duration{"equal cutoff": 0, "changed cutoff": time.Second} {
+		t.Run(name, func(t *testing.T) {
+			w, _ := newDebugWire(t, true, true)
+			w.deps.store = NewDebugCaptureStore(DebugCaptureConfig{Clock: func() time.Time { return now }})
+			a, err := w.deps.store.Start("alice") // capture A already active
+			require.NoError(t, err)
+
+			// Pause the emitter after its baseline snapshot (A) and run
+			// Stop A -> Start B before anything is emitted.
+			debugEmitterAfterSubscribe = func() {
+				w.deps.store.Stop("alice")
+				now = now.Add(advance)
+				_, _ = w.deps.store.Start("alice")
+			}
+			t.Cleanup(func() { debugEmitterAfterSubscribe = nil })
+
+			conn, _ := w.connect(t, SubprotocolV1Ext, voiceproto.CapabilityDebugTranscriptV1)
+			first := requireDebugState(t, conn)
+			assert.True(t, first.Active)
+			assert.Equal(t, *a.CaptureExpiresAt, first.CaptureExpiresAt, "baseline is capture A")
+			fence := requireDebugState(t, conn)
+			assert.False(t, fence.Active)
+			assert.Equal(t, voiceproto.DebugStopReasonUserStopped, fence.StopReason)
+			b := requireDebugState(t, conn)
+			assert.True(t, b.Active)
+			assert.Nil(t, nextDebugState(t, conn, 200*time.Millisecond), "no duplicate or extra frames")
+		})
+	}
 }
