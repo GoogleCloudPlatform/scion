@@ -429,7 +429,7 @@ func TestDebugLifecycle_StandingMappingOverWire(t *testing.T) {
 			// flushed before the close it must be inactive with the mapped
 			// reason, and no new active frame may appear.
 			for _, f := range pump.states(0) {
-				require.NotEqual(t, true, f["active"], "no active frame after standing loss")
+				require.Equal(t, false, f["active"], "only inactive frames after standing loss")
 				if tc.want == voiceproto.DebugStopReasonNone {
 					assert.NotContains(t, f, "stop_reason")
 				} else {
