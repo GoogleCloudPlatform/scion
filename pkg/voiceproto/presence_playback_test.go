@@ -604,7 +604,6 @@ func TestPresenceAndPlaybackTransitionMatrix(t *testing.T) {
 					t.Fatalf("after %s with unackedPlayback, reply must transition to pending/awaiting selection: %+v", mode, rec)
 				}
 
-				msgsBefore := len(sess.OutboundMessages())
 				ready, err := sess.HandleHello(ctx, SessionHelloMessage{
 					V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
 					ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
@@ -615,7 +614,7 @@ func TestPresenceAndPlaybackTransitionMatrix(t *testing.T) {
 				if ready.PendingCount != 1 {
 					t.Fatalf("PendingCount = %d, want 1", ready.PendingCount)
 				}
-				if !hasReplyCard(sess.OutboundMessages()[msgsBefore:], "m_unacked", CardPlaybackPending) {
+				if !hasReplyCard(sess.OutboundMessages(), "m_unacked", CardPlaybackPending) {
 					t.Fatalf("expected pending reply.card on reconnect, not stuck playing")
 				}
 			})

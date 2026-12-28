@@ -3,6 +3,7 @@ package voiceproto
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // A superseded connection's late teardown must not disconnect a successor that
@@ -134,5 +135,62 @@ func TestSession_RunQueuedTurnsIfEpoch(t *testing.T) {
 	}
 	if currentRan != 1 {
 		t.Fatalf("current runner executed %d turns, want 1", currentRan)
+	}
+}
+
+// Reconnect (HandleHello) advances the epoch and must discard any unflushed
+// outbound messages or audio frames queued under the prior epoch so a
+// superseded connection's late emit (such as debug.transcript.state on epoch 1)
+// never leaks ahead of the new epoch's session.ready on the successor socket.
+func TestSession_HandleHelloDiscardsPriorEpochOutbound(t *testing.T) {
+	sess := NewSession(NewSimProvider(), NewSimDispatcher(defaultTestAgents()), SessionConfig{
+		SessionID:          "vs_hello_discards_stale_outbound",
+		CreditWindowFrames: DefaultCreditWindowFrames,
+		IdleTimeout:        30 * time.Second,
+		Clock:              newFakeClock().Now,
+	})
+	sess.SetDebugTranscriptAllowed(true)
+
+	hello := SessionHelloMessage{
+		V:                     ProtocolVersion,
+		Type:                  TypeSessionHello,
+		ClientKind:            ClientKindWeb,
+		Audio:                 DefaultAudioFormat(),
+		RequestedCreditWindow: DefaultCreditWindowFrames,
+		Capabilities:          []string{CapabilityDebugTranscriptV1},
+	}
+	ready1, err := sess.HandleHello(context.Background(), hello)
+	if err != nil || !ready1.DebugTranscriptV1 {
+		t.Fatalf("hello 1: err=%v debug=%v", err, ready1.DebugTranscriptV1)
+	}
+	sess.DrainOutboundOrdered()
+
+	// Simulate the superseded connection queuing a debug.transcript.state on
+	// epoch 1 right before the successor calls HandleHello, without flushing it.
+	if ok, err := sess.EmitDebugTranscriptStateAtEpoch(ready1.Epoch, false, "", "", DebugStopReasonUserStopped); err != nil || !ok {
+		t.Fatalf("EmitDebugTranscriptStateAtEpoch(epoch %d) = (%v, %v), want (true, nil)", ready1.Epoch, ok, err)
+	}
+
+	hello.SessionID = ready1.SessionID
+	ready2, err := sess.HandleHello(context.Background(), hello)
+	if err != nil {
+		t.Fatalf("reconnect HandleHello: %v", err)
+	}
+	if ready2.Epoch <= ready1.Epoch {
+		t.Fatalf("epoch did not advance: ready1=%d ready2=%d", ready1.Epoch, ready2.Epoch)
+	}
+
+	items, ok := sess.DrainOutboundOrderedIfEpoch(ready2.Epoch)
+	if !ok || len(items) == 0 {
+		t.Fatalf("DrainOutboundOrderedIfEpoch(%d) = (%d items, %v), want (>0, true)", ready2.Epoch, len(items), ok)
+	}
+	sr, isReady := items[0].Message.(SessionReadyMessage)
+	if !isReady || sr.Epoch != ready2.Epoch {
+		t.Fatalf("first outbound item after reconnect = %T (%+v), want SessionReadyMessage with epoch %d", items[0].Message, items[0].Message, ready2.Epoch)
+	}
+	for i, it := range items {
+		if st, isState := it.Message.(DebugTranscriptStateMessage); isState {
+			t.Fatalf("item[%d] leaked stale DebugTranscriptStateMessage (%+v) across reconnect", i, st)
+		}
 	}
 }

@@ -647,14 +647,13 @@ func TestReconnectCursorValidationAndDuplicateDeliveryIdempotency(t *testing.T) 
 			MessageID: "m_nocurs", Sender: "build-red", Project: "red", Summary: "Done", FrameCount: 8,
 		})
 		sess.Disconnect()
-		before := len(sess.OutboundMessages())
 		if _, err := sess.HandleHello(ctx, SessionHelloMessage{
 			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
 			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
 		}); err != nil {
 			t.Fatalf("HandleHello: %v", err)
 		}
-		for _, m := range sess.OutboundMessages()[before:] {
+		for _, m := range sess.OutboundMessages() {
 			if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply {
 				t.Fatalf("missing cursor must not auto-replay reply audio")
 			}
@@ -929,10 +928,10 @@ func TestReconnectCursorValidationAndDuplicateDeliveryIdempotency(t *testing.T) 
 		}); err != nil {
 			t.Fatalf("reconnect hello: %v", err)
 		}
-		if !hasReplyCard(sess.OutboundMessages()[msgsBeforeDC:], "m_dc_card", CardPlaybackPending) {
+		if !hasReplyCard(sess.OutboundMessages(), "m_dc_card", CardPlaybackPending) {
 			t.Fatalf("expected reply.card for m_dc_card on reconnect")
 		}
-		for _, m := range sess.OutboundMessages()[msgsBeforeDC:] {
+		for _, m := range sess.OutboundMessages() {
 			if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply {
 				t.Fatalf("reconnect without cursor must not auto-play reply audio")
 			}
@@ -1098,7 +1097,6 @@ func TestReconnectCursorValidationAndDuplicateDeliveryIdempotency(t *testing.T) 
 		}
 
 		// Second session.hello arrives without prior Disconnect.
-		msgsBefore := len(sess.OutboundMessages())
 		ready2, err := sess.HandleHello(ctx, SessionHelloMessage{
 			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
 			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
@@ -1113,7 +1111,7 @@ func TestReconnectCursorValidationAndDuplicateDeliveryIdempotency(t *testing.T) 
 		if rec.PlaybackState != CardPlaybackPending || !rec.AwaitExplicitSelection {
 			t.Fatalf("m_takeover should transition to pending/recoverable on takeover: %+v", rec)
 		}
-		if !hasReplyCard(sess.OutboundMessages()[msgsBefore:], "m_takeover", CardPlaybackPending) {
+		if !hasReplyCard(sess.OutboundMessages(), "m_takeover", CardPlaybackPending) {
 			t.Fatalf("expected pending reply.card on takeover hello")
 		}
 
