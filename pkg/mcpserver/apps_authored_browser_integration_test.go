@@ -495,6 +495,23 @@ window.addEventListener("message", function (e) {
 					"message":       "Played " + entry + " (" + privateResultCanary + ")",
 					"board_summary": entry,
 				}
+			} else if claimed.Action == "new_game" {
+				for i := 0; i < 9; i++ {
+					boardState[fmt.Sprintf("c%d", i)] = "_"
+				}
+				boardState["turn"] = "X"
+				boardState["status"] = "playing"
+				boardState["win_line"] = "none"
+				boardState["move_count"] = 0
+				boardState["history"] = ""
+				boardState["game_number"] = boardState["game_number"].(int) + 1
+				putSharedState(claimed.ArtifactID, boardState)
+				resObj = map[string]any{
+					"ok":          true,
+					"error_code":  "none",
+					"message":     "Started game (" + privateResultCanary + ")",
+					"game_number": boardState["game_number"].(int),
+				}
 			} else {
 				resObj = map[string]any{
 					"ok":         true,
@@ -619,34 +636,60 @@ window.addEventListener("message", function (e) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprint(w, authoredTestHostHTML)
 	})
-	hostMux.HandleFunc("/web-review-check", func(w http.ResponseWriter, _ *http.Request) {
-		// Fetch the live Hub shared state via surface="web" app/load on the same pinned version
-		// to verify shared state continuity without replay.
-		loadBody, _ := json.Marshal(map[string]any{
-			"seq":     1,
-			"mountId": "web-reopen-check-mount",
-			"surface": artifacts.AppSurfaceWeb,
-		})
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+tttArtID+"/app/load", bytes.NewReader(loadBody))
-		req.Header.Set("Authorization", "Bearer "+adaToken)
-		req.Header.Set("Content-Type", "application/json")
-		hubSrv.Handler().ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			http.Error(w, fmt.Sprintf("web app/load failed: %d %s", rec.Code, rec.Body.String()), http.StatusInternalServerError)
-			return
-		}
-		var webLoaded struct {
-			State         json.RawMessage `json:"state"`
-			StateRevision int             `json:"stateRevision"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &webLoaded); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+	hostMux.HandleFunc("/web-review-check", func(w http.ResponseWriter, r *http.Request) {
+		mode := r.URL.Query().Get("mode")
+		var (
+			stateRev  int
+			stateJSON []byte
+		)
+		if mode == "unfinished" {
+			// Unfinished playing board for testing armed Review on a legal empty square (B2 = cell 4).
+			stateRev = 1
+			stateJSON, _ = json.Marshal(map[string]any{
+				"c0": "_", "c1": "_", "c2": "_",
+				"c3": "_", "c4": "_", "c5": "_",
+				"c6": "_", "c7": "_", "c8": "_",
+				"turn":        "X",
+				"status":      "playing",
+				"win_line":    "none",
+				"move_count":  0,
+				"history":     "",
+				"x_wins":      0,
+				"o_wins":      0,
+				"draws":       0,
+				"game_number": 1,
+			})
+		} else {
+			// Fetch the live Hub shared state via surface="web" app/load on the same pinned version
+			// to verify saved-state parity without replay.
+			loadBody, _ := json.Marshal(map[string]any{
+				"seq":     1,
+				"mountId": "web-reopen-check-mount",
+				"surface": artifacts.AppSurfaceWeb,
+			})
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+tttArtID+"/app/load", bytes.NewReader(loadBody))
+			req.Header.Set("Authorization", "Bearer "+adaToken)
+			req.Header.Set("Content-Type", "application/json")
+			hubSrv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				http.Error(w, fmt.Sprintf("web app/load failed: %d %s", rec.Code, rec.Body.String()), http.StatusInternalServerError)
+				return
+			}
+			var webLoaded struct {
+				State         json.RawMessage `json:"state"`
+				StateRevision int             `json:"stateRevision"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &webLoaded); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			stateRev = webLoaded.StateRevision
+			stateJSON = webLoaded.State
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		srcdocJSON, _ := json.Marshal(derivedSrcdocHTML)
-		_, _ = fmt.Fprintf(w, webReviewArmedCheckHTML, string(srcdocJSON), webLoaded.StateRevision, string(webLoaded.State))
+		_, _ = fmt.Fprintf(w, webReviewArmedCheckHTML, string(srcdocJSON), stateRev, string(stateJSON))
 	})
 	hostTS := httptest.NewServer(hostMux)
 	t.Cleanup(hostTS.Close)
@@ -687,6 +730,9 @@ body{margin:0;padding:12px;font-family:system-ui,sans-serif;background:#e2e8f0}
 (function() {
   const frame = document.getElementById("app-frame");
   let initialized = false;
+  let holdNextAppAction = false;
+  let heldActionRelease = null;
+  let actionHeld = false;
   const log = { toolCalls: [], sizeChanges: [] };
   const initialHostContext = {
     theme: "dark",
@@ -708,6 +754,9 @@ body{margin:0;padding:12px;font-family:system-ui,sans-serif;background:#e2e8f0}
   window.__testHost = {
     isInitialized: () => initialized,
     getLog: () => log,
+    holdNextAction: () => { holdNextAppAction = true; actionHeld = false; heldActionRelease = null; },
+    isActionHeld: () => actionHeld,
+    releaseHeldAction: () => { if (heldActionRelease) { const fn = heldActionRelease; heldActionRelease = null; fn(); } },
     sendHostContext: (ctx) => {
       frame.contentWindow.postMessage({
         jsonrpc: "2.0",
@@ -769,6 +818,11 @@ body{margin:0;padding:12px;font-family:system-ui,sans-serif;background:#e2e8f0}
         body: JSON.stringify({ name: p.name, arguments: p.arguments || {} })
       });
       const result = await resp.json();
+      if (p.name === "app_action" && holdNextAppAction) {
+        holdNextAppAction = false;
+        actionHeld = true;
+        await new Promise((resolve) => { heldActionRelease = resolve; });
+      }
       frame.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result }, "*");
     }
   });
@@ -788,7 +842,7 @@ const webReviewArmedCheckHTML = `<!doctype html>
   const liveStateRev = %d;
   const liveStateObj = %s;
   const frame = document.getElementById("web-frame");
-  const received = { ready: false, autoConfirm: true, reviewSelections: [], appProposals: [] };
+  const received = { ready: false, reviewSelections: [], appProposals: [] };
   let port1 = null;
   window.__webReviewCheck = {
     getReceived: () => received,
@@ -1295,7 +1349,87 @@ async function getOwnerExecutions() {
       assert.ok(!appLoadCalls[i].args.include_bundle, "post-complete reload must not re-fetch bundle");
     }
 
-    // Reload after opting out must retire the authored mount and clear skipConfirmationByAction with 0 extra dispatches.
+    // Manual fallback ("Generic controls") while skip is ON must clear skips, and next generic action must prompt.
+    await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-fallback-btn').click()");
+    await waitFor(() => cdp.eval([
+      "(() => {",
+      "  const d = document.getElementById('app-frame').contentDocument;",
+      "  const card = d.querySelector('scion-typed-app-card');",
+      "  return d.getElementById('authored-app-mount').hidden && d.getElementById('authored-skip-banner').hidden && Boolean(card) && Object.keys(card.model.skipConfirmationByAction || {}).length === 0;",
+      "})()"
+    ].join("\n")), "manual fallback clears skips");
+    // Dispatch a run intent on the generic card for make_move and verify it opens review instead of auto-submitting.
+    await cdp.eval([
+      "(() => {",
+      "  const card = document.getElementById('app-frame').contentDocument.querySelector('scion-typed-app-card');",
+      "  card.dispatchEvent(new CustomEvent('scion-app-run', { bubbles: true, composed: true, detail: { action: 'make_move', input: { cell: 5 } } }));",
+      "})()"
+    ].join("\n"));
+    await waitFor(() => cdp.eval("Boolean(document.getElementById('app-frame').contentDocument.querySelector('scion-typed-app-card').model.reviewOpen)"), "generic card prompts after manual fallback");
+    assert.strictEqual(await getOwnerExecutions(), 5, "generic card prompt must not dispatch before Confirm");
+
+    // Reopen fresh authored mount to test second-load reload after opt-out AND fallback before acceptance arrives.
+    await cdp.eval("window.__testHost.launchTool('open_app', { artifact_id: " + JSON.stringify(TTT_ART_ID) + ", seq: 1 })");
+    const reloadOptCtxId = await waitFor(async () => {
+      for (const c of cdp.contexts.values()) {
+        try {
+          const rev = await cdp.eval("document.getElementById('state-rev') && document.getElementById('state-rev').textContent", c);
+          if (rev === "rev 6") return c;
+        } catch (_) {}
+      }
+      return null;
+    }, "fresh mount at rev 6 for delayed-acceptance test");
+
+    // Fallback BEFORE app_action acceptance arrives: Confirm new_game with skip checked, hold acceptance,
+    // click Generic controls before acceptance returns, then release acceptance.
+    // Accepted work must still complete (+1 execution, rev 7, no replay) AND skip must NOT be written back!
+    await cdp.eval("window.__testHost.holdNextAction()");
+    await cdp.eval("document.getElementById('btn-new-game').click()", reloadOptCtxId);
+    await waitFor(() => cdp.eval("!document.getElementById('app-frame').contentDocument.getElementById('authored-review-bar').hidden"), "new_game review bar open");
+    await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-review-skip-input').checked = true");
+    await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-review-confirm-btn').click()");
+    await waitFor(() => cdp.eval("window.__testHost.isActionHeld()"), "app_action held in flight");
+    // Exit authored frame via Generic controls BEFORE acceptance arrives.
+    await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-fallback-btn').click()");
+    await waitFor(() => cdp.eval("Boolean(document.getElementById('app-frame').contentDocument.querySelector('scion-typed-app-card'))"), "fallback mounted while acceptance in flight");
+    // Release acceptance and wait for accepted work to complete and reload rev 7 without replay.
+    await cdp.eval("window.__testHost.releaseHeldAction()");
+    await waitFor(() => cdp.eval([
+      "(() => {",
+      "  const card = document.getElementById('app-frame').contentDocument.querySelector('scion-typed-app-card');",
+      "  return Boolean(card && card.model && card.model.stateRevision === 7 && card.model.phase === 'completed');",
+      "})()"
+    ].join("\n")), "accepted new_game tracked to completion (rev 7) after fallback");
+    assert.strictEqual(await getOwnerExecutions(), 6, "delayed acceptance must complete once without replay");
+    const skipsAfterDelayedAccept = await cdp.eval("Object.keys(document.getElementById('app-frame').contentDocument.querySelector('scion-typed-app-card').model.skipConfirmationByAction || {})");
+    assert.deepStrictEqual(skipsAfterDelayedAccept, [], "delayed acceptance must NOT write old skip back after retirement");
+    // Verify next generic new_game action still prompts.
+    await cdp.eval([
+      "(() => {",
+      "  const card = document.getElementById('app-frame').contentDocument.querySelector('scion-typed-app-card');",
+      "  card.dispatchEvent(new CustomEvent('scion-app-run', { bubbles: true, composed: true, detail: { action: 'new_game', input: {} } }));",
+      "})()"
+    ].join("\n"));
+    await waitFor(() => cdp.eval("Boolean(document.getElementById('app-frame').contentDocument.querySelector('scion-typed-app-card').model.reviewOpen)"), "next generic new_game prompts");
+    assert.strictEqual(await getOwnerExecutions(), 6, "prompting generic new_game must not dispatch");
+
+    // Reopen fresh authored mount at rev 7, opt out of make_move on a legal move (rev 8), then trigger second load.
+    await cdp.eval("window.__testHost.launchTool('open_app', { artifact_id: " + JSON.stringify(TTT_ART_ID) + ", seq: 1 })");
+    const postOptCtxId = await waitFor(async () => {
+      for (const c of cdp.contexts.values()) {
+        try {
+          const rev = await cdp.eval("document.getElementById('state-rev') && document.getElementById('state-rev').textContent", c);
+          if (rev === "rev 7") return c;
+        } catch (_) {}
+      }
+      return null;
+    }, "fresh mount at rev 7");
+    await cdp.eval("document.querySelector('button.cell[data-cell=\"0\"]').click()", postOptCtxId);
+    await waitFor(() => cdp.eval("!document.getElementById('app-frame').contentDocument.getElementById('authored-review-bar').hidden"), "rev 7 review bar open");
+    await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-review-skip-input').checked = true");
+    await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-review-confirm-btn').click()");
+    await waitFor(async () => (await cdp.eval("document.getElementById('state-rev').textContent", postOptCtxId)) === "rev 8", "state rev 8 pushed");
+    assert.strictEqual(await getOwnerExecutions(), 7);
     await cdp.eval([
       "(() => {",
       "  const ifr = document.getElementById('app-frame').contentDocument.querySelector('iframe.authored-app-frame');",
@@ -1309,7 +1443,7 @@ async function getOwnerExecutions() {
       "  return d.getElementById('authored-app-mount').hidden && d.getElementById('authored-skip-banner').hidden && Boolean(card) && Object.keys(card.model.skipConfirmationByAction || {}).length === 0;",
       "})()"
     ].join("\n")), "authored mount retired and skips cleared on second load after opt-out");
-    assert.strictEqual(await getOwnerExecutions(), 5, "reload after opt-out must dispatch 0 extra moves");
+    assert.strictEqual(await getOwnerExecutions(), 7, "reload after opt-out must dispatch 0 extra moves");
 
     // Automatic fallback for ineligible bundle without scion-app-helper.js.
     await cdp.eval("window.__testHost.launchTool('open_app', { artifact_id: " + JSON.stringify(INELIG_ART_ID) + ", seq: 1 })");
@@ -1320,66 +1454,72 @@ async function getOwnerExecutions() {
       "})()"
     ].join("\n")), "automatic fallback for ineligible bundle");
 
-    // === Part 2: Hub surface="web" state continuity (rev 6, no replay) + armed Review with auto-confirm ON ===
+    // === Part 2a: Hub surface="web" saved-state parity check (rev 8, Game #2, scoreX=1, A1=X, 0 replay) ===
     await cdp.send("Page.navigate", { url: BASE + "/web-review-check" });
-    await waitFor(() => cdp.eval("Boolean(window.__webReviewCheck && window.__webReviewCheck.getReceived().ready)"), "web review ready");
-    const webSrcdocCtxId = await waitFor(async () => {
+    await waitFor(() => cdp.eval("Boolean(window.__webReviewCheck && window.__webReviewCheck.getReceived().ready)"), "web saved-state ready");
+    const webSavedCtxId = await waitFor(async () => {
       for (const c of cdp.contexts.values()) {
         try {
           const rev = await cdp.eval("document.getElementById('state-rev') && document.getElementById('state-rev').textContent", c);
-          if (rev === "rev 6") return c;
+          if (rev === "rev 8") return c;
         } catch (_) {}
       }
       return null;
-    }, "web srcdoc ctx at rev 6");
+    }, "web srcdoc ctx at rev 8");
 
-    // Verify reopened Web view matches MCP game state (rev 6, X wins on r0, scoreX=1, 0 replay).
     const webContinuity = await cdp.eval([
       "({",
       "  rev: document.getElementById('state-rev').textContent,",
+      "  gameBadge: document.getElementById('game-badge').textContent,",
       "  cell0: document.querySelector('button.cell[data-cell=\"0\"] .mark').textContent,",
-      "  cell1: document.querySelector('button.cell[data-cell=\"1\"] .mark').textContent,",
-      "  cell2: document.querySelector('button.cell[data-cell=\"2\"] .mark').textContent,",
-      "  cell3: document.querySelector('button.cell[data-cell=\"3\"] .mark').textContent,",
-      "  cell4: document.querySelector('button.cell[data-cell=\"4\"] .mark').textContent,",
       "  turnText: document.getElementById('turn-text').textContent,",
       "  scoreX: document.getElementById('score-x').textContent",
       "})"
-    ].join("\n"), webSrcdocCtxId);
-    assert.strictEqual(webContinuity.rev, "rev 6");
+    ].join("\n"), webSavedCtxId);
+    assert.strictEqual(webContinuity.rev, "rev 8");
+    assert.strictEqual(webContinuity.gameBadge, "Game #2");
     assert.strictEqual(webContinuity.cell0, "X");
-    assert.strictEqual(webContinuity.cell1, "X");
-    assert.strictEqual(webContinuity.cell2, "X");
-    assert.strictEqual(webContinuity.cell3, "O");
-    assert.strictEqual(webContinuity.cell4, "O");
-    assert.ok(webContinuity.turnText.includes("X wins!"));
+    assert.ok(webContinuity.turnText.includes("O's turn"));
     assert.strictEqual(webContinuity.scoreX, "1");
-    assert.strictEqual(await getOwnerExecutions(), 5, "reopening in Web must not replay any owner execution");
+    assert.strictEqual(await getOwnerExecutions(), 7, "reopening via surface=web must not replay any owner execution");
 
-    // With autoConfirm ON, arm Review and pick a tagged control -> 1 selection, 0 proposals, unchanged rev 6.
+    // === Part 2b: Helper armed Review check on an unfinished board using the SAME legal empty square (B2 = cell 4) ===
+    await cdp.send("Page.navigate", { url: BASE + "/web-review-check?mode=unfinished" });
+    await waitFor(() => cdp.eval("Boolean(window.__webReviewCheck && window.__webReviewCheck.getReceived().ready)"), "unfinished board ready");
+    const webUnfinCtxId = await waitFor(async () => {
+      for (const c of cdp.contexts.values()) {
+        try {
+          const rev = await cdp.eval("document.getElementById('state-rev') && document.getElementById('state-rev').textContent", c);
+          if (rev === "rev 1") return c;
+        } catch (_) {}
+      }
+      return null;
+    }, "web unfinished srcdoc ctx at rev 1");
+
+    // Arm Review and click legal empty square B2 (cell 4) -> 1 selection (board-grid), 0 proposals.
     await cdp.eval("window.__webReviewCheck.armReview()");
-    await waitFor(() => cdp.eval("window.scionApp.isReviewArmed()", webSrcdocCtxId), "review armed");
-    await cdp.eval("document.querySelector('button.cell[data-cell=\"5\"]').click()", webSrcdocCtxId);
+    await waitFor(() => cdp.eval("window.scionApp.isReviewArmed()", webUnfinCtxId), "review armed on unfinished board");
+    await cdp.eval("document.querySelector('button.cell[data-cell=\"4\"]').click()", webUnfinCtxId);
     const webRec = await waitFor(async () => {
       const r = await cdp.eval("window.__webReviewCheck.getReceived()");
       return r.reviewSelections.length > 0 ? r : null;
-    }, "review selection received");
+    }, "review selection received on legal square");
     assert.strictEqual(webRec.reviewSelections.length, 1);
     assert.strictEqual(webRec.reviewSelections[0].tag, "board-grid");
-    assert.strictEqual(webRec.appProposals.length, 0, "armed review must consume pick without proposing a move even with autoConfirm ON");
-    assert.strictEqual(await getOwnerExecutions(), 5);
+    assert.strictEqual(webRec.appProposals.length, 0, "armed review must consume legal square pick without proposing a move");
 
-    // Exit Review and verify nothing replayed, then a fresh click on New Game proposes exactly one action.
+    // Exit Review, verify nothing replayed, then click the SAME legal empty square B2 (cell 4) -> 1 make_move proposal!
     await cdp.eval("window.__webReviewCheck.disableReview()");
     const afterDisable = await cdp.eval("window.__webReviewCheck.getReceived()");
     assert.strictEqual(afterDisable.appProposals.length, 0, "disabling review must not replay prior click");
-    await cdp.eval("document.getElementById('btn-new-game').click()", webSrcdocCtxId);
+    await cdp.eval("document.querySelector('button.cell[data-cell=\"4\"]').click()", webUnfinCtxId);
     const afterPlayClick = await waitFor(async () => {
       const r = await cdp.eval("window.__webReviewCheck.getReceived()");
       return r.appProposals.length > 0 ? r : null;
-    }, "play mode proposal after exiting review");
+    }, "play mode proposal on same legal square after exiting review");
     assert.strictEqual(afterPlayClick.appProposals.length, 1);
-    assert.strictEqual(afterPlayClick.appProposals[0].payload.action, "new_game");
+    assert.strictEqual(afterPlayClick.appProposals[0].payload.action, "make_move");
+    assert.strictEqual(afterPlayClick.appProposals[0].payload.input.cell, 4);
 
     console.log("ALL AUTHORED TICTACTOE CHROMIUM CHECKS PASSED");
   } finally {

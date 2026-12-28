@@ -1281,7 +1281,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     });
   }
 
-  function fallbackAuthoredToTypedCard(reasonMessage, clearSkips) {
+  function fallbackAuthoredToTypedCard(reasonMessage) {
     if (state.cardMode !== 'authored-app') return;
     if (state.pendingReview && state.pendingReview.correlationId) {
       postAuthoredPortMessage('declined', state.pendingReview.correlationId, {
@@ -1297,9 +1297,8 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     state.pendingReview = null;
     state.reviewOpen = false;
     state.phase = 'idle';
-    if (clearSkips) {
-      state.skipConfirmationByAction = Object.create(null);
-    }
+    // Always clear per-action skip opt-outs on every exit from the authored mount.
+    state.skipConfirmationByAction = Object.create(null);
     if (reasonMessage) {
       state.statusMessage = reasonMessage;
       state.liveAnnouncement = reasonMessage;
@@ -1495,16 +1494,14 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
         // Retire the authored mount on any unexpected second load: clear pending
         // confirmation and per-action skip opt-outs and require a fresh trusted mount.
         fallbackAuthoredToTypedCard(
-          'Authored frame reloaded unexpectedly; pending confirmation and opt-outs were cleared. Reopen this app for a fresh authored mount or use generic controls.',
-          true
+          'Authored frame reloaded unexpectedly; pending confirmation and opt-outs were cleared. Reopen this app for a fresh authored mount or use generic controls.'
         );
         return;
       }
       initialLoadHandled = true;
       if (!iframe.contentWindow) {
         fallbackAuthoredToTypedCard(
-          'Authored frame window unavailable; showing generic controls.',
-          true
+          'Authored frame window unavailable; showing generic controls.'
         );
         return;
       }
@@ -1546,8 +1543,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
         );
       } catch (_) {
         fallbackAuthoredToTypedCard(
-          'Could not bootstrap authored frame; showing generic controls.',
-          true
+          'Could not bootstrap authored frame; showing generic controls.'
         );
       }
     });
@@ -2204,6 +2200,8 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       return;
     }
     var submittedSeq = state.seq;
+    var submittedCardMode = state.cardMode;
+    var submittedFrameGen = state.authoredFrameGen;
 
     state.submitting = true;
     state.phase = 'submitting';
@@ -2291,10 +2289,15 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
           return;
         }
 
-        if (proposalCorrelationId) {
+        var stillOriginatingFrame =
+          submittedCardMode === 'authored-app'
+            ? state.cardMode === 'authored-app' && state.authoredFrameGen === submittedFrameGen
+            : state.cardMode === submittedCardMode;
+
+        if (proposalCorrelationId && stillOriginatingFrame) {
           postAuthoredPortMessage('accepted', proposalCorrelationId, {});
         }
-        if (wantSkip) {
+        if (wantSkip && stillOriginatingFrame) {
           if (isTypedMode) {
             state.skipConfirmationByAction[actionName] = true;
           } else {
