@@ -42,6 +42,7 @@ function agentsGroup(
     // Optional; most tests don't need a secondary label.
     secondaryLabel?: string;
     searchFields?: string[];
+    badge?: string;
   }>
 ): Record<'agents', GroupState> {
   return {
@@ -53,6 +54,7 @@ function agentsGroup(
         label: c.label,
         searchFields: c.searchFields ?? [c.label],
         secondaryLabel: c.secondaryLabel ?? '',
+        ...(c.badge ? { badge: c.badge } : {}),
         activityMs: c.activityMs ?? 0,
         target: { kind: 'dm', peerKind: 'agent', peerId: c.peerId, displayName: c.label },
       })),
@@ -116,6 +118,26 @@ describe('scion-quick-palette: renders a grouped Agents list', () => {
   it('shows a loading state while the group is loading', async () => {
     const el = await mountPalette({ agents: { status: 'loading', candidates: [] } });
     expect(el.shadowRoot?.querySelector('.palette-loading')).not.toBeNull();
+  });
+
+  it('renders an accessible text badge alongside the label when a candidate carries one, and omits it otherwise', async () => {
+    const el = await mountPalette(
+      agentsGroup([
+        { peerId: 'a1', label: 'Running Bot', secondaryLabel: 'alpha' },
+        { peerId: 'a2', label: 'Suspended Bot', secondaryLabel: 'alpha', badge: 'Suspended' },
+      ])
+    );
+    const options = [...el.shadowRoot!.querySelectorAll<HTMLElement>('.palette-option')];
+    expect(options).toHaveLength(2);
+
+    expect(options[0].querySelector('.palette-badge')).toBeNull();
+
+    const badge = options[1].querySelector<HTMLElement>('.palette-badge');
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent?.trim()).toBe('Suspended');
+    expect(badge?.getAttribute('aria-hidden')).toBeNull();
+    expect(options[1].textContent).toContain('Suspended Bot');
+    expect(options[1].textContent).toContain('Suspended');
   });
 
   it('shows an error state with a retry control', async () => {

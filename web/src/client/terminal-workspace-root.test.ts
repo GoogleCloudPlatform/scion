@@ -3107,6 +3107,28 @@ describe('"Jump to agent" palette: open, select, and events', () => {
     expect(palette.groups.agents?.candidates.map((c) => c.label)).toEqual(['Alice-bot']);
   });
 
+  it('includes a suspended agent with a Suspended badge and navigates to its terminal route when selected', async () => {
+    stubFetchForPalette([
+      { id: AGENT_A, name: 'Alice-bot', phase: 'running' },
+      { id: AGENT_B, name: 'Sleepy-bot', phase: 'suspended' },
+      { id: AGENT_C, name: 'Stopped-bot', phase: 'stopped' },
+    ]);
+    root = new WorkspaceRoot();
+    document.body.append(root.element);
+    const navigated = recordNavigation(root);
+
+    const palette = await openLoadedPalette(root);
+    const candidates = palette.groups.agents?.candidates ?? [];
+    expect(candidates.map((c) => ({ label: c.label, badge: c.badge }))).toEqual([
+      { label: 'Alice-bot', badge: undefined },
+      { label: 'Sleepy-bot', badge: 'Suspended' },
+    ]);
+
+    selectAgent(palette, AGENT_B);
+
+    expect(navigated).toEqual([`/terminals/${AGENT_B}`]);
+  });
+
   it('closing the palette aborts its in-flight Agents load', async () => {
     const signals: AbortSignal[] = [];
     vi.stubGlobal(

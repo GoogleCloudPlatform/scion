@@ -48,6 +48,7 @@ interface AgentFixture {
   projectId: string;
   project?: string;
   projectSlug?: string;
+  capabilities?: string[];
 }
 
 async function setup(
@@ -66,7 +67,10 @@ async function setup(
   // Generic agent-list route (bare array) — unrelated views' fallback.
   await page.route(/\/api\/v1\/agents(\?|$)/, (route) => {
     void route.fulfill({
-      json: Object.values(agents).map((a) => ({ ...a, _capabilities: { actions: ['attach'] } })),
+      json: Object.values(agents).map((a) => ({
+        ...a,
+        _capabilities: { actions: a.capabilities ?? ['attach'] },
+      })),
     });
   });
   // The agent store's paginated list walk (`limit` set), which the palette
@@ -78,14 +82,21 @@ async function setup(
       json: {
         agents: Object.values(agents).map((a) => ({
           ...a,
-          _capabilities: { actions: ['attach'] },
+          _capabilities: { actions: a.capabilities ?? ['attach'] },
         })),
       },
     });
   });
+  await page.route('**/api/v1/projects/*/agents/*/screen', (route) =>
+    route.fulfill({ status: 404, json: { error: 'no screen saved' } })
+  );
   await page.route('**/api/v1/agents/**', (route) => {
     if (route.request().url().endsWith('/pty')) {
       void route.fulfill({ json: {} });
+      return;
+    }
+    if (route.request().url().endsWith('/screen')) {
+      void route.fulfill({ status: 404, json: { error: 'no screen saved' } });
       return;
     }
     const id =
@@ -93,9 +104,12 @@ async function setup(
         .request()
         .url()
         .match(/\/api\/v1\/agents\/([^/?]+)/)?.[1] ?? agentA;
+    const match = agents[id];
     void route.fulfill({
-      status: agents[id] ? 200 : 404,
-      json: agents[id] ?? { error: 'not found' },
+      status: match ? 200 : 404,
+      json: match
+        ? { ...match, _capabilities: { actions: match.capabilities ?? ['attach'] } }
+        : { error: 'not found' },
     });
   });
   await page.route('**/api/v1/system/status', (route) =>
@@ -911,5 +925,91 @@ test.describe('leaving /terminals with the palette open', () => {
     await expectDestinationUsable(page);
     await page.goBack();
     await expectPaletteClosedOnReturn(page);
+  });
+});
+
+test.describe('suspended agents in Jump to agent', () => {
+  test('lists a suspended agent with a Suspended badge and opens its suspended pane with Resume', async ({
+    page,
+  }) => {
+    const { attaches } = await setup(page, {
+      [agentA]: fixture(agentA, 'Alice-bot'),
+      [agentB]: {
+        id: agentB,
+        name: 'Sleepy-bot',
+        phase: 'suspended',
+        projectId: 'fixture-project',
+        projectSlug: 'alpha',
+        capabilities: ['attach', 'lifecycle'],
+      },
+      [agentC]: {
+        id: agentC,
+        name: 'Stopped-bot',
+        phase: 'stopped',
+        projectId: 'fixture-project',
+      },
+      [agentD]: {
+        id: agentD,
+        name: 'No-attach-suspended',
+        phase: 'suspended',
+        projectId: 'fixture-project',
+        capabilities: ['lifecycle'],
+      },
+    });
+
+    await page.goto(`/terminals/${agentA}`);
+    await expect(page.locator('.xterm-helper-textarea').first()).toBeAttached();
+    const initialAttaches = attaches();
+
+    await paletteButton(page).click();
+    await expect(paletteDialog(page)).toBeVisible();
+
+    const suspendedRow = paletteOption(page, 'Sleepy-bot');
+    await expect(suspendedRow).toBeVisible();
+    await expect(suspendedRow.locator('.palette-badge')).toHaveText('Suspended');
+    await expect(paletteOption(page, 'Alice-bot').locator('.palette-badge')).toHaveCount(0);
+    await expect(paletteOption(page, 'Stopped-bot')).toHaveCount(0);
+    await expect(paletteOption(page, 'No-attach-suspended')).toHaveCount(0);
+
+    await suspendedRow.click();
+    await expect(paletteDialog(page)).toBeHidden();
+    await expect(page).toHaveURL(new RegExp(`/terminals/${agentB}$`));
+
+    const pane = page.locator('#terminal-workspace scion-terminal-pane:visible');
+    await expect(pane.locator('[data-testid="terminal-suspended-view"]')).toBeVisible();
+    await expect(pane.locator('[data-testid="terminal-suspended-title"]')).toContainText(
+      'Agent suspended'
+    );
+    await expect(pane.locator('[data-testid="terminal-resume-btn"]')).toBeVisible();
+    // Selecting a suspended agent must not open a live PTY WebSocket.
+    expect(attaches()).toBe(initialAttaches);
+  });
+
+  test('an attach-only viewer sees the suspended pane unauthorized hint instead of Resume', async ({
+    page,
+  }) => {
+    const { attaches } = await setup(page, {
+      [agentA]: fixture(agentA, 'Alice-bot'),
+      [agentB]: {
+        id: agentB,
+        name: 'Viewer-suspended',
+        phase: 'suspended',
+        projectId: 'fixture-project',
+        capabilities: ['attach'],
+      },
+    });
+
+    await page.goto(`/terminals/${agentA}`);
+    await expect(page.locator('.xterm-helper-textarea').first()).toBeAttached();
+    const initialAttaches = attaches();
+
+    await pick(page, 'Viewer-suspended');
+    await expect(page).toHaveURL(new RegExp(`/terminals/${agentB}$`));
+
+    const pane = page.locator('#terminal-workspace scion-terminal-pane:visible');
+    await expect(pane.locator('[data-testid="terminal-suspended-view"]')).toBeVisible();
+    await expect(pane.locator('[data-testid="terminal-resume-unauthorized"]')).toBeVisible();
+    await expect(pane.locator('[data-testid="terminal-resume-btn"]')).toHaveCount(0);
+    expect(attaches()).toBe(initialAttaches);
   });
 });

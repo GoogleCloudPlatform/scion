@@ -350,6 +350,26 @@ export class ScionQuickPalette extends LitElement {
         padding: 0;
       }
 
+      .palette-label-row {
+        display: flex;
+        align-items: center;
+        gap: 0.375rem;
+      }
+
+      .palette-badge {
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+        padding: 0.0625rem 0.375rem;
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius-sm);
+        font-size: var(--palette-fs-xs);
+        font-weight: 500;
+        line-height: 1.3;
+        background: var(--scion-bg-subtle);
+        color: var(--scion-text-secondary);
+      }
+
       .palette-secondary {
         font-size: var(--palette-fs-base);
         /* Not --scion-text-muted: that token (neutral-500 in light mode)
@@ -996,10 +1016,15 @@ export class ScionQuickPalette extends LitElement {
                   this.commitActivePaletteCandidate();
                 }}
               >
-                <div>
-                  ${r.highlightField === 'label'
-                    ? this.renderHighlighted(r.candidate.label, r.highlight)
-                    : r.candidate.label}
+                <div class="palette-label-row">
+                  <span>
+                    ${r.highlightField === 'label'
+                      ? this.renderHighlighted(r.candidate.label, r.highlight)
+                      : r.candidate.label}
+                  </span>
+                  ${r.candidate.badge
+                    ? html`<span class="palette-badge">${r.candidate.badge}</span>`
+                    : nothing}
                 </div>
                 ${r.candidate.secondaryLabel
                   ? html`<div class="palette-secondary">
