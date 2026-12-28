@@ -125,6 +125,8 @@ export interface PaletteCandidate {
   searchFields: string[];
   /** Secondary line (slug, project, path) shown under the label. */
   secondaryLabel: string;
+  /** Optional short status badge shown alongside the label (e.g. "Suspended"). */
+  badge?: string;
   /** Recency signal in epoch ms; 0 for "never" or an invalid/Go-zero timestamp. */
   activityMs: number;
   target: PaletteTarget;

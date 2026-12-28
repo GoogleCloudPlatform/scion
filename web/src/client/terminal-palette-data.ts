@@ -24,10 +24,12 @@
  * selector over that snapshot, so it shares one walk with every other
  * consumer of the hub list, answers from memory once the list is loaded,
  * and stays current from the store's agent feed. Viability is
- * attach-and-running/stopping, not chat's lifecycle-or-attach
- * messageability — a viewer with only `lifecycle` (no `attach`) can message
- * an agent but cannot open its terminal, and a stopped agent cannot be
- * attached to either.
+ * attach-and-running/stopping/suspended (not offline), not chat's
+ * lifecycle-or-attach messageability — a viewer with only `lifecycle` (no
+ * `attach`) can message an agent but cannot open its terminal, and a stopped
+ * agent cannot be opened here either. Suspended agents open the suspended
+ * terminal pane (snapshot + Resume / unauthorized hint) rather than a live
+ * attach.
  */
 
 import { agentStore } from './agent-store.js';
@@ -43,20 +45,27 @@ export type TerminalPaletteAgentSource = Pick<AgentStore, 'ensure' | 'retain'>;
 export const TERMINAL_PALETTE_AGENT_QUERY = { scope: 'hub' } as const;
 
 /**
- * Whether `agent` can be attached to from the terminal workspace: the
- * {@link isTerminalAvailable} phase/activity rule, plus the `attach`
- * capability the PTY endpoint actually authorizes on
- * (`pkg/hub/pty_handlers.go`) — narrower than chat's `canMessageAgent`
- * (`lifecycle` OR `attach`), since `lifecycle` alone does not grant terminal
- * access.
+ * Whether `agent` can be opened from the terminal workspace palette: the
+ * {@link isTerminalAvailable} phase/activity rule (running or stopping, not
+ * offline) OR a non-offline suspended agent (which opens the suspended
+ * terminal pane with Resume), plus the `attach` capability the PTY and
+ * suspend-screen endpoints authorize on — narrower than chat's
+ * `canMessageAgent` (`lifecycle` OR `attach`), since `lifecycle` alone does
+ * not grant terminal access.
+ *
+ * Kept palette-specific so {@link isTerminalAvailable} continues to mean
+ * "can live-attach now" for its other callers.
  */
 export function isTerminalPaletteAgentViable(agent: RawPaletteAgent): boolean {
-  return isTerminalAvailable(agent) && can(agent._capabilities, 'attach');
+  if (!can(agent._capabilities, 'attach')) return false;
+  if (isTerminalAvailable(agent)) return true;
+  return agent.phase === 'suspended' && agent.activity !== 'offline';
 }
 
 /**
  * Build Agents-group palette candidates for the terminal view: one
- * {@link buildAgentCandidate} row per viable agent.
+ * {@link buildAgentCandidate} row per viable agent, with a `"Suspended"`
+ * badge for suspended agents.
  */
 export function buildTerminalAgentCandidates(
   agents: readonly RawPaletteAgent[]
@@ -64,7 +73,8 @@ export function buildTerminalAgentCandidates(
   const candidates: PaletteCandidate[] = [];
   for (const agent of agents) {
     if (!agent.id || !isTerminalPaletteAgentViable(agent)) continue;
-    candidates.push(buildAgentCandidate(agent));
+    const candidate = buildAgentCandidate(agent);
+    candidates.push(agent.phase === 'suspended' ? { ...candidate, badge: 'Suspended' } : candidate);
   }
   return candidates;
 }
@@ -101,9 +111,10 @@ function abortError(): DOMException {
 }
 
 /**
- * Every attachable, running-or-stopping agent across every project (the
- * terminal workspace is cross-project — see `terminal-workspace-root.ts`),
- * as Agents-group palette candidates, read from the store's hub entry.
+ * Every attachable, running/stopping/suspended (non-offline) agent across
+ * every project (the terminal workspace is cross-project — see
+ * `terminal-workspace-root.ts`), as Agents-group palette candidates, read
+ * from the store's hub entry.
  * While the store walks the list, `onProgress` gets the candidates of every
  * page seen so far.
  *

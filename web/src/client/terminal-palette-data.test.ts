@@ -42,7 +42,7 @@ import {
 } from './terminal-palette-data.js';
 import { ChatPaletteDataController } from './chat-palette-data.js';
 import type { PaletteCandidate, RawPaletteAgent } from './palette-types.js';
-import type { Agent, AgentActivity } from '../shared/types.js';
+import { isTerminalAvailable, type Agent, type AgentActivity } from '../shared/types.js';
 import { createHarness, settle, type Harness } from './__fixtures__/agent-store-harness.js';
 import { AGENT_PROBE_INTERVAL_MS } from './agent-store.js';
 
@@ -88,19 +88,33 @@ describe('isTerminalPaletteAgentViable', () => {
     expect(isTerminalPaletteAgentViable(agent({ phase: 'stopping' }))).toBe(true);
   });
 
+  it('is viable when suspended and attach-capable', () => {
+    expect(isTerminalPaletteAgentViable(agent({ phase: 'suspended' }))).toBe(true);
+  });
+
+  it('excludes a suspended agent reported offline', () => {
+    expect(isTerminalPaletteAgentViable(agent({ phase: 'suspended', activity: 'offline' }))).toBe(
+      false
+    );
+  });
+
+  it('excludes a suspended agent without attach capability', () => {
+    expect(
+      isTerminalPaletteAgentViable(
+        agent({ phase: 'suspended', _capabilities: { actions: ['lifecycle'] } })
+      )
+    ).toBe(false);
+    expect(isTerminalPaletteAgentViable(agent({ phase: 'suspended' }, ['_capabilities']))).toBe(
+      false
+    );
+  });
+
   it('excludes a stopped agent, even if attach-capable', () => {
     expect(isTerminalPaletteAgentViable(agent({ phase: 'stopped' }))).toBe(false);
   });
 
-  it('excludes every other phase (created, provisioning, cloning, starting, suspended, error)', () => {
-    for (const phase of [
-      'created',
-      'provisioning',
-      'cloning',
-      'starting',
-      'suspended',
-      'error',
-    ] as const) {
+  it('excludes every other phase (created, provisioning, cloning, starting, error)', () => {
+    for (const phase of ['created', 'provisioning', 'cloning', 'starting', 'error'] as const) {
       expect(isTerminalPaletteAgentViable(agent({ phase }))).toBe(false);
     }
   });
@@ -123,6 +137,18 @@ describe('isTerminalPaletteAgentViable', () => {
     expect(
       isTerminalPaletteAgentViable(agent({ _capabilities: { actions: ['lifecycle', 'attach'] } }))
     ).toBe(true);
+  });
+});
+
+describe('isTerminalAvailable (shared caller guard)', () => {
+  it('continues to exclude suspended agents while allowing running and stopping', () => {
+    expect(isTerminalAvailable({ phase: 'suspended' })).toBe(false);
+    expect(isTerminalAvailable({ phase: 'suspended', activity: 'idle' })).toBe(false);
+    expect(isTerminalAvailable({ phase: 'running' })).toBe(true);
+    expect(isTerminalAvailable({ phase: 'stopping' })).toBe(true);
+    expect(isTerminalAvailable({ phase: 'running', activity: 'offline' })).toBe(false);
+    expect(isTerminalAvailable({ phase: 'stopped' })).toBe(false);
+    expect(isTerminalAvailable({ phase: 'error' })).toBe(false);
   });
 });
 
@@ -199,6 +225,25 @@ describe('buildTerminalAgentCandidates', () => {
   it('builds a stable agent candidate ID (agentCandidateId)', () => {
     const [candidate] = buildTerminalAgentCandidates([agent({ id: 'a1' })]);
     expect(candidate.id).toBe(JSON.stringify(['agent', 'a1']));
+  });
+
+  it('marks suspended agents with a Suspended badge and omits it for running or stopping agents', () => {
+    const candidates = buildTerminalAgentCandidates([
+      agent({ id: 'a1', name: 'Running-bot', phase: 'running' }),
+      agent({ id: 'a2', name: 'Stopping-bot', phase: 'stopping' }),
+      agent({ id: 'a3', name: 'Suspended-bot', phase: 'suspended', projectSlug: 'demo' }),
+    ]);
+
+    expect(candidates).toHaveLength(3);
+    expect(candidates[0]).not.toHaveProperty('badge');
+    expect(candidates[1]).not.toHaveProperty('badge');
+    expect(candidates[2]).toMatchObject({
+      group: 'agents',
+      label: 'Suspended-bot',
+      secondaryLabel: 'demo',
+      badge: 'Suspended',
+      target: { kind: 'agent', agentId: 'a3', displayName: 'Suspended-bot' },
+    });
   });
 });
 
@@ -500,6 +545,34 @@ describe('retainTerminalPaletteAgents', () => {
 
     expect(heard).toEqual([]);
     keepAlive();
+  });
+
+  it('keeps an agent when SSE transitions it to suspended with a Suspended badge, and removes it when deleted', async () => {
+    const h = storeWith([row('a1', { name: 'Alpha' }), row('a2', { name: 'Beta' })]);
+    const heard: Array<Array<{ label: string; badge?: string }>> = [];
+    const release = retainTerminalPaletteAgents(
+      (c) =>
+        heard.push(
+          c.map((item) => ({
+            label: item.label,
+            ...(item.badge ? { badge: item.badge } : {}),
+          }))
+        ),
+      h.store
+    );
+    const first = load(h).promise;
+    await h.connect();
+    await first;
+    heard.length = 0;
+
+    await h.emitAgent('status', { agentId: 'a2', phase: 'suspended' });
+    await h.emitAgent('deleted', { agentId: 'a2' });
+
+    expect(heard).toEqual([
+      [{ label: 'Alpha' }, { label: 'Beta', badge: 'Suspended' }],
+      [{ label: 'Alpha' }],
+    ]);
+    release();
   });
 });
 
