@@ -64,7 +64,7 @@ import type {
   HotwordTabFence,
   PcmTo16kDownsampler,
 } from './voice-hotword-engine.js';
-import { voiceModeEnabled } from '../utils/feature-flags.js';
+import { voiceDebugTranscriptEnabled, voiceModeEnabled } from '../utils/feature-flags.js';
 import { VoiceEndpointer, type EndpointerEvent } from './voice-endpointer.js';
 import { getVoiceProactiveStore } from './voice-proactive.js';
 import {
@@ -146,6 +146,13 @@ import type {
   VoiceSessionCapability,
 } from './voice-protocol.js';
 import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
+import {
+  DebugTranscriptWire,
+  debugReportingGateOpen,
+  notifyDebugSessionLost,
+  onDebugExplicitStart,
+} from './voice-debug-transcript-wire.js';
+import type { DebugPlaybackStatusInput } from './voice-debug-transcript-contract.js';
 import {
   buildVoiceFeed,
   splitVoiceReplyLists,
@@ -779,6 +786,15 @@ export class VoiceController {
   private lastReadySessionId: string | null = null;
   private sessionHelp: SessionHelpPayload | null = null;
   private activePlaybackId: string | null = null;
+  /** Ready epoch under which the active playback started; never report it under another. */
+  private activePlaybackEpoch = 0;
+  /** Capture generation authorized when the active playback started; 0 when none was. */
+  private activePlaybackCaptureGen = 0;
+  /** WS-side debug transcript lease (ptone/scion#12597 S2b); fenced on any malformed frame. */
+  private readonly debugWire = new DebugTranscriptWire();
+  private readonly unsubscribeDebugExplicitStart = onDebugExplicitStart(() =>
+    this.debugWire.markExplicitStart()
+  );
   private activePlaybackGeneration = 0;
   private lastAckedSeq = -1;
   private committedSeq = -1;
@@ -891,6 +907,8 @@ export class VoiceController {
           this.notify();
         },
         onReady: (ready) => {
+          this.debugWire.resetForNewSession();
+          if (!this.wsClient.debugTranscriptGranted) this.debugWire.fence();
           const resumed =
             this.lastReadySessionId !== null && ready.session_id === this.lastReadySessionId;
           if (this.lastReadySessionId !== null && ready.session_id !== this.lastReadySessionId) {
@@ -954,6 +972,14 @@ export class VoiceController {
         onControlMessage: (msg) => this.handleControlMessage(msg),
         onPlaybackFrame: (frame) => this.handlePlaybackFrame(frame),
         onClose: (info) => this.handleTransportClose(info),
+        onDebugTranscriptState: (raw, granted, readyEpoch) => {
+          // Synchronous: a malformed or ungranted frame fences before anything else runs.
+          if (!granted) {
+            this.debugWire.fence();
+            return;
+          }
+          this.debugWire.onFrame(raw, readyEpoch);
+        },
         onProtocolError: (err) => {
           this.error = {
             kind: 'protocol',
@@ -991,6 +1017,9 @@ export class VoiceController {
             }
             if (this.memoryEnabled()) {
               caps.push('memory');
+            }
+            if (voiceDebugTranscriptEnabled()) {
+              caps.push('debug_transcript_v1');
             }
             return caps;
           }),
@@ -4904,6 +4933,7 @@ export class VoiceController {
         ? this.activePlaybackKind
         : 'none';
     this.diagnosticsStore.recordPlaybackEnded(diagKind, 'failed');
+    this.reportDebugPlayback(diagKind, 'failed');
     if (diagKind === 'reply') {
       this.diagnosticsStore.recordSpeechFailed('browser_playback_failed', 'browser');
     }
@@ -4947,6 +4977,7 @@ export class VoiceController {
     this.playbackActive = false;
 
     if (reason === 'account_teardown') {
+      this.debugWire.fence();
       notifyVoiceAccountTeardownListeners();
       this.hydrationToken++;
       this.historyHydrationToken++;
@@ -5343,6 +5374,7 @@ export class VoiceController {
   /** Removes global window/document listeners (used in unit tests). */
   destroyForTests(): void {
     this.teardown('account_teardown');
+    this.unsubscribeDebugExplicitStart();
     this.continuityStorage.destroy();
     this.detachGlobalListeners();
     this.replyStateChannel?.close();
@@ -6018,6 +6050,10 @@ export class VoiceController {
       this.errorIsTransientPlayback = false;
     }
     this.activePlaybackId = msg.playback_id;
+    this.activePlaybackEpoch = this.wsClient.currentEpoch;
+    this.activePlaybackCaptureGen = debugReportingGateOpen()
+      ? this.debugWire.captureGeneration(Date.now())
+      : 0;
     this.activePlaybackGeneration = msg.generation;
     this.lastAckedSeq = msg.start_seq - 1;
     this.committedSeq = msg.start_seq - 1;
@@ -6108,6 +6144,7 @@ export class VoiceController {
         diagKind,
         msg.reason === 'error' ? 'failed' : 'interrupted'
       );
+      this.reportDebugPlayback(diagKind, msg.reason === 'error' ? 'failed' : 'interrupted');
       if (this.activePlaybackKind === 'reply') {
         for (const msgId of this.activePlaybackMessageIds) {
           const prev = this.cardPlayStates[msgId];
@@ -6209,6 +6246,33 @@ export class VoiceController {
     this.notify();
   }
 
+  /**
+   * Reports a content-free playback outcome for the debug transcript lease.
+   * Requires both the WS lease and the debug controller gate; otherwise a no-op.
+   */
+  private reportDebugPlayback(
+    kind: 'cue' | 'reply' | 'receipt' | 'none',
+    outcome: 'ok' | 'interrupted' | 'failed'
+  ): void {
+    if (kind !== 'cue' && kind !== 'reply') return;
+    if (this.activePlaybackEpoch !== this.wsClient.currentEpoch) return;
+    // Bind to the capture lease that was authorized when playback started.
+    if (
+      this.activePlaybackCaptureGen === 0 ||
+      this.activePlaybackCaptureGen !== this.debugWire.captureGeneration(Date.now())
+    ) {
+      return;
+    }
+    if (!this.debugWire.isAuthorized(Date.now()) || !debugReportingGateOpen()) return;
+    const input: DebugPlaybackStatusInput = {
+      ...(this.activePlaybackId ? { playbackId: this.activePlaybackId } : {}),
+      generation: this.activePlaybackGeneration,
+      ...(kind === 'cue' ? { cue: outcome === 'ok' ? 'ok' : 'failed' } : { speech: outcome }),
+    };
+    const frame = this.debugWire.buildPlaybackStatus(Date.now(), input);
+    if (frame) this.wsClient.sendDebugPlaybackStatus(frame);
+  }
+
   private completePlayback(playbackId: string, generation: number, seq: number): void {
     const acked = this.wsClient.ackPlayback(playbackId, generation, seq, 'completed', 1);
     if (acked && !this.completedPlaybackIds.includes(playbackId)) {
@@ -6222,6 +6286,7 @@ export class VoiceController {
         ? this.activePlaybackKind
         : 'none';
     this.diagnosticsStore.recordPlaybackEnded(diagKind, 'ok');
+    this.reportDebugPlayback(diagKind, 'ok');
     if (this.activePlaybackKind === 'reply') {
       for (const msgId of this.activePlaybackMessageIds) {
         this.markMessageFirstCompleted(msgId);
@@ -6606,6 +6671,10 @@ export class VoiceController {
   }
 
   private handleTransportClose(info: VoiceCloseInfo): void {
+    notifyDebugSessionLost();
+    this.debugWire.onSessionLost();
+    const wire = this.debugWire.getState();
+    if (wire.active || wire.explicitStartPending) this.debugWire.fence();
     this.stopReadinessRenewal();
     this.sessionHelp = null;
     this.endLocalSessionActivity();

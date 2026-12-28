@@ -22,6 +22,10 @@
  */
 
 import type { VoiceMicState } from './voice-events.js';
+import {
+  DEBUG_TRANSCRIPT_CAPABILITY,
+  type DebugPlaybackStatusFrame,
+} from './voice-debug-transcript-contract.js';
 
 export const VOICE_PROTOCOL_VERSION = 1;
 export const VOICE_WS_SUBPROTOCOL = 'scion.voice.v1';
@@ -422,7 +426,8 @@ export type VoiceSessionCapability =
   | 'help_catalog_v1'
   | 'inbox_read_v1'
   | 'proactive'
-  | 'app_readiness_v1';
+  | 'app_readiness_v1'
+  | 'debug_transcript_v1';
 
 /** Spoken rendition kind for single-reply playback and captions (reply_renderer_v1). */
 export type RenditionKind = 'summary' | 'full';
@@ -446,6 +451,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'inbox_read_v1',
   'proactive',
   'app_readiness_v1',
+  DEBUG_TRANSCRIPT_CAPABILITY,
 ]);
 
 /** Non-dispatch assistant caption outcome classification when direct_answers is negotiated. */
@@ -632,7 +638,8 @@ export type ClientVoiceMessage =
   | AppReadinessMessage
   | SessionCancelMessage
   | SessionSilenceMessage
-  | SessionCloseMessage;
+  | SessionCloseMessage
+  | DebugPlaybackStatusFrame;
 
 export interface UnresolvedIntentSummary {
   request_id: string;
@@ -1606,6 +1613,14 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       if (typeof msg.audio_ready === 'boolean') out.audio_ready = msg.audio_ready;
       if (typeof msg.user_hesitating === 'boolean') out.user_hesitating = msg.user_hesitating;
       return JSON.stringify(out);
+    }
+    case 'debug.playback.status': {
+      // Frames are built and validated by buildDebugPlaybackStatusFrame; only
+      // fence a bad epoch here and serialize the closed field set.
+      if (!Number.isSafeInteger(msg.epoch) || msg.epoch < 1) {
+        throw new Error('Invalid debug.playback.status epoch');
+      }
+      return JSON.stringify(msg);
     }
     case 'app.readiness': {
       if (msg.epoch < 1) {

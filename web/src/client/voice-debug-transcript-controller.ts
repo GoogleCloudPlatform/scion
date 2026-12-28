@@ -45,6 +45,12 @@ import {
 } from '../utils/feature-flags.js';
 import { onVoiceAccountTeardown } from './voice-controller.js';
 import {
+  notifyDebugExplicitStart,
+  onDebugLeaseFenced,
+  onDebugSessionLost,
+  setDebugReportingGate,
+} from './voice-debug-transcript-wire.js';
+import {
   DEFAULT_VOICE_DEBUG_STATUS,
   EXPORT_NON_EXPIRY_NOTICE,
   type VoiceDebugClearedReason,
@@ -129,6 +135,17 @@ export class VoiceDebugTranscriptController {
   /** Monotonic epoch bumped on fetchStatus/start/stop/delete/wipe to supersede stale status reads. */
   private statusEpoch = 0;
   private lastStatusFetchEpoch = 0;
+  /**
+   * Set when the voice WebSocket fenced the lease (decode error, inactive frame,
+   * socket loss). HTTP status can never clear it; only an explicit Start does.
+   */
+  private wsFenced = false;
+  /**
+   * Bumped by every event that invalidates an in-flight Start (a newer Start,
+   * Stop, WS fence, unmount, socket loss, teardown). Re-arming happens only when
+   * a Start response succeeds while its token is still current.
+   */
+  private startToken = 0;
   /** Monotonic epoch bumped on loadEntries/wipe to supersede stale entry list reads. */
   private entriesEpoch = 0;
 
@@ -152,6 +169,9 @@ export class VoiceDebugTranscriptController {
   };
 
   private unsubscribeAccountTeardown: (() => void) | null = null;
+  private readonly reportingGate = (): boolean => this.canReportPlaybackStatus();
+  private unsubscribeLeaseFence: (() => void) | null = null;
+  private unsubscribeSessionLost: (() => void) | null = null;
 
   private readonly onChannelMessage = (ev: MessageEvent): void => {
     const data = ev.data as CrossTabMessage | null | undefined;
@@ -187,6 +207,11 @@ export class VoiceDebugTranscriptController {
     if (this.channel) {
       this.channel.addEventListener('message', this.onChannelMessage);
     }
+    setDebugReportingGate(this.reportingGate);
+    this.unsubscribeLeaseFence = onDebugLeaseFenced(() => this.fenceFromWebSocket());
+    this.unsubscribeSessionLost = onDebugSessionLost(() => {
+      ++this.startToken;
+    });
     this.unsubscribeAccountTeardown = onVoiceAccountTeardown(() => {
       this.handleAccountTeardown();
     });
@@ -243,6 +268,7 @@ export class VoiceDebugTranscriptController {
    * Hub status is active, and `capture_expires_at` has not passed.
    */
   canReportPlaybackStatus(): boolean {
+    if (this.wsFenced) return false;
     if (!this.pageMounted || this.lifecycle !== 'active' || !this.status.active) return false;
     if (this.status.capture_expires_at) {
       const cutoff = Date.parse(this.status.capture_expires_at);
@@ -288,6 +314,7 @@ export class VoiceDebugTranscriptController {
    */
   onVoicePageUnmounted(): void {
     this.pageMounted = false;
+    ++this.startToken;
 
     if (
       this.status.active ||
@@ -308,6 +335,19 @@ export class VoiceDebugTranscriptController {
     }
 
     this.notify();
+  }
+
+  /**
+   * WS lease fence: halts playback-status reporting synchronously and supersedes
+   * in-flight status reads so a stale GET cannot flip reporting back on. The
+   * lifecycle itself is reconciled from HTTP status.
+   */
+  private fenceFromWebSocket(): void {
+    this.wsFenced = true;
+    ++this.startToken;
+    ++this.statusEpoch;
+    this.notify();
+    if (this.statusLoaded) void this.fetchStatus();
   }
 
   /** Immediately wipes all volatile transcript state on sign-out / account change. */
@@ -372,6 +412,7 @@ export class VoiceDebugTranscriptController {
 
   async startLog(): Promise<boolean> {
     if (this.starting) return false;
+    const startToken = ++this.startToken;
     const wipe = this.wipeEpoch;
     // Supersede any earlier in-flight fetchStatus() so stale status cannot overwrite start.
     ++this.statusEpoch;
@@ -409,6 +450,11 @@ export class VoiceDebugTranscriptController {
       const next = (await res.json()) as VoiceDebugTranscriptStatus;
       if (wipe !== this.wipeEpoch) return false;
       triggerStop = this.reconcileLifecycleState(next);
+      if (next.active && !triggerStop && startToken === this.startToken) {
+        // Only a successful, still-current Start re-arms WS reporting.
+        this.wsFenced = false;
+        notifyDebugExplicitStart();
+      }
       this.broadcast({
         type: 'status_changed',
         active: next.active,
@@ -439,6 +485,7 @@ export class VoiceDebugTranscriptController {
   async stopLog(): Promise<boolean> {
     // Immediately halt local browser playback-status reporting before network round-trip.
     this.lifecycle = 'stopping';
+    ++this.startToken;
     // Supersede any earlier in-flight fetchStatus() so stale active:true cannot flip stop_confirmed back to active.
     ++this.statusEpoch;
     if (this.stopping) {
@@ -743,6 +790,12 @@ export class VoiceDebugTranscriptController {
     }
     this.unsubscribeAccountTeardown?.();
     this.unsubscribeAccountTeardown = null;
+    this.unsubscribeLeaseFence?.();
+    this.unsubscribeLeaseFence = null;
+    this.unsubscribeSessionLost?.();
+    this.unsubscribeSessionLost = null;
+    ++this.startToken;
+    setDebugReportingGate(null, this.reportingGate);
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener(ACCOUNT_TEARDOWN_EVENT, this.onAccountTeardownEvent);
       window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChangedEvent);
@@ -819,6 +872,7 @@ export class VoiceDebugTranscriptController {
     shouldBroadcast: boolean
   ): void {
     this.wipeEpoch++;
+    ++this.startToken;
     this.statusEpoch++;
     this.entriesEpoch++;
     this.clearTimers();
