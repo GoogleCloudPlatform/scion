@@ -112,9 +112,9 @@ type spyAdapter struct {
 	creates, intents perBroker
 }
 
-func (a *spyAdapter) CreateDesktop(ctx context.Context, brokerID, targetID, projectID, desktopID, name string, sessionGen, controlGen int64) (string, error) {
+func (a *spyAdapter) CreateDesktop(ctx context.Context, brokerID, targetID string, spec desktop.CreateSpec) (string, error) {
 	a.creates.inc(brokerID)
-	return a.LocalBrokerAdapter.CreateDesktop(ctx, brokerID, targetID, projectID, desktopID, name, sessionGen, controlGen)
+	return a.LocalBrokerAdapter.CreateDesktop(ctx, brokerID, targetID, spec)
 }
 
 func (a *spyAdapter) BeginDesktopPlacement(brokerID, desktopID string) (func(), bool) {
@@ -272,6 +272,9 @@ func (e *convergenceEnv) setBudget(brokerID string) {
 }
 
 func (e *convergenceEnv) create(req desktops.CreateDesktopRequest) (int, []byte) {
+	if req.RequestID == "" {
+		req.RequestID = newRequestID()
+	}
 	return e.do(http.MethodPost, "/api/v1/projects/"+e.project.ID+"/desktops", req)
 }
 

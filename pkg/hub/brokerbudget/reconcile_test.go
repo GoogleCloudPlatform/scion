@@ -53,6 +53,9 @@ func (e *env) createDesktop(projectID, brokerID, status string, released bool) *
 	}
 	require.NoError(e.t, e.st.CreateDesktop(ctx, d))
 	if released {
+		// Capacity is only ever released for a desktop already deleting.
+		_, err := e.st.MarkDesktopDeleting(ctx, d.ID, time.Now())
+		require.NoError(e.t, err)
 		_, newly, err := e.st.MarkDesktopCapacityReleased(ctx, d.ID)
 		require.NoError(e.t, err)
 		require.True(e.t, newly)
@@ -581,4 +584,35 @@ func TestLimitDefinitions_IncompatibleExistingRowFailsClosed(t *testing.T) {
 	require.ErrorIs(t, err, ErrLimitDefinitionIncompatible)
 	_, err = l.ReconcileBroker(ctx, brokerA)
 	require.ErrorIs(t, err, ErrLimitDefinitionIncompatible)
+}
+
+// A Hub-recorded create that has not been admitted yet (provisioning, nothing
+// dispatched) holds no capacity: reconciliation must not charge it on its own
+// (which would bypass admission), and a charge it already holds is unresolved,
+// never released as gone, because a request may be charging it right now.
+func TestReconcile_PendingAdmissionCreateIsNeitherChargedNorReleased(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	_, err := e.ledger.ReconcileBroker(ctx, brokerA)
+	require.NoError(t, err)
+	proj := e.createProject()
+	pending := func() *store.Desktop {
+		d := &store.Desktop{
+			ID: uuid.NewString(), ProjectID: proj, Name: "i-" + uuid.NewString()[:8], Status: store.DesktopStatusProvisioning,
+			BrokerID: brokerA, TargetID: "linux:" + brokerA, AllocationID: uuid.NewString(), CreatedByID: "owner",
+			OperationID: uuid.NewString(), DispatchState: store.DesktopDispatchNone,
+		}
+		require.NoError(t, e.st.CreateDesktop(ctx, d))
+		return d
+	}
+	uncharged := pending()
+	charged := pending()
+	e.insertCharge(brokerA, mustKey(t, budget.KindDesktop, charged.ID), 1000, 2048)
+	e.advance(2 * PendingGrace)
+
+	rep, err := e.ledger.ReconcileBroker(ctx, brokerA)
+	require.NoError(t, err)
+	assert.Equal(t, ReconcileReport{BrokerID: brokerA, Unresolved: 1}, rep)
+	assert.Zero(t, e.charge(brokerA, mustKey(t, budget.KindDesktop, uncharged.ID)), "an unadmitted create is not charged by reconciliation")
+	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 2048}, e.charge(brokerA, mustKey(t, budget.KindDesktop, charged.ID)), "its in-flight charge is kept")
 }
