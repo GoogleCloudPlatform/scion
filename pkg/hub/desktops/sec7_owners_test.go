@@ -341,6 +341,9 @@ func TestRace_UpgradeVsRevoke_NoLiveViewerSurvives(t *testing.T) {
 			_ = resp.Body.Close()
 		}
 		if err == nil && ws != nil {
+			// Finish the RFB handshake so the server reaches its post-handshake
+			// access recheck; a close at any step already proves revocation.
+			completeRFBHandshakeUnlessClosed(ws)
 			requireStreamClosed(t, ws)
 			_ = ws.Close()
 		}
@@ -775,4 +778,28 @@ func TestLastOwnerGuard_StaleExpiredCoOwnerCannotSatisfyGuard(t *testing.T) {
 	require.NoError(t, f.env.handler.RevokeProjectMember(context.Background(), f.proj.ID, survivingLiveOwner))
 	_, err = f.env.st.GetDesktopParticipant(context.Background(), f.d.ID, survivingLiveOwner)
 	assert.ErrorIs(t, err, store.ErrNotFound, "RevokeProjectMember must unconditionally revoke sole live owner")
+}
+
+// completeRFBHandshakeUnlessClosed drives the client side of the RFB 3.8
+// handshake and stops quietly at the first error: a server that closes the
+// stream mid-handshake (revoked) is an acceptable outcome for its callers.
+func completeRFBHandshakeUnlessClosed(ws *websocket.Conn) {
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	defer func() { _ = ws.SetReadDeadline(time.Time{}) }()
+	steps := []struct {
+		write []byte
+	}{
+		{[]byte(desktop.RFBProtocolVersion38)}, // reply to server version
+		{[]byte{desktop.RFBSecurityNone}},      // reply to security types
+		{[]byte{1}},                            // ClientInit
+	}
+	for _, st := range steps {
+		if _, _, err := ws.ReadMessage(); err != nil {
+			return
+		}
+		if err := ws.WriteMessage(websocket.BinaryMessage, st.write); err != nil {
+			return
+		}
+	}
+	_, _, _ = ws.ReadMessage() // ServerInit (or close)
 }
