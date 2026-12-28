@@ -76,6 +76,8 @@ steps:
       - '--sbom=false'
       - '--build-arg=GIT_COMMIT=$_COMMIT_SHA'
       - '--output=type=oci,dest=/workspace/desktop/image.tar'
+      - '-f'
+      - 'image-build/desktop-linux/Dockerfile'
       - 'image-build/desktop-linux'
     env: ['DOCKER_CLI_EXPERIMENTAL=enabled']
 
