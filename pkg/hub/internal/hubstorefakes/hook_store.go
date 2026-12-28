@@ -142,6 +142,7 @@ type HookStore struct {
 	OnGetUserAccessToken                               func(ctx context.Context, id string) (*store.UserAccessToken, error)
 	OnGetUserByEmail                                   func(ctx context.Context, email string) (*store.User, error)
 	OnGetUserGroups                                    func(ctx context.Context, userID string) ([]store.GroupMember, error)
+	OnGetEffectiveGroupsForUsers                       func(ctx context.Context, userIDs []string) (map[string][]string, error)
 	OnGetUsersByIDs                                    func(ctx context.Context, ids []string) (map[string]*store.User, error)
 	OnHasActiveAgentHold                               func(ctx context.Context, agentID string) (bool, error)
 	OnHasAgentDeliveryHold                             func(ctx context.Context, agentID string) (bool, error)
@@ -817,6 +818,13 @@ func (h *HookStore) GetUserGroups(ctx context.Context, userID string) ([]store.G
 		return h.OnGetUserGroups(ctx, userID)
 	}
 	return h.Store.GetUserGroups(ctx, userID)
+}
+
+func (h *HookStore) GetEffectiveGroupsForUsers(ctx context.Context, userIDs []string) (map[string][]string, error) {
+	if h.OnGetEffectiveGroupsForUsers != nil && h.Fault.Active() {
+		return h.OnGetEffectiveGroupsForUsers(ctx, userIDs)
+	}
+	return h.Store.GetEffectiveGroupsForUsers(ctx, userIDs)
 }
 
 func (h *HookStore) GetUsersByIDs(ctx context.Context, ids []string) (map[string]*store.User, error) {

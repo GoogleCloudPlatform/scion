@@ -611,18 +611,6 @@ func TestOperationalQuotas_P2ChildOriginBindingAndPersistence(t *testing.T) {
 	assert.Empty(t, resolvedPless, "admission must honor explicit NULL origin instead of falling back to child OwnerID")
 }
 
-type p2FailingGroupStore struct {
-	store.Store
-	fault *storeFaultSwitch
-}
-
-func (w *p2FailingGroupStore) GetEffectiveGroupsForUsers(ctx context.Context, userIDs []string) (map[string][]string, error) {
-	if w.fault.Active() {
-		return nil, errors.New("injected effective-group store outage")
-	}
-	return w.Store.GetEffectiveGroupsForUsers(ctx, userIDs)
-}
-
 // TestOperationalQuotas_P2MembershipChangesAndIngest503 verifies:
 // - Leaving Research does not refund prior consumption
 // - Joining Design binds future usage to Design's remaining allowance
@@ -633,8 +621,14 @@ func TestOperationalQuotas_P2MembershipChangesAndIngest503(t *testing.T) {
 	srv.SetHubID("hub-p2-503")
 
 	fixedNow := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
-	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *p2FailingGroupStore {
-		return &p2FailingGroupStore{Store: inner, fault: f}
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetEffectiveGroupsForUsers: func(_ context.Context, _ []string) (map[string][]string, error) {
+				return nil, errors.New("injected effective-group store outage")
+			},
+		}
 	})
 	srv.usageIngestNowFn = func() time.Time { return fixedNow }
 	setOpQuotaP2Experiments(t, srv, true, true, false, true)
