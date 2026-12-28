@@ -26,6 +26,11 @@
 
 import { browserPath } from './navigation.js';
 import {
+  DEBUG_TRANSCRIPT_CAPABILITY,
+  DEBUG_TRANSCRIPT_STATE_TYPE,
+  type DebugPlaybackStatusFrame,
+} from './voice-debug-transcript-contract.js';
+import {
   DEFAULT_CREDIT_WINDOW_FRAMES,
   FrameFlags,
   FrameKind,
@@ -120,6 +125,11 @@ export interface VoiceWSClientCallbacks {
   onPlaybackFrame?: (frame: AudioFrame) => void;
   onClose?: (info: VoiceCloseInfo) => void;
   onProtocolError?: (error: Error) => void;
+  /**
+   * Raw, unvalidated `debug.transcript.state` payload, delivered before generic
+   * validation. `granted` is false when debug_transcript_v1 was not negotiated.
+   */
+  onDebugTranscriptState?: (raw: unknown, granted: boolean) => void;
 }
 
 export type WebSocketFactory = (url: string, protocols: string[]) => WebSocket;
@@ -487,6 +497,23 @@ export function ackBatchSizeForWindow(window: number): number {
  */
 export const PREFERRED_CREDIT_WINDOW_FRAMES = 64;
 
+/** Cheap pre-validation peek: true only for JSON objects typed `debug.transcript.state`. */
+function peekDebugTranscriptState(data: string): { matched: boolean; raw?: unknown } {
+  try {
+    const raw: unknown = JSON.parse(data);
+    if (
+      typeof raw === 'object' &&
+      raw !== null &&
+      (raw as Record<string, unknown>).type === DEBUG_TRANSCRIPT_STATE_TYPE
+    ) {
+      return { matched: true, raw };
+    }
+  } catch {
+    // Not JSON: the generic decoder reports the protocol error.
+  }
+  return { matched: false };
+}
+
 export class VoiceWSClient {
   private readonly callbacks: VoiceWSClientCallbacks;
   private readonly wsFactory: WebSocketFactory;
@@ -646,6 +673,14 @@ export class VoiceWSClient {
     );
   }
 
+  /** True only on scion.voice.v1.ext when the Hub echoed debug_transcript_v1 for this session. */
+  get debugTranscriptGranted(): boolean {
+    return (
+      this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL &&
+      this.grantedCapabilities.includes(DEBUG_TRANSCRIPT_CAPABILITY)
+    );
+  }
+
   get connectionState(): VoiceConnectionState {
     return this.state;
   }
@@ -727,7 +762,9 @@ export class VoiceWSClient {
     const url = this.explicitUrl ?? buildVoiceWebSocketUrl();
     const requestedCaps = this.getCapabilities();
     const subprotocols =
-      requestedCaps.includes('memory') || requestedCaps.includes('continuity')
+      requestedCaps.includes('memory') ||
+      requestedCaps.includes('continuity') ||
+      requestedCaps.includes(DEBUG_TRANSCRIPT_CAPABILITY)
         ? [...VOICE_WS_EXT_SUBPROTOCOLS]
         : [...VOICE_WS_SUBPROTOCOLS];
     let socket: WebSocket;
@@ -747,7 +784,12 @@ export class VoiceWSClient {
     socket.onopen = () => {
       if (this.ws !== socket) return;
       this.negotiatedSubprotocol = typeof socket.protocol === 'string' ? socket.protocol : '';
-      const capabilities = this.getCapabilities();
+      // debug_transcript_v1 is an extension capability: never requested without ext.
+      const capabilities = this.getCapabilities().filter(
+        (c) =>
+          c !== DEBUG_TRANSCRIPT_CAPABILITY ||
+          this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL
+      );
       const continuityHello =
         this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL
           ? this.getContinuityHello?.()
@@ -1022,6 +1064,14 @@ export class VoiceWSClient {
     });
   }
 
+  /** Sends a content-free debug.playback.status frame; a no-op unless granted and current-epoch. */
+  sendDebugPlaybackStatus(frame: DebugPlaybackStatusFrame): boolean {
+    if (!this.isReady() || !this.debugTranscriptGranted || frame.epoch !== this.epoch) {
+      return false;
+    }
+    return this.sendRawControl(frame);
+  }
+
   sendPlaybackClaim(action: PlaybackClaimAction): boolean {
     if (!this.isReady() || !this.continuity) return false;
     return this.sendRawControl({
@@ -1185,6 +1235,13 @@ export class VoiceWSClient {
 
   private handleMessage(data: unknown): void {
     if (typeof data === 'string') {
+      // Debug lease frames are routed before generic validation so a malformed
+      // one still reaches the fence instead of being dropped as a protocol error.
+      const debugRaw = peekDebugTranscriptState(data);
+      if (debugRaw.matched) {
+        this.callbacks.onDebugTranscriptState?.(debugRaw.raw, this.debugTranscriptGranted);
+        return;
+      }
       let msg: ServerVoiceMessage;
       try {
         msg = decodeServerMessage(data, { draftGranted: false });
