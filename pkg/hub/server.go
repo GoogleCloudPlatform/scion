@@ -4995,8 +4995,20 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		slog.Warn("broker budget ledger unavailable; brokers with a shared budget refuse desktop placement", "error", err)
 	} else {
 		srv.desktopBudgetLedger = ledger
-		if _, err := ledger.ReconcileAll(ctx); err != nil {
-			slog.Warn("broker budget startup reconciliation failed; retried on first admission", "error", err)
+		// Startup reconciliation runs only while hub.desktops_broker_budget
+		// is on: with the experiment off the hub neither charges nor
+		// releases a budget row (the periodic sweep is gated the same way,
+		// reconcileAgentBudgetLedger), so a hub built over a ledger from an
+		// earlier run leaves live agents uncharged and existing charges as
+		// they are. Operational settings are installed after New
+		// (SetOperationalSettings), so a production start skips this pass;
+		// once the experiment is on, the ledger reconciles each broker
+		// before its first admission (ensureBrokerReconciled) and the
+		// periodic sweep covers the rest.
+		if agentBudgetAdmissionEnabled(srv) {
+			if _, err := ledger.ReconcileAll(ctx); err != nil {
+				slog.Warn("broker budget startup reconciliation failed; retried on first admission", "error", err)
+			}
 		}
 	}
 

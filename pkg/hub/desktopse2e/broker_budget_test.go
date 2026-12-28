@@ -216,7 +216,9 @@ func TestComponent_RealHubServer_BrokerBudgetAdmissionDrainAndRestart(t *testing
 	assert.Equal(t, "desktop_budget_exhausted", errCode(out))
 
 	// Restart: the previous process released D2's capacity but died before
-	// handing back its charge. The new server reconciles at startup, so
+	// handing back its charge. The new server reconciles the broker before
+	// its first admission (the startup pass runs only when the experiment
+	// is already on, which it never is before SetOperationalSettings), so
 	// the stale charge is released once and a desktop fits again; the
 	// retried DELETE of D2 releases nothing more.
 	_, err = st.MarkDesktopDeleting(ctx, ids[1], time.Now())

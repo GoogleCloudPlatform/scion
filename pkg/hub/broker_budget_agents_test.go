@@ -356,36 +356,56 @@ func TestBrokerBudget_StopSuspendDeleteReleaseAgentCharge(t *testing.T) {
 	assert.EqualValues(t, 0, brokerReservationCount(t, f.s, f.broker.ID))
 }
 
-// TestBrokerBudget_RestartReconcileChargesExistingAndInFlightAgents builds
-// the hub over a store that already holds a running agent, an in-flight
-// launch and a stopped agent on a budgeted broker: hub.New's startup
-// reconciliation charges the first two at the agent default and leaves the
-// stopped one uncharged, so the first admission after a restart sees them.
-func TestBrokerBudget_RestartReconcileChargesExistingAndInFlightAgents(t *testing.T) {
+// TestBrokerBudget_StartupReconcileGatedOnExperiment builds the hub over a
+// store that already holds a running agent, an in-flight launch, a stopped
+// agent and a stale charge the stopped agent's previous run never handed
+// back, on a budgeted broker, with hub.desktops_broker_budget off: hub.New
+// leaves the live agents uncharged and the stale charge untouched. Once the
+// experiment is on, the broker is reconciled before its first admission
+// (the live agents charged at the agent default, the stale charge
+// released), so that admission is decided against the reconciled ledger.
+func TestBrokerBudget_StartupReconcileGatedOnExperiment(t *testing.T) {
 	var running, inFlight, stopped *store.Agent
-	f := newBudgetAgentFixture(t, "restart", mixedBudgetDoc(1500, 8192), true, &quotaLifecycleDispatcher{}, func(s store.Store, broker *store.RuntimeBroker, project *store.Project) {
-		running = newQuotaTestAgent(t, s, broker, project, "restart-running", state.PhaseRunning)
-		inFlight = newQuotaTestAgent(t, s, broker, project, "restart-inflight", state.PhaseProvisioning)
-		_, err := s.BeginLaunch(context.Background(), inFlight.ID, store.LaunchKindCreate, 10*time.Minute)
+	f := newBudgetAgentFixture(t, "startup", mixedBudgetDoc(1500, 8192), false, &quotaLifecycleDispatcher{}, func(s store.Store, broker *store.RuntimeBroker, project *store.Project) {
+		ctx := context.Background()
+		running = newQuotaTestAgent(t, s, broker, project, "startup-running", state.PhaseRunning)
+		inFlight = newQuotaTestAgent(t, s, broker, project, "startup-inflight", state.PhaseProvisioning)
+		_, err := s.BeginLaunch(ctx, inFlight.ID, store.LaunchKindCreate, 10*time.Minute)
 		require.NoError(t, err)
-		stopped = newQuotaTestAgent(t, s, broker, project, "restart-stopped", state.PhaseStopped)
+		stopped = newQuotaTestAgent(t, s, broker, project, "startup-stopped", state.PhaseStopped)
+		require.NoError(t, brokerbudget.SeedLimitDefinitions(ctx, s))
+		insertAgentChargeOn(t, s, broker.ID, stopped.ID, agentDefaultCharge, time.Now().Add(-time.Hour))
 	})
 
-	assert.Equal(t, agentDefaultCharge, f.agentCharge(t, running.ID), "a running agent is charged at startup")
-	assert.Equal(t, agentDefaultCharge, f.agentCharge(t, inFlight.ID), "an in-flight launch is charged at startup")
-	assert.Zero(t, f.agentCharge(t, stopped.ID))
+	// Experiment off at hub.New: nothing charged, nothing released.
+	assert.Zero(t, f.agentCharge(t, running.ID), "a running agent is not charged by a hub start with the experiment off")
+	assert.Zero(t, f.agentCharge(t, inFlight.ID), "an in-flight launch is not charged by a hub start with the experiment off")
+	assert.Equal(t, agentDefaultCharge, f.agentCharge(t, stopped.ID), "an existing charge is left as it is")
 	u := f.usage(t)
+	assert.Equal(t, int64(1), u.Agents.Count)
+	assert.Equal(t, agentDefaultCharge, u.Pool)
+
+	// Experiment on: the first admission reconciles the broker first. The
+	// stale charge alone (500m) would leave room for a desktop (1000m of
+	// 1500m); the two live agents charged in its place (1000m) do not.
+	enableHubExperiments(t, f.srv, f.s, map[string]bool{
+		experiments.Desktops:             true,
+		experiments.DesktopsBrokerBudget: true,
+	})
+	code, errCode := f.createDesktop(t, "after-enable")
+	assert.Equal(t, http.StatusConflict, code)
+	assert.Equal(t, "desktop_budget_exhausted", errCode)
+	assert.Equal(t, agentDefaultCharge, f.agentCharge(t, running.ID), "a running agent is charged before the first admission")
+	assert.Equal(t, agentDefaultCharge, f.agentCharge(t, inFlight.ID), "an in-flight launch is charged before the first admission")
+	assert.Zero(t, f.agentCharge(t, stopped.ID), "the stale charge is released before the first admission")
+	u = f.usage(t)
 	assert.Equal(t, int64(2), u.Agents.Count)
 	assert.Equal(t, budget.Charge{CPUMillis: 1000, MemoryMiB: 1024}, u.Pool)
 
-	// 500m remain: a desktop (1000m) is refused, a third agent fits.
-	code, errCode := f.createDesktop(t, "after-restart")
-	assert.Equal(t, http.StatusConflict, code)
-	assert.Equal(t, "desktop_budget_exhausted", errCode)
+	// 500m remain: the stopped agent fits, and a reconciliation pass keeps
+	// every charge.
 	require.Equal(t, http.StatusOK, f.startAgent(t, stopped.ID))
 	assert.Equal(t, agentDefaultCharge, f.agentCharge(t, stopped.ID))
-
-	// A reconciliation pass after the restart keeps every charge.
 	rep, err := f.ledger.ReconcileBroker(context.Background(), f.broker.ID)
 	require.NoError(t, err)
 	assert.Equal(t, brokerbudget.ReconcileReport{BrokerID: f.broker.ID, Kept: 3}, rep)
@@ -465,15 +485,24 @@ func (f *budgetAgentFixture) newAgentWithResources(t *testing.T, name string, ph
 // earlier hub, or an old one for the sweep to judge).
 func (f *budgetAgentFixture) insertAgentCharge(t *testing.T, agentID string, c budget.Charge, createdAt time.Time) {
 	t.Helper()
+	insertAgentChargeOn(t, f.s, f.broker.ID, agentID, c, createdAt)
+}
+
+// insertAgentChargeOn writes agentID's ledger charge c on brokerID straight
+// into s (the budget limit definitions must exist: brokerbudget.
+// SeedLimitDefinitions), as a hub that died before releasing it would leave
+// it.
+func insertAgentChargeOn(t *testing.T, s store.Store, brokerID, agentID string, c budget.Charge, createdAt time.Time) {
+	t.Helper()
 	ctx := context.Background()
 	key, err := budget.ResourceKey(budget.KindAgent, agentID)
 	require.NoError(t, err)
 	for i, amount := range []int64{c.CPUMillis, c.MemoryMiB} {
-		def, err := f.s.GetLimitDefinitionByName(ctx, brokerbudget.LimitDefinitionSpecs[i].Name)
+		def, err := s.GetLimitDefinitionByName(ctx, brokerbudget.LimitDefinitionSpecs[i].Name)
 		require.NoError(t, err)
-		_, err = f.s.CreateUsageReservation(ctx, &store.UsageReservation{
-			LimitDefinitionID: def.ID, SubjectID: f.broker.ID,
-			ScopeType: store.QuotaScopeBroker, ScopeID: f.broker.ID,
+		_, err = s.CreateUsageReservation(ctx, &store.UsageReservation{
+			LimitDefinitionID: def.ID, SubjectID: brokerID,
+			ScopeType: store.QuotaScopeBroker, ScopeID: brokerID,
 			ResourceID: key, Reserved: amount, CreatedAt: createdAt,
 		})
 		require.NoError(t, err)
@@ -711,26 +740,70 @@ func TestBrokerBudget_DelayedCreatedLaunchKeepsChargeAcrossSweep(t *testing.T) {
 // TestBrokerBudget_SelfMoveTouchesNoCharge pins SEC-5: a move whose source
 // and target are the same broker neither re-admits nor releases the
 // agent's own live charge, and records no target charge for a later
-// rollback to release.
+// rollback to release. The second and third cases hold only because
+// moveBrokerQuota treats a self-move specially: without that, a self-move
+// that recreates a freed count slot would release the agent's live charge
+// as the "source" charge, and a self-move refused on the count cap would
+// record a target charge for the rollback.
 func TestBrokerBudget_SelfMoveTouchesNoCharge(t *testing.T) {
-	f := newBudgetAgentFixture(t, "self-move", mixedBudgetDoc(8000, 8192), true, &quotaLifecycleDispatcher{}, nil)
 	ctx := context.Background()
-	agent := f.newAgent(t, "self-move", state.PhaseStopped)
-	require.Equal(t, http.StatusOK, f.startAgent(t, agent.ID))
-	require.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID))
-	row, err := f.s.GetAgent(ctx, agent.ID)
-	require.NoError(t, err)
-
-	mv := &reincarnationMove{SourceBrokerID: f.broker.ID, TargetBrokerID: f.broker.ID, SelfMove: true}
-	require.NoError(t, f.srv.moveBrokerQuota(ctx, row, mv))
-	assert.False(t, mv.chargedTargetBudget, "a self-move charges nothing a rollback could release")
-	assert.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID))
-	assert.EqualValues(t, 1, brokerReservationCount(t, f.s, f.broker.ID))
-	// The failed-move rollback path releases only a charge the move made.
-	if mv.chargedTargetBudget {
-		agentBudgetReleaseIdle(ctx, f.srv, agent.ID, mv.TargetBrokerID)
+	selfMove := func(f *budgetAgentFixture) *reincarnationMove {
+		return &reincarnationMove{SourceBrokerID: f.broker.ID, TargetBrokerID: f.broker.ID, SelfMove: true}
 	}
-	assert.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID))
+	t.Run("count slot already on the broker", func(t *testing.T) {
+		f := newBudgetAgentFixture(t, "self-move", mixedBudgetDoc(8000, 8192), true, &quotaLifecycleDispatcher{}, nil)
+		agent := f.newAgent(t, "self-move", state.PhaseStopped)
+		require.Equal(t, http.StatusOK, f.startAgent(t, agent.ID))
+		require.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID))
+		row, err := f.s.GetAgent(ctx, agent.ID)
+		require.NoError(t, err)
+
+		mv := selfMove(f)
+		require.NoError(t, f.srv.moveBrokerQuota(ctx, row, mv))
+		assert.False(t, mv.chargedTargetBudget, "a self-move charges nothing a rollback could release")
+		assert.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID))
+		assert.EqualValues(t, 1, brokerReservationCount(t, f.s, f.broker.ID))
+		// The failed-move rollback path releases only a charge the move made.
+		if mv.chargedTargetBudget {
+			agentBudgetReleaseIdle(ctx, f.srv, agent.ID, mv.TargetBrokerID)
+		}
+		assert.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID))
+	})
+	t.Run("count slot freed, recreated on the broker", func(t *testing.T) {
+		// An idle release freed the count slot while the agent was stopped
+		// for the move; its charge is still live. The self-move recreates
+		// the slot and leaves the charge alone.
+		f := newBudgetAgentFixture(t, "self-move-recreate", mixedBudgetDoc(8000, 8192), true, &quotaLifecycleDispatcher{}, nil)
+		agent := f.newAgent(t, "self-move-recreate", state.PhaseRunning)
+		f.insertAgentCharge(t, agent.ID, agentDefaultCharge, time.Now())
+		require.Zero(t, brokerReservationCount(t, f.s, f.broker.ID))
+
+		mv := selfMove(f)
+		require.NoError(t, f.srv.moveBrokerQuota(ctx, agent, mv))
+		assert.False(t, mv.chargedTargetBudget, "the agent's own charge was replayed, not made by the move")
+		assert.Equal(t, agentDefaultCharge, f.agentCharge(t, agent.ID), "a successful self-move keeps the agent's live charge")
+		assert.EqualValues(t, 1, brokerReservationCount(t, f.s, f.broker.ID))
+	})
+	t.Run("count slot freed, broker full", func(t *testing.T) {
+		// Same start, but another agent took the last count slot: the
+		// self-move fails on the count cap, leaves no charge behind and
+		// records none for the rollback to release.
+		f := newBudgetAgentFixture(t, "self-move-full", mixedBudgetDoc(8000, 8192), true, &quotaLifecycleDispatcher{}, nil)
+		setBrokerAgentCeiling(t, f.s, 1)
+		holder := f.newAgent(t, "self-move-holder", state.PhaseStopped)
+		require.Equal(t, http.StatusOK, f.startAgent(t, holder.ID))
+		agent := f.newAgent(t, "self-move-full", state.PhaseStopped)
+		require.Zero(t, f.agentCharge(t, agent.ID))
+
+		mv := selfMove(f)
+		err := f.srv.moveBrokerQuota(ctx, agent, mv)
+		var exceeded *QuotaExceededError
+		require.ErrorAs(t, err, &exceeded)
+		assert.False(t, mv.chargedTargetBudget, "a failed self-move records no target charge")
+		assert.Zero(t, f.agentCharge(t, agent.ID), "a failed self-move leaves no charge behind")
+		assert.Equal(t, agentDefaultCharge, f.agentCharge(t, holder.ID), "the slot holder's charge is untouched")
+		assert.EqualValues(t, 1, brokerReservationCount(t, f.s, f.broker.ID))
+	})
 }
 
 // TestBrokerBudget_NilQuotaServiceFailsClosed pins SEC-6: a hub assembled
