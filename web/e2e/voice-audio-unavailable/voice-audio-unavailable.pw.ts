@@ -26,6 +26,8 @@
 import { AxeBuilder } from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import {
+  NOW,
+  PRIOR_ANSWER_TIME,
   UNAVAILABLE,
   installMockHub,
   openVoice,
@@ -100,7 +102,6 @@ async function expectNoCreditOrSideEffects(page: Page, hub: MockDirectAnswersHub
   await expect(page.locator('[data-feed-item="dispatch"]')).toHaveCount(0);
   const types = hub.received.map((m) => m.type);
   expect(types).not.toContain('card.action');
-  expect(types).not.toContain('answer.source');
 }
 
 async function expectA11y(page: Page): Promise<void> {
@@ -156,6 +157,47 @@ test.describe('voice "Audio unavailable." status (ptone/scion#13056 S5)', () => 
     await expectA11y(page);
   });
 
+  test('verified recall (answer.source, no outcome_kind): answer kept, both spans Caption only, one status, no speech ack', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    const verifiedAnswer = { ...answer, text: 'Your last answer was: an hour and a half.' };
+    delete (verifiedAnswer as { outcome_kind?: string }).outcome_kind;
+
+    hub.send(user);
+    hub.send(verifiedAnswer);
+    hub.send({
+      type: 'answer.source',
+      utterance_id: 'utt_1',
+      state: 'verified',
+      answer_kind: 'direct',
+      as_of: NOW,
+      sources: [
+        {
+          ref: 'a1',
+          kind: 'assistant',
+          label: 'Assistant',
+          recorded_at: PRIOR_ANSWER_TIME,
+          card_ref: { kind: 'assistant', span_id: 'sp_prior' },
+        },
+      ],
+    });
+    hub.send(separateStatus);
+
+    const ans = page.locator('[data-caption-span="sp_a"]');
+    const status = page.locator('[data-caption-span="sp_unavail"]');
+    await expect(ans).toContainText('Your last answer was: an hour and a half.');
+    await expect(ans).toContainText('Caption only');
+    await expect(status).toContainText(UNAVAILABLE);
+    await expect(status).toContainText('Caption only');
+    await expect(page.locator('.caption-item', { hasText: UNAVAILABLE })).toHaveCount(1);
+    await expect(page.locator('[data-spoken-summary]')).toHaveCount(0);
+    await expect(page.locator('[data-outcome-kind="direct_answer"]')).toHaveCount(0);
+    await expectNoCreditOrSideEffects(page, hub);
+    expect(hub.received.map((m) => m.type)).not.toContain('playback.ack');
+  });
+
   test('redelivery of the same span never duplicates the status', async ({ page }) => {
     const hub = await installMockHub(page);
     await openVoice(page, hub);
@@ -179,8 +221,18 @@ test.describe('voice "Audio unavailable." status (ptone/scion#13056 S5)', () => 
 
     await expect(page.locator('[data-caption-span="sp_unavail"]')).toContainText(UNAVAILABLE);
     await expect
-      .poll(() => hub.received.some((m) => m.type === 'playback.ack' && m.playback_id === 'pb_cue'))
+      .poll(() =>
+        hub.received.some(
+          (m) => m.type === 'playback.ack' && m.playback_id === 'pb_cue' && m.status === 'completed'
+        )
+      )
       .toBe(true);
+    expect(
+      hub.received.filter(
+        (m) =>
+          m.type === 'playback.ack' && !(m.playback_id === 'pb_cue' && m.status === 'completed')
+      )
+    ).toEqual([]);
     await expect(page.locator('[data-caption-span="sp_a"]')).toContainText(CAPTION_ONLY);
     await expect(page.locator('.caption-item', { hasText: UNAVAILABLE })).toHaveCount(1);
     await expectNoCreditOrSideEffects(page, hub);

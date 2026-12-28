@@ -320,8 +320,8 @@ describe('selected-speech-only browser contract', () => {
     audio.renderedCallback?.(1, 1);
 
     const acks = sentJson().filter((m) => m.type === 'playback.ack');
-    expect(acks.some((m) => m.status === 'completed')).toBe(true);
-    expect(acks.every((m) => m.playback_id === undefined || m.playback_id === 'pb_cue')).toBe(true);
+    expect(acks.some((m) => m.playback_id === 'pb_cue' && m.status === 'completed')).toBe(true);
+    expect(acks.filter((m) => m.playback_id !== 'pb_cue')).toEqual([]);
     expect(controller.getState().playbackActive).toBe(false);
     expect(unavailableCount(controller)).toBe(1);
     expectNoSpeechCredit(controller, sentJson());

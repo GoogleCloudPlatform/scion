@@ -23,6 +23,8 @@ import { FrameFlags, FrameKind, encodeAudioFrame } from '../../src/client/voice-
 import type { MockDirectAnswersHub } from '../voice-direct-answers/mock-hub.js';
 
 export {
+  NOW,
+  PRIOR_ANSWER_TIME,
   connectVoice,
   installMockHub,
   openVoice,
