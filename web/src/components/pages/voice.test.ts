@@ -222,6 +222,54 @@ describe('<scion-page-voice>', () => {
       );
   });
 
+  describe('playback ownership pill', () => {
+    async function renderWith(patch: Record<string, unknown>) {
+      const { el, controller } = await mountPage();
+      // Let mount-time controller notifications settle before overriding state.
+      await new Promise((r) => setTimeout(r, 20));
+      (el as unknown as { voiceState: object }).voiceState = {
+        ...controller.getState(),
+        connectionState: 'connected',
+        continuityGranted: true,
+        continuityDegraded: false,
+        ...patch,
+      };
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      return {
+        pill: root.querySelector('[data-playback-pill]') as HTMLElement,
+        live: root.querySelector('[data-playback-lease-announcer]') as HTMLElement,
+      };
+    }
+
+    it('confirmed holder: shows control copy and matching live announcement', async () => {
+      const { pill, live } = await renderWith({
+        playbackOwner: false,
+        playbackActiveElsewhere: true,
+        playbackLeaseAnnouncement: 'Another tab or device has audio control.',
+      });
+      expect(pill.textContent!.trim()).toBe('Another tab or device has audio control');
+      expect(pill.getAttribute('data-playback-elsewhere')).toBe('true');
+      expect(live.textContent!.trim()).toBe('Another tab or device has audio control.');
+    });
+
+    it('no confirmed holder: neutral copy and empty live region', async () => {
+      const { pill, live } = await renderWith({
+        playbackOwner: false,
+        playbackActiveElsewhere: false,
+        playbackLeaseAnnouncement: '',
+      });
+      expect(pill.textContent!.trim()).toBe('Audio not active on this tab');
+      expect(pill.getAttribute('data-playback-elsewhere')).toBe('false');
+      expect(live.textContent!.trim()).toBe('');
+    });
+
+    it('owner: active-on-this-tab copy', async () => {
+      const { pill } = await renderWith({ playbackOwner: true, playbackActiveElsewhere: false });
+      expect(pill.textContent!.trim()).toBe('Audio active on this tab');
+    });
+  });
+
   it('shows loading, then hydrated replies with disconnected Play/Dismiss disabled', async () => {
     let release!: (r: Response) => void;
     repliesResponder = () => new Promise<Response>((r) => (release = r));

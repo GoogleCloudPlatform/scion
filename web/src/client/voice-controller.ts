@@ -819,6 +819,10 @@ export class VoiceController {
   private continuationVerified = false;
   private playbackOwner = true;
   private playbackActiveElsewhere = false;
+  /** Bumped on every accepted ownership change from the socket; invalidates in-flight status fetches. */
+  private playbackLeaseSeq = 0;
+  /** A loss was reported but a current holder is not yet confirmed by a status check. */
+  private playbackMovePending = false;
   private playbackLeaseGeneration = 0;
   private playbackLeaseAnnouncement = '';
   private unresolvedIntents: UnresolvedIntentSummary[] = [];
@@ -1825,6 +1829,7 @@ export class VoiceController {
    */
   async refreshContinuityStatus(): Promise<void> {
     const token = ++this.continuityFetchToken;
+    const leaseSeq = this.playbackLeaseSeq;
     const headers: Record<string, string> = {};
     const contId = this.continuityStorage.getContinuationId();
     const deviceId = this.continuityStorage.getDeviceId();
@@ -1846,7 +1851,9 @@ export class VoiceController {
       if (!res.ok) return;
       const body = (await res.json()) as ContinuityStatusResponse | null;
       if (token !== this.continuityFetchToken || !body || typeof body !== 'object') return;
-      this.applyContinuityStatusResponse(body);
+      // An ownership message that landed while this request was in flight
+      // is newer than the response's lease snapshot.
+      this.applyContinuityStatusResponse(body, leaseSeq === this.playbackLeaseSeq);
     } catch {
       // Best-effort status check; never crash Voice Mode on transient fetch failure.
     }
@@ -4981,6 +4988,8 @@ export class VoiceController {
       this.playbackActiveElsewhere = false;
       this.playbackLeaseGeneration = 0;
       this.playbackLeaseAnnouncement = '';
+      this.playbackMovePending = false;
+      this.playbackLeaseSeq++;
       this.unresolvedIntents = [];
       this.replayOfferedReplyIds.clear();
       this.nextConnectClaimPlayback = false;
@@ -5811,12 +5820,14 @@ export class VoiceController {
             this.syncAutoSession();
           }
         } else if (msg.code === 'playback_lease_lost') {
-          // The error carries no holder evidence, so it neither sets nor
-          // clears the elsewhere flag; it only revokes local ownership.
+          // The error carries no holder evidence: revoke local ownership and
+          // stay neutral until a fresh status check confirms a holder.
           this.playbackOwner = false;
-          if (this.playbackActiveElsewhere) {
-            this.playbackLeaseAnnouncement = 'Audio moved to another tab or device.';
-          }
+          this.playbackActiveElsewhere = false;
+          this.playbackLeaseAnnouncement = '';
+          this.playbackMovePending = true;
+          this.playbackLeaseSeq++;
+          void this.refreshContinuityStatus();
           if (this.playbackActive) {
             this.interruptPlayback('playback_lease_lost', false);
           }
@@ -7008,6 +7019,9 @@ export class VoiceController {
       // never "elsewhere". Positive evidence arrives via playback.lease or
       // the continuity status fetch.
       this.playbackActiveElsewhere = false;
+      this.playbackLeaseAnnouncement = '';
+      this.playbackMovePending = false;
+      this.playbackLeaseSeq++;
       this.playbackLeaseGeneration = ready.playback_lease_generation ?? 0;
     } else {
       this.playbackOwner = true;
@@ -7052,39 +7066,44 @@ export class VoiceController {
     const wasOwner = this.playbackOwner;
     this.playbackOwner = msg.owner;
     this.playbackLeaseGeneration = msg.generation;
-    // Only positive evidence of another holder counts as "elsewhere";
-    // released/expired/unknown reasons leave nobody holding the lease.
-    const holderEvidence =
-      msg.reason === 'taken_over' ||
-      msg.reason === 'active_elsewhere' ||
-      (typeof msg.holder_label === 'string' && msg.holder_label !== '');
-    this.playbackActiveElsewhere = !msg.owner && holderEvidence;
+    this.playbackLeaseSeq++;
+    // Reason strings and holder labels are ambiguous (the Hub can report
+    // taken_over or active_elsewhere with no live holder), so they are never
+    // proof of another holder. Stay neutral until a status check confirms.
+    this.playbackActiveElsewhere = false;
     if (!msg.owner) {
       if (this.playbackActive) {
         this.interruptPlayback('playback_lease_lost', false);
       }
-      if (this.playbackActiveElsewhere && (wasOwner || msg.reason === 'taken_over')) {
-        this.playbackLeaseAnnouncement = 'Audio moved to another tab or device.';
+      this.playbackLeaseAnnouncement = '';
+      this.playbackMovePending = wasOwner || msg.reason === 'taken_over';
+      void this.refreshContinuityStatus();
+    } else {
+      this.playbackMovePending = false;
+      if (!wasOwner || msg.reason === 'claimed') {
+        this.playbackLeaseAnnouncement = 'Audio active on this tab.';
+      } else {
+        this.playbackLeaseAnnouncement = '';
       }
-    } else if (!wasOwner || msg.reason === 'claimed') {
-      this.playbackLeaseAnnouncement = 'Audio active on this tab.';
     }
   }
 
-  private applyContinuityStatusResponse(body: ContinuityStatusResponse): void {
+  private applyContinuityStatusResponse(body: ContinuityStatusResponse, applyLease = true): void {
     this.continuityDegraded = body.degraded === true;
     this.continuationVerified = body.continuation_verified === true;
-    if (body.playback_lease) {
-      this.playbackOwner = body.degraded ? false : body.playback_lease.owner === true;
-      this.playbackActiveElsewhere = body.degraded
-        ? false
-        : body.playback_lease.active_elsewhere === true;
-      if (typeof body.playback_lease.generation === 'number') {
-        this.playbackLeaseGeneration = Math.max(
-          this.playbackLeaseGeneration,
-          body.playback_lease.generation
-        );
+    const lease = applyLease ? body.playback_lease : undefined;
+    if (
+      lease &&
+      typeof lease.generation === 'number' &&
+      lease.generation >= this.playbackLeaseGeneration
+    ) {
+      this.playbackLeaseGeneration = lease.generation;
+      this.playbackOwner = body.degraded ? false : lease.owner === true;
+      this.playbackActiveElsewhere = body.degraded ? false : lease.active_elsewhere === true;
+      if (this.playbackActiveElsewhere && this.playbackMovePending) {
+        this.playbackLeaseAnnouncement = 'Another tab or device has audio control.';
       }
+      this.playbackMovePending = false;
     }
     if (Array.isArray(body.unresolved_intents)) {
       this.applyUnresolvedIntents(body.unresolved_intents);

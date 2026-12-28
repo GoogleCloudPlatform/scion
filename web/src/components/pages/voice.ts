@@ -5880,7 +5880,7 @@ export class ScionPageVoice extends LitElement {
                       ${playbackOwner
                         ? 'Audio active on this tab'
                         : playbackActiveElsewhere
-                          ? 'Audio playing on another tab or device'
+                          ? 'Another tab or device has audio control'
                           : 'Audio not active on this tab'}
                     </span>
                   `

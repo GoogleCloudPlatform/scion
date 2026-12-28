@@ -521,7 +521,33 @@ describe('VoiceController continuity state machine & C3 guards', () => {
       controller.destroyForTests();
     });
 
-    it('genuine two-tab takeover keeps elsewhere evidence and announcement', async () => {
+    /** Resolves the next GET /api/v1/voice/continuity with the given lease body, on demand. */
+    function holdStatusFetch(): { respond: (lease: object) => Promise<void> } {
+      const pending: Array<(r: Response) => void> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => new Promise<Response>((resolve) => pending.push(resolve)))
+      );
+      return {
+        respond: async (lease) => {
+          const resolve = pending.shift();
+          resolve?.(
+            new Response(
+              JSON.stringify({
+                degraded: false,
+                continuation_verified: false,
+                playback_lease: lease,
+              }),
+              { status: 200 }
+            )
+          );
+          await new Promise((r) => setTimeout(r, 0));
+        },
+      };
+    }
+
+    it('takeover with a confirmed current holder shows elsewhere and announces once', async () => {
+      const fetchHold = holdStatusFetch();
       const { controller, socket } = await connectWith({
         playback_owner: true,
         playback_lease_generation: 3,
@@ -534,12 +560,126 @@ describe('VoiceController continuity state machine & C3 guards', () => {
           holder_label: 'another tab or device',
         })
       );
+      // Neutral until the status check answers.
+      let st = controller.getState();
+      expect(st.playbackOwner).toBe(false);
+      expect(st.playbackActiveElsewhere).toBe(false);
+      expect(st.playbackLeaseAnnouncement).toBe('');
+      await fetchHold.respond({ owner: false, active_elsewhere: true, generation: 4 });
+      st = controller.getState();
+      expect(st.playbackActiveElsewhere).toBe(true);
+      expect(st.playbackLeaseAnnouncement).toBe('Another tab or device has audio control.');
+      controller.destroyForTests();
+      vi.unstubAllGlobals();
+    });
+
+    it('takeover label with no live holder stays neutral after the status check', async () => {
+      const fetchHold = holdStatusFetch();
+      const { controller, socket } = await connectWith({
+        playback_owner: true,
+        playback_lease_generation: 3,
+      });
+      socket.receiveJson(
+        lease({
+          owner: false,
+          generation: 4,
+          reason: 'taken_over',
+          holder_label: 'another tab or device',
+        })
+      );
+      await fetchHold.respond({ owner: false, active_elsewhere: false, generation: 4 });
+      const st = controller.getState();
+      expect(st.playbackActiveElsewhere).toBe(false);
+      expect(st.playbackLeaseAnnouncement).toBe('');
+      controller.destroyForTests();
+      vi.unstubAllGlobals();
+    });
+
+    it('takeover followed by release before the check stays neutral', async () => {
+      const fetchHold = holdStatusFetch();
+      const { controller, socket } = await connectWith({
+        playback_owner: true,
+        playback_lease_generation: 3,
+      });
+      socket.receiveJson(lease({ owner: false, generation: 4, reason: 'taken_over' }));
+      socket.receiveJson(lease({ owner: false, generation: 4, reason: 'released' }));
+      // First (now stale) response still reports a holder at the same generation.
+      await fetchHold.respond({ owner: false, active_elsewhere: true, generation: 4 });
+      const st = controller.getState();
+      expect(st.playbackActiveElsewhere).toBe(false);
+      expect(st.playbackLeaseAnnouncement).toBe('');
+      controller.destroyForTests();
+      vi.unstubAllGlobals();
+    });
+
+    it('delayed status response for an older generation does not overwrite newer ownership', async () => {
+      const fetchHold = holdStatusFetch();
+      const { controller, socket } = await connectWith({
+        playback_owner: false,
+        playback_lease_generation: 3,
+      });
+      void controller.refreshContinuityStatus();
+      await new Promise((r) => setTimeout(r, 0));
+      socket.receiveJson(lease({ owner: true, generation: 4, reason: 'claimed' }));
+      await fetchHold.respond({ owner: false, active_elsewhere: true, generation: 3 });
+      const st = controller.getState();
+      expect(st.playbackOwner).toBe(true);
+      expect(st.playbackActiveElsewhere).toBe(false);
+      expect(st.playbackLeaseGeneration).toBe(4);
+      controller.destroyForTests();
+      vi.unstubAllGlobals();
+    });
+
+    it('same-generation release during the fetch is not overwritten by the response', async () => {
+      const fetchHold = holdStatusFetch();
+      const { controller, socket } = await connectWith({
+        playback_owner: true,
+        playback_lease_generation: 4,
+      });
+      void controller.refreshContinuityStatus();
+      await new Promise((r) => setTimeout(r, 0));
+      socket.receiveJson(lease({ owner: false, generation: 4, reason: 'released' }));
+      await fetchHold.respond({ owner: true, active_elsewhere: false, generation: 4 });
+      expect(controller.getState().playbackOwner).toBe(false);
+      controller.destroyForTests();
+      vi.unstubAllGlobals();
+    });
+
+    it('late status fetch from a prior session is ignored after reconnect ready', async () => {
+      const fetchHold = holdStatusFetch();
+      const { controller, socket } = await connectWith({
+        playback_owner: true,
+        playback_lease_generation: 4,
+      });
+      void controller.refreshContinuityStatus();
+      await new Promise((r) => setTimeout(r, 0));
+      socket.receiveJson(
+        makeReadyEnvelope({ playback_owner: false, playback_lease_generation: 5 })
+      );
+      await fetchHold.respond({ owner: true, active_elsewhere: false, generation: 4 });
       const st = controller.getState();
       expect(st.playbackOwner).toBe(false);
-      expect(st.playbackActiveElsewhere).toBe(true);
-      expect(st.playbackLeaseGeneration).toBe(4);
-      expect(st.playbackLeaseAnnouncement).toBe('Audio moved to another tab or device.');
+      expect(st.playbackLeaseGeneration).toBe(5);
       controller.destroyForTests();
+      vi.unstubAllGlobals();
+    });
+
+    it('playback_lease_lost error clears a stale announcement and stays neutral', async () => {
+      holdStatusFetch();
+      const { controller, socket } = await connectWith({ playback_owner: true });
+      socket.receiveJson({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'playback_lease_lost',
+        message: 'lost',
+      });
+      const st = controller.getState();
+      expect(st.playbackOwner).toBe(false);
+      expect(st.playbackActiveElsewhere).toBe(false);
+      expect(st.playbackLeaseAnnouncement).toBe('');
+      controller.destroyForTests();
+      vi.unstubAllGlobals();
     });
   });
 
@@ -625,8 +765,8 @@ describe('VoiceController continuity state machine & C3 guards', () => {
       holder_label: 'another tab or device',
     });
     expect(controller.getState().playbackOwner).toBe(false);
-    expect(controller.getState().playbackActiveElsewhere).toBe(true);
-    expect(controller.getState().playbackLeaseAnnouncement).toContain('another tab or device');
+    // The lease message alone is not proof of a current holder.
+    expect(controller.getState().playbackActiveElsewhere).toBe(false);
 
     // Storage outage on commit -> continuityDegraded=true, playbackOwner=false.
     sockets[0].receiveJson({
