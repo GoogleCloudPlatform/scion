@@ -379,3 +379,207 @@ describe('BrowserVoiceAudioEngine PCM frame counter bridge', () => {
     });
   });
 });
+
+describe('BrowserVoiceAudioEngine session reset and attempt isolation', () => {
+  beforeEach(() => {
+    contexts = [];
+    nodes = [];
+    initialState = 'running';
+    vi.stubGlobal('AudioContext', FakeContext);
+    vi.stubGlobal('AudioWorkletNode', FakeNode);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  function emitWorkletRendered(
+    node: FakeNode,
+    msg: {
+      generation: number;
+      seq: number;
+      queueDepth: number;
+      consumed: boolean;
+      nonzero: boolean;
+      isCue?: boolean;
+    }
+  ): void {
+    const handler = node.port.onmessage as ((e: MessageEvent) => void) | null;
+    handler?.({ data: { type: 'rendered', ...msg } } as MessageEvent);
+  }
+
+  it('isolates old node/port on resetPlaybackSession so delayed old gen=1 report is rejected while fresh gen=1 drains once', async () => {
+    const engine = new BrowserVoiceAudioEngine();
+    const oldCalls: Array<{ generation: number; seq: number }> = [];
+    const newCalls: Array<{ generation: number; seq: number }> = [];
+
+    // Old session: gen=1 enqueued, then monotonic flushes raise floor to 3.
+    engine.beginPlaybackAttempt(1);
+    await engine.enqueuePlaybackFrame(1, 0, new Uint8Array(960), defaultAudioFormat(), (g, s) =>
+      oldCalls.push({ generation: g, seq: s })
+    );
+    await engine.enqueuePlaybackFrame(1, 1, new Uint8Array(960), defaultAudioFormat(), (g, s) =>
+      oldCalls.push({ generation: g, seq: s })
+    );
+    expect(nodes).toHaveLength(1);
+    const oldNode = nodes[0];
+    const capturedOldOnMessage = oldNode.port.onmessage as ((e: MessageEvent) => void) | null;
+    engine.flushPlayback(2);
+    engine.flushPlayback(3);
+    engine.flushPlayback(1);
+
+    // Changed session resets playback without closing AudioContext or reloading worklet module.
+    engine.resetPlaybackSession();
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0].state).toBe('running');
+    expect(oldNode.port.onmessage).toBeNull();
+    expect(oldNode.disconnect).toHaveBeenCalledTimes(1);
+    expect(oldNode.port.postMessage).toHaveBeenCalledWith({ type: 'reset' });
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 0,
+      renderedNonzeroPcmFrames: 0,
+    });
+
+    // Fresh session reuses gen=1 (pb_e1 equivalent).
+    engine.beginPlaybackAttempt(1);
+    await engine.enqueuePlaybackFrame(1, 0, new Uint8Array(960), defaultAudioFormat(), (g, s) =>
+      newCalls.push({ generation: g, seq: s })
+    );
+    await engine.enqueuePlaybackFrame(1, 1, new Uint8Array(960), defaultAudioFormat(), (g, s) =>
+      newCalls.push({ generation: g, seq: s })
+    );
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0].audioWorklet.addModule).toHaveBeenCalledTimes(1);
+    expect(nodes).toHaveLength(2);
+    const newNode = nodes[1];
+
+    // Delayed old gen=1 seq=1 rendered report (via detached port OR captured old handler) is rejected.
+    const delayedEvent = {
+      data: {
+        type: 'rendered',
+        generation: 1,
+        seq: 1,
+        queueDepth: 0,
+        consumed: true,
+        nonzero: true,
+        isCue: false,
+      },
+    } as MessageEvent;
+    emitWorkletRendered(oldNode, {
+      generation: 1,
+      seq: 1,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: true,
+      isCue: false,
+    });
+    capturedOldOnMessage?.(delayedEvent);
+    expect(newCalls).toEqual([]);
+    expect(oldCalls).toEqual([]);
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 0,
+      renderedNonzeroPcmFrames: 0,
+    });
+
+    // Fresh lower-generation frames render on the new node and fire the new callback once each.
+    emitWorkletRendered(newNode, {
+      generation: 1,
+      seq: 0,
+      queueDepth: 1,
+      consumed: true,
+      nonzero: true,
+      isCue: false,
+    });
+    emitWorkletRendered(newNode, {
+      generation: 1,
+      seq: 1,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: false,
+      isCue: false,
+    });
+    expect(newCalls).toEqual([
+      { generation: 1, seq: 0 },
+      { generation: 1, seq: 1 },
+    ]);
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 1,
+    });
+  });
+
+  it('guards late async enqueuePlaybackFrame completion across resetPlaybackSession', async () => {
+    let resolveAddModule!: () => void;
+    const addModuleGate = new Promise<void>((resolve) => {
+      resolveAddModule = resolve;
+    });
+    class GatedContext extends FakeContext {
+      override audioWorklet = { addModule: vi.fn().mockReturnValue(addModuleGate) };
+    }
+    vi.stubGlobal('AudioContext', GatedContext);
+
+    const engine = new BrowserVoiceAudioEngine();
+    const staleCallback = vi.fn();
+    const freshCallback = vi.fn();
+
+    // Start an async enqueue in the old session that suspends on worklet loading.
+    const staleEnqueue = engine.enqueuePlaybackFrame(
+      1,
+      0,
+      new Uint8Array(960),
+      defaultAudioFormat(),
+      staleCallback
+    );
+
+    // Session resets while the old enqueue is still in flight.
+    engine.resetPlaybackSession();
+
+    // New session enqueues gen=1 frame and worklet module finishes loading.
+    const freshEnqueue = engine.enqueuePlaybackFrame(
+      1,
+      0,
+      new Uint8Array(960),
+      defaultAudioFormat(),
+      freshCallback
+    );
+    resolveAddModule();
+    await Promise.all([staleEnqueue, freshEnqueue]);
+
+    // Only the fresh enqueue posted PCM and registered its callback.
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0].port.postMessage).toHaveBeenCalledTimes(1);
+    emitWorkletRendered(nodes[0], {
+      generation: 1,
+      seq: 0,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: true,
+      isCue: false,
+    });
+    expect(staleCallback).not.toHaveBeenCalled();
+    expect(freshCallback).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves same-session flush(N) fence and drops < N frames', async () => {
+    const engine = new BrowserVoiceAudioEngine();
+    const rendered = vi.fn();
+
+    engine.beginPlaybackAttempt(1);
+    await engine.enqueuePlaybackFrame(1, 0, new Uint8Array(960), defaultAudioFormat(), rendered);
+    expect(nodes).toHaveLength(1);
+    const node = nodes[0];
+    expect(node.port.postMessage).toHaveBeenCalledTimes(1);
+
+    // Same-session flush(3) raises the floor without resetting the session.
+    engine.flushPlayback(3);
+    expect(node.port.postMessage).toHaveBeenLastCalledWith({ type: 'flush', minGeneration: 3 });
+
+    // Stale gen=1 and gen=2 frames are dropped before posting to the worklet.
+    await engine.enqueuePlaybackFrame(1, 1, new Uint8Array(960), defaultAudioFormat(), rendered);
+    await engine.enqueuePlaybackFrame(2, 0, new Uint8Array(960), defaultAudioFormat(), rendered);
+    expect(node.port.postMessage).toHaveBeenCalledTimes(2); // only initial frame + flush
+
+    // gen=3 frame passes through to the same node.
+    engine.beginPlaybackAttempt(3);
+    await engine.enqueuePlaybackFrame(3, 0, new Uint8Array(960), defaultAudioFormat(), rendered);
+    expect(node.port.postMessage).toHaveBeenCalledTimes(3);
+    expect(nodes).toHaveLength(1);
+  });
+});

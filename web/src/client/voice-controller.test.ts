@@ -22,6 +22,7 @@ import {
   type AudioFormat,
 } from './voice-protocol.js';
 import {
+  BrowserVoiceAudioEngine,
   VoiceAudioError,
   type VoiceAudioCaptureSession,
   type VoiceAudioEngine,
@@ -5453,6 +5454,210 @@ describe('VoiceController', () => {
       vi.stubGlobal('fetch', prevFetch);
       p2Tab.destroyForTests();
       legacyTab.destroyForTests();
+    });
+  });
+
+  describe('changed-session playback worklet reset and attempt isolation', () => {
+    it('isolates old node reports when a changed session reuses pb_e1/gen=1 and preserves same-session resume', async () => {
+      const nodes: Array<{
+        port: {
+          onmessage: ((e: MessageEvent) => void) | null;
+          postMessage: ReturnType<typeof vi.fn>;
+        };
+        connect: ReturnType<typeof vi.fn>;
+        disconnect: ReturnType<typeof vi.fn>;
+      }> = [];
+      const contexts: Array<{ state: string; close: ReturnType<typeof vi.fn> }> = [];
+
+      class FakePlaybackNode {
+        port = {
+          onmessage: null as ((e: MessageEvent) => void) | null,
+          postMessage: vi.fn(),
+        };
+        connect = vi.fn();
+        disconnect = vi.fn();
+        constructor() {
+          nodes.push(this);
+        }
+      }
+
+      class FakeAudioContext {
+        state = 'running';
+        destination = {};
+        audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) };
+        resume = vi.fn().mockResolvedValue(undefined);
+        close = vi.fn().mockImplementation(() => {
+          this.state = 'closed';
+          return Promise.resolve();
+        });
+        constructor() {
+          contexts.push(this);
+        }
+      }
+
+      vi.stubGlobal('AudioContext', FakeAudioContext);
+      vi.stubGlobal('AudioWorkletNode', FakePlaybackNode);
+      try {
+        const bridge = new BrowserVoiceAudioEngine();
+        const resetSpy = vi.spyOn(bridge, 'resetPlaybackSession');
+        const sockets: MockSocket[] = [];
+        const sessionIds = ['vs_reset_1', 'vs_reset_2', 'vs_reset_2'];
+        let socketIdx = 0;
+
+        const controller = new VoiceController({
+          audioEngine: bridge,
+          wsOptions: {
+            url: 'ws://localhost:8080/api/v1/voice/ws',
+            wsFactory: (_url, protocols) => {
+              const s = new MockSocket();
+              s.protocols = [...protocols];
+              sockets.push(s);
+              const sid = sessionIds[socketIdx++] ?? 'vs_reset_2';
+              queueMicrotask(() => s.completeHandshake(1, sid));
+              return s as unknown as WebSocket;
+            },
+          },
+        });
+        controllers.push(controller);
+        await controller.connect();
+
+        const sendJson = (sock: MockSocket, obj: Record<string, unknown>) =>
+          sock.receive(JSON.stringify({ v: 1, epoch: 1, ...obj }));
+        const sendPcm = (sock: MockSocket, generation: number, seq: number) =>
+          sock.receive(
+            encodeAudioFrame({
+              version: 1,
+              kind: FrameKind.Playback,
+              flags: 0,
+              streamId: 1,
+              epoch: 1,
+              generation,
+              sequence: seq,
+              payload: new Uint8Array(960).fill(7),
+            })
+          );
+
+        // Session 1: pb_e1 / gen=1 frames enqueued on old node, then interrupted (flushes floor to 2).
+        sendJson(sockets[0], {
+          type: 'playback.start',
+          playback_id: 'pb_e1',
+          stream_id: 1,
+          generation: 1,
+          message_ids: ['m_e1'],
+          kind: 'reply',
+          audio: defaultAudioFormat(),
+          total_frames: 2,
+          start_seq: 0,
+        });
+        sendPcm(sockets[0], 1, 0);
+        sendPcm(sockets[0], 1, 1);
+        await vi.waitFor(() => expect(nodes).toHaveLength(1));
+        const oldNode = nodes[0];
+        const capturedOldHandler = oldNode.port.onmessage;
+        sendJson(sockets[0], {
+          type: 'playback.end',
+          playback_id: 'pb_e1',
+          generation: 1,
+          reason: 'cancelled',
+          last_sent_seq: 1,
+        });
+
+        // Reconnect with a CHANGED session_id resets the worklet session without closing AudioContext.
+        sockets[0].drop(1006, 'network_drop');
+        await controller.connect();
+        expect(resetSpy).toHaveBeenCalledTimes(1);
+        expect(contexts).toHaveLength(1);
+        expect(contexts[0].state).toBe('running');
+
+        // Session 2 reuses exact session-local pb_e1 / gen=1.
+        sendJson(sockets[1], {
+          type: 'playback.start',
+          playback_id: 'pb_e1',
+          stream_id: 1,
+          generation: 1,
+          message_ids: ['m_e1_new'],
+          kind: 'reply',
+          audio: defaultAudioFormat(),
+          total_frames: 2,
+          start_seq: 0,
+        });
+        sendPcm(sockets[1], 1, 0);
+        sendPcm(sockets[1], 1, 1);
+        await vi.waitFor(() => expect(nodes).toHaveLength(2));
+        sendJson(sockets[1], {
+          type: 'playback.end',
+          playback_id: 'pb_e1',
+          generation: 1,
+          reason: 'generated',
+          last_sent_seq: 1,
+        });
+
+        // Delayed old rendered report for gen=1 seq=1 yields NO playback.ack.
+        const delayedOldReport = {
+          data: {
+            type: 'rendered',
+            generation: 1,
+            seq: 1,
+            queueDepth: 0,
+            consumed: true,
+            nonzero: true,
+            isCue: false,
+          },
+        } as MessageEvent;
+        oldNode.port.onmessage?.(delayedOldReport);
+        capturedOldHandler?.(delayedOldReport);
+
+        const acksOnSock1 = () =>
+          sockets[1].sent
+            .filter((m): m is string => typeof m === 'string')
+            .map((m) => JSON.parse(m) as Record<string, unknown>)
+            .filter((m) => m.type === 'playback.ack');
+        expect(acksOnSock1()).toHaveLength(0);
+
+        // Fresh gen=1 frames on the new node drain and emit playback.ack(completed) once.
+        const newNode = nodes[1];
+        newNode.port.onmessage?.({
+          data: {
+            type: 'rendered',
+            generation: 1,
+            seq: 0,
+            queueDepth: 1,
+            consumed: true,
+            nonzero: true,
+            isCue: false,
+          },
+        } as MessageEvent);
+        newNode.port.onmessage?.({
+          data: {
+            type: 'rendered',
+            generation: 1,
+            seq: 1,
+            queueDepth: 0,
+            consumed: true,
+            nonzero: false,
+            isCue: false,
+          },
+        } as MessageEvent);
+
+        const completedAcks = acksOnSock1().filter((a) => a.status === 'completed');
+        expect(completedAcks).toHaveLength(1);
+        expect(completedAcks[0]).toMatchObject({
+          playback_id: 'pb_e1',
+          generation: 1,
+          seq: 1,
+          status: 'completed',
+        });
+
+        // Same-session reconnect (vs_reset_2 -> vs_reset_2) does NOT resetPlaybackSession.
+        sockets[1].drop(1006, 'transient_drop');
+        await controller.connect();
+        expect(resetSpy).toHaveBeenCalledTimes(1);
+        expect(nodes).toHaveLength(2);
+
+        controller.destroyForTests();
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
   });
 });

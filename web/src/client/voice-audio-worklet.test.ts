@@ -202,6 +202,47 @@ describe('scion-voice-playback full-window flush and metrics', () => {
     render(p, 3);
     expect(p.port.posted.filter((m) => m.type === 'gap')).toHaveLength(0);
   });
+
+  it('reset clears monotonic minGeneration and queued buffers so fresh gen=1 PCM renders cleanly', () => {
+    const p = new PlaybackCtor();
+    // Advance monotonic floor via flushes: flush(2), flush(3), flush(1) stays at 3.
+    p.port.onmessage?.({ data: { type: 'flush', minGeneration: 2 } } as MessageEvent);
+    p.port.onmessage?.({ data: { type: 'flush', minGeneration: 3 } } as MessageEvent);
+    p.port.onmessage?.({ data: { type: 'flush', minGeneration: 1 } } as MessageEvent);
+
+    // Before reset, gen=1 and gen=2 are dropped as stale while gen=3 renders.
+    sendFrame(p, 1, 0);
+    sendFrame(p, 2, 0);
+    expect(renderOut(p, 6).every((v) => v === 0)).toBe(true);
+    expect(p.port.posted.filter((m) => m.type === 'rendered')).toHaveLength(0);
+
+    // Queue gen=3 audio and partially render it, then reset on changed session.
+    sendFrame(p, 3, 0);
+    sendFrame(p, 3, 1);
+    expect(renderOut(p, 2).some((v) => v !== 0)).toBe(true);
+
+    p.port.onmessage?.({ data: { type: 'reset' } } as MessageEvent);
+
+    // Queued stale gen=3 audio is silenced immediately without false underrun or rendered report.
+    expect(renderOut(p, 6).every((v) => v === 0)).toBe(true);
+    expect(p.port.posted.filter((m) => m.type === 'rendered')).toHaveLength(0);
+    expect(underruns(p)).toHaveLength(0);
+
+    // Fresh lower-generation PCM (gen=1) now renders cleanly after session reset.
+    sendFrame(p, 1, 0);
+    expect(renderOut(p, 4).some((v) => v !== 0)).toBe(true);
+    expect(p.port.posted.filter((m) => m.type === 'rendered')).toEqual([
+      {
+        type: 'rendered',
+        generation: 1,
+        seq: 0,
+        queueDepth: 0,
+        consumed: true,
+        nonzero: true,
+        isCue: false,
+      },
+    ]);
+  });
 });
 
 describe('scion-voice-playback cue then reply rendering', () => {

@@ -175,8 +175,18 @@ class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
             sourceSampleRateHz?: number;
             isCue?: boolean;
           }
-        | { type: 'flush'; minGeneration: number };
+        | { type: 'flush'; minGeneration: number }
+        | { type: 'reset' };
       if (!msg) return;
+
+      if (msg.type === 'reset') {
+        this.minGeneration = 1;
+        this.queue = [];
+        this.rendering = false;
+        this.gapSamples = null;
+        this.lastRenderedGeneration = 0;
+        return;
+      }
 
       if (msg.type === 'flush') {
         if (msg.minGeneration > this.minGeneration) {

@@ -932,6 +932,7 @@ export class VoiceController {
             this.lastReadySessionId !== null && ready.session_id === this.lastReadySessionId;
           if (this.lastReadySessionId !== null && ready.session_id !== this.lastReadySessionId) {
             this.resetPlaybackTracking();
+            this.audioEngine.resetPlaybackSession?.();
           }
           this.lastReadySessionId = ready.session_id;
           this.sessionHelp = ready.help ?? null;
