@@ -974,7 +974,6 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       }
 
       this.updates = reconcileProactiveUpdates(this.updates, [res.update]);
-      this.cursor = Math.max(this.cursor, res.update.cursor_seq);
       this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
       if (!accepted.accepted) return;
       this.manualPlayRevision++;

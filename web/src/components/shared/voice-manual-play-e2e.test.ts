@@ -1599,4 +1599,50 @@ describe('Proactive Manual Play — Offline Synthetic End-to-End Integration', (
     expect(hub.playbackStarts).toHaveLength(1);
     expect(playNoticeText(tab.panel, item.id)).toBeNull();
   });
+
+  it('11. manual Play HTTP reconciliation does not advance feed cursor past an unseen delayed-SSE update', async () => {
+    const a = makeUpdate({
+      id: 'upd-a',
+      delivery_status: 'card_only',
+      cursor_seq: 10,
+      revision: 1,
+    });
+    const hub = new SyntheticVoiceHub({ updates: [a] });
+    hub.autoRunManualWake = false;
+    vi.stubGlobal('fetch', hub.fetch);
+
+    const tab = await mountTab(hub, {
+      label: 'tabA',
+      sharedLocalStorage: new MemoryStorage(),
+    });
+
+    // Insert update B at cursor 21 without delivering its SSE wake yet.
+    const b = makeUpdate({
+      id: 'upd-b',
+      delivery_status: 'card_only',
+      cursor_seq: ++hub.cursorSeq,
+      revision: 1,
+    });
+    hub.updates.push(b);
+
+    // Click Play on A -> HTTP 200 reconciles A at rev 2, cursor 22.
+    playButton(tab.panel, a.id).click();
+    await vi.waitFor(() => {
+      expect(hub.updates[0].revision).toBe(2);
+      expect(hub.pendingWakes).toHaveLength(1);
+    });
+    // Wait for the HTTP 200 response microtask to reconcile in the panel before emitting B's wake.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await tab.panel.updateComplete;
+
+    // Now release the delayed SSE wake for B (cursor 21) and complete A's manual Play.
+    hub.emitSseWake({ kind: 'update_changed', cursor_seq: b.cursor_seq });
+    hub.runPendingManualPlay();
+
+    // Delta fetch must still see B (not skipped by A's single-row cursor 22) and A settles to Played.
+    await vi.waitFor(() => {
+      expect(tab.panel.renderRoot.querySelector(`[data-update-card="${b.id}"]`)).not.toBeNull();
+      expect(statusBadgeText(tab.panel, a.id)).toBe('Played');
+    });
+  });
 });
