@@ -263,6 +263,11 @@ export class InPageMockReceiver {
         src.start();
       });
     } catch {
+      // Ignore stale failures (e.g. a deferred ctx.resume() rejecting after Stop
+      // and a newer replay started) so they cannot clobber the active replay.
+      if (token !== this.replayToken) {
+        return false;
+      }
       const src = this.replaySource;
       this.replaySource = null;
       if (src) {
@@ -274,9 +279,7 @@ export class InPageMockReceiver {
         }
       }
       this.zeroReplayBuffer();
-      if (token === this.replayToken) {
-        this.replayStarting = false;
-      }
+      this.replayStarting = false;
       this.replayActive = false;
       this.activeReplayCallback = null;
       const done = this.replayResolve;

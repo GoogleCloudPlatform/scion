@@ -40,6 +40,7 @@ import { setBasePath } from '@shoelace-style/shoelace/dist/utilities/base-path.j
 
 import { setServerFlags, VOICE_MODE_FLAG } from '../../src/utils/feature-flags.js';
 import {
+  getVoiceCapabilities,
   getVoicePreferences,
   publishVoiceChromeSnapshot,
   setVoiceCapabilities,
@@ -992,6 +993,7 @@ const labApi: LabApi = {
     };
 
     const traces: VoiceHotwordTraceEvent[] = [];
+    const prevCaps = getVoiceCapabilities();
     setVoiceCapabilities({ hotwordAvailable: true, toggleTalkAvailable: true });
     setVoicePreferences({ mode: 'hotword', hotwordPhrases: [] });
     const hwAudio = makeFakeAudio();
@@ -1077,6 +1079,7 @@ const labApi: LabApi = {
     } finally {
       ctrl.disarmHotword('teardown');
       ctrl.destroyForTests();
+      setVoiceCapabilities(prevCaps);
     }
   },
 
@@ -1553,6 +1556,8 @@ const labApi: LabApi = {
     probeHotwordDeviceReadiness({
       savedPhrases: getVoicePreferences().hotwordPhrases,
       sensitivity: controller.getState().hotwordSensitivity,
+      engineAssetsAvailable: null,
+      mockTransportBound: inPageMock.isTransportBound,
     }),
   arm: () => controller.armHotword(),
   disarm: () => controller.disarmHotword('stop'),
@@ -1674,6 +1679,8 @@ async function bootstrapLab(): Promise<void> {
       probeHotwordDeviceReadiness({
         savedPhrases: getVoicePreferences().hotwordPhrases,
         sensitivity: controller.getState().hotwordSensitivity,
+        engineAssetsAvailable: null,
+        mockTransportBound: inPageMock.isTransportBound,
       })
     );
   }

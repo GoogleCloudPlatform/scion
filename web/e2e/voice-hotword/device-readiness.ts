@@ -48,7 +48,11 @@ export interface SavedHotwordSettingsSummary {
   readonly sensitivity: 'standard' | 'sensitive' | 'strict';
 }
 
+export type DetectorReadinessStatus = 'verified' | 'unverified' | 'unavailable';
+
 export interface DetectorAvailabilitySummary {
+  readonly status: DetectorReadinessStatus;
+  readonly browserPrerequisitesMet: boolean;
   readonly allRequiredAvailable: boolean;
   readonly secureContext: boolean;
   readonly originKind: SecureOriginKind;
@@ -58,6 +62,7 @@ export interface DetectorAvailabilitySummary {
   readonly wasmCspAllowed: boolean;
   readonly permissionsPolicyMic: PermissionsPolicyStatus;
   readonly engineAssetsAvailable: boolean | null;
+  readonly mockTransportBound: boolean | null;
   readonly broadcastChannel: boolean;
   readonly webAudioSampleRateHz: number | null;
   readonly blockingReasons: readonly string[];
@@ -65,6 +70,7 @@ export interface DetectorAvailabilitySummary {
 
 export interface HotwordDeviceReadinessReport {
   readonly readyForLocalHotword: boolean;
+  readonly browserPrerequisitesMet: boolean;
   readonly micOpenedForProbe: false;
   readonly savedSettings: SavedHotwordSettingsSummary;
   readonly detectorAvailability: DetectorAvailabilitySummary;
@@ -92,6 +98,7 @@ export interface ReadinessProbeEnv {
   readonly compileMinimalWasm?: () => void;
   readonly permissionsPolicyMic?: PermissionsPolicyStatus;
   readonly engineAssetsAvailable?: boolean | null;
+  readonly mockTransportBound?: boolean | null;
   readonly hasBroadcastChannel?: boolean;
   readonly webAudioSampleRateHz?: number | null;
   readonly savedPhrases?: readonly string[];
@@ -181,6 +188,7 @@ function detectDefaultEnv(): Required<ReadinessProbeEnv> {
     },
     permissionsPolicyMic: detectBrowserPermissionsPolicyMic(),
     engineAssetsAvailable: null,
+    mockTransportBound: null,
     hasBroadcastChannel,
     webAudioSampleRateHz: detectBrowserSampleRateHz(),
     savedPhrases: [],
@@ -232,6 +240,10 @@ export function probeHotwordDeviceReadiness(
     overrides.engineAssetsAvailable !== undefined
       ? overrides.engineAssetsAvailable
       : defaults.engineAssetsAvailable;
+  const mockTransportBound =
+    overrides.mockTransportBound !== undefined
+      ? overrides.mockTransportBound
+      : defaults.mockTransportBound;
   const broadcastChannel = overrides.hasBroadcastChannel ?? defaults.hasBroadcastChannel;
   const webAudioSampleRateHz =
     overrides.webAudioSampleRateHz !== undefined
@@ -283,8 +295,19 @@ export function probeHotwordDeviceReadiness(
       'Document Permissions-Policy introspection API is unavailable; verify response header includes microphone=(self).'
     );
   }
+  const browserPrerequisitesMet = blockingReasons.length === 0;
+
   if (engineAssetsAvailable === false) {
     blockingReasons.push('Local hotword detector assets are missing or unavailable.');
+  } else if (engineAssetsAvailable === null) {
+    advisories.push(
+      'Local hotword detector assets have not been verified yet (no network fetch performed during offline probe).'
+    );
+  }
+  if (mockTransportBound === false) {
+    blockingReasons.push('Isolated local mock transport is not bound.');
+  } else if (mockTransportBound === null) {
+    advisories.push('Isolated local mock transport binding has not been verified yet.');
   }
   if (!broadcastChannel) {
     advisories.push(
@@ -370,8 +393,17 @@ export function probeHotwordDeviceReadiness(
     },
   ];
 
+  const detectorStatus: DetectorReadinessStatus =
+    blockingReasons.length > 0
+      ? 'unavailable'
+      : engineAssetsAvailable === true && mockTransportBound === true
+        ? 'verified'
+        : 'unverified';
+
   const detectorAvailability: DetectorAvailabilitySummary = {
-    allRequiredAvailable: blockingReasons.length === 0,
+    status: detectorStatus,
+    browserPrerequisitesMet,
+    allRequiredAvailable: detectorStatus === 'verified',
     secureContext: isSecureContext,
     originKind,
     webLocks,
@@ -380,14 +412,15 @@ export function probeHotwordDeviceReadiness(
     wasmCspAllowed,
     permissionsPolicyMic,
     engineAssetsAvailable,
+    mockTransportBound,
     broadcastChannel,
     webAudioSampleRateHz,
     blockingReasons,
   };
 
   return {
-    readyForLocalHotword:
-      detectorAvailability.allRequiredAvailable && savedSettings.phraseSupported,
+    readyForLocalHotword: detectorStatus === 'verified' && savedSettings.phraseSupported,
+    browserPrerequisitesMet,
     micOpenedForProbe: false,
     savedSettings,
     detectorAvailability,
@@ -408,24 +441,33 @@ export function probeHotwordDeviceReadiness(
 
 export function formatDeviceReadinessSummary(report: HotwordDeviceReadinessReport): string {
   const headline = report.readyForLocalHotword
-    ? 'Device readiness: Ready for local hotword (offline probe; microphone not opened).'
-    : !report.detectorAvailability.allRequiredAvailable
-      ? `Device readiness: Detector unavailable (${report.blockingReasons.length} blocking issue${
+    ? 'Device readiness: Ready for local hotword (verified local detector and bound mock transport; microphone not opened).'
+    : report.detectorAvailability.status === 'unavailable'
+      ? `Device readiness: Unavailable (${report.blockingReasons.length} blocking issue${
           report.blockingReasons.length === 1 ? '' : 's'
         }; microphone not opened).`
-      : `Device readiness: Detector available, but saved phrase '${report.savedSettings.customUnavailablePhrase}' is unsupported in this lab (microphone not opened).`;
+      : report.detectorAvailability.status === 'unverified'
+        ? "Browser checks passed. Detector availability hasn't been verified."
+        : `Device readiness: Local detector verified, but saved phrase '${report.savedSettings.customUnavailablePhrase}' is unsupported in this lab (microphone not opened).`;
   const settingsLine = `Saved settings: phrase='${report.savedSettings.activePhrase}' (${
     report.savedSettings.phraseSupported ? 'supported' : 'unsupported custom phrase'
   }), sensitivity=${report.savedSettings.sensitivity}`;
   const assetsLine = `Detector assets: ${
     report.detectorAvailability.engineAssetsAvailable === true
-      ? 'available'
+      ? 'verified'
       : report.detectorAvailability.engineAssetsAvailable === false
         ? 'missing'
         : 'not checked'
   }`;
+  const transportLine = `Isolated mock transport: ${
+    report.detectorAvailability.mockTransportBound === true
+      ? 'bound'
+      : report.detectorAvailability.mockTransportBound === false
+        ? 'unbound'
+        : 'not checked'
+  }`;
   const lines = report.checks.map((c) => `[${c.status.toUpperCase()}] ${c.label}: ${c.detail}`);
-  return [headline, settingsLine, assetsLine, ...lines].join('\n');
+  return [headline, settingsLine, assetsLine, transportLine, ...lines].join('\n');
 }
 
 export interface PlatformReadinessExpectation {
@@ -482,7 +524,7 @@ export const PLATFORM_READINESS_EXPECTATIONS: readonly PlatformReadinessExpectat
         typicalSampleRateHz: '48000 Hz (or 16000/24000 Hz under Bluetooth HFP)',
       },
       knownLimitations: [
-        'Cannot reach workstation 127.0.0.1 loopback; any non-loopback HTTPS origin requires explicit ptone@google.com decision first.',
+        'Cannot reach workstation 127.0.0.1 loopback; any non-loopback HTTPS origin requires an explicit maintainer decision first.',
         'iOS Safari suspends AudioContext/mic tracks aggressively on backgrounding, screen lock, or audio session interruption.',
         'Physical mic, iPhone speaker-to-mic chime/TTS coupling, and WebKit WASM latency are untested.',
       ],

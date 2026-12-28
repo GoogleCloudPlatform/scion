@@ -931,7 +931,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
     const installStubAudioContext = (opts?: { suspended?: boolean; throwOnStart?: boolean }) => {
       const buffers: StubAudioBuffer[] = [];
       const sources: StubBufferSource[] = [];
-      let resolveResume: (() => void) | null = null;
+      const resumeWaiters: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
       let resumeCalls = 0;
 
       class StubAudioContext {
@@ -940,11 +940,16 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
         resume(): Promise<void> {
           resumeCalls++;
           if (this.state !== 'suspended') return Promise.resolve();
-          return new Promise<void>((resolve) => {
-            resolveResume = () => {
-              this.state = 'running';
-              resolve();
-            };
+          return new Promise<void>((resolve, reject) => {
+            resumeWaiters.push({
+              resolve: () => {
+                this.state = 'running';
+                resolve();
+              },
+              reject: (err: Error) => {
+                reject(err);
+              },
+            });
           });
         }
         createBuffer(channels: number, length: number, sampleRate: number): StubAudioBuffer {
@@ -986,7 +991,8 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       return {
         buffers,
         sources,
-        triggerResume: () => resolveResume?.(),
+        resumeWaiters,
+        triggerResume: () => resumeWaiters[resumeWaiters.length - 1]?.resolve(),
         getResumeCalls: () => resumeCalls,
       };
     };
@@ -1093,6 +1099,37 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       expect(stubErr.sources[0].onended).toBeNull();
       expect(Array.from(stubErr.buffers[0].getChannelData(0)).every((v) => v === 0)).toBe(true);
       expect(errStates).toEqual([true, false]);
+
+      // 6. Stale deferred rejecting ctx.resume() must NOT clobber a newer active replay
+      const stubStale = installStubAudioContext({ suspended: true });
+      const staleStates: boolean[] = [];
+      const recStale = new InPageMockReceiver({ onReplayStateChange: (a) => staleStates.push(a) });
+      await seedCommit(recStale);
+      const pPlayA = recStale.playLatestReplay();
+      expect(stubStale.resumeWaiters).toHaveLength(1);
+      recStale.stopReplay();
+      const pPlayB = recStale.playLatestReplay();
+      expect(stubStale.resumeWaiters).toHaveLength(2);
+      // Resolve Play B's resume so Play B becomes active with a live source & non-zero buffer.
+      stubStale.resumeWaiters[1].resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(recStale.isReplayActive).toBe(true);
+      expect(stubStale.sources).toHaveLength(1);
+      expect(stubStale.buffers[0].getChannelData(0).some((v) => v !== 0)).toBe(true);
+      // Now reject Play A's stale resume: Play B must stay active and untouched.
+      stubStale.resumeWaiters[0].reject(new Error('Stale resume rejected'));
+      expect(await pPlayA).toBe(false);
+      expect(recStale.isReplayActive).toBe(true);
+      expect(stubStale.sources[0].stopped).toBe(false);
+      expect(stubStale.buffers[0].getChannelData(0).some((v) => v !== 0)).toBe(true);
+      expect(staleStates).toEqual([true]);
+      // Finish Play B naturally -> zeroes its buffer cleanly.
+      stubStale.sources[0].onended?.();
+      expect(await pPlayB).toBe(true);
+      expect(recStale.isReplayActive).toBe(false);
+      expect(Array.from(stubStale.buffers[0].getChannelData(0)).every((v) => v === 0)).toBe(true);
+      expect(staleStates).toEqual([true, false]);
     } finally {
       Object.defineProperty(globalThis, 'AudioContext', {
         value: originalAudioContext,
@@ -1101,8 +1138,8 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       });
     }
 
-    // Part B: Pure device-readiness probe unit checks (pass + fail-closed)
-    const passProbe = probeHotwordDeviceReadiness({
+    // Part B: Pure device-readiness probe unit checks (verified, unknown, false, unbound, custom phrase)
+    const baseBrowserEnv = {
       isSecureContext: true,
       locationProtocol: 'http:',
       locationHostname: '127.0.0.1',
@@ -1110,30 +1147,68 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       hasAudioWorklet: true,
       hasWebAssembly: true,
       compileMinimalWasm: () => undefined,
-      permissionsPolicyMic: 'allowed',
+      permissionsPolicyMic: 'allowed' as const,
       hasBroadcastChannel: true,
       webAudioSampleRateHz: 48000,
-    });
-    expect(passProbe.readyForLocalHotword).toBe(true);
-    expect(passProbe.blockingReasons).toEqual([]);
-    expect(formatDeviceReadinessSummary(passProbe)).toContain('48000 Hz');
+    };
 
-    const customPhraseProbe = probeHotwordDeviceReadiness({
-      isSecureContext: true,
-      locationProtocol: 'http:',
-      locationHostname: '127.0.0.1',
-      hasWebLocks: true,
-      hasAudioWorklet: true,
-      hasWebAssembly: true,
-      compileMinimalWasm: () => undefined,
-      permissionsPolicyMic: 'allowed',
+    // 1. Verified local detector + bound mock transport -> ready
+    const verifiedProbe = probeHotwordDeviceReadiness({
+      ...baseBrowserEnv,
       engineAssetsAvailable: true,
-      hasBroadcastChannel: true,
-      webAudioSampleRateHz: 48000,
+      mockTransportBound: true,
+    });
+    expect(verifiedProbe.browserPrerequisitesMet).toBe(true);
+    expect(verifiedProbe.detectorAvailability.status).toBe('verified');
+    expect(verifiedProbe.detectorAvailability.allRequiredAvailable).toBe(true);
+    expect(verifiedProbe.readyForLocalHotword).toBe(true);
+    expect(verifiedProbe.blockingReasons).toEqual([]);
+    expect(formatDeviceReadinessSummary(verifiedProbe)).toContain('48000 Hz');
+
+    // 2. Unknown assets (null) -> browser checks passed, detector unverified, NOT ready
+    const unknownAssetsProbe = probeHotwordDeviceReadiness({
+      ...baseBrowserEnv,
+      engineAssetsAvailable: null,
+      mockTransportBound: true,
+    });
+    expect(unknownAssetsProbe.browserPrerequisitesMet).toBe(true);
+    expect(unknownAssetsProbe.detectorAvailability.status).toBe('unverified');
+    expect(unknownAssetsProbe.detectorAvailability.allRequiredAvailable).toBe(false);
+    expect(unknownAssetsProbe.readyForLocalHotword).toBe(false);
+    expect(formatDeviceReadinessSummary(unknownAssetsProbe)).toContain(
+      "Browser checks passed. Detector availability hasn't been verified."
+    );
+
+    // 3. Missing assets (false) -> detector unavailable, NOT ready
+    const missingAssetsProbe = probeHotwordDeviceReadiness({
+      ...baseBrowserEnv,
+      engineAssetsAvailable: false,
+      mockTransportBound: true,
+    });
+    expect(missingAssetsProbe.browserPrerequisitesMet).toBe(true);
+    expect(missingAssetsProbe.detectorAvailability.status).toBe('unavailable');
+    expect(missingAssetsProbe.readyForLocalHotword).toBe(false);
+
+    // 4. Unbound mock transport (false) -> unavailable, NOT ready
+    const unboundTransportProbe = probeHotwordDeviceReadiness({
+      ...baseBrowserEnv,
+      engineAssetsAvailable: true,
+      mockTransportBound: false,
+    });
+    expect(unboundTransportProbe.browserPrerequisitesMet).toBe(true);
+    expect(unboundTransportProbe.detectorAvailability.status).toBe('unavailable');
+    expect(unboundTransportProbe.readyForLocalHotword).toBe(false);
+
+    // 5. Saved custom phrase unsupported while detector verified & transport bound
+    const customPhraseProbe = probeHotwordDeviceReadiness({
+      ...baseBrowserEnv,
+      engineAssetsAvailable: true,
+      mockTransportBound: true,
       savedPhrases: ['Computer'],
       sensitivity: 'sensitive',
     });
     expect(customPhraseProbe.micOpenedForProbe).toBe(false);
+    expect(customPhraseProbe.detectorAvailability.status).toBe('verified');
     expect(customPhraseProbe.detectorAvailability.allRequiredAvailable).toBe(true);
     expect(customPhraseProbe.savedSettings.phraseSupported).toBe(false);
     expect(customPhraseProbe.savedSettings.customUnavailablePhrase).toBe('Computer');
@@ -1141,6 +1216,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
     expect(customPhraseProbe.readyForLocalHotword).toBe(false);
     expect(formatDeviceReadinessSummary(customPhraseProbe)).toContain("saved phrase 'Computer'");
 
+    // 6. Browser prerequisites fail closed
     const failProbe = probeHotwordDeviceReadiness({
       isSecureContext: false,
       locationProtocol: 'http:',
@@ -1153,12 +1229,15 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       },
       permissionsPolicyMic: 'denied',
       engineAssetsAvailable: false,
+      mockTransportBound: false,
       hasBroadcastChannel: false,
       webAudioSampleRateHz: null,
     });
+    expect(failProbe.browserPrerequisitesMet).toBe(false);
     expect(failProbe.readyForLocalHotword).toBe(false);
+    expect(failProbe.detectorAvailability.status).toBe('unavailable');
     expect(failProbe.detectorAvailability.allRequiredAvailable).toBe(false);
-    expect(failProbe.blockingReasons.length).toBe(6);
+    expect(failProbe.blockingReasons.length).toBe(7);
     expect(PLATFORM_READINESS_EXPECTATIONS.every((p) => p.physicalMicTested === false)).toBe(true);
 
     // Part C: Real Chromium browser proof of device readiness + real AudioBuffer zeroing
@@ -1168,7 +1247,13 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
     const browserReadiness = await page.evaluate(() =>
       (window as unknown as LabWindow).__HOTWORD_LAB__.getDeviceReadiness()
     );
-    expect(browserReadiness.readyForLocalHotword).toBe(true);
+    // Offline probe opens neither mic nor network; browser prerequisites pass while
+    // detector assets remain unverified until the user explicitly enables hotword.
+    expect(browserReadiness.micOpenedForProbe).toBe(false);
+    expect(browserReadiness.browserPrerequisitesMet).toBe(true);
+    expect(browserReadiness.detectorAvailability.status).toBe('unverified');
+    expect(browserReadiness.detectorAvailability.mockTransportBound).toBe(true);
+    expect(browserReadiness.readyForLocalHotword).toBe(false);
     expect(browserReadiness.secureContext).toBe(true);
     expect(browserReadiness.originKind).toBe('loopback');
     expect(browserReadiness.webLocks).toBe(true);
