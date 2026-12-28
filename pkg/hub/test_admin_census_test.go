@@ -140,6 +140,7 @@ var testAdminAuthorityReadCensus = map[string]string{
 	// through guardScanSubdirs; testsupport only, never imported by production).
 	"internal/hubstorefakes/hook_store.go:GetEffectiveGroups:GetEffectiveGroups":                       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetEffectiveGroupsForAgent:GetEffectiveGroupsForAgent":       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+	"internal/hubstorefakes/hook_store.go:GetEffectiveGroupsForUsers:GetEffectiveGroupsForUsers":       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetGroupMembers:GetGroupMembers":                             "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetGroupMembership:GetGroupMembership":                       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetParentGroups:GetParentGroups":                             "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
@@ -337,7 +338,6 @@ var testAdminAuthorityReadCensus = map[string]string{
 
 	// Tokenomics pooled-group billing read (never grants authorization).
 	"token_budget_groups.go:ResolveForUsers:GetEffectiveGroupsForUsers":                      "billing: billing user's effective groups for pooled-group token budget charging; never grants authorization",
-	"usagequota/weighted_groups.go:ResolveForUsers:GetEffectiveGroupsForUsers":               "billing: billing user's effective groups for weighted operational-quota team ceiling charging; never grants authorization",
 	"handlers_group_usage_budgets.go:handleGroupUsageBudgets:QueryGroupMemberUsageBreakdown": "display: per-member token usage breakdown for group budgets response; never decides authority",
 	"usage_retention.go:registerDefaultTargets:SweepUsageGroupMemberRollupsDailyBatch":       "retention: sweeps expired usage_group_member_rollups_daily rows; never decides authority",
 	"handlers_group_usage_budgets.go:authorizeGroupUsageBudgets:GetGroupMembership":          "decision: group owner/admin membership for pooled-group budget breakdown; enforces scoped-UAT quota.read ceiling/boundary and testAdminPrincipalLive clamp",
