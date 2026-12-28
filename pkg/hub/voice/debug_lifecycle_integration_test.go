@@ -20,6 +20,7 @@ package voice
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -35,17 +36,20 @@ import (
 // permanent (a deadline timeout poisons the connection), so tests read through
 // one goroutine and poll its queue with their own timeouts.
 type framePump struct {
-	t  *testing.T
-	ch chan []byte
+	t    *testing.T
+	ch   chan []byte
+	done chan struct{} // closed after the terminal read error is recorded
+	err  error         // terminal read error; valid once done is closed
 }
 
 func newFramePump(t *testing.T, conn *websocket.Conn) *framePump {
-	p := &framePump{t: t, ch: make(chan []byte, 256)}
+	p := &framePump{t: t, ch: make(chan []byte, 256), done: make(chan struct{})}
 	go func() {
-		defer close(p.ch)
+		defer close(p.done)
 		for {
 			mt, data, err := conn.ReadMessage()
 			if err != nil {
+				p.err = err
 				return
 			}
 			if mt == websocket.TextMessage {
@@ -56,17 +60,62 @@ func newFramePump(t *testing.T, conn *websocket.Conn) *framePump {
 	return p
 }
 
-// next returns the next text frame, or nil after wait with no frame.
+// next returns the next text frame, or nil after wait with no frame or when
+// the connection has ended; use closeCode to tell those apart.
 func (p *framePump) next(wait time.Duration) []byte {
 	select {
-	case d, ok := <-p.ch:
-		if !ok {
+	case d := <-p.ch:
+		return d
+	default:
+	}
+	select {
+	case d := <-p.ch:
+		return d
+	case <-p.done:
+		select {
+		case d := <-p.ch:
+			return d
+		default:
 			return nil
 		}
-		return d
 	case <-time.After(wait):
 		return nil
 	}
+}
+
+// closeCode waits up to wait for the connection to end and returns the
+// WebSocket close code of the terminal read error. It fails the test when the
+// connection stays open or ends without a close frame.
+func (p *framePump) closeCode(wait time.Duration) int {
+	p.t.Helper()
+	select {
+	case <-p.done:
+	case <-time.After(wait):
+		p.t.Fatalf("connection did not close within %s", wait)
+	}
+	var ce *websocket.CloseError
+	if !errors.As(p.err, &ce) {
+		p.t.Fatalf("connection ended without a close frame: %v", p.err)
+	}
+	return ce.Code
+}
+
+// requireOpen fails when the connection has already ended, so a quiet period
+// cannot be mistaken for "nothing sent" on a dead socket.
+func (p *framePump) requireOpen() {
+	p.t.Helper()
+	select {
+	case <-p.done:
+		p.t.Fatalf("connection ended unexpectedly: %v", p.err)
+	default:
+	}
+}
+
+// usable proves the socket still round-trips: a sentinel request is answered.
+func (p *framePump) usable(conn *websocket.Conn, epoch uint64) {
+	p.t.Helper()
+	p.requireOpen()
+	require.NotEmpty(p.t, p.settle(conn, epoch), "socket did not answer a round-trip")
 }
 
 // states collects the raw JSON object of every debug.transcript.state frame
@@ -177,10 +226,10 @@ func sendPlaybackStatus(t *testing.T, conn *websocket.Conn, epoch uint64, pb voi
 }
 
 // 1. ready -> explicit Start.
-func TestLifecycle_ReadyBaselineThenExplicitStart(t *testing.T) {
+func TestDebugLifecycle_ReadyBaselineThenExplicitStart(t *testing.T) {
 	w, _ := newDebugWire(t, true, true)
 	ownerConn, ready := w.connect(t, SubprotocolV1Ext, voiceproto.CapabilityDebugTranscriptV1)
-	bobConn, _ := w.connectAs(t, "bob", voiceproto.CapabilityDebugTranscriptV1)
+	bobConn, bobReady := w.connectAs(t, "bob", voiceproto.CapabilityDebugTranscriptV1)
 	owner, bob := newFramePump(t, ownerConn), newFramePump(t, bobConn)
 
 	// Baseline: inactive, and the wire omits every deadline and the reason.
@@ -192,6 +241,7 @@ func TestLifecycle_ReadyBaselineThenExplicitStart(t *testing.T) {
 		assert.NotContains(t, base[0], k)
 	}
 	require.Len(t, bob.states(200*time.Millisecond), 1, "non-owner gets only its own baseline")
+	owner.requireOpen()
 
 	// Explicit Start (owner only): active frame with a deadline.
 	started, err := w.deps.store.Start("alice")
@@ -204,9 +254,10 @@ func TestLifecycle_ReadyBaselineThenExplicitStart(t *testing.T) {
 	// The non-owner receives zero additional frames for alice's lifecycle.
 	w.deps.store.Stop("alice")
 	assert.Empty(t, bob.states(300*time.Millisecond))
+	bob.usable(bobConn, bobReady.Epoch)
 }
 
-func TestLifecycle_UnnegotiatedAndGateOffGetNoFrames(t *testing.T) {
+func TestDebugLifecycle_UnnegotiatedAndGateOffGetNoFrames(t *testing.T) {
 	cases := map[string]struct {
 		gate bool
 		caps []string
@@ -220,15 +271,18 @@ func TestLifecycle_UnnegotiatedAndGateOffGetNoFrames(t *testing.T) {
 			conn, ready := w.connect(t, SubprotocolV1Ext, tc.caps...)
 			require.False(t, ready.DebugTranscriptV1)
 			pump := newFramePump(t, conn)
-			_, _ = w.deps.store.Start("alice")
+			// Synthetic capture is started only inside this fixture.
+			_, err := w.deps.store.Start("alice")
+			require.NoError(t, err)
 			w.deps.store.Stop("alice")
 			assert.Empty(t, pump.states(400*time.Millisecond), "no baseline and no lifecycle frames")
+			pump.usable(conn, ready.Epoch)
 		})
 	}
 }
 
 // 2. Capture replacement A -> B on one socket.
-func TestLifecycle_CaptureReplacementFenceAndPlaybackBinding(t *testing.T) {
+func TestDebugLifecycle_CaptureReplacementFenceAndPlaybackBinding(t *testing.T) {
 	w, _ := newDebugWire(t, true, true)
 	conn, ready := w.connect(t, SubprotocolV1Ext, voiceproto.CapabilityDebugTranscriptV1)
 	pump := newFramePump(t, conn)
@@ -285,7 +339,7 @@ func TestLifecycle_CaptureReplacementFenceAndPlaybackBinding(t *testing.T) {
 
 // 3. Reconnect: the stale epoch is rejected and a fresh baseline is sent
 // without carrying the prior capture's authorization.
-func TestLifecycle_ReconnectStaleEpochAndFreshBaseline(t *testing.T) {
+func TestDebugLifecycle_ReconnectStaleEpochAndFreshBaseline(t *testing.T) {
 	w, _ := newDebugWire(t, true, true)
 	conn1, ready1 := w.connect(t, SubprotocolV1Ext, voiceproto.CapabilityDebugTranscriptV1)
 	pump1 := newFramePump(t, conn1)
@@ -341,16 +395,17 @@ func TestLifecycle_ReconnectStaleEpochAndFreshBaseline(t *testing.T) {
 }
 
 // 4. Revocation mapping end to end through the standing recheck.
-func TestLifecycle_StandingMappingOverWire(t *testing.T) {
+func TestDebugLifecycle_StandingMappingOverWire(t *testing.T) {
 	cases := []struct {
-		res  StandingResult
-		want voiceproto.DebugTranscriptStopReason
+		res       StandingResult
+		closeCode int
+		want      voiceproto.DebugTranscriptStopReason
 	}{
-		{StandingRevoked, voiceproto.DebugStopReasonStandingRevoked},
-		{StandingForbidden, voiceproto.DebugStopReasonStandingRevoked},
-		{StandingExperimentDisabled, voiceproto.DebugStopReasonExperimentDisabled},
-		{StandingTokenExpired, voiceproto.DebugStopReasonNone},
-		{StandingError, voiceproto.DebugStopReasonNone},
+		{StandingRevoked, WSCloseUnauthorized, voiceproto.DebugStopReasonStandingRevoked},
+		{StandingForbidden, WSCloseForbidden, voiceproto.DebugStopReasonStandingRevoked},
+		{StandingExperimentDisabled, WSCloseExperimentOff, voiceproto.DebugStopReasonExperimentDisabled},
+		{StandingTokenExpired, WSCloseUnauthorized, voiceproto.DebugStopReasonNone},
+		{StandingError, WSCloseUnauthorized, voiceproto.DebugStopReasonNone},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprint(tc.res), func(t *testing.T) {
@@ -365,13 +420,16 @@ func TestLifecycle_StandingMappingOverWire(t *testing.T) {
 			require.Equal(t, true, pump.oneState()["active"])
 
 			w.deps.SetStanding("alice", tc.res)
-			// The connection is closed by the recheck, so the inactive frame
-			// may or may not be flushed first; when present it must carry
-			// exactly the mapped reason.
-			for _, f := range pump.states(300 * time.Millisecond) {
-				if f["active"] != false {
-					continue
-				}
+			// The recheck must close the socket with the mapped code within a
+			// bounded wait; frames flushed before the close are inspected.
+			code := pump.closeCode(5 * time.Second)
+			assert.Equal(t, tc.closeCode, code)
+			// Stop-reason proof is store + conditional wire: the store is
+			// authoritative; a final state frame is optional, but if one was
+			// flushed before the close it must be inactive with the mapped
+			// reason, and no new active frame may appear.
+			for _, f := range pump.states(0) {
+				require.NotEqual(t, true, f["active"], "no active frame after standing loss")
 				if tc.want == voiceproto.DebugStopReasonNone {
 					assert.NotContains(t, f, "stop_reason")
 				} else {
