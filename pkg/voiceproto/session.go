@@ -2097,8 +2097,10 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			return nil
 		}
 		if err != nil {
-			if rec.Outcome == ToolOutcomeAccepted && errors.Is(err, ErrUnexpectedToolCall) {
-				return s.finishReceiptFallbackLocked(turnCtx, reqID, in.UtteranceID, ErrorStageReceiptResponse, err)
+			// The send already happened (or was denied or is unknown): show the
+			// canonical committed outcome with the status, never retry.
+			if handled, herr := s.finishReceiptProviderFailureLocked(turnCtx, rec.Outcome, receiptPlaybackKind(rec.Outcome), reqID, in.UtteranceID, ErrorStageReceiptResponse, err); handled {
+				return herr
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageReceiptResponse, "voice provider failed to generate receipt response", true, reqID)
 			s.mu.Unlock()
@@ -2106,18 +2108,15 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		}
 		if strings.TrimSpace(spoken.Text) == "" {
 			err := fmt.Errorf("%w: %w: provider returned empty spoken receipt text", ErrInvalidProviderResponse, ErrEmptyReceiptResponse)
-			if rec.Outcome == ToolOutcomeAccepted {
-				return s.finishReceiptFallbackLocked(turnCtx, reqID, in.UtteranceID, ErrorStageReceiptResponse, err)
+			if handled, herr := s.finishReceiptProviderFailureLocked(turnCtx, rec.Outcome, receiptPlaybackKind(rec.Outcome), reqID, in.UtteranceID, ErrorStageReceiptResponse, err); handled {
+				return herr
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageReceiptResponse, "voice provider returned an empty receipt response", true, reqID)
 			s.mu.Unlock()
 			return &ProviderStageError{Stage: ErrorStageReceiptResponse, Err: err}
 		}
 
-		kind := PlaybackKindReceipt
-		if rec.Outcome == ToolOutcomeAmbiguous {
-			kind = PlaybackKindClarification
-		}
+		kind := receiptPlaybackKind(rec.Outcome)
 		if !s.speechAllowedForTurnLocked() {
 			// Speech is gated (user speaking, away, or another turn queued):
 			// invalidate any unused cached receipt audio immediately and
@@ -2177,15 +2176,11 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 				s.mu.Unlock()
 				return nil
 			}
-			if rec.Outcome == ToolOutcomeAccepted && errors.Is(err, ErrSpeechUnavailable) {
-				s.recordDebugTextTurnLocked(DebugEntryOrdinaryTurn, turnID, reqID, in.UtteranceID, spoken.Text, spoken.RawProviderTranscript, spoken.InvariantOverridden, DebugReasonTextOnlyFallback)
-				return s.finishReceiptFallbackLocked(turnCtx, reqID, in.UtteranceID, ErrorStageSpeechSynthesis, err)
-			}
-			if errors.Is(err, ErrReceiptInvariantSuppressed) || errors.Is(err, ErrSpeechUnavailable) {
-				if fallbackText, ok := nonAcceptedReceiptFallback(rec.Outcome); ok {
-					s.recordDebugTextTurnLocked(DebugEntryOrdinaryTurn, turnID, reqID, in.UtteranceID, fallbackText, spoken.RawProviderTranscript, spoken.InvariantOverridden, DebugReasonTextOnlyFallback)
-					return s.finishNonAcceptedReceiptFallbackLocked(turnCtx, kind, reqID, in.UtteranceID, fallbackText, ErrorStageSpeechSynthesis, err)
-				}
+			// Any other synthesis failure (suppressed output, transport error,
+			// exhausted budget) keeps the canonical committed outcome with the
+			// status, with no retry and no generic error.
+			if handled, herr := s.finishReceiptProviderFailureLocked(turnCtx, rec.Outcome, kind, reqID, in.UtteranceID, ErrorStageSpeechSynthesis, err); handled {
+				return herr
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, reqID)
 			s.mu.Unlock()
@@ -4189,9 +4184,35 @@ func (s *Session) emitAudioUnavailableStatusLocked(reqID, utteranceID string) {
 	s.emitTextReceiptWithOptionsLocked(reqID, utteranceID, AudioUnavailableText, DirectOutcomeNone, VisibleAnswerReceipt, true)
 }
 
+// receiptPlaybackKind is the playback kind a receipt outcome would use.
+func receiptPlaybackKind(outcome ToolOutcome) PlaybackKind {
+	if outcome == ToolOutcomeAmbiguous {
+		return PlaybackKindClarification
+	}
+	return PlaybackKindReceipt
+}
+
+// finishReceiptProviderFailureLocked handles a provider failure after a
+// receipt exists: the canonical caption for the committed outcome plus the
+// status when eligible, never a retry or a generic session.error. handled is
+// false only for an outcome with no canonical caption, which keeps the generic
+// error path. When handled, s.mu is released.
+func (s *Session) finishReceiptProviderFailureLocked(ctx context.Context, outcome ToolOutcome, kind PlaybackKind, reqID, utteranceID string, stage ErrorStage, cause error) (bool, error) {
+	if outcome == ToolOutcomeAccepted {
+		return true, s.finishReceiptFallbackLocked(ctx, reqID, utteranceID, stage, cause)
+	}
+	if text, ok := nonAcceptedReceiptFallback(outcome); ok {
+		return true, s.finishNonAcceptedReceiptFallbackLocked(ctx, kind, reqID, utteranceID, text, stage, cause)
+	}
+	return false, nil
+}
+
 // receiptSpeechEligibleLocked reports whether a receipt whose speech failed
-// was otherwise eligible to speak. A deliberately silent turn (away, muted,
-// user speaking, another turn queued) shows the outcome without the status.
+// was otherwise eligible to speak. It is stricter than canEmitAudioLocked: it
+// also requires that no later turn is queued and no playback is active, so
+// the status is only shown when the selected provider was really expected to
+// speak. A deliberately silent turn (away, muted, user speaking, another turn
+// queued) shows the outcome without the status.
 func (s *Session) receiptSpeechEligibleLocked() bool {
 	return s.speechAllowedForTurnLocked() && s.activePlayback == nil
 }

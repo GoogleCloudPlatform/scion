@@ -78,7 +78,7 @@ func hasText(texts []string, sub string) bool {
 	return false
 }
 
-func TestLeaseDenial_SpokenConfirm_Off_GateDeniedAcceptedSendIsNotAudioUnavailable(t *testing.T) {
+func TestLeaseDenial_SpokenConfirm_Off_GateDeniedAcceptedSendShowsStatusOnce(t *testing.T) {
 	h := newSpokenHarness(t, true, spoken.ModeOff)
 	gate := newGate(false)
 	h.sess.SetPlaybackGate(gate.fn)
@@ -102,24 +102,19 @@ func TestLeaseDenial_SpokenConfirm_Off_GateDeniedAcceptedSendIsNotAudioUnavailab
 	if got := h.prov.synthCalls(); got != 0 {
 		t.Fatalf("provider synthesized %d times after the gate denied", got)
 	}
-	if hasText(caps, AudioUnavailableText) {
-		t.Fatalf("captions %q must not claim audio was unavailable", caps)
-	}
 	if c := h.sess.SpokenCounters(); c.ImmediateSends != 1 {
 		t.Fatalf("counters = %+v, want one immediate send", c)
 	}
 
-	// Current (main): the provider receipt response is captioned text-only and
-	// the gate-denied spoken receipt is dropped as a quiet supersession, with
-	// no "Audio unavailable." status.
-	// Target (S3): the truthful accepted-send caption plus "Audio unavailable."
-	// once (this lease denial is not a deliberate away or interruption).
-	if len(caps) != 1 || caps[0] != "Okay, I sent it." {
-		t.Fatalf("current behavior changed: captions = %q (update this fixture with the S3 change)", caps)
+	// A lease denial on an eligible turn is not a deliberate away or
+	// interruption: the truthful accepted-send caption is shown, then the
+	// display-only "Audio unavailable." status once.
+	if len(caps) != 2 || caps[0] != "Okay, I sent it." || caps[1] != AudioUnavailableText {
+		t.Fatalf("captions = %q, want the accepted caption then the status once", caps)
 	}
 }
 
-func TestLeaseDenial_SpokenConfirm_On_GateDeniedReadbackNeverArmsOrSends(t *testing.T) {
+func TestLeaseDenial_SpokenConfirm_On_GateDeniedReadbackShowsStatusAndNeverArmsOrSends(t *testing.T) {
 	h := newSpokenHarness(t, true, spoken.ModeOn)
 	gate := newGate(false)
 	h.sess.SetPlaybackGate(gate.fn)
@@ -139,16 +134,12 @@ func TestLeaseDenial_SpokenConfirm_On_GateDeniedReadbackNeverArmsOrSends(t *test
 	if h.sess.SpokenPending() {
 		t.Fatal("a readback that was never heard must not leave a pending confirmation")
 	}
-	if hasText(caps, AudioUnavailableText) {
-		t.Fatalf("captions %q must not claim audio was unavailable", caps)
-	}
 
-	// Current (main): readback is invalidated quietly as superseded, so there
-	// is no caption and no send. Target (S3): zero sends, no pending request,
-	// and the no-send readback limitation caption plus "Audio unavailable."
-	// once.
-	if len(caps) != 0 {
-		t.Fatalf("current behavior changed: captions = %q (update this fixture with the S3 change)", caps)
+	// A readback that cannot be spoken on an eligible turn: zero sends, no
+	// pending request, and the no-send limitation caption plus "Audio
+	// unavailable." once.
+	if want := SpokenReadbackUnavailableText + " " + SpokenAudioUnavailableCaption; len(caps) != 1 || caps[0] != want {
+		t.Fatalf("captions = %q, want [%q]", caps, want)
 	}
 
 	// A valid whole-final confirmation afterwards, with the gate restored,
@@ -231,11 +222,10 @@ func TestLeaseDenial_SpokenConfirm_AwayNeverConsultsGateOrCreditsSpeech(t *testi
 			if h.sent() != 0 || h.sess.SpokenPending() {
 				t.Fatalf("away readback armed or sent: sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
 			}
-			// Current (main), known defect: S3 removes the suffix; update this
-			// line. A deliberate away must show the no-send limitation without
+			// A deliberate away shows the no-send limitation without
 			// "Audio unavailable.".
-			if want := SpokenReadbackUnavailableText + " " + SpokenAudioUnavailableCaption; len(caps) != 1 || caps[0] != want {
-				t.Fatalf("current behavior changed: captions = %q, want [%q]", caps, want)
+			if len(caps) != 1 || caps[0] != SpokenReadbackUnavailableText {
+				t.Fatalf("captions = %q, want [%q]", caps, SpokenReadbackUnavailableText)
 			}
 		})
 	}

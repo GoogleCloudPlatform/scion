@@ -262,45 +262,57 @@ func TestReceiptFallback_AwayDuringTurnStillCompletesWithTextOnly(t *testing.T) 
 	}
 }
 
-func TestReceiptFallback_RealErrorsAndNonAcceptedUnchanged(t *testing.T) {
+// An ordinary provider failure after the receipt exists (transport error in
+// the receipt response or in synthesis) keeps the canonical committed outcome
+// with the status once: a handled stage error that keeps the cause, no generic
+// session.error, no retry and no resend.
+func TestReceiptFallback_ProviderFailuresKeepCommittedOutcome(t *testing.T) {
 	transport := &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset")}
-	t.Run("receipt_transport_error", func(t *testing.T) {
-		h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, failReceipt(transport), nil)
-		err := h.turn(t, "u1", 1, "req_fb")
-		var stageErr *ProviderStageError
-		if !errors.As(err, &stageErr) || stageErr.Handled || stageErr.Stage != ErrorStageReceiptResponse || !errors.Is(err, transport) {
-			t.Fatalf("err = %v, want unhandled receipt_response error", err)
+	captions := map[ToolOutcome]string{
+		ToolOutcomeAccepted:  ReceiptFallbackCaption,
+		ToolOutcomeDenied:    DeniedReceiptFallbackSpokenText,
+		ToolOutcomeUnknown:   UnknownReceiptFallbackSpokenText,
+		ToolOutcomeAmbiguous: AmbiguousReceiptFallbackSpokenText,
+	}
+	stages := map[string]ErrorStage{"receipt": ErrorStageReceiptResponse, "synthesis": ErrorStageSpeechSynthesis}
+	for outcome, want := range captions {
+		for name, stage := range stages {
+			t.Run(string(outcome)+"/"+name, func(t *testing.T) {
+				var h *receiptFallbackHarness
+				if name == "receipt" {
+					h = newReceiptFallbackHarness(t, outcome, failReceipt(transport), nil)
+				} else {
+					h = newReceiptFallbackHarness(t, outcome, spokenOK, transport)
+				}
+				if outcome == ToolOutcomeAmbiguous {
+					h.disp.dispatchFn = func(_ context.Context, req DispatchRequest) (DispatchReceipt, error) {
+						return DispatchReceipt{RequestID: req.RequestID, Outcome: ToolOutcomeAmbiguous, Reason: "multiple matches",
+							Candidates: []RecipientCandidate{{AgentID: "build-red", Project: "red"}, {AgentID: "build-blue", Project: "blue"}}}, nil
+					}
+				}
+				err := h.turn(t, "u1", 1, "req_fb")
+				var stageErr *ProviderStageError
+				if !errors.As(err, &stageErr) || !stageErr.Handled || stageErr.Stage != stage || !errors.Is(err, transport) {
+					t.Fatalf("err = %v, want handled %s error keeping the cause", err, stage)
+				}
+				var got []string
+				for _, m := range h.sess.OutboundMessages() {
+					switch mm := m.(type) {
+					case CaptionUpdateMessage:
+						got = append(got, mm.Text)
+					case SessionErrorMessage:
+						t.Fatalf("unexpected session.error %+v", mm)
+					}
+				}
+				if len(got) != 2 || got[0] != want || got[1] != AudioUnavailableText {
+					t.Fatalf("captions = %q, want [%q %q]", got, want, AudioUnavailableText)
+				}
+				if h.disp.calls != 1 || h.receiptCalls != 1 {
+					t.Fatalf("dispatch/receipt calls = %d/%d, want 1/1 (no retry)", h.disp.calls, h.receiptCalls)
+				}
+			})
 		}
-		c := countFallback(h.sess.OutboundMessages())
-		if c.errors != 1 || c.fallbackCaptions != 0 || c.cues != 0 {
-			t.Fatalf("errors/captions/cues = %d/%d/%d, want 1/0/0", c.errors, c.fallbackCaptions, c.cues)
-		}
-	})
-	t.Run("synthesis_transport_error", func(t *testing.T) {
-		h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, spokenOK, transport)
-		err := h.turn(t, "u1", 1, "req_fb")
-		var stageErr *ProviderStageError
-		if !errors.As(err, &stageErr) || stageErr.Handled || stageErr.Stage != ErrorStageSpeechSynthesis {
-			t.Fatalf("err = %v, want unhandled speech_synthesis error", err)
-		}
-		c := countFallback(h.sess.OutboundMessages())
-		if c.errors != 1 || c.fallbackCaptions != 0 || c.cues != 0 {
-			t.Fatalf("errors/captions/cues = %d/%d/%d, want 1/0/0", c.errors, c.fallbackCaptions, c.cues)
-		}
-	})
-	t.Run("denied_receipt_speech_unavailable", func(t *testing.T) {
-		h := newReceiptFallbackHarness(t, ToolOutcomeDenied, spokenOK, ErrSpeechUnavailable)
-		err := h.turn(t, "u1", 1, "req_fb")
-		var stageErr *ProviderStageError
-		if !errors.As(err, &stageErr) || !stageErr.Handled {
-			t.Fatalf("err = %v, want handled error for denied receipt", err)
-		}
-		// The denial keeps its own caption (never the accepted one) plus the status.
-		c := countFallback(h.sess.OutboundMessages())
-		if c.errors != 0 || c.fallbackCaptions != 0 || c.unavailable != 1 {
-			t.Fatalf("errors/accepted captions/status = %d/%d/%d, want 0/0/1", c.errors, c.fallbackCaptions, c.unavailable)
-		}
-	})
+	}
 }
 
 func TestReceiptFallback_ReplyArrivesDuringConfirmation(t *testing.T) {
