@@ -123,8 +123,10 @@ func (f *desktopGuestFixture) dialGuest(t *testing.T, bearer string, hello *cond
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	d := &ws.Dialer{
-		URL:    f.wsURL("/api/v1/conduit"),
-		Header: func(context.Context) (http.Header, error) { return http.Header{"Authorization": {"Bearer " + bearer}}, nil },
+		URL: f.wsURL("/api/v1/conduit"),
+		Header: func(context.Context) (http.Header, error) {
+			return http.Header{"Authorization": {"Bearer " + bearer}}, nil
+		},
 	}
 	s, w, err := conduit.Dial(ctx, d, conduit.Config{Clock: clock.Real()}, hello)
 	if err != nil {
