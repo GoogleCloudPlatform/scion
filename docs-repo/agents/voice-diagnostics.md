@@ -29,6 +29,14 @@ Every vocabulary listed here obeys three invariants:
 | **`ProactiveScheduler.GateReasonCounts()`** | `pkg/hub/voice/proactive_gate.go` | Per-scheduler in-memory atomic array (`[gateReasonCount]atomic.Int64`) | **Internal-only** — **zero production callers**, zero `slog` emission, zero metrics export, and zero UI projection (read only by tests). |
 | **`ProactiveMetrics.Snapshot()`** | `pkg/hub/voice/proactive_metrics.go` | Mutex-guarded in-memory counters (`DefaultProactiveMetrics()` process-wide, or per-scheduler instance) | **Internal-only** — incremented by production code (`ProactiveService`, `ProactiveScheduler`, `ProactiveHTTPHandler`), but **zero production readers**, zero `slog` emission, zero external export, and zero UI projection (read only by tests). |
 
+> **No production readout consumes these proactive counters today.** Both
+> `GateReasonCounts()` and `ProactiveMetrics.Snapshot()` intentionally remain
+> in-memory only with zero `slog` emission — connection-scoped log events such
+> as `voice.conn.closed` carry `user_id` and `session_id`, so attaching
+> proactive counters to them would couple counts to user/session identifiers.
+> Dedicated identifier-free runtime aggregation is tracked separately in
+> [`ptone/scion#13174`](https://github.com/ptone/scion/issues/13174).
+
 ---
 
 ## 2. Proactive Lifecycle & Why Aggregate Counts Cannot Explain a Specific Card
