@@ -62,7 +62,8 @@ func TestApplyEnvironmentResources_ResourceCeiling(t *testing.T) {
 	t.Run("broker default_resources memory above the ceiling is refused", func(t *testing.T) {
 		cfg := &api.ScionConfig{}
 		err := applyEnvironmentResources(withCeiling, cfg, settingsWith(nil, &api.ResourceSpec{Limits: api.ResourceList{Memory: "4Gi"}}), "", "claude")
-		failure(t, err)
+		lf := failure(t, err)
+		assert.Contains(t, lf.Error(), "memory=4096Mi")
 	})
 	t.Run("the agent's own request within the ceiling passes and the built-in CPU limit is not counted", func(t *testing.T) {
 		cfg := &api.ScionConfig{Resources: &api.ResourceSpec{Requests: api.ResourceList{CPU: "1", Memory: "1Gi"}}}
