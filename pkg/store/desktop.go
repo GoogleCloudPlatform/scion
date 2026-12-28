@@ -270,6 +270,8 @@ type DesktopControlUpdate struct {
 // DesktopStore defines persistence operations for Project Desktops and their
 // participants (ptone/scion#12795).
 type DesktopStore interface {
+	DesktopGuestStore
+
 	CreateDesktop(ctx context.Context, d *Desktop) error
 	GetDesktop(ctx context.Context, id string) (*Desktop, error)
 	ListDesktopsByProject(ctx context.Context, projectID string) ([]*Desktop, error)

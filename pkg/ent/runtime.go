@@ -55,6 +55,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopcreateintent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopguestbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
@@ -2275,6 +2276,74 @@ func init() {
 	desktopcreateintentDescID := desktopcreateintentFields[0].Descriptor()
 	// desktopcreateintent.IDValidator is a validator for the "id" field. It is called by the builders before save.
 	desktopcreateintent.IDValidator = desktopcreateintentDescID.Validators[0].(func(string) error)
+	desktopguestbindingFields := schema.DesktopGuestBinding{}.Fields()
+	_ = desktopguestbindingFields
+	// desktopguestbindingDescProjectID is the schema descriptor for project_id field.
+	desktopguestbindingDescProjectID := desktopguestbindingFields[1].Descriptor()
+	// desktopguestbinding.ProjectIDValidator is a validator for the "project_id" field. It is called by the builders before save.
+	desktopguestbinding.ProjectIDValidator = desktopguestbindingDescProjectID.Validators[0].(func(string) error)
+	// desktopguestbindingDescDesktopID is the schema descriptor for desktop_id field.
+	desktopguestbindingDescDesktopID := desktopguestbindingFields[2].Descriptor()
+	// desktopguestbinding.DesktopIDValidator is a validator for the "desktop_id" field. It is called by the builders before save.
+	desktopguestbinding.DesktopIDValidator = desktopguestbindingDescDesktopID.Validators[0].(func(string) error)
+	// desktopguestbindingDescAllocationID is the schema descriptor for allocation_id field.
+	desktopguestbindingDescAllocationID := desktopguestbindingFields[3].Descriptor()
+	// desktopguestbinding.AllocationIDValidator is a validator for the "allocation_id" field. It is called by the builders before save.
+	desktopguestbinding.AllocationIDValidator = desktopguestbindingDescAllocationID.Validators[0].(func(string) error)
+	// desktopguestbindingDescOperationID is the schema descriptor for operation_id field.
+	desktopguestbindingDescOperationID := desktopguestbindingFields[5].Descriptor()
+	// desktopguestbinding.OperationIDValidator is a validator for the "operation_id" field. It is called by the builders before save.
+	desktopguestbinding.OperationIDValidator = desktopguestbindingDescOperationID.Validators[0].(func(string) error)
+	// desktopguestbindingDescBrokerID is the schema descriptor for broker_id field.
+	desktopguestbindingDescBrokerID := desktopguestbindingFields[6].Descriptor()
+	// desktopguestbinding.BrokerIDValidator is a validator for the "broker_id" field. It is called by the builders before save.
+	desktopguestbinding.BrokerIDValidator = desktopguestbindingDescBrokerID.Validators[0].(func(string) error)
+	// desktopguestbindingDescScope is the schema descriptor for scope field.
+	desktopguestbindingDescScope := desktopguestbindingFields[7].Descriptor()
+	// desktopguestbinding.ScopeValidator is a validator for the "scope" field. It is called by the builders before save.
+	desktopguestbinding.ScopeValidator = desktopguestbindingDescScope.Validators[0].(func(string) error)
+	// desktopguestbindingDescState is the schema descriptor for state field.
+	desktopguestbindingDescState := desktopguestbindingFields[8].Descriptor()
+	// desktopguestbinding.DefaultState holds the default value on creation for the state field.
+	desktopguestbinding.DefaultState = desktopguestbindingDescState.Default.(string)
+	// desktopguestbindingDescBootstrapHash is the schema descriptor for bootstrap_hash field.
+	desktopguestbindingDescBootstrapHash := desktopguestbindingFields[9].Descriptor()
+	// desktopguestbinding.DefaultBootstrapHash holds the default value on creation for the bootstrap_hash field.
+	desktopguestbinding.DefaultBootstrapHash = desktopguestbindingDescBootstrapHash.Default.(string)
+	// desktopguestbindingDescTokenHash is the schema descriptor for token_hash field.
+	desktopguestbindingDescTokenHash := desktopguestbindingFields[11].Descriptor()
+	// desktopguestbinding.DefaultTokenHash holds the default value on creation for the token_hash field.
+	desktopguestbinding.DefaultTokenHash = desktopguestbindingDescTokenHash.Default.(string)
+	// desktopguestbindingDescSessionID is the schema descriptor for session_id field.
+	desktopguestbindingDescSessionID := desktopguestbindingFields[13].Descriptor()
+	// desktopguestbinding.DefaultSessionID holds the default value on creation for the session_id field.
+	desktopguestbinding.DefaultSessionID = desktopguestbindingDescSessionID.Default.(string)
+	// desktopguestbindingDescConnectionEpoch is the schema descriptor for connection_epoch field.
+	desktopguestbindingDescConnectionEpoch := desktopguestbindingFields[14].Descriptor()
+	// desktopguestbinding.DefaultConnectionEpoch holds the default value on creation for the connection_epoch field.
+	desktopguestbinding.DefaultConnectionEpoch = desktopguestbindingDescConnectionEpoch.Default.(int64)
+	// desktopguestbindingDescRevokeReason is the schema descriptor for revoke_reason field.
+	desktopguestbindingDescRevokeReason := desktopguestbindingFields[17].Descriptor()
+	// desktopguestbinding.DefaultRevokeReason holds the default value on creation for the revoke_reason field.
+	desktopguestbinding.DefaultRevokeReason = desktopguestbindingDescRevokeReason.Default.(string)
+	// desktopguestbindingDescRevision is the schema descriptor for revision field.
+	desktopguestbindingDescRevision := desktopguestbindingFields[18].Descriptor()
+	// desktopguestbinding.DefaultRevision holds the default value on creation for the revision field.
+	desktopguestbinding.DefaultRevision = desktopguestbindingDescRevision.Default.(int64)
+	// desktopguestbindingDescCreatedAt is the schema descriptor for created_at field.
+	desktopguestbindingDescCreatedAt := desktopguestbindingFields[19].Descriptor()
+	// desktopguestbinding.DefaultCreatedAt holds the default value on creation for the created_at field.
+	desktopguestbinding.DefaultCreatedAt = desktopguestbindingDescCreatedAt.Default.(func() time.Time)
+	// desktopguestbindingDescUpdatedAt is the schema descriptor for updated_at field.
+	desktopguestbindingDescUpdatedAt := desktopguestbindingFields[20].Descriptor()
+	// desktopguestbinding.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	desktopguestbinding.DefaultUpdatedAt = desktopguestbindingDescUpdatedAt.Default.(func() time.Time)
+	// desktopguestbinding.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	desktopguestbinding.UpdateDefaultUpdatedAt = desktopguestbindingDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// desktopguestbindingDescID is the schema descriptor for id field.
+	desktopguestbindingDescID := desktopguestbindingFields[0].Descriptor()
+	// desktopguestbinding.IDValidator is a validator for the "id" field. It is called by the builders before save.
+	desktopguestbinding.IDValidator = desktopguestbindingDescID.Validators[0].(func(string) error)
 	desktopparticipantFields := schema.DesktopParticipant{}.Fields()
 	_ = desktopparticipantFields
 	// desktopparticipantDescDesktopID is the schema descriptor for desktop_id field.

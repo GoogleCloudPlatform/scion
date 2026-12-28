@@ -110,6 +110,8 @@ type Tx struct {
 	Desktop *DesktopClient
 	// DesktopCreateIntent is the client for interacting with the DesktopCreateIntent builders.
 	DesktopCreateIntent *DesktopCreateIntentClient
+	// DesktopGuestBinding is the client for interacting with the DesktopGuestBinding builders.
+	DesktopGuestBinding *DesktopGuestBindingClient
 	// DesktopParticipant is the client for interacting with the DesktopParticipant builders.
 	DesktopParticipant *DesktopParticipantClient
 	// DurableQueueItem is the client for interacting with the DurableQueueItem builders.
@@ -548,6 +550,7 @@ func (tx *Tx) init() {
 	tx.DelegationEdge = NewDelegationEdgeClient(tx.config)
 	tx.Desktop = NewDesktopClient(tx.config)
 	tx.DesktopCreateIntent = NewDesktopCreateIntentClient(tx.config)
+	tx.DesktopGuestBinding = NewDesktopGuestBindingClient(tx.config)
 	tx.DesktopParticipant = NewDesktopParticipantClient(tx.config)
 	tx.DurableQueueItem = NewDurableQueueItemClient(tx.config)
 	tx.EntitlementBinding = NewEntitlementBindingClient(tx.config)

@@ -61,6 +61,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopcreateintent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopguestbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
@@ -299,6 +300,7 @@ func checkColumn(t, c string) error {
 			delegationedge.Table:                delegationedge.ValidColumn,
 			desktop.Table:                       desktop.ValidColumn,
 			desktopcreateintent.Table:           desktopcreateintent.ValidColumn,
+			desktopguestbinding.Table:           desktopguestbinding.ValidColumn,
 			desktopparticipant.Table:            desktopparticipant.ValidColumn,
 			durablequeueitem.Table:              durablequeueitem.ValidColumn,
 			entitlementbinding.Table:            entitlementbinding.ValidColumn,

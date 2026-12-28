@@ -83,6 +83,10 @@ func (r *ReadOnlyStore) AddThreadGroupMemberIfUnfiled(_ context.Context, _ strin
 	return false, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) AdmitDesktopGuestConnection(_ context.Context, _ store.DesktopGuestAdmit) (*store.DesktopGuestBinding, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) AdoptAgentRunID(_ context.Context, _ string, _ string, _ string, _ time.Time) (bool, error) {
 	return false, ErrReadOnly
 }
@@ -194,6 +198,10 @@ func (r *ReadOnlyStore) BeginStartLaunch(_ context.Context, _ string, _ string, 
 	return "", ErrReadOnly
 }
 
+func (r *ReadOnlyStore) BindDesktopGuestEpoch(_ context.Context, _ string, _ string, _ int64, _ store.DesktopGuestLaunch) (*store.DesktopGuestBinding, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) BindMessageDelivery(_ context.Context, _ string, _ string, _ []string, _ time.Time) (store.DeliveryBind, error) {
 	return store.DeliveryBind{}, ErrReadOnly
 }
@@ -220,6 +228,10 @@ func (r *ReadOnlyStore) CancelScheduledEvent(_ context.Context, _ string) error 
 
 func (r *ReadOnlyStore) CancelScheduledEventWithReason(_ context.Context, _ string, _ string) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) CheckDesktopGuestSession(_ context.Context, _ string, _ string, _ string, _ store.DesktopGuestLaunch, _ time.Time) (*store.DesktopGuestBinding, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) CheckUsageHourlyConsistency(p0 context.Context, p1 store.UsageRollupQuery) (bool, error) {
@@ -1614,6 +1626,10 @@ func (r *ReadOnlyStore) EnsureRunAttributionForAgent(_ context.Context, _ string
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) EvaluateDesktopGuestMedia(_ context.Context, _ string, _ string, _ int64, _ store.DesktopGuestLaunch) (store.DesktopGuestMedia, error) {
+	return store.DesktopGuestMedia{}, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) EventHasTriggerFireForResultRef(_ context.Context, _ string, _ string) (bool, error) {
 	return false, ErrReadOnly
 }
@@ -2157,6 +2173,10 @@ func (r *ReadOnlyStore) GetDesktopCreateIntent(_ context.Context, _ string, _ st
 }
 
 func (r *ReadOnlyStore) GetDesktopCreateIntentByDesktop(_ context.Context, _ string) (*store.DesktopCreateIntent, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetDesktopGuestBinding(_ context.Context, _ string) (*store.DesktopGuestBinding, error) {
 	return nil, ErrReadOnly
 }
 
@@ -3436,6 +3456,10 @@ func (r *ReadOnlyStore) IsUserInvitedOrActive(p0 context.Context, p1 string) (bo
 		return false, ErrReadOnly
 	}
 	return r.inner.IsUserInvitedOrActive(p0, p1)
+}
+
+func (r *ReadOnlyStore) IssueDesktopGuestBootstrap(_ context.Context, _ store.DesktopGuestIssue) (*store.DesktopGuestBinding, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) LatestCompletedAgentReincarnationAt(_ context.Context, _ string) (*time.Time, error) {
@@ -5201,6 +5225,14 @@ func (r *ReadOnlyStore) RecoverStaleSecretRequestClaims(_ context.Context, _ tim
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) RedeemDesktopGuestBootstrap(_ context.Context, _ store.DesktopGuestRedeem) (*store.DesktopGuestBinding, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) RefreshDesktopGuestToken(_ context.Context, _ store.DesktopGuestRefresh) (*store.DesktopGuestBinding, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) RefreshRuntimeBrokerState(_ context.Context, _ string, _ func(broker *store.RuntimeBroker) (changed bool)) error {
 	return ErrReadOnly
 }
@@ -5218,6 +5250,10 @@ func (r *ReadOnlyStore) ReleaseAgentStart(_ context.Context, _ string, _ string,
 }
 
 func (r *ReadOnlyStore) ReleaseAndMarkBrokerOffline(_ context.Context, _ string, _ string, _ string) (bool, error) {
+	return false, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) ReleaseDesktopGuestConnection(_ context.Context, _ string, _ string) (bool, error) {
 	return false, ErrReadOnly
 }
 
@@ -5419,6 +5455,10 @@ func (r *ReadOnlyStore) RevokeAgentDelegatedCredential(_ context.Context, _ stri
 
 func (r *ReadOnlyStore) RevokeAgentDelegationGrant(_ context.Context, _ string, _ string, _ string, _ string, _ time.Time) (bool, error) {
 	return false, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) RevokeDesktopGuestBindings(_ context.Context, _ string, _ string, _ string) (int, error) {
+	return 0, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) RevokeInviteCode(_ context.Context, _ string) error {
