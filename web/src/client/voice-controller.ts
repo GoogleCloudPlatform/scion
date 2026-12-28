@@ -829,6 +829,7 @@ export class VoiceController {
   private openGapCounted = false;
   private minQueueDepthFrames: number | null = null;
   private workletQueueDrops = 0;
+  private playbackAttemptToken = 0;
   // Generation of a cue whose playback.end(generated) arrived and whose queued audio
   // must keep draining if the next reply's playback.start follows immediately.
   private cueDrainGeneration = 0;
@@ -5015,12 +5016,14 @@ export class VoiceController {
   }
 
   private handlePlaybackEnqueueRejected(
+    attemptToken: number,
     playbackId: string,
     generation: number,
     err?: unknown
   ): void {
     if (
       !this.playbackActive ||
+      attemptToken !== this.playbackAttemptToken ||
       playbackId !== this.activePlaybackId ||
       generation < this.activePlaybackGeneration
     ) {
@@ -5164,6 +5167,7 @@ export class VoiceController {
     } else {
       this.wsClient.close('client_exit', 'unload');
       this.audioEngine.dispose();
+      this.playbackAttemptToken++;
       this.replyStateChannel?.close();
       this.replyStateChannel = null;
     }
@@ -6104,6 +6108,7 @@ export class VoiceController {
       }
     }
     this.cueDrainGeneration = 0;
+    this.playbackAttemptToken++;
     this.activePlaybackKind = msg.kind;
     this.activePlaybackMessageIds =
       msg.kind === 'reply' && Array.isArray(msg.message_ids) ? [...msg.message_ids] : [];
@@ -6203,6 +6208,7 @@ export class VoiceController {
     }
 
     const generation = frame.generation;
+    const attemptToken = this.playbackAttemptToken;
     let enqueueResult: Promise<void>;
     try {
       enqueueResult = this.audioEngine.enqueuePlaybackFrame(
@@ -6211,16 +6217,17 @@ export class VoiceController {
         frame.payload,
         this.wsClient.audioFormat,
         (renderedGen, renderedSeq, queueDepth) =>
-          this.handleFrameRendered(playbackId, renderedGen, renderedSeq, queueDepth)
+          this.handleFrameRendered(attemptToken, playbackId, renderedGen, renderedSeq, queueDepth)
       );
     } catch (err) {
-      this.handlePlaybackEnqueueRejected(playbackId, generation, err);
+      this.handlePlaybackEnqueueRejected(attemptToken, playbackId, generation, err);
       return;
     }
     enqueueResult
       .then(() => {
         if (
           !this.playbackActive ||
+          attemptToken !== this.playbackAttemptToken ||
           playbackId !== this.activePlaybackId ||
           generation < this.activePlaybackGeneration
         ) {
@@ -6233,7 +6240,7 @@ export class VoiceController {
         }
       })
       .catch((err) => {
-        this.handlePlaybackEnqueueRejected(playbackId, generation, err);
+        this.handlePlaybackEnqueueRejected(attemptToken, playbackId, generation, err);
       });
   }
 
@@ -6299,6 +6306,7 @@ export class VoiceController {
   }
 
   private handleFrameRendered(
+    attemptToken: number,
     playbackId: string,
     generation: number,
     seq: number,
@@ -6306,6 +6314,7 @@ export class VoiceController {
   ): void {
     if (
       !this.playbackActive ||
+      attemptToken !== this.playbackAttemptToken ||
       playbackId !== this.activePlaybackId ||
       generation < this.activePlaybackGeneration
     ) {
@@ -6434,6 +6443,7 @@ export class VoiceController {
   }
 
   private resetPlaybackTracking(): void {
+    this.playbackAttemptToken++;
     this.cueDrainGeneration = 0;
     this.activePlaybackKind = null;
     this.activePlaybackMessageIds = [];

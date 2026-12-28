@@ -5659,5 +5659,227 @@ describe('VoiceController', () => {
         vi.unstubAllGlobals();
       }
     });
+
+    it('fences delayed enqueue rejection and stale resolved continuation across changed session while preserving genuine failures', async () => {
+      const nodes: Array<{
+        port: {
+          onmessage: ((e: MessageEvent) => void) | null;
+          postMessage: ReturnType<typeof vi.fn>;
+        };
+        connect: ReturnType<typeof vi.fn>;
+        disconnect: ReturnType<typeof vi.fn>;
+      }> = [];
+      const contexts: FakeAudioContext[] = [];
+
+      class FakePlaybackNode {
+        port = {
+          onmessage: null as ((e: MessageEvent) => void) | null,
+          postMessage: vi.fn(),
+        };
+        connect = vi.fn();
+        disconnect = vi.fn();
+        constructor() {
+          nodes.push(this);
+        }
+      }
+
+      class FakeAudioContext {
+        state = 'running';
+        destination = {};
+        audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) };
+        resume = vi.fn().mockResolvedValue(undefined);
+        close = vi.fn().mockImplementation(() => {
+          this.state = 'closed';
+          return Promise.resolve();
+        });
+        constructor() {
+          contexts.push(this);
+        }
+      }
+
+      vi.stubGlobal('AudioContext', FakeAudioContext);
+      vi.stubGlobal('AudioWorkletNode', FakePlaybackNode);
+      try {
+        const bridge = new BrowserVoiceAudioEngine();
+        const flushSpy = vi.spyOn(bridge, 'flushPlayback');
+        const sockets: MockSocket[] = [];
+        const sessionIds = ['vs_rej_1', 'vs_rej_2'];
+        let socketIdx = 0;
+
+        const controller = new VoiceController({
+          audioEngine: bridge,
+          wsOptions: {
+            url: 'ws://localhost:8080/api/v1/voice/ws',
+            wsFactory: (_url, protocols) => {
+              const s = new MockSocket();
+              s.protocols = [...protocols];
+              sockets.push(s);
+              const sid = sessionIds[socketIdx++] ?? 'vs_rej_2';
+              queueMicrotask(() => s.completeHandshake(1, sid));
+              return s as unknown as WebSocket;
+            },
+          },
+        });
+        controllers.push(controller);
+        await controller.connect();
+
+        const sendJson = (sock: MockSocket, obj: Record<string, unknown>) =>
+          sock.receive(JSON.stringify({ v: 1, epoch: 1, ...obj }));
+        const sendPcm = (sock: MockSocket, generation: number, seq: number) =>
+          sock.receive(
+            encodeAudioFrame({
+              version: 1,
+              kind: FrameKind.Playback,
+              flags: 0,
+              streamId: 1,
+              epoch: 1,
+              generation,
+              sequence: seq,
+              payload: new Uint8Array(960).fill(7),
+            })
+          );
+
+        // Session 1: pb_e1 / gen=1 seq=0 creates AudioContext; seq=1 suspends on resume().
+        sendJson(sockets[0], {
+          type: 'playback.start',
+          playback_id: 'pb_e1',
+          stream_id: 1,
+          generation: 1,
+          message_ids: ['m_e1'],
+          kind: 'reply',
+          audio: defaultAudioFormat(),
+          total_frames: 2,
+          start_seq: 0,
+        });
+        sendPcm(sockets[0], 1, 0);
+        await vi.waitFor(() => expect(nodes).toHaveLength(1));
+
+        const ctx = contexts[0];
+        let rejectOldResume!: (err: Error) => void;
+        ctx.state = 'suspended';
+        ctx.resume.mockReturnValueOnce(
+          new Promise<void>((_, reject) => {
+            rejectOldResume = reject;
+          })
+        );
+        sendPcm(sockets[0], 1, 1);
+        expect(ctx.resume).toHaveBeenCalledTimes(1);
+        ctx.state = 'running';
+
+        // Reconnect with a CHANGED session_id and reuse pb_e1 / gen=1.
+        sockets[0].drop(1006, 'network_drop');
+        await controller.connect();
+
+        sendJson(sockets[1], {
+          type: 'playback.start',
+          playback_id: 'pb_e1',
+          stream_id: 1,
+          generation: 1,
+          message_ids: ['m_e1_new'],
+          kind: 'reply',
+          audio: defaultAudioFormat(),
+          total_frames: 2,
+          start_seq: 0,
+        });
+        sendPcm(sockets[1], 1, 0);
+        sendPcm(sockets[1], 1, 1);
+        await vi.waitFor(() => expect(nodes).toHaveLength(2));
+        sendJson(sockets[1], {
+          type: 'playback.end',
+          playback_id: 'pb_e1',
+          generation: 1,
+          reason: 'generated',
+          last_sent_seq: 1,
+        });
+
+        // Reject the OLD session's suspended resume() promise.
+        flushSpy.mockClear();
+        rejectOldResume(new Error('old resume rejected'));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        const sentJsonOnSock1 = () =>
+          sockets[1].sent
+            .filter((m): m is string => typeof m === 'string')
+            .map((m) => JSON.parse(m) as Record<string, unknown>);
+
+        // Zero stale ACK, zero session.cancel, zero flush from old rejection.
+        expect(sentJsonOnSock1().filter((m) => m.type === 'playback.ack')).toHaveLength(0);
+        expect(sentJsonOnSock1().filter((m) => m.type === 'session.cancel')).toHaveLength(0);
+        expect(flushSpy).not.toHaveBeenCalled();
+
+        // Fresh gen=1 frames on the new node drain and complete once.
+        const newNode = nodes[1];
+        newNode.port.onmessage?.({
+          data: {
+            type: 'rendered',
+            generation: 1,
+            seq: 0,
+            queueDepth: 1,
+            consumed: true,
+            nonzero: true,
+            isCue: false,
+          },
+        } as MessageEvent);
+        newNode.port.onmessage?.({
+          data: {
+            type: 'rendered',
+            generation: 1,
+            seq: 1,
+            queueDepth: 0,
+            consumed: true,
+            nonzero: true,
+            isCue: false,
+          },
+        } as MessageEvent);
+
+        const completedAcks = sentJsonOnSock1().filter(
+          (m) => m.type === 'playback.ack' && m.status === 'completed'
+        );
+        expect(completedAcks).toHaveLength(1);
+        expect(completedAcks[0]).toMatchObject({
+          playback_id: 'pb_e1',
+          generation: 1,
+          seq: 1,
+          status: 'completed',
+        });
+
+        // Genuine current-attempt enqueue failure still interrupts, cancels, and flushes.
+        sendJson(sockets[1], {
+          type: 'playback.start',
+          playback_id: 'pb_e2',
+          stream_id: 2,
+          generation: 2,
+          message_ids: ['m_e2'],
+          kind: 'reply',
+          audio: defaultAudioFormat(),
+          total_frames: 1,
+          start_seq: 0,
+        });
+        ctx.state = 'suspended';
+        ctx.resume.mockRejectedValueOnce(new Error('autoplay blocked'));
+        sendPcm(sockets[1], 2, 0);
+        await vi.waitFor(() =>
+          expect(
+            sentJsonOnSock1().some(
+              (m) =>
+                m.type === 'playback.ack' && m.playback_id === 'pb_e2' && m.status === 'interrupted'
+            )
+          ).toBe(true)
+        );
+        expect(
+          sentJsonOnSock1().some(
+            (m) =>
+              m.type === 'session.cancel' &&
+              m.playback_id === 'pb_e2' &&
+              m.reason === 'playback_error'
+          )
+        ).toBe(true);
+        expect(flushSpy).toHaveBeenCalledWith(3);
+
+        controller.destroyForTests();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
   });
 });

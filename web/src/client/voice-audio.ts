@@ -402,7 +402,15 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   ): Promise<void> {
     const sessionToken = this.playbackSessionToken;
     if (generation < this.minPlaybackGeneration) return;
-    const ctx = await this.ensureAudioContextWithWorklet();
+    let ctx: AudioContext;
+    try {
+      ctx = await this.ensureAudioContextWithWorklet();
+    } catch (err) {
+      if (sessionToken !== this.playbackSessionToken || generation < this.minPlaybackGeneration) {
+        return;
+      }
+      throw err;
+    }
     if (sessionToken !== this.playbackSessionToken || generation < this.minPlaybackGeneration) {
       return;
     }

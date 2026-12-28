@@ -557,6 +557,64 @@ describe('BrowserVoiceAudioEngine session reset and attempt isolation', () => {
     expect(freshCallback).toHaveBeenCalledTimes(1);
   });
 
+  it('swallows delayed resume() rejection across resetPlaybackSession while preserving genuine current failures', async () => {
+    let rejectOldResume!: (err: Error) => void;
+    let resumeCall = 0;
+    class DeferredResumeContext extends FakeContext {
+      override resume(): Promise<void> {
+        this.resumeCalls++;
+        resumeCall++;
+        if (resumeCall === 1) {
+          return new Promise<void>((_, reject) => {
+            rejectOldResume = reject;
+          });
+        }
+        if (resumeCall === 2) {
+          this.state = 'running';
+          return Promise.resolve();
+        }
+        return Promise.reject(new Error('current resume failed'));
+      }
+    }
+    initialState = 'suspended';
+    vi.stubGlobal('AudioContext', DeferredResumeContext);
+
+    const engine = new BrowserVoiceAudioEngine();
+    const staleCallback = vi.fn();
+    const freshCallback = vi.fn();
+
+    // Old session enqueue suspends on resume().
+    const staleEnqueue = engine.enqueuePlaybackFrame(
+      1,
+      0,
+      new Uint8Array(960),
+      defaultAudioFormat(),
+      staleCallback
+    );
+
+    // Session resets before old resume() rejects.
+    engine.resetPlaybackSession();
+
+    // Fresh session succeeds on gen=1.
+    await engine.enqueuePlaybackFrame(
+      1,
+      0,
+      new Uint8Array(960),
+      defaultAudioFormat(),
+      freshCallback
+    );
+
+    // Delayed rejection from old session must resolve cleanly (no stale error propagation).
+    rejectOldResume(new Error('old resume rejected'));
+    await expect(staleEnqueue).resolves.toBeUndefined();
+
+    // Genuine current-session resume() rejection still propagates to the caller.
+    contexts[0].state = 'suspended';
+    await expect(
+      engine.enqueuePlaybackFrame(1, 1, new Uint8Array(960), defaultAudioFormat(), freshCallback)
+    ).rejects.toThrow('current resume failed');
+  });
+
   it('preserves same-session flush(N) fence and drops < N frames', async () => {
     const engine = new BrowserVoiceAudioEngine();
     const rendered = vi.fn();
