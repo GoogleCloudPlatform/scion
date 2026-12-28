@@ -80,8 +80,11 @@ import {
 import {
   BrowserVoiceAudioEngine,
   VoiceAudioError,
+  VoicePlaybackFrameCounter,
   type VoiceAudioCaptureSession,
   type VoiceAudioEngine,
+  type VoicePlaybackPcmFrameCounters,
+  type VoicePlaybackRenderedMeta,
 } from './voice-audio.js';
 import {
   VoiceInputMeter,
@@ -145,7 +148,7 @@ import type {
   UnresolvedIntentSummary,
   VoiceSessionCapability,
 } from './voice-protocol.js';
-import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
+import { FrameFlags, VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
 import {
   RECONNECT_PREFLIGHT_COPY,
   createReconnectPreflight,
@@ -379,6 +382,10 @@ export interface VoicePlaybackMetrics {
   /** Lowest worklet queue depth seen after a frame rendered mid-stream; null if none yet. */
   readonly minQueueDepthFrames: number | null;
   readonly workletQueueDrops: number;
+  /** Content-free count of fully rendered wire PCM16 frames for the last non-cue attempt. */
+  readonly renderedPcmFrames?: number | undefined;
+  /** Content-free count of rendered wire PCM16 frames with >= 1 nonzero post-resample sample. */
+  readonly renderedNonzeroPcmFrames?: number | undefined;
 }
 
 export interface VoiceControllerState {
@@ -830,6 +837,7 @@ export class VoiceController {
   private minQueueDepthFrames: number | null = null;
   private workletQueueDrops = 0;
   private playbackAttemptToken = 0;
+  private readonly playbackFrameCounter = new VoicePlaybackFrameCounter();
   // Generation of a cue whose playback.end(generated) arrived and whose queued audio
   // must keep draining if the next reply's playback.start follows immediately.
   private cueDrainGeneration = 0;
@@ -1090,11 +1098,21 @@ export class VoiceController {
   }
 
   /**
+   * Content-free rendered PCM16 wire-frame counters for the current or most
+   * recent non-cue playback attempt (wire frames, never WebAudio quanta).
+   * Zero audio, waveform, text, or IDs.
+   */
+  playbackFrameCountersSnapshot(): VoicePlaybackPcmFrameCounters {
+    return this.playbackFrameCounter.snapshot();
+  }
+
+  /**
    * Measured playback buffering metrics (content-free integers). Credit-starved vs
    * network-starved causes are deliberately not derived: the browser cannot know the
    * Hub's last-sent seq and the next frame may already be in flight.
    */
   playbackMetricsSnapshot(): VoicePlaybackMetrics {
+    const frameCounters = this.playbackFrameCountersSnapshot();
     return {
       gapCount: this.midSpeechUnderruns,
       gapTotalMs: this.gapTotalMs,
@@ -1103,6 +1121,8 @@ export class VoiceController {
       ackBatchSize: this.wsClient.ackBatchSize,
       minQueueDepthFrames: this.minQueueDepthFrames,
       workletQueueDrops: this.workletQueueDrops,
+      renderedPcmFrames: frameCounters.renderedPcmFrames,
+      renderedNonzeroPcmFrames: frameCounters.renderedNonzeroPcmFrames,
     };
   }
 
@@ -5042,7 +5062,7 @@ export class VoiceController {
       this.diagnosticsStore.recordSpeechFailed('browser_playback_failed', 'browser');
     }
     const nextMinGen = generation + 1;
-    this.audioEngine.flushPlayback(nextMinGen);
+    this.flushPlaybackOutput(nextMinGen);
     this.playbackActive = false;
 
     this.wsClient.ackPlayback(playbackId, generation, this.lastAckedSeq, 'interrupted', 0);
@@ -5077,7 +5097,7 @@ export class VoiceController {
     this.localListening = false;
     this.stopCapture('stop', 'discard');
     this.resetAutoState();
-    this.audioEngine.flushPlayback(this.activePlaybackGeneration + 1);
+    this.flushPlaybackOutput(this.activePlaybackGeneration + 1);
     this.playbackActive = false;
 
     if (reason === 'account_teardown') {
@@ -5168,6 +5188,7 @@ export class VoiceController {
       this.wsClient.close('client_exit', 'unload');
       this.audioEngine.dispose();
       this.playbackAttemptToken++;
+      this.playbackFrameCounter.reset();
       this.replyStateChannel?.close();
       this.replyStateChannel = null;
     }
@@ -5531,7 +5552,7 @@ export class VoiceController {
         : 'none';
     const nextMinGen = gen + 1;
 
-    this.audioEngine.flushPlayback(nextMinGen);
+    this.flushPlaybackOutput(nextMinGen);
     this.playbackActive = false;
 
     if (wasActive && playbackId && gen >= 1) {
@@ -6093,7 +6114,7 @@ export class VoiceController {
       (msg.kind === 'proactive_update' || msg.kind === 'proactive_digest') &&
       getVoiceProactiveStore().getState().muted
     ) {
-      this.audioEngine.flushPlayback(msg.generation + 1);
+      this.flushPlaybackOutput(msg.generation + 1);
       this.wsClient.sendSessionCancel(msg.generation, 'device_muted', msg.playback_id);
       return;
     }
@@ -6104,8 +6125,14 @@ export class VoiceController {
       const cueStillDraining =
         this.cueDrainGeneration !== 0 && this.cueDrainGeneration === this.activePlaybackGeneration;
       if (!cueStillDraining) {
-        this.audioEngine.flushPlayback(msg.generation);
+        this.flushPlaybackOutput(msg.generation);
       }
+      // When cueStillDraining is true, the prior cue audio is left to finish draining;
+      // cue frames are excluded from speech counters so beginAttempt below cleanly binds msg.generation.
+    }
+    if (msg.kind !== 'cue') {
+      this.playbackFrameCounter.beginAttempt(msg.generation, { isCue: false });
+      this.audioEngine.beginPlaybackAttempt?.(msg.generation, { isCue: false });
     }
     this.cueDrainGeneration = 0;
     this.playbackAttemptToken++;
@@ -6209,6 +6236,7 @@ export class VoiceController {
 
     const generation = frame.generation;
     const attemptToken = this.playbackAttemptToken;
+    const isCue = this.activePlaybackKind === 'cue' || (frame.flags & FrameFlags.Cue) !== 0;
     let enqueueResult: Promise<void>;
     try {
       enqueueResult = this.audioEngine.enqueuePlaybackFrame(
@@ -6216,8 +6244,16 @@ export class VoiceController {
         frame.sequence,
         frame.payload,
         this.wsClient.audioFormat,
-        (renderedGen, renderedSeq, queueDepth) =>
-          this.handleFrameRendered(attemptToken, playbackId, renderedGen, renderedSeq, queueDepth)
+        (renderedGen, renderedSeq, queueDepth, meta) =>
+          this.handleFrameRendered(
+            attemptToken,
+            playbackId,
+            renderedGen,
+            renderedSeq,
+            queueDepth,
+            meta
+          ),
+        isCue ? { isCue: true } : undefined
       );
     } catch (err) {
       this.handlePlaybackEnqueueRejected(attemptToken, playbackId, generation, err);
@@ -6252,7 +6288,7 @@ export class VoiceController {
       msg.reason === 'generated' && this.activePlaybackKind === 'cue' ? msg.generation : 0;
 
     if (msg.reason !== 'generated') {
-      this.audioEngine.flushPlayback(msg.generation + 1);
+      this.flushPlaybackOutput(msg.generation + 1);
       this.playbackActive = false;
       const diagKind =
         this.activePlaybackKind === 'cue' ||
@@ -6310,7 +6346,8 @@ export class VoiceController {
     playbackId: string,
     generation: number,
     seq: number,
-    queueDepth?: number
+    queueDepth?: number,
+    meta?: VoicePlaybackRenderedMeta
   ): void {
     if (
       !this.playbackActive ||
@@ -6319,6 +6356,9 @@ export class VoiceController {
       generation < this.activePlaybackGeneration
     ) {
       return;
+    }
+    if (meta && this.activePlaybackKind !== 'cue') {
+      this.playbackFrameCounter.recordRendered(generation, seq, meta);
     }
     // Cushion actually achieved while the Hub is still streaming; the natural drain
     // after end-of-stream is excluded so the minimum stays meaningful.
@@ -6407,6 +6447,10 @@ export class VoiceController {
     if (acked && !this.completedPlaybackIds.includes(playbackId)) {
       this.completedPlaybackIds.push(playbackId);
     }
+    if (this.activePlaybackKind !== 'cue') {
+      this.playbackFrameCounter.endAttempt(generation);
+      this.audioEngine.endPlaybackAttempt?.(generation);
+    }
     this.playbackActive = false;
     const diagKind =
       this.activePlaybackKind === 'cue' ||
@@ -6442,8 +6486,14 @@ export class VoiceController {
     this.notify();
   }
 
+  private flushPlaybackOutput(minGeneration: number): void {
+    this.playbackFrameCounter.flush(minGeneration);
+    this.audioEngine.flushPlayback(minGeneration);
+  }
+
   private resetPlaybackTracking(): void {
     this.playbackAttemptToken++;
+    this.playbackFrameCounter.reset();
     this.cueDrainGeneration = 0;
     this.activePlaybackKind = null;
     this.activePlaybackMessageIds = [];
@@ -6684,7 +6734,7 @@ export class VoiceController {
         this.activePlaybackGeneration >= 1
       ) {
         const nextMinGen = this.activePlaybackGeneration + 1;
-        this.audioEngine.flushPlayback(nextMinGen);
+        this.flushPlaybackOutput(nextMinGen);
         this.wsClient.fencePlaybackGeneration(nextMinGen);
         this.playbackActive = false;
       }
@@ -6763,7 +6813,7 @@ export class VoiceController {
     this.stopCapture('transport_lost', 'discard');
     this.handleAutoTransportLoss();
     if (this.playbackActive) {
-      this.audioEngine.flushPlayback(this.activePlaybackGeneration + 1);
+      this.flushPlaybackOutput(this.activePlaybackGeneration + 1);
       this.playbackActive = false;
     }
     this.playbackEndReceived = false;
@@ -7090,7 +7140,7 @@ export class VoiceController {
       this.localListening = false;
       this.stopCapture('transport_lost', 'discard');
       if (hadPlayback) {
-        this.audioEngine.flushPlayback(this.activePlaybackGeneration + 1);
+        this.flushPlaybackOutput(this.activePlaybackGeneration + 1);
         this.playbackActive = false;
       }
       this.playbackEndReceived = false;
