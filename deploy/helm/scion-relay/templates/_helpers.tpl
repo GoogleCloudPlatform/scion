@@ -398,7 +398,8 @@ Core render guards for scion-relay (design.md §3.2).
 {{- fail (printf "database.existingSecretKey is %s; it must be a Secret data key such as SCION_SERVER_DATABASE_URL (max 253 chars, not '.' or '..')." (include "scion-relay.diagValue" $dbSecretKey)) -}}
 {{- end -}}
 {{- end -}}
-{{- if and .Values.cloudsql.privateIp .Values.cloudsql.psc -}}
+{{- $cs := .Values.cloudsql | default dict -}}
+{{- if and $cs.privateIp $cs.psc -}}
 {{- fail "cloudsql.psc and cloudsql.privateIp are mutually exclusive: the Cloud SQL Auth Proxy cannot combine --psc and --private-ip. Set cloudsql.psc: true with cloudsql.privateIp: false for Private Service Connect, or cloudsql.privateIp: true with cloudsql.psc: false for VPC peering private IP." -}}
 {{- end -}}
 {{- if .Values.cloudsql.enabled -}}
