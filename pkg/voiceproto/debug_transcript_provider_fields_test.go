@@ -187,21 +187,60 @@ func TestDebugProviderFields_AudioUnavailableNeverCaptured(t *testing.T) {
 				t.Fatalf("scenario did not show %q; test is vacuous", AudioUnavailableText)
 			}
 
-			for _, ev := range sink.snapshot() {
-				raw := providerFieldsJSON(t, ev)
-				for _, banned := range []string{AudioUnavailableText, NoDispatchAudioUnavailableSuffix} {
-					if strings.Contains(raw, banned) {
-						t.Errorf("captured event contains display-only %q: %s", banned, raw)
-					}
-				}
-				if ev.ProviderOutputTranscript.Text != nil && ev.IntendedSpeech.Text != nil &&
-					*ev.ProviderOutputTranscript.Text == *ev.IntendedSpeech.Text &&
-					ev.ProviderOutputTranscript.Status == TaggedStatusOK &&
-					ev.IntendedSpeech.Source == IntendedSourceCaptionOnly {
-					t.Errorf("provider transcript inferred from caption-only intended speech: %s", raw)
-				}
+			// Known recording gap: the no-dispatch caption-only path records no
+			// debug event at all, so the field assertions below never run
+			// here. Pin that explicitly so a future recording change must
+			// revisit this test instead of silently passing.
+			if n := len(sink.snapshot()); n != 0 {
+				t.Fatalf("no-dispatch caption-only path recorded %d events, want 0 (recording gap); extend the field assertions", n)
 			}
 		})
+	}
+}
+
+// A recorded event on a turn that really showed "Audio unavailable.": the
+// verified recall answer whose synthesis fails. The event is non-empty, the
+// display-only status is excluded, and the provider transcript is never
+// inferred from the caption or the intended speech.
+func TestDebugProviderFields_RecordedEventExcludesAudioUnavailable(t *testing.T) {
+	r := newRecoveryRig(t, etaFacts(), verifiedAnswerText, CapabilityDebugTranscriptV1)
+	sink := failVerifiedSynthesis(r, nil)
+	msgs := r.ask(t)
+
+	caps := assistantCaptions(msgs)
+	if len(caps) != 2 || caps[1] != AudioUnavailableText {
+		t.Fatalf("captions = %q, want the answer then %q (non-vacuity)", caps, AudioUnavailableText)
+	}
+	events := sink.snapshot()
+	if len(events) == 0 {
+		t.Fatal("no debug event recorded for the caption-only recall turn")
+	}
+	for _, ev := range events {
+		raw := providerFieldsJSON(t, ev)
+		if strings.Contains(raw, AudioUnavailableText) {
+			t.Errorf("event contains display-only %q: %s", AudioUnavailableText, raw)
+		}
+		pf := ev.ProviderOutputTranscript
+		// Observation (not asserted as a defect): the event carries the
+		// model's own raw output transcript (recoveryModelTranscript) even
+		// though no audio played. It is the provider's text, never the
+		// caption, the intended speech, or the status; verification is
+		// "skipped", so it is not presented as verified speech.
+		if pf.Text == nil || *pf.Text != recoveryModelTranscript {
+			t.Errorf("provider transcript = %v, want the provider's own raw transcript %q", pf.Text, recoveryModelTranscript)
+		}
+		if ev.IntendedSpeech.Text != nil && pf.Text != nil && *pf.Text == *ev.IntendedSpeech.Text {
+			t.Errorf("provider transcript copied from intended speech: %s", raw)
+		}
+		if pf.VerifyOutcome != VerifyOutcomeSkipped {
+			t.Errorf("VerifyOutcome = %q, want skipped (no audio was verified)", pf.VerifyOutcome)
+		}
+		if ev.IntendedSpeech.Source == IntendedSourceCaptionOnly && pf.VerifyOutcome == VerifyOutcomeOK {
+			t.Errorf("caption-only turn marked verified: %s", raw)
+		}
+		if ev.BrowserPlaybackStatus.SpeechPlayback.Status == PlaybackStatusOK && ev.BrowserPlaybackStatus.PlaybackAckReceived {
+			t.Errorf("playback recorded as heard for a turn with no audio: %s", raw)
+		}
 	}
 }
 

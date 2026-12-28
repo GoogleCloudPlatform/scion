@@ -68,9 +68,10 @@ func TestDebugStoreProviderFields_StoredFaithfullyWithAllowlistedKeys(t *testing
 }
 
 // The per-field byte cap applies to provider text, never splits a rune, and is
-// marked partial/truncated rather than silently clipped.
+// marked partial/truncated rather than silently clipped. The odd cap lands
+// mid-rune (é is 2 bytes), unlike an even cap.
 func TestDebugStoreProviderFields_FieldCapMarksPartial(t *testing.T) {
-	st, _ := newTestDebugStore(DebugCaptureConfig{MaxFieldBytes: 10})
+	st, _ := newTestDebugStore(DebugCaptureConfig{MaxFieldBytes: 9})
 	_, err := st.Start("u1")
 	require.NoError(t, err)
 	record(st.Sink("u1", allowAll), providerFieldTurn("hi", strings.Repeat("é", 20), voiceproto.VerifyOutcomeOK))
@@ -82,7 +83,7 @@ func TestDebugStoreProviderFields_FieldCapMarksPartial(t *testing.T) {
 	assert.Equal(t, voiceproto.TaggedStatusPartial, pf.Status)
 	assert.Equal(t, voiceproto.DebugReasonTruncatedMaxBytes, pf.Reason)
 	assert.True(t, pf.Truncated)
-	assert.Equal(t, strings.Repeat("é", 5), *pf.Text)
+	assert.Equal(t, strings.Repeat("é", 4), *pf.Text, "odd cap 9 bytes must back off to the 8-byte rune boundary")
 }
 
 // Capture is default-off: with no started capture nothing is stored, and after
