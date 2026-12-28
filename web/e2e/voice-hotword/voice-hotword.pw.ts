@@ -16,7 +16,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import type {
   ClippingCandidateOptions,
   ClippingCandidateResult,
@@ -152,6 +152,21 @@ function alignReceiverToSource(source: Int16Array, receiver: Int16Array): number
   return Math.max(0, bestSrcOff - probeOffsetInReceiver);
 }
 
+async function gotoLabReady(page: Page): Promise<void> {
+  const authMeLoaded = page.waitForResponse((res) => res.url().endsWith('/auth/me'));
+  await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
+  await authMeLoaded;
+  await page.waitForFunction(() =>
+    Boolean(
+      document
+        .getElementById('voice-page')
+        ?.shadowRoot?.querySelector<HTMLButtonElement>('[data-voice-hotword-arm]')
+    )
+  );
+  await page.waitForTimeout(50);
+}
+
 test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded offline proofs', () => {
   test('loads lazily, makes zero external/WS audio requests, renders all Slice 2 UI states cleanly across 320/375/390/1280px', async ({
     page,
@@ -176,20 +191,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       }
     });
 
-    const authMeLoaded = page.waitForResponse((res) => res.url().endsWith('/auth/me'));
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
-    // Wait for <scion-page-voice>'s initial /auth/me hydration to settle before
-    // simulating UI states so late preference responses cannot overwrite them.
-    await authMeLoaded;
-    await page.waitForFunction(() =>
-      Boolean(
-        document
-          .getElementById('voice-page')
-          ?.shadowRoot?.querySelector<HTMLButtonElement>('[data-voice-hotword-arm]')
-      )
-    );
-    await page.waitForTimeout(50);
+    await gotoLabReady(page);
 
     const [loadedInitially, localOnlyVerified] = await page.evaluate(() => [
       (window as unknown as LabWindow).__HOTWORD_LAB__.isHotwordEngineLoaded(),
@@ -400,20 +402,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       }
     });
 
-    const authMeLoaded = page.waitForResponse((res) => res.url().endsWith('/auth/me'));
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
-    // Wait for <scion-page-voice>'s initial /auth/me hydration to settle before
-    // simulating UI states so late preference responses cannot overwrite them.
-    await authMeLoaded;
-    await page.waitForFunction(() =>
-      Boolean(
-        document
-          .getElementById('voice-page')
-          ?.shadowRoot?.querySelector<HTMLButtonElement>('[data-voice-hotword-arm]')
-      )
-    );
-    await page.waitForTimeout(50);
+    await gotoLabReady(page);
 
     // Configure real sherpa-onnx worker + synthetic mic on the REAL bound singleton.
     await page.evaluate(async () => {
@@ -584,20 +573,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       }
     });
 
-    const authMeLoaded = page.waitForResponse((res) => res.url().endsWith('/auth/me'));
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
-    // Wait for <scion-page-voice>'s initial /auth/me hydration to settle before
-    // simulating UI states so late preference responses cannot overwrite them.
-    await authMeLoaded;
-    await page.waitForFunction(() =>
-      Boolean(
-        document
-          .getElementById('voice-page')
-          ?.shadowRoot?.querySelector<HTMLButtonElement>('[data-voice-hotword-arm]')
-      )
-    );
-    await page.waitForTimeout(50);
+    await gotoLabReady(page);
 
     const mPreEarly = makeChirp24k(900, 1300, 40, 0.5);
     const mPreLate = makeChirp24k(1400, 1800, 40, 0.5);
@@ -775,20 +751,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
     );
     // Reload a clean lab page before the second paired run so history/preference
     // mutations from the first run cannot cross-contaminate the comparison.
-    const authMeLoaded = page.waitForResponse((res) => res.url().endsWith('/auth/me'));
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
-    // Wait for <scion-page-voice>'s initial /auth/me hydration to settle before
-    // simulating UI states so late preference responses cannot overwrite them.
-    await authMeLoaded;
-    await page.waitForFunction(() =>
-      Boolean(
-        document
-          .getElementById('voice-page')
-          ?.shadowRoot?.querySelector<HTMLButtonElement>('[data-voice-hotword-arm]')
-      )
-    );
-    await page.waitForTimeout(50);
+    await gotoLabReady(page);
     const validatedBoundary = await page.evaluate(() =>
       (window as unknown as LabWindow).__HOTWORD_LAB__.runIntegratedWasmE2E('validated_phrase_end')
     );
@@ -860,20 +823,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       }
     });
 
-    const authMeLoaded = page.waitForResponse((res) => res.url().endsWith('/auth/me'));
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
-    // Wait for <scion-page-voice>'s initial /auth/me hydration to settle before
-    // simulating UI states so late preference responses cannot overwrite them.
-    await authMeLoaded;
-    await page.waitForFunction(() =>
-      Boolean(
-        document
-          .getElementById('voice-page')
-          ?.shadowRoot?.querySelector<HTMLButtonElement>('[data-voice-hotword-arm]')
-      )
-    );
-    await page.waitForTimeout(50);
+    await gotoLabReady(page);
 
     const standard = await page.evaluate(() =>
       (window as unknown as LabWindow).__HOTWORD_LAB__.runExpandedCorpusForSetting('standard')
@@ -1213,20 +1163,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
 
     // Part C: Real Chromium browser proof of device readiness + real AudioBuffer zeroing
     // on Stop, Clear, and natural onended completion.
-    const authMeLoaded = page.waitForResponse((res) => res.url().endsWith('/auth/me'));
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
-    // Wait for <scion-page-voice>'s initial /auth/me hydration to settle before
-    // simulating UI states so late preference responses cannot overwrite them.
-    await authMeLoaded;
-    await page.waitForFunction(() =>
-      Boolean(
-        document
-          .getElementById('voice-page')
-          ?.shadowRoot?.querySelector<HTMLButtonElement>('[data-voice-hotword-arm]')
-      )
-    );
-    await page.waitForTimeout(50);
+    await gotoLabReady(page);
 
     const browserReadiness = await page.evaluate(() =>
       (window as unknown as LabWindow).__HOTWORD_LAB__.getDeviceReadiness()
@@ -1600,20 +1537,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       },
     ];
 
-    const authMeLoaded = page.waitForResponse((res) => res.url().endsWith('/auth/me'));
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
-    // Wait for <scion-page-voice>'s initial /auth/me hydration to settle before
-    // simulating UI states so late preference responses cannot overwrite them.
-    await authMeLoaded;
-    await page.waitForFunction(() =>
-      Boolean(
-        document
-          .getElementById('voice-page')
-          ?.shadowRoot?.querySelector<HTMLButtonElement>('[data-voice-hotword-arm]')
-      )
-    );
-    await page.waitForTimeout(50);
+    await gotoLabReady(page);
 
     const results: FalseWakeSweepResult[] = [];
     for (const cfg of sweepConfigs) {
