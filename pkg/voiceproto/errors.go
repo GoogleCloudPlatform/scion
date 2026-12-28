@@ -91,3 +91,9 @@ func (e *ReceiptInvariantError) Error() string {
 }
 
 func (e *ReceiptInvariantError) Unwrap() error { return ErrReceiptInvariantSuppressed }
+
+// ErrTurnBudgetExhausted marks a provider call refused locally because the
+// per-user provider turn budget is spent. Hosts wrap or alias it from their
+// limiter; the session treats it as a confirmed local exhaustion only, never as
+// an outage or account state.
+var ErrTurnBudgetExhausted = errors.New("per-user voice provider turn rate limit exceeded")

@@ -557,6 +557,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	var recallTranscript string
 	recovery := recallRecoveryFor(out, facts)
 	audioUnavailable := false
+	budgetRefused := false
 	// playText is the caption of the audio actually played: the verified Hub
 	// wording.
 	playText := out.text
@@ -584,6 +585,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		if synthErr != nil && (errors.Is(synthErr, errPlaybackGateDenied) || !errors.Is(synthErr, errPlaybackSuperseded)) {
 			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_synthesis_failed")
 			audioUnavailable = true
+			budgetRefused = errors.Is(synthErr, ErrTurnBudgetExhausted)
 		}
 	} else if recovery != recallRecoveryNone && s.speechAllowedForTurnLocked() {
 		// Hub-authored clarification or neutral disclosure: speak it only
@@ -712,6 +714,9 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		}
 	}
 	s.recordDebugTextTurnLocked(DebugEntryRecallTurn, turnID, reqID, in.UtteranceID, out.text, rawRecallTr, false, DebugReasonTextOnlyFallback)
+	if budgetRefused && s.canEmitAudioLocked() {
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, BudgetSpeechRefusedText, DirectOutcomeNone, VisibleAnswerRecall, true)
+	}
 	s.emitTextReceiptWithVisibleKindLocked("", in.UtteranceID, out.text, DirectOutcomeNone, VisibleAnswerRecall)
 	if audioUnavailable && s.canEmitAudioLocked() {
 		// Display status only: not synthesized, not a visible answer, and not

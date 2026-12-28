@@ -29,11 +29,9 @@ import (
 // (production limits are untouched). Nothing sleeps, calls a live provider, or
 // sends.
 //
-// These tests pin CURRENT behavior only: exhaustion is surfaced as a
-// recoverable session.error with no audio. The session.error assertions are
-// expected to be superseded when the budget-exhaustion spoken/caption outcome
-// is wired (tracked in ptone/scion#13032); update them then. The zero-send,
-// zero-extra-provider-call, no-retry and recovery assertions should survive.
+// Exhaustion is shown as fixed captions plus one display-only "Audio
+// unavailable." status: no audio, playback, bundled speech, generic
+// session.error, offer, retry or send (ptone/scion#13032).
 
 type budgetProbeProvider struct {
 	*voiceproto.SimProvider
@@ -88,7 +86,7 @@ func newBudgetRig(t *testing.T, burst float64) *budgetRig {
 type budgetObserved struct {
 	err      error
 	errs     []voiceproto.SessionErrorMessage
-	captions int
+	captions []string // assistant caption texts, in order
 	starts   int
 	frames   int
 }
@@ -115,13 +113,40 @@ func (r *budgetRig) turn(t *testing.T, id, transcript string) budgetObserved {
 			o.errs = append(o.errs, v)
 		case voiceproto.CaptionUpdateMessage:
 			if v.Speaker == voiceproto.CaptionSpeakerAssistant {
-				o.captions++
+				o.captions = append(o.captions, v.Text)
 			}
 		case voiceproto.PlaybackStartMessage:
 			o.starts++
 		}
 	}
 	return o
+}
+
+// assertCaptions checks the exact assistant captions and that no generic
+// session.error, audio or playback was produced.
+func (o budgetObserved) assertCaptions(t *testing.T, want ...string) {
+	t.Helper()
+	if !equalStrings(o.captions, want) {
+		t.Fatalf("assistant captions = %q, want %q", o.captions, want)
+	}
+	if len(o.errs) != 0 {
+		t.Fatalf("session errors = %+v, want none (no duplicate generic alert)", o.errs)
+	}
+	if o.frames != 0 || o.starts != 0 {
+		t.Fatalf("frames=%d playbacks=%d, want no audio and no playback ID", o.frames, o.starts)
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *budgetRig) assertNoSends(t *testing.T) {
@@ -132,31 +157,30 @@ func (r *budgetRig) assertNoSends(t *testing.T) {
 }
 
 // Burst 1: the plan takes the only token, so synthesis of the reply is the
-// call that is refused.
-func TestPlanningBudget_CurrentSynthesisExhaustionIsSilentRecoverableError(t *testing.T) {
+// call that is refused. The answer text stays caption-only.
+func TestPlanningBudget_SynthesisExhaustionShowsNoticeAnswerAndStatus(t *testing.T) {
 	r := newBudgetRig(t, 1)
 	o := r.turn(t, "u1", "hello there")
 	if !errors.Is(o.err, errProviderTurnRateLimited) {
 		t.Fatalf("turn error = %v, want errProviderTurnRateLimited", o.err)
 	}
+	var pse *voiceproto.ProviderStageError
+	if !errors.As(o.err, &pse) || pse.Stage != voiceproto.ErrorStageSpeechSynthesis || !pse.Handled {
+		t.Fatalf("turn error = %#v, want handled speech_synthesis stage error", o.err)
+	}
 	if r.inner.plans != 1 || r.inner.synths != 0 {
 		t.Fatalf("upstream plans=%d synths=%d, want 1 and 0", r.inner.plans, r.inner.synths)
 	}
-	if o.frames != 0 || o.starts != 0 {
-		t.Fatalf("frames=%d playbacks=%d, want no audio (no partial speech)", o.frames, o.starts)
+	if len(o.captions) != 3 || o.captions[0] != voiceproto.BudgetSpeechRefusedText || o.captions[1] == "" || o.captions[2] != voiceproto.AudioUnavailableText {
+		t.Fatalf("assistant captions = %q, want notice, answer text, status", o.captions)
 	}
-	if o.captions != 0 {
-		t.Fatalf("assistant captions = %d, want 0", o.captions)
-	}
-	if len(o.errs) != 1 || o.errs[0].Code != voiceproto.ErrCodeProviderError || o.errs[0].Stage != voiceproto.ErrorStageSpeechSynthesis || !o.errs[0].Recoverable {
-		t.Fatalf("session errors = %+v, want one recoverable provider_error at speech_synthesis", o.errs)
-	}
+	o.assertCaptions(t, o.captions...)
 	r.assertNoSends(t)
 }
 
 // Burst 1 already spent elsewhere: the planning step is refused before the
 // upstream provider is reached.
-func TestPlanningBudget_CurrentPlanningExhaustionNeverReachesProviderOrSends(t *testing.T) {
+func TestPlanningBudget_PlanningExhaustionShowsNoticeAndStatusOnly(t *testing.T) {
 	r := newBudgetRig(t, 1)
 	if err := limiterPlan(&rateLimitedProvider{inner: &countingProvider{}, registry: r.rl.registry, userID: r.rl.userID}); err != nil {
 		t.Fatalf("drain: %v", err)
@@ -165,22 +189,21 @@ func TestPlanningBudget_CurrentPlanningExhaustionNeverReachesProviderOrSends(t *
 	if !errors.Is(o.err, errProviderTurnRateLimited) {
 		t.Fatalf("turn error = %v, want errProviderTurnRateLimited", o.err)
 	}
+	var pse *voiceproto.ProviderStageError
+	if !errors.As(o.err, &pse) || pse.Stage != voiceproto.ErrorStagePlanning || !pse.Handled {
+		t.Fatalf("turn error = %#v, want handled planning stage error", o.err)
+	}
 	if r.inner.plans != 0 || r.inner.synths != 0 {
 		t.Fatalf("upstream plans=%d synths=%d, want 0 and 0", r.inner.plans, r.inner.synths)
 	}
-	if o.frames != 0 || o.starts != 0 || o.captions != 0 {
-		t.Fatalf("frames=%d playbacks=%d captions=%d, want no audio or assistant caption", o.frames, o.starts, o.captions)
-	}
-	if len(o.errs) != 1 || o.errs[0].Stage != voiceproto.ErrorStagePlanning || !o.errs[0].Recoverable {
-		t.Fatalf("session errors = %+v, want one recoverable error at the planning stage", o.errs)
-	}
+	o.assertCaptions(t, voiceproto.BudgetPlanningRefusedText, voiceproto.AudioUnavailableText)
 	r.assertNoSends(t)
 }
 
 // No automatic retry: an exhausted turn does not consume further budget or
 // call the provider even after the clock passes the refill boundary without a
 // new user turn.
-func TestPlanningBudget_CurrentExhaustedTurnIsNotRetriedAutomatically(t *testing.T) {
+func TestPlanningBudget_ExhaustedTurnIsNotRetriedAutomatically(t *testing.T) {
 	r := newBudgetRig(t, 1)
 	r.turn(t, "u1", "hello there")
 	plans, synths := r.inner.plans, r.inner.synths
@@ -204,9 +227,10 @@ func TestPlanningBudget_RecoveryAfterRefillSpeaksNormally(t *testing.T) {
 	}
 	// Budget is spent: the next turn is refused at planning.
 	o := r.turn(t, "u2", "second")
-	if !errors.Is(o.err, errProviderTurnRateLimited) || o.frames != 0 {
-		t.Fatalf("exhausted turn: err=%v frames=%d, want refusal and no audio", o.err, o.frames)
+	if !errors.Is(o.err, errProviderTurnRateLimited) {
+		t.Fatalf("exhausted turn: err=%v, want refusal", o.err)
 	}
+	o.assertCaptions(t, voiceproto.BudgetPlanningRefusedText, voiceproto.AudioUnavailableText)
 	// Two refill boundaries (6s) restore the two tokens a plan plus a
 	// synthesis need.
 	r.clk.Advance(6 * time.Second)
