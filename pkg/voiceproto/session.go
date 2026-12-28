@@ -1893,6 +1893,9 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		}
 		return &ProviderStageError{Stage: ErrorStagePlanning, Err: err, Handled: true}
 	}
+	if err != nil && errors.Is(err, ErrTurnBudgetExhausted) {
+		return s.finishBudgetPlanningRefusalLocked(in, err, s.clock().Sub(inputEndAt), t.Reason)
+	}
 	if err != nil {
 		s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider failed to plan utterance", true, in.RequestID)
 		elapsed := s.clock().Sub(inputEndAt)
@@ -2260,6 +2263,9 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 				s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, "", false, DebugReasonSuperseded)
 				s.mu.Unlock()
 				return nil
+			}
+			if errors.Is(synthErr, ErrTurnBudgetExhausted) {
+				return s.finishBudgetSynthesisRefusalLocked(in, citedRec, direct, skipRecord, synthErr)
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, in.RequestID)
 			s.mu.Unlock()

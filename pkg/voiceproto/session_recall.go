@@ -557,6 +557,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	var recallTranscript string
 	recovery := recallRecoveryFor(out, facts)
 	audioUnavailable := false
+	budgetRefused := false
 	// playText is the caption of the audio actually played: the verified Hub
 	// wording.
 	playText := out.text
@@ -582,7 +583,12 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		// see. A genuinely superseded synthesis (user spoke, muted or playback
 		// changed) stays quiet.
 		if synthErr != nil && (errors.Is(synthErr, errPlaybackGateDenied) || !errors.Is(synthErr, errPlaybackSuperseded)) {
-			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_synthesis_failed")
+			budgetRefused = errors.Is(synthErr, ErrTurnBudgetExhausted)
+			if budgetRefused {
+				s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_turn_budget_synthesis_refused")
+			} else {
+				s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_synthesis_failed")
+			}
 			audioUnavailable = true
 		}
 	} else if recovery != recallRecoveryNone && s.speechAllowedForTurnLocked() {
@@ -633,6 +639,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			frames = nil
 			playText = out.text
 			audioUnavailable = false
+			budgetRefused = false
 		}
 	}
 
@@ -712,6 +719,9 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		}
 	}
 	s.recordDebugTextTurnLocked(DebugEntryRecallTurn, turnID, reqID, in.UtteranceID, out.text, rawRecallTr, false, DebugReasonTextOnlyFallback)
+	if budgetRefused && s.canEmitAudioLocked() {
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, BudgetSpeechRefusedText, DirectOutcomeNone, VisibleAnswerRecall, true)
+	}
 	s.emitTextReceiptWithVisibleKindLocked("", in.UtteranceID, out.text, DirectOutcomeNone, VisibleAnswerRecall)
 	if audioUnavailable && s.canEmitAudioLocked() {
 		// Display status only: not synthesized, not a visible answer, and not

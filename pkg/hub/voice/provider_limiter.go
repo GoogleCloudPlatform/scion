@@ -27,7 +27,7 @@ import (
 )
 
 var (
-	errProviderTurnRateLimited = errors.New("per-user voice provider turn rate limit exceeded")
+	errProviderTurnRateLimited = voiceproto.ErrTurnBudgetExhausted
 
 	_ voiceproto.Provider                    = (*rateLimitedProvider)(nil)
 	_ voiceproto.LocalSpeechDiscarder        = (*rateLimitedProvider)(nil)
