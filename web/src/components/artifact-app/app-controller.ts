@@ -336,6 +336,13 @@ export class ArtifactAppController {
     this.panelOpen = false;
     this.modifyComposerOpen = false;
     this.modifyError = '';
+    if (
+      this.autoConfirm &&
+      this.activeRequest &&
+      !isTerminalAppRequestState(this.activeRequest.state)
+    ) {
+      this.activeRequestTracksClosed = true;
+    }
     if (!this.autoConfirm && !this.activeRequestTracksClosed) {
       this.stopPolling();
     }

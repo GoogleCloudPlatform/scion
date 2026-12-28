@@ -1376,6 +1376,7 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     expect(
       describeCompactAppFeedback({
         ...base,
+        polling: true,
         ownerAvailability: 'auto_wake',
         activeRequest: {
           id: 'r1',
@@ -1389,6 +1390,19 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
       variant: 'progress',
       label: 'Waking agent…',
     });
+    expect(
+      describeCompactAppFeedback({
+        ...base,
+        polling: false,
+        activeRequest: {
+          id: 'r1-untracked',
+          seq: 1,
+          action: EXPLAIN_ACTION.name,
+          state: 'queued',
+          revision: 1,
+        },
+      })
+    ).toBeNull();
     expect(
       describeCompactAppFeedback({
         ...base,
@@ -1416,6 +1430,74 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
       label: AUTO_CONFIRM_PAUSED_BURST_REASON,
     });
     expect(AUTO_CONFIRM_PAUSED_BURST_REASON).not.toMatch(/auto-confirm/i);
+
+    h.ctrl.destroy();
+  });
+
+  it('does not show stale progress feedback when closing the panel mid-flight on a manually confirmed request', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Game Agent',
+              ownerAvailability: 'available',
+              digest: 'digest-manual-close',
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-manual-close',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            })
+          );
+        }
+        if (url.endsWith('/app/requests') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                id: 'req-manual-1',
+                seq: 1,
+                state: 'queued',
+                revision: 1,
+                deadline: new Date(Date.now() + 60_000).toISOString(),
+              },
+              202
+            )
+          );
+        }
+        if (url.includes('/app/requests/req-manual-1/wait')) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('aborted', 'AbortError'));
+            });
+          });
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
+    const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    expect(h.getSnap().autoConfirm).toBe(false);
+
+    h.propose('p-manual-1');
+    await flush();
+    expect(h.getSnap().pendingProposal?.correlationId).toBe('p-manual-1');
+
+    await h.ctrl.confirmProposal();
+    await flush();
+    expect(h.getSnap().panelOpen).toBe(true);
+    expect(h.getSnap().polling).toBe(true);
+    expect(h.getSnap().activeRequest?.state).toBe('queued');
+
+    // Closing the panel stops polling on a manually confirmed request and must not leave a frozen progress chip.
+    h.ctrl.closePanel();
+    await flush();
+    expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().polling).toBe(false);
+    expect(describeCompactAppFeedback(h.getSnap())).toBeNull();
 
     h.ctrl.destroy();
   });

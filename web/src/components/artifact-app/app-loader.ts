@@ -68,6 +68,9 @@ export function describeCompactAppFeedback(
     const match = app.actions.find((a) => a.name === req.action);
     const actionLabel = req.action === 'modify_app' ? 'Edit app' : match?.label || req.action;
     if (req.state === 'queued' || req.state === 'claimed' || req.state === 'sent') {
+      if (!app.polling) {
+        return null;
+      }
       const label =
         app.ownerAvailability === 'auto_wake' && req.state === 'queued'
           ? 'Waking agent…'
