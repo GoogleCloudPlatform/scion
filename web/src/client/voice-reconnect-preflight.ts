@@ -27,7 +27,7 @@
  * never touches the microphone.
  */
 
-import { apiFetch } from './api.js';
+import { apiFetch, type ApiFetchOptions } from './api.js';
 
 /** The only copy shown after a failed or refused preflight. */
 export const RECONNECT_PREFLIGHT_COPY = 'Live disconnected. Reconnect to check your access.';
@@ -40,12 +40,12 @@ export type ReconnectPreflightResult =
     }
   | { ok: false; copy: typeof RECONNECT_PREFLIGHT_COPY };
 
-export type FetchAuthMe = (path: string, init: RequestInit) => Promise<Response>;
+export type FetchAuthMe = (path: string, init: ApiFetchOptions) => Promise<Response>;
 
 export interface ReconnectPreflight {
   /**
    * Checks that the current session still belongs to `expectedUserId`.
-   * Concurrent calls share one request; the request is cancelled only when
+   * Concurrent calls share one request and one handshake permit; the request is cancelled only when
    * every waiting caller's signal has aborted.
    */
   run(expectedUserId: string, signal?: AbortSignal): Promise<ReconnectPreflightResult>;
@@ -55,13 +55,17 @@ function denied(): ReconnectPreflightResult {
   return { ok: false, copy: RECONNECT_PREFLIGHT_COPY };
 }
 
-function allowed(): ReconnectPreflightResult {
-  let spent = false;
+/**
+ * One permit per successful flight, shared by every caller that joined it.
+ * A caller whose own signal has aborted cannot spend it, and failing to spend
+ * it leaves the permit for a surviving caller.
+ */
+function allowed(permit: { spent: boolean }, signal?: AbortSignal): ReconnectPreflightResult {
   return {
     ok: true,
     consumeHandshake: (): boolean => {
-      if (spent) return false;
-      spent = true;
+      if (signal?.aborted || permit.spent) return false;
+      permit.spent = true;
       return true;
     },
   };
@@ -74,6 +78,7 @@ export function createReconnectPreflight(
     expectedUserId: string;
     controller: AbortController;
     waiters: number;
+    permit: { spent: boolean };
     promise: Promise<boolean>;
   }
   let flight: Flight | null = null;
@@ -84,7 +89,7 @@ export function createReconnectPreflight(
         cache: 'no-store',
         authErrors: 'caller',
         signal,
-      } as RequestInit);
+      });
       if (signal.aborted || !res.ok) return false;
       const body: unknown = await res.json();
       if (signal.aborted) return false;
@@ -100,13 +105,14 @@ export function createReconnectPreflight(
     async run(expectedUserId, signal): Promise<ReconnectPreflightResult> {
       if (!expectedUserId || signal?.aborted) return denied();
 
-      // A different expected user must not ride on another caller's flight.
-      if (!flight || flight.expectedUserId !== expectedUserId) {
+      // A different expected user, or a flight already aborted, must not be joined.
+      if (!flight || flight.expectedUserId !== expectedUserId || flight.controller.signal.aborted) {
         const controller = new AbortController();
         const current: Flight = {
           expectedUserId,
           controller,
           waiters: 0,
+          permit: { spent: false },
           promise: check(expectedUserId, controller.signal),
         };
         flight = current;
@@ -128,7 +134,7 @@ export function createReconnectPreflight(
       });
       try {
         const ok = await Promise.race([joined.promise, cancelled]);
-        return ok && !signal?.aborted ? allowed() : denied();
+        return ok && !signal?.aborted ? allowed(joined.permit, signal) : denied();
       } finally {
         if (onAbort) signal?.removeEventListener('abort', onAbort);
       }

@@ -47,7 +47,7 @@ describe('createReconnectPreflight', () => {
     const [path, init] = fetchAuthMe.mock.calls[0];
     expect(path).toBe('/auth/me');
     expect(init.cache).toBe('no-store');
-    expect((init as { authErrors?: string }).authErrors).toBe('caller');
+    expect(init.authErrors).toBe('caller');
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
@@ -143,7 +143,8 @@ describe('createReconnectPreflight', () => {
     expect(ra.ok && rb.ok).toBe(true);
     if (ra.ok && rb.ok) {
       expect(ra.consumeHandshake()).toBe(true);
-      expect(rb.consumeHandshake()).toBe(true); // each caller owns its own permit
+      expect(rb.consumeHandshake()).toBe(false); // one spend per successful flight
+      expect(ra.consumeHandshake()).toBe(false);
     }
   });
 
@@ -195,5 +196,45 @@ describe('createReconnectPreflight', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('refuses to spend the permit after the caller aborts post-success', async () => {
+    const f = vi.fn<FetchAuthMe>().mockResolvedValue(json({ id: 'u1' }));
+    const ac = new AbortController();
+    const result = await createReconnectPreflight(f).run('u1', ac.signal);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    ac.abort();
+    expect(result.consumeHandshake()).toBe(false);
+  });
+
+  it('lets a surviving waiter spend the permit after another aborted post-success', async () => {
+    const f = vi.fn<FetchAuthMe>().mockResolvedValue(json({ id: 'u1' }));
+    const p = createReconnectPreflight(f);
+    const acA = new AbortController();
+    const [a, b] = await Promise.all([p.run('u1', acA.signal), p.run('u1')]);
+    expect(a.ok && b.ok).toBe(true);
+    if (!a.ok || !b.ok) return;
+    acA.abort();
+    expect(a.consumeHandshake()).toBe(false);
+    expect(b.consumeHandshake()).toBe(true);
+    expect(b.consumeHandshake()).toBe(false);
+  });
+
+  it('starts a new request when retried right after an abort, even if fetch ignores abort', async () => {
+    const first = deferred();
+    const f = vi
+      .fn<FetchAuthMe>()
+      .mockReturnValueOnce(first.promise) // ignores abort
+      .mockResolvedValueOnce(json({ id: 'u1' }));
+    const p = createReconnectPreflight(f);
+    const ac = new AbortController();
+    const aborted = p.run('u1', ac.signal);
+    ac.abort();
+    const retry = p.run('u1'); // same tick, old flight still pending
+    expect((await aborted).ok).toBe(false);
+    expect((await retry).ok).toBe(true);
+    expect(f).toHaveBeenCalledTimes(2);
+    first.resolve(json({ id: 'u1' })); // late result of the aborted flight is irrelevant
   });
 });
