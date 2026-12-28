@@ -327,7 +327,10 @@ func (s *Session) spokenPrepare(ctx context.Context, in SendInput, turnEpoch uin
 	}
 	// A confirmation phrase never starts a request on its own.
 	if ev != nil && ev.Final && !ev.Unavailable && !ev.Conflicting && !ev.Canceled {
-		if d := spoken.Match(ev.Text); d == spoken.DecisionConfirm || d == spoken.DecisionCancel {
+		// Only a whole-utterance reply is a confirmation phrase: a complete new
+		// request that merely contains a withdrawal word ("... is not ready")
+		// still starts a request.
+		if d := spoken.Match(ev.Text); d == spoken.DecisionConfirm || (d == spoken.DecisionCancel && agentOfferNo[normalizeOfferReply(ev.Text)]) {
 			s.mu.Lock()
 			sp.counters.Refusals++
 			s.mu.Unlock()
@@ -709,7 +712,7 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 		// cancelled by the user.
 		cancelDraft(DraftCancelSuperseded)
 		sp.counters.Invalidations++
-		if verified && s.agentOffer == nil && (decision == spoken.DecisionConfirm || decision == spoken.DecisionCancel || isBareYes(sealedEv.Text)) {
+		if verified && s.isStaleWholeReplyLocked(sealedEv.Text, true) {
 			sp.staleNext = true
 			return say(SpokenNothingPendingText, DirectOutcomeAnswer)
 		}
@@ -841,21 +844,40 @@ func (s *Session) speakFixedLimitationLocked(turnCtx context.Context, provider P
 	return s.emitSpokenSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, SpokenReadbackUnavailableText, DirectOutcomeLimitation, false)
 }
 
-func isBareYes(text string) bool { return agentOfferYes[normalizeOfferReply(text)] }
+// isStaleWholeReplyLocked reports whether text is a whole-utterance reply
+// aimed at a request that no longer exists: "send it" / "confirm send", or (when
+// staleCtx) a bare yes/no/cancel. A longer request that merely contains a
+// withdrawal word is never a stale reply. A current agent offer or active Inbox
+// confirmation keeps its own yes/no handling; an offer that cannot answer the
+// reply (expired, or "send it") is discarded so it cannot be revived.
+func (s *Session) isStaleWholeReplyLocked(text string, staleCtx bool) bool {
+	reply := normalizeOfferReply(text)
+	confirm := spoken.Match(text) == spoken.DecisionConfirm
+	yesNo := staleCtx && (agentOfferYes[reply] || agentOfferNo[reply])
+	if !confirm && !yesNo {
+		return false
+	}
+	if yesNo {
+		if o := s.agentOffer; o != nil && o.epoch == s.epoch && !s.clock().After(o.expires) {
+			return false
+		}
+		if s.hasActivePendingInboxConfirmLocked() {
+			return false
+		}
+	}
+	s.agentOffer = nil
+	return true
+}
 
 // refuseStaleSpokenLocked answers a confirmation that no longer has a pending
-// request: "send it" always, and a bare yes/cancel only on the turn right after
-// a pending request was dropped. A currently armed agent offer keeps its own
-// handling. Nothing is dispatched and no offer is armed. Caller holds s.mu;
+// request. Nothing is dispatched and no offer is armed. Caller holds s.mu;
 // when handled is true s.mu has been released.
 func (s *Session) refuseStaleSpokenLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, sealedEv *SealedEvidence, staleCtx bool) (bool, error) {
 	sp := s.spokenConfirm
-	if s.agentOffer != nil || sealedEv == nil || !sealedEv.Final || sealedEv.Unavailable || sealedEv.Conflicting || sealedEv.Canceled {
+	if sealedEv == nil || !sealedEv.Final || sealedEv.Unavailable || sealedEv.Conflicting || sealedEv.Canceled {
 		return false, nil
 	}
-	d := spoken.Match(sealedEv.Text)
-	staleReply := staleCtx && (d == spoken.DecisionCancel || isBareYes(sealedEv.Text))
-	if d != spoken.DecisionConfirm && !staleReply {
+	if !s.isStaleWholeReplyLocked(sealedEv.Text, staleCtx) {
 		return false, nil
 	}
 	sp.counters.Refusals++
