@@ -117,6 +117,9 @@ type ProactiveSchedulerConfig struct {
 	OnLeaseLost          func(generation int64, reason string)
 	Metrics              *ProactiveMetrics
 	Logger               *slog.Logger
+	// CueMemory carries arrival-cue memory across scheduler replacement
+	// (reconnect). Nil gives this scheduler private memory.
+	CueMemory *ProactiveCueMemory
 }
 
 type proactiveRenderKey struct {
@@ -148,8 +151,7 @@ type ProactiveScheduler struct {
 	metrics              *ProactiveMetrics
 	logger               *slog.Logger
 	gateCounts           gateCounters
-	cueState             *voiceproto.ProactiveCueState
-	cuedIDs              map[string]struct{} // guarded by mu
+	cueMemory            *ProactiveCueMemory
 
 	mu                    sync.Mutex
 	evaluating            bool
@@ -197,6 +199,10 @@ func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
 	if metrics == nil {
 		metrics = DefaultProactiveMetrics()
 	}
+	cueMem := cfg.CueMemory
+	if cueMem == nil {
+		cueMem = NewProactiveCueMemory()
+	}
 	return &ProactiveScheduler{
 		store:                cfg.Store,
 		leaseCtrl:            cfg.LeaseCtrl,
@@ -216,8 +222,7 @@ func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
 		metrics:              metrics,
 		logger:               lg,
 		attemptedSummaries:   make(map[proactiveRenderKey]string),
-		cueState:             voiceproto.NewProactiveCueState(),
-		cuedIDs:              make(map[string]struct{}),
+		cueMemory:            cueMem,
 	}
 }
 
@@ -629,21 +634,14 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 // identities. A cue is skipped when every identity already had one (an earlier
 // single-update cue, or a retried or linked digest of the same arrivals). The
 // cue is keyed by the first identity not yet cued, so a batch that loses its
-// first member still maps onto identities already remembered. Memory lives for
-// the scheduler's (per-connection) lifetime.
+// first member still maps onto identities already remembered. Memory is owner-scoped
+// and outlives the scheduler (see ProactiveCueMemory).
 func (s *ProactiveScheduler) emitArrivalCue(ctx context.Context, ids []string, leaseGen int64, revalidate func(context.Context) error) {
-	s.mu.Lock()
-	var fresh []string
-	for _, id := range ids {
-		if _, done := s.cuedIDs[id]; !done {
-			fresh = append(fresh, id)
-		}
-	}
-	s.mu.Unlock()
+	fresh := s.cueMemory.unseen(ids)
 	if len(fresh) == 0 {
 		return
 	}
-	outcome, _ := s.rec.Session.EmitProactiveArrivalCue(ctx, s.cueState, fresh[0], func(callCtx context.Context) error {
+	outcome, _ := s.rec.Session.EmitProactiveArrivalCue(ctx, s.cueMemory.state, fresh[0], func(callCtx context.Context) error {
 		if err := s.verifyCueLease(callCtx, leaseGen); err != nil {
 			return err
 		}
@@ -651,14 +649,7 @@ func (s *ProactiveScheduler) emitArrivalCue(ctx context.Context, ids []string, l
 	})
 	switch outcome {
 	case voiceproto.ProactiveCueEmitted, voiceproto.ProactiveCueDuplicate, voiceproto.ProactiveCueCoalesced:
-		s.mu.Lock()
-		if len(s.cuedIDs) > 1024 {
-			s.cuedIDs = make(map[string]struct{})
-		}
-		for _, id := range ids {
-			s.cuedIDs[id] = struct{}{}
-		}
-		s.mu.Unlock()
+		s.cueMemory.remember(ids)
 	}
 }
 

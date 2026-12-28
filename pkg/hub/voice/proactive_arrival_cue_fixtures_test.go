@@ -95,8 +95,11 @@ func TestProactiveArrivalCueFixtures(t *testing.T) {
 		h.advance(2 * time.Second)
 
 		require.True(t, h.sched.EvaluateAndSpeak(ctx))
-		starts, _, _, _ := countOutboundKinds(h.rec.Session.DrainOutboundOrdered())
+		items := h.rec.Session.DrainOutboundOrdered()
+		starts, _, _, _ := countSpeechOutbound(items)
 		require.Equal(t, 1, starts)
+		cues, _ := countArrivalCueStreams(items)
+		require.Equal(t, 1, cues, "one arrival cue for the burst")
 
 		// The admission is a digest offer, not a single-update speech.
 		ownerUID := uuid.MustParse(h.ownerID)

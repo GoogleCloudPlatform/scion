@@ -18,11 +18,14 @@ package voice
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiverateevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
@@ -441,4 +444,141 @@ func TestProactiveArrivalCueWiringDigestAndCategories(t *testing.T) {
 		require.Zero(t, frames)
 		require.False(t, h.sched.IsBusy())
 	})
+}
+
+// newSchedulerWithCueMemory builds a replacement scheduler on the harness
+// session, as a reconnect would, sharing the given cue memory.
+func newSchedulerWithCueMemory(h *parityHarness, mem *ProactiveCueMemory) *ProactiveScheduler {
+	return NewProactiveScheduler(ProactiveSchedulerConfig{
+		Store:          h.ps,
+		LeaseCtrl:      h.leaseCtrl,
+		SessionRec:     h.rec,
+		UserID:         h.ownerID,
+		InstallationID: h.installationID,
+		Enabled: func() bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.expEnabled
+		},
+		VerifyAccess: func(_ context.Context, _ AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+			h.mu.Lock()
+			h.verifyCalls++
+			callNum := h.verifyCalls
+			cb := h.onVerifyAccess
+			res := h.accessResult
+			h.mu.Unlock()
+			if cb != nil {
+				cb(callNum, u)
+			}
+			return res, nil
+		},
+		Clock:         h.clock,
+		QuietGate:     1500 * time.Millisecond,
+		CatchUpWindow: 2 * time.Minute,
+		LeaseTTL:      15 * time.Second,
+		CueMemory:     mem,
+	})
+}
+
+func TestProactiveArrivalCueMemoryAcrossReconnect(t *testing.T) {
+	ctx := context.Background()
+
+	// setup cues the first arrival, then interrupts admission (a rate
+	// event lands after the cue, so the claim is refused) so the item stays pending.
+	setup := func(t *testing.T, mem *ProactiveCueMemory) *parityHarness {
+		h := newParityHarness(t, "gemini", false, "")
+		h.seedUpdateWithTopic("a", "A", h.clock())
+		h.seedUpdateWithTopic("b", "B", h.clock())
+		h.advance(2 * time.Second)
+		sched := newSchedulerWithCueMemory(h, mem)
+		h.mu.Lock()
+		h.onVerifyAccess = func(callNum int, _ *store.VoiceProactiveUpdate) {
+			// Digest path: 2 plan checks, 2 cue-revalidation checks, then the claim.
+			if callNum == 4 { // after the cue admitted, before the claim
+				_, gen, _ := h.leaseCtrl.Status()
+				_, err := h.client.VoiceProactiveRateEvent.Create().
+					SetOwnerUserID(uuid.MustParse(h.ownerID)).
+					SetKind(voiceproactiverateevent.KindSingleUpdate).
+					SetLeaseGeneration(gen).
+					SetClaimedAtMs(time.Now().UTC().UnixMilli() - 10_000).
+					Save(ctx)
+				require.NoError(t, err)
+			}
+		}
+		h.mu.Unlock()
+		require.False(t, sched.EvaluateAndSpeak(ctx))
+		items := h.rec.Session.DrainOutboundOrdered()
+		cues, _ := countArrivalCueStreams(items)
+		require.Equal(t, 1, cues, "the first admission attempt earns one cue")
+		starts, _, _, _ := countSpeechOutbound(items)
+		require.Zero(t, starts, "admission was interrupted before speech")
+		pending, err := h.ps.ListPendingUpdatesForSpeech(ctx, h.ownerID, 10)
+		require.NoError(t, err)
+		require.Len(t, pending, 2, "the interrupted items stay pending")
+
+		// The rate window clears; the next scheduler re-authorizes from scratch.
+		h.mu.Lock()
+		h.onVerifyAccess = nil
+		h.mu.Unlock()
+		_, err = h.client.VoiceProactiveRateEvent.Delete().Exec(ctx)
+		require.NoError(t, err)
+		h.advance(6 * time.Second)
+		return h
+	}
+
+	t.Run("shared_memory_no_repeat_cue_for_same_pending_items", func(t *testing.T) {
+		mem := NewProactiveCueMemory()
+		h := setup(t, mem)
+		reconnected := newSchedulerWithCueMemory(h, mem)
+
+		okk := reconnected.EvaluateAndSpeak(ctx)
+		require.True(t, okk, "re-authorized speech still proceeds")
+		items := h.rec.Session.DrainOutboundOrdered()
+		cues, _ := countArrivalCueStreams(items)
+		require.Zero(t, cues, "no repeat cue across reconnect")
+		starts, _, _, _ := countSpeechOutbound(items)
+		require.Equal(t, 1, starts)
+	})
+
+	t.Run("genuinely_new_item_still_cues_after_reconnect", func(t *testing.T) {
+		mem := NewProactiveCueMemory()
+		h := setup(t, mem)
+		h.seedUpdateWithTopic("c", "C", h.clock())
+		h.advance(2 * time.Second)
+		reconnected := newSchedulerWithCueMemory(h, mem)
+
+		require.True(t, reconnected.EvaluateAndSpeak(ctx))
+		items := h.rec.Session.DrainOutboundOrdered()
+		cues, _ := countArrivalCueStreams(items)
+		require.Equal(t, 1, cues, "the new arrival earns its own cue")
+		starts, _, _, _ := countSpeechOutbound(items)
+		require.Equal(t, 1, starts)
+	})
+
+	t.Run("private_memory_documents_the_reset", func(t *testing.T) {
+		h := setup(t, NewProactiveCueMemory())
+		reconnected := newSchedulerWithCueMemory(h, nil)
+		require.True(t, reconnected.EvaluateAndSpeak(ctx))
+		cues, _ := countArrivalCueStreams(h.rec.Session.DrainOutboundOrdered())
+		require.Equal(t, 1, cues, "without shared memory a replacement scheduler chimes again")
+	})
+}
+
+func TestProactiveCueMemoryBoundsAndOwnerScope(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	var reg ProactiveCueMemoryRegistry
+	a := reg.ForOwner("owner-a", now)
+	require.Same(t, a, reg.ForOwner("owner-a", now), "same owner shares memory")
+	require.NotSame(t, a, reg.ForOwner("owner-b", now), "owners are isolated")
+
+	for i := 0; i < proactiveCueMemoryIDCap+10; i++ {
+		a.remember([]string{"id-" + strconv.Itoa(i)})
+	}
+	require.Len(t, a.ids, proactiveCueMemoryIDCap)
+	require.Len(t, a.unseen([]string{"id-0", "id-" + strconv.Itoa(proactiveCueMemoryIDCap+9)}), 1, "oldest identities are evicted; recent ones kept")
+
+	for i := 0; i < proactiveCueMemoryOwnerCap+5; i++ {
+		reg.ForOwner("o-"+strconv.Itoa(i), now.Add(time.Duration(i)*time.Second))
+	}
+	require.LessOrEqual(t, len(reg.owners), proactiveCueMemoryOwnerCap)
 }

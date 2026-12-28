@@ -47,6 +47,7 @@ type Handler struct {
 	upgrader        websocket.Upgrader
 	replyRendererMu sync.Mutex
 	replyRenderer   replyrender.ReplyRenderer
+	cueMemories     ProactiveCueMemoryRegistry
 }
 
 var errCardPlayForbidden = errors.New("card play reply access revoked")
@@ -1024,7 +1025,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			OnLeaseLost: func(gen int64, reason string) {
 				emitLeaseStatus(rec, false, gen, reason)
 			},
-			Logger: h.logger(),
+			Logger:    h.logger(),
+			CueMemory: h.cueMemories.ForOwner(snap.UserID, cueClockNow(h.cfg.Clock)),
 		})
 		if leaseCtrl != nil && leaseCtrl.Enabled() {
 			if owner, gen, _ := leaseCtrl.Status(); owner && gen > 0 {
@@ -2283,4 +2285,11 @@ func writeJSONError(w http.ResponseWriter, status int, code, message string) {
 			"message": message,
 		},
 	})
+}
+
+func cueClockNow(clock func() time.Time) time.Time {
+	if clock == nil {
+		return time.Now()
+	}
+	return clock()
 }
