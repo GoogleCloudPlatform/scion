@@ -16,6 +16,7 @@ package voiceproto
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -433,4 +434,170 @@ func TestInboxConfirm_ExactVerification_ClarificationAndLimitation(t *testing.T)
 			}
 		})
 	}
+}
+
+type emptyFramesSynthProvider struct {
+	Provider
+	asked []string
+}
+
+func (p *emptyFramesSynthProvider) SynthesizeSpeechWithTranscript(_ context.Context, _, text string, _ AudioFormat, _ int) ([][]byte, string, error) {
+	p.asked = append(p.asked, text)
+	return [][]byte{}, text, nil
+}
+
+// TestDirectOutcome_ExactVerification_GateDenialAndProviderFailure verifies
+// that on eligible verifyExact direct clarification/limitation turns, both a
+// playback-gate denial and an ordinary provider/transport or empty-frame
+// synthesis failure preserve the canonical caption + one display-only
+// AudioUnavailableText with zero frames, zero playback starts, zero
+// session.error, zero sends, zero retries, and sanitized Handled diagnostics
+// on provider errors, while budget exhaustion keeps finishBudgetSynthesisRefusalLocked.
+func TestDirectOutcome_ExactVerification_GateDenialAndProviderFailure(t *testing.T) {
+	candidates := []RecipientCandidate{
+		{AgentID: "a-alpha", Project: "alpha", DisplayName: "reporter"},
+		{AgentID: "a-beta", Project: "beta", DisplayName: "reporter"},
+	}
+	plan := ProviderPlan{
+		Direct: &DirectOutcome{
+			Kind:       DirectOutcomeClarification,
+			Text:       "Which one?",
+			Candidates: candidates,
+		},
+	}
+	const wantCaption = "Which reporter did you mean: alpha or beta?"
+
+	commitErr := func(t *testing.T, sess *Session, epoch uint64, uttID, reqID string) error {
+		t.Helper()
+		if err := sess.HandleInputStart(InputStartMessage{
+			V: ProtocolVersion, Type: TypeInputStart, Epoch: epoch, UtteranceID: uttID,
+			StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+		}, reqID, "Ask the reporter"); err != nil {
+			t.Fatalf("HandleInputStart: %v", err)
+		}
+		return sess.HandleInputEnd(context.Background(), InputEndMessage{
+			V: ProtocolVersion, Type: TypeInputEnd, Epoch: epoch, UtteranceID: uttID,
+			StreamID: 1, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+		})
+	}
+
+	assertCaptionAndStatus := func(t *testing.T, msgs []Message, frames []AudioFrame, wantTimeline string, sess *Session) {
+		t.Helper()
+		if len(playbackStarts(msgs)) != 0 || len(frames) != 0 {
+			t.Fatalf("must release 0 playbacks and 0 frames, got starts=%d frames=%d", len(playbackStarts(msgs)), len(frames))
+		}
+		for _, m := range msgs {
+			if _, ok := m.(SessionErrorMessage); ok {
+				t.Fatalf("unexpected session.error: %+v", m)
+			}
+			if c, ok := m.(CaptionUpdateMessage); ok && c.PlaybackID != "" {
+				t.Fatalf("caption must have empty PlaybackID: %+v", c)
+			}
+		}
+		caps := assistantCaptions(msgs)
+		if len(caps) != 2 || caps[0] != wantCaption || caps[1] != AudioUnavailableText {
+			t.Fatalf("captions = %q, want [%q %q]", caps, wantCaption, AudioUnavailableText)
+		}
+		for _, va := range sess.VisibleAnswers() {
+			if va.Text == AudioUnavailableText || va.PlaybackID != "" {
+				t.Fatalf("AudioUnavailableText or PlaybackID leaked into VisibleAnswers: %+v", va)
+			}
+		}
+		var saw bool
+		for _, ev := range sess.Timeline() {
+			if ev.Kind == TimelineSpeechFailed && ev.Detail == wantTimeline {
+				saw = true
+			}
+		}
+		if !saw {
+			t.Fatalf("expected TimelineSpeechFailed(%s), got %+v", wantTimeline, sess.Timeline())
+		}
+	}
+
+	t.Run("playback_gate_denied", func(t *testing.T) {
+		vp := &verifiedSpeechProvider{Provider: &fixedPlanProvider{plan: plan}}
+		sess, disp, ready := newDirectAnswersTestSession(t, vp, true)
+		sess.SetPlaybackGate(func(context.Context) bool { return false })
+
+		if err := commitErr(t, sess, ready.Epoch, "utt_gate", "req_gate"); err != nil {
+			t.Fatalf("HandleInputEnd: %v, want nil", err)
+		}
+		if len(vp.asked) != 0 || len(disp.SentDMs()) != 0 {
+			t.Fatalf("synth=%d dms=%d, want 0/0", len(vp.asked), len(disp.SentDMs()))
+		}
+		msgs, frames := sess.DrainOutbound()
+		assertCaptionAndStatus(t, msgs, frames, "direct_playback_gate", sess)
+	})
+
+	t.Run("transport_failure_handled_no_session_error", func(t *testing.T) {
+		cause := errors.New("offline failure")
+		vp := &verifiedSpeechProvider{Provider: &fixedPlanProvider{plan: plan}, err: cause}
+		sess, disp, ready := newDirectAnswersTestSession(t, vp, true)
+
+		err := commitErr(t, sess, ready.Epoch, "utt_tx", "req_tx")
+		var stageErr *ProviderStageError
+		if !errors.As(err, &stageErr) || !stageErr.Handled || stageErr.Stage != ErrorStageSpeechSynthesis || !errors.Is(err, cause) {
+			t.Fatalf("err = %v, want Handled ProviderStageError(speech_synthesis, offline failure)", err)
+		}
+		if len(vp.asked) != 1 || len(disp.SentDMs()) != 0 {
+			t.Fatalf("synth=%d dms=%d, want 1/0 (no retry)", len(vp.asked), len(disp.SentDMs()))
+		}
+		msgs, frames := sess.DrainOutbound()
+		assertCaptionAndStatus(t, msgs, frames, "direct_synthesis_failed", sess)
+	})
+
+	t.Run("empty_frames_handled_no_session_error", func(t *testing.T) {
+		ep := &emptyFramesSynthProvider{Provider: &fixedPlanProvider{plan: plan}}
+		agents := []DirectoryAgent{
+			{AgentID: "a-alpha", Project: "alpha", DisplayName: "reporter", Allowed: true},
+			{AgentID: "a-beta", Project: "beta", DisplayName: "reporter", Allowed: true},
+		}
+		disp := NewSimDispatcher(agents)
+		sess := NewSession(ep, disp, SessionConfig{
+			SessionID:       "vs_direct_empty_frames",
+			FeedCorrelation: true,
+			Directory:       agents,
+		})
+		ready, herr := sess.HandleHello(context.Background(), SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+			Audio: DefaultAudioFormat(), Capabilities: []string{CapabilityDirectAnswers},
+		})
+		if herr != nil {
+			t.Fatalf("HandleHello: %v", herr)
+		}
+		sess.DrainOutbound()
+
+		err := commitErr(t, sess, ready.Epoch, "utt_empty", "req_empty")
+		var stageErr *ProviderStageError
+		if !errors.As(err, &stageErr) || !stageErr.Handled || stageErr.Stage != ErrorStageSpeechSynthesis {
+			t.Fatalf("err = %v, want Handled ProviderStageError(speech_synthesis)", err)
+		}
+		if len(ep.asked) != 1 || len(disp.SentDMs()) != 0 {
+			t.Fatalf("synth=%d dms=%d, want 1/0 (no retry)", len(ep.asked), len(disp.SentDMs()))
+		}
+		msgs, frames := sess.DrainOutbound()
+		assertCaptionAndStatus(t, msgs, frames, "direct_synthesis_failed", sess)
+	})
+
+	t.Run("budget_exhausted_preserved", func(t *testing.T) {
+		vp := &verifiedSpeechProvider{Provider: &fixedPlanProvider{plan: plan}, err: ErrTurnBudgetExhausted}
+		sess, disp, ready := newDirectAnswersTestSession(t, vp, true)
+
+		err := commitErr(t, sess, ready.Epoch, "utt_budget", "req_budget")
+		var stageErr *ProviderStageError
+		if !errors.As(err, &stageErr) || !stageErr.Handled || !errors.Is(err, ErrTurnBudgetExhausted) {
+			t.Fatalf("err = %v, want Handled ProviderStageError(ErrTurnBudgetExhausted)", err)
+		}
+		if len(disp.SentDMs()) != 0 {
+			t.Fatalf("dms = %d, want 0", len(disp.SentDMs()))
+		}
+		msgs, frames := sess.DrainOutbound()
+		if len(playbackStarts(msgs)) != 0 || len(frames) != 0 {
+			t.Fatalf("starts=%d frames=%d, want 0/0", len(playbackStarts(msgs)), len(frames))
+		}
+		caps := assistantCaptions(msgs)
+		if len(caps) != 3 || caps[0] != BudgetSpeechRefusedText || caps[1] != wantCaption || caps[2] != AudioUnavailableText {
+			t.Fatalf("captions = %q, want [%q %q %q]", caps, BudgetSpeechRefusedText, wantCaption, AudioUnavailableText)
+		}
+	})
 }

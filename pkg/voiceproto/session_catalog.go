@@ -270,6 +270,10 @@ func (s *Session) emitLocalDirectOutcomeLocked(
 	if err := s.beginPlaybackWithFramesLocked(pbKind, nil, direct.Text, frames, directCorr); err != nil {
 		discardLocalSpeech(provider, in.UtteranceID)
 		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
+		if verifyExact && s.canEmitAudioLocked() && s.activePlayback == nil {
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "local_direct_playback_failed")
+			s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
+		}
 		s.mu.Unlock()
 		return nil
 	}

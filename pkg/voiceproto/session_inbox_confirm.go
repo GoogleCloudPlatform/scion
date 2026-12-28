@@ -253,6 +253,10 @@ func (s *Session) emitInboxConfirmSpeechLocked(
 	}
 	if err := s.beginPlaybackWithFramesLocked(pbKind, nil, direct.Text, frames, directCorr); err != nil {
 		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), true)
+		if verifyExact && s.canEmitAudioLocked() && s.activePlayback == nil {
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "inbox_confirm_playback_failed")
+			s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
+		}
 		s.mu.Unlock()
 		if notify != nil {
 			notify()

@@ -2260,6 +2260,22 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		frames, directTranscript, checked, synthErr := s.synthesizeVerifiedLocked(clarifyCtx, in.UtteranceID, direct.Text, 4, verifyExact)
 		if synthErr != nil {
 			discardLocalSpeech(provider, in.UtteranceID)
+			if verifyExact && errors.Is(synthErr, errPlaybackGateDenied) {
+				if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+					s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_superseded_direct_caption")
+					s.mu.Unlock()
+					return nil
+				}
+				s.emitAssistantAnswerSourceLocked(in.UtteranceID, in.RequestID, citedRec)
+				s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
+				if s.canEmitAudioLocked() && s.activePlayback == nil {
+					s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "direct_playback_gate")
+					s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
+				}
+				s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, "", false, DebugReasonTextOnlyFallback)
+				s.mu.Unlock()
+				return nil
+			}
 			if errors.Is(synthErr, errPlaybackSuperseded) {
 				if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 					s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_superseded_direct_caption")
@@ -2274,6 +2290,22 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			}
 			if errors.Is(synthErr, ErrTurnBudgetExhausted) {
 				return s.finishBudgetSynthesisRefusalLocked(in, citedRec, direct, skipRecord, synthErr)
+			}
+			if verifyExact {
+				if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+					s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_direct_synthesis")
+					s.mu.Unlock()
+					return nil
+				}
+				s.emitAssistantAnswerSourceLocked(in.UtteranceID, in.RequestID, citedRec)
+				s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
+				if s.canEmitAudioLocked() && s.activePlayback == nil {
+					s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "direct_synthesis_failed")
+					s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
+				}
+				s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, "", false, DebugReasonTextOnlyFallback)
+				s.mu.Unlock()
+				return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: synthErr, Handled: true}
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, in.RequestID)
 			s.mu.Unlock()
@@ -2309,6 +2341,16 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		}
 		if err := s.beginPlaybackWithFramesLocked(pbKind, nil, direct.Text, frames, directCorr); err != nil {
 			discardLocalSpeech(provider, in.UtteranceID)
+			if verifyExact {
+				s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
+				if s.canEmitAudioLocked() && s.activePlayback == nil {
+					s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "direct_playback_failed")
+					s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
+				}
+				s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, directTranscript, false, DebugReasonTextOnlyFallback)
+				s.mu.Unlock()
+				return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err, Handled: true}
+			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, in.RequestID)
 			s.mu.Unlock()
 			return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
