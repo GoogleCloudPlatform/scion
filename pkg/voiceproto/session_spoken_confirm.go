@@ -424,17 +424,12 @@ func (s *Session) spokenPrepare(ctx context.Context, in SendInput, turnEpoch uin
 // speakSpoken speaks and captions one Hub-authored phrase. When readback is
 // true the playback feeds the fence for the pending request. Caller holds s.mu;
 // this releases it.
-func (s *Session) speakSpokenLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, text string, kind DirectOutcomeKind, readback bool, receipt *ToolOutcome) error {
+func (s *Session) speakSpokenLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, text string, kind DirectOutcomeKind, readback bool) error {
 	sp := s.spokenConfirm
 	if readback && sp != nil && sp.pending != nil {
 		sp.armed = sp.pending.DraftID
 	}
-	var local *spokenLocalSpeech
-	localFirst := false
-	if receipt != nil {
-		local = spokenLocalForReceipt(*receipt)
-	}
-	err := s.emitSpokenSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, text, kind, readback, local, localFirst)
+	err := s.emitSpokenSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, text, kind, readback)
 	if readback && sp != nil {
 		s.mu.Lock()
 		sp.armed = ""
@@ -462,8 +457,6 @@ func (s *Session) emitSpokenSpeechLocked(
 	text string,
 	kind DirectOutcomeKind,
 	readback bool,
-	local *spokenLocalSpeech,
-	localFirst bool,
 ) error {
 	discardLocalSpeech(provider, in.UtteranceID)
 	notify := s.onOutboundReady
@@ -474,14 +467,12 @@ func (s *Session) emitSpokenSpeechLocked(
 	caption := func(t string, k DirectOutcomeKind) {
 		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, t, k, visibleAnswerKindForOutcome(k), true)
 	}
-	// captionNoAudio shows a refusal or limitation that could not be spoken by
-	// the selected provider, truthfully marked as unspoken. Receipts keep their
-	// own caption path (bundled receipt audio is handled separately).
+	// captionNoAudio shows an outcome that was eligible for speech but could
+	// not be spoken by the selected provider, truthfully marked as unspoken.
+	// A deliberately silent turn (away, muted, busy) uses caption instead and
+	// never carries the status.
 	captionNoAudio := func(t string, k DirectOutcomeKind) {
-		if local == nil {
-			t = t + " " + SpokenAudioUnavailableCaption
-		}
-		caption(t, k)
+		caption(t+" "+SpokenAudioUnavailableCaption, k)
 	}
 	finish := func() error {
 		s.mu.Unlock()
@@ -504,39 +495,13 @@ func (s *Session) emitSpokenSpeechLocked(
 		return s.speakFixedLimitationLocked(turnCtx, provider, in, turnEpoch, turnID)
 	}
 
-	// playLocal plays trusted bundled speech with its own matching caption.
-	// Muted or unavailable audio, an active playback or a stale turn degrade
-	// to the caption alone, never to unverified provider audio.
-	playLocal := func() error {
-		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
-			s.mu.Unlock()
-			return nil
-		}
-		var frames [][]byte
-		if s.speechAllowedForTurnLocked() && s.canEmitAudioLocked() && s.activePlayback == nil {
-			frames = local.Frames(s.audioFormat)
-		}
-		if len(frames) == 0 {
-			caption(text, kind)
-			return finish()
-		}
-		corr := captionCorrelation{UtteranceID: in.UtteranceID, OutcomeKind: kind, SkipVisibleRecord: true}
-		if err := s.beginPlaybackWithFramesLocked(pbKind, nil, local.Text, frames, corr); err != nil {
-			caption(text, kind)
-		}
-		return finish()
-	}
-	if local != nil && localFirst {
-		return playLocal()
-	}
-
 	if !s.speechAllowedForTurnLocked() {
 		if readback {
 			s.spokenInvalidateLocked("readback_text_only")
-			captionNoAudio(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
+			caption(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
 			return finish()
 		}
-		captionNoAudio(text, kind)
+		caption(text, kind)
 		return finish()
 	}
 	// Every spoken-send utterance (readback, receipt, refusal) is verified
@@ -557,6 +522,23 @@ func (s *Session) emitSpokenSpeechLocked(
 			s.mu.Unlock()
 			return nil
 		}
+		// A lease or gate denial on an otherwise eligible turn is a specific
+		// kind of supersession: it is checked first so the user sees the
+		// truthful outcome with the status once. Deliberate stale, away,
+		// barge-in or revoked turns (output no longer eligible) stay quiet.
+		if errors.Is(synthErr, errPlaybackGateDenied) && s.canEmitAudioLocked() {
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "spoken_playback_gate")
+			if readback {
+				s.spokenInvalidateLocked("readback_playback_gate")
+				if sp := s.spokenConfirm; sp != nil {
+					sp.counters.Refusals++
+				}
+				captionNoAudio(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
+				return finish()
+			}
+			captionNoAudio(text, kind)
+			return finish()
+		}
 		if errors.Is(synthErr, errPlaybackSuperseded) {
 			if readback {
 				s.spokenInvalidateLocked("readback_superseded")
@@ -575,9 +557,6 @@ func (s *Session) emitSpokenSpeechLocked(
 			captionNoAudio(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
 			return finish()
 		}
-		if local != nil {
-			return playLocal()
-		}
 		captionNoAudio(text, kind)
 		return finish()
 	}
@@ -586,22 +565,19 @@ func (s *Session) emitSpokenSpeechLocked(
 			// Frames are dropped without ever being emitted.
 			return failReadback("readback_unverified")
 		}
-		// Unverified provider audio is never played: trusted bundled speech
-		// when the outcome has it, the caption otherwise.
+		// Unverified provider audio is never played: the caption with the
+		// display-only status.
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "spoken_speech_unverified")
-		if local != nil {
-			return playLocal()
-		}
 		captionNoAudio(text, kind)
 		return finish()
 	}
 	if !s.canEmitAudioLocked() || s.activePlayback != nil {
 		if readback {
 			s.spokenInvalidateLocked("readback_no_audio")
-			captionNoAudio(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
+			caption(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
 			return finish()
 		}
-		captionNoAudio(text, kind)
+		caption(text, kind)
 		return finish()
 	}
 	corr := captionCorrelation{UtteranceID: in.UtteranceID, OutcomeKind: kind, SkipVisibleRecord: true}
@@ -710,11 +686,11 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 		}
 	}
 	say := func(text string, kind DirectOutcomeKind) (bool, error) {
-		return true, s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, text, kind, false, nil)
+		return true, s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, text, kind, false)
 	}
 
-	sayReceipt := func(text string, o ToolOutcome) (bool, error) {
-		return true, s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, text, DirectOutcomeAnswer, false, &o)
+	sayReceipt := func(text string) (bool, error) {
+		return true, s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, text, DirectOutcomeAnswer, false)
 	}
 	switch {
 	case decision == spoken.DecisionCancel:
@@ -786,7 +762,7 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 	switch {
 	case outcome.Kind == SendOutcomeDispatched && outcome.Receipt != nil:
 		sp.counters.ConfirmedSends++
-		return sayReceipt(spokenReceiptText(*outcome.Receipt, p), outcome.Receipt.Outcome)
+		return sayReceipt(spokenReceiptText(*outcome.Receipt, p))
 	case outcome.SpokenText != "":
 		return say(outcome.SpokenText, DirectOutcomeLimitation)
 	default:
@@ -841,34 +817,9 @@ func (s *Session) spokenCaptureOverlapsAudioLocked(start time.Time) bool {
 	return start.Before(sp.audibleUntil.Add(sp.fence.EchoTail()))
 }
 
-// spokenLocalSpeech is trusted bundled speech: exact approved wording with a
-// matching caption and no provider call.
-type spokenLocalSpeech struct {
-	Text   string
-	Frames func(AudioFormat) [][]byte
-}
-
-// spokenLocalForReceipt returns outcome-appropriate bundled audio for a
-// receipt whose provider speech could not be verified. An uncertain delivery
-// is never turned into a denial, and a failure is never turned into a send.
-func spokenLocalForReceipt(outcome ToolOutcome) *spokenLocalSpeech {
-	switch outcome {
-	case ToolOutcomeAccepted:
-		return &spokenLocalSpeech{Text: ReceiptFallbackSpokenText, Frames: receiptFallbackFrames}
-	case ToolOutcomeUnknown:
-		return &spokenLocalSpeech{Text: UnknownReceiptFallbackSpokenText, Frames: func(f AudioFormat) [][]byte {
-			return pcmAssetFrames(unknownReceiptFallbackPCM, receiptFallbackAssetRateHz, f)
-		}}
-	default:
-		return &spokenLocalSpeech{Text: DeniedReceiptFallbackSpokenText, Frames: func(f AudioFormat) [][]byte {
-			return pcmAssetFrames(deniedReceiptFallbackPCM, receiptFallbackAssetRateHz, f)
-		}}
-	}
-}
-
 // speakFixedLimitationLocked speaks the fixed "could not read back" limitation
 // through the selected provider only; with no verified provider speech it is
 // captioned as unspoken. Caller holds s.mu; it is released before return.
 func (s *Session) speakFixedLimitationLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64) error {
-	return s.emitSpokenSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, SpokenReadbackUnavailableText, DirectOutcomeLimitation, false, nil, false)
+	return s.emitSpokenSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, SpokenReadbackUnavailableText, DirectOutcomeLimitation, false)
 }

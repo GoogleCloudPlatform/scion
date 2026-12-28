@@ -375,22 +375,6 @@ func assertAudio(t *testing.T, h heard, tag uint32) {
 	}
 }
 
-// assertBundled requires audible frames that carry none of the provider markers:
-// the trusted bundled speech, never provider audio.
-func assertBundled(t *testing.T, h heard) {
-	t.Helper()
-	if len(h.frames) == 0 {
-		t.Fatal("no bundled audio was heard")
-	}
-	for i, f := range h.frames {
-		if len(f) >= 4 {
-			if p := binary.BigEndian.Uint32(f[:4]) >> 16; p == 0xBEEF || p == 0xCAFE {
-				t.Fatalf("frame %d is provider audio", i)
-			}
-		}
-	}
-}
-
 func (r *spokenAdapterRig) onlyTarget(body string) {
 	r.t.Helper()
 	dms := r.disp.SentDMs()
@@ -571,9 +555,10 @@ func TestOpenAISpokenConfirm_RefusalAfterRejectedReadbackWithUnverifiableProvide
 	}
 }
 
-// A receipt the provider cannot verify is replaced by the matching bundled
-// line; the send still happened exactly once.
-func TestOpenAISpokenConfirm_UnverifiableReceiptUsesBundledAcceptedLine(t *testing.T) {
+// A receipt the provider cannot verify is never played and nothing is
+// substituted: the true receipt is captioned once with the display-only
+// status, and the send still happened exactly once.
+func TestOpenAISpokenConfirm_UnverifiableReceiptIsCaptionedWithStatus(t *testing.T) {
 	m := &spokenMock{turns: []spokenMockTurn{
 		{evidence: adapterSpokenRequest, tool: adapterTool},
 		{evidence: "send it"},
@@ -590,12 +575,11 @@ func TestOpenAISpokenConfirm_UnverifiableReceiptUsesBundledAcceptedLine(t *testi
 	r.speak()
 	r.onlyTarget("the build passed")
 	h, ok := r.listen()
-	if !ok {
-		t.Fatal("expected the bundled receipt to play")
+	if ok || len(h.frames) != 0 {
+		t.Fatalf("no receipt audio may play, got playback=%v frames=%d", ok, len(h.frames))
 	}
-	assertBundled(t, h)
-	if h.caption != voiceproto.ReceiptFallbackSpokenText {
-		t.Fatalf("caption = %q", h.caption)
+	if !strings.HasPrefix(h.caption, "Sent to") || !strings.HasSuffix(h.caption, " "+voiceproto.SpokenAudioUnavailableCaption) {
+		t.Fatalf("caption = %q, want the true receipt plus the status", h.caption)
 	}
 }
 

@@ -260,12 +260,6 @@ func TestSpeechUnavailableCueOnlyOnDelayedSpeechFailure(t *testing.T) {
 	if len(cues) != 1 || cues[0].start.TotalFrames != 1 || len(cues[0].frames) != 1 || cues[0].end.LastSentSeq != 0 {
 		t.Fatalf("successful reply cue changed: %+v", cues)
 	}
-
-	// Accepted-receipt fallback keeps its embedded speech and emits no cue.
-	frames := receiptFallbackFrames(DefaultAudioFormat())
-	if want := (59570/2 + 479) / 480; len(frames) != want {
-		t.Fatalf("receipt fallback frames = %d, want %d", len(frames), want)
-	}
 }
 
 func TestSpeechUnavailableCueInterruptionAndNoStacking(t *testing.T) {

@@ -332,9 +332,6 @@ type cueStreamState struct {
 }
 
 type activePlaybackState struct {
-	// LocalFallback marks the embedded "Okay, I sent it" receipt fallback; no
-	// arrival cue precedes the queued reply that follows it.
-	LocalFallback bool
 	PlaybackID    string
 	StreamID      uint32
 	Generation    uint64
@@ -2047,7 +2044,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 				if outcome.SpokenReadback {
 					kind = DirectOutcomeClarification
 				}
-				return s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, outcome.SpokenText, kind, outcome.SpokenReadback, nil)
+				return s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, outcome.SpokenText, kind, outcome.SpokenReadback)
 			}
 			if cat, line, speak := classifySendOutcome(outcome); speak {
 				// A verdict that is not an intentional silence (such as a
@@ -2145,6 +2142,22 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			hasRawTranscript:      spoken.RawProviderTranscript != "" || spoken.InvariantOverridden,
 		}); err != nil {
 			discardLocalSpeech(provider, reqID)
+			if errors.Is(err, errPlaybackGateDenied) && s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) && s.canEmitAudioLocked() {
+				// A lease or gate denial on an otherwise eligible turn: show the
+				// receipt as text once with the display-only status. Deliberate
+				// stale, away, barge-in or revoked turns fall through to the
+				// quiet supersession branch below.
+				if s.inFlightReceiptRequest == reqID {
+					s.inFlightReceiptRequest = ""
+				}
+				s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "receipt_playback_gate")
+				s.emitTextReceiptLocked(reqID, in.UtteranceID, spoken.Text)
+				s.emitAudioUnavailableStatusLocked(reqID, in.UtteranceID)
+				s.recordDebugTextTurnLocked(DebugEntryOrdinaryTurn, turnID, reqID, in.UtteranceID, spoken.Text, spoken.RawProviderTranscript, spoken.InvariantOverridden, DebugReasonTextOnlyFallback)
+				s.drainQueuedRepliesAfterTextReceiptLocked(turnCtx)
+				s.mu.Unlock()
+				return nil
+			}
 			if errors.Is(err, errPlaybackSuperseded) {
 				if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 					if s.inFlightReceiptRequest == reqID {
@@ -2168,10 +2181,10 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 				s.recordDebugTextTurnLocked(DebugEntryOrdinaryTurn, turnID, reqID, in.UtteranceID, spoken.Text, spoken.RawProviderTranscript, spoken.InvariantOverridden, DebugReasonTextOnlyFallback)
 				return s.finishReceiptFallbackLocked(turnCtx, reqID, in.UtteranceID, ErrorStageSpeechSynthesis, err)
 			}
-			if errors.Is(err, ErrReceiptInvariantSuppressed) {
-				if fallbackText, fallbackFrames, ok := nonAcceptedReceiptFallback(rec.Outcome, s.audioFormat); ok {
+			if errors.Is(err, ErrReceiptInvariantSuppressed) || errors.Is(err, ErrSpeechUnavailable) {
+				if fallbackText, ok := nonAcceptedReceiptFallback(rec.Outcome); ok {
 					s.recordDebugTextTurnLocked(DebugEntryOrdinaryTurn, turnID, reqID, in.UtteranceID, fallbackText, spoken.RawProviderTranscript, spoken.InvariantOverridden, DebugReasonTextOnlyFallback)
-					return s.finishNonAcceptedReceiptFallbackLocked(turnCtx, kind, reqID, in.UtteranceID, fallbackText, fallbackFrames, ErrorStageSpeechSynthesis, err)
+					return s.finishNonAcceptedReceiptFallbackLocked(turnCtx, kind, reqID, in.UtteranceID, fallbackText, ErrorStageSpeechSynthesis, err)
 				}
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, reqID)
@@ -2738,7 +2751,6 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		finishedKind := pb.Kind
 		finishedPlaybackID := pb.PlaybackID
 		finishedMsgIDs := pb.MessageIDs
-		finishedLocalFallback := pb.LocalFallback
 		finishedRecapID := pb.RecapID
 		finishedCaptionText := pb.CaptionText
 		s.activePlayback = nil
@@ -2812,17 +2824,6 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		// drain eligible fresh replies after offer completion as well (backlog
 		// items remain held by AwaitExplicitSelection).
 		if s.canEmitAudioLocked() {
-			if finishedLocalFallback {
-				// The spoken fallback already marked the transition; play the
-				// next reply directly without an extra arrival cue.
-				if rec := s.nextPlayableReplyLocked(); rec != nil && s.activePlayback == nil && s.activeSynthID == 0 && s.pendingCardPlay == nil && s.activeCardPlay == nil {
-					if s.catchupAfterNextTurn && s.awaitingSelectionCountLocked() == 0 {
-						s.catchupAfterNextTurn = false
-					}
-					s.playReplyLocked(ctx, rec)
-					return nil
-				}
-			}
 			if finishedKind == PlaybackKindReceipt || finishedKind == PlaybackKindReply {
 				s.drainOrOfferCatchupLocked(ctx)
 				return nil
@@ -4178,97 +4179,91 @@ func (s *Session) emitPendingCardsLocked() {
 }
 
 // ReceiptFallbackCaption is the fixed, Hub-authored caption shown when an
-// accepted receipt cannot be spoken at all. It never contains provider text.
-const ReceiptFallbackCaption = "Message sent. Spoken confirmation unavailable."
+// accepted receipt cannot be spoken. It never contains provider text.
+const ReceiptFallbackCaption = "Message sent."
+
+// emitAudioUnavailableStatusLocked shows the display-only "Audio unavailable."
+// status once, as its own final span with no playback ID. It is never
+// synthesized, recorded as a visible answer or spoken text, or acknowledged.
+func (s *Session) emitAudioUnavailableStatusLocked(reqID, utteranceID string) {
+	s.emitTextReceiptWithOptionsLocked(reqID, utteranceID, AudioUnavailableText, DirectOutcomeNone, VisibleAnswerReceipt, true)
+}
+
+// receiptSpeechEligibleLocked reports whether a receipt whose speech failed
+// was otherwise eligible to speak. A deliberately silent turn (away, muted,
+// user speaking, another turn queued) shows the outcome without the status.
+func (s *Session) receiptSpeechEligibleLocked() bool {
+	return s.speechAllowedForTurnLocked() && s.activePlayback == nil
+}
+
+// emitReceiptCaptionLocked shows a receipt outcome as a single final caption
+// and, when speech was eligible, the display-only status once.
+func (s *Session) emitReceiptCaptionLocked(ctx context.Context, reqID, utteranceID, text string, kind VisibleAnswerKind, eligible bool) {
+	s.nextCaptionSeq++
+	captionMsg := CaptionUpdateMessage{
+		V:       ProtocolVersion,
+		Type:    TypeCaptionUpdate,
+		Epoch:   s.epoch,
+		Speaker: CaptionSpeakerAssistant,
+		SpanID:  fmt.Sprintf("cap_%04d", s.nextCaptionSeq),
+		Seq:     s.nextCaptionSeq,
+		Text:    text,
+		Final:   true,
+	}
+	if s.feedCorrelation {
+		captionMsg.RequestID = reqID
+		captionMsg.UtteranceID = utteranceID
+	}
+	if err := s.emitMessageLocked(captionMsg); err == nil {
+		s.recordVisibleAnswerLocked(utteranceID, captionMsg.SpanID, "", text, kind)
+	}
+	if eligible {
+		s.emitAudioUnavailableStatusLocked(reqID, utteranceID)
+		// No receipt playback will complete to advance the queue, so let any
+		// replies that arrived during the turn play now.
+		s.drainQueuedRepliesAfterTextReceiptLocked(ctx)
+	}
+}
+
+// drainQueuedRepliesAfterTextReceiptLocked starts queued replies after a
+// receipt that was shown as text because its speech failed.
+func (s *Session) drainQueuedRepliesAfterTextReceiptLocked(ctx context.Context) {
+	if s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 {
+		s.drainOrOfferCatchupLocked(ctx)
+	}
+}
 
 // finishReceiptFallbackLocked recovers an accepted receipt whose provider
-// spoken confirmation is unavailable. When output is idle it plays the
-// embedded local "Okay, I sent it" speech through the normal receipt playback
-// pipeline (so interruption, acks and queue draining behave as for any
-// receipt), captioned with the same words. Otherwise it emits only the
-// authoritative caption. It never emits a separate cue, provider_error frame,
-// provider call, or dispatch retry. Only verified accepted receipts reach this
-// path. The returned error is marked Handled so the Hub can still log the
-// sanitized trigger. s.mu is held on entry and released before return.
+// spoken confirmation is unavailable. Only the selected provider ever speaks a
+// receipt: this shows the truthful accepted caption and, when speech was
+// eligible, the display-only "Audio unavailable." status once. It never emits
+// audio, a cue, a provider_error frame, a provider call, or a dispatch retry.
+// Only verified accepted receipts reach this path. The returned error is
+// marked Handled so the Hub can still log the sanitized trigger. s.mu is held
+// on entry and released before return.
 func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, utteranceID string, stage ErrorStage, cause error) error {
 	if s.inFlightReceiptRequest == reqID {
 		s.inFlightReceiptRequest = ""
 	}
-	corr := captionCorrelation{RequestID: reqID, UtteranceID: utteranceID}
-	spoke := false
-	if s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 {
-		if frames := receiptFallbackFrames(s.audioFormat); len(frames) > 0 {
-			spoke = s.beginPlaybackWithFramesLocked(PlaybackKindReceipt, nil, ReceiptFallbackSpokenText, frames, corr) == nil
-			if spoke && s.activePlayback != nil {
-				s.activePlayback.LocalFallback = true
-			}
-		}
-	}
-	if !spoke {
-		s.nextCaptionSeq++
-		captionMsg := CaptionUpdateMessage{
-			V:       ProtocolVersion,
-			Type:    TypeCaptionUpdate,
-			Epoch:   s.epoch,
-			Speaker: CaptionSpeakerAssistant,
-			SpanID:  fmt.Sprintf("cap_%04d", s.nextCaptionSeq),
-			Seq:     s.nextCaptionSeq,
-			Text:    ReceiptFallbackCaption,
-			Final:   true,
-		}
-		if s.feedCorrelation {
-			captionMsg.RequestID = reqID
-			captionMsg.UtteranceID = utteranceID
-		}
-		if err := s.emitMessageLocked(captionMsg); err == nil {
-			s.recordVisibleAnswerLocked(utteranceID, captionMsg.SpanID, "", ReceiptFallbackCaption, VisibleAnswerReceipt)
-		}
-	}
+	s.emitReceiptCaptionLocked(ctx, reqID, utteranceID, ReceiptFallbackCaption, VisibleAnswerReceipt, s.receiptSpeechEligibleLocked())
 	s.mu.Unlock()
 	return &ProviderStageError{Stage: stage, Err: cause, Handled: true}
 }
 
 // finishNonAcceptedReceiptFallbackLocked recovers a denied, ambiguous, or
-// unknown receipt whose non-canonical provider speech was suppressed by the
-// receipt invariant. When output is idle it plays the outcome's embedded
-// neutral canonical speech through the normal playback pipeline, captioned
-// with the exact same words. Otherwise it emits only that canonical caption.
-// It never emits a session.error frame, provider call, or dispatch retry.
-// The returned error is marked Handled so the Hub still logs the sanitized
-// invariant_suppressed / invariant_reason diagnostic. s.mu is held on entry
-// and released before return.
-func (s *Session) finishNonAcceptedReceiptFallbackLocked(ctx context.Context, kind PlaybackKind, reqID, utteranceID, spokenText string, frames [][]byte, stage ErrorStage, cause error) error {
+// unknown receipt whose provider speech was suppressed by the receipt
+// invariant or could not be synthesized. It shows the canonical caption for
+// the actual outcome and, when speech was eligible, the display-only "Audio
+// unavailable." status once. It never emits audio, a session.error frame,
+// provider call, or dispatch retry. The returned error is marked Handled so
+// the Hub still logs the sanitized diagnostic. s.mu is held on entry and
+// released before return.
+func (s *Session) finishNonAcceptedReceiptFallbackLocked(ctx context.Context, kind PlaybackKind, reqID, utteranceID, text string, stage ErrorStage, cause error) error {
 	if s.inFlightReceiptRequest == reqID {
 		s.inFlightReceiptRequest = ""
 	}
 	corr := captionCorrelation{RequestID: reqID, UtteranceID: utteranceID}
-	spoke := false
-	if s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 && len(frames) > 0 {
-		spoke = s.beginPlaybackWithFramesLocked(kind, nil, spokenText, frames, corr) == nil
-		if spoke && s.activePlayback != nil {
-			s.activePlayback.LocalFallback = true
-		}
-	}
-	if !spoke {
-		s.nextCaptionSeq++
-		captionMsg := CaptionUpdateMessage{
-			V:       ProtocolVersion,
-			Type:    TypeCaptionUpdate,
-			Epoch:   s.epoch,
-			Speaker: CaptionSpeakerAssistant,
-			SpanID:  fmt.Sprintf("cap_%04d", s.nextCaptionSeq),
-			Seq:     s.nextCaptionSeq,
-			Text:    spokenText,
-			Final:   true,
-		}
-		if s.feedCorrelation {
-			captionMsg.RequestID = reqID
-			captionMsg.UtteranceID = utteranceID
-		}
-		if err := s.emitMessageLocked(captionMsg); err == nil {
-			s.recordVisibleAnswerLocked(utteranceID, captionMsg.SpanID, "", spokenText, visibleAnswerKindForPlayback(kind, corr))
-		}
-	}
+	s.emitReceiptCaptionLocked(ctx, reqID, utteranceID, text, visibleAnswerKindForPlayback(kind, corr), s.receiptSpeechEligibleLocked())
 	s.mu.Unlock()
 	return &ProviderStageError{Stage: stage, Err: cause, Handled: true}
 }

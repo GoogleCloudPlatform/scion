@@ -488,7 +488,7 @@ func TestHandlerPostReadyProviderErrorStagesAndSanitizedLogging(t *testing.T) {
 
 // TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause covers accepted
 // receipts whose spoken confirmation is unavailable: the client gets a caption
-// and one cue instead of provider_error, and the Hub still logs which trigger
+// and the display-only status instead of provider_error, and the Hub still logs which trigger
 // fired exactly once, without any provider text.
 func TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause(t *testing.T) {
 	const raw = "RAW_PROVIDER_TEXT_MARKER"
@@ -581,8 +581,8 @@ func TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause(t *testing.T) {
 				UtteranceID: "utt_fb", StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
 			})
 
-			var sawTool, sawCaption, sawCue bool
-			for !sawCue || !sawCaption {
+			var sawTool, sawCaption, sawStatus bool
+			for !sawStatus || !sawCaption {
 				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 				mt, data, err := conn.ReadMessage()
 				if err != nil {
@@ -599,12 +599,12 @@ func TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause(t *testing.T) {
 				case voiceproto.ToolResultMessage:
 					sawTool = true
 				case voiceproto.CaptionUpdateMessage:
-					sawCaption = m.Text == voiceproto.ReceiptFallbackSpokenText
+					sawCaption = sawCaption || m.Text == voiceproto.ReceiptFallbackCaption
+					sawStatus = sawStatus || m.Text == voiceproto.AudioUnavailableText
 				case voiceproto.PlaybackStartMessage:
-					if m.Kind == voiceproto.PlaybackKindCue {
-						t.Fatalf("fallback must not emit a cue: %#v", m)
+					if m.Kind == voiceproto.PlaybackKindCue || m.Kind == voiceproto.PlaybackKindReceipt {
+						t.Fatalf("fallback must not emit a cue or receipt playback: %#v", m)
 					}
-					sawCue = m.Kind == voiceproto.PlaybackKindReceipt
 				case voiceproto.SessionErrorMessage:
 					t.Fatalf("handled fallback must not emit provider_error: %#v", m)
 				}
@@ -738,12 +738,12 @@ func TestHandlerSuppressedDenialFallbackLogsInvariantReasonWithoutRecoverableErr
 				UtteranceID: "utt_deny_" + tc.name, StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
 			})
 
-			var sawTool, sawCaption, sawPlayback bool
-			for !sawPlayback || !sawCaption {
+			var sawTool, sawCaption, sawStatus bool
+			for !sawStatus || !sawCaption {
 				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 				mt, data, err := conn.ReadMessage()
 				if err != nil {
-					t.Fatalf("read: %v (tool=%v caption=%v playback=%v)", err, sawTool, sawCaption, sawPlayback)
+					t.Fatalf("read: %v (tool=%v caption=%v status=%v)", err, sawTool, sawCaption, sawStatus)
 				}
 				if mt != websocket.TextMessage {
 					continue
@@ -756,15 +756,18 @@ func TestHandlerSuppressedDenialFallbackLogsInvariantReasonWithoutRecoverableErr
 				case voiceproto.ToolResultMessage:
 					sawTool = m.Outcome == tc.outcome
 				case voiceproto.CaptionUpdateMessage:
-					sawCaption = m.Text == tc.wantCaption
+					sawCaption = sawCaption || m.Text == tc.wantCaption
+					sawStatus = sawStatus || m.Text == voiceproto.AudioUnavailableText
 				case voiceproto.PlaybackStartMessage:
-					sawPlayback = m.Kind == tc.wantKind
+					if m.Kind == tc.wantKind {
+						t.Fatalf("suppressed %s fallback must not play audio: %#v", tc.name, m)
+					}
 				case voiceproto.SessionErrorMessage:
 					t.Fatalf("suppressed %s fallback must not emit session.error: %#v", tc.name, m)
 				}
 			}
-			if !sawTool || !sawCaption || !sawPlayback {
-				t.Fatalf("tool=%v caption=%v playback=%v, want all true", sawTool, sawCaption, sawPlayback)
+			if !sawTool || !sawCaption || !sawStatus {
+				t.Fatalf("tool=%v caption=%v status=%v, want all true", sawTool, sawCaption, sawStatus)
 			}
 
 			deadline := time.Now().Add(5 * time.Second)

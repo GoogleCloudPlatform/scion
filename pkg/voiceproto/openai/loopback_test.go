@@ -15,7 +15,6 @@
 package openai
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -2201,7 +2200,6 @@ func TestLoopback_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T)
 	}
 
 	seenCaptions := map[string]string{}
-	seenFirstFrames := map[string]string{}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2273,6 +2271,7 @@ func TestLoopback_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T)
 
 			var pbStart *voiceproto.PlaybackStartMessage
 			var caption *voiceproto.CaptionUpdateMessage
+			statusCount := 0
 			for _, m := range sess.OutboundMessages() {
 				switch msg := m.(type) {
 				case voiceproto.SessionErrorMessage:
@@ -2283,31 +2282,28 @@ func TestLoopback_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T)
 						pbStart = &cp
 					}
 				case voiceproto.CaptionUpdateMessage:
+					if msg.Text == voiceproto.AudioUnavailableText {
+						statusCount++
+						continue
+					}
 					cp := msg
 					caption = &cp
 				}
 			}
-			if pbStart == nil || caption == nil || caption.Text != tc.wantCaption || caption.PlaybackID != pbStart.PlaybackID {
-				t.Fatalf("pbStart=%+v caption=%+v, want kind=%s caption=%q", pbStart, caption, tc.wantKind, tc.wantCaption)
+			if pbStart != nil || caption == nil || caption.Text != tc.wantCaption || caption.PlaybackID != "" || statusCount != 1 {
+				t.Fatalf("pbStart=%+v caption=%+v status=%d, want no playback, caption=%q and one status", pbStart, caption, statusCount, tc.wantCaption)
 			}
-			if caption.Text == voiceproto.ReceiptFallbackSpokenText {
+			if caption.Text == voiceproto.ReceiptFallbackCaption {
 				t.Fatalf("non-accepted fallback must not say %q", caption.Text)
 			}
-			frames := sess.OutboundFrames()
-			if len(frames) < 2 {
-				t.Fatalf("frames = %d, want multi-frame fallback speech", len(frames))
-			}
-			for _, f := range frames {
-				if bytes.Equal(f.Payload, hallucinatedPCM[:len(f.Payload)]) {
-					t.Fatal("hallucinated provider PCM leaked")
-				}
+			if frames := sess.OutboundFrames(); len(frames) != 0 {
+				t.Fatalf("frames = %d, want no audio (hallucinated provider PCM must not leak)", len(frames))
 			}
 			if len(diagEvents) == 0 {
 				t.Fatal("expected turn_diag events")
 			}
 			if tc.name == "denied" || tc.name == "ambiguous" || tc.name == "unknown" {
 				seenCaptions[tc.name] = caption.Text
-				seenFirstFrames[tc.name] = string(frames[0].Payload)
 			}
 		})
 	}
@@ -2318,9 +2314,6 @@ func TestLoopback_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T)
 			a, b := keys[i], keys[j]
 			if seenCaptions[a] == seenCaptions[b] {
 				t.Fatalf("duplicate fallback caption %q across outcomes %s and %s", seenCaptions[a], a, b)
-			}
-			if seenFirstFrames[a] == seenFirstFrames[b] {
-				t.Fatalf("duplicate fallback audio across outcomes %s and %s", a, b)
 			}
 		}
 	}

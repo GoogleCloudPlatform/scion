@@ -21,7 +21,7 @@ import (
 	"testing"
 )
 
-func TestNonAcceptedReceiptFallback_SuppressedPlaysDistinctCanonicalLines(t *testing.T) {
+func TestNonAcceptedReceiptFallback_SuppressedShowsDistinctCanonicalCaptions(t *testing.T) {
 	cases := []struct {
 		name         string
 		outcome      ToolOutcome
@@ -82,7 +82,6 @@ func TestNonAcceptedReceiptFallback_SuppressedPlaysDistinctCanonicalLines(t *tes
 	}
 
 	seenCaptions := map[ToolOutcome]string{}
-	seenFirstFrames := map[ToolOutcome]string{}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,8 +121,9 @@ func TestNonAcceptedReceiptFallback_SuppressedPlaysDistinctCanonicalLines(t *tes
 			var (
 				errCount     int
 				cueCount     int
-				pbStart      *PlaybackStartMessage
-				caption      *CaptionUpdateMessage
+				playbacks    int
+				captions     []CaptionUpdateMessage
+				status       int
 				acceptedText bool
 			)
 			for _, m := range h.sess.OutboundMessages() {
@@ -134,16 +134,18 @@ func TestNonAcceptedReceiptFallback_SuppressedPlaysDistinctCanonicalLines(t *tes
 					switch msg.Kind {
 					case PlaybackKindCue:
 						cueCount++
-					case tc.wantKind:
-						cp := msg
-						pbStart = &cp
+					default:
+						playbacks++
 					}
 				case CaptionUpdateMessage:
-					if msg.Text == ReceiptFallbackSpokenText || msg.Text == ReceiptFallbackCaption {
+					switch msg.Text {
+					case ReceiptFallbackCaption:
 						acceptedText = true
+					case AudioUnavailableText:
+						status++
+					default:
+						captions = append(captions, msg)
 					}
-					cp := msg
-					caption = &cp
 				}
 			}
 			if errCount != 0 {
@@ -155,29 +157,19 @@ func TestNonAcceptedReceiptFallback_SuppressedPlaysDistinctCanonicalLines(t *tes
 			if acceptedText {
 				t.Fatalf("non-accepted outcome %s emitted accepted fallback text", tc.outcome)
 			}
-			if pbStart == nil {
-				t.Fatalf("missing playback.start with kind %q", tc.wantKind)
+			if playbacks != 0 || len(h.sess.OutboundFrames()) != 0 {
+				t.Fatalf("playbacks=%d frames=%d, want no audio for %s", playbacks, len(h.sess.OutboundFrames()), tc.outcome)
 			}
-			if caption == nil || caption.Text != tc.wantCaption || caption.PlaybackID != pbStart.PlaybackID {
-				t.Fatalf("caption = %+v, want text=%q bound to playback %q", caption, tc.wantCaption, pbStart.PlaybackID)
+			if len(captions) != 1 || captions[0].Text != tc.wantCaption || captions[0].PlaybackID != "" {
+				t.Fatalf("captions = %+v, want exactly one %q with no playback ID", captions, tc.wantCaption)
 			}
+			if status != 1 {
+				t.Fatalf("Audio unavailable status count = %d, want 1", status)
+			}
+			caption := captions[0]
 			lower := strings.ToLower(caption.Text)
 			if strings.Contains(lower, "i sent") || strings.Contains(lower, "message sent") {
 				t.Fatalf("non-accepted caption %q must not imply a send", caption.Text)
-			}
-
-			var frames [][]byte
-			for _, f := range h.sess.OutboundFrames() {
-				if f.StreamID == pbStart.StreamID {
-					frames = append(frames, f.Payload)
-				}
-			}
-			if len(frames) == 0 {
-				t.Fatalf("expected non-empty fallback PCM frames for %s", tc.outcome)
-			}
-			acceptedFrames := receiptFallbackFrames(DefaultAudioFormat())
-			if len(acceptedFrames) > 0 && string(frames[0]) == string(acceptedFrames[0]) {
-				t.Fatalf("%s played accepted fallback audio", tc.outcome)
 			}
 
 			// Verify turn_diag preserved dispatch outcome and completion stage.
@@ -196,12 +188,11 @@ func TestNonAcceptedReceiptFallback_SuppressedPlaysDistinctCanonicalLines(t *tes
 
 			if tc.name == string(tc.outcome) {
 				seenCaptions[tc.outcome] = caption.Text
-				seenFirstFrames[tc.outcome] = string(frames[0])
 			}
 		})
 	}
 
-	// Denied, ambiguous, and unknown must all have distinct canonical lines and audio.
+	// Denied, ambiguous, and unknown must all have distinct canonical captions.
 	outcomes := []ToolOutcome{ToolOutcomeDenied, ToolOutcomeAmbiguous, ToolOutcomeUnknown}
 	for i := 0; i < len(outcomes); i++ {
 		for j := i + 1; j < len(outcomes); j++ {
@@ -209,82 +200,44 @@ func TestNonAcceptedReceiptFallback_SuppressedPlaysDistinctCanonicalLines(t *tes
 			if seenCaptions[a] == seenCaptions[b] {
 				t.Fatalf("outcomes %s and %s share identical caption %q", a, b, seenCaptions[a])
 			}
-			if seenFirstFrames[a] == seenFirstFrames[b] {
-				t.Fatalf("outcomes %s and %s share identical audio", a, b)
-			}
 		}
 	}
 }
 
-func TestNonAcceptedReceiptFallback_AssetsAreIntelligibleAndResample(t *testing.T) {
-	format := DefaultAudioFormat()
+func TestNonAcceptedReceiptFallback_CaptionsAreDistinctAndAcceptedHasNone(t *testing.T) {
+	seen := map[string]ToolOutcome{}
 	for _, outcome := range []ToolOutcome{ToolOutcomeDenied, ToolOutcomeAmbiguous, ToolOutcomeUnknown} {
-		t.Run(string(outcome), func(t *testing.T) {
-			text, frames, ok := nonAcceptedReceiptFallback(outcome, format)
-			if !ok || text == "" || len(frames) == 0 {
-				t.Fatalf("nonAcceptedReceiptFallback(%s) = (%q, %d frames, %v)", outcome, text, len(frames), ok)
-			}
-			ms := len(frames) * format.FrameDurationMs
-			if ms < 700 || ms > 3500 {
-				t.Fatalf("duration %d ms outside speech-like range", ms)
-			}
-			var nonzero bool
-			for _, f := range frames {
-				if len(f) != format.BytesPerFrame() {
-					t.Fatalf("frame len %d, want %d", len(f), format.BytesPerFrame())
-				}
-				for _, b := range f {
-					if b != 0 {
-						nonzero = true
-					}
-				}
-			}
-			if !nonzero {
-				t.Fatal("asset is silent")
-			}
-			for _, rate := range []int{16000, 48000} {
-				alt := AudioFormat{Encoding: AudioEncodingPCM16, SampleRateHz: rate, Channels: 1, FrameDurationMs: 20}
-				_, altFrames, ok := nonAcceptedReceiptFallback(outcome, alt)
-				if !ok || len(altFrames) == 0 {
-					t.Fatalf("rate %d: empty resampled frames", rate)
-				}
-				for _, fr := range altFrames {
-					if len(fr) != alt.BytesPerFrame() {
-						t.Fatalf("rate %d: frame len %d, want %d", rate, len(fr), alt.BytesPerFrame())
-					}
-				}
-			}
-		})
+		text, ok := nonAcceptedReceiptFallback(outcome)
+		if !ok || text == "" {
+			t.Fatalf("nonAcceptedReceiptFallback(%s) = (%q, %v)", outcome, text, ok)
+		}
+		if prev, dup := seen[text]; dup {
+			t.Fatalf("outcomes %s and %s share caption %q", prev, outcome, text)
+		}
+		seen[text] = outcome
+	}
+	if text, ok := nonAcceptedReceiptFallback(ToolOutcomeAccepted); ok || text != "" {
+		t.Fatalf("accepted must not use the non-accepted fallback, got (%q, %v)", text, ok)
 	}
 }
 
-func TestNonAcceptedReceiptFallback_TextOnlyWhenAudioUnavailable(t *testing.T) {
+func TestNonAcceptedReceiptFallback_AwayShowsCaptionWithoutStatus(t *testing.T) {
 	invErr := &ReceiptInvariantError{Reason: InvariantReasonDeniedNonCanonical}
-	h := newReceiptFallbackHarness(t, ToolOutcomeDenied, spokenOK, invErr)
-	// Switch to an audio format that cannot carry the mono PCM16 asset so
-	// finishNonAcceptedReceiptFallbackLocked takes the text-only caption path.
-	h.sess.mu.Lock()
-	h.sess.audioFormat.Channels = 2
-	h.sess.mu.Unlock()
+	h := newReceiptFallbackHarness(t, ToolOutcomeDenied, func(h *receiptFallbackHarness) receiptFn {
+		return func(ctx context.Context, _ string, _ ToolResultMessage) (SpokenResponse, error) {
+			_ = h.sess.HandleActivityUpdate(ctx, ActivityUpdateMessage{
+				V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: h.epoch, Presence: PresenceAway,
+			})
+			return SpokenResponse{Text: "Not allowed.", FrameCount: 2}, nil
+		}
+	}, invErr)
 	err := h.turn(t, "u1", 1, "req_fb")
 	var stageErr *ProviderStageError
-	if !errors.As(err, &stageErr) || !stageErr.Handled || !errors.Is(err, ErrReceiptInvariantSuppressed) {
-		t.Fatalf("err = %v, want Handled ErrReceiptInvariantSuppressed", err)
+	if err != nil && (!errors.As(err, &stageErr) || !stageErr.Handled) {
+		t.Fatalf("err = %v, want nil or handled", err)
 	}
-	var sawCaption bool
-	for _, m := range h.sess.OutboundMessages() {
-		switch msg := m.(type) {
-		case SessionErrorMessage:
-			t.Fatalf("unexpected session.error %+v", msg)
-		case PlaybackStartMessage:
-			t.Fatalf("unexpected playback when audio format cannot carry asset: %+v", msg)
-		case CaptionUpdateMessage:
-			if msg.Text == "I didn't send that." {
-				sawCaption = true
-			}
-		}
-	}
-	if !sawCaption {
-		t.Fatal("expected text-only canonical denial caption when audio cannot be emitted")
+	c := countFallback(h.sess.OutboundMessages())
+	if c.unavailable != 0 || c.receipts != 0 || c.cues != 0 || c.errors != 0 {
+		t.Fatalf("counts = %+v, want deliberate silence with no status", c)
 	}
 }
