@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -989,44 +990,193 @@ func TestDebugTranscript_EmptyPlaybackIDIgnored(t *testing.T) {
 
 type genDebugSink struct {
 	*recordingDebugSink
-	gen uint64
+	gen atomic.Uint64
 }
 
-func (g *genDebugSink) CaptureGeneration() uint64 { return g.gen }
+func (g *genDebugSink) CaptureGeneration() uint64 { return g.gen.Load() }
 
 func TestDebugTranscript_EventsCarryAdmissionCaptureGeneration(t *testing.T) {
 	sess, _ := newTranscriptSession(t, func(s string) string { return s })
 	sink := &genDebugSink{recordingDebugSink: newRecordingDebugSink()}
 	sess.SetDebugTranscriptSink(sink, nil)
 
-	emit := func(turnID uint64) {
+	emit := func(ev TurnCaptureEvent) {
 		sess.mu.Lock()
 		defer sess.mu.Unlock()
-		sess.emitDebugEventLocked(TurnCaptureEvent{EntryKind: DebugEntryOrdinaryTurn, TurnID: turnID})
+		sess.emitDebugEventLocked(ev)
 	}
-	admit := func(turnID uint64) {
+	stamp := func(turnID, gen uint64) {
 		sess.mu.Lock()
 		defer sess.mu.Unlock()
-		sess.stampDebugTurnLocked(turnID)
+		sess.stampDebugTurnLocked(turnID, gen)
 	}
 
-	admit(1) // admitted while no capture was active (generation 0)
-	sink.gen = 3
-	admit(2) // admitted under capture generation 3
-	sink.gen = 4
-	emit(1)  // completes during generation 4
-	emit(2)  // completes during generation 4, admitted under 3
-	emit(99) // never admitted through this sink
-	emit(0)  // not turn-bound: attributed to the current generation
+	stamp(1, 0) // input.start accepted while no capture was active
+	stamp(2, 3) // input.start accepted under capture generation 3
+	sink.gen.Store(4)
+	emit(TurnCaptureEvent{EntryKind: DebugEntryOrdinaryTurn, TurnID: 1})
+	emit(TurnCaptureEvent{EntryKind: DebugEntryOrdinaryTurn, TurnID: 2})
+	emit(TurnCaptureEvent{EntryKind: DebugEntryOrdinaryTurn, TurnID: 99}) // never admitted via this sink
+	emit(TurnCaptureEvent{EntryKind: DebugEntryDelayedReply})             // no turn and no operation binding
+	emit(TurnCaptureEvent{EntryKind: DebugEntryDelayedReply, CaptureGen: 3})
 
 	got := sink.snapshot()
-	if len(got) != 4 {
-		t.Fatalf("events = %d, want 4", len(got))
+	want := []uint64{0, 3, 0, 0, 3}
+	if len(got) != len(want) {
+		t.Fatalf("events = %d, want %d", len(got), len(want))
 	}
-	want := []uint64{0, 3, 0, 4}
 	for i, w := range want {
 		if got[i].CaptureGen != w {
 			t.Errorf("event %d CaptureGen = %d, want %d", i, got[i].CaptureGen, w)
 		}
+	}
+}
+
+// A capture that starts, or is replaced, in the middle of an utterance must
+// not claim that utterance: the generation is sampled at input.start.
+func TestDebugTranscript_TurnBindsToInputStartGeneration(t *testing.T) {
+	h := newQueueHarness(t, SessionConfig{}, []string{CapabilityAutoTurns})
+	sink := &genDebugSink{recordingDebugSink: newRecordingDebugSink()}
+	h.sess.SetDebugTranscriptSink(sink, nil)
+	turnGen := func(turnID uint64) uint64 {
+		h.sess.mu.Lock()
+		defer h.sess.mu.Unlock()
+		return h.sess.debugTurnGen[turnID]
+	}
+
+	// Ordering 1: started with capture off, capture B begins before input.end.
+	h.capture(t, "u1", 1, 0x11, 8)
+	sink.gen.Store(5)
+	if r := h.commit(t, "u1", 1); r.Outcome != AdmitAdmitted {
+		t.Fatalf("outcome = %s", r.Outcome)
+	}
+	if g := turnGen(1); g != 0 {
+		t.Fatalf("turn begun before capture got generation %d, want 0 (no backfill)", g)
+	}
+
+	// Ordering 2: started under capture 5, replaced by capture 6 before input.end.
+	h.capture(t, "u2", 2, 0x22, 8)
+	sink.gen.Store(6)
+	if r := h.commit(t, "u2", 2); r.Outcome != AdmitAdmitted {
+		t.Fatalf("outcome = %s", r.Outcome)
+	}
+	if g := turnGen(2); g != 5 {
+		t.Fatalf("turn got generation %d, want 5 (its input.start capture)", g)
+	}
+
+	// Positive control: started and ended under 6.
+	h.capture(t, "u3", 3, 0x33, 8)
+	if r := h.commit(t, "u3", 3); r.Outcome != AdmitAdmitted {
+		t.Fatalf("outcome = %s", r.Outcome)
+	}
+	if g := turnGen(3); g != 6 {
+		t.Fatalf("turn got generation %d, want 6", g)
+	}
+}
+
+type blockingSynthProvider struct {
+	*transcriptProvider
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingSynthProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID, text string, f AudioFormat, n int) ([][]byte, string, error) {
+	b.once.Do(func() {
+		close(b.entered)
+		<-b.release
+	})
+	return b.transcriptProvider.SynthesizeSpeechWithTranscript(ctx, refID, text, f, n)
+}
+
+// Reply outcomes have no turn: they bind to the capture in force when the
+// reply operation started, not the one active when synthesis finishes.
+func TestDebugTranscript_ReplyOutcomeBindsAtOperationStart(t *testing.T) {
+	prov := &blockingSynthProvider{
+		transcriptProvider: &transcriptProvider{SimProvider: NewSimProvider(), transcript: func(s string) string { return s }},
+		entered:            make(chan struct{}),
+		release:            make(chan struct{}),
+	}
+	sess := NewSession(prov, NewSimDispatcher(defaultTestAgents()), SessionConfig{
+		SessionID: "vs_opbind", CreditWindowFrames: DefaultCreditWindowFrames,
+		IdleTimeout: 30 * time.Second, Clock: newFakeClock().Now,
+	})
+	if _, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+		Audio: DefaultAudioFormat(), RequestedCreditWindow: DefaultCreditWindowFrames,
+	}); err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	sink := &genDebugSink{recordingDebugSink: newRecordingDebugSink()}
+	sink.gen.Store(3) // capture A
+	sess.SetDebugTranscriptSink(sink, nil)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: "msg_a", Sender: "build-red", Project: "red", Summary: "Build passed.", FrameCount: 4,
+		})
+	}()
+	<-prov.entered
+	sink.gen.Store(4) // A deleted, capture B started while synthesis is held
+	close(prov.release)
+	if err := <-done; err != nil {
+		t.Fatalf("DeliverDelayedReply: %v", err)
+	}
+	evs := sink.snapshot()
+	if len(evs) == 0 {
+		t.Fatal("expected a reply outcome event")
+	}
+	for _, ev := range evs {
+		if ev.CaptureGen != 3 {
+			t.Fatalf("held reply carried generation %d, want 3 (operation start); it must not be claimed by 4", ev.CaptureGen)
+		}
+	}
+	pbID := evs[0].PlaybackID
+
+	// Reconnect resume of that playback keeps its original generation, and a
+	// playback this capture never recorded stays unbound.
+	sess.mu.Lock()
+	sess.recordDebugReconnectResumeLocked(&activePlaybackState{PlaybackID: pbID, Generation: 1, MessageIDs: []string{"msg_a"}})
+	sess.recordDebugReconnectResumeLocked(&activePlaybackState{PlaybackID: "pb_unknown", Generation: 1, MessageIDs: []string{"msg_x"}})
+	sess.mu.Unlock()
+	evs = sink.snapshot()
+	var resume []TurnCaptureEvent
+	for _, ev := range evs {
+		if ev.EntryKind == DebugEntryReconnectResume {
+			resume = append(resume, ev)
+		}
+	}
+	if len(resume) != 2 || pbID == "" {
+		t.Fatalf("resume events = %d (pbID %q)", len(resume), pbID)
+	}
+	if resume[0].CaptureGen != 3 || resume[1].CaptureGen != 0 {
+		t.Fatalf("resume generations = %d,%d want 3,0", resume[0].CaptureGen, resume[1].CaptureGen)
+	}
+
+	// Positive control: after the first playback completes, a fresh reply
+	// started under B is bound to B.
+	if err := sess.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: sess.Epoch(), PlaybackID: pbID,
+		Generation: evs[0].Generation, Seq: 3, Status: PlaybackAckCompleted,
+	}); err != nil {
+		t.Fatalf("HandlePlaybackAck: %v", err)
+	}
+	if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "msg_b", Sender: "build-red", Project: "red", Summary: "Tests passed.", FrameCount: 4,
+	}); err != nil {
+		t.Fatalf("DeliverDelayedReply (B): %v", err)
+	}
+	var sawB bool
+	for _, ev := range sink.snapshot() {
+		if ev.MessageID == "msg_b" {
+			sawB = true
+			if ev.CaptureGen != 4 {
+				t.Fatalf("fresh reply generation = %d, want 4", ev.CaptureGen)
+			}
+		}
+	}
+	if !sawB {
+		t.Fatal("fresh reply under B was not recorded")
 	}
 }

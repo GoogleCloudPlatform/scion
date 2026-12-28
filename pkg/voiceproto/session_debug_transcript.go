@@ -28,6 +28,9 @@ type debugPlaybackMeta struct {
 	rawProviderTranscript string
 	invariantOverridden   bool
 	hasRawTranscript      bool
+	// captureGen is the capture generation in force when the playback
+	// operation started (used when the event has no turn).
+	captureGen uint64
 }
 
 // SetDebugTranscriptAllowed controls whether HandleHello may negotiate the
@@ -65,6 +68,7 @@ func (s *Session) SetDebugTranscriptSink(sink DebugTranscriptSink, resolver Debu
 	if sink == nil {
 		clear(s.debugAttemptSeq)
 		clear(s.debugTurnGen)
+		clear(s.debugPlaybackGen)
 	}
 }
 
@@ -134,10 +138,10 @@ func (s *Session) debugGenerationLocked() uint64 {
 	return 0
 }
 
-// stampDebugTurnLocked records the capture generation in force when turnID is
-// admitted. Events for that turn are later attributed to this generation, so a
+// stampDebugTurnLocked records gen, the capture generation in force when the
+// turn's input.start was accepted, for turnID. Events for that turn are later attributed to this generation, so a
 // capture started after admission never backfills it.
-func (s *Session) stampDebugTurnLocked(turnID uint64) {
+func (s *Session) stampDebugTurnLocked(turnID, gen uint64) {
 	if s.debugSink == nil {
 		return
 	}
@@ -150,7 +154,7 @@ func (s *Session) stampDebugTurnLocked(turnID uint64) {
 	if len(s.debugTurnGen) >= maxDebugAttemptSeqEntries {
 		clear(s.debugTurnGen)
 	}
-	s.debugTurnGen[turnID] = s.debugGenerationLocked()
+	s.debugTurnGen[turnID] = gen
 }
 
 func (s *Session) debugCaptureActiveLocked() bool {
@@ -222,12 +226,25 @@ func (s *Session) emitDebugEventLocked(ev TurnCaptureEvent) {
 		return
 	}
 	if _, ok := s.debugSink.(DebugGenerationReporter); ok {
-		if ev.TurnID > 0 {
+		switch {
+		case ev.TurnID > 0:
 			// Unknown turns (admitted before the sink attached) stay 0 and
 			// are rejected by the sink.
 			ev.CaptureGen = s.debugTurnGen[ev.TurnID]
-		} else {
-			ev.CaptureGen = s.debugGenerationLocked()
+		case ev.CaptureGen == 0 && ev.PlaybackID != "":
+			// Resume of a playback: keep the generation it started under.
+			ev.CaptureGen = s.debugPlaybackGen[ev.PlaybackID]
+		}
+		// Anything else without an operation-start generation stays 0 and is
+		// dropped by the sink; the current capture is never assumed.
+		if ev.PlaybackID != "" && ev.CaptureGen != 0 {
+			if s.debugPlaybackGen == nil {
+				s.debugPlaybackGen = make(map[string]uint64)
+			}
+			if len(s.debugPlaybackGen) >= maxDebugAttemptSeqEntries {
+				clear(s.debugPlaybackGen)
+			}
+			s.debugPlaybackGen[ev.PlaybackID] = ev.CaptureGen
 		}
 	}
 	if ev.CapturedAt.IsZero() {
@@ -263,6 +280,7 @@ func (s *Session) recordDebugReplyOutcomeLocked(
 	speechStatus PlaybackOutcome,
 	playbackID string,
 	generation uint64,
+	opGen uint64,
 ) {
 	if !s.debugCaptureActiveLocked() {
 		return
@@ -274,6 +292,7 @@ func (s *Session) recordDebugReplyOutcomeLocked(
 	}
 	s.emitDebugEventLocked(TurnCaptureEvent{
 		EntryKind:  entryKind,
+		CaptureGen: opGen,
 		MessageID:  rec.MessageID,
 		PlaybackID: playbackID,
 		Generation: generation,
@@ -352,6 +371,7 @@ func (s *Session) recordDebugPlaybackStartedLocked(
 	s.emitDebugEventLocked(TurnCaptureEvent{
 		EntryKind:   entryKind,
 		TurnID:      meta.turnID,
+		CaptureGen:  meta.captureGen,
 		MessageID:   msgID,
 		RequestID:   corr.RequestID,
 		UtteranceID: corr.UtteranceID,
@@ -498,6 +518,7 @@ func (s *Session) recordDebugOfferOutcomeLocked(
 	speechStatus PlaybackOutcome,
 	playbackID string,
 	generation uint64,
+	opGen uint64,
 ) {
 	if !s.debugCaptureActiveLocked() {
 		return
@@ -509,6 +530,7 @@ func (s *Session) recordDebugOfferOutcomeLocked(
 	refs := s.resolveDebugRefsLocked("", messageID)
 	s.emitDebugEventLocked(TurnCaptureEvent{
 		EntryKind:  entryKind,
+		CaptureGen: opGen,
 		MessageID:  messageID,
 		PlaybackID: playbackID,
 		Generation: generation,

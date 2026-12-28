@@ -94,6 +94,7 @@ func (s *Session) startOfferLocked(ctx context.Context, kind PlaybackKind, messa
 	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 || len(messageIDs) == 0 {
 		return
 	}
+	opGen := s.debugGenerationLocked() // bound at operation start, before synthesis
 	offerCtx := WithSynthesisPurpose(ctx, SynthesisPurposeOffer)
 	frames, transcript, checked, err := s.synthesizeVerifiedLocked(offerCtx, refID, text, frameCount, true)
 	if errors.Is(err, errPlaybackSuperseded) {
@@ -114,35 +115,35 @@ func (s *Session) startOfferLocked(ctx context.Context, kind PlaybackKind, messa
 
 	if err != nil {
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(liveIDs), "", "offer_speech_synthesis_failed")
-		s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, "", false, VerifyOutcomeUnavailable, PlaybackOutcome{Status: PlaybackStatusFailed, Reason: DebugReasonSynthesisFailed}, "", 0)
+		s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, "", false, VerifyOutcomeUnavailable, PlaybackOutcome{Status: PlaybackStatusFailed, Reason: DebugReasonSynthesisFailed}, "", 0, opGen)
 		s.emitOfferFallbackCaptionLocked(kind, liveIDs, fallbackText)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
 	}
 	if !checked {
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(liveIDs), "", "offer_transcript_unverified")
-		s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, "", false, VerifyOutcomeUnavailable, PlaybackOutcome{Status: PlaybackStatusSkipped, Reason: DebugReasonVerifyRejected}, "", 0)
+		s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, "", false, VerifyOutcomeUnavailable, PlaybackOutcome{Status: PlaybackStatusSkipped, Reason: DebugReasonVerifyRejected}, "", 0, opGen)
 		s.emitOfferFallbackCaptionLocked(kind, liveIDs, fallbackText)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
 	}
 	if reason := speech.VerifyOfferTranscript(text, transcript); reason != speech.VerifyOK {
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(liveIDs), "", "offer_"+string(reason))
-		s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, transcript, true, VerifyOutcomeFromReason(reason), PlaybackOutcome{Status: PlaybackStatusSkipped, Reason: DebugReasonVerifyRejected}, "", 0)
+		s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, transcript, true, VerifyOutcomeFromReason(reason), PlaybackOutcome{Status: PlaybackStatusSkipped, Reason: DebugReasonVerifyRejected}, "", 0, opGen)
 		s.emitOfferFallbackCaptionLocked(kind, liveIDs, fallbackText)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
 	}
 	if countShrank {
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(liveIDs), "", "offer_stale_count")
-		s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, transcript, true, VerifyOutcomeOK, PlaybackOutcome{Status: PlaybackStatusSkipped, Reason: DebugReasonSuperseded}, "", 0)
+		s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, transcript, true, VerifyOutcomeOK, PlaybackOutcome{Status: PlaybackStatusSkipped, Reason: DebugReasonSuperseded}, "", 0, opGen)
 		s.emitOfferFallbackCaptionLocked(kind, liveIDs, fallbackText)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
 	}
 	if err := s.beginPlaybackWithFramesLocked(kind, liveIDs, text, frames, captionCorrelation{}); err != nil {
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(liveIDs), "", "offer_playback_start_failed")
-		s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, transcript, true, VerifyOutcomeOK, PlaybackOutcome{Status: PlaybackStatusFailed, Reason: DebugReasonPlaybackStartFailed}, "", 0)
+		s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, transcript, true, VerifyOutcomeOK, PlaybackOutcome{Status: PlaybackStatusFailed, Reason: DebugReasonPlaybackStartFailed}, "", 0, opGen)
 		s.emitOfferFallbackCaptionLocked(kind, liveIDs, fallbackText)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
@@ -153,7 +154,7 @@ func (s *Session) startOfferLocked(ctx context.Context, kind PlaybackKind, messa
 		pbID = s.activePlayback.PlaybackID
 		gen = s.activePlayback.Generation
 	}
-	s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, transcript, true, VerifyOutcomeOK, PlaybackOutcome{Status: PlaybackStatusOK, Reason: DebugReasonPendingAck}, pbID, gen)
+	s.recordDebugOfferOutcomeLocked(kind, firstID(liveIDs), text, transcript, true, VerifyOutcomeOK, PlaybackOutcome{Status: PlaybackStatusOK, Reason: DebugReasonPendingAck}, pbID, gen, opGen)
 }
 
 // drainOrOfferCatchupLocked enforces fresh-reply priority over optional
