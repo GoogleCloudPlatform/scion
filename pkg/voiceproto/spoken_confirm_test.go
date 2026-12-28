@@ -1316,3 +1316,62 @@ func TestSpokenConfirm_RefusalNeverCountsNonverbalCueAsSpeech(t *testing.T) {
 		t.Fatalf("caption = %q", got)
 	}
 }
+
+// A synthesis error (for example an exhausted budget) on the readback gets
+// exactly one synthesis attempt: nothing is pending, a later "send it" sends
+// nothing, no audio is emitted and the no-send limitation is captioned once.
+func TestSpokenConfirm_On_ReadbackSynthesisErrorCaptionsOnceWithoutSecondAttempt(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	h.prov.synthHook = func(int) error { return errors.New("synthetic budget exhausted") }
+	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+	if n := h.prov.synthCalls(); n != 1 {
+		t.Fatalf("synthesis calls = %d, want 1", n)
+	}
+	if h.sess.SpokenPending() || h.sent() != 0 {
+		t.Fatalf("pending=%v sent=%d", h.sess.SpokenPending(), h.sent())
+	}
+	if n := len(h.sess.OutboundFrames()); n != 0 {
+		t.Fatalf("emitted %d audio frames", n)
+	}
+	captions := 0
+	for _, m := range h.sess.OutboundMessages() {
+		if c, ok := m.(CaptionUpdateMessage); ok && c.Speaker == CaptionSpeakerAssistant {
+			captions++
+			if c.Text != SpokenReadbackUnavailableText+" "+SpokenAudioUnavailableCaption {
+				t.Fatalf("caption = %q", c.Text)
+			}
+		}
+	}
+	if captions != 1 {
+		t.Fatalf("limitation captions = %d, want 1", captions)
+	}
+	h.afterEchoGuard()
+	h.say(func() ProviderPlan {
+		return ProviderPlan{Evidence: &InputEvidence{Text: "send it", Final: true, Source: "scripted"}}
+	})
+	if h.sent() != 0 || h.sess.SpokenPending() {
+		t.Fatalf("stale send it: sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
+	}
+}
+
+// The session changing while synthesis is in flight emits nothing at all and
+// leaves nothing pending.
+func TestSpokenConfirm_On_SessionChangeDuringFailedReadbackSynthesisIsSilent(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	h.prov.synthHook = func(int) error {
+		h.sess.mu.Lock()
+		h.sess.memoryVersion++
+		h.sess.mu.Unlock()
+		return errors.New("synthetic synthesis failure")
+	}
+	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+	if n := h.prov.synthCalls(); n != 1 {
+		t.Fatalf("synthesis calls = %d, want 1", n)
+	}
+	if h.sess.SpokenPending() || h.sent() != 0 || len(h.sess.OutboundFrames()) != 0 {
+		t.Fatalf("pending=%v sent=%d frames=%d", h.sess.SpokenPending(), h.sent(), len(h.sess.OutboundFrames()))
+	}
+	if got := h.lastCaption(); strings.Contains(got, SpokenAudioUnavailableCaption) {
+		t.Fatalf("stale turn captioned %q", got)
+	}
+}

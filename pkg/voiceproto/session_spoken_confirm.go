@@ -550,6 +550,9 @@ func (s *Session) emitSpokenSpeechLocked(
 	}
 	if synthErr != nil {
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			if readback {
+				s.spokenInvalidateLocked("readback_stale")
+			}
 			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_speech")
 			s.mu.Unlock()
 			return nil
@@ -562,8 +565,15 @@ func (s *Session) emitSpokenSpeechLocked(
 			return nil
 		}
 		if readback {
-			// Withdraw first, then offer the fixed limitation audibly once.
-			return failReadback("readback_synthesis_failed")
+			// Synthesis itself failed (error or exhausted budget): withdraw the
+			// request and caption the no-send limitation once. No second
+			// synthesis attempt is made.
+			s.spokenInvalidateLocked("readback_synthesis_failed")
+			if sp := s.spokenConfirm; sp != nil {
+				sp.counters.Refusals++
+			}
+			captionNoAudio(SpokenReadbackUnavailableText, DirectOutcomeLimitation)
+			return finish()
 		}
 		if local != nil {
 			return playLocal()

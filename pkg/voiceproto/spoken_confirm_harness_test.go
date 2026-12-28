@@ -35,6 +35,9 @@ type scriptedSpokenProvider struct {
 	// provider reports for the synthesized audio (default: faithful).
 	transcript func(text string) string
 	synth      int
+	// synthHook, when set, runs on every synthesis call and may fail it (for
+	// example an exhausted budget) or change session state mid-synthesis.
+	synthHook func(n int) error
 }
 
 func (p *scriptedSpokenProvider) HasVerifiedSpeechInput() bool { return p.verified }
@@ -81,7 +84,13 @@ func (p *scriptedSpokenProvider) synthCalls() int {
 func (p *scriptedSpokenProvider) SynthesizeSpeech(_ context.Context, _ string, text string, format AudioFormat, frameCount int) ([][]byte, error) {
 	p.mu.Lock()
 	p.synth++
+	n, hook := p.synth, p.synthHook
 	p.mu.Unlock()
+	if hook != nil {
+		if err := hook(n); err != nil {
+			return nil, err
+		}
+	}
 	// Roughly 40ms of speech per character, like real synthesis.
 	if n := 2 * len(text); n > frameCount {
 		frameCount = n
