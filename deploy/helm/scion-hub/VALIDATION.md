@@ -510,9 +510,18 @@ executed. No command in that section has been run against a real instance.
 1. Confirm the instance has IAM authentication on:
    `gcloud sql instances describe <INSTANCE> --format='value(settings.databaseFlags)'`
    and look for `cloudsql.iam_authentication=on`.
-2. Run the numbered commands from `helm install`'s `NOTES.txt` output in order.
-3. Install with `database.auth: iam`, then check `/readyz` (see 7.3).
-4. **Then edit this section**: replace it with what happened, whichever way it
+2. If the Cloud SQL instance is reached over Private Service Connect rather than
+   VPC peering private IP, set `cloudsql.psc: true` with `cloudsql.privateIp: false`
+   (passing `--psc` to `cloud-sql-proxy`) and ensure a Cloud DNS private zone
+   resolves the instance's `*.sql.goog.` PSC DNS name to its PSC forwarding-rule
+   endpoint IP inside the GKE VPC.
+3. Run the numbered commands from `helm install`'s `NOTES.txt` output in order —
+   including step 5 (`GRANT ALL PRIVILEGES ON DATABASE "<db>" TO "<role>";` and
+   `GRANT ALL ON SCHEMA public TO "<role>";`), which is required on PostgreSQL 15
+   and 16 because the `public` schema no longer grants `CREATE` to `PUBLIC` and
+   `AutoMigrate` otherwise fails with `permission denied for schema public`.
+4. Install with `database.auth: iam`, then check `/readyz` (see 7.3).
+5. **Then edit this section**: replace it with what happened, whichever way it
    went. A verification that failed is a result and belongs here; only an
    unrun one belongs under this heading.
 

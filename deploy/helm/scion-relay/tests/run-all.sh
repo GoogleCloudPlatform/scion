@@ -248,6 +248,33 @@ else
   fail "IAM auth missing --auto-iam-authn"
 fi
 
+# Default cloudsql.privateIp=true passes --private-ip and omits --psc.
+if grep -qF -- '"--private-ip"' "${MIN_OUT}" && ! grep -qF -- '"--psc"' "${MIN_OUT}"; then
+  pass "default cloudsql.privateIp=true passes --private-ip without --psc"
+else
+  fail "default cloudsql.privateIp=true did not render expected --private-ip without --psc"
+fi
+
+# Opt-in cloudsql.psc=true (with cloudsql.privateIp=false) passes --psc without --private-ip.
+PSC_OUT="${TMP_DIR}/render-cloudsql-psc.yaml"
+if helm template ci-psc "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-minimal.yaml" \
+     --set cloudsql.privateIp=false \
+     --set cloudsql.psc=true \
+     --namespace ci-test >"${PSC_OUT}" \
+   && kubeconform -strict -summary "${PSC_OUT}" \
+   && grep -qF -- '"--psc"' "${PSC_OUT}" \
+   && ! grep -qF -- '"--private-ip"' "${PSC_OUT}"; then
+  pass "cloudsql.psc=true with cloudsql.privateIp=false passes --psc without --private-ip and passes kubeconform -strict"
+else
+  fail "cloudsql.psc=true render or kubeconform failed"
+fi
+
+expect_fail "guard cloudsql: cloudsql.psc=true + cloudsql.privateIp=true rejected (schema)" "privateIp|false" \
+  --set cloudsql.psc=true --set cloudsql.privateIp=true
+expect_fail "guard cloudsql: cloudsql.psc=true + cloudsql.privateIp=true rejected (template)" "cloudsql.psc and cloudsql.privateIp are mutually exclusive" \
+  --skip-schema-validation --set cloudsql.psc=true --set cloudsql.privateIp=true
+
 # NetworkPolicy is opt-in (default false).
 if grep -q '^kind: NetworkPolicy$' "${MIN_OUT}" || grep -q '^kind: NetworkPolicy$' "${TF_OUT}"; then
   fail "NetworkPolicy rendered when networkPolicy.enabled is false"

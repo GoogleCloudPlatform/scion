@@ -66,8 +66,15 @@ CLOUD SQL
 
   Instance:  {{ .Values.cloudsql.instanceConnectionName }}
   Proxy:     {{ include "scion-hub.cloudsqlProxyImage" . }}
-  Listening: 127.0.0.1:{{ .Values.cloudsql.port }}{{ if .Values.cloudsql.privateIp }} (via the instance's private IP){{ end }}
+  Listening: 127.0.0.1:{{ .Values.cloudsql.port }}{{ if .Values.cloudsql.psc }} (via Private Service Connect, --psc){{ else if .Values.cloudsql.privateIp }} (via the instance's private IP){{ end }}
   Health:    127.0.0.1:{{ .Values.cloudsql.healthCheckPort }}/startup, /readiness, /liveness
+{{- if .Values.cloudsql.psc }}
+
+  PRIVATE SERVICE CONNECT (--psc): ensure a Cloud DNS private zone for
+  sql.goog. (resolving the instance's *.sql.goog. PSC DNS name to its PSC
+  forwarding-rule endpoint IP) is attached to the GKE VPC; without it,
+  cloud-sql-proxy cannot reach the instance over PSC.
+{{- end }}
 {{- if not (eq .Values.database.driver "postgres") }}
 
   database.driver is {{ .Values.database.driver }}, not postgres, so NOTHING IN THE POD WILL DIAL

@@ -780,6 +780,18 @@
               "instanceConnectionName": { "minLength": 1 }
             }
           }
+        },
+        {
+          "description": "cloudsql.psc and cloudsql.privateIp are mutually exclusive: the Cloud SQL Auth Proxy cannot combine --psc and --private-ip.",
+          "if": {
+            "properties": { "psc": { "const": true } },
+            "required": ["psc"]
+          },
+          "then": {
+            "properties": {
+              "privateIp": { "const": false }
+            }
+          }
         }
       ],
       "properties": {
@@ -795,7 +807,11 @@
         },
         "privateIp": {
           "type": "boolean",
-          "description": "Connect to the instance's private IP. Requires a VPC-native cluster peered to the instance."
+          "description": "Connect to the instance's private IP. Requires a VPC-native cluster peered to the instance. Mutually exclusive with cloudsql.psc."
+        },
+        "psc": {
+          "type": "boolean",
+          "description": "Connect through a Cloud SQL Private Service Connect (PSC) endpoint (--psc). Mutually exclusive with cloudsql.privateIp. Requires Private DNS resolving *.sql.goog. to the PSC endpoint."
         },
         "port": {
           "type": "integer",

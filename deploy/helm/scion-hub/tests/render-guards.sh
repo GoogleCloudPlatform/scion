@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=552   # 544 (prior) + 8 (runtime.gcpServiceAccount guards and render shape).
+EXPECTED_TOTAL=561   # 552 (prior) + 9 (cloudsql.psc render, inline relay, NOTES, and mutual-exclusion guards).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -3439,6 +3439,92 @@ reject "hub.extraEnv mixed-case session_secret via secretKeyRef refused" \
   --set-json 'hub.extraEnv=[{"name":"session_secret","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
 accept "hub.extraEnv other *_SECRET via secretKeyRef passes" \
   --set-json 'hub.extraEnv=[{"name":"MY_OTHER_SECRET","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
+
+# Cloud SQL Auth Proxy Private Service Connect (cloudsql.psc) opt-in flag and
+# mutual exclusion with cloudsql.privateIp.
+accept "cloudsql.psc=true renders cleanly with cloudsql.privateIp=false" \
+  "${PG[@]}" "${TRANSPORT[@]}" --set cloudsql.psc=true
+
+executed=$((executed + 1))
+_psc_out="$(render "${PG[@]}" "${TRANSPORT[@]}" --set cloudsql.psc=true --show-only templates/deployment.yaml)"
+_psc_d="$(mktemp -d)"
+cp -a "$CHART" "$_psc_d/c"
+mv "$_psc_d/c/templates/NOTES.txt" "$_psc_d/c/templates/zz-notes-probe.txt"
+_psc_notes="$("$HELM" template t "$_psc_d/c" "${BASE[@]}" "${PG[@]}" "${TRANSPORT[@]}" --set cloudsql.psc=true --debug --show-only templates/zz-notes-probe.txt 2>/dev/null \
+  | sed -n '/^# Source: .*zz-notes-probe\.txt$/,$p')"
+rm -rf "$_psc_d"
+_psc_fail=""
+printf '%s\n' "$_psc_out" | grep -qxF -- '            - "--psc"' || _psc_fail="${_psc_fail} [missing --psc]"
+printf '%s\n' "$_psc_out" | grep -qF -- '--private-ip' && _psc_fail="${_psc_fail} [unexpected --private-ip]"
+printf '%s\n' "$_psc_notes" | grep -qF '(via Private Service Connect, --psc)' || _psc_fail="${_psc_fail} [NOTES missing PSC mode]"
+printf '%s\n' "$_psc_notes" | grep -qF '*.sql.goog.' || _psc_fail="${_psc_fail} [NOTES missing *.sql.goog. DNS note]"
+if [ -z "$_psc_fail" ]; then
+  echo "ok    cloudsql.psc=true renders --psc without --private-ip and prints PSC DNS prerequisite in NOTES"
+else
+  echo "FAIL  cloudsql.psc=true shape:${_psc_fail}"
+  failed=$((failed + 1))
+fi
+unset _psc_out _psc_d _psc_notes _psc_fail
+
+executed=$((executed + 1))
+_pip_out="$(render "${PG[@]}" "${TRANSPORT[@]}" --set cloudsql.privateIp=true --show-only templates/deployment.yaml)"
+_pip_d="$(mktemp -d)"
+cp -a "$CHART" "$_pip_d/c"
+mv "$_pip_d/c/templates/NOTES.txt" "$_pip_d/c/templates/zz-notes-probe.txt"
+_pip_notes="$("$HELM" template t "$_pip_d/c" "${BASE[@]}" "${PG[@]}" "${TRANSPORT[@]}" --set cloudsql.privateIp=true --debug --show-only templates/zz-notes-probe.txt 2>/dev/null \
+  | sed -n '/^# Source: .*zz-notes-probe\.txt$/,$p')"
+rm -rf "$_pip_d"
+_pip_fail=""
+printf '%s\n' "$_pip_out" | grep -qxF -- '            - "--private-ip"' || _pip_fail="${_pip_fail} [missing --private-ip]"
+printf '%s\n' "$_pip_out" | grep -qF -- '--psc' && _pip_fail="${_pip_fail} [unexpected --psc]"
+printf '%s\n' "$_pip_notes" | grep -qF "(via the instance's private IP)" || _pip_fail="${_pip_fail} [NOTES missing private IP mode]"
+printf '%s\n' "$_pip_notes" | grep -qF 'PRIVATE SERVICE CONNECT' && _pip_fail="${_pip_fail} [NOTES unexpectedly printed PSC]"
+if [ -z "$_pip_fail" ]; then
+  echo "ok    cloudsql.privateIp=true remains unchanged (--private-ip, no --psc, no PSC note)"
+else
+  echo "FAIL  cloudsql.privateIp=true shape:${_pip_fail}"
+  failed=$((failed + 1))
+fi
+unset _pip_out _pip_d _pip_notes _pip_fail
+
+executed=$((executed + 1))
+_psc_rel="$(render "${PG[@]}" "${TRANSPORT[@]}" --set cloudsql.psc=true \
+  --set conduit.relayMode=external --set relay.enabled=true \
+  --set conduit.existingPeerSecret=rg-peer \
+  --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --show-only templates/deployment.yaml --show-only templates/relay-deployment.yaml)"
+_psc_rel_count="$(printf '%s\n' "$_psc_rel" | grep -cxF -- '            - "--psc"' || true)"
+if [ "$_psc_rel_count" -eq 2 ] && ! printf '%s\n' "$_psc_rel" | grep -qF -- '--private-ip'; then
+  echo "ok    cloudsql.psc=true renders --psc on both hub and inline relay cloud-sql-proxy containers"
+else
+  echo "FAIL  cloudsql.psc=true inline relay expected 2 --psc occurrences and no --private-ip (got ${_psc_rel_count})"
+  failed=$((failed + 1))
+fi
+unset _psc_rel _psc_rel_count
+
+reject "cloudsql.psc=true + cloudsql.privateIp=true refused by schema" \
+  "privateIp" \
+  "${PG[@]}" "${TRANSPORT[@]}" --set cloudsql.psc=true --set cloudsql.privateIp=true
+reject "cloudsql.psc=true + cloudsql.privateIp=true refused by template guard" \
+  "cloudsql.psc and cloudsql.privateIp are mutually exclusive" \
+  --skip-schema-validation "${PG[@]}" "${TRANSPORT[@]}" --set cloudsql.psc=true --set cloudsql.privateIp=true
+reject "cloudsql.psc=true + cloudsql.privateIp=true refused on inline relay template guard" \
+  "cloudsql.psc and cloudsql.privateIp are mutually exclusive" \
+  --skip-schema-validation "${PG[@]}" "${TRANSPORT[@]}" --set cloudsql.psc=true --set cloudsql.privateIp=true \
+  --set conduit.relayMode=external --set relay.enabled=true \
+  --set conduit.existingPeerSecret=rg-peer \
+  --set conduit.internalTls.existingSecret=rg-relay-cert \
+  --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --show-only templates/relay-deployment.yaml
+reject "cloudsql.psc=true + cloudsql.privateIp=true refused even when cloudsql.enabled=false (schema)" \
+  "privateIp" \
+  --set cloudsql.psc=true --set cloudsql.privateIp=true
+reject "cloudsql.psc=true + cloudsql.privateIp=true refused even when cloudsql.enabled=false (template)" \
+  "cloudsql.psc and cloudsql.privateIp are mutually exclusive" \
+  --skip-schema-validation --set cloudsql.psc=true --set cloudsql.privateIp=true
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"
