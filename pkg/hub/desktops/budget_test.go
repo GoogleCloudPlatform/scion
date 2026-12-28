@@ -20,12 +20,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -283,10 +285,14 @@ func TestComponent_Budget_FailureAfterChargeReleasesCharge(t *testing.T) {
 		assert.Empty(t, items)
 	}
 
-	t.Run("broker create fails after the charge", func(t *testing.T) {
-		env.deps.setAdapter(&failCreateAdapter{BrokerAdapter: origAdapter, err: errors.New("injected broker failure")})
+	t.Run("broker refuses before reserving, after the charge", func(t *testing.T) {
+		// A typed pre-allocation refusal: no allocation can exist, so
+		// the charge is handed back at once. (An untyped create error is
+		// an uncertain outcome and keeps the charge: see
+		// TestComponent_Budget_UncertainCreateFailureRetainsCharge.)
+		env.deps.setAdapter(&failCreateAdapter{BrokerAdapter: origAdapter, err: fmt.Errorf("%w (broker=x)", desktop.ErrDesktopCapacityExhausted)})
 		defer env.deps.setAdapter(origAdapter)
-		env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D"}, http.StatusBadGateway, "broker_create_failed")
+		env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D"}, http.StatusConflict, "desktop_capacity_exhausted")
 		noLeak(t, 0)
 	})
 	t.Run("local gate draining after the charge", func(t *testing.T) {
@@ -727,4 +733,192 @@ func TestComponent_Budget_PreRegistrationWindowKeepsInFlightCharge(t *testing.T)
 	rep = reconcile(t, ledger, broker.ID)
 	assert.Equal(t, 2, rep.Kept)
 	assert.Zero(t, rep.Released+rep.Unresolved)
+}
+
+// placementSpyAdapter counts every intent registration and every dispatch
+// while keeping the local adapter's optional capabilities (placement
+// intent, absence reporting, readiness), so the budgeted create path runs
+// exactly as in production.
+type placementSpyAdapter struct {
+	*LocalBrokerAdapter
+	intents atomic.Int64
+	creates atomic.Int64
+}
+
+func (s *placementSpyAdapter) BeginDesktopPlacement(brokerID, desktopID string) (func(), bool) {
+	s.intents.Add(1)
+	return s.LocalBrokerAdapter.BeginDesktopPlacement(brokerID, desktopID)
+}
+
+func (s *placementSpyAdapter) CreateDesktop(ctx context.Context, brokerID, targetID, projectID, desktopID, name string, sessionGen, controlGen int64) (string, error) {
+	s.creates.Add(1)
+	return s.LocalBrokerAdapter.CreateDesktop(ctx, brokerID, targetID, projectID, desktopID, name, sessionGen, controlGen)
+}
+
+// TestComponent_Budget_UnsupportedTargetRefusedBeforeIntentOrCharge proves,
+// with shared-budget admission on, that a broker without an isolated
+// provider (a remote broker with no dispatch path, or a co-located broker
+// whose manager has none) is refused under explicit and automatic selection,
+// across a retry, before any placement intent is registered, any budget
+// capacity is charged, anything is dispatched or any desktop row is written.
+// No setting or environment variable overrides the refusal.
+func TestComponent_Budget_UnsupportedTargetRefusedBeforeIntentOrCharge(t *testing.T) {
+	t.Setenv("SCION_DESKTOP_ALLOW_HOST_LAUNCH", "1")
+	t.Setenv("SCION_DESKTOPS_HOST_LAUNCH", "true")
+	for _, kind := range []string{"remote_broker_no_dispatch_path", "colocated_no_isolated_provider"} {
+		for _, selection := range []string{"explicit", "automatic"} {
+			t.Run(kind+"/"+selection, func(t *testing.T) {
+				env := newComponentEnv(t, true)
+				ledger := newLedger(t, env)
+				env.deps.setBudget(ledger, true)
+				proj := env.seedProject(t, "unsupported-"+uuid.NewString()[:8], map[string]string{ProjectExperimentOptInLabel: "true"})
+				broker := env.seedAdvertisingBroker(t, proj.ID, "target")
+				var mgr *desktop.BrokerDesktopManager
+				if kind == "colocated_no_isolated_provider" {
+					mgr = desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+						BrokerID:           broker.ID,
+						TargetID:           "docker:" + broker.ID,
+						SupportedWorkloads: []string{"desktops"},
+						EnabledWorkloads:   []string{"desktops"},
+						MaxDesktops:        2,
+					})
+					env.adapter.RegisterBroker(broker.ID, mgr)
+				}
+				env.putBrokerSettings(t, broker.ID, twoDesktopBudget(), false)
+				spy := &placementSpyAdapter{LocalBrokerAdapter: env.adapter}
+				env.deps.setAdapter(spy)
+
+				req := CreateDesktopRequest{Name: "Refused"}
+				if selection == "explicit" {
+					req.BrokerID = broker.ID
+				}
+				for attempt := 0; attempt < 2; attempt++ { // the second attempt is a retry
+					env.createDesktopExpect(t, proj.ID, "o1", req, http.StatusUnprocessableEntity, ErrCodeIsolatedProviderRequired)
+				}
+
+				assert.Zero(t, spy.intents.Load(), "zero placement intents")
+				assert.Zero(t, spy.creates.Load(), "zero broker dispatch")
+				assert.Zero(t, desktopCount(t, ledger, broker.ID), "zero budget charge")
+				assert.Empty(t, chargedDesktopIDs(t, env.st, broker.ID))
+				rows, err := env.st.ListDesktopsByProject(context.Background(), proj.ID)
+				require.NoError(t, err)
+				assert.Empty(t, rows, "zero desktop rows")
+				if mgr != nil {
+					used, _, releases := mgr.CapacitySnapshot()
+					assert.Zero(t, used, "zero capacity reservation")
+					assert.Zero(t, releases)
+				}
+				rep := reconcile(t, ledger, broker.ID)
+				assert.Equal(t, brokerbudget.ReconcileReport{BrokerID: broker.ID}, rep, "nothing to reconcile")
+			})
+		}
+	}
+}
+
+// TestComponent_Budget_UncertainCreateFailureRetainsCharge pins the
+// retention of uncertain charges: when a create fails without a typed
+// pre-allocation refusal and the broker cannot positively confirm that the
+// desktop was never allocated (a lost create reply, an unreachable broker),
+// the charge stays; reconciliation keeps it unresolved whatever its age; a
+// restarted, empty broker manager confirms nothing, so the charge survives
+// the restart and still counts against admission. By contrast a failure the
+// manager settled itself in its current run (its source failed to start)
+// is confirmed absent and released.
+func TestComponent_Budget_UncertainCreateFailureRetainsCharge(t *testing.T) {
+	ctx := context.Background()
+	env := newComponentEnv(t, true)
+	clock := &ledgerClock{}
+	ledger := newLedgerOver(t, env, env.st, clock)
+	env.deps.setBudget(ledger, true)
+	proj := env.seedProject(t, "uncertain-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	broker, mgr := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
+	env.putBrokerSettings(t, broker.ID, twoDesktopBudget(), false)
+	origAdapter := env.deps.BrokerAdapter()
+	var lastAdmitted atomic.Value
+	env.handler.SetAfterBudgetAdmitHook(func(_, desktopID string) { lastAdmitted.Store(desktopID) })
+	defer env.handler.SetAfterBudgetAdmitHook(nil)
+
+	// Lost create reply: the adapter errors without a typed refusal and
+	// cannot report absence. The charge is retained.
+	env.deps.setAdapter(&failCreateAdapter{BrokerAdapter: origAdapter, err: errors.New("injected: create reply lost")})
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "Lost"}, http.StatusBadGateway, "broker_create_failed")
+	env.deps.setAdapter(origAdapter)
+	lostID, _ := lastAdmitted.Load().(string)
+	require.NotEmpty(t, lostID)
+	assert.EqualValues(t, 1, desktopCount(t, ledger, broker.ID), "the uncertain charge is retained")
+	assert.Equal(t, []string{lostID}, chargedDesktopIDs(t, env.st, broker.ID))
+	rows, err := env.st.ListDesktopsByProject(ctx, proj.ID)
+	require.NoError(t, err)
+	assert.Empty(t, rows, "no desktop row")
+	assert.False(t, mgr.KnowsDesktop(lostID))
+	assert.False(t, mgr.DesktopSettledAbsent(lostID), "the manager never handled the desktop: unknown, not absent")
+
+	// Unreachable broker: the local adapter's own lookup fails before any
+	// dispatch; still an uncertain outcome, still retained.
+	env.adapter.SetBrokerUnreachable(broker.ID, true)
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "Unreachable"}, http.StatusBadGateway, "broker_create_failed")
+	env.adapter.SetBrokerUnreachable(broker.ID, false)
+	unreachableID, _ := lastAdmitted.Load().(string)
+	require.NotEqual(t, lostID, unreachableID)
+	assert.EqualValues(t, 2, desktopCount(t, ledger, broker.ID), "both uncertain charges are retained")
+
+	// Reconciliation: missing rows, no confirmed absence: unresolved and
+	// kept, now and long past PendingGrace.
+	rep := reconcile(t, ledger, broker.ID)
+	assert.Equal(t, brokerbudget.ReconcileReport{BrokerID: broker.ID, Unresolved: 2}, rep)
+	clock.skew.Store(int64(brokerbudget.PendingGrace + time.Hour))
+	rep = reconcile(t, ledger, broker.ID)
+	assert.Equal(t, brokerbudget.ReconcileReport{BrokerID: broker.ID, Unresolved: 2}, rep, "age releases nothing")
+	assert.EqualValues(t, 2, desktopCount(t, ledger, broker.ID))
+
+	// Broker restart: an empty manager (new incarnation) replaces the old
+	// one and a restarted ledger reconciles at startup and before its
+	// first admission. The empty memory confirms no absence: both charges
+	// survive and the budget of two is full.
+	fresh := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           broker.ID,
+		TargetID:           "linux:" + broker.ID,
+		SupportedWorkloads: []string{"desktops"},
+		EnabledWorkloads:   []string{"desktops"},
+		MaxDesktops:        10,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(32, 24, 1, 0x42)), nil
+		},
+	})
+	env.adapter.RegisterBroker(broker.ID, fresh)
+	restarted := newLedgerOver(t, env, env.st, clock)
+	env.deps.setBudget(restarted, true)
+	assert.EqualValues(t, 2, desktopCount(t, restarted, broker.ID), "startup reconciliation released nothing")
+	rep = reconcile(t, restarted, broker.ID)
+	assert.Equal(t, brokerbudget.ReconcileReport{BrokerID: broker.ID, Unresolved: 2}, rep)
+	assert.False(t, fresh.DesktopSettledAbsent(lostID))
+	assert.False(t, fresh.DesktopSettledAbsent(unreachableID))
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "D"}, http.StatusConflict, "desktop_budget_exhausted")
+	rows, err = env.st.ListDesktopsByProject(ctx, proj.ID)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+
+	// Contrast, on a second broker: a source that fails to start in this
+	// incarnation is settled by the manager itself, so the charge is
+	// confirmed absent and handed back at once.
+	failing := env.seedAdvertisingBroker(t, proj.ID, "failing-source")
+	failMgr := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           failing.ID,
+		TargetID:           "linux:" + failing.ID,
+		SupportedWorkloads: []string{"desktops"},
+		EnabledWorkloads:   []string{"desktops"},
+		MaxDesktops:        10,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return nil, errors.New("injected source start failure")
+		},
+	})
+	env.adapter.RegisterBroker(failing.ID, failMgr)
+	env.putBrokerSettings(t, failing.ID, twoDesktopBudget(), false)
+	env.createDesktopExpect(t, proj.ID, "o1", CreateDesktopRequest{Name: "Settled", BrokerID: failing.ID}, http.StatusBadGateway, "broker_create_failed")
+	settledID, _ := lastAdmitted.Load().(string)
+	require.NotEmpty(t, settledID)
+	assert.True(t, failMgr.DesktopSettledAbsent(settledID), "the manager settled the desktop itself")
+	assert.Zero(t, desktopCount(t, restarted, failing.ID), "a confirmed absence hands the charge back")
+	used, _, _ := failMgr.CapacitySnapshot()
+	assert.Zero(t, used)
 }

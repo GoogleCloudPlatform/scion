@@ -29,6 +29,11 @@ func newDrainTestManager() *BrokerDesktopManager {
 		SupportedWorkloads: []string{"desktops"},
 		EnabledWorkloads:   []string{"desktops"},
 		MaxDesktops:        4,
+		// An isolated provider: without one every allocation is refused
+		// before the drain gate is reached (ErrIsolatedProviderRequired).
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (CaptureSource, error) {
+			return NewSyntheticCaptureSource(MakeLiveTestFrame(32, 24, 1, 0x42)), nil
+		},
 	})
 }
 

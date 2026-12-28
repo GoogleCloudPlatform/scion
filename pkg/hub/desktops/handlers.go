@@ -687,13 +687,27 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		targetID = broker.RuntimeTarget.Type + ":" + broker.ID
 	}
 
+	// Placement readiness is decided before anything is registered,
+	// charged, dispatched or persisted: resolveEligibleBroker already
+	// refused a broker without an isolated provider for explicit and
+	// automatic selection alike, and this re-check at the point of use
+	// keeps that order local to the side effects below. No setting or
+	// environment variable overrides it.
+	if err := adapter.PlacementReady(broker.ID); err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, ErrCodeIsolatedProviderRequired, fmt.Sprintf("runtime broker %q has no isolated desktop provider; desktop sessions never run on the Hub or Runtime Broker host", broker.ID))
+		return
+	}
+
 	// The budget charge, keyed by the desktop ID, precedes the broker
-	// allocation; every failure below hands it back. The placement intent
-	// registered first, and withdrawn only when this handler returns (after
-	// the allocation or its compensation), keeps reconciliation from
-	// reading the desktop as absent in between (ptone/scion#13027).
+	// allocation. The placement intent registered first, and withdrawn
+	// only when this handler returns (after the allocation or its
+	// compensation) or once a failed create is being settled, keeps
+	// reconciliation from reading the desktop as absent in between
+	// (ptone/scion#13027).
+	withdrawIntent := func() {}
 	if pc, ok := adapter.(PlacementIntentController); ok {
 		if withdraw, ok := pc.BeginDesktopPlacement(broker.ID, desktopID); ok {
+			withdrawIntent = withdraw
 			defer withdraw()
 		}
 	}
@@ -718,12 +732,23 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 
 	allocationID, err := adapter.CreateDesktop(r.Context(), broker.ID, targetID, project.ID, desktopID, req.Name, 1, 1)
 	if err != nil {
-		// A CreateDesktop error means no allocation exists: true for the
-		// in-process adapter, whose ReserveAndCreate fails before or
-		// atomically with the reservation. A remote adapter whose error
-		// can leave an allocation behind must not be wired to this path
-		// without confirming the absence first.
-		releaseCharge()
+		// The charge is handed back only when no allocation can exist:
+		// the broker refused before reserving anything (a typed refusal,
+		// preAllocationRefusal), or, once this request's own intent is
+		// withdrawn, the adapter positively confirms the desktop settled
+		// without an allocation. Any other failure leaves the outcome
+		// uncertain (a lost create reply, an unreachable broker): the
+		// charge stays, reconciliation reports it unresolved, and only an
+		// authoritative inspection settles it (ptone/scion#13120).
+		if charged {
+			withdrawIntent()
+			if preAllocationRefusal(err) || allocationConfirmedAbsent(r.Context(), adapter, broker.ID, desktopID) {
+				releaseCharge()
+			} else {
+				slog.Warn("desktop budget charge retained: allocation outcome uncertain after a failed create",
+					"broker_id", broker.ID, "desktop_id", desktopID, "error", err)
+			}
+		}
 		switch {
 		case errors.Is(err, desktop.ErrUnverifiedSource):
 			writeErr(w, http.StatusUnprocessableEntity, ErrCodeSourceUnverified, sourceUnverifiedMessage)
@@ -888,6 +913,41 @@ func (h *Handlers) checkBrokerPlacement(b *store.RuntimeBroker) (errCode, errMsg
 		return ErrCodeIsolatedProviderRequired, fmt.Sprintf("runtime broker %q has no isolated desktop provider; desktop sessions never run on the Hub or Runtime Broker host", b.ID), http.StatusUnprocessableEntity
 	}
 	return "", "", http.StatusOK
+}
+
+// preAllocationRefusal reports whether err is a refusal a desktop provider
+// raises before it reserves or allocates anything (BrokerDesktopManager.
+// ReserveAndCreate checks these ahead of its reservation), so no allocation
+// can exist behind it and the desktop's budget charge is handed back at
+// once. Every other create error is an uncertain outcome.
+func preAllocationRefusal(err error) bool {
+	for _, refusal := range []error{
+		desktop.ErrIsolatedProviderRequired,
+		desktop.ErrBrokerDraining,
+		desktop.ErrDesktopWorkloadUnsupported,
+		desktop.ErrDesktopWorkloadDisabled,
+		desktop.ErrDesktopCapacityExhausted,
+		desktop.ErrProjectBindingMismatch,
+		desktop.ErrBindingRetired,
+	} {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
+}
+
+// allocationConfirmedAbsent reports whether adapter positively confirms
+// that brokerID holds no allocation for desktopID (AllocationReporter).
+// An adapter without that capability, an error, or "not known" is false:
+// the charge stays.
+func allocationConfirmedAbsent(ctx context.Context, adapter BrokerAdapter, brokerID, desktopID string) bool {
+	reporter, ok := adapter.(AllocationReporter)
+	if !ok {
+		return false
+	}
+	absent, err := reporter.DesktopAllocationAbsent(ctx, brokerID, desktopID)
+	return err == nil && absent
 }
 
 func checkBrokerDesktopEligibility(b *store.RuntimeBroker) (errCode, errMsg string, status int) {

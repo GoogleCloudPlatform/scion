@@ -84,7 +84,12 @@ type Config struct {
 	// allocation for a charged workload whose desktop or agent row does
 	// not exist (the charge precedes the row, so a missing row alone
 	// proves nothing). Only a confirmed absence releases such a charge;
-	// nil never confirms, and a (false, nil) answer means "not known".
+	// nil never confirms, and a (false, nil) answer means "not known". A
+	// confirmation must rest on what the broker did itself in its current
+	// run, never on the workload being missing from its memory: after a
+	// broker restart or a lost create reply the charge is uncertain and
+	// stays (reported Unresolved) until an authoritative inspection
+	// settles it (ptone/scion#13120).
 	AbsenceConfirmer func(ctx context.Context, brokerID string, kind budget.WorkloadKind, id string) (bool, error)
 	// Now is the clock ReconcileBroker ages unresolved charges with for
 	// its PendingGrace diagnostic. nil means time.Now.

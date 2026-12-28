@@ -91,11 +91,16 @@ type DrainController interface {
 // AllocationReporter is an optional BrokerAdapter capability that
 // positively confirms a broker holds no allocation, in-flight create or
 // placement intent for a desktop, so the budget ledger may release a
-// charge whose desktop row never appeared (ptone/scion#13027). "Not known"
-// (an unregistered or unreachable broker) is (false, nil): the charge
-// stays. It is called inside the ledger's reconciliation transaction under
-// the broker lock, so an implementation must answer from in-process memory
-// and never block on I/O.
+// charge whose desktop row never appeared (ptone/scion#13027). Only
+// knowledge the broker gained by handling that desktop itself in its
+// current run counts (a create it settled without an allocation, an
+// allocation it tore down); a desktop missing from its memory because the
+// broker restarted or never received the create is "not known", as is an
+// unregistered or unreachable broker: (false, nil), and the charge stays
+// pending authoritative inspection (ptone/scion#13120). It is called
+// inside the ledger's reconciliation transaction under the broker lock, so
+// an implementation must answer from in-process memory and never block on
+// I/O.
 type AllocationReporter interface {
 	DesktopAllocationAbsent(ctx context.Context, brokerID, desktopID string) (bool, error)
 }

@@ -317,6 +317,9 @@ func (l *Ledger) reconcileBrokerLocked(ctx context.Context, brokerID string) (Re
 			if err != nil {
 				return err
 			}
+			// A missing row is released only on the confirmer's positive
+			// knowledge (Config.AbsenceConfirmer); an uncertain charge
+			// (restarted broker, lost create reply) stays unresolved.
 			if state == workloadMissing && l.absenceConfirmer != nil {
 				absent, err := l.absenceConfirmer(ctx, brokerID, kind, id)
 				if err != nil {
