@@ -701,7 +701,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	}
 	s.recordDebugTextTurnLocked(DebugEntryRecallTurn, turnID, reqID, in.UtteranceID, out.text, rawRecallTr, false, DebugReasonTextOnlyFallback)
 	s.emitTextReceiptWithVisibleKindLocked("", in.UtteranceID, out.text, DirectOutcomeNone, VisibleAnswerRecall)
-	if audioUnavailable {
+	if audioUnavailable && s.canEmitAudioLocked() {
 		// Display status only: not synthesized, not a visible answer, and not
 		// part of the debug record or any playback acknowledgment.
 		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, AudioUnavailableText, DirectOutcomeNone, VisibleAnswerRecall, true)

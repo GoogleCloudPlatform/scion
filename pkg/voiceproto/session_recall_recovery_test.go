@@ -313,9 +313,10 @@ func TestRecallRecovery_InterruptionIsNotCompletion(t *testing.T) {
 	}
 }
 
-// A nonverbal cue is never a spoken answer. When the provider cannot speak the
-// recovery wording, nothing is played, and an acknowledgment for a cue-like
-// playback the Hub never issued as speech cannot mark the answer completed.
+// A nonverbal cue is never a spoken answer. A real cue stream is issued and
+// completed while the recovery answer is caption-only: the answer stays
+// caption-only, no reply is acknowledged as heard, and nothing is sent. A
+// verified spoken answer in the same rig does count, so the denial is specific.
 func TestRecallRecovery_NonverbalCueNeverCountsAsCompletedSpeech(t *testing.T) {
 	for _, sc := range recoveryScenarios() {
 		t.Run(sc.name, func(t *testing.T) {
@@ -325,21 +326,58 @@ func TestRecallRecovery_NonverbalCueNeverCountsAsCompletedSpeech(t *testing.T) {
 			if n := len(playbackStarts(msgs)); n != 0 {
 				t.Fatalf("playback starts = %d, want 0", n)
 			}
-			// The Hub rejects the stray ack; it must still change nothing.
-			_ = r.sess.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
-				V: ProtocolVersion, Type: TypePlaybackAck, Epoch: r.epoch,
-				PlaybackID: "pb_cue_marker", Generation: 1, Seq: 0, Status: PlaybackAckCompleted,
-			})
-			for _, va := range r.sess.VisibleAnswers() {
-				if va.Delivery == VisibleDeliveryPlaybackCompleted {
-					t.Fatalf("cue completion marked an answer as spoken: %+v", va)
+			r.sess.mu.Lock()
+			err := r.sess.emitCueFramesLocked("cue_ref", speechUnavailableCueFrames(r.sess.audioFormat))
+			r.sess.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cues := cueStreams(r.sess)
+			if len(cues) != 1 || cues[0].start.Kind != PlaybackKindCue || len(cues[0].frames) == 0 {
+				t.Fatalf("cue streams = %+v, want one real cue with frames", cues)
+			}
+			cs := cues[0]
+			last := int64(cs.start.TotalFrames - 1)
+			r.ack(t, cs.start, PlaybackAckProgress, 0)
+			r.ack(t, cs.start, PlaybackAckCompleted, last)
+
+			va := r.sess.VisibleAnswers()
+			if len(va) == 0 {
+				t.Fatal("no recovery answer recorded")
+			}
+			for _, a := range va {
+				if a.Delivery != VisibleDeliveryEmittedCaptionOnly || a.PlaybackID != "" || a.Text == AudioUnavailableText {
+					t.Fatalf("cue completion changed an answer: %+v", a)
 				}
 			}
 			if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
 				t.Fatalf("reply acks = %+v, want none", acks)
 			}
+			if n := len(r.disp.SentDMs()); n != 0 {
+				t.Fatalf("sent %d DMs, want 0", n)
+			}
+			// Only the cue produced audio frames, and they are all cue frames.
+			for _, f := range r.sess.OutboundFrames() {
+				if f.Flags&FrameFlagCue == 0 {
+					t.Fatalf("non-cue audio frame sent: %+v", f)
+				}
+			}
 		})
 	}
+
+	t.Run("verified_speech_does_count", func(t *testing.T) {
+		r := newRecoveryRig(t, ambiguousFacts(), "Sure.")
+		msgs := r.ask(t)
+		starts := playbackStarts(msgs)
+		if len(starts) != 1 || starts[0].Kind == PlaybackKindCue {
+			t.Fatalf("starts = %+v, want one spoken playback", starts)
+		}
+		r.playOut(t, starts[0])
+		va := r.sess.VisibleAnswers()
+		if len(va) != 1 || va[0].Delivery != VisibleDeliveryPlaybackCompleted {
+			t.Fatalf("verified speech visible = %+v, want completed", va)
+		}
+	})
 }
 
 func drainMessages(s *Session) []Message {
@@ -457,7 +495,11 @@ func TestRecallRecovery_UnavailableDebugRecordHasNoSpeechText(t *testing.T) {
 	if len(playbackStarts(msgs)) != 0 {
 		t.Fatal("no speech source was available, but playback started")
 	}
-	for _, ev := range sink.snapshot() {
+	events := sink.snapshot()
+	if len(events) == 0 {
+		t.Fatal("no debug record for the caption-only turn")
+	}
+	for _, ev := range events {
 		raw, err := json.Marshal(ev)
 		if err != nil {
 			t.Fatal(err)
