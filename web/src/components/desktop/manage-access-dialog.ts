@@ -21,8 +21,11 @@
  * - Owners and Hub admins may manage access while observing.
  * - Displays human display names and agent slugs only (never raw UUIDs).
  * - Uses one role selector (Viewer / Operator) per non-Owner participant.
- * - Withholds Ownership-changing controls pending SEC-R4-1 (Owners are shown
- *   as protected/read-only).
+ * - Keeps ownership strictly separate from that selector: a distinct, confirmed
+ *   ownership action grants ownership (administration rights) or, only while
+ *   the roster shows another Owner, demotes or removes an Owner. The Hub stays
+ *   authoritative: 409 last_owner_required refreshes the roster, preserves the
+ *   current Owner and never reports success.
  * - Previews effective outcomes for promotion, demotion, removal, and invites;
  *   rereads authoritative desktop state after every mutation and surfaces
  *   502 host_revocation_unconfirmed / 409 last_owner_required / 403 honestly.
@@ -62,6 +65,15 @@ interface PendingRoleChange {
   participant: DesktopParticipant;
   targetRole: 'viewer' | 'operator';
 }
+
+interface PendingOwnershipChange {
+  participant: DesktopParticipant;
+  action: 'grant' | 'demote';
+}
+
+/** Exact user-facing text for 409 last_owner_required (ptone/scion#12812). */
+export const LAST_OWNER_REQUIRED_MESSAGE =
+  'Assign another eligible owner before removing or changing this owner.';
 
 interface MembersGroupItem {
   principalType?: string;
@@ -112,6 +124,7 @@ export class ScionDesktopManageAccessDialog extends LitElement {
 
   @state() private pendingRoleChange: PendingRoleChange | null = null;
   @state() private pendingRemoval: DesktopParticipant | null = null;
+  @state() private pendingOwnershipChange: PendingOwnershipChange | null = null;
 
   @state() private eligibleMembers: EligibleProjectMember[] = [];
   @state() private membersLoading = false;
@@ -485,7 +498,10 @@ export class ScionDesktopManageAccessDialog extends LitElement {
     if (err.status === 502 || err.code === 'host_revocation_unconfirmed') {
       return `Enforcement pending on desktop host (${err.status}): ${err.message}`;
     }
-    if (err.status === 409 || err.code === 'last_owner_required') {
+    if (err.code === 'last_owner_required') {
+      return LAST_OWNER_REQUIRED_MESSAGE;
+    }
+    if (err.status === 409) {
       return `Protected owner requirement: ${err.message}`;
     }
     if (err.status === 403) {
@@ -543,6 +559,7 @@ export class ScionDesktopManageAccessDialog extends LitElement {
     this.feedbackError = null;
     this.feedbackNotice = null;
     this.pendingRemoval = null;
+    this.pendingOwnershipChange = null;
     if (nextRole === p.role) {
       this.pendingRoleChange = null;
       return;
@@ -597,7 +614,87 @@ export class ScionDesktopManageAccessDialog extends LitElement {
     this.feedbackError = null;
     this.feedbackNotice = null;
     this.pendingRoleChange = null;
+    this.pendingOwnershipChange = null;
     this.pendingRemoval = p;
+  }
+
+  /** True when the roster shows at least one other eligible Owner besides `p`. */
+  private hasAnotherOwner(p: DesktopParticipant): boolean {
+    return (this.desktop?.participants ?? []).some(
+      (o) => o.role === 'owner' && o.principal_id !== p.principal_id
+    );
+  }
+
+  private requestOwnershipChange(p: DesktopParticipant, action: 'grant' | 'demote'): void {
+    this.feedbackError = null;
+    this.feedbackNotice = null;
+    this.pendingRoleChange = null;
+    this.pendingRemoval = null;
+    this.pendingOwnershipChange = { participant: p, action };
+  }
+
+  private describeOwnershipChange(change: PendingOwnershipChange): string {
+    const name = formatPrincipalDisplayName(
+      change.participant.display_name,
+      change.participant.principal_kind
+    );
+    if (change.action === 'grant') {
+      return `Grant ownership to ${name}. Ownership grants administration rights on this desktop: ${name} will be able to manage access, change roles, transfer ownership and delete the desktop. Granting ownership never takes or moves control.`;
+    }
+    return `Remove ownership from ${name}, who becomes an Operator. Ownership grants administration rights; ${name} will no longer be able to manage access or delete this desktop. Control is unaffected. The hub refuses this while ${name} is the only eligible owner.`;
+  }
+
+  /**
+   * Applies a confirmed ownership change. A 409 last_owner_required answer
+   * means the roster was stale: the roster is reread, the current Owner is
+   * preserved as the hub reports it, and no success is shown.
+   */
+  private async confirmOwnershipChange(): Promise<void> {
+    if (!this.desktop || !this.pendingOwnershipChange || this.busy) return;
+    const { participant, action } = this.pendingOwnershipChange;
+    const name = formatPrincipalDisplayName(participant.display_name, participant.principal_kind);
+    const targetRole: DesktopRole = action === 'grant' ? 'owner' : 'operator';
+    this.busy = true;
+    this.feedbackError = null;
+    this.feedbackNotice = null;
+    try {
+      const res = await apiFetch(
+        `/api/v1/desktops/${encodeURIComponent(this.desktop.id)}/participants`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            principal_id: participant.principal_id,
+            principal_kind: participant.principal_kind,
+            role: targetRole,
+          }),
+          authErrors: 'caller',
+        }
+      );
+      if (!res.ok) {
+        this.feedbackError = await parseAccessApiError(
+          res,
+          `Failed to change ownership (${res.status})`
+        );
+        this.pendingOwnershipChange = null;
+        this.emitAccessChanged();
+        return;
+      }
+      this.pendingOwnershipChange = null;
+      this.feedbackNotice =
+        action === 'grant'
+          ? `Granted ownership to ${name}.`
+          : `Removed ownership from ${name}; they are now an Operator.`;
+      this.emitAccessChanged();
+    } catch (err) {
+      this.feedbackError = {
+        status: 0,
+        code: 'network_error',
+        message: err instanceof Error ? err.message : 'Failed to change ownership',
+      };
+    } finally {
+      this.busy = false;
+    }
   }
 
   private async confirmRemoveParticipant(): Promise<void> {
@@ -730,6 +827,10 @@ export class ScionDesktopManageAccessDialog extends LitElement {
               ? this.pendingRoleChange
               : null;
           const removePending = this.pendingRemoval?.principal_id === p.principal_id;
+          const ownershipPending =
+            this.pendingOwnershipChange?.participant.principal_id === p.principal_id
+              ? this.pendingOwnershipChange
+              : null;
           const selectedValue: DesktopRole = rolePending ? rolePending.targetRole : p.role;
 
           return html`
@@ -760,12 +861,40 @@ export class ScionDesktopManageAccessDialog extends LitElement {
 
                 <div class="participant-controls">
                   ${isOwner
-                    ? html`
-                        <span class="owner-protected" data-testid="manage-access-owner-protected">
-                          <sl-icon name="shield-lock"></sl-icon>
-                          Protected owner
-                        </span>
-                      `
+                    ? this.hasAnotherOwner(p)
+                      ? html`
+                          <sl-button
+                            size="small"
+                            variant="default"
+                            data-testid="manage-access-demote-owner-btn"
+                            ?disabled=${this.busy}
+                            @click=${(): void => this.requestOwnershipChange(p, 'demote')}
+                          >
+                            <sl-icon slot="prefix" name="shield-x"></sl-icon>
+                            Remove ownership
+                          </sl-button>
+                          <sl-button
+                            size="small"
+                            variant="danger"
+                            outline
+                            data-testid="manage-access-remove-btn"
+                            ?disabled=${this.busy}
+                            @click=${(): void => this.requestRemoveParticipant(p)}
+                          >
+                            <sl-icon slot="prefix" name="trash"></sl-icon>
+                            Remove
+                          </sl-button>
+                        `
+                      : html`
+                          <span
+                            class="owner-protected"
+                            data-testid="manage-access-owner-protected"
+                            title=${LAST_OWNER_REQUIRED_MESSAGE}
+                          >
+                            <sl-icon name="shield-lock"></sl-icon>
+                            Protected owner
+                          </span>
+                        `
                     : html`
                         <select
                           class="role-select"
@@ -785,6 +914,21 @@ export class ScionDesktopManageAccessDialog extends LitElement {
                           </option>
                         </select>
 
+                        ${p.principal_kind === 'human'
+                          ? html`
+                              <sl-button
+                                size="small"
+                                variant="default"
+                                data-testid="manage-access-grant-owner-btn"
+                                ?disabled=${this.busy}
+                                @click=${(): void => this.requestOwnershipChange(p, 'grant')}
+                              >
+                                <sl-icon slot="prefix" name="shield-check"></sl-icon>
+                                Make owner
+                              </sl-button>
+                            `
+                          : nothing}
+
                         <sl-button
                           size="small"
                           variant="danger"
@@ -800,6 +944,45 @@ export class ScionDesktopManageAccessDialog extends LitElement {
                 </div>
               </div>
 
+              ${ownershipPending
+                ? html`
+                    <div
+                      class="preview-box ${ownershipPending.action === 'grant'
+                        ? 'info'
+                        : 'warning'}"
+                      role="alert"
+                      data-testid="manage-access-ownership-confirm"
+                      data-ownership-action=${ownershipPending.action}
+                    >
+                      <span>${this.describeOwnershipChange(ownershipPending)}</span>
+                      <div class="preview-actions">
+                        <sl-button
+                          size="small"
+                          variant="default"
+                          ?disabled=${this.busy}
+                          @click=${(): void => {
+                            this.pendingOwnershipChange = null;
+                          }}
+                        >
+                          Cancel
+                        </sl-button>
+                        <sl-button
+                          size="small"
+                          variant=${ownershipPending.action === 'grant' ? 'primary' : 'warning'}
+                          data-testid="manage-access-ownership-confirm-btn"
+                          ?loading=${this.busy}
+                          @click=${(): void => {
+                            void this.confirmOwnershipChange();
+                          }}
+                        >
+                          ${ownershipPending.action === 'grant'
+                            ? 'Grant ownership'
+                            : 'Remove ownership'}
+                        </sl-button>
+                      </div>
+                    </div>
+                  `
+                : nothing}
               ${rolePending
                 ? (() => {
                     const preview = this.describeRoleChangePreview(rolePending);
@@ -977,7 +1160,8 @@ export class ScionDesktopManageAccessDialog extends LitElement {
                     </option>
                   </select>
                   <span class="field-help">
-                    Ownership cannot be granted here. Inviting never transfers active control.
+                    Ownership is a separate action on Current participants. Inviting never transfers
+                    active control.
                   </span>
                 </div>
 

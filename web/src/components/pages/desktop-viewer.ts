@@ -70,9 +70,12 @@ import {
   formatPrincipalDisplayName,
   type AckObservationPayload,
   type DesktopApiErrorBody,
+  type DesktopControlRequest,
   type DesktopParticipant,
   type DesktopSummary,
   type ObservationMarker,
+  type PassRecipient,
+  type PassRecipientsResponse,
 } from '../desktop/types.js';
 
 export type SurfaceMaskReason =
@@ -92,6 +95,16 @@ async function readApiErrorMessage(res: Response, fallback: string): Promise<str
   } catch {
     return fallback;
   }
+}
+
+/** A handoff answer that means "the world moved": refresh and re-choose, never retry blindly. */
+function isStaleHandoffStatus(status: number): boolean {
+  return status === 409 || status === 404 || status === 410;
+}
+
+/** Keeps the canvas focused: banner buttons act on mouse-up without taking focus on mouse-down. */
+function preventFocusSteal(e: MouseEvent): void {
+  e.preventDefault();
 }
 
 @customElement('scion-page-desktop-viewer')
@@ -142,6 +155,21 @@ export class ScionPageDesktopViewer extends LitElement {
   private hadHealthyFrame = false;
   private hadParticipantGrant = false;
   @state() private blockedInputCount = 0;
+
+  /** Pass picker (driving tab only): server-labelled recipients, selection and inline message. */
+  @state() private passPickerOpen = false;
+  @state() private passRecipients: PassRecipient[] = [];
+  @state() private passRecipientsLoading = false;
+  @state() private passSelectedConnectionId: string | null = null;
+  @state() private passNotice: string | null = null;
+  private passRecipientsAllocationId = '';
+  private passRecipientsControlGeneration = 0;
+
+  /** Ask for Control queue as seen by the driver: requests set aside with Later and the inline message. */
+  @state() private deferredRequestIds: ReadonlySet<string> = new Set();
+  @state() private requestQueueOpen = false;
+  @state() private requestNotice: string | null = null;
+  @state() private requestBusy = false;
 
   private rfbClient: DesktopRfbClient | null = null;
   private beforeCanvasPaintHook: BeforeCanvasPaintHook | null = null;
@@ -196,9 +224,23 @@ export class ScionPageDesktopViewer extends LitElement {
       e.preventDefault();
       e.stopPropagation();
       this.suppressNextEscapeKeyUp = true;
-      void this.exitFullscreen();
+      this.handleLocalEscape();
     }
   };
+
+  /**
+   * Escape in full screen first closes an open handoff panel (the request
+   * queue or the Pass picker) and only then leaves full screen. Neither step
+   * touches control authority.
+   */
+  private handleLocalEscape(): void {
+    if (this.requestQueueOpen || this.passPickerOpen) {
+      this.requestQueueOpen = false;
+      this.closePassPicker();
+      return;
+    }
+    void this.exitFullscreen();
+  }
 
   private get isFullscreen(): boolean {
     return this.nativeFullscreen || this.expandedFullscreen;
@@ -293,6 +335,111 @@ export class ScionPageDesktopViewer extends LitElement {
       background: var(--scion-primary-50);
       border-color: var(--scion-primary-200);
       color: var(--scion-primary-800);
+    }
+
+    .stage-notices {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      padding: 0.5rem 0.875rem;
+      border-bottom: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+    }
+
+    .stage-notices:empty {
+      display: none;
+    }
+
+    .handoff-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      padding: 0.625rem 0.875rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-primary-200);
+      background: var(--scion-primary-50);
+      color: var(--scion-primary-800);
+      font-size: 0.875rem;
+    }
+
+    .handoff-panel-header {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-weight: 600;
+    }
+
+    .handoff-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .handoff-row-label {
+      flex: 1 1 12rem;
+      min-width: 0;
+    }
+
+    .handoff-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.375rem;
+    }
+
+    .handoff-btn {
+      font: inherit;
+      font-size: 0.8125rem;
+      padding: 0.25rem 0.625rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      cursor: pointer;
+    }
+
+    .handoff-btn:hover:not(:disabled) {
+      background: var(--scion-bg-subtle);
+    }
+
+    .handoff-btn:focus-visible {
+      outline: 2px solid var(--scion-primary-500);
+      outline-offset: 1px;
+    }
+
+    .handoff-btn:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+
+    .handoff-btn.primary {
+      background: var(--scion-primary-600);
+      border-color: var(--scion-primary-600);
+      color: var(--scion-neutral-50);
+    }
+
+    .handoff-btn[aria-pressed='true'] {
+      border-color: var(--scion-primary-500);
+      box-shadow: inset 0 0 0 1px var(--scion-primary-500);
+    }
+
+    .handoff-note {
+      font-size: 0.8125rem;
+      color: var(--scion-danger-800);
+    }
+
+    .recipient-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .recipient-list button {
+      width: 100%;
+      text-align: left;
     }
 
     .viewer-layout {
@@ -785,6 +932,7 @@ export class ScionPageDesktopViewer extends LitElement {
       }
       const prevCanSend = this.canSendInput();
       this.desktop = data;
+      this.reconcileHandoffState(data);
       if (
         this.pressedKeysGeneration !== null &&
         data.control_generation !== this.pressedKeysGeneration
@@ -1216,6 +1364,338 @@ export class ScionPageDesktopViewer extends LitElement {
     return true;
   }
 
+  /** Pending Ask for Control request made from this very tab, if any. */
+  private pendingOwnRequest(): DesktopControlRequest | undefined {
+    if (!this.connectionId) return undefined;
+    return this.desktop?.control_requests?.find(
+      (r) => r.requester_connection_id === this.connectionId
+    );
+  }
+
+  /** True while this tab is the one actually driving (acked, unpaused). */
+  private isDrivingHere(): boolean {
+    return (
+      this.isCurrentUserActiveOperator() &&
+      !this.desktop?.control_paused &&
+      this.isDrivingConnection &&
+      this.streamState === 'connected'
+    );
+  }
+
+  /**
+   * True when the same authenticated human is driving from another live tab:
+   * this tab observes and may offer Move Control Here. Never true for the
+   * driving tab itself and never acted on automatically.
+   */
+  private isSameHumanDrivingElsewhere(): boolean {
+    const d = this.desktop;
+    if (!d || !this.connectionId || this.streamState !== 'connected') return false;
+    if (d.control_state !== 'active' || d.control_paused || d.watch_only === true) return false;
+    if (!this.isCurrentUserActiveOperator() || d.active_operator_kind === 'agent') return false;
+    if (this.isDrivingConnection) return false;
+    const driving = d.active_driving_connection_id;
+    return Boolean(driving && driving !== this.connectionId);
+  }
+
+  /** True when this observing Owner/Operator tab may ask another human driver for control. */
+  private canAskForControl(canOperateRole: boolean): boolean {
+    const d = this.desktop;
+    if (!d || !canOperateRole || !this.connectionId || this.streamState !== 'connected') {
+      return false;
+    }
+    if (d.control_state !== 'active' || d.control_paused || d.watch_only === true) return false;
+    if (!d.active_operator_id || d.active_operator_kind === 'agent') return false;
+    return d.active_operator_id !== this.getCurrentUserId();
+  }
+
+  private reconcileHandoffState(data: DesktopSummary): void {
+    const live = new Set((data.control_requests ?? []).map((r) => r.request_id));
+    if (Array.from(this.deferredRequestIds).some((id) => !live.has(id))) {
+      this.deferredRequestIds = new Set(
+        Array.from(this.deferredRequestIds).filter((id) => live.has(id))
+      );
+    }
+    if (live.size === 0) {
+      this.requestQueueOpen = false;
+    }
+    if (this.passPickerOpen && !this.isCurrentUserActiveOperator()) {
+      this.closePassPicker();
+    }
+  }
+
+  private closePassPicker(): void {
+    this.passPickerOpen = false;
+    this.passRecipients = [];
+    this.passSelectedConnectionId = null;
+    this.passNotice = null;
+    this.passRecipientsLoading = false;
+  }
+
+  private async openPassPicker(): Promise<void> {
+    if (!this.desktop || !this.connectionId) return;
+    this.passPickerOpen = true;
+    this.passNotice = null;
+    await this.loadPassRecipients();
+  }
+
+  private async loadPassRecipients(): Promise<void> {
+    if (!this.desktop || !this.connectionId) return;
+    this.passRecipientsLoading = true;
+    this.passSelectedConnectionId = null;
+    try {
+      const res = await apiFetch(
+        `/api/v1/desktops/${encodeURIComponent(this.desktop.id)}/control/recipients?connection_id=${encodeURIComponent(this.connectionId)}`,
+        { authErrors: 'caller', cache: 'no-store' }
+      );
+      if (!res.ok) {
+        this.passRecipients = [];
+        this.passNotice = await readApiErrorMessage(
+          res,
+          `Could not load who can receive control (${res.status})`
+        );
+        return;
+      }
+      const body = (await res.json()) as PassRecipientsResponse;
+      this.passRecipients = body.recipients ?? [];
+      this.passRecipientsAllocationId = body.allocation_id ?? '';
+      this.passRecipientsControlGeneration = body.control_generation ?? 0;
+      if (this.passRecipients.length === 0) {
+        this.passNotice = 'Nobody is currently able to receive control.';
+      }
+    } catch (err) {
+      this.passRecipients = [];
+      this.passNotice = err instanceof Error ? err.message : 'Could not load recipients';
+    } finally {
+      this.passRecipientsLoading = false;
+    }
+  }
+
+  /**
+   * Submits a Pass bound to exactly one live tab chosen from the server list.
+   * A stale answer (409/404/410) refreshes the list and asks the user to pick
+   * again; the client never substitutes a sibling tab.
+   */
+  private async handlePassSubmit(): Promise<void> {
+    const d = this.desktop;
+    const target = this.passRecipients.find(
+      (r) => r.connection_id === this.passSelectedConnectionId
+    );
+    if (!d || !this.connectionId || !target || this.actionBusy) return;
+    this.actionBusy = true;
+    this.passNotice = null;
+    try {
+      const res = await apiFetch(`/api/v1/desktops/${encodeURIComponent(d.id)}/control/pass`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to_principal_id: target.principal_id,
+          to_connection_id: target.connection_id,
+          from_connection_id: this.connectionId,
+          expected_allocation_id: this.passRecipientsAllocationId || d.allocation_id,
+          expected_session_generation: d.session_generation,
+          expected_control_generation: this.passRecipientsControlGeneration || d.control_generation,
+        }),
+        authErrors: 'caller',
+      });
+      if (!res.ok) {
+        const msg = await readApiErrorMessage(res, `Failed to pass control (${res.status})`);
+        if (isStaleHandoffStatus(res.status)) {
+          this.passNotice = `${msg} The list was refreshed — choose a recipient again.`;
+          await this.loadPassRecipients();
+        } else {
+          this.passNotice = msg;
+        }
+        return;
+      }
+      this.releaseAllPressedKeys(false);
+      this.ackedMarker = null;
+      this.isDrivingConnection = false;
+      this.desktop = (await res.json()) as DesktopSummary;
+      this.closePassPicker();
+    } catch (err) {
+      this.passNotice = err instanceof Error ? err.message : 'Failed to pass control';
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  /**
+   * Move Control Here: an explicit, user-initiated move of control from this
+   * human's driving tab to this tab. Bound to the allocation, both generations
+   * and both exact connections; this tab stays Observing until its own fresh
+   * rendered acknowledgment.
+   */
+  private async handleMoveControlHere(): Promise<void> {
+    const d = this.desktop;
+    if (!d || !this.connectionId || this.actionBusy || !this.isSameHumanDrivingElsewhere()) return;
+    this.actionBusy = true;
+    this.actionError = null;
+    try {
+      const res = await apiFetch(`/api/v1/desktops/${encodeURIComponent(d.id)}/control/move`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          from_connection_id: d.active_driving_connection_id,
+          to_connection_id: this.connectionId,
+          expected_allocation_id: d.allocation_id,
+          expected_session_generation: d.session_generation,
+          expected_control_generation: d.control_generation,
+        }),
+        authErrors: 'caller',
+      });
+      if (!res.ok) {
+        const msg = await readApiErrorMessage(res, `Failed to move control (${res.status})`);
+        this.actionError = isStaleHandoffStatus(res.status)
+          ? `${msg} Control did not move; the status was refreshed.`
+          : msg;
+        await this.loadDesktop(false);
+        return;
+      }
+      this.ackedMarker = null;
+      this.isDrivingConnection = false;
+      this.desktop = (await res.json()) as DesktopSummary;
+    } catch (err) {
+      this.actionError = err instanceof Error ? err.message : 'Failed to move control';
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private async handleAskForControl(): Promise<void> {
+    const d = this.desktop;
+    if (!d || !this.connectionId || this.requestBusy) return;
+    this.requestBusy = true;
+    this.requestNotice = null;
+    try {
+      const res = await apiFetch(`/api/v1/desktops/${encodeURIComponent(d.id)}/control/requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          connection_id: this.connectionId,
+          allocation_id: d.allocation_id,
+          expected_session_generation: d.session_generation,
+          expected_control_generation: d.control_generation,
+        }),
+        authErrors: 'caller',
+      });
+      if (!res.ok) {
+        this.requestNotice = await readApiErrorMessage(
+          res,
+          `Could not ask for control (${res.status})`
+        );
+      }
+      await this.loadDesktop(false);
+    } catch (err) {
+      this.requestNotice = err instanceof Error ? err.message : 'Could not ask for control';
+    } finally {
+      this.requestBusy = false;
+    }
+  }
+
+  private async handleCancelRequest(): Promise<void> {
+    const d = this.desktop;
+    const own = this.pendingOwnRequest();
+    if (!d || !own || this.requestBusy) return;
+    this.requestBusy = true;
+    this.requestNotice = null;
+    try {
+      const res = await apiFetch(
+        `/api/v1/desktops/${encodeURIComponent(d.id)}/control/requests/${encodeURIComponent(own.request_id)}`,
+        { method: 'DELETE', authErrors: 'caller' }
+      );
+      if (!res.ok && res.status !== 404) {
+        this.requestNotice = await readApiErrorMessage(
+          res,
+          `Could not cancel the request (${res.status})`
+        );
+      }
+      await this.loadDesktop(false);
+    } catch (err) {
+      this.requestNotice = err instanceof Error ? err.message : 'Could not cancel the request';
+    } finally {
+      this.requestBusy = false;
+    }
+  }
+
+  private async handleDeclineRequest(req: DesktopControlRequest): Promise<void> {
+    const d = this.desktop;
+    if (!d || this.requestBusy) return;
+    this.requestBusy = true;
+    this.requestNotice = null;
+    try {
+      const res = await apiFetch(
+        `/api/v1/desktops/${encodeURIComponent(d.id)}/control/requests/${encodeURIComponent(req.request_id)}/decline`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ connection_id: this.connectionId }),
+          authErrors: 'caller',
+        }
+      );
+      if (!res.ok && res.status !== 404) {
+        this.requestNotice = await readApiErrorMessage(
+          res,
+          `Could not decline the request (${res.status})`
+        );
+      }
+      await this.loadDesktop(false);
+    } catch (err) {
+      this.requestNotice = err instanceof Error ? err.message : 'Could not decline the request';
+    } finally {
+      this.requestBusy = false;
+    }
+  }
+
+  /**
+   * Pass to the exact tab that asked. The request id binds the Pass; the Hub
+   * refuses it when the request was withdrawn, the tab left, the role changed
+   * or the driver or generation moved, and the stale row is dropped on refresh.
+   */
+  private async handlePassToRequest(req: DesktopControlRequest): Promise<void> {
+    const d = this.desktop;
+    if (!d || !this.connectionId || this.requestBusy) return;
+    this.requestBusy = true;
+    this.requestNotice = null;
+    try {
+      const res = await apiFetch(`/api/v1/desktops/${encodeURIComponent(d.id)}/control/pass`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          request_id: req.request_id,
+          to_principal_id: req.requester_principal_id,
+          to_connection_id: req.requester_connection_id,
+          from_connection_id: this.connectionId,
+          expected_allocation_id: d.allocation_id,
+          expected_session_generation: d.session_generation,
+          expected_control_generation: d.control_generation,
+        }),
+        authErrors: 'caller',
+      });
+      if (!res.ok) {
+        const msg = await readApiErrorMessage(res, `Failed to pass control (${res.status})`);
+        this.requestNotice = isStaleHandoffStatus(res.status)
+          ? `${msg} That request is no longer valid; the queue was refreshed.`
+          : msg;
+        await this.loadDesktop(false);
+        return;
+      }
+      this.releaseAllPressedKeys(false);
+      this.ackedMarker = null;
+      this.isDrivingConnection = false;
+      this.desktop = (await res.json()) as DesktopSummary;
+      this.reconcileHandoffState(this.desktop);
+    } catch (err) {
+      this.requestNotice = err instanceof Error ? err.message : 'Failed to pass control';
+    } finally {
+      this.requestBusy = false;
+    }
+  }
+
+  private deferRequest(req: DesktopControlRequest): void {
+    this.deferredRequestIds = new Set([...this.deferredRequestIds, req.request_id]);
+    this.requestQueueOpen = false;
+  }
+
   private async handleTakeControl(): Promise<void> {
     if (!this.desktop || this.actionBusy) return;
     if (!this.connectionId) {
@@ -1423,7 +1903,7 @@ export class ScionPageDesktopViewer extends LitElement {
       e.preventDefault();
       e.stopPropagation();
       this.suppressNextEscapeKeyUp = true;
-      void this.exitFullscreen();
+      this.handleLocalEscape();
       return;
     }
     const keysym = keyboardEventToKeysym(e);
@@ -1633,6 +2113,331 @@ export class ScionPageDesktopViewer extends LitElement {
     `;
   }
 
+  /**
+   * Explicit handoff actions for this tab: Pass (driving tab), Move Control
+   * Here (same human observing elsewhere) and Ask for Control / Cancel Request
+   * (another human drives). Rendered in the toolbar and, in full screen, in the
+   * stage top bar.
+   */
+  private renderHandoffButtons(canOperateRole: boolean): TemplateResult | typeof nothing {
+    if (!this.desktop || this.desktop.watch_only === true) return nothing;
+    const own = this.pendingOwnRequest();
+    return html`
+      ${this.isDrivingHere()
+        ? html`
+            <sl-button
+              size="small"
+              variant="default"
+              data-testid="desktop-pass-btn"
+              ?disabled=${this.actionBusy}
+              @click=${(): void => {
+                if (this.passPickerOpen) {
+                  this.closePassPicker();
+                } else {
+                  void this.openPassPicker();
+                }
+              }}
+            >
+              <sl-icon slot="prefix" name="send"></sl-icon>
+              Pass control
+            </sl-button>
+          `
+        : nothing}
+      ${this.isSameHumanDrivingElsewhere()
+        ? html`
+            <sl-button
+              size="small"
+              variant="primary"
+              data-testid="desktop-move-control-btn"
+              ?loading=${this.actionBusy}
+              @click=${(): void => {
+                void this.handleMoveControlHere();
+              }}
+            >
+              <sl-icon slot="prefix" name="box-arrow-in-right"></sl-icon>
+              Move Control Here
+            </sl-button>
+          `
+        : nothing}
+      ${own
+        ? html`
+            <sl-button
+              size="small"
+              variant="warning"
+              outline
+              data-testid="desktop-cancel-request-btn"
+              ?loading=${this.requestBusy}
+              @click=${(): void => {
+                void this.handleCancelRequest();
+              }}
+            >
+              <sl-icon slot="prefix" name="x-circle"></sl-icon>
+              Cancel Request
+            </sl-button>
+          `
+        : this.canAskForControl(canOperateRole)
+          ? html`
+              <sl-button
+                size="small"
+                variant="default"
+                data-testid="desktop-ask-control-btn"
+                ?loading=${this.requestBusy}
+                @click=${(): void => {
+                  void this.handleAskForControl();
+                }}
+              >
+                <sl-icon slot="prefix" name="bell"></sl-icon>
+                Ask for Control
+              </sl-button>
+            `
+          : nothing}
+    `;
+  }
+
+  private renderRequestItem(req: DesktopControlRequest): TemplateResult {
+    const name = formatPrincipalDisplayName(req.requester_display_name, 'human');
+    return html`
+      <div
+        class="handoff-row"
+        data-testid="desktop-control-request-item"
+        data-request-id=${req.request_id}
+      >
+        <span class="handoff-row-label">
+          <strong>${req.requester_tab_label || name}</strong> is asking for control
+          (${formatDesktopRole(req.requester_role)})
+        </span>
+        <span class="handoff-actions">
+          <button
+            type="button"
+            class="handoff-btn primary"
+            data-testid="desktop-request-pass-btn"
+            ?disabled=${this.requestBusy}
+            @mousedown=${preventFocusSteal}
+            @click=${(): void => {
+              void this.handlePassToRequest(req);
+            }}
+          >
+            Pass
+          </button>
+          <button
+            type="button"
+            class="handoff-btn"
+            data-testid="desktop-request-decline-btn"
+            ?disabled=${this.requestBusy}
+            @mousedown=${preventFocusSteal}
+            @click=${(): void => {
+              void this.handleDeclineRequest(req);
+            }}
+          >
+            Decline
+          </button>
+          ${this.deferredRequestIds.has(req.request_id)
+            ? nothing
+            : html`
+                <button
+                  type="button"
+                  class="handoff-btn"
+                  data-testid="desktop-request-later-btn"
+                  @mousedown=${preventFocusSteal}
+                  @click=${(): void => this.deferRequest(req)}
+                >
+                  Later
+                </button>
+              `}
+        </span>
+      </div>
+    `;
+  }
+
+  /**
+   * Driver-side request banner. It is a polite live region with plain buttons
+   * that never take focus on mouse-down, so typing continues uninterrupted;
+   * nothing here ever times out into a takeover.
+   */
+  private renderRequestBanner(): TemplateResult | typeof nothing {
+    const requests = this.desktop?.control_requests ?? [];
+    // Only the tab that actually drives can act on a request (Pass and
+    // Decline are bound to the driving connection), so the driver's other,
+    // observing tabs never show the banner.
+    if (requests.length === 0 || !this.isDrivingHere()) return nothing;
+    const fresh = requests.filter((r) => !this.deferredRequestIds.has(r.request_id));
+    const collapsed = fresh.length === 0 && !this.requestQueueOpen;
+    const shown = this.requestQueueOpen ? requests : fresh;
+    return html`
+      <div
+        class="handoff-panel"
+        role="status"
+        aria-live="polite"
+        data-testid="desktop-control-request-banner"
+        data-collapsed=${String(collapsed)}
+      >
+        <div class="handoff-panel-header">
+          <sl-icon name="bell"></sl-icon>
+          ${collapsed
+            ? html`
+                <button
+                  type="button"
+                  class="handoff-btn"
+                  data-testid="desktop-request-queue-badge"
+                  aria-expanded="false"
+                  @mousedown=${preventFocusSteal}
+                  @click=${(): void => {
+                    this.requestQueueOpen = true;
+                  }}
+                >
+                  ${requests.length === 1
+                    ? '1 request for control waiting'
+                    : `${requests.length} requests for control waiting`}
+                </button>
+              `
+            : html`
+                <span>Control requests (${requests.length})</span>
+                ${this.requestQueueOpen
+                  ? html`
+                      <button
+                        type="button"
+                        class="handoff-btn"
+                        data-testid="desktop-request-queue-close-btn"
+                        aria-expanded="true"
+                        @mousedown=${preventFocusSteal}
+                        @click=${(): void => {
+                          this.requestQueueOpen = false;
+                        }}
+                      >
+                        Hide
+                      </button>
+                    `
+                  : nothing}
+              `}
+        </div>
+        ${collapsed ? nothing : shown.map((r) => this.renderRequestItem(r))}
+        ${this.requestNotice
+          ? html`
+              <span class="handoff-note" role="alert" data-testid="desktop-request-notice">
+                ${this.requestNotice}
+              </span>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
+  private renderPassPicker(): TemplateResult | typeof nothing {
+    if (!this.passPickerOpen) return nothing;
+    return html`
+      <div class="handoff-panel" data-testid="desktop-pass-picker">
+        <div class="handoff-panel-header">
+          <sl-icon name="send"></sl-icon>
+          <span>Pass control to</span>
+        </div>
+        ${this.passRecipientsLoading
+          ? html`<span><sl-spinner></sl-spinner> Loading who can receive control…</span>`
+          : html`
+              <ul class="recipient-list" role="listbox" aria-label="Pass control to">
+                ${this.passRecipients.map(
+                  (r) => html`
+                    <li
+                      role="option"
+                      aria-selected=${String(r.connection_id === this.passSelectedConnectionId)}
+                    >
+                      <button
+                        type="button"
+                        class="handoff-btn"
+                        data-testid="desktop-pass-recipient"
+                        aria-pressed=${String(r.connection_id === this.passSelectedConnectionId)}
+                        @click=${(): void => {
+                          this.passSelectedConnectionId = r.connection_id;
+                        }}
+                      >
+                        ${r.tab_label || formatPrincipalDisplayName(r.display_name, 'human')}
+                        (${formatDesktopRole(r.role)})
+                      </button>
+                    </li>
+                  `
+                )}
+              </ul>
+            `}
+        ${this.passNotice
+          ? html`
+              <span class="handoff-note" role="alert" data-testid="desktop-pass-notice">
+                ${this.passNotice}
+              </span>
+            `
+          : nothing}
+        <div class="handoff-actions">
+          <button
+            type="button"
+            class="handoff-btn primary"
+            data-testid="desktop-pass-submit-btn"
+            ?disabled=${!this.passSelectedConnectionId ||
+            this.actionBusy ||
+            this.passRecipientsLoading}
+            @click=${(): void => {
+              void this.handlePassSubmit();
+            }}
+          >
+            Pass control
+          </button>
+          <button
+            type="button"
+            class="handoff-btn"
+            data-testid="desktop-pass-refresh-btn"
+            ?disabled=${this.passRecipientsLoading}
+            @click=${(): void => {
+              void this.loadPassRecipients();
+            }}
+          >
+            Refresh
+          </button>
+          <button
+            type="button"
+            class="handoff-btn"
+            data-testid="desktop-pass-cancel-btn"
+            @click=${(): void => this.closePassPicker()}
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderSameHumanHint(): TemplateResult | typeof nothing {
+    if (!this.isSameHumanDrivingElsewhere()) return nothing;
+    const label = this.desktop?.active_operator_tab_label;
+    return html`
+      <div class="status-banner info" role="status" data-testid="desktop-same-human-hint">
+        <sl-icon name="info-circle"></sl-icon>
+        <span>
+          Observing — ${label ? `you're operating in ${label}` : "you're operating in another tab"}.
+          Use Move Control Here to drive from this tab.
+        </span>
+      </div>
+    `;
+  }
+
+  private renderOwnRequestHint(): TemplateResult | typeof nothing {
+    const own = this.pendingOwnRequest();
+    if (!own && !this.requestNotice) return nothing;
+    if (!own) {
+      return html`
+        <div class="status-banner warning" role="status" data-testid="desktop-request-notice">
+          <sl-icon name="exclamation-triangle"></sl-icon>
+          <span>${this.requestNotice}</span>
+        </div>
+      `;
+    }
+    return html`
+      <div class="status-banner info" role="status" data-testid="desktop-own-request-hint">
+        <sl-icon name="hourglass-split"></sl-icon>
+        <span>
+          Request sent — the current operator can pass control to this tab. You keep observing until
+          then.
+        </span>
+      </div>
+    `;
+  }
+
   private renderControlButtons(canOperateRole: boolean): TemplateResult {
     if (!this.desktop) return html``;
     const isOccupied = this.desktop.control_state === 'active' && !this.desktop.control_paused;
@@ -1670,6 +2475,7 @@ export class ScionPageDesktopViewer extends LitElement {
         <sl-icon slot="prefix" name="pause-circle"></sl-icon>
         Release Control
       </sl-button>
+      ${this.isFullscreen ? nothing : this.renderHandoffButtons(canOperateRole)}
     `;
   }
 
@@ -1888,6 +2694,7 @@ export class ScionPageDesktopViewer extends LitElement {
                     </sl-button>
                   `
                 : nothing}
+              ${this.isFullscreen ? this.renderHandoffButtons(canOperateRole) : nothing}
               ${this.isFullscreen
                 ? html`
                     <sl-button
@@ -1916,6 +2723,11 @@ export class ScionPageDesktopViewer extends LitElement {
                     </sl-button>
                   `}
             </div>
+          </div>
+
+          <div class="stage-notices" data-testid="desktop-stage-notices">
+            ${this.renderSameHumanHint()} ${this.renderOwnRequestHint()} ${this.renderPassPicker()}
+            ${this.renderRequestBanner()}
           </div>
 
           <div

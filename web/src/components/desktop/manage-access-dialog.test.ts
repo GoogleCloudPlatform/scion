@@ -15,7 +15,10 @@
  */
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
-import type { ScionDesktopManageAccessDialog } from './manage-access-dialog.js';
+import {
+  LAST_OWNER_REQUIRED_MESSAGE,
+  type ScionDesktopManageAccessDialog,
+} from './manage-access-dialog.js';
 import type { DesktopSummary } from './types.js';
 
 const ALICE_UUID = '11111111-1111-4111-8111-111111111111';
@@ -145,7 +148,7 @@ describe('scion-desktop-manage-access-dialog', () => {
     return el;
   }
 
-  it('opens on Current participants with Invite participant alongside, renders display names with zero raw UUIDs, and withholds Ownership changes', async () => {
+  it('opens on Current participants with Invite participant alongside, renders display names with zero raw UUIDs, and keeps ownership out of the role selector', async () => {
     stubMembersFetch();
     const el = await mountDialog();
     await vi.waitFor(() => {
@@ -205,6 +208,179 @@ describe('scion-desktop-manage-access-dialog', () => {
     ) as HTMLSelectElement;
     expect(Array.from(bobSelect.options).map((o) => o.value)).toEqual(['viewer', 'operator']);
     expect(rows[1].querySelectorAll('input[type="checkbox"]').length).toBe(0);
+    // Ownership is a separate explicit action, never a selector value.
+    expect(rows[1].querySelector('[data-testid="manage-access-grant-owner-btn"]')).not.toBeNull();
+    // The only Owner has no demote/remove ownership action while no other owner exists.
+    expect(rows[0].querySelector('[data-testid="manage-access-demote-owner-btn"]')).toBeNull();
+  });
+
+  it('grants ownership through a separate confirmed action that names administration rights, then demotes the original owner once another owner exists', async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    stubMembersFetch((url, init) => {
+      if (url.endsWith('/api/v1/desktops/desk-1/participants') && init?.method === 'POST') {
+        posted.push(JSON.parse(init.body as string) as Record<string, unknown>);
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return undefined;
+    });
+    const el = await mountDialog();
+    const changed: number[] = [];
+    el.addEventListener('desktop-access-changed', () => changed.push(1));
+
+    let rows = Array.from(
+      el.shadowRoot!.querySelectorAll('[data-testid="manage-access-participant-row"]')
+    );
+    (rows[1].querySelector('[data-testid="manage-access-grant-owner-btn"]') as HTMLElement).click();
+    await el.updateComplete;
+    const confirmBox = el.shadowRoot?.querySelector(
+      '[data-testid="manage-access-ownership-confirm"]'
+    );
+    expect(confirmBox?.getAttribute('data-ownership-action')).toBe('grant');
+    expect(confirmBox?.textContent).toContain('administration rights');
+    expect(confirmBox?.textContent).toContain('Bob Participant');
+    // The Viewer/Operator selector is untouched by the ownership action.
+    expect(
+      (rows[1].querySelector('[data-testid="manage-access-role-select"]') as HTMLSelectElement)
+        .value
+    ).toBe('operator');
+    expect(el.shadowRoot?.querySelector('[data-testid="manage-access-role-preview"]')).toBeNull();
+
+    (
+      el.shadowRoot?.querySelector(
+        '[data-testid="manage-access-ownership-confirm-btn"]'
+      ) as HTMLElement
+    ).click();
+    await vi.waitFor(() => expect(posted.length).toBe(1));
+    expect(posted[0]).toEqual({ principal_id: BOB_UUID, principal_kind: 'human', role: 'owner' });
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="manage-access-notice"]')?.textContent
+      ).toContain('Granted ownership to Bob Participant');
+    });
+    expect(changed.length).toBe(1);
+
+    // The authoritative reread now shows two owners: the original owner gains
+    // a separate Remove ownership action and the plain Remove button.
+    el.desktop = sampleDesktop({
+      participants: sampleDesktop().participants.map((p) =>
+        p.principal_id === BOB_UUID ? { ...p, role: 'owner' } : p
+      ),
+    });
+    await el.updateComplete;
+    rows = Array.from(
+      el.shadowRoot!.querySelectorAll('[data-testid="manage-access-participant-row"]')
+    );
+    expect(rows[0].querySelector('[data-testid="manage-access-owner-protected"]')).toBeNull();
+    expect(rows[0].querySelector('[data-testid="manage-access-role-select"]')).toBeNull();
+    expect(rows[0].querySelector('[data-testid="manage-access-remove-btn"]')).not.toBeNull();
+    (
+      rows[0].querySelector('[data-testid="manage-access-demote-owner-btn"]') as HTMLElement
+    ).click();
+    await el.updateComplete;
+    const demoteBox = el.shadowRoot?.querySelector(
+      '[data-testid="manage-access-ownership-confirm"]'
+    );
+    expect(demoteBox?.getAttribute('data-ownership-action')).toBe('demote');
+    expect(demoteBox?.textContent).toContain('administration rights');
+    (
+      el.shadowRoot?.querySelector(
+        '[data-testid="manage-access-ownership-confirm-btn"]'
+      ) as HTMLElement
+    ).click();
+    await vi.waitFor(() => expect(posted.length).toBe(2));
+    expect(posted[1]).toEqual({
+      principal_id: ALICE_UUID,
+      principal_kind: 'human',
+      role: 'operator',
+    });
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="manage-access-notice"]')?.textContent
+      ).toContain('Removed ownership from Alice Owner');
+    });
+    expect(changed.length).toBe(2);
+  });
+
+  it('on a stale roster, 409 last_owner_required rereads the roster, preserves the current Owner, shows the exact guidance and never reports success', async () => {
+    // The browser roster still shows Carol as a second owner, but the hub has
+    // since demoted her: Alice is the only eligible owner again.
+    const staleRoster = sampleDesktop({
+      participants: [
+        ...sampleDesktop().participants,
+        {
+          principal_id: CAROL_UUID,
+          principal_kind: 'human',
+          display_name: 'Carol Engineer',
+          role: 'owner',
+          grant_source: 'owner_grant',
+        },
+      ],
+    });
+    const posted: Array<Record<string, unknown>> = [];
+    stubMembersFetch((url, init) => {
+      if (url.endsWith('/api/v1/desktops/desk-1/participants') && init?.method === 'POST') {
+        posted.push(JSON.parse(init.body as string) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 'last_owner_required',
+              message: 'cannot demote the last remaining desktop owner; assign a successor first',
+            },
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return undefined;
+    });
+    const el = await mountDialog(staleRoster);
+    let rereads = 0;
+    el.addEventListener('desktop-access-changed', () => {
+      rereads += 1;
+    });
+
+    const rows = Array.from(
+      el.shadowRoot!.querySelectorAll('[data-testid="manage-access-participant-row"]')
+    );
+    // Alice (row 0) appears demotable only because the stale roster shows Carol as an owner.
+    (
+      rows[0].querySelector('[data-testid="manage-access-demote-owner-btn"]') as HTMLElement
+    ).click();
+    await el.updateComplete;
+    (
+      el.shadowRoot?.querySelector(
+        '[data-testid="manage-access-ownership-confirm-btn"]'
+      ) as HTMLElement
+    ).click();
+    await vi.waitFor(() => expect(posted.length).toBe(1));
+    await vi.waitFor(() => {
+      const err = el.shadowRoot?.querySelector('[data-testid="manage-access-error"]');
+      expect(err?.getAttribute('data-error-code')).toBe('last_owner_required');
+      expect(err?.textContent?.trim()).toBe(LAST_OWNER_REQUIRED_MESSAGE);
+    });
+    // Roster reread requested, no success notice, confirmation gone.
+    expect(rereads).toBe(1);
+    expect(el.shadowRoot?.querySelector('[data-testid="manage-access-notice"]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="manage-access-ownership-confirm"]')
+    ).toBeNull();
+
+    // The authoritative reread keeps Alice as the Owner and withdraws the action.
+    el.desktop = sampleDesktop();
+    await el.updateComplete;
+    const fresh = Array.from(
+      el.shadowRoot!.querySelectorAll('[data-testid="manage-access-participant-row"]')
+    );
+    expect(
+      fresh[0].querySelector('[data-testid="manage-access-participant-role"]')?.textContent?.trim()
+    ).toBe('Owner');
+    expect(fresh[0].querySelector('[data-testid="manage-access-owner-protected"]')).not.toBeNull();
+    expect(fresh[0].querySelector('[data-testid="manage-access-demote-owner-btn"]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="manage-access-error"]')?.textContent?.trim()
+    ).toBe(LAST_OWNER_REQUIRED_MESSAGE);
   });
 
   it('previews promotion (Viewer -> Operator) without taking control and rereads authoritative state', async () => {
@@ -465,8 +641,9 @@ describe('scion-desktop-manage-access-dialog', () => {
     await vi.waitFor(() => {
       const err = el.shadowRoot?.querySelector('[data-testid="manage-access-error"]');
       expect(err?.getAttribute('data-error-status')).toBe('409');
-      expect(err?.textContent).toContain('Protected owner requirement');
+      expect(err?.textContent?.trim()).toBe(LAST_OWNER_REQUIRED_MESSAGE);
     });
+    expect(el.shadowRoot?.querySelector('[data-testid="manage-access-notice"]')).toBeNull();
 
     // 403 forbidden
     nextStatus = 403;

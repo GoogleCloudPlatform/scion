@@ -651,6 +651,8 @@
 - [desktop.participant.add](#desktopparticipantadd) — Add or update a participant (human or agent principal, role owner, operator or viewer) on a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.participant.remove](#desktopparticipantremove) — Remove a participant from a desktop. Needs project update access and the desktop owner role or hub admin; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.control.recipients](#desktopcontrolrecipients) — List live eligible human Owner and Operator viewer tabs that the current active driver may pass control to, excluding the sending tab. Uncached (Cache-Control: no-store); needs project read access and active driver authority on a non-watch-only desktop; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.control.move](#desktopcontrolmove) — Move Control Here: the current human active driver moves control to another live viewer tab of the same authenticated human. Explicit intent only (no automatic move on open, focus or reconnect); bound to allocation, session generation, control generation and exact from/to connections; the target must be a continuous eligible participant on a non-watch-only desktop; never falls back to Take or to a sibling tab; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+- [desktop.control.request](#desktopcontrolrequest) — Ask for Control queue: an eligible observing human Owner or Operator tab asks the current human driver for control (POST), the requester cancels (DELETE) or the driver declines (POST decline). Requests are bound to the requester's exact connection and the current allocation and generations, are surfaced in the desktop status with sanitized names, never time out into a takeover, and drop on disconnect, demotion, authority loss or any driver or generation change; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.control](#desktopcontrol) — Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.stream](#desktopstream) — Open the desktop frame and input WebSocket stream. Needs project read access and a desktop participant row, rechecked right before the viewer registers; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 
@@ -24816,6 +24818,73 @@
 ### Tests
 
 - `pkg/hub/desktops:TestComponent_PassRecipients_TabLabelsAndHandoffRevalidation`
+
+---
+
+## desktop.control.move
+
+**Domain:** desktop
+
+**Description:** Move Control Here: the current human active driver moves control to another live viewer tab of the same authenticated human. Explicit intent only (no automatic move on open, focus or reconnect); bound to allocation, session generation, control generation and exact from/to connections; the target must be a continuous eligible participant on a non-watch-only desktop; never falls back to Take or to a sibling tab; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/desktops/{id}/control/move` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** desktop-project
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `not_found`, `conflict`
+
+### Tests
+
+- `pkg/hub/desktops:TestComponent_MoveControlHere_SameHumanExplicitMove`
+- `pkg/hub/desktops:TestComponent_MoveControlHere_WatchOnlyRejected`
+
+---
+
+## desktop.control.request
+
+**Domain:** desktop
+
+**Description:** Ask for Control queue: an eligible observing human Owner or Operator tab asks the current human driver for control (POST), the requester cancels (DELETE) or the driver declines (POST decline). Requests are bound to the requester's exact connection and the current allocation and generations, are surfaced in the desktop status with sanitized names, never time out into a takeover, and drop on disconnect, demotion, authority loss or any driver or generation change; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/desktops/{id}/control/requests` |
+| http_route | DELETE | `/api/v1/desktops/{id}/control/requests/{requestId}` |
+| http_route | POST | `/api/v1/desktops/{id}/control/requests/{requestId}/decline` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `agent_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** desktop-project
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `not_found`, `conflict`
+
+### Tests
+
+- `pkg/hub/desktops:TestComponent_ControlRequests_QueueLifecycleAndStalePass`
 
 ---
 

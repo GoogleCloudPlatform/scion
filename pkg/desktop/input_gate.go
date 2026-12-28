@@ -24,7 +24,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 )
 
 // ErrInstanceMismatch is returned when a host control or observation command
@@ -428,45 +427,6 @@ func (g *InputGate) UpdateViewerRoles(principalID, newRole string) {
 	}
 }
 
-const maxTabDisplayNameRunes = 64
-
-// sanitizeDisplayName strips control and Unicode format/BiDi characters,
-// collapses whitespace, bounds length, and falls back to a neutral label
-// ("Participant" or "Agent") without ever using raw UUIDs or contact data.
-func sanitizeDisplayName(raw, principalKind string) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	lastSpace := true
-	runeCount := 0
-	for _, r := range raw {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			continue
-		}
-		if unicode.IsSpace(r) {
-			if !lastSpace && runeCount < maxTabDisplayNameRunes {
-				b.WriteByte(' ')
-				runeCount++
-				lastSpace = true
-			}
-			continue
-		}
-		if runeCount >= maxTabDisplayNameRunes {
-			break
-		}
-		b.WriteRune(r)
-		runeCount++
-		lastSpace = false
-	}
-	cleaned := strings.TrimSpace(b.String())
-	if cleaned == "" {
-		if principalKind == "agent" {
-			return "Agent"
-		}
-		return "Participant"
-	}
-	return cleaned
-}
-
 func (g *InputGate) allocateTabLabelLocked(principalID, principalKind, displayName string) (resolvedDisplayName, tabLabel string) {
 	if g.principalNameKey == nil {
 		g.principalNameKey = make(map[string]string)
@@ -478,7 +438,7 @@ func (g *InputGate) allocateTabLabelLocked(principalID, principalKind, displayNa
 		g.principalTabSeq = make(map[string]int64)
 	}
 
-	cleanName := sanitizeDisplayName(displayName, principalKind)
+	cleanName := SanitizeDisplayName(displayName, principalKind)
 
 	base, ok := g.principalNameKey[principalID]
 	if !ok {
@@ -502,7 +462,9 @@ func (g *InputGate) allocateTabLabelLocked(principalID, principalKind, displayNa
 
 	g.principalTabSeq[principalID]++
 	seq := g.principalTabSeq[principalID]
-	return cleanName, fmt.Sprintf("%s · Tab %d", base, seq)
+	// The resolved display name is the desktop-unique base, so LiveViewers
+	// (recipient picker) reports the same string the tab label starts with.
+	return base, fmt.Sprintf("%s · Tab %d", base, seq)
 }
 
 // RegisterViewer registers a viewer connection with its authenticated
