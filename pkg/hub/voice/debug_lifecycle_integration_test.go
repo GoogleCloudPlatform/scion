@@ -361,7 +361,9 @@ func TestDebugLifecycle_ReconnectStaleEpochAndFreshBaseline(t *testing.T) {
 		Capabilities: []string{voiceproto.CapabilityDebugTranscriptV1},
 		Cursor:       &voiceproto.PlaybackCursor{LastAckedSeq: -1},
 	})
-	ready2 := readControl(t, conn2).(voiceproto.SessionReadyMessage)
+	readyMsg := readControl(t, conn2)
+	ready2, ok := readyMsg.(voiceproto.SessionReadyMessage)
+	require.True(t, ok, "first frame on reconnect must be session.ready, got %T (%+v)", readyMsg, readyMsg)
 	require.Equal(t, ready1.SessionID, ready2.SessionID)
 	require.Greater(t, ready2.Epoch, ready1.Epoch)
 	pump2 := newFramePump(t, conn2)

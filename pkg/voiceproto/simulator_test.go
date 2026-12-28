@@ -534,7 +534,6 @@ func TestStalledPlaybackAndInputTimeoutAndCloseMidPlaybackRecovery(t *testing.T)
 			t.Fatalf("timed-out reply must transition back to pending/recoverable: %+v", rec)
 		}
 
-		msgsBefore := len(sess.OutboundMessages())
 		ready, err := sess.HandleHello(ctx, SessionHelloMessage{
 			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
 			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
@@ -545,7 +544,7 @@ func TestStalledPlaybackAndInputTimeoutAndCloseMidPlaybackRecovery(t *testing.T)
 		if ready.PendingCount != 1 {
 			t.Fatalf("PendingCount = %d, want 1", ready.PendingCount)
 		}
-		if !hasReplyCard(sess.OutboundMessages()[msgsBefore:], "msg_stall_pb", CardPlaybackPending) {
+		if !hasReplyCard(sess.OutboundMessages(), "msg_stall_pb", CardPlaybackPending) {
 			t.Fatalf("expected recovered pending reply.card on reconnect")
 		}
 		if pb := lastPlaybackStart(t, sess.OutboundMessages()); pb.Kind != PlaybackKindCue {
@@ -589,7 +588,6 @@ func TestStalledPlaybackAndInputTimeoutAndCloseMidPlaybackRecovery(t *testing.T)
 			t.Fatalf("reply must become pending/recoverable after HandleClose mid-playback: %+v", rec)
 		}
 
-		msgsBefore := len(sess.OutboundMessages())
 		ready, err := sess.HandleHello(ctx, SessionHelloMessage{
 			V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_test_01",
 			ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(), RequestedCreditWindow: 12,
@@ -597,7 +595,7 @@ func TestStalledPlaybackAndInputTimeoutAndCloseMidPlaybackRecovery(t *testing.T)
 		if err != nil {
 			t.Fatalf("reconnect hello: %v", err)
 		}
-		if !hasReplyCard(sess.OutboundMessages()[msgsBefore:], "msg_close_mid", CardPlaybackPending) {
+		if !hasReplyCard(sess.OutboundMessages(), "msg_close_mid", CardPlaybackPending) {
 			t.Fatalf("expected pending reply.card on reconnect after close")
 		}
 		runCommittedTurn(t, sess, ready.Epoch, "utt_after_close", 1, "req_after_close", "Ask red build for status")

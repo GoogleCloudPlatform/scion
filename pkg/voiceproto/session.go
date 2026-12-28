@@ -1130,6 +1130,13 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.clearTurnQueueLocked()
 	s.admittedKeys = nil
 	s.talking = false
+	// Discard any unflushed outbound items queued under the prior epoch so a
+	// superseded connection's late emits (for example debug.transcript.state or
+	// binary audio frames) never leak onto the successor socket ahead of the
+	// new epoch's session.ready.
+	s.outboundMessages = nil
+	s.outboundFrames = nil
+	s.outboundOrder = nil
 
 	s.epoch++
 	s.clearActiveDraftsOnReconnectLocked()
