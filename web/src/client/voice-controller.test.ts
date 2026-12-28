@@ -16,6 +16,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  FrameFlags,
   FrameKind,
   defaultAudioFormat,
   encodeAudioFrame,
@@ -26,6 +27,8 @@ import {
   VoiceAudioError,
   type VoiceAudioCaptureSession,
   type VoiceAudioEngine,
+  type VoicePlaybackFrameOptions,
+  type VoicePlaybackRenderedMeta,
 } from './voice-audio.js';
 import { VoiceController, getVoiceController } from './voice-controller.js';
 import { stateManager } from './state.js';
@@ -91,9 +94,19 @@ class FakeAudioEngine implements VoiceAudioEngine {
   streamsCreated: FakeMediaStream[] = [];
   flushedMinGenerations: number[] = [];
   enqueuedFrames: Array<{ generation: number; seq: number }> = [];
+  enqueuedFrameOptions: Array<VoicePlaybackFrameOptions | undefined> = [];
+  beganAttempts: Array<{ generation: number; isCue?: boolean | undefined }> = [];
+  endedAttempts: Array<number | undefined> = [];
   disposed = false;
   emitPcm: ((pcm: Uint8Array, meta?: { sourcePeak?: number }) => void) | null = null;
-  renderedCallback: ((generation: number, seq: number, queueDepth?: number) => void) | null = null;
+  renderedCallback:
+    | ((
+        generation: number,
+        seq: number,
+        queueDepth?: number,
+        meta?: VoicePlaybackRenderedMeta
+      ) => void)
+    | null = null;
   acquireImpl: (() => Promise<MediaStream>) | null = null;
 
   async acquireMicrophone(): Promise<MediaStream> {
@@ -129,11 +142,26 @@ class FakeAudioEngine implements VoiceAudioEngine {
     seq: number,
     _pcm: Uint8Array,
     _format: AudioFormat,
-    onRendered: (generation: number, seq: number, queueDepth?: number) => void
+    onRendered: (
+      generation: number,
+      seq: number,
+      queueDepth?: number,
+      meta?: VoicePlaybackRenderedMeta
+    ) => void,
+    options?: VoicePlaybackFrameOptions
   ): Promise<void> {
     this.enqueuedFrames.push({ generation, seq });
+    this.enqueuedFrameOptions.push(options);
     this.renderedCallback = onRendered;
     return Promise.resolve();
+  }
+
+  beginPlaybackAttempt(generation: number, options?: VoicePlaybackFrameOptions): void {
+    this.beganAttempts.push({ generation, isCue: options?.isCue });
+  }
+
+  endPlaybackAttempt(generation?: number): void {
+    this.endedAttempts.push(generation);
   }
 
   underrunListener: ((generation?: number) => void) | null = null;
@@ -2067,6 +2095,8 @@ describe('VoiceController', () => {
           'gapTotalMs',
           'minQueueDepthFrames',
           'negotiatedWindow',
+          'renderedNonzeroPcmFrames',
+          'renderedPcmFrames',
           'workletQueueDrops',
         ].sort()
       );
@@ -5880,6 +5910,428 @@ describe('VoiceController', () => {
       } finally {
         vi.unstubAllGlobals();
       }
+    });
+  });
+
+  describe('playback PCM frame counters', () => {
+    function makeNonzeroPcm(bytes = 960): Uint8Array {
+      const buf = new Uint8Array(bytes);
+      const view = new DataView(buf.buffer);
+      for (let i = 0; i + 1 < bytes; i += 2) {
+        view.setInt16(i, 1200, true);
+      }
+      return buf;
+    }
+
+    function sendPlaybackFrame(
+      sock: MockSocket,
+      generation: number,
+      sequence: number,
+      payload: Uint8Array,
+      flags = 0
+    ): void {
+      sock.receive(
+        encodeAudioFrame({
+          version: 1,
+          kind: FrameKind.Playback,
+          flags,
+          streamId: 1,
+          epoch: 1,
+          generation,
+          sequence,
+          payload,
+        })
+      );
+    }
+
+    it('wires explicit non-cue beginPlaybackAttempt/endPlaybackAttempt, tags unmarked cues, and tracks nonzero/silent/empty frames', async () => {
+      const { controller, audio, sockets } = createHarness();
+      const p = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0].completeHandshake(1, 'vs_counters_1');
+      await p;
+
+      const send = (obj: Record<string, unknown>) =>
+        sockets[0].receive(JSON.stringify({ v: 1, epoch: 1, ...obj }));
+
+      // 1. Accepted non-cue reply start binds attempt 1.
+      send({
+        type: 'playback.start',
+        playback_id: 'pb_c1',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['m_c1'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 4,
+        start_seq: 0,
+      });
+      expect(audio.beganAttempts).toEqual([{ generation: 1, isCue: false }]);
+
+      // Stream 4 frames: nonzero, silent, empty (0 bytes), nonzero.
+      sendPlaybackFrame(sockets[0], 1, 0, makeNonzeroPcm());
+      sendPlaybackFrame(sockets[0], 1, 1, new Uint8Array(960));
+      sendPlaybackFrame(sockets[0], 1, 2, new Uint8Array(0));
+      sendPlaybackFrame(sockets[0], 1, 3, makeNonzeroPcm());
+      expect(audio.enqueuedFrameOptions.map((o) => o?.isCue)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+
+      send({
+        type: 'playback.end',
+        playback_id: 'pb_c1',
+        generation: 1,
+        reason: 'generated',
+        last_sent_seq: 3,
+      });
+
+      audio.renderedCallback?.(1, 0, 3, { consumed: true, nonzero: true, isCue: false });
+      audio.renderedCallback?.(1, 1, 2, { consumed: true, nonzero: false, isCue: false });
+      audio.renderedCallback?.(1, 2, 1, { consumed: false, nonzero: false, isCue: false });
+      audio.renderedCallback?.(1, 3, 0, { consumed: true, nonzero: true, isCue: false });
+
+      expect(audio.endedAttempts).toEqual([1]);
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 3,
+        renderedNonzeroPcmFrames: 2,
+      });
+      expect(Object.keys(controller.playbackFrameCountersSnapshot()).sort()).toEqual([
+        'renderedNonzeroPcmFrames',
+        'renderedPcmFrames',
+      ]);
+      expect(controller.playbackMetricsSnapshot()).toMatchObject({
+        renderedPcmFrames: 3,
+        renderedNonzeroPcmFrames: 2,
+      });
+
+      // Verify playback.ack wire schema is unchanged (no counter fields added).
+      const completedAcks = sockets[0].sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => JSON.parse(m) as Record<string, unknown>)
+        .filter((m) => m.type === 'playback.ack' && m.status === 'completed');
+      expect(completedAcks).toHaveLength(1);
+      expect(completedAcks[0].seq).toBe(3);
+      expect(completedAcks[0]).not.toHaveProperty('renderedPcmFrames');
+      expect(completedAcks[0]).not.toHaveProperty('renderedNonzeroPcmFrames');
+
+      // 2. Cue start (gen=2) neither calls beginPlaybackAttempt nor resets/pollutes speech counters,
+      //    even when cue frames omit FrameFlags.Cue on the wire.
+      send({
+        type: 'playback.start',
+        playback_id: 'pb_cue_2',
+        stream_id: 2,
+        generation: 2,
+        kind: 'cue',
+        audio: defaultAudioFormat(),
+        total_frames: 2,
+        start_seq: 0,
+      });
+      expect(audio.beganAttempts).toHaveLength(1);
+
+      sendPlaybackFrame(sockets[0], 2, 0, makeNonzeroPcm(), FrameFlags.Cue);
+      sendPlaybackFrame(sockets[0], 2, 1, makeNonzeroPcm(), 0); // unmarked cue frame
+      expect(audio.enqueuedFrameOptions.slice(-2).map((o) => o?.isCue)).toEqual([true, true]);
+
+      send({
+        type: 'playback.end',
+        playback_id: 'pb_cue_2',
+        generation: 2,
+        reason: 'generated',
+        last_sent_seq: 1,
+      });
+      audio.renderedCallback?.(2, 0, 1, { consumed: true, nonzero: true, isCue: true });
+      audio.renderedCallback?.(2, 1, 0, { consumed: true, nonzero: true, isCue: true });
+
+      // Cue completion did not call endPlaybackAttempt and preserved reply 1's counts.
+      expect(audio.endedAttempts).toEqual([1]);
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 3,
+        renderedNonzeroPcmFrames: 2,
+      });
+    });
+
+    it('fences stale/interrupted attempts, resets on changed session ID, and blocks reused playback_id callbacks', async () => {
+      const { controller, audio: engine, sockets } = createHarness();
+
+      const p = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0].completeHandshake(1, 'vs_counters_engine');
+      await p;
+
+      const send = (obj: Record<string, unknown>) =>
+        sockets[0].receive(JSON.stringify({ v: 1, epoch: 1, ...obj }));
+
+      // Attempt 1 (gen=1): 2 nonzero frames, then interrupted by gen=2.
+      send({
+        type: 'playback.start',
+        playback_id: 'pb_e1',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['m_e1'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 4,
+        start_seq: 0,
+      });
+      sendPlaybackFrame(sockets[0], 1, 0, makeNonzeroPcm());
+      sendPlaybackFrame(sockets[0], 1, 1, makeNonzeroPcm());
+      engine.renderedCallback?.(1, 0, 1, { consumed: true, nonzero: true, isCue: false });
+      engine.renderedCallback?.(1, 1, 0, { consumed: true, nonzero: true, isCue: false });
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 2,
+        renderedNonzeroPcmFrames: 2,
+      });
+      const oldFirstAttemptRendered = engine.renderedCallback;
+
+      // Stale generation start (gen=0) is rejected and must not reset counters.
+      send({
+        type: 'playback.start',
+        playback_id: 'pb_stale',
+        stream_id: 1,
+        generation: 0,
+        message_ids: ['m_stale'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 1,
+        start_seq: 0,
+      });
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 2,
+        renderedNonzeroPcmFrames: 2,
+      });
+
+      // Interrupted attempt keeps partial totals until next accepted non-cue start.
+      send({
+        type: 'playback.end',
+        playback_id: 'pb_e1',
+        generation: 1,
+        reason: 'cancelled',
+        last_sent_seq: 1,
+      });
+      // Late rendered callback for flushed gen=1 is ignored.
+      engine.renderedCallback?.(1, 2, 0, { consumed: true, nonzero: true, isCue: false });
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 2,
+        renderedNonzeroPcmFrames: 2,
+      });
+
+      // Attempt 2 (gen=2): resets counters cleanly, ignores cue-flagged frame inside stream.
+      send({
+        type: 'playback.start',
+        playback_id: 'pb_e2',
+        stream_id: 2,
+        generation: 2,
+        message_ids: ['m_e2'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 3,
+        start_seq: 0,
+      });
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 0,
+        renderedNonzeroPcmFrames: 0,
+      });
+      sendPlaybackFrame(sockets[0], 2, 0, new Uint8Array(960));
+      sendPlaybackFrame(sockets[0], 2, 1, makeNonzeroPcm(), FrameFlags.Cue);
+      sendPlaybackFrame(sockets[0], 2, 2, makeNonzeroPcm());
+      expect(engine.enqueuedFrameOptions.slice(-3).map((o) => o?.isCue)).toEqual([
+        undefined,
+        true,
+        undefined,
+      ]);
+
+      send({
+        type: 'playback.end',
+        playback_id: 'pb_e2',
+        generation: 2,
+        reason: 'generated',
+        last_sent_seq: 2,
+      });
+      engine.renderedCallback?.(2, 0, 2, { consumed: true, nonzero: false, isCue: false });
+      engine.renderedCallback?.(2, 1, 1, { consumed: true, nonzero: true, isCue: true });
+      engine.renderedCallback?.(2, 2, 0, { consumed: true, nonzero: true, isCue: false });
+      // Stale gen=1 callback after gen=2 is ignored.
+      engine.renderedCallback?.(1, 3, 0, { consumed: true, nonzero: true, isCue: false });
+
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 2,
+        renderedNonzeroPcmFrames: 1,
+      });
+      expect(controller.playbackMetricsSnapshot()).toMatchObject({
+        renderedPcmFrames: 2,
+        renderedNonzeroPcmFrames: 1,
+      });
+
+      // Capture the old session's rendered callback before disconnecting.
+      const staleOldSessionRendered = engine.renderedCallback;
+
+      // 1. Reconnect with a NEW session ID clears counters to 0/0 and resets the
+      //    generation fence so fresh low-generation playback (gen=1) counts cleanly.
+      sockets[0].drop(1006, 'network_drop');
+      const p2 = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      sockets[1].completeHandshake(1, 'vs_new_session');
+      await p2;
+
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 0,
+        renderedNonzeroPcmFrames: 0,
+      });
+
+      // 2. Late callback from the old session is excluded before and during new playback.
+      staleOldSessionRendered?.(2, 9, 0, { consumed: true, nonzero: true, isCue: false });
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 0,
+        renderedNonzeroPcmFrames: 0,
+      });
+
+      const sendNew = (obj: Record<string, unknown>) =>
+        sockets[1].receive(JSON.stringify({ v: 1, epoch: 1, ...obj }));
+      // Reuse the exact session-local playback_id ('pb_e1') and gen=1 from the prior session.
+      sendNew({
+        type: 'playback.start',
+        playback_id: 'pb_e1',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['m_new_1'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 2,
+        start_seq: 0,
+      });
+      sendPlaybackFrame(sockets[1], 1, 0, makeNonzeroPcm());
+      sendPlaybackFrame(sockets[1], 1, 1, new Uint8Array(960));
+      // Late old-session callbacks (both reused pb_e1/gen=1 and higher gen=2) must be fenced out.
+      oldFirstAttemptRendered?.(1, 0, 0, { consumed: true, nonzero: true, isCue: false });
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 0,
+        renderedNonzeroPcmFrames: 0,
+      });
+      staleOldSessionRendered?.(2, 10, 0, { consumed: true, nonzero: true, isCue: false });
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 0,
+        renderedNonzeroPcmFrames: 0,
+      });
+
+      sendNew({
+        type: 'playback.end',
+        playback_id: 'pb_e1',
+        generation: 1,
+        reason: 'generated',
+        last_sent_seq: 1,
+      });
+      engine.renderedCallback?.(1, 0, 1, { consumed: true, nonzero: true, isCue: false });
+      engine.renderedCallback?.(1, 1, 0, { consumed: true, nonzero: false, isCue: false });
+
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 2,
+        renderedNonzeroPcmFrames: 1,
+      });
+      const newSessionAcks = sockets[1].sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => JSON.parse(m) as Record<string, unknown>)
+        .filter((m) => m.type === 'playback.ack');
+      const newSessionCompletedAcks = newSessionAcks.filter((a) => a.status === 'completed');
+      expect(newSessionCompletedAcks).toHaveLength(1);
+      expect(newSessionCompletedAcks[0]).toMatchObject({
+        playback_id: 'pb_e1',
+        generation: 1,
+        seq: 1,
+        status: 'completed',
+      });
+      expect(newSessionAcks.every((a) => a.playback_id === 'pb_e1')).toBe(true);
+
+      controller.teardown('account_teardown');
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 0,
+        renderedNonzeroPcmFrames: 0,
+      });
+      controller.destroyForTests();
+    });
+
+    it('retains interrupted counts across same-session reconnect until next accepted non-cue resume', async () => {
+      const { controller, audio, sockets } = createHarness();
+      await controller.connect();
+      expect(sockets).toHaveLength(1);
+
+      const send1 = (obj: Record<string, unknown>) =>
+        sockets[0].receive(JSON.stringify({ v: 1, epoch: 1, ...obj }));
+
+      send1({
+        type: 'playback.start',
+        playback_id: 'pb_same_1',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['m_same_1'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 4,
+        start_seq: 0,
+      });
+      sendPlaybackFrame(sockets[0], 1, 0, makeNonzeroPcm());
+      sendPlaybackFrame(sockets[0], 1, 1, new Uint8Array(960));
+      audio.renderedCallback?.(1, 0, 1, { consumed: true, nonzero: true, isCue: false });
+      audio.renderedCallback?.(1, 1, 0, { consumed: true, nonzero: false, isCue: false });
+      const interruptedRendered = audio.renderedCallback;
+
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 2,
+        renderedNonzeroPcmFrames: 1,
+      });
+
+      // Drop and reconnect to the SAME session_id ('vs_sim_1'): interrupted counts must be retained.
+      sockets[0].drop(1006, 'network_drop');
+      await controller.connect();
+      expect(sockets).toHaveLength(2);
+
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 2,
+        renderedNonzeroPcmFrames: 1,
+      });
+
+      // Late callback from interrupted attempt is excluded.
+      interruptedRendered?.(1, 2, 0, { consumed: true, nonzero: true, isCue: false });
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 2,
+        renderedNonzeroPcmFrames: 1,
+      });
+
+      // Accepted non-cue resume resets counts and tracks the new attempt.
+      const send2 = (obj: Record<string, unknown>) =>
+        sockets[1].receive(JSON.stringify({ v: 1, epoch: 1, ...obj }));
+      send2({
+        type: 'playback.start',
+        playback_id: 'pb_same_2',
+        stream_id: 2,
+        generation: 2,
+        message_ids: ['m_same_1'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        total_frames: 1,
+        start_seq: 0,
+      });
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 0,
+        renderedNonzeroPcmFrames: 0,
+      });
+      sendPlaybackFrame(sockets[1], 2, 0, makeNonzeroPcm());
+      send2({
+        type: 'playback.end',
+        playback_id: 'pb_same_2',
+        generation: 2,
+        reason: 'generated',
+        last_sent_seq: 0,
+      });
+      audio.renderedCallback?.(2, 0, 0, { consumed: true, nonzero: true, isCue: false });
+
+      expect(controller.playbackFrameCountersSnapshot()).toEqual({
+        renderedPcmFrames: 1,
+        renderedNonzeroPcmFrames: 1,
+      });
+      controller.destroyForTests();
     });
   });
 });
