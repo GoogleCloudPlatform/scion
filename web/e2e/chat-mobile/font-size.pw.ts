@@ -77,7 +77,8 @@ test('@static the thread search input computes at 16px or more', async ({ page }
   await openChatRail(page);
   await openGeneralThread(page);
 
-  await page.locator('sl-icon-button[label="Search messages"]').first().click();
+  await page.locator('.v2-thread-header .header-more').click();
+  await page.locator('scion-action-sheet[open] .item', { hasText: 'Search messages' }).click();
   await page.locator('.search-input').waitFor({ state: 'visible' });
 
   const box = await computedBoxDeepRetrying(page, '.search-input');
