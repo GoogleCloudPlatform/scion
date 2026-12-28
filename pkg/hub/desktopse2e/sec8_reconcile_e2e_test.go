@@ -2150,7 +2150,9 @@ func TestSEC8Reconcile_LastOwnerGuard_ExpiredCoOwnerCannotSatisfyGuard(t *testin
 	require.Equal(t, http.StatusOK, okPromote.StatusCode)
 	_ = okPromote.Body.Close()
 
-	// 4. Concurrent race (-race): Owner A and Owner C concurrently remove each other
+	// 4. Concurrent race (-race): the Hub admin dev caller (not a removal target, so neither
+	//    request can lose pre-mutation authz to the other's commit) concurrently removes
+	//    Owner A and Owner C
 	//    while stale discontinuous Owner B still exists -> exactly one succeeds (200),
 	//    the other gets 409 last_owner_required, and at least one live eligible Owner remains.
 	start := make(chan struct{})
@@ -2160,14 +2162,14 @@ func TestSEC8Reconcile_LastOwnerGuard_ExpiredCoOwnerCannotSatisfyGuard(t *testin
 	go func() {
 		defer wg.Done()
 		<-start
-		r := f.doReq(f.ownerTok, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+ownerC.ID, nil)
+		r := f.doReq(f.devToken, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+ownerC.ID, nil)
 		codes[0] = r.StatusCode
 		_ = r.Body.Close()
 	}()
 	go func() {
 		defer wg.Done()
 		<-start
-		r := f.doReq(ownerCTok, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+f.owner.ID, nil)
+		r := f.doReq(f.devToken, http.MethodDelete, "/api/v1/desktops/"+f.desk.ID+"/participants/"+f.owner.ID, nil)
 		codes[1] = r.StatusCode
 		_ = r.Body.Close()
 	}()
