@@ -2586,9 +2586,10 @@ export class ScionPageVoice extends LitElement {
     );
   }
 
-  /** True when the attempt had received session.ready before it closed abnormally. */
+  /** True when the attempt had received session.ready (even without diag_v1 or a support ref). */
   private wasEstablishedSession(attempt: VoiceDiagnosticsAttempt): boolean {
-    return attempt.stages.some((s) => s.stage === 'ws.ready_received');
+    // timings.connect is set by recordReady and, unlike stages, is never evicted by the stage cap.
+    return attempt.timings.connect.state === 'ok';
   }
 
   /**
@@ -5478,6 +5479,11 @@ export class ScionPageVoice extends LitElement {
       }
       return 'Diagnostics copied. Support reference unavailable.';
     }
+    if (cur.status === 'failed' && this.wasEstablishedSession(cur)) {
+      return cur.support_ref === 'unknown'
+        ? 'Diagnostics copied. The previous live session disconnected; no server reference was received.'
+        : `Diagnostics copied for the previous live disconnect (${cur.support_ref}).`;
+    }
     if (cur.support_ref === 'unknown') {
       return 'Diagnostics copied. No server reference was received before disconnect.';
     }
@@ -5548,11 +5554,12 @@ export class ScionPageVoice extends LitElement {
     if (cur.status === 'connecting') {
       return `Ref: pending · Mode: ${this.formatModeLabel(cur.activation_mode)} · Status: Connecting`;
     }
+    if (cur.status === 'failed' && this.wasEstablishedSession(cur)) {
+      const ref = cur.support_ref !== 'unknown' ? cur.support_ref : 'unavailable';
+      return `Ref: ${ref} · Disconnected after session was ready: ${cur.close_reason ?? 'unknown'} (code ${cur.ws_close_code ?? 'unknown'})`;
+    }
     if (cur.support_ref === 'unknown') {
       return `Ref: unavailable (disconnected before ready) · Code: ${cur.ws_close_code ?? 'unknown'} · Side: ${cur.initiating_side ?? 'unknown'}`;
-    }
-    if (cur.status === 'failed' && this.wasEstablishedSession(cur)) {
-      return `Ref: ${cur.support_ref} · Disconnected after session was ready: ${cur.close_reason ?? 'unknown'} (code ${cur.ws_close_code ?? 'unknown'})`;
     }
     if (cur.status === 'failed') {
       return `Ref: ${cur.support_ref} · Last failure: ${cur.close_reason ?? 'unknown'} (code ${cur.ws_close_code ?? 'unknown'})`;
@@ -5817,6 +5824,10 @@ export class ScionPageVoice extends LitElement {
     const diagnostics = this.voiceState.diagnostics ?? EMPTY_DIAGNOSTICS;
     const failedAttempt = diagnostics.lastFailedAttempt;
     const liveDisconnected = this.liveDisconnectedAttempt();
+    const currentFailed =
+      connectionState !== 'connected' &&
+      failedAttempt !== null &&
+      diagnostics.currentAttempt?.attempt_index === failedAttempt.attempt_index;
     const unreadCount = this.proactiveState.unreadPendingCount;
     const continuityDegraded = this.voiceState.continuityDegraded === true;
     const playbackOwner = this.voiceState.playbackOwner !== false;
@@ -5941,7 +5952,7 @@ export class ScionPageVoice extends LitElement {
                   Live disconnected. Use Reconnect when you are ready; details are in Diagnostics.
                 </div>
               `
-            : failedAttempt && !this.wasEstablishedSession(failedAttempt)
+            : failedAttempt && currentFailed && !this.wasEstablishedSession(failedAttempt)
               ? html`
                   <div
                     class="scoped-warning diag-failed-warning"

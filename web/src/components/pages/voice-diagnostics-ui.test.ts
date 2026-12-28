@@ -294,8 +294,8 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
     await p2;
     await el.updateComplete;
 
-    // Still only one scoped warning, and Last failed attempt row is preserved
-    expect(el.shadowRoot!.querySelectorAll('[data-diag-failed-warning]')).toHaveLength(1);
+    // The prominent warning clears once the retry is connected; the Last failed attempt row stays
+    expect(el.shadowRoot!.querySelectorAll('[data-diag-failed-warning]')).toHaveLength(0);
     const lastFailedRow = el.shadowRoot!.querySelector('[data-diag-last-failed]');
     expect(lastFailedRow).not.toBeNull();
     expect(lastFailedRow!.textContent).toContain(failedRef);
@@ -409,13 +409,24 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
       const { el, controller, sockets } = await mountVoicePage();
       const s = await connectReady(controller, sockets, el, ref1);
       // Healthy socket: backgrounding alone changes nothing.
+      const vis = vi.spyOn(document, 'visibilityState', 'get');
+      vis.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      vis.mockReturnValue('visible');
       document.dispatchEvent(new Event('visibilitychange'));
       await el.updateComplete;
       expect(q(el, '[data-live-disconnected]')).toBeNull();
       expect(q(el, '[data-voice-connection-action="disconnect"]')).not.toBeNull();
+      expect(sockets).toHaveLength(1);
+
+      // Hidden, then the socket drops, then the tab is foregrounded again.
+      vis.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
 
       const socketCount = sockets.length;
       s.drop(1006, '');
+      vis.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
       await el.updateComplete;
 
       const notice = q(el, '[data-live-disconnected]')!;
@@ -459,9 +470,75 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
 
       expect(q(el, '[data-live-disconnected]')).toBeNull();
       expect(q(el, '[data-diag-failed-warning]')!.textContent).toContain('Last failed attempt');
-      expect(q(el, '[data-diag-last-failed]')?.textContent ?? 'Last failed attempt').toContain(
-        'Last failed attempt'
+      expect(q(el, '[data-diag-summary]')!.textContent).toContain('disconnected before ready');
+    });
+
+    it('still treats a drop as established after the bounded stage list evicts ws.ready_received', async () => {
+      const { el, controller, sockets } = await mountVoicePage();
+      const s = await connectReady(controller, sockets, el, ref1);
+      const store = (
+        controller as unknown as { diagnosticsStore: { recordReplyCardRendered(): void } }
+      ).diagnosticsStore;
+      for (let i = 0; i < 45; i++) store.recordReplyCardRendered();
+      expect(
+        controller.diagnosticsSnapshot.currentAttempt!.stages.some(
+          (st) => st.stage === 'ws.ready_received'
+        )
+      ).toBe(false);
+      s.drop(1006, '');
+      await el.updateComplete;
+      expect(q(el, '[data-live-disconnected]')).not.toBeNull();
+      expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+    });
+
+    it('labels a drop after ready without diag_v1 or a support ref as a live disconnect', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      const { el, controller, sockets } = await mountVoicePage();
+      const p = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0].open();
+      sockets[0].receive(
+        JSON.stringify({
+          ...(JSON.parse(readyFrame(ref1)) as Record<string, unknown>),
+          diag_v1: undefined,
+          support_ref: undefined,
+        })
       );
+      await p;
+      sockets[0].drop(1006, '');
+      await el.updateComplete;
+
+      expect(controller.diagnosticsSnapshot.currentAttempt!.support_ref).toBe('unknown');
+      const summary = q(el, '[data-diag-summary]')!.textContent!;
+      expect(summary).toContain('Disconnected after session was ready');
+      expect(summary).toContain('code 1006');
+      expect(summary).not.toContain('before ready');
+      expect(q(el, '[data-live-disconnected]')).not.toBeNull();
+
+      (q(el, '[data-copy-diagnostics]') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      await el.updateComplete;
+      expect(q(el, '[data-diag-announcer]')!.textContent).toContain(
+        'previous live session disconnected'
+      );
+    });
+
+    it('drops the Last failed attempt notice once a retry reaches ready, keeping history in Diagnostics', async () => {
+      const { el, controller, sockets } = await mountVoicePage();
+      void controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0].open();
+      sockets[0].drop(1006, '');
+      await el.updateComplete;
+      expect(q(el, '[data-diag-failed-warning]')).not.toBeNull();
+
+      await connectReady(controller, sockets, el, ref2);
+      expect(controller.diagnosticsSnapshot.lastFailedAttempt!.attempt_index).toBe(1);
+      expect(controller.diagnosticsSnapshot.currentAttempt!.attempt_index).toBe(2);
+      expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+      expect(q(el, '[data-live-disconnected]')).toBeNull();
+      expect(q(el, '[data-diag-last-failed]')!.textContent).toContain('Last failed attempt');
     });
 
     it('shows no failure copy after an explicit disconnect', async () => {
