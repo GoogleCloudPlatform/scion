@@ -14,7 +14,11 @@
 
 package voice
 
-import "github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+import (
+	"context"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+)
 
 // bindDebugCapture attaches the owner's capture sink to sess only when the
 // current connection negotiated debug_transcript_v1 and the gate is open, and
@@ -35,4 +39,19 @@ func (h *Handler) bindDebugCapture(sess *voiceproto.Session, deps DebugCaptureDe
 		return
 	}
 	sess.SetDebugTranscriptSink(st.Sink(ownerUserID, deps.DebugTranscriptGateEnabled), nil)
+}
+
+// recheckStanding wraps Deps.RecheckStanding. Any loss of standing permanently
+// revokes the owner's active debug capture; recovering standing does not
+// resume it, so the owner must Start a new capture (explicit opt-in again).
+func (h *Handler) recheckStanding(ctx context.Context, snap AuthSnapshot) StandingResult {
+	res := h.deps.RecheckStanding(ctx, snap)
+	if res != StandingAllowed && snap.UserID != "" {
+		if d, ok := h.deps.(DebugCaptureDeps); ok {
+			if st := d.DebugCaptureStore(); st != nil {
+				st.Revoke(snap.UserID)
+			}
+		}
+	}
+	return res
 }

@@ -44,6 +44,11 @@ type debugWire struct {
 
 func newDebugWire(t *testing.T, gate bool, withDebugDeps bool) (*debugWire, Deps) {
 	t.Helper()
+	return newDebugWireCfg(t, gate, withDebugDeps, DefaultConfig())
+}
+
+func newDebugWireCfg(t *testing.T, gate bool, withDebugDeps bool, cfg Config) (*debugWire, Deps) {
+	t.Helper()
 	fd := newFakeDeps()
 	dd := &debugFakeDeps{fakeDeps: fd, store: NewDebugCaptureStore(DebugCaptureConfig{})}
 	dd.gate.Store(gate)
@@ -53,7 +58,6 @@ func newDebugWire(t *testing.T, gate bool, withDebugDeps bool) (*debugWire, Deps
 	}
 	prov := voiceproto.NewSimProvider()
 	disp := voiceproto.NewSimDispatcher([]voiceproto.DirectoryAgent{{AgentID: "designer", Project: "alpha", Allowed: true}})
-	cfg := DefaultConfig()
 	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
 		return voiceproto.NewSession(prov, disp, sc)
 	}
@@ -180,4 +184,91 @@ func TestDebugWire_PlaybackStatusRequiresNegotiation(t *testing.T) {
 		PlaybackID: "pb", SpeechPlayback: voiceproto.PlaybackStatusOK,
 	})
 	expectCloseCode(t, conn2, websocket.CloseProtocolError)
+}
+
+func debugTurn(t *testing.T, conn *websocket.Conn, epoch uint64, utt string) {
+	t.Helper()
+	writeControl(t, conn, voiceproto.InputStartMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: epoch,
+		UtteranceID: utt, StreamID: 1, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+	})
+	writeControl(t, conn, voiceproto.InputEndMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: epoch,
+		UtteranceID: utt, StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+	})
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		mt, data, err := conn.ReadMessage()
+		require.NoError(t, err)
+		if mt != websocket.TextMessage {
+			continue
+		}
+		msg, err := voiceproto.UnmarshalMessage(data)
+		require.NoError(t, err)
+		if c, ok := msg.(voiceproto.CaptionUpdateMessage); ok && c.Speaker == voiceproto.CaptionSpeakerAssistant {
+			return
+		}
+	}
+}
+
+func TestDebugWire_StandingLossRevokesAndNeedsExplicitRestart(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.RecheckInterval = 25 * time.Millisecond
+	w, _ := newDebugWireCfg(t, true, true, cfg)
+	count := func() int {
+		_, entries, err := w.deps.store.Entries("alice", "")
+		if err != nil {
+			return 0
+		}
+		return len(entries)
+	}
+
+	conn, ready := w.connect(t, SubprotocolV1Ext, voiceproto.CapabilityDebugTranscriptV1)
+	require.True(t, ready.DebugTranscriptV1)
+	_, err := w.deps.store.Start("alice")
+	require.NoError(t, err)
+	debugTurn(t, conn, ready.Epoch, "u1")
+	require.Positive(t, count())
+
+	// Standing lost: the connection is closed and the capture is revoked.
+	w.deps.SetStanding("alice", StandingForbidden)
+	expectCloseCode(t, conn, WSCloseForbidden)
+	st := w.deps.store.Status("alice")
+	assert.False(t, st.Active)
+	require.NotNil(t, st.StopReason)
+	assert.Equal(t, DebugStopRevoked, *st.StopReason)
+
+	// Standing recovers and the client reconnects: capture does not resume.
+	w.deps.SetStanding("alice", StandingAllowed)
+	before := count()
+	conn2, ready2 := w.connect(t, SubprotocolV1Ext, voiceproto.CapabilityDebugTranscriptV1)
+	require.True(t, ready2.DebugTranscriptV1)
+	debugTurn(t, conn2, ready2.Epoch, "u2")
+	assert.False(t, w.deps.store.Status("alice").Active)
+	assert.Equal(t, before, count(), "no capture after recovery without a new start")
+
+	// Explicit opt-in again captures subsequent turns (into the new log only).
+	s, err := w.deps.store.Start("alice")
+	require.NoError(t, err)
+	debugTurn(t, conn2, ready2.Epoch, "u3")
+	_, entries, err := w.deps.store.Entries("alice", *s.LogSessionID)
+	require.NoError(t, err)
+	assert.NotEmpty(t, entries)
+}
+
+func TestDebugWire_GateDisableRevokesAndReconnectStaysOff(t *testing.T) {
+	w, _ := newDebugWire(t, true, true)
+	conn, ready := w.connect(t, SubprotocolV1Ext, voiceproto.CapabilityDebugTranscriptV1)
+	require.True(t, ready.DebugTranscriptV1)
+	_, err := w.deps.store.Start("alice")
+	require.NoError(t, err)
+	w.deps.gate.Store(false)
+	debugTurn(t, conn, ready.Epoch, "u1")
+	w.deps.gate.Store(true)
+	assert.False(t, w.deps.store.Status("alice").Active)
+
+	conn2, ready2 := w.connect(t, SubprotocolV1Ext, voiceproto.CapabilityDebugTranscriptV1)
+	debugTurn(t, conn2, ready2.Epoch, "u2")
+	_, entries, _ := w.deps.store.Entries("alice", "")
+	assert.Empty(t, entries)
 }

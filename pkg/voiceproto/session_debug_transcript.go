@@ -64,6 +64,7 @@ func (s *Session) SetDebugTranscriptSink(sink DebugTranscriptSink, resolver Debu
 	s.debugRefResolver = resolver
 	if sink == nil {
 		clear(s.debugAttemptSeq)
+		clear(s.debugTurnGen)
 	}
 }
 
@@ -122,6 +123,34 @@ func (s *Session) HandleDebugPlaybackStatus(msg DebugPlaybackStatusMessage) erro
 	}
 	s.debugSink.UpdatePlaybackStatus(msg.PlaybackID, status)
 	return nil
+}
+
+// debugGenerationLocked returns the sink's current capture generation, or 0
+// when the sink does not report generations or capture is inactive.
+func (s *Session) debugGenerationLocked() uint64 {
+	if r, ok := s.debugSink.(DebugGenerationReporter); ok {
+		return r.CaptureGeneration()
+	}
+	return 0
+}
+
+// stampDebugTurnLocked records the capture generation in force when turnID is
+// admitted. Events for that turn are later attributed to this generation, so a
+// capture started after admission never backfills it.
+func (s *Session) stampDebugTurnLocked(turnID uint64) {
+	if s.debugSink == nil {
+		return
+	}
+	if _, ok := s.debugSink.(DebugGenerationReporter); !ok {
+		return
+	}
+	if s.debugTurnGen == nil {
+		s.debugTurnGen = make(map[uint64]uint64)
+	}
+	if len(s.debugTurnGen) >= maxDebugAttemptSeqEntries {
+		clear(s.debugTurnGen)
+	}
+	s.debugTurnGen[turnID] = s.debugGenerationLocked()
 }
 
 func (s *Session) debugCaptureActiveLocked() bool {
@@ -191,6 +220,15 @@ func userInputFieldForEntryKind(kind DebugEntryKind) TaggedText {
 func (s *Session) emitDebugEventLocked(ev TurnCaptureEvent) {
 	if !s.debugCaptureActiveLocked() {
 		return
+	}
+	if _, ok := s.debugSink.(DebugGenerationReporter); ok {
+		if ev.TurnID > 0 {
+			// Unknown turns (admitted before the sink attached) stay 0 and
+			// are rejected by the sink.
+			ev.CaptureGen = s.debugTurnGen[ev.TurnID]
+		} else {
+			ev.CaptureGen = s.debugGenerationLocked()
+		}
 	}
 	if ev.CapturedAt.IsZero() {
 		ev.CapturedAt = s.clock().UTC()

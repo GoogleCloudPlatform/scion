@@ -154,6 +154,8 @@ func (h *DebugTranscriptHandler) HandleStart(w http.ResponseWriter, r *http.Requ
 	switch {
 	case errors.Is(err, ErrDebugSessionLimit):
 		writeJSONError(w, http.StatusConflict, "session_limit_reached", "delete an existing debug transcript log before starting another")
+	case errors.Is(err, ErrDebugGateClosed):
+		writeJSONError(w, http.StatusNotFound, "experiment_disabled", "voice debug transcript is not enabled")
 	case errors.Is(err, ErrDebugStoreFull):
 		writeJSONError(w, http.StatusServiceUnavailable, "capture_unavailable", "voice debug transcript capacity is exhausted")
 	case err != nil:

@@ -986,3 +986,47 @@ func TestDebugTranscript_EmptyPlaybackIDIgnored(t *testing.T) {
 		t.Fatalf("SpeechPlayback was overwritten to %+v, want skipped (%s)", after, DebugReasonVerifyRejected)
 	}
 }
+
+type genDebugSink struct {
+	*recordingDebugSink
+	gen uint64
+}
+
+func (g *genDebugSink) CaptureGeneration() uint64 { return g.gen }
+
+func TestDebugTranscript_EventsCarryAdmissionCaptureGeneration(t *testing.T) {
+	sess, _ := newTranscriptSession(t, func(s string) string { return s })
+	sink := &genDebugSink{recordingDebugSink: newRecordingDebugSink()}
+	sess.SetDebugTranscriptSink(sink, nil)
+
+	emit := func(turnID uint64) {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		sess.emitDebugEventLocked(TurnCaptureEvent{EntryKind: DebugEntryOrdinaryTurn, TurnID: turnID})
+	}
+	admit := func(turnID uint64) {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		sess.stampDebugTurnLocked(turnID)
+	}
+
+	admit(1) // admitted while no capture was active (generation 0)
+	sink.gen = 3
+	admit(2) // admitted under capture generation 3
+	sink.gen = 4
+	emit(1)  // completes during generation 4
+	emit(2)  // completes during generation 4, admitted under 3
+	emit(99) // never admitted through this sink
+	emit(0)  // not turn-bound: attributed to the current generation
+
+	got := sink.snapshot()
+	if len(got) != 4 {
+		t.Fatalf("events = %d, want 4", len(got))
+	}
+	want := []uint64{0, 3, 0, 4}
+	for i, w := range want {
+		if got[i].CaptureGen != w {
+			t.Errorf("event %d CaptureGen = %d, want %d", i, got[i].CaptureGen, w)
+		}
+	}
+}

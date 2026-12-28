@@ -410,6 +410,7 @@ type Session struct {
 	debugSink                 DebugTranscriptSink
 	debugRefResolver          DebugTranscriptRefResolver
 	debugAttemptSeq           map[string]int
+	debugTurnGen              map[uint64]uint64
 
 	// Committed-turn queue (see turn_queue.go). Owned by s.mu.
 	turnQueue        []*CommittedTurn
@@ -991,6 +992,7 @@ func (s *Session) Close() {
 	s.pendingCues = nil
 	s.visibleAnswers = nil
 	s.debugAttemptSeq = nil
+	s.debugTurnGen = nil
 	s.onOutboundReady = nil
 	s.onReplyDiag = nil
 	s.talking = false

@@ -61,6 +61,8 @@ var (
 	ErrDebugSessionLimit = errors.New("debug transcript session limit reached")
 	// ErrDebugStoreFull reports that the store holds the maximum number of owners.
 	ErrDebugStoreFull = errors.New("debug transcript store is full")
+	// ErrDebugGateClosed reports that capture is not currently permitted.
+	ErrDebugGateClosed = errors.New("debug transcript capture is not permitted")
 )
 
 // DebugCaptureConfig bounds a DebugCaptureStore. Zero fields take defaults.
@@ -73,6 +75,12 @@ type DebugCaptureConfig struct {
 	MaxFieldBytes    int
 	Clock            func() time.Time
 	NewSessionIDFunc func() string // test seam
+	// Gate reports whether capture is currently permitted and an opaque token
+	// that changes whenever the gate configuration changes. A capture session
+	// is bound to the token in force at Start: a closed gate or a changed
+	// token revokes it permanently, so re-enabling the gate never resumes it.
+	// Nil means always open with a constant token.
+	Gate func() (open bool, token int64)
 }
 
 func (c DebugCaptureConfig) withDefaults() DebugCaptureConfig {
@@ -153,6 +161,9 @@ type DebugTranscriptEntry struct {
 
 type debugSession struct {
 	id         string
+	gen        uint64 // store-unique, never reused; identifies this capture
+	gateToken  int64
+	timers     []*time.Timer
 	startedAt  time.Time
 	captureEnd time.Time
 	expiresAt  time.Time
@@ -166,13 +177,21 @@ type debugSession struct {
 
 func (s *debugSession) active() bool { return s.stoppedAt.IsZero() }
 
+func (s *debugSession) stopTimers() {
+	for _, t := range s.timers {
+		t.Stop()
+	}
+	s.timers = nil
+}
+
 // DebugCaptureStore is the bounded, owner-partitioned, in-memory store behind
 // the debug transcript lifecycle endpoints and the Session capture sink.
 type DebugCaptureStore struct {
 	cfg DebugCaptureConfig
 
-	mu     sync.Mutex
-	owners map[string][]*debugSession // oldest first
+	mu      sync.Mutex
+	owners  map[string][]*debugSession // oldest first
+	nextGen uint64
 }
 
 // NewDebugCaptureStore constructs an empty store.
@@ -189,10 +208,19 @@ func (st *DebugCaptureStore) sweepLocked(owner string, now time.Time) []*debugSe
 	if len(list) == 0 {
 		return nil
 	}
+	gateOpen, gateToken := true, int64(0)
+	if st.cfg.Gate != nil {
+		gateOpen, gateToken = st.cfg.Gate()
+	}
 	kept := list[:0]
 	for _, s := range list {
 		if !now.Before(s.expiresAt) {
+			s.stopTimers()
 			continue // retention elapsed: delete
+		}
+		if s.active() && (!gateOpen || gateToken != s.gateToken) {
+			s.stoppedAt = now
+			s.stopReason = DebugStopRevoked
 		}
 		if s.active() && !now.Before(s.captureEnd) {
 			s.stoppedAt = s.captureEnd
@@ -278,7 +306,18 @@ func (st *DebugCaptureStore) Start(owner string) (DebugTranscriptStatus, error) 
 			return DebugTranscriptStatus{}, ErrDebugStoreFull
 		}
 	}
+	var gateToken int64
+	if st.cfg.Gate != nil {
+		open, tok := st.cfg.Gate()
+		if !open {
+			return DebugTranscriptStatus{}, ErrDebugGateClosed
+		}
+		gateToken = tok
+	}
+	st.nextGen++
 	s := &debugSession{
+		gen:        st.nextGen,
+		gateToken:  gateToken,
 		id:         st.cfg.NewSessionIDFunc(),
 		startedAt:  now,
 		captureEnd: now.Add(st.cfg.CaptureWindow),
@@ -286,7 +325,25 @@ func (st *DebugCaptureStore) Start(owner string) (DebugTranscriptStatus, error) 
 		byPlayback: make(map[string]*DebugTranscriptEntry),
 	}
 	st.owners[owner] = append(list, s)
+	// Idle cleanup: expire and delete this owner's data at the advertised
+	// times even if the owner never makes another request.
+	for _, d := range []time.Duration{st.cfg.CaptureWindow, st.cfg.CaptureWindow + st.cfg.Retention} {
+		s.timers = append(s.timers, time.AfterFunc(d+time.Millisecond, func() { st.sweepOwner(owner) }))
+	}
 	return st.statusOf(s), nil
+}
+
+func (st *DebugCaptureStore) sweepOwner(owner string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.sweepLocked(owner, st.now())
+}
+
+// heldOwners reports how many owners still hold data (test seam).
+func (st *DebugCaptureStore) heldOwners() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return len(st.owners)
 }
 
 func (st *DebugCaptureStore) sweepAllLocked(now time.Time) {
@@ -317,7 +374,9 @@ func (st *DebugCaptureStore) Stop(owner string) DebugTranscriptStatus {
 	return st.stop(owner, DebugStopUser)
 }
 
-// Revoke ends the owner's active capture because authorization was lost.
+// Revoke ends the owner's active capture because authorization was lost. It
+// is terminal: a later recovery of standing never resumes it, the owner must
+// Start a new capture.
 func (st *DebugCaptureStore) Revoke(owner string) DebugTranscriptStatus {
 	return st.stop(owner, DebugStopRevoked)
 }
@@ -373,6 +432,7 @@ func (st *DebugCaptureStore) DeleteSession(owner, sessionID string) (int, error)
 			continue
 		}
 		n := len(s.entries)
+		s.stopTimers()
 		s.stoppedAt, s.entries, s.byPlayback = st.now(), nil, nil
 		st.owners[owner] = append(list[:i:i], list[i+1:]...)
 		if len(st.owners[owner]) == 0 {
@@ -390,6 +450,7 @@ func (st *DebugCaptureStore) DeleteAll(owner string) int {
 	n := 0
 	for _, s := range st.sweepLocked(owner, st.now()) {
 		n += len(s.entries)
+		s.stopTimers()
 		s.stoppedAt, s.entries, s.byPlayback = st.now(), nil, nil
 	}
 	delete(st.owners, owner)
@@ -433,7 +494,32 @@ type debugSink struct {
 	eligible func() bool
 }
 
-func (k *debugSink) ok() bool { return k.eligible != nil && k.eligible() }
+// ok reports whether the sink may act. Ineligibility (a closed gate or lost
+// authorization) permanently revokes the owner's active capture rather than
+// merely pausing it, so a later recovery cannot silently resume capture.
+func (k *debugSink) ok() bool {
+	if k.eligible == nil {
+		return false
+	}
+	if k.eligible() {
+		return true
+	}
+	k.st.Revoke(k.owner)
+	return false
+}
+
+// CaptureGeneration implements voiceproto.DebugGenerationReporter.
+func (k *debugSink) CaptureGeneration() uint64 {
+	if !k.ok() {
+		return 0
+	}
+	k.st.mu.Lock()
+	defer k.st.mu.Unlock()
+	if s := k.st.activeLocked(k.owner, k.st.now()); s != nil {
+		return s.gen
+	}
+	return 0
+}
 
 func (k *debugSink) Active() bool {
 	if !k.ok() {
@@ -452,7 +538,9 @@ func (k *debugSink) RecordTurn(ev voiceproto.TurnCaptureEvent) {
 	defer k.st.mu.Unlock()
 	now := k.st.now()
 	s := k.st.activeLocked(k.owner, now)
-	if s == nil {
+	// The event must belong to a turn admitted under this very capture: a turn
+	// begun before Start (no backfill) or under an earlier capture is dropped.
+	if s == nil || ev.CaptureGen == 0 || ev.CaptureGen != s.gen {
 		return
 	}
 	if len(s.entries) >= k.st.cfg.MaxEntries {

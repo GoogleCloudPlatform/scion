@@ -97,8 +97,10 @@ func TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle(t *testing.T) {
 		EntryKind: voiceproto.DebugEntryOrdinaryTurn, TurnGroupKey: "g1", AttemptSeq: 1, PlaybackID: "pb1",
 		IntendedSpeech: voiceproto.IntendedSpeechField{TaggedText: voiceproto.NewTaggedTextOK(sentinel), Source: voiceproto.IntendedSourceSynthesisInput},
 	}
+	rep := sink.(voiceproto.DebugGenerationReporter)
+	stamp := func() voiceproto.TurnCaptureEvent { e := ev; e.CaptureGen = rep.CaptureGeneration(); return e }
 	assert.False(t, sink.Active())
-	sink.RecordTurn(ev)
+	sink.RecordTurn(stamp())
 	rec := do(alice, http.MethodGet, dbgBase+"/status", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
@@ -117,7 +119,7 @@ func TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle(t *testing.T) {
 	require.True(t, status.Active)
 	require.NotEmpty(t, status.LogSessionID)
 	assert.True(t, sink.Active())
-	sink.RecordTurn(ev)
+	sink.RecordTurn(stamp())
 
 	rec = do(alice, http.MethodGet, dbgBase+"/entries", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -154,21 +156,40 @@ func TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.NotContains(t, rec.Body.String(), sentinel)
 
-	// Closing the gate drops writes even while the lease is active.
+	// Closing the gate revokes the capture for good: re-enabling it must not
+	// resume capture, and the owner has to start again.
 	setServerExperimentDefault(t, srv, experiments.VoiceDebugTranscript, false)
 	assert.False(t, sink.Active())
-	sink.RecordTurn(ev)
+	sink.RecordTurn(stamp())
 	setServerExperimentDefault(t, srv, experiments.VoiceDebugTranscript, true)
+	assert.False(t, sink.Active(), "gate recovery must not resume capture")
 	_, entries, err := st.Entries(alice.ID, "")
 	require.NoError(t, err)
 	assert.Len(t, entries, 1)
+	rec = do(alice, http.MethodGet, dbgBase+"/status", nil)
+	assert.Contains(t, rec.Body.String(), `"active":false`)
+	assert.Contains(t, rec.Body.String(), `"stop_reason":"revoked"`)
+	rec = do(alice, http.MethodPost, dbgBase+"/start", map[string]any{})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var restarted struct {
+		Active       bool   `json:"active"`
+		LogSessionID string `json:"log_session_id"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &restarted))
+	assert.True(t, restarted.Active)
+	assert.NotEqual(t, status.LogSessionID, restarted.LogSessionID)
+	sink.RecordTurn(stamp())
+	_, entries, err = st.Entries(alice.ID, "")
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "only the new capture's entry is current")
+	status.LogSessionID = restarted.LogSessionID
 
 	// Stop rejects late writes but keeps entries readable.
 	rec = do(alice, http.MethodPost, dbgBase+"/stop", map[string]any{})
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"active":false`)
 	assert.False(t, sink.Active())
-	sink.RecordTurn(ev)
+	sink.RecordTurn(stamp())
 	sink.UpdatePlaybackStatus("pb1", voiceproto.PlaybackStatus{PlaybackAckReceived: true})
 	_, entries, err = st.Entries(alice.ID, "")
 	require.NoError(t, err)
@@ -179,7 +200,7 @@ func TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle(t *testing.T) {
 	rec = do(alice, http.MethodDelete, dbgBase+"/sessions/"+status.LogSessionID, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, http.StatusNotFound, do(alice, http.MethodGet, dbgBase+"/entries", nil).Code)
-	sink.RecordTurn(ev)
+	sink.RecordTurn(stamp())
 	_, _, err = st.Entries(alice.ID, "")
 	assert.Error(t, err)
 }

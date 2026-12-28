@@ -2936,7 +2936,12 @@ func (s *Server) voiceDebugCaptureStore() *hubvoice.DebugCaptureStore {
 	if s == nil {
 		return nil
 	}
-	s.voiceDebugOnce.Do(func() { s.voiceDebugStore = hubvoice.NewDebugCaptureStore(hubvoice.DebugCaptureConfig{}) })
+	s.voiceDebugOnce.Do(func() {
+		s.voiceDebugStore = hubvoice.NewDebugCaptureStore(hubvoice.DebugCaptureConfig{Gate: func() (bool, int64) {
+			// The experiments revision revokes a capture on any later config change.
+			return s.voiceDebugGateEnabled(), s.experimentsSnapshot().Revision
+		}})
+	})
 	return s.voiceDebugStore
 }
 

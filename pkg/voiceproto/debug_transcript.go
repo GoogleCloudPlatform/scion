@@ -387,6 +387,11 @@ type TurnCaptureEvent struct {
 
 	CapturedAt time.Time `json:"captured_at"`
 
+	// CaptureGen is the capture generation that was active when the owning
+	// turn began (0 when none was). It is set by Session for sinks implementing
+	// DebugGenerationReporter and is never serialized.
+	CaptureGen uint64 `json:"-"`
+
 	// Five distinct per-turn fields.
 	UserInputTranscription   TaggedText                    `json:"user_input_transcription"`
 	Translation              TranslationField              `json:"translation"`
@@ -443,6 +448,17 @@ type DebugTranscriptSink interface {
 	// updates after Stop, and MUST never write transcript text to slog,
 	// metrics, or #12589 telemetry.
 	UpdatePlaybackStatus(playbackID string, status PlaybackStatus)
+}
+
+// DebugGenerationReporter is an optional DebugTranscriptSink extension. A sink
+// that implements it receives events stamped with the capture generation that
+// was active when the originating turn was admitted, so results of a turn that
+// began before capture started, or under an earlier capture, can be rejected.
+// CaptureGeneration reports the current generation, or 0 when capture is not
+// active. Invoked with Session's internal mutex held; MUST be non-blocking and
+// MUST NOT call back into Session.
+type DebugGenerationReporter interface {
+	CaptureGeneration() uint64
 }
 
 // NoopDebugTranscriptSink is a default-off sink that never captures anything.

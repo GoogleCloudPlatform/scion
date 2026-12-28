@@ -204,6 +204,7 @@ func (s *Session) AdmitCommit(ctx context.Context, msg InputEndMessage) (AdmitRe
 	}
 
 	s.turnSeq++
+	s.stampDebugTurnLocked(s.turnSeq)
 	turn := &CommittedTurn{
 		Epoch:       msg.Epoch,
 		UtteranceID: in.UtteranceID,
