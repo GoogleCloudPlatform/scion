@@ -16,11 +16,12 @@ package voiceproto
 
 import (
 	"context"
-	_ "embed"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 // NoDispatchCategory classifies a completed turn that produced no usable
@@ -74,6 +75,11 @@ const (
 	NoDispatchOfferAskText = "Nothing was sent. Who should I ask, and what should the message say?"
 	// NoDispatchOfferDeclinedText answers a declined agent offer.
 	NoDispatchOfferDeclinedText = "Okay, I won’t."
+
+	// NoDispatchAudioUnavailableSuffix marks a caption whose speech was eligible
+	// but could not be produced by the selected provider. The caption is never
+	// bound to a playback.
+	NoDispatchAudioUnavailableSuffix = " Audio unavailable."
 
 	// noDispatchOfferTTL bounds how long an agent offer stays answerable.
 	noDispatchOfferTTL = 60 * time.Second
@@ -209,8 +215,8 @@ func classifySendOutcome(out SendOutcome) (NoDispatchCategory, string, bool) {
 
 // emitNoDispatchLimitationLocked ends a turn that produced no usable answer
 // and dispatched nothing with exactly one response: audible, with a caption
-// that is the same fixed text, when playback is eligible (bundled speech, no
-// provider call), and caption only when muted, away or superseded. text
+// that is the same fixed text, when playback is eligible and the selected
+// provider's speech verifies; otherwise a caption (see speakNoDispatchLocked). text
 // overrides the category's default line. It never dispatches and the timeline
 // detail carries only the utterance ID and the category. A line that offers
 // to ask an agent arms a bounded, single-use offer. Caller holds s.mu; it is
@@ -228,7 +234,7 @@ func (s *Session) emitNoDispatchLimitationLocked(turnCtx context.Context, provid
 	if noDispatchOffersAgent(text) && s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 		s.agentOffer = &agentOfferState{epoch: s.epoch, expires: s.clock().Add(noDispatchOfferTTL)}
 	}
-	return s.emitSpokenSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, text, DirectOutcomeLimitation, false, noDispatchLocalSpeech(text), true)
+	return s.speakNoDispatchLocked(turnCtx, provider, in, turnEpoch, turnID, text)
 }
 
 // agentOfferState is the single-use, session- and epoch-bound answer window
@@ -292,74 +298,64 @@ func (s *Session) tryHandleAgentOfferAfterPlanLocked(turnCtx context.Context, pr
 		return false, nil
 	}
 	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", in.UtteranceID+" offer="+outcome)
-	return true, s.emitSpokenSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, text, DirectOutcomeLimitation, false, noDispatchLocalSpeech(text), true)
+	return true, s.speakNoDispatchLocked(turnCtx, provider, in, turnEpoch, turnID, text)
 }
 
-//go:embed assets/no_dispatch_unclear_intent_24k.pcm
-var noDispatchUnclearIntentPCM []byte
-
-//go:embed assets/no_dispatch_temporary_failure_24k.pcm
-var noDispatchTemporaryFailurePCM []byte
-
-//go:embed assets/no_dispatch_recipient_verification_24k.pcm
-var noDispatchRecipientVerificationPCM []byte
-
-//go:embed assets/no_dispatch_cant_help_directly_24k.pcm
-var noDispatchCantHelpPCM []byte
-
-//go:embed assets/no_dispatch_body_prompt_24k.pcm
-var noDispatchBodyPromptPCM []byte
-
-//go:embed assets/no_dispatch_retry_24k.pcm
-var noDispatchRetryPCM []byte
-
-//go:embed assets/no_dispatch_offer_ask_24k.pcm
-var noDispatchOfferAskPCM []byte
-
-//go:embed assets/no_dispatch_offer_declined_24k.pcm
-var noDispatchOfferDeclinedPCM []byte
-
-//go:embed assets/no_dispatch_cant_check_24k.pcm
-var noDispatchCantCheckPCM []byte
-
-//go:embed assets/no_dispatch_project_count_24k.pcm
-var noDispatchProjectCountPCM []byte
-
-//go:embed assets/no_dispatch_no_prior_answer_24k.pcm
-var noDispatchNoPriorAnswerPCM []byte
-
-// noDispatchLocalSpeech returns the bundled speech for a fixed no-dispatch
-// line. The audio is the exact caption text, so playback needs no provider
-// call and can never differ from its caption.
-func noDispatchLocalSpeech(text string) *spokenLocalSpeech {
-	var pcm []byte
-	switch text {
-	case NoDispatchUnclearIntentText:
-		pcm = noDispatchUnclearIntentPCM
-	case NoDispatchTemporaryFailureText:
-		pcm = noDispatchTemporaryFailurePCM
-	case NoDispatchRecipientVerificationText:
-		pcm = noDispatchRecipientVerificationPCM
-	case NoDispatchUnsupportedText:
-		pcm = noDispatchCantHelpPCM
-	case NoDispatchRetryText:
-		pcm = noDispatchRetryPCM
-	case NoDispatchBodyPromptText:
-		pcm = noDispatchBodyPromptPCM
-	case NoDispatchOfferAskText:
-		pcm = noDispatchOfferAskPCM
-	case NoDispatchOfferDeclinedText:
-		pcm = noDispatchOfferDeclinedPCM
-	case DirectLimitationText:
-		pcm = noDispatchCantCheckPCM
-	case ProjectCountUnavailableText:
-		pcm = noDispatchProjectCountPCM
-	case NoPriorAnswerText:
-		pcm = noDispatchNoPriorAnswerPCM
-	default:
+// speakNoDispatchLocked speaks a fixed no-dispatch line only through the
+// selected provider's synthesis, and only after the provider's reported
+// transcript verifies as exactly that line. When the user is muted, away or
+// otherwise not eligible the line is a caption (intentional silence). When
+// speech was eligible but the provider cannot safely speak it (synthesis
+// failed, no transcript, or the transcript differs) the line is a caption plus
+// a recoverable speech_failed error, so the client can tell speech is
+// unavailable; no other voice is ever substituted. Nothing here sends. Caller
+// holds s.mu; it is released before return.
+func (s *Session) speakNoDispatchLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, text string) error {
+	discardLocalSpeech(provider, in.UtteranceID)
+	notify := s.onOutboundReady
+	caption := func() {
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, text, DirectOutcomeLimitation, visibleAnswerKindForOutcome(DirectOutcomeLimitation), true)
+	}
+	finish := func() error {
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
 		return nil
 	}
-	return &spokenLocalSpeech{Text: text, Frames: func(f AudioFormat) [][]byte {
-		return pcmAssetFrames(pcm, receiptFallbackAssetRateHz, f)
-	}}
+	unavailable := func(reason string) error {
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", reason)
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, text+NoDispatchAudioUnavailableSuffix, DirectOutcomeLimitation, visibleAnswerKindForOutcome(DirectOutcomeLimitation), true)
+		s.emitSpeechFailedErrorLocked("speech unavailable; nothing was sent", reason)
+		return finish()
+	}
+	if !s.speechAllowedForTurnLocked() {
+		caption()
+		return finish()
+	}
+	frames, transcript, checked, synthErr := s.synthesizeVerifiedLocked(WithSynthesisPurpose(turnCtx, SynthesisPurposeClarification), "", text, 4, true)
+	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_no_dispatch_speech")
+		s.mu.Unlock()
+		return nil
+	}
+	if synthErr != nil {
+		if errors.Is(synthErr, errPlaybackSuperseded) {
+			caption()
+			return finish()
+		}
+		return unavailable("no_dispatch_synthesis_failed")
+	}
+	if !checked || speech.VerifyExactTranscript(text, transcript) != speech.VerifyOK {
+		return unavailable("no_dispatch_speech_unverified")
+	}
+	if !s.canEmitAudioLocked() || s.activePlayback != nil {
+		caption()
+		return finish()
+	}
+	corr := captionCorrelation{UtteranceID: in.UtteranceID, OutcomeKind: DirectOutcomeLimitation, SkipVisibleRecord: true}
+	if err := s.beginPlaybackWithFramesLocked(PlaybackKindReceipt, nil, text, frames, corr); err != nil {
+		return unavailable("no_dispatch_playback_failed")
+	}
+	return finish()
 }

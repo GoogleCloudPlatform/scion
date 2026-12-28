@@ -75,6 +75,8 @@ func startOpenAIEvidenceMockServer(t *testing.T, script providertest.EvidenceScr
 
 		var awaitingReceiptCreate bool
 		var committedItemID string
+		audioSeen := false
+		askedText := ""
 
 		for {
 			var raw map[string]json.RawMessage
@@ -120,6 +122,7 @@ func startOpenAIEvidenceMockServer(t *testing.T, script providertest.EvidenceScr
 				})
 
 			case "input_audio_buffer.commit":
+				audioSeen = true
 				ms.mu.Lock()
 				ms.itemSeq++
 				itemID := ms.script.ItemID
@@ -194,6 +197,7 @@ func startOpenAIEvidenceMockServer(t *testing.T, script providertest.EvidenceScr
 					} else if ci.Item.Role == "user" {
 						for _, c := range ci.Item.Content {
 							if c.Text != "" {
+								askedText = c.Text
 								ms.promptCapture.RecordUserPart(c.Text)
 							}
 						}
@@ -207,6 +211,15 @@ func startOpenAIEvidenceMockServer(t *testing.T, script providertest.EvidenceScr
 				sc := ms.script
 				ms.mu.Unlock()
 
+				if !audioSeen && !awaitingReceiptCreate {
+					// Isolated synthesis connection: speak (and report) the text asked for.
+					pcm := makeDeterministicPCM(0xBEEF0001, voiceproto.DefaultAudioFormat(), 3)
+					_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": respID}})
+					_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "response_id": respID, "delta": base64.StdEncoding.EncodeToString(pcm)})
+					_ = conn.WriteJSON(map[string]any{"type": "response.output_audio_transcript.done", "response_id": respID, "transcript": askedText})
+					_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": respID, "status": "completed"}})
+					continue
+				}
 				if awaitingReceiptCreate {
 					awaitingReceiptCreate = false
 					pcm := makeDeterministicPCM(0xCAFE0001, voiceproto.DefaultAudioFormat(), 2)

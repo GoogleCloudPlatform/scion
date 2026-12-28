@@ -71,7 +71,7 @@ func newOfferRig(t *testing.T, plans []ProviderPlan, mutate func(*SessionConfig)
 	if mutate != nil {
 		mutate(&cfg)
 	}
-	r.sess = NewSession(&seqPlanProvider{plans: plans}, r.disp, cfg)
+	r.sess = NewSession(withVerifiedSpeech(&seqPlanProvider{plans: plans}), r.disp, cfg)
 	r.hello(caps)
 	return r
 }

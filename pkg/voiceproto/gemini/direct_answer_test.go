@@ -92,7 +92,17 @@ func startDirectAnswerGeminiServer(t *testing.T, script providertest.DirectAnswe
 			}
 
 			if toolFree {
-				_ = conn.WriteJSON(audioChunkMsg(pcm, script.ReplyText, true))
+				// Isolated synthesis: speak (and report) the text asked for.
+				spoken := script.ReplyText
+				var turnEnv clientContentEnvelope
+				rawEnv, _ := json.Marshal(raw)
+				if err := json.Unmarshal(rawEnv, &turnEnv); err == nil && len(turnEnv.ClientContent.Turns) > 0 && len(turnEnv.ClientContent.Turns[0].Parts) > 0 {
+					spoken = turnEnv.ClientContent.Turns[0].Parts[0].Text
+					if payload, ok := extractOfferJSONPayload(spoken); ok {
+						spoken = payload
+					}
+				}
+				_ = conn.WriteJSON(audioChunkMsg(pcm, spoken, true))
 				continue
 			}
 

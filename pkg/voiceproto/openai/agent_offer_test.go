@@ -54,3 +54,33 @@ func TestOpenAIAgentOffer_SpokenYesViaFinalEvidenceNeverSends(t *testing.T) {
 		})
 	}
 }
+
+// Through the real OpenAI adapter: when the selected provider's speech does
+// not verify (no transcript, or a different one), the no-dispatch line is
+// shown marked "Audio unavailable." with no playback and no audio from any
+// other source, and nothing is sent.
+func TestOpenAINoDispatch_UnverifiedSpeechIsCaptionMarkedAudioUnavailable(t *testing.T) {
+	for name, tr := range map[string]func(string) string{
+		"absent_transcript":    func(string) string { return "" },
+		"different_transcript": func(string) string { return "Everything is done." },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := &spokenMock{turns: []spokenMockTurn{{evidence: "What is the weather?"}}, synthTranscript: tr}
+			r := newSpokenAdapterRig(t, spoken.ModeOff, m)
+			r.speak()
+			h, played := r.listen()
+			if played || len(h.frames) != 0 {
+				t.Fatalf("unverified provider speech reached the client: played=%v frames=%d", played, len(h.frames))
+			}
+			if want := voiceproto.NoDispatchUnsupportedText + voiceproto.NoDispatchAudioUnavailableSuffix; h.caption != want {
+				t.Fatalf("caption = %q, want %q", h.caption, want)
+			}
+			if n := len(r.disp.SentDMs()); n != 0 {
+				t.Fatalf("sent %d DMs, want 0", n)
+			}
+			if n := r.synthCount(); n != 1 {
+				t.Fatalf("synthesis requests = %d, want exactly one (no retry, no second source)", n)
+			}
+		})
+	}
+}

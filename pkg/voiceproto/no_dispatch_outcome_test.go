@@ -49,6 +49,7 @@ func (p *fixedPlanProvider) SynthesizeSpeech(_ context.Context, _ string, _ stri
 
 func newNoDispatchTestSession(t *testing.T, prov Provider) (*Session, *SimDispatcher, uint64) {
 	t.Helper()
+	prov = withVerifiedSpeech(prov)
 	disp := NewSimDispatcher([]DirectoryAgent{
 		{AgentID: "build-red", Project: "red", Role: "build", Allowed: true},
 		{AgentID: "build-blue", Project: "blue", Role: "build", Allowed: true},
@@ -241,7 +242,17 @@ func TestSession_InputEndDiscard_StaysQuietWithZeroDispatchOrError(t *testing.T)
 	}
 }
 
+// newDirectAnswersTestSession runs prov as a selected provider whose speech
+// verifies. newDirectAnswersTestSessionRaw uses prov exactly as given.
 func newDirectAnswersTestSession(t *testing.T, prov Provider, advertiseDirectAnswers bool) (*Session, *SimDispatcher, SessionReadyMessage) {
+	t.Helper()
+	if _, ok := prov.(*verifiedSpeechProvider); !ok {
+		prov = withVerifiedSpeech(prov)
+	}
+	return newDirectAnswersTestSessionRaw(t, prov, advertiseDirectAnswers)
+}
+
+func newDirectAnswersTestSessionRaw(t *testing.T, prov Provider, advertiseDirectAnswers bool) (*Session, *SimDispatcher, SessionReadyMessage) {
 	t.Helper()
 	agents := []DirectoryAgent{
 		{AgentID: "a-alpha", Project: "alpha", DisplayName: "reporter", Allowed: true},

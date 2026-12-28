@@ -42,8 +42,9 @@ func runNoSilentEvidenceTurn(t *testing.T, ev *InputEvidence, setup func(*Sessio
 
 func runNoSilentEvidenceTurnCall(t *testing.T, call ProviderToolCall, ev *InputEvidence, setup func(*Session)) noSilentRun {
 	t.Helper()
-	prov := NewSimProvider()
-	prov.RegisterUtteranceRouteWithEvidence("route_ns", call, ev)
+	sim := NewSimProvider()
+	sim.RegisterUtteranceRouteWithEvidence("route_ns", call, ev)
+	prov := withVerifiedSpeech(sim)
 	disp := NewSimDispatcher(noSilentDir)
 	sess := NewSession(prov, disp, SessionConfig{
 		SessionID:            "vs_no_silent",
@@ -167,7 +168,7 @@ func TestClassifyQuietVerdict(t *testing.T) {
 	}
 }
 
-func TestNoDispatchLines_HaveMatchingBundledAudio(t *testing.T) {
+func TestNoDispatchLines_AreDistinctAndOfferOnlyWhereAnswerable(t *testing.T) {
 	texts := []string{
 		NoDispatchUnclearIntentText, NoDispatchTemporaryFailureText, NoDispatchRecipientVerificationText,
 		NoDispatchUnsupportedText, ProjectCountUnavailableText, NoPriorAnswerText,
@@ -176,16 +177,9 @@ func TestNoDispatchLines_HaveMatchingBundledAudio(t *testing.T) {
 	seen := map[string]bool{}
 	for _, text := range texts {
 		if seen[text] {
-			t.Errorf("duplicate text %q: categories must be distinguishable", text)
+			t.Errorf("duplicate text %q: lines must be distinguishable", text)
 		}
 		seen[text] = true
-		local := noDispatchLocalSpeech(text)
-		if local == nil || local.Text != text {
-			t.Fatalf("no bundled speech for %q", text)
-		}
-		if frames := local.Frames(DefaultAudioFormat()); len(frames) < 20 {
-			t.Errorf("bundled speech for %q has %d frames", text, len(frames))
-		}
 	}
 }
 
@@ -370,9 +364,6 @@ func TestNoSilentTurn_AmbiguousFragmentAndKnownLimitationTakeDistinctPaths(t *te
 func TestNoDispatch_RetryLineOffersNothing(t *testing.T) {
 	if noDispatchOffersAgent(NoDispatchRetryText) {
 		t.Fatal("the retry line must not arm an offer")
-	}
-	if local := noDispatchLocalSpeech(NoDispatchRetryText); local == nil {
-		t.Fatal("retry line has no bundled audio")
 	}
 	if repliesRecognizable("", nil) || repliesRecognizable("", &SealedEvidence{Unavailable: true}) {
 		t.Fatal("no words and no final evidence must not count as recognizable")

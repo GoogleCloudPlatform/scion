@@ -53,6 +53,7 @@ func startDirectAnswerOpenAIServer(t *testing.T, script providertest.DirectAnswe
 
 		toolFree := false
 		awaitingToolFollowup := false
+		askedText := ""
 		respSeq := 0
 		for {
 			var raw map[string]json.RawMessage
@@ -104,6 +105,14 @@ func startDirectAnswerOpenAIServer(t *testing.T, script providertest.DirectAnswe
 				if err := json.Unmarshal(mustMarshal(raw), &item); err == nil && item.Item.Type == "function_call_output" {
 					awaitingToolFollowup = true
 				}
+				var ci conversationItemCreateEvent
+				if err := json.Unmarshal(mustMarshal(raw), &ci); err == nil {
+					for _, c := range ci.Item.Content {
+						if c.Text != "" {
+							askedText = c.Text
+						}
+					}
+				}
 
 			case "response.create":
 				respSeq++
@@ -116,6 +125,14 @@ func startDirectAnswerOpenAIServer(t *testing.T, script providertest.DirectAnswe
 						"response_id": respID,
 						"delta":       base64.StdEncoding.EncodeToString(pcm),
 					})
+					if askedText != "" {
+						// Isolated synthesis speaks (and reports) the text asked for.
+						_ = conn.WriteJSON(map[string]any{
+							"type":        "response.output_audio_transcript.done",
+							"response_id": respID,
+							"transcript":  askedText,
+						})
+					}
 					_ = conn.WriteJSON(map[string]any{
 						"type":        "response.done",
 						"response_id": respID,

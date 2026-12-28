@@ -463,8 +463,10 @@ func TestLoopback_P56_Negative3_AudibleClarificationAndQuietUngrounded(t *testin
 	}); err != nil {
 		t.Fatalf("HandleInputEnd(u2): %v", err)
 	}
-	if got := synthConns.Load(); got != 1 {
-		t.Fatalf("ungrounded turn triggered synthesis: synthConns = %d, want 1", got)
+	// The quiet turn ends with one spoken (provider-synthesized) no-dispatch
+	// line: the clarification above plus this one.
+	if got := synthConns.Load(); got != 2 {
+		t.Fatalf("ungrounded turn synthesis: synthConns = %d, want 2 (clarification + no-dispatch line)", got)
 	}
 	if len(disp.SentDMs()) != 0 {
 		t.Fatalf("dispatches = %d, want 0", len(disp.SentDMs()))
