@@ -22,8 +22,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiverateevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -46,8 +48,8 @@ func (f *arrivalFaultLeaseStore) VerifyPlaybackLease(ctx context.Context, owner,
 	return f.ContinuityStore.VerifyPlaybackLease(ctx, owner, device, gen)
 }
 
-// requireNoEmission asserts the session emitted no playback and the provider
-// was never asked to synthesize.
+// requireNoEmission asserts the session emitted no playback.start and no audio
+// frames. Synthesis is asserted separately by requireNoSynthesis.
 func requireNoEmission(t *testing.T, h *parityHarness) {
 	t.Helper()
 	starts, _, _, frames := countOutboundKinds(h.rec.Session.DrainOutboundOrdered())
@@ -95,6 +97,20 @@ func TestProactiveArrivalCueFixtures(t *testing.T) {
 		require.True(t, h.sched.EvaluateAndSpeak(ctx))
 		starts, _, _, _ := countOutboundKinds(h.rec.Session.DrainOutboundOrdered())
 		require.Equal(t, 1, starts)
+
+		// The admission is a digest offer, not a single-update speech.
+		ownerUID := uuid.MustParse(h.ownerID)
+		offers, err := h.client.VoiceProactiveRateEvent.Query().
+			Where(voiceproactiverateevent.OwnerUserIDEQ(ownerUID), voiceproactiverateevent.KindEQ(voiceproactiverateevent.KindDigestOffer)).
+			All(ctx)
+		require.NoError(t, err)
+		require.Len(t, offers, 1)
+		require.Nil(t, offers[0].UpdateID)
+		singles, err := h.client.VoiceProactiveRateEvent.Query().
+			Where(voiceproactiverateevent.OwnerUserIDEQ(ownerUID), voiceproactiverateevent.KindEQ(voiceproactiverateevent.KindSingleUpdate)).
+			Count(ctx)
+		require.NoError(t, err)
+		require.Zero(t, singles)
 
 		// Keep polling through the rest of the burst: no second admission.
 		for i := 0; i < 5; i++ {
@@ -177,6 +193,9 @@ func TestProactiveArrivalCueFixtures(t *testing.T) {
 		requireNoEmission(t, h)
 	})
 
+	// Revocation lands after the pre-synthesis source check, so synthesis has
+	// already happened; the pre-frame re-verification must still keep every
+	// frame and playback.start from being emitted.
 	t.Run("mid_cycle_revocation_emits_nothing", func(t *testing.T) {
 		cases := []struct {
 			name   string
