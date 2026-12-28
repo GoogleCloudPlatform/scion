@@ -126,6 +126,65 @@
         }
       ]
     },
+    "networkPolicyPort": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "enum": ["TCP", "UDP", "SCTP"]
+        },
+        "port": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "endPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      },
+      "if": {
+        "required": ["endPort"]
+      },
+      "then": {
+        "required": ["port"],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      }
+    },
+    "networkPolicyEgressRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "to": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/networkPolicyPeer"
+          }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/networkPolicyPort"
+          }
+        }
+      }
+    },
     "pdb": {
       "type": "object",
       "additionalProperties": false,
@@ -464,7 +523,7 @@
     "networkPolicy": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Opt-in Hub Ingress NetworkPolicy (networking.k8s.io/v1). Allows hub.webPort from any source (or allowHttpFrom when set) and, when conduit.internalTls is active, restricts conduit.internalTls.port to Hub and Relay pods in the release namespace.",
+      "description": "Opt-in Hub NetworkPolicy (networking.k8s.io/v1). Allows hub.webPort from any source (or allowHttpFrom when set), restricts conduit.internalTls.port to Hub and Relay pods in the release namespace when conduit.internalTls is active, and optionally enforces egress rules when networkPolicy.egress.enabled is true.",
       "properties": {
         "enabled": {
           "type": "boolean",
@@ -484,6 +543,24 @@
             "minLength": 1
           },
           "description": "Optional override for Relay pod selector labels in the same namespace allowed to reach conduit.internalTls.port."
+        },
+        "egress": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Opt-in egress policy controls (requires networkPolicy.enabled: true). When enabled is true, adds Egress to spec.policyTypes and renders spec.egress from rules (or [] for explicit default-deny egress when rules is empty).",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Include Egress in spec.policyTypes and render spec.egress. Default false (Ingress-only NetworkPolicy)."
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/networkPolicyEgressRule"
+              },
+              "description": "List of Kubernetes NetworkPolicyEgressRule entries rendered under spec.egress when networkPolicy.egress.enabled is true. Empty list with egress.enabled: true renders egress: [] (default-deny all egress)."
+            }
+          }
         }
       }
     },

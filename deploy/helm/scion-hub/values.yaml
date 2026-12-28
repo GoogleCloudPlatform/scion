@@ -406,7 +406,7 @@ probes:
     failureThreshold: 6
     timeoutSeconds: 3
 
-# Opt-in Hub-only Ingress NetworkPolicy (networking.k8s.io/v1).
+# Opt-in Hub-only NetworkPolicy (networking.k8s.io/v1).
 # Disabled by default so clusters using standalone NEGs or custom ingress CNIs
 # can opt in deliberately. Selects Hub pods only (inline Relay pods are not
 # policed by this template; split scion-relay releases provide their own
@@ -422,6 +422,9 @@ probes:
 #     pods in the same namespace: inline relay pods when relay is enabled, split
 #     scion-relay pods when conduit.relayMode is external, or explicit
 #     networkPolicy.relaySelectorLabels).
+#   - Egress is unpoliced by default (policyTypes: [Ingress]). Set
+#     networkPolicy.egress.enabled: true to add Egress to policyTypes and render
+#     spec.egress from networkPolicy.egress.rules.
 networkPolicy:
   enabled: false
   # Optional list of Kubernetes NetworkPolicyPeer objects restricting ingress
@@ -436,6 +439,17 @@ networkPolicy:
   # app.kubernetes.io/instance: <hubId>-scion-relay) when conduit.relayMode is
   # external.
   relaySelectorLabels: {}
+  # Opt-in egress policy controls (requires networkPolicy.enabled: true).
+  # When egress.enabled is false (default), Egress is omitted from policyTypes
+  # and egress traffic is unrestricted. When egress.enabled is true:
+  #   - Non-empty rules renders spec.egress with those NetworkPolicyEgressRule
+  #     entries (typically DNS UDP/TCP 53, PostgreSQL / Cloud SQL, Kubernetes
+  #     API server, object storage, and OIDC/LLM endpoints).
+  #   - Empty rules ([]) renders spec.egress: [] (explicit default-deny all
+  #     egress).
+  egress:
+    enabled: false
+    rules: []
 
 service:
   # Always ClusterIP. The ingress path this chart targets is container-native

@@ -279,8 +279,10 @@ if grep -q '^kind: NetworkPolicy$' "${NP_DOC}" \
    && grep -q 'protocol: TCP' "${NP_DOC}" \
    && grep -q 'port: 9443' "${NP_DOC}" \
    && ! grep -q 'port: 8080' "${NP_DOC}" \
-   && ! grep -q 'namespaceSelector:' "${NP_DOC}"; then
-  pass "NetworkPolicy selects relay pods and restricts TCP 9443 ingress to Hub + Relay pods in namespace (no 8080)"
+   && ! grep -q 'namespaceSelector:' "${NP_DOC}" \
+   && ! grep -q 'Egress' "${NP_DOC}" \
+   && ! grep -q '^  egress:' "${NP_DOC}"; then
+  pass "NetworkPolicy selects relay pods and restricts TCP 9443 ingress to Hub + Relay pods in namespace (no 8080, no Egress)"
 else
   fail "NetworkPolicy document did not match expected ingress rules"
 fi
@@ -300,7 +302,61 @@ else
   fail "NetworkPolicy custom hubSelectorLabels / internalTls.port failed"
 fi
 
+NP_EGRESS_OUT="${TMP_DIR}/render-netpol-egress.yaml"
+if helm template ci-netpol-egress "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-minimal.yaml" \
+     --set networkPolicy.enabled=true \
+     --set networkPolicy.egress.enabled=true \
+     --set-json 'networkPolicy.egress.rules=[{"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}],"ports":[{"protocol":"UDP","port":53},{"protocol":"TCP","port":53}]},{"to":[{"ipBlock":{"cidr":"10.0.0.0/8","except":["10.0.1.0/24"]}}],"ports":[{"protocol":"TCP","port":443}]}]' \
+     --namespace ci-test >"${NP_EGRESS_OUT}" \
+   && kubeconform -strict -summary "${NP_EGRESS_OUT}"; then
+  NP_EGRESS_DOC="${TMP_DIR}/netpol-egress-only.yaml"
+  awk '/^---$/{if(doc ~ /kind: NetworkPolicy/) print doc; doc=""; next} {doc = doc $0 "\n"} END{if(doc ~ /kind: NetworkPolicy/) print doc}' "${NP_EGRESS_OUT}" >"${NP_EGRESS_DOC}"
+  if grep -q '^    - Ingress$' "${NP_EGRESS_DOC}" \
+     && grep -q '^    - Egress$' "${NP_EGRESS_DOC}" \
+     && grep -q '^  egress:$' "${NP_EGRESS_DOC}" \
+     && grep -q 'k8s-app: kube-dns' "${NP_EGRESS_DOC}" \
+     && grep -q 'kubernetes.io/metadata.name: kube-system' "${NP_EGRESS_DOC}" \
+     && grep -q 'protocol: UDP' "${NP_EGRESS_DOC}" \
+     && grep -q 'port: 53' "${NP_EGRESS_DOC}" \
+     && grep -q 'cidr: 10.0.0.0/8' "${NP_EGRESS_DOC}" \
+     && grep -q '10.0.1.0/24' "${NP_EGRESS_DOC}" \
+     && grep -q 'port: 443' "${NP_EGRESS_DOC}"; then
+    pass "NetworkPolicy egress rules render + kubeconform -strict (DNS + CIDR)"
+  else
+    fail "NetworkPolicy egress rules rendered but did not match expected policyTypes / egress content"
+  fi
+else
+  fail "NetworkPolicy egress rules render + kubeconform -strict"
+fi
+
+NP_EGRESS_DENY_OUT="${TMP_DIR}/render-netpol-egress-deny.yaml"
+if helm template ci-netpol-egress-deny "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-minimal.yaml" \
+     --set networkPolicy.enabled=true \
+     --set networkPolicy.egress.enabled=true \
+     --namespace ci-test >"${NP_EGRESS_DENY_OUT}" \
+   && kubeconform -strict -summary "${NP_EGRESS_DENY_OUT}" \
+   && grep -q '^    - Egress$' "${NP_EGRESS_DENY_OUT}" \
+   && grep -q '^  egress: \[\]$' "${NP_EGRESS_DENY_OUT}"; then
+  pass "NetworkPolicy egress.enabled=true with empty rules emits explicit default-deny egress: [] + kubeconform -strict"
+else
+  fail "NetworkPolicy egress.enabled=true with empty rules failed"
+fi
+
 expect_fail "schema: unknown key under networkPolicy rejected" "additionalProperties|not allowed" --set networkPolicy.unknownField=true
+expect_fail "schema: unknown key under networkPolicy.egress rejected" "additionalProperties|not allowed" --set networkPolicy.enabled=true --set networkPolicy.egress.unknownField=true
+expect_fail "schema: unknown key under networkPolicy.egress.rules rejected" "additionalProperties|not allowed" --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true --set-json 'networkPolicy.egress.rules=[{"from":[{"ipBlock":{"cidr":"10.0.0.0/8"}}]}]'
+expect_fail "schema: invalid protocol under networkPolicy.egress.rules rejected" "protocol|must be one of|not valid" --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true --set-json 'networkPolicy.egress.rules=[{"ports":[{"protocol":"ICMP","port":53}]}]'
+expect_fail "schema: out-of-range port under networkPolicy.egress.rules rejected" "port|65535|not valid|oneOf" --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true --set-json 'networkPolicy.egress.rules=[{"ports":[{"protocol":"TCP","port":65536}]}]'
+expect_fail "schema: endPort with string port rejected" "port|integer|not valid|schema" --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true --set-json 'networkPolicy.egress.rules=[{"ports":[{"protocol":"TCP","port":"https","endPort":8443}]}]'
+expect_fail "schema: empty peer under networkPolicy.egress.rules rejected" "oneOf|not valid|schema" --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true --set-json 'networkPolicy.egress.rules=[{"to":[{}]}]'
+expect_fail "schema: combining ipBlock and podSelector under networkPolicy.egress.rules rejected" "oneOf|not valid|schema" --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true --set-json 'networkPolicy.egress.rules=[{"to":[{"ipBlock":{"cidr":"10.0.0.0/8"},"podSelector":{"matchLabels":{"app":"hub"}}}]}]'
+expect_fail "guard: networkPolicy.egress.enabled=true without networkPolicy.enabled refused" "networkPolicy.egress.enabled is true while networkPolicy.enabled is false" --set networkPolicy.egress.enabled=true
+expect_fail "guard: networkPolicy.egress.rules without networkPolicy.egress.enabled refused (policy off)" "networkPolicy.egress.rules is set while networkPolicy.egress.enabled is false" --set-json 'networkPolicy.egress.rules=[{"ports":[{"protocol":"UDP","port":53}]}]'
+expect_fail "guard: networkPolicy.egress.rules without networkPolicy.egress.enabled refused (policy on)" "networkPolicy.egress.rules is set while networkPolicy.egress.enabled is false" --set networkPolicy.enabled=true --set-json 'networkPolicy.egress.rules=[{"ports":[{"protocol":"UDP","port":53}]}]'
+expect_fail "guard: non-boolean networkPolicy.egress.enabled rejected with --skip-schema-validation" 'networkPolicy.egress.enabled is "yes"; it must be a boolean' --skip-schema-validation --set networkPolicy.enabled=true --set-string networkPolicy.egress.enabled=yes
+expect_fail "guard: credential embedded in networkPolicy.egress.rules refused" "inline token" --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true --set 'networkPolicy.egress.rules[0].to[0].ipBlock.cidr=ghp_1234567890abcdef'
 
 # SecretProviderClass is opt-in (default false).
 if grep -q '^kind: SecretProviderClass$' "${MIN_OUT}" || grep -q '^kind: SecretProviderClass$' "${TF_OUT}"; then

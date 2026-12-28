@@ -155,16 +155,28 @@ pdb:
   minAvailable: null
   maxUnavailable: null
 
-# Opt-in relay-only NetworkPolicy (Ingress). Allows TCP internalTls.port (9443)
-# only from Hub and Relay pods in the same namespace; public port (8080) has no
-# pod-ingress rules (on GKE Dataplane V2, node-originated kubelet /healthz probes
-# bypass pod-to-pod NetworkPolicy ingress restrictions).
+# Opt-in relay-only NetworkPolicy (Ingress, plus optional Egress). Allows TCP
+# internalTls.port (9443) only from Hub and Relay pods in the same namespace;
+# public port (8080) has no pod-ingress rules (on GKE Dataplane V2,
+# node-originated kubelet /healthz probes bypass pod-to-pod NetworkPolicy
+# ingress restrictions). Egress is unpoliced by default (policyTypes: [Ingress]).
 networkPolicy:
   enabled: false
   # Optional override for Hub pod selector labels in the same namespace.
   # Defaults to app.kubernetes.io/name: scion-hub and
   # app.kubernetes.io/instance: <hubId> when empty.
   hubSelectorLabels: {}
+  # Opt-in egress policy controls (requires networkPolicy.enabled: true).
+  # When egress.enabled is false (default), Egress is omitted from policyTypes
+  # and egress traffic is unrestricted. When egress.enabled is true:
+  #   - Non-empty rules renders spec.egress with those NetworkPolicyEgressRule
+  #     entries (typically DNS UDP/TCP 53, Hub internal TLS 9443, PostgreSQL /
+  #     Cloud SQL, and OTLP/Cloud Monitoring endpoints).
+  #   - Empty rules ([]) renders spec.egress: [] (explicit default-deny all
+  #     egress).
+  egress:
+    enabled: false
+    rules: []
 
 securityContext:
   runAsUser: 1000
