@@ -256,11 +256,11 @@ func TestRecall_EstimateIsNotCompletion(t *testing.T) {
 		t.Fatalf("answer.source = %+v, want one unverified_fallback with source", srcs)
 	}
 	caps := assistantCaptions(msgs)
-	if len(caps) != 2 || caps[0] != RecallRepeatUnavailableText || strings.Contains(strings.ToLower(strings.Join(caps, " ")), "finished it") {
+	if len(caps) != 2 || caps[1] != AudioUnavailableText || strings.Contains(strings.ToLower(strings.Join(caps, " ")), "finished it") {
 		t.Fatalf("captions = %q", caps)
 	}
-	if len(frames) == 0 {
-		t.Fatal("fixed Hub wording must be spoken, not left caption-only")
+	if len(frames) != 0 {
+		t.Fatal("no selected provider speech was available: no bundled audio may play")
 	}
 
 	// A grounded answer that distinguishes estimate from completion and only
@@ -538,11 +538,11 @@ func TestRecall_MeaningInversionsAreNeitherSpokenNorCaptioned(t *testing.T) {
 			r := newRecallRig(t, f, c.answer, true)
 			msgs, frames := r.ask(t, "what did the designer say about the report")
 			assertNoSendArtifacts(t, r, msgs)
-			if len(frames) == 0 {
-				t.Fatal("fixed Hub wording must be spoken, not left caption-only")
+			if len(frames) != 0 {
+				t.Fatal("no selected provider speech was available: no bundled audio may play")
 			}
 			caps := assistantCaptions(msgs)
-			if len(caps) != 2 || caps[0] != RecallRepeatUnavailableText || caps[1] != fallbackText(f) || strings.Contains(strings.Join(caps, " "), c.answer) {
+			if len(caps) != 2 || caps[0] != fallbackText(f) || caps[1] != AudioUnavailableText || strings.Contains(strings.Join(caps, " "), c.answer) {
 				t.Fatalf("captions = %q, want only the source-card offer", caps)
 			}
 			if s := answerSources(msgs); len(s) != 1 || s[0].State != AnswerSourceUnverifiedFallback || len(s[0].Sources) != 1 {
@@ -677,10 +677,10 @@ func TestRecall_ProjectsSummaryVerifiedZeroAndUnavailable(t *testing.T) {
 		r := newProjRig(t, f, nil, "You have 3 projects.", true)
 		msgs, frames := r.ask(t, "how many projects do i have")
 		assertNoSendArtifacts(t, r, msgs)
-		if len(frames) == 0 {
-			t.Fatal("fixed Hub wording must be spoken, not left caption-only")
+		if len(frames) != 0 {
+			t.Fatal("no selected provider speech was available: no bundled audio may play")
 		}
-		if caps := assistantCaptions(msgs); len(caps) != 2 || caps[0] != RecallRepeatUnavailableText || caps[1] != "You have 5 projects." {
+		if caps := assistantCaptions(msgs); len(caps) != 2 || caps[0] != "You have 5 projects." || caps[1] != AudioUnavailableText {
 			t.Fatalf("captions = %q, want [You have 5 projects.]", caps)
 		}
 		srcs := answerSources(msgs)

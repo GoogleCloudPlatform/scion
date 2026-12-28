@@ -426,7 +426,7 @@ func MemoryConformance(t *testing.T, f MemoryFactory) {
 				cp := v
 				ambigSrc = &cp
 			case voiceproto.CaptionUpdateMessage:
-				if v.Speaker == voiceproto.CaptionSpeakerAssistant {
+				if v.Speaker == voiceproto.CaptionSpeakerAssistant && v.Text != voiceproto.AudioUnavailableText {
 					ambigCap = v.Text
 				}
 			}
@@ -565,7 +565,7 @@ func MemoryConformance(t *testing.T, f MemoryFactory) {
 		for _, m := range msgs {
 			switch v := m.(type) {
 			case voiceproto.CaptionUpdateMessage:
-				if v.Speaker == voiceproto.CaptionSpeakerAssistant {
+				if v.Speaker == voiceproto.CaptionSpeakerAssistant && v.Text != voiceproto.AudioUnavailableText {
 					caption = v.Text
 				}
 			case voiceproto.AnswerSourceMessage:
