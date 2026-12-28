@@ -5472,7 +5472,9 @@ export class ScionPageVoice extends LitElement {
     }
     if (cur.status === 'ready') {
       if (failed && failed.attempt_index !== cur.attempt_index) {
-        return 'Diagnostics copied (includes current session and last failed attempt).';
+        return this.wasEstablishedSession(failed)
+          ? 'Diagnostics copied (includes current session and previous live disconnect).'
+          : 'Diagnostics copied (includes current session and last failed attempt).';
       }
       if (cur.support_ref !== 'unknown') {
         return `Diagnostics copied. Support reference ${cur.support_ref}.`;
@@ -6077,7 +6079,9 @@ export class ScionPageVoice extends LitElement {
               </div>
             `
           : nothing}
-        ${error && !(continuityDegraded && error.message === CONTINUITY_STORAGE_UNAVAILABLE_COPY)
+        ${error &&
+        !(continuityDegraded && error.message === CONTINUITY_STORAGE_UNAVAILABLE_COPY) &&
+        !(liveDisconnected && error.message === CONNECTION_LOST_IDLE_MESSAGE)
           ? html`
               <div class="error-banner" role="alert" data-error-kind=${error.kind}>
                 <span

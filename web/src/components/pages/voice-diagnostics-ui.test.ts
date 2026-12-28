@@ -434,6 +434,10 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
       expect(notice.textContent).toContain('Live disconnected');
       expect(notice.textContent).not.toMatch(/failed|1006|network|sleep|background/i);
       expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+      // Exactly one announcement: no generic connection-lost alert alongside the status.
+      expect(q(el, '[data-error-kind]')).toBeNull();
+      expect(el.shadowRoot!.querySelectorAll('[role="alert"]')).toHaveLength(0);
+      expect(el.shadowRoot!.querySelectorAll('[data-live-disconnected]')).toHaveLength(1);
       expect(connectLabel(el)).toBe('Reconnect');
       // No automatic retry.
       expect(sockets).toHaveLength(socketCount);
@@ -453,10 +457,18 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
       await connectReady(controller, sockets, el, ref2);
       expect(q(el, '[data-live-disconnected]')).toBeNull();
       expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+      expect(q(el, '[data-error-kind]')).toBeNull();
+      expect(el.shadowRoot!.querySelectorAll('[role="alert"]')).toHaveLength(0);
       expect(connectLabel(el)).toBeUndefined();
       // Detail stays in Diagnostics as the last disconnect row.
       const last = q(el, '[data-diag-last-failed]')!.textContent!;
       expect(last).toContain('Last disconnect');
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      (q(el, '[data-copy-diagnostics]') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      await el.updateComplete;
+      expect(q(el, '[data-diag-announcer]')!.textContent).toContain('previous live disconnect');
       expect(last).toContain('Code: 1006');
     });
 
@@ -569,6 +581,8 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
       expect(q(el, '[data-live-disconnected]')).not.toBeNull();
       expect(connectLabel(el)).toBe('Reconnect');
       expect(q(el, '[data-diag-summary]')!.textContent).toContain('code 4401');
+      // The actionable sign-in error is preserved, not replaced by the neutral status.
+      expect(q(el, '[data-error-kind]')!.textContent).toContain('Sign in again');
     });
   });
 });
