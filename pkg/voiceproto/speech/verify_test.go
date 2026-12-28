@@ -123,3 +123,116 @@ func TestVerifyTranscriptApprovedSanitizedBodyPasses(t *testing.T) {
 		t.Errorf("faithful transcript of %q rejected: %q", body, r)
 	}
 }
+
+func TestVerifyTranscript_RejectionGuards(t *testing.T) {
+	covLong := func(v string) string {
+		return "Coverage reached " + v + " across all of the packages on the main release branch after checks today"
+	}
+	migLong := func(v string) string {
+		return "The migration processed " + v + " records on the staging cluster without any errors or retries today"
+	}
+	relLong := func(w string) string {
+		return "The release request is " + w + " for deployment to the main branch after all checks today"
+	}
+	flagLong := func(w string) string {
+		return "The feature flag is " + w + " for all users on the main branch after deployment today"
+	}
+	boolLong := func(w string) string {
+		return "The health check returned " + w + " for the primary service on the main cluster after restart today"
+	}
+
+	// Bidirectional rejection cases: both (a -> b) and (b -> a) must return VerifyMismatch.
+	bidirectionalRejects := []struct {
+		name string
+		a, b string
+	}{
+		// Dropped and changed units (short and long lines).
+		{"percent dropped short", "Coverage reached 75% on main.", "Coverage reached 75 on main."},
+		{"percent dropped long", covLong("75%"), covLong("75")},
+		{"percent to dollars long", covLong("12%"), covLong("12 dollars")},
+		{"percent to dollar sign long", covLong("12%"), covLong("$12")},
+		{"dollar sign dropped long", covLong("$5"), covLong("5")},
+		{"spoken percent dropped long", covLong("12 percent"), covLong("12")},
+		{"spoken dollars dropped long", covLong("12 dollars"), covLong("12")},
+		{"seconds to minutes long",
+			"The timeout is 5 seconds across all of the integration runs on the main release branch today",
+			"The timeout is 5 minutes across all of the integration runs on the main release branch today"},
+		{"swapped unit-to-value association",
+			"Coverage is 12% on A and 5 dollars on B across all of the packages on the main release branch today",
+			"Coverage is 12 dollars on A and 5% on B across all of the packages on the main release branch today"},
+		{"swapped symbol unit-to-value association",
+			"Budget is 12% on A and $5 on B across all of the packages on the main release branch today",
+			"Budget is $12 on A and 5% on B across all of the packages on the main release branch today"},
+
+		// Changed or dropped magnitudes.
+		{"thousand to million long", migLong("two thousand"), migLong("two million")},
+		{"thousand to billion long", migLong("two thousand"), migLong("two billion")},
+		{"thousand dropped long", migLong("two thousand"), migLong("two")},
+		{"hundred to thousand after tens long", migLong("twenty hundred"), migLong("twenty thousand")},
+		{"hundreds to thousands long", migLong("hundreds of"), migLong("thousands of")},
+		{"thousands to millions long", migLong("thousands of"), migLong("millions of")},
+
+		// Changed or dropped time zones.
+		{"UTC to PST long", meridLong("3 PM UTC"), meridLong("3 PM PST")},
+		{"EST to PST long", meridLong("3 PM EST"), meridLong("3 PM PST")},
+		{"UTC dropped long", meridLong("3 PM UTC"), meridLong("3 PM")},
+		{"PT to ET long", meridLong("3 PM PT"), meridLong("3 PM ET")},
+		{"24h UTC to CET long",
+			"The designer said the cutoff window is 14:30 UTC for the release branch on the main queue today",
+			"The designer said the cutoff window is 14:30 CET for the release branch on the main queue today"},
+
+		// Status and boolean reversals.
+		{"approved to blocked long", relLong("approved"), relLong("blocked")},
+		{"approved dropped long", relLong("approved"), relLong("pending")},
+		{"enabled to disabled long", flagLong("enabled"), flagLong("disabled")},
+		{"true to false long", boolLong("true"), boolLong("false")},
+	}
+
+	for _, tc := range bidirectionalRejects {
+		t.Run(tc.name+" forward", func(t *testing.T) {
+			if got := VerifyTranscript(tc.a, tc.b); got != VerifyMismatch {
+				t.Errorf("VerifyTranscript(%q, %q) = %q, want %q", tc.a, tc.b, got, VerifyMismatch)
+			}
+		})
+		t.Run(tc.name+" reverse", func(t *testing.T) {
+			if got := VerifyTranscript(tc.b, tc.a); got != VerifyMismatch {
+				t.Errorf("VerifyTranscript(%q, %q) = %q, want %q", tc.b, tc.a, got, VerifyMismatch)
+			}
+		})
+	}
+
+	// Controls: no acceptance broadening, harmless inflections, and truncation preservation.
+	controls := []struct {
+		name       string
+		approved   string
+		transcript string
+		want       VerifyReason
+	}{
+		// Must not broaden acceptance of spoken percent on short lines.
+		{"short percent spoken still rejected", "Coverage reached 75% on main.", "Coverage reached 75 percent on main.", VerifyMismatch},
+		{"short spelled percent still rejected", "Coverage reached 75% on main.", "Coverage reached seventy-five percent on main.", VerifyMismatch},
+		// Existing folded hundred equivalents stay accepted.
+		{"twelve hundred matches 1200", "Processed 1,200 rows cleanly.", "Processed twelve hundred rows cleanly.", VerifyOK},
+		// Harmless inflections of new status words stay accepted.
+		{"approved inflection kept", relLong("approved"), relLong("approves"), VerifyOK},
+		{"enabled inflection kept", flagLong("enabled"), flagLong("enables"), VerifyOK},
+		{"blocked inflection kept", relLong("blocked"), relLong("blocks"), VerifyOK},
+		// Truncation at an end still classifies as partial when a trailing marker is cut off.
+		{"truncated tail dropping status word",
+			"The nightly run finished across all of the packages on the main release branch and the request is approved",
+			"The nightly run finished across all of the packages on the main release branch and the request",
+			VerifyPartial},
+		{"truncated tail dropping timezone",
+			"The designer said the report would be ready in the main office across the release team at 3 PM UTC",
+			"The designer said the report would be ready in the main office across the release team at 3 PM",
+			VerifyPartial},
+	}
+
+	for _, tc := range controls {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := VerifyTranscript(tc.approved, tc.transcript); got != tc.want {
+				t.Errorf("VerifyTranscript = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

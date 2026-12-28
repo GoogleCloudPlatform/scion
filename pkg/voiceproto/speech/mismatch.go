@@ -121,15 +121,15 @@ func ClassifyMismatch(approved, transcript string) MismatchSubreason {
 	if len(want) == 0 {
 		return MismatchApprovedEmpty
 	}
-	if !numbersEqual(want, got) {
-		// Spoken symbols such as "percent" never add numbers, so a number
-		// difference is its own class.
+	if !numbersEqual(want, got) || !valueUnitsEqual(approved, transcript) || !slices.Equal(magnitudeOf(want), magnitudeOf(got)) {
+		// Spoken symbols such as "percent" never add numbers, so a number,
+		// unit, or magnitude difference is its own class.
 		return MismatchNumbers
 	}
 	if !slices.Equal(polarityOf(want), polarityOf(got)) {
 		return MismatchPolarity
 	}
-	if !slices.Equal(outcomeOf(want), outcomeOf(got)) || !slices.Equal(meridiemOf(want), meridiemOf(got)) {
+	if !slices.Equal(outcomeOf(want), outcomeOf(got)) || !slices.Equal(meridiemOf(want), meridiemOf(got)) || !slices.Equal(timezoneOf(want), timezoneOf(got)) {
 		return MismatchMarker
 	}
 	if strings.Join(want, "") == strings.Join(got, "") {
