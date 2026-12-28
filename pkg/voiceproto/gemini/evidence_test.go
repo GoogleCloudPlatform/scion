@@ -46,6 +46,12 @@ type evidenceMockServer struct {
 	sawInputAudioTranscribe bool
 	connCount               int
 	promptCapture           *providertest.PromptCapture
+	// synthTag, when non-zero, answers every text clientContent turn with
+	// audio carrying this marker; the output transcript is faithful unless
+	// synthSilent is set (then no transcript is reported).
+	synthTag    uint32
+	synthSilent bool
+	synthCount  int
 }
 
 func startEvidenceMockServer(t *testing.T, script providertest.EvidenceScript, target, project, body string) (*evidenceMockServer, string) {
@@ -104,6 +110,17 @@ func startEvidenceMockServer(t *testing.T, script providertest.EvidenceScript, t
 							}
 						}
 					}
+				}
+				if ms.synthTag != 0 {
+					text := clientContentText(map[string]any{"clientContent": decodeAny(ccRaw)})
+					transcript := text
+					if ms.synthSilent {
+						transcript = ""
+					}
+					ms.mu.Lock()
+					ms.synthCount++
+					ms.mu.Unlock()
+					_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(ms.synthTag, voiceproto.DefaultAudioFormat(), 3), transcript, true))
 				}
 				continue
 			}
@@ -487,4 +504,10 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 			pc.AssertPromptHygiene(t, "canary-zebra")
 		})
 	}
+}
+
+func decodeAny(raw json.RawMessage) any {
+	var v any
+	_ = json.Unmarshal(raw, &v)
+	return v
 }

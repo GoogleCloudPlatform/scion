@@ -35,12 +35,6 @@ const AmbiguousReceiptFallbackSpokenText = "Which agent or project did you mean?
 // when an unknown receipt's non-canonical provider speech is suppressed.
 const UnknownReceiptFallbackSpokenText = "Delivery status is unconfirmed."
 
-//go:embed assets/cant_verify_spoken_sends_24k.pcm
-var unverifiedSpokenSendPCM []byte
-
-//go:embed assets/couldnt_read_back_24k.pcm
-var readbackUnavailablePCM []byte
-
 // receiptFallbackAssetRateHz is the sample rate of the embedded assets.
 const receiptFallbackAssetRateHz = 24000
 

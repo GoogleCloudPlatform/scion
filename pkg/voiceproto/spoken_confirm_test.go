@@ -532,11 +532,11 @@ func TestSpokenConfirm_MissingTranscriptEvidenceRefusesAloudOnce(t *testing.T) {
 						}
 					}
 				}
-				if starts != 1 || caption != SpokenUnverifiedText {
-					t.Fatalf("playbacks=%d caption=%q, want one bundled %q", starts, caption, SpokenUnverifiedText)
+				if starts != 0 || len(h.sess.OutboundFrames()) != 0 || caption != SpokenUnverifiedText+" "+SpokenAudioUnavailableCaption {
+					t.Fatalf("playbacks=%d caption=%q, want the unspoken refusal captioned as unavailable", starts, caption)
 				}
-				if h.prov.synthCalls() != 0 {
-					t.Fatalf("provider synthesis calls = %d, want 0", h.prov.synthCalls())
+				if h.prov.synthCalls() != 1 {
+					t.Fatalf("provider synthesis calls = %d, want one verified-speech attempt", h.prov.synthCalls())
 				}
 				if c := h.sess.SpokenCounters(); c.Readbacks != 0 {
 					t.Fatalf("readback armed: %+v", c)
@@ -575,7 +575,7 @@ func TestSpokenConfirm_MissingTranscriptEvidenceRefusalHonorsPresenceAndInterrup
 				}
 			}
 		}
-		if starts != 0 || caption != SpokenUnverifiedText || h.sent() != 0 {
+		if starts != 0 || caption != SpokenUnverifiedText+" "+SpokenAudioUnavailableCaption || h.sent() != 0 {
 			t.Fatalf("playbacks=%d caption=%q sent=%d", starts, caption, h.sent())
 		}
 	})
@@ -888,7 +888,7 @@ func bundledFramesPlayed(t *testing.T, h *spokenHarness, asset []byte) string {
 	return h.playOut()
 }
 
-func TestSpokenConfirm_On_ProviderWithoutOutputTranscriptUsesBundledLimitation(t *testing.T) {
+func TestSpokenConfirm_On_ProviderWithoutOutputTranscriptCaptionsLimitationWithoutAudio(t *testing.T) {
 	h := newSpokenHarness(t, true, spoken.ModeOn)
 	h.sess.mu.Lock()
 	h.sess.provider = plainSynthProvider{h.prov}
@@ -897,23 +897,32 @@ func TestSpokenConfirm_On_ProviderWithoutOutputTranscriptUsesBundledLimitation(t
 	if h.sess.SpokenPending() || h.sent() != 0 {
 		t.Fatalf("pending=%v sent=%d", h.sess.SpokenPending(), h.sent())
 	}
-	if got := bundledFramesPlayed(t, h, readbackUnavailablePCM); got != SpokenReadbackUnavailableText {
+	if n := len(h.sess.OutboundFrames()); n != 0 {
+		t.Fatalf("emitted %d audio frames from an unverifiable provider", n)
+	}
+	if got := h.lastCaption(); got != SpokenReadbackUnavailableText+" "+SpokenAudioUnavailableCaption {
 		t.Fatalf("caption = %q", got)
 	}
 }
 
-// The fixed limitation comes from bundled audio, so even a provider that can
-// verify nothing never gets a second call and nothing unverified is played.
-func TestSpokenConfirm_On_BundledLimitationNeedsNoSecondProviderCall(t *testing.T) {
+// With a provider that verifies nothing, the readback and the limitation each
+// get one synthesis attempt and no unverified audio is ever played.
+func TestSpokenConfirm_On_LimitationNeverPlaysUnverifiedProviderAudio(t *testing.T) {
 	h := newSpokenHarness(t, true, spoken.ModeOn)
 	synths := 0
 	h.prov.transcript = func(s string) string { synths++; return "" }
 	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
-	if synths != 1 {
-		t.Fatalf("provider synthesis attempts = %d, want the readback only", synths)
+	if synths != 2 {
+		t.Fatalf("provider synthesis attempts = %d, want readback and limitation", synths)
 	}
-	if got := bundledFramesPlayed(t, h, readbackUnavailablePCM); got != SpokenReadbackUnavailableText {
+	if n := len(h.sess.OutboundFrames()); n != 0 {
+		t.Fatalf("emitted %d unverified audio frames", n)
+	}
+	if got := h.lastCaption(); got != SpokenReadbackUnavailableText+" "+SpokenAudioUnavailableCaption {
 		t.Fatalf("caption = %q", got)
+	}
+	if h.sent() != 0 || h.sess.SpokenPending() {
+		t.Fatalf("sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
 	}
 }
 
@@ -1215,15 +1224,24 @@ func TestSpokenConfirm_On_NoOtherAudioInsideWindowStillConfirms(t *testing.T) {
 }
 
 // Bundled refusal audio is ordinary playback: the user speaking interrupts it.
-func TestSpokenConfirm_On_BundledLimitationIsInterruptedByUserSpeech(t *testing.T) {
+func TestSpokenConfirm_On_VerifiedRefusalIsInterruptedByUserSpeech(t *testing.T) {
 	h := newSpokenHarness(t, true, spoken.ModeOn)
-	h.prov.transcript = func(string) string { return "" }
+	// Readback synthesis fails verification once; the refusal itself is then
+	// verified provider speech.
+	n := 0
+	h.prov.transcript = func(s string) string {
+		n++
+		if n == 1 {
+			return ""
+		}
+		return s
+	}
 	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
 	h.sess.mu.Lock()
 	playing := h.sess.activePlayback != nil
 	h.sess.mu.Unlock()
 	if !playing {
-		t.Fatal("bundled limitation should be playing")
+		t.Fatal("verified limitation should be playing")
 	}
 	if err := h.sess.HandleInputStart(InputStartMessage{
 		V: ProtocolVersion, Type: TypeInputStart, Epoch: h.epoch, UtteranceID: "utt_barge", StreamID: 40,
@@ -1235,6 +1253,125 @@ func TestSpokenConfirm_On_BundledLimitationIsInterruptedByUserSpeech(t *testing.
 	playing = h.sess.activePlayback != nil
 	h.sess.mu.Unlock()
 	if playing {
-		t.Fatal("user speech must interrupt the bundled playback")
+		t.Fatal("user speech must interrupt the refusal playback")
+	}
+}
+
+// The refusal is spoken only by the selected provider, and the audio that
+// plays is that provider's synthesis, never an embedded asset.
+func TestSpokenConfirm_MissingEvidenceRefusalSpeaksProviderAudioOnly(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	h.say(func() ProviderPlan {
+		return ProviderPlan{
+			ToolCall: &ProviderToolCall{TargetHint: "scout", ProjectHint: "atlas", Body: "the build passed", ProviderToolCallID: "call_1"},
+			Evidence: &InputEvidence{Final: false, Source: "scripted"},
+		}
+	})
+	if h.prov.synthCalls() != 1 {
+		t.Fatalf("provider synthesis calls = %d, want 1", h.prov.synthCalls())
+	}
+	frames := h.sess.OutboundFrames()
+	if len(frames) == 0 {
+		t.Fatal("expected provider speech")
+	}
+	for i, f := range frames {
+		for _, b := range f.Payload {
+			if b != 0 {
+				t.Fatalf("frame %d carries non-provider audio", i)
+			}
+		}
+	}
+	if got := h.lastCaption(); got != SpokenUnverifiedText {
+		t.Fatalf("caption = %q", got)
+	}
+	if h.sent() != 0 {
+		t.Fatalf("sent = %d", h.sent())
+	}
+}
+
+// The nonverbal cue is not speech: a refusal that could not be spoken is still
+// captioned as unavailable and never counted as played, and the Hub embeds no
+// verbal refusal asset.
+func TestSpokenConfirm_RefusalNeverCountsNonverbalCueAsSpeech(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	h.prov.transcript = func(string) string { return "" }
+	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+	cue := speechUnavailableCueFrames(DefaultAudioFormat())
+	if len(cue) == 0 {
+		t.Fatal("cue asset missing")
+	}
+	for _, f := range h.sess.OutboundFrames() {
+		for _, c := range cue {
+			if string(f.Payload) == string(c) {
+				t.Fatal("nonverbal cue emitted as a spoken answer")
+			}
+		}
+	}
+	for _, m := range h.sess.OutboundMessages() {
+		if _, ok := m.(PlaybackStartMessage); ok {
+			t.Fatal("playback started although nothing could be spoken")
+		}
+	}
+	if got := h.lastCaption(); got != SpokenReadbackUnavailableText+" "+SpokenAudioUnavailableCaption {
+		t.Fatalf("caption = %q", got)
+	}
+}
+
+// A synthesis error (for example an exhausted budget) on the readback gets
+// exactly one synthesis attempt: nothing is pending, a later "send it" sends
+// nothing, no audio is emitted and the no-send limitation is captioned once.
+func TestSpokenConfirm_On_ReadbackSynthesisErrorCaptionsOnceWithoutSecondAttempt(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	h.prov.synthHook = func(int) error { return errors.New("synthetic budget exhausted") }
+	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+	if n := h.prov.synthCalls(); n != 1 {
+		t.Fatalf("synthesis calls = %d, want 1", n)
+	}
+	if h.sess.SpokenPending() || h.sent() != 0 {
+		t.Fatalf("pending=%v sent=%d", h.sess.SpokenPending(), h.sent())
+	}
+	if n := len(h.sess.OutboundFrames()); n != 0 {
+		t.Fatalf("emitted %d audio frames", n)
+	}
+	captions := 0
+	for _, m := range h.sess.OutboundMessages() {
+		if c, ok := m.(CaptionUpdateMessage); ok && c.Speaker == CaptionSpeakerAssistant {
+			captions++
+			if c.Text != SpokenReadbackUnavailableText+" "+SpokenAudioUnavailableCaption {
+				t.Fatalf("caption = %q", c.Text)
+			}
+		}
+	}
+	if captions != 1 {
+		t.Fatalf("limitation captions = %d, want 1", captions)
+	}
+	h.afterEchoGuard()
+	h.say(func() ProviderPlan {
+		return ProviderPlan{Evidence: &InputEvidence{Text: "send it", Final: true, Source: "scripted"}}
+	})
+	if h.sent() != 0 || h.sess.SpokenPending() {
+		t.Fatalf("stale send it: sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
+	}
+}
+
+// The session changing while synthesis is in flight emits nothing at all and
+// leaves nothing pending.
+func TestSpokenConfirm_On_SessionChangeDuringFailedReadbackSynthesisIsSilent(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	h.prov.synthHook = func(int) error {
+		h.sess.mu.Lock()
+		h.sess.memoryVersion++
+		h.sess.mu.Unlock()
+		return errors.New("synthetic synthesis failure")
+	}
+	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+	if n := h.prov.synthCalls(); n != 1 {
+		t.Fatalf("synthesis calls = %d, want 1", n)
+	}
+	if h.sess.SpokenPending() || h.sent() != 0 || len(h.sess.OutboundFrames()) != 0 {
+		t.Fatalf("pending=%v sent=%d frames=%d", h.sess.SpokenPending(), h.sent(), len(h.sess.OutboundFrames()))
+	}
+	if got := h.lastCaption(); strings.Contains(got, SpokenAudioUnavailableCaption) {
+		t.Fatalf("stale turn captioned %q", got)
 	}
 }
