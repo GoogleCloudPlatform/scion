@@ -67,6 +67,7 @@ import type {
 import { voiceDebugTranscriptEnabled, voiceModeEnabled } from '../utils/feature-flags.js';
 import { VoiceEndpointer, type EndpointerEvent } from './voice-endpointer.js';
 import { getVoiceProactiveStore } from './voice-proactive.js';
+import type { VoiceManualPlayBinding } from './voice-manual-play.js';
 import {
   UtteranceGate,
   VoiceOutbox,
@@ -404,6 +405,8 @@ export interface VoiceControllerState {
   readonly activePlaybackId?: string | null;
   /** Reply message_ids currently playing when playbackActive && activePlaybackKind === 'reply'. */
   readonly activeReplyPlaybackMessageIds?: readonly string[];
+  /** Proactive update IDs currently playing when playbackActive && activePlaybackKind === 'proactive_update'. */
+  readonly activeProactivePlaybackUpdateIds?: readonly string[];
   readonly error: VoiceErrorBanner | null;
   /** True after a 4401 close until the next session.ready; Reconnect must check access first. */
   readonly reconnectNeedsAccessCheck: boolean;
@@ -843,6 +846,7 @@ export class VoiceController {
   private cueDrainGeneration = 0;
   private activePlaybackKind: string | null = null;
   private activePlaybackMessageIds: readonly string[] = [];
+  private activeProactivePlaybackUpdateIds: readonly string[] = [];
   private activePlaybackAttemptId: string | null = null;
   private activePlaybackRendition: RenditionKind | null = null;
   private activePlaybackFirstFrameAccepted = false;
@@ -1175,6 +1179,10 @@ export class VoiceController {
       activeReplyPlaybackMessageIds:
         this.playbackActive && this.activePlaybackKind === 'reply'
           ? this.activePlaybackMessageIds
+          : [],
+      activeProactivePlaybackUpdateIds:
+        this.playbackActive && this.activePlaybackKind === 'proactive_update'
+          ? this.activeProactivePlaybackUpdateIds
           : [],
       midSpeechUnderruns: this.midSpeechUnderruns,
       playbackMetrics: this.playbackMetricsSnapshot(),
@@ -1926,12 +1934,26 @@ export class VoiceController {
    */
   claimPlayback(): void {
     if (this.connectionState !== 'connected' && this.refuseWhileAccessCheckNeeded()) return;
-    this.audioReady = true;
     this.audioEngine.unlockPlayback?.();
-    if (this.connectionState === 'connected' && this.wsClient.continuityGranted) {
-      this.wsClient.sendPlaybackClaim('claim');
+    if (this.connectionState === 'connected') {
+      const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      this.wsClient.sendActivityUpdate(
+        visible ? 'active' : 'background',
+        this.micState,
+        this.currentRoutePath(),
+        {
+          visible,
+          audio_ready: visible,
+          user_hesitating: this.lastUserHesitating,
+        }
+      );
+      this.audioReady = true;
+      if (this.wsClient.continuityGranted) {
+        this.wsClient.sendPlaybackClaim('claim');
+      }
       return;
     }
+    this.audioReady = true;
     if (this.connectionState === 'disconnected') {
       if (this.refuseWhileAccessCheckNeeded()) return;
       void this.connect({ claimPlayback: true });
@@ -6087,6 +6109,23 @@ export class VoiceController {
     });
   }
 
+  /**
+   * Returns a read-only snapshot of live binding state for proactive manual Play.
+   * Reads the existing `continuityStorage` without constructing a second storage
+   * instance or triggering tab-clone regeneration.
+   */
+  getManualPlayBinding(): VoiceManualPlayBinding {
+    return Object.freeze({
+      connected: this.connectionState === 'connected',
+      playbackOwner: this.playbackOwner,
+      installationId: this.continuityStorage.getInstallationId(),
+      deviceId: this.continuityStorage.getDeviceId(),
+      sessionId: this.wsClient.currentSessionId,
+      sessionEpoch: this.wsClient.currentEpoch,
+      leaseGeneration: this.playbackLeaseGeneration,
+    });
+  }
+
   private handlePlaybackStart(msg: PlaybackStartMessage): void {
     if (msg.generation < this.activePlaybackGeneration) return;
     if (msg.kind === 'reply' && msg.attempt_id) {
@@ -6139,6 +6178,8 @@ export class VoiceController {
     this.activePlaybackKind = msg.kind;
     this.activePlaybackMessageIds =
       msg.kind === 'reply' && Array.isArray(msg.message_ids) ? [...msg.message_ids] : [];
+    this.activeProactivePlaybackUpdateIds =
+      msg.kind === 'proactive_update' && Array.isArray(msg.message_ids) ? [...msg.message_ids] : [];
     this.activePlaybackAttemptId = msg.kind === 'reply' ? (msg.attempt_id ?? null) : null;
     this.activePlaybackRendition = msg.kind === 'reply' ? (msg.rendition ?? null) : null;
     this.activePlaybackFirstFrameAccepted = false;
@@ -6497,6 +6538,7 @@ export class VoiceController {
     this.cueDrainGeneration = 0;
     this.activePlaybackKind = null;
     this.activePlaybackMessageIds = [];
+    this.activeProactivePlaybackUpdateIds = [];
     this.activePlaybackAttemptId = null;
     this.activePlaybackRendition = null;
     this.activePlaybackFirstFrameAccepted = false;

@@ -2424,6 +2424,86 @@ describe('VoiceController', () => {
       expect(frames(sockets[0], 'app.readiness')).toHaveLength(1);
     });
 
+    it('claimPlayback() from an unarmed connected session sends activity.update(audio_ready: true) before positive app.readiness', async () => {
+      const { controller, sockets } = createReadinessHarness([
+        'proactive',
+        'continuity',
+        'app_readiness_v1',
+      ]);
+      await controller.connect();
+      expect(frames(sockets[0], 'activity.update')).toHaveLength(0);
+      expect(frames(sockets[0], 'app.readiness')).toHaveLength(0);
+
+      controller.claimPlayback();
+
+      const sent = sockets[0].sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => JSON.parse(m) as Record<string, unknown>);
+      const activityIdx = sent.findIndex(
+        (m) =>
+          m.type === 'activity.update' &&
+          m.presence === 'active' &&
+          m.visible === true &&
+          m.audio_ready === true
+      );
+      const readinessIdx = sent.findIndex(
+        (m) =>
+          m.type === 'app.readiness' &&
+          m.visible === true &&
+          m.audio_ready === true &&
+          m.mic_state === 'mic_off'
+      );
+      const claimIdx = sent.findIndex((m) => m.type === 'playback.claim' && m.action === 'claim');
+
+      expect(activityIdx).toBeGreaterThanOrEqual(0);
+      expect(readinessIdx).toBeGreaterThan(activityIdx);
+      expect(claimIdx).toBeGreaterThan(readinessIdx);
+    });
+
+    it('claimPlayback() sends no positive proof while hidden or while output is suspended', async () => {
+      // Hidden tab: activity.update must carry visible:false/audio_ready:false and no positive app.readiness.
+      const hidden = createReadinessHarness(['proactive', 'continuity', 'app_readiness_v1']);
+      await hidden.controller.connect();
+      setVisibility('hidden');
+      const sentBeforeHiddenClaim = hidden.sockets[0].sent.length;
+      hidden.controller.claimPlayback();
+      vi.advanceTimersByTime(15000);
+
+      const hiddenClaimFrames = hidden.sockets[0].sent
+        .slice(sentBeforeHiddenClaim)
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => JSON.parse(m) as Record<string, unknown>);
+      const hiddenActivity = hiddenClaimFrames.filter((m) => m.type === 'activity.update');
+      expect(hiddenActivity.length).toBeGreaterThanOrEqual(1);
+      expect(hiddenActivity[0]).toMatchObject({
+        type: 'activity.update',
+        presence: 'background',
+        visible: false,
+        audio_ready: false,
+      });
+      expect(hiddenActivity.some((m) => m.audio_ready === true)).toBe(false);
+      expect(frames(hidden.sockets[0], 'app.readiness')).toHaveLength(0);
+
+      // Visible tab with suspended output: no positive app.readiness until output is verifiably running.
+      setVisibility('visible');
+      const suspended = createReadinessHarness(['proactive', 'continuity', 'app_readiness_v1']);
+      suspended.audio.outputRunning = false;
+      await suspended.controller.connect();
+      suspended.controller.claimPlayback();
+      vi.advanceTimersByTime(15000);
+      expect(frames(suspended.sockets[0], 'app.readiness')).toHaveLength(0);
+
+      suspended.audio.outputRunning = true;
+      vi.advanceTimersByTime(5000);
+      const resumed = frames(suspended.sockets[0], 'app.readiness');
+      expect(resumed).toHaveLength(1);
+      expect(resumed[0]).toMatchObject({
+        visible: true,
+        audio_ready: true,
+        mic_state: 'mic_off',
+      });
+    });
+
     it('stops while hidden and sends fresh proof immediately on return', async () => {
       const { controller, sockets } = createReadinessHarness(['proactive', 'app_readiness_v1']);
       await controller.connect({ claimPlayback: true });
@@ -6331,6 +6411,89 @@ describe('VoiceController', () => {
         renderedPcmFrames: 1,
         renderedNonzeroPcmFrames: 1,
       });
+      controller.destroyForTests();
+    });
+  });
+
+  describe('manual Play binding and proactive playback tracking', () => {
+    it('exposes fail-closed getManualPlayBinding() without regenerating device_id and isolates activeProactivePlaybackUpdateIds', async () => {
+      const { controller, sockets } = createHarness();
+
+      // Disconnected: fail-closed binding snapshot.
+      const disconnected = controller.getManualPlayBinding();
+      expect(disconnected.connected).toBe(false);
+      expect(disconnected.sessionId).toBeNull();
+      expect(disconnected.leaseGeneration).toBe(0);
+      expect(disconnected.installationId).toMatch(/^vi_/);
+      expect(disconnected.deviceId).toMatch(/^vd_/);
+
+      // Connected owner with continuity lease.
+      void controller.connect();
+      await vi.waitFor(() => expect(sockets.length).toBe(1));
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_mp_1',
+          epoch: 3,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          capabilities: ['spoken_confirm_v1', 'continuity', 'proactive'],
+          continuation_id: 'vc_mp_1',
+          playback_owner: true,
+          playback_lease_generation: 4,
+        })
+      );
+
+      const connected = controller.getManualPlayBinding();
+      expect(connected).toEqual({
+        connected: true,
+        playbackOwner: true,
+        installationId: disconnected.installationId,
+        deviceId: disconnected.deviceId,
+        sessionId: 'vs_mp_1',
+        sessionEpoch: 3,
+        leaseGeneration: 4,
+      });
+
+      // Proactive playback populates activeProactivePlaybackUpdateIds only, never activeReplyPlaybackMessageIds.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'playback.start',
+          epoch: 3,
+          playback_id: 'pb_proactive_1',
+          stream_id: 1,
+          generation: 1,
+          message_ids: ['upd-proactive-1'],
+          kind: 'proactive_update',
+          audio: defaultAudioFormat(),
+          total_frames: 1,
+          start_seq: 0,
+        })
+      );
+      expect(controller.getState().activeProactivePlaybackUpdateIds).toEqual(['upd-proactive-1']);
+      expect(controller.getState().activeReplyPlaybackMessageIds).toEqual([]);
+
+      // Lease loss reflects immediately in getManualPlayBinding().
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'playback.lease',
+          epoch: 3,
+          owner: false,
+          generation: 5,
+        })
+      );
+      expect(controller.getManualPlayBinding().playbackOwner).toBe(false);
+      expect(controller.getManualPlayBinding().leaseGeneration).toBe(5);
+
+      controller.disconnect();
+      expect(controller.getState().activeProactivePlaybackUpdateIds).toEqual([]);
+      expect(controller.getManualPlayBinding().connected).toBe(false);
       controller.destroyForTests();
     });
   });

@@ -598,7 +598,7 @@ test.describe('Voice proactive updates — Stage 4 Catch-Up Digest, Accessibilit
     target.delivery_status = 'resolved';
     target.revision += 1;
     hub.failNextActionPostStatus = { status: 409, code: 'revision_conflict' };
-    await page.locator(`[data-update-card="${blockerId}"] [data-action-play]`).click();
+    await page.locator(`[data-update-card="${blockerId}"] [data-action-dismiss]`).click();
     await expect(panel.getByRole('alert')).toContainText('Resolved');
   });
 });
