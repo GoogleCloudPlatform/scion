@@ -422,6 +422,7 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			s.idleCleanUntil = now.Add(s.maintenanceInterval)
 		}
 		s.mu.Unlock()
+		s.recordGate(GateReasonNoCandidates)
 		return false
 	}
 
@@ -449,7 +450,11 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	}
 
 	candidates, err := s.store.ListPendingUpdatesForSpeech(ctx, s.userID, 10)
-	if err != nil || len(candidates) == 0 {
+	if err != nil {
+		return false
+	}
+	if len(candidates) == 0 {
+		s.recordGate(GateReasonNoCandidates)
 		return false
 	}
 	for _, cand := range candidates {
@@ -460,15 +465,22 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			continue
 		}
 		if slices.Contains(prefs.MutedAgentIDs, cand.SenderAgentID) {
+			s.recordGate(GateReasonSuppressed)
 			continue
 		}
 		if !slices.Contains(prefs.AllowedCategories, cand.Category) {
+			s.recordGate(GateReasonCategoryPolicy)
 			continue
 		}
 
 		// Gate 7 (pre-synthesis): live source visibility & membership check.
 		acc, accErr := s.checkSourceAccess(ctx, snap, cand)
-		if accErr != nil || !acc.Allowed {
+		if accErr != nil {
+			s.recordGate(GateReasonSourceAccessError)
+			continue
+		}
+		if !acc.Allowed {
+			s.recordGate(GateReasonSourceAccessDenied)
 			continue
 		}
 

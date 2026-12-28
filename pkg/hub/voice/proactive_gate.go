@@ -56,6 +56,14 @@ const (
 	GateReasonDeviceMuted
 	GateReasonRateBudgetUnavailable
 	GateReasonRateLimited
+	// Post-gate refusals: the pre-candidate gates passed but no update was
+	// spoken. Each code is recorded once per refused candidate, and none
+	// carries an ID, name or message text.
+	GateReasonNoCandidates
+	GateReasonSuppressed
+	GateReasonCategoryPolicy
+	GateReasonSourceAccessDenied
+	GateReasonSourceAccessError
 
 	gateReasonCount // sentinel; keep last
 )
@@ -83,6 +91,11 @@ var gateReasonNames = [gateReasonCount]string{
 	GateReasonDeviceMuted:                 "device_muted",
 	GateReasonRateBudgetUnavailable:       "rate_budget_unavailable",
 	GateReasonRateLimited:                 "rate_limited",
+	GateReasonNoCandidates:                "no_candidates",
+	GateReasonSuppressed:                  "suppressed",
+	GateReasonCategoryPolicy:              "category_policy",
+	GateReasonSourceAccessDenied:          "source_access_denied",
+	GateReasonSourceAccessError:           "source_access_error",
 }
 
 // String returns the stable snake_case code, or "unknown" for out-of-range values.
