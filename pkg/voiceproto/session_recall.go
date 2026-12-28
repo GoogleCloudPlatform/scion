@@ -576,9 +576,12 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			return nil
 		}
 		// A provider failure on an otherwise eligible turn keeps the authorized
-		// answer and shows the display-only status. A superseded synthesis
-		// (user spoke, muted or playback changed) stays quiet.
-		if synthErr != nil && !errors.Is(synthErr, errPlaybackSuperseded) {
+		// answer and shows the display-only status. A playback-gate denial wraps
+		// errPlaybackSuperseded, so it is checked first: the lease or gate
+		// refused audio on a turn that is still current, which the user must
+		// see. A genuinely superseded synthesis (user spoke, muted or playback
+		// changed) stays quiet.
+		if synthErr != nil && (errors.Is(synthErr, errPlaybackGateDenied) || !errors.Is(synthErr, errPlaybackSuperseded)) {
 			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_synthesis_failed")
 			audioUnavailable = true
 		}
