@@ -78,8 +78,8 @@ func (s *Session) SetDebugTranscriptSink(sink DebugTranscriptSink, resolver Debu
 // compatibility is strictly preserved.
 func (s *Session) EmitDebugTranscriptState(active bool, captureExpiresAt, expiresAt string, stopReason DebugTranscriptStopReason) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if !s.debugTranscriptNegotiated || !s.connected || !s.reconciled {
+		s.mu.Unlock()
 		return nil
 	}
 	msg := DebugTranscriptStateMessage{
@@ -91,7 +91,15 @@ func (s *Session) EmitDebugTranscriptState(active bool, captureExpiresAt, expire
 		ExpiresAt:        expiresAt,
 		StopReason:       stopReason,
 	}
-	return s.emitMessageLocked(msg)
+	err := s.emitMessageLocked(msg)
+	// Frames emitted outside a client-driven call (capture start/stop/expiry)
+	// need the connection to flush them; the callback runs unlocked.
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if err == nil && notify != nil {
+		notify()
+	}
+	return err
 }
 
 // HandleDebugPlaybackStatus processes a content-free debug.playback.status

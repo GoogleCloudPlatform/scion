@@ -169,6 +169,9 @@ type debugSession struct {
 	expiresAt  time.Time
 	stoppedAt  time.Time // zero while active
 	stopReason string
+	// stopWire is the closed WebSocket stop reason for the stop, distinct from
+	// the HTTP stopReason: a generic revoke never implies standing loss.
+	stopWire   voiceproto.DebugTranscriptStopReason
 	capReached bool
 	entries    []*DebugTranscriptEntry
 	byPlayback map[string]*DebugTranscriptEntry
@@ -193,11 +196,58 @@ type DebugCaptureStore struct {
 	owners  map[string][]*debugSession // oldest first
 	current map[string]string          // owner -> id of the most recently started log
 	nextGen uint64
+
+	subs    map[string]map[uint64]chan struct{} // owner -> state-change signals
+	nextSub uint64
 }
 
 // NewDebugCaptureStore constructs an empty store.
 func NewDebugCaptureStore(cfg DebugCaptureConfig) *DebugCaptureStore {
-	return &DebugCaptureStore{cfg: cfg.withDefaults(), owners: make(map[string][]*debugSession), current: make(map[string]string)}
+	return &DebugCaptureStore{cfg: cfg.withDefaults(), owners: make(map[string][]*debugSession), current: make(map[string]string), subs: make(map[string]map[uint64]chan struct{})}
+}
+
+// SubscribeState returns a coalescing signal that fires after the owner's
+// capture lifecycle changes (start, stop, expiry, revoke). The signal carries
+// no data: receivers re-read Status/StopWireReason, so a slow receiver never
+// misses the latest state and the store never blocks on it.
+func (st *DebugCaptureStore) SubscribeState(owner string) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.nextSub++
+	id := st.nextSub
+	if st.subs[owner] == nil {
+		st.subs[owner] = make(map[uint64]chan struct{})
+	}
+	st.subs[owner][id] = ch
+	return ch, func() {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		delete(st.subs[owner], id)
+		if len(st.subs[owner]) == 0 {
+			delete(st.subs, owner)
+		}
+	}
+}
+
+func (st *DebugCaptureStore) notifyLocked(owner string) {
+	for _, ch := range st.subs[owner] {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// StopWireReason returns the closed WebSocket stop reason of the owner's
+// latest capture, or "" when it is active or none is retained.
+func (st *DebugCaptureStore) StopWireReason(owner string) voiceproto.DebugTranscriptStopReason {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if s := st.latestLocked(owner, st.now()); s != nil && !s.active() {
+		return s.stopWire
+	}
+	return voiceproto.DebugStopReasonNone
 }
 
 func (st *DebugCaptureStore) now() time.Time { return st.cfg.Clock().UTC() }
@@ -222,10 +272,14 @@ func (st *DebugCaptureStore) sweepLocked(owner string, now time.Time) []*debugSe
 		if s.active() && (!gateOpen || gateToken != s.gateToken) {
 			s.stoppedAt = now
 			s.stopReason = DebugStopRevoked
+			s.stopWire = voiceproto.DebugStopReasonExperimentDisabled
+			st.notifyLocked(owner)
 		}
 		if s.active() && !now.Before(s.captureEnd) {
 			s.stoppedAt = s.captureEnd
 			s.stopReason = DebugStopCaptureExpired
+			s.stopWire = voiceproto.DebugStopReasonCaptureExpired
+			st.notifyLocked(owner)
 		}
 		kept = append(kept, s)
 	}
@@ -327,6 +381,7 @@ func (st *DebugCaptureStore) Start(owner string) (DebugTranscriptStatus, error) 
 	}
 	st.owners[owner] = append(list, s)
 	st.current[owner] = s.id
+	st.notifyLocked(owner)
 	// Idle cleanup: expire and delete this owner's data at the advertised
 	// times even if the owner never makes another request.
 	for _, d := range []time.Duration{st.cfg.CaptureWindow, st.cfg.CaptureWindow + st.cfg.Retention} {
@@ -383,23 +438,35 @@ func (st *DebugCaptureStore) Status(owner string) DebugTranscriptStatus {
 // Stop ends the owner's active capture and returns the latest status. Stopping
 // with nothing active is a no-op that returns the latest status.
 func (st *DebugCaptureStore) Stop(owner string) DebugTranscriptStatus {
-	return st.stop(owner, DebugStopUser)
+	return st.stop(owner, DebugStopUser, voiceproto.DebugStopReasonUserStopped)
 }
 
 // Revoke ends the owner's active capture because authorization was lost. It
 // is terminal: a later recovery of standing never resumes it, the owner must
 // Start a new capture.
+//
+// Revoke is generic (the owner's gate or eligibility closed), so its wire
+// reason is experiment_disabled; RevokeStanding is the only path that reports
+// standing_revoked.
 func (st *DebugCaptureStore) Revoke(owner string) DebugTranscriptStatus {
-	return st.stop(owner, DebugStopRevoked)
+	return st.stop(owner, DebugStopRevoked, voiceproto.DebugStopReasonExperimentDisabled)
 }
 
-func (st *DebugCaptureStore) stop(owner, reason string) DebugTranscriptStatus {
+// RevokeStanding ends the owner's active capture after a proven loss of
+// authorization standing. Over HTTP it is the same generic revoked status.
+func (st *DebugCaptureStore) RevokeStanding(owner string) DebugTranscriptStatus {
+	return st.stop(owner, DebugStopRevoked, voiceproto.DebugStopReasonStandingRevoked)
+}
+
+func (st *DebugCaptureStore) stop(owner, reason string, wire voiceproto.DebugTranscriptStopReason) DebugTranscriptStatus {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	now := st.now()
 	if s := st.activeLocked(owner, now); s != nil {
 		s.stoppedAt = now
 		s.stopReason = reason
+		s.stopWire = wire
+		st.notifyLocked(owner)
 	}
 	return st.statusOf(st.latestLocked(owner, now))
 }
@@ -442,8 +509,12 @@ func (st *DebugCaptureStore) DeleteSession(owner, sessionID string) (int, error)
 			continue
 		}
 		n := len(s.entries)
+		wasActive := s.active()
 		s.stopTimers()
 		s.stoppedAt, s.entries, s.byPlayback = st.now(), nil, nil
+		if wasActive {
+			st.notifyLocked(owner)
+		}
 		st.owners[owner] = append(list[:i:i], list[i+1:]...)
 		if len(st.owners[owner]) == 0 {
 			st.dropOwnerLocked(owner)
@@ -460,8 +531,12 @@ func (st *DebugCaptureStore) DeleteAll(owner string) int {
 	n := 0
 	for _, s := range st.sweepLocked(owner, st.now()) {
 		n += len(s.entries)
+		wasActive := s.active()
 		s.stopTimers()
 		s.stoppedAt, s.entries, s.byPlayback = st.now(), nil, nil
+		if wasActive {
+			st.notifyLocked(owner)
+		}
 	}
 	st.dropOwnerLocked(owner)
 	return n

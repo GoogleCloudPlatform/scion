@@ -1301,6 +1301,14 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		"epoch", ready.Epoch,
 	)
 
+	if hasDebugDeps {
+		monitorWG.Add(1)
+		go func() {
+			defer monitorWG.Done()
+			h.runDebugStateEmitter(connCtx, rec.Session, debugDeps, snap.UserID, ready.Epoch)
+		}()
+	}
+
 	// Step 2: Start keepalive (PongWait read deadline + PingInterval pings).
 	if err := wsprotocol.StartKeepalive(connCtx, conn, &writeMu, wsprotocol.ConnectionConfig{
 		PingInterval: h.cfg.PingInterval,

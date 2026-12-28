@@ -49,9 +49,64 @@ func (h *Handler) recheckStanding(ctx context.Context, snap AuthSnapshot) Standi
 	if res != StandingAllowed && snap.UserID != "" {
 		if d, ok := h.deps.(DebugCaptureDeps); ok {
 			if st := d.DebugCaptureStore(); st != nil {
-				st.Revoke(snap.UserID)
+				st.RevokeStanding(snap.UserID)
 			}
 		}
 	}
 	return res
+}
+
+// debugStateFrame derives the debug.transcript.state payload for owner from
+// the store. Active frames carry the capture cutoff and never a stop reason;
+// inactive frames carry the closed wire reason of the latest stop, if any.
+func debugStateFrame(st *DebugCaptureStore, owner string) (active bool, captureExpiresAt string, reason voiceproto.DebugTranscriptStopReason) {
+	status := st.Status(owner)
+	if status.Active && status.CaptureExpiresAt != nil {
+		return true, *status.CaptureExpiresAt, voiceproto.DebugStopReasonNone
+	}
+	return false, "", st.StopWireReason(owner)
+}
+
+// runDebugStateEmitter keeps the owner's browser capture indicator
+// Hub-authoritative: it emits the current state once on ready and then after
+// each lifecycle change, on the connection's epoch, until ctx ends. It emits
+// nothing unless the session negotiated debug_transcript_v1 and the gate is
+// open. Consecutive identical states are not re-sent.
+func (h *Handler) runDebugStateEmitter(ctx context.Context, sess *voiceproto.Session, deps DebugCaptureDeps, ownerUserID string, epoch uint64) {
+	if sess == nil || ownerUserID == "" || !sess.DebugTranscriptNegotiated() || !deps.DebugTranscriptGateEnabled() {
+		return
+	}
+	st := deps.DebugCaptureStore()
+	if st == nil {
+		return
+	}
+	sig, unsub := st.SubscribeState(ownerUserID)
+	defer unsub()
+	type sent struct {
+		active bool
+		exp    string
+		reason voiceproto.DebugTranscriptStopReason
+	}
+	var last *sent
+	emit := func() {
+		if sess.Epoch() != epoch {
+			return
+		}
+		a, exp, reason := debugStateFrame(st, ownerUserID)
+		cur := sent{a, exp, reason}
+		if last != nil && *last == cur {
+			return
+		}
+		last = &cur
+		_ = sess.EmitDebugTranscriptState(a, exp, "", reason)
+	}
+	emit()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sig:
+			emit()
+		}
+	}
 }
