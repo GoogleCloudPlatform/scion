@@ -770,3 +770,266 @@ func TestProviderLimiter_NonTranscriptProviderSuppressesOfferAudio(t *testing.T)
 		t.Fatalf("expected quiet fallback caption for wrapped non-TranscriptSynthesizer, got %+v", fallback)
 	}
 }
+
+// Fake-clock limiter tests at the production defaults (20 turns per minute,
+// burst 6, so one token per 3 seconds). The clock is advanced by hand; nothing
+// here sleeps.
+
+type limiterFakeClock struct{ now time.Time }
+
+func (c *limiterFakeClock) Now() time.Time          { return c.now }
+func (c *limiterFakeClock) Advance(d time.Duration) { c.now = c.now.Add(d) }
+
+func newDefaultsLimiterRegistry(clk *limiterFakeClock, maxConcurrent int) *SessionRegistry {
+	return NewSessionRegistry(Config{
+		MaxProviderTurnsPerMinute:  20,
+		MaxProviderTurnsBurst:      6,
+		MaxConcurrentProviderTurns: maxConcurrent,
+		Clock:                      clk.Now,
+	})
+}
+
+func limiterPlan(p *rateLimitedProvider) error {
+	_, err := p.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{Transcript: "hi"})
+	return err
+}
+
+func limiterSynth(p *rateLimitedProvider, refID string) error {
+	_, err := p.SynthesizeSpeech(context.Background(), refID, "Here is the answer.", voiceproto.AudioFormat{}, 1)
+	return err
+}
+
+func newLimiterClock() *limiterFakeClock {
+	return &limiterFakeClock{now: time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)}
+}
+
+func TestProviderLimiter_L1BurstExhaustionAtDefaults(t *testing.T) {
+	clk := newLimiterClock()
+	inner := &countingProvider{}
+	p := &rateLimitedProvider{inner: inner, registry: newDefaultsLimiterRegistry(clk, 4), userID: "user-1"}
+
+	for i := 0; i < 6; i++ {
+		if err := limiterPlan(p); err != nil {
+			t.Fatalf("plan %d within burst: %v", i+1, err)
+		}
+	}
+	if err := limiterPlan(p); !errors.Is(err, errProviderTurnRateLimited) {
+		t.Fatalf("7th plan = %v, want errProviderTurnRateLimited", err)
+	}
+	if inner.plans != 6 {
+		t.Fatalf("inner plans = %d, want 6 (refused call must not reach the provider)", inner.plans)
+	}
+}
+
+func TestProviderLimiter_L2RefillBoundaryAndRecovery(t *testing.T) {
+	clk := newLimiterClock()
+	inner := &countingProvider{}
+	p := &rateLimitedProvider{inner: inner, registry: newDefaultsLimiterRegistry(clk, 4), userID: "user-1"}
+	for i := 0; i < 6; i++ {
+		if err := limiterPlan(p); err != nil {
+			t.Fatalf("drain %d: %v", i+1, err)
+		}
+	}
+
+	// A refused probe also advances the bucket's internal clock, and float
+	// accumulation across split intervals can land just under one token, so the
+	// 3.0s boundary is exercised without a preceding probe (see the 2.9s case in
+	// TestProviderLimiter_L2JustBeforeRefillBoundaryIsRefused).
+	clk.Advance(3 * time.Second)
+	if err := limiterPlan(p); err != nil {
+		t.Fatalf("plan at 3.0s: %v", err)
+	}
+	if err := limiterPlan(p); !errors.Is(err, errProviderTurnRateLimited) {
+		t.Fatalf("second plan right after the single refilled token = %v, want refusal", err)
+	}
+	if inner.plans != 7 {
+		t.Fatalf("inner plans = %d, want 7", inner.plans)
+	}
+
+	// Recovery: refusals did not queue anything, and a later refill works once.
+	clk.Advance(3 * time.Second)
+	if err := limiterPlan(p); err != nil {
+		t.Fatalf("plan after later refill: %v", err)
+	}
+	if inner.plans != 8 {
+		t.Fatalf("inner plans = %d, want 8 (no queued replay of refused calls)", inner.plans)
+	}
+}
+
+func TestProviderLimiter_L2JustBeforeRefillBoundaryIsRefused(t *testing.T) {
+	clk := newLimiterClock()
+	inner := &countingProvider{}
+	p := &rateLimitedProvider{inner: inner, registry: newDefaultsLimiterRegistry(clk, 4), userID: "user-1"}
+	for i := 0; i < 6; i++ {
+		if err := limiterPlan(p); err != nil {
+			t.Fatalf("drain %d: %v", i+1, err)
+		}
+	}
+	clk.Advance(2900 * time.Millisecond) // about 0.97 token
+	if err := limiterPlan(p); !errors.Is(err, errProviderTurnRateLimited) {
+		t.Fatalf("plan at 2.9s = %v, want refusal", err)
+	}
+	clk.Advance(200 * time.Millisecond) // 3.1s since drain: one token
+	if err := limiterPlan(p); err != nil {
+		t.Fatalf("plan at 3.1s: %v", err)
+	}
+	if inner.plans != 7 {
+		t.Fatalf("inner plans = %d, want 7", inner.plans)
+	}
+}
+
+func TestProviderLimiter_L3IdleRefillIsCappedAtBurst(t *testing.T) {
+	clk := newLimiterClock()
+	inner := &countingProvider{}
+	p := &rateLimitedProvider{inner: inner, registry: newDefaultsLimiterRegistry(clk, 4), userID: "user-1"}
+	if err := limiterPlan(p); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(10 * time.Minute)
+	for i := 0; i < 6; i++ {
+		if err := limiterPlan(p); err != nil {
+			t.Fatalf("plan %d after idle: %v", i+1, err)
+		}
+	}
+	if err := limiterPlan(p); !errors.Is(err, errProviderTurnRateLimited) {
+		t.Fatalf("7th plan after idle = %v, want refusal (no accumulation above burst)", err)
+	}
+}
+
+func TestProviderLimiter_L4PerUserIsolationAcrossSockets(t *testing.T) {
+	clk := newLimiterClock()
+	reg := newDefaultsLimiterRegistry(clk, 4)
+	inner := &countingProvider{}
+	socket1 := &rateLimitedProvider{inner: inner, registry: reg, userID: "user-a"}
+	socket2 := &rateLimitedProvider{inner: inner, registry: reg, userID: "user-a"}
+	other := &rateLimitedProvider{inner: inner, registry: reg, userID: "user-b"}
+
+	for i := 0; i < 6; i++ {
+		s := socket1
+		if i%2 == 1 {
+			s = socket2
+		}
+		if err := limiterPlan(s); err != nil {
+			t.Fatalf("plan %d: %v", i+1, err)
+		}
+	}
+	for name, s := range map[string]*rateLimitedProvider{"socket1": socket1, "socket2": socket2} {
+		if err := limiterPlan(s); !errors.Is(err, errProviderTurnRateLimited) {
+			t.Fatalf("%s after shared exhaustion = %v, want refusal", name, err)
+		}
+	}
+	for i := 0; i < 6; i++ {
+		if err := limiterPlan(other); err != nil {
+			t.Fatalf("user-b plan %d must have its own full burst: %v", i+1, err)
+		}
+	}
+	if err := limiterPlan(other); !errors.Is(err, errProviderTurnRateLimited) {
+		t.Fatalf("user-b 7th plan = %v, want refusal", err)
+	}
+	// User A's bucket refills independently of user B's activity.
+	clk.Advance(3 * time.Second)
+	if err := limiterPlan(socket2); err != nil {
+		t.Fatalf("user-a after refill: %v", err)
+	}
+}
+
+// Planning and synthesis refusals share one sentinel at the limiter seam, and
+// both refuse before the wrapped provider. Cue and locally served speech stay
+// off the budget, so a session can still play bundled or cached audio at zero
+// tokens.
+func TestProviderLimiter_L5SynthesisExhaustionVersusPlanningRefusal(t *testing.T) {
+	clk := newLimiterClock()
+	reg := newDefaultsLimiterRegistry(clk, 4)
+	inner := &fakeTranscriptProvider{localHits: map[string][][]byte{"cached-1": {{9, 9}}}, transcript: "t"}
+	p := &rateLimitedProvider{inner: inner, registry: reg, userID: "user-1"}
+	for i := 0; i < 6; i++ {
+		if _, err := p.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{Transcript: "hi"}); err != nil {
+			t.Fatalf("drain %d: %v", i+1, err)
+		}
+	}
+
+	// Synthesis refusal.
+	if err := limiterSynth(p, "reply-1"); !errors.Is(err, errProviderTurnRateLimited) {
+		t.Fatalf("synthesis at zero budget = %v, want errProviderTurnRateLimited", err)
+	}
+	if _, _, err := p.SynthesizeSpeechWithTranscript(context.Background(), "reply-2", "Here is the answer.", voiceproto.AudioFormat{}, 1); !errors.Is(err, errProviderTurnRateLimited) {
+		t.Fatalf("transcript synthesis at zero budget = %v, want errProviderTurnRateLimited", err)
+	}
+	// Planning refusal uses the same sentinel.
+	if _, err := p.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{Transcript: "hi"}); !errors.Is(err, errProviderTurnRateLimited) {
+		t.Fatalf("plan at zero budget = %v, want errProviderTurnRateLimited", err)
+	}
+	if inner.remoteCalls != 0 {
+		t.Fatalf("remote synth calls = %d, want 0 while exhausted", inner.remoteCalls)
+	}
+
+	// Zero-budget local paths still work.
+	if err := limiterSynth(p, "arrival_cue_1"); err != nil {
+		t.Fatalf("cue at zero budget: %v", err)
+	}
+	frames, err := p.SynthesizeSpeech(context.Background(), "cached-1", "Okay, I sent it.", voiceproto.AudioFormat{}, 1)
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("cached local speech at zero budget = %v, %v; want one frame", frames, err)
+	}
+	if inner.cueCalls != 1 || inner.remoteCalls != 0 {
+		t.Fatalf("cueCalls=%d remoteCalls=%d, want 1 and 0", inner.cueCalls, inner.remoteCalls)
+	}
+
+	// Recovery after one refill boundary: exactly one remote synthesis.
+	clk.Advance(3 * time.Second)
+	if err := limiterSynth(p, "reply-3"); err != nil {
+		t.Fatalf("synthesis after refill: %v", err)
+	}
+	if err := limiterSynth(p, "reply-4"); !errors.Is(err, errProviderTurnRateLimited) {
+		t.Fatalf("second synthesis after one refill = %v, want refusal", err)
+	}
+	if inner.remoteCalls != 1 {
+		t.Fatalf("remote synth calls = %d, want 1", inner.remoteCalls)
+	}
+}
+
+func TestProviderLimiter_L6RefusedCallsHoldNoConcurrencySlot(t *testing.T) {
+	clk := newLimiterClock()
+	inner := &countingProvider{}
+	p := &rateLimitedProvider{inner: inner, registry: newDefaultsLimiterRegistry(clk, 1), userID: "user-1"}
+	for i := 0; i < 6; i++ {
+		if err := limiterPlan(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		if err := limiterPlan(p); !errors.Is(err, errProviderTurnRateLimited) {
+			t.Fatalf("refusal %d = %v", i+1, err)
+		}
+	}
+	clk.Advance(3 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := p.PlanUtterance(ctx, voiceproto.UtteranceRequest{Transcript: "hi"}); err != nil {
+		t.Fatalf("plan after refill with one concurrency slot = %v (refused calls leaked a slot?)", err)
+	}
+}
+
+func TestProviderLimiter_L7MixedAccountingAtDefaults(t *testing.T) {
+	clk := newLimiterClock()
+	inner := &countingProvider{}
+	p := &rateLimitedProvider{inner: inner, registry: newDefaultsLimiterRegistry(clk, 4), userID: "user-1"}
+	if err := limiterPlan(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := limiterSynth(p, "reply-1"); err != nil {
+		t.Fatal(err)
+	}
+	// Two tokens spent, four left.
+	for i := 0; i < 4; i++ {
+		if err := limiterPlan(p); err != nil {
+			t.Fatalf("plan %d of remaining four: %v", i+1, err)
+		}
+	}
+	if err := limiterPlan(p); !errors.Is(err, errProviderTurnRateLimited) {
+		t.Fatalf("plan past mixed budget = %v, want refusal", err)
+	}
+	if inner.plans != 5 || inner.synths != 1 {
+		t.Fatalf("plans=%d synths=%d, want 5 and 1", inner.plans, inner.synths)
+	}
+}
