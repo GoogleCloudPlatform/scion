@@ -327,10 +327,15 @@ const pcmFetchCache = new Map<string, Promise<Int16Array>>();
 async function fetchPcm16(url: string): Promise<Int16Array> {
   let pending = pcmFetchCache.get(url);
   if (!pending) {
-    pending = fetch(url).then(async (res) => {
-      if (!res.ok) throw new Error(`Fixture ${url} not found (${res.status})`);
-      return new Int16Array(await res.arrayBuffer());
-    });
+    pending = fetch(url)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`Fixture ${url} not found (${res.status})`);
+        return new Int16Array(await res.arrayBuffer());
+      })
+      .catch((err: unknown) => {
+        pcmFetchCache.delete(url);
+        throw err;
+      });
     pcmFetchCache.set(url, pending);
   }
   return await pending;
