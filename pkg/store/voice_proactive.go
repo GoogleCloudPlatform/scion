@@ -73,14 +73,16 @@ var (
 	ErrVoiceProactiveNotClaimable = errors.New("voice proactive update is not claimable for speech")
 )
 
-// VoiceProactiveSpeechClaimInput configures an atomic ClaimForSpeech transaction.
+// VoiceProactiveSpeechClaimInput configures an atomic ClaimForSpeech or
+// ClaimForManualSpeech transaction.
 type VoiceProactiveSpeechClaimInput struct {
-	OwnerUserID     string
-	UpdateID        string
-	DeviceID        string
-	LeaseGeneration int64
-	RateKind        string // default: VoiceProactiveRateSingleUpdate
-	Now             time.Time
+	OwnerUserID      string
+	UpdateID         string
+	DeviceID         string
+	LeaseGeneration  int64
+	ExpectedRevision int64  // required (> 0) for ClaimForManualSpeech
+	RateKind         string // default: VoiceProactiveRateSingleUpdate (automatic only)
+	Now              time.Time
 }
 
 // VoiceProactiveSpeechClaimResult holds the committed claim state returned by

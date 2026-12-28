@@ -18,6 +18,7 @@ package entadapter
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -363,4 +364,227 @@ func TestVoiceProactiveStore_DigestOfferClaimAndSettle(t *testing.T) {
 	require.Equal(t, voiceplaybackattempt.ItemKindProactiveDigest, att.ItemKind)
 	require.Equal(t, voiceplaybackattempt.StateCompleted, att.State)
 	require.NotNil(t, att.EndedAt)
+}
+
+func seedUpdateWithDeliveryStatus(t *testing.T, ps *VoiceProactiveStore, ownerID, status string, now time.Time) *store.VoiceProactiveUpdate {
+	t.Helper()
+	var dismissedAt *time.Time
+	if status == store.VoiceProactiveStatusDismissed {
+		ts := now
+		dismissedAt = &ts
+	}
+	topicState := store.VoiceProactiveTopicOpen
+	switch status {
+	case store.VoiceProactiveStatusResolved:
+		topicState = store.VoiceProactiveTopicResolved
+	case store.VoiceProactiveStatusSuperseded:
+		topicState = store.VoiceProactiveTopicSuperseded
+	}
+	expiresAt := now.Add(24 * time.Hour)
+	if status == store.VoiceProactiveStatusExpired {
+		expiresAt = now.Add(-time.Minute)
+	}
+	u, err := ps.CreateUpdate(context.Background(), &store.VoiceProactiveUpdate{
+		OwnerUserID:          ownerID,
+		SourceKey:            "message:" + uuid.NewString(),
+		SourceMessageID:      uuid.NewString(),
+		SourceConversationID: uuid.NewString(),
+		ProjectID:            uuid.NewString(),
+		SenderAgentID:        uuid.NewString(),
+		SenderAgentSlug:      "Build",
+		ProjectSlug:          "Atlas",
+		Category:             store.VoiceProactiveCategoryBlocker,
+		Topic:                "manual-" + uuid.NewString()[:8],
+		TopicRevision:        1,
+		TopicState:           topicState,
+		Summary:              "Synthetic manual claim item",
+		DeliveryStatus:       status,
+		AttemptState:         store.VoiceProactiveAttemptNone,
+		DismissedAt:          dismissedAt,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+		ExpiresAt:            expiresAt,
+	})
+	require.NoError(t, err)
+	return u
+}
+
+func TestVoiceProactiveStore_ClaimForManualSpeech_StatusesRevisionLeaseAndNoRateBudget(t *testing.T) {
+	ctx := context.Background()
+	client := newTestEntClient(t)
+	ps := NewVoiceProactiveStore(client)
+	cs := NewVoiceContinuityStore(client)
+
+	ownerID := uuid.NewString()
+	deviceID := "vd_manual_device"
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	cont, err := cs.AttachOrCreateContinuation(ctx, ownerID, "", deviceID, "hub-1", time.Hour)
+	require.NoError(t, err)
+	lease, err := cs.ClaimPlaybackLease(ctx, ownerID, deviceID, cont.Continuation.ID, "hub-1", 30*time.Second, true)
+	require.NoError(t, err)
+	require.True(t, lease.Acquired)
+
+	// Exhaust the automatic rate budget (1/min) first via ClaimForSpeech.
+	uAuto := seedUpdateWithDeliveryStatus(t, ps, ownerID, store.VoiceProactiveStatusPending, now)
+	_, err = ps.ClaimForSpeech(ctx, store.VoiceProactiveSpeechClaimInput{
+		OwnerUserID:     ownerID,
+		UpdateID:        uAuto.ID,
+		DeviceID:        deviceID,
+		LeaseGeneration: lease.Generation,
+		Now:             now,
+	})
+	require.NoError(t, err)
+	rateAllowed, err := ps.CheckRateBudget(ctx, ownerID)
+	require.NoError(t, err)
+	require.False(t, rateAllowed, "automatic rate budget should be exhausted")
+
+	rateCountBefore, err := client.VoiceProactiveRateEvent.Query().Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, rateCountBefore)
+
+	// All claimable statuses succeed with matching ExpectedRevision even while
+	// automatic rate budget is exhausted, and write zero rate_events rows.
+	claimable := []string{
+		store.VoiceProactiveStatusCardOnly,
+		store.VoiceProactiveStatusCatchUp,
+		store.VoiceProactiveStatusPending,
+		store.VoiceProactiveStatusSnoozed,
+		store.VoiceProactiveStatusSpoken,
+		store.VoiceProactiveStatusInterrupted,
+	}
+	for _, st := range claimable {
+		u := seedUpdateWithDeliveryStatus(t, ps, ownerID, st, now)
+		// Missing ExpectedRevision (0) fails closed.
+		_, err := ps.ClaimForManualSpeech(ctx, store.VoiceProactiveSpeechClaimInput{
+			OwnerUserID:      ownerID,
+			UpdateID:         u.ID,
+			DeviceID:         deviceID,
+			LeaseGeneration:  lease.Generation,
+			ExpectedRevision: 0,
+			Now:              now,
+		})
+		require.ErrorIs(t, err, store.ErrVoiceProactiveNotClaimable, "status=%s zero rev", st)
+
+		// Stale ExpectedRevision fails closed.
+		_, err = ps.ClaimForManualSpeech(ctx, store.VoiceProactiveSpeechClaimInput{
+			OwnerUserID:      ownerID,
+			UpdateID:         u.ID,
+			DeviceID:         deviceID,
+			LeaseGeneration:  lease.Generation,
+			ExpectedRevision: u.Revision + 1,
+			Now:              now,
+		})
+		require.ErrorIs(t, err, store.ErrVoiceProactiveNotClaimable, "status=%s stale rev", st)
+
+		// Wrong lease generation fails closed with ErrVoicePlaybackLeaseLost.
+		_, err = ps.ClaimForManualSpeech(ctx, store.VoiceProactiveSpeechClaimInput{
+			OwnerUserID:      ownerID,
+			UpdateID:         u.ID,
+			DeviceID:         deviceID,
+			LeaseGeneration:  lease.Generation + 1,
+			ExpectedRevision: u.Revision,
+			Now:              now,
+		})
+		require.ErrorIs(t, err, store.ErrVoicePlaybackLeaseLost, "status=%s wrong lease", st)
+
+		// Matching ExpectedRevision + live lease succeeds!
+		res, err := ps.ClaimForManualSpeech(ctx, store.VoiceProactiveSpeechClaimInput{
+			OwnerUserID:      ownerID,
+			UpdateID:         u.ID,
+			DeviceID:         deviceID,
+			LeaseGeneration:  lease.Generation,
+			ExpectedRevision: u.Revision,
+			Now:              now,
+		})
+		require.NoError(t, err, "status=%s", st)
+		require.Equal(t, store.VoiceProactiveStatusClaiming, res.Update.DeliveryStatus)
+		require.Equal(t, store.VoiceProactiveAttemptStarted, res.Update.AttemptState)
+		require.Equal(t, u.Revision+1, res.Update.Revision)
+		require.NotEmpty(t, res.AttemptID)
+
+		// Second claim while claiming is rejected.
+		_, err = ps.ClaimForManualSpeech(ctx, store.VoiceProactiveSpeechClaimInput{
+			OwnerUserID:      ownerID,
+			UpdateID:         u.ID,
+			DeviceID:         deviceID,
+			LeaseGeneration:  lease.Generation,
+			ExpectedRevision: res.Update.Revision,
+			Now:              now,
+		})
+		require.ErrorIs(t, err, store.ErrVoiceProactiveNotClaimable, "status=%s claiming", st)
+	}
+
+	// Non-claimable statuses are rejected atomically.
+	nonClaimable := []string{
+		store.VoiceProactiveStatusClaiming,
+		store.VoiceProactiveStatusDismissed,
+		store.VoiceProactiveStatusResolved,
+		store.VoiceProactiveStatusSuperseded,
+		store.VoiceProactiveStatusExpired,
+	}
+	for _, st := range nonClaimable {
+		u := seedUpdateWithDeliveryStatus(t, ps, ownerID, st, now)
+		_, err := ps.ClaimForManualSpeech(ctx, store.VoiceProactiveSpeechClaimInput{
+			OwnerUserID:      ownerID,
+			UpdateID:         u.ID,
+			DeviceID:         deviceID,
+			LeaseGeneration:  lease.Generation,
+			ExpectedRevision: u.Revision,
+			Now:              now,
+		})
+		require.ErrorIs(t, err, store.ErrVoiceProactiveNotClaimable, "non-claimable status=%s", st)
+	}
+
+	// Zero additional voice_proactive_rate_events rows written.
+	rateCountAfter, err := client.VoiceProactiveRateEvent.Query().Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, rateCountBefore, rateCountAfter, "ClaimForManualSpeech must not consume automatic rate budget")
+}
+
+func TestVoiceProactiveStore_ClaimForManualSpeech_ConcurrentSingleWinner(t *testing.T) {
+	ctx := context.Background()
+	client := newTestEntClient(t)
+	ps := NewVoiceProactiveStore(client)
+	cs := NewVoiceContinuityStore(client)
+
+	ownerID := uuid.NewString()
+	deviceID := "vd_manual_race"
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	cont, err := cs.AttachOrCreateContinuation(ctx, ownerID, "", deviceID, "hub-1", time.Hour)
+	require.NoError(t, err)
+	lease, err := cs.ClaimPlaybackLease(ctx, ownerID, deviceID, cont.Continuation.ID, "hub-1", 30*time.Second, true)
+	require.NoError(t, err)
+
+	u := seedUpdateWithDeliveryStatus(t, ps, ownerID, store.VoiceProactiveStatusCardOnly, now)
+
+	const workers = 6
+	var wg sync.WaitGroup
+	var winners, rejected int
+	var mu sync.Mutex
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, cErr := ps.ClaimForManualSpeech(ctx, store.VoiceProactiveSpeechClaimInput{
+				OwnerUserID:      ownerID,
+				UpdateID:         u.ID,
+				DeviceID:         deviceID,
+				LeaseGeneration:  lease.Generation,
+				ExpectedRevision: u.Revision,
+				Now:              now,
+			})
+			mu.Lock()
+			if cErr == nil {
+				winners++
+			} else if errors.Is(cErr, store.ErrVoiceProactiveNotClaimable) {
+				rejected++
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	require.Equal(t, 1, winners, "exactly one concurrent manual claim may win")
+	require.Equal(t, workers-1, rejected)
 }

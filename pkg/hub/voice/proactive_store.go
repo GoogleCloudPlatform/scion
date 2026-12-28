@@ -57,6 +57,7 @@ type ProactiveStore interface {
 	CountActionableUpdates(ctx context.Context, ownerUserID string) (int, error)
 	CheckRateBudget(ctx context.Context, ownerUserID string) (bool, error)
 	ClaimForSpeech(ctx context.Context, in store.VoiceProactiveSpeechClaimInput) (*store.VoiceProactiveSpeechClaimResult, error)
+	ClaimForManualSpeech(ctx context.Context, in store.VoiceProactiveSpeechClaimInput) (*store.VoiceProactiveSpeechClaimResult, error)
 	ClaimDigestOffer(ctx context.Context, in store.VoiceProactiveDigestClaimInput) (*store.VoiceProactiveDigestClaimResult, error)
 	CompleteSpeechAttempt(ctx context.Context, ownerUserID, updateID, attemptID string, leaseGen int64, now time.Time) (*store.VoiceProactiveUpdate, error)
 	InterruptSpeechAttempt(ctx context.Context, ownerUserID, updateID, attemptID string, leaseGen int64, now time.Time) (*store.VoiceProactiveUpdate, error)

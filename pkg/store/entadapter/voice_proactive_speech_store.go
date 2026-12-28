@@ -369,6 +369,166 @@ func (s *VoiceProactiveStore) ClaimForSpeech(
 	}, nil
 }
 
+func isManualSpeechClaimableStatus(status voiceproactiveupdate.DeliveryStatus) bool {
+	switch status {
+	case voiceproactiveupdate.DeliveryStatusPending,
+		voiceproactiveupdate.DeliveryStatusCatchUp,
+		voiceproactiveupdate.DeliveryStatusCardOnly,
+		voiceproactiveupdate.DeliveryStatusSnoozed,
+		voiceproactiveupdate.DeliveryStatusSpoken,
+		voiceproactiveupdate.DeliveryStatusInterrupted:
+		return true
+	default:
+		return false
+	}
+}
+
+// ClaimForManualSpeech atomically claims a specific revision of an open,
+// unexpired, non-dismissed proactive update for explicit user-initiated manual
+// Play inside a single write transaction:
+//  1. Calls ContinuityStore.VerifyLeaseInTx to enforce live playback lease
+//     ownership.
+//  2. Does NOT check or consume voice_proactive_rate_events (automatic
+//     anti-spam rate budget never blocks or is burned by explicit Play).
+//  3. Verifies topic_state='open', expires_at > now, dismissed_at IS NULL,
+//     revision == ExpectedRevision, and delivery_status is in
+//     {pending, catch_up, card_only, snoozed, spoken, interrupted} (rejecting
+//     claiming, dismissed, resolved, superseded, expired).
+//  4. Transitions atomically to delivery_status='claiming',
+//     claimed_lease_gen=gen, attempt_state='started', revision=revision+1,
+//     bumping cursor_seq.
+//  5. Inserts a voice_playback_attempts row (item_kind: proactive_update,
+//     state: started) so CompleteSpeechAttempt / InterruptSpeechAttempt settle
+//     it identically to automatic speech.
+func (s *VoiceProactiveStore) ClaimForManualSpeech(
+	ctx context.Context,
+	in store.VoiceProactiveSpeechClaimInput,
+) (*store.VoiceProactiveSpeechClaimResult, error) {
+	ownerUID, err := parseUUID(in.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	updateUID, err := parseUUID(in.UpdateID)
+	if err != nil {
+		return nil, err
+	}
+	deviceID := trimToMaxLen(strings.TrimSpace(in.DeviceID), maxVoiceDeviceIDLen)
+	if deviceID == "" {
+		return nil, errors.New("voice proactive store: device_id is required")
+	}
+	if in.ExpectedRevision <= 0 {
+		return nil, store.ErrVoiceProactiveNotClaimable
+	}
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+
+	tx, txClient, err := s.beginSQLTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	// 1. Verify live playback lease and acquire per-owner lease lock.
+	contStore := NewVoiceContinuityStore(s.client)
+	if err := contStore.VerifyLeaseInTx(ctx, tx, in.OwnerUserID, deviceID, in.LeaseGeneration); err != nil {
+		return nil, err
+	}
+
+	var dbNowMs int64
+	if err := tx.QueryRowContext(ctx, s.dbNowMsQuery()).Scan(&dbNowMs); err != nil {
+		return nil, fmt.Errorf("voice proactive store: read db clock: %w", err)
+	}
+
+	// 2. Serialize cursor_seq and atomically verify revision + claimable state.
+	if err := lockOwnerPrefsRow(ctx, txClient, ownerUID); err != nil {
+		return nil, err
+	}
+	row, err := txClient.VoiceProactiveUpdate.Query().
+		Where(
+			voiceproactiveupdate.IDEQ(updateUID),
+			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, store.ErrVoiceProactiveNotClaimable
+		}
+		return nil, mapError(err)
+	}
+	if row.TopicState != voiceproactiveupdate.TopicStateOpen ||
+		!row.ExpiresAt.After(now) ||
+		row.DismissedAt != nil ||
+		row.Revision != in.ExpectedRevision ||
+		!isManualSpeechClaimableStatus(row.DeliveryStatus) {
+		return nil, store.ErrVoiceProactiveNotClaimable
+	}
+
+	nextSeq, err := nextCursorSeq(ctx, txClient, ownerUID)
+	if err != nil {
+		return nil, err
+	}
+
+	n, err := txClient.VoiceProactiveUpdate.Update().
+		Where(
+			voiceproactiveupdate.IDEQ(updateUID),
+			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+			voiceproactiveupdate.DeliveryStatusEQ(row.DeliveryStatus),
+			voiceproactiveupdate.TopicStateEQ(voiceproactiveupdate.TopicStateOpen),
+			voiceproactiveupdate.DismissedAtIsNil(),
+			voiceproactiveupdate.RevisionEQ(in.ExpectedRevision),
+		).
+		SetDeliveryStatus(voiceproactiveupdate.DeliveryStatusClaiming).
+		SetClaimedLeaseGen(in.LeaseGeneration).
+		SetAttemptState(voiceproactiveupdate.AttemptStateStarted).
+		SetRevision(row.Revision + 1).
+		SetCursorSeq(nextSeq).
+		SetUpdatedAt(now).
+		Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if n == 0 {
+		return nil, store.ErrVoiceProactiveNotClaimable
+	}
+
+	// 3. Record generalized voice_playback_attempts row (zero rate_events).
+	attRow, err := txClient.VoicePlaybackAttempt.Create().
+		SetOwnerUserID(ownerUID).
+		SetItemKind(voiceplaybackattempt.ItemKindProactiveUpdate).
+		SetItemID(updateUID).
+		SetLeaseGeneration(in.LeaseGeneration).
+		SetDeviceID(deviceID).
+		SetState(voiceplaybackattempt.StateStarted).
+		SetStartedAt(now).
+		Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
+	updatedRow, err := txClient.VoiceProactiveUpdate.Get(ctx, updateUID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, mapError(err)
+	}
+	committed = true
+
+	return &store.VoiceProactiveSpeechClaimResult{
+		Update:      entVoiceProactiveUpdateToStore(updatedRow),
+		AttemptID:   attRow.ID.String(),
+		ClaimedAtMs: dbNowMs,
+	}, nil
+}
+
 // ClaimDigestOffer atomically claims 1 digest_offer slot from the user's rate
 // budget (1/min, 3/10min) under #12550's live playback lease (VerifyLeaseInTx)
 // and records a generalized voice_playback_attempts row (item_kind:
