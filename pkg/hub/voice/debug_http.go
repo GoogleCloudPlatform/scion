@@ -17,6 +17,7 @@ package voice
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"slices"
@@ -122,6 +123,9 @@ func decodeDebugBody(w http.ResponseWriter, r *http.Request, dst any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxDebugBodyBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil // an empty body is the same as {}
+		}
 		return err
 	}
 	if dec.More() {
@@ -275,7 +279,7 @@ func (h *DebugTranscriptHandler) HandleExport(w http.ResponseWriter, r *http.Req
 		redacted = []string{}
 	}
 	writeDebugJSON(w, http.StatusOK, map[string]any{
-		"exported_at":     st.now().Format(time.RFC3339Nano),
+		"exported_at":     st.now().UTC().Format(time.RFC3339Nano),
 		"redacted_fields": redacted,
 		"notice":          debugExportNotice,
 		"entries":         out,
