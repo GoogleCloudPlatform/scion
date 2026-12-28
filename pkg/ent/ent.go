@@ -122,6 +122,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweightrevision"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
@@ -354,6 +357,9 @@ func checkColumn(t, c string) error {
 			projectvisitorexclusion.Table:       projectvisitorexclusion.ValidColumn,
 			projectvisitorrule.Table:            projectvisitorrule.ValidColumn,
 			projectworkspacemigration.Table:     projectworkspacemigration.ValidColumn,
+			quotausagedaily.Table:               quotausagedaily.ValidColumn,
+			quotaweighthead.Table:               quotaweighthead.ValidColumn,
+			quotaweightrevision.Table:           quotaweightrevision.ValidColumn,
 			relayinstance.Table:                 relayinstance.ValidColumn,
 			rolebinding.Table:                   rolebinding.ValidColumn,
 			roledefinition.Table:                roledefinition.ValidColumn,

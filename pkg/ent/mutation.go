@@ -124,6 +124,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweightrevision"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
@@ -311,6 +314,9 @@ const (
 	TypeProjectVisitorExclusion       = "ProjectVisitorExclusion"
 	TypeProjectVisitorRule            = "ProjectVisitorRule"
 	TypeProjectWorkspaceMigration     = "ProjectWorkspaceMigration"
+	TypeQuotaUsageDaily               = "QuotaUsageDaily"
+	TypeQuotaWeightHead               = "QuotaWeightHead"
+	TypeQuotaWeightRevision           = "QuotaWeightRevision"
 	TypeRelayInstance                 = "RelayInstance"
 	TypeRoleBinding                   = "RoleBinding"
 	TypeRoleDefinition                = "RoleDefinition"
@@ -126733,6 +126739,3162 @@ func (m *ProjectWorkspaceMigrationMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown ProjectWorkspaceMigration edge %s", name)
 }
 
+// QuotaUsageDailyMutation represents an operation that mutates the QuotaUsageDaily nodes in the graph.
+type QuotaUsageDailyMutation struct {
+	config
+	op                             Op
+	typ                            string
+	id                             *uuid.UUID
+	scope_kind                     *string
+	scope_id                       *string
+	project_scope_id               *string
+	day_utc                        *time.Time
+	weight_revision                *int64
+	addweight_revision             *int64
+	input_tokens                   *int64
+	addinput_tokens                *int64
+	output_tokens                  *int64
+	addoutput_tokens               *int64
+	cache_read_tokens              *int64
+	addcache_read_tokens           *int64
+	cache_write_tokens             *int64
+	addcache_write_tokens          *int64
+	input_weighted_millis          *int64
+	addinput_weighted_millis       *int64
+	output_weighted_millis         *int64
+	addoutput_weighted_millis      *int64
+	cache_read_weighted_millis     *int64
+	addcache_read_weighted_millis  *int64
+	cache_write_weighted_millis    *int64
+	addcache_write_weighted_millis *int64
+	event_count                    *int64
+	addevent_count                 *int64
+	input_known_events             *int64
+	addinput_known_events          *int64
+	output_known_events            *int64
+	addoutput_known_events         *int64
+	cache_read_known_events        *int64
+	addcache_read_known_events     *int64
+	cache_write_known_events       *int64
+	addcache_write_known_events    *int64
+	excluded_anomalies             *int64
+	addexcluded_anomalies          *int64
+	unmetered_calls                *int64
+	addunmetered_calls             *int64
+	saturated                      *bool
+	last_receipt_at                *time.Time
+	clearedFields                  map[string]struct{}
+	done                           bool
+	oldValue                       func(context.Context) (*QuotaUsageDaily, error)
+	predicates                     []predicate.QuotaUsageDaily
+}
+
+var _ ent.Mutation = (*QuotaUsageDailyMutation)(nil)
+
+// quotausagedailyOption allows management of the mutation configuration using functional options.
+type quotausagedailyOption func(*QuotaUsageDailyMutation)
+
+// newQuotaUsageDailyMutation creates new mutation for the QuotaUsageDaily entity.
+func newQuotaUsageDailyMutation(c config, op Op, opts ...quotausagedailyOption) *QuotaUsageDailyMutation {
+	m := &QuotaUsageDailyMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeQuotaUsageDaily,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withQuotaUsageDailyID sets the ID field of the mutation.
+func withQuotaUsageDailyID(id uuid.UUID) quotausagedailyOption {
+	return func(m *QuotaUsageDailyMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *QuotaUsageDaily
+		)
+		m.oldValue = func(ctx context.Context) (*QuotaUsageDaily, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().QuotaUsageDaily.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withQuotaUsageDaily sets the old QuotaUsageDaily of the mutation.
+func withQuotaUsageDaily(node *QuotaUsageDaily) quotausagedailyOption {
+	return func(m *QuotaUsageDailyMutation) {
+		m.oldValue = func(context.Context) (*QuotaUsageDaily, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m QuotaUsageDailyMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m QuotaUsageDailyMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of QuotaUsageDaily entities.
+func (m *QuotaUsageDailyMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *QuotaUsageDailyMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *QuotaUsageDailyMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().QuotaUsageDaily.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetScopeKind sets the "scope_kind" field.
+func (m *QuotaUsageDailyMutation) SetScopeKind(s string) {
+	m.scope_kind = &s
+}
+
+// ScopeKind returns the value of the "scope_kind" field in the mutation.
+func (m *QuotaUsageDailyMutation) ScopeKind() (r string, exists bool) {
+	v := m.scope_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScopeKind returns the old "scope_kind" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldScopeKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScopeKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScopeKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScopeKind: %w", err)
+	}
+	return oldValue.ScopeKind, nil
+}
+
+// ResetScopeKind resets all changes to the "scope_kind" field.
+func (m *QuotaUsageDailyMutation) ResetScopeKind() {
+	m.scope_kind = nil
+}
+
+// SetScopeID sets the "scope_id" field.
+func (m *QuotaUsageDailyMutation) SetScopeID(s string) {
+	m.scope_id = &s
+}
+
+// ScopeID returns the value of the "scope_id" field in the mutation.
+func (m *QuotaUsageDailyMutation) ScopeID() (r string, exists bool) {
+	v := m.scope_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScopeID returns the old "scope_id" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldScopeID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScopeID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScopeID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScopeID: %w", err)
+	}
+	return oldValue.ScopeID, nil
+}
+
+// ResetScopeID resets all changes to the "scope_id" field.
+func (m *QuotaUsageDailyMutation) ResetScopeID() {
+	m.scope_id = nil
+}
+
+// SetProjectScopeID sets the "project_scope_id" field.
+func (m *QuotaUsageDailyMutation) SetProjectScopeID(s string) {
+	m.project_scope_id = &s
+}
+
+// ProjectScopeID returns the value of the "project_scope_id" field in the mutation.
+func (m *QuotaUsageDailyMutation) ProjectScopeID() (r string, exists bool) {
+	v := m.project_scope_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectScopeID returns the old "project_scope_id" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldProjectScopeID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectScopeID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectScopeID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectScopeID: %w", err)
+	}
+	return oldValue.ProjectScopeID, nil
+}
+
+// ResetProjectScopeID resets all changes to the "project_scope_id" field.
+func (m *QuotaUsageDailyMutation) ResetProjectScopeID() {
+	m.project_scope_id = nil
+}
+
+// SetDayUtc sets the "day_utc" field.
+func (m *QuotaUsageDailyMutation) SetDayUtc(t time.Time) {
+	m.day_utc = &t
+}
+
+// DayUtc returns the value of the "day_utc" field in the mutation.
+func (m *QuotaUsageDailyMutation) DayUtc() (r time.Time, exists bool) {
+	v := m.day_utc
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDayUtc returns the old "day_utc" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldDayUtc(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDayUtc is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDayUtc requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDayUtc: %w", err)
+	}
+	return oldValue.DayUtc, nil
+}
+
+// ResetDayUtc resets all changes to the "day_utc" field.
+func (m *QuotaUsageDailyMutation) ResetDayUtc() {
+	m.day_utc = nil
+}
+
+// SetWeightRevision sets the "weight_revision" field.
+func (m *QuotaUsageDailyMutation) SetWeightRevision(i int64) {
+	m.weight_revision = &i
+	m.addweight_revision = nil
+}
+
+// WeightRevision returns the value of the "weight_revision" field in the mutation.
+func (m *QuotaUsageDailyMutation) WeightRevision() (r int64, exists bool) {
+	v := m.weight_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldWeightRevision returns the old "weight_revision" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldWeightRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldWeightRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldWeightRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldWeightRevision: %w", err)
+	}
+	return oldValue.WeightRevision, nil
+}
+
+// AddWeightRevision adds i to the "weight_revision" field.
+func (m *QuotaUsageDailyMutation) AddWeightRevision(i int64) {
+	if m.addweight_revision != nil {
+		*m.addweight_revision += i
+	} else {
+		m.addweight_revision = &i
+	}
+}
+
+// AddedWeightRevision returns the value that was added to the "weight_revision" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedWeightRevision() (r int64, exists bool) {
+	v := m.addweight_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetWeightRevision resets all changes to the "weight_revision" field.
+func (m *QuotaUsageDailyMutation) ResetWeightRevision() {
+	m.weight_revision = nil
+	m.addweight_revision = nil
+}
+
+// SetInputTokens sets the "input_tokens" field.
+func (m *QuotaUsageDailyMutation) SetInputTokens(i int64) {
+	m.input_tokens = &i
+	m.addinput_tokens = nil
+}
+
+// InputTokens returns the value of the "input_tokens" field in the mutation.
+func (m *QuotaUsageDailyMutation) InputTokens() (r int64, exists bool) {
+	v := m.input_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInputTokens returns the old "input_tokens" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldInputTokens(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInputTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInputTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInputTokens: %w", err)
+	}
+	return oldValue.InputTokens, nil
+}
+
+// AddInputTokens adds i to the "input_tokens" field.
+func (m *QuotaUsageDailyMutation) AddInputTokens(i int64) {
+	if m.addinput_tokens != nil {
+		*m.addinput_tokens += i
+	} else {
+		m.addinput_tokens = &i
+	}
+}
+
+// AddedInputTokens returns the value that was added to the "input_tokens" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedInputTokens() (r int64, exists bool) {
+	v := m.addinput_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetInputTokens resets all changes to the "input_tokens" field.
+func (m *QuotaUsageDailyMutation) ResetInputTokens() {
+	m.input_tokens = nil
+	m.addinput_tokens = nil
+}
+
+// SetOutputTokens sets the "output_tokens" field.
+func (m *QuotaUsageDailyMutation) SetOutputTokens(i int64) {
+	m.output_tokens = &i
+	m.addoutput_tokens = nil
+}
+
+// OutputTokens returns the value of the "output_tokens" field in the mutation.
+func (m *QuotaUsageDailyMutation) OutputTokens() (r int64, exists bool) {
+	v := m.output_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOutputTokens returns the old "output_tokens" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldOutputTokens(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOutputTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOutputTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOutputTokens: %w", err)
+	}
+	return oldValue.OutputTokens, nil
+}
+
+// AddOutputTokens adds i to the "output_tokens" field.
+func (m *QuotaUsageDailyMutation) AddOutputTokens(i int64) {
+	if m.addoutput_tokens != nil {
+		*m.addoutput_tokens += i
+	} else {
+		m.addoutput_tokens = &i
+	}
+}
+
+// AddedOutputTokens returns the value that was added to the "output_tokens" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedOutputTokens() (r int64, exists bool) {
+	v := m.addoutput_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetOutputTokens resets all changes to the "output_tokens" field.
+func (m *QuotaUsageDailyMutation) ResetOutputTokens() {
+	m.output_tokens = nil
+	m.addoutput_tokens = nil
+}
+
+// SetCacheReadTokens sets the "cache_read_tokens" field.
+func (m *QuotaUsageDailyMutation) SetCacheReadTokens(i int64) {
+	m.cache_read_tokens = &i
+	m.addcache_read_tokens = nil
+}
+
+// CacheReadTokens returns the value of the "cache_read_tokens" field in the mutation.
+func (m *QuotaUsageDailyMutation) CacheReadTokens() (r int64, exists bool) {
+	v := m.cache_read_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheReadTokens returns the old "cache_read_tokens" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldCacheReadTokens(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheReadTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheReadTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheReadTokens: %w", err)
+	}
+	return oldValue.CacheReadTokens, nil
+}
+
+// AddCacheReadTokens adds i to the "cache_read_tokens" field.
+func (m *QuotaUsageDailyMutation) AddCacheReadTokens(i int64) {
+	if m.addcache_read_tokens != nil {
+		*m.addcache_read_tokens += i
+	} else {
+		m.addcache_read_tokens = &i
+	}
+}
+
+// AddedCacheReadTokens returns the value that was added to the "cache_read_tokens" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedCacheReadTokens() (r int64, exists bool) {
+	v := m.addcache_read_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCacheReadTokens resets all changes to the "cache_read_tokens" field.
+func (m *QuotaUsageDailyMutation) ResetCacheReadTokens() {
+	m.cache_read_tokens = nil
+	m.addcache_read_tokens = nil
+}
+
+// SetCacheWriteTokens sets the "cache_write_tokens" field.
+func (m *QuotaUsageDailyMutation) SetCacheWriteTokens(i int64) {
+	m.cache_write_tokens = &i
+	m.addcache_write_tokens = nil
+}
+
+// CacheWriteTokens returns the value of the "cache_write_tokens" field in the mutation.
+func (m *QuotaUsageDailyMutation) CacheWriteTokens() (r int64, exists bool) {
+	v := m.cache_write_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheWriteTokens returns the old "cache_write_tokens" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldCacheWriteTokens(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheWriteTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheWriteTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheWriteTokens: %w", err)
+	}
+	return oldValue.CacheWriteTokens, nil
+}
+
+// AddCacheWriteTokens adds i to the "cache_write_tokens" field.
+func (m *QuotaUsageDailyMutation) AddCacheWriteTokens(i int64) {
+	if m.addcache_write_tokens != nil {
+		*m.addcache_write_tokens += i
+	} else {
+		m.addcache_write_tokens = &i
+	}
+}
+
+// AddedCacheWriteTokens returns the value that was added to the "cache_write_tokens" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedCacheWriteTokens() (r int64, exists bool) {
+	v := m.addcache_write_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCacheWriteTokens resets all changes to the "cache_write_tokens" field.
+func (m *QuotaUsageDailyMutation) ResetCacheWriteTokens() {
+	m.cache_write_tokens = nil
+	m.addcache_write_tokens = nil
+}
+
+// SetInputWeightedMillis sets the "input_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) SetInputWeightedMillis(i int64) {
+	m.input_weighted_millis = &i
+	m.addinput_weighted_millis = nil
+}
+
+// InputWeightedMillis returns the value of the "input_weighted_millis" field in the mutation.
+func (m *QuotaUsageDailyMutation) InputWeightedMillis() (r int64, exists bool) {
+	v := m.input_weighted_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInputWeightedMillis returns the old "input_weighted_millis" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldInputWeightedMillis(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInputWeightedMillis is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInputWeightedMillis requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInputWeightedMillis: %w", err)
+	}
+	return oldValue.InputWeightedMillis, nil
+}
+
+// AddInputWeightedMillis adds i to the "input_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) AddInputWeightedMillis(i int64) {
+	if m.addinput_weighted_millis != nil {
+		*m.addinput_weighted_millis += i
+	} else {
+		m.addinput_weighted_millis = &i
+	}
+}
+
+// AddedInputWeightedMillis returns the value that was added to the "input_weighted_millis" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedInputWeightedMillis() (r int64, exists bool) {
+	v := m.addinput_weighted_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetInputWeightedMillis resets all changes to the "input_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) ResetInputWeightedMillis() {
+	m.input_weighted_millis = nil
+	m.addinput_weighted_millis = nil
+}
+
+// SetOutputWeightedMillis sets the "output_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) SetOutputWeightedMillis(i int64) {
+	m.output_weighted_millis = &i
+	m.addoutput_weighted_millis = nil
+}
+
+// OutputWeightedMillis returns the value of the "output_weighted_millis" field in the mutation.
+func (m *QuotaUsageDailyMutation) OutputWeightedMillis() (r int64, exists bool) {
+	v := m.output_weighted_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOutputWeightedMillis returns the old "output_weighted_millis" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldOutputWeightedMillis(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOutputWeightedMillis is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOutputWeightedMillis requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOutputWeightedMillis: %w", err)
+	}
+	return oldValue.OutputWeightedMillis, nil
+}
+
+// AddOutputWeightedMillis adds i to the "output_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) AddOutputWeightedMillis(i int64) {
+	if m.addoutput_weighted_millis != nil {
+		*m.addoutput_weighted_millis += i
+	} else {
+		m.addoutput_weighted_millis = &i
+	}
+}
+
+// AddedOutputWeightedMillis returns the value that was added to the "output_weighted_millis" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedOutputWeightedMillis() (r int64, exists bool) {
+	v := m.addoutput_weighted_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetOutputWeightedMillis resets all changes to the "output_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) ResetOutputWeightedMillis() {
+	m.output_weighted_millis = nil
+	m.addoutput_weighted_millis = nil
+}
+
+// SetCacheReadWeightedMillis sets the "cache_read_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) SetCacheReadWeightedMillis(i int64) {
+	m.cache_read_weighted_millis = &i
+	m.addcache_read_weighted_millis = nil
+}
+
+// CacheReadWeightedMillis returns the value of the "cache_read_weighted_millis" field in the mutation.
+func (m *QuotaUsageDailyMutation) CacheReadWeightedMillis() (r int64, exists bool) {
+	v := m.cache_read_weighted_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheReadWeightedMillis returns the old "cache_read_weighted_millis" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldCacheReadWeightedMillis(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheReadWeightedMillis is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheReadWeightedMillis requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheReadWeightedMillis: %w", err)
+	}
+	return oldValue.CacheReadWeightedMillis, nil
+}
+
+// AddCacheReadWeightedMillis adds i to the "cache_read_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) AddCacheReadWeightedMillis(i int64) {
+	if m.addcache_read_weighted_millis != nil {
+		*m.addcache_read_weighted_millis += i
+	} else {
+		m.addcache_read_weighted_millis = &i
+	}
+}
+
+// AddedCacheReadWeightedMillis returns the value that was added to the "cache_read_weighted_millis" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedCacheReadWeightedMillis() (r int64, exists bool) {
+	v := m.addcache_read_weighted_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCacheReadWeightedMillis resets all changes to the "cache_read_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) ResetCacheReadWeightedMillis() {
+	m.cache_read_weighted_millis = nil
+	m.addcache_read_weighted_millis = nil
+}
+
+// SetCacheWriteWeightedMillis sets the "cache_write_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) SetCacheWriteWeightedMillis(i int64) {
+	m.cache_write_weighted_millis = &i
+	m.addcache_write_weighted_millis = nil
+}
+
+// CacheWriteWeightedMillis returns the value of the "cache_write_weighted_millis" field in the mutation.
+func (m *QuotaUsageDailyMutation) CacheWriteWeightedMillis() (r int64, exists bool) {
+	v := m.cache_write_weighted_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheWriteWeightedMillis returns the old "cache_write_weighted_millis" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldCacheWriteWeightedMillis(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheWriteWeightedMillis is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheWriteWeightedMillis requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheWriteWeightedMillis: %w", err)
+	}
+	return oldValue.CacheWriteWeightedMillis, nil
+}
+
+// AddCacheWriteWeightedMillis adds i to the "cache_write_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) AddCacheWriteWeightedMillis(i int64) {
+	if m.addcache_write_weighted_millis != nil {
+		*m.addcache_write_weighted_millis += i
+	} else {
+		m.addcache_write_weighted_millis = &i
+	}
+}
+
+// AddedCacheWriteWeightedMillis returns the value that was added to the "cache_write_weighted_millis" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedCacheWriteWeightedMillis() (r int64, exists bool) {
+	v := m.addcache_write_weighted_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCacheWriteWeightedMillis resets all changes to the "cache_write_weighted_millis" field.
+func (m *QuotaUsageDailyMutation) ResetCacheWriteWeightedMillis() {
+	m.cache_write_weighted_millis = nil
+	m.addcache_write_weighted_millis = nil
+}
+
+// SetEventCount sets the "event_count" field.
+func (m *QuotaUsageDailyMutation) SetEventCount(i int64) {
+	m.event_count = &i
+	m.addevent_count = nil
+}
+
+// EventCount returns the value of the "event_count" field in the mutation.
+func (m *QuotaUsageDailyMutation) EventCount() (r int64, exists bool) {
+	v := m.event_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEventCount returns the old "event_count" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldEventCount(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEventCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEventCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEventCount: %w", err)
+	}
+	return oldValue.EventCount, nil
+}
+
+// AddEventCount adds i to the "event_count" field.
+func (m *QuotaUsageDailyMutation) AddEventCount(i int64) {
+	if m.addevent_count != nil {
+		*m.addevent_count += i
+	} else {
+		m.addevent_count = &i
+	}
+}
+
+// AddedEventCount returns the value that was added to the "event_count" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedEventCount() (r int64, exists bool) {
+	v := m.addevent_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetEventCount resets all changes to the "event_count" field.
+func (m *QuotaUsageDailyMutation) ResetEventCount() {
+	m.event_count = nil
+	m.addevent_count = nil
+}
+
+// SetInputKnownEvents sets the "input_known_events" field.
+func (m *QuotaUsageDailyMutation) SetInputKnownEvents(i int64) {
+	m.input_known_events = &i
+	m.addinput_known_events = nil
+}
+
+// InputKnownEvents returns the value of the "input_known_events" field in the mutation.
+func (m *QuotaUsageDailyMutation) InputKnownEvents() (r int64, exists bool) {
+	v := m.input_known_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInputKnownEvents returns the old "input_known_events" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldInputKnownEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInputKnownEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInputKnownEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInputKnownEvents: %w", err)
+	}
+	return oldValue.InputKnownEvents, nil
+}
+
+// AddInputKnownEvents adds i to the "input_known_events" field.
+func (m *QuotaUsageDailyMutation) AddInputKnownEvents(i int64) {
+	if m.addinput_known_events != nil {
+		*m.addinput_known_events += i
+	} else {
+		m.addinput_known_events = &i
+	}
+}
+
+// AddedInputKnownEvents returns the value that was added to the "input_known_events" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedInputKnownEvents() (r int64, exists bool) {
+	v := m.addinput_known_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetInputKnownEvents resets all changes to the "input_known_events" field.
+func (m *QuotaUsageDailyMutation) ResetInputKnownEvents() {
+	m.input_known_events = nil
+	m.addinput_known_events = nil
+}
+
+// SetOutputKnownEvents sets the "output_known_events" field.
+func (m *QuotaUsageDailyMutation) SetOutputKnownEvents(i int64) {
+	m.output_known_events = &i
+	m.addoutput_known_events = nil
+}
+
+// OutputKnownEvents returns the value of the "output_known_events" field in the mutation.
+func (m *QuotaUsageDailyMutation) OutputKnownEvents() (r int64, exists bool) {
+	v := m.output_known_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOutputKnownEvents returns the old "output_known_events" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldOutputKnownEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOutputKnownEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOutputKnownEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOutputKnownEvents: %w", err)
+	}
+	return oldValue.OutputKnownEvents, nil
+}
+
+// AddOutputKnownEvents adds i to the "output_known_events" field.
+func (m *QuotaUsageDailyMutation) AddOutputKnownEvents(i int64) {
+	if m.addoutput_known_events != nil {
+		*m.addoutput_known_events += i
+	} else {
+		m.addoutput_known_events = &i
+	}
+}
+
+// AddedOutputKnownEvents returns the value that was added to the "output_known_events" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedOutputKnownEvents() (r int64, exists bool) {
+	v := m.addoutput_known_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetOutputKnownEvents resets all changes to the "output_known_events" field.
+func (m *QuotaUsageDailyMutation) ResetOutputKnownEvents() {
+	m.output_known_events = nil
+	m.addoutput_known_events = nil
+}
+
+// SetCacheReadKnownEvents sets the "cache_read_known_events" field.
+func (m *QuotaUsageDailyMutation) SetCacheReadKnownEvents(i int64) {
+	m.cache_read_known_events = &i
+	m.addcache_read_known_events = nil
+}
+
+// CacheReadKnownEvents returns the value of the "cache_read_known_events" field in the mutation.
+func (m *QuotaUsageDailyMutation) CacheReadKnownEvents() (r int64, exists bool) {
+	v := m.cache_read_known_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheReadKnownEvents returns the old "cache_read_known_events" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldCacheReadKnownEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheReadKnownEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheReadKnownEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheReadKnownEvents: %w", err)
+	}
+	return oldValue.CacheReadKnownEvents, nil
+}
+
+// AddCacheReadKnownEvents adds i to the "cache_read_known_events" field.
+func (m *QuotaUsageDailyMutation) AddCacheReadKnownEvents(i int64) {
+	if m.addcache_read_known_events != nil {
+		*m.addcache_read_known_events += i
+	} else {
+		m.addcache_read_known_events = &i
+	}
+}
+
+// AddedCacheReadKnownEvents returns the value that was added to the "cache_read_known_events" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedCacheReadKnownEvents() (r int64, exists bool) {
+	v := m.addcache_read_known_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCacheReadKnownEvents resets all changes to the "cache_read_known_events" field.
+func (m *QuotaUsageDailyMutation) ResetCacheReadKnownEvents() {
+	m.cache_read_known_events = nil
+	m.addcache_read_known_events = nil
+}
+
+// SetCacheWriteKnownEvents sets the "cache_write_known_events" field.
+func (m *QuotaUsageDailyMutation) SetCacheWriteKnownEvents(i int64) {
+	m.cache_write_known_events = &i
+	m.addcache_write_known_events = nil
+}
+
+// CacheWriteKnownEvents returns the value of the "cache_write_known_events" field in the mutation.
+func (m *QuotaUsageDailyMutation) CacheWriteKnownEvents() (r int64, exists bool) {
+	v := m.cache_write_known_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheWriteKnownEvents returns the old "cache_write_known_events" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldCacheWriteKnownEvents(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheWriteKnownEvents is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheWriteKnownEvents requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheWriteKnownEvents: %w", err)
+	}
+	return oldValue.CacheWriteKnownEvents, nil
+}
+
+// AddCacheWriteKnownEvents adds i to the "cache_write_known_events" field.
+func (m *QuotaUsageDailyMutation) AddCacheWriteKnownEvents(i int64) {
+	if m.addcache_write_known_events != nil {
+		*m.addcache_write_known_events += i
+	} else {
+		m.addcache_write_known_events = &i
+	}
+}
+
+// AddedCacheWriteKnownEvents returns the value that was added to the "cache_write_known_events" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedCacheWriteKnownEvents() (r int64, exists bool) {
+	v := m.addcache_write_known_events
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCacheWriteKnownEvents resets all changes to the "cache_write_known_events" field.
+func (m *QuotaUsageDailyMutation) ResetCacheWriteKnownEvents() {
+	m.cache_write_known_events = nil
+	m.addcache_write_known_events = nil
+}
+
+// SetExcludedAnomalies sets the "excluded_anomalies" field.
+func (m *QuotaUsageDailyMutation) SetExcludedAnomalies(i int64) {
+	m.excluded_anomalies = &i
+	m.addexcluded_anomalies = nil
+}
+
+// ExcludedAnomalies returns the value of the "excluded_anomalies" field in the mutation.
+func (m *QuotaUsageDailyMutation) ExcludedAnomalies() (r int64, exists bool) {
+	v := m.excluded_anomalies
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExcludedAnomalies returns the old "excluded_anomalies" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldExcludedAnomalies(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExcludedAnomalies is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExcludedAnomalies requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExcludedAnomalies: %w", err)
+	}
+	return oldValue.ExcludedAnomalies, nil
+}
+
+// AddExcludedAnomalies adds i to the "excluded_anomalies" field.
+func (m *QuotaUsageDailyMutation) AddExcludedAnomalies(i int64) {
+	if m.addexcluded_anomalies != nil {
+		*m.addexcluded_anomalies += i
+	} else {
+		m.addexcluded_anomalies = &i
+	}
+}
+
+// AddedExcludedAnomalies returns the value that was added to the "excluded_anomalies" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedExcludedAnomalies() (r int64, exists bool) {
+	v := m.addexcluded_anomalies
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetExcludedAnomalies resets all changes to the "excluded_anomalies" field.
+func (m *QuotaUsageDailyMutation) ResetExcludedAnomalies() {
+	m.excluded_anomalies = nil
+	m.addexcluded_anomalies = nil
+}
+
+// SetUnmeteredCalls sets the "unmetered_calls" field.
+func (m *QuotaUsageDailyMutation) SetUnmeteredCalls(i int64) {
+	m.unmetered_calls = &i
+	m.addunmetered_calls = nil
+}
+
+// UnmeteredCalls returns the value of the "unmetered_calls" field in the mutation.
+func (m *QuotaUsageDailyMutation) UnmeteredCalls() (r int64, exists bool) {
+	v := m.unmetered_calls
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUnmeteredCalls returns the old "unmetered_calls" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldUnmeteredCalls(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUnmeteredCalls is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUnmeteredCalls requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUnmeteredCalls: %w", err)
+	}
+	return oldValue.UnmeteredCalls, nil
+}
+
+// AddUnmeteredCalls adds i to the "unmetered_calls" field.
+func (m *QuotaUsageDailyMutation) AddUnmeteredCalls(i int64) {
+	if m.addunmetered_calls != nil {
+		*m.addunmetered_calls += i
+	} else {
+		m.addunmetered_calls = &i
+	}
+}
+
+// AddedUnmeteredCalls returns the value that was added to the "unmetered_calls" field in this mutation.
+func (m *QuotaUsageDailyMutation) AddedUnmeteredCalls() (r int64, exists bool) {
+	v := m.addunmetered_calls
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetUnmeteredCalls resets all changes to the "unmetered_calls" field.
+func (m *QuotaUsageDailyMutation) ResetUnmeteredCalls() {
+	m.unmetered_calls = nil
+	m.addunmetered_calls = nil
+}
+
+// SetSaturated sets the "saturated" field.
+func (m *QuotaUsageDailyMutation) SetSaturated(b bool) {
+	m.saturated = &b
+}
+
+// Saturated returns the value of the "saturated" field in the mutation.
+func (m *QuotaUsageDailyMutation) Saturated() (r bool, exists bool) {
+	v := m.saturated
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSaturated returns the old "saturated" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldSaturated(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSaturated is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSaturated requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSaturated: %w", err)
+	}
+	return oldValue.Saturated, nil
+}
+
+// ResetSaturated resets all changes to the "saturated" field.
+func (m *QuotaUsageDailyMutation) ResetSaturated() {
+	m.saturated = nil
+}
+
+// SetLastReceiptAt sets the "last_receipt_at" field.
+func (m *QuotaUsageDailyMutation) SetLastReceiptAt(t time.Time) {
+	m.last_receipt_at = &t
+}
+
+// LastReceiptAt returns the value of the "last_receipt_at" field in the mutation.
+func (m *QuotaUsageDailyMutation) LastReceiptAt() (r time.Time, exists bool) {
+	v := m.last_receipt_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastReceiptAt returns the old "last_receipt_at" field's value of the QuotaUsageDaily entity.
+// If the QuotaUsageDaily object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaUsageDailyMutation) OldLastReceiptAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastReceiptAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastReceiptAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastReceiptAt: %w", err)
+	}
+	return oldValue.LastReceiptAt, nil
+}
+
+// ResetLastReceiptAt resets all changes to the "last_receipt_at" field.
+func (m *QuotaUsageDailyMutation) ResetLastReceiptAt() {
+	m.last_receipt_at = nil
+}
+
+// Where appends a list predicates to the QuotaUsageDailyMutation builder.
+func (m *QuotaUsageDailyMutation) Where(ps ...predicate.QuotaUsageDaily) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the QuotaUsageDailyMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *QuotaUsageDailyMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.QuotaUsageDaily, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *QuotaUsageDailyMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *QuotaUsageDailyMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (QuotaUsageDaily).
+func (m *QuotaUsageDailyMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *QuotaUsageDailyMutation) Fields() []string {
+	fields := make([]string, 0, 22)
+	if m.scope_kind != nil {
+		fields = append(fields, quotausagedaily.FieldScopeKind)
+	}
+	if m.scope_id != nil {
+		fields = append(fields, quotausagedaily.FieldScopeID)
+	}
+	if m.project_scope_id != nil {
+		fields = append(fields, quotausagedaily.FieldProjectScopeID)
+	}
+	if m.day_utc != nil {
+		fields = append(fields, quotausagedaily.FieldDayUtc)
+	}
+	if m.weight_revision != nil {
+		fields = append(fields, quotausagedaily.FieldWeightRevision)
+	}
+	if m.input_tokens != nil {
+		fields = append(fields, quotausagedaily.FieldInputTokens)
+	}
+	if m.output_tokens != nil {
+		fields = append(fields, quotausagedaily.FieldOutputTokens)
+	}
+	if m.cache_read_tokens != nil {
+		fields = append(fields, quotausagedaily.FieldCacheReadTokens)
+	}
+	if m.cache_write_tokens != nil {
+		fields = append(fields, quotausagedaily.FieldCacheWriteTokens)
+	}
+	if m.input_weighted_millis != nil {
+		fields = append(fields, quotausagedaily.FieldInputWeightedMillis)
+	}
+	if m.output_weighted_millis != nil {
+		fields = append(fields, quotausagedaily.FieldOutputWeightedMillis)
+	}
+	if m.cache_read_weighted_millis != nil {
+		fields = append(fields, quotausagedaily.FieldCacheReadWeightedMillis)
+	}
+	if m.cache_write_weighted_millis != nil {
+		fields = append(fields, quotausagedaily.FieldCacheWriteWeightedMillis)
+	}
+	if m.event_count != nil {
+		fields = append(fields, quotausagedaily.FieldEventCount)
+	}
+	if m.input_known_events != nil {
+		fields = append(fields, quotausagedaily.FieldInputKnownEvents)
+	}
+	if m.output_known_events != nil {
+		fields = append(fields, quotausagedaily.FieldOutputKnownEvents)
+	}
+	if m.cache_read_known_events != nil {
+		fields = append(fields, quotausagedaily.FieldCacheReadKnownEvents)
+	}
+	if m.cache_write_known_events != nil {
+		fields = append(fields, quotausagedaily.FieldCacheWriteKnownEvents)
+	}
+	if m.excluded_anomalies != nil {
+		fields = append(fields, quotausagedaily.FieldExcludedAnomalies)
+	}
+	if m.unmetered_calls != nil {
+		fields = append(fields, quotausagedaily.FieldUnmeteredCalls)
+	}
+	if m.saturated != nil {
+		fields = append(fields, quotausagedaily.FieldSaturated)
+	}
+	if m.last_receipt_at != nil {
+		fields = append(fields, quotausagedaily.FieldLastReceiptAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *QuotaUsageDailyMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case quotausagedaily.FieldScopeKind:
+		return m.ScopeKind()
+	case quotausagedaily.FieldScopeID:
+		return m.ScopeID()
+	case quotausagedaily.FieldProjectScopeID:
+		return m.ProjectScopeID()
+	case quotausagedaily.FieldDayUtc:
+		return m.DayUtc()
+	case quotausagedaily.FieldWeightRevision:
+		return m.WeightRevision()
+	case quotausagedaily.FieldInputTokens:
+		return m.InputTokens()
+	case quotausagedaily.FieldOutputTokens:
+		return m.OutputTokens()
+	case quotausagedaily.FieldCacheReadTokens:
+		return m.CacheReadTokens()
+	case quotausagedaily.FieldCacheWriteTokens:
+		return m.CacheWriteTokens()
+	case quotausagedaily.FieldInputWeightedMillis:
+		return m.InputWeightedMillis()
+	case quotausagedaily.FieldOutputWeightedMillis:
+		return m.OutputWeightedMillis()
+	case quotausagedaily.FieldCacheReadWeightedMillis:
+		return m.CacheReadWeightedMillis()
+	case quotausagedaily.FieldCacheWriteWeightedMillis:
+		return m.CacheWriteWeightedMillis()
+	case quotausagedaily.FieldEventCount:
+		return m.EventCount()
+	case quotausagedaily.FieldInputKnownEvents:
+		return m.InputKnownEvents()
+	case quotausagedaily.FieldOutputKnownEvents:
+		return m.OutputKnownEvents()
+	case quotausagedaily.FieldCacheReadKnownEvents:
+		return m.CacheReadKnownEvents()
+	case quotausagedaily.FieldCacheWriteKnownEvents:
+		return m.CacheWriteKnownEvents()
+	case quotausagedaily.FieldExcludedAnomalies:
+		return m.ExcludedAnomalies()
+	case quotausagedaily.FieldUnmeteredCalls:
+		return m.UnmeteredCalls()
+	case quotausagedaily.FieldSaturated:
+		return m.Saturated()
+	case quotausagedaily.FieldLastReceiptAt:
+		return m.LastReceiptAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *QuotaUsageDailyMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case quotausagedaily.FieldScopeKind:
+		return m.OldScopeKind(ctx)
+	case quotausagedaily.FieldScopeID:
+		return m.OldScopeID(ctx)
+	case quotausagedaily.FieldProjectScopeID:
+		return m.OldProjectScopeID(ctx)
+	case quotausagedaily.FieldDayUtc:
+		return m.OldDayUtc(ctx)
+	case quotausagedaily.FieldWeightRevision:
+		return m.OldWeightRevision(ctx)
+	case quotausagedaily.FieldInputTokens:
+		return m.OldInputTokens(ctx)
+	case quotausagedaily.FieldOutputTokens:
+		return m.OldOutputTokens(ctx)
+	case quotausagedaily.FieldCacheReadTokens:
+		return m.OldCacheReadTokens(ctx)
+	case quotausagedaily.FieldCacheWriteTokens:
+		return m.OldCacheWriteTokens(ctx)
+	case quotausagedaily.FieldInputWeightedMillis:
+		return m.OldInputWeightedMillis(ctx)
+	case quotausagedaily.FieldOutputWeightedMillis:
+		return m.OldOutputWeightedMillis(ctx)
+	case quotausagedaily.FieldCacheReadWeightedMillis:
+		return m.OldCacheReadWeightedMillis(ctx)
+	case quotausagedaily.FieldCacheWriteWeightedMillis:
+		return m.OldCacheWriteWeightedMillis(ctx)
+	case quotausagedaily.FieldEventCount:
+		return m.OldEventCount(ctx)
+	case quotausagedaily.FieldInputKnownEvents:
+		return m.OldInputKnownEvents(ctx)
+	case quotausagedaily.FieldOutputKnownEvents:
+		return m.OldOutputKnownEvents(ctx)
+	case quotausagedaily.FieldCacheReadKnownEvents:
+		return m.OldCacheReadKnownEvents(ctx)
+	case quotausagedaily.FieldCacheWriteKnownEvents:
+		return m.OldCacheWriteKnownEvents(ctx)
+	case quotausagedaily.FieldExcludedAnomalies:
+		return m.OldExcludedAnomalies(ctx)
+	case quotausagedaily.FieldUnmeteredCalls:
+		return m.OldUnmeteredCalls(ctx)
+	case quotausagedaily.FieldSaturated:
+		return m.OldSaturated(ctx)
+	case quotausagedaily.FieldLastReceiptAt:
+		return m.OldLastReceiptAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown QuotaUsageDaily field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaUsageDailyMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case quotausagedaily.FieldScopeKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScopeKind(v)
+		return nil
+	case quotausagedaily.FieldScopeID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScopeID(v)
+		return nil
+	case quotausagedaily.FieldProjectScopeID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectScopeID(v)
+		return nil
+	case quotausagedaily.FieldDayUtc:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDayUtc(v)
+		return nil
+	case quotausagedaily.FieldWeightRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetWeightRevision(v)
+		return nil
+	case quotausagedaily.FieldInputTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInputTokens(v)
+		return nil
+	case quotausagedaily.FieldOutputTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOutputTokens(v)
+		return nil
+	case quotausagedaily.FieldCacheReadTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheReadTokens(v)
+		return nil
+	case quotausagedaily.FieldCacheWriteTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheWriteTokens(v)
+		return nil
+	case quotausagedaily.FieldInputWeightedMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInputWeightedMillis(v)
+		return nil
+	case quotausagedaily.FieldOutputWeightedMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOutputWeightedMillis(v)
+		return nil
+	case quotausagedaily.FieldCacheReadWeightedMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheReadWeightedMillis(v)
+		return nil
+	case quotausagedaily.FieldCacheWriteWeightedMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheWriteWeightedMillis(v)
+		return nil
+	case quotausagedaily.FieldEventCount:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEventCount(v)
+		return nil
+	case quotausagedaily.FieldInputKnownEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInputKnownEvents(v)
+		return nil
+	case quotausagedaily.FieldOutputKnownEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOutputKnownEvents(v)
+		return nil
+	case quotausagedaily.FieldCacheReadKnownEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheReadKnownEvents(v)
+		return nil
+	case quotausagedaily.FieldCacheWriteKnownEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheWriteKnownEvents(v)
+		return nil
+	case quotausagedaily.FieldExcludedAnomalies:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExcludedAnomalies(v)
+		return nil
+	case quotausagedaily.FieldUnmeteredCalls:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUnmeteredCalls(v)
+		return nil
+	case quotausagedaily.FieldSaturated:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSaturated(v)
+		return nil
+	case quotausagedaily.FieldLastReceiptAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastReceiptAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaUsageDaily field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *QuotaUsageDailyMutation) AddedFields() []string {
+	var fields []string
+	if m.addweight_revision != nil {
+		fields = append(fields, quotausagedaily.FieldWeightRevision)
+	}
+	if m.addinput_tokens != nil {
+		fields = append(fields, quotausagedaily.FieldInputTokens)
+	}
+	if m.addoutput_tokens != nil {
+		fields = append(fields, quotausagedaily.FieldOutputTokens)
+	}
+	if m.addcache_read_tokens != nil {
+		fields = append(fields, quotausagedaily.FieldCacheReadTokens)
+	}
+	if m.addcache_write_tokens != nil {
+		fields = append(fields, quotausagedaily.FieldCacheWriteTokens)
+	}
+	if m.addinput_weighted_millis != nil {
+		fields = append(fields, quotausagedaily.FieldInputWeightedMillis)
+	}
+	if m.addoutput_weighted_millis != nil {
+		fields = append(fields, quotausagedaily.FieldOutputWeightedMillis)
+	}
+	if m.addcache_read_weighted_millis != nil {
+		fields = append(fields, quotausagedaily.FieldCacheReadWeightedMillis)
+	}
+	if m.addcache_write_weighted_millis != nil {
+		fields = append(fields, quotausagedaily.FieldCacheWriteWeightedMillis)
+	}
+	if m.addevent_count != nil {
+		fields = append(fields, quotausagedaily.FieldEventCount)
+	}
+	if m.addinput_known_events != nil {
+		fields = append(fields, quotausagedaily.FieldInputKnownEvents)
+	}
+	if m.addoutput_known_events != nil {
+		fields = append(fields, quotausagedaily.FieldOutputKnownEvents)
+	}
+	if m.addcache_read_known_events != nil {
+		fields = append(fields, quotausagedaily.FieldCacheReadKnownEvents)
+	}
+	if m.addcache_write_known_events != nil {
+		fields = append(fields, quotausagedaily.FieldCacheWriteKnownEvents)
+	}
+	if m.addexcluded_anomalies != nil {
+		fields = append(fields, quotausagedaily.FieldExcludedAnomalies)
+	}
+	if m.addunmetered_calls != nil {
+		fields = append(fields, quotausagedaily.FieldUnmeteredCalls)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *QuotaUsageDailyMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case quotausagedaily.FieldWeightRevision:
+		return m.AddedWeightRevision()
+	case quotausagedaily.FieldInputTokens:
+		return m.AddedInputTokens()
+	case quotausagedaily.FieldOutputTokens:
+		return m.AddedOutputTokens()
+	case quotausagedaily.FieldCacheReadTokens:
+		return m.AddedCacheReadTokens()
+	case quotausagedaily.FieldCacheWriteTokens:
+		return m.AddedCacheWriteTokens()
+	case quotausagedaily.FieldInputWeightedMillis:
+		return m.AddedInputWeightedMillis()
+	case quotausagedaily.FieldOutputWeightedMillis:
+		return m.AddedOutputWeightedMillis()
+	case quotausagedaily.FieldCacheReadWeightedMillis:
+		return m.AddedCacheReadWeightedMillis()
+	case quotausagedaily.FieldCacheWriteWeightedMillis:
+		return m.AddedCacheWriteWeightedMillis()
+	case quotausagedaily.FieldEventCount:
+		return m.AddedEventCount()
+	case quotausagedaily.FieldInputKnownEvents:
+		return m.AddedInputKnownEvents()
+	case quotausagedaily.FieldOutputKnownEvents:
+		return m.AddedOutputKnownEvents()
+	case quotausagedaily.FieldCacheReadKnownEvents:
+		return m.AddedCacheReadKnownEvents()
+	case quotausagedaily.FieldCacheWriteKnownEvents:
+		return m.AddedCacheWriteKnownEvents()
+	case quotausagedaily.FieldExcludedAnomalies:
+		return m.AddedExcludedAnomalies()
+	case quotausagedaily.FieldUnmeteredCalls:
+		return m.AddedUnmeteredCalls()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaUsageDailyMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case quotausagedaily.FieldWeightRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddWeightRevision(v)
+		return nil
+	case quotausagedaily.FieldInputTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddInputTokens(v)
+		return nil
+	case quotausagedaily.FieldOutputTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddOutputTokens(v)
+		return nil
+	case quotausagedaily.FieldCacheReadTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCacheReadTokens(v)
+		return nil
+	case quotausagedaily.FieldCacheWriteTokens:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCacheWriteTokens(v)
+		return nil
+	case quotausagedaily.FieldInputWeightedMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddInputWeightedMillis(v)
+		return nil
+	case quotausagedaily.FieldOutputWeightedMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddOutputWeightedMillis(v)
+		return nil
+	case quotausagedaily.FieldCacheReadWeightedMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCacheReadWeightedMillis(v)
+		return nil
+	case quotausagedaily.FieldCacheWriteWeightedMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCacheWriteWeightedMillis(v)
+		return nil
+	case quotausagedaily.FieldEventCount:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddEventCount(v)
+		return nil
+	case quotausagedaily.FieldInputKnownEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddInputKnownEvents(v)
+		return nil
+	case quotausagedaily.FieldOutputKnownEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddOutputKnownEvents(v)
+		return nil
+	case quotausagedaily.FieldCacheReadKnownEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCacheReadKnownEvents(v)
+		return nil
+	case quotausagedaily.FieldCacheWriteKnownEvents:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCacheWriteKnownEvents(v)
+		return nil
+	case quotausagedaily.FieldExcludedAnomalies:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddExcludedAnomalies(v)
+		return nil
+	case quotausagedaily.FieldUnmeteredCalls:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddUnmeteredCalls(v)
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaUsageDaily numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *QuotaUsageDailyMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *QuotaUsageDailyMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *QuotaUsageDailyMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown QuotaUsageDaily nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *QuotaUsageDailyMutation) ResetField(name string) error {
+	switch name {
+	case quotausagedaily.FieldScopeKind:
+		m.ResetScopeKind()
+		return nil
+	case quotausagedaily.FieldScopeID:
+		m.ResetScopeID()
+		return nil
+	case quotausagedaily.FieldProjectScopeID:
+		m.ResetProjectScopeID()
+		return nil
+	case quotausagedaily.FieldDayUtc:
+		m.ResetDayUtc()
+		return nil
+	case quotausagedaily.FieldWeightRevision:
+		m.ResetWeightRevision()
+		return nil
+	case quotausagedaily.FieldInputTokens:
+		m.ResetInputTokens()
+		return nil
+	case quotausagedaily.FieldOutputTokens:
+		m.ResetOutputTokens()
+		return nil
+	case quotausagedaily.FieldCacheReadTokens:
+		m.ResetCacheReadTokens()
+		return nil
+	case quotausagedaily.FieldCacheWriteTokens:
+		m.ResetCacheWriteTokens()
+		return nil
+	case quotausagedaily.FieldInputWeightedMillis:
+		m.ResetInputWeightedMillis()
+		return nil
+	case quotausagedaily.FieldOutputWeightedMillis:
+		m.ResetOutputWeightedMillis()
+		return nil
+	case quotausagedaily.FieldCacheReadWeightedMillis:
+		m.ResetCacheReadWeightedMillis()
+		return nil
+	case quotausagedaily.FieldCacheWriteWeightedMillis:
+		m.ResetCacheWriteWeightedMillis()
+		return nil
+	case quotausagedaily.FieldEventCount:
+		m.ResetEventCount()
+		return nil
+	case quotausagedaily.FieldInputKnownEvents:
+		m.ResetInputKnownEvents()
+		return nil
+	case quotausagedaily.FieldOutputKnownEvents:
+		m.ResetOutputKnownEvents()
+		return nil
+	case quotausagedaily.FieldCacheReadKnownEvents:
+		m.ResetCacheReadKnownEvents()
+		return nil
+	case quotausagedaily.FieldCacheWriteKnownEvents:
+		m.ResetCacheWriteKnownEvents()
+		return nil
+	case quotausagedaily.FieldExcludedAnomalies:
+		m.ResetExcludedAnomalies()
+		return nil
+	case quotausagedaily.FieldUnmeteredCalls:
+		m.ResetUnmeteredCalls()
+		return nil
+	case quotausagedaily.FieldSaturated:
+		m.ResetSaturated()
+		return nil
+	case quotausagedaily.FieldLastReceiptAt:
+		m.ResetLastReceiptAt()
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaUsageDaily field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *QuotaUsageDailyMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *QuotaUsageDailyMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *QuotaUsageDailyMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *QuotaUsageDailyMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *QuotaUsageDailyMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *QuotaUsageDailyMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *QuotaUsageDailyMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown QuotaUsageDaily unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *QuotaUsageDailyMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown QuotaUsageDaily edge %s", name)
+}
+
+// QuotaWeightHeadMutation represents an operation that mutates the QuotaWeightHead nodes in the graph.
+type QuotaWeightHeadMutation struct {
+	config
+	op                  Op
+	typ                 string
+	id                  *int64
+	current_revision    *int64
+	addcurrent_revision *int64
+	updated_at          *time.Time
+	clearedFields       map[string]struct{}
+	done                bool
+	oldValue            func(context.Context) (*QuotaWeightHead, error)
+	predicates          []predicate.QuotaWeightHead
+}
+
+var _ ent.Mutation = (*QuotaWeightHeadMutation)(nil)
+
+// quotaweightheadOption allows management of the mutation configuration using functional options.
+type quotaweightheadOption func(*QuotaWeightHeadMutation)
+
+// newQuotaWeightHeadMutation creates new mutation for the QuotaWeightHead entity.
+func newQuotaWeightHeadMutation(c config, op Op, opts ...quotaweightheadOption) *QuotaWeightHeadMutation {
+	m := &QuotaWeightHeadMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeQuotaWeightHead,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withQuotaWeightHeadID sets the ID field of the mutation.
+func withQuotaWeightHeadID(id int64) quotaweightheadOption {
+	return func(m *QuotaWeightHeadMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *QuotaWeightHead
+		)
+		m.oldValue = func(ctx context.Context) (*QuotaWeightHead, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().QuotaWeightHead.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withQuotaWeightHead sets the old QuotaWeightHead of the mutation.
+func withQuotaWeightHead(node *QuotaWeightHead) quotaweightheadOption {
+	return func(m *QuotaWeightHeadMutation) {
+		m.oldValue = func(context.Context) (*QuotaWeightHead, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m QuotaWeightHeadMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m QuotaWeightHeadMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of QuotaWeightHead entities.
+func (m *QuotaWeightHeadMutation) SetID(id int64) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *QuotaWeightHeadMutation) ID() (id int64, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *QuotaWeightHeadMutation) IDs(ctx context.Context) ([]int64, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int64{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().QuotaWeightHead.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetCurrentRevision sets the "current_revision" field.
+func (m *QuotaWeightHeadMutation) SetCurrentRevision(i int64) {
+	m.current_revision = &i
+	m.addcurrent_revision = nil
+}
+
+// CurrentRevision returns the value of the "current_revision" field in the mutation.
+func (m *QuotaWeightHeadMutation) CurrentRevision() (r int64, exists bool) {
+	v := m.current_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCurrentRevision returns the old "current_revision" field's value of the QuotaWeightHead entity.
+// If the QuotaWeightHead object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaWeightHeadMutation) OldCurrentRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCurrentRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCurrentRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCurrentRevision: %w", err)
+	}
+	return oldValue.CurrentRevision, nil
+}
+
+// AddCurrentRevision adds i to the "current_revision" field.
+func (m *QuotaWeightHeadMutation) AddCurrentRevision(i int64) {
+	if m.addcurrent_revision != nil {
+		*m.addcurrent_revision += i
+	} else {
+		m.addcurrent_revision = &i
+	}
+}
+
+// AddedCurrentRevision returns the value that was added to the "current_revision" field in this mutation.
+func (m *QuotaWeightHeadMutation) AddedCurrentRevision() (r int64, exists bool) {
+	v := m.addcurrent_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCurrentRevision resets all changes to the "current_revision" field.
+func (m *QuotaWeightHeadMutation) ResetCurrentRevision() {
+	m.current_revision = nil
+	m.addcurrent_revision = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *QuotaWeightHeadMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *QuotaWeightHeadMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the QuotaWeightHead entity.
+// If the QuotaWeightHead object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaWeightHeadMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *QuotaWeightHeadMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the QuotaWeightHeadMutation builder.
+func (m *QuotaWeightHeadMutation) Where(ps ...predicate.QuotaWeightHead) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the QuotaWeightHeadMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *QuotaWeightHeadMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.QuotaWeightHead, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *QuotaWeightHeadMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *QuotaWeightHeadMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (QuotaWeightHead).
+func (m *QuotaWeightHeadMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *QuotaWeightHeadMutation) Fields() []string {
+	fields := make([]string, 0, 2)
+	if m.current_revision != nil {
+		fields = append(fields, quotaweighthead.FieldCurrentRevision)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, quotaweighthead.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *QuotaWeightHeadMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case quotaweighthead.FieldCurrentRevision:
+		return m.CurrentRevision()
+	case quotaweighthead.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *QuotaWeightHeadMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case quotaweighthead.FieldCurrentRevision:
+		return m.OldCurrentRevision(ctx)
+	case quotaweighthead.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown QuotaWeightHead field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaWeightHeadMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case quotaweighthead.FieldCurrentRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCurrentRevision(v)
+		return nil
+	case quotaweighthead.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaWeightHead field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *QuotaWeightHeadMutation) AddedFields() []string {
+	var fields []string
+	if m.addcurrent_revision != nil {
+		fields = append(fields, quotaweighthead.FieldCurrentRevision)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *QuotaWeightHeadMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case quotaweighthead.FieldCurrentRevision:
+		return m.AddedCurrentRevision()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaWeightHeadMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case quotaweighthead.FieldCurrentRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCurrentRevision(v)
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaWeightHead numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *QuotaWeightHeadMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *QuotaWeightHeadMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *QuotaWeightHeadMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown QuotaWeightHead nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *QuotaWeightHeadMutation) ResetField(name string) error {
+	switch name {
+	case quotaweighthead.FieldCurrentRevision:
+		m.ResetCurrentRevision()
+		return nil
+	case quotaweighthead.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaWeightHead field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *QuotaWeightHeadMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *QuotaWeightHeadMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *QuotaWeightHeadMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *QuotaWeightHeadMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *QuotaWeightHeadMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *QuotaWeightHeadMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *QuotaWeightHeadMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown QuotaWeightHead unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *QuotaWeightHeadMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown QuotaWeightHead edge %s", name)
+}
+
+// QuotaWeightRevisionMutation represents an operation that mutates the QuotaWeightRevision nodes in the graph.
+type QuotaWeightRevisionMutation struct {
+	config
+	op                           Op
+	typ                          string
+	id                           *int64
+	effective_from               *time.Time
+	input_weight_millis          *int64
+	addinput_weight_millis       *int64
+	output_weight_millis         *int64
+	addoutput_weight_millis      *int64
+	cache_read_weight_millis     *int64
+	addcache_read_weight_millis  *int64
+	cache_write_weight_millis    *int64
+	addcache_write_weight_millis *int64
+	created_by                   *string
+	clearedFields                map[string]struct{}
+	done                         bool
+	oldValue                     func(context.Context) (*QuotaWeightRevision, error)
+	predicates                   []predicate.QuotaWeightRevision
+}
+
+var _ ent.Mutation = (*QuotaWeightRevisionMutation)(nil)
+
+// quotaweightrevisionOption allows management of the mutation configuration using functional options.
+type quotaweightrevisionOption func(*QuotaWeightRevisionMutation)
+
+// newQuotaWeightRevisionMutation creates new mutation for the QuotaWeightRevision entity.
+func newQuotaWeightRevisionMutation(c config, op Op, opts ...quotaweightrevisionOption) *QuotaWeightRevisionMutation {
+	m := &QuotaWeightRevisionMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeQuotaWeightRevision,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withQuotaWeightRevisionID sets the ID field of the mutation.
+func withQuotaWeightRevisionID(id int64) quotaweightrevisionOption {
+	return func(m *QuotaWeightRevisionMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *QuotaWeightRevision
+		)
+		m.oldValue = func(ctx context.Context) (*QuotaWeightRevision, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().QuotaWeightRevision.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withQuotaWeightRevision sets the old QuotaWeightRevision of the mutation.
+func withQuotaWeightRevision(node *QuotaWeightRevision) quotaweightrevisionOption {
+	return func(m *QuotaWeightRevisionMutation) {
+		m.oldValue = func(context.Context) (*QuotaWeightRevision, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m QuotaWeightRevisionMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m QuotaWeightRevisionMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of QuotaWeightRevision entities.
+func (m *QuotaWeightRevisionMutation) SetID(id int64) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *QuotaWeightRevisionMutation) ID() (id int64, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *QuotaWeightRevisionMutation) IDs(ctx context.Context) ([]int64, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int64{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().QuotaWeightRevision.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetEffectiveFrom sets the "effective_from" field.
+func (m *QuotaWeightRevisionMutation) SetEffectiveFrom(t time.Time) {
+	m.effective_from = &t
+}
+
+// EffectiveFrom returns the value of the "effective_from" field in the mutation.
+func (m *QuotaWeightRevisionMutation) EffectiveFrom() (r time.Time, exists bool) {
+	v := m.effective_from
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEffectiveFrom returns the old "effective_from" field's value of the QuotaWeightRevision entity.
+// If the QuotaWeightRevision object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaWeightRevisionMutation) OldEffectiveFrom(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEffectiveFrom is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEffectiveFrom requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEffectiveFrom: %w", err)
+	}
+	return oldValue.EffectiveFrom, nil
+}
+
+// ResetEffectiveFrom resets all changes to the "effective_from" field.
+func (m *QuotaWeightRevisionMutation) ResetEffectiveFrom() {
+	m.effective_from = nil
+}
+
+// SetInputWeightMillis sets the "input_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) SetInputWeightMillis(i int64) {
+	m.input_weight_millis = &i
+	m.addinput_weight_millis = nil
+}
+
+// InputWeightMillis returns the value of the "input_weight_millis" field in the mutation.
+func (m *QuotaWeightRevisionMutation) InputWeightMillis() (r int64, exists bool) {
+	v := m.input_weight_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInputWeightMillis returns the old "input_weight_millis" field's value of the QuotaWeightRevision entity.
+// If the QuotaWeightRevision object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaWeightRevisionMutation) OldInputWeightMillis(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInputWeightMillis is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInputWeightMillis requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInputWeightMillis: %w", err)
+	}
+	return oldValue.InputWeightMillis, nil
+}
+
+// AddInputWeightMillis adds i to the "input_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) AddInputWeightMillis(i int64) {
+	if m.addinput_weight_millis != nil {
+		*m.addinput_weight_millis += i
+	} else {
+		m.addinput_weight_millis = &i
+	}
+}
+
+// AddedInputWeightMillis returns the value that was added to the "input_weight_millis" field in this mutation.
+func (m *QuotaWeightRevisionMutation) AddedInputWeightMillis() (r int64, exists bool) {
+	v := m.addinput_weight_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetInputWeightMillis resets all changes to the "input_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) ResetInputWeightMillis() {
+	m.input_weight_millis = nil
+	m.addinput_weight_millis = nil
+}
+
+// SetOutputWeightMillis sets the "output_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) SetOutputWeightMillis(i int64) {
+	m.output_weight_millis = &i
+	m.addoutput_weight_millis = nil
+}
+
+// OutputWeightMillis returns the value of the "output_weight_millis" field in the mutation.
+func (m *QuotaWeightRevisionMutation) OutputWeightMillis() (r int64, exists bool) {
+	v := m.output_weight_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOutputWeightMillis returns the old "output_weight_millis" field's value of the QuotaWeightRevision entity.
+// If the QuotaWeightRevision object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaWeightRevisionMutation) OldOutputWeightMillis(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOutputWeightMillis is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOutputWeightMillis requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOutputWeightMillis: %w", err)
+	}
+	return oldValue.OutputWeightMillis, nil
+}
+
+// AddOutputWeightMillis adds i to the "output_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) AddOutputWeightMillis(i int64) {
+	if m.addoutput_weight_millis != nil {
+		*m.addoutput_weight_millis += i
+	} else {
+		m.addoutput_weight_millis = &i
+	}
+}
+
+// AddedOutputWeightMillis returns the value that was added to the "output_weight_millis" field in this mutation.
+func (m *QuotaWeightRevisionMutation) AddedOutputWeightMillis() (r int64, exists bool) {
+	v := m.addoutput_weight_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetOutputWeightMillis resets all changes to the "output_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) ResetOutputWeightMillis() {
+	m.output_weight_millis = nil
+	m.addoutput_weight_millis = nil
+}
+
+// SetCacheReadWeightMillis sets the "cache_read_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) SetCacheReadWeightMillis(i int64) {
+	m.cache_read_weight_millis = &i
+	m.addcache_read_weight_millis = nil
+}
+
+// CacheReadWeightMillis returns the value of the "cache_read_weight_millis" field in the mutation.
+func (m *QuotaWeightRevisionMutation) CacheReadWeightMillis() (r int64, exists bool) {
+	v := m.cache_read_weight_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheReadWeightMillis returns the old "cache_read_weight_millis" field's value of the QuotaWeightRevision entity.
+// If the QuotaWeightRevision object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaWeightRevisionMutation) OldCacheReadWeightMillis(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheReadWeightMillis is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheReadWeightMillis requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheReadWeightMillis: %w", err)
+	}
+	return oldValue.CacheReadWeightMillis, nil
+}
+
+// AddCacheReadWeightMillis adds i to the "cache_read_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) AddCacheReadWeightMillis(i int64) {
+	if m.addcache_read_weight_millis != nil {
+		*m.addcache_read_weight_millis += i
+	} else {
+		m.addcache_read_weight_millis = &i
+	}
+}
+
+// AddedCacheReadWeightMillis returns the value that was added to the "cache_read_weight_millis" field in this mutation.
+func (m *QuotaWeightRevisionMutation) AddedCacheReadWeightMillis() (r int64, exists bool) {
+	v := m.addcache_read_weight_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCacheReadWeightMillis resets all changes to the "cache_read_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) ResetCacheReadWeightMillis() {
+	m.cache_read_weight_millis = nil
+	m.addcache_read_weight_millis = nil
+}
+
+// SetCacheWriteWeightMillis sets the "cache_write_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) SetCacheWriteWeightMillis(i int64) {
+	m.cache_write_weight_millis = &i
+	m.addcache_write_weight_millis = nil
+}
+
+// CacheWriteWeightMillis returns the value of the "cache_write_weight_millis" field in the mutation.
+func (m *QuotaWeightRevisionMutation) CacheWriteWeightMillis() (r int64, exists bool) {
+	v := m.cache_write_weight_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCacheWriteWeightMillis returns the old "cache_write_weight_millis" field's value of the QuotaWeightRevision entity.
+// If the QuotaWeightRevision object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaWeightRevisionMutation) OldCacheWriteWeightMillis(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCacheWriteWeightMillis is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCacheWriteWeightMillis requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCacheWriteWeightMillis: %w", err)
+	}
+	return oldValue.CacheWriteWeightMillis, nil
+}
+
+// AddCacheWriteWeightMillis adds i to the "cache_write_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) AddCacheWriteWeightMillis(i int64) {
+	if m.addcache_write_weight_millis != nil {
+		*m.addcache_write_weight_millis += i
+	} else {
+		m.addcache_write_weight_millis = &i
+	}
+}
+
+// AddedCacheWriteWeightMillis returns the value that was added to the "cache_write_weight_millis" field in this mutation.
+func (m *QuotaWeightRevisionMutation) AddedCacheWriteWeightMillis() (r int64, exists bool) {
+	v := m.addcache_write_weight_millis
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCacheWriteWeightMillis resets all changes to the "cache_write_weight_millis" field.
+func (m *QuotaWeightRevisionMutation) ResetCacheWriteWeightMillis() {
+	m.cache_write_weight_millis = nil
+	m.addcache_write_weight_millis = nil
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *QuotaWeightRevisionMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *QuotaWeightRevisionMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the QuotaWeightRevision entity.
+// If the QuotaWeightRevision object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaWeightRevisionMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *QuotaWeightRevisionMutation) ResetCreatedBy() {
+	m.created_by = nil
+}
+
+// Where appends a list predicates to the QuotaWeightRevisionMutation builder.
+func (m *QuotaWeightRevisionMutation) Where(ps ...predicate.QuotaWeightRevision) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the QuotaWeightRevisionMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *QuotaWeightRevisionMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.QuotaWeightRevision, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *QuotaWeightRevisionMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *QuotaWeightRevisionMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (QuotaWeightRevision).
+func (m *QuotaWeightRevisionMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *QuotaWeightRevisionMutation) Fields() []string {
+	fields := make([]string, 0, 6)
+	if m.effective_from != nil {
+		fields = append(fields, quotaweightrevision.FieldEffectiveFrom)
+	}
+	if m.input_weight_millis != nil {
+		fields = append(fields, quotaweightrevision.FieldInputWeightMillis)
+	}
+	if m.output_weight_millis != nil {
+		fields = append(fields, quotaweightrevision.FieldOutputWeightMillis)
+	}
+	if m.cache_read_weight_millis != nil {
+		fields = append(fields, quotaweightrevision.FieldCacheReadWeightMillis)
+	}
+	if m.cache_write_weight_millis != nil {
+		fields = append(fields, quotaweightrevision.FieldCacheWriteWeightMillis)
+	}
+	if m.created_by != nil {
+		fields = append(fields, quotaweightrevision.FieldCreatedBy)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *QuotaWeightRevisionMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case quotaweightrevision.FieldEffectiveFrom:
+		return m.EffectiveFrom()
+	case quotaweightrevision.FieldInputWeightMillis:
+		return m.InputWeightMillis()
+	case quotaweightrevision.FieldOutputWeightMillis:
+		return m.OutputWeightMillis()
+	case quotaweightrevision.FieldCacheReadWeightMillis:
+		return m.CacheReadWeightMillis()
+	case quotaweightrevision.FieldCacheWriteWeightMillis:
+		return m.CacheWriteWeightMillis()
+	case quotaweightrevision.FieldCreatedBy:
+		return m.CreatedBy()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *QuotaWeightRevisionMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case quotaweightrevision.FieldEffectiveFrom:
+		return m.OldEffectiveFrom(ctx)
+	case quotaweightrevision.FieldInputWeightMillis:
+		return m.OldInputWeightMillis(ctx)
+	case quotaweightrevision.FieldOutputWeightMillis:
+		return m.OldOutputWeightMillis(ctx)
+	case quotaweightrevision.FieldCacheReadWeightMillis:
+		return m.OldCacheReadWeightMillis(ctx)
+	case quotaweightrevision.FieldCacheWriteWeightMillis:
+		return m.OldCacheWriteWeightMillis(ctx)
+	case quotaweightrevision.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	}
+	return nil, fmt.Errorf("unknown QuotaWeightRevision field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaWeightRevisionMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case quotaweightrevision.FieldEffectiveFrom:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEffectiveFrom(v)
+		return nil
+	case quotaweightrevision.FieldInputWeightMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInputWeightMillis(v)
+		return nil
+	case quotaweightrevision.FieldOutputWeightMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOutputWeightMillis(v)
+		return nil
+	case quotaweightrevision.FieldCacheReadWeightMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheReadWeightMillis(v)
+		return nil
+	case quotaweightrevision.FieldCacheWriteWeightMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCacheWriteWeightMillis(v)
+		return nil
+	case quotaweightrevision.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaWeightRevision field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *QuotaWeightRevisionMutation) AddedFields() []string {
+	var fields []string
+	if m.addinput_weight_millis != nil {
+		fields = append(fields, quotaweightrevision.FieldInputWeightMillis)
+	}
+	if m.addoutput_weight_millis != nil {
+		fields = append(fields, quotaweightrevision.FieldOutputWeightMillis)
+	}
+	if m.addcache_read_weight_millis != nil {
+		fields = append(fields, quotaweightrevision.FieldCacheReadWeightMillis)
+	}
+	if m.addcache_write_weight_millis != nil {
+		fields = append(fields, quotaweightrevision.FieldCacheWriteWeightMillis)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *QuotaWeightRevisionMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case quotaweightrevision.FieldInputWeightMillis:
+		return m.AddedInputWeightMillis()
+	case quotaweightrevision.FieldOutputWeightMillis:
+		return m.AddedOutputWeightMillis()
+	case quotaweightrevision.FieldCacheReadWeightMillis:
+		return m.AddedCacheReadWeightMillis()
+	case quotaweightrevision.FieldCacheWriteWeightMillis:
+		return m.AddedCacheWriteWeightMillis()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaWeightRevisionMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case quotaweightrevision.FieldInputWeightMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddInputWeightMillis(v)
+		return nil
+	case quotaweightrevision.FieldOutputWeightMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddOutputWeightMillis(v)
+		return nil
+	case quotaweightrevision.FieldCacheReadWeightMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCacheReadWeightMillis(v)
+		return nil
+	case quotaweightrevision.FieldCacheWriteWeightMillis:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCacheWriteWeightMillis(v)
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaWeightRevision numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *QuotaWeightRevisionMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *QuotaWeightRevisionMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *QuotaWeightRevisionMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown QuotaWeightRevision nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *QuotaWeightRevisionMutation) ResetField(name string) error {
+	switch name {
+	case quotaweightrevision.FieldEffectiveFrom:
+		m.ResetEffectiveFrom()
+		return nil
+	case quotaweightrevision.FieldInputWeightMillis:
+		m.ResetInputWeightMillis()
+		return nil
+	case quotaweightrevision.FieldOutputWeightMillis:
+		m.ResetOutputWeightMillis()
+		return nil
+	case quotaweightrevision.FieldCacheReadWeightMillis:
+		m.ResetCacheReadWeightMillis()
+		return nil
+	case quotaweightrevision.FieldCacheWriteWeightMillis:
+		m.ResetCacheWriteWeightMillis()
+		return nil
+	case quotaweightrevision.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaWeightRevision field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *QuotaWeightRevisionMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *QuotaWeightRevisionMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *QuotaWeightRevisionMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *QuotaWeightRevisionMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *QuotaWeightRevisionMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *QuotaWeightRevisionMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *QuotaWeightRevisionMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown QuotaWeightRevision unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *QuotaWeightRevisionMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown QuotaWeightRevision edge %s", name)
+}
+
 // RelayInstanceMutation represents an operation that mutates the RelayInstance nodes in the graph.
 type RelayInstanceMutation struct {
 	config
@@ -179250,75 +182412,79 @@ func (m *UsageBudgetStateMutation) ResetEdge(name string) error {
 // UsageEventMutation represents an operation that mutates the UsageEvent nodes in the graph.
 type UsageEventMutation struct {
 	config
-	op                      Op
-	typ                     string
-	id                      *uuid.UUID
-	hub_id                  *string
-	event_id                *string
-	project_id              *string
-	agent_id                *string
-	billing_user_id         *string
-	broker_id               *string
-	harness                 *string
-	model                   *string
-	model_source            *string
-	usage_source            *string
-	source_kind             *string
-	source_identity         *string
-	native_request_id       *string
-	session_id_hash         *string
-	status                  *string
-	calls                   *int64
-	addcalls                *int64
-	input                   *int64
-	addinput                *int64
-	output                  *int64
-	addoutput               *int64
-	cache_read              *int64
-	addcache_read           *int64
-	cache_write             *int64
-	addcache_write          *int64
-	cache_write_1h          *int64
-	addcache_write_1h       *int64
-	reasoning               *int64
-	addreasoning            *int64
-	token_status            *string
-	malformed_fields        *[]string
-	appendmalformed_fields  []string
-	reported_cost_micros    *int64
-	addreported_cost_micros *int64
-	reported_cost_currency  *string
-	reported_cost_source    *string
-	event_ts                *time.Time
-	received_at             *time.Time
-	producer_epoch          *string
-	producer_seq            *int64
-	addproducer_seq         *int64
-	anomalous               *bool
-	charged_group_ids       *[]string
-	appendcharged_group_ids []string
-	relocated_from_hub_id   *string
-	input_derivation        *string
-	identity_ambiguous      *bool
-	source_occurrence       *int64
-	addsource_occurrence    *int64
-	source_event_id         *string
-	source_schema_version   *string
-	cost_usd_nanos          *int64
-	addcost_usd_nanos       *int64
-	cost_source             *string
-	cost_unpriced_reason    *string
-	pricing_revision        *int64
-	addpricing_revision     *int64
-	budget_charge_nanos     *int64
-	addbudget_charge_nanos  *int64
-	cost_counts_unpriced    *bool
-	clearedFields           map[string]struct{}
-	run_attribution         *string
-	clearedrun_attribution  bool
-	done                    bool
-	oldValue                func(context.Context) (*UsageEvent, error)
-	predicates              []predicate.UsageEvent
+	op                       Op
+	typ                      string
+	id                       *uuid.UUID
+	hub_id                   *string
+	event_id                 *string
+	project_id               *string
+	agent_id                 *string
+	billing_user_id          *string
+	broker_id                *string
+	harness                  *string
+	model                    *string
+	model_source             *string
+	usage_source             *string
+	source_kind              *string
+	source_identity          *string
+	native_request_id        *string
+	session_id_hash          *string
+	status                   *string
+	calls                    *int64
+	addcalls                 *int64
+	input                    *int64
+	addinput                 *int64
+	output                   *int64
+	addoutput                *int64
+	cache_read               *int64
+	addcache_read            *int64
+	cache_write              *int64
+	addcache_write           *int64
+	cache_write_1h           *int64
+	addcache_write_1h        *int64
+	reasoning                *int64
+	addreasoning             *int64
+	token_status             *string
+	malformed_fields         *[]string
+	appendmalformed_fields   []string
+	reported_cost_micros     *int64
+	addreported_cost_micros  *int64
+	reported_cost_currency   *string
+	reported_cost_source     *string
+	event_ts                 *time.Time
+	received_at              *time.Time
+	producer_epoch           *string
+	producer_seq             *int64
+	addproducer_seq          *int64
+	anomalous                *bool
+	charged_group_ids        *[]string
+	appendcharged_group_ids  []string
+	relocated_from_hub_id    *string
+	input_derivation         *string
+	identity_ambiguous       *bool
+	source_occurrence        *int64
+	addsource_occurrence     *int64
+	source_event_id          *string
+	source_schema_version    *string
+	cost_usd_nanos           *int64
+	addcost_usd_nanos        *int64
+	cost_source              *string
+	cost_unpriced_reason     *string
+	pricing_revision         *int64
+	addpricing_revision      *int64
+	budget_charge_nanos      *int64
+	addbudget_charge_nanos   *int64
+	cost_counts_unpriced     *bool
+	quota_weight_revision    *int64
+	addquota_weight_revision *int64
+	quota_group_ids          *[]string
+	appendquota_group_ids    []string
+	clearedFields            map[string]struct{}
+	run_attribution          *string
+	clearedrun_attribution   bool
+	done                     bool
+	oldValue                 func(context.Context) (*UsageEvent, error)
+	predicates               []predicate.UsageEvent
 }
 
 var _ ent.Mutation = (*UsageEventMutation)(nil)
@@ -181774,6 +184940,141 @@ func (m *UsageEventMutation) ResetCostCountsUnpriced() {
 	delete(m.clearedFields, usageevent.FieldCostCountsUnpriced)
 }
 
+// SetQuotaWeightRevision sets the "quota_weight_revision" field.
+func (m *UsageEventMutation) SetQuotaWeightRevision(i int64) {
+	m.quota_weight_revision = &i
+	m.addquota_weight_revision = nil
+}
+
+// QuotaWeightRevision returns the value of the "quota_weight_revision" field in the mutation.
+func (m *UsageEventMutation) QuotaWeightRevision() (r int64, exists bool) {
+	v := m.quota_weight_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldQuotaWeightRevision returns the old "quota_weight_revision" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldQuotaWeightRevision(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldQuotaWeightRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldQuotaWeightRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldQuotaWeightRevision: %w", err)
+	}
+	return oldValue.QuotaWeightRevision, nil
+}
+
+// AddQuotaWeightRevision adds i to the "quota_weight_revision" field.
+func (m *UsageEventMutation) AddQuotaWeightRevision(i int64) {
+	if m.addquota_weight_revision != nil {
+		*m.addquota_weight_revision += i
+	} else {
+		m.addquota_weight_revision = &i
+	}
+}
+
+// AddedQuotaWeightRevision returns the value that was added to the "quota_weight_revision" field in this mutation.
+func (m *UsageEventMutation) AddedQuotaWeightRevision() (r int64, exists bool) {
+	v := m.addquota_weight_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearQuotaWeightRevision clears the value of the "quota_weight_revision" field.
+func (m *UsageEventMutation) ClearQuotaWeightRevision() {
+	m.quota_weight_revision = nil
+	m.addquota_weight_revision = nil
+	m.clearedFields[usageevent.FieldQuotaWeightRevision] = struct{}{}
+}
+
+// QuotaWeightRevisionCleared returns if the "quota_weight_revision" field was cleared in this mutation.
+func (m *UsageEventMutation) QuotaWeightRevisionCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldQuotaWeightRevision]
+	return ok
+}
+
+// ResetQuotaWeightRevision resets all changes to the "quota_weight_revision" field.
+func (m *UsageEventMutation) ResetQuotaWeightRevision() {
+	m.quota_weight_revision = nil
+	m.addquota_weight_revision = nil
+	delete(m.clearedFields, usageevent.FieldQuotaWeightRevision)
+}
+
+// SetQuotaGroupIds sets the "quota_group_ids" field.
+func (m *UsageEventMutation) SetQuotaGroupIds(s []string) {
+	m.quota_group_ids = &s
+	m.appendquota_group_ids = nil
+}
+
+// QuotaGroupIds returns the value of the "quota_group_ids" field in the mutation.
+func (m *UsageEventMutation) QuotaGroupIds() (r []string, exists bool) {
+	v := m.quota_group_ids
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldQuotaGroupIds returns the old "quota_group_ids" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldQuotaGroupIds(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldQuotaGroupIds is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldQuotaGroupIds requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldQuotaGroupIds: %w", err)
+	}
+	return oldValue.QuotaGroupIds, nil
+}
+
+// AppendQuotaGroupIds adds s to the "quota_group_ids" field.
+func (m *UsageEventMutation) AppendQuotaGroupIds(s []string) {
+	m.appendquota_group_ids = append(m.appendquota_group_ids, s...)
+}
+
+// AppendedQuotaGroupIds returns the list of values that were appended to the "quota_group_ids" field in this mutation.
+func (m *UsageEventMutation) AppendedQuotaGroupIds() ([]string, bool) {
+	if len(m.appendquota_group_ids) == 0 {
+		return nil, false
+	}
+	return m.appendquota_group_ids, true
+}
+
+// ClearQuotaGroupIds clears the value of the "quota_group_ids" field.
+func (m *UsageEventMutation) ClearQuotaGroupIds() {
+	m.quota_group_ids = nil
+	m.appendquota_group_ids = nil
+	m.clearedFields[usageevent.FieldQuotaGroupIds] = struct{}{}
+}
+
+// QuotaGroupIdsCleared returns if the "quota_group_ids" field was cleared in this mutation.
+func (m *UsageEventMutation) QuotaGroupIdsCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldQuotaGroupIds]
+	return ok
+}
+
+// ResetQuotaGroupIds resets all changes to the "quota_group_ids" field.
+func (m *UsageEventMutation) ResetQuotaGroupIds() {
+	m.quota_group_ids = nil
+	m.appendquota_group_ids = nil
+	delete(m.clearedFields, usageevent.FieldQuotaGroupIds)
+}
+
 // SetRunAttributionID sets the "run_attribution" edge to the RunAttribution entity by id.
 func (m *UsageEventMutation) SetRunAttributionID(id string) {
 	m.run_attribution = &id
@@ -181848,7 +185149,7 @@ func (m *UsageEventMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageEventMutation) Fields() []string {
-	fields := make([]string, 0, 46)
+	fields := make([]string, 0, 48)
 	if m.hub_id != nil {
 		fields = append(fields, usageevent.FieldHubID)
 	}
@@ -181987,6 +185288,12 @@ func (m *UsageEventMutation) Fields() []string {
 	if m.cost_counts_unpriced != nil {
 		fields = append(fields, usageevent.FieldCostCountsUnpriced)
 	}
+	if m.quota_weight_revision != nil {
+		fields = append(fields, usageevent.FieldQuotaWeightRevision)
+	}
+	if m.quota_group_ids != nil {
+		fields = append(fields, usageevent.FieldQuotaGroupIds)
+	}
 	return fields
 }
 
@@ -182087,6 +185394,10 @@ func (m *UsageEventMutation) Field(name string) (ent.Value, bool) {
 		return m.BudgetChargeNanos()
 	case usageevent.FieldCostCountsUnpriced:
 		return m.CostCountsUnpriced()
+	case usageevent.FieldQuotaWeightRevision:
+		return m.QuotaWeightRevision()
+	case usageevent.FieldQuotaGroupIds:
+		return m.QuotaGroupIds()
 	}
 	return nil, false
 }
@@ -182188,6 +185499,10 @@ func (m *UsageEventMutation) OldField(ctx context.Context, name string) (ent.Val
 		return m.OldBudgetChargeNanos(ctx)
 	case usageevent.FieldCostCountsUnpriced:
 		return m.OldCostCountsUnpriced(ctx)
+	case usageevent.FieldQuotaWeightRevision:
+		return m.OldQuotaWeightRevision(ctx)
+	case usageevent.FieldQuotaGroupIds:
+		return m.OldQuotaGroupIds(ctx)
 	}
 	return nil, fmt.Errorf("unknown UsageEvent field %s", name)
 }
@@ -182519,6 +185834,20 @@ func (m *UsageEventMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetCostCountsUnpriced(v)
 		return nil
+	case usageevent.FieldQuotaWeightRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetQuotaWeightRevision(v)
+		return nil
+	case usageevent.FieldQuotaGroupIds:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetQuotaGroupIds(v)
+		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent field %s", name)
 }
@@ -182566,6 +185895,9 @@ func (m *UsageEventMutation) AddedFields() []string {
 	if m.addbudget_charge_nanos != nil {
 		fields = append(fields, usageevent.FieldBudgetChargeNanos)
 	}
+	if m.addquota_weight_revision != nil {
+		fields = append(fields, usageevent.FieldQuotaWeightRevision)
+	}
 	return fields
 }
 
@@ -182600,6 +185932,8 @@ func (m *UsageEventMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedPricingRevision()
 	case usageevent.FieldBudgetChargeNanos:
 		return m.AddedBudgetChargeNanos()
+	case usageevent.FieldQuotaWeightRevision:
+		return m.AddedQuotaWeightRevision()
 	}
 	return nil, false
 }
@@ -182700,6 +186034,13 @@ func (m *UsageEventMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddBudgetChargeNanos(v)
 		return nil
+	case usageevent.FieldQuotaWeightRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddQuotaWeightRevision(v)
+		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent numeric field %s", name)
 }
@@ -182797,6 +186138,12 @@ func (m *UsageEventMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(usageevent.FieldCostCountsUnpriced) {
 		fields = append(fields, usageevent.FieldCostCountsUnpriced)
+	}
+	if m.FieldCleared(usageevent.FieldQuotaWeightRevision) {
+		fields = append(fields, usageevent.FieldQuotaWeightRevision)
+	}
+	if m.FieldCleared(usageevent.FieldQuotaGroupIds) {
+		fields = append(fields, usageevent.FieldQuotaGroupIds)
 	}
 	return fields
 }
@@ -182901,6 +186248,12 @@ func (m *UsageEventMutation) ClearField(name string) error {
 		return nil
 	case usageevent.FieldCostCountsUnpriced:
 		m.ClearCostCountsUnpriced()
+		return nil
+	case usageevent.FieldQuotaWeightRevision:
+		m.ClearQuotaWeightRevision()
+		return nil
+	case usageevent.FieldQuotaGroupIds:
+		m.ClearQuotaGroupIds()
 		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent nullable field %s", name)
@@ -183047,6 +186400,12 @@ func (m *UsageEventMutation) ResetField(name string) error {
 		return nil
 	case usageevent.FieldCostCountsUnpriced:
 		m.ResetCostCountsUnpriced()
+		return nil
+	case usageevent.FieldQuotaWeightRevision:
+		m.ResetQuotaWeightRevision()
+		return nil
+	case usageevent.FieldQuotaGroupIds:
+		m.ResetQuotaGroupIds()
 		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent field %s", name)

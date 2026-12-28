@@ -2045,6 +2045,13 @@ func (r *ReadOnlyStore) GetConversationsForPrincipalFiltered(p0 context.Context,
 	return r.inner.GetConversationsForPrincipalFiltered(p0, p1, p2, p3)
 }
 
+func (r *ReadOnlyStore) GetCurrentQuotaWeights(p0 context.Context) (*store.QuotaWeightRevision, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetCurrentQuotaWeights(p0)
+}
+
 func (r *ReadOnlyStore) GetDeactivatedDelegationEdgesForDelegate(p0 context.Context, p1 string, p2 string, p3 store.EdgeDeactivationCause, p4 string) ([]*store.DelegationEdge, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -5608,6 +5615,13 @@ func (r *ReadOnlyStore) StoreClock(p0 context.Context) (time.Time, error) {
 	return r.inner.StoreClock(p0)
 }
 
+func (r *ReadOnlyStore) SumQuotaUsageWindow(p0 context.Context, p1 string, p2 string, p3 string, p4 time.Time, p5 time.Time) (*store.QuotaUsageWindowSum, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.SumQuotaUsageWindow(p0, p1, p2, p3, p4, p5)
+}
+
 func (r *ReadOnlyStore) SumTrajectoryRunRawBytes(p0 context.Context, p1 string, p2 string, p3 string) (int64, error) {
 	if r == nil || r.inner == nil {
 		return 0, ErrReadOnly
@@ -5668,6 +5682,10 @@ func (r *ReadOnlyStore) SweepMCPOAuthExpired(_ context.Context, _ store.MCPOAuth
 }
 
 func (r *ReadOnlyStore) SweepMeterHealthBatch(_ context.Context, _ time.Time, _ int) (int64, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) SweepQuotaUsageDaily(_ context.Context, _ time.Time, _ int) (int64, error) {
 	return 0, ErrReadOnly
 }
 
@@ -6053,6 +6071,10 @@ func (r *ReadOnlyStore) UpdateProjectWorkspaceMigration(_ context.Context, _ *st
 
 func (r *ReadOnlyStore) UpdateProviderStatus(_ context.Context, _ string, _ string, _ string) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) UpdateQuotaWeightsCAS(_ context.Context, _ int64, _ int64, _ int64, _ int64, _ int64, _ string) (*store.QuotaWeightRevision, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) UpdateRoleDefinition(_ context.Context, _ *store.RoleDefinition) (*store.RoleDefinition, error) {

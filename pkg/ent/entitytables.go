@@ -113,6 +113,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweightrevision"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
@@ -848,6 +851,24 @@ var EntityTables = []EntityTable{
 		Table:   projectworkspacemigration.Table,
 		PK:      projectworkspacemigration.FieldID,
 		Columns: projectworkspacemigration.Columns,
+	},
+	{
+		Client:  "QuotaUsageDaily",
+		Table:   quotausagedaily.Table,
+		PK:      quotausagedaily.FieldID,
+		Columns: quotausagedaily.Columns,
+	},
+	{
+		Client:  "QuotaWeightHead",
+		Table:   quotaweighthead.Table,
+		PK:      quotaweighthead.FieldID,
+		Columns: quotaweighthead.Columns,
+	},
+	{
+		Client:  "QuotaWeightRevision",
+		Table:   quotaweightrevision.Table,
+		PK:      quotaweightrevision.FieldID,
+		Columns: quotaweightrevision.Columns,
 	},
 	{
 		Client:  "RelayInstance",

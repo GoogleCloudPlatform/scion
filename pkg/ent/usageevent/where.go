@@ -276,6 +276,11 @@ func CostCountsUnpriced(v bool) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldEQ(FieldCostCountsUnpriced, v))
 }
 
+// QuotaWeightRevision applies equality check predicate on the "quota_weight_revision" field. It's identical to QuotaWeightRevisionEQ.
+func QuotaWeightRevision(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldQuotaWeightRevision, v))
+}
+
 // HubIDEQ applies the EQ predicate on the "hub_id" field.
 func HubIDEQ(v string) predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldEQ(FieldHubID, v))
@@ -2894,6 +2899,66 @@ func CostCountsUnpricedIsNil() predicate.UsageEvent {
 // CostCountsUnpricedNotNil applies the NotNil predicate on the "cost_counts_unpriced" field.
 func CostCountsUnpricedNotNil() predicate.UsageEvent {
 	return predicate.UsageEvent(sql.FieldNotNull(FieldCostCountsUnpriced))
+}
+
+// QuotaWeightRevisionEQ applies the EQ predicate on the "quota_weight_revision" field.
+func QuotaWeightRevisionEQ(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldEQ(FieldQuotaWeightRevision, v))
+}
+
+// QuotaWeightRevisionNEQ applies the NEQ predicate on the "quota_weight_revision" field.
+func QuotaWeightRevisionNEQ(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNEQ(FieldQuotaWeightRevision, v))
+}
+
+// QuotaWeightRevisionIn applies the In predicate on the "quota_weight_revision" field.
+func QuotaWeightRevisionIn(vs ...int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIn(FieldQuotaWeightRevision, vs...))
+}
+
+// QuotaWeightRevisionNotIn applies the NotIn predicate on the "quota_weight_revision" field.
+func QuotaWeightRevisionNotIn(vs ...int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotIn(FieldQuotaWeightRevision, vs...))
+}
+
+// QuotaWeightRevisionGT applies the GT predicate on the "quota_weight_revision" field.
+func QuotaWeightRevisionGT(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGT(FieldQuotaWeightRevision, v))
+}
+
+// QuotaWeightRevisionGTE applies the GTE predicate on the "quota_weight_revision" field.
+func QuotaWeightRevisionGTE(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldGTE(FieldQuotaWeightRevision, v))
+}
+
+// QuotaWeightRevisionLT applies the LT predicate on the "quota_weight_revision" field.
+func QuotaWeightRevisionLT(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLT(FieldQuotaWeightRevision, v))
+}
+
+// QuotaWeightRevisionLTE applies the LTE predicate on the "quota_weight_revision" field.
+func QuotaWeightRevisionLTE(v int64) predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldLTE(FieldQuotaWeightRevision, v))
+}
+
+// QuotaWeightRevisionIsNil applies the IsNil predicate on the "quota_weight_revision" field.
+func QuotaWeightRevisionIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldQuotaWeightRevision))
+}
+
+// QuotaWeightRevisionNotNil applies the NotNil predicate on the "quota_weight_revision" field.
+func QuotaWeightRevisionNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldQuotaWeightRevision))
+}
+
+// QuotaGroupIdsIsNil applies the IsNil predicate on the "quota_group_ids" field.
+func QuotaGroupIdsIsNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldIsNull(FieldQuotaGroupIds))
+}
+
+// QuotaGroupIdsNotNil applies the NotNil predicate on the "quota_group_ids" field.
+func QuotaGroupIdsNotNil() predicate.UsageEvent {
+	return predicate.UsageEvent(sql.FieldNotNull(FieldQuotaGroupIds))
 }
 
 // HasRunAttribution applies the HasEdge predicate on the "run_attribution" edge.

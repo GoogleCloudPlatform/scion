@@ -107,6 +107,10 @@ const (
 	FieldBudgetChargeNanos = "budget_charge_nanos"
 	// FieldCostCountsUnpriced holds the string denoting the cost_counts_unpriced field in the database.
 	FieldCostCountsUnpriced = "cost_counts_unpriced"
+	// FieldQuotaWeightRevision holds the string denoting the quota_weight_revision field in the database.
+	FieldQuotaWeightRevision = "quota_weight_revision"
+	// FieldQuotaGroupIds holds the string denoting the quota_group_ids field in the database.
+	FieldQuotaGroupIds = "quota_group_ids"
 	// EdgeRunAttribution holds the string denoting the run_attribution edge name in mutations.
 	EdgeRunAttribution = "run_attribution"
 	// RunAttributionFieldID holds the string denoting the ID field of the RunAttribution.
@@ -171,6 +175,8 @@ var Columns = []string{
 	FieldPricingRevision,
 	FieldBudgetChargeNanos,
 	FieldCostCountsUnpriced,
+	FieldQuotaWeightRevision,
+	FieldQuotaGroupIds,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -452,6 +458,11 @@ func ByBudgetChargeNanos(opts ...sql.OrderTermOption) OrderOption {
 // ByCostCountsUnpriced orders the results by the cost_counts_unpriced field.
 func ByCostCountsUnpriced(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldCostCountsUnpriced, opts...).ToFunc()
+}
+
+// ByQuotaWeightRevision orders the results by the quota_weight_revision field.
+func ByQuotaWeightRevision(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldQuotaWeightRevision, opts...).ToFunc()
 }
 
 // ByRunAttributionField orders the results by run_attribution field.

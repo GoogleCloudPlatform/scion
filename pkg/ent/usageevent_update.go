@@ -169,6 +169,12 @@ func (_u *UsageEventUpdate) sqlSave(ctx context.Context) (_node int, err error) 
 	if _u.mutation.CostCountsUnpricedCleared() {
 		_spec.ClearField(usageevent.FieldCostCountsUnpriced, field.TypeBool)
 	}
+	if _u.mutation.QuotaWeightRevisionCleared() {
+		_spec.ClearField(usageevent.FieldQuotaWeightRevision, field.TypeInt64)
+	}
+	if _u.mutation.QuotaGroupIdsCleared() {
+		_spec.ClearField(usageevent.FieldQuotaGroupIds, field.TypeJSON)
+	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
 			err = &NotFoundError{usageevent.Label}
@@ -360,6 +366,12 @@ func (_u *UsageEventUpdateOne) sqlSave(ctx context.Context) (_node *UsageEvent, 
 	}
 	if _u.mutation.CostCountsUnpricedCleared() {
 		_spec.ClearField(usageevent.FieldCostCountsUnpriced, field.TypeBool)
+	}
+	if _u.mutation.QuotaWeightRevisionCleared() {
+		_spec.ClearField(usageevent.FieldQuotaWeightRevision, field.TypeInt64)
+	}
+	if _u.mutation.QuotaGroupIdsCleared() {
+		_spec.ClearField(usageevent.FieldQuotaGroupIds, field.TypeJSON)
 	}
 	_node = &UsageEvent{config: _u.config}
 	_spec.Assign = _node.assignValues

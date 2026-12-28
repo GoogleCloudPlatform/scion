@@ -112,6 +112,10 @@ type UsageEvent struct {
 	BudgetChargeNanos *int64 `json:"budget_charge_nanos,omitempty"`
 	// CostCountsUnpriced holds the value of the "cost_counts_unpriced" field.
 	CostCountsUnpriced *bool `json:"cost_counts_unpriced,omitempty"`
+	// QuotaWeightRevision holds the value of the "quota_weight_revision" field.
+	QuotaWeightRevision *int64 `json:"quota_weight_revision,omitempty"`
+	// QuotaGroupIds holds the value of the "quota_group_ids" field.
+	QuotaGroupIds []string `json:"quota_group_ids,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the UsageEventQuery when eager-loading is set.
 	Edges        UsageEventEdges `json:"edges"`
@@ -143,11 +147,11 @@ func (*UsageEvent) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case usageevent.FieldMalformedFields, usageevent.FieldChargedGroupIds:
+		case usageevent.FieldMalformedFields, usageevent.FieldChargedGroupIds, usageevent.FieldQuotaGroupIds:
 			values[i] = new([]byte)
 		case usageevent.FieldAnomalous, usageevent.FieldIdentityAmbiguous, usageevent.FieldCostCountsUnpriced:
 			values[i] = new(sql.NullBool)
-		case usageevent.FieldCalls, usageevent.FieldInput, usageevent.FieldOutput, usageevent.FieldCacheRead, usageevent.FieldCacheWrite, usageevent.FieldCacheWrite1h, usageevent.FieldReasoning, usageevent.FieldReportedCostMicros, usageevent.FieldProducerSeq, usageevent.FieldSourceOccurrence, usageevent.FieldCostUsdNanos, usageevent.FieldPricingRevision, usageevent.FieldBudgetChargeNanos:
+		case usageevent.FieldCalls, usageevent.FieldInput, usageevent.FieldOutput, usageevent.FieldCacheRead, usageevent.FieldCacheWrite, usageevent.FieldCacheWrite1h, usageevent.FieldReasoning, usageevent.FieldReportedCostMicros, usageevent.FieldProducerSeq, usageevent.FieldSourceOccurrence, usageevent.FieldCostUsdNanos, usageevent.FieldPricingRevision, usageevent.FieldBudgetChargeNanos, usageevent.FieldQuotaWeightRevision:
 			values[i] = new(sql.NullInt64)
 		case usageevent.FieldHubID, usageevent.FieldEventID, usageevent.FieldRunID, usageevent.FieldProjectID, usageevent.FieldAgentID, usageevent.FieldBillingUserID, usageevent.FieldBrokerID, usageevent.FieldHarness, usageevent.FieldModel, usageevent.FieldModelSource, usageevent.FieldUsageSource, usageevent.FieldSourceKind, usageevent.FieldSourceIdentity, usageevent.FieldNativeRequestID, usageevent.FieldSessionIDHash, usageevent.FieldStatus, usageevent.FieldTokenStatus, usageevent.FieldReportedCostCurrency, usageevent.FieldReportedCostSource, usageevent.FieldProducerEpoch, usageevent.FieldRelocatedFromHubID, usageevent.FieldInputDerivation, usageevent.FieldSourceEventID, usageevent.FieldSourceSchemaVersion, usageevent.FieldCostSource, usageevent.FieldCostUnpricedReason:
 			values[i] = new(sql.NullString)
@@ -480,6 +484,21 @@ func (_m *UsageEvent) assignValues(columns []string, values []any) error {
 				_m.CostCountsUnpriced = new(bool)
 				*_m.CostCountsUnpriced = value.Bool
 			}
+		case usageevent.FieldQuotaWeightRevision:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field quota_weight_revision", values[i])
+			} else if value.Valid {
+				_m.QuotaWeightRevision = new(int64)
+				*_m.QuotaWeightRevision = value.Int64
+			}
+		case usageevent.FieldQuotaGroupIds:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field quota_group_ids", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.QuotaGroupIds); err != nil {
+					return fmt.Errorf("unmarshal field quota_group_ids: %w", err)
+				}
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -706,6 +725,14 @@ func (_m *UsageEvent) String() string {
 		builder.WriteString("cost_counts_unpriced=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
+	builder.WriteString(", ")
+	if v := _m.QuotaWeightRevision; v != nil {
+		builder.WriteString("quota_weight_revision=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	builder.WriteString("quota_group_ids=")
+	builder.WriteString(fmt.Sprintf("%v", _m.QuotaGroupIds))
 	builder.WriteByte(')')
 	return builder.String()
 }

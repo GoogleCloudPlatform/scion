@@ -115,6 +115,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweightrevision"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
@@ -4327,6 +4330,114 @@ func init() {
 	projectworkspacemigrationDescID := projectworkspacemigrationFields[0].Descriptor()
 	// projectworkspacemigration.DefaultID holds the default value on creation for the id field.
 	projectworkspacemigration.DefaultID = projectworkspacemigrationDescID.Default.(func() uuid.UUID)
+	quotausagedailyFields := schema.QuotaUsageDaily{}.Fields()
+	_ = quotausagedailyFields
+	// quotausagedailyDescScopeKind is the schema descriptor for scope_kind field.
+	quotausagedailyDescScopeKind := quotausagedailyFields[1].Descriptor()
+	// quotausagedaily.ScopeKindValidator is a validator for the "scope_kind" field. It is called by the builders before save.
+	quotausagedaily.ScopeKindValidator = quotausagedailyDescScopeKind.Validators[0].(func(string) error)
+	// quotausagedailyDescScopeID is the schema descriptor for scope_id field.
+	quotausagedailyDescScopeID := quotausagedailyFields[2].Descriptor()
+	// quotausagedaily.ScopeIDValidator is a validator for the "scope_id" field. It is called by the builders before save.
+	quotausagedaily.ScopeIDValidator = quotausagedailyDescScopeID.Validators[0].(func(string) error)
+	// quotausagedailyDescProjectScopeID is the schema descriptor for project_scope_id field.
+	quotausagedailyDescProjectScopeID := quotausagedailyFields[3].Descriptor()
+	// quotausagedaily.DefaultProjectScopeID holds the default value on creation for the project_scope_id field.
+	quotausagedaily.DefaultProjectScopeID = quotausagedailyDescProjectScopeID.Default.(string)
+	// quotausagedailyDescInputTokens is the schema descriptor for input_tokens field.
+	quotausagedailyDescInputTokens := quotausagedailyFields[6].Descriptor()
+	// quotausagedaily.DefaultInputTokens holds the default value on creation for the input_tokens field.
+	quotausagedaily.DefaultInputTokens = quotausagedailyDescInputTokens.Default.(int64)
+	// quotausagedailyDescOutputTokens is the schema descriptor for output_tokens field.
+	quotausagedailyDescOutputTokens := quotausagedailyFields[7].Descriptor()
+	// quotausagedaily.DefaultOutputTokens holds the default value on creation for the output_tokens field.
+	quotausagedaily.DefaultOutputTokens = quotausagedailyDescOutputTokens.Default.(int64)
+	// quotausagedailyDescCacheReadTokens is the schema descriptor for cache_read_tokens field.
+	quotausagedailyDescCacheReadTokens := quotausagedailyFields[8].Descriptor()
+	// quotausagedaily.DefaultCacheReadTokens holds the default value on creation for the cache_read_tokens field.
+	quotausagedaily.DefaultCacheReadTokens = quotausagedailyDescCacheReadTokens.Default.(int64)
+	// quotausagedailyDescCacheWriteTokens is the schema descriptor for cache_write_tokens field.
+	quotausagedailyDescCacheWriteTokens := quotausagedailyFields[9].Descriptor()
+	// quotausagedaily.DefaultCacheWriteTokens holds the default value on creation for the cache_write_tokens field.
+	quotausagedaily.DefaultCacheWriteTokens = quotausagedailyDescCacheWriteTokens.Default.(int64)
+	// quotausagedailyDescInputWeightedMillis is the schema descriptor for input_weighted_millis field.
+	quotausagedailyDescInputWeightedMillis := quotausagedailyFields[10].Descriptor()
+	// quotausagedaily.DefaultInputWeightedMillis holds the default value on creation for the input_weighted_millis field.
+	quotausagedaily.DefaultInputWeightedMillis = quotausagedailyDescInputWeightedMillis.Default.(int64)
+	// quotausagedailyDescOutputWeightedMillis is the schema descriptor for output_weighted_millis field.
+	quotausagedailyDescOutputWeightedMillis := quotausagedailyFields[11].Descriptor()
+	// quotausagedaily.DefaultOutputWeightedMillis holds the default value on creation for the output_weighted_millis field.
+	quotausagedaily.DefaultOutputWeightedMillis = quotausagedailyDescOutputWeightedMillis.Default.(int64)
+	// quotausagedailyDescCacheReadWeightedMillis is the schema descriptor for cache_read_weighted_millis field.
+	quotausagedailyDescCacheReadWeightedMillis := quotausagedailyFields[12].Descriptor()
+	// quotausagedaily.DefaultCacheReadWeightedMillis holds the default value on creation for the cache_read_weighted_millis field.
+	quotausagedaily.DefaultCacheReadWeightedMillis = quotausagedailyDescCacheReadWeightedMillis.Default.(int64)
+	// quotausagedailyDescCacheWriteWeightedMillis is the schema descriptor for cache_write_weighted_millis field.
+	quotausagedailyDescCacheWriteWeightedMillis := quotausagedailyFields[13].Descriptor()
+	// quotausagedaily.DefaultCacheWriteWeightedMillis holds the default value on creation for the cache_write_weighted_millis field.
+	quotausagedaily.DefaultCacheWriteWeightedMillis = quotausagedailyDescCacheWriteWeightedMillis.Default.(int64)
+	// quotausagedailyDescEventCount is the schema descriptor for event_count field.
+	quotausagedailyDescEventCount := quotausagedailyFields[14].Descriptor()
+	// quotausagedaily.DefaultEventCount holds the default value on creation for the event_count field.
+	quotausagedaily.DefaultEventCount = quotausagedailyDescEventCount.Default.(int64)
+	// quotausagedailyDescInputKnownEvents is the schema descriptor for input_known_events field.
+	quotausagedailyDescInputKnownEvents := quotausagedailyFields[15].Descriptor()
+	// quotausagedaily.DefaultInputKnownEvents holds the default value on creation for the input_known_events field.
+	quotausagedaily.DefaultInputKnownEvents = quotausagedailyDescInputKnownEvents.Default.(int64)
+	// quotausagedailyDescOutputKnownEvents is the schema descriptor for output_known_events field.
+	quotausagedailyDescOutputKnownEvents := quotausagedailyFields[16].Descriptor()
+	// quotausagedaily.DefaultOutputKnownEvents holds the default value on creation for the output_known_events field.
+	quotausagedaily.DefaultOutputKnownEvents = quotausagedailyDescOutputKnownEvents.Default.(int64)
+	// quotausagedailyDescCacheReadKnownEvents is the schema descriptor for cache_read_known_events field.
+	quotausagedailyDescCacheReadKnownEvents := quotausagedailyFields[17].Descriptor()
+	// quotausagedaily.DefaultCacheReadKnownEvents holds the default value on creation for the cache_read_known_events field.
+	quotausagedaily.DefaultCacheReadKnownEvents = quotausagedailyDescCacheReadKnownEvents.Default.(int64)
+	// quotausagedailyDescCacheWriteKnownEvents is the schema descriptor for cache_write_known_events field.
+	quotausagedailyDescCacheWriteKnownEvents := quotausagedailyFields[18].Descriptor()
+	// quotausagedaily.DefaultCacheWriteKnownEvents holds the default value on creation for the cache_write_known_events field.
+	quotausagedaily.DefaultCacheWriteKnownEvents = quotausagedailyDescCacheWriteKnownEvents.Default.(int64)
+	// quotausagedailyDescExcludedAnomalies is the schema descriptor for excluded_anomalies field.
+	quotausagedailyDescExcludedAnomalies := quotausagedailyFields[19].Descriptor()
+	// quotausagedaily.DefaultExcludedAnomalies holds the default value on creation for the excluded_anomalies field.
+	quotausagedaily.DefaultExcludedAnomalies = quotausagedailyDescExcludedAnomalies.Default.(int64)
+	// quotausagedailyDescUnmeteredCalls is the schema descriptor for unmetered_calls field.
+	quotausagedailyDescUnmeteredCalls := quotausagedailyFields[20].Descriptor()
+	// quotausagedaily.DefaultUnmeteredCalls holds the default value on creation for the unmetered_calls field.
+	quotausagedaily.DefaultUnmeteredCalls = quotausagedailyDescUnmeteredCalls.Default.(int64)
+	// quotausagedailyDescSaturated is the schema descriptor for saturated field.
+	quotausagedailyDescSaturated := quotausagedailyFields[21].Descriptor()
+	// quotausagedaily.DefaultSaturated holds the default value on creation for the saturated field.
+	quotausagedaily.DefaultSaturated = quotausagedailyDescSaturated.Default.(bool)
+	// quotausagedailyDescLastReceiptAt is the schema descriptor for last_receipt_at field.
+	quotausagedailyDescLastReceiptAt := quotausagedailyFields[22].Descriptor()
+	// quotausagedaily.DefaultLastReceiptAt holds the default value on creation for the last_receipt_at field.
+	quotausagedaily.DefaultLastReceiptAt = quotausagedailyDescLastReceiptAt.Default.(func() time.Time)
+	// quotausagedailyDescID is the schema descriptor for id field.
+	quotausagedailyDescID := quotausagedailyFields[0].Descriptor()
+	// quotausagedaily.DefaultID holds the default value on creation for the id field.
+	quotausagedaily.DefaultID = quotausagedailyDescID.Default.(func() uuid.UUID)
+	quotaweightheadFields := schema.QuotaWeightHead{}.Fields()
+	_ = quotaweightheadFields
+	// quotaweightheadDescCurrentRevision is the schema descriptor for current_revision field.
+	quotaweightheadDescCurrentRevision := quotaweightheadFields[1].Descriptor()
+	// quotaweighthead.DefaultCurrentRevision holds the default value on creation for the current_revision field.
+	quotaweighthead.DefaultCurrentRevision = quotaweightheadDescCurrentRevision.Default.(int64)
+	// quotaweightheadDescUpdatedAt is the schema descriptor for updated_at field.
+	quotaweightheadDescUpdatedAt := quotaweightheadFields[2].Descriptor()
+	// quotaweighthead.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	quotaweighthead.DefaultUpdatedAt = quotaweightheadDescUpdatedAt.Default.(func() time.Time)
+	// quotaweighthead.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	quotaweighthead.UpdateDefaultUpdatedAt = quotaweightheadDescUpdatedAt.UpdateDefault.(func() time.Time)
+	quotaweightrevisionFields := schema.QuotaWeightRevision{}.Fields()
+	_ = quotaweightrevisionFields
+	// quotaweightrevisionDescEffectiveFrom is the schema descriptor for effective_from field.
+	quotaweightrevisionDescEffectiveFrom := quotaweightrevisionFields[1].Descriptor()
+	// quotaweightrevision.DefaultEffectiveFrom holds the default value on creation for the effective_from field.
+	quotaweightrevision.DefaultEffectiveFrom = quotaweightrevisionDescEffectiveFrom.Default.(func() time.Time)
+	// quotaweightrevisionDescCreatedBy is the schema descriptor for created_by field.
+	quotaweightrevisionDescCreatedBy := quotaweightrevisionFields[6].Descriptor()
+	// quotaweightrevision.DefaultCreatedBy holds the default value on creation for the created_by field.
+	quotaweightrevision.DefaultCreatedBy = quotaweightrevisionDescCreatedBy.Default.(string)
 	relayinstanceFields := schema.RelayInstance{}.Fields()
 	_ = relayinstanceFields
 	// relayinstanceDescInternalEndpoint is the schema descriptor for internal_endpoint field.
