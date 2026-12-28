@@ -17,11 +17,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AUDIO_UNAVAILABLE_COPY,
+  AUDIO_UNAVAILABLE_DEDUPE_TTL_MS,
   buildManualPlayRequest,
   hasValidManualPlayBinding,
   isManualPlayPlayedStatus,
   isPositiveSafeInteger,
   isValidManualPlayBindingId,
+  MANUAL_PLAY_SETTLE_TIMEOUT_MS,
   MANUAL_PLAY_TIMEOUT_MS,
   mapPlayRefusedReason,
   matchesPlayRefusedWake,
@@ -106,7 +108,7 @@ describe('voice-manual-play binding & request builder', () => {
     expect(isPositiveSafeInteger(0)).toBe(false);
   });
 
-  it('preflight rejects device.muted, disconnected, !playbackOwner, and invalid binding without Audio unavailable', () => {
+  it('preflight rejects device.muted, disconnected, !playbackOwner, and invalid binding with neutral wording and without Audio unavailable', () => {
     const muted = preflightManualPlay({
       updateId: 'upd-1',
       expectedRevision: 3,
@@ -145,6 +147,7 @@ describe('voice-manual-play binding & request builder', () => {
       expect(nonOwner.reason).toBe('not_playback_owner');
       expect(nonOwner.isAudioUnavailable).toBe(false);
       expect(nonOwner.feedback).not.toContain(AUDIO_UNAVAILABLE_COPY);
+      expect(nonOwner.feedback).not.toContain('another tab');
     }
 
     const missingSession = preflightManualPlay({
@@ -173,16 +176,17 @@ describe('voice-manual-play binding & request builder', () => {
   });
 });
 
-describe('voice-manual-play refusal reason mapping', () => {
-  it('emits Audio unavailable exclusively for synth_failed and verify_rejected', () => {
+describe('voice-manual-play refusal reason mapping & neutral lease truth', () => {
+  it('emits Audio unavailable exclusively for synth_failed and verify_rejected, uses neutral lease wording, and normalizes unknown reasons', () => {
     for (const eligible of ['synth_failed', 'verify_rejected']) {
       const mapped = mapPlayRefusedReason(eligible);
+      expect(mapped.reason).toBe(eligible);
       expect(mapped.isAudioUnavailable).toBe(true);
       expect(mapped.feedback).toBe(AUDIO_UNAVAILABLE_COPY);
       expect(mapped.shouldRefetch).toBe(false);
     }
 
-    const nonAudioUnavailableReasons = [
+    const knownNonAudioReasons = [
       'lease_not_owner',
       'lease_verify_failed',
       'lease_degraded',
@@ -206,22 +210,36 @@ describe('voice-manual-play refusal reason mapping', () => {
       'claim_error',
       'preferences_unavailable',
       'device_permission_unavailable',
-      'unexpected_future_code',
-      '',
-      undefined,
-    ];
+    ] as const;
 
-    for (const reason of nonAudioUnavailableReasons) {
+    for (const reason of knownNonAudioReasons) {
       const mapped = mapPlayRefusedReason(reason);
+      expect(mapped.reason).toBe(reason);
       expect(mapped.isAudioUnavailable).toBe(false);
       expect(mapped.feedback).not.toBe(AUDIO_UNAVAILABLE_COPY);
+      expect(mapped.feedback).not.toContain('another tab');
       expect(mapped.feedback.length).toBeGreaterThan(0);
     }
 
+    // Neutral truthfulness checks on specific reasons:
+    expect(mapPlayRefusedReason('lease_degraded').feedback).not.toContain('another tab');
+    expect(mapPlayRefusedReason('lease_verify_failed').feedback).not.toContain('another tab');
+    expect(mapPlayRefusedReason('not_claimable').feedback).not.toContain('was refreshed');
     expect(mapPlayRefusedReason('not_claimable').shouldRefetch).toBe(true);
+    expect(mapPlayRefusedReason('device_unknown').feedback).not.toContain('Voice reconnected');
+    expect(mapPlayRefusedReason('source_access_error').feedback).not.toContain(
+      'no longer available'
+    );
+    expect(mapPlayRefusedReason('source_access_error').shouldRefetch).toBe(false);
     expect(mapPlayRefusedReason('source_access_denied').shouldRefetch).toBe(true);
-    expect(mapPlayRefusedReason('account_disabled').shouldRefetch).toBe(false);
-    expect(mapPlayRefusedReason('device_muted').shouldRefetch).toBe(false);
+
+    // Arbitrary unrecognized reasons always normalize to 'unknown' (never raw content).
+    for (const raw of ['synthetic-unrecognized', 'unexpected_future_code', '', '   ', undefined]) {
+      const mapped = mapPlayRefusedReason(raw);
+      expect(mapped.reason).toBe('unknown');
+      expect(mapped.isAudioUnavailable).toBe(false);
+      expect(mapped.feedback).not.toBe(AUDIO_UNAVAILABLE_COPY);
+    }
   });
 });
 
@@ -230,7 +248,7 @@ describe('VoiceManualPlayTracker', () => {
     vi.useRealTimers();
   });
 
-  it('strictly filters play_refused wakes across all binding tuple fields and revision', () => {
+  it('strictly filters play_refused wakes across kind, action, all binding tuple fields, and revision', () => {
     const tracker = new VoiceManualPlayTracker({ scheduleTimers: false });
     const started = tracker.beginPlay({
       updateId: 'upd-1',
@@ -241,14 +259,24 @@ describe('VoiceManualPlayTracker', () => {
     expect(started.ok).toBe(true);
     if (!started.ok) return;
 
-    tracker.recordHttpAccepted('upd-1', 4, 'card_only');
+    const accepted = tracker.recordHttpAccepted('upd-1', started.attemptId, 4, 'card_only');
+    expect(accepted.accepted).toBe(true);
     const pending = tracker.getPending('upd-1');
     expect(pending).not.toBeNull();
     if (!pending) return;
 
-    // Non-play_refused actions are ignored.
+    // Non-play_refused actions and non-update_changed wake kinds are ignored.
     expect(matchesPlayRefusedWake(pending, makeRefusedWake({ action: 'play' }))).toBe(false);
     expect(tracker.handleWake(makeRefusedWake({ action: 'play' }))).toEqual({ matched: false });
+    expect(tracker.handleWake(makeRefusedWake({ kind: 'prefs_changed' }))).toEqual({
+      matched: false,
+    });
+    expect(tracker.handleWake(makeRefusedWake({ kind: 'device_changed' }))).toEqual({
+      matched: false,
+    });
+    const { kind: _omittedKind, ...wakeWithoutKind } = makeRefusedWake();
+    void _omittedKind;
+    expect(tracker.handleWake(wakeWithoutKind)).toEqual({ matched: false });
 
     // Every single binding field mismatch must be ignored without clearing pending.
     const mismatches: Partial<VoiceManualPlayWakeDetail>[] = [
@@ -279,6 +307,7 @@ describe('VoiceManualPlayTracker', () => {
     const matched = tracker.handleWake(makeRefusedWake({ reason: 'account_disabled' }));
     expect(matched).toEqual({
       matched: true,
+      attemptId: started.attemptId,
       updateId: 'upd-1',
       reason: 'account_disabled',
       feedback: 'Proactive updates are turned off for your account.',
@@ -290,27 +319,88 @@ describe('VoiceManualPlayTracker', () => {
     expect(tracker.isInFlight('upd-1')).toBe(false);
   });
 
-  it('matches play_refused arriving via SSE before HTTP 200 settles using expectedRevision + 1', () => {
-    const tracker = new VoiceManualPlayTracker({ scheduleTimers: false });
-    const started = tracker.beginPlay({
+  it('isolates late HTTP failure and late HTTP acceptance across timeout A -> retry B (including same-revision retry)', () => {
+    let clock = 0;
+    const tracker = new VoiceManualPlayTracker({ scheduleTimers: false, now: () => clock });
+
+    // Case 1: Timeout A (rev 3) -> retry B (rev 4), late A failure and late A acceptance cannot affect B.
+    const attemptA = tracker.beginPlay({
       updateId: 'upd-1',
       expectedRevision: 3,
       deviceMuted: false,
       binding: makeBinding(),
     });
-    expect(started.ok).toBe(true);
+    expect(attemptA.ok).toBe(true);
+    if (!attemptA.ok) return;
 
-    const matched = tracker.handleWake(makeRefusedWake({ revision: 4, reason: 'device_muted' }));
-    expect(matched.matched).toBe(true);
-    if (matched.matched) {
-      expect(matched.reason).toBe('device_muted');
-      expect(matched.isAudioUnavailable).toBe(false);
-      expect(matched.settledAsPlayed).toBe(false);
-    }
+    clock = MANUAL_PLAY_TIMEOUT_MS + 1;
+    expect(tracker.expireTimedOut(clock)).toHaveLength(1);
     expect(tracker.isInFlight('upd-1')).toBe(false);
+
+    const attemptB = tracker.beginPlay({
+      updateId: 'upd-1',
+      expectedRevision: 4,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(attemptB.ok).toBe(true);
+    if (!attemptB.ok) return;
+    expect(attemptB.attemptId).not.toBe(attemptA.attemptId);
+
+    // Late A failure cannot clear B.
+    expect(tracker.recordHttpFailed('upd-1', attemptA.attemptId)).toBe(false);
+    expect(tracker.isInFlight('upd-1')).toBe(true);
+
+    // Late A acceptance (rev 4) cannot rewrite B's revision or authorize A's refusal against B.
+    const lateAcceptA = tracker.recordHttpAccepted('upd-1', attemptA.attemptId, 4, 'card_only');
+    expect(lateAcceptA.accepted).toBe(false);
+    expect(tracker.handleWake(makeRefusedWake({ revision: 4 })).matched).toBe(false);
+    expect(tracker.isInFlight('upd-1')).toBe(true);
+
+    // Invalid or unexpected committed revision on B is rejected.
+    expect(tracker.recordHttpAccepted('upd-1', attemptB.attemptId, 4).accepted).toBe(false);
+    expect(tracker.recordHttpAccepted('upd-1', attemptB.attemptId, 0).accepted).toBe(false);
+    expect(tracker.recordHttpAccepted('upd-1', attemptB.attemptId, 6).accepted).toBe(false);
+    expect(tracker.getPending('upd-1')?.committedRevision).toBeNull();
+
+    // Valid B acceptance (rev 5) succeeds.
+    expect(tracker.recordHttpAccepted('upd-1', attemptB.attemptId, 5).accepted).toBe(true);
+    expect(tracker.getPending('upd-1')?.committedRevision).toBe(5);
+
+    // Clear B via B failure.
+    expect(tracker.recordHttpFailed('upd-1', attemptB.attemptId)).toBe(true);
+    expect(tracker.isInFlight('upd-1')).toBe(false);
+
+    // Case 2: Same-revision retry after timeout (A at rev 3 times out -> B retries at rev 3).
+    const sameRevA = tracker.beginPlay({
+      updateId: 'upd-1',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(sameRevA.ok).toBe(true);
+    if (!sameRevA.ok) return;
+
+    clock += MANUAL_PLAY_TIMEOUT_MS + 1;
+    expect(tracker.expireTimedOut(clock)).toHaveLength(1);
+
+    const sameRevB = tracker.beginPlay({
+      updateId: 'upd-1',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(sameRevB.ok).toBe(true);
+    if (!sameRevB.ok) return;
+
+    // Late A acceptance & failure at same revision are still rejected because attemptId differs.
+    expect(tracker.recordHttpAccepted('upd-1', sameRevA.attemptId, 4).accepted).toBe(false);
+    expect(tracker.recordHttpFailed('upd-1', sameRevA.attemptId)).toBe(false);
+    expect(tracker.getPending('upd-1')?.attemptId).toBe(sameRevB.attemptId);
+    expect(tracker.getPending('upd-1')?.committedRevision).toBeNull();
   });
 
-  it('enforces no false Played on HTTP 200, claiming, interrupted, or timeout — only spoken sets Played', () => {
+  it('prevents replay false success on historically spoken/interrupted cards and requires fresh post-claim revision evidence', () => {
     expect(isManualPlayPlayedStatus('spoken')).toBe(true);
     for (const nonPlayed of [
       'pending',
@@ -331,18 +421,21 @@ describe('VoiceManualPlayTracker', () => {
     }
 
     const tracker = new VoiceManualPlayTracker({ scheduleTimers: false });
-    const start1 = tracker.beginPlay({
+
+    // Replaying an already-spoken card (click rev 3 -> HTTP 200 rev 4 with unchanged 'spoken').
+    const replay = tracker.beginPlay({
       updateId: 'upd-1',
-      expectedRevision: 1,
+      expectedRevision: 3,
       deviceMuted: false,
       binding: makeBinding(),
     });
-    expect(start1.ok).toBe(true);
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) return;
 
     // Double-click while in flight is blocked.
     const dup = tracker.beginPlay({
       updateId: 'upd-1',
-      expectedRevision: 1,
+      expectedRevision: 3,
       deviceMuted: false,
       binding: makeBinding(),
     });
@@ -351,78 +444,93 @@ describe('VoiceManualPlayTracker', () => {
       expect(dup.reason).toBe('already_in_flight');
     }
 
-    // HTTP 200 never transitions to Played.
-    const accepted = tracker.recordHttpAccepted('upd-1', 2, 'card_only');
+    const accepted = tracker.recordHttpAccepted('upd-1', replay.attemptId, 4, 'spoken');
+    expect(accepted.accepted).toBe(true);
     expect(accepted.settledAsPlayed).toBe(false);
-    expect(tracker.isInFlight('upd-1')).toBe(true);
 
-    // Claiming keeps lock active and is not Played.
-    const claiming = tracker.reconcileDeliveryStatus('upd-1', 'claiming');
-    expect(claiming).toEqual({
-      outcome: 'claiming',
+    // Historical 'spoken', 'interrupted', or stale 'claiming' at rev <= 4 cannot settle this replay!
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 3)).toEqual({
+      outcome: 'stale_ignored',
+      settledAsPlayed: false,
+      clearedPending: false,
+    });
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 4)).toEqual({
+      outcome: 'stale_ignored',
+      settledAsPlayed: false,
+      clearedPending: false,
+    });
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'interrupted', 4)).toEqual({
+      outcome: 'stale_ignored',
+      settledAsPlayed: false,
+      clearedPending: false,
+    });
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'claiming', 4)).toEqual({
+      outcome: 'stale_ignored',
       settledAsPlayed: false,
       clearedPending: false,
     });
     expect(tracker.isInFlight('upd-1')).toBe(true);
 
-    // Interrupted clears lock and is NOT Played.
-    const interrupted = tracker.reconcileDeliveryStatus('upd-1', 'interrupted');
-    expect(interrupted).toEqual({
-      outcome: 'interrupted',
+    // Fresh claim at rev 5 advances to claiming (still not Played).
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'claiming', 5)).toEqual({
+      outcome: 'claiming',
       settledAsPlayed: false,
-      clearedPending: true,
+      clearedPending: false,
     });
-    expect(tracker.isInFlight('upd-1')).toBe(false);
-
-    // Fresh explicit replay after settlement uses incremented expected_revision.
-    const replay = tracker.beginPlay({
-      updateId: 'upd-1',
-      expectedRevision: 3,
-      deviceMuted: false,
-      binding: makeBinding(),
+    // Even at rev 5 (the claim rev itself), 'spoken' is not beyond claim.
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 5)).toEqual({
+      outcome: 'stale_ignored',
+      settledAsPlayed: false,
+      clearedPending: false,
     });
-    expect(replay.ok).toBe(true);
-    if (replay.ok) {
-      expect(replay.request.expected_revision).toBe(3);
-    }
+    expect(tracker.isInFlight('upd-1')).toBe(true);
 
-    // Only delivery_status === 'spoken' establishes Played and releases lock.
-    const spoken = tracker.reconcileDeliveryStatus('upd-1', 'spoken');
-    expect(spoken).toEqual({
+    // Fresh post-claim settlement at rev 6 establishes Played and releases lock.
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 6)).toEqual({
       outcome: 'played',
       settledAsPlayed: true,
       clearedPending: true,
     });
     expect(tracker.isInFlight('upd-1')).toBe(false);
 
-    // Another fresh explicit replay after spoken succeeds with next revision.
-    const replayAfterSpoken = tracker.beginPlay({
+    // Coalesced settlement (missed intermediate claiming rev 8, observed spoken directly at rev 9).
+    const replay2 = tracker.beginPlay({
       updateId: 'upd-1',
-      expectedRevision: 5,
+      expectedRevision: 6,
       deviceMuted: false,
       binding: makeBinding(),
     });
-    expect(replayAfterSpoken.ok).toBe(true);
-    if (replayAfterSpoken.ok) {
-      expect(replayAfterSpoken.request.expected_revision).toBe(5);
-    }
+    expect(replay2.ok).toBe(true);
+    if (!replay2.ok) return;
+    tracker.recordHttpAccepted('upd-1', replay2.attemptId, 7, 'spoken');
+    // Rev 8 (commitRev + 1) without observed claiming is still too early for settled spoken.
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 8).settledAsPlayed).toBe(false);
+    // Rev 9 (commitRev + 2) settles cleanly.
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 9)).toEqual({
+      outcome: 'played',
+      settledAsPlayed: true,
+      clearedPending: true,
+    });
+    expect(tracker.isInFlight('upd-1')).toBe(false);
   });
 
-  it('never transitions to Played on MANUAL_PLAY_TIMEOUT_MS and releases lock for retry', () => {
+  it('never infers Played on startup timeout or post-claim settle timeout, and never strands a claiming lock forever', () => {
     vi.useFakeTimers();
     const timeouts: ManualPlayCancelledEvent[] = [];
     const tracker = new VoiceManualPlayTracker({
       onTimeout: (ev) => timeouts.push(ev),
     });
 
-    const started = tracker.beginPlay({
+    // Startup timeout (no claim within MANUAL_PLAY_TIMEOUT_MS).
+    const start1 = tracker.beginPlay({
       updateId: 'upd-timeout',
       expectedRevision: 2,
       deviceMuted: false,
       binding: makeBinding(),
     });
-    expect(started.ok).toBe(true);
-    tracker.recordHttpAccepted('upd-timeout', 3, 'catch_up');
+    expect(start1.ok).toBe(true);
+    if (!start1.ok) return;
+    tracker.recordHttpAccepted('upd-timeout', start1.attemptId, 3, 'catch_up');
 
     vi.advanceTimersByTime(MANUAL_PLAY_TIMEOUT_MS - 1);
     expect(timeouts).toHaveLength(0);
@@ -431,26 +539,50 @@ describe('VoiceManualPlayTracker', () => {
     vi.advanceTimersByTime(1);
     expect(timeouts).toHaveLength(1);
     expect(timeouts[0]).toEqual({
+      attemptId: start1.attemptId,
       updateId: 'upd-timeout',
       reason: 'timeout',
       feedback: 'Could not start audio in this tab. Try again.',
       isAudioUnavailable: false,
       settledAsPlayed: false,
+      shouldRefetch: false,
     });
     expect(tracker.isInFlight('upd-timeout')).toBe(false);
 
-    // Retry succeeds cleanly after timeout.
-    const retry = tracker.beginPlay({
+    // Missed terminal refresh after claiming: bounded settle timeout releases lock without inferring Played.
+    const start2 = tracker.beginPlay({
       updateId: 'upd-timeout',
       expectedRevision: 3,
       deviceMuted: false,
       binding: makeBinding(),
     });
-    expect(retry.ok).toBe(true);
+    expect(start2.ok).toBe(true);
+    if (!start2.ok) return;
+    tracker.recordHttpAccepted('upd-timeout', start2.attemptId, 4, 'catch_up');
+    expect(tracker.reconcileDeliveryStatus('upd-timeout', 'claiming', 5).outcome).toBe('claiming');
+
+    // Startup timeout passes without cancelling active claiming attempt.
+    vi.advanceTimersByTime(MANUAL_PLAY_TIMEOUT_MS);
+    expect(timeouts).toHaveLength(1);
+    expect(tracker.isInFlight('upd-timeout')).toBe(true);
+
+    // Advancing to MANUAL_PLAY_SETTLE_TIMEOUT_MS releases the lock cleanly with shouldRefetch: true.
+    vi.advanceTimersByTime(MANUAL_PLAY_SETTLE_TIMEOUT_MS - MANUAL_PLAY_TIMEOUT_MS);
+    expect(timeouts).toHaveLength(2);
+    expect(timeouts[1]).toEqual({
+      attemptId: start2.attemptId,
+      updateId: 'upd-timeout',
+      reason: 'settle_timeout',
+      feedback: 'Could not confirm audio playback in this tab. Try again.',
+      isAudioUnavailable: false,
+      settledAsPlayed: false,
+      shouldRefetch: true,
+    });
+    expect(tracker.isInFlight('upd-timeout')).toBe(false);
     tracker.dispose();
   });
 
-  it('cancels pending tracker cleanly on disconnect, session/epoch reconnect, owner loss, or lease drift', () => {
+  it('cancels pending tracker cleanly on disconnect, session/epoch reconnect, owner loss, or lease drift with neutral copy', () => {
     const tracker = new VoiceManualPlayTracker({ scheduleTimers: false });
 
     const cases: Array<{
@@ -513,99 +645,188 @@ describe('VoiceManualPlayTracker', () => {
       expect(cancelled[0].reason, tc.label).toBe(tc.expectedReason);
       expect(cancelled[0].settledAsPlayed, tc.label).toBe(false);
       expect(cancelled[0].isAudioUnavailable, tc.label).toBe(false);
+      expect(cancelled[0].feedback, tc.label).not.toContain('another tab');
       expect(tracker.isInFlight('upd-drift'), tc.label).toBe(false);
     }
   });
 
-  it('deduplicates Audio unavailable across WS caption span and SSE play_refused in either order', () => {
-    const tracker = new VoiceManualPlayTracker({ scheduleTimers: false });
+  it('scopes Audio unavailable dedupe to attributable attempts and never silences future failures from unrelated earlier captions', () => {
+    let clock = 1000;
+    const tracker = new VoiceManualPlayTracker({ scheduleTimers: false, now: () => clock });
 
-    // Order 1: WS caption span arrives first, then SSE play_refused(synth_failed).
-    expect(
-      tracker.beginPlay({
-        updateId: 'upd-a',
-        expectedRevision: 1,
-        deviceMuted: false,
-        binding: makeBinding({ sessionEpoch: 2 }),
-      }).ok
-    ).toBe(true);
-    tracker.recordHttpAccepted('upd-a', 2, 'card_only');
+    // Unrelated earlier caption when zero manual-Play attempts are pending must NOT silence a future failure.
+    const unrelatedCap = tracker.handleAudioUnavailableCaption(2);
+    expect(unrelatedCap).toEqual({
+      feedback: AUDIO_UNAVAILABLE_COPY,
+      suppressAnnouncement: false,
+      attributedAttemptId: null,
+    });
 
-    const capFirst = tracker.handleAudioUnavailableCaption(2);
-    expect(capFirst).toEqual({
+    const a1 = tracker.beginPlay({
+      updateId: 'upd-1',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding({ sessionEpoch: 2 }),
+    });
+    expect(a1.ok).toBe(true);
+    if (!a1.ok) return;
+
+    const r1 = tracker.handleWake(makeRefusedWake({ reason: 'synth_failed' }));
+    expect(r1).toMatchObject({
+      matched: true,
+      attemptId: a1.attemptId,
+      isAudioUnavailable: true,
       feedback: AUDIO_UNAVAILABLE_COPY,
       suppressAnnouncement: false,
     });
 
-    const sseSecond = tracker.handleWake(
-      makeRefusedWake({
-        update_id: 'upd-a',
-        revision: 2,
-        session_epoch: 2,
-        reason: 'synth_failed',
-      })
-    );
-    expect(sseSecond.matched).toBe(true);
-    if (sseSecond.matched) {
-      expect(sseSecond.isAudioUnavailable).toBe(true);
-      expect(sseSecond.feedback).toBe(AUDIO_UNAVAILABLE_COPY);
-      expect(sseSecond.suppressAnnouncement).toBe(true);
-    }
-
-    // Order 2: SSE play_refused(verify_rejected) arrives first on fresh replay, then WS caption.
-    expect(
-      tracker.beginPlay({
-        updateId: 'upd-a',
-        expectedRevision: 2,
-        deviceMuted: false,
-        binding: makeBinding({ sessionEpoch: 2 }),
-      }).ok
-    ).toBe(true);
-    tracker.recordHttpAccepted('upd-a', 3, 'card_only');
-
-    const sseFirst = tracker.handleWake(
-      makeRefusedWake({
-        update_id: 'upd-a',
-        revision: 3,
-        session_epoch: 2,
-        reason: 'verify_rejected',
-      })
-    );
-    expect(sseFirst.matched).toBe(true);
-    if (sseFirst.matched) {
-      expect(sseFirst.isAudioUnavailable).toBe(true);
-      expect(sseFirst.feedback).toBe(AUDIO_UNAVAILABLE_COPY);
-      expect(sseFirst.suppressAnnouncement).toBe(false);
-    }
-
-    const capSecond = tracker.handleAudioUnavailableCaption(2);
-    expect(capSecond).toEqual({
+    // Subsequent WS caption for r1 IS suppressed (SSE-first -> WS-second).
+    const capAfterR1 = tracker.handleAudioUnavailableCaption(2);
+    expect(capAfterR1).toEqual({
       feedback: AUDIO_UNAVAILABLE_COPY,
       suppressAnnouncement: true,
+      attributedAttemptId: a1.attemptId,
     });
+
+    // Order 2: WS caption arrives while single attempt a2 is in flight -> SSE refusal is suppressed.
+    const a2 = tracker.beginPlay({
+      updateId: 'upd-1',
+      expectedRevision: 4,
+      deviceMuted: false,
+      binding: makeBinding({ sessionEpoch: 2 }),
+    });
+    expect(a2.ok).toBe(true);
+    if (!a2.ok) return;
+    tracker.recordHttpAccepted('upd-1', a2.attemptId, 5, 'card_only');
+
+    const capDuringA2 = tracker.handleAudioUnavailableCaption(2);
+    expect(capDuringA2).toEqual({
+      feedback: AUDIO_UNAVAILABLE_COPY,
+      suppressAnnouncement: false,
+      attributedAttemptId: a2.attemptId,
+    });
+
+    const r2 = tracker.handleWake(makeRefusedWake({ revision: 5, reason: 'verify_rejected' }));
+    expect(r2).toMatchObject({
+      matched: true,
+      attemptId: a2.attemptId,
+      isAudioUnavailable: true,
+      suppressAnnouncement: true,
+    });
+
+    // TTL expiration: stale refusal beyond AUDIO_UNAVAILABLE_DEDUPE_TTL_MS does not suppress later caption.
+    const a3 = tracker.beginPlay({
+      updateId: 'upd-1',
+      expectedRevision: 5,
+      deviceMuted: false,
+      binding: makeBinding({ sessionEpoch: 2 }),
+    });
+    expect(a3.ok).toBe(true);
+    if (!a3.ok) return;
+    expect(
+      tracker.handleWake(makeRefusedWake({ revision: 6, reason: 'synth_failed' })).matched
+    ).toBe(true);
+    clock += AUDIO_UNAVAILABLE_DEDUPE_TTL_MS + 1;
+    expect(tracker.handleAudioUnavailableCaption(2)).toEqual({
+      feedback: AUDIO_UNAVAILABLE_COPY,
+      suppressAnnouncement: false,
+      attributedAttemptId: null,
+    });
+
+    // Ambiguous uncorrelated caption across two concurrent pending attempts does not swallow either.
+    const c1 = tracker.beginPlay({
+      updateId: 'upd-c1',
+      expectedRevision: 1,
+      deviceMuted: false,
+      binding: makeBinding({ sessionEpoch: 2 }),
+    });
+    const c2 = tracker.beginPlay({
+      updateId: 'upd-c2',
+      expectedRevision: 1,
+      deviceMuted: false,
+      binding: makeBinding({ sessionEpoch: 2 }),
+    });
+    expect(c1.ok && c2.ok).toBe(true);
+    expect(tracker.handleAudioUnavailableCaption(2)).toEqual({
+      feedback: AUDIO_UNAVAILABLE_COPY,
+      suppressAnnouncement: false,
+      attributedAttemptId: null,
+    });
+    const rc1 = tracker.handleWake(
+      makeRefusedWake({ update_id: 'upd-c1', revision: 2, reason: 'synth_failed' })
+    );
+    expect(rc1).toMatchObject({ matched: true, suppressAnnouncement: false });
+
+    // Binding change clears dedupe bookkeeping cleanly.
+    tracker.handleBindingChange(makeBinding({ sessionEpoch: 3 }));
+    expect(tracker.handleAudioUnavailableCaption(2).suppressAnnouncement).toBe(false);
   });
 
-  it('releases per-card lock on recordHttpFailed (e.g. HTTP 409 revision_conflict)', () => {
-    const tracker = new VoiceManualPlayTracker({ scheduleTimers: false });
-    expect(
-      tracker.beginPlay({
-        updateId: 'upd-409',
-        expectedRevision: 4,
-        deviceMuted: false,
-        binding: makeBinding(),
-      }).ok
-    ).toBe(true);
-    expect(tracker.isInFlight('upd-409')).toBe(true);
+  it('expireTimedOut enforces exact startup and post-claim settle boundaries without early expiry', () => {
+    let clock = 1000;
+    const tracker = new VoiceManualPlayTracker({ scheduleTimers: false, now: () => clock });
 
-    expect(tracker.recordHttpFailed('upd-409')).toBe(true);
-    expect(tracker.isInFlight('upd-409')).toBe(false);
-
-    const retry = tracker.beginPlay({
-      updateId: 'upd-409',
-      expectedRevision: 5,
+    const a1 = tracker.beginPlay({
+      updateId: 'upd-exp',
+      expectedRevision: 1,
       deviceMuted: false,
       binding: makeBinding(),
     });
-    expect(retry.ok).toBe(true);
+    expect(a1.ok).toBe(true);
+
+    // 1ms before startup timeout must NOT expire.
+    expect(tracker.expireTimedOut(clock + MANUAL_PLAY_TIMEOUT_MS - 1)).toEqual([]);
+    expect(tracker.isInFlight('upd-exp')).toBe(true);
+
+    // Exactly at startup timeout expires cleanly without Played.
+    const expired1 = tracker.expireTimedOut(clock + MANUAL_PLAY_TIMEOUT_MS);
+    expect(expired1).toHaveLength(1);
+    expect(expired1[0].reason).toBe('timeout');
+    expect(expired1[0].settledAsPlayed).toBe(false);
+    expect(tracker.isInFlight('upd-exp')).toBe(false);
+
+    // Post-claim settle timeout boundary: 1ms before must NOT expire, at boundary expires with shouldRefetch: true.
+    clock = 50_000;
+    const a2 = tracker.beginPlay({
+      updateId: 'upd-exp',
+      expectedRevision: 2,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(a2.ok).toBe(true);
+    if (!a2.ok) return;
+    tracker.recordHttpAccepted('upd-exp', a2.attemptId, 3, 'card_only');
+    clock = 51_000;
+    expect(tracker.reconcileDeliveryStatus('upd-exp', 'claiming', 4).outcome).toBe('claiming');
+
+    expect(tracker.expireTimedOut(51_000 + MANUAL_PLAY_SETTLE_TIMEOUT_MS - 1)).toEqual([]);
+    expect(tracker.isInFlight('upd-exp')).toBe(true);
+
+    const expired2 = tracker.expireTimedOut(51_000 + MANUAL_PLAY_SETTLE_TIMEOUT_MS);
+    expect(expired2).toHaveLength(1);
+    expect(expired2[0].reason).toBe('settle_timeout');
+    expect(expired2[0].settledAsPlayed).toBe(false);
+    expect(expired2[0].shouldRefetch).toBe(true);
+    expect(tracker.isInFlight('upd-exp')).toBe(false);
+  });
+
+  it('matches play_refused arriving via SSE before HTTP 200 settles using expectedRevision + 1', () => {
+    const tracker = new VoiceManualPlayTracker({ scheduleTimers: false });
+    const started = tracker.beginPlay({
+      updateId: 'upd-1',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(started.ok).toBe(true);
+
+    const matched = tracker.handleWake(makeRefusedWake({ revision: 4, reason: 'device_muted' }));
+    expect(matched.matched).toBe(true);
+    if (matched.matched) {
+      expect(matched.reason).toBe('device_muted');
+      expect(matched.isAudioUnavailable).toBe(false);
+      expect(matched.settledAsPlayed).toBe(false);
+    }
+    expect(tracker.isInFlight('upd-1')).toBe(false);
   });
 });

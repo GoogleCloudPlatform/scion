@@ -26,6 +26,19 @@ import type { VoiceProactiveDeliveryStatus, VoiceProactiveWakeDetail } from './v
 /** Default client-side timeout waiting for Hub claim/refusal after manual Play. */
 export const MANUAL_PLAY_TIMEOUT_MS = 10_000;
 
+/**
+ * Default client-side timeout waiting for terminal settlement (`spoken` or
+ * `interrupted`) after `claiming`, so a missed terminal refresh cannot strand
+ * an in-flight lock forever. Never infers `Played`.
+ */
+export const MANUAL_PLAY_SETTLE_TIMEOUT_MS = 60_000;
+
+/** Correlation TTL for attempt-scoped `"Audio unavailable."` deduplication. */
+export const AUDIO_UNAVAILABLE_DEDUPE_TTL_MS = 15_000;
+
+/** Maximum retained dedupe entries to keep bookkeeping strictly bounded. */
+const MAX_AUDIO_UNAVAILABLE_DEDUPE_ENTRIES = 64;
+
 /** Display-only speech-failure copy (emitted only for eligible speech failures). */
 export const AUDIO_UNAVAILABLE_COPY = 'Audio unavailable.';
 
@@ -92,30 +105,65 @@ export type ManualPlayPreflightResult =
       readonly isAudioUnavailable: false;
     };
 
+/** Closed-set normalized Hub `play_refused` reason codes (unknown values normalize to `'unknown'`). */
+export type ManualPlayRefusedReason =
+  | 'lease_not_owner'
+  | 'lease_verify_failed'
+  | 'lease_degraded'
+  | 'lease_lost'
+  | 'account_disabled'
+  | 'device_muted'
+  | 'not_claimable'
+  | 'synth_failed'
+  | 'verify_rejected'
+  | 'not_connected'
+  | 'device_unknown'
+  | 'foreground_busy'
+  | 'skipped_busy'
+  | 'away'
+  | 'not_visible'
+  | 'not_audio_ready'
+  | 'readiness_stale'
+  | 'source_access_denied'
+  | 'source_access_error'
+  | 'experiment_off'
+  | 'proactive_not_granted'
+  | 'interrupted_before_claim'
+  | 'claim_error'
+  | 'preferences_unavailable'
+  | 'device_permission_unavailable'
+  | 'unknown';
+
 export interface ManualPlayRefusalFeedback {
-  readonly reason: string;
+  readonly reason: ManualPlayRefusedReason;
   readonly feedback: string;
   readonly isAudioUnavailable: boolean;
   readonly shouldRefetch: boolean;
 }
 
 export interface PendingManualPlay {
+  /** Immutable local attempt identity, unique per `beginPlay()` call. */
+  readonly attemptId: string;
   readonly updateId: string;
   readonly expectedRevision: number;
   /** Committed revision returned by HTTP 200 (`expectedRevision + 1`), or null before HTTP settles. */
   readonly committedRevision: number | null;
+  /** Authoritative revision observed on `claiming` (`> committedRevision`), or null before claim. */
+  readonly claimedRevision: number | null;
   readonly installationId: string;
   readonly deviceId: string;
   readonly sessionId: string;
   readonly sessionEpoch: number;
   readonly leaseGeneration: number;
   readonly startedAtMs: number;
+  readonly claimedAtMs: number | null;
   readonly claiming: boolean;
 }
 
 export type BeginManualPlayResult =
   | {
       readonly ok: true;
+      readonly attemptId: string;
       readonly request: ManualPlayActionRequest;
       readonly pending: PendingManualPlay;
     }
@@ -127,6 +175,8 @@ export type BeginManualPlayResult =
     };
 
 export interface ManualPlayHttpAcceptedResult {
+  /** True iff `attemptId` matched the active attempt and `committedRevision` was valid (`expectedRevision + 1`). */
+  readonly accepted: boolean;
   /** HTTP 200 on manual Play never transitions a card to `Played`. */
   readonly settledAsPlayed: false;
   readonly pending: PendingManualPlay | null;
@@ -137,11 +187,12 @@ export type ManualPlayDeliveryReconcileOutcome =
   | 'interrupted'
   | 'claiming'
   | 'pending'
+  | 'stale_ignored'
   | 'cleared';
 
 export interface ManualPlayDeliveryReconcileResult {
   readonly outcome: ManualPlayDeliveryReconcileOutcome;
-  /** True exclusively when `delivery_status === 'spoken'`. */
+  /** True exclusively when fresh post-claim `delivery_status === 'spoken'` settles this attempt. */
   readonly settledAsPlayed: boolean;
   readonly clearedPending: boolean;
 }
@@ -152,8 +203,9 @@ export type ManualPlayWakeHandleResult =
     }
   | {
       readonly matched: true;
+      readonly attemptId: string;
       readonly updateId: string;
-      readonly reason: string;
+      readonly reason: ManualPlayRefusedReason;
       readonly feedback: string;
       readonly isAudioUnavailable: boolean;
       readonly suppressAnnouncement: boolean;
@@ -161,9 +213,16 @@ export type ManualPlayWakeHandleResult =
       readonly settledAsPlayed: false;
     };
 
+export interface ManualPlayCaptionAttribution {
+  readonly attemptId?: string;
+  readonly updateId?: string;
+  readonly revision?: number;
+}
+
 export interface ManualPlayCaptionDedupeResult {
   readonly feedback: typeof AUDIO_UNAVAILABLE_COPY;
   readonly suppressAnnouncement: boolean;
+  readonly attributedAttemptId: string | null;
 }
 
 export type ManualPlayDriftReason =
@@ -173,32 +232,61 @@ export type ManualPlayDriftReason =
   | 'lease_changed';
 
 export interface ManualPlayCancelledEvent {
+  readonly attemptId: string;
   readonly updateId: string;
-  readonly reason: ManualPlayDriftReason | 'timeout';
+  readonly reason: ManualPlayDriftReason | 'timeout' | 'settle_timeout';
   readonly feedback: string;
   readonly isAudioUnavailable: false;
   readonly settledAsPlayed: false;
+  readonly shouldRefetch: boolean;
 }
 
 export interface VoiceManualPlayTrackerOptions {
   readonly timeoutMs?: number;
+  readonly settleTimeoutMs?: number;
+  readonly dedupeTtlMs?: number;
   readonly now?: () => number;
   readonly onTimeout?: (event: ManualPlayCancelledEvent) => void;
   /** When false, skips scheduling `setTimeout` (use `expireTimedOut(nowMs)` instead). */
   readonly scheduleTimers?: boolean;
 }
 
-const LEASE_LOSS_FEEDBACK = 'Audio is active in another tab. Select Listen here, then try again.';
-const TAKEOVER_FEEDBACK = 'Audio moved to another tab. Select Listen here, then try again.';
+interface RecentRefusalDedupeEntry {
+  readonly attemptId: string;
+  readonly updateId: string;
+  readonly revision: number;
+  readonly sessionEpoch: number;
+  readonly recordedAtMs: number;
+  consumedByCaption: boolean;
+}
+
+interface AttributedCaptionDedupeEntry {
+  readonly attemptId: string;
+  readonly sessionEpoch: number;
+  readonly recordedAtMs: number;
+}
+
+const NOT_OWNER_FEEDBACK =
+  'This tab does not currently control Voice audio. Select Listen here, then try again.';
+const LEASE_CHECK_FAILED_FEEDBACK = 'Could not verify Voice audio control for this tab. Try again.';
+const LEASE_CHANGED_FEEDBACK =
+  'Voice audio control changed for this tab. Select Listen here, then try again.';
 const DISCONNECTED_FEEDBACK = 'Connect Voice to play this update.';
-const RECONNECTED_FEEDBACK = 'Voice reconnected. Select Play to try again.';
+const SESSION_CHANGED_FEEDBACK = 'Voice session changed. Select Play to try again.';
+const CONNECTION_CHANGED_FEEDBACK =
+  'Voice connection changed. Reconnect if needed and select Play to try again.';
 const DEVICE_MUTED_FEEDBACK = 'Muted on this device. Unmute to play.';
 const ACCOUNT_DISABLED_FEEDBACK = 'Proactive updates are turned off for your account.';
-const NOT_CLAIMABLE_FEEDBACK = 'Update is no longer available and was refreshed.';
+const NOT_CLAIMABLE_FEEDBACK =
+  'This update changed and could not be played. Refresh and try again.';
 const TIMEOUT_FEEDBACK = 'Could not start audio in this tab. Try again.';
+const SETTLE_TIMEOUT_FEEDBACK = 'Could not confirm audio playback in this tab. Try again.';
 const GENERIC_FAILURE_FEEDBACK = 'Could not start audio. Try again.';
 
-const ELIGIBLE_AUDIO_UNAVAILABLE_REASONS = new Set<string>(['synth_failed', 'verify_rejected']);
+const ELIGIBLE_AUDIO_UNAVAILABLE_REASONS = new Set<ManualPlayRefusedReason>([
+  'synth_failed',
+  'verify_rejected',
+]);
 
 /**
  * Returns true iff `value` is a valid non-empty printable non-space ASCII
@@ -216,9 +304,14 @@ export function isPositiveSafeInteger(value: unknown): value is number {
 }
 
 /**
- * Returns true iff `deliveryStatus` authoritatively establishes `Played`.
- * Only `delivery_status === 'spoken'` establishes `Played` — never HTTP 200,
+ * Returns true iff `deliveryStatus` is the authoritative `Played` badge status.
+ * Only `delivery_status === 'spoken'` represents `Played` — never HTTP 200,
  * `claiming`, `interrupted`, `card_only`, `catch_up`, or timeout.
+ *
+ * Note: For an active replay of a previously `spoken` card, historical
+ * `delivery_status === 'spoken'` does NOT settle the new attempt; use
+ * `VoiceManualPlayTracker.reconcileDeliveryStatus` with the authoritative
+ * revision to confirm fresh post-claim settlement.
  */
 export function isManualPlayPlayedStatus(deliveryStatus: string | null | undefined): boolean {
   return deliveryStatus === 'spoken';
@@ -308,7 +401,7 @@ export function preflightManualPlay(input: ManualPlayPreflightInput): ManualPlay
     return {
       ok: false,
       reason: 'not_playback_owner',
-      feedback: LEASE_LOSS_FEEDBACK,
+      feedback: NOT_OWNER_FEEDBACK,
       isAudioUnavailable: false,
     };
   }
@@ -326,19 +419,27 @@ export function preflightManualPlay(input: ManualPlayPreflightInput): ManualPlay
 
 /**
  * Maps a closed-set Hub `play_refused` reason code to targeted user-facing
- * feedback. `"Audio unavailable."` (`isAudioUnavailable: true`) is emitted
- * exclusively for eligible speech failures (`synth_failed`, `verify_rejected`).
+ * feedback using neutral lease wording. Any unrecognized reason is normalized
+ * to `'unknown'`. `"Audio unavailable."` (`isAudioUnavailable: true`) is
+ * emitted exclusively for eligible speech failures (`synth_failed`,
+ * `verify_rejected`).
  */
 export function mapPlayRefusedReason(reason: string | undefined): ManualPlayRefusalFeedback {
   const normalized = typeof reason === 'string' ? reason.trim() : '';
   switch (normalized) {
     case 'lease_not_owner':
-    case 'lease_verify_failed':
-    case 'lease_degraded':
     case 'lease_lost':
       return {
         reason: normalized,
-        feedback: LEASE_LOSS_FEEDBACK,
+        feedback: NOT_OWNER_FEEDBACK,
+        isAudioUnavailable: false,
+        shouldRefetch: false,
+      };
+    case 'lease_verify_failed':
+    case 'lease_degraded':
+      return {
+        reason: normalized,
+        feedback: LEASE_CHECK_FAILED_FEEDBACK,
         isAudioUnavailable: false,
         shouldRefetch: false,
       };
@@ -375,7 +476,7 @@ export function mapPlayRefusedReason(reason: string | undefined): ManualPlayRefu
     case 'device_unknown':
       return {
         reason: normalized,
-        feedback: RECONNECTED_FEEDBACK,
+        feedback: CONNECTION_CHANGED_FEEDBACK,
         isAudioUnavailable: false,
         shouldRefetch: false,
       };
@@ -411,11 +512,17 @@ export function mapPlayRefusedReason(reason: string | undefined): ManualPlayRefu
         shouldRefetch: true,
       };
     case 'source_access_error':
+      return {
+        reason: normalized,
+        feedback: 'Could not verify access to this update right now. Try again.',
+        isAudioUnavailable: false,
+        shouldRefetch: false,
+      };
     case 'experiment_off':
     case 'proactive_not_granted':
       return {
         reason: normalized,
-        feedback: 'This update is no longer available to play.',
+        feedback: 'Proactive voice playback is not enabled for this account.',
         isAudioUnavailable: false,
         shouldRefetch: false,
       };
@@ -423,9 +530,15 @@ export function mapPlayRefusedReason(reason: string | undefined): ManualPlayRefu
     case 'claim_error':
     case 'preferences_unavailable':
     case 'device_permission_unavailable':
+      return {
+        reason: normalized,
+        feedback: GENERIC_FAILURE_FEEDBACK,
+        isAudioUnavailable: false,
+        shouldRefetch: false,
+      };
     default:
       return {
-        reason: normalized || 'unknown',
+        reason: 'unknown',
         feedback: GENERIC_FAILURE_FEEDBACK,
         isAudioUnavailable: false,
         shouldRefetch: false,
@@ -435,15 +548,16 @@ export function mapPlayRefusedReason(reason: string | undefined): ManualPlayRefu
 
 /**
  * Strictly matches an inbound SSE `play_refused` wake against a pending
- * manual-Play attempt on `(update_id, revision, installation_id, device_id,
- * session_id, session_epoch, lease_generation)`. Unrelated tab, session, epoch,
- * lease, revision, or update events are ignored (returns `false`).
+ * manual-Play attempt on `kind === 'update_changed'`, `action === 'play_refused'`,
+ * and the full `(update_id, revision, installation_id, device_id, session_id,
+ * session_epoch, lease_generation)` tuple. Unrelated wake kinds, tabs,
+ * sessions, epochs, leases, revisions, or updates are ignored (`false`).
  */
 export function matchesPlayRefusedWake(
   pending: PendingManualPlay,
   wake: VoiceManualPlayWakeDetail | null | undefined
 ): boolean {
-  if (!wake || wake.action !== 'play_refused') return false;
+  if (!wake || wake.kind !== 'update_changed' || wake.action !== 'play_refused') return false;
   if (wake.update_id !== pending.updateId) return false;
   if (wake.installation_id !== pending.installationId) return false;
   if (wake.device_id !== pending.deviceId) return false;
@@ -465,33 +579,51 @@ const TERMINAL_NON_PLAYED_STATUSES = new Set<VoiceProactiveDeliveryStatus>([
 
 /**
  * Pure/isolated per-card manual-Play state tracker:
+ * - Assigns an immutable local `attemptId` to every attempt so late HTTP
+ *   results from a timed-out or cancelled attempt cannot clear or rewrite a
+ *   newer retry on the same card.
  * - Enforces per-card in-flight locking (prevents double-click while allowing
  *   fresh explicit replay after settlement with incremented `expected_revision`).
- * - Never promotes HTTP 200 or timeout to `Played`; only `delivery_status === 'spoken'`
- *   establishes `Played`.
- * - Filters `play_refused` wakes strictly by full binding tuple.
+ * - Never promotes HTTP 200, historical `spoken`/`interrupted` status on
+ *   replay, or timeout to `Played`; requires fresh post-claim revision evidence
+ *   with `delivery_status === 'spoken'`.
+ * - Bounds post-claim waiting with `MANUAL_PLAY_SETTLE_TIMEOUT_MS` so a missed
+ *   terminal refresh cannot strand an in-flight lock forever (never inferring
+ *   `Played`).
+ * - Filters `play_refused` wakes strictly by `kind === 'update_changed'` and
+ *   the full binding tuple.
  * - Cancels pending attempts immediately on session/epoch/lease/owner drift.
- * - Deduplicates `"Audio unavailable."` across WS display-only caption spans
- *   and SSE `play_refused` (`synth_failed` / `verify_rejected`).
+ * - Scopes `"Audio unavailable."` deduplication to attributable attempts with
+ *   bounded, expiring bookkeeping cleared on binding change.
  */
 export class VoiceManualPlayTracker {
   private readonly timeoutMs: number;
+  private readonly settleTimeoutMs: number;
+  private readonly dedupeTtlMs: number;
   private readonly now: () => number;
   private readonly onTimeout: ((event: ManualPlayCancelledEvent) => void) | undefined;
   private readonly scheduleTimers: boolean;
 
+  private nextAttemptSeq = 1;
   private readonly pendingByUpdateId = new Map<string, PendingManualPlay>();
   private readonly timersByUpdateId = new Map<string, ReturnType<typeof setTimeout>>();
 
-  private readonly announcedAudioUnavailableKeys = new Set<string>();
-  private readonly unconsumedCaptionCountByEpoch = new Map<number, number>();
-  private readonly unconsumedRefusalCountByEpoch = new Map<number, number>();
+  private readonly attributedCaptionsByAttemptId = new Map<string, AttributedCaptionDedupeEntry>();
+  private readonly recentRefusalsByAttemptId = new Map<string, RecentRefusalDedupeEntry>();
 
   constructor(options: VoiceManualPlayTrackerOptions = {}) {
     this.timeoutMs =
       options.timeoutMs !== undefined && options.timeoutMs > 0
         ? options.timeoutMs
         : MANUAL_PLAY_TIMEOUT_MS;
+    this.settleTimeoutMs =
+      options.settleTimeoutMs !== undefined && options.settleTimeoutMs > 0
+        ? options.settleTimeoutMs
+        : MANUAL_PLAY_SETTLE_TIMEOUT_MS;
+    this.dedupeTtlMs =
+      options.dedupeTtlMs !== undefined && options.dedupeTtlMs > 0
+        ? options.dedupeTtlMs
+        : AUDIO_UNAVAILABLE_DEDUPE_TTL_MS;
     this.now = options.now ?? (() => Date.now());
     this.onTimeout = options.onTimeout;
     this.scheduleTimers = options.scheduleTimers ?? true;
@@ -510,8 +642,9 @@ export class VoiceManualPlayTracker {
   }
 
   /**
-   * Preflights and locks a card for manual Play. Rejects duplicate clicks while
-   * an attempt for `updateId` is already in flight.
+   * Preflights and locks a card for manual Play with a fresh immutable
+   * `attemptId`. Rejects duplicate clicks while an attempt for `updateId` is
+   * already in flight.
    */
   beginPlay(input: ManualPlayPreflightInput): BeginManualPlayResult {
     if (isValidManualPlayBindingId(input.updateId) && this.pendingByUpdateId.has(input.updateId)) {
@@ -528,51 +661,64 @@ export class VoiceManualPlayTracker {
       return preflight;
     }
 
+    const attemptId = `mp_${this.nextAttemptSeq++}`;
     const pending: PendingManualPlay = Object.freeze({
+      attemptId,
       updateId: input.updateId,
       expectedRevision: preflight.request.expected_revision,
       committedRevision: null,
+      claimedRevision: null,
       installationId: preflight.request.installation_id,
       deviceId: preflight.request.device_id,
       sessionId: preflight.request.session_id,
       sessionEpoch: preflight.request.session_epoch,
       leaseGeneration: preflight.request.lease_generation,
       startedAtMs: this.now(),
+      claimedAtMs: null,
       claiming: false,
     });
 
     this.pendingByUpdateId.set(input.updateId, pending);
-    this.armTimer(input.updateId);
+    this.armTimer(input.updateId, attemptId, this.timeoutMs, 'timeout');
 
     return {
       ok: true,
+      attemptId,
       request: preflight.request,
       pending,
     };
   }
 
   /**
-   * Records HTTP 200 acceptance of `POST .../action` (`action: 'play'`).
-   * Never transitions the card to `Played`.
+   * Records HTTP 200 acceptance of `POST .../action` (`action: 'play'`) for a
+   * specific `attemptId`. Ignores stale/unknown attempts and rejects invalid or
+   * unexpected committed revisions (must equal `expectedRevision + 1`). Never
+   * transitions the card to `Played`.
    */
   recordHttpAccepted(
     updateId: string,
+    attemptId: string,
     committedRevision: number,
     _deliveryStatus?: VoiceProactiveDeliveryStatus
   ): ManualPlayHttpAcceptedResult {
     const existing = this.pendingByUpdateId.get(updateId);
-    if (!existing) {
-      return { settledAsPlayed: false, pending: null };
+    if (!existing || existing.attemptId !== attemptId) {
+      return { accepted: false, settledAsPlayed: false, pending: existing ?? null };
     }
-    const nextRevision = isPositiveSafeInteger(committedRevision)
-      ? committedRevision
-      : existing.expectedRevision + 1;
+    const expectedCommitted = existing.expectedRevision + 1;
+    if (!isPositiveSafeInteger(committedRevision) || committedRevision !== expectedCommitted) {
+      return { accepted: false, settledAsPlayed: false, pending: existing };
+    }
+    if (existing.committedRevision !== null && existing.committedRevision !== committedRevision) {
+      return { accepted: false, settledAsPlayed: false, pending: existing };
+    }
     const updated: PendingManualPlay = Object.freeze({
       ...existing,
-      committedRevision: nextRevision,
+      committedRevision,
     });
     this.pendingByUpdateId.set(updateId, updated);
     return {
+      accepted: true,
       settledAsPlayed: false,
       pending: updated,
     };
@@ -580,51 +726,85 @@ export class VoiceManualPlayTracker {
 
   /**
    * Releases the per-card lock when the HTTP POST fails (e.g. 409 conflict,
-   * 400, 500, or network error).
+   * 400, 500, or network error), strictly gated on the owning `attemptId`.
    */
-  recordHttpFailed(updateId: string): boolean {
+  recordHttpFailed(updateId: string, attemptId: string): boolean {
+    const existing = this.pendingByUpdateId.get(updateId);
+    if (!existing || existing.attemptId !== attemptId) {
+      return false;
+    }
     return this.clearPending(updateId);
   }
 
   /**
-   * Reconciles an authoritative Hub `delivery_status` for `updateId`.
-   * Only `delivery_status === 'spoken'` establishes `Played` and clears the
-   * lock for a subsequent fresh explicit replay.
+   * Reconciles an authoritative Hub `(deliveryStatus, revision)` snapshot for
+   * `updateId` against an active attempt.
+   *
+   * - Historical `spoken`/`interrupted` or stale `claiming` at or below the
+   *   HTTP click-commit revision (`committedRevision ?? expectedRevision + 1`)
+   *   are ignored (`outcome: 'stale_ignored'`, `settledAsPlayed: false`) so
+   *   replaying a previously spoken or interrupted card never produces false
+   *   completion.
+   * - `claiming` requires `revision > commitRev` and arms the bounded
+   *   `settleTimeoutMs` safety timer so a missed terminal refresh cannot strand
+   *   the lock forever.
+   * - `spoken` / `interrupted` require fresh post-claim revision evidence
+   *   (`revision > claimedRevision` when claim was observed, or
+   *   `revision >= commitRev + 2` when `claiming` and settlement coalesced).
    */
   reconcileDeliveryStatus(
     updateId: string,
-    deliveryStatus: VoiceProactiveDeliveryStatus
+    deliveryStatus: VoiceProactiveDeliveryStatus,
+    revision: number
   ): ManualPlayDeliveryReconcileResult {
     const existing = this.pendingByUpdateId.get(updateId);
-
-    if (isManualPlayPlayedStatus(deliveryStatus)) {
-      const cleared = this.clearPending(updateId);
+    if (!existing) {
       return {
-        outcome: 'played',
-        settledAsPlayed: true,
-        clearedPending: cleared,
-      };
-    }
-
-    if (deliveryStatus === 'interrupted') {
-      const cleared = this.clearPending(updateId);
-      return {
-        outcome: 'interrupted',
+        outcome: 'pending',
         settledAsPlayed: false,
-        clearedPending: cleared,
+        clearedPending: false,
       };
     }
+
+    if (!isPositiveSafeInteger(revision)) {
+      return {
+        outcome: 'stale_ignored',
+        settledAsPlayed: false,
+        clearedPending: false,
+      };
+    }
+
+    const commitRev = existing.committedRevision ?? existing.expectedRevision + 1;
 
     if (deliveryStatus === 'claiming') {
-      if (existing) {
-        this.clearTimer(updateId);
-        this.pendingByUpdateId.set(
-          updateId,
-          Object.freeze({
-            ...existing,
-            claiming: true,
-          })
-        );
+      if (revision <= commitRev) {
+        return {
+          outcome: 'stale_ignored',
+          settledAsPlayed: false,
+          clearedPending: false,
+        };
+      }
+      if (existing.claimedRevision !== null && revision < existing.claimedRevision) {
+        return {
+          outcome: 'stale_ignored',
+          settledAsPlayed: false,
+          clearedPending: false,
+        };
+      }
+      const nextClaimedRev =
+        existing.claimedRevision !== null ? Math.max(existing.claimedRevision, revision) : revision;
+      const claimedAtMs = existing.claimedAtMs ?? this.now();
+      this.pendingByUpdateId.set(
+        updateId,
+        Object.freeze({
+          ...existing,
+          claiming: true,
+          claimedRevision: nextClaimedRev,
+          claimedAtMs,
+        })
+      );
+      if (!existing.claiming) {
+        this.armTimer(updateId, existing.attemptId, this.settleTimeoutMs, 'settle_timeout');
       }
       return {
         outcome: 'claiming',
@@ -633,7 +813,39 @@ export class VoiceManualPlayTracker {
       };
     }
 
+    if (deliveryStatus === 'spoken' || deliveryStatus === 'interrupted') {
+      const minSettledRevision =
+        existing.claimedRevision !== null ? existing.claimedRevision + 1 : commitRev + 2;
+      if (revision < minSettledRevision) {
+        return {
+          outcome: 'stale_ignored',
+          settledAsPlayed: false,
+          clearedPending: false,
+        };
+      }
+      const cleared = this.clearPending(updateId);
+      if (deliveryStatus === 'spoken') {
+        return {
+          outcome: 'played',
+          settledAsPlayed: true,
+          clearedPending: cleared,
+        };
+      }
+      return {
+        outcome: 'interrupted',
+        settledAsPlayed: false,
+        clearedPending: cleared,
+      };
+    }
+
     if (TERMINAL_NON_PLAYED_STATUSES.has(deliveryStatus)) {
+      if (revision <= existing.expectedRevision) {
+        return {
+          outcome: 'stale_ignored',
+          settledAsPlayed: false,
+          clearedPending: false,
+        };
+      }
       const cleared = this.clearPending(updateId);
       return {
         outcome: 'cleared',
@@ -650,13 +862,16 @@ export class VoiceManualPlayTracker {
   }
 
   /**
-   * Processes an inbound SSE wake. Ignores non-matching `play_refused` events
-   * (wrong update, tab, device, installation, session, epoch, lease, or
-   * revision). Matching refusals clear the pending tracker and return mapped
-   * feedback with `"Audio unavailable."` deduplicated against WS caption spans.
+   * Processes an inbound SSE wake. Ignores wakes whose `kind !== 'update_changed'`
+   * or whose binding/revision does not match the active attempt. Matching
+   * refusals clear the pending tracker and return normalized feedback with
+   * attempt-scoped `"Audio unavailable."` deduplication.
    */
   handleWake(wake: VoiceManualPlayWakeDetail | null | undefined): ManualPlayWakeHandleResult {
-    if (!wake || wake.action !== 'play_refused' || !wake.update_id) {
+    if (!wake || wake.kind !== 'update_changed' || wake.action !== 'play_refused') {
+      return { matched: false };
+    }
+    if (!wake.update_id) {
       return { matched: false };
     }
     const pending = this.pendingByUpdateId.get(wake.update_id);
@@ -664,38 +879,33 @@ export class VoiceManualPlayTracker {
       return { matched: false };
     }
 
+    const nowMs = this.now();
+    this.pruneDedupeState(nowMs);
+    const attributedCaption = this.attributedCaptionsByAttemptId.get(pending.attemptId);
     this.clearPending(pending.updateId);
+
     const mapped = mapPlayRefusedReason(wake.reason);
     let suppressAnnouncement = false;
 
     if (mapped.isAudioUnavailable && ELIGIBLE_AUDIO_UNAVAILABLE_REASONS.has(mapped.reason)) {
-      const rev = wake.revision ?? pending.committedRevision ?? pending.expectedRevision + 1;
-      const attemptKey = this.makeAttemptKey(pending.sessionEpoch, pending.updateId, rev);
-      if (this.announcedAudioUnavailableKeys.has(attemptKey)) {
+      if (attributedCaption && nowMs - attributedCaption.recordedAtMs <= this.dedupeTtlMs) {
         suppressAnnouncement = true;
       } else {
-        this.announcedAudioUnavailableKeys.add(attemptKey);
-        const pendingCaptions = this.unconsumedCaptionCountByEpoch.get(pending.sessionEpoch) ?? 0;
-        if (pendingCaptions > 0) {
-          this.setEpochCount(
-            this.unconsumedCaptionCountByEpoch,
-            pending.sessionEpoch,
-            pendingCaptions - 1
-          );
-          suppressAnnouncement = true;
-        } else {
-          const prevRefusals = this.unconsumedRefusalCountByEpoch.get(pending.sessionEpoch) ?? 0;
-          this.setEpochCount(
-            this.unconsumedRefusalCountByEpoch,
-            pending.sessionEpoch,
-            prevRefusals + 1
-          );
-        }
+        const rev = wake.revision ?? pending.committedRevision ?? pending.expectedRevision + 1;
+        this.recordRecentRefusal({
+          attemptId: pending.attemptId,
+          updateId: pending.updateId,
+          revision: rev,
+          sessionEpoch: pending.sessionEpoch,
+          recordedAtMs: nowMs,
+          consumedByCaption: false,
+        });
       }
     }
 
     return {
       matched: true,
+      attemptId: pending.attemptId,
       updateId: pending.updateId,
       reason: mapped.reason,
       feedback: mapped.feedback,
@@ -709,42 +919,138 @@ export class VoiceManualPlayTracker {
   /**
    * Records a display-only WS `"Audio unavailable."` caption span (no
    * `playback_id`, fenced to `sessionEpoch`) and reports whether it should be
-   * suppressed because the corresponding SSE `play_refused` already announced
+   * suppressed because an attributable manual-Play refusal already announced
    * it (or vice versa when SSE arrives second).
+   *
+   * Unrelated captions (no active attributable attempt and no recent matching
+   * manual-Play refusal) are never stored to silence future manual-Play
+   * failures, and ambiguous uncorrelated captions across multiple concurrent
+   * pending attempts do not swallow feedback.
    */
   handleAudioUnavailableCaption(
     sessionEpoch: number,
-    updateId?: string,
-    revision?: number
+    attribution?: ManualPlayCaptionAttribution
   ): ManualPlayCaptionDedupeResult {
+    const nowMs = this.now();
+    this.pruneDedupeState(nowMs);
+
     if (!isPositiveSafeInteger(sessionEpoch)) {
-      return { feedback: AUDIO_UNAVAILABLE_COPY, suppressAnnouncement: false };
+      return {
+        feedback: AUDIO_UNAVAILABLE_COPY,
+        suppressAnnouncement: false,
+        attributedAttemptId: null,
+      };
     }
 
-    if (isValidManualPlayBindingId(updateId) && isPositiveSafeInteger(revision)) {
-      const attemptKey = this.makeAttemptKey(sessionEpoch, updateId, revision);
-      if (this.announcedAudioUnavailableKeys.has(attemptKey)) {
-        return { feedback: AUDIO_UNAVAILABLE_COPY, suppressAnnouncement: true };
+    // 1. Explicit attribution by attemptId or (updateId, revision).
+    if (attribution && isValidManualPlayBindingId(attribution.attemptId)) {
+      const recent = this.recentRefusalsByAttemptId.get(attribution.attemptId);
+      if (recent && recent.sessionEpoch === sessionEpoch && !recent.consumedByCaption) {
+        recent.consumedByCaption = true;
+        return {
+          feedback: AUDIO_UNAVAILABLE_COPY,
+          suppressAnnouncement: true,
+          attributedAttemptId: recent.attemptId,
+        };
       }
-      this.announcedAudioUnavailableKeys.add(attemptKey);
-      return { feedback: AUDIO_UNAVAILABLE_COPY, suppressAnnouncement: false };
+      const active = this.findPendingByAttemptId(attribution.attemptId);
+      if (active && active.sessionEpoch === sessionEpoch) {
+        this.recordAttributedCaption(active.attemptId, sessionEpoch, nowMs);
+        return {
+          feedback: AUDIO_UNAVAILABLE_COPY,
+          suppressAnnouncement: false,
+          attributedAttemptId: active.attemptId,
+        };
+      }
+      return {
+        feedback: AUDIO_UNAVAILABLE_COPY,
+        suppressAnnouncement: false,
+        attributedAttemptId: null,
+      };
     }
 
-    const pendingRefusals = this.unconsumedRefusalCountByEpoch.get(sessionEpoch) ?? 0;
-    if (pendingRefusals > 0) {
-      this.setEpochCount(this.unconsumedRefusalCountByEpoch, sessionEpoch, pendingRefusals - 1);
-      return { feedback: AUDIO_UNAVAILABLE_COPY, suppressAnnouncement: true };
+    if (
+      attribution &&
+      isValidManualPlayBindingId(attribution.updateId) &&
+      isPositiveSafeInteger(attribution.revision)
+    ) {
+      for (const recent of this.recentRefusalsByAttemptId.values()) {
+        if (
+          recent.sessionEpoch === sessionEpoch &&
+          recent.updateId === attribution.updateId &&
+          recent.revision === attribution.revision &&
+          !recent.consumedByCaption
+        ) {
+          recent.consumedByCaption = true;
+          return {
+            feedback: AUDIO_UNAVAILABLE_COPY,
+            suppressAnnouncement: true,
+            attributedAttemptId: recent.attemptId,
+          };
+        }
+      }
+      const active = this.pendingByUpdateId.get(attribution.updateId);
+      if (
+        active &&
+        active.sessionEpoch === sessionEpoch &&
+        (active.committedRevision ?? active.expectedRevision + 1) === attribution.revision
+      ) {
+        this.recordAttributedCaption(active.attemptId, sessionEpoch, nowMs);
+        return {
+          feedback: AUDIO_UNAVAILABLE_COPY,
+          suppressAnnouncement: false,
+          attributedAttemptId: active.attemptId,
+        };
+      }
+      return {
+        feedback: AUDIO_UNAVAILABLE_COPY,
+        suppressAnnouncement: false,
+        attributedAttemptId: null,
+      };
     }
 
-    const prevCaptions = this.unconsumedCaptionCountByEpoch.get(sessionEpoch) ?? 0;
-    this.setEpochCount(this.unconsumedCaptionCountByEpoch, sessionEpoch, prevCaptions + 1);
-    return { feedback: AUDIO_UNAVAILABLE_COPY, suppressAnnouncement: false };
+    // 2. Uncorrelated caption (epoch-only): match only if uniquely attributable.
+    const matchingRefusals = [...this.recentRefusalsByAttemptId.values()].filter(
+      (entry) => entry.sessionEpoch === sessionEpoch && !entry.consumedByCaption
+    );
+    const matchingActive = [...this.pendingByUpdateId.values()].filter(
+      (pending) => pending.sessionEpoch === sessionEpoch
+    );
+
+    if (matchingRefusals.length === 1 && matchingActive.length === 0) {
+      const target = matchingRefusals[0];
+      target.consumedByCaption = true;
+      return {
+        feedback: AUDIO_UNAVAILABLE_COPY,
+        suppressAnnouncement: true,
+        attributedAttemptId: target.attemptId,
+      };
+    }
+
+    if (matchingActive.length === 1 && matchingRefusals.length === 0) {
+      const target = matchingActive[0];
+      this.recordAttributedCaption(target.attemptId, sessionEpoch, nowMs);
+      return {
+        feedback: AUDIO_UNAVAILABLE_COPY,
+        suppressAnnouncement: false,
+        attributedAttemptId: target.attemptId,
+      };
+    }
+
+    // Either zero attributable attempts (unrelated earlier caption) or ambiguous
+    // across multiple concurrent attempts: do not record or swallow feedback.
+    return {
+      feedback: AUDIO_UNAVAILABLE_COPY,
+      suppressAnnouncement: false,
+      attributedAttemptId: null,
+    };
   }
 
   /**
    * Cancels any pending manual-Play attempt whose session, epoch, installation,
    * device, playback ownership, or lease generation has drifted from
-   * `nextBinding`. Never transitions cancelled attempts to `Played`.
+   * `nextBinding`, and clears stale dedupe bookkeeping. Never transitions
+   * cancelled attempts to `Played`.
    */
   handleBindingChange(
     nextBinding: VoiceManualPlayBinding | null | undefined
@@ -756,26 +1062,34 @@ export class VoiceManualPlayTracker {
       if (!drift) continue;
       this.clearPending(pending.updateId);
       cancelled.push({
+        attemptId: pending.attemptId,
         updateId: pending.updateId,
         reason: drift.reason,
         feedback: drift.feedback,
         isAudioUnavailable: false,
         settledAsPlayed: false,
+        shouldRefetch: false,
       });
     }
 
-    if (!nextBinding || !nextBinding.connected) {
-      this.unconsumedCaptionCountByEpoch.clear();
-      this.unconsumedRefusalCountByEpoch.clear();
+    if (!nextBinding || !nextBinding.connected || !nextBinding.playbackOwner) {
+      this.attributedCaptionsByAttemptId.clear();
+      this.recentRefusalsByAttemptId.clear();
     } else if (isPositiveSafeInteger(nextBinding.sessionEpoch)) {
-      for (const epoch of [...this.unconsumedCaptionCountByEpoch.keys()]) {
-        if (epoch !== nextBinding.sessionEpoch) {
-          this.unconsumedCaptionCountByEpoch.delete(epoch);
+      for (const [attemptId, entry] of [...this.attributedCaptionsByAttemptId.entries()]) {
+        if (
+          entry.sessionEpoch !== nextBinding.sessionEpoch ||
+          cancelled.some((c) => c.attemptId === attemptId)
+        ) {
+          this.attributedCaptionsByAttemptId.delete(attemptId);
         }
       }
-      for (const epoch of [...this.unconsumedRefusalCountByEpoch.keys()]) {
-        if (epoch !== nextBinding.sessionEpoch) {
-          this.unconsumedRefusalCountByEpoch.delete(epoch);
+      for (const [attemptId, entry] of [...this.recentRefusalsByAttemptId.entries()]) {
+        if (
+          entry.sessionEpoch !== nextBinding.sessionEpoch ||
+          cancelled.some((c) => c.attemptId === attemptId)
+        ) {
+          this.recentRefusalsByAttemptId.delete(attemptId);
         }
       }
     }
@@ -785,23 +1099,42 @@ export class VoiceManualPlayTracker {
 
   /**
    * Expires any pending attempts that have waited at least `timeoutMs` without
-   * claiming or settling. Never transitions timed-out attempts to `Played`.
+   * claiming, or at least `settleTimeoutMs` after claiming without terminal
+   * settlement. Never transitions timed-out attempts to `Played`.
    */
   expireTimedOut(nowMs: number = this.now()): readonly ManualPlayCancelledEvent[] {
     const expired: ManualPlayCancelledEvent[] = [];
     for (const pending of [...this.pendingByUpdateId.values()]) {
-      if (pending.claiming) continue;
-      if (nowMs - pending.startedAtMs < this.timeoutMs) continue;
-      this.clearPending(pending.updateId);
-      const event: ManualPlayCancelledEvent = {
-        updateId: pending.updateId,
-        reason: 'timeout',
-        feedback: TIMEOUT_FEEDBACK,
-        isAudioUnavailable: false,
-        settledAsPlayed: false,
-      };
-      expired.push(event);
-      this.onTimeout?.(event);
+      if (!pending.claiming) {
+        if (nowMs - pending.startedAtMs < this.timeoutMs) continue;
+        this.clearPending(pending.updateId);
+        const event: ManualPlayCancelledEvent = {
+          attemptId: pending.attemptId,
+          updateId: pending.updateId,
+          reason: 'timeout',
+          feedback: TIMEOUT_FEEDBACK,
+          isAudioUnavailable: false,
+          settledAsPlayed: false,
+          shouldRefetch: false,
+        };
+        expired.push(event);
+        this.onTimeout?.(event);
+      } else {
+        const anchorMs = pending.claimedAtMs ?? pending.startedAtMs;
+        if (nowMs - anchorMs < this.settleTimeoutMs) continue;
+        this.clearPending(pending.updateId);
+        const event: ManualPlayCancelledEvent = {
+          attemptId: pending.attemptId,
+          updateId: pending.updateId,
+          reason: 'settle_timeout',
+          feedback: SETTLE_TIMEOUT_FEEDBACK,
+          isAudioUnavailable: false,
+          settledAsPlayed: false,
+          shouldRefetch: true,
+        };
+        expired.push(event);
+        this.onTimeout?.(event);
+      }
     }
     return expired;
   }
@@ -813,26 +1146,34 @@ export class VoiceManualPlayTracker {
     }
     this.timersByUpdateId.clear();
     this.pendingByUpdateId.clear();
-    this.announcedAudioUnavailableKeys.clear();
-    this.unconsumedCaptionCountByEpoch.clear();
-    this.unconsumedRefusalCountByEpoch.clear();
+    this.attributedCaptionsByAttemptId.clear();
+    this.recentRefusalsByAttemptId.clear();
   }
 
-  private armTimer(updateId: string): void {
+  private armTimer(
+    updateId: string,
+    attemptId: string,
+    delayMs: number,
+    reason: 'timeout' | 'settle_timeout'
+  ): void {
     if (!this.scheduleTimers) return;
     this.clearTimer(updateId);
     const timer = setTimeout(() => {
       const pending = this.pendingByUpdateId.get(updateId);
-      if (!pending || pending.claiming) return;
+      if (!pending || pending.attemptId !== attemptId) return;
+      if (reason === 'timeout' && pending.claiming) return;
+      if (reason === 'settle_timeout' && !pending.claiming) return;
       this.clearPending(updateId);
       this.onTimeout?.({
-        updateId,
-        reason: 'timeout',
-        feedback: TIMEOUT_FEEDBACK,
+        attemptId: pending.attemptId,
+        updateId: pending.updateId,
+        reason,
+        feedback: reason === 'timeout' ? TIMEOUT_FEEDBACK : SETTLE_TIMEOUT_FEEDBACK,
         isAudioUnavailable: false,
         settledAsPlayed: false,
+        shouldRefetch: reason === 'settle_timeout',
       });
-    }, this.timeoutMs);
+    }, delayMs);
     this.timersByUpdateId.set(updateId, timer);
   }
 
@@ -846,18 +1187,52 @@ export class VoiceManualPlayTracker {
 
   private clearPending(updateId: string): boolean {
     this.clearTimer(updateId);
+    const existing = this.pendingByUpdateId.get(updateId);
+    if (existing) {
+      this.attributedCaptionsByAttemptId.delete(existing.attemptId);
+    }
     return this.pendingByUpdateId.delete(updateId);
   }
 
-  private makeAttemptKey(sessionEpoch: number, updateId: string, revision: number): string {
-    return `${sessionEpoch}:${updateId}:${revision}`;
+  private findPendingByAttemptId(attemptId: string): PendingManualPlay | null {
+    for (const pending of this.pendingByUpdateId.values()) {
+      if (pending.attemptId === attemptId) return pending;
+    }
+    return null;
   }
 
-  private setEpochCount(map: Map<number, number>, epoch: number, count: number): void {
-    if (count <= 0) {
-      map.delete(epoch);
-    } else {
-      map.set(epoch, count);
+  private recordAttributedCaption(attemptId: string, sessionEpoch: number, nowMs: number): void {
+    this.attributedCaptionsByAttemptId.set(attemptId, {
+      attemptId,
+      sessionEpoch,
+      recordedAtMs: nowMs,
+    });
+    this.enforceMapBound(this.attributedCaptionsByAttemptId);
+  }
+
+  private recordRecentRefusal(entry: RecentRefusalDedupeEntry): void {
+    this.recentRefusalsByAttemptId.set(entry.attemptId, entry);
+    this.enforceMapBound(this.recentRefusalsByAttemptId);
+  }
+
+  private pruneDedupeState(nowMs: number): void {
+    for (const [key, entry] of [...this.attributedCaptionsByAttemptId.entries()]) {
+      if (nowMs - entry.recordedAtMs > this.dedupeTtlMs) {
+        this.attributedCaptionsByAttemptId.delete(key);
+      }
+    }
+    for (const [key, entry] of [...this.recentRefusalsByAttemptId.entries()]) {
+      if (nowMs - entry.recordedAtMs > this.dedupeTtlMs) {
+        this.recentRefusalsByAttemptId.delete(key);
+      }
+    }
+  }
+
+  private enforceMapBound<V>(map: Map<string, V>): void {
+    while (map.size > MAX_AUDIO_UNAVAILABLE_DEDUPE_ENTRIES) {
+      const next = map.keys().next();
+      if (next.done) break;
+      map.delete(next.value);
     }
   }
 }
@@ -873,17 +1248,17 @@ function classifyBindingDrift(
     nextBinding.sessionId !== pending.sessionId ||
     nextBinding.sessionEpoch !== pending.sessionEpoch
   ) {
-    return { reason: 'session_reconnected', feedback: RECONNECTED_FEEDBACK };
+    return { reason: 'session_reconnected', feedback: SESSION_CHANGED_FEEDBACK };
   }
   if (
     !nextBinding.playbackOwner ||
     nextBinding.installationId !== pending.installationId ||
     nextBinding.deviceId !== pending.deviceId
   ) {
-    return { reason: 'lease_lost', feedback: TAKEOVER_FEEDBACK };
+    return { reason: 'lease_lost', feedback: LEASE_CHANGED_FEEDBACK };
   }
   if (nextBinding.leaseGeneration !== pending.leaseGeneration) {
-    return { reason: 'lease_changed', feedback: TAKEOVER_FEEDBACK };
+    return { reason: 'lease_changed', feedback: LEASE_CHANGED_FEEDBACK };
   }
   return null;
 }
