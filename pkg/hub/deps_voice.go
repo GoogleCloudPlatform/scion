@@ -2911,3 +2911,49 @@ func (d voiceMemoryDeps) EmitAuditEvent(r *http.Request, evt hubvoice.MemoryAudi
 func (d voiceMemoryDeps) Now() time.Time {
 	return time.Now().UTC().Truncate(time.Microsecond)
 }
+
+// voiceDebugDeps backs the owner-only Voice debug transcript endpoints
+// (ptone/scion#12597). Capture is gated by hub.voice_mode AND
+// hub.voice_debug_transcript, both default off.
+type voiceDebugDeps struct {
+	s *Server
+}
+
+var (
+	_ hubvoice.DebugTranscriptDeps = voiceDebugDeps{}
+	_ hubvoice.DebugCaptureDeps    = voiceDeps{}
+)
+
+func newVoiceDebugTranscriptHandler(s *Server) *hubvoice.DebugTranscriptHandler {
+	return hubvoice.NewDebugTranscriptHandler(voiceDebugDeps{s: s})
+}
+
+func (s *Server) voiceDebugGateEnabled() bool {
+	return s != nil && s.experimentEnabled(experiments.VoiceMode) && s.experimentEnabled(experiments.VoiceDebugTranscript)
+}
+
+func (s *Server) voiceDebugCaptureStore() *hubvoice.DebugCaptureStore {
+	if s == nil {
+		return nil
+	}
+	s.voiceDebugOnce.Do(func() { s.voiceDebugStore = hubvoice.NewDebugCaptureStore(hubvoice.DebugCaptureConfig{}) })
+	return s.voiceDebugStore
+}
+
+func (d voiceDebugDeps) DebugTranscriptGateEnabled() bool { return d.s.voiceDebugGateEnabled() }
+
+func (d voiceDebugDeps) DebugCaptureStore() *hubvoice.DebugCaptureStore {
+	return d.s.voiceDebugCaptureStore()
+}
+
+func (d voiceDebugDeps) AdmitUserRequest(r *http.Request) hubvoice.AdmitResult {
+	return voiceDeps(d).AdmitRequest(r)
+}
+
+func (d voiceDebugDeps) CheckOrigin(r *http.Request) bool { return checkVoiceOrigin(r) }
+
+func (d voiceDeps) DebugTranscriptGateEnabled() bool { return d.s.voiceDebugGateEnabled() }
+
+func (d voiceDeps) DebugCaptureStore() *hubvoice.DebugCaptureStore {
+	return d.s.voiceDebugCaptureStore()
+}

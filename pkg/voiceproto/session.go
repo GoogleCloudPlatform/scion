@@ -1359,6 +1359,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		if s.inboxReadV1 {
 			granted = append(granted, CapabilityInboxReadV1)
 		}
+		if s.debugTranscriptNegotiated {
+			granted = append(granted, CapabilityDebugTranscriptV1)
+		}
 		ready.Capabilities = granted
 	}
 	if err := s.emitMessageLocked(ready); err != nil {

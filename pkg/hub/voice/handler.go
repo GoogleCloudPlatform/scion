@@ -1114,6 +1114,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	}
 	rec.Session.SetExtSubprotocol(extNegotiated)
 	rec.Session.SetMemoryAllowed(memoryAllowed)
+	debugDeps, hasDebugDeps := h.deps.(DebugCaptureDeps)
+	rec.Session.SetDebugTranscriptAllowed(extNegotiated && hasDebugDeps && debugDeps.DebugTranscriptGateEnabled())
 	if !memoryNegotiated {
 		rec.Session.ClearMemoryContext()
 	} else if helloMsg.SessionID != "" && hasMemDeps && memDeps.MemoryExperimentEnabled() {
@@ -1250,6 +1252,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		return
 	}
 	connEpoch.Store(ready.Epoch)
+	h.bindDebugCapture(rec.Session, debugDeps, hasDebugDeps, snap.UserID)
 	// Record this connection as the session's latest before session.ready is
 	// written: once the client sees ready it may immediately reconnect, and
 	// that successor must observe this connection as its prior_conn_ref.
@@ -1936,6 +1939,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					proactiveSched.FlushAcks(connCtx)
 				}
 				flushReplyAcks(rec)
+
+			case voiceproto.DebugPlaybackStatusMessage:
+				if !rec.Session.DebugTranscriptNegotiated() {
+					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "debug.playback.status requires debug_transcript_v1 capability", websocket.CloseProtocolError, CloseReasonProtocolError)
+					return
+				}
+				_ = rec.Session.HandleDebugPlaybackStatus(m)
 
 			case voiceproto.PlaybackClaimMessage:
 				if !continuityNegotiated {
