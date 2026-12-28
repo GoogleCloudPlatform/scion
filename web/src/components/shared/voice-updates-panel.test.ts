@@ -823,6 +823,645 @@ describe('scion-voice-updates-panel', () => {
       await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
     });
   });
+
+  describe('delayed-wake cursor monotonicity for non-Play actions', () => {
+    const ARCHIVED_STATUSES = new Set(['dismissed', 'resolved', 'superseded', 'expired']);
+
+    interface SyntheticHub {
+      rows: VoiceProactiveUpdate[];
+      listRequestCursors: number[];
+      actionRequests: Array<{ id: string; body: Record<string, unknown> }>;
+      onAction: (id: string, body: Record<string, unknown>) => Response | Promise<Response>;
+      emitDelayedWake: (cursorSeq: number) => void;
+      mount: () => Promise<ScionVoiceUpdatesPanel>;
+    }
+
+    function createSyntheticHub(
+      initialRows: VoiceProactiveUpdate[],
+      onAction: (id: string, body: Record<string, unknown>) => Response | Promise<Response>,
+      options?: {
+        onList?: (cursor: number, includeArchived: boolean) => Response | null;
+      }
+    ): SyntheticHub {
+      const hub: SyntheticHub = {
+        rows: [...initialRows],
+        listRequestCursors: [],
+        actionRequests: [],
+        onAction,
+        emitDelayedWake: (cursorSeq: number) => {
+          (
+            store as unknown as {
+              handleLiveWake(d: { kind: string; cursor_seq?: number }): void;
+            }
+          ).handleLiveWake({ kind: 'update_changed', cursor_seq: cursorSeq });
+        },
+        mount: async () => {
+          el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+          el.store = store;
+          document.body.appendChild(el);
+          await vi.waitFor(() => {
+            expect(el.shadowRoot?.querySelector('[data-voice-updates-list]')).toBeTruthy();
+          });
+          return el;
+        },
+      };
+
+      fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+        const url = new URL(input, 'http://localhost');
+        if (url.pathname === '/api/v1/voice/updates' && (!init?.method || init.method === 'GET')) {
+          const cursor = Number(url.searchParams.get('cursor') ?? '0');
+          const includeArchived = url.searchParams.get('include_archived') === 'true';
+          hub.listRequestCursors.push(cursor);
+          const custom = options?.onList?.(cursor, includeArchived);
+          if (custom) {
+            return custom;
+          }
+          const matching = hub.rows
+            .filter((u) => u.cursor_seq > cursor)
+            .filter((u) => includeArchived || !ARCHIVED_STATUSES.has(u.delivery_status))
+            .sort((a, b) => a.cursor_seq - b.cursor_seq);
+          const nextCursor = matching.reduce((m, u) => Math.max(m, u.cursor_seq), cursor);
+          return jsonRes({
+            updates: matching,
+            next_cursor: nextCursor,
+            server_time: '2026-12-28T20:00:00Z',
+            unread_pending_count: matching.filter((u) => !u.seen_at).length,
+          });
+        }
+
+        const actionMatch = /^\/api\/v1\/voice\/updates\/([^/]+)\/action$/.exec(url.pathname);
+        if (actionMatch && init?.method === 'POST') {
+          const id = decodeURIComponent(actionMatch[1]!);
+          const body = JSON.parse((init.body as string) || '{}') as Record<string, unknown>;
+          hub.actionRequests.push({ id, body });
+          return await hub.onAction(id, body);
+        }
+
+        return jsonRes({ error: { message: `unexpected request: ${input}` } }, 500);
+      });
+
+      return hub;
+    }
+
+    it('dismiss action returning higher cursor does not skip delayed-wake unseen update B', async () => {
+      const a = makeUpdate({
+        id: 'upd-a',
+        delivery_status: 'card_only',
+        cursor_seq: 10,
+        revision: 1,
+      });
+      const b = makeUpdate({
+        id: 'upd-b',
+        delivery_status: 'card_only',
+        cursor_seq: 21,
+        revision: 1,
+        summary: 'Delayed unseen update B',
+      });
+
+      const hub = createSyntheticHub([a], (id, body) => {
+        expect(id).toBe('upd-a');
+        expect(body.action).toBe('dismiss');
+        const updated = makeUpdate({
+          ...a,
+          delivery_status: 'dismissed',
+          revision: 2,
+          cursor_seq: 22,
+        });
+        hub.rows = hub.rows.map((u) => (u.id === id ? updated : u));
+        return jsonRes({ update: updated });
+      });
+
+      await hub.mount();
+      hub.rows.push(b); // Insert B at cursor 21 with delayed SSE wake
+
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-a"]')!.click();
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-dismiss-toast]')).toBeTruthy();
+      });
+
+      const cursorsBeforeWake = hub.listRequestCursors.length;
+      hub.emitDelayedWake(b.cursor_seq);
+
+      await vi.waitFor(() => {
+        expect(hub.listRequestCursors.length).toBeGreaterThan(cursorsBeforeWake);
+      });
+      expect(hub.listRequestCursors[cursorsBeforeWake]).toBe(10);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-b"]')).toBeTruthy();
+      });
+    });
+
+    it('undo_dismiss action returning higher cursor does not skip delayed-wake unseen update B', async () => {
+      const a = makeUpdate({
+        id: 'upd-a',
+        delivery_status: 'card_only',
+        cursor_seq: 10,
+        revision: 1,
+      });
+      const b = makeUpdate({
+        id: 'upd-b',
+        delivery_status: 'card_only',
+        cursor_seq: 21,
+        revision: 1,
+        summary: 'Delayed unseen update B',
+      });
+
+      const hub = createSyntheticHub([a], (id, body) => {
+        expect(id).toBe('upd-a');
+        if (body.action === 'dismiss') {
+          const dismissed = makeUpdate({
+            ...a,
+            delivery_status: 'dismissed',
+            revision: 2,
+            cursor_seq: 11,
+          });
+          hub.rows = hub.rows.map((u) => (u.id === id ? dismissed : u));
+          return jsonRes({ update: dismissed });
+        }
+        expect(body.action).toBe('undo_dismiss');
+        const restored = makeUpdate({
+          ...a,
+          delivery_status: 'card_only',
+          revision: 3,
+          cursor_seq: 22,
+        });
+        hub.rows = hub.rows.map((u) => (u.id === id ? restored : u));
+        return jsonRes({ update: restored });
+      });
+
+      await hub.mount();
+
+      // Dismiss A at cursor 11, then reconcile via delta read so feed cursor legitimately reaches 11.
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-a"]')!.click();
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-undo-dismiss]')).toBeTruthy();
+      });
+      await el.loadUpdates(true);
+
+      // Insert B at cursor 21 with delayed SSE wake, then undo dismiss returning cursor 22.
+      hub.rows.push(b);
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-undo-dismiss]')!.click();
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-a"]')).toBeTruthy();
+      });
+
+      const cursorsBeforeWake = hub.listRequestCursors.length;
+      hub.emitDelayedWake(b.cursor_seq);
+
+      await vi.waitFor(() => {
+        expect(hub.listRequestCursors.length).toBeGreaterThan(cursorsBeforeWake);
+      });
+      expect(hub.listRequestCursors[cursorsBeforeWake]).toBe(11);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-b"]')).toBeTruthy();
+      });
+    });
+
+    it('later (1h) action returning higher cursor does not skip delayed-wake unseen update B', async () => {
+      const a = makeUpdate({
+        id: 'upd-a',
+        delivery_status: 'card_only',
+        cursor_seq: 10,
+        revision: 1,
+      });
+      const b = makeUpdate({
+        id: 'upd-b',
+        delivery_status: 'card_only',
+        cursor_seq: 21,
+        revision: 1,
+      });
+
+      const hub = createSyntheticHub([a], (id, body) => {
+        expect(id).toBe('upd-a');
+        expect(body.action).toBe('later');
+        expect(body.later_mode).toBe('1h');
+        const snoozed = makeUpdate({
+          ...a,
+          delivery_status: 'snoozed',
+          revision: 2,
+          cursor_seq: 22,
+        });
+        hub.rows = hub.rows.map((u) => (u.id === id ? snoozed : u));
+        return jsonRes({ update: snoozed });
+      });
+
+      await hub.mount();
+      hub.rows.push(b);
+
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-later-trigger="upd-a"]')!.click();
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-later-1h="upd-a"]')).toBeTruthy();
+      });
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-later-1h="upd-a"]')!.click();
+      await vi.waitFor(() => {
+        expect(
+          el.shadowRoot
+            ?.querySelector('[data-update-card="upd-a"]')
+            ?.getAttribute('data-delivery-status')
+        ).toBe('snoozed');
+      });
+
+      const cursorsBeforeWake = hub.listRequestCursors.length;
+      hub.emitDelayedWake(b.cursor_seq);
+
+      await vi.waitFor(() => {
+        expect(hub.listRequestCursors.length).toBeGreaterThan(cursorsBeforeWake);
+      });
+      expect(hub.listRequestCursors[cursorsBeforeWake]).toBe(10);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-b"]')).toBeTruthy();
+      });
+    });
+
+    it('later (next_session) action returning higher cursor does not skip delayed-wake unseen update B', async () => {
+      const a = makeUpdate({
+        id: 'upd-a',
+        delivery_status: 'card_only',
+        cursor_seq: 10,
+        revision: 1,
+      });
+      const b = makeUpdate({
+        id: 'upd-b',
+        delivery_status: 'card_only',
+        cursor_seq: 21,
+        revision: 1,
+      });
+
+      const hub = createSyntheticHub([a], (id, body) => {
+        expect(id).toBe('upd-a');
+        expect(body.action).toBe('later');
+        expect(body.later_mode).toBe('next_session');
+        const snoozed = makeUpdate({
+          ...a,
+          delivery_status: 'snoozed',
+          snooze_next_session: true,
+          revision: 2,
+          cursor_seq: 22,
+        });
+        hub.rows = hub.rows.map((u) => (u.id === id ? snoozed : u));
+        return jsonRes({ update: snoozed });
+      });
+
+      await hub.mount();
+      hub.rows.push(b);
+
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-later-trigger="upd-a"]')!.click();
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-later-next-session="upd-a"]')).toBeTruthy();
+      });
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-later-next-session="upd-a"]')!.click();
+      await vi.waitFor(() => {
+        expect(
+          el.shadowRoot
+            ?.querySelector('[data-update-card="upd-a"]')
+            ?.getAttribute('data-delivery-status')
+        ).toBe('snoozed');
+      });
+
+      const cursorsBeforeWake = hub.listRequestCursors.length;
+      hub.emitDelayedWake(b.cursor_seq);
+
+      await vi.waitFor(() => {
+        expect(hub.listRequestCursors.length).toBeGreaterThan(cursorsBeforeWake);
+      });
+      expect(hub.listRequestCursors[cursorsBeforeWake]).toBe(10);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-b"]')).toBeTruthy();
+      });
+    });
+
+    it('mute_source action returning higher cursor does not skip delayed-wake unseen update B', async () => {
+      const a = makeUpdate({
+        id: 'upd-a',
+        delivery_status: 'card_only',
+        cursor_seq: 10,
+        revision: 1,
+      });
+      const b = makeUpdate({
+        id: 'upd-b',
+        delivery_status: 'card_only',
+        cursor_seq: 21,
+        revision: 1,
+      });
+
+      const hub = createSyntheticHub([a], (id, body) => {
+        expect(id).toBe('upd-a');
+        expect(body.action).toBe('mute_source');
+        const muted = makeUpdate({
+          ...a,
+          delivery_status: 'card_only',
+          revision: 2,
+          cursor_seq: 22,
+        });
+        hub.rows = hub.rows.map((u) => (u.id === id ? muted : u));
+        return jsonRes({ update: muted, preferences_revision: 2 });
+      });
+
+      await hub.mount();
+      hub.rows.push(b);
+
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-mute-source="upd-a"]')!.click();
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-mute-source-notice]')).toBeTruthy();
+      });
+
+      const cursorsBeforeWake = hub.listRequestCursors.length;
+      hub.emitDelayedWake(b.cursor_seq);
+
+      await vi.waitFor(() => {
+        expect(hub.listRequestCursors.length).toBeGreaterThan(cursorsBeforeWake);
+      });
+      expect(hub.listRequestCursors[cursorsBeforeWake]).toBe(10);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-b"]')).toBeTruthy();
+      });
+    });
+
+    it('single-row mark_seen returning higher cursor does not skip delayed-wake unseen update B', async () => {
+      const a = makeUpdate({
+        id: 'upd-a',
+        delivery_status: 'card_only',
+        seen_at: null,
+        cursor_seq: 10,
+        revision: 1,
+      });
+      const b = makeUpdate({
+        id: 'upd-b',
+        delivery_status: 'card_only',
+        seen_at: '2026-12-28T20:00:00Z',
+        cursor_seq: 21,
+        revision: 1,
+      });
+
+      const hub = createSyntheticHub([a], (id, body) => {
+        expect(id).toBe('upd-a');
+        expect(body.action).toBe('mark_seen');
+        // Concurrent insert of B at cursor 21 before mark_seen commits at cursor 22.
+        if (!hub.rows.some((u) => u.id === b.id)) {
+          hub.rows.push(b);
+        }
+        const seen = makeUpdate({
+          ...a,
+          seen_at: '2026-12-28T20:00:01Z',
+          revision: 2,
+          cursor_seq: 22,
+        });
+        hub.rows = hub.rows.map((u) => (u.id === id ? seen : u));
+        return jsonRes({ update: seen });
+      });
+
+      await hub.mount();
+      await vi.waitFor(() => {
+        expect(store.getState().unreadPendingCount).toBe(0);
+      });
+
+      const cursorsBeforeWake = hub.listRequestCursors.length;
+      hub.emitDelayedWake(b.cursor_seq);
+
+      await vi.waitFor(() => {
+        expect(hub.listRequestCursors.length).toBeGreaterThan(cursorsBeforeWake);
+      });
+      expect(hub.listRequestCursors[cursorsBeforeWake]).toBe(10);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-b"]')).toBeTruthy();
+      });
+    });
+
+    it('bulk mark_seen partial success (one succeeds at cursor 22, sibling 409 conflicts) does not skip unseen item B at cursor 21', async () => {
+      const a1 = makeUpdate({
+        id: 'upd-a1',
+        delivery_status: 'card_only',
+        seen_at: null,
+        cursor_seq: 9,
+        revision: 1,
+      });
+      const a2 = makeUpdate({
+        id: 'upd-a2',
+        delivery_status: 'card_only',
+        seen_at: null,
+        cursor_seq: 10,
+        revision: 1,
+      });
+      const b = makeUpdate({
+        id: 'upd-b',
+        delivery_status: 'card_only',
+        seen_at: '2026-12-28T20:00:00Z',
+        cursor_seq: 21,
+        revision: 1,
+      });
+
+      let a2ConflictCount = 0;
+      const hub = createSyntheticHub([a1, a2], (id, body) => {
+        expect(body.action).toBe('mark_seen');
+        if (!hub.rows.some((u) => u.id === b.id)) {
+          // Concurrent state changes before bulk mark_seen settles:
+          // a2 is resolved at cursor 20, and new unseen item b is inserted at cursor 21.
+          hub.rows = [
+            ...hub.rows.map((u) =>
+              u.id === 'upd-a2'
+                ? makeUpdate({
+                    ...a2,
+                    delivery_status: 'resolved',
+                    seen_at: '2026-12-28T20:00:00Z',
+                    revision: 2,
+                    cursor_seq: 20,
+                  })
+                : u
+            ),
+            b,
+          ];
+        }
+        if (id === 'upd-a1') {
+          const seenA1 = makeUpdate({
+            ...a1,
+            seen_at: '2026-12-28T20:00:01Z',
+            revision: 2,
+            cursor_seq: 22,
+          });
+          hub.rows = hub.rows.map((u) => (u.id === 'upd-a1' ? seenA1 : u));
+          return jsonRes({ update: seenA1 });
+        }
+        a2ConflictCount++;
+        if (a2ConflictCount === 1) {
+          return jsonRes({ error: { code: 'action_conflict', message: 'revision changed' } }, 409);
+        }
+        // Guard against an infinite 409 -> delta(cursor=22) -> mark_seen retry loop when the cursor bug is present.
+        return jsonRes({ error: { message: 'loop guard' } }, 500);
+      });
+
+      await hub.mount();
+
+      // Wait for the automatic conflict-triggered delta refetch after bulk mark_seen.
+      await vi.waitFor(() => {
+        expect(hub.listRequestCursors.length).toBeGreaterThanOrEqual(3);
+      });
+
+      // Also release B's delayed SSE wake.
+      hub.emitDelayedWake(b.cursor_seq);
+
+      // The conflict-triggered delta fetch must use cursor 10 (never 22), picking up both a2 (20) and b (21)
+      // without triggering a redundant mark_seen retry storm on a2.
+      expect(hub.listRequestCursors[2]).toBe(10);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-b"]')).toBeTruthy();
+        expect(
+          el.shadowRoot
+            ?.querySelector('[data-update-card="upd-a2"]')
+            ?.getAttribute('data-delivery-status')
+        ).toBe('resolved');
+      });
+      expect(a2ConflictCount).toBe(1);
+      expect(hub.actionRequests).toHaveLength(2);
+    });
+
+    it('avoids immediate recursive mark_seen retries when a conflict delta returns the exact same unresolved ID/revision', async () => {
+      const a = makeUpdate({
+        id: 'upd-a',
+        delivery_status: 'card_only',
+        seen_at: null,
+        cursor_seq: 10,
+        revision: 1,
+      });
+
+      const MAX_SYNTHETIC_ACTION_CALLS = 5;
+      let conflictCount = 0;
+      let returnUnchangedDelta = true;
+
+      const hub = createSyntheticHub(
+        [a],
+        (id, body) => {
+          expect(id).toBe('upd-a');
+          expect(body.action).toBe('mark_seen');
+          if (hub.actionRequests.length > MAX_SYNTHETIC_ACTION_CALLS) {
+            throw new Error('capped synthetic stub exceeded max mark_seen attempts');
+          }
+          if (body.expected_revision === 1) {
+            conflictCount++;
+            return jsonRes(
+              { error: { code: 'action_conflict', message: 'revision changed' } },
+              409
+            );
+          }
+          expect(body.expected_revision).toBe(2);
+          const seen = makeUpdate({
+            ...a,
+            revision: 3,
+            cursor_seq: 13,
+            seen_at: '2026-12-28T20:00:02Z',
+          });
+          hub.rows = [seen];
+          return jsonRes({ update: seen });
+        },
+        {
+          onList: (cursor) => {
+            if (cursor > 0 && conflictCount > 0 && returnUnchangedDelta) {
+              // Simulate a no-progress delta returning the exact same unresolved ID/revision.
+              return jsonRes({
+                updates: [a],
+                next_cursor: cursor,
+                server_time: '2026-12-28T20:00:01Z',
+                unread_pending_count: 1,
+              });
+            }
+            return null;
+          },
+        }
+      );
+
+      await hub.mount();
+
+      // Wait for the conflict-triggered delta refetch after the initial 409
+      // (initial load fetches cursor=0 then cursor=10 to drain pagination; conflict delta fetches cursor=10).
+      await vi.waitFor(() => {
+        expect(hub.listRequestCursors.length).toBeGreaterThanOrEqual(3);
+      });
+      // Let any scheduled microtasks settle to confirm no recursive mark_seen retry fires.
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(conflictCount).toBe(1);
+      expect(hub.actionRequests).toHaveLength(1);
+      expect(hub.listRequestCursors).toEqual([0, 10, 10]);
+
+      // Once a later delta actually advances the revision, mark_seen resumes cleanly.
+      returnUnchangedDelta = false;
+      hub.rows = [
+        makeUpdate({
+          ...a,
+          revision: 2,
+          cursor_seq: 12,
+          seen_at: null,
+        }),
+      ];
+      hub.emitDelayedWake(12);
+
+      await vi.waitFor(() => {
+        expect(hub.actionRequests).toHaveLength(2);
+        expect(store.getState().unreadPendingCount).toBe(0);
+      });
+      expect(conflictCount).toBe(1);
+      expect(hub.actionRequests[1]!.body.expected_revision).toBe(2);
+    });
+
+    it('bulk mark_seen partial success (one succeeds at cursor 22, sibling returns 500) does not skip unseen item B at cursor 21 on delayed wake', async () => {
+      const a1 = makeUpdate({
+        id: 'upd-a1',
+        delivery_status: 'card_only',
+        seen_at: null,
+        cursor_seq: 9,
+        revision: 1,
+      });
+      const a2 = makeUpdate({
+        id: 'upd-a2',
+        delivery_status: 'card_only',
+        seen_at: null,
+        cursor_seq: 10,
+        revision: 1,
+      });
+      const b = makeUpdate({
+        id: 'upd-b',
+        delivery_status: 'card_only',
+        seen_at: '2026-12-28T20:00:00Z',
+        cursor_seq: 21,
+        revision: 1,
+      });
+
+      const hub = createSyntheticHub([a1, a2], (id, body) => {
+        expect(body.action).toBe('mark_seen');
+        if (!hub.rows.some((u) => u.id === b.id)) {
+          hub.rows.push(b);
+        }
+        if (id === 'upd-a1') {
+          const seenA1 = makeUpdate({
+            ...a1,
+            seen_at: '2026-12-28T20:00:01Z',
+            revision: 2,
+            cursor_seq: 22,
+          });
+          hub.rows = hub.rows.map((u) => (u.id === 'upd-a1' ? seenA1 : u));
+          return jsonRes({ update: seenA1 });
+        }
+        return jsonRes({ error: { message: 'transient server error' } }, 500);
+      });
+
+      await hub.mount();
+      await vi.waitFor(() => {
+        expect(hub.actionRequests).toHaveLength(2);
+        expect(store.getState().unreadPendingCount).toBe(1);
+      });
+
+      const cursorsBeforeWake = hub.listRequestCursors.length;
+      hub.emitDelayedWake(b.cursor_seq);
+
+      await vi.waitFor(() => {
+        expect(hub.listRequestCursors.length).toBeGreaterThan(cursorsBeforeWake);
+      });
+      expect(hub.listRequestCursors[cursorsBeforeWake]).toBe(10);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-b"]')).toBeTruthy();
+      });
+    });
+  });
 });
 
 describe('pendingReasonLabel / getUpdateStatusBadge', () => {
