@@ -212,6 +212,8 @@ An agent's message to a linked user who has no remembered chat for that agent is
 
 To give a project its own default template and runtime broker for `/new`, set `SCION_TELEGRAM_NEW_AGENT_DEFAULTS` in the plugin's environment (see [Hub Environment Variables](#hub-environment-variables)). An explicit `template=` always wins.
 
+To let people pick a template with a button, for example the same agent on two models, set the `template_choices` config key: `Claude=dev-claude|Codex=dev-codex`. When the project's default template is in a set and `/new` has no `template=`, the bot asks first and creates the agent when the sender of `/new` presses a button. The per-template broker and role settings apply to the chosen template.
+
 ### Receiving Messages from Agents
 
 - **Agent replies** appear in the linked group, prefixed with 🤖 and the agent slug
@@ -346,6 +348,7 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 | `agent_cache_ttl` | No | `5m` | TTL for cached agent lists from the hub |
 | `project_notify_statuses` | No | — | JSON object mapping a project slug or ID to the notification statuses sent to Telegram for it, e.g. `{"my-project": ["COMPLETED", "WAITING_FOR_INPUT"]}`. Unlisted projects get every status. See [Per-Project Notification Filter](#per-project-notification-filter) |
 | `disable_outbound_attachments` | No | `false` | When `true`, files that agents attach to messages are never read from the Hub host or sent to Telegram; the message text is still delivered (a message that had only an attachment says it was not sent). Use it when the Hub's file guards must not be bypassed. Accepts `true` or `false`; any other value stops the plugin at startup. Standalone mode reads `TELEGRAM_DISABLE_OUTBOUND_ATTACHMENTS` |
+| `template_choices` | No | — | Templates `/new` offers as buttons, as `label=template` choices separated by `\|`, sets separated by commas, e.g. `Claude=dev-claude\|Codex=dev-codex`. A set is offered when it contains the project's default template from `SCION_TELEGRAM_NEW_AGENT_DEFAULTS` and the command has no `template=`. A set has 2 to 8 choices and a template can be in one set only; a malformed value stops the plugin at startup. Standalone mode reads `TELEGRAM_TEMPLATE_CHOICES` |
 | `api_base_url` | No | — | Override Telegram API base URL (for testing) |
 
 ### Hub Environment Variables
