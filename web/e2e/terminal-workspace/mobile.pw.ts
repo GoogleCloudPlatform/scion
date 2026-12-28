@@ -358,6 +358,10 @@ test('suspended agent shows Option A compact two-row banner and full-height read
   const screenGate = new Promise<void>((resolve) => {
     resolveScreen = resolve;
   });
+  let resolveStart!: () => void;
+  const startGate = new Promise<void>((resolve) => {
+    resolveStart = resolve;
+  });
 
   await installEventSourceStub(page);
   await page.addInitScript(() => {
@@ -403,8 +407,15 @@ test('suspended agent shows Option A compact two-row banner and full-height read
       },
     });
   });
-  await page.route('**/api/v1/agents/**', (route) => {
+  await page.route('**/api/v1/agents/**', async (route) => {
     const url = route.request().url();
+    if (url.endsWith(`/agents/${suspendedId}/start`) && route.request().method() === 'POST') {
+      await startGate;
+      return route.fulfill({
+        status: 500,
+        json: { error: { message: 'Broker unavailable' } },
+      });
+    }
     if (url.endsWith(`/agents/${suspendedId}`)) {
       return route.fulfill({ json: suspendedAgent });
     }
@@ -473,4 +484,64 @@ test('suspended agent shows Option A compact two-row banner and full-height read
   await expect
     .poll(() => page.evaluate(() => (window as unknown as { __copiedText: string }).__copiedText))
     .toBe('ok pkg/example/worker 0.12s\nWaiting for input: ready to continue\n');
+
+  // Verify slim banner computed styles for .suspend-hint (not overridden by legacy .error-state rules).
+  const suspendHint = page.locator(
+    'scion-terminal-pane:not([hidden]) .suspended-banner .suspend-hint'
+  );
+  await expect(suspendHint).toBeVisible();
+  const hintStyles = await suspendHint.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      marginBottom: cs.marginBottom,
+      fontSize: cs.fontSize,
+      maxWidth: cs.maxWidth,
+    };
+  });
+  expect(hintStyles).toEqual({
+    marginBottom: '0px',
+    fontSize: '12px',
+    maxWidth: '100%',
+  });
+
+  // Clicking Resume renders .resume-progress inline (row) inside the slim banner.
+  const resumeBtn = page.locator(
+    'scion-terminal-pane:not([hidden]) [data-testid="terminal-resume-btn"]'
+  );
+  await resumeBtn.click();
+  const resumeProgress = page.locator(
+    'scion-terminal-pane:not([hidden]) .suspended-banner .resume-progress'
+  );
+  await expect(resumeProgress).toContainText('Resuming agent…');
+  const progressStyles = await resumeProgress.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      flexDirection: cs.flexDirection,
+      gap: cs.gap,
+    };
+  });
+  expect(progressStyles).toEqual({
+    flexDirection: 'row',
+    gap: '6px',
+  });
+
+  // When Resume fails, .resume-error also keeps slim banner styles.
+  resolveStart();
+  const resumeError = page.locator(
+    'scion-terminal-pane:not([hidden]) [data-testid="terminal-resume-error"]'
+  );
+  await expect(resumeError).toContainText('Broker unavailable');
+  const errorStyles = await resumeError.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      marginBottom: cs.marginBottom,
+      fontSize: cs.fontSize,
+      maxWidth: cs.maxWidth,
+    };
+  });
+  expect(errorStyles).toEqual({
+    marginBottom: '0px',
+    fontSize: '12px',
+    maxWidth: 'none',
+  });
 });

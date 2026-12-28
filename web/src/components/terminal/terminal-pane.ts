@@ -1252,7 +1252,7 @@ export class ScionTerminalPane extends LitElement {
       font-size: 0.75rem;
       color: var(--scion-text-muted);
       margin: 0;
-      max-width: none;
+      max-width: 100%;
       line-height: 1.35;
       white-space: nowrap;
       overflow: hidden;
@@ -1334,7 +1334,7 @@ export class ScionTerminalPane extends LitElement {
       margin: 0 0 1rem 0;
     }
 
-    .error-state .resume-progress {
+    .error-state:not(.suspended-state) .resume-progress {
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -1366,8 +1366,8 @@ export class ScionTerminalPane extends LitElement {
       background: var(--scion-primary-hover, #2563eb);
     }
 
-    .error-state .suspend-hint,
-    .error-state .resume-unauthorized {
+    .error-state:not(.suspended-state) .suspend-hint,
+    .error-state:not(.suspended-state) .resume-unauthorized {
       color: var(--scion-text-muted, #64748b);
       font-size: 0.8125rem;
       max-width: 420px;
@@ -1375,7 +1375,7 @@ export class ScionTerminalPane extends LitElement {
       line-height: 1.5;
     }
 
-    .error-state .resume-error {
+    .error-state:not(.suspended-state) .resume-error {
       color: var(--scion-badge-danger-text, #991b1b);
       font-size: 0.8125rem;
       max-width: 420px;
