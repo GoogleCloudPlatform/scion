@@ -26,7 +26,7 @@ import (
 var routineT0 = time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
 
 func routineEv(parent string) RoutineEvidence {
-	return RoutineEvidence{OwnerID: "own-1", ProjectID: "proj-1", SenderID: "agent-a", RecipientID: "agent-b", ParentRequestID: parent, ParentVerified: true}
+	return RoutineEvidence{OwnerID: "own-1", ProjectID: "proj-1", SenderID: "agent-a", RecipientID: "agent-b", ParentRequestID: parent, ProducerVerified: true, ParentVerified: true, UrgencyChecked: true, SourceChecked: true}
 }
 
 func routineGroupFor(t *testing.T, parent, topic string) string {
@@ -81,22 +81,28 @@ func TestRoutineGroupDerive(t *testing.T) {
 func TestRoutineGroupVetoes(t *testing.T) {
 	ok := &RoutineProducerMeta{Routine: true, Topic: "build"}
 	cases := map[string]func(*RoutineEvidence){
-		"urgent":      func(e *RoutineEvidence) { e.Urgent = true },
-		"action":      func(e *RoutineEvidence) { e.ActionRequested = true },
-		"input":       func(e *RoutineEvidence) { e.InputRequested = true },
-		"warning":     func(e *RoutineEvidence) { e.Warning = true },
-		"sensitive":   func(e *RoutineEvidence) { e.Sensitive = true },
-		"sources":     func(e *RoutineEvidence) { e.SourceBearing = true },
-		"remainder":   func(e *RoutineEvidence) { e.HasRemainder = true },
-		"proactive":   func(e *RoutineEvidence) { e.Proactive = true },
-		"conflicting": func(e *RoutineEvidence) { e.Conflicting = true },
-		"unverified":  func(e *RoutineEvidence) { e.ParentVerified = false },
-		"no parent":   func(e *RoutineEvidence) { e.ParentRequestID = "" },
-		"no owner":    func(e *RoutineEvidence) { e.OwnerID = "" },
-		"no project":  func(e *RoutineEvidence) { e.ProjectID = "" },
-		"no sender":   func(e *RoutineEvidence) { e.SenderID = "" },
-		"no recip":    func(e *RoutineEvidence) { e.RecipientID = "" },
-		"long id":     func(e *RoutineEvidence) { e.SenderID = strings.Repeat("a", voiceproto.MaxIdentifierLen+1) },
+		"urgent":              func(e *RoutineEvidence) { e.Urgent = true },
+		"action":              func(e *RoutineEvidence) { e.ActionRequested = true },
+		"input":               func(e *RoutineEvidence) { e.InputRequested = true },
+		"warning":             func(e *RoutineEvidence) { e.Warning = true },
+		"sensitive":           func(e *RoutineEvidence) { e.Sensitive = true },
+		"sources":             func(e *RoutineEvidence) { e.SourceBearing = true },
+		"remainder":           func(e *RoutineEvidence) { e.HasRemainder = true },
+		"proactive":           func(e *RoutineEvidence) { e.Proactive = true },
+		"conflicting":         func(e *RoutineEvidence) { e.Conflicting = true },
+		"unverified":          func(e *RoutineEvidence) { e.ParentVerified = false },
+		"producer unverified": func(e *RoutineEvidence) { e.ProducerVerified = false },
+		"urgency unchecked":   func(e *RoutineEvidence) { e.UrgencyChecked = false },
+		"source unchecked":    func(e *RoutineEvidence) { e.SourceChecked = false },
+		"nothing verified": func(e *RoutineEvidence) {
+			*e = RoutineEvidence{OwnerID: e.OwnerID, ProjectID: e.ProjectID, SenderID: e.SenderID, RecipientID: e.RecipientID, ParentRequestID: e.ParentRequestID}
+		},
+		"no parent":  func(e *RoutineEvidence) { e.ParentRequestID = "" },
+		"no owner":   func(e *RoutineEvidence) { e.OwnerID = "" },
+		"no project": func(e *RoutineEvidence) { e.ProjectID = "" },
+		"no sender":  func(e *RoutineEvidence) { e.SenderID = "" },
+		"no recip":   func(e *RoutineEvidence) { e.RecipientID = "" },
+		"long id":    func(e *RoutineEvidence) { e.SenderID = strings.Repeat("a", voiceproto.MaxIdentifierLen+1) },
 	}
 	for name, f := range cases {
 		ev := routineEv("req-1")
@@ -321,5 +327,118 @@ func TestRoutineGroupOrderingNewestMemberFirst(t *testing.T) {
 	}
 	if strings.Join(got, "|") != "a1,a2|solo|b1,b2" {
 		t.Fatalf("order: %v", got)
+	}
+}
+
+func noGroup(t *testing.T, name string, pr RoutineProjection) {
+	t.Helper()
+	for _, e := range pr.Entries {
+		if e.Kind == RoutineEntryGroup {
+			t.Errorf("%s: collapsed %+v", name, pr)
+		}
+	}
+}
+
+func TestRoutineGroupConflictingParentsStayIndividual(t *testing.T) {
+	g := routineGroupFor(t, "p", "build")
+	a := rItem("a", g, "p", 1, voiceproto.CardPlaybackCompleted)
+	b := rItem("b", g, "q", 2, voiceproto.CardPlaybackCompleted)
+	ps := []RoutineParentItem{{ID: "p"}, {ID: "q"}}
+	for _, in := range [][]RoutineReplyItem{{a, b}, {b, a}} {
+		pr := ProjectRoutine(ps, in)
+		noGroup(t, "crossParent", pr)
+		if len(pr.Entries) != 2 || len(pr.Parents) != 2 {
+			t.Fatalf("%+v", pr)
+		}
+	}
+}
+
+func TestRoutineGroupMalformedIDsNeverGroup(t *testing.T) {
+	g := routineGroupFor(t, "p", "build")
+	a := rItem("a", g, "p", 1, voiceproto.CardPlaybackCompleted)
+	for _, id := range []string{"", " ", "\t", " x", strings.Repeat("i", voiceproto.MaxIdentifierLen+1)} {
+		b := rItem(id, g, "p", 2, voiceproto.CardPlaybackCompleted)
+		c := rItem(id, g, "p", 3, voiceproto.CardPlaybackCompleted)
+		pr := ProjectRoutine([]RoutineParentItem{{ID: "p"}}, []RoutineReplyItem{a, b, c})
+		noGroup(t, "reply id "+id, pr)
+		if len(pr.Entries) != 3 {
+			t.Errorf("reply id %q: %+v", id, pr.Entries)
+		}
+	}
+	// Malformed parent IDs: no receipt, no grouping.
+	for _, pid := range []string{"", " ", " p"} {
+		x := rItem("x", g, pid, 1, voiceproto.CardPlaybackCompleted)
+		y := rItem("y", g, pid, 2, voiceproto.CardPlaybackCompleted)
+		pr := ProjectRoutine([]RoutineParentItem{{ID: pid}}, []RoutineReplyItem{x, y})
+		noGroup(t, "parent id "+pid, pr)
+		if len(pr.Parents) != 0 {
+			t.Errorf("parent %q emitted: %+v", pid, pr.Parents)
+		}
+	}
+}
+
+func TestRoutineReplyEqualRevisionConflictAndWithdrawal(t *testing.T) {
+	g := routineGroupFor(t, "p", "build")
+	ps := []RoutineParentItem{{ID: "p"}}
+	a := rItem("a", g, "p", 1, voiceproto.CardPlaybackCompleted)
+	b := rItem("b", g, "p", 2, voiceproto.CardPlaybackCompleted)
+
+	bw := b
+	bw.Withdrawn = true
+	for _, in := range [][]RoutineReplyItem{{a, b, bw}, {a, bw, b}, {bw, b, a}} {
+		pr := ProjectRoutine(ps, in)
+		noGroup(t, "withdrawn", pr)
+		if len(pr.Entries) != 1 || ids(pr.Entries[0]) != "a" {
+			t.Errorf("withdrawn item not excluded: %+v", pr.Entries)
+		}
+	}
+
+	bp := b
+	bp.State = voiceproto.CardPlaybackPending
+	for _, in := range [][]RoutineReplyItem{{a, b, bp}, {a, bp, b}} {
+		pr := ProjectRoutine(ps, in)
+		noGroup(t, "pending conflict", pr)
+		if len(pr.Entries) != 2 {
+			t.Errorf("%+v", pr.Entries)
+		}
+	}
+	// Conflict on the group marker or parent at equal revision also blocks.
+	bg := b
+	bg.RoutineGroup = routineGroupFor(t, "p", "other")
+	for _, in := range [][]RoutineReplyItem{{a, b, bg}, {a, bg, b}} {
+		noGroup(t, "marker conflict", ProjectRoutine(ps, in))
+	}
+
+	// Exact replays and a later valid revision still behave.
+	pr := ProjectRoutine(ps, []RoutineReplyItem{a, a, b, b})
+	if len(pr.Entries) != 1 || pr.Entries[0].Kind != RoutineEntryGroup {
+		t.Errorf("exact replay: %+v", pr.Entries)
+	}
+	b2 := bp
+	b2.Revision = 2
+	b2.State = voiceproto.CardPlaybackCompleted
+	pr = ProjectRoutine(ps, []RoutineReplyItem{a, bp, b2, b})
+	if len(pr.Entries) != 1 || pr.Entries[0].Kind != RoutineEntryGroup {
+		t.Errorf("latest revision: %+v", pr.Entries)
+	}
+}
+
+func TestRoutineGroupDuplicateParentSnapshots(t *testing.T) {
+	g := routineGroupFor(t, "p", "build")
+	r := []RoutineReplyItem{
+		rItem("a", g, "p", 1, voiceproto.CardPlaybackCompleted),
+		rItem("b", g, "p", 2, voiceproto.CardPlaybackCompleted),
+	}
+	clean, warn := RoutineParentItem{ID: "p"}, RoutineParentItem{ID: "p", Warning: true}
+	for name, ps := range map[string][]RoutineParentItem{"warn-first": {warn, clean}, "clean-first": {clean, warn}, "warn-only": {warn}} {
+		pr := ProjectRoutine(ps, r)
+		noGroup(t, name, pr)
+		if len(pr.Parents) != 1 || !pr.Parents[0].Expanded || pr.Parents[0].Heading || pr.Parents[0].ReceiptShown != 1 {
+			t.Errorf("%s: %+v", name, pr.Parents)
+		}
+	}
+	pr := ProjectRoutine([]RoutineParentItem{clean, clean}, r)
+	if len(pr.Parents) != 1 || !pr.Parents[0].Heading {
+		t.Errorf("duplicate clean parent: %+v", pr.Parents)
 	}
 }

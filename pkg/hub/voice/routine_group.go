@@ -62,11 +62,23 @@ type RoutineEvidence struct {
 	SenderID        string
 	RecipientID     string
 	ParentRequestID string
-	// ParentVerified is true only when the parent request was verified
-	// against authorized history.
+	// Positive verification. Each flag must be set by the Hub after it actually
+	// performed the check; the zero value (check not done) fails closed.
+	//
+	// ProducerVerified: the sender authenticated as SenderID and the opt-in
+	// came from that producer.
+	ProducerVerified bool
+	// ParentVerified: the parent request was verified against authorized
+	// history.
 	ParentVerified bool
+	// UrgencyChecked: urgency, action, input, warning and remainder evidence
+	// was evaluated, so the veto fields below are known rather than defaulted.
+	UrgencyChecked bool
+	// SourceChecked: source-access and sensitivity were evaluated.
+	SourceChecked bool
 
-	// Vetoes. Any true value keeps the reply an individual card.
+	// Vetoes. Any true value keeps the reply an individual card. They only
+	// mean something when the matching *Checked flag is set.
 	Urgent          bool
 	ActionRequested bool
 	InputRequested  bool
@@ -89,7 +101,10 @@ func DeriveRoutineGroup(meta *RoutineProducerMeta, ev RoutineEvidence) string {
 	}
 	if ev.Urgent || ev.ActionRequested || ev.InputRequested || ev.Warning ||
 		ev.Sensitive || ev.SourceBearing || ev.HasRemainder ||
-		ev.Proactive || ev.Conflicting || !ev.ParentVerified {
+		ev.Proactive || ev.Conflicting {
+		return ""
+	}
+	if !ev.ProducerVerified || !ev.ParentVerified || !ev.UrgencyChecked || !ev.SourceChecked {
 		return ""
 	}
 	fields := []string{ev.OwnerID, ev.ProjectID, ev.SenderID, ev.RecipientID, ev.ParentRequestID, meta.Topic}
@@ -185,52 +200,119 @@ type RoutineProjection struct {
 	Parents []RoutineParentPresentation
 }
 
+// routineSnapshotKey is the comparable identity of a reply snapshot used to
+// tell an exact replay from conflicting evidence at the same revision.
+type routineSnapshotKey struct {
+	group, parent string
+	state         voiceproto.CardPlaybackState
+	at            int64
+	withdrawn     bool
+}
+
+func routineKey(r RoutineReplyItem) routineSnapshotKey {
+	return routineSnapshotKey{r.RoutineGroup, r.ParentID, r.State, r.At.UnixNano(), r.Withdrawn}
+}
+
+type routineResolved struct {
+	RoutineReplyItem
+	// conflict is true when equal-revision snapshots disagree. The item stays
+	// individual and never collapses.
+	conflict bool
+}
+
 // ProjectRoutine groups replies. It is pure and session-local: it takes only
 // already-authorized items, reads no clock and fetches nothing, so quiet hours,
 // return and hydration cannot change which items collapse.
 func ProjectRoutine(parents []RoutineParentItem, replies []RoutineReplyItem) RoutineProjection {
-	// Latest valid revision per reply ID; replays and older revisions are
-	// ignored.
-	latest := map[string]RoutineReplyItem{}
-	for _, r := range replies {
-		if r.ReplyID == "" {
+	// Parents: each valid ID once, in first-seen order; a warning in any
+	// snapshot wins regardless of order.
+	parentWarn := map[string]bool{}
+	var parentOrder []string
+	for _, p := range parents {
+		if !validRoutineID(p.ID) {
 			continue
 		}
-		if cur, ok := latest[r.ReplyID]; !ok || r.Revision > cur.Revision {
-			latest[r.ReplyID] = r
+		if _, seen := parentWarn[p.ID]; !seen {
+			parentOrder = append(parentOrder, p.ID)
 		}
-	}
-	parentByID := map[string]RoutineParentItem{}
-	for _, p := range parents {
-		parentByID[p.ID] = p
+		parentWarn[p.ID] = parentWarn[p.ID] || p.Warning
 	}
 
-	live := make([]RoutineReplyItem, 0, len(latest))
-	for _, r := range latest {
+	// Replies: latest revision per valid ID. Exact replays collapse to one;
+	// disagreeing equal-revision snapshots mark a conflict; withdrawal in any
+	// snapshot excludes the item. Replies without a valid ID cannot be
+	// counted as distinct updates, so each stays its own individual entry.
+	byID := map[string][]RoutineReplyItem{}
+	var idOrder []string
+	var invalid []RoutineReplyItem
+	for _, r := range replies {
+		if !validRoutineID(r.ReplyID) {
+			invalid = append(invalid, r)
+			continue
+		}
+		if _, seen := byID[r.ReplyID]; !seen {
+			idOrder = append(idOrder, r.ReplyID)
+		}
+		byID[r.ReplyID] = append(byID[r.ReplyID], r)
+	}
+	var live []routineResolved
+	for _, id := range idOrder {
+		snaps := byID[id]
+		withdrawn := false
+		top := snaps[0]
+		for _, s := range snaps {
+			withdrawn = withdrawn || s.Withdrawn
+			if s.Revision > top.Revision {
+				top = s
+			}
+		}
+		if withdrawn {
+			continue
+		}
+		res := routineResolved{RoutineReplyItem: top}
+		for _, s := range snaps {
+			if s.Revision == top.Revision && routineKey(s) != routineKey(top) {
+				res.conflict = true
+			}
+		}
+		live = append(live, res)
+	}
+	for _, r := range invalid {
 		if !r.Withdrawn {
-			live = append(live, r)
+			live = append(live, routineResolved{RoutineReplyItem: r, conflict: true})
 		}
 	}
-	slices.SortFunc(live, func(a, b RoutineReplyItem) int {
+	slices.SortStableFunc(live, func(a, b routineResolved) int {
 		if c := a.At.Compare(b.At); c != 0 {
 			return c
 		}
 		return strings.Compare(a.ReplyID, b.ReplyID)
 	})
 
+	// A marker bound to more than one parent is a conflicting association:
+	// none of its replies may collapse.
+	markerParents := map[string]map[string]bool{}
+	for _, r := range live {
+		if markerParents[r.RoutineGroup] == nil {
+			markerParents[r.RoutineGroup] = map[string]bool{}
+		}
+		markerParents[r.RoutineGroup][r.ParentID] = true
+	}
+
 	buckets := map[string][]RoutineReplyItem{}
 	var bucketOrder []string
 	var individual []RoutineReplyItem
 	for _, r := range live {
-		p, ok := parentByID[r.ParentID]
-		if r.State == voiceproto.CardPlaybackCompleted && ValidRoutineGroup(r.RoutineGroup) && ok && !p.Warning {
+		warn, parentKnown := parentWarn[r.ParentID]
+		if !r.conflict && r.State == voiceproto.CardPlaybackCompleted && ValidRoutineGroup(r.RoutineGroup) &&
+			parentKnown && !warn && len(markerParents[r.RoutineGroup]) == 1 {
 			if _, seen := buckets[r.RoutineGroup]; !seen {
 				bucketOrder = append(bucketOrder, r.RoutineGroup)
 			}
-			buckets[r.RoutineGroup] = append(buckets[r.RoutineGroup], r)
+			buckets[r.RoutineGroup] = append(buckets[r.RoutineGroup], r.RoutineReplyItem)
 			continue
 		}
-		individual = append(individual, r)
+		individual = append(individual, r.RoutineReplyItem)
 	}
 
 	grouped := map[string]bool{} // reply ID -> collapsed
@@ -262,21 +344,22 @@ func ProjectRoutine(parents []RoutineParentItem, replies []RoutineReplyItem) Rou
 	// Parent presentation: one receipt each, heading only when every child is
 	// grouped.
 	var out []RoutineParentPresentation
-	for _, p := range parents {
+	for _, id := range parentOrder {
 		total, groupedN := 0, 0
 		for _, r := range live {
-			if r.ParentID == p.ID {
+			if r.ParentID == id {
 				total++
 				if grouped[r.ReplyID] {
 					groupedN++
 				}
 			}
 		}
+		warn := parentWarn[id]
 		out = append(out, RoutineParentPresentation{
-			ParentID:     p.ID,
+			ParentID:     id,
 			ReceiptShown: 1,
-			Heading:      !p.Warning && total > 0 && total == groupedN,
-			Expanded:     p.Warning,
+			Heading:      !warn && total > 0 && total == groupedN,
+			Expanded:     warn,
 		})
 	}
 	return RoutineProjection{Entries: entries, Parents: out}
