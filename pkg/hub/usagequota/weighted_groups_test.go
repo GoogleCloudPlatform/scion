@@ -187,3 +187,87 @@ func TestValidateOperationalQuotaBindingShape(t *testing.T) {
 	assert.ErrorIs(t, ValidateOperationalQuotaBindingShape(ctx, cs, store.LimitLLMUnitsPerGroupWeek, store.EntitlementSubjectGroup, agentGrp.ID, store.QuotaScopeSystem, ""), store.ErrInvalidInput)
 	assert.ErrorIs(t, ValidateOperationalQuotaBindingShape(ctx, cs, store.LimitLLMUnitsPerGroupWeek, store.EntitlementSubjectGroup, uuid.New().String(), store.QuotaScopeSystem, ""), store.ErrInvalidInput)
 }
+
+type invalidatingBindingStore struct {
+	store.Store
+	onListBindings func()
+	triggered      bool
+}
+
+func (s *invalidatingBindingStore) ListEntitlementBindings(ctx context.Context, limitDefinitionID string) ([]*store.EntitlementBinding, error) {
+	bindings, err := s.Store.ListEntitlementBindings(ctx, limitDefinitionID)
+	if !s.triggered && s.onListBindings != nil {
+		s.triggered = true
+		s.onListBindings()
+	}
+	return bindings, err
+}
+
+func TestWeightedGroupResolver_ConcurrentInvalidateAllDoesNotCacheStale(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	now := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	weightedDef, err := cs.CreateLimitDefinition(ctx, &store.LimitDefinition{
+		Name:         store.LimitLLMUnitsPerGroupWeek,
+		ResourceType: store.LimitResourceTypeLLMUnits,
+		Unit:         store.LimitUnitQuotaMillis,
+		System:       true,
+	})
+	require.NoError(t, err)
+
+	user := &store.User{ID: uuid.New().String(), Email: "gen-wg@example.com", DisplayName: "Gen", Role: store.UserRoleMember, Status: "active"}
+	require.NoError(t, cs.CreateUser(ctx, user))
+	g1 := &store.Group{ID: uuid.New().String(), Name: "G1", Slug: "g1-" + uuid.New().String()[:8], GroupType: store.GroupTypeExplicit}
+	g2 := &store.Group{ID: uuid.New().String(), Name: "G2", Slug: "g2-" + uuid.New().String()[:8], GroupType: store.GroupTypeExplicit}
+	require.NoError(t, cs.CreateGroup(ctx, g1))
+	require.NoError(t, cs.CreateGroup(ctx, g2))
+	require.NoError(t, cs.AddGroupMember(ctx, &store.GroupMember{GroupID: g1.ID, MemberType: store.GroupMemberTypeUser, MemberID: user.ID, Role: store.GroupMemberRoleMember}))
+	require.NoError(t, cs.AddGroupMember(ctx, &store.GroupMember{GroupID: g2.ID, MemberType: store.GroupMemberTypeUser, MemberID: user.ID, Role: store.GroupMemberRoleMember}))
+
+	_, err = cs.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: weightedDef.ID,
+		SubjectType:       store.EntitlementSubjectGroup,
+		SubjectID:         g1.ID,
+		ScopeType:         store.QuotaScopeSystem,
+		Value:             100_000,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	})
+	require.NoError(t, err)
+
+	var resolver *WeightedGroupResolver
+	wrapped := &invalidatingBindingStore{
+		Store: cs,
+		onListBindings: func() {
+			// Simulate a concurrent binding creation + InvalidateAll() arriving
+			// while the first activeWeightedGroups DB load is still in flight.
+			_, bErr := cs.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+				LimitDefinitionID: weightedDef.ID,
+				SubjectType:       store.EntitlementSubjectGroup,
+				SubjectID:         g2.ID,
+				ScopeType:         store.QuotaScopeSystem,
+				Value:             80_000,
+				CreatedAt:         now,
+				UpdatedAt:         now,
+			})
+			require.NoError(t, bErr)
+			resolver.InvalidateAll()
+		},
+	}
+	resolver = NewWeightedGroupResolver(wrapped)
+	resolver.SetNowFunc(func() time.Time { return now })
+
+	// First call returns its in-flight snapshot (g1 only) but must NOT populate
+	// the cache because generation advanced during the unlocked DB read.
+	first, err := resolver.ResolveForUser(ctx, user.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{g1.ID}, first)
+
+	// Next call at the exact same timestamp must reload fresh data (both g1 and g2)
+	// rather than serving the stale pre-invalidation snapshot until TTL expiry.
+	second, err := resolver.ResolveForUser(ctx, user.ID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{g1.ID, g2.ID}, second)
+}

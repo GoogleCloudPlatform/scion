@@ -42,6 +42,10 @@ type QuotaStore struct {
 	// inTx is true on the store WithTx passes to its callback; the
 	// transaction-scoped LockBrokerBudget refuses to run without it.
 	inTx bool
+	// beforeObservationWrite, when set (tests only), runs inside the
+	// entitlement binding transaction right before mutating
+	// quota_pool_observations so tests can verify atomic rollback.
+	beforeObservationWrite func(ctx context.Context) error
 }
 
 // NewQuotaStore creates a new Ent-backed QuotaStore.
@@ -222,37 +226,140 @@ func (q *QuotaStore) DeleteLimitDefinition(ctx context.Context, id string) error
 // EntitlementBinding CRUD
 // ---------------------------------------------------------------------------
 
-// CreateEntitlementBinding creates a new entitlement binding.
+func (q *QuotaStore) withTx(ctx context.Context, fn func(client *ent.Client) error) error {
+	if q.inTx {
+		return fn(q.client)
+	}
+	tx, err := q.client.Tx(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx.Client()); err != nil {
+		return err
+	}
+	return mapError(tx.Commit())
+}
+
+func entitlementProjectScopeID(b *ent.EntitlementBinding) string {
+	if b == nil || string(b.ScopeType) != store.QuotaScopeProject {
+		return ""
+	}
+	return b.ScopeID
+}
+
+// syncWeightedPoolObservationTx updates quota_pool_observations atomically
+// inside the same database transaction as an entitlement binding create,
+// update, or delete when limitDefID is a weighted pooled group budget limit.
+func (q *QuotaStore) syncWeightedPoolObservationTx(
+	ctx context.Context,
+	client *ent.Client,
+	limitDefID uuid.UUID,
+	prev, next *ent.EntitlementBinding,
+	now time.Time,
+) error {
+	def, err := client.LimitDefinition.Get(ctx, limitDefID)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil
+		}
+		return mapError(err)
+	}
+	if !store.IsWeightedPooledGroupBudgetLimit(def.Name) {
+		return nil
+	}
+	spec, ok := store.UsageBudgetLimitSpecByName(def.Name)
+	if !ok {
+		return nil
+	}
+	if q.beforeObservationWrite != nil {
+		if err := q.beforeObservationWrite(ctx); err != nil {
+			return err
+		}
+	}
+
+	if next != nil && string(next.SubjectType) == store.EntitlementSubjectGroup && next.SubjectID != "" && next.Value > 0 {
+		if _, err := recordQuotaPoolObservationStartTx(ctx, client, next.SubjectID, entitlementProjectScopeID(next), string(spec.WindowKind), now); err != nil {
+			return err
+		}
+	}
+
+	if prev != nil && string(prev.SubjectType) == store.EntitlementSubjectGroup && prev.SubjectID != "" && prev.Value > 0 {
+		prevProj := entitlementProjectScopeID(prev)
+		deactivated := next == nil ||
+			next.Value <= 0 ||
+			string(next.SubjectType) != store.EntitlementSubjectGroup ||
+			next.SubjectID != prev.SubjectID ||
+			entitlementProjectScopeID(next) != prevProj
+		if deactivated {
+			remaining, err := client.EntitlementBinding.Query().
+				Where(
+					entitlementbinding.LimitDefinitionIDEQ(limitDefID),
+					entitlementbinding.SubjectTypeEQ(entitlementbinding.SubjectTypeGroup),
+					entitlementbinding.SubjectIDEQ(prev.SubjectID),
+					entitlementbinding.ScopeTypeEQ(prev.ScopeType),
+					entitlementbinding.ScopeIDEQ(prev.ScopeID),
+					entitlementbinding.ValueGT(0),
+				).
+				Exist(ctx)
+			if err != nil {
+				return mapError(err)
+			}
+			if !remaining {
+				if err := endQuotaPoolObservationTx(ctx, client, prev.SubjectID, prevProj, string(spec.WindowKind), now); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// CreateEntitlementBinding creates a new entitlement binding, atomically
+// starting or preserving the pool's observation episode when the binding is a
+// positive weighted pooled group budget limit.
 func (q *QuotaStore) CreateEntitlementBinding(ctx context.Context, binding *store.EntitlementBinding) (*store.EntitlementBinding, error) {
 	ldUID, err := parseUUID(binding.LimitDefinitionID)
 	if err != nil {
 		return nil, err
 	}
-
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	builder := q.client.EntitlementBinding.Create().
-		SetLimitDefinitionID(ldUID).
-		SetSubjectType(entitlementbinding.SubjectType(binding.SubjectType)).
-		SetSubjectID(binding.SubjectID).
-		SetScopeType(entitlementbinding.ScopeType(binding.ScopeType)).
-		SetScopeID(binding.ScopeID).
-		SetValue(binding.Value).
-		SetNillableTokenAction(binding.TokenAction).
-		SetCreatedBy(binding.CreatedBy).
-		SetCreatedAt(now).
-		SetUpdatedAt(now)
-
+	var explicitID *uuid.UUID
 	if binding.ID != "" {
 		uid, err := parseUUID(binding.ID)
 		if err != nil {
 			return nil, err
 		}
-		builder.SetID(uid)
+		explicitID = &uid
 	}
 
-	created, err := builder.Save(ctx)
-	if err != nil {
-		return nil, mapError(err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	var created *ent.EntitlementBinding
+	if err := q.withTx(ctx, func(client *ent.Client) error {
+		builder := client.EntitlementBinding.Create().
+			SetLimitDefinitionID(ldUID).
+			SetSubjectType(entitlementbinding.SubjectType(binding.SubjectType)).
+			SetSubjectID(binding.SubjectID).
+			SetScopeType(entitlementbinding.ScopeType(binding.ScopeType)).
+			SetScopeID(binding.ScopeID).
+			SetValue(binding.Value).
+			SetNillableTokenAction(binding.TokenAction).
+			SetCreatedBy(binding.CreatedBy).
+			SetCreatedAt(now).
+			SetUpdatedAt(now)
+		if explicitID != nil {
+			builder.SetID(*explicitID)
+		}
+		row, err := builder.Save(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if err := q.syncWeightedPoolObservationTx(ctx, client, ldUID, nil, row, now); err != nil {
+			return err
+		}
+		created = row
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return entEntitlementBindingToStore(created), nil
 }
@@ -309,7 +416,8 @@ func (q *QuotaStore) ListEntitlementBindingsForSubject(ctx context.Context, subj
 	return result, nil
 }
 
-// UpdateEntitlementBinding updates an existing entitlement binding.
+// UpdateEntitlementBinding updates an existing entitlement binding, atomically
+// updating weighted pool observation episodes within the same transaction.
 func (q *QuotaStore) UpdateEntitlementBinding(ctx context.Context, binding *store.EntitlementBinding) (*store.EntitlementBinding, error) {
 	uid, err := parseGetID(binding.ID)
 	if err != nil {
@@ -322,21 +430,35 @@ func (q *QuotaStore) UpdateEntitlementBinding(ctx context.Context, binding *stor
 			now = prev.Add(time.Microsecond)
 		}
 	}
-	upd := q.client.EntitlementBinding.UpdateOneID(uid).
-		SetSubjectType(entitlementbinding.SubjectType(binding.SubjectType)).
-		SetSubjectID(binding.SubjectID).
-		SetScopeType(entitlementbinding.ScopeType(binding.ScopeType)).
-		SetScopeID(binding.ScopeID).
-		SetValue(binding.Value).
-		SetUpdatedAt(now)
-	if binding.TokenAction != nil && *binding.TokenAction != "" {
-		upd.SetTokenAction(*binding.TokenAction)
-	} else {
-		upd.ClearTokenAction()
-	}
-	updated, err := upd.Save(ctx)
-	if err != nil {
-		return nil, mapError(err)
+	var updated *ent.EntitlementBinding
+	if err := q.withTx(ctx, func(client *ent.Client) error {
+		prevRow, err := client.EntitlementBinding.Get(ctx, uid)
+		if err != nil {
+			return mapError(err)
+		}
+		upd := client.EntitlementBinding.UpdateOneID(uid).
+			SetSubjectType(entitlementbinding.SubjectType(binding.SubjectType)).
+			SetSubjectID(binding.SubjectID).
+			SetScopeType(entitlementbinding.ScopeType(binding.ScopeType)).
+			SetScopeID(binding.ScopeID).
+			SetValue(binding.Value).
+			SetUpdatedAt(now)
+		if binding.TokenAction != nil && *binding.TokenAction != "" {
+			upd.SetTokenAction(*binding.TokenAction)
+		} else {
+			upd.ClearTokenAction()
+		}
+		row, err := upd.Save(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if err := q.syncWeightedPoolObservationTx(ctx, client, prevRow.LimitDefinitionID, prevRow, row, now); err != nil {
+			return err
+		}
+		updated = row
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return entEntitlementBindingToStore(updated), nil
 }
@@ -356,56 +478,72 @@ func (q *QuotaStore) UpdateEntitlementBindingIfMatch(ctx context.Context, bindin
 		nextUpdatedAt = expectedUTC.Add(time.Microsecond)
 	}
 
-	upd := q.client.EntitlementBinding.Update().
-		Where(
-			entitlementbinding.IDEQ(uid),
-			entitlementbinding.UpdatedAtGTE(expectedUTC),
-			entitlementbinding.UpdatedAtLT(expectedUTC.Add(time.Microsecond)),
-		).
-		SetSubjectType(entitlementbinding.SubjectType(binding.SubjectType)).
-		SetSubjectID(binding.SubjectID).
-		SetScopeType(entitlementbinding.ScopeType(binding.ScopeType)).
-		SetScopeID(binding.ScopeID).
-		SetValue(binding.Value).
-		SetUpdatedAt(nextUpdatedAt)
-	if binding.TokenAction != nil && *binding.TokenAction != "" {
-		upd.SetTokenAction(*binding.TokenAction)
-	} else {
-		upd.ClearTokenAction()
-	}
-
-	n, err := upd.Save(ctx)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	if n == 0 {
-		exists, existsErr := q.client.EntitlementBinding.Query().
-			Where(entitlementbinding.IDEQ(uid)).
-			Exist(ctx)
-		if existsErr != nil {
-			return nil, mapError(existsErr)
+	var updated *ent.EntitlementBinding
+	if err := q.withTx(ctx, func(client *ent.Client) error {
+		prevRow, err := client.EntitlementBinding.Get(ctx, uid)
+		if err != nil {
+			return mapError(err)
 		}
-		if !exists {
-			return nil, store.ErrNotFound
+		upd := client.EntitlementBinding.Update().
+			Where(
+				entitlementbinding.IDEQ(uid),
+				entitlementbinding.UpdatedAtGTE(expectedUTC),
+				entitlementbinding.UpdatedAtLT(expectedUTC.Add(time.Microsecond)),
+			).
+			SetSubjectType(entitlementbinding.SubjectType(binding.SubjectType)).
+			SetSubjectID(binding.SubjectID).
+			SetScopeType(entitlementbinding.ScopeType(binding.ScopeType)).
+			SetScopeID(binding.ScopeID).
+			SetValue(binding.Value).
+			SetUpdatedAt(nextUpdatedAt)
+		if binding.TokenAction != nil && *binding.TokenAction != "" {
+			upd.SetTokenAction(*binding.TokenAction)
+		} else {
+			upd.ClearTokenAction()
 		}
-		return nil, store.ErrRevisionConflict
-	}
 
-	row, err := q.client.EntitlementBinding.Get(ctx, uid)
-	if err != nil {
-		return nil, mapError(err)
+		n, err := upd.Save(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if n == 0 {
+			return store.ErrRevisionConflict
+		}
+
+		row, err := client.EntitlementBinding.Get(ctx, uid)
+		if err != nil {
+			return mapError(err)
+		}
+		if err := q.syncWeightedPoolObservationTx(ctx, client, prevRow.LimitDefinitionID, prevRow, row, nextUpdatedAt); err != nil {
+			return err
+		}
+		updated = row
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	return entEntitlementBindingToStore(row), nil
+	return entEntitlementBindingToStore(updated), nil
 }
 
-// DeleteEntitlementBinding deletes an entitlement binding by ID.
+// DeleteEntitlementBinding deletes an entitlement binding by ID, atomically
+// ending any weighted pool observation episode when the last positive binding
+// for that pool scope is removed.
 func (q *QuotaStore) DeleteEntitlementBinding(ctx context.Context, id string) error {
 	uid, err := parseGetID(id)
 	if err != nil {
 		return err
 	}
-	err = q.client.EntitlementBinding.DeleteOneID(uid).Exec(ctx)
-	return mapError(err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	return q.withTx(ctx, func(client *ent.Client) error {
+		prevRow, err := client.EntitlementBinding.Get(ctx, uid)
+		if err != nil {
+			return mapError(err)
+		}
+		if err := client.EntitlementBinding.DeleteOneID(uid).Exec(ctx); err != nil {
+			return mapError(err)
+		}
+		return q.syncWeightedPoolObservationTx(ctx, client, prevRow.LimitDefinitionID, prevRow, nil, now)
+	})
 }
 
 // ---------------------------------------------------------------------------

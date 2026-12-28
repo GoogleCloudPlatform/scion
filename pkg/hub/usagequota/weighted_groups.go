@@ -55,6 +55,7 @@ type WeightedGroupResolver struct {
 	nowFn   func() time.Time
 
 	mu              sync.RWMutex
+	generation      uint64
 	activeLoaded    bool
 	activeExpiresAt time.Time
 	activeGroupSet  map[string]struct{}
@@ -159,6 +160,7 @@ func (r *WeightedGroupResolver) InvalidateAll() {
 		return
 	}
 	r.mu.Lock()
+	r.generation++
 	r.activeLoaded = false
 	r.activeExpiresAt = time.Time{}
 	r.activeGroupSet = nil
@@ -177,22 +179,23 @@ func (r *WeightedGroupResolver) InvalidateUser(userID string) {
 	r.mu.Unlock()
 }
 
-func (r *WeightedGroupResolver) activeWeightedGroups(ctx context.Context) (map[string]struct{}, time.Time, error) {
+func (r *WeightedGroupResolver) activeWeightedGroups(ctx context.Context) (map[string]struct{}, time.Time, uint64, error) {
 	now := r.now()
 
 	r.mu.RLock()
+	gen := r.generation
 	if r.activeLoaded && now.Before(r.activeExpiresAt) {
 		set := r.activeGroupSet
 		exp := r.activeExpiresAt
 		r.mu.RUnlock()
-		return set, exp, nil
+		return set, exp, gen, nil
 	}
 	ttl := r.ttl
 	r.mu.RUnlock()
 
 	st := r.getStore()
 	if st == nil {
-		return map[string]struct{}{}, now.Add(ttl), nil
+		return map[string]struct{}{}, now.Add(ttl), gen, nil
 	}
 
 	limitNames := store.WeightedPooledGroupBudgetLimitNames()
@@ -203,14 +206,14 @@ func (r *WeightedGroupResolver) activeWeightedGroups(ctx context.Context) (map[s
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
-			return nil, time.Time{}, fmt.Errorf("lookup weighted limit definition %q: %w", name, err)
+			return nil, time.Time{}, 0, fmt.Errorf("lookup weighted limit definition %q: %w", name, err)
 		}
 		if def == nil {
 			continue
 		}
 		bindings, err := st.ListEntitlementBindings(ctx, def.ID)
 		if err != nil {
-			return nil, time.Time{}, fmt.Errorf("list weighted entitlement bindings for %q: %w", name, err)
+			return nil, time.Time{}, 0, fmt.Errorf("list weighted entitlement bindings for %q: %w", name, err)
 		}
 		for _, b := range bindings {
 			if b != nil && b.SubjectType == store.EntitlementSubjectGroup && b.SubjectID != "" && b.Value > 0 {
@@ -227,7 +230,7 @@ func (r *WeightedGroupResolver) activeWeightedGroups(ctx context.Context) (map[s
 		}
 		groups, err := st.GetGroupsByIDs(ctx, ids)
 		if err != nil {
-			return nil, time.Time{}, fmt.Errorf("load weighted pooled groups: %w", err)
+			return nil, time.Time{}, 0, fmt.Errorf("load weighted pooled groups: %w", err)
 		}
 		for i := range groups {
 			if groups[i].GroupType == store.GroupTypeExplicit {
@@ -238,14 +241,16 @@ func (r *WeightedGroupResolver) activeWeightedGroups(ctx context.Context) (map[s
 
 	activeExp := now.Add(ttl)
 	r.mu.Lock()
-	r.activeLoaded = true
-	r.activeExpiresAt = activeExp
-	r.activeGroupSet = activeSet
-	// Clear per-user cache whenever the active set reloads so no user entry
-	// can outlive the active set it was computed against.
-	r.userCache = make(map[string]weightedGroupCacheEntry)
+	if r.generation == gen {
+		r.activeLoaded = true
+		r.activeExpiresAt = activeExp
+		r.activeGroupSet = activeSet
+		// Clear per-user cache whenever the active set reloads so no user entry
+		// can outlive the active set it was computed against.
+		r.userCache = make(map[string]weightedGroupCacheEntry)
+	}
 	r.mu.Unlock()
-	return activeSet, activeExp, nil
+	return activeSet, activeExp, gen, nil
 }
 
 // ResolveForUser returns the sorted, deduplicated list of active weighted
@@ -268,7 +273,7 @@ func (r *WeightedGroupResolver) ResolveForUsers(ctx context.Context, userIDs []s
 	if r == nil || st == nil || len(userIDs) == 0 {
 		return map[string][]string{}, nil
 	}
-	activeSet, activeExp, err := r.activeWeightedGroups(ctx)
+	activeSet, activeExp, gen, err := r.activeWeightedGroups(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -343,10 +348,12 @@ func (r *WeightedGroupResolver) ResolveForUsers(ctx context.Context, userIDs []s
 	}
 
 	r.mu.Lock()
-	for uid, matched := range computed {
-		r.userCache[uid] = weightedGroupCacheEntry{
-			groupIDs:  matched,
-			expiresAt: exp,
+	if r.generation == gen {
+		for uid, matched := range computed {
+			r.userCache[uid] = weightedGroupCacheEntry{
+				groupIDs:  matched,
+				expiresAt: exp,
+			}
 		}
 	}
 	r.mu.Unlock()

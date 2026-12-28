@@ -430,9 +430,9 @@ func entQuotaPoolObservationToStore(row *ent.QuotaPoolObservation) *store.QuotaP
 	}
 }
 
-// RecordQuotaPoolObservationStart implements store.UsageBudgetStore.RecordQuotaPoolObservationStart.
-func (s *UsageLedgerStore) RecordQuotaPoolObservationStart(
+func recordQuotaPoolObservationStartTx(
 	ctx context.Context,
+	client *ent.Client,
 	groupID, projectScopeID, windowKind string,
 	now time.Time,
 ) (*store.QuotaPoolObservation, error) {
@@ -440,11 +440,9 @@ func (s *UsageLedgerStore) RecordQuotaPoolObservationStart(
 		return nil, fmt.Errorf("%w: group_id and window_kind are required", store.ErrInvalidInput)
 	}
 	nowUTC := now.UTC().Truncate(time.Microsecond)
-
-	run := func(client *ent.Client) (*store.QuotaPoolObservation, error) {
-		drv := client.Driver()
-		dialectName := drv.Dialect()
-		upsertSQL := usageRebindSQL(dialectName, `
+	drv := client.Driver()
+	dialectName := drv.Dialect()
+	upsertSQL := usageRebindSQL(dialectName, `
 INSERT INTO quota_pool_observations (
 	id, group_id, project_scope_id, window_kind,
 	started_at, ended_at, had_gap, updated_at
@@ -461,39 +459,48 @@ DO UPDATE SET
 	END,
 	ended_at = NULL,
 	updated_at = EXCLUDED.updated_at`)
-		var res sql.Result
-		if err := drv.Exec(ctx, upsertSQL, []any{
-			uuid.New(),
-			groupID,
-			projectScopeID,
-			windowKind,
-			nowUTC,
-			nowUTC,
-		}, &res); err != nil {
-			return nil, mapError(err)
-		}
-		row, err := client.QuotaPoolObservation.Query().
-			Where(
-				quotapoolobservation.GroupIDEQ(groupID),
-				quotapoolobservation.ProjectScopeIDEQ(projectScopeID),
-				quotapoolobservation.WindowKindEQ(windowKind),
-			).
-			Only(ctx)
-		if err != nil {
-			return nil, mapError(err)
-		}
-		return entQuotaPoolObservationToStore(row), nil
+	var res sql.Result
+	if err := drv.Exec(ctx, upsertSQL, []any{
+		uuid.New(),
+		groupID,
+		projectScopeID,
+		windowKind,
+		nowUTC,
+		nowUTC,
+	}, &res); err != nil {
+		return nil, mapError(err)
 	}
+	row, err := client.QuotaPoolObservation.Query().
+		Where(
+			quotapoolobservation.GroupIDEQ(groupID),
+			quotapoolobservation.ProjectScopeIDEQ(projectScopeID),
+			quotapoolobservation.WindowKindEQ(windowKind),
+		).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entQuotaPoolObservationToStore(row), nil
+}
 
+// RecordQuotaPoolObservationStart implements store.UsageBudgetStore.RecordQuotaPoolObservationStart.
+func (s *UsageLedgerStore) RecordQuotaPoolObservationStart(
+	ctx context.Context,
+	groupID, projectScopeID, windowKind string,
+	now time.Time,
+) (*store.QuotaPoolObservation, error) {
+	if groupID == "" || windowKind == "" {
+		return nil, fmt.Errorf("%w: group_id and window_kind are required", store.ErrInvalidInput)
+	}
 	if s.inTx {
-		return run(s.client)
+		return recordQuotaPoolObservationStartTx(ctx, s.client, groupID, projectScopeID, windowKind, now)
 	}
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return nil, mapError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	obs, err := run(tx.Client())
+	obs, err := recordQuotaPoolObservationStartTx(ctx, tx.Client(), groupID, projectScopeID, windowKind, now)
 	if err != nil {
 		return nil, err
 	}
@@ -503,9 +510,9 @@ DO UPDATE SET
 	return obs, nil
 }
 
-// EndQuotaPoolObservation implements store.UsageBudgetStore.EndQuotaPoolObservation.
-func (s *UsageLedgerStore) EndQuotaPoolObservation(
+func endQuotaPoolObservationTx(
 	ctx context.Context,
+	client *ent.Client,
 	groupID, projectScopeID, windowKind string,
 	now time.Time,
 ) error {
@@ -513,7 +520,7 @@ func (s *UsageLedgerStore) EndQuotaPoolObservation(
 		return fmt.Errorf("%w: group_id and window_kind are required", store.ErrInvalidInput)
 	}
 	nowUTC := now.UTC().Truncate(time.Microsecond)
-	_, err := s.client.QuotaPoolObservation.Update().
+	_, err := client.QuotaPoolObservation.Update().
 		Where(
 			quotapoolobservation.GroupIDEQ(groupID),
 			quotapoolobservation.ProjectScopeIDEQ(projectScopeID),
@@ -524,6 +531,15 @@ func (s *UsageLedgerStore) EndQuotaPoolObservation(
 		SetUpdatedAt(nowUTC).
 		Save(ctx)
 	return mapError(err)
+}
+
+// EndQuotaPoolObservation implements store.UsageBudgetStore.EndQuotaPoolObservation.
+func (s *UsageLedgerStore) EndQuotaPoolObservation(
+	ctx context.Context,
+	groupID, projectScopeID, windowKind string,
+	now time.Time,
+) error {
+	return endQuotaPoolObservationTx(ctx, s.client, groupID, projectScopeID, windowKind, now)
 }
 
 // GetQuotaPoolObservation implements store.UsageBudgetStore.GetQuotaPoolObservation.

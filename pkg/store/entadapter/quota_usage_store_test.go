@@ -18,6 +18,7 @@ package entadapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -974,4 +975,132 @@ func TestQuotaUsage_ConcurrentMultiScopeUpserts(t *testing.T) {
 		assert.Equal(t, expectedMillis, sum.TotalWeightedMillis, "scope %s/%s/%s", sc.kind, sc.id, sc.proj)
 		assert.Equal(t, totalEvents, sum.EventCount, "scope %s/%s/%s", sc.kind, sc.id, sc.proj)
 	}
+}
+
+func TestQuotaPoolObservations_AtomicWithEntitlementBindingCRUD(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	def, err := cs.CreateLimitDefinition(ctx, &store.LimitDefinition{
+		Name:         store.LimitLLMUnitsPerGroupWeek,
+		ResourceType: store.LimitResourceTypeLLMUnits,
+		Unit:         store.LimitUnitQuotaMillis,
+		System:       true,
+	})
+	require.NoError(t, err)
+
+	groupID := uuid.NewString()
+	projectID := createTestProject(t, cs, "quota-obs-atomic")
+	agentID := uuid.NewString()
+	runID := "run-obs-atomic-1"
+	userID := uuid.NewString()
+	seedRunForIngestTest(t, cs, projectID, agentID, runID, &userID)
+
+	// 1. Atomic rollback on Create: if the observation write fails inside the tx,
+	// neither the entitlement binding nor any observation row may persist.
+	injectedErr := errors.New("injected observation write failure")
+	cs.QuotaStore.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
+	_, err = cs.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: def.ID,
+		SubjectType:       store.EntitlementSubjectGroup,
+		SubjectID:         groupID,
+		ScopeType:         store.QuotaScopeSystem,
+		Value:             100_000,
+	})
+	require.ErrorIs(t, err, injectedErr)
+	cs.QuotaStore.beforeObservationWrite = nil
+
+	bindingsAfterFail, err := cs.ListEntitlementBindings(ctx, def.ID)
+	require.NoError(t, err)
+	assert.Empty(t, bindingsAfterFail, "failed observation write must roll back binding creation")
+	_, err = cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// 2. Successful Create starts observation atomically (had_gap=false).
+	created, err := cs.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: def.ID,
+		SubjectType:       store.EntitlementSubjectGroup,
+		SubjectID:         groupID,
+		ScopeType:         store.QuotaScopeSystem,
+		Value:             100_000,
+	})
+	require.NoError(t, err)
+
+	obs1, err := cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	require.NoError(t, err)
+	assert.False(t, obs1.StartedAt.IsZero())
+	assert.Nil(t, obs1.EndedAt)
+	assert.False(t, obs1.HadGap)
+
+	// Charge quota_usage_daily so we can verify delete never erases usage history.
+	ts := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	ev := makeStoreUsageEvent("hub-1", "evt-obs-atomic-1", runID, projectID, agentID, &userID, 1, ts, 30, 0, 0, 0)
+	ev.QuotaGroupIDs = []string{groupID}
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID:                  agentID,
+		Events:                   []*store.UsageEvent{ev},
+		OperationalQuotasEnabled: true,
+	})
+	require.NoError(t, err)
+
+	// 3. Cap edit preserves started_at (both unconditional Update and IfMatch).
+	created.Value = 150_000
+	updated, err := cs.UpdateEntitlementBinding(ctx, created)
+	require.NoError(t, err)
+	obs2, err := cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	require.NoError(t, err)
+	assert.Equal(t, obs1.StartedAt, obs2.StartedAt)
+	assert.Nil(t, obs2.EndedAt)
+	assert.False(t, obs2.HadGap)
+
+	// 4. Atomic rollback on Update: if observation step fails, old value remains.
+	cs.QuotaStore.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
+	updated.Value = 0
+	_, err = cs.UpdateEntitlementBindingIfMatch(ctx, updated, updated.UpdatedAt)
+	require.ErrorIs(t, err, injectedErr)
+	cs.QuotaStore.beforeObservationWrite = nil
+
+	reloaded, err := cs.GetEntitlementBinding(ctx, updated.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(150_000), reloaded.Value, "failed observation write must roll back binding update")
+
+	// 5. Updating Value -> 0 ends observation in the same transaction.
+	reloaded.Value = 0
+	zeroed, err := cs.UpdateEntitlementBindingIfMatch(ctx, reloaded, reloaded.UpdatedAt)
+	require.NoError(t, err)
+	obs3, err := cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	require.NoError(t, err)
+	require.NotNil(t, obs3.EndedAt)
+
+	// 6. Re-enabling Value > 0 starts a fresh episode with had_gap=true.
+	zeroed.Value = 200_000
+	reenabled, err := cs.UpdateEntitlementBinding(ctx, zeroed)
+	require.NoError(t, err)
+	obs4, err := cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	require.NoError(t, err)
+	assert.Nil(t, obs4.EndedAt)
+	assert.True(t, obs4.HadGap)
+
+	// 7. Atomic rollback on Delete: if observation step fails, binding survives.
+	cs.QuotaStore.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
+	err = cs.DeleteEntitlementBinding(ctx, reenabled.ID)
+	require.ErrorIs(t, err, injectedErr)
+	cs.QuotaStore.beforeObservationWrite = nil
+
+	stillThere, err := cs.GetEntitlementBinding(ctx, reenabled.ID)
+	require.NoError(t, err)
+	assert.Equal(t, reenabled.ID, stillThere.ID, "failed observation write must roll back binding delete")
+
+	// 8. Successful Delete ends observation in the same tx without erasing quota_usage_daily.
+	require.NoError(t, cs.DeleteEntitlementBinding(ctx, reenabled.ID))
+	obs5, err := cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	require.NoError(t, err)
+	require.NotNil(t, obs5.EndedAt)
+
+	wStart, wEnd := store.UTCWeekWindow(ts)
+	qSum, err := cs.SumQuotaUsageWindow(ctx, store.UsageScopeKindGroup, groupID, "", wStart, wEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(30_000), qSum.TotalWeightedMillis, "ending observation on delete must never erase quota_usage_daily")
 }

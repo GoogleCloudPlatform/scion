@@ -667,7 +667,7 @@ func (s *Server) createEntitlement(w http.ResponseWriter, r *http.Request, limit
 	}
 
 	if store.IsWeightedPooledGroupBudgetLimit(limitDef.Name) {
-		s.usageQuotaArea().OnWeightedGroupBindingCreated(r.Context(), limitDef, created)
+		s.usageQuotaArea().WeightedGroups().InvalidateAll()
 	}
 
 	setEntitlementETag(w, created)
@@ -914,7 +914,7 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 	}
 
 	if store.IsWeightedPooledGroupBudgetLimit(limitDef.Name) {
-		s.usageQuotaArea().OnWeightedGroupBindingUpdated(r.Context(), limitDef, &prev, updated)
+		s.usageQuotaArea().WeightedGroups().InvalidateAll()
 	}
 
 	setEntitlementETag(w, updated)
@@ -976,7 +976,7 @@ func (s *Server) deleteEntitlement(w http.ResponseWriter, r *http.Request, id st
 	}
 
 	if existing != nil && limitDef != nil && store.IsWeightedPooledGroupBudgetLimit(limitDef.Name) {
-		s.usageQuotaArea().OnWeightedGroupBindingDeleted(r.Context(), limitDef, existing)
+		s.usageQuotaArea().WeightedGroups().InvalidateAll()
 	}
 
 	w.WriteHeader(http.StatusNoContent)
