@@ -107,6 +107,8 @@ func startEvidenceMockServer(t *testing.T, script providertest.EvidenceScript, t
 						for _, p := range turn.Parts {
 							if p.Text != "" {
 								ms.promptCapture.RecordUserPart(p.Text)
+								// Isolated synthesis: speak (and report) the text asked for.
+								_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0002, voiceproto.DefaultAudioFormat(), 2), p.Text, true))
 							}
 						}
 					}
