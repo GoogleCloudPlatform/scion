@@ -599,8 +599,10 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			return nil
 		}
 		switch {
-		case errors.Is(synthErr, errPlaybackSuperseded):
-			// The user spoke, muted or playback changed: stay quiet.
+		case errors.Is(synthErr, errPlaybackSuperseded) && !errors.Is(synthErr, errPlaybackGateDenied):
+			// The user spoke, muted or playback changed: stay quiet. A gate
+			// denial wraps this error but is not a deliberate supersession, so
+			// it falls through to the status below.
 		case synthErr != nil:
 			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_recovery_synthesis_failed")
 			audioUnavailable = true

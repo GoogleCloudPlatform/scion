@@ -2,6 +2,7 @@ package voiceproto
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -120,5 +121,69 @@ func TestRecallGateDenial_StaleTurnStaysQuiet(t *testing.T) {
 		if c, ok := m.(CaptionUpdateMessage); ok && strings.Contains(c.Text, "by three") {
 			t.Fatalf("stale answer leaked as caption: %q", c.Text)
 		}
+	}
+}
+
+func TestRecallGateDenial_RecoveryScenariosShowStatusOnce(t *testing.T) {
+	for _, sc := range recoveryScenarios() {
+		t.Run(sc.name, func(t *testing.T) {
+			r := newRecoveryRig(t, sc.facts(), sc.answer)
+			gate := newGate(false)
+			r.sess.SetPlaybackGate(gate.fn)
+			msgs := r.ask(t)
+
+			r.assertNoSends(t, msgs)
+			if gate.calls.Load() == 0 {
+				t.Fatal("playback gate was never consulted")
+			}
+			if n := len(playbackStarts(msgs)); n != 0 || len(r.asked) != 0 {
+				t.Fatalf("gate-denied recovery emitted audio: starts=%d frames=%d", n, len(r.asked))
+			}
+			caps := assistantCaptions(msgs)
+			if len(caps) != 2 || caps[1] != AudioUnavailableText {
+				t.Fatalf("captions = %q, want authorized text then %q once", caps, AudioUnavailableText)
+			}
+			if caps[0] == sc.answer || (sc.wantCaption != "" && caps[0] != sc.wantCaption) {
+				t.Fatalf("authorized caption = %q", caps[0])
+			}
+			for _, va := range r.sess.VisibleAnswers() {
+				if va.Text == AudioUnavailableText || va.PlaybackID != "" {
+					t.Fatalf("status must not be an answer or played: %+v", va)
+				}
+			}
+			if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
+				t.Fatalf("reply acks = %+v, want none", acks)
+			}
+		})
+	}
+}
+
+func TestRecallGateDenial_RecoveryInterruptionStaysQuiet(t *testing.T) {
+	for _, sc := range recoveryScenarios() {
+		t.Run(sc.name, func(t *testing.T) {
+			r := newRecoveryRig(t, sc.facts(), sc.answer)
+			r.sess.SetPlaybackGate(newGate(true).fn)
+			r.prov.transcriptFn = func(context.Context, string, string) (string, error) {
+				r.sess.InterruptActivePlayback("user_interrupt")
+				return "", errors.New("synthetic")
+			}
+			msgs := r.ask(t)
+			r.assertNoSends(t, msgs)
+			if n := len(playbackStarts(msgs)); n != 0 {
+				t.Fatalf("playback started after interruption: %d", n)
+			}
+		})
+	}
+}
+
+func TestRecallGateDenial_RecoveryRevokedAccessLeaksNothing(t *testing.T) {
+	r := newRecoveryRig(t, etaFacts(), "Yes, the designer finished it.")
+	r.sess.SetPlaybackGate(newGate(false).fn)
+	r.rec.setAllow(false)
+	msgs := r.ask(t)
+	r.assertNoSends(t, msgs)
+	caps := assistantCaptions(msgs)
+	if len(caps) != 1 || caps[0] != RecallAccessChangedText {
+		t.Fatalf("captions = %q, want only %q", caps, RecallAccessChangedText)
 	}
 }
