@@ -1,0 +1,214 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voice
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+)
+
+// Session-level planning-budget tests for the per-user provider turn limiter.
+// A real voiceproto.Session runs over rateLimitedProvider wrapping the
+// deterministic SimProvider, with a hand-advanced fake clock and a tiny
+// budget (production limits are untouched). Nothing sleeps, calls a live
+// provider, or sends. Tests named ...Current... pin today's behavior (the
+// exhaustion is surfaced as a recoverable session.error, not a spoken line);
+// the Pending tests record the requested behavior and are skipped until the
+// session wiring lands.
+
+type budgetProbeProvider struct {
+	*voiceproto.SimProvider
+	plans, synths int
+}
+
+func (p *budgetProbeProvider) PlanUtterance(ctx context.Context, r voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
+	p.plans++
+	return p.SimProvider.PlanUtterance(ctx, r)
+}
+
+func (p *budgetProbeProvider) SynthesizeSpeech(ctx context.Context, ref, text string, f voiceproto.AudioFormat, n int) ([][]byte, error) {
+	p.synths++
+	return p.SimProvider.SynthesizeSpeech(ctx, ref, text, f, n)
+}
+
+type budgetRig struct {
+	clk   *limiterFakeClock
+	inner *budgetProbeProvider
+	rl    *rateLimitedProvider
+	disp  *voiceproto.SimDispatcher
+	sess  *voiceproto.Session
+	epoch uint64
+}
+
+// newBudgetRig builds a session whose user has the given burst and the
+// production refill rate (one token per 3 seconds).
+func newBudgetRig(t *testing.T, burst float64) *budgetRig {
+	t.Helper()
+	clk := newLimiterClock()
+	reg := NewSessionRegistry(Config{
+		MaxProviderTurnsPerMinute:  20,
+		MaxProviderTurnsBurst:      burst,
+		MaxConcurrentProviderTurns: 2,
+		Clock:                      clk.Now,
+	})
+	inner := &budgetProbeProvider{SimProvider: voiceproto.NewSimProvider()}
+	rl := &rateLimitedProvider{inner: inner, registry: reg, userID: "budget-user"}
+	disp := voiceproto.NewSimDispatcher(nil)
+	sess := voiceproto.NewSession(rl, disp, voiceproto.SessionConfig{SessionID: "vs_budget", Clock: clk.Now})
+	ready, err := sess.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb, Audio: voiceproto.DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	sess.DrainOutbound()
+	return &budgetRig{clk: clk, inner: inner, rl: rl, disp: disp, sess: sess, epoch: ready.Epoch}
+}
+
+type budgetObserved struct {
+	err      error
+	errs     []voiceproto.SessionErrorMessage
+	captions int
+	starts   int
+	frames   int
+}
+
+// turn commits one utterance and reports what the client observed.
+func (r *budgetRig) turn(t *testing.T, id, transcript string) budgetObserved {
+	t.Helper()
+	if err := r.sess.HandleInputStart(voiceproto.InputStartMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: r.epoch,
+		UtteranceID: id, StreamID: 1, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+	}, "req_"+id, transcript); err != nil {
+		t.Fatalf("HandleInputStart: %v", err)
+	}
+	var o budgetObserved
+	o.err = r.sess.HandleInputEnd(context.Background(), voiceproto.InputEndMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: r.epoch,
+		UtteranceID: id, StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+	})
+	msgs, frames := r.sess.DrainOutbound()
+	o.frames = len(frames)
+	for _, m := range msgs {
+		switch v := m.(type) {
+		case voiceproto.SessionErrorMessage:
+			o.errs = append(o.errs, v)
+		case voiceproto.CaptionUpdateMessage:
+			o.captions++
+		case voiceproto.PlaybackStartMessage:
+			o.starts++
+		}
+	}
+	return o
+}
+
+func (r *budgetRig) assertNoSends(t *testing.T) {
+	t.Helper()
+	if n := len(r.disp.SentDMs()); n != 0 {
+		t.Fatalf("sent %d DMs, want 0", n)
+	}
+}
+
+// Burst 1: the plan takes the only token, so synthesis of the reply is the
+// call that is refused.
+func TestPlanningBudget_CurrentSynthesisExhaustionIsSilentRecoverableError(t *testing.T) {
+	r := newBudgetRig(t, 1)
+	o := r.turn(t, "u1", "hello there")
+	if !errors.Is(o.err, errProviderTurnRateLimited) {
+		t.Fatalf("turn error = %v, want errProviderTurnRateLimited", o.err)
+	}
+	if r.inner.plans != 1 || r.inner.synths != 0 {
+		t.Fatalf("upstream plans=%d synths=%d, want 1 and 0", r.inner.plans, r.inner.synths)
+	}
+	if o.frames != 0 || o.starts != 0 {
+		t.Fatalf("frames=%d playbacks=%d, want no audio (no partial speech)", o.frames, o.starts)
+	}
+	if len(o.errs) != 1 || o.errs[0].Code != voiceproto.ErrCodeProviderError || o.errs[0].Stage != "speech_synthesis" || !o.errs[0].Recoverable {
+		t.Fatalf("session errors = %+v, want one recoverable provider_error at speech_synthesis", o.errs)
+	}
+	r.assertNoSends(t)
+}
+
+// Burst 1 already spent elsewhere: the planning step is refused before the
+// upstream provider is reached.
+func TestPlanningBudget_CurrentPlanningExhaustionNeverReachesProviderOrSends(t *testing.T) {
+	r := newBudgetRig(t, 1)
+	if err := limiterPlan(&rateLimitedProvider{inner: &countingProvider{}, registry: r.rl.registry, userID: r.rl.userID}); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	o := r.turn(t, "u1", "hello there")
+	if !errors.Is(o.err, errProviderTurnRateLimited) {
+		t.Fatalf("turn error = %v, want errProviderTurnRateLimited", o.err)
+	}
+	if r.inner.plans != 0 || r.inner.synths != 0 {
+		t.Fatalf("upstream plans=%d synths=%d, want 0 and 0", r.inner.plans, r.inner.synths)
+	}
+	if o.frames != 0 || o.starts != 0 {
+		t.Fatalf("frames=%d playbacks=%d, want no audio", o.frames, o.starts)
+	}
+	r.assertNoSends(t)
+}
+
+// No automatic retry: an exhausted turn does not consume further budget or
+// call the provider even after the clock passes the refill boundary without a
+// new user turn.
+func TestPlanningBudget_CurrentExhaustedTurnIsNotRetriedAutomatically(t *testing.T) {
+	r := newBudgetRig(t, 1)
+	r.turn(t, "u1", "hello there")
+	plans, synths := r.inner.plans, r.inner.synths
+	r.clk.Advance(30 * time.Second)
+	msgs, frames := r.sess.DrainOutbound()
+	if len(msgs) != 0 || len(frames) != 0 {
+		t.Fatalf("unrequested output after refill: msgs=%d frames=%d", len(msgs), len(frames))
+	}
+	if r.inner.plans != plans || r.inner.synths != synths {
+		t.Fatalf("provider called after refill without a new turn: plans %d->%d synths %d->%d", plans, r.inner.plans, synths, r.inner.synths)
+	}
+	r.assertNoSends(t)
+}
+
+// Recovery: after the refill boundary, a turn with enough budget plans and
+// speaks normally. Burst 2 covers one plan plus one synthesis.
+func TestPlanningBudget_RecoveryAfterRefillSpeaksNormally(t *testing.T) {
+	r := newBudgetRig(t, 2)
+	if o := r.turn(t, "u1", "first"); o.err != nil || o.frames == 0 {
+		t.Fatalf("first turn: err=%v frames=%d, want normal speech", o.err, o.frames)
+	}
+	// Budget is spent: the next turn is refused at planning.
+	o := r.turn(t, "u2", "second")
+	if !errors.Is(o.err, errProviderTurnRateLimited) || o.frames != 0 {
+		t.Fatalf("exhausted turn: err=%v frames=%d, want refusal and no audio", o.err, o.frames)
+	}
+	// Two refill boundaries (6s) restore the two tokens a plan plus a
+	// synthesis need.
+	r.clk.Advance(6 * time.Second)
+	if o := r.turn(t, "u3", "third"); o.err != nil || o.frames == 0 || len(o.errs) != 0 {
+		t.Fatalf("recovered turn: err=%v frames=%d errs=%+v, want normal speech", o.err, o.frames, o.errs)
+	}
+	r.assertNoSends(t)
+}
+
+func TestPlanningBudget_PendingSynthesisExhaustionSpeaksOneBundledLine(t *testing.T) {
+	t.Skip("pending session wiring: issue requires one safe bundled spoken line when exhausted during synthesis; today it is a recoverable session.error")
+}
+
+func TestPlanningBudget_PendingPlanningExhaustionSpeaksUnavailableNotice(t *testing.T) {
+	t.Skip("pending session wiring: issue requires one truthful spoken notice (no agent offer, no retry, no send) when exhausted at planning; today it is a recoverable session.error")
+}
