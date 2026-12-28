@@ -18859,6 +18859,7 @@
 | http_route | GET | `/api/v1/admin/limits/{id}` |
 | http_route | GET | `/api/v1/admin/limits/{id}/entitlements` |
 | http_route | GET | `/api/v1/admin/entitlements/{id}` |
+| http_route | GET | `/api/v1/admin/quota-weights` |
 | http_route | GET | `/api/v1/admin/usage` |
 | http_route | GET | `/api/v1/admin/usage/{limit}` |
 
@@ -18927,6 +18928,7 @@
 |------|--------|---------|
 | http_route | PUT | `/api/v1/admin/limits/{id}` |
 | http_route | PUT | `/api/v1/admin/entitlements/{id}` |
+| http_route | PUT | `/api/v1/admin/quota-weights` |
 
 **Principals:** `user`
 

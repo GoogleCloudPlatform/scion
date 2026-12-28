@@ -343,6 +343,13 @@ type UsageEvent struct {
 	// counters, group seeders, and member breakdowns treat as unmetered.
 	BudgetChargeNanos  *int64 `json:"budgetChargeNanos,omitempty"`
 	CostCountsUnpriced *bool  `json:"costCountsUnpriced,omitempty"`
+
+	// QuotaWeightRevision and QuotaGroupIDs are stamped at ingest when
+	// tokenomics.operational_quotas is enabled. Both are nil when disabled, on
+	// legacy conversions, or on pre-migration rows, and are excluded from raw
+	// event projections and Track 2 exports.
+	QuotaWeightRevision *int64   `json:"-"`
+	QuotaGroupIDs       []string `json:"-"`
 }
 
 // UsageRollupDaily is one row in usage_rollups_daily. BillingUserID uses ""
@@ -539,6 +546,12 @@ type UsageIngestBatchInput struct {
 	// MarkSessionMetricsConverted lists agent_session_metrics rows to stamp
 	// with converted_at in the same transaction as the ledger/rollup writes.
 	MarkSessionMetricsConverted []SessionMetricsConversionMark
+	// OperationalQuotasEnabled enables transactional weighted quota charging
+	// (reading quota_weight_head once per batch, stamping quota_weight_revision
+	// and quota_group_ids on accepted events, and upserting quota_usage_daily).
+	// When false (default), existing ingest behavior is unchanged and both
+	// columns remain NULL.
+	OperationalQuotasEnabled bool
 }
 
 // RunUsageSourceSummary reports which classes of usage_events exist for a run.

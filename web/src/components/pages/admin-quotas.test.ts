@@ -30,6 +30,7 @@ import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import {
   resetServerFlagStateForTests,
   setFeatureFlag,
+  TOKENOMICS_OPERATIONAL_QUOTAS_FLAG,
   TOKENOMICS_PRICING_FLAG,
   TOKENOMICS_TOKEN_BUDGETS_FLAG,
   TOKENOMICS_USAGE_LEDGER_FLAG,
@@ -967,5 +968,122 @@ describe('scion-page-admin-quotas — llm_tokens limits & entitlement edit (pton
 
     expect(rawBodies[0]).toContain('"defaultValue":9223372036854775807');
     expect(rawBodies[0]).toContain('"description":"__BIGINT_0__ literal description"');
+  });
+
+  it('gates llm_units visibility behind operational_quotas and formats/validates quota units', async () => {
+    const QUOTA_LIMIT = {
+      id: 'limit-llm-units-user-week',
+      name: 'llm_units_per_user_week',
+      resourceType: 'llm_units',
+      unit: 'quota_millis',
+      description: 'Weekly weighted quota per user',
+      defaultValue: 340_000,
+      system: true,
+      createdAt: '2026-12-28T00:00:00Z',
+      updatedAt: '2026-12-28T00:00:00Z',
+    };
+
+    const postBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        const method = (init?.method || 'GET').toUpperCase();
+        if (path.endsWith('/api/v1/admin/limits') && method === 'GET') {
+          return Promise.resolve(jsonResponse({ items: [QUOTA_LIMIT] }));
+        }
+        if (path.endsWith('/api/v1/admin/usage')) {
+          return Promise.resolve(jsonResponse({ items: [] }));
+        }
+        if (
+          path.endsWith(`/api/v1/admin/limits/${QUOTA_LIMIT.id}/entitlements`) &&
+          method === 'GET'
+        ) {
+          return Promise.resolve(jsonResponse({ items: [] }));
+        }
+        if (
+          path.endsWith(`/api/v1/admin/limits/${QUOTA_LIMIT.id}/entitlements`) &&
+          method === 'POST'
+        ) {
+          postBodies.push(JSON.parse(typeof init?.body === 'string' ? init.body : '{}'));
+          return Promise.resolve(jsonResponse({}, 201));
+        }
+        if (path.endsWith(`/api/v1/admin/usage/${QUOTA_LIMIT.id}`)) {
+          return Promise.resolve(
+            jsonResponse({ limitDefinition: QUOTA_LIMIT, reservations: [], totalActive: 0 })
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    // Hidden when operational_quotas is off
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, false);
+
+    element = document.createElement('scion-page-admin-quotas') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.querySelector('.empty-state')).not.toBeNull();
+    });
+    expect(element.shadowRoot?.textContent).not.toContain('llm_units_per_user_week');
+
+    // Visible and formatted as quota units when operational_quotas is on
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.textContent).toContain('llm_units_per_user_week');
+      expect(element?.shadowRoot?.textContent).toContain('340 units');
+    });
+
+    (element.shadowRoot?.querySelector('tr.clickable') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="add-entitlement-btn"]')
+      ).not.toBeNull();
+    });
+    (
+      element.shadowRoot?.querySelector('[data-testid="add-entitlement-btn"]') as HTMLElement
+    ).click();
+    await element.updateComplete;
+
+    const subjInput = element.shadowRoot?.querySelector(
+      '[data-testid="entitlement-subject-id"]'
+    ) as HTMLInputElement;
+    subjInput.value = 'user-1';
+    subjInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+
+    // Rejects unsafe integer (> MAX_SAFE_INTEGER millis)
+    const quotaInput = element.shadowRoot?.querySelector(
+      '[data-testid="entitlement-value-quota"]'
+    ) as HTMLInputElement;
+    quotaInput.value = '9007199254740.992';
+    quotaInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await element.updateComplete;
+
+    (
+      element.shadowRoot?.querySelector('[data-testid="entitlement-submit-btn"]') as HTMLElement
+    ).click();
+    await element.updateComplete;
+    expect(
+      element.shadowRoot?.querySelector('[data-testid="entitlement-dialog-error"]')?.textContent
+    ).toContain('maximum safe integer');
+    expect(postBodies.length).toBe(0);
+
+    // Accepts valid quota units and posts quota_millis
+    quotaInput.value = '500.5';
+    quotaInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await element.updateComplete;
+    (
+      element.shadowRoot?.querySelector('[data-testid="entitlement-submit-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(postBodies.length).toBe(1);
+    });
+    expect(postBodies[0].value).toBe(500_500);
+    expect(postBodies[0].tokenAction).toBe('pause_new');
   });
 });

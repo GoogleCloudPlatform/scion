@@ -874,6 +874,25 @@ export function telemetryEnforcementEnabled(): boolean {
 export const TERMINAL_KEY_BAR_FLAG = 'web.terminal_key_bar';
 
 /**
+ * Tokenomics operational quotas (tokenomics.operational_quotas,
+ * ptone/scion#13114): shows weighted weekly operational quota pacing on
+ * Profile Budgets and `llm_units` visibility in Admin Quotas. Requires
+ * `tokenomics.usage_ledger` and `tokenomics.token_budgets` as well: the hub
+ * enforces all three experiments on quota-weights and weighted budget routes
+ * (404 while off). Presentation only. Default OFF.
+ */
+export const TOKENOMICS_OPERATIONAL_QUOTAS_FLAG = 'tokenomics.operational_quotas';
+
+/** Whether Tokenomics operational quota UI surfaces are enabled in this session. */
+export function operationalQuotasEnabled(): boolean {
+  return (
+    usageLedgerEnabled() &&
+    tokenBudgetsEnabled() &&
+    isFeatureEnabled(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG)
+  );
+}
+
+/**
  * Tokenomics pricing (tokenomics.pricing, ptone/scion#9266):
  * shows the Admin Pricing page (/admin/pricing) and estimated USD cost
  * displays across agent, project, user/profile, and metrics usage views.

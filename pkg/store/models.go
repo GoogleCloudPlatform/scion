@@ -6867,6 +6867,14 @@ const (
 	LimitLLMCostUSDPerGroupDay         = "llm_cost_usd_per_group_day"
 	LimitLLMCostUSDPerGroupMonth       = "llm_cost_usd_per_group_month"
 
+	// Operational weighted quota limit definitions (Track 1 Quota UX Redesign).
+	// All use resource_type = "llm_units", unit = "quota_millis" (thousandths of
+	// one quota unit), DefaultValue = 0 (unlimited).
+	LimitResourceTypeLLMUnits = "llm_units"
+	LimitUnitQuotaMillis      = "quota_millis"
+
+	LimitLLMUnitsPerUserWeek = "llm_units_per_user_week"
+
 	// Broker budget ledger limit definitions (ptone/scion#12807). Desktops
 	// and agents on a mixed Runtime Broker are charged CPU millicores and
 	// memory MiB against these two definitions, broker-scoped

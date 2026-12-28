@@ -185,6 +185,9 @@ func TestUsageExportRecordV1_MatchesEntUsageEventColumns(t *testing.T) {
 		"pricing_revision":     true,
 		"budget_charge_nanos":  true,
 		"cost_counts_unpriced": true,
+		// Hub-internal operational weighted quota attribution columns are intentionally excluded from Track 2 exports.
+		"quota_weight_revision": true,
+		"quota_group_ids":       true,
 	}
 	var wantCols []string
 	for _, col := range usageevent.Columns {

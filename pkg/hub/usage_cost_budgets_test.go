@@ -94,17 +94,23 @@ func TestUSDBudgets_SpecTableAndSeedingParity(t *testing.T) {
 		}
 	}
 
-	allSpecs := store.AllUsageBudgetLimitSpecs()
-	require.Len(t, seededOn, len(allSpecs), "every seeded usage budget limit must be in the spec table and vice versa")
-	for _, spec := range allSpecs {
+	var wantSpecs []store.UsageBudgetLimitSpec
+	for _, spec := range store.AllUsageBudgetLimitSpecs() {
+		if !spec.RequiresOperationalQuotas {
+			wantSpecs = append(wantSpecs, spec)
+		}
+	}
+	require.Len(t, seededOn, len(wantSpecs), "every non-operational-quota usage budget limit must be seeded when pricing is on and operational_quotas is off")
+	for _, spec := range wantSpecs {
 		d, ok := seededOn[spec.Name]
 		require.True(t, ok, "spec table entry %q was not seeded", spec.Name)
 		assert.Equal(t, spec.ResourceType, d.ResourceType)
 		assert.Equal(t, spec.Unit, d.Unit)
 	}
 	for name := range seededOn {
-		_, ok := store.UsageBudgetLimitSpecByName(name)
+		spec, ok := store.UsageBudgetLimitSpecByName(name)
 		require.True(t, ok, "seeded usage budget limit %q is missing from spec table", name)
+		assert.False(t, spec.RequiresOperationalQuotas, "operational quota limit %q must not be seeded while tokenomics.operational_quotas is off", name)
 	}
 
 	// Disabling pricing hides llm_cost from GET /api/v1/admin/limits.

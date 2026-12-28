@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/usagequota"
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -186,10 +187,14 @@ func (s *Server) checkTokenBudgetAdmissionOpts(ctx context.Context, agent *store
 			unit = store.LimitUnitTokens
 		}
 		var msg string
-		if unit == store.LimitUnitUSDMicros {
+		switch unit {
+		case store.LimitUnitUSDMicros:
 			msg = fmt.Sprintf("the estimated cost budget has been exhausted (%s: %s of %s est. used)",
 				status.LimitName, pricing.FormatUSDMicros(status.Consumed), pricing.FormatUSDMicros(status.Cap))
-		} else {
+		case store.LimitUnitQuotaMillis:
+			msg = fmt.Sprintf("the operational quota has been exhausted (%s: %s of %s units used)",
+				status.LimitName, usagequota.FormatQuotaUnitsHuman(status.Consumed), usagequota.FormatQuotaUnitsHuman(status.Cap))
+		default:
 			msg = fmt.Sprintf("the token budget has been exhausted (%s: %d of %d tokens used)",
 				status.LimitName, status.Consumed, status.Cap)
 		}

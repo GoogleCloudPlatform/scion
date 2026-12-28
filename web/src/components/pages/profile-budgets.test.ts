@@ -18,6 +18,7 @@ import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import {
   resetServerFlagStateForTests,
   setFeatureFlag,
+  TOKENOMICS_OPERATIONAL_QUOTAS_FLAG,
   TOKENOMICS_PRICING_FLAG,
   TOKENOMICS_TOKEN_BUDGETS_FLAG,
   TOKENOMICS_USAGE_LEDGER_FLAG,
@@ -270,5 +271,144 @@ describe('scion-page-profile-budgets', () => {
     expect(
       element.shadowRoot?.querySelector('[data-testid="profile-budgets-disabled"]')?.textContent
     ).toContain('Token budgets are not enabled');
+  });
+
+  it('keeps My Token Budgets heading when operational_quotas and pricing are off', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, false);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse({
+            scope: { kind: 'user', id: 'u-1' },
+            as_of: '2026-12-29T18:00:00Z',
+            budgets: [],
+          })
+        )
+      )
+    );
+
+    element = document.createElement('scion-page-profile-budgets') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.querySelector('h1')?.textContent?.trim()).toBe(
+        'My Token Budgets'
+      );
+    });
+  });
+
+  it('renders My Quotas & Budgets and fetches ?explain_limit on breakdown expansion when operational_quotas is on', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
+
+    const quotaEntry = {
+      id: 'b-week',
+      limit_definition_id: 'def-week',
+      limit_name: 'llm_units_per_user_week',
+      unit: 'quota_millis',
+      scope_kind: 'user',
+      scope_id: 'u-1',
+      window_start_utc: '2026-12-28T00:00:00Z',
+      window_end_utc: '2027-01-04T00:00:00Z',
+      cap: 1_000_000,
+      cap_exact: '1000000',
+      token_action: 'pause_new',
+      consumed: 340_000,
+      consumed_exact: '340000',
+      last_receipt_at: '2026-12-29T17:50:00Z',
+      coverage: 'complete',
+      state: 'ok',
+      thresholds_notified: 0,
+      override_until: null,
+      state_version: 1,
+      as_of: '2026-12-29T18:00:00Z',
+    };
+
+    const fetchMock = vi.fn((input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url === '/api/v1/me/usage/budgets?explain_limit=llm_units_per_user_week') {
+        return Promise.resolve(
+          jsonResponse({
+            scope: { kind: 'user', id: 'u-1' },
+            as_of: '2026-12-29T18:00:00Z',
+            budgets: [
+              {
+                ...quotaEntry,
+                contributions: [
+                  {
+                    revision: 1,
+                    effective_from: '2026-12-28T00:00:00Z',
+                    weights: {
+                      input: '1.000',
+                      output: '5.000',
+                      cache_read: '0.050',
+                      cache_write: '1.250',
+                    },
+                    raw: { input: 100, output: 20, cache_read: 800, cache_write: 80 },
+                    weighted_millis: {
+                      input: 100_000,
+                      output: 100_000,
+                      cache_read: 40_000,
+                      cache_write: 100_000,
+                    },
+                    subtotal_millis: 340_000,
+                    saturated: false,
+                  },
+                ],
+              },
+            ],
+          })
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({
+          scope: { kind: 'user', id: 'u-1' },
+          as_of: '2026-12-29T18:00:00Z',
+          budgets: [quotaEntry],
+        })
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    element = document.createElement('scion-page-profile-budgets') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    let panel: (HTMLElement & { updateComplete: Promise<boolean> }) | null = null;
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.querySelector('h1')?.textContent?.trim()).toBe(
+        'My Quotas & Budgets'
+      );
+      panel = element?.shadowRoot?.querySelector('scion-token-budgets-panel') as
+        | (HTMLElement & { updateComplete: Promise<boolean> })
+        | null;
+      expect(
+        panel?.shadowRoot?.querySelector('[data-testid="quota-breakdown-toggle"]')
+      ).not.toBeNull();
+    });
+
+    const toggle = panel!.shadowRoot!.querySelector(
+      '[data-testid="quota-breakdown-toggle"]'
+    ) as HTMLButtonElement;
+    toggle.click();
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/me/usage/budgets?explain_limit=llm_units_per_user_week',
+        expect.anything()
+      );
+      expect(
+        panel?.shadowRoot?.querySelector('[data-testid="quota-breakdown-subtotal"]')?.textContent
+      ).toContain('340 units');
+    });
   });
 });

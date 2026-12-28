@@ -22,10 +22,12 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/usagequota"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -33,31 +35,35 @@ import (
 // estimated USD cost) for the active UTC day or month window. JSON field names
 // use snake_case to match the Track 1 usage read APIs.
 type UsageBudgetEntry struct {
-	ID                string    `json:"id,omitempty"`
-	LimitDefinitionID string    `json:"limit_definition_id"`
-	LimitName         string    `json:"limit_name"`
-	Unit              string    `json:"unit"`
-	ScopeKind         string    `json:"scope_kind"`
-	ScopeID           string    `json:"scope_id"`
-	ProjectScopeID    string    `json:"project_scope_id,omitempty"`
-	WindowStartUTC    time.Time `json:"window_start_utc"`
-	WindowEndUTC      time.Time `json:"window_end_utc"`
-	Cap               *int64    `json:"cap"`
-	TokenAction       string    `json:"token_action"`
-	Consumed          int64     `json:"consumed"`
-	Coverage          string    `json:"coverage,omitempty"`
-	UnpricedEvents    int64     `json:"unpriced_events,omitempty"`
-	UnpricedTokens    int64     `json:"unpriced_tokens,omitempty"`
+	ID                string     `json:"id,omitempty"`
+	LimitDefinitionID string     `json:"limit_definition_id"`
+	LimitName         string     `json:"limit_name"`
+	Unit              string     `json:"unit"`
+	ScopeKind         string     `json:"scope_kind"`
+	ScopeID           string     `json:"scope_id"`
+	ProjectScopeID    string     `json:"project_scope_id,omitempty"`
+	WindowStartUTC    time.Time  `json:"window_start_utc"`
+	WindowEndUTC      time.Time  `json:"window_end_utc"`
+	Cap               *int64     `json:"cap"`
+	CapExact          *string    `json:"cap_exact,omitempty"`
+	TokenAction       string     `json:"token_action"`
+	Consumed          int64      `json:"consumed"`
+	ConsumedExact     *string    `json:"consumed_exact,omitempty"`
+	LastReceiptAt     *time.Time `json:"last_receipt_at,omitempty"`
+	Coverage          string     `json:"coverage,omitempty"`
+	UnpricedEvents    int64      `json:"unpriced_events,omitempty"`
+	UnpricedTokens    int64      `json:"unpriced_tokens,omitempty"`
 	// UnmeteredEvents is a lower-bound indicator of events in the window
 	// written without cost metering (exact for post-migration rows; a lower
 	// bound on merged pre-migration scope-counter buckets).
-	UnmeteredEvents    int64      `json:"unmetered_events,omitempty"`
-	Saturated          bool       `json:"saturated,omitempty"`
-	State              string     `json:"state"`
-	ThresholdsNotified int64      `json:"thresholds_notified"`
-	OverrideUntil      *time.Time `json:"override_until"`
-	StateVersion       int64      `json:"state_version"`
-	AsOf               time.Time  `json:"as_of"`
+	UnmeteredEvents    int64                          `json:"unmetered_events,omitempty"`
+	Saturated          bool                           `json:"saturated,omitempty"`
+	Contributions      []usagequota.QuotaContribution `json:"contributions,omitempty"`
+	State              string                         `json:"state"`
+	ThresholdsNotified int64                          `json:"thresholds_notified"`
+	OverrideUntil      *time.Time                     `json:"override_until"`
+	StateVersion       int64                          `json:"state_version"`
+	AsOf               time.Time                      `json:"as_of"`
 }
 
 // UsageBudgetsResponse is returned by:
@@ -158,16 +164,15 @@ func (s *Server) handleProjectUsageBudgets(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	asOf = asOf.UTC()
-	dayStart, dayEnd := utcDayWindow(asOf)
-	monthStart, monthEnd := utcMonthWindow(asOf)
 
 	specs := budgetSpecsForScope(
 		store.UsageScopeKindProject, project.ID, "",
-		dayStart, dayEnd, monthStart, monthEnd,
+		asOf,
 		s.experimentEnabled(experiments.TokenomicsPricing),
+		s.operationalQuotasEnabled(),
 	)
 
-	entries, err := s.buildBudgetEntries(ctx, newTokenLimitEvalCache(s.quotaService), nil, nil, specs, asOf, true)
+	entries, err := s.buildBudgetEntries(ctx, newTokenLimitEvalCache(s.quotaService), nil, nil, specs, asOf, true, "", "")
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -283,7 +288,49 @@ func (s *Server) handleUserUsageBudgets(w http.ResponseWriter, r *http.Request, 
 	s.serveUserUsageBudgets(w, r, userIdent, u.ID, boundaryProjectID)
 }
 
+func parseExplainSelectors(r *http.Request) (explainLimit, explainProjectID string, errMsg string) {
+	q := r.URL.Query()
+	limitVals, hasLimit := q["explain_limit"]
+	projVals, hasProj := q["explain_project_id"]
+	if len(limitVals) > 1 {
+		return "", "", "duplicate explain_limit query parameter"
+	}
+	if len(projVals) > 1 {
+		return "", "", "duplicate explain_project_id query parameter"
+	}
+	if hasLimit {
+		v := strings.TrimSpace(limitVals[0])
+		if v == "" || len(v) > 128 {
+			return "", "", "invalid explain_limit query parameter"
+		}
+		for i := 0; i < len(v); i++ {
+			c := v[i]
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+				return "", "", "invalid explain_limit query parameter"
+			}
+		}
+		explainLimit = v
+	}
+	if hasProj {
+		if !hasLimit {
+			return "", "", "explain_project_id requires explain_limit"
+		}
+		v := strings.TrimSpace(projVals[0])
+		if v == "" || len(v) > 128 || strings.ContainsAny(v, " \t\r\n/") {
+			return "", "", "invalid explain_project_id query parameter"
+		}
+		explainProjectID = v
+	}
+	return explainLimit, explainProjectID, ""
+}
+
 func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, caller UserIdentity, targetUserID, boundaryProjectID string) {
+	explainLimit, explainProjectID, errMsg := parseExplainSelectors(r)
+	if errMsg != "" {
+		BadRequest(w, errMsg)
+		return
+	}
+
 	ctx := r.Context()
 	asOf, err := s.store.DBNow(ctx)
 	if err != nil {
@@ -351,7 +398,8 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 	}
 
 	includeCost := s.experimentEnabled(experiments.TokenomicsPricing)
-	entries := make([]UsageBudgetEntry, 0, 4)
+	includeOperationalQuotas := s.operationalQuotasEnabled()
+	entries := make([]UsageBudgetEntry, 0, 5)
 
 	// Project-boundary UATs are clamped strictly to their boundary project
 	// (matching P2 D7): omit hub-wide user-scope aggregate rows and return only
@@ -359,10 +407,11 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 	if boundaryProjectID == "" {
 		userSpecs := budgetSpecsForScope(
 			store.UsageScopeKindUser, targetUserID, "",
-			dayStart, dayEnd, monthStart, monthEnd,
+			asOf,
 			includeCost,
+			includeOperationalQuotas,
 		)
-		userEntries, err := s.buildBudgetEntries(ctx, evalCache, stateByKey, nil, userSpecs, asOf, true)
+		userEntries, err := s.buildBudgetEntries(ctx, evalCache, stateByKey, nil, userSpecs, asOf, true, explainLimit, explainProjectID)
 		if err != nil {
 			writeErrorFromErr(w, err, "")
 			return
@@ -381,8 +430,9 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 		for _, pid := range visibleProjects {
 			upSpecs = append(upSpecs, budgetSpecsForScope(
 				store.UsageScopeKindUserProject, targetUserID, pid,
-				dayStart, dayEnd, monthStart, monthEnd,
+				asOf,
 				includeCost,
+				includeOperationalQuotas,
 			)...)
 		}
 		// Only include user_project rows where a finite cap applies OR an active
@@ -394,7 +444,7 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 				windowStartUTC: spec.windowStartUTC,
 			}], true
 		}
-		upEntries, err := s.buildBudgetEntries(ctx, evalCache, stateByKey, preloadedFn, upSpecs, asOf, false)
+		upEntries, err := s.buildBudgetEntries(ctx, evalCache, stateByKey, preloadedFn, upSpecs, asOf, false, explainLimit, explainProjectID)
 		if err != nil {
 			writeErrorFromErr(w, err, "")
 			return
@@ -580,6 +630,8 @@ func (s *Server) buildBudgetEntries(
 	specs []budgetEvalSpec,
 	asOf time.Time,
 	includeUnlimitedWithoutRow bool,
+	explainLimit string,
+	explainProjectID string,
 ) ([]UsageBudgetEntry, error) {
 	if evalCache == nil {
 		evalCache = newTokenLimitEvalCache(s.quotaService)
@@ -623,10 +675,65 @@ func (s *Server) buildBudgetEntries(
 			continue
 		}
 
-		var sum store.UsageBudgetCounterSum
-		if preloadedSums != nil {
-			if sVal, ok := preloadedSums(spec); ok {
-				sum = sVal
+		unit := spec.unit
+		if unit == "" {
+			unit = def.Unit
+		}
+
+		var capPtr *int64
+		if capVal > 0 {
+			c := capVal
+			capPtr = &c
+		}
+
+		var (
+			consumed      int64
+			consumedExact *string
+			capExact      *string
+			lastReceiptAt *time.Time
+			coverage      string
+			unpricedEv    int64
+			unpricedTok   int64
+			unmeteredEv   int64
+			saturated     bool
+			contributions []usagequota.QuotaContribution
+		)
+
+		if spec.counterColumn == store.UsageBudgetCounterQuotaMillis {
+			qSum, qErr := s.store.SumQuotaUsageWindow(
+				ctx, spec.scopeKind, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+			)
+			if qErr != nil {
+				return nil, qErr
+			}
+			if qSum != nil {
+				consumed = qSum.TotalWeightedMillis
+				lastReceiptAt = qSum.LastReceiptAt
+				saturated = qSum.Saturated
+			}
+			ce := strconv.FormatInt(consumed, 10)
+			consumedExact = &ce
+			if capVal > 0 {
+				cape := strconv.FormatInt(capVal, 10)
+				capExact = &cape
+			}
+			coverage = usagequota.WeightedCoverage(qSum)
+			if explainLimit != "" && def.Name == explainLimit && spec.projectScopeID == explainProjectID {
+				contributions = usagequota.BuildContributions(qSum)
+			}
+		} else {
+			var sum store.UsageBudgetCounterSum
+			if preloadedSums != nil {
+				if sVal, ok := preloadedSums(spec); ok {
+					sum = sVal
+				} else {
+					sum, err = s.store.SumUsageScopeCounterWindow(
+						ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
+					)
+					if err != nil {
+						return nil, err
+					}
+				}
 			} else {
 				sum, err = s.store.SumUsageScopeCounterWindow(
 					ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
@@ -635,25 +742,8 @@ func (s *Server) buildBudgetEntries(
 					return nil, err
 				}
 			}
-		} else {
-			sum, err = s.store.SumUsageScopeCounterWindow(
-				ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
-			)
-			if err != nil {
-				return nil, err
-			}
-		}
-		consumed := budgetConsumedFromSum(spec.counterColumn, sum)
-		unit := spec.unit
-		if unit == "" {
-			unit = def.Unit
-		}
-		coverage, unpricedEv, unpricedTok, unmeteredEv, saturated := applyBudgetCostCoverage(unit, sum)
-
-		var capPtr *int64
-		if capVal > 0 {
-			c := capVal
-			capPtr = &c
+			consumed = budgetConsumedFromSum(spec.counterColumn, sum)
+			coverage, unpricedEv, unpricedTok, unmeteredEv, saturated = applyBudgetCostCoverage(unit, sum)
 		}
 
 		entry := UsageBudgetEntry{
@@ -666,13 +756,17 @@ func (s *Server) buildBudgetEntries(
 			WindowStartUTC:    spec.windowStartUTC,
 			WindowEndUTC:      spec.windowEndUTC,
 			Cap:               capPtr,
+			CapExact:          capExact,
 			TokenAction:       action,
 			Consumed:          consumed,
+			ConsumedExact:     consumedExact,
+			LastReceiptAt:     lastReceiptAt,
 			Coverage:          coverage,
 			UnpricedEvents:    unpricedEv,
 			UnpricedTokens:    unpricedTok,
 			UnmeteredEvents:   unmeteredEv,
 			Saturated:         saturated,
+			Contributions:     contributions,
 			AsOf:              asOf,
 		}
 

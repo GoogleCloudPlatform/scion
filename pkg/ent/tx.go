@@ -232,6 +232,12 @@ type Tx struct {
 	ProjectVisitorRule *ProjectVisitorRuleClient
 	// ProjectWorkspaceMigration is the client for interacting with the ProjectWorkspaceMigration builders.
 	ProjectWorkspaceMigration *ProjectWorkspaceMigrationClient
+	// QuotaUsageDaily is the client for interacting with the QuotaUsageDaily builders.
+	QuotaUsageDaily *QuotaUsageDailyClient
+	// QuotaWeightHead is the client for interacting with the QuotaWeightHead builders.
+	QuotaWeightHead *QuotaWeightHeadClient
+	// QuotaWeightRevision is the client for interacting with the QuotaWeightRevision builders.
+	QuotaWeightRevision *QuotaWeightRevisionClient
 	// RelayInstance is the client for interacting with the RelayInstance builders.
 	RelayInstance *RelayInstanceClient
 	// RoleBinding is the client for interacting with the RoleBinding builders.
@@ -597,6 +603,9 @@ func (tx *Tx) init() {
 	tx.ProjectVisitorExclusion = NewProjectVisitorExclusionClient(tx.config)
 	tx.ProjectVisitorRule = NewProjectVisitorRuleClient(tx.config)
 	tx.ProjectWorkspaceMigration = NewProjectWorkspaceMigrationClient(tx.config)
+	tx.QuotaUsageDaily = NewQuotaUsageDailyClient(tx.config)
+	tx.QuotaWeightHead = NewQuotaWeightHeadClient(tx.config)
+	tx.QuotaWeightRevision = NewQuotaWeightRevisionClient(tx.config)
 	tx.RelayInstance = NewRelayInstanceClient(tx.config)
 	tx.RoleBinding = NewRoleBindingClient(tx.config)
 	tx.RoleDefinition = NewRoleDefinitionClient(tx.config)

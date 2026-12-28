@@ -98,6 +98,7 @@
         "experiments.project.applications:boolean",
         "experiments.project.template_bundles:boolean",
         "experiments.scm.multi_provider:boolean",
+        "experiments.tokenomics.operational_quotas:boolean",
         "experiments.tokenomics.pricing:boolean",
         "experiments.tokenomics.token_budgets:boolean",
         "experiments.tokenomics.trajectory_capture:boolean",

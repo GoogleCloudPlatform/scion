@@ -564,9 +564,10 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 	}
 
 	res, err := s.store.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
-		AgentID:     agentID,
-		Events:      validEvents,
-		MeterHealth: mhUpdate,
+		AgentID:                  agentID,
+		Events:                   validEvents,
+		MeterHealth:              mhUpdate,
+		OperationalQuotasEnabled: s.operationalQuotasEnabled(),
 	})
 	if err != nil {
 		writeErrorFromErr(w, err, "")

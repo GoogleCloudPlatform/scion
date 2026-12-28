@@ -88,6 +88,7 @@ GetConversationByExternalRef
 GetConversationsByExternalRefs
 GetConversationsForPrincipal
 GetConversationsForPrincipalFiltered
+GetCurrentQuotaWeights
 GetDeactivatedDelegationEdgesForDelegate
 GetDecision
 GetDecisionAnswersByResponseMessageIDs
@@ -443,6 +444,7 @@ ProjectsWithDecisions
 ProjectsWithTriggersBySourceKind
 ProjectsWithUnsettledDecisions
 StoreClock
+SumQuotaUsageWindow
 SumTrajectoryRunRawBytes
 SumTriggerEventOverflowBytes
 SumUsageGroupRollupWindow

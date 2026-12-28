@@ -15,6 +15,8 @@
 package store
 
 import (
+	"time"
+
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
 
@@ -23,6 +25,7 @@ type UsageBudgetWindowKind string
 
 const (
 	UsageBudgetWindowDay   UsageBudgetWindowKind = "day"
+	UsageBudgetWindowWeek  UsageBudgetWindowKind = "week"
 	UsageBudgetWindowMonth UsageBudgetWindowKind = "month"
 )
 
@@ -30,23 +33,25 @@ const (
 type UsageBudgetCounterMetric string
 
 const (
-	UsageBudgetCounterTokens UsageBudgetCounterMetric = "tokens_summable"
-	UsageBudgetCounterCost   UsageBudgetCounterMetric = "cost_usd_nanos"
+	UsageBudgetCounterTokens      UsageBudgetCounterMetric = "tokens_summable"
+	UsageBudgetCounterCost        UsageBudgetCounterMetric = "cost_usd_nanos"
+	UsageBudgetCounterQuotaMillis UsageBudgetCounterMetric = "quota_millis"
 )
 
 // UsageBudgetLimitSpec is the single source of truth mapping a seeded usage
 // budget LimitDefinition name to its resource type, unit, scope shape, window,
 // and daily counter column (Tokenomics P9.2b, contract C4).
 type UsageBudgetLimitSpec struct {
-	Name            string
-	ResourceType    string
-	Unit            string
-	ScopeKind       string
-	WindowKind      UsageBudgetWindowKind
-	CounterColumn   UsageBudgetCounterMetric
-	PooledGroup     bool
-	RequiresPricing bool
-	Description     string
+	Name                      string
+	ResourceType              string
+	Unit                      string
+	ScopeKind                 string
+	WindowKind                UsageBudgetWindowKind
+	CounterColumn             UsageBudgetCounterMetric
+	PooledGroup               bool
+	RequiresPricing           bool
+	RequiresOperationalQuotas bool
+	Description               string
 }
 
 var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
@@ -209,6 +214,18 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 		RequiresPricing: true,
 		Description:     "Maximum pooled estimated LLM cost (in micro-USD) across all effective members of a group per UTC calendar month (0 = unlimited)",
 	},
+
+	// Operational weighted quotas (resource_type = "llm_units", unit = "quota_millis").
+	{
+		Name:                      LimitLLMUnitsPerUserWeek,
+		ResourceType:              LimitResourceTypeLLMUnits,
+		Unit:                      LimitUnitQuotaMillis,
+		ScopeKind:                 UsageScopeKindUser,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterQuotaMillis,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum weighted LLM quota units (in thousandths of a unit) per user per UTC week across all projects (0 = unlimited)",
+	},
 }
 
 var usageBudgetLimitSpecByName = func() map[string]UsageBudgetLimitSpec {
@@ -256,6 +273,17 @@ func UsageBudgetResourceRequiresPricing(resourceType string) bool {
 	return false
 }
 
+// UsageBudgetResourceRequiresOperationalQuotas reports whether a usage budget
+// resource type requires the tokenomics.operational_quotas experiment to be enabled.
+func UsageBudgetResourceRequiresOperationalQuotas(resourceType string) bool {
+	for _, spec := range usageBudgetLimitSpecs {
+		if spec.ResourceType == resourceType {
+			return spec.RequiresOperationalQuotas
+		}
+	}
+	return false
+}
+
 // IsPooledGroupBudgetLimit reports whether name is a pooled user-group usage
 // budget limit (either raw-token or USD cost).
 func IsPooledGroupBudgetLimit(name string) bool {
@@ -287,9 +315,18 @@ func UsageBudgetLimitSpecsByResourceType(resourceType string) []UsageBudgetLimit
 }
 
 // UsageBudgetLimitSpecsByScope returns all specs matching scopeKind, optionally
-// including cost specs when includeCost is true.
+// including cost specs when includeCost is true. Operational quota specs
+// (RequiresOperationalQuotas) are excluded so callers that have not opted into
+// tokenomics.operational_quotas remain unaffected; use
+// UsageBudgetLimitSpecsByScopeFiltered when operational quotas may be active.
 func UsageBudgetLimitSpecsByScope(scopeKind string, includeCost bool) []UsageBudgetLimitSpec {
-	out := make([]UsageBudgetLimitSpec, 0, 4)
+	return UsageBudgetLimitSpecsByScopeFiltered(scopeKind, includeCost, false)
+}
+
+// UsageBudgetLimitSpecsByScopeFiltered returns all specs matching scopeKind,
+// independently filtering pricing-gated and operational-quota-gated specs.
+func UsageBudgetLimitSpecsByScopeFiltered(scopeKind string, includeCost, includeOperationalQuotas bool) []UsageBudgetLimitSpec {
+	out := make([]UsageBudgetLimitSpec, 0, 5)
 	for _, spec := range usageBudgetLimitSpecs {
 		if spec.ScopeKind != scopeKind {
 			continue
@@ -297,9 +334,54 @@ func UsageBudgetLimitSpecsByScope(scopeKind string, includeCost bool) []UsageBud
 		if spec.RequiresPricing && !includeCost {
 			continue
 		}
+		if spec.RequiresOperationalQuotas && !includeOperationalQuotas {
+			continue
+		}
 		out = append(out, spec)
 	}
 	return out
+}
+
+// UTCDayWindow returns the half-open UTC day [start, end) containing ts.
+func UTCDayWindow(ts time.Time) (start, end time.Time) {
+	u := ts.UTC()
+	start = time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+	return start, start.AddDate(0, 0, 1)
+}
+
+// UTCWeekWindow returns the half-open UTC week [start, end) containing ts,
+// anchored at Monday 00:00:00 UTC through the following Monday 00:00:00 UTC.
+func UTCWeekWindow(ts time.Time) (start, end time.Time) {
+	u := ts.UTC()
+	daysSinceMonday := (int(u.Weekday()) + 6) % 7
+	start = time.Date(u.Year(), u.Month(), u.Day()-daysSinceMonday, 0, 0, 0, 0, time.UTC)
+	return start, start.AddDate(0, 0, 7)
+}
+
+// UTCMonthWindow returns the half-open UTC calendar month [start, end) containing ts.
+func UTCMonthWindow(ts time.Time) (start, end time.Time) {
+	u := ts.UTC()
+	start = time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC)
+	return start, start.AddDate(0, 1, 0)
+}
+
+// ResolveUsageBudgetWindow resolves the half-open UTC window [start, end) for
+// kind at ts. Returns ok=false for unrecognized window kinds rather than
+// falling back silently.
+func ResolveUsageBudgetWindow(kind UsageBudgetWindowKind, ts time.Time) (start, end time.Time, ok bool) {
+	switch kind {
+	case UsageBudgetWindowDay:
+		start, end = UTCDayWindow(ts)
+		return start, end, true
+	case UsageBudgetWindowWeek:
+		start, end = UTCWeekWindow(ts)
+		return start, end, true
+	case UsageBudgetWindowMonth:
+		start, end = UTCMonthWindow(ts)
+		return start, end, true
+	default:
+		return time.Time{}, time.Time{}, false
+	}
 }
 
 // UsageBudgetLimitUnit returns the canonical unit ("tokens" or "usd_micros")

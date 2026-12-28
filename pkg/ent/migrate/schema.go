@@ -4410,6 +4410,83 @@ var (
 			},
 		},
 	}
+	// QuotaUsageDailyColumns holds the columns for the "quota_usage_daily" table.
+	QuotaUsageDailyColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "scope_kind", Type: field.TypeString},
+		{Name: "scope_id", Type: field.TypeString},
+		{Name: "project_scope_id", Type: field.TypeString, Default: ""},
+		{Name: "day_utc", Type: field.TypeTime},
+		{Name: "weight_revision", Type: field.TypeInt64},
+		{Name: "input_tokens", Type: field.TypeInt64, Default: 0},
+		{Name: "output_tokens", Type: field.TypeInt64, Default: 0},
+		{Name: "cache_read_tokens", Type: field.TypeInt64, Default: 0},
+		{Name: "cache_write_tokens", Type: field.TypeInt64, Default: 0},
+		{Name: "input_weighted_millis", Type: field.TypeInt64, Default: 0},
+		{Name: "output_weighted_millis", Type: field.TypeInt64, Default: 0},
+		{Name: "cache_read_weighted_millis", Type: field.TypeInt64, Default: 0},
+		{Name: "cache_write_weighted_millis", Type: field.TypeInt64, Default: 0},
+		{Name: "event_count", Type: field.TypeInt64, Default: 0},
+		{Name: "input_known_events", Type: field.TypeInt64, Default: 0},
+		{Name: "output_known_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cache_read_known_events", Type: field.TypeInt64, Default: 0},
+		{Name: "cache_write_known_events", Type: field.TypeInt64, Default: 0},
+		{Name: "excluded_anomalies", Type: field.TypeInt64, Default: 0},
+		{Name: "unmetered_calls", Type: field.TypeInt64, Default: 0},
+		{Name: "saturated", Type: field.TypeBool, Default: false},
+		{Name: "last_receipt_at", Type: field.TypeTime},
+	}
+	// QuotaUsageDailyTable holds the schema information for the "quota_usage_daily" table.
+	QuotaUsageDailyTable = &schema.Table{
+		Name:       "quota_usage_daily",
+		Columns:    QuotaUsageDailyColumns,
+		PrimaryKey: []*schema.Column{QuotaUsageDailyColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "quota_usage_daily_key",
+				Unique:  true,
+				Columns: []*schema.Column{QuotaUsageDailyColumns[1], QuotaUsageDailyColumns[2], QuotaUsageDailyColumns[3], QuotaUsageDailyColumns[4], QuotaUsageDailyColumns[5]},
+			},
+			{
+				Name:    "quota_usage_daily_scope_day",
+				Unique:  false,
+				Columns: []*schema.Column{QuotaUsageDailyColumns[1], QuotaUsageDailyColumns[2], QuotaUsageDailyColumns[3], QuotaUsageDailyColumns[4]},
+			},
+			{
+				Name:    "quota_usage_daily_day_utc",
+				Unique:  false,
+				Columns: []*schema.Column{QuotaUsageDailyColumns[4]},
+			},
+		},
+	}
+	// QuotaWeightHeadColumns holds the columns for the "quota_weight_head" table.
+	QuotaWeightHeadColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt64, Increment: true},
+		{Name: "current_revision", Type: field.TypeInt64, Default: 1},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// QuotaWeightHeadTable holds the schema information for the "quota_weight_head" table.
+	QuotaWeightHeadTable = &schema.Table{
+		Name:       "quota_weight_head",
+		Columns:    QuotaWeightHeadColumns,
+		PrimaryKey: []*schema.Column{QuotaWeightHeadColumns[0]},
+	}
+	// QuotaWeightRevisionsColumns holds the columns for the "quota_weight_revisions" table.
+	QuotaWeightRevisionsColumns = []*schema.Column{
+		{Name: "revision", Type: field.TypeInt64, Increment: true},
+		{Name: "effective_from", Type: field.TypeTime},
+		{Name: "input_weight_millis", Type: field.TypeInt64},
+		{Name: "output_weight_millis", Type: field.TypeInt64},
+		{Name: "cache_read_weight_millis", Type: field.TypeInt64},
+		{Name: "cache_write_weight_millis", Type: field.TypeInt64},
+		{Name: "created_by", Type: field.TypeString, Default: ""},
+	}
+	// QuotaWeightRevisionsTable holds the schema information for the "quota_weight_revisions" table.
+	QuotaWeightRevisionsTable = &schema.Table{
+		Name:       "quota_weight_revisions",
+		Columns:    QuotaWeightRevisionsColumns,
+		PrimaryKey: []*schema.Column{QuotaWeightRevisionsColumns[0]},
+	}
 	// RelayInstancesColumns holds the columns for the "relay_instances" table.
 	RelayInstancesColumns = []*schema.Column{
 		{Name: "instance_id", Type: field.TypeString},
@@ -6064,6 +6141,8 @@ var (
 		{Name: "pricing_revision", Type: field.TypeInt64, Nullable: true},
 		{Name: "budget_charge_nanos", Type: field.TypeInt64, Nullable: true},
 		{Name: "cost_counts_unpriced", Type: field.TypeBool, Nullable: true},
+		{Name: "quota_weight_revision", Type: field.TypeInt64, Nullable: true},
+		{Name: "quota_group_ids", Type: field.TypeJSON, Nullable: true},
 		{Name: "run_id", Type: field.TypeString},
 	}
 	// UsageEventsTable holds the schema information for the "usage_events" table.
@@ -6074,7 +6153,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "usage_events_run_attribution_usage_events",
-				Columns:    []*schema.Column{UsageEventsColumns[46]},
+				Columns:    []*schema.Column{UsageEventsColumns[48]},
 				RefColumns: []*schema.Column{RunAttributionColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
@@ -6108,7 +6187,7 @@ var (
 			{
 				Name:    "usageevent_run_id",
 				Unique:  false,
-				Columns: []*schema.Column{UsageEventsColumns[46]},
+				Columns: []*schema.Column{UsageEventsColumns[48]},
 			},
 			{
 				Name:    "usageevent_event_ts",
@@ -7357,6 +7436,9 @@ var (
 		ProjectVisitorExclusionsTable,
 		ProjectVisitorRulesTable,
 		ProjectWorkspaceMigrationTable,
+		QuotaUsageDailyTable,
+		QuotaWeightHeadTable,
+		QuotaWeightRevisionsTable,
 		RelayInstancesTable,
 		RoleBindingsTable,
 		RoleDefinitionsTable,
@@ -7723,6 +7805,15 @@ func init() {
 	}
 	ProjectWorkspaceMigrationTable.Annotation = &entsql.Annotation{
 		Table: "project_workspace_migration",
+	}
+	QuotaUsageDailyTable.Annotation = &entsql.Annotation{
+		Table: "quota_usage_daily",
+	}
+	QuotaWeightHeadTable.Annotation = &entsql.Annotation{
+		Table: "quota_weight_head",
+	}
+	QuotaWeightRevisionsTable.Annotation = &entsql.Annotation{
+		Table: "quota_weight_revisions",
 	}
 	RelayInstancesTable.Annotation = &entsql.Annotation{
 		Table: "relay_instances",

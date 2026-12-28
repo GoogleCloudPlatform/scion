@@ -217,6 +217,17 @@ func (UsageEvent) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			Immutable(),
+		// Operational quota weight revision and frozen team attribution
+		// stamped at ingest when tokenomics.operational_quotas is enabled.
+		// NULL on events ingested while operational quotas are disabled,
+		// legacy conversions, or pre-migration rows.
+		field.Int64("quota_weight_revision").
+			Optional().
+			Nillable().
+			Immutable(),
+		field.JSON("quota_group_ids", []string{}).
+			Optional().
+			Immutable(),
 	}
 }
 

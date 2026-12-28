@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -654,11 +655,39 @@ func formatBudgetWindow(start, end time.Time) string {
 			return fmt.Sprintf("day (ends %s)", clitime.Format(end, clitime.Minute))
 		}
 		su := start.UTC()
+		if su.Weekday() == time.Monday && su.Hour() == 0 && su.Minute() == 0 && su.Second() == 0 && end.UTC().Equal(su.AddDate(0, 0, 7)) {
+			return fmt.Sprintf("week (ends %s)", clitime.Format(end, clitime.Minute))
+		}
 		if su.Day() == 1 && su.Hour() == 0 && su.Minute() == 0 && su.Second() == 0 && end.UTC().Equal(su.AddDate(0, 1, 0)) {
 			return fmt.Sprintf("month (ends %s)", clitime.Format(end, clitime.Minute))
 		}
 	}
 	return fmt.Sprintf("%s .. %s", clitime.Format(start, clitime.Minute), clitime.Format(end, clitime.Minute))
+}
+
+func formatQuotaUnits(millis int64) string {
+	neg := millis < 0
+	var abs uint64
+	if neg {
+		if millis == math.MinInt64 {
+			abs = uint64(math.MaxInt64) + 1
+		} else {
+			abs = uint64(-millis)
+		}
+	} else {
+		abs = uint64(millis)
+	}
+	whole := abs / 1000
+	frac := abs % 1000
+	prefix := ""
+	if neg {
+		prefix = "-"
+	}
+	if frac == 0 {
+		return prefix + formatCommaInt(int64(whole))
+	}
+	fracStr := strings.TrimRight(fmt.Sprintf("%03d", frac), "0")
+	return fmt.Sprintf("%s%s.%s", prefix, formatCommaInt(int64(whole)), fracStr)
 }
 
 func formatBudgetConsumedCap(consumed int64, capPtr *int64, unit, coverage string) string {
@@ -674,6 +703,16 @@ func formatBudgetConsumedCap(consumed int64, capPtr *int64, unit, coverage strin
 			capStr = pricing.FormatUSDMicros(*capPtr)
 		}
 		return fmt.Sprintf("%s / %s", consumedStr, capStr)
+	}
+	if unit == "quota_millis" {
+		consumedStr = formatQuotaUnits(consumed)
+		if coverage == "partial" {
+			consumedStr += "*"
+		}
+		if capPtr == nil || *capPtr <= 0 {
+			return fmt.Sprintf("%s units / unlimited", consumedStr)
+		}
+		return fmt.Sprintf("%s / %s units", consumedStr, formatQuotaUnits(*capPtr))
 	}
 	if capPtr == nil || *capPtr <= 0 {
 		return fmt.Sprintf("%s / unlimited", formatCommaInt(consumed))

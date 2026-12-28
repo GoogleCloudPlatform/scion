@@ -565,6 +565,26 @@ func (_c *UsageEventCreate) SetNillableCostCountsUnpriced(v *bool) *UsageEventCr
 	return _c
 }
 
+// SetQuotaWeightRevision sets the "quota_weight_revision" field.
+func (_c *UsageEventCreate) SetQuotaWeightRevision(v int64) *UsageEventCreate {
+	_c.mutation.SetQuotaWeightRevision(v)
+	return _c
+}
+
+// SetNillableQuotaWeightRevision sets the "quota_weight_revision" field if the given value is not nil.
+func (_c *UsageEventCreate) SetNillableQuotaWeightRevision(v *int64) *UsageEventCreate {
+	if v != nil {
+		_c.SetQuotaWeightRevision(*v)
+	}
+	return _c
+}
+
+// SetQuotaGroupIds sets the "quota_group_ids" field.
+func (_c *UsageEventCreate) SetQuotaGroupIds(v []string) *UsageEventCreate {
+	_c.mutation.SetQuotaGroupIds(v)
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *UsageEventCreate) SetID(v uuid.UUID) *UsageEventCreate {
 	_c.mutation.SetID(v)
@@ -986,6 +1006,14 @@ func (_c *UsageEventCreate) createSpec() (*UsageEvent, *sqlgraph.CreateSpec) {
 		_spec.SetField(usageevent.FieldCostCountsUnpriced, field.TypeBool, value)
 		_node.CostCountsUnpriced = &value
 	}
+	if value, ok := _c.mutation.QuotaWeightRevision(); ok {
+		_spec.SetField(usageevent.FieldQuotaWeightRevision, field.TypeInt64, value)
+		_node.QuotaWeightRevision = &value
+	}
+	if value, ok := _c.mutation.QuotaGroupIds(); ok {
+		_spec.SetField(usageevent.FieldQuotaGroupIds, field.TypeJSON, value)
+		_node.QuotaGroupIds = value
+	}
 	if nodes := _c.mutation.RunAttributionIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
 			Rel:     sqlgraph.M2O,
@@ -1209,6 +1237,12 @@ func (u *UsageEventUpsertOne) UpdateNewValues() *UsageEventUpsertOne {
 		}
 		if _, exists := u.create.mutation.CostCountsUnpriced(); exists {
 			s.SetIgnore(usageevent.FieldCostCountsUnpriced)
+		}
+		if _, exists := u.create.mutation.QuotaWeightRevision(); exists {
+			s.SetIgnore(usageevent.FieldQuotaWeightRevision)
+		}
+		if _, exists := u.create.mutation.QuotaGroupIds(); exists {
+			s.SetIgnore(usageevent.FieldQuotaGroupIds)
 		}
 	}))
 	return u
@@ -1561,6 +1595,12 @@ func (u *UsageEventUpsertBulk) UpdateNewValues() *UsageEventUpsertBulk {
 			}
 			if _, exists := b.mutation.CostCountsUnpriced(); exists {
 				s.SetIgnore(usageevent.FieldCostCountsUnpriced)
+			}
+			if _, exists := b.mutation.QuotaWeightRevision(); exists {
+				s.SetIgnore(usageevent.FieldQuotaWeightRevision)
+			}
+			if _, exists := b.mutation.QuotaGroupIds(); exists {
+				s.SetIgnore(usageevent.FieldQuotaGroupIds)
 			}
 		}
 	}))

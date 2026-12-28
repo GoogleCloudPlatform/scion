@@ -39,6 +39,74 @@ const (
 // the stored state_version no longer matches expectedVersion.
 var ErrBudgetStateConflict = errors.New("usage budget state version conflict")
 
+// Starter Hub-wide weighted quota schedule in thousandths of one quota unit,
+// and valid inclusive bounds for editable schedule weights (0.001–1000.000).
+const (
+	DefaultQuotaWeightInputMillis      int64 = 1000
+	DefaultQuotaWeightOutputMillis     int64 = 5000
+	DefaultQuotaWeightCacheReadMillis  int64 = 50
+	DefaultQuotaWeightCacheWriteMillis int64 = 1250
+
+	MinQuotaWeightMillis int64 = 1
+	MaxQuotaWeightMillis int64 = 1_000_000
+)
+
+// QuotaWeightRevision represents one immutable Hub-wide weighted quota schedule
+// revision in quota_weight_revisions.
+type QuotaWeightRevision struct {
+	Revision               int64     `json:"revision"`
+	EffectiveFrom          time.Time `json:"effectiveFrom"`
+	InputWeightMillis      int64     `json:"inputWeightMillis"`
+	OutputWeightMillis     int64     `json:"outputWeightMillis"`
+	CacheReadWeightMillis  int64     `json:"cacheReadWeightMillis"`
+	CacheWriteWeightMillis int64     `json:"cacheWriteWeightMillis"`
+	CreatedBy              string    `json:"createdBy,omitempty"`
+}
+
+// QuotaUsageRevisionSubtotal holds the aggregated raw counts, weights, and
+// weighted contributions (in thousandths of one quota unit) for a single
+// weight_revision within a summed quota window.
+type QuotaUsageRevisionSubtotal struct {
+	WeightRevision           int64     `json:"weightRevision"`
+	EffectiveFrom            time.Time `json:"effectiveFrom"`
+	InputWeightMillis        int64     `json:"inputWeightMillis"`
+	OutputWeightMillis       int64     `json:"outputWeightMillis"`
+	CacheReadWeightMillis    int64     `json:"cacheReadWeightMillis"`
+	CacheWriteWeightMillis   int64     `json:"cacheWriteWeightMillis"`
+	InputTokens              int64     `json:"inputTokens"`
+	OutputTokens             int64     `json:"outputTokens"`
+	CacheReadTokens          int64     `json:"cacheReadTokens"`
+	CacheWriteTokens         int64     `json:"cacheWriteTokens"`
+	InputWeightedMillis      int64     `json:"inputWeightedMillis"`
+	OutputWeightedMillis     int64     `json:"outputWeightedMillis"`
+	CacheReadWeightedMillis  int64     `json:"cacheReadWeightedMillis"`
+	CacheWriteWeightedMillis int64     `json:"cacheWriteWeightedMillis"`
+	SubtotalMillis           int64     `json:"subtotalMillis"`
+	EventCount               int64     `json:"eventCount"`
+	InputKnownEvents         int64     `json:"inputKnownEvents"`
+	OutputKnownEvents        int64     `json:"outputKnownEvents"`
+	CacheReadKnownEvents     int64     `json:"cacheReadKnownEvents"`
+	CacheWriteKnownEvents    int64     `json:"cacheWriteKnownEvents"`
+	ExcludedAnomalies        int64     `json:"excludedAnomalies"`
+	Saturated                bool      `json:"saturated"`
+}
+
+// QuotaUsageWindowSum holds the saturating weighted quota sum, coverage
+// counters, and per-revision subtotals over a UTC window from quota_usage_daily.
+type QuotaUsageWindowSum struct {
+	TotalWeightedMillis   int64                        `json:"totalWeightedMillis"`
+	Saturated             bool                         `json:"saturated"`
+	LastReceiptAt         *time.Time                   `json:"lastReceiptAt,omitempty"`
+	EventCount            int64                        `json:"eventCount"`
+	InputKnownEvents      int64                        `json:"inputKnownEvents"`
+	OutputKnownEvents     int64                        `json:"outputKnownEvents"`
+	CacheReadKnownEvents  int64                        `json:"cacheReadKnownEvents"`
+	CacheWriteKnownEvents int64                        `json:"cacheWriteKnownEvents"`
+	ExcludedAnomalies     int64                        `json:"excludedAnomalies"`
+	UnmeteredCalls        int64                        `json:"unmeteredCalls"`
+	Revisions             []QuotaUsageRevisionSubtotal `json:"revisions,omitempty"`
+}
+
 // UsageBudgetStateKey uniquely identifies a usage_budget_state row.
 // For ScopeKind == "user_project", ScopeID is the user ID and ProjectScopeID
 // is the project ID. For ScopeKind == "project" or "user", ProjectScopeID is "".
@@ -263,4 +331,27 @@ type UsageBudgetStore interface {
 	// grouped by (limit_name, scope_kind, state) for the scion_hub_budget_state
 	// OTel gauge (D11).
 	CountOpenUsageBudgetStates(ctx context.Context, activeAt time.Time) ([]UsageBudgetStateCount, error)
+
+	// GetCurrentQuotaWeights reads the committed Hub-wide weighted quota
+	// schedule pointed to by quota_weight_head. If the singleton head has not
+	// been seeded yet, atomically seeds revision 1 with starter weights via a
+	// unique insert in a transaction.
+	GetCurrentQuotaWeights(ctx context.Context) (*QuotaWeightRevision, error)
+
+	// UpdateQuotaWeightsCAS validates that all four weights are in
+	// [MinQuotaWeightMillis, MaxQuotaWeightMillis], atomically compare-and-swaps
+	// quota_weight_head from expectedRevision to expectedRevision+1, and inserts
+	// the new immutable revision row. Returns ErrVersionConflict if
+	// expectedRevision is stale or ErrInvalidInput if any weight is out of range.
+	UpdateQuotaWeightsCAS(ctx context.Context, expectedRevision int64, input, output, cacheRead, cacheWrite int64, createdBy string) (*QuotaWeightRevision, error)
+
+	// SumQuotaUsageWindow sums quota_usage_daily rows for exact
+	// (scopeKind, scopeID, projectScopeID) over [startUTC, endUTC) UTC days
+	// using saturating int64 arithmetic, joining quota_weight_revisions for
+	// per-revision subtotals ordered by weight_revision ASC.
+	SumQuotaUsageWindow(ctx context.Context, scopeKind, scopeID, projectScopeID string, startUTC, endUTC time.Time) (*QuotaUsageWindowSum, error)
+
+	// SweepQuotaUsageDaily deletes up to limit closed quota_usage_daily rows
+	// strictly older than cutoffDayUTC (day_utc < utcDayStart(cutoffDayUTC)).
+	SweepQuotaUsageDaily(ctx context.Context, cutoffDayUTC time.Time, limit int) (int64, error)
 }

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/usagequota"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -349,6 +350,12 @@ func (s *Server) createLimitDefinition(w http.ResponseWriter, r *http.Request, u
 		BadRequest(w, "default_value must be non-negative (0 means unlimited)")
 		return
 	}
+	if req.ResourceType == store.LimitResourceTypeLLMUnits {
+		if err := usagequota.ValidateQuotaCapSafeInt(req.DefaultValue); err != nil {
+			BadRequest(w, "default_value: "+err.Error())
+			return
+		}
+	}
 
 	now := time.Now()
 	def := &store.LimitDefinition{
@@ -472,6 +479,12 @@ func (s *Server) updateLimitDefinition(w http.ResponseWriter, r *http.Request, i
 		existing.ResourceType = req.ResourceType
 		existing.Unit = req.Unit
 	}
+	if existing.ResourceType == store.LimitResourceTypeLLMUnits {
+		if err := usagequota.ValidateQuotaCapSafeInt(req.DefaultValue); err != nil {
+			BadRequest(w, "default_value: "+err.Error())
+			return
+		}
+	}
 	prevDefaultValue := existing.DefaultValue
 	existing.Description = req.Description
 	existing.DefaultValue = req.DefaultValue
@@ -572,6 +585,12 @@ func (s *Server) createEntitlement(w http.ResponseWriter, r *http.Request, limit
 	if err != nil {
 		BadRequest(w, err.Error())
 		return
+	}
+	if limitDef.ResourceType == store.LimitResourceTypeLLMUnits {
+		if err := usagequota.ValidateQuotaCapSafeInt(req.Value); err != nil {
+			BadRequest(w, "value: "+err.Error())
+			return
+		}
 	}
 	if store.IsUsageBudgetResourceType(limitDef.ResourceType) &&
 		req.SubjectType == store.EntitlementSubjectSystemDefault &&
@@ -797,6 +816,12 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 	if err != nil {
 		BadRequest(w, err.Error())
 		return
+	}
+	if limitDef.ResourceType == store.LimitResourceTypeLLMUnits {
+		if err := usagequota.ValidateQuotaCapSafeInt(req.Value); err != nil {
+			BadRequest(w, "value: "+err.Error())
+			return
+		}
 	}
 	if store.IsUsageBudgetResourceType(limitDef.ResourceType) &&
 		req.SubjectType == store.EntitlementSubjectSystemDefault &&
@@ -1405,6 +1430,9 @@ func (s *Server) usageBudgetResourceVisible(resourceType string) bool {
 	if store.UsageBudgetResourceRequiresPricing(resourceType) && !s.experimentEnabled(experiments.TokenomicsPricing) {
 		return false
 	}
+	if store.UsageBudgetResourceRequiresOperationalQuotas(resourceType) && !s.operationalQuotasEnabled() {
+		return false
+	}
 	return true
 }
 
@@ -1412,8 +1440,8 @@ func (s *Server) usageBudgetResourceVisible(resourceType string) bool {
 // field on entitlement binding create/update requests (Tokenomics D4, P9.2b).
 // Empty or nil returns (nil, nil) which defaults to pause_new at evaluation time.
 // Non-empty values are accepted only for usage budget resource types
-// ("llm_tokens" and "llm_cost") and must be one of pause_new, suspend_and_pause,
-// or notify_only.
+// ("llm_tokens", "llm_cost", and "llm_units") and must be one of pause_new,
+// suspend_and_pause, or notify_only.
 func normalizeAndValidateTokenAction(raw *string, resourceType string) (*string, error) {
 	if raw == nil {
 		return nil, nil
@@ -1423,7 +1451,7 @@ func normalizeAndValidateTokenAction(raw *string, resourceType string) (*string,
 		return nil, nil
 	}
 	if !store.IsUsageBudgetResourceType(resourceType) {
-		return nil, fmt.Errorf("token_action is only valid for %s or %s limits", store.LimitResourceTypeLLMTokens, store.LimitResourceTypeLLMCost)
+		return nil, fmt.Errorf("token_action is only valid for %s, %s, or %s limits", store.LimitResourceTypeLLMTokens, store.LimitResourceTypeLLMCost, store.LimitResourceTypeLLMUnits)
 	}
 	if !store.ValidTokenAction(v) {
 		return nil, fmt.Errorf("invalid token_action %q: must be %s, %s, or %s",

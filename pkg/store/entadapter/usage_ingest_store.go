@@ -237,6 +237,32 @@ func (s *UsageLedgerStore) ingestUsageBatchTx(ctx context.Context, client *ent.C
 	var rejectedEvents []*store.UsageEvent
 	dbDuplicates := 0
 
+	// When operational quotas are active, read the committed weight schedule
+	// once for the entire batch before inserting events (seeding revision 1 if
+	// absent) and stamp quota_weight_revision and quota_group_ids on each
+	// metered event before INSERT.
+	var batchQuotaWeights *store.QuotaWeightRevision
+	var quotaReceiptAt time.Time
+	if in.OperationalQuotasEnabled && len(uniqueEvents) > 0 {
+		var err error
+		batchQuotaWeights, err = ensureQuotaWeightsSeededTx(ctx, client)
+		if err != nil {
+			return nil, false, err
+		}
+		quotaReceiptAt, err = dbNowFromDriver(ctx, drv, dialectName)
+		if err != nil {
+			return nil, false, err
+		}
+		quotaReceiptAt = quotaReceiptAt.UTC().Truncate(time.Microsecond)
+		for _, ev := range uniqueEvents {
+			rev := batchQuotaWeights.Revision
+			ev.QuotaWeightRevision = &rev
+			if ev.QuotaGroupIDs == nil {
+				ev.QuotaGroupIDs = []string{}
+			}
+		}
+	}
+
 	if len(uniqueEvents) > 0 {
 		// Fast path: insert each chunk of canonical key-sorted events in a
 		// single multi-row INSERT ... ON CONFLICT DO NOTHING RETURNING hub_id,
@@ -488,7 +514,7 @@ func (s *UsageLedgerStore) ingestUsageBatchTx(ctx context.Context, client *ent.C
 			companionTokenMetered[k] = supportedSignalsHasTokens(row.SupportedSignals) && !row.SchemaDriftDetected
 		}
 
-		if err := upsertScopeCountersDailyTx(ctx, drv, dialectName, insertedEvents, func(ev *store.UsageEvent) bool {
+		companionTokenMeteredFn := func(ev *store.UsageEvent) bool {
 			if !isHooksCallsOnlyEvent(ev) {
 				return false
 			}
@@ -497,8 +523,14 @@ func (s *UsageLedgerStore) ingestUsageBatchTx(ctx context.Context, client *ent.C
 				runID:         ev.RunID,
 				producerEpoch: ev.ProducerEpoch,
 			}]
-		}); err != nil {
+		}
+		if err := upsertScopeCountersDailyTx(ctx, drv, dialectName, insertedEvents, companionTokenMeteredFn); err != nil {
 			return nil, false, err
+		}
+		if batchQuotaWeights != nil {
+			if err := upsertQuotaUsageDailyTx(ctx, drv, dialectName, insertedEvents, batchQuotaWeights, quotaReceiptAt, companionTokenMeteredFn); err != nil {
+				return nil, false, err
+			}
 		}
 		if err := upsertGroupRollupsDailyTx(ctx, drv, dialectName, insertedEvents); err != nil {
 			return nil, false, err
@@ -601,8 +633,9 @@ func buildUsageEventsInsertSQL(dialectName string, rowCount int) string {
 	?, %s, ?,
 	?, ?, ?, ?, ?,
 	?, ?, ?, ?,
-	?, ?
-)`, jsonbParam, jsonbParam)
+	?, ?,
+	?, %s
+)`, jsonbParam, jsonbParam, jsonbParam)
 
 	var b strings.Builder
 	b.WriteString(`
@@ -616,7 +649,8 @@ INSERT INTO usage_events (
 	anomalous, charged_group_ids, relocated_from_hub_id,
 	input_derivation, identity_ambiguous, source_occurrence, source_event_id, source_schema_version,
 	cost_usd_nanos, cost_source, cost_unpriced_reason, pricing_revision,
-	budget_charge_nanos, cost_counts_unpriced
+	budget_charge_nanos, cost_counts_unpriced,
+	quota_weight_revision, quota_group_ids
 ) VALUES `)
 	for i := 0; i < rowCount; i++ {
 		if i > 0 {
@@ -642,6 +676,10 @@ func appendUsageEventInsertArgs(dst []any, ev *store.UsageEvent) ([]any, error) 
 		return nil, err
 	}
 	chargedGroupsJSON, err := nullableStringSliceJSON(ev.ChargedGroupIDs)
+	if err != nil {
+		return nil, err
+	}
+	quotaGroupsJSON, err := nullablePreserveEmptyStringSliceJSON(ev.QuotaGroupIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -700,12 +738,14 @@ func appendUsageEventInsertArgs(dst []any, ev *store.UsageEvent) ([]any, error) 
 		nullableInt64Arg(ev.PricingRevision),
 		nullableInt64Arg(ev.BudgetChargeNanos),
 		nullableBoolArg(ev.CostCountsUnpriced),
+		nullableInt64Arg(ev.QuotaWeightRevision),
+		quotaGroupsJSON,
 	), nil
 }
 
 func insertUsageEventsBatchReturning(ctx context.Context, drv dialect.Driver, dialectName string, events []*store.UsageEvent) (map[usageEventKey]struct{}, error) {
 	insertSQL := buildUsageEventsInsertSQL(dialectName, len(events))
-	args := make([]any, 0, len(events)*47)
+	args := make([]any, 0, len(events)*49)
 	var err error
 	for _, ev := range events {
 		args, err = appendUsageEventInsertArgs(args, ev)
@@ -737,7 +777,7 @@ func insertUsageEventsBatchReturning(ctx context.Context, drv dialect.Driver, di
 }
 
 func insertUsageEventReturning(ctx context.Context, drv dialect.Driver, insertSQL string, ev *store.UsageEvent) (bool, error) {
-	args, err := appendUsageEventInsertArgs(make([]any, 0, 45), ev)
+	args, err := appendUsageEventInsertArgs(make([]any, 0, 49), ev)
 	if err != nil {
 		return false, err
 	}
@@ -1986,6 +2026,17 @@ func nullableBoolArg(v *bool) any {
 
 func nullableStringSliceJSON(s []string) (any, error) {
 	if len(s) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	return string(b), nil
+}
+
+func nullablePreserveEmptyStringSliceJSON(s []string) (any, error) {
+	if s == nil {
 		return nil, nil
 	}
 	b, err := json.Marshal(s)

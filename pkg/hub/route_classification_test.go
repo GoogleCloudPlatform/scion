@@ -397,6 +397,7 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/admin/limits":                                                 "hub-admin:quota",
 	"/api/v1/admin/limits/":                                                "hub-admin:quota",
 	"/api/v1/admin/entitlements/":                                          "hub-admin:quota",
+	"/api/v1/admin/quota-weights":                                          "hub-admin:quota",
 	"/api/v1/admin/usage":                                                  "hub-admin:quota",
 	"/api/v1/admin/usage/":                                                 "hub-admin:quota",
 	"/api/v1/admin/pricing/overrides":                                      "hub-admin:pricing",

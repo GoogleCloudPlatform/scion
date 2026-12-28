@@ -34,12 +34,17 @@ export const DEFAULT_TOKEN_ACTION: TokenAction = 'pause_new';
 
 export const BUDGET_UNIT_TOKENS = 'tokens';
 export const BUDGET_UNIT_USD_MICROS = 'usd_micros';
+export const BUDGET_UNIT_QUOTA_MILLIS = 'quota_millis';
 
 export const RESOURCE_TYPE_LLM_TOKENS = 'llm_tokens';
 export const RESOURCE_TYPE_LLM_COST = 'llm_cost';
+export const RESOURCE_TYPE_LLM_UNITS = 'llm_units';
 
 /** Maximum signed int64 value in micro-USD ($9,223,372,036,854.775807). */
 export const MAX_INT64_MICROS = 9_223_372_036_854_775_807n;
+
+/** Maximum JS safe integer value in quota thousandths (`quota_millis`). */
+export const MAX_SAFE_QUOTA_MILLIS = BigInt(Number.MAX_SAFE_INTEGER);
 
 /** Bitmask constants matching pkg/store/usage_budget.go. */
 export const USAGE_BUDGET_THRESHOLD_BIT_50 = 1 << 0;
@@ -65,12 +70,24 @@ export function isLLMCostResourceType(resourceType: string): boolean {
   return resourceType === RESOURCE_TYPE_LLM_COST;
 }
 
+export function isLLMUnitsResourceType(resourceType: string): boolean {
+  return resourceType === RESOURCE_TYPE_LLM_UNITS;
+}
+
 export function isBudgetResourceType(resourceType: string): boolean {
-  return isLLMTokensResourceType(resourceType) || isLLMCostResourceType(resourceType);
+  return (
+    isLLMTokensResourceType(resourceType) ||
+    isLLMCostResourceType(resourceType) ||
+    isLLMUnitsResourceType(resourceType)
+  );
 }
 
 export function isUsdMicrosUnit(unit: string | null | undefined): boolean {
   return unit === BUDGET_UNIT_USD_MICROS;
+}
+
+export function isQuotaMillisUnit(unit: string | null | undefined): boolean {
+  return unit === BUDGET_UNIT_QUOTA_MILLIS;
 }
 
 export function isUsdBudget(budget: Pick<UsageBudgetEntry, 'unit' | 'limit_name'>): boolean {
@@ -78,6 +95,44 @@ export function isUsdBudget(budget: Pick<UsageBudgetEntry, 'unit' | 'limit_name'
     return isUsdMicrosUnit(budget.unit);
   }
   return budget.limit_name.startsWith('llm_cost_');
+}
+
+export function isQuotaBudget(budget: { unit?: string | undefined; limit_name: string }): boolean {
+  if (budget.unit !== undefined && budget.unit !== '') {
+    return isQuotaMillisUnit(budget.unit);
+  }
+  return budget.limit_name.startsWith('llm_units_');
+}
+
+export interface QuotaWeightRates {
+  input: string;
+  output: string;
+  cache_read: string;
+  cache_write: string;
+}
+
+export interface QuotaRawCounts {
+  input: number | null;
+  output: number | null;
+  cache_read: number | null;
+  cache_write: number | null;
+}
+
+export interface QuotaWeightedMillis {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+}
+
+export interface QuotaContributionRevision {
+  revision: number;
+  effective_from: string;
+  weights: QuotaWeightRates;
+  raw: QuotaRawCounts;
+  weighted_millis: QuotaWeightedMillis;
+  subtotal_millis: number;
+  saturated?: boolean;
 }
 
 export interface UsageScopeRef {
@@ -96,13 +151,17 @@ export interface UsageBudgetEntry {
   window_start_utc: string;
   window_end_utc: string;
   cap: number | null;
+  cap_exact?: string;
   token_action: string;
   consumed: number;
+  consumed_exact?: string;
+  last_receipt_at?: string | null;
   coverage?: string;
   unpriced_events?: number;
   unpriced_tokens?: number;
   unmetered_events?: number;
   saturated?: boolean;
+  contributions?: QuotaContributionRevision[];
   state: string;
   thresholds_notified: number;
   override_until: string | null;
@@ -226,6 +285,8 @@ export function formatLimitDisplayName(limitName: string): string {
       return 'Group Pool Daily Cost Budget (Est.)';
     case 'llm_cost_usd_per_group_month':
       return 'Group Pool Monthly Cost Budget (Est.)';
+    case 'llm_units_per_user_week':
+      return 'Personal Weekly Quota';
     default:
       return limitName;
   }
@@ -320,9 +381,111 @@ export function parseUsdToMicros(raw: string): ParseUsdToMicrosResult {
   return { ok: true, micros };
 }
 
+function parseExactInt64(exact: string | null | undefined, fallback: number): bigint {
+  if (exact !== undefined && exact !== null && /^-?\d+$/.test(exact.trim())) {
+    return BigInt(exact.trim());
+  }
+  return Number.isFinite(fallback) ? BigInt(Math.trunc(fallback)) : 0n;
+}
+
+function formatGroupedBigInt(n: bigint): string {
+  const str = n.toString();
+  return str.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/**
+ * Format integer thousandths of one weighted quota unit (`quota_millis`) as a
+ * human-readable decimal string without floating-point rounding.
+ * - `340000` -> `"340"` (or `"340.000"` when `fixedDecimals` is true)
+ * - `340250` -> `"340.25"` (or `"340.250"` when `fixedDecimals` is true)
+ * - `1234500` -> `"1,234.5"`
+ */
+export function formatQuotaMillisToUnits(
+  millis: number | bigint | string,
+  options?: { fixedDecimals?: boolean; grouped?: boolean }
+): string {
+  const bi =
+    typeof millis === 'bigint'
+      ? millis
+      : typeof millis === 'string'
+        ? /^-?\d+$/.test(millis.trim())
+          ? BigInt(millis.trim())
+          : 0n
+        : Number.isFinite(millis)
+          ? BigInt(Math.trunc(millis))
+          : 0n;
+  const negative = bi < 0n;
+  const abs = negative ? -bi : bi;
+  const whole = abs / 1_000n;
+  const frac = abs % 1_000n;
+  const sign = negative ? '-' : '';
+  const wholeStr = options?.grouped === false ? whole.toString() : formatGroupedBigInt(whole);
+  if (options?.fixedDecimals) {
+    return `${sign}${wholeStr}.${frac.toString().padStart(3, '0')}`;
+  }
+  if (frac === 0n) {
+    return `${sign}${wholeStr}`;
+  }
+  const fracStr = frac.toString().padStart(3, '0').replace(/0+$/, '');
+  return `${sign}${wholeStr}.${fracStr}`;
+}
+
+/**
+ * Format an integer `quota_millis` value as a canonical ungrouped decimal
+ * string suitable for text inputs (e.g. `340000` -> `"340"`, `1250` -> `"1.25"`).
+ */
+export function formatQuotaUnitsInput(millis: number | bigint): string {
+  return formatQuotaMillisToUnits(millis, { grouped: false });
+}
+
+export type ParseQuotaUnitsToMillisResult =
+  | { ok: true; millis: number }
+  | { ok: false; error: string };
+
+/**
+ * Parse a non-negative weighted quota unit decimal string (up to 3 fractional
+ * digits) into exact integer `quota_millis`, enforcing the JS safe-integer
+ * range (`<= Number.MAX_SAFE_INTEGER`) required by integer quota APIs.
+ */
+export function parseQuotaUnitsToMillis(raw: string): ParseQuotaUnitsToMillisResult {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return { ok: false, error: 'Quota amount is required (use 0 for unlimited).' };
+  }
+  if (trimmed.startsWith('-')) {
+    return { ok: false, error: 'Quota amount cannot be negative.' };
+  }
+  if (!/^\d+(?:\.\d*)?$|^\.\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      error: 'Enter a valid non-negative decimal quota amount (e.g. 100 or 340.5).',
+    };
+  }
+  const dotIdx = trimmed.indexOf('.');
+  const wholePart = dotIdx === -1 ? trimmed : trimmed.slice(0, dotIdx) || '0';
+  const fracPart = dotIdx === -1 ? '' : trimmed.slice(dotIdx + 1);
+  if (fracPart.length > 3) {
+    return {
+      ok: false,
+      error: 'At most 3 decimal places are supported (thousandths of a unit); do not round.',
+    };
+  }
+  const paddedFrac = fracPart.padEnd(3, '0');
+  const millis = BigInt(wholePart) * 1_000n + BigInt(paddedFrac);
+  if (millis > MAX_SAFE_QUOTA_MILLIS) {
+    return {
+      ok: false,
+      error: 'Quota amount exceeds the maximum safe integer limit (9,007,199,254,740.991 units).',
+    };
+  }
+  return { ok: true, millis: Number(millis) };
+}
+
 /**
  * Format a budget amount (consumed or cap) according to its unit.
  * - `usd_micros`: delegates to decimal-safe `formatUsdMicros` (BigInt).
+ * - `quota_millis`: formats as weighted quota units (e.g. `"340 units"`), using
+ *   `options.exact` when present for full int64 precision.
  * - `tokens` (or omitted): delegates to `formatTokenAmount`.
  * When `partial` is true, prefixes with "≥ " to indicate a lower bound.
  * When `saturated` is true, appends "+".
@@ -330,12 +493,22 @@ export function parseUsdToMicros(raw: string): ParseUsdToMicrosResult {
 export function formatBudgetAmount(
   value: number,
   unit?: string,
-  options?: { saturated?: boolean; partial?: boolean }
+  options?: {
+    saturated?: boolean | undefined;
+    partial?: boolean | undefined;
+    exact?: string | null | undefined;
+  }
 ): string {
   const sat = Boolean(options?.saturated);
   const partial = Boolean(options?.partial);
   if (isUsdMicrosUnit(unit)) {
     const formatted = formatUsdMicros(value, { saturated: sat });
+    return partial ? `≥ ${formatted}` : formatted;
+  }
+  if (isQuotaMillisUnit(unit)) {
+    const bi = parseExactInt64(options?.exact, value);
+    const unitsStr = formatQuotaMillisToUnits(bi);
+    const formatted = `${unitsStr}${sat ? '+' : ''} units`;
     return partial ? `≥ ${formatted}` : formatted;
   }
   const formatted = `${formatTokenAmount(value)}${sat ? '+' : ''}`;
@@ -348,13 +521,103 @@ export function formatBudgetAmount(
 export function formatBudgetExact(
   value: number,
   unit?: string,
-  options?: { saturated?: boolean }
+  options?: { saturated?: boolean | undefined; exact?: string | null | undefined }
 ): string {
   const sat = options?.saturated ? '+' : '';
   if (isUsdMicrosUnit(unit)) {
     return `$${formatMicrosToUsdInput(value)}${sat} (${formatNumber(value)} µUSD, Est.)`;
   }
+  if (isQuotaMillisUnit(unit)) {
+    const bi = parseExactInt64(options?.exact, value);
+    return `${formatQuotaMillisToUnits(bi, { fixedDecimals: true })}${sat} units`;
+  }
   return `${formatTokenExact(value)}${sat} tokens`;
+}
+
+export interface WeeklyQuotaPacing {
+  percentUsed: number;
+  percentElapsed: number;
+  remainingMillis: bigint;
+  overMillis: bigint;
+  nextThresholdPercent: 50 | 80 | 100 | null;
+  nextThresholdConsequence: string;
+}
+
+/**
+ * Compute weekly pacing context for a capped weighted quota row using the Hub's
+ * `as_of` timestamp against `[window_start_utc, window_end_utc)`.
+ * Never projects an exhaustion time from a brief burst.
+ * Returns null when the quota is unlimited or has an invalid window.
+ */
+export function computeWeeklyQuotaPacing(
+  budget: Pick<
+    UsageBudgetEntry,
+    | 'consumed'
+    | 'consumed_exact'
+    | 'cap'
+    | 'cap_exact'
+    | 'window_start_utc'
+    | 'window_end_utc'
+    | 'as_of'
+    | 'token_action'
+  >
+): WeeklyQuotaPacing | null {
+  if (budget.cap === null || budget.cap <= 0) {
+    if (!budget.cap_exact || !/^\d+$/.test(budget.cap_exact.trim())) return null;
+    if (BigInt(budget.cap_exact.trim()) <= 0n) return null;
+  }
+  const capBi = parseExactInt64(budget.cap_exact, budget.cap ?? 0);
+  if (capBi <= 0n) return null;
+
+  const startMs = Date.parse(budget.window_start_utc);
+  const endMs = Date.parse(budget.window_end_utc);
+  const asOfMs = Date.parse(budget.as_of);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || Number.isNaN(asOfMs) || endMs <= startMs) {
+    return null;
+  }
+
+  const consumedBi = parseExactInt64(budget.consumed_exact, budget.consumed);
+  const clampedConsumed = consumedBi < 0n ? 0n : consumedBi;
+
+  // Rounded integer percent used (exact BigInt half-up rounding; may exceed 100 when over cap).
+  const percentUsedBi = (clampedConsumed * 100n + capBi / 2n) / capBi;
+  const percentUsed =
+    percentUsedBi > BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number.MAX_SAFE_INTEGER
+      : Number(percentUsedBi);
+
+  const elapsedRatio = Math.min(1, Math.max(0, (asOfMs - startMs) / (endMs - startMs)));
+  const percentElapsed = Math.round(elapsedRatio * 100);
+
+  const remainingMillis = capBi > clampedConsumed ? capBi - clampedConsumed : 0n;
+  const overMillis = clampedConsumed > capBi ? clampedConsumed - capBi : 0n;
+
+  const actionText = tokenActionLabel(budget.token_action);
+  let nextThresholdPercent: 50 | 80 | 100 | null;
+  let nextThresholdConsequence: string;
+
+  if (clampedConsumed * 100n < capBi * 50n) {
+    nextThresholdPercent = 50;
+    nextThresholdConsequence = '50% warning notice';
+  } else if (clampedConsumed * 100n < capBi * 80n) {
+    nextThresholdPercent = 80;
+    nextThresholdConsequence = '80% warning notice';
+  } else if (clampedConsumed < capBi) {
+    nextThresholdPercent = 100;
+    nextThresholdConsequence = `100% — ${actionText}`;
+  } else {
+    nextThresholdPercent = null;
+    nextThresholdConsequence = `At cap — ${actionText}`;
+  }
+
+  return {
+    percentUsed,
+    percentElapsed,
+    remainingMillis,
+    overMillis,
+    nextThresholdPercent,
+    nextThresholdConsequence,
+  };
 }
 
 /**
@@ -370,16 +633,25 @@ export function formatNotifiedThresholds(mask: number): string[] {
 }
 
 /**
- * Build an honest human-readable explanation for partial cost budget coverage.
+ * Build an honest human-readable explanation for partial budget coverage.
  * Returns null when coverage is not partial.
  */
 export function formatBudgetCoverageDetail(
   budget: Pick<
     UsageBudgetEntry,
     'coverage' | 'unpriced_events' | 'unpriced_tokens' | 'unmetered_events'
-  >
+  > & { unit?: string; limit_name?: string }
 ): string | null {
   if (budget.coverage !== 'partial') return null;
+
+  if (isQuotaBudget({ unit: budget.unit, limit_name: budget.limit_name || '' })) {
+    const unmeteredEvents = budget.unmetered_events ?? 0;
+    if (unmeteredEvents > 0) {
+      return `Partial coverage: weighted usage is a lower bound — excludes ${formatNumber(unmeteredEvents)} unmetered event${unmeteredEvents === 1 ? '' : 's'} or events with missing token buckets.`;
+    }
+    return 'Partial coverage: weighted usage is a lower bound — some events in this window had missing token bucket measurements.';
+  }
+
   const parts: string[] = [];
   const unpricedEvents = budget.unpriced_events ?? 0;
   const unpricedTokens = budget.unpriced_tokens ?? 0;

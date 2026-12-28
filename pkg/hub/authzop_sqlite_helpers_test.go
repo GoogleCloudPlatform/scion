@@ -957,6 +957,7 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 			e.Name == experiments.TokenomicsTokenBudgets ||
 			e.Name == experiments.TokenomicsTrajectoryCapture ||
 			e.Name == experiments.TokenomicsPricing ||
+			e.Name == experiments.TokenomicsOperationalQuotas ||
 			e.Name == experiments.AccessConstraints ||
 			e.Name == experiments.JiraIntegration ||
 			e.Name == experiments.ProjectTemplateBundles ||
@@ -1904,6 +1905,12 @@ func bodyOverrides(f idFixtures) map[overrideKey]map[string]interface{} {
 		// handleAdminLimitByID's parts[0] extraction (see the exclusion
 		// reason above), not rejected.
 		{"quota.update", "/api/v1/admin/limits/{id}"}: {"name": "li-limit-ud-updated", "resourceType": "agent", "unit": "count", "defaultValue": 10},
+		{"quota.update", "/api/v1/admin/quota-weights"}: {
+			"input":       "1.000",
+			"output":      "5.000",
+			"cache_read":  "0.050",
+			"cache_write": "1.250",
+		},
 		// handleAgentExec (handlers_agents_core.go) 400s "command is
 		// required" on the generic empty body before its own agent lookup
 		// and dispatcher check; a real command lets the positive check

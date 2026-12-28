@@ -16,19 +16,29 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  BUDGET_UNIT_QUOTA_MILLIS,
   BUDGET_UNIT_TOKENS,
   BUDGET_UNIT_USD_MICROS,
+  computeWeeklyQuotaPacing,
   formatBudgetAmount,
   formatBudgetCoverageDetail,
   formatBudgetExact,
   formatLimitDisplayName,
   formatMicrosToUsdInput,
   formatNotifiedThresholds,
+  formatQuotaMillisToUnits,
+  formatQuotaUnitsInput,
+  isBudgetResourceType,
   isBudgetUnmeasuredDenyActive,
+  isLLMUnitsResourceType,
   isPooledGroupLimit,
+  isQuotaBudget,
+  isQuotaMillisUnit,
   isUsdBudget,
   MAX_INT64_MICROS,
+  parseQuotaUnitsToMillis,
   parseUsdToMicros,
+  RESOURCE_TYPE_LLM_UNITS,
   USAGE_BUDGET_THRESHOLD_BIT_100,
   USAGE_BUDGET_THRESHOLD_BIT_50,
   USAGE_BUDGET_THRESHOLD_BIT_80,
@@ -212,5 +222,118 @@ describe('unit-aware budget helpers', () => {
         'deny'
       )
     ).toBe(false);
+  });
+});
+
+describe('weighted quota helpers (quota_millis)', () => {
+  it('identifies llm_units resource type, quota_millis unit, and display name', () => {
+    expect(isLLMUnitsResourceType(RESOURCE_TYPE_LLM_UNITS)).toBe(true);
+    expect(isLLMUnitsResourceType('llm_tokens')).toBe(false);
+    expect(isBudgetResourceType(RESOURCE_TYPE_LLM_UNITS)).toBe(true);
+    expect(isQuotaMillisUnit(BUDGET_UNIT_QUOTA_MILLIS)).toBe(true);
+    expect(isQuotaMillisUnit(BUDGET_UNIT_TOKENS)).toBe(false);
+    expect(isQuotaBudget({ unit: 'quota_millis', limit_name: 'custom' })).toBe(true);
+    expect(isQuotaBudget({ unit: undefined, limit_name: 'llm_units_per_user_week' })).toBe(true);
+    expect(isQuotaBudget({ unit: 'tokens', limit_name: 'llm_tokens_per_user_day' })).toBe(false);
+    expect(formatLimitDisplayName('llm_units_per_user_week')).toBe('Personal Weekly Quota');
+  });
+
+  it('formats quota_millis amounts and exact strings as weighted quota units (never tokens)', () => {
+    expect(formatQuotaMillisToUnits(340_000)).toBe('340');
+    expect(formatQuotaMillisToUnits(340_250)).toBe('340.25');
+    expect(formatQuotaMillisToUnits(340_000, { fixedDecimals: true })).toBe('340.000');
+    expect(formatQuotaUnitsInput(1_234_500)).toBe('1234.5');
+
+    expect(formatBudgetAmount(340_000, BUDGET_UNIT_QUOTA_MILLIS)).toBe('340 units');
+    expect(formatBudgetAmount(340_000, BUDGET_UNIT_QUOTA_MILLIS, { partial: true })).toBe(
+      '≥ 340 units'
+    );
+    expect(formatBudgetAmount(340_000, BUDGET_UNIT_QUOTA_MILLIS, { saturated: true })).toBe(
+      '340+ units'
+    );
+    expect(
+      formatBudgetAmount(0, BUDGET_UNIT_QUOTA_MILLIS, {
+        exact: '9223372036854775000',
+      })
+    ).toBe('9,223,372,036,854,775 units');
+
+    const exactStr = formatBudgetExact(340_000, BUDGET_UNIT_QUOTA_MILLIS, { exact: '340000' });
+    expect(exactStr).toBe('340.000 units');
+    expect(exactStr).not.toContain('tokens');
+  });
+
+  it('parses quota units to millis with JS safe-integer range enforcement', () => {
+    expect(parseQuotaUnitsToMillis('0')).toEqual({ ok: true, millis: 0 });
+    expect(parseQuotaUnitsToMillis('340')).toEqual({ ok: true, millis: 340_000 });
+    expect(parseQuotaUnitsToMillis('340.125')).toEqual({ ok: true, millis: 340_125 });
+    expect(parseQuotaUnitsToMillis('-1').ok).toBe(false);
+    expect(parseQuotaUnitsToMillis('1.2345').ok).toBe(false);
+    expect(parseQuotaUnitsToMillis('9007199254740.992').ok).toBe(false);
+    expect(parseQuotaUnitsToMillis('9007199254740.991')).toEqual({
+      ok: true,
+      millis: Number.MAX_SAFE_INTEGER,
+    });
+  });
+
+  it('computes weekly pacing for the Tuesday worked example (50% used at 25% of week elapsed)', () => {
+    const pacing = computeWeeklyQuotaPacing({
+      consumed: 50_000,
+      consumed_exact: '50000',
+      cap: 100_000,
+      cap_exact: '100000',
+      window_start_utc: '2026-12-28T00:00:00Z', // Monday 00:00 UTC
+      window_end_utc: '2027-01-04T00:00:00Z', // Next Monday 00:00 UTC
+      as_of: '2026-12-29T18:00:00Z', // Tuesday 18:00 UTC (42 / 168 h = 25%)
+      token_action: 'pause_new',
+    });
+    expect(pacing).toEqual({
+      percentUsed: 50,
+      percentElapsed: 25,
+      remainingMillis: 50_000n,
+      overMillis: 0n,
+      nextThresholdPercent: 80,
+      nextThresholdConsequence: '80% warning notice',
+    });
+  });
+
+  it('computes remaining/over amounts and 50/80/100 next thresholds accurately', () => {
+    const base = {
+      cap: 100_000,
+      window_start_utc: '2026-12-28T00:00:00Z',
+      window_end_utc: '2027-01-04T00:00:00Z',
+      as_of: '2026-12-31T12:00:00Z', // 50% elapsed
+      token_action: 'pause_new',
+    };
+
+    const under50 = computeWeeklyQuotaPacing({ ...base, consumed: 20_000 });
+    expect(under50?.nextThresholdPercent).toBe(50);
+    expect(under50?.nextThresholdConsequence).toBe('50% warning notice');
+    expect(under50?.remainingMillis).toBe(80_000n);
+
+    const under100 = computeWeeklyQuotaPacing({ ...base, consumed: 85_000 });
+    expect(under100?.nextThresholdPercent).toBe(100);
+    expect(under100?.nextThresholdConsequence).toBe('100% — Pause new launches');
+    expect(under100?.remainingMillis).toBe(15_000n);
+
+    const overCap = computeWeeklyQuotaPacing({ ...base, consumed: 112_500 });
+    expect(overCap?.percentUsed).toBe(113);
+    expect(overCap?.remainingMillis).toBe(0n);
+    expect(overCap?.overMillis).toBe(12_500n);
+    expect(overCap?.nextThresholdPercent).toBeNull();
+    expect(overCap?.nextThresholdConsequence).toBe('At cap — Pause new launches');
+
+    expect(computeWeeklyQuotaPacing({ ...base, cap: null, consumed: 10_000 })).toBeNull();
+  });
+
+  it('formats quota partial coverage detail without referencing dollar pricing', () => {
+    const detail = formatBudgetCoverageDetail({
+      unit: BUDGET_UNIT_QUOTA_MILLIS,
+      limit_name: 'llm_units_per_user_week',
+      coverage: 'partial',
+      unmetered_events: 2,
+    });
+    expect(detail).toContain('weighted usage is a lower bound');
+    expect(detail).toContain('2 unmetered events');
+    expect(detail).not.toContain('priced');
   });
 });

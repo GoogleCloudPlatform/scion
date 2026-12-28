@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/usagequota"
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -568,7 +569,7 @@ func (h *BudgetBreachHandler) claimAndSendNotifications(
 	if !claimedRow.WindowEndUTC.IsZero() {
 		msgCrossing.WindowEndUTC = claimedRow.WindowEndUTC
 	}
-	msg := formatBudgetThresholdNotificationMessage(msgCrossing, pct, skippedNeverSuspendSlugs, skippedCannotSuspendSlugs)
+	msg := formatBudgetThresholdNotificationMessageAt(msgCrossing, pct, h.now(), skippedNeverSuspendSlugs, skippedCannotSuspendSlugs)
 	status := budgetNotificationStatusForPct(pct)
 	projectID := ""
 	switch crossing.ScopeKind {
@@ -760,12 +761,72 @@ func formatBudgetThresholdNotificationMessage(
 	skippedNeverSuspendSlugs []string,
 	skippedCannotSuspendSlugs []string,
 ) string {
+	return formatBudgetThresholdNotificationMessageAt(crossing, thresholdPct, time.Now().UTC(), skippedNeverSuspendSlugs, skippedCannotSuspendSlugs)
+}
+
+func formatBudgetThresholdNotificationMessageAt(
+	crossing BudgetThresholdCrossing,
+	thresholdPct int,
+	now time.Time,
+	skippedNeverSuspendSlugs []string,
+	skippedCannotSuspendSlugs []string,
+) string {
 	scopeLabel := fmt.Sprintf("%s %s", crossing.ScopeKind, crossing.ScopeID)
 	if crossing.ProjectScopeID != "" {
 		scopeLabel = fmt.Sprintf("%s %s (project %s)", crossing.ScopeKind, crossing.ScopeID, crossing.ProjectScopeID)
 	}
 	isCost := crossing.Unit == store.LimitUnitUSDMicros
+	isQuota := crossing.Unit == store.LimitUnitQuotaMillis
 	var msg string
+	if isQuota {
+		usedPct := 0
+		if crossing.Cap > 0 && crossing.Consumed > 0 {
+			usedPct = int((float64(crossing.Consumed) / float64(crossing.Cap)) * 100)
+		}
+		elapsedPct := 0
+		if crossing.WindowEndUTC.After(crossing.WindowStartUTC) {
+			totalDur := crossing.WindowEndUTC.Sub(crossing.WindowStartUTC)
+			elapsed := now.Sub(crossing.WindowStartUTC)
+			if elapsed < 0 {
+				elapsed = 0
+			} else if elapsed > totalDur {
+				elapsed = totalDur
+			}
+			elapsedPct = int((float64(elapsed) / float64(totalDur)) * 100)
+		}
+		remaining := crossing.Cap - crossing.Consumed
+		if remaining < 0 {
+			remaining = 0
+		}
+		if thresholdPct >= 100 {
+			msg = fmt.Sprintf(
+				"Operational quota exhausted (100%%): %s for %s reached %s/%s units (%d%% used, %d%% of week elapsed, %s left; action: %s, resets %s)",
+				crossing.LimitName, scopeLabel,
+				usagequota.FormatQuotaUnitsHuman(crossing.Consumed),
+				usagequota.FormatQuotaUnitsHuman(crossing.Cap),
+				usedPct, elapsedPct,
+				usagequota.FormatQuotaUnitsHuman(remaining),
+				crossing.TokenAction, crossing.WindowEndUTC.UTC().Format(time.RFC3339),
+			)
+			if len(skippedNeverSuspendSlugs) > 0 {
+				msg += fmt.Sprintf("; not suspended (never_suspend): %s", strings.Join(skippedNeverSuspendSlugs, ", "))
+			}
+			if len(skippedCannotSuspendSlugs) > 0 {
+				msg += fmt.Sprintf("; not suspended (cannot suspend): %s", strings.Join(skippedCannotSuspendSlugs, ", "))
+			}
+		} else {
+			msg = fmt.Sprintf(
+				"Operational quota warning (%d%%): %s for %s reached %s/%s units (%d%% used, %d%% of week elapsed, %s left; resets %s)",
+				thresholdPct, crossing.LimitName, scopeLabel,
+				usagequota.FormatQuotaUnitsHuman(crossing.Consumed),
+				usagequota.FormatQuotaUnitsHuman(crossing.Cap),
+				usedPct, elapsedPct,
+				usagequota.FormatQuotaUnitsHuman(remaining),
+				crossing.WindowEndUTC.UTC().Format(time.RFC3339),
+			)
+		}
+		return msg
+	}
 	if thresholdPct >= 100 {
 		if isCost {
 			msg = fmt.Sprintf(
@@ -930,16 +991,23 @@ func (h *BudgetBreachHandler) enqueueSuspendSweep(
 // concurrently with bounded parallelism and per-agent short timeouts AFTER all
 // durable suspend items and user notifications have already been written (R1).
 func formatBudgetSuspendNoticeMessage(crossing BudgetThresholdCrossing, gracePeriod time.Duration) string {
-	if crossing.Unit == store.LimitUnitUSDMicros {
+	switch crossing.Unit {
+	case store.LimitUnitUSDMicros:
 		return fmt.Sprintf(
 			"Estimated cost budget exhausted (%s: %s/%s est.). This agent will be gracefully suspended shortly (grace period %s); please wrap up and save your work.",
 			crossing.LimitName, pricing.FormatUSDMicros(crossing.Consumed), pricing.FormatUSDMicros(crossing.Cap), gracePeriod.Truncate(time.Second),
 		)
+	case store.LimitUnitQuotaMillis:
+		return fmt.Sprintf(
+			"Operational quota exhausted (%s: %s/%s units). This agent will be gracefully suspended shortly (grace period %s); please wrap up and save your work.",
+			crossing.LimitName, usagequota.FormatQuotaUnitsHuman(crossing.Consumed), usagequota.FormatQuotaUnitsHuman(crossing.Cap), gracePeriod.Truncate(time.Second),
+		)
+	default:
+		return fmt.Sprintf(
+			"Token budget exhausted (%s: %d/%d tokens). This agent will be gracefully suspended shortly (grace period %s); please wrap up and save your work.",
+			crossing.LimitName, crossing.Consumed, crossing.Cap, gracePeriod.Truncate(time.Second),
+		)
 	}
-	return fmt.Sprintf(
-		"Token budget exhausted (%s: %d/%d tokens). This agent will be gracefully suspended shortly (grace period %s); please wrap up and save your work.",
-		crossing.LimitName, crossing.Consumed, crossing.Cap, gracePeriod.Truncate(time.Second),
-	)
 }
 
 func (h *BudgetBreachHandler) sendSuspendNotices(

@@ -1329,6 +1329,42 @@ func (f ProjectWorkspaceMigrationFunc) Mutate(ctx context.Context, m ent.Mutatio
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ProjectWorkspaceMigrationMutation", m)
 }
 
+// The QuotaUsageDailyFunc type is an adapter to allow the use of ordinary
+// function as QuotaUsageDaily mutator.
+type QuotaUsageDailyFunc func(context.Context, *ent.QuotaUsageDailyMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f QuotaUsageDailyFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.QuotaUsageDailyMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.QuotaUsageDailyMutation", m)
+}
+
+// The QuotaWeightHeadFunc type is an adapter to allow the use of ordinary
+// function as QuotaWeightHead mutator.
+type QuotaWeightHeadFunc func(context.Context, *ent.QuotaWeightHeadMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f QuotaWeightHeadFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.QuotaWeightHeadMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.QuotaWeightHeadMutation", m)
+}
+
+// The QuotaWeightRevisionFunc type is an adapter to allow the use of ordinary
+// function as QuotaWeightRevision mutator.
+type QuotaWeightRevisionFunc func(context.Context, *ent.QuotaWeightRevisionMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f QuotaWeightRevisionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.QuotaWeightRevisionMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.QuotaWeightRevisionMutation", m)
+}
+
 // The RelayInstanceFunc type is an adapter to allow the use of ordinary
 // function as RelayInstance mutator.
 type RelayInstanceFunc func(context.Context, *ent.RelayInstanceMutation) (ent.Value, error)

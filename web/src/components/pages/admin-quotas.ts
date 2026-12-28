@@ -26,21 +26,28 @@ import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/di
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import {
+  BUDGET_UNIT_QUOTA_MILLIS,
   BUDGET_UNIT_USD_MICROS,
   DEFAULT_TOKEN_ACTION,
   formatMicrosToUsdInput,
+  formatQuotaMillisToUnits,
+  formatQuotaUnitsInput,
   isBudgetResourceType,
   isLLMCostResourceType,
   isLLMTokensResourceType,
+  isLLMUnitsResourceType,
   isPooledGroupLimit,
+  parseQuotaUnitsToMillis,
   parseUsdToMicros,
   RESOURCE_TYPE_LLM_COST,
+  RESOURCE_TYPE_LLM_UNITS,
   tokenActionBadgeVariant,
   tokenActionLabel,
   type TokenAction,
 } from '../../shared/usage-budgets.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
+  operationalQuotasEnabled,
   tokenBudgetsEnabled,
   tokenomicsPricingEnabled,
 } from '../../utils/feature-flags.js';
@@ -164,6 +171,7 @@ export class ScionPageAdminQuotas extends LitElement {
     // max_agents_per_broker would otherwise turn off the crash ceiling).
     defaultValue: number | null;
     defaultValueUsd: string;
+    defaultValueQuotaUnits: string;
   } = {
     name: '',
     resourceType: '',
@@ -171,6 +179,7 @@ export class ScionPageAdminQuotas extends LitElement {
     description: '',
     defaultValue: 0,
     defaultValueUsd: '0',
+    defaultValueQuotaUnits: '0',
   };
   @state() private limitDialogError: string | null = null;
   @state() private limitDialogSaving = false;
@@ -178,6 +187,7 @@ export class ScionPageAdminQuotas extends LitElement {
   // --- Feature flags ---
   @state() private tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
   @state() private pricingFlagEnabled = tokenomicsPricingEnabled();
+  @state() private operationalQuotasFlagEnabled = operationalQuotasEnabled();
 
   // --- Create/Edit entitlement dialog ---
   @state() private showEntitlementDialog = false;
@@ -191,6 +201,7 @@ export class ScionPageAdminQuotas extends LitElement {
     scopeId: string;
     value: number;
     valueUsd: string;
+    valueQuotaUnits: string;
     tokenAction: TokenAction;
   } = {
     subjectType: 'user',
@@ -199,6 +210,7 @@ export class ScionPageAdminQuotas extends LitElement {
     scopeId: '',
     value: 0,
     valueUsd: '0',
+    valueQuotaUnits: '0',
     tokenAction: DEFAULT_TOKEN_ACTION,
   };
   @state() private entitlementDialogError: string | null = null;
@@ -326,6 +338,11 @@ export class ScionPageAdminQuotas extends LitElement {
     .type-badge.llm_cost {
       background: var(--sl-color-emerald-100);
       color: var(--sl-color-emerald-700);
+    }
+
+    .type-badge.llm_units {
+      background: var(--sl-color-sky-100);
+      color: var(--sl-color-sky-700);
     }
 
     .type-badge.default {
@@ -613,12 +630,17 @@ export class ScionPageAdminQuotas extends LitElement {
     if (nextPricing !== this.pricingFlagEnabled) {
       this.pricingFlagEnabled = nextPricing;
     }
+    const nextQuotas = operationalQuotasEnabled();
+    if (nextQuotas !== this.operationalQuotasFlagEnabled) {
+      this.operationalQuotasFlagEnabled = nextQuotas;
+    }
   };
 
   override connectedCallback(): void {
     super.connectedCallback();
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
     this.pricingFlagEnabled = tokenomicsPricingEnabled();
+    this.operationalQuotasFlagEnabled = operationalQuotasEnabled();
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
     void this.loadData();
   }
@@ -723,6 +745,7 @@ export class ScionPageAdminQuotas extends LitElement {
       description: '',
       defaultValue: 0,
       defaultValueUsd: '0',
+      defaultValueQuotaUnits: '0',
     };
     this.limitDialogError = null;
     this.showLimitDialog = true;
@@ -732,13 +755,15 @@ export class ScionPageAdminQuotas extends LitElement {
     e.stopPropagation();
     this.editingLimit = limit;
     const isCost = isLLMCostResourceType(limit.resourceType);
+    const isUnits = isLLMUnitsResourceType(limit.resourceType);
     this.limitForm = {
       name: limit.name,
       resourceType: limit.resourceType,
-      unit: isCost ? BUDGET_UNIT_USD_MICROS : limit.unit,
+      unit: isCost ? BUDGET_UNIT_USD_MICROS : isUnits ? BUDGET_UNIT_QUOTA_MILLIS : limit.unit,
       description: limit.description,
       defaultValue: limit.defaultValue,
       defaultValueUsd: isCost ? formatMicrosToUsdInput(limit.defaultValue) : '0',
+      defaultValueQuotaUnits: isUnits ? formatQuotaUnitsInput(limit.defaultValue) : '0',
     };
     this.limitDialogError = null;
     this.showLimitDialog = true;
@@ -755,6 +780,7 @@ export class ScionPageAdminQuotas extends LitElement {
     }
 
     const isCostLimit = isLLMCostResourceType(this.limitForm.resourceType);
+    const isUnitsLimit = isLLMUnitsResourceType(this.limitForm.resourceType);
     let defaultValuePayload: number | bigint;
     if (isCostLimit) {
       const parsed = parseUsdToMicros(this.limitForm.defaultValueUsd);
@@ -764,6 +790,13 @@ export class ScionPageAdminQuotas extends LitElement {
       }
       defaultValuePayload =
         parsed.micros <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(parsed.micros) : parsed.micros;
+    } else if (isUnitsLimit) {
+      const parsed = parseQuotaUnitsToMillis(this.limitForm.defaultValueQuotaUnits);
+      if (!parsed.ok) {
+        this.limitDialogError = parsed.error;
+        return;
+      }
+      defaultValuePayload = parsed.millis;
     } else {
       if (this.limitForm.defaultValue === null) {
         this.limitDialogError =
@@ -780,7 +813,11 @@ export class ScionPageAdminQuotas extends LitElement {
       const body = this.serializeBigIntPayload({
         name: this.limitForm.name.trim(),
         resourceType: this.limitForm.resourceType,
-        unit: isCostLimit ? BUDGET_UNIT_USD_MICROS : this.limitForm.unit.trim(),
+        unit: isCostLimit
+          ? BUDGET_UNIT_USD_MICROS
+          : isUnitsLimit
+            ? BUDGET_UNIT_QUOTA_MILLIS
+            : this.limitForm.unit.trim(),
         description: this.limitForm.description.trim(),
         defaultValue: defaultValuePayload,
       });
@@ -845,6 +882,7 @@ export class ScionPageAdminQuotas extends LitElement {
       scopeId: '',
       value: 0,
       valueUsd: '0',
+      valueQuotaUnits: '0',
       tokenAction: DEFAULT_TOKEN_ACTION,
     };
     this.entitlementDialogError = null;
@@ -865,6 +903,7 @@ export class ScionPageAdminQuotas extends LitElement {
   private openEditEntitlement(binding: EntitlementBinding): void {
     const limit = this.getExpandedLimit();
     const isCost = Boolean(limit && isLLMCostResourceType(limit.resourceType));
+    const isUnits = Boolean(limit && isLLMUnitsResourceType(limit.resourceType));
     this.editingEntitlement = binding;
     this.editingEntitlementEtag = this.formatEntitlementIfMatch(binding.updatedAt);
     this.entitlementDialogConflict = false;
@@ -875,6 +914,7 @@ export class ScionPageAdminQuotas extends LitElement {
       scopeId: binding.scopeId,
       value: binding.value,
       valueUsd: isCost ? formatMicrosToUsdInput(binding.value) : '0',
+      valueQuotaUnits: isUnits ? formatQuotaUnitsInput(binding.value) : '0',
       tokenAction: this.normalizeTokenAction(binding.tokenAction),
     };
     this.entitlementDialogError = null;
@@ -885,6 +925,7 @@ export class ScionPageAdminQuotas extends LitElement {
     const limit = this.getExpandedLimit();
     const isBudgetLimit = Boolean(limit && isBudgetResourceType(limit.resourceType));
     const isCostLimit = Boolean(limit && isLLMCostResourceType(limit.resourceType));
+    const isUnitsLimit = Boolean(limit && isLLMUnitsResourceType(limit.resourceType));
     const isPooled = Boolean(limit && isPooledGroupLimit(limit.name));
 
     const subjectType = isPooled ? 'group' : this.entitlementForm.subjectType;
@@ -924,6 +965,13 @@ export class ScionPageAdminQuotas extends LitElement {
       }
       valuePayload =
         parsed.micros <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(parsed.micros) : parsed.micros;
+    } else if (isUnitsLimit) {
+      const parsed = parseQuotaUnitsToMillis(this.entitlementForm.valueQuotaUnits);
+      if (!parsed.ok) {
+        this.entitlementDialogError = parsed.error;
+        return;
+      }
+      valuePayload = parsed.millis;
     } else {
       const numericValue = Number(this.entitlementForm.value);
       if (!Number.isInteger(numericValue) || numericValue < 0) {
@@ -1094,6 +1142,7 @@ export class ScionPageAdminQuotas extends LitElement {
     if (rt === 'group_member') return 'group_member';
     if (rt === 'llm_tokens') return 'llm_tokens';
     if (rt === 'llm_cost') return 'llm_cost';
+    if (rt === 'llm_units') return 'llm_units';
     return 'default';
   }
 
@@ -1101,6 +1150,9 @@ export class ScionPageAdminQuotas extends LitElement {
     if (value === 0) return 'unlimited';
     if (resourceType && isLLMCostResourceType(resourceType)) {
       return `${formatUsdMicros(value)} (Est.)`;
+    }
+    if (resourceType && isLLMUnitsResourceType(resourceType)) {
+      return `${formatQuotaMillisToUnits(value)} units`;
     }
     if (resourceType && isLLMTokensResourceType(resourceType)) {
       return formatNumber(value);
@@ -1168,6 +1220,9 @@ export class ScionPageAdminQuotas extends LitElement {
       }
       if (isLLMCostResourceType(l.resourceType)) {
         return this.tokenBudgetsFlagEnabled && this.pricingFlagEnabled;
+      }
+      if (isLLMUnitsResourceType(l.resourceType)) {
+        return this.operationalQuotasFlagEnabled;
       }
       return true;
     });
@@ -1521,6 +1576,7 @@ export class ScionPageAdminQuotas extends LitElement {
     // the form can't produce a request the server will 403.
     const isSystemEdit = !!this.editingLimit?.system;
     const isCostLimit = isLLMCostResourceType(this.limitForm.resourceType);
+    const isUnitsLimit = isLLMUnitsResourceType(this.limitForm.resourceType);
 
     return html`
       <sl-dialog
@@ -1571,14 +1627,20 @@ export class ScionPageAdminQuotas extends LitElement {
             @sl-change=${(e: Event) => {
               const nextType = (e.target as HTMLSelectElement).value;
               const nextIsCost = nextType === RESOURCE_TYPE_LLM_COST;
+              const nextIsUnits = nextType === RESOURCE_TYPE_LLM_UNITS;
+              const prevLockedUnit =
+                this.limitForm.resourceType === RESOURCE_TYPE_LLM_COST ||
+                this.limitForm.resourceType === RESOURCE_TYPE_LLM_UNITS;
               this.limitForm = {
                 ...this.limitForm,
                 resourceType: nextType,
                 unit: nextIsCost
                   ? BUDGET_UNIT_USD_MICROS
-                  : this.limitForm.resourceType === RESOURCE_TYPE_LLM_COST
-                    ? ''
-                    : this.limitForm.unit,
+                  : nextIsUnits
+                    ? BUDGET_UNIT_QUOTA_MILLIS
+                    : prevLockedUnit
+                      ? ''
+                      : this.limitForm.unit,
               };
             }}
             ?disabled=${isSystemEdit}
@@ -1595,6 +1657,10 @@ export class ScionPageAdminQuotas extends LitElement {
             this.limitForm.resourceType === RESOURCE_TYPE_LLM_COST
               ? html`<sl-option value="llm_cost">llm_cost</sl-option>`
               : nothing}
+            ${this.operationalQuotasFlagEnabled ||
+            this.limitForm.resourceType === RESOURCE_TYPE_LLM_UNITS
+              ? html`<sl-option value="llm_units">llm_units</sl-option>`
+              : nothing}
           </sl-select>
         </div>
 
@@ -1602,15 +1668,23 @@ export class ScionPageAdminQuotas extends LitElement {
           <sl-input
             label="Unit"
             placeholder="e.g. agents, projects, members"
-            help-text=${isCostLimit ? 'Fixed to usd_micros for llm_cost limits.' : ''}
-            value=${isCostLimit ? BUDGET_UNIT_USD_MICROS : this.limitForm.unit}
+            help-text=${isCostLimit
+              ? 'Fixed to usd_micros for llm_cost limits.'
+              : isUnitsLimit
+                ? 'Fixed to quota_millis for llm_units limits.'
+                : ''}
+            value=${isCostLimit
+              ? BUDGET_UNIT_USD_MICROS
+              : isUnitsLimit
+                ? BUDGET_UNIT_QUOTA_MILLIS
+                : this.limitForm.unit}
             data-testid="limit-unit-input"
             @sl-input=${(e: Event) => {
-              if (isCostLimit) return;
+              if (isCostLimit || isUnitsLimit) return;
               this.limitForm = { ...this.limitForm, unit: (e.target as HTMLInputElement).value };
             }}
-            ?readonly=${isSystemEdit || isCostLimit}
-            ?disabled=${isCostLimit}
+            ?readonly=${isSystemEdit || isCostLimit || isUnitsLimit}
+            ?disabled=${isCostLimit || isUnitsLimit}
           ></sl-input>
         </div>
 
@@ -1633,27 +1707,45 @@ export class ScionPageAdminQuotas extends LitElement {
                   }}
                 ></sl-input>
               `
-            : html`
-                <sl-input
-                  label="Default Value"
-                  type="number"
-                  min="0"
-                  placeholder="0 = unlimited"
-                  help-text="Required. Use 0 for unlimited."
-                  value=${this.limitForm.defaultValue === null
-                    ? ''
-                    : String(this.limitForm.defaultValue)}
-                  data-testid="limit-default-value-input"
-                  @sl-input=${(e: Event) => {
-                    const raw = (e.target as HTMLInputElement).value.trim();
-                    const parsed = raw === '' ? NaN : Number(raw);
-                    this.limitForm = {
-                      ...this.limitForm,
-                      defaultValue: Number.isInteger(parsed) && parsed >= 0 ? parsed : null,
-                    };
-                  }}
-                ></sl-input>
-              `}
+            : isUnitsLimit
+              ? html`
+                  <sl-input
+                    label="Default Value (Quota Units)"
+                    type="text"
+                    inputmode="decimal"
+                    placeholder="0 = unlimited, e.g. 1000"
+                    help-text="Entered in weighted quota units (up to 3 decimal places), stored as integer thousandths (quota_millis). Use 0 for unlimited."
+                    value=${this.limitForm.defaultValueQuotaUnits}
+                    data-testid="limit-default-value-quota-input"
+                    @sl-input=${(e: Event) => {
+                      this.limitForm = {
+                        ...this.limitForm,
+                        defaultValueQuotaUnits: (e.target as HTMLInputElement).value,
+                      };
+                    }}
+                  ></sl-input>
+                `
+              : html`
+                  <sl-input
+                    label="Default Value"
+                    type="number"
+                    min="0"
+                    placeholder="0 = unlimited"
+                    help-text="Required. Use 0 for unlimited."
+                    value=${this.limitForm.defaultValue === null
+                      ? ''
+                      : String(this.limitForm.defaultValue)}
+                    data-testid="limit-default-value-input"
+                    @sl-input=${(e: Event) => {
+                      const raw = (e.target as HTMLInputElement).value.trim();
+                      const parsed = raw === '' ? NaN : Number(raw);
+                      this.limitForm = {
+                        ...this.limitForm,
+                        defaultValue: Number.isInteger(parsed) && parsed >= 0 ? parsed : null,
+                      };
+                    }}
+                  ></sl-input>
+                `}
         </div>
 
         <div class="form-row">
@@ -1695,6 +1787,7 @@ export class ScionPageAdminQuotas extends LitElement {
     const limit = this.getExpandedLimit();
     const isBudgetLimit = Boolean(limit && isBudgetResourceType(limit.resourceType));
     const isCostLimit = Boolean(limit && isLLMCostResourceType(limit.resourceType));
+    const isUnitsLimit = Boolean(limit && isLLMUnitsResourceType(limit.resourceType));
     const isPooled = Boolean(limit && isPooledGroupLimit(limit.name));
     const isEdit = Boolean(this.editingEntitlement);
     const isSystemDefault = !isPooled && this.entitlementForm.subjectType === 'system_default';
@@ -1837,23 +1930,41 @@ export class ScionPageAdminQuotas extends LitElement {
                   }}
                 ></sl-input>
               `
-            : html`
-                <sl-input
-                  label="Value"
-                  type="number"
-                  min="0"
-                  placeholder="0 = unlimited"
-                  help-text="Use 0 for unlimited."
-                  value=${String(this.entitlementForm.value)}
-                  data-testid="entitlement-value"
-                  @sl-input=${(e: Event) => {
-                    this.entitlementForm = {
-                      ...this.entitlementForm,
-                      value: Number((e.target as HTMLInputElement).value) || 0,
-                    };
-                  }}
-                ></sl-input>
-              `}
+            : isUnitsLimit
+              ? html`
+                  <sl-input
+                    label="Value (Quota Units)"
+                    type="text"
+                    inputmode="decimal"
+                    placeholder="0 = unlimited, e.g. 1000"
+                    help-text="Entered in weighted quota units (up to 3 decimal places), stored as integer thousandths (quota_millis). Use 0 for unlimited."
+                    value=${this.entitlementForm.valueQuotaUnits}
+                    data-testid="entitlement-value-quota"
+                    @sl-input=${(e: Event) => {
+                      this.entitlementForm = {
+                        ...this.entitlementForm,
+                        valueQuotaUnits: (e.target as HTMLInputElement).value,
+                      };
+                    }}
+                  ></sl-input>
+                `
+              : html`
+                  <sl-input
+                    label="Value"
+                    type="number"
+                    min="0"
+                    placeholder="0 = unlimited"
+                    help-text="Use 0 for unlimited."
+                    value=${String(this.entitlementForm.value)}
+                    data-testid="entitlement-value"
+                    @sl-input=${(e: Event) => {
+                      this.entitlementForm = {
+                        ...this.entitlementForm,
+                        value: Number((e.target as HTMLInputElement).value) || 0,
+                      };
+                    }}
+                  ></sl-input>
+                `}
         </div>
 
         ${isBudgetLimit && this.tokenBudgetsFlagEnabled
@@ -1864,7 +1975,9 @@ export class ScionPageAdminQuotas extends LitElement {
                   value=${this.normalizeTokenAction(this.entitlementForm.tokenAction)}
                   help-text=${isCostLimit
                     ? 'Action taken when estimated USD spend reaches 100% of cap.'
-                    : 'Action taken when token usage reaches 100% of cap.'}
+                    : isUnitsLimit
+                      ? 'Action taken when weighted quota usage reaches 100% of cap.'
+                      : 'Action taken when token usage reaches 100% of cap.'}
                   data-testid="entitlement-token-action-select"
                   @sl-change=${(e: Event) => {
                     this.entitlementForm = {

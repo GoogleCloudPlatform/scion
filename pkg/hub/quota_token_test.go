@@ -56,7 +56,7 @@ func TestQuotaAdminToken_ResolvesHubTarget(t *testing.T) {
 		require.True(t, ok, key)
 		assert.Equal(t, TargetScope{Kind: TargetScopeHub}, ResolveTargetScope(target, evidence), "%s: quota route guard target scope", key)
 	}
-	assert.Equal(t, 5, quotaRoutes, "quota admin routes in the route metadata table")
+	assert.Equal(t, 6, quotaRoutes, "quota admin routes in the route metadata table")
 	assert.Equal(t, TargetScope{Kind: TargetScopeHub}, ResolveTargetScope(brokerSettingsTarget(), TargetScopeEvidence{}), "broker settings write target scope")
 
 	srv, s := testServer(t)

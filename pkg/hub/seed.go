@@ -2411,6 +2411,16 @@ func seedCostBudgetLimitDefinitions(ctx context.Context, s store.Store) {
 	}
 }
 
+// seedOperationalQuotaLimitDefinitions idempotently seeds operational weighted
+// quota limit definitions (ptone/scion#13114) from the canonical spec table.
+// All default to 0 (unlimited). Invoked when tokenomics.token_budgets and
+// tokenomics.operational_quotas are both enabled.
+func seedOperationalQuotaLimitDefinitions(ctx context.Context, s store.Store) {
+	for _, spec := range store.UsageBudgetLimitSpecsByResourceType(store.LimitResourceTypeLLMUnits) {
+		seedLimitDefinition(ctx, s, spec.Name, spec.ResourceType, spec.Unit, spec.Description, 0)
+	}
+}
+
 // seedLimitDefinition creates a single system limit definition if it doesn't
 // already exist.
 func seedLimitDefinition(ctx context.Context, s store.Store, name, resourceType, unit, description string, defaultValue int64) {
