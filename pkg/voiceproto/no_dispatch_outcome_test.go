@@ -101,20 +101,21 @@ func TestSession_CommittedNoToolTurn_EmitsSafeNoDispatchOutcome(t *testing.T) {
 	if len(disp.SentDMs()) != 0 {
 		t.Fatalf("dispatched %d DMs, want 0", len(disp.SentDMs()))
 	}
-	if len(sess.OutboundFrames()) != 0 {
-		t.Fatalf("emitted %d audio frames, want 0", len(sess.OutboundFrames()))
+	if len(sess.OutboundFrames()) == 0 {
+		t.Fatal("eligible no-dispatch turn must be audible, got 0 audio frames")
 	}
 
 	msgs := sess.OutboundMessages()
 	var captions []CaptionUpdateMessage
+	var starts []PlaybackStartMessage
 	for _, m := range msgs {
 		switch m := m.(type) {
 		case ToolResultMessage:
 			t.Fatalf("unexpected tool.result receipt on no-dispatch turn: %+v", m)
 		case SessionErrorMessage:
 			t.Fatalf("unexpected session.error on no-dispatch turn: %+v", m)
-		case PlaybackStartMessage, PlaybackEndMessage:
-			t.Fatalf("unexpected playback control message on no-dispatch turn: %+v", m)
+		case PlaybackStartMessage:
+			starts = append(starts, m)
 		case CaptionUpdateMessage:
 			captions = append(captions, m)
 		}
@@ -127,8 +128,8 @@ func TestSession_CommittedNoToolTurn_EmitsSafeNoDispatchOutcome(t *testing.T) {
 	if capMsg.Speaker != CaptionSpeakerAssistant || !capMsg.Final {
 		t.Fatalf("expected final assistant caption, got speaker=%q final=%v", capMsg.Speaker, capMsg.Final)
 	}
-	if capMsg.PlaybackID != "" || capMsg.Generation != 0 {
-		t.Fatalf("expected caption without playback binding, got playback_id=%q generation=%d", capMsg.PlaybackID, capMsg.Generation)
+	if len(starts) != 1 || capMsg.PlaybackID != starts[0].PlaybackID {
+		t.Fatalf("expected the caption bound to one playback, got starts=%+v playback_id=%q", starts, capMsg.PlaybackID)
 	}
 	if strings.TrimSpace(capMsg.Text) == "" {
 		t.Fatal("expected non-empty safe no-dispatch caption text")
@@ -139,7 +140,7 @@ func TestSession_CommittedNoToolTurn_EmitsSafeNoDispatchOutcome(t *testing.T) {
 
 	var sawTimeline bool
 	for _, ev := range sess.Timeline() {
-		if ev.Kind == TimelineNoDispatch && ev.Detail == "utt_notool_1" {
+		if ev.Kind == TimelineNoDispatch && ev.Detail == "utt_notool_1 category=unsupported" {
 			sawTimeline = true
 		}
 	}
@@ -421,8 +422,8 @@ func TestSession_TruthfulLimitation_ReplacesRecipientPromptWithZeroSends(t *test
 		if len(disp.SentDMs()) != 0 || disp.DispatchCalls("req_lim_1") != 0 {
 			t.Fatalf("expected 0 sends")
 		}
-		if len(sess.OutboundFrames()) != 0 {
-			t.Fatalf("empty plan must remain caption-only (0 frames), got %d", len(sess.OutboundFrames()))
+		if len(sess.OutboundFrames()) == 0 {
+			t.Fatalf("empty plan must speak its limitation, got %d frames", len(sess.OutboundFrames()))
 		}
 		var capMsg CaptionUpdateMessage
 		var count int

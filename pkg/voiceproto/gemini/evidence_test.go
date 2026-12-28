@@ -476,7 +476,7 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		})
 
 		t.Run("CaseB_Unsupported_"+label, func(t *testing.T) {
-			sess, _, disp, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+			sess, epoch, disp, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Text: "what a nice day",
 				Mode: providertest.EvidenceBeforeTool,
 			})
@@ -488,6 +488,9 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 			}
 			assertNoRecipientLeaked(t, sess.OutboundMessages())
 			pc.AssertPromptHygiene(t, "canary-zebra")
+			// Gemini input transcription is unavailable evidence, so the turn is
+			// a temporary failure, spoken once.
+			providertest.AssertSpokenNoDispatch(t, sess, epoch, voiceproto.NoDispatchTemporaryFailureText)
 		})
 
 		t.Run("CaseB_NoEvidence_"+label, func(t *testing.T) {

@@ -241,6 +241,12 @@ func NewDraftConfirmedSendInput(req DraftConfirmedSendRequest) (SendInput, error
 type SendInput struct {
 	Origin ground.Origin
 
+	// SpeakSafeCaption makes the guarded send leave the user-facing line for a
+	// clarify or nothing-sent verdict to the caller, which speaks it with a
+	// matching caption. The verdict is still recorded content-free on the
+	// timeline, and no caption is emitted here (so nothing is narrated twice).
+	SpeakSafeCaption bool
+
 	// TurnEpoch pins the session epoch expected for this send. When zero on
 	// non-speech origins, the session's current epoch is used.
 	TurnEpoch uint64
@@ -1226,7 +1232,11 @@ func (s *Session) handleAskRecipientVerdict(
 		}, nil
 	}
 
-	s.emitSafeCaptionLocked(in.RequestID, in.UtteranceID, AskRecipientText, string(verdict.Reason))
+	if in.SpeakSafeCaption {
+		s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", string(verdict.Reason))
+	} else {
+		s.emitSafeCaptionLocked(in.RequestID, in.UtteranceID, AskRecipientText, string(verdict.Reason))
+	}
 	notify := s.onOutboundReady
 	s.mu.Unlock()
 	if notify != nil {
@@ -1254,7 +1264,11 @@ func (s *Session) handleSafeCaptionVerdict(
 		s.mu.Unlock()
 		return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict, Stale: true}, nil
 	}
-	s.emitSafeCaptionLocked(in.RequestID, in.UtteranceID, caption, string(verdict.Reason))
+	if in.SpeakSafeCaption {
+		s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", string(verdict.Reason))
+	} else {
+		s.emitSafeCaptionLocked(in.RequestID, in.UtteranceID, caption, string(verdict.Reason))
+	}
 	notify := s.onOutboundReady
 	s.mu.Unlock()
 	if notify != nil {

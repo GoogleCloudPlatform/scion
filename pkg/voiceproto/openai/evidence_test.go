@@ -728,7 +728,7 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		})
 
 		t.Run("CaseB_Unsupported_"+label, func(t *testing.T) {
-			sess, _, disp, drafts, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+			sess, epoch, disp, drafts, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Text: "what a nice day",
 				Mode: providertest.EvidenceBeforeTool,
 			})
@@ -743,6 +743,24 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 			}
 			assertNoRecipientLeaked(t, sess.OutboundMessages())
 			pc.AssertPromptHygiene(t, "canary-zebra")
+			providertest.AssertSpokenNoDispatch(t, sess, epoch, voiceproto.NoDispatchUnclearIntentText)
+		})
+
+		t.Run("CaseB_RecipientNotVerified_"+label, func(t *testing.T) {
+			sess, epoch, disp, drafts, ev, _ := runCase(t, autoTurns, providertest.EvidenceScript{
+				Text: "Tell Build in Atlas",
+				Mode: providertest.EvidencePartialOnly,
+			})
+			if ev == nil || ev.Final {
+				t.Fatalf("expected non-final partial evidence, got %+v", ev)
+			}
+			if got := disp.DispatchCalls("req_ab"); got != 0 || len(disp.SentDMs()) != 0 {
+				t.Fatalf("unverified recipient dispatched (calls=%d dms=%d), want 0", got, len(disp.SentDMs()))
+			}
+			if len(*drafts) != 0 {
+				t.Fatalf("unverified recipient created %d drafts, want 0", len(*drafts))
+			}
+			providertest.AssertSpokenNoDispatch(t, sess, epoch, voiceproto.NoDispatchRecipientVerificationText)
 		})
 
 		t.Run("CaseB_NoEvidence_"+label, func(t *testing.T) {

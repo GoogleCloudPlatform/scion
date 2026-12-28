@@ -2006,6 +2006,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			Evidence:         sealedEv,
 			DeliberateCommit: deliberateCommit,
 			ExecGate:         execGate,
+			SpeakSafeCaption: true,
 		})
 		if gateErr != nil {
 			return s.rejectTurnNotExecuted(turnCtx, t, gateErr)
@@ -2028,6 +2029,16 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 					kind = DirectOutcomeClarification
 				}
 				return s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, outcome.SpokenText, kind, outcome.SpokenReadback, nil)
+			}
+			if cat, speak := classifySendOutcome(outcome); speak {
+				// A verdict that is not an intentional silence (such as a
+				// withdrawal) must not leave the turn silent.
+				s.mu.Lock()
+				if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+					s.mu.Unlock()
+					return nil
+				}
+				return s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, cat)
 			}
 			return nil
 		}
@@ -2264,12 +2275,13 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	}
 
 	// Committed turn finished with neither a tool call nor a direct outcome:
-	// emit a safe, truthful limitation outcome (caption only, zero audio, zero
-	// dispatch receipt, zero auto-retry) before draining any queued pending
-	// replies.
-	s.emitNoDispatchLimitationLocked(in.UtteranceID, in.Transcript)
+	// speak one fixed, truthful limitation that matches its caption (caption
+	// only when muted, away or unverified), with zero dispatch receipt and zero
+	// auto-retry, before draining any queued pending replies.
+	speakErr := s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, NoDispatchUnsupported)
 
 	// Clear in-flight turn marker before draining queued pending replies.
+	s.mu.Lock()
 	if s.inFlightTurnID == turnID {
 		s.inFlightTurnID = 0
 		s.inFlightCancel = nil
@@ -2278,7 +2290,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		s.drainOrOfferCatchupLocked(turnCtx)
 	}
 	s.mu.Unlock()
-	return nil
+	return speakErr
 }
 
 // ReconcileUnknown reconciles a previously unknown delivery without blind retry
@@ -4281,35 +4293,6 @@ func resolveDirectOutcomeWithCatalog(plan ProviderPlan, transcript string, direc
 		return validated, true, !ok
 	}
 	return DirectOutcome{}, false, false
-}
-
-func (s *Session) emitNoDispatchLimitationLocked(utteranceID, transcript string) {
-	text := DirectLimitationText
-	switch {
-	case isProjectCountQuery(transcript):
-		text = ProjectCountUnavailableText
-	case isExplicitAssistantPriorAnswerQuery(transcript), isAmbiguousPriorAnswerQuery(transcript):
-		text = NoPriorAnswerText
-	}
-	s.nextCaptionSeq++
-	captionMsg := CaptionUpdateMessage{
-		V:       ProtocolVersion,
-		Type:    TypeCaptionUpdate,
-		Epoch:   s.epoch,
-		Speaker: CaptionSpeakerAssistant,
-		SpanID:  fmt.Sprintf("cap_%04d", s.nextCaptionSeq),
-		Seq:     s.nextCaptionSeq,
-		Text:    text,
-		Final:   true,
-	}
-	if s.feedCorrelation {
-		captionMsg.UtteranceID = utteranceID
-	}
-	if s.directAnswers {
-		captionMsg.OutcomeKind = DirectOutcomeLimitation
-	}
-	_ = s.emitMessageLocked(captionMsg)
-	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", utteranceID)
 }
 
 func (s *Session) emitErrorLocked(code ErrorCode, message string, recoverable bool, requestID string) {
