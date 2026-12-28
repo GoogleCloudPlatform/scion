@@ -15,7 +15,12 @@
 package voiceproto
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -567,5 +572,200 @@ func TestCanonicalClarificationText(t *testing.T) {
 	}
 	if gotOpaque != "Which project did you mean: alpha or beta?" {
 		t.Fatalf("opaque candidates: got %q", gotOpaque)
+	}
+}
+
+func TestGenerateWaitingCuePCM_SupportedRatesLevelsAndEdges(t *testing.T) {
+	cases := []struct {
+		name            string
+		rateHz          int
+		frameDurationMs int
+	}{
+		{name: "16k_20ms", rateHz: 16000, frameDurationMs: 20},
+		{name: "24k_20ms", rateHz: 24000, frameDurationMs: 20},
+		{name: "48k_20ms", rateHz: 48000, frameDurationMs: 20},
+		{name: "24k_10ms", rateHz: 24000, frameDurationMs: MinFrameDurationMs},
+		{name: "24k_60ms", rateHz: 24000, frameDurationMs: MaxFrameDurationMs},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := AudioFormat{
+				Encoding:        AudioEncodingPCM16,
+				SampleRateHz:    tc.rateHz,
+				Channels:        1,
+				FrameDurationMs: tc.frameDurationMs,
+			}
+			got := GenerateWaitingCuePCM(f)
+			again := GenerateWaitingCuePCM(f)
+
+			if len(got) != f.BytesPerFrame() {
+				t.Fatalf("len = %d, want %d", len(got), f.BytesPerFrame())
+			}
+			if len(got) > MaxAudioFramePayloadBytes {
+				t.Fatalf("len %d exceeds MaxAudioFramePayloadBytes %d", len(got), MaxAudioFramePayloadBytes)
+			}
+			if !bytes.Equal(got, again) {
+				t.Fatal("GenerateWaitingCuePCM output is not deterministic")
+			}
+
+			samples := make([]int16, len(got)/2)
+			for i := range samples {
+				samples[i] = int16(binary.LittleEndian.Uint16(got[i*2:]))
+			}
+			if samples[0] != 0 || samples[len(samples)-1] != 0 {
+				t.Fatalf("edges = (%d, %d), want (0, 0)", samples[0], samples[len(samples)-1])
+			}
+
+			fadeLen := len(samples) / 6
+			var peak int
+			var hasPos, hasNeg bool
+			for i, s := range samples {
+				absVal := int(math.Abs(float64(s)))
+				if absVal > peak {
+					peak = absVal
+				}
+				if i >= fadeLen && i < len(samples)-fadeLen {
+					if s > 0 {
+						hasPos = true
+					} else if s < 0 {
+						hasNeg = true
+					}
+				}
+			}
+			if peak == 0 || peak > 4000 {
+				t.Fatalf("peak = %d, want in (0, 4000]", peak)
+			}
+			if !hasPos || !hasNeg {
+				t.Fatalf("interior plateau missing nonzero bipolar samples (hasPos=%v, hasNeg=%v)", hasPos, hasNeg)
+			}
+		})
+	}
+
+	t.Run("invalid_format_falls_back_to_default", func(t *testing.T) {
+		def := DefaultAudioFormat()
+		got := GenerateWaitingCuePCM(AudioFormat{Encoding: "opus", SampleRateHz: 8000, Channels: 2, FrameDurationMs: 5})
+		want := GenerateWaitingCuePCM(def)
+		if len(got) != def.BytesPerFrame() {
+			t.Fatalf("fallback len = %d, want %d", len(got), def.BytesPerFrame())
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatal("invalid format fallback did not match DefaultAudioFormat cue")
+		}
+	})
+}
+
+func TestFramePCM16_FramingPaddingEmptyAndExtrema(t *testing.T) {
+	t.Run("empty_input_fails_closed", func(t *testing.T) {
+		f := DefaultAudioFormat()
+		for _, in := range [][]byte{nil, {}} {
+			if frames, err := FramePCM16(in, f); !errors.Is(err, ErrSpeechUnavailable) || frames != nil {
+				t.Fatalf("FramePCM16(%v) = (%v, %v), want (nil, ErrSpeechUnavailable)", in, frames, err)
+			}
+		}
+	})
+
+	t.Run("invalid_formats_rejected", func(t *testing.T) {
+		badFormats := []AudioFormat{
+			{Encoding: "opus", SampleRateHz: 24000, Channels: 1, FrameDurationMs: 20},
+			{Encoding: AudioEncodingPCM16, SampleRateHz: 8000, Channels: 1, FrameDurationMs: 20},
+			{Encoding: AudioEncodingPCM16, SampleRateHz: 24000, Channels: 2, FrameDurationMs: 20},
+			{Encoding: AudioEncodingPCM16, SampleRateHz: 24000, Channels: 1, FrameDurationMs: 5},
+			{Encoding: AudioEncodingPCM16, SampleRateHz: 24000, Channels: 1, FrameDurationMs: 120},
+		}
+		for _, bf := range badFormats {
+			if _, err := FramePCM16([]byte{1, 2}, bf); err == nil {
+				t.Errorf("FramePCM16 accepted invalid format %+v", bf)
+			}
+		}
+	})
+
+	for _, rate := range []int{16000, 24000, 48000} {
+		t.Run(fmt.Sprintf("rate_%d", rate), func(t *testing.T) {
+			f := AudioFormat{
+				Encoding:        AudioEncodingPCM16,
+				SampleRateHz:    rate,
+				Channels:        1,
+				FrameDurationMs: 20,
+			}
+			frameBytes := f.BytesPerFrame()
+
+			// Exact 2-frame multiple with alternating signed extrema (+32767 / -32768).
+			exact := make([]byte, frameBytes*2)
+			for i := 0; i < len(exact)/2; i++ {
+				var s int16 = math.MaxInt16
+				if i%2 == 1 {
+					s = math.MinInt16
+				}
+				binary.LittleEndian.PutUint16(exact[i*2:], uint16(s))
+			}
+			exactCopy := append([]byte(nil), exact...)
+			frames, err := FramePCM16(exact, f)
+			if err != nil {
+				t.Fatalf("FramePCM16 exact: %v", err)
+			}
+			if len(frames) != 2 {
+				t.Fatalf("exact frames = %d, want 2", len(frames))
+			}
+			// Mutating input must not alias returned frames.
+			exact[0] ^= 0xFF
+			for idx, fr := range frames {
+				if len(fr) != frameBytes || len(fr) > MaxAudioFramePayloadBytes {
+					t.Fatalf("frame %d len = %d, want %d (<= %d)", idx, len(fr), frameBytes, MaxAudioFramePayloadBytes)
+				}
+				wantSlice := exactCopy[idx*frameBytes : (idx+1)*frameBytes]
+				if !bytes.Equal(fr, wantSlice) {
+					t.Fatalf("frame %d bytes altered or aliased", idx)
+				}
+			}
+
+			// Partial tail (2 full frames + 138 bytes of signed extrema) must stay intact and zero-padded.
+			const tailBytes = 138
+			withTail := make([]byte, frameBytes*2+tailBytes)
+			for i := 0; i < len(withTail)/2; i++ {
+				var s int16 = math.MinInt16
+				if i%2 == 1 {
+					s = math.MaxInt16
+				}
+				binary.LittleEndian.PutUint16(withTail[i*2:], uint16(s))
+			}
+			tailFrames, err := FramePCM16(withTail, f)
+			if err != nil {
+				t.Fatalf("FramePCM16 partial tail: %v", err)
+			}
+			if len(tailFrames) != 3 {
+				t.Fatalf("partial tail frames = %d, want 3", len(tailFrames))
+			}
+			last := tailFrames[2]
+			if len(last) != frameBytes {
+				t.Fatalf("tail frame len = %d, want %d", len(last), frameBytes)
+			}
+			if !bytes.Equal(last[:tailBytes], withTail[frameBytes*2:]) {
+				t.Fatal("partial tail bytes were truncated or modified")
+			}
+			for i := tailBytes; i < len(last); i++ {
+				if last[i] != 0 {
+					t.Fatalf("tail padding byte %d = %#x, want 0", i, last[i])
+				}
+			}
+
+			// Single sub-frame input (< BytesPerFrame) produces 1 intact zero-padded frame.
+			shortIn := []byte{0xFF, 0x7F, 0x00, 0x80} // +32767, -32768
+			shortFrames, err := FramePCM16(shortIn, f)
+			if err != nil {
+				t.Fatalf("FramePCM16 short: %v", err)
+			}
+			if len(shortFrames) != 1 || len(shortFrames[0]) != frameBytes {
+				t.Fatalf("shortFrames = (%d frames, len %d), want (1, %d)", len(shortFrames), len(shortFrames[0]), frameBytes)
+			}
+			if !bytes.Equal(shortFrames[0][:len(shortIn)], shortIn) {
+				t.Fatal("short frame prefix altered")
+			}
+			for i := len(shortIn); i < frameBytes; i++ {
+				if shortFrames[0][i] != 0 {
+					t.Fatalf("short frame padding byte %d = %#x, want 0", i, shortFrames[0][i])
+				}
+			}
+		})
 	}
 }

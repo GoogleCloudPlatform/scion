@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 type Posted = {
   type: string;
@@ -231,5 +231,205 @@ describe('scion-voice-playback cue then reply rendering', () => {
     p.process([], [[out]]);
     expect(out.every((v) => v === 0)).toBe(true);
     expect(renderedKeys(p)).toEqual([]);
+  });
+});
+
+describe('scion-voice-playback resamplePcm16ToDevice levels, framing, and signed extrema', () => {
+  const g = globalThis as Record<string, unknown>;
+
+  afterEach(() => {
+    g.sampleRate = 24000;
+  });
+
+  function renderSingleFrame(
+    pcm16: Int16Array,
+    sourceSampleRateHz: number,
+    deviceSampleRateHz: number
+  ): { samples: Float32Array; posted: Posted[] } {
+    g.sampleRate = deviceSampleRateHz;
+    const p = new PlaybackCtor({ processorOptions: { sourceSampleRateHz } });
+    // Copy into an independent ArrayBuffer so tests never alias shared buffers.
+    const buf = pcm16.slice().buffer;
+    p.port.onmessage?.({
+      data: { type: 'frame', generation: 1, seq: 0, pcm: buf, sourceSampleRateHz },
+    } as MessageEvent);
+
+    const expectedLen =
+      pcm16.length === 0
+        ? 0
+        : Math.max(1, Math.round(pcm16.length / (sourceSampleRateHz / deviceSampleRateHz)));
+    const quanta = Math.max(1, Math.ceil(expectedLen / QUANTUM));
+    const rendered = new Float32Array(quanta * QUANTUM);
+    for (let i = 0; i < quanta; i++) {
+      const out = new Float32Array(QUANTUM);
+      p.process([], [[out]]);
+      rendered.set(out, i * QUANTUM);
+    }
+    return { samples: rendered.subarray(0, expectedLen), posted: p.port.posted };
+  }
+
+  function makeWindowedCue(sampleRateHz: number, durationMs = 20, peakAmp = 4000): Int16Array {
+    const count = Math.round((sampleRateHz * durationMs) / 1000);
+    const pcm = new Int16Array(count);
+    const fadeLen = Math.floor(count / 6);
+    for (let i = 0; i < count; i++) {
+      let env = 1;
+      if (fadeLen > 0) {
+        if (i < fadeLen) env = i / fadeLen;
+        else if (i >= count - fadeLen) env = (count - 1 - i) / fadeLen;
+      }
+      pcm[i] = Math.trunc(peakAmp * env * Math.sin((2 * Math.PI * 440 * i) / sampleRateHz));
+    }
+    return pcm;
+  }
+
+  const ratePairs: Array<{ source: number; device: number }> = [
+    { source: 16000, device: 48000 },
+    { source: 24000, device: 48000 },
+    { source: 24000, device: 44100 },
+    { source: 24000, device: 24000 },
+    { source: 48000, device: 48000 },
+    { source: 48000, device: 24000 },
+    { source: 48000, device: 16000 },
+  ];
+
+  it('clamps signed extrema (+32767 / -32768) without wraparound or clipping overflow across supported rates', () => {
+    const maxPosF32 = Math.fround(32767 / 32768);
+    for (const { source, device } of ratePairs) {
+      const srcLen = (source * 20) / 1000;
+      const expectedLen = Math.max(1, Math.round(srcLen / (source / device)));
+
+      // Constant +32767: finite, strictly positive, <= 1.0, exact +32767/32768.
+      const pos = renderSingleFrame(new Int16Array(srcLen).fill(32767), source, device);
+      expect(pos.samples.length).toBe(expectedLen);
+      for (let i = 0; i < pos.samples.length; i++) {
+        const v = pos.samples[i];
+        expect(Number.isFinite(v)).toBe(true);
+        expect(v).toBeGreaterThan(0);
+        expect(v).toBeLessThanOrEqual(1);
+        expect(v).toBeCloseTo(maxPosF32, 6);
+      }
+
+      // Constant -32768: finite, exact -1.0, zero positive wraparound.
+      const neg = renderSingleFrame(new Int16Array(srcLen).fill(-32768), source, device);
+      expect(neg.samples.length).toBe(expectedLen);
+      for (let i = 0; i < neg.samples.length; i++) {
+        const v = neg.samples[i];
+        expect(Number.isFinite(v)).toBe(true);
+        expect(v).toBe(-1);
+      }
+
+      // Alternating +32767 / -32768: every interpolated sample remains finite and within [-1, 1].
+      const altIn = new Int16Array(srcLen);
+      for (let i = 0; i < srcLen; i++) altIn[i] = i % 2 === 0 ? 32767 : -32768;
+      const alt = renderSingleFrame(altIn, source, device);
+      expect(alt.samples.length).toBe(expectedLen);
+      for (let i = 0; i < alt.samples.length; i++) {
+        const v = alt.samples[i];
+        expect(Number.isFinite(v)).toBe(true);
+        expect(v).toBeGreaterThanOrEqual(-1);
+        expect(v).toBeLessThanOrEqual(1);
+      }
+
+      // Full-scale monotonic ramp -32768 -> +32767 stays monotonic with no wraparound.
+      const rampIn = new Int16Array(srcLen);
+      for (let i = 0; i < srcLen; i++) {
+        rampIn[i] = Math.round(-32768 + (i / (srcLen - 1)) * 65535);
+      }
+      const ramp = renderSingleFrame(rampIn, source, device);
+      expect(ramp.samples[0]).toBe(-1);
+      expect(ramp.samples[ramp.samples.length - 1]).toBeGreaterThan(0.98);
+      for (let i = 1; i < ramp.samples.length; i++) {
+        expect(ramp.samples[i]).toBeGreaterThanOrEqual(ramp.samples[i - 1] - 1e-6);
+      }
+    }
+  });
+
+  it('preserves peak bounds, nonzero interior samples, and leading/trailing edges on windowed PCM', () => {
+    const maxExpectedPeak = 4000 / 32768 + 1e-6;
+    for (const { source, device } of ratePairs) {
+      const cue = makeWindowedCue(source, 20, 4000);
+      const { samples, posted } = renderSingleFrame(cue, source, device);
+      const expectedLen = Math.max(1, Math.round(cue.length / (source / device)));
+      expect(samples.length).toBe(expectedLen);
+      expect(posted.filter((m) => m.type === 'rendered')).toHaveLength(1);
+
+      // Leading edge is always exact zero; trailing edge is zero for upsampling/identity
+      // and bounded within the fade-out envelope for downsampling.
+      expect(samples[0]).toBe(0);
+      if (device >= source) {
+        expect(samples[samples.length - 1]).toBe(0);
+      } else {
+        expect(Math.abs(samples[samples.length - 1])).toBeLessThan(0.05);
+      }
+
+      const fadeLen = Math.floor(samples.length / 6);
+      let peak = 0;
+      let hasPos = false;
+      let hasNeg = false;
+      for (let i = 0; i < samples.length; i++) {
+        const v = samples[i];
+        expect(Number.isFinite(v)).toBe(true);
+        const a = Math.abs(v);
+        if (a > peak) peak = a;
+        if (i >= fadeLen && i < samples.length - fadeLen) {
+          if (v > 0) hasPos = true;
+          else if (v < 0) hasNeg = true;
+        }
+      }
+      expect(peak).toBeGreaterThan(0);
+      expect(peak).toBeLessThanOrEqual(maxExpectedPeak);
+      expect(hasPos).toBe(true);
+      expect(hasNeg).toBe(true);
+    }
+  });
+
+  it('keeps an intact partial tail followed by zero padding across supported rates', () => {
+    const partialRates: Array<{ source: number; device: number; activeSrcSamples: number }> = [
+      { source: 16000, device: 48000, activeSrcSamples: 80 },
+      { source: 24000, device: 48000, activeSrcSamples: 120 },
+      { source: 24000, device: 24000, activeSrcSamples: 120 },
+    ];
+    for (const { source, device, activeSrcSamples } of partialRates) {
+      const frameLen = (source * 20) / 1000;
+      const pcm = new Int16Array(frameLen); // remaining tail is zero-padded
+      pcm.fill(16384, 0, activeSrcSamples); // +0.5 exact in float32
+
+      const { samples } = renderSingleFrame(pcm, source, device);
+      const scale = device / source;
+      const activeDstSamples = activeSrcSamples * scale;
+      // All samples strictly inside the active partial tail stay at +0.5 (intact, not truncated).
+      for (let i = 0; i < activeDstSamples - scale; i++) {
+        expect(samples[i]).toBe(0.5);
+      }
+      // All samples strictly after the interpolation boundary stay zero-padded.
+      for (let i = activeDstSamples; i < samples.length; i++) {
+        expect(samples[i]).toBe(0);
+      }
+    }
+  });
+
+  it('handles empty PCM input safely without NaN, throw, or false underrun', () => {
+    for (const { source, device } of [
+      { source: 24000, device: 24000 },
+      { source: 24000, device: 48000 },
+    ]) {
+      g.sampleRate = device;
+      const p = new PlaybackCtor({ processorOptions: { sourceSampleRateHz: source } });
+      p.port.onmessage?.({
+        data: {
+          type: 'frame',
+          generation: 1,
+          seq: 0,
+          pcm: new Int16Array(0).buffer,
+          sourceSampleRateHz: source,
+        },
+      } as MessageEvent);
+      const out = new Float32Array(QUANTUM);
+      p.process([], [[out]]);
+      expect(out.every((v) => v === 0 && Number.isFinite(v))).toBe(true);
+      expect(p.port.posted.filter((m) => m.type === 'rendered')).toHaveLength(1);
+      expect(underruns(p)).toHaveLength(0);
+    }
   });
 });
