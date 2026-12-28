@@ -294,8 +294,8 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
     await p2;
     await el.updateComplete;
 
-    // Still only one scoped warning, and Last failed attempt row is preserved
-    expect(el.shadowRoot!.querySelectorAll('[data-diag-failed-warning]')).toHaveLength(1);
+    // The prominent warning clears once the retry is connected; the Last failed attempt row stays
+    expect(el.shadowRoot!.querySelectorAll('[data-diag-failed-warning]')).toHaveLength(0);
     const lastFailedRow = el.shadowRoot!.querySelector('[data-diag-last-failed]');
     expect(lastFailedRow).not.toBeNull();
     expect(lastFailedRow!.textContent).toContain(failedRef);
@@ -363,5 +363,226 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
     copyBtn.click();
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     expect(writeText.mock.calls[0][0] as string).not.toContain('SENTINEL_DEVICE_LABEL_USB_MIC_995');
+  });
+
+  describe('established-session disconnect copy', () => {
+    const readyFrame = (ref: string): string =>
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        capabilities: ['spoken_confirm_v1'],
+        session_id: 'vs_live',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        diag_v1: true,
+        support_ref: ref,
+      });
+    const ref1 = 'vref-4f7h1234567890abcdefghjkmn';
+    const ref2 = 'vref-9g8d9012345678abcdefghjkmn';
+
+    async function connectReady(
+      controller: VoiceController,
+      sockets: MockSocket[],
+      el: ScionPageVoice,
+      ref: string
+    ): Promise<MockSocket> {
+      const n = sockets.length;
+      const p = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(n + 1));
+      sockets[n].open();
+      sockets[n].receive(readyFrame(ref));
+      await p;
+      await el.updateComplete;
+      return sockets[n];
+    }
+
+    const q = (el: ScionPageVoice, sel: string): Element | null =>
+      el.shadowRoot!.querySelector(sel);
+    const connectLabel = (el: ScionPageVoice): string | undefined =>
+      q(el, '[data-voice-connection-action="connect"]')?.textContent?.trim();
+
+    it('shows neutral Live disconnected with Reconnect after a foreground 1006 drop', async () => {
+      const { el, controller, sockets } = await mountVoicePage();
+      const s = await connectReady(controller, sockets, el, ref1);
+      // Healthy socket: backgrounding alone changes nothing.
+      const vis = vi.spyOn(document, 'visibilityState', 'get');
+      vis.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      vis.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await el.updateComplete;
+      expect(q(el, '[data-live-disconnected]')).toBeNull();
+      expect(q(el, '[data-voice-connection-action="disconnect"]')).not.toBeNull();
+      expect(sockets).toHaveLength(1);
+
+      // Hidden, then the socket drops, then the tab is foregrounded again.
+      vis.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      const socketCount = sockets.length;
+      s.drop(1006, '');
+      vis.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await el.updateComplete;
+
+      const notice = q(el, '[data-live-disconnected]')!;
+      expect(notice).not.toBeNull();
+      expect(notice.textContent).toContain('Live disconnected');
+      expect(notice.textContent).not.toMatch(/failed|1006|network|sleep|background/i);
+      expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+      // Exactly one announcement: no generic connection-lost alert alongside the status.
+      expect(q(el, '[data-error-kind]')).toBeNull();
+      expect(el.shadowRoot!.querySelectorAll('[role="alert"]')).toHaveLength(0);
+      expect(el.shadowRoot!.querySelectorAll('[data-live-disconnected]')).toHaveLength(1);
+      expect(connectLabel(el)).toBe('Reconnect');
+      // No automatic retry.
+      expect(sockets).toHaveLength(socketCount);
+      // Detail retained in Diagnostics.
+      const summary = q(el, '[data-diag-summary]')!.textContent!;
+      expect(summary).toContain('Disconnected after session was ready');
+      expect(summary).toContain('code 1006');
+    });
+
+    it('clears the Live disconnected copy after a successful reconnect', async () => {
+      const { el, controller, sockets } = await mountVoicePage();
+      const s = await connectReady(controller, sockets, el, ref1);
+      s.drop(1006, '');
+      await el.updateComplete;
+      expect(q(el, '[data-live-disconnected]')).not.toBeNull();
+
+      await connectReady(controller, sockets, el, ref2);
+      expect(q(el, '[data-live-disconnected]')).toBeNull();
+      expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+      expect(q(el, '[data-error-kind]')).toBeNull();
+      expect(el.shadowRoot!.querySelectorAll('[role="alert"]')).toHaveLength(0);
+      expect(connectLabel(el)).toBeUndefined();
+      // Detail stays in Diagnostics as the last disconnect row.
+      const last = q(el, '[data-diag-last-failed]')!.textContent!;
+      expect(last).toContain('Last disconnect');
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      (q(el, '[data-copy-diagnostics]') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      await el.updateComplete;
+      expect(q(el, '[data-diag-announcer]')!.textContent).toContain('previous live disconnect');
+      expect(last).toContain('Code: 1006');
+    });
+
+    it('keeps the Last failed attempt copy for a never-ready initial connect failure', async () => {
+      const { el, controller, sockets } = await mountVoicePage();
+      void controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0].open();
+      sockets[0].drop(1006, '');
+      await el.updateComplete;
+
+      expect(q(el, '[data-live-disconnected]')).toBeNull();
+      expect(q(el, '[data-diag-failed-warning]')!.textContent).toContain('Last failed attempt');
+      expect(q(el, '[data-diag-summary]')!.textContent).toContain('disconnected before ready');
+    });
+
+    it('still treats a drop as established after the bounded stage list evicts ws.ready_received', async () => {
+      const { el, controller, sockets } = await mountVoicePage();
+      const s = await connectReady(controller, sockets, el, ref1);
+      const store = (
+        controller as unknown as { diagnosticsStore: { recordReplyCardRendered(): void } }
+      ).diagnosticsStore;
+      for (let i = 0; i < 45; i++) store.recordReplyCardRendered();
+      expect(
+        controller.diagnosticsSnapshot.currentAttempt!.stages.some(
+          (st) => st.stage === 'ws.ready_received'
+        )
+      ).toBe(false);
+      s.drop(1006, '');
+      await el.updateComplete;
+      expect(q(el, '[data-live-disconnected]')).not.toBeNull();
+      expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+    });
+
+    it('labels a drop after ready without diag_v1 or a support ref as a live disconnect', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      const { el, controller, sockets } = await mountVoicePage();
+      const p = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0].open();
+      sockets[0].receive(
+        JSON.stringify({
+          ...(JSON.parse(readyFrame(ref1)) as Record<string, unknown>),
+          diag_v1: undefined,
+          support_ref: undefined,
+        })
+      );
+      await p;
+      sockets[0].drop(1006, '');
+      await el.updateComplete;
+
+      expect(controller.diagnosticsSnapshot.currentAttempt!.support_ref).toBe('unknown');
+      const summary = q(el, '[data-diag-summary]')!.textContent!;
+      expect(summary).toContain('Disconnected after session was ready');
+      expect(summary).toContain('code 1006');
+      expect(summary).not.toContain('before ready');
+      expect(q(el, '[data-live-disconnected]')).not.toBeNull();
+
+      (q(el, '[data-copy-diagnostics]') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      await el.updateComplete;
+      expect(q(el, '[data-diag-announcer]')!.textContent).toContain(
+        'previous live session disconnected'
+      );
+    });
+
+    it('drops the Last failed attempt notice once a retry reaches ready, keeping history in Diagnostics', async () => {
+      const { el, controller, sockets } = await mountVoicePage();
+      void controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0].open();
+      sockets[0].drop(1006, '');
+      await el.updateComplete;
+      expect(q(el, '[data-diag-failed-warning]')).not.toBeNull();
+
+      await connectReady(controller, sockets, el, ref2);
+      expect(controller.diagnosticsSnapshot.lastFailedAttempt!.attempt_index).toBe(1);
+      expect(controller.diagnosticsSnapshot.currentAttempt!.attempt_index).toBe(2);
+      expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+      expect(q(el, '[data-live-disconnected]')).toBeNull();
+      expect(q(el, '[data-diag-last-failed]')!.textContent).toContain('Last failed attempt');
+    });
+
+    it('shows no failure copy after an explicit disconnect', async () => {
+      const { el, controller, sockets } = await mountVoicePage();
+      await connectReady(controller, sockets, el, ref1);
+      controller.disconnect();
+      await el.updateComplete;
+      expect(q(el, '[data-live-disconnected]')).toBeNull();
+      expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+    });
+
+    it('does not show failure copy for an ordinary idle timeout', async () => {
+      const { el, controller, sockets } = await mountVoicePage();
+      const s = await connectReady(controller, sockets, el, ref1);
+      s.receive(JSON.stringify({ v: 1, type: 'session.close', code: 'idle_timeout' }));
+      s.drop(1000, 'idle_timeout');
+      await el.updateComplete;
+      expect(q(el, '[data-live-disconnected]')).toBeNull();
+      expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+    });
+
+    it('keeps authorization loss (4401) out of the failed-attempt copy and offers Reconnect', async () => {
+      const { el, controller, sockets } = await mountVoicePage();
+      const s = await connectReady(controller, sockets, el, ref1);
+      s.drop(4401, 'unauthorized');
+      await el.updateComplete;
+      expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+      expect(q(el, '[data-live-disconnected]')).not.toBeNull();
+      expect(connectLabel(el)).toBe('Reconnect');
+      expect(q(el, '[data-diag-summary]')!.textContent).toContain('code 4401');
+      // The actionable sign-in error is preserved, not replaced by the neutral status.
+      expect(q(el, '[data-error-kind]')!.textContent).toContain('Sign in again');
+    });
   });
 });

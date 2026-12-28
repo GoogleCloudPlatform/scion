@@ -299,22 +299,26 @@ describe('<scion-page-voice>', () => {
     await controller.connect();
     sockets[0].onclose?.({ code: 1006, reason: '' } as CloseEvent);
     await el.updateComplete;
-    const banner = root.querySelector('.error-banner');
-    expect(banner).not.toBeNull();
-    expect(banner!.querySelector('button')).toBeNull();
-    expect(banner!.textContent).not.toMatch(/press reconnect/i);
+    // The neutral Live disconnected status replaces the generic alert banner.
+    expect(root.querySelector('.error-banner')).toBeNull();
+    const notice = root.querySelector('[data-live-disconnected]');
+    expect(notice).not.toBeNull();
+    expect(notice!.querySelector('button')).toBeNull();
+    expect(notice!.textContent).not.toMatch(/press reconnect/i);
   });
 
-  it('keeps the toolbar-mic copy when no Reconnect control is shown', async () => {
+  it('offers Reconnect with one neutral status and no generic alert after an established session drops', async () => {
     const { el, controller, sockets } = await mountPage();
     const root = el.shadowRoot!;
     await controller.connect();
     sockets[0].onclose?.({ code: 1006, reason: 'network_drop' } as CloseEvent);
     await el.updateComplete;
-    expect(root.querySelector('[data-voice-reconnect]')).toBeNull();
-    const text = root.querySelector('[data-error-kind]')?.textContent ?? '';
-    expect(text).toContain('Use the toolbar microphone');
-    expect(text).not.toContain('Select Reconnect');
+    expect(root.querySelector('[data-voice-reconnect]')).not.toBeNull();
+    expect(root.querySelector('[data-error-kind]')).toBeNull();
+    expect(root.querySelector('[data-live-disconnected]')?.textContent).toContain(
+      'Live disconnected'
+    );
+    expect(root.textContent).not.toContain('Use the toolbar microphone');
   });
 
   it('shows delivery uncertainty, not a resend or Reconnect prompt, for an in-flight send', async () => {
@@ -551,8 +555,10 @@ describe('<scion-page-voice>', () => {
     sockets[0].onclose?.({ code: 1006, reason: 'network_drop' } as CloseEvent);
     await el.updateComplete;
 
-    const banner = el.shadowRoot!.querySelector('.error-banner')!;
-    expect(banner.textContent).toContain('Voice connection lost');
+    expect(el.shadowRoot!.querySelector('.error-banner')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-live-disconnected]')!.textContent).toContain(
+      'Live disconnected'
+    );
 
     cardEl = el.shadowRoot!.querySelector('[data-reply-card="msg_ui_play"]')!;
     expect(cardEl.getAttribute('data-playback-state')).toBe('interrupted');
@@ -1356,9 +1362,9 @@ describe('<scion-page-voice>', () => {
     expect(root.querySelector('.offline-feed-notice button')).toBeNull();
     // One instruction only: the banner carries the Reconnect copy, the feed notice is suppressed.
     expect(root.querySelector('.offline-feed-notice')).toBeNull();
-    expect(root.querySelector('[data-error-kind]')?.textContent?.trim()).toBe(
-      'Voice connection lost. Select Reconnect to receive replies with the mic off.'
-    );
+    // The neutral Live disconnected status replaces the generic connection-lost alert.
+    expect(root.querySelector('[data-error-kind]')).toBeNull();
+    expect(root.querySelectorAll('[data-live-disconnected]')).toHaveLength(1);
     expect(root.textContent).not.toContain('toolbar microphone');
     // The connection state is announced once in the feed notice, not per failed card.
     expect(root.querySelector('[data-reply-play-status="m_off_1"]')?.textContent?.trim()).toBe(
