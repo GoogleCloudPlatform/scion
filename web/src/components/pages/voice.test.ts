@@ -89,6 +89,8 @@ class StubSocket {
   static readonly OPEN = 1;
   /** When false the mock Hub behaves like a Hub that predates spoken_confirm_v1. */
   static grantSpokenConfirm = true;
+  /** Optional explicit spoken_send_verification value in session.ready (undefined = absent). */
+  static spokenSendVerification: boolean | undefined = undefined;
   binaryType: BinaryType = 'arraybuffer';
   readyState = StubSocket.OPEN;
   sent: Array<string | ArrayBuffer> = [];
@@ -120,6 +122,9 @@ class StubSocket {
           ...(StubSocket.grantSpokenConfirm ? ['spoken_confirm_v1'] : []),
           'reply_state_v1',
         ],
+        ...(StubSocket.spokenSendVerification === undefined
+          ? {}
+          : { spoken_send_verification: StubSocket.spokenSendVerification }),
       }),
     } as MessageEvent);
   }
@@ -210,6 +215,7 @@ describe('<scion-page-voice>', () => {
 
   afterEach(() => {
     StubSocket.grantSpokenConfirm = true;
+    StubSocket.spokenSendVerification = undefined;
     while (mounted.length > 0) mounted.pop()!.remove();
     while (controllers.length > 0) controllers.pop()!.destroyForTests();
     resetVoiceEventsStateForTests();
@@ -3368,6 +3374,37 @@ describe('<scion-page-voice>', () => {
       localStorage.removeItem(draftKey);
       storageWrites.mockRestore();
     });
+
+    it('shows one status notice and the single Chat handoff on explicit spoken_send_verification=false', async () => {
+      StubSocket.spokenSendVerification = false;
+      const { el, controller } = await mountPage();
+      await controller.connect();
+      await vi.waitFor(() =>
+        expect(el.shadowRoot!.querySelector('[data-spoken-send-unavailable-notice]')).not.toBeNull()
+      );
+      const root = el.shadowRoot!;
+      const notice = root.querySelector('[data-spoken-send-unavailable-notice]')!;
+      expect(notice.getAttribute('role')).toBe('status');
+      expect(notice.textContent!.trim()).toBe(
+        'You can’t send messages by voice with this provider. Use Chat to send a message.'
+      );
+      expect(root.querySelectorAll('[data-spoken-send-unavailable-notice]')).toHaveLength(1);
+      expect(root.querySelectorAll('[data-open-chat]')).toHaveLength(1);
+      expect(root.querySelector('[data-spoken-unsupported-notice]')).toBeNull();
+      expect(root.querySelector(BYPASS_SELECTOR)).toBeNull();
+    });
+
+    it.each([true, undefined])(
+      'shows no send-unavailable notice when verification is %s',
+      async (v) => {
+        StubSocket.spokenSendVerification = v;
+        const { el, controller } = await mountPage();
+        await controller.connect();
+        await vi.waitFor(() => expect(controller.getState().connectionState).toBe('connected'));
+        await el.updateComplete;
+        expect(el.shadowRoot!.querySelector('[data-spoken-send-unavailable-notice]')).toBeNull();
+      }
+    );
 
     it('tells the truth on a Hub without spoken_confirm_v1 and offers no send path', async () => {
       StubSocket.grantSpokenConfirm = false;

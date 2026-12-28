@@ -54,6 +54,21 @@ func (s *Session) providerCanVerifySpokenAnswerLocked() bool {
 	return true
 }
 
+// spokenSendVerificationLocked returns the provider's verified-speech-input
+// capability only when an authoritative source (catalog facts or an explicit
+// reporter) exists; otherwise it returns nil (unknown).
+func (s *Session) spokenSendVerificationLocked() *bool {
+	var v bool
+	if s.hasCatalog {
+		v = s.catalogFacts.ProviderHasVerifiedSpeechInput
+	} else if r, ok := s.provider.(VerifiedSpeechInputReporter); ok {
+		v = r.HasVerifiedSpeechInput()
+	} else {
+		return nil
+	}
+	return &v
+}
+
 type pendingInboxConfirm struct {
 	Epoch       uint64
 	UtteranceID string
