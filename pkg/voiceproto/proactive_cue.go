@@ -104,11 +104,17 @@ func (c *ProactiveCueState) remember(updateID string) {
 	c.seen[updateID] = struct{}{}
 }
 
-// proactiveCueReadyLocked reports whether the session may emit a nonverbal
-// cue right now. It is the speech-path foreground gates minus synthesis.
-func (s *Session) proactiveCueReadyLocked() bool {
-	return s.connected && s.reconciled && s.canEmitAudioLocked() && s.userPresent &&
-		!s.inBackground && s.visible && s.audioReady
+// proactiveCueClassifyLocked separates "cannot emit audio" (skipped) from
+// "foreground is busy, retry at a quiet point" (deferred). ok means clear.
+// Talking and active input are busy, not unavailable.
+func (s *Session) proactiveCueClassifyLocked() (out ProactiveCueOutcome, ok bool) {
+	if !s.connected || !s.reconciled || !s.userPresent || s.inBackground || !s.visible || !s.audioReady {
+		return ProactiveCueSkipped, false
+	}
+	if s.isForegroundBusyLocked() {
+		return ProactiveCueDeferred, false
+	}
+	return ProactiveCueEmitted, true
 }
 
 // EmitProactiveArrivalCue plays one short nonverbal chime for a newly eligible
@@ -135,15 +141,11 @@ func (s *Session) EmitProactiveArrivalCue(
 	}
 
 	s.mu.Lock()
-	if !s.proactiveCueReadyLocked() {
+	if out, ok := s.proactiveCueClassifyLocked(); !ok {
 		s.mu.Unlock()
-		return ProactiveCueSkipped, nil
+		return out, nil
 	}
-	if s.isForegroundBusyLocked() {
-		s.mu.Unlock()
-		return ProactiveCueDeferred, nil
-	}
-	clock := s.clock
+	startEpoch, startFence, gate, clock := s.epoch, s.outputFence, s.playbackGate, s.clock
 	s.mu.Unlock()
 
 	outcome, owner := state.begin(updateID, clock())
@@ -156,22 +158,21 @@ func (s *Session) EmitProactiveArrivalCue(
 	if err := revalidate(ctx); err != nil {
 		return ProactiveCueRejected, err
 	}
-
-	s.mu.Lock()
-	startEpoch, startFence, gate := s.epoch, s.outputFence, s.playbackGate
-	s.mu.Unlock()
 	if gate != nil && !gate(ctx) {
 		return ProactiveCueRejected, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return ProactiveCueSkipped, err
+	}
 
 	s.mu.Lock()
-	if !s.proactiveCueReadyLocked() || s.epoch != startEpoch || s.outputFence != startFence {
+	if s.epoch != startEpoch || s.outputFence != startFence {
 		s.mu.Unlock()
 		return ProactiveCueSkipped, nil
 	}
-	if s.isForegroundBusyLocked() {
+	if out, ok := s.proactiveCueClassifyLocked(); !ok {
 		s.mu.Unlock()
-		return ProactiveCueDeferred, nil
+		return out, nil
 	}
 	frames := [][]byte{GenerateWaitingCuePCM(s.audioFormat)}
 	if err := s.emitCueFramesLocked(proactiveArrivalCuePrefix+updateID, frames); err != nil {

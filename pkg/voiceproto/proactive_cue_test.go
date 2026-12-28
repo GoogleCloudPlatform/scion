@@ -97,6 +97,9 @@ func TestEmitProactiveArrivalCue_EmitsLocalCueWithoutProvider(t *testing.T) {
 	if sess.activePlayback != nil || sess.micState != MicStateOff {
 		t.Fatal("cue must not start speech playback or the mic")
 	}
+	if len(sess.replies) != 0 || len(sess.pendingReplyAcks) != 0 || len(sess.pendingProactiveAcks) != 0 {
+		t.Fatal("cue-only delivery must record no heard marker or speech ack")
+	}
 }
 
 func TestEmitProactiveArrivalCue_GateMatrix(t *testing.T) {
@@ -110,7 +113,8 @@ func TestEmitProactiveArrivalCue_GateMatrix(t *testing.T) {
 		{"away", func(s *Session) { s.userPresent = false }, ProactiveCueSkipped},
 		{"background", func(s *Session) { s.inBackground = true }, ProactiveCueSkipped},
 		{"disconnected", func(s *Session) { s.connected = false }, ProactiveCueSkipped},
-		{"user_talking", func(s *Session) { s.talking = true }, ProactiveCueSkipped},
+		{"user_talking", func(s *Session) { s.talking = true }, ProactiveCueDeferred},
+		{"active_input", func(s *Session) { s.activeInput = &activeInputState{} }, ProactiveCueDeferred},
 		{"turn_in_flight", func(s *Session) { s.inFlightTurnID = 1 }, ProactiveCueDeferred},
 		{"hesitating", func(s *Session) { s.userHesitating = true }, ProactiveCueDeferred},
 		{"synth_active", func(s *Session) { s.activeSynthID = 7 }, ProactiveCueDeferred},
@@ -133,6 +137,7 @@ func TestEmitProactiveArrivalCue_GateMatrix(t *testing.T) {
 			sess.mu.Lock()
 			sess.visible, sess.audioReady, sess.userPresent = true, true, true
 			sess.inBackground, sess.connected, sess.talking = false, true, false
+			sess.activeInput = nil
 			sess.inFlightTurnID, sess.userHesitating, sess.activeSynthID = 0, false, 0
 			sess.mu.Unlock()
 			if got, _ := sess.EmitProactiveArrivalCue(context.Background(), st, "u1", okRevalidate); got != ProactiveCueEmitted {
@@ -300,4 +305,97 @@ func TestEmitProactiveArrivalCue_SpeechStillWorksAfterCue(t *testing.T) {
 	if pb.Kind != PlaybackKindReply {
 		t.Fatalf("last playback kind = %q, want reply", pb.Kind)
 	}
+}
+
+func TestEmitProactiveArrivalCue_StaleOrCanceledDuringRevalidate(t *testing.T) {
+	cases := []struct {
+		name string
+		mut  func(sess *Session, cancel context.CancelFunc)
+	}{
+		{"epoch_changed", func(s *Session, _ context.CancelFunc) { s.mu.Lock(); s.epoch++; s.mu.Unlock() }},
+		{"fence_changed", func(s *Session, _ context.CancelFunc) { s.mu.Lock(); s.outputFence++; s.mu.Unlock() }},
+		{"ctx_canceled", func(_ *Session, cancel context.CancelFunc) { cancel() }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess, _, _ := newProactiveCueSession(t)
+			st := NewProactiveCueState()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			got, _ := sess.EmitProactiveArrivalCue(ctx, st, "u1", func(context.Context) error {
+				tc.mut(sess, cancel)
+				return nil
+			})
+			if got != ProactiveCueSkipped || cueStarts(sess) != 0 || len(sess.OutboundFrames()) != 0 {
+				t.Fatalf("outcome=%v starts=%d, want skipped with zero frames", got, cueStarts(sess))
+			}
+			// Neither the id nor the window was consumed.
+			if got, _ := sess.EmitProactiveArrivalCue(context.Background(), st, "u1", okRevalidate); got != ProactiveCueEmitted {
+				t.Fatalf("fresh retry outcome=%v, want emitted", got)
+			}
+			if cueStarts(sess) != 1 {
+				t.Fatalf("cue streams = %d, want 1", cueStarts(sess))
+			}
+		})
+	}
+}
+
+func TestEmitProactiveArrivalCue_BusyStartsDuringRevalidateDefers(t *testing.T) {
+	sess, _, _ := newProactiveCueSession(t)
+	st := NewProactiveCueState()
+	got, _ := sess.EmitProactiveArrivalCue(context.Background(), st, "u1", func(context.Context) error {
+		sess.mu.Lock()
+		sess.inFlightTurnID = 1
+		sess.mu.Unlock()
+		return nil
+	})
+	if got != ProactiveCueDeferred || cueStarts(sess) != 0 {
+		t.Fatalf("outcome=%v starts=%d, want deferred/0", got, cueStarts(sess))
+	}
+	sess.mu.Lock()
+	sess.inFlightTurnID = 0
+	sess.mu.Unlock()
+	if got, _ := sess.EmitProactiveArrivalCue(context.Background(), st, "u1", okRevalidate); got != ProactiveCueEmitted {
+		t.Fatalf("retry outcome=%v, want emitted", got)
+	}
+}
+
+func TestEmitProactiveArrivalCue_TalkingDefersThenRetriesOnceOrRevoked(t *testing.T) {
+	ctx := context.Background()
+	t.Run("quiet_retry_emits_once", func(t *testing.T) {
+		sess, _, _ := newProactiveCueSession(t)
+		st := NewProactiveCueState()
+		sess.mu.Lock()
+		sess.talking = true
+		sess.mu.Unlock()
+		if got, _ := sess.EmitProactiveArrivalCue(ctx, st, "u1", okRevalidate); got != ProactiveCueDeferred {
+			t.Fatalf("outcome=%v, want deferred", got)
+		}
+		sess.mu.Lock()
+		sess.talking = false
+		sess.mu.Unlock()
+		if got, _ := sess.EmitProactiveArrivalCue(ctx, st, "u1", okRevalidate); got != ProactiveCueEmitted {
+			t.Fatalf("retry outcome=%v, want emitted", got)
+		}
+		if got, _ := sess.EmitProactiveArrivalCue(ctx, st, "u1", okRevalidate); got != ProactiveCueDuplicate || cueStarts(sess) != 1 {
+			t.Fatalf("second retry outcome=%v starts=%d", got, cueStarts(sess))
+		}
+	})
+	t.Run("revoked_while_deferred", func(t *testing.T) {
+		sess, _, _ := newProactiveCueSession(t)
+		st := NewProactiveCueState()
+		sess.mu.Lock()
+		sess.activeInput = &activeInputState{}
+		sess.mu.Unlock()
+		if got, _ := sess.EmitProactiveArrivalCue(ctx, st, "u1", okRevalidate); got != ProactiveCueDeferred {
+			t.Fatalf("outcome=%v, want deferred", got)
+		}
+		sess.mu.Lock()
+		sess.activeInput = nil
+		sess.mu.Unlock()
+		got, _ := sess.EmitProactiveArrivalCue(ctx, st, "u1", func(context.Context) error { return errors.New("revoked") })
+		if got != ProactiveCueRejected || cueStarts(sess) != 0 {
+			t.Fatalf("outcome=%v starts=%d, want rejected/0", got, cueStarts(sess))
+		}
+	})
 }
