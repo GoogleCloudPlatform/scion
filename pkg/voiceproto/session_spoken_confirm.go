@@ -563,9 +563,11 @@ func (s *Session) emitSpokenSpeechLocked(
 		if errors.Is(synthErr, errPlaybackSuperseded) {
 			if readback {
 				s.spokenInvalidateLocked("readback_superseded")
+				s.mu.Unlock()
+				return nil
 			}
-			s.mu.Unlock()
-			return nil
+			caption(text, kind)
+			return finish()
 		}
 		if readback {
 			// Synthesis itself failed (error or exhausted budget): withdraw the
