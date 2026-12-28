@@ -184,6 +184,8 @@ export class ScionProfileVoiceProactive extends LitElement {
   @state() private agentDirStatus: 'loading' | 'ready' | 'error' = 'loading';
   @state() private agentNextCursor = '';
   @state() private agentLoadingMore = false;
+  private agentLoadController: AbortController | null = null;
+  private agentLoadGen = 0;
   @state() private agentAnnouncement = '';
   @state() private agentPickerOpen = false;
   @state() private agentPickerQuery = '';
@@ -660,7 +662,15 @@ export class ScionProfileVoiceProactive extends LitElement {
     void this.loadAll();
   }
 
+  private cancelAgentLoad(): void {
+    this.agentLoadGen++;
+    this.agentLoadController?.abort();
+    this.agentLoadController = null;
+  }
+
   override disconnectedCallback(): void {
+    this.cancelAgentLoad();
+    this.agentLoadingMore = false;
     this.unsubscribeStore?.();
     this.unsubscribeStore = null;
     super.disconnectedCallback();
@@ -729,10 +739,17 @@ export class ScionProfileVoiceProactive extends LitElement {
       if (!this.agentNextCursor || this.agentLoadingMore) return;
       this.agentLoadingMore = true;
     } else {
+      // A fresh load supersedes any loop still in flight.
+      this.cancelAgentLoad();
+      this.agentLoadingMore = false;
       this.agentDirStatus = 'loading';
       this.availableAgents = [];
       this.agentNextCursor = '';
     }
+    const gen = ++this.agentLoadGen;
+    const controller = new AbortController();
+    this.agentLoadController = controller;
+    const superseded = (): boolean => gen !== this.agentLoadGen;
     const options = more ? [...this.availableAgents] : [];
     const seen = new Set(options.map((o) => o.id));
     let cursor = more ? this.agentNextCursor : '';
@@ -743,7 +760,9 @@ export class ScionProfileVoiceProactive extends LitElement {
         if (cursor) qs.set('cursor', cursor);
         const res = await apiFetch(`/api/v1/agents?${qs.toString()}`, {
           suppressAccessDeniedToast: true,
+          signal: controller.signal,
         });
+        if (superseded()) return;
         if (!res.ok) {
           failed = true;
           break;
@@ -752,6 +771,7 @@ export class ScionProfileVoiceProactive extends LitElement {
           agents?: Array<{ id?: string; name?: string; slug?: string; projectId?: string }>;
           nextCursor?: string;
         };
+        if (superseded()) return;
         for (const a of Array.isArray(body?.agents) ? body.agents : []) {
           if (!a?.id || seen.has(a.id)) continue;
           seen.add(a.id);
@@ -766,8 +786,12 @@ export class ScionProfileVoiceProactive extends LitElement {
         if (!cursor) break;
       }
     } catch {
+      // An aborted or superseded loop leaves state to its successor.
+      if (superseded()) return;
       failed = true;
     }
+    if (superseded()) return;
+    this.agentLoadController = null;
     this.availableAgents = options;
     // On failure keep the cursor so Retry/Load more resumes where it stopped.
     this.agentNextCursor = cursor;
@@ -863,19 +887,24 @@ export class ScionProfileVoiceProactive extends LitElement {
     (target ?? fallback)?.focus();
   }
 
+  /** Highlighted suggestion index, clamped when the list shrinks. */
+  private clampedActive(count: number): number {
+    return Math.min(this.agentPickerActive, Math.max(count - 1, 0));
+  }
+
   private onAgentPickerKeydown(e: KeyboardEvent): void {
     const items = this.agentSuggestions();
+    const cur = this.clampedActive(items.length);
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      if (items.length) this.agentPickerActive = (this.agentPickerActive + 1) % items.length;
+      if (items.length) this.agentPickerActive = (cur + 1) % items.length;
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (items.length)
-        this.agentPickerActive = (this.agentPickerActive - 1 + items.length) % items.length;
+      if (items.length) this.agentPickerActive = (cur - 1 + items.length) % items.length;
     } else if (e.key === 'Enter') {
       if (e.isComposing) return;
       e.preventDefault();
-      const pick = items[this.agentPickerActive];
+      const pick = items[cur];
       if (pick) this.selectAgent(pick.id);
     } else if (e.key === 'Escape') {
       e.preventDefault();
@@ -933,7 +962,7 @@ export class ScionProfileVoiceProactive extends LitElement {
   private renderAgentPicker(): TemplateResult {
     const suggestions = this.agentSuggestions();
     const selected = this.draft.allowedAgentIds;
-    const active = Math.min(this.agentPickerActive, Math.max(suggestions.length - 1, 0));
+    const active = this.clampedActive(suggestions.length);
     return html`
       <div class="agent-picker" data-proactive-agent-picker>
         <span class="visually-hidden" role="status" aria-live="polite" data-agent-announce

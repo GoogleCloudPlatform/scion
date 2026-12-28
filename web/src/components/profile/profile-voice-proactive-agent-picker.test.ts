@@ -476,4 +476,77 @@ describe('scion-profile-voice-proactive selected agents picker', () => {
     expect(input.value).toBe('dep');
     expect(q('[data-agent-add]')!.hasAttribute('hidden')).toBe(true);
   });
+
+  type Loader = { loadAgents(more: boolean): Promise<void> };
+  const deferred = (): {
+    promise: Promise<Response>;
+    resolve: (r: Response) => void;
+    reject: (e: unknown) => void;
+  } => {
+    let resolve!: (r: Response) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<Response>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+
+  it('keeps the newest results when two fresh loads overlap and the first resolves last', async () => {
+    const first = deferred();
+    const second = deferred();
+    const queue = [first, second];
+    agentsOverride = () => queue.shift()!.promise;
+    await mount(makePrefs(), []);
+    const run = (el as unknown as Loader).loadAgents(false);
+    second.resolve(jsonRes({ agents: [{ id: 'new', name: 'Fresh' }] }));
+    await run;
+    first.resolve(jsonRes({ agents: [{ id: 'old', name: 'Stale' }] }));
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+    const input = await openPicker();
+    expect(input).toBeTruthy();
+    expect(qa('[data-agent-option]').map((o) => o.dataset.agentOption)).toEqual(['new']);
+    expect(q('[data-agent-loading]')).toBeNull();
+  });
+
+  it('leaves no error or stuck Load more when an in-flight loop is aborted by a fresh load', async () => {
+    agentsOverride = () =>
+      Promise.resolve(jsonRes({ agents: [{ id: 'a1', name: 'Build' }], nextCursor: 'c2' }));
+    await mount(makePrefs(), []);
+    await openPicker();
+    await vi.waitFor(() => expect(q('[data-agent-load-more]')).toBeTruthy());
+    const pending = deferred();
+    agentsOverride = () => pending.promise;
+    q('[data-agent-load-more]')!.click();
+    await el.updateComplete;
+    agentsOverride = () => Promise.resolve(jsonRes({ agents: [{ id: 'a9', name: 'Other' }] }));
+    await (el as unknown as Loader).loadAgents(false);
+    pending.reject(new DOMException('aborted', 'AbortError'));
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+    expect(q('[data-agent-error]')).toBeNull();
+    expect(q('[data-agent-load-more]')).toBeNull();
+    expect(qa('[data-agent-option]').map((o) => o.dataset.agentOption)).toEqual(['a9']);
+  });
+
+  it('Enter selects the clamped highlighted item after the suggestion list shrinks', async () => {
+    await mount(makePrefs(), [
+      { id: 'a1', name: 'Alpha', projectId: 'proj-a' },
+      { id: 'a2', name: 'Alpine' },
+      { id: 'a3', name: 'Alto' },
+    ]);
+    const input = await openPicker();
+    await type(input, 'al');
+    await key(input, 'ArrowDown');
+    await key(input, 'ArrowDown');
+    expect(input.getAttribute('aria-activedescendant')).toBe('agent-opt-2');
+    // Shrink the list without an input event: a selected agent leaves suggestions.
+    el['draft'] = { ...el['draft'], allowedAgentIds: ['a2', 'a3'] };
+    await el.updateComplete;
+    expect(qa('[data-agent-option]')).toHaveLength(1);
+    expect(input.getAttribute('aria-activedescendant')).toBe('agent-opt-0');
+    await key(input, 'Enter');
+    expect(qa('[data-agent-id]').map((r) => r.dataset.agentId)).toEqual(['a2', 'a3', 'a1']);
+  });
 });
