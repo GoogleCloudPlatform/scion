@@ -1001,7 +1001,7 @@ func TestQuotaPoolObservations_AtomicWithEntitlementBindingCRUD(t *testing.T) {
 	// 1. Atomic rollback on Create: if the observation write fails inside the tx,
 	// neither the entitlement binding nor any observation row may persist.
 	injectedErr := errors.New("injected observation write failure")
-	cs.QuotaStore.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
+	cs.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
 	_, err = cs.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
 		LimitDefinitionID: def.ID,
 		SubjectType:       store.EntitlementSubjectGroup,
@@ -1010,7 +1010,7 @@ func TestQuotaPoolObservations_AtomicWithEntitlementBindingCRUD(t *testing.T) {
 		Value:             100_000,
 	})
 	require.ErrorIs(t, err, injectedErr)
-	cs.QuotaStore.beforeObservationWrite = nil
+	cs.beforeObservationWrite = nil
 
 	bindingsAfterFail, err := cs.ListEntitlementBindings(ctx, def.ID)
 	require.NoError(t, err)
@@ -1056,11 +1056,11 @@ func TestQuotaPoolObservations_AtomicWithEntitlementBindingCRUD(t *testing.T) {
 	assert.False(t, obs2.HadGap)
 
 	// 4. Atomic rollback on Update: if observation step fails, old value remains.
-	cs.QuotaStore.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
+	cs.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
 	updated.Value = 0
 	_, err = cs.UpdateEntitlementBindingIfMatch(ctx, updated, updated.UpdatedAt)
 	require.ErrorIs(t, err, injectedErr)
-	cs.QuotaStore.beforeObservationWrite = nil
+	cs.beforeObservationWrite = nil
 
 	reloaded, err := cs.GetEntitlementBinding(ctx, updated.ID)
 	require.NoError(t, err)
@@ -1084,10 +1084,10 @@ func TestQuotaPoolObservations_AtomicWithEntitlementBindingCRUD(t *testing.T) {
 	assert.True(t, obs4.HadGap)
 
 	// 7. Atomic rollback on Delete: if observation step fails, binding survives.
-	cs.QuotaStore.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
+	cs.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
 	err = cs.DeleteEntitlementBinding(ctx, reenabled.ID)
 	require.ErrorIs(t, err, injectedErr)
-	cs.QuotaStore.beforeObservationWrite = nil
+	cs.beforeObservationWrite = nil
 
 	stillThere, err := cs.GetEntitlementBinding(ctx, reenabled.ID)
 	require.NoError(t, err)
