@@ -320,6 +320,7 @@ func (s *Session) clearActiveDraftsOnReconnectLocked() {
 		// Outstanding spoken approvals are never restored on resume.
 		s.spokenConfirm.pending = nil
 		s.spokenConfirm.armed = ""
+		s.spokenConfirm.staleNext = true
 		s.spokenConfirm.fence.Invalidate()
 	}
 	if s.drafts == nil {

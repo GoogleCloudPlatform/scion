@@ -37,7 +37,7 @@ const (
 	SpokenReadbackUnavailableText = "I couldn't read that back reliably, so I didn't send anything. Please ask again."
 	SpokenOverlapText             = "I may have heard my own voice while you were speaking, so I didn't send anything. Please ask again."
 	SpokenUnverifiedText          = "I can't verify spoken sends in this session. I didn't send anything."
-	SpokenNothingPendingText      = "There's nothing waiting to send. I didn't send anything."
+	SpokenNothingPendingText      = "There's nothing waiting to send. I didn't send anything this time."
 	SpokenDeliveryUnknownText     = "I can't confirm delivery. Check the conversation before trying again."
 	SpokenSendFailedText          = "I couldn't send that."
 
@@ -96,6 +96,10 @@ type spokenConfirmState struct {
 	// sounding (frames are assumed to play in real time from emission).
 	audibleUntil time.Time
 	counters     SpokenCounters
+	// staleNext is set when a pending request was just dropped (consumed,
+	// invalidated or cleared on reconnect). The next turn may then treat a bare
+	// stale "yes"/"no" as aimed at that request. It is cleared by every turn.
+	staleNext bool
 }
 
 func newSpokenConfirmState(cfg SpokenConfirmConfig) *spokenConfirmState {
@@ -144,6 +148,7 @@ func (s *Session) spokenInvalidateLocked(reason string) {
 	p := sp.pending
 	sp.pending = nil
 	sp.armed = ""
+	sp.staleNext = true
 	sp.fence.Invalidate()
 	sp.counters.Invalidations++
 	if s.drafts != nil {
@@ -321,13 +326,21 @@ func (s *Session) spokenPrepare(ctx context.Context, in SendInput, turnEpoch uin
 		return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenUnsupportedText), nil
 	}
 	// A confirmation phrase never starts a request on its own.
+	embeddedNot := false
 	if ev != nil && ev.Final && !ev.Unavailable && !ev.Conflicting && !ev.Canceled {
-		if d := spoken.Match(ev.Text); d == spoken.DecisionConfirm || d == spoken.DecisionCancel {
+		// The conservative withdrawal veto applies to send authorization: any
+		// withdrawal word refuses. The one exception is a "not" that is part of
+		// the grounded message body ("... the build is not ready") and is the
+		// only withdrawal word; that may start a request, but only through the
+		// confirmed readback (never an immediate send, see below).
+		d := spoken.Match(ev.Text)
+		if d == spoken.DecisionConfirm || (d == spoken.DecisionCancel && !groundedNotOnly(ev.Text, verdict.DraftBody)) {
 			s.mu.Lock()
 			sp.counters.Refusals++
 			s.mu.Unlock()
 			return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenNothingPendingText), nil
 		}
+		embeddedNot = d == spoken.DecisionCancel
 	}
 	// A proposed send without usable final transcript evidence (absent, empty,
 	// partial-only or conflicting) is refused aloud with the bundled line. A
@@ -359,6 +372,14 @@ func (s *Session) spokenPrepare(ctx context.Context, in SendInput, turnEpoch uin
 		return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenUnverifiedText), nil
 	}
 	if triple.Mode == spoken.ModeOff {
+		if embeddedNot {
+			// No readback follows an immediate send, so any withdrawal word
+			// in the utterance refuses it.
+			s.mu.Lock()
+			sp.counters.Refusals++
+			s.mu.Unlock()
+			return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenNothingPendingText), nil
+		}
 		// Immediate sends get the same acoustic protection as confirmed ones:
 		// capture that overlaps assistant audio or its echo tail never sends.
 		s.mu.Lock()
@@ -638,8 +659,13 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 	sealedEv *SealedEvidence,
 ) (bool, error) {
 	sp := s.spokenConfirm
-	if sp == nil || sp.pending == nil {
+	if sp == nil {
 		return false, nil
+	}
+	staleCtx := sp.staleNext
+	sp.staleNext = false
+	if sp.pending == nil {
+		return s.refuseStaleSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, sealedEv, staleCtx)
 	}
 	p := sp.pending
 	now := s.clock()
@@ -652,6 +678,7 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 	// Consume: after this point the pending request can never be confirmed.
 	sp.pending = nil
 	sp.armed = ""
+	sp.staleNext = true
 
 	verified := sealedEv != nil && sealedEv.Final && !sealedEv.Unavailable && !sealedEv.Conflicting && !sealedEv.Canceled && strings.TrimSpace(sealedEv.Text) != ""
 	decision := spoken.DecisionNone
@@ -693,14 +720,20 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 		return true, s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, text, DirectOutcomeAnswer, false)
 	}
 	switch {
+	case expired || !draftLive:
+		// Expiry is decided before cancellation: only a live request can be
+		// cancelled by the user.
+		cancelDraft(DraftCancelSuperseded)
+		sp.counters.Invalidations++
+		if verified && s.isStaleWholeReplyLocked(sealedEv.Text, true) {
+			sp.staleNext = true
+			return say(SpokenNothingPendingText, DirectOutcomeAnswer)
+		}
+		return false, nil
 	case decision == spoken.DecisionCancel:
 		cancelDraft(DraftCancelUser)
 		sp.counters.Cancellations++
 		return say(SpokenCancelledText, DirectOutcomeAnswer)
-	case expired || !draftLive:
-		cancelDraft(DraftCancelSuperseded)
-		sp.counters.Invalidations++
-		return false, nil
 	case !verified || consumeErr != nil:
 		cancelDraft(DraftCancelSuperseded)
 		sp.counters.Refusals++
@@ -822,4 +855,68 @@ func (s *Session) spokenCaptureOverlapsAudioLocked(start time.Time) bool {
 // captioned as unspoken. Caller holds s.mu; it is released before return.
 func (s *Session) speakFixedLimitationLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64) error {
 	return s.emitSpokenSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, SpokenReadbackUnavailableText, DirectOutcomeLimitation, false)
+}
+
+// isStaleWholeReplyLocked reports whether text is a whole-utterance reply
+// aimed at a request that no longer exists: "send it" / "confirm send", or (when
+// staleCtx) a bare yes/no/cancel. A longer request that merely contains a
+// withdrawal word is never a stale reply. A current agent offer or active Inbox
+// confirmation keeps its own yes/no handling; an offer that cannot answer the
+// reply (expired, or "send it") is discarded so it cannot be revived.
+func (s *Session) isStaleWholeReplyLocked(text string, staleCtx bool) bool {
+	reply := normalizeOfferReply(text)
+	confirm := spoken.Match(text) == spoken.DecisionConfirm
+	yesNo := staleCtx && (agentOfferYes[reply] || agentOfferNo[reply])
+	if !confirm && !yesNo {
+		return false
+	}
+	if yesNo {
+		if o := s.agentOffer; o != nil && o.epoch == s.epoch && !s.clock().After(o.expires) {
+			return false
+		}
+		if s.hasActivePendingInboxConfirmLocked() {
+			return false
+		}
+	}
+	s.agentOffer = nil
+	return true
+}
+
+// refuseStaleSpokenLocked answers a confirmation that no longer has a pending
+// request. Nothing is dispatched and no offer is armed. Caller holds s.mu;
+// when handled is true s.mu has been released.
+func (s *Session) refuseStaleSpokenLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, sealedEv *SealedEvidence, staleCtx bool) (bool, error) {
+	sp := s.spokenConfirm
+	if sealedEv == nil || !sealedEv.Final || sealedEv.Unavailable || sealedEv.Conflicting || sealedEv.Canceled {
+		return false, nil
+	}
+	if !s.isStaleWholeReplyLocked(sealedEv.Text, staleCtx) {
+		return false, nil
+	}
+	sp.counters.Refusals++
+	sp.staleNext = true // repeated stale turns keep being refused
+	return true, s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, SpokenNothingPendingText, DirectOutcomeAnswer, false)
+}
+
+// groundedNotOnly reports whether "not" is the only withdrawal word in the
+// utterance and also appears as a word of the grounded message body.
+func groundedNotOnly(utterance, body string) bool {
+	only := false
+	for _, w := range strings.Fields(normalizeOfferReply(utterance)) {
+		if spoken.IsWithdrawalWord(w) {
+			if w != "not" {
+				return false
+			}
+			only = true
+		}
+	}
+	if !only {
+		return false
+	}
+	for _, w := range strings.Fields(normalizeOfferReply(body)) {
+		if w == "not" {
+			return true
+		}
+	}
+	return false
 }
