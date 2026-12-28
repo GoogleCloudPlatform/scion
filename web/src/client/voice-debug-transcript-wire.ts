@@ -67,6 +67,24 @@ export class DebugTranscriptWire {
    */
   private deferredActive: DebugTranscriptStateFrame | null = null;
 
+  /** Bumped on every active/inactive transition so a playback can be bound to one lease. */
+  private generation = 0;
+
+  private setState(next: DebugLeaseState): void {
+    if (next.active !== this.state.active) this.generation++;
+    this.state = next;
+  }
+
+  /** Identifies the currently authorized capture lease; 0 when none is authorized. */
+  captureGeneration(nowMs: number): number {
+    return this.isAuthorized(nowMs) ? this.generation : 0;
+  }
+
+  /** Socket closed or replaced: a deferred frame from that session must not survive. */
+  onSessionLost(): void {
+    this.deferredActive = null;
+  }
+
   getState(): DebugLeaseState {
     return this.state;
   }
@@ -88,7 +106,7 @@ export class DebugTranscriptWire {
     }
     if (!decoded.value.active) this.deferredActive = null;
     const reduction = reduceDebugTranscriptState(this.state, decoded.value);
-    this.state = reduction.state;
+    this.setState(reduction.state);
     if (!reduction.applied) {
       if (reduction.ignored === 'restart_requires_user_start') {
         this.deferredActive = decoded.value;
@@ -102,7 +120,7 @@ export class DebugTranscriptWire {
   /** Synchronously stops the lease; idempotent. */
   fence(): void {
     this.deferredActive = null;
-    this.state = fencedState(this.state);
+    this.setState(fencedState(this.state));
     notifyDebugLeaseFenced();
   }
 
@@ -112,10 +130,10 @@ export class DebugTranscriptWire {
    * applied now.
    */
   markExplicitStart(): void {
-    this.state = markExplicitStart(this.state);
+    this.setState(markExplicitStart(this.state));
     const deferred = this.deferredActive;
     this.deferredActive = null;
-    if (deferred) this.state = reduceDebugTranscriptState(this.state, deferred).state;
+    if (deferred) this.setState(reduceDebugTranscriptState(this.state, deferred).state);
   }
 
   /**
@@ -125,10 +143,10 @@ export class DebugTranscriptWire {
   resetForNewSession(): void {
     const wasActive = this.state.active;
     this.deferredActive = null;
-    this.state = {
+    this.setState({
       ...INITIAL_DEBUG_LEASE_STATE,
       awaitingExplicitStart: this.state.awaitingExplicitStart,
-    };
+    });
     if (wasActive) notifyDebugLeaseFenced();
   }
 

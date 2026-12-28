@@ -786,9 +786,11 @@ export class VoiceController {
   private lastReadySessionId: string | null = null;
   private sessionHelp: SessionHelpPayload | null = null;
   private activePlaybackId: string | null = null;
-  /** WS-side debug transcript lease (ptone/scion#12597 S2b); fenced on any malformed frame. */
   /** Ready epoch under which the active playback started; never report it under another. */
   private activePlaybackEpoch = 0;
+  /** Capture generation authorized when the active playback started; 0 when none was. */
+  private activePlaybackCaptureGen = 0;
+  /** WS-side debug transcript lease (ptone/scion#12597 S2b); fenced on any malformed frame. */
   private readonly debugWire = new DebugTranscriptWire();
   private readonly unsubscribeDebugExplicitStart = onDebugExplicitStart(() =>
     this.debugWire.markExplicitStart()
@@ -6049,6 +6051,7 @@ export class VoiceController {
     }
     this.activePlaybackId = msg.playback_id;
     this.activePlaybackEpoch = this.wsClient.currentEpoch;
+    this.activePlaybackCaptureGen = this.debugWire.captureGeneration(Date.now());
     this.activePlaybackGeneration = msg.generation;
     this.lastAckedSeq = msg.start_seq - 1;
     this.committedSeq = msg.start_seq - 1;
@@ -6251,6 +6254,13 @@ export class VoiceController {
   ): void {
     if (kind !== 'cue' && kind !== 'reply') return;
     if (this.activePlaybackEpoch !== this.wsClient.currentEpoch) return;
+    // Bind to the capture lease that was authorized when playback started.
+    if (
+      this.activePlaybackCaptureGen === 0 ||
+      this.activePlaybackCaptureGen !== this.debugWire.captureGeneration(Date.now())
+    ) {
+      return;
+    }
     if (!this.debugWire.isAuthorized(Date.now()) || !debugReportingGateOpen()) return;
     const input: DebugPlaybackStatusInput = {
       ...(this.activePlaybackId ? { playbackId: this.activePlaybackId } : {}),
@@ -6660,6 +6670,7 @@ export class VoiceController {
 
   private handleTransportClose(info: VoiceCloseInfo): void {
     notifyDebugSessionLost();
+    this.debugWire.onSessionLost();
     const wire = this.debugWire.getState();
     if (wire.active || wire.explicitStartPending) this.debugWire.fence();
     this.stopReadinessRenewal();

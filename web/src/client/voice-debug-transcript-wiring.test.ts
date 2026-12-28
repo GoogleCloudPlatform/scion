@@ -430,6 +430,79 @@ describe('debug transcript controller wiring (S2b)', () => {
     expect(next.controls('debug.playback.status')).toHaveLength(0);
   });
 
+  const pbStart = (s: ProtoSocket, g: number): void =>
+    s.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: s.readyEpoch,
+        playback_id: `pb_${g}`,
+        stream_id: g,
+        generation: g,
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+      })
+    );
+  const pbEnd = (s: ProtoSocket, g: number): void =>
+    s.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.end',
+        epoch: s.readyEpoch,
+        playback_id: `pb_${g}`,
+        generation: g,
+        reason: 'error',
+        last_sent_seq: 0,
+      })
+    );
+  const stopFrame = (): string =>
+    state({ active: false, stop_reason: 'user_stopped', capture_expires_at: undefined });
+
+  it('binds playback to the capture lease on one socket epoch (A stop, Start B)', async () => {
+    const s = await startActive();
+    pbStart(s, 1); // pb_A under lease A
+    s.receive(stopFrame());
+    expect(await debug.startLog()).toBe(true); // Start B, same socket epoch
+    s.receive(state());
+    pbEnd(s, 1); // late pb_A
+    expect(s.controls('debug.playback.status')).toHaveLength(0);
+    pbStart(s, 2); // fresh pb_B
+    pbEnd(s, 2);
+    expect(s.controls('debug.playback.status')).toHaveLength(1);
+  });
+
+  it('playback that started before Start emits nothing under the later lease', async () => {
+    const s = await startActive();
+    s.receive(stopFrame());
+    pbStart(s, 1); // lease stopped: never bound
+    expect(await debug.startLog()).toBe(true);
+    s.receive(state());
+    pbEnd(s, 1);
+    expect(s.controls('debug.playback.status')).toHaveLength(0);
+  });
+
+  it('a stopped lease emits nothing for playback that starts and ends while stopped', async () => {
+    const s = await startActive();
+    s.receive(stopFrame());
+    pbStart(s, 1);
+    pbEnd(s, 1);
+    expect(s.controls('debug.playback.status')).toHaveLength(0);
+  });
+
+  it('a deferred active frame from a lost socket never applies after reconnect and Start', async () => {
+    const s = await startActive();
+    s.receive(BAD);
+    s.receive(state()); // ignored, deferred
+    s.drop();
+    await controller.connect();
+    const next = sockets[1];
+    expect(await debug.startLog()).toBe(true); // Start, but no new frame
+    pbStart(next, 1);
+    pbEnd(next, 1);
+    expect(next.controls('debug.playback.status')).toHaveLength(0);
+  });
+
   it('never reports when no debug controller gate is registered (fail closed)', async () => {
     fetchMock.mockImplementation(() => Promise.resolve(status()));
     debug.dispose();
