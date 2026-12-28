@@ -37,6 +37,15 @@ type DigestCandidate struct {
 	Sensitive bool
 }
 
+// digestExclusion pairs an ephemeral per-evaluation candidate row identity
+// with its closed exclusion reason so single-item fallback deduplicates only
+// repeated observations of the same candidate and reason within one cycle.
+// Never persisted or exported in diagnostics.
+type digestExclusion struct {
+	updateID string
+	reason   ProactiveGateReason
+}
+
 // DigestPlan is the result of collecting, deduplicating, and live-rechecking
 // catch-up digest candidates (vm-pa-design.md §4.4).
 type DigestPlan struct {
@@ -44,6 +53,7 @@ type DigestPlan struct {
 	ProjectCount    int
 	HasCatchUp      bool
 	ExcludedReasons []ProactiveGateReason
+	exclusions      []digestExclusion
 }
 
 // Eligible reports whether this plan meets the §4.4 grouped catch-up digest
@@ -198,13 +208,17 @@ func BuildDigestPlan(
 	plan := DigestPlan{
 		Items: make([]DigestCandidate, 0, len(deduped)),
 	}
+	recordExcluded := func(cand *store.VoiceProactiveUpdate, reason ProactiveGateReason) {
+		plan.ExcludedReasons = append(plan.ExcludedReasons, reason)
+		plan.exclusions = append(plan.exclusions, digestExclusion{updateID: cand.ID, reason: reason})
+	}
 
 	for _, cand := range deduped {
 		if ctx.Err() != nil {
 			return DigestPlan{}
 		}
 		if prefReason := checkDigestPreferences(prefs, cand); prefReason != GateReasonNone {
-			plan.ExcludedReasons = append(plan.ExcludedReasons, prefReason)
+			recordExcluded(cand, prefReason)
 			continue
 		}
 
@@ -213,11 +227,11 @@ func BuildDigestPlan(
 			var err error
 			acc, err = verifyAccess(ctx, snap, cand)
 			if err != nil {
-				plan.ExcludedReasons = append(plan.ExcludedReasons, GateReasonSourceAccessError)
+				recordExcluded(cand, GateReasonSourceAccessError)
 				continue
 			}
 			if !acc.Allowed {
-				plan.ExcludedReasons = append(plan.ExcludedReasons, GateReasonSourceAccessDenied)
+				recordExcluded(cand, GateReasonSourceAccessDenied)
 				continue
 			}
 		} else {
@@ -231,7 +245,7 @@ func BuildDigestPlan(
 		// Fail-closed on resolved/non-pending decisions.
 		if cand.Category == store.VoiceProactiveCategoryDecision &&
 			acc.DecisionStatus != "" && acc.DecisionStatus != "pending" {
-			plan.ExcludedReasons = append(plan.ExcludedReasons, GateReasonDecisionNotPending)
+			recordExcluded(cand, GateReasonDecisionNotPending)
 			continue
 		}
 
@@ -307,10 +321,10 @@ func (s *ProactiveScheduler) tryOfferDigest(
 	prefs *store.VoiceProactivePreferences,
 	snap AuthSnapshot,
 	rawRows []*store.VoiceProactiveUpdate,
-) (handled bool, started bool, exclusions []ProactiveGateReason) {
+) (handled bool, started bool, exclusions []digestExclusion) {
 	plan := BuildDigestPlan(ctx, rawRows, prefs, snap, now, s.catchUpWindow, s.verifyAccess)
 	if !plan.Eligible() {
-		return false, false, plan.ExcludedReasons
+		return false, false, plan.exclusions
 	}
 	if s.isDigestAlreadyOffered(plan.Items) {
 		s.recordGate(GateReasonDigestAlreadyOffered)

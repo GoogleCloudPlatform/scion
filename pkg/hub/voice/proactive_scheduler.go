@@ -454,26 +454,26 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	// Preserve every candidate exclusion observed during BuildDigestPlan once
-	// without double-counting exclusions re-observed by the single-item loop,
-	// persisting any IDs, changing speech, or issuing extra access reads.
-	var remainingDigestExclusions [gateReasonCount]int
-	for _, r := range digestExclusions {
-		if r < gateReasonCount {
-			remainingDigestExclusions[r]++
+	// Preserve every candidate exclusion observed during BuildDigestPlan once,
+	// deduplicating only repeated observations of the same (candidate, reason)
+	// pair within this evaluation cycle without persisting IDs, changing
+	// speech, or issuing extra access reads.
+	var remainingDigestExclusions map[digestExclusion]struct{}
+	if len(digestExclusions) > 0 {
+		remainingDigestExclusions = make(map[digestExclusion]struct{}, len(digestExclusions))
+		for _, ex := range digestExclusions {
+			remainingDigestExclusions[ex] = struct{}{}
 		}
 	}
-	recordSingleExclusion := func(r ProactiveGateReason) {
-		if r < gateReasonCount && remainingDigestExclusions[r] > 0 {
-			remainingDigestExclusions[r]--
+	recordSingleExclusion := func(updateID string, r ProactiveGateReason) {
+		if len(remainingDigestExclusions) > 0 {
+			delete(remainingDigestExclusions, digestExclusion{updateID: updateID, reason: r})
 		}
 		s.recordGate(r)
 	}
 	defer func() {
-		for r, n := range remainingDigestExclusions {
-			for range n {
-				s.recordGate(ProactiveGateReason(r))
-			}
+		for ex := range remainingDigestExclusions {
+			s.recordGate(ex.reason)
 		}
 	}()
 	if len(candidates) == 0 {
@@ -490,22 +490,22 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			continue
 		}
 		if slices.Contains(prefs.MutedAgentIDs, cand.SenderAgentID) {
-			recordSingleExclusion(GateReasonSuppressed)
+			recordSingleExclusion(cand.ID, GateReasonSuppressed)
 			continue
 		}
 		if !slices.Contains(prefs.AllowedCategories, cand.Category) {
-			recordSingleExclusion(GateReasonCategoryPolicy)
+			recordSingleExclusion(cand.ID, GateReasonCategoryPolicy)
 			continue
 		}
 
 		// Gate 7 (pre-synthesis): live source visibility & membership check.
 		acc, accErr := s.checkSourceAccess(ctx, snap, cand)
 		if accErr != nil {
-			recordSingleExclusion(GateReasonSourceAccessError)
+			recordSingleExclusion(cand.ID, GateReasonSourceAccessError)
 			continue
 		}
 		if !acc.Allowed {
-			recordSingleExclusion(GateReasonSourceAccessDenied)
+			recordSingleExclusion(cand.ID, GateReasonSourceAccessDenied)
 			continue
 		}
 

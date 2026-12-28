@@ -403,6 +403,36 @@ func TestProactiveDigest_MixedBatchAndSingleItemFallbackExactCounts(t *testing.T
 		requireNoReasonOrMetricsLeak(t, h, uCatchUpDenied.ID, uFreshOK.ID)
 	})
 
+	t.Run("distinct_denied_catch_up_and_fresh_counted_separately", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		h.sched.metrics = NewProactiveMetrics()
+
+		uOld := seedDigestCatchUpUpdate(t, h, "", "", store.VoiceProactiveCategoryBlocker, "old-denied", digestReasonSentinelSummary)
+		uFresh := h.seedUpdate("Fresh later denied", h.clock())
+
+		var oldCalls, freshCalls atomic.Int32
+		h.sched.verifyAccess = func(_ context.Context, _ AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+			if u.ID == uOld.ID {
+				oldCalls.Add(1)
+				return SourceAccessResult{Allowed: false}, nil
+			}
+			// Fresh item is allowed during BuildDigestPlan, then denied during single-item fallback.
+			if u.ID == uFresh.ID && freshCalls.Add(1) == 1 {
+				return SourceAccessResult{Allowed: true, SenderAgentSlug: u.SenderAgentSlug, ProjectSlug: u.ProjectSlug}, nil
+			}
+			return SourceAccessResult{Allowed: false}, nil
+		}
+		h.advance(2 * time.Second)
+
+		require.False(t, h.sched.EvaluateAndSpeak(ctx))
+		require.Equal(t, int32(1), oldCalls.Load(), "catch-up row must not incur extra access reads")
+		require.Equal(t, int32(2), freshCalls.Load())
+		require.Equal(t, map[string]int64{"source_access_denied": 2}, h.sched.GateReasonCounts())
+		requireNoSynthesis(t, h)
+		requireNoEmission(t, h)
+		requireNoReasonOrMetricsLeak(t, h, uOld.ID, uFresh.ID)
+	})
+
 	t.Run("mixed_catch_up_candidate_exclusions_plus_digest_spoken", func(t *testing.T) {
 		h := newParityHarness(t, "gemini", false, "")
 		h.sched.metrics = NewProactiveMetrics()
