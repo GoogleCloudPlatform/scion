@@ -553,7 +553,7 @@ export class ScionAppPanel extends LitElement {
     );
   };
 
-  private onAutoConfirmTurnOff = (): void => {
+  private onConfirmTurnOn = (): void => {
     this.dispatchEvent(
       new CustomEvent<{ enabled: boolean }>('app-panel-autoconfirm-change', {
         detail: { enabled: false },
@@ -700,17 +700,15 @@ export class ScionAppPanel extends LitElement {
                     class="panel-btn ${this.autoConfirm ? 'autoconfirm-on' : ''}"
                     aria-pressed=${this.autoConfirm ? 'false' : 'true'}
                     title=${this.autoConfirm
-                      ? 'Actions run without asking; click to require confirmation'
-                      : 'Scion asks before running actions; click to allow auto-confirm'}
+                      ? 'Confirmation is off; actions run without asking. Click to turn confirmation on.'
+                      : 'Scion asks before running actions. Click to turn confirmation off.'}
                     data-app-autoconfirm-toggle
                     @click=${this.onAutoConfirmToggle}
                   >
                     <sl-icon
                       name=${this.autoConfirm ? 'shield-exclamation' : 'shield-check'}
                     ></sl-icon>
-                    <span
-                      >${this.autoConfirm ? 'Confirm actions: Off' : 'Confirm actions: On'}</span
-                    >
+                    <span>${this.autoConfirm ? 'Confirm: Off' : 'Confirm: On'}</span>
                   </button>
                 `
               : nothing}
@@ -852,18 +850,18 @@ export class ScionAppPanel extends LitElement {
                 <span class="notice-bar-content">
                   <sl-icon name="exclamation-triangle"></sl-icon>
                   <span>
-                    Auto-confirm is on for v${this.viewedSeq}. Actions from this app are sent to
-                    ${this.ownerDisplayName || 'owning agent'} without asking. Closing this panel
-                    turns confirmation back on.
+                    Confirm: Off for v${this.viewedSeq}. Actions from this app are sent to
+                    ${this.ownerDisplayName || 'owning agent'} without asking.
                   </span>
                 </span>
                 <button
                   type="button"
                   class="panel-btn"
-                  data-app-autoconfirm-turn-off
-                  @click=${this.onAutoConfirmTurnOff}
+                  aria-label="Turn confirmation on"
+                  data-app-confirm-turn-on
+                  @click=${this.onConfirmTurnOn}
                 >
-                  <span>Turn off</span>
+                  <span>Turn on</span>
                 </button>
               </div>
             `

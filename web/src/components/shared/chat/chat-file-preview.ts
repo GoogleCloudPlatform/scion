@@ -73,6 +73,7 @@ import {
 import { ARTIFACTS_APPS_FLAG, isFeatureEnabled } from '../../../utils/feature-flags.js';
 import { principalLabel, principalName, projectName } from '../../../client/principal-names.js';
 import {
+  describeCompactAppFeedback,
   loadArtifactAppModule,
   type ArtifactAppController,
   type ArtifactAppStateSnapshot,
@@ -1446,27 +1447,53 @@ export class ScionChatFilePreview extends LitElement {
       modeClass = 'mode-unavailable';
       label = 'App panel';
     }
-    const title = app.panelOpen
-      ? app.autoConfirm
-        ? 'Hide Scion app panel (re-enables action confirmation)'
-        : 'Hide Scion app panel'
-      : 'Show Scion app panel';
-    return html`<button
-      type="button"
-      class="app-mode-toggle ${modeClass}"
-      aria-expanded=${app.panelOpen ? 'true' : 'false'}
-      title=${title}
-      data-app-mode-indicator=${modeState}
-      @click=${this.onToggleAppPanel}
-    >
-      <sl-icon name="sliders"></sl-icon>
-      <span>${label}</span>
-      ${app.autoConfirm
-        ? html`<span class="app-autoconfirm-pill" data-app-toolbar-autoconfirm>Auto-confirm</span>`
+    const title = app.panelOpen ? 'Hide Scion app panel' : 'Show Scion app panel';
+    const compactFeedback = describeCompactAppFeedback(app);
+    return html`<span class="app-toolbar-controls" data-app-toolbar-controls>
+      <button
+        type="button"
+        class="app-mode-toggle ${modeClass}"
+        aria-expanded=${app.panelOpen ? 'true' : 'false'}
+        title=${title}
+        data-app-mode-indicator=${modeState}
+        @click=${this.onToggleAppPanel}
+      >
+        <sl-icon name="sliders"></sl-icon>
+        <span>${label}</span>
+        <sl-icon name=${app.panelOpen ? 'chevron-up' : 'chevron-down'}></sl-icon>
+      </button>
+      ${app.autoConfirm && app.appEnabled && app.isCurrentVersion
+        ? html`<button
+            type="button"
+            class="app-confirm-off-btn"
+            title="Confirmation is off. Click to turn confirmation on."
+            aria-label="Confirm: Off — turn confirmation on"
+            data-app-toolbar-confirm-off
+            @click=${this.onRestoreConfirmOn}
+          >
+            <sl-icon name="shield-exclamation"></sl-icon>
+            <span>Confirm: Off</span>
+          </button>`
         : nothing}
-      <sl-icon name=${app.panelOpen ? 'chevron-up' : 'chevron-down'}></sl-icon>
-    </button>`;
+      ${compactFeedback
+        ? html`<span
+            class="app-compact-status ${compactFeedback.variant}"
+            role=${compactFeedback.variant === 'error' ? 'alert' : 'status'}
+            aria-live="polite"
+            title=${compactFeedback.detail}
+            data-app-compact-status
+            data-status-kind=${compactFeedback.variant}
+          >
+            <sl-icon name=${compactFeedback.icon}></sl-icon>
+            <span class="app-compact-status-text">${compactFeedback.label}</span>
+          </span>`
+        : nothing}
+    </span>`;
   }
+
+  private onRestoreConfirmOn = (): void => {
+    this.appController?.setAutoConfirm(false);
+  };
 
   /**
    * An HTML entry: the untrusted view frame the artifact page renders
@@ -2116,7 +2143,10 @@ export class ScionChatFilePreview extends LitElement {
       .artifact-label {
         display: inline-flex;
         align-items: center;
-        gap: 0.5rem;
+        flex-wrap: wrap;
+        gap: 0.4rem 0.5rem;
+        min-width: 0;
+        max-width: 100%;
       }
       .version-badge {
         font-size: 0.6875rem;
@@ -2177,17 +2207,77 @@ export class ScionChatFilePreview extends LitElement {
         border-color: var(--scion-primary-hover);
         background: var(--scion-primary-hover);
       }
-      .app-autoconfirm-pill {
+      .app-toolbar-controls {
         display: inline-flex;
         align-items: center;
-        padding: 0.05rem 0.35rem;
-        border-radius: var(--scion-radius-full);
+        flex-wrap: wrap;
+        gap: 0.35rem;
+        min-width: 0;
+        max-width: 100%;
+      }
+      .app-confirm-off-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        font: inherit;
+        font-size: 0.75rem;
+        font-weight: 600;
+        padding: 0.25rem 0.5rem;
+        border-radius: var(--scion-radius-sm);
         border: 1px solid var(--scion-warning-border);
         background: var(--scion-warning-bg);
         color: var(--scion-warning-text);
-        font-size: 0.6875rem;
-        font-weight: 600;
-        line-height: 1.2;
+        cursor: pointer;
+        line-height: 1.25;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .app-confirm-off-btn:hover {
+        background: var(--scion-action-hover-warning-bg);
+        border-color: var(--scion-warning-border);
+      }
+      .app-confirm-off-btn:focus-visible {
+        outline: 2px solid var(--scion-primary);
+        outline-offset: 2px;
+      }
+      .app-compact-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        min-width: 0;
+        max-width: min(14rem, 100%);
+        padding: 0.2rem 0.5rem;
+        border-radius: var(--scion-radius-full);
+        border: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        color: var(--scion-text-muted);
+        font-size: 0.75rem;
+        font-weight: 500;
+        line-height: 1.25;
+      }
+      .app-compact-status > sl-icon {
+        flex-shrink: 0;
+      }
+      .app-compact-status-text {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .app-compact-status.progress {
+        border-color: var(--scion-primary);
+        background: var(--scion-primary-tint);
+        color: var(--scion-primary);
+      }
+      .app-compact-status.success {
+        border-color: var(--scion-success-border);
+        background: var(--scion-success-bg);
+        color: var(--scion-success-text);
+      }
+      .app-compact-status.error {
+        border-color: var(--scion-warning-border);
+        background: var(--scion-warning-bg);
+        color: var(--scion-warning-text);
       }
       .preview-app-panel {
         padding: 0 0.75rem 0.75rem;

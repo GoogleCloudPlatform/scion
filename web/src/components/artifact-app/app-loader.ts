@@ -29,6 +29,86 @@ export type {
 } from './app-controller.js';
 export type { AppPendingProposal } from './app-confirm-dialog.js';
 
+export type CompactAppFeedbackVariant = 'progress' | 'success' | 'error';
+
+export interface CompactAppFeedback {
+  variant: CompactAppFeedbackVariant;
+  icon: 'arrow-repeat' | 'check-circle' | 'exclamation-triangle';
+  label: string;
+  detail: string;
+}
+
+/**
+ * Computes a compact toolbar status indicator when the Scion app panel is
+ * closed, keeping action progress, completion, and failures visible without
+ * forcing the panel open.
+ */
+export function describeCompactAppFeedback(
+  app: ArtifactAppStateSnapshot | null | undefined
+): CompactAppFeedback | null {
+  if (!app || app.panelOpen) return null;
+  if (app.submitting) {
+    return {
+      variant: 'progress',
+      icon: 'arrow-repeat',
+      label: 'Sending…',
+      detail: 'Sending action…',
+    };
+  }
+  if (app.statusError) {
+    return {
+      variant: 'error',
+      icon: 'exclamation-triangle',
+      label: app.statusError,
+      detail: app.statusError,
+    };
+  }
+  const req = app.activeRequest;
+  if (req) {
+    const match = app.actions.find((a) => a.name === req.action);
+    const actionLabel = req.action === 'modify_app' ? 'Edit app' : match?.label || req.action;
+    if (req.state === 'queued' || req.state === 'claimed' || req.state === 'sent') {
+      const label =
+        app.ownerAvailability === 'auto_wake' && req.state === 'queued'
+          ? 'Waking agent…'
+          : `${actionLabel}…`;
+      return {
+        variant: 'progress',
+        icon: 'arrow-repeat',
+        label,
+        detail: `${actionLabel}: ${req.state}`,
+      };
+    }
+    if (req.state === 'completed') {
+      return {
+        variant: 'success',
+        icon: 'check-circle',
+        label: `${actionLabel} · Done`,
+        detail: `${actionLabel} completed`,
+      };
+    }
+    if (req.state === 'failed' || req.state === 'expired' || req.state === 'canceled') {
+      const suffix =
+        req.state === 'failed' ? 'Failed' : req.state === 'expired' ? 'Expired' : 'Canceled';
+      return {
+        variant: 'error',
+        icon: 'exclamation-triangle',
+        label: `${actionLabel} · ${suffix}`,
+        detail: req.error ? `${actionLabel}: ${req.error}` : `${actionLabel}: ${suffix}`,
+      };
+    }
+  }
+  if (!app.autoConfirm && app.autoConfirmPausedReason) {
+    return {
+      variant: 'error',
+      icon: 'exclamation-triangle',
+      label: app.autoConfirmPausedReason,
+      detail: app.autoConfirmPausedReason,
+    };
+  }
+  return null;
+}
+
 const controllerModule = import.meta.glob('./app-controller.ts');
 const dialogModule = import.meta.glob('./app-confirm-dialog.ts');
 const panelModule = import.meta.glob('./app-panel.ts');
