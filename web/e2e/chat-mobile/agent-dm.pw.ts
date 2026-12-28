@@ -215,6 +215,11 @@ async function measureHeader(page: Page) {
     const h = header.getBoundingClientRect();
     const a = actions.getBoundingClientRect();
     const statusBadgeEl = header.querySelector<HTMLElement>('scion-status-badge.conv-agent-status');
+    const groupAvatarEl = header.querySelector<HTMLElement>(
+      '.conv-title > scion-agent-avatar.conv-hero-avatar'
+    );
+    const statusRect = statusBadgeEl?.getBoundingClientRect() ?? null;
+    const groupAvatarRect = groupAvatarEl?.getBoundingClientRect() ?? null;
     return {
       height: h.height,
       left: h.left,
@@ -223,13 +228,30 @@ async function measureHeader(page: Page) {
       titleRight: titleBox ? titleBox.getBoundingClientRect().right : null,
       contextLeft: contextBox ? contextBox.getBoundingClientRect().left : null,
       contextRight: contextBox ? contextBox.getBoundingClientRect().right : null,
+      contextTop: contextBox ? contextBox.getBoundingClientRect().top : null,
       actionsLeft: a.left,
-      statusBadge: statusBadgeEl
-        ? {
-            status: statusBadgeEl.getAttribute('status'),
-            right: statusBadgeEl.getBoundingClientRect().right,
-          }
-        : null,
+      statusBadge:
+        statusBadgeEl && statusRect
+          ? {
+              status: statusBadgeEl.getAttribute('status'),
+              left: statusRect.left,
+              right: statusRect.right,
+              top: statusRect.top,
+              bottom: statusRect.bottom,
+            }
+          : null,
+      groupAvatar:
+        groupAvatarEl && groupAvatarRect
+          ? {
+              size: groupAvatarEl.getAttribute('size'),
+              left: groupAvatarRect.left,
+              right: groupAvatarRect.right,
+              top: groupAvatarRect.top,
+              bottom: groupAvatarRect.bottom,
+              width: groupAvatarRect.width,
+              height: groupAvatarRect.height,
+            }
+          : null,
       breadcrumbLeft:
         header.querySelector('.conv-agent-breadcrumb')?.getBoundingClientRect().left ?? null,
       hasEmoji: Boolean(header.textContent?.includes('🤖')),
@@ -275,9 +297,13 @@ test.describe('agent DM header', () => {
       expectOneLine(m.crumb, 'the project breadcrumb');
       expect(m.statusBadge?.status, 'agent status badge rendered').toBe('working');
       expect(
-        m.statusBadge!.right,
-        'agent status badge sits to the left of the agent breadcrumb'
-      ).toBeLessThanOrEqual(m.breadcrumbLeft! + 0.5);
+        m.statusBadge!.left,
+        'agent status badge sits immediately to the right of the agent name'
+      ).toBeGreaterThanOrEqual(m.name!.right - 0.5);
+      expect(
+        m.statusBadge!.left - m.name!.right,
+        'agent status badge is adjacent to the agent name'
+      ).toBeLessThanOrEqual(20);
       expect(m.hasEmoji, 'no standalone robot emoji in the header').toBe(false);
       expect(m.projectHref, 'project breadcrumb links to project overview').toBe(
         `/projects/${PROJECT_A.id}`
@@ -453,7 +479,7 @@ test.describe('agent DM header', () => {
     await assertNoHorizontalOverflow(page);
   });
 
-  test('renders group default-agent avatar at 32px beside the thread title on mobile', async ({
+  test('renders group default-agent avatar at 42px beside the thread title on mobile', async ({
     page,
   }) => {
     await openChatRail(page, async (p) => {
@@ -501,7 +527,17 @@ test.describe('agent DM header', () => {
       '.v2-thread-header .conv-title scion-agent-avatar.conv-hero-avatar'
     );
     await expect(avatar).toBeVisible({ timeout: 15_000 });
-    await expect(avatar).toHaveAttribute('size', '32');
+    await expect(avatar).toHaveAttribute('size', '42');
+    const m = await measureHeader(page);
+    expect(m.statusBadge?.status, 'group status badge rendered').toBe('working');
+    expect(
+      m.statusBadge!.left,
+      'group status badge sits immediately to the right of the avatar'
+    ).toBeGreaterThanOrEqual(m.groupAvatar!.right - 0.5);
+    expect(
+      m.statusBadge!.left - m.groupAvatar!.right,
+      'group status badge is adjacent to the avatar'
+    ).toBeLessThanOrEqual(20);
     await assertNoHorizontalOverflow(page);
   });
 });
@@ -741,6 +777,14 @@ test.describe('agent DM header on a wide desktop', () => {
     expectOneLine(m.agentCrumb, 'the agent breadcrumb');
     expect(m.statusBadge?.status, 'agent status badge rendered').toBe('working');
     expect(
+      m.statusBadge!.left,
+      'agent status badge sits immediately to the right of the agent name'
+    ).toBeGreaterThanOrEqual(m.name!.right - 0.5);
+    expect(
+      m.statusBadge!.left - m.name!.right,
+      'agent status badge is adjacent to the agent name'
+    ).toBeLessThanOrEqual(20);
+    expect(
       m.statusBadge!.right,
       'agent status badge sits to the left of the agent breadcrumb'
     ).toBeLessThanOrEqual(m.breadcrumbLeft! + 0.5);
@@ -865,6 +909,14 @@ test.describe('agent DM header on a wide desktop', () => {
     expectOneLine(m.agentCrumb, 'the default agent breadcrumb');
     expect(m.statusBadge?.status, 'agent status badge rendered').toBe('working');
     expect(
+      m.statusBadge!.left,
+      'agent status badge sits immediately to the right of the agent name'
+    ).toBeGreaterThanOrEqual(m.name!.right - 0.5);
+    expect(
+      m.statusBadge!.left - m.name!.right,
+      'agent status badge is adjacent to the agent name'
+    ).toBeLessThanOrEqual(20);
+    expect(
       m.statusBadge!.right,
       'agent status badge sits to the left of the agent breadcrumb'
     ).toBeLessThanOrEqual(m.breadcrumbLeft! + 0.5);
@@ -896,5 +948,179 @@ test.describe('agent DM header on a wide desktop', () => {
     expect(m.hasEmoji, 'no robot emoji without default agent').toBe(false);
     expect(m.crumb, 'no project breadcrumb without default agent').toBeNull();
     expect(m.agentCrumb, 'no agent breadcrumb without default agent').toBeNull();
+  });
+});
+
+const LONG_THREAD_NAME =
+  'very-long-group-conversation-title-for-header-truncation-regression-check-0123456789';
+
+/** Open a group conversation with a default agent and optional avatar. */
+async function openGroupWithDefaultAgent(
+  page: Page,
+  threadName: string,
+  avatar?: Record<string, unknown>
+): Promise<void> {
+  await openChatRail(page, async (p) => {
+    await p.route(/\/api\/v1\/chat\/spaces\/([^/]+)\/threads/, async (route) => {
+      await route.fulfill({
+        json: {
+          threads: [
+            {
+              id: 'thread-01',
+              name: threadName,
+              isGeneral: true,
+              pinned: false,
+              hasUnread: false,
+              hasUnreadMention: false,
+              defaultAgent: 'coder-one',
+            },
+          ],
+        },
+      });
+    });
+    await p.route(/\/api\/v1\/chat\/spaces\/([^/]+)\/members/, (route) =>
+      route.fulfill({
+        json: {
+          humans: [],
+          agents: [
+            {
+              id: AGENT_MEMBER_ID,
+              kind: 'agent',
+              displayName: 'Coder One',
+              slug: 'coder-one',
+              phase: 'running',
+              activity: 'working',
+              ...(avatar ? { avatar } : {}),
+            },
+          ],
+        },
+      })
+    );
+    await p.route(/\/api\/v1\/chat\/topics\//, (route) =>
+      route.fulfill({ json: { id: 'thread-01', name: threadName, defaultAgent: 'coder-one' } })
+    );
+  });
+  await page.locator('scion-chat-space-rail .thread-item', { hasText: threadName }).first().click();
+  await expect(page.locator('.v2-thread-header .conv-name')).toHaveAttribute(
+    'title',
+    `#${threadName}`,
+    { timeout: 15_000 }
+  );
+  await expect(page.locator('.v2-thread-header .conv-crumb')).toHaveAttribute(
+    'title',
+    PROJECT_A.slug,
+    { timeout: 15_000 }
+  );
+  await page.waitForTimeout(400);
+}
+
+test.describe('conversation header activity badge and enlarged group avatar', () => {
+  test('enlarged group avatar keeps header height unchanged and preserves title ellipsis', async ({
+    page,
+  }) => {
+    const phone = (page.viewportSize()?.width ?? 0) <= 768;
+    const expectedSize = phone ? 42 : 36;
+
+    // Baseline: same group conversation with default agent, without avatar.
+    await openGroupWithDefaultAgent(page, LONG_THREAD_NAME);
+    const baseline = await measureHeader(page);
+    expect(baseline.groupAvatar, 'no avatar in baseline').toBeNull();
+
+    // With enlarged group avatar: header height must remain unchanged.
+    await openGroupWithDefaultAgent(page, LONG_THREAD_NAME, TEST_AVATAR);
+    const withAvatar = await measureHeader(page);
+
+    expect(withAvatar.groupAvatar, 'group avatar rendered').not.toBeNull();
+    expect(withAvatar.groupAvatar!.size, 'group avatar size attribute').toBe(String(expectedSize));
+    expect(
+      Math.abs(withAvatar.groupAvatar!.width - expectedSize),
+      'group avatar rendered width matches size'
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(withAvatar.groupAvatar!.height - expectedSize),
+      'group avatar rendered height matches size'
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(withAvatar.height - baseline.height),
+      `header height unchanged (baseline=${baseline.height}, withAvatar=${withAvatar.height})`
+    ).toBeLessThanOrEqual(0.5);
+
+    expectOneLine(withAvatar.name, 'long group conversation title');
+    expect(withAvatar.name!.truncated, 'long group title truncates with ellipsis').toBe(true);
+
+    expect(withAvatar.statusBadge?.status, 'group activity badge rendered').toBe('working');
+    expect(
+      withAvatar.statusBadge!.left,
+      'group activity badge sits immediately right of the avatar'
+    ).toBeGreaterThanOrEqual(withAvatar.groupAvatar!.right - 0.5);
+    expect(
+      withAvatar.statusBadge!.left - withAvatar.groupAvatar!.right,
+      'group activity badge is adjacent to the avatar'
+    ).toBeLessThanOrEqual(20);
+    if ((page.viewportSize()?.width ?? 0) >= 375) {
+      expect(
+        withAvatar.statusBadge!.right,
+        'group activity badge does not overlap header actions'
+      ).toBeLessThanOrEqual(withAvatar.actionsLeft + 0.5);
+    }
+    if (!phone) {
+      expect(
+        withAvatar.statusBadge!.right,
+        'group activity badge sits left of the right-hand breadcrumb'
+      ).toBeLessThanOrEqual(withAvatar.breadcrumbLeft! + 0.5);
+    }
+    if (phone) {
+      await assertNoHorizontalOverflow(page);
+    } else {
+      expect(withAvatar.right, 'header stays inside viewport').toBeLessThanOrEqual(
+        withAvatar.innerWidth + 0.5
+      );
+      for (const b of withAvatar.buttons) {
+        expect(b.right, `${b.label} ends inside header`).toBeLessThanOrEqual(
+          withAvatar.right + 0.5
+        );
+      }
+    }
+  });
+
+  test('DM header left-aligns activity badge next to agent name and preserves title ellipsis', async ({
+    page,
+  }) => {
+    const phone = (page.viewportSize()?.width ?? 0) <= 768;
+    const veryLongAgentName = `${LONG_AGENT_NAME} with-additional-trailing-characters-to-overflow-wide-desktop-headers-0123456789`;
+    await openAgentDM(page, veryLongAgentName, TEST_AVATAR);
+    const m = await measureHeader(page);
+
+    expectOneLine(m.name, 'long agent name');
+    expect(m.name!.truncated, 'long agent name truncates with ellipsis').toBe(true);
+    expect(m.statusBadge?.status, 'DM activity badge rendered').toBe('working');
+    expect(
+      m.statusBadge!.left,
+      'DM activity badge sits immediately right of the agent name'
+    ).toBeGreaterThanOrEqual(m.name!.right - 0.5);
+    expect(
+      m.statusBadge!.left - m.name!.right,
+      'DM activity badge is adjacent to the agent name'
+    ).toBeLessThanOrEqual(20);
+    if ((page.viewportSize()?.width ?? 0) >= 375) {
+      expect(
+        m.statusBadge!.right,
+        'DM activity badge does not overlap header actions'
+      ).toBeLessThanOrEqual(m.actionsLeft + 0.5);
+    }
+    if (!phone) {
+      expect(
+        m.statusBadge!.right,
+        'DM activity badge sits left of the right-hand breadcrumb'
+      ).toBeLessThanOrEqual(m.breadcrumbLeft! + 0.5);
+    }
+    if (phone) {
+      await assertNoHorizontalOverflow(page);
+    } else {
+      expect(m.right, 'header stays inside viewport').toBeLessThanOrEqual(m.innerWidth + 0.5);
+      for (const b of m.buttons) {
+        expect(b.right, `${b.label} ends inside header`).toBeLessThanOrEqual(m.right + 0.5);
+      }
+    }
   });
 });

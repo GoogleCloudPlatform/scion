@@ -1744,24 +1744,40 @@ export class ScionPageChat extends LitElement {
       gap: 0.5rem;
       flex: 1 1 auto;
       min-width: 0;
+      overflow-x: clip;
     }
 
     .conv-name {
       display: flex;
       align-items: center;
       gap: 0.375rem;
+      flex: 0 99999 auto;
       min-width: 0;
       max-width: 100%;
+    }
+
+    /* Keep a DM hero avatar (44px compact / 56px desktop) and a sliver of
+       truncated name text intact so the adjacent status badge never overlaps
+       the avatar on narrow mobile headers. */
+    .conv-name:has(> .conv-hero-avatar) {
+      min-width: 56px;
     }
 
     .conv-hero-avatar {
       flex-shrink: 0;
     }
 
-    /* Right-hand agent context (agent status badge + project/agent breadcrumb),
-       rendered immediately left of the terminal icon for both agent DMs and
-       group conversations with a default agent. A large flex-shrink ensures
-       the breadcrumb absorbs overflow without taking even a subpixel from
+    /* Group conversation header avatar (~30% larger than 28/32px): bleed
+       vertically into the header's 0.5rem padding so the larger portrait
+       does not increase the header height on desktop or compact rows. */
+    .conv-title > .conv-hero-avatar {
+      margin-block: -4px;
+    }
+
+    /* Right-hand agent context (project/agent breadcrumb), rendered
+       immediately left of the terminal icon for both agent DMs and group
+       conversations with a default agent. A large flex-shrink ensures the
+       breadcrumb absorbs overflow without taking even a subpixel from
        .conv-title while breadcrumb text can still shrink, while still
        letting .conv-title ellipsize once the context reaches its minimum. */
     .conv-agent-context {
@@ -1779,7 +1795,8 @@ export class ScionPageChat extends LitElement {
     }
 
     .conv-agent-status {
-      flex: none;
+      flex: 0 1 auto;
+      min-width: 0;
     }
 
     .conv-agent-breadcrumb {
@@ -8209,37 +8226,29 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
-   * Render the right-hand agent context cluster (agent status badge +
-   * project/agent breadcrumb links) immediately left of the terminal icon.
-   * Shared by agent DMs and group conversations with a default agent; omitted
-   * for user DMs and group conversations without a default agent.
+   * Render the left-aligned agent activity status badge for agent DMs
+   * (immediately adjacent to the agent name) and group conversations with a
+   * default agent (immediately adjacent to the agent avatar). Omitted for user
+   * DMs and group conversations without a default agent.
    */
-  private renderHeaderAgentContext(conv: V2ConversationState): TemplateResult | typeof nothing {
+  private renderHeaderAgentStatusBadge(conv: V2ConversationState): TemplateResult | typeof nothing {
     let agent: ChatAgentMember | undefined;
-    let agentId: string;
-    let agentName: string;
-    let projectId: string;
-    let projectSlug: string;
 
     if (conv.isDM && conv.peerKind === 'agent') {
-      agentId = conv.peerId || '';
+      const agentId = conv.peerId || '';
       agent = agentId ? this.v2AgentMembers.find((a) => a.id === agentId) : undefined;
-      agentName = conv.peerName;
-      projectId = this.getAgentProjectId(agentId, conv);
-      projectSlug = agentId ? this.getAgentProjectSlug(agentId, conv) : '';
-      if (!agentName && !projectSlug) return nothing;
+      const projectSlug = agentId ? this.getAgentProjectSlug(agentId, conv) : '';
+      if (!conv.peerName && !projectSlug) return nothing;
     } else if (!conv.isDM && conv.defaultAgent) {
       agent = this.findDefaultAgentMember(conv.defaultAgent);
-      agentId = agent?.id || '';
-      agentName = this.resolveDefaultAgentName(conv.defaultAgent);
-      projectId = this.getAgentProjectId(agentId, conv);
-      projectSlug = this.getAgentProjectSlug(agentId, conv);
     } else {
       return nothing;
     }
 
-    const lowerActivity = (agent?.activity || '').toLowerCase();
     const badgeStatus = agentMemberBadgeStatus(agent);
+    if (!badgeStatus) return nothing;
+
+    const lowerActivity = (agent?.activity || '').toLowerCase();
     const suspendedLabel = agent
       ? suspendedStatusLabel({
           phase: agent.phase,
@@ -8248,19 +8257,47 @@ export class ScionPageChat extends LitElement {
         })
       : undefined;
 
+    return html`<scion-status-badge
+      class="conv-agent-status"
+      status=${badgeStatus}
+      label=${suspendedLabel ?? ''}
+      size="small"
+    ></scion-status-badge>`;
+  }
+
+  /**
+   * Render the right-hand agent context cluster (project/agent breadcrumb
+   * links) immediately left of the terminal icon. Shared by agent DMs and
+   * group conversations with a default agent; omitted for user DMs and group
+   * conversations without a default agent.
+   */
+  private renderHeaderAgentContext(conv: V2ConversationState): TemplateResult | typeof nothing {
+    let agentId: string;
+    let agentName: string;
+    let projectId: string;
+    let projectSlug: string;
+
+    if (conv.isDM && conv.peerKind === 'agent') {
+      agentId = conv.peerId || '';
+      agentName = conv.peerName;
+      projectId = this.getAgentProjectId(agentId, conv);
+      projectSlug = agentId ? this.getAgentProjectSlug(agentId, conv) : '';
+      if (!agentName && !projectSlug) return nothing;
+    } else if (!conv.isDM && conv.defaultAgent) {
+      const agent = this.findDefaultAgentMember(conv.defaultAgent);
+      agentId = agent?.id || '';
+      agentName = this.resolveDefaultAgentName(conv.defaultAgent);
+      projectId = this.getAgentProjectId(agentId, conv);
+      projectSlug = this.getAgentProjectSlug(agentId, conv);
+    } else {
+      return nothing;
+    }
+
     const projectHref = projectId ? `/projects/${encodeURIComponent(projectId)}` : '';
     const agentHref = agentId ? `/agents/${encodeURIComponent(agentId)}` : '';
 
     return html`
       <div class="conv-agent-context">
-        ${badgeStatus
-          ? html`<scion-status-badge
-              class="conv-agent-status"
-              status=${badgeStatus}
-              label=${suspendedLabel ?? ''}
-              size="small"
-            ></scion-status-badge>`
-          : nothing}
         <nav class="conv-agent-breadcrumb" aria-label="Breadcrumb">
           ${projectSlug
             ? projectHref
@@ -8297,14 +8334,15 @@ export class ScionPageChat extends LitElement {
     const conv = this.v2Conversation;
     const compact = this.isHeaderCompact(conv);
     const heroSize = compact ? 44 : 56;
-    const groupHeroSize = compact ? 32 : 28;
+    const groupHeroSize = compact ? 42 : 36;
     const hero = this.resolveConversationHero(conv);
     // Keep the DM hero avatar to the left of the agent slug in `.conv-title`
     // at both desktop (56 px) and compact/mobile (44 px) widths, and keep
     // `.conv-agent-crumb` icon-only so the wrapped context row does not
     // duplicate the avatar. For group conversations with a dedicated agent,
     // render the portrait immediately to the right of `# conversation-name`
-    // (28 px desktop, 32 px compact/mobile) with the breadcrumb icon-only.
+    // (36 px desktop, 42 px compact/mobile) with the breadcrumb icon-only,
+    // followed by the left-aligned agent activity status badge.
     const dmTitleHero = conv.isDM ? hero : null;
     const groupTitleHero = !conv.isDM ? hero : null;
 
@@ -8340,6 +8378,7 @@ export class ScionPageChat extends LitElement {
                     : nothing}
                 <span class="conv-text">${conv.peerName}</span>
               </span>
+              ${this.renderHeaderAgentStatusBadge(conv)}
             </div>`
           : html`
               ${conv.threadName
@@ -8363,6 +8402,7 @@ export class ScionPageChat extends LitElement {
                           phase-seed=${groupTitleHero.seed}
                         ></scion-agent-avatar>`
                       : nothing}
+                    ${this.renderHeaderAgentStatusBadge(conv)}
                   </div>`
                 : nothing}
             `}
