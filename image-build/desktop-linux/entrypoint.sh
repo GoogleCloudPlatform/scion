@@ -52,11 +52,18 @@ trap stop TERM INT
 sway --config /etc/scion-desktop/sway.conf &
 sway_pid=$!
 
+ready=0
 for _ in $(seq 1 100); do
-	[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break
+	if [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then ready=1; break; fi
 	kill -0 "$sway_pid" 2>/dev/null || { echo "sway exited during startup" >&2; exit 1; }
 	sleep 0.1
 done
+if [ "$ready" -ne 1 ]; then
+	echo "sway Wayland socket $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY did not appear" >&2
+	stop
+	wait "$sway_pid" || true
+	exit 1
+fi
 
 while [ "$stopping" -eq 0 ]; do
 	wayvnc 127.0.0.1 "$VNC_PORT" &
