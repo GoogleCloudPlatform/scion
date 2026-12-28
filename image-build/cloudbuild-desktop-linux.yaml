@@ -48,6 +48,10 @@ options:
 
 timeout: 1800s
 
+# crane image provenance: the digest below was resolved from the tag
+# gcr.io/go-containerregistry/crane:debug on 2026-12-28 (the :debug variant
+# ships a busybox sh, which the sh entrypoints need; :latest resolves to a
+# different digest, shell-less image, and is not used).
 steps:
   - name: 'gcr.io/cloud-builders/docker'
     id: 'preflight'
@@ -84,7 +88,7 @@ steps:
     entrypoint: 'bash'
     args: ['image-build/scripts/desktop-publish.sh', 'stage']
 
-  - name: 'gcr.io/go-containerregistry/crane@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b'
+  - name: 'gcr.io/go-containerregistry/crane@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b'  # crane:debug (busybox sh), see note above
     id: 'push-local-stage'
     entrypoint: 'sh'
     args:
@@ -105,13 +109,14 @@ steps:
 
   # Step 3: promote the unchanged OCI layout. crane pushes the layout's single
   # manifest as-is (digest preserving); the tag is unique per build.
-  - name: 'gcr.io/go-containerregistry/crane@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b'
+  - name: 'gcr.io/go-containerregistry/crane@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b'  # crane:debug
     id: 'promote-unchanged'
     entrypoint: 'sh'
     env: ['DOCKER_CONFIG=/workspace/desktop/docker-config']
     args:
       - '-ec'
       - |
+        trap 'rm -rf /workspace/desktop/docker-config' EXIT
         . /workspace/desktop/state.env
         crane push /workspace/desktop/oci "$$REF"
         crane manifest "$$REF" > /workspace/desktop/report/remote-manifest.json

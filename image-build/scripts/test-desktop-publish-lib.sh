@@ -11,6 +11,7 @@
 # distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
+# limitations under the License.
 
 # Unit tests for desktop-publish-lib.sh and the desktop-publish.sh argument
 # gates. Pure shell and python3; no docker, network or GCP project needed.
@@ -56,6 +57,14 @@ ok  "unique sha tag accepted" dp_check_tag "sha-0123456789ab-8f1e-22"
 eq  "derived tag" "$(dp_derive_tag 0123456789abcdef0123456789abcdef01234567 b1-2)" "sha-0123456789ab-b1-2"
 bad "derive refuses short commit" dp_derive_tag abc b1
 bad "derive refuses missing build id" dp_derive_tag 0123456789abcdef ""
+
+# --- pinned staging image
+ok  "digest-pinned image accepted" dp_require_pinned_image "registry:2@$D1"
+bad "tag-only image refused" dp_require_pinned_image "registry:2"
+bad "floating latest image refused" dp_require_pinned_image "registry:latest"
+bad "empty image refused" dp_require_pinned_image ""
+msg="$(DESKTOP_LOCALREG_IMAGE=registry:2 DESKTOP_WORK="$TMP/stagework" bash "${SCRIPT_DIR}/desktop-publish.sh" stage 2>&1 || true)"
+case "$msg" in *"must be digest-pinned"*) pass "stage refuses unpinned DESKTOP_LOCALREG_IMAGE" ;; *) fail "stage refuses unpinned DESKTOP_LOCALREG_IMAGE: $msg" ;; esac
 
 # --- base index: exactly one linux/amd64 digest, tied to the pin
 mk_index() { # file entries-json

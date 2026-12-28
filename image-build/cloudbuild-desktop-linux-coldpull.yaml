@@ -22,8 +22,12 @@
 # service account's read access only; the image holds no credentials and guest
 # containers get none.
 #
-#   gcloud builds submit --no-source --config image-build/cloudbuild-desktop-linux-coldpull.yaml \
+#   gcloud builds submit . --config image-build/cloudbuild-desktop-linux-coldpull.yaml \
 #     --substitutions _REGISTRY=<host>/<project>/<repo>,_IMAGE_NAME=<name>,_IMAGE_DIGEST=sha256:<hex>
+#
+# The source bundle is required: the step runs image-build/scripts/desktop-publish.sh
+# from the uploaded checkout, so submit from the reviewed revision's root (not
+# --no-source).
 #
 # linux/arm64 is not exercised and stays runtime UNVERIFIED.
 substitutions:

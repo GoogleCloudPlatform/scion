@@ -11,6 +11,7 @@
 # distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
+# limitations under the License.
 
 # Orchestration for the desktop-linux dogfood publication pipeline. Thin
 # subcommands called from image-build/cloudbuild-desktop-linux*.yaml; all
@@ -34,7 +35,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$here/desktop-publish-lib.sh"
 work="${DESKTOP_WORK:-/workspace/desktop}"
-LOCALREG_IMAGE="${DESKTOP_LOCALREG_IMAGE:-registry:2}"
+# registry:2 (Docker Hub library/registry index), resolved and pinned by digest.
+LOCALREG_IMAGE="${DESKTOP_LOCALREG_IMAGE:-registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373}"
 dockerfile="${DESKTOP_DOCKERFILE:-$here/../desktop-linux/Dockerfile}"
 
 cmd_preflight() {
@@ -65,6 +67,7 @@ cmd_preflight() {
 # registry is local to this worker and is removed afterwards.
 cmd_stage() {
   local tar_file="$work/image.tar" report="$work/report" mdig
+  dp_require_pinned_image "$LOCALREG_IMAGE"
   mkdir -p "$report" "$work/oci"
   tar -C "$work/oci" -xf "$tar_file"
   cp "$work/oci/index.json" "$report/oci-index.json"
@@ -83,6 +86,8 @@ cmd_stage() {
 cmd_validate() {
   local build="${1:?build id}" report="$work/report"
   local pin base_ref ref mdig cdig id how platform
+  # The staging registry never outlives a failed validation.
+  trap 'docker rm -f desktop-localreg >/dev/null 2>&1 || true' EXIT
   # shellcheck disable=SC1091
   . "$work/digests.env"
   mdig="$MANIFEST_DIGEST"; cdig="$CONFIG_DIGEST"

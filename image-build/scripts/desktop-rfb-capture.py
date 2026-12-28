@@ -11,6 +11,7 @@
 # distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
+# limitations under the License.
 
 # Reads one RFB framebuffer from 127.0.0.1:5900 in the current network namespace.
 # Usage: desktop-rfb-capture.py R G B before|after

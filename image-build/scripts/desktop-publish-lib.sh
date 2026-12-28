@@ -11,6 +11,7 @@
 # distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
+# limitations under the License.
 
 # Pure helper functions for the desktop-linux dogfood publication pipeline.
 # Sourced by desktop-publish.sh and exercised by test-desktop-publish-lib.sh.
@@ -22,6 +23,11 @@ dp_die() { echo "desktop-publish: $*" >&2; return 1; }
 # dp_check_digest <digest>: strict sha256:<64 hex>.
 dp_check_digest() {
   [[ "${1:-}" =~ ^sha256:[0-9a-f]{64}$ ]] || dp_die "not a sha256 digest: '${1:-}'"
+}
+
+# dp_require_pinned_image <ref>: image reference must carry an @sha256 digest.
+dp_require_pinned_image() {
+  [[ "${1:-}" =~ ^[a-z0-9][a-zA-Z0-9._/:-]*@sha256:[0-9a-f]{64}$ ]] || dp_die "image must be digest-pinned (name@sha256:<hex>): '${1:-}'"
 }
 
 # dp_require_registry <registry>: <host>/<project>/<repo>, no placeholder left.
