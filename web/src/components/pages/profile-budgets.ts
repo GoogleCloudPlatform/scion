@@ -27,9 +27,14 @@ import { customElement, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import type { ScopedUsageResponse } from '../../shared/types.js';
-import type { UsageBudgetEntry, UsageBudgetsResponse } from '../../shared/usage-budgets.js';
+import type {
+  QuotaContributionRevision,
+  UsageBudgetEntry,
+  UsageBudgetsResponse,
+} from '../../shared/usage-budgets.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
+  operationalQuotasEnabled,
   tokenBudgetsEnabled,
   tokenomicsPricingEnabled,
   usageLedgerEnabled,
@@ -59,6 +64,9 @@ export class ScionPageProfileBudgets extends LitElement {
   private pricingOn = tokenomicsPricingEnabled();
 
   @state()
+  private operationalQuotasOn = operationalQuotasEnabled();
+
+  @state()
   private loading = false;
 
   @state()
@@ -74,6 +82,7 @@ export class ScionPageProfileBudgets extends LitElement {
     const next = tokenBudgetsEnabled();
     const nextUsage = usageLedgerEnabled();
     const nextPricing = tokenomicsPricingEnabled();
+    const nextQuotas = operationalQuotasEnabled();
     if (next !== this.enabled) {
       this.enabled = next;
       if (next) {
@@ -81,6 +90,12 @@ export class ScionPageProfileBudgets extends LitElement {
       } else {
         this.budgets = [];
         this.error = null;
+      }
+    }
+    if (nextQuotas !== this.operationalQuotasOn) {
+      this.operationalQuotasOn = nextQuotas;
+      if (this.enabled) {
+        void this.loadBudgets();
       }
     }
     if (nextUsage !== this.usageLedgerOn || nextPricing !== this.pricingOn) {
@@ -184,6 +199,7 @@ export class ScionPageProfileBudgets extends LitElement {
     this.enabled = tokenBudgetsEnabled();
     this.usageLedgerOn = usageLedgerEnabled();
     this.pricingOn = tokenomicsPricingEnabled();
+    this.operationalQuotasOn = operationalQuotasEnabled();
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
     if (this.enabled) {
       void this.loadBudgets();
@@ -220,6 +236,39 @@ export class ScionPageProfileBudgets extends LitElement {
       }
     }
   }
+
+  private readonly handleExplainBudget = async (
+    budget: UsageBudgetEntry
+  ): Promise<QuotaContributionRevision[] | undefined> => {
+    const params = new URLSearchParams({ explain_limit: budget.limit_name });
+    if (budget.project_scope_id) {
+      params.set('explain_project_id', budget.project_scope_id);
+    }
+    const res = await apiFetch(`/api/v1/me/usage/budgets?${params.toString()}`);
+    if (!res.ok) {
+      throw new Error(await extractApiError(res, `HTTP ${res.status}`));
+    }
+    const data = (await res.json()) as UsageBudgetsResponse;
+    const matched = (data.budgets ?? []).find(
+      (b) =>
+        b.limit_name === budget.limit_name &&
+        b.scope_kind === budget.scope_kind &&
+        b.scope_id === budget.scope_id &&
+        (b.project_scope_id || '') === (budget.project_scope_id || '')
+    );
+    const contributions = matched?.contributions ?? [];
+    if (this.isConnected) {
+      this.budgets = this.budgets.map((b) =>
+        b.limit_name === budget.limit_name &&
+        b.scope_kind === budget.scope_kind &&
+        b.scope_id === budget.scope_id &&
+        (b.project_scope_id || '') === (budget.project_scope_id || '')
+          ? { ...b, contributions }
+          : b
+      );
+    }
+    return contributions;
+  };
 
   private async loadMyUsage(): Promise<void> {
     if (!this.usageLedgerOn || !this.pricingOn) return;
@@ -313,19 +362,34 @@ export class ScionPageProfileBudgets extends LitElement {
 
     const userBudgets = this.budgets.filter((b) => b.scope_kind === 'user');
     const userProjectBudgets = this.budgets.filter((b) => b.scope_kind === 'user_project');
+    const pageTitle =
+      this.operationalQuotasOn || this.pricingOn ? 'My Quotas & Budgets' : 'My Token Budgets';
+    const pageSubtitle =
+      this.operationalQuotasOn && this.pricingOn
+        ? 'Current UTC weekly operational quotas and daily/monthly token and estimated USD budgets.'
+        : this.operationalQuotasOn
+          ? 'Current UTC weekly operational quotas and daily/monthly raw-token budgets.'
+          : this.pricingOn
+            ? 'Current UTC day and month raw-token and estimated USD usage against your personal and per-project caps.'
+            : 'Current UTC day and month raw-token usage against your personal and per-project caps.';
 
     return html`
       <div class="page-header" data-testid="profile-budgets-page">
-        <h1>My Token Budgets</h1>
-        <p>Current UTC day and month raw-token usage against your personal and per-project caps.</p>
+        <h1>${pageTitle}</h1>
+        <p>${pageSubtitle}</p>
       </div>
 
       <div class="sections">
         ${usageCard}
         <scion-token-budgets-panel
-          heading="Personal Budgets (All Projects)"
-          emptyMessage="No personal token budgets configured."
+          heading=${this.operationalQuotasOn
+            ? 'Personal Quotas & Budgets (All Projects)'
+            : 'Personal Budgets (All Projects)'}
+          emptyMessage=${this.operationalQuotasOn
+            ? 'No personal quotas or token budgets configured.'
+            : 'No personal token budgets configured.'}
           .budgets=${userBudgets}
+          .explainBudget=${this.operationalQuotasOn ? this.handleExplainBudget : undefined}
           ?loading=${this.loading}
           .error=${this.error}
           @budgets-refresh=${() => this.loadBudgets()}
@@ -337,6 +401,7 @@ export class ScionPageProfileBudgets extends LitElement {
                 heading="Per-Project Personal Budgets"
                 emptyMessage="No per-project token budgets apply."
                 .budgets=${userProjectBudgets}
+                .explainBudget=${this.operationalQuotasOn ? this.handleExplainBudget : undefined}
                 showProjectScope
                 @budgets-refresh=${() => this.loadBudgets()}
               ></scion-token-budgets-panel>

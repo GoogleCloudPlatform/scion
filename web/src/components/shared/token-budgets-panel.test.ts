@@ -24,7 +24,10 @@ import {
 import {
   resetServerFlagStateForTests,
   setFeatureFlag,
+  TOKENOMICS_OPERATIONAL_QUOTAS_FLAG,
   TOKENOMICS_PRICING_FLAG,
+  TOKENOMICS_TOKEN_BUDGETS_FLAG,
+  TOKENOMICS_USAGE_LEDGER_FLAG,
 } from '../../utils/feature-flags.js';
 
 function makeBudget(overrides: Partial<UsageBudgetEntry> = {}): UsageBudgetEntry {
@@ -548,5 +551,212 @@ describe('scion-token-budgets-panel', () => {
     expect(memberCosts[0].textContent).toContain('$241.85');
     expect(memberCosts[1].textContent).toContain('≥ $142.77');
     expect(memberCosts[1].textContent).toContain('partial');
+  });
+
+  it('hides quota_millis rows when tokenomics.operational_quotas is off', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, false);
+
+    el = document.createElement('scion-token-budgets-panel') as ScionTokenBudgetsPanel;
+    el.budgets = [
+      makeBudget({
+        id: 'b-quota-hidden',
+        limit_name: 'llm_units_per_user_week',
+        unit: 'quota_millis',
+        scope_kind: 'user',
+        scope_id: 'u-1',
+        consumed: 340_000,
+        cap: 1_000_000,
+      }),
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelectorAll('[data-testid="budget-card"]').length).toBe(0);
+    expect(el.shadowRoot?.querySelector('[data-testid="token-budgets-empty"]')).not.toBeNull();
+  });
+
+  it('renders weighted weekly quota row with pacing, local+UTC reset, complete coverage with pricing off, and expandable breakdown', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
+
+    const explainMock = vi.fn().mockResolvedValue([
+      {
+        revision: 1,
+        effective_from: '2026-12-28T00:00:00Z',
+        weights: {
+          input: '1.000',
+          output: '5.000',
+          cache_read: '0.050',
+          cache_write: '1.250',
+        },
+        raw: { input: 100, output: 20, cache_read: 800, cache_write: 80 },
+        weighted_millis: {
+          input: 100_000,
+          output: 100_000,
+          cache_read: 40_000,
+          cache_write: 100_000,
+        },
+        subtotal_millis: 340_000,
+        saturated: false,
+      },
+    ]);
+
+    el = document.createElement('scion-token-budgets-panel') as ScionTokenBudgetsPanel;
+    el.explainBudget = explainMock;
+    el.budgets = [
+      makeBudget({
+        id: 'b-quota-1',
+        limit_name: 'llm_units_per_user_week',
+        unit: 'quota_millis',
+        scope_kind: 'user',
+        scope_id: 'u-1',
+        window_start_utc: '2026-12-28T00:00:00Z',
+        window_end_utc: '2027-01-04T00:00:00Z',
+        as_of: '2026-12-29T18:00:00Z',
+        last_receipt_at: '2026-12-29T17:55:00Z',
+        consumed: 340_000,
+        consumed_exact: '340000',
+        cap: 1_000_000,
+        cap_exact: '1000000',
+        coverage: 'complete',
+        state: 'ok',
+      }),
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const consumption = el.shadowRoot?.querySelector(
+      '[data-testid="budget-consumption"]'
+    )?.textContent;
+    expect(consumption).toContain('340 units');
+    expect(consumption).toContain('1,000 units');
+    expect(consumption).not.toContain('tokens');
+
+    const pacing = el.shadowRoot?.querySelector(
+      '[data-testid="quota-pacing-summary"]'
+    )?.textContent;
+    expect(pacing).toContain('34% used');
+    expect(pacing).toContain('25% of week elapsed');
+    expect(pacing).toContain('660 units left');
+    expect(pacing).toContain('Next: 50% warning notice');
+
+    const resetEl = el.shadowRoot?.querySelector('[data-testid="budget-window-end"]');
+    expect(resetEl?.textContent).toContain('2027-01-04 00:00 UTC');
+    expect(resetEl?.getAttribute('title')).toBe('2027-01-04 00:00 UTC');
+
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="budget-last-receipt"]')?.textContent
+    ).toContain('Last receipt');
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-coverage-badge"]')).toBeNull();
+
+    const toggle = el.shadowRoot?.querySelector(
+      '[data-testid="quota-breakdown-toggle"]'
+    ) as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    toggle.click();
+
+    await vi.waitFor(() => {
+      expect(explainMock).toHaveBeenCalledTimes(1);
+      expect(el?.shadowRoot?.querySelector('[data-testid="quota-breakdown-body"]')).not.toBeNull();
+    });
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="quota-raw-input"]')?.textContent?.trim()
+    ).toBe('100');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="quota-raw-output"]')?.textContent?.trim()
+    ).toBe('20');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="quota-raw-cache-read"]')?.textContent?.trim()
+    ).toBe('800');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="quota-raw-cache-write"]')?.textContent?.trim()
+    ).toBe('80');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="quota-breakdown-subtotal"]')?.textContent
+    ).toContain('340 units');
+  });
+
+  it('distinguishes unknown (null) vs known 0 raw counts, partial coverage, saturation, and mixed revisions', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+
+    el = document.createElement('scion-token-budgets-panel') as ScionTokenBudgetsPanel;
+    el.budgets = [
+      makeBudget({
+        id: 'b-quota-mixed',
+        limit_name: 'llm_units_per_user_week',
+        unit: 'quota_millis',
+        scope_kind: 'user',
+        scope_id: 'u-1',
+        window_start_utc: '2026-12-28T00:00:00Z',
+        window_end_utc: '2027-01-04T00:00:00Z',
+        as_of: '2026-12-30T00:00:00Z',
+        consumed: 500_000,
+        cap: 1_000_000,
+        coverage: 'partial',
+        saturated: true,
+        state: 'warn',
+        contributions: [
+          {
+            revision: 1,
+            effective_from: '2026-12-28T00:00:00Z',
+            weights: { input: '1.000', output: '5.000', cache_read: '0.050', cache_write: '1.250' },
+            raw: { input: 100, output: 0, cache_read: null, cache_write: null },
+            weighted_millis: { input: 100_000, output: 0, cache_read: 0, cache_write: 0 },
+            subtotal_millis: 100_000,
+            saturated: false,
+          },
+          {
+            revision: 2,
+            effective_from: '2026-12-29T12:00:00Z',
+            weights: { input: '2.000', output: '4.000', cache_read: '0.100', cache_write: '1.000' },
+            raw: { input: 200, output: 0, cache_read: 0, cache_write: 0 },
+            weighted_millis: { input: 400_000, output: 0, cache_read: 0, cache_write: 0 },
+            subtotal_millis: 400_000,
+            saturated: true,
+          },
+        ],
+      }),
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-coverage-badge"]')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-saturated-badge"]')).not.toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="budget-coverage-notice"]')?.textContent
+    ).toContain('missing token bucket');
+
+    const toggle = el.shadowRoot?.querySelector(
+      '[data-testid="quota-breakdown-toggle"]'
+    ) as HTMLButtonElement;
+    toggle.click();
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="quota-breakdown-mixed-revisions"]')
+    ).not.toBeNull();
+    const revisions = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-testid="quota-breakdown-revision"]') ?? []
+    );
+    expect(revisions.length).toBe(2);
+    expect(
+      revisions[0].querySelector('[data-testid="quota-raw-output"]')?.textContent?.trim()
+    ).toBe('0');
+    expect(
+      revisions[0].querySelector('[data-testid="quota-raw-cache-read"]')?.textContent?.trim()
+    ).toBe('Unknown');
+    expect(
+      revisions[0].querySelector('[data-testid="quota-raw-cache-write"]')?.textContent?.trim()
+    ).toBe('Unknown');
+    expect(
+      revisions[1].querySelector('[data-testid="quota-breakdown-subtotal"]')?.textContent
+    ).toContain('400+ units');
   });
 });

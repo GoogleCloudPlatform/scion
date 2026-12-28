@@ -29,31 +29,39 @@ import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import {
+  BUDGET_UNIT_QUOTA_MILLIS,
   BUDGET_UNIT_USD_MICROS,
   budgetStateDisplay,
   budgetUsagePercent,
+  computeWeeklyQuotaPacing,
   formatBudgetAmount,
   formatBudgetCoverageDetail,
   formatBudgetExact,
   formatLimitDisplayName,
   formatNotifiedThresholds,
+  formatQuotaMillisToUnits,
   formatTokenAmount,
   formatTokenExact,
   formatUtcTimestamp,
   isBudgetUnmeasuredDenyActive,
   isOverrideActive,
+  isQuotaBudget,
   isUsdBudget,
   tokenActionBadgeVariant,
   tokenActionLabel,
   type GroupBudgetItem,
   type GroupBudgetMemberView,
+  type QuotaContributionRevision,
   type UsageBudgetEntry,
 } from '../../shared/usage-budgets.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
+  operationalQuotasEnabled,
   tokenomicsPricingEnabled,
 } from '../../utils/feature-flags.js';
+import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatNumber } from '../../utils/format-number.js';
+import { formatInstantWithZone } from '../../utils/time.js';
 import { formatUsdMicros, UNKNOWN_VALUE_DISPLAY } from '../../utils/usage-format.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
@@ -66,6 +74,7 @@ function hasGroupFields(item: BudgetListItem): item is GroupBudgetItem {
 @customElement('scion-token-budgets-panel')
 export class ScionTokenBudgetsPanel extends LitElement {
   readonly _dialogKeyboard = new DialogKeyboardController(this);
+  readonly _zone = new DisplayZoneController(this);
 
   @property({ type: Array })
   budgets: BudgetListItem[] = [];
@@ -105,19 +114,47 @@ export class ScionTokenBudgetsPanel extends LitElement {
   @property({ type: String })
   unmeasuredPolicy = '';
 
+  /**
+   * Optional callback invoked when a user expands the weighted breakdown on a
+   * `quota_millis` budget row that does not already carry `contributions`.
+   */
+  @property({ attribute: false })
+  explainBudget?: (budget: UsageBudgetEntry) => Promise<QuotaContributionRevision[] | undefined>;
+
   @state()
   private pricingEnabled = tokenomicsPricingEnabled();
 
+  @state()
+  private operationalQuotasOn = operationalQuotasEnabled();
+
+  // --- Weighted breakdown expansion state ---
+  @state()
+  private expandedBreakdowns: Record<string, boolean> = {};
+
+  @state()
+  private breakdownLoading: Record<string, boolean> = {};
+
+  @state()
+  private breakdownErrors: Record<string, string | null> = {};
+
+  @state()
+  private breakdownContributions: Record<string, QuotaContributionRevision[]> = {};
+
   private readonly boundOnFeatureFlagsChanged = (): void => {
-    const next = tokenomicsPricingEnabled();
-    if (next !== this.pricingEnabled) {
-      this.pricingEnabled = next;
+    const nextPricing = tokenomicsPricingEnabled();
+    const nextQuotas = operationalQuotasEnabled();
+    if (nextPricing !== this.pricingEnabled) {
+      this.pricingEnabled = nextPricing;
+    }
+    if (nextQuotas !== this.operationalQuotasOn) {
+      this.operationalQuotasOn = nextQuotas;
     }
   };
 
   override connectedCallback(): void {
     super.connectedCallback();
     this.pricingEnabled = tokenomicsPricingEnabled();
+    this.operationalQuotasOn = operationalQuotasEnabled();
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
   }
 
@@ -333,6 +370,162 @@ export class ScionTokenBudgetsPanel extends LitElement {
       gap: 0.375rem;
     }
 
+    .meta-utc {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .pacing-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.375rem 1rem;
+      margin-bottom: 0.5rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pacing-summary {
+      font-weight: 500;
+    }
+
+    .pacing-next {
+      color: var(--scion-text-muted);
+    }
+
+    .breakdown-section {
+      margin-top: 0.75rem;
+      padding-top: 0.625rem;
+      border-top: 1px solid var(--scion-border);
+    }
+
+    .breakdown-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      background: transparent;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      padding: 0.3125rem 0.625rem;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      color: var(--scion-text);
+      cursor: pointer;
+    }
+
+    .breakdown-toggle:hover {
+      background: var(--scion-surface);
+    }
+
+    .breakdown-toggle:focus-visible {
+      outline: 2px solid var(--sl-color-primary-500);
+      outline-offset: 2px;
+    }
+
+    .breakdown-body {
+      margin-top: 0.625rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .breakdown-mixed-note {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .breakdown-revision {
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-surface);
+      padding: 0.625rem 0.75rem;
+    }
+
+    .breakdown-revision-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.375rem 0.75rem;
+      margin-bottom: 0.5rem;
+      font-size: 0.8125rem;
+    }
+
+    .breakdown-revision-title {
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .breakdown-revision-sub {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .breakdown-revision-subtotal {
+      font-weight: 600;
+      color: var(--scion-text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .breakdown-table-wrap {
+      overflow-x: auto;
+    }
+
+    .breakdown-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8125rem;
+    }
+
+    .breakdown-table th {
+      text-align: left;
+      padding: 0.25rem 0.5rem;
+      color: var(--scion-text-muted);
+      font-weight: 600;
+      border-bottom: 1px solid var(--scion-border);
+      white-space: nowrap;
+    }
+
+    .breakdown-table td {
+      padding: 0.25rem 0.5rem;
+      color: var(--scion-text);
+      border-bottom: 1px solid var(--scion-border);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .breakdown-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    .breakdown-table .num {
+      text-align: right;
+    }
+
+    .breakdown-unknown {
+      color: var(--scion-text-muted);
+      font-style: italic;
+    }
+
+    .breakdown-status {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+    }
+
+    .breakdown-error {
+      font-size: 0.8125rem;
+      color: var(--sl-color-danger-700);
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
     .override-banner {
       margin-top: 0.625rem;
       padding: 0.5rem 0.75rem;
@@ -473,12 +666,227 @@ export class ScionTokenBudgetsPanel extends LitElement {
   `;
 
   private requestRefresh(): void {
+    this.breakdownContributions = {};
+    this.breakdownErrors = {};
     this.dispatchEvent(
       new CustomEvent('budgets-refresh', {
         bubbles: true,
         composed: true,
       })
     );
+  }
+
+  private budgetKey(budget: BudgetListItem): string {
+    return `${budget.limit_name}:${budget.scope_kind}:${budget.scope_id}:${budget.project_scope_id || ''}`;
+  }
+
+  private async toggleBreakdown(budget: BudgetListItem): Promise<void> {
+    const key = this.budgetKey(budget);
+    const nextExpanded = !this.expandedBreakdowns[key];
+    this.expandedBreakdowns = { ...this.expandedBreakdowns, [key]: nextExpanded };
+    if (!nextExpanded) return;
+
+    const existing = budget.contributions ?? this.breakdownContributions[key];
+    if (existing !== undefined || !this.explainBudget) return;
+    await this.loadBreakdown(budget);
+  }
+
+  private async loadBreakdown(budget: BudgetListItem): Promise<void> {
+    if (!this.explainBudget) return;
+    const key = this.budgetKey(budget);
+    this.breakdownLoading = { ...this.breakdownLoading, [key]: true };
+    this.breakdownErrors = { ...this.breakdownErrors, [key]: null };
+    try {
+      const result = await this.explainBudget(budget);
+      if (!this.isConnected) return;
+      this.breakdownContributions = {
+        ...this.breakdownContributions,
+        [key]: result ?? [],
+      };
+    } catch (err) {
+      if (!this.isConnected) return;
+      this.breakdownErrors = {
+        ...this.breakdownErrors,
+        [key]: err instanceof Error ? err.message : 'Failed to load weighted breakdown',
+      };
+    } finally {
+      if (this.isConnected) {
+        this.breakdownLoading = { ...this.breakdownLoading, [key]: false };
+      }
+    }
+  }
+
+  private renderQuotaBreakdown(budget: BudgetListItem): TemplateResult {
+    const key = this.budgetKey(budget);
+    const expanded = Boolean(this.expandedBreakdowns[key]);
+    const loading = Boolean(this.breakdownLoading[key]);
+    const error = this.breakdownErrors[key];
+    const revisions = budget.contributions ?? this.breakdownContributions[key];
+    const panelId = `quota-breakdown-${key.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+
+    const formatRawCount = (value: number | null): TemplateResult =>
+      value === null
+        ? html`<span class="breakdown-unknown">Unknown</span>`
+        : html`${formatNumber(value)}`;
+
+    return html`
+      <div class="breakdown-section" data-testid="quota-breakdown-section">
+        <button
+          type="button"
+          class="breakdown-toggle"
+          aria-expanded=${expanded ? 'true' : 'false'}
+          aria-controls=${panelId}
+          data-testid="quota-breakdown-toggle"
+          @click=${() => void this.toggleBreakdown(budget)}
+        >
+          <sl-icon name=${expanded ? 'chevron-up' : 'chevron-down'}></sl-icon>
+          <span>${expanded ? 'Hide weighted breakdown' : 'Show weighted breakdown'}</span>
+        </button>
+
+        ${expanded
+          ? html`
+              <div id=${panelId} class="breakdown-body" data-testid="quota-breakdown-body">
+                ${loading
+                  ? html`
+                      <div class="breakdown-status" data-testid="quota-breakdown-loading">
+                        <sl-spinner></sl-spinner>
+                        <span>Loading weighted breakdown...</span>
+                      </div>
+                    `
+                  : error
+                    ? html`
+                        <div class="breakdown-error" data-testid="quota-breakdown-error">
+                          <span>${error}</span>
+                          <sl-button
+                            size="small"
+                            variant="text"
+                            @click=${() => void this.loadBreakdown(budget)}
+                          >
+                            Retry
+                          </sl-button>
+                        </div>
+                      `
+                    : !revisions || revisions.length === 0
+                      ? html`
+                          <div class="breakdown-status" data-testid="quota-breakdown-empty">
+                            No weighted usage recorded in this window.
+                          </div>
+                        `
+                      : html`
+                          ${revisions.length > 1
+                            ? html`
+                                <div
+                                  class="breakdown-mixed-note"
+                                  data-testid="quota-breakdown-mixed-revisions"
+                                >
+                                  Multiple weight schedule revisions applied in this window; each
+                                  revision is subtotaled separately.
+                                </div>
+                              `
+                            : nothing}
+                          ${revisions.map(
+                            (rev) => html`
+                              <div
+                                class="breakdown-revision"
+                                data-testid="quota-breakdown-revision"
+                                data-revision=${String(rev.revision)}
+                              >
+                                <div class="breakdown-revision-header">
+                                  <div>
+                                    <span class="breakdown-revision-title">
+                                      Schedule rev ${rev.revision}
+                                    </span>
+                                    <span class="breakdown-revision-sub">
+                                      · effective ${formatUtcTimestamp(rev.effective_from)}
+                                    </span>
+                                  </div>
+                                  <span
+                                    class="breakdown-revision-subtotal"
+                                    data-testid="quota-breakdown-subtotal"
+                                  >
+                                    Subtotal:
+                                    ${formatBudgetAmount(
+                                      rev.subtotal_millis,
+                                      BUDGET_UNIT_QUOTA_MILLIS,
+                                      { saturated: rev.saturated }
+                                    )}
+                                  </span>
+                                </div>
+                                <div class="breakdown-table-wrap">
+                                  <table class="breakdown-table">
+                                    <thead>
+                                      <tr>
+                                        <th>Token bucket</th>
+                                        <th class="num">Weight</th>
+                                        <th class="num">Raw tokens</th>
+                                        <th class="num">Weighted</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      <tr data-bucket="input">
+                                        <td>Input</td>
+                                        <td class="num">${rev.weights.input}×</td>
+                                        <td class="num" data-testid="quota-raw-input">
+                                          ${formatRawCount(rev.raw.input)}
+                                        </td>
+                                        <td class="num">
+                                          ${formatBudgetAmount(
+                                            rev.weighted_millis.input,
+                                            BUDGET_UNIT_QUOTA_MILLIS
+                                          )}
+                                        </td>
+                                      </tr>
+                                      <tr data-bucket="output">
+                                        <td>Output</td>
+                                        <td class="num">${rev.weights.output}×</td>
+                                        <td class="num" data-testid="quota-raw-output">
+                                          ${formatRawCount(rev.raw.output)}
+                                        </td>
+                                        <td class="num">
+                                          ${formatBudgetAmount(
+                                            rev.weighted_millis.output,
+                                            BUDGET_UNIT_QUOTA_MILLIS
+                                          )}
+                                        </td>
+                                      </tr>
+                                      <tr data-bucket="cache_read">
+                                        <td>Cache read</td>
+                                        <td class="num">${rev.weights.cache_read}×</td>
+                                        <td class="num" data-testid="quota-raw-cache-read">
+                                          ${formatRawCount(rev.raw.cache_read)}
+                                        </td>
+                                        <td class="num">
+                                          ${formatBudgetAmount(
+                                            rev.weighted_millis.cache_read,
+                                            BUDGET_UNIT_QUOTA_MILLIS
+                                          )}
+                                        </td>
+                                      </tr>
+                                      <tr data-bucket="cache_write">
+                                        <td>Cache write</td>
+                                        <td class="num">${rev.weights.cache_write}×</td>
+                                        <td class="num" data-testid="quota-raw-cache-write">
+                                          ${formatRawCount(rev.raw.cache_write)}
+                                        </td>
+                                        <td class="num">
+                                          ${formatBudgetAmount(
+                                            rev.weighted_millis.cache_write,
+                                            BUDGET_UNIT_QUOTA_MILLIS
+                                          )}
+                                        </td>
+                                      </tr>
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            `
+                          )}
+                        `}
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
   }
 
   private openOverrideDialog(budget: BudgetListItem): void {
@@ -701,26 +1109,41 @@ export class ScionTokenBudgetsPanel extends LitElement {
     const isClearing = this.clearingBudgetId === budget.id;
     const members = hasGroupFields(budget) ? budget.members : undefined;
     const usd = isUsdBudget(budget);
-    const effectiveUnit = usd ? BUDGET_UNIT_USD_MICROS : budget.unit || 'tokens';
-    const isPartial = usd && budget.coverage === 'partial';
-    const isSaturated = usd && Boolean(budget.saturated);
-    const coverageDetail = usd ? formatBudgetCoverageDetail(budget) : null;
+    const quota = isQuotaBudget(budget);
+    const effectiveUnit = usd
+      ? BUDGET_UNIT_USD_MICROS
+      : quota
+        ? BUDGET_UNIT_QUOTA_MILLIS
+        : budget.unit || 'tokens';
+    const isPartial = (usd || quota) && budget.coverage === 'partial';
+    const isSaturated = (usd || quota) && Boolean(budget.saturated);
+    const coverageDetail = usd || quota ? formatBudgetCoverageDetail(budget) : null;
     const unmeasuredDeny = isBudgetUnmeasuredDenyActive(budget, this.unmeasuredPolicy);
-    const notifiedThresholds = usd ? formatNotifiedThresholds(budget.thresholds_notified) : [];
+    const notifiedThresholds =
+      usd || quota ? formatNotifiedThresholds(budget.thresholds_notified) : [];
+    const pacing = quota ? computeWeeklyQuotaPacing(budget) : null;
 
     const consumedFormatted = formatBudgetAmount(budget.consumed, effectiveUnit, {
       saturated: isSaturated,
       partial: isPartial,
+      exact: quota ? budget.consumed_exact : undefined,
     });
     const consumedTitle = formatBudgetExact(budget.consumed, effectiveUnit, {
       saturated: isSaturated,
+      exact: quota ? budget.consumed_exact : undefined,
     });
     const capFormatted = isUnlimited
       ? 'Unlimited'
       : usd
         ? `${formatBudgetAmount(budget.cap!, effectiveUnit)} Est.`
-        : `${formatTokenAmount(budget.cap!)} tokens`;
-    const capTitle = isUnlimited ? 'Unlimited' : formatBudgetExact(budget.cap!, effectiveUnit);
+        : quota
+          ? formatBudgetAmount(budget.cap!, effectiveUnit, { exact: budget.cap_exact })
+          : `${formatTokenAmount(budget.cap!)} tokens`;
+    const capTitle = isUnlimited
+      ? 'Unlimited'
+      : formatBudgetExact(budget.cap!, effectiveUnit, {
+          exact: quota ? budget.cap_exact : undefined,
+        });
 
     return html`
       <div
@@ -749,6 +1172,11 @@ export class ScionTokenBudgetsPanel extends LitElement {
               ${isPartial
                 ? html`<sl-badge variant="warning" data-testid="budget-coverage-badge">
                     Partial coverage
+                  </sl-badge>`
+                : nothing}
+              ${isSaturated
+                ? html`<sl-badge variant="warning" data-testid="budget-saturated-badge">
+                    Saturated
                   </sl-badge>`
                 : nothing}
               ${unmeasuredDeny
@@ -821,12 +1249,53 @@ export class ScionTokenBudgetsPanel extends LitElement {
               ></sl-progress-bar>
             `
           : nothing}
+        ${pacing
+          ? html`
+              <div class="pacing-row" data-testid="quota-pacing-summary">
+                <span class="pacing-summary">
+                  ${isPartial ? '≥ ' : ''}${pacing.percentUsed}%${isSaturated ? '+' : ''} used ·
+                  ${pacing.percentElapsed}% of week elapsed ·
+                  ${pacing.overMillis > 0n
+                    ? `${formatQuotaMillisToUnits(pacing.overMillis)} units over`
+                    : `${formatQuotaMillisToUnits(pacing.remainingMillis)} units left`}
+                </span>
+                <span class="pacing-next" data-testid="quota-pacing-next">
+                  ${pacing.nextThresholdPercent !== null
+                    ? `Next: ${pacing.nextThresholdConsequence}`
+                    : pacing.nextThresholdConsequence}
+                </span>
+              </div>
+            `
+          : nothing}
 
         <div class="budget-meta">
-          <span class="meta-item" data-testid="budget-window-end">
+          <span
+            class="meta-item"
+            data-testid="budget-window-end"
+            title=${formatUtcTimestamp(budget.window_end_utc)}
+          >
             <sl-icon name="clock"></sl-icon>
-            Resets ${formatUtcTimestamp(budget.window_end_utc)}
+            ${quota
+              ? html`Resets ${formatInstantWithZone(budget.window_end_utc)}
+                  <span class="meta-utc">(${formatUtcTimestamp(budget.window_end_utc)})</span>`
+              : html`Resets ${formatUtcTimestamp(budget.window_end_utc)}`}
           </span>
+          ${quota
+            ? html`
+                <span
+                  class="meta-item"
+                  data-testid="budget-last-receipt"
+                  title=${budget.last_receipt_at
+                    ? formatUtcTimestamp(budget.last_receipt_at)
+                    : 'No usage recorded in this window'}
+                >
+                  <sl-icon name="clock-history"></sl-icon>
+                  ${budget.last_receipt_at
+                    ? html`Last receipt ${formatInstantWithZone(budget.last_receipt_at)}`
+                    : html`No usage recorded yet`}
+                </span>
+              `
+            : nothing}
           ${notifiedThresholds.length > 0
             ? html`
                 <span class="meta-item" data-testid="budget-thresholds-notified">
@@ -878,6 +1347,9 @@ export class ScionTokenBudgetsPanel extends LitElement {
                   : nothing}
               </div>
             `
+          : nothing}
+        ${quota && (this.explainBudget || budget.contributions !== undefined)
+          ? this.renderQuotaBreakdown(budget)
           : nothing}
         ${members !== undefined ? this.renderMemberBreakdown(members, usd) : nothing}
       </div>
@@ -985,8 +1457,11 @@ export class ScionTokenBudgetsPanel extends LitElement {
   }
 
   private getVisibleBudgets(): BudgetListItem[] {
-    if (this.pricingEnabled) return this.budgets;
-    return this.budgets.filter((b) => !isUsdBudget(b));
+    return this.budgets.filter((b) => {
+      if (!this.pricingEnabled && isUsdBudget(b)) return false;
+      if (!this.operationalQuotasOn && isQuotaBudget(b)) return false;
+      return true;
+    });
   }
 
   override render(): TemplateResult {
