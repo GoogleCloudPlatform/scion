@@ -164,15 +164,27 @@ func TestVerifyTranscript_RejectionGuards(t *testing.T) {
 			"Budget is 12% on A and $5 on B across all of the packages on the main release branch today",
 			"Budget is $12 on A and 5% on B across all of the packages on the main release branch today"},
 
-		// Changed or dropped magnitudes.
+		// Changed or dropped magnitudes and bound scale swaps.
 		{"thousand to million long", migLong("two thousand"), migLong("two million")},
 		{"thousand to billion long", migLong("two thousand"), migLong("two billion")},
 		{"thousand dropped long", migLong("two thousand"), migLong("two")},
 		{"hundred to thousand after tens long", migLong("twenty hundred"), migLong("twenty thousand")},
 		{"hundreds to thousands long", migLong("hundreds of"), migLong("thousands of")},
 		{"thousands to millions long", migLong("thousands of"), migLong("millions of")},
+		{"swapped scale-to-value binding long",
+			"The team has confirmed the final figures for the report are 2 million requests and 3 failures and the details are available in the latest version today",
+			"The team has confirmed the final figures for the report are 2 requests and 3 million failures and the details are available in the latest version today"},
+		{"swapped scale-to-value binding bare numbers long",
+			"The team has confirmed the final figures for the report are 2 million and 3 and the details are available in the latest version today",
+			"The team has confirmed the final figures for the report are 2 and 3 million and the details are available in the latest version today"},
+		{"swapped scale-to-value binding repeated value long",
+			"The team has confirmed the final figures for the report are 2 million on Monday and 2 on Tuesday and the details are available in the latest version today",
+			"The team has confirmed the final figures for the report are 2 on Monday and 2 million on Tuesday and the details are available in the latest version today"},
+		{"swapped currency scale-to-value binding long",
+			"The team has confirmed the final figures for the report are $2 million and $3 and the details are available in the latest version today",
+			"The team has confirmed the final figures for the report are $2 and $3 million and the details are available in the latest version today"},
 
-		// Changed or dropped time zones.
+		// Changed or dropped time zones, bound zone swaps, and signed offsets.
 		{"UTC to PST long", meridLong("3 PM UTC"), meridLong("3 PM PST")},
 		{"EST to PST long", meridLong("3 PM EST"), meridLong("3 PM PST")},
 		{"UTC dropped long", meridLong("3 PM UTC"), meridLong("3 PM")},
@@ -180,6 +192,22 @@ func TestVerifyTranscript_RejectionGuards(t *testing.T) {
 		{"24h UTC to CET long",
 			"The designer said the cutoff window is 14:30 UTC for the release branch on the main queue today",
 			"The designer said the cutoff window is 14:30 CET for the release branch on the main queue today"},
+		{"swapped timezone-to-time binding long",
+			"The team has confirmed the final windows for the report are 3 PM UTC and 4 PM and the details are available in the latest version today",
+			"The team has confirmed the final windows for the report are 3 PM and 4 PM UTC and the details are available in the latest version today"},
+		{"swapped timezone-to-time binding repeated value long",
+			"The team has confirmed the final windows for the report are 3 PM UTC and 3 PM and the details are available in the latest version today",
+			"The team has confirmed the final windows for the report are 3 PM and 3 PM UTC and the details are available in the latest version today"},
+		{"swapped 24h timezone-to-time binding long",
+			"The team has confirmed the final windows for the report are 14:30 UTC and 15:00 and the details are available in the latest version today",
+			"The team has confirmed the final windows for the report are 14:30 and 15:00 UTC and the details are available in the latest version today"},
+		{"UTC signed offset flip HH:MM long", meridLong("3 PM UTC+05:00"), meridLong("3 PM UTC-05:00")},
+		{"UTC signed offset flip short hour long", meridLong("3 PM UTC+5"), meridLong("3 PM UTC-5")},
+		{"GMT signed offset flip long", meridLong("3 PM GMT+2"), meridLong("3 PM GMT-2")},
+		{"standalone UTC signed offset flip long",
+			"All audit timestamps are normalized to UTC+05:00 across the primary cluster and archive pipeline today",
+			"All audit timestamps are normalized to UTC-05:00 across the primary cluster and archive pipeline today"},
+		{"UTC offset sign dropped long", meridLong("3 PM UTC+5"), meridLong("3 PM UTC 5")},
 
 		// Status and boolean reversals.
 		{"approved to blocked long", relLong("approved"), relLong("blocked")},
@@ -213,6 +241,18 @@ func TestVerifyTranscript_RejectionGuards(t *testing.T) {
 		{"short spelled percent still rejected", "Coverage reached 75% on main.", "Coverage reached seventy-five percent on main.", VerifyMismatch},
 		// Existing folded hundred equivalents stay accepted.
 		{"twelve hundred matches 1200", "Processed 1,200 rows cleanly.", "Processed twelve hundred rows cleanly.", VerifyOK},
+		// Faithful controls for bound scales, bound zones, signed offsets, and repeated values.
+		{"faithful repeated bound scales",
+			"The team has confirmed the final figures for the report are 2 million on Monday and 2 million on Tuesday today",
+			"The team has confirmed the final figures for the report are 2 million on Monday and 2 million on Tuesday today",
+			VerifyOK},
+		{"faithful repeated bound timezones",
+			"The team has confirmed the final windows for the report are 3 PM UTC and 3 PM UTC in the main office today",
+			"The team has confirmed the final windows for the report are 3 PM UTC and 3 PM UTC in the main office today",
+			VerifyOK},
+		{"faithful signed UTC offset HH:MM", meridLong("3 PM UTC+05:00"), meridLong("3 PM UTC+05:00"), VerifyOK},
+		{"faithful signed UTC offset short hour", meridLong("3 PM UTC+5"), meridLong("3 PM UTC+5"), VerifyOK},
+		{"faithful spoken time with UTC", meridLong("3:15 PM UTC"), meridLong("three fifteen p.m. UTC"), VerifyOK},
 		// Harmless inflections of new status words stay accepted.
 		{"approved inflection kept", relLong("approved"), relLong("approves"), VerifyOK},
 		{"enabled inflection kept", flagLong("enabled"), flagLong("enables"), VerifyOK},

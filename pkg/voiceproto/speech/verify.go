@@ -65,11 +65,12 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 	if len(want) == 0 {
 		return VerifyMismatch
 	}
-	if !numbersEqual(want, got) || !valueUnitsEqual(approved, transcript) || !slices.Equal(polarityOf(want), polarityOf(got)) {
+	exactWant, exactGot := exactTokens(approved), exactTokens(transcript)
+	if !numbersEqual(want, got) || !slices.Equal(valueUnitsOf(exactWant), valueUnitsOf(exactGot)) || !slices.Equal(polarityOf(want), polarityOf(got)) {
 		return VerifyMismatch
 	}
 	endsDiffer := got[0] != want[0] || got[len(got)-1] != want[len(want)-1]
-	for _, f := range []func([]string) []string{outcomeOf, meridiemOf, magnitudeOf, timezoneOf} {
+	for _, f := range []func([]string) []string{outcomeOf, meridiemOf, magnitudeOf} {
 		w, g := f(want), f(got)
 		if slices.Equal(w, g) {
 			continue
@@ -81,6 +82,17 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 			continue
 		}
 		return VerifyMismatch
+	}
+	if wz, gz := timezoneOf(exactWant), timezoneOf(exactGot); !slices.Equal(wz, gz) {
+		if !endsDiffer || len(gz) >= len(wz) ||
+			(!slices.Equal(gz, wz[:len(gz)]) && !slices.Equal(gz, wz[len(wz)-len(gz):])) {
+			return VerifyMismatch
+		}
+	}
+	if wz, gz := valueZonesOf(exactWant), valueZonesOf(exactGot); !slices.Equal(wz, gz) {
+		if !endsDiffer || !trailingZoneTruncated(exactWant, wz, gz) {
+			return VerifyMismatch
+		}
 	}
 	lcs := lcsLen(want, got)
 	if lcs*100 < minMatchPercent*len(want) {
@@ -240,26 +252,32 @@ var prefixCurrencySymbols = map[string]string{
 	"€": "€", "£": "£", "¥": "¥",
 }
 
-// valueUnitsEqual reports whether both texts bind the same material unit to
-// each number token in order. It reuses exactTokens' material-symbol
-// normalization without altering tokenize or broadening LCS acceptance.
-func valueUnitsEqual(approved, transcript string) bool {
-	return slices.Equal(valueUnitsOf(exactTokens(approved)), valueUnitsOf(exactTokens(transcript)))
-}
-
+// valueUnitsOf binds each number token in exactTokens output to its adjacent
+// magnitude word and material unit in order. Reusing exactTokens preserves
+// material-symbol normalization ("%"/"percent", "$"/"dollars", "$5" -> "5 $")
+// without altering tokenize or broadening LCS acceptance.
 func valueUnitsOf(ts []string) []string {
 	var out []string
 	for i, t := range ts {
 		if !isNumberToken(t) {
 			continue
 		}
-		unit := ""
+		mag, unit := "", ""
 		if i+1 < len(ts) {
-			if u, ok := canonicalUnitWords[ts[i+1]]; ok {
+			if m, ok := magnitudeWords[ts[i+1]]; ok {
+				mag = m
+				if i+2 < len(ts) {
+					if u, ok := canonicalUnitWords[ts[i+2]]; ok {
+						unit = u
+					}
+				}
+			} else if u, ok := canonicalUnitWords[ts[i+1]]; ok {
 				unit = u
-			} else if _, isMag := magnitudeWords[ts[i+1]]; isMag && i+2 < len(ts) {
-				if u, ok := canonicalUnitWords[ts[i+2]]; ok {
-					unit = u
+				// exactTokens normalizes "$2 million" to ["2", "$", "million"].
+				if unit == "$" && i+2 < len(ts) {
+					if m, ok := magnitudeWords[ts[i+2]]; ok {
+						mag = m
+					}
 				}
 			}
 		}
@@ -268,7 +286,7 @@ func valueUnitsOf(ts []string) []string {
 				unit = u
 			}
 		}
-		out = append(out, normalizeNumberToken(t)+":"+unit)
+		out = append(out, normalizeNumberToken(t)+":"+mag+":"+unit)
 	}
 	return out
 }
@@ -334,14 +352,68 @@ func precededByTime(ts []string, i int) bool {
 	return (ts[i-1] == "am" || ts[i-1] == "pm") && i > 1 && isNumberToken(ts[i-2])
 }
 
+// signedZoneAt returns the canonical timezone token at ts[i] (from exactTokens),
+// preserving "+"/"-" signs on numeric UTC/GMT offsets (e.g. "utc+", "utc-").
+func signedZoneAt(ts []string, i int) (string, bool) {
+	t := ts[i]
+	if !timezoneWords[t] && (!timeContextTimezoneWords[t] || !precededByTime(ts, i)) {
+		return "", false
+	}
+	if (t == "utc" || t == "gmt") && i+2 < len(ts) && isNumberToken(ts[i+2]) {
+		switch ts[i+1] {
+		case "+":
+			return t + "+", true
+		case "-", "\u2212":
+			return t + "-", true
+		}
+	}
+	return t, true
+}
+
 func timezoneOf(ts []string) []string {
 	var out []string
-	for i, t := range ts {
-		if timezoneWords[t] || (timeContextTimezoneWords[t] && precededByTime(ts, i)) {
-			out = append(out, t)
+	for i := range ts {
+		if z, ok := signedZoneAt(ts, i); ok {
+			out = append(out, z)
 		}
 	}
 	return out
+}
+
+// valueZonesOf binds each number token in exactTokens output to any timezone
+// token that follows it directly or after an AM/PM meridiem.
+func valueZonesOf(ts []string) []string {
+	var out []string
+	for i, t := range ts {
+		if !isNumberToken(t) {
+			continue
+		}
+		zone := ""
+		j := i + 1
+		if j < len(ts) && (ts[j] == "am" || ts[j] == "pm") {
+			j++
+		}
+		if j < len(ts) {
+			if z, ok := signedZoneAt(ts, j); ok {
+				zone = z
+			}
+		}
+		out = append(out, normalizeNumberToken(t)+":"+zone)
+	}
+	return out
+}
+
+// trailingZoneTruncated reports whether wz and gz differ only because a
+// timezone token at the very end of exactWant was cut off.
+func trailingZoneTruncated(exactWant, wz, gz []string) bool {
+	if len(exactWant) == 0 || len(wz) == 0 || len(wz) != len(gz) {
+		return false
+	}
+	if _, ok := signedZoneAt(exactWant, len(exactWant)-1); !ok {
+		return false
+	}
+	last := len(wz) - 1
+	return slices.Equal(wz[:last], gz[:last]) && strings.HasSuffix(gz[last], ":")
 }
 
 func lcsLen(a, b []string) int {
