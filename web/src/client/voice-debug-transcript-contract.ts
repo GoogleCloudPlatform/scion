@@ -132,10 +132,27 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+const RFC3339 =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
 
+function isLeapYear(y: number): boolean {
+  return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+}
+
+/** Strict RFC3339 with real calendar dates and time ranges (no 24:00, no Feb 30). */
 function isRfc3339(v: unknown): v is string {
-  return typeof v === 'string' && RFC3339.test(v) && Number.isFinite(Date.parse(v));
+  if (typeof v !== 'string') return false;
+  const m = RFC3339.exec(v);
+  if (!m) return false;
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+  const offH = m[7] === undefined ? 0 : Number(m[7]);
+  const offM = m[8] === undefined ? 0 : Number(m[8]);
+  if (month < 1 || month > 12) return false;
+  const dim = [31, isLeapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (day < 1 || day > dim[month - 1]) return false;
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  if (offH > 23 || offM > 59) return false;
+  return Number.isFinite(Date.parse(v));
 }
 
 function optionalTimestamp(v: unknown, name: string): DecodeResult<string | null> {
@@ -146,6 +163,11 @@ function optionalTimestamp(v: unknown, name: string): DecodeResult<string | null
 
 /**
  * Strictly decodes a Hub `debug.transcript.state` frame. Never throws.
+ *
+ * S2b callers MUST treat a decode error (including `active: true` with a
+ * `stop_reason`, or an `active` frame without a valid capture cutoff) as a
+ * fence/stop, never ignore it.
+ *
  * Fields outside the schema (including any owner/user field) are ignored.
  */
 export function decodeDebugTranscriptState(raw: unknown): DecodeResult<DebugTranscriptStateFrame> {
