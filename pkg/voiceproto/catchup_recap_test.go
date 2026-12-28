@@ -42,6 +42,14 @@ func newFakeRecapProvider(transcript string) *fakeRecapProvider {
 	}
 }
 
+func (p *fakeRecapProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID, text string, format AudioFormat, frameCount int) ([][]byte, string, error) {
+	frames, err := p.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+	if err != nil {
+		return nil, "", err
+	}
+	return frames, text, nil
+}
+
 func (p *fakeRecapProvider) SynthesizeCatchupRecap(ctx context.Context, req CatchupRecapRequest, format AudioFormat) ([][]byte, string, error) {
 	p.mu.Lock()
 	p.recapCalls++

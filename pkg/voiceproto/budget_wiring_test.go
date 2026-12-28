@@ -186,6 +186,14 @@ func (p *budgetHookProvider) SynthesizeSpeech(ctx context.Context, ref, text str
 	return p.SimProvider.SynthesizeSpeech(ctx, ref, text, f, n)
 }
 
+func (p *budgetHookProvider) SynthesizeSpeechWithTranscript(ctx context.Context, ref, text string, f AudioFormat, n int) ([][]byte, string, error) {
+	frames, err := p.SynthesizeSpeech(ctx, ref, text, f, n)
+	if err != nil {
+		return nil, "", err
+	}
+	return frames, text, nil
+}
+
 type hookRig struct {
 	sess  *Session
 	prov  *budgetHookProvider

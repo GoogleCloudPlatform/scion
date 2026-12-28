@@ -27,8 +27,10 @@ import (
 // evidence, and direct replies for Inbox confirmation tests.
 type scriptedConfirmProvider struct {
 	*SimProvider
-	turns []func(UtteranceRequest) ProviderPlan
-	idx   int
+	turns           []func(UtteranceRequest) ProviderPlan
+	idx             int
+	synthTranscript func(text string) string
+	synthAsked      []string
 }
 
 func (p *scriptedConfirmProvider) PlanUtterance(ctx context.Context, req UtteranceRequest) (ProviderPlan, error) {
@@ -38,6 +40,18 @@ func (p *scriptedConfirmProvider) PlanUtterance(ctx context.Context, req Utteran
 		return fn(req), nil
 	}
 	return p.SimProvider.PlanUtterance(ctx, req)
+}
+
+func (p *scriptedConfirmProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID, text string, format AudioFormat, frameCount int) ([][]byte, string, error) {
+	p.synthAsked = append(p.synthAsked, text)
+	frames, err := p.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+	if err != nil {
+		return nil, "", err
+	}
+	if p.synthTranscript != nil {
+		return frames, p.synthTranscript(text), nil
+	}
+	return frames, text, nil
 }
 
 type inboxConfirmRig struct {

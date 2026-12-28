@@ -718,7 +718,7 @@ func TestSession_SmuggledLeadInClarification_HubRendersCanonicalZeroProse(t *tes
 		{AgentID: "build-blue", Project: "blue", Role: "build", Allowed: true},
 	}
 	disp := NewSimDispatcher(agents)
-	sess := NewSession(prov, disp, SessionConfig{
+	sess := NewSession(withVerifiedSpeech(prov), disp, SessionConfig{
 		SessionID:       "vs_smuggled_clarify",
 		FeedCorrelation: true,
 		Directory:       agents,

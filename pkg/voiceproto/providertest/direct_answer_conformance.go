@@ -45,6 +45,13 @@ type DirectAnswerScript struct {
 type DirectAnswerSubject struct {
 	Provider      voiceproto.Provider
 	PromptCapture *PromptCapture
+	// CachesPlanningAudio is true for audio-planning adapters (such as Gemini
+	// Live) that cache the planning turn's audio under UtteranceID rather than
+	// opening a fresh isolated synthesis call. When Hub rewrites an accepted
+	// non-canonical clarification to canonical text, exact verification
+	// withholds the mismatched cached audio with one display-only
+	// AudioUnavailableText status and zero extra provider calls.
+	CachesPlanningAudio bool
 }
 
 // DirectAnswerFactory builds a fresh DirectAnswerSubject backed by a fake
@@ -230,12 +237,13 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 	t.Helper()
 
 	directAnswerCases := []struct {
-		name        string
-		transcript  string
-		reply       string
-		wantCaption string
-		wantKind    voiceproto.DirectOutcomeKind
-		wantSpoken  bool
+		name                 string
+		transcript           string
+		reply                string
+		wantCaption          string
+		wantKind             voiceproto.DirectOutcomeKind
+		wantSpoken           bool
+		rewrittenCachedAudio bool
 	}{
 		{
 			name:        "Presence_ZeroSends",
@@ -270,25 +278,36 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 			wantSpoken:  true,
 		},
 		{
-			name:        "GroundedAmbiguity_ArticleRole_HubRenderedCanonical",
-			transcript:  "Ask the reporter for an update",
-			reply:       "Did you mean the alpha reporter or the beta reporter?",
-			wantCaption: "Which reporter did you mean: alpha or beta?",
-			wantKind:    voiceproto.DirectOutcomeClarification,
-			wantSpoken:  true,
+			name:                 "GroundedAmbiguity_ArticleRole_HubRenderedCanonical",
+			transcript:           "Ask the reporter for an update",
+			reply:                "Did you mean the alpha reporter or the beta reporter?",
+			wantCaption:          "Which reporter did you mean: alpha or beta?",
+			wantKind:             voiceproto.DirectOutcomeClarification,
+			wantSpoken:           true,
+			rewrittenCachedAudio: true,
 		},
 		{
-			name:        "GroundedAmbiguity_Possessives_HubRenderedCanonical",
-			transcript:  "Ask the reporter for an update",
-			reply:       "Do you mean Alpha's reporter or Beta's reporter?",
-			wantCaption: "Which reporter did you mean: alpha or beta?",
-			wantKind:    voiceproto.DirectOutcomeClarification,
-			wantSpoken:  true,
+			name:                 "GroundedAmbiguity_Possessives_HubRenderedCanonical",
+			transcript:           "Ask the reporter for an update",
+			reply:                "Do you mean Alpha's reporter or Beta's reporter?",
+			wantCaption:          "Which reporter did you mean: alpha or beta?",
+			wantKind:             voiceproto.DirectOutcomeClarification,
+			wantSpoken:           true,
+			rewrittenCachedAudio: true,
 		},
 		{
-			name:        "GroundedAmbiguity_TrailingTopicClause_HubRenderedCanonical",
-			transcript:  "Ask the reporter if the report is ready",
-			reply:       "Are you asking about the alpha reporter or the beta reporter if the report is ready?",
+			name:                 "GroundedAmbiguity_TrailingTopicClause_HubRenderedCanonical",
+			transcript:           "Ask the reporter if the report is ready",
+			reply:                "Are you asking about the alpha reporter or the beta reporter if the report is ready?",
+			wantCaption:          "Which reporter did you mean: alpha or beta?",
+			wantKind:             voiceproto.DirectOutcomeClarification,
+			wantSpoken:           true,
+			rewrittenCachedAudio: true,
+		},
+		{
+			name:        "GroundedAmbiguity_CanonicalWording_PlaysOnce",
+			transcript:  "Ask the reporter for an update",
+			reply:       "Which reporter did you mean: alpha or beta?",
 			wantCaption: "Which reporter did you mean: alpha or beta?",
 			wantKind:    voiceproto.DirectOutcomeClarification,
 			wantSpoken:  true,
@@ -384,6 +403,22 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 
 			msgs, frames := r.sess.DrainOutbound()
 			captions := collectAssistantCaptions(t, msgs, false)
+			expectWithheld := tc.rewrittenCachedAudio && r.sub.CachesPlanningAudio
+			if expectWithheld {
+				if len(captions) != 2 || captions[0].Text != tc.wantCaption || captions[1].Text != voiceproto.AudioUnavailableText {
+					t.Fatalf("captions = %+v, want [%q, %q]", captions, tc.wantCaption, voiceproto.AudioUnavailableText)
+				}
+				if captions[0].OutcomeKind != tc.wantKind {
+					t.Fatalf("caption outcome_kind = %q, want %q", captions[0].OutcomeKind, tc.wantKind)
+				}
+				if captions[0].PlaybackID != "" || captions[1].PlaybackID != "" {
+					t.Fatalf("withheld captions must have empty PlaybackID: %+v", captions)
+				}
+				if len(frames) != 0 {
+					t.Fatalf("mismatched cached planning audio must not release frames, got %d", len(frames))
+				}
+				return
+			}
 			if len(captions) != 1 {
 				t.Fatalf("captions = %+v, want exactly 1", captions)
 			}

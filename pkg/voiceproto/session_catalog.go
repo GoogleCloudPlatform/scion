@@ -16,10 +16,12 @@ package voiceproto
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 // CatalogDiagnostics holds content-free counters separating disabled reads,
@@ -178,6 +180,24 @@ func unavailableTextForKind(k recall.Kind) string {
 	}
 }
 
+// requiresExactDirectVerification reports whether a direct outcome is a
+// clarification, refusal, or limitation line whose spoken audio must match its
+// authorized caption verbatim before any frame is released. Ordinary answers
+// (DirectOutcomeAnswer) are intentionally excluded so normal answer speech and
+// cached provider audio are preserved unchanged.
+func requiresExactDirectVerification(kind DirectOutcomeKind) bool {
+	switch kind {
+	case DirectOutcomeClarification,
+		DirectOutcomeLimitation,
+		DirectOutcomeUnsupported,
+		DirectOutcomeUnavailable,
+		DirectOutcomeUnverifiable:
+		return true
+	default:
+		return false
+	}
+}
+
 // emitLocalDirectOutcomeLocked emits a Hub-authored direct outcome (such as
 // prepared spoken help or a rejected memory proposal) through the normal
 // direct-answer speech/caption pipeline. Caller holds s.mu; releases s.mu
@@ -202,7 +222,8 @@ func (s *Session) emitLocalDirectOutcomeLocked(
 		return nil
 	}
 	clarifyCtx := WithSynthesisPurpose(turnCtx, SynthesisPurposeClarification)
-	frames, directTranscript, _, synthErr := s.synthesizeVerifiedLocked(clarifyCtx, in.UtteranceID, direct.Text, 4, false)
+	verifyExact := requiresExactDirectVerification(direct.Kind)
+	frames, directTranscript, checked, synthErr := s.synthesizeVerifiedLocked(clarifyCtx, in.UtteranceID, direct.Text, 4, verifyExact)
 	if synthErr != nil {
 		discardLocalSpeech(provider, in.UtteranceID)
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
@@ -211,6 +232,10 @@ func (s *Session) emitLocalDirectOutcomeLocked(
 			return nil
 		}
 		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
+		if verifyExact && (!errors.Is(synthErr, errPlaybackSuperseded) || errors.Is(synthErr, errPlaybackGateDenied)) && s.canEmitAudioLocked() && s.activePlayback == nil {
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "local_direct_synthesis_failed")
+			s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
+		}
 		s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, "", false, DebugReasonTextOnlyFallback)
 		s.mu.Unlock()
 		return nil
@@ -224,6 +249,15 @@ func (s *Session) emitLocalDirectOutcomeLocked(
 	if !s.canEmitAudioLocked() || s.activePlayback != nil {
 		discardLocalSpeech(provider, in.UtteranceID)
 		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
+		s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, directTranscript, false, DebugReasonTextOnlyFallback)
+		s.mu.Unlock()
+		return nil
+	}
+	if verifyExact && (!checked || speech.VerifyExactTranscript(direct.Text, directTranscript) != speech.VerifyOK) {
+		discardLocalSpeech(provider, in.UtteranceID)
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "local_direct_speech_unverified")
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
+		s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
 		s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, directTranscript, false, DebugReasonTextOnlyFallback)
 		s.mu.Unlock()
 		return nil
