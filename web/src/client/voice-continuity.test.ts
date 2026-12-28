@@ -441,6 +441,108 @@ describe('VoiceController continuity state machine & C3 guards', () => {
     controller.destroyForTests();
   });
 
+  describe('playback ownership copy evidence', () => {
+    async function connectWith(ready: Partial<SessionReadyMessage>) {
+      const sockets: MockWebSocket[] = [];
+      const controller = new VoiceController({
+        audioEngine: makeFakeAudioEngine(),
+        continuityStorage: new VoiceContinuityStorage({
+          sessionStorage: new MemoryStorage(),
+          localStorage: new MemoryStorage(),
+        }),
+        wsOptions: {
+          url: 'ws://localhost/api/v1/voice/ws',
+          wsFactory: (url, protocols) => {
+            const sock = new MockWebSocket(url, protocols, VOICE_WS_EXT_SUBPROTOCOL);
+            sockets.push(sock);
+            return sock as unknown as WebSocket;
+          },
+        },
+      });
+      const connectP = controller.connect();
+      await new Promise((r) => setTimeout(r, 0));
+      sockets[0].receiveJson(makeReadyEnvelope(ready));
+      await connectP;
+      return { controller, socket: sockets[0] };
+    }
+
+    const lease = (o: object) => ({ v: 1, type: 'playback.lease', epoch: 1, ...o });
+
+    it('single PWA resume: owner ready shows no elsewhere and no announcement', async () => {
+      const { controller } = await connectWith({ playback_owner: true });
+      const st = controller.getState();
+      expect(st.playbackOwner).toBe(true);
+      expect(st.playbackActiveElsewhere).toBe(false);
+      expect(st.playbackLeaseAnnouncement).toBeFalsy();
+      controller.destroyForTests();
+    });
+
+    it('hidden / audio unavailable: non-owner ready is unknown, not elsewhere', async () => {
+      const { controller } = await connectWith({
+        playback_owner: false,
+        playback_lease_generation: 7,
+      });
+      const st = controller.getState();
+      expect(st.playbackOwner).toBe(false);
+      expect(st.playbackActiveElsewhere).toBe(false);
+      expect(st.playbackLeaseGeneration).toBe(7);
+      controller.destroyForTests();
+    });
+
+    it('release with zero owner: no elsewhere claim and no moved announcement', async () => {
+      const { controller, socket } = await connectWith({ playback_owner: true });
+      socket.receiveJson(lease({ owner: true, generation: 3, reason: 'claimed' }));
+      socket.receiveJson(lease({ owner: false, generation: 3, reason: 'released' }));
+      const st = controller.getState();
+      expect(st.playbackOwner).toBe(false);
+      expect(st.playbackActiveElsewhere).toBe(false);
+      expect(st.playbackLeaseAnnouncement).not.toContain('another tab');
+      controller.destroyForTests();
+    });
+
+    it('expired lease without holder evidence is not elsewhere', async () => {
+      const { controller, socket } = await connectWith({ playback_owner: true });
+      socket.receiveJson(lease({ owner: false, generation: 2, reason: 'expired' }));
+      expect(controller.getState().playbackActiveElsewhere).toBe(false);
+      controller.destroyForTests();
+    });
+
+    it('stale same-client generation does not revoke ownership', async () => {
+      const { controller, socket } = await connectWith({
+        playback_owner: true,
+        playback_lease_generation: 5,
+      });
+      socket.receiveJson(lease({ owner: false, generation: 4, reason: 'taken_over' }));
+      const st = controller.getState();
+      expect(st.playbackOwner).toBe(true);
+      expect(st.playbackActiveElsewhere).toBe(false);
+      expect(st.playbackLeaseGeneration).toBe(5);
+      expect(st.playbackLeaseAnnouncement).toBeFalsy();
+      controller.destroyForTests();
+    });
+
+    it('genuine two-tab takeover keeps elsewhere evidence and announcement', async () => {
+      const { controller, socket } = await connectWith({
+        playback_owner: true,
+        playback_lease_generation: 3,
+      });
+      socket.receiveJson(
+        lease({
+          owner: false,
+          generation: 4,
+          reason: 'taken_over',
+          holder_label: 'another tab or device',
+        })
+      );
+      const st = controller.getState();
+      expect(st.playbackOwner).toBe(false);
+      expect(st.playbackActiveElsewhere).toBe(true);
+      expect(st.playbackLeaseGeneration).toBe(4);
+      expect(st.playbackLeaseAnnouncement).toBe('Audio moved to another tab or device.');
+      controller.destroyForTests();
+    });
+  });
+
   it('handles playback lease takeover, Listen here claim, Play again offer, and storage_unavailable', async () => {
     const sockets: MockWebSocket[] = [];
     const audio = makeFakeAudioEngine();
@@ -471,7 +573,8 @@ describe('VoiceController continuity state machine & C3 guards', () => {
     await connectP;
 
     expect(controller.getState().playbackOwner).toBe(false);
-    expect(controller.getState().playbackActiveElsewhere).toBe(true);
+    // session.ready carries no holder evidence, so a non-owner is unknown.
+    expect(controller.getState().playbackActiveElsewhere).toBe(false);
 
     // Click "Listen here" -> sends playback.claim(claim).
     controller.claimPlayback();

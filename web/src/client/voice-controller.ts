@@ -5811,9 +5811,12 @@ export class VoiceController {
             this.syncAutoSession();
           }
         } else if (msg.code === 'playback_lease_lost') {
+          // The error carries no holder evidence, so it neither sets nor
+          // clears the elsewhere flag; it only revokes local ownership.
           this.playbackOwner = false;
-          this.playbackActiveElsewhere = true;
-          this.playbackLeaseAnnouncement = 'Audio moved to another tab or device.';
+          if (this.playbackActiveElsewhere) {
+            this.playbackLeaseAnnouncement = 'Audio moved to another tab or device.';
+          }
           if (this.playbackActive) {
             this.interruptPlayback('playback_lease_lost', false);
           }
@@ -7001,7 +7004,10 @@ export class VoiceController {
       this.lastSessionContinuityActive = !this.continuityDegraded;
       this.playbackOwner =
         typeof ready.playback_owner === 'boolean' ? ready.playback_owner : !this.continuityDegraded;
-      this.playbackActiveElsewhere = !this.playbackOwner && !this.continuityDegraded;
+      // session.ready carries no holder evidence: a non-owner is "unknown",
+      // never "elsewhere". Positive evidence arrives via playback.lease or
+      // the continuity status fetch.
+      this.playbackActiveElsewhere = false;
       this.playbackLeaseGeneration = ready.playback_lease_generation ?? 0;
     } else {
       this.playbackOwner = true;
@@ -7038,17 +7044,26 @@ export class VoiceController {
   }
 
   private handlePlaybackLease(msg: PlaybackLeaseMessage): void {
+    // A lease message for an older generation than the one already seen is
+    // stale; it must not mutate ownership.
+    if (msg.generation < this.playbackLeaseGeneration) {
+      return;
+    }
     const wasOwner = this.playbackOwner;
     this.playbackOwner = msg.owner;
-    if (msg.generation > this.playbackLeaseGeneration) {
-      this.playbackLeaseGeneration = msg.generation;
-    }
-    this.playbackActiveElsewhere = !msg.owner && msg.reason !== 'released';
+    this.playbackLeaseGeneration = msg.generation;
+    // Only positive evidence of another holder counts as "elsewhere";
+    // released/expired/unknown reasons leave nobody holding the lease.
+    const holderEvidence =
+      msg.reason === 'taken_over' ||
+      msg.reason === 'active_elsewhere' ||
+      (typeof msg.holder_label === 'string' && msg.holder_label !== '');
+    this.playbackActiveElsewhere = !msg.owner && holderEvidence;
     if (!msg.owner) {
       if (this.playbackActive) {
         this.interruptPlayback('playback_lease_lost', false);
       }
-      if (wasOwner || msg.reason === 'taken_over') {
+      if (this.playbackActiveElsewhere && (wasOwner || msg.reason === 'taken_over')) {
         this.playbackLeaseAnnouncement = 'Audio moved to another tab or device.';
       }
     } else if (!wasOwner || msg.reason === 'claimed') {

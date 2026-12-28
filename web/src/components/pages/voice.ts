@@ -5870,6 +5870,7 @@ export class ScionPageVoice extends LitElement {
                       class="playback-pill"
                       data-playback-pill
                       data-playback-owner=${playbackOwner ? 'true' : 'false'}
+                      data-playback-elsewhere=${playbackActiveElsewhere ? 'true' : 'false'}
                       tabindex="-1"
                     >
                       <sl-icon
@@ -5878,7 +5879,9 @@ export class ScionPageVoice extends LitElement {
                       ></sl-icon>
                       ${playbackOwner
                         ? 'Audio active on this tab'
-                        : 'Audio playing on another tab or device'}
+                        : playbackActiveElsewhere
+                          ? 'Audio playing on another tab or device'
+                          : 'Audio not active on this tab'}
                     </span>
                   `
                 : nothing}
