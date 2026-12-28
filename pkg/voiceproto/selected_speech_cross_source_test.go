@@ -23,12 +23,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/spoken"
 )
 
-// Offline, synthetic cross-source controls for the selected-speech-only rule:
+// Offline, synthetic session-seam controls for the selected-speech-only rule.
+// They drive Session through its provider interface with generic marker
+// sources; they do not exercise the real OpenAI or Gemini adapters (adapter
+// coverage is tracked separately under ptone/scion#13040). Rule:
 // speech comes only from the selected, speech-capable source; a source that
 // cannot or does not speak never lets another source (or bundled audio) speak
 // in its place; the truthful outcome is shown with the display-only status.
@@ -69,22 +73,40 @@ func (m *markerSource) SynthesizeSpeechWithTranscript(ctx context.Context, ref, 
 	return frames, text, nil
 }
 
-// textOnlySummarizer plans turns but cannot speak: every synthesis attempt is
-// refused. It stands in for a selected text summarizer.
-type textOnlySummarizer struct {
-	*scriptedSpokenProvider
+// textOnlySpeaker stands in for a selected text-only summarizer: it cannot
+// speak, so every synthesis attempt is denied. It counts attempts
+// independently of the connected planner.
+type textOnlySpeaker struct {
+	mu     sync.Mutex
+	denied int
 }
 
-func (t textOnlySummarizer) SynthesizeSpeech(_ context.Context, _, _ string, _ AudioFormat, _ int) ([][]byte, error) {
+func (t *textOnlySpeaker) HasVerifiedSpeechInput() bool { return true }
+
+func (t *textOnlySpeaker) PlanUtterance(context.Context, UtteranceRequest) (ProviderPlan, error) {
+	return ProviderPlan{}, nil
+}
+
+func (t *textOnlySpeaker) RespondToReceipt(context.Context, string, ToolResultMessage) (SpokenResponse, error) {
+	return SpokenResponse{}, ErrSpeechUnavailable
+}
+
+func (t *textOnlySpeaker) SynthesizeSpeech(context.Context, string, string, AudioFormat, int) ([][]byte, error) {
 	t.mu.Lock()
-	t.synth++
+	t.denied++
 	t.mu.Unlock()
 	return nil, ErrSpeechUnavailable
 }
 
-func (t textOnlySummarizer) SynthesizeSpeechWithTranscript(ctx context.Context, ref, text string, format AudioFormat, frameCount int) ([][]byte, string, error) {
+func (t *textOnlySpeaker) SynthesizeSpeechWithTranscript(ctx context.Context, ref, text string, format AudioFormat, frameCount int) ([][]byte, string, error) {
 	frames, err := t.SynthesizeSpeech(ctx, ref, text, format, frameCount)
 	return frames, "", err
+}
+
+func (t *textOnlySpeaker) deniedCalls() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.denied
 }
 
 // useProvider swaps the harness's selected provider, keeping the harness's
@@ -161,9 +183,8 @@ func countStatus(captions []string) int {
 	return n
 }
 
-// The selected adapters. Each has a distinct marker; the OpenAI-style source
-// verifies independent input evidence and the Gemini-style source is driven
-// through the same session seam.
+// Two generic marker sources labelled after the adapters they stand in for.
+// Both use the same verified-input fake, so this is not adapter parity.
 var crossSourceAdapters = []struct {
 	name   string
 	marker int16
@@ -173,13 +194,13 @@ var crossSourceAdapters = []struct {
 }
 
 // Positive control: the selected adapter speaks the readback with its own
-// marker only, the other adapter is never consulted, and no status is shown.
+// marker only, the connected planner is never asked to synthesize, and no
+// status is shown.
 func TestSelectedSpeechCrossSource_SelectedAdapterMarkerOnly(t *testing.T) {
 	for _, a := range crossSourceAdapters {
 		t.Run(a.name, func(t *testing.T) {
 			h := newSpokenHarness(t, true, spoken.ModeOn)
 			selected := newMarkerSource(a.name, a.marker, true)
-			other := newMarkerSource("other", 0x3333, true)
 			h.selectSpeaker(selected)
 			h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
 			o := h.outcome()
@@ -194,8 +215,8 @@ func TestSelectedSpeechCrossSource_SelectedAdapterMarkerOnly(t *testing.T) {
 					t.Fatalf("frame %d carries bundled audio", i)
 				}
 			}
-			if selected.synthCalls() != 1 || other.synthCalls() != 0 {
-				t.Fatalf("selected=%d other=%d synthesis calls", selected.synthCalls(), other.synthCalls())
+			if selected.synthCalls() != 1 || h.prov.synthCalls() != 0 {
+				t.Fatalf("selected=%d planner=%d synthesis calls, want 1 and 0", selected.synthCalls(), h.prov.synthCalls())
 			}
 			if n := countStatus(o.captions); n != 0 {
 				t.Fatalf("status shown %d times beside played speech: %q", n, o.captions)
@@ -216,15 +237,14 @@ func TestSelectedSpeechCrossSource_SelectedAdapterFailureHasNoFallback(t *testin
 			h := newSpokenHarness(t, true, spoken.ModeOn)
 			selected := newMarkerSource(a.name, a.marker, true)
 			selected.synthHook = func(int) error { return errors.New("synthetic synthesis failure") }
-			other := newMarkerSource("other", 0x3333, true)
 			h.selectSpeaker(selected)
 			h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
 			o := h.outcome()
 			if len(o.frames) != 0 || o.starts != 0 {
 				t.Fatalf("frames=%d starts=%d, want none", len(o.frames), o.starts)
 			}
-			if selected.synthCalls() != 1 || other.synthCalls() != 0 {
-				t.Fatalf("selected=%d other=%d synthesis calls, want 1 and 0", selected.synthCalls(), other.synthCalls())
+			if selected.synthCalls() != 1 || h.prov.synthCalls() != 0 {
+				t.Fatalf("selected=%d planner=%d synthesis calls, want 1 and 0", selected.synthCalls(), h.prov.synthCalls())
 			}
 			if len(o.captions) != 1 || o.captions[0] != SpokenReadbackUnavailableText+" "+SpokenAudioUnavailableCaption {
 				t.Fatalf("captions = %q", o.captions)
@@ -237,25 +257,23 @@ func TestSelectedSpeechCrossSource_SelectedAdapterFailureHasNoFallback(t *testin
 }
 
 // A selected text-only summarizer cannot speak: zero speech frames, no
-// playback, no silent switch to the other provider, truthful caption with the
-// status exactly once.
+// playback, exactly one denied synthesis with no repeat, the connected planner
+// never synthesizes in its place, and the truthful caption carries the status
+// exactly once.
 func TestSelectedSpeechCrossSource_TextOnlySummarizerNeverSpeaks(t *testing.T) {
 	h := newSpokenHarness(t, true, spoken.ModeOn)
-	summarizer := textOnlySummarizer{h.prov}
-	unselected := newMarkerSource("provider", 0x1111, true)
+	summarizer := &textOnlySpeaker{}
 	h.selectSpeaker(summarizer)
 	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
 	o := h.outcome()
 	if len(o.frames) != 0 || o.starts != 0 {
 		t.Fatalf("frames=%d starts=%d, want none from a text-only summarizer", len(o.frames), o.starts)
 	}
-	if unselected.synthCalls() != 0 {
-		t.Fatalf("unselected provider synthesized %d times", unselected.synthCalls())
+	if got := summarizer.deniedCalls(); got != 1 {
+		t.Fatalf("denied synthesis calls = %d, want exactly 1 (no repeat)", got)
 	}
-	// The readback and the fixed limitation each get one attempt on the
-	// selected source and none elsewhere.
-	if got := h.prov.synthCalls(); got < 1 || got > 2 {
-		t.Fatalf("selected synthesis attempts = %d, want 1 or 2", got)
+	if got := h.prov.synthCalls(); got != 0 {
+		t.Fatalf("connected planner synthesized %d times in place of the selected source", got)
 	}
 	if len(o.captions) != 1 || o.captions[0] != SpokenReadbackUnavailableText+" "+SpokenAudioUnavailableCaption {
 		t.Fatalf("captions = %q, want the limitation with the status once", o.captions)
