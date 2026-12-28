@@ -33,6 +33,9 @@ import (
 // unavailable." status: no audio, playback, bundled speech, generic
 // session.error, offer, retry or send (ptone/scion#13032).
 
+// budgetHelloAnswer is the SimProvider direct answer to "hello there".
+const budgetHelloAnswer = "I can’t check that from here."
+
 type budgetProbeProvider struct {
 	*voiceproto.SimProvider
 	plans, synths int
@@ -87,6 +90,7 @@ type budgetObserved struct {
 	err      error
 	errs     []voiceproto.SessionErrorMessage
 	captions []string // assistant caption texts, in order
+	capIDs   []string // PlaybackID of each assistant caption, same order
 	starts   int
 	frames   int
 }
@@ -114,6 +118,7 @@ func (r *budgetRig) turn(t *testing.T, id, transcript string) budgetObserved {
 		case voiceproto.CaptionUpdateMessage:
 			if v.Speaker == voiceproto.CaptionSpeakerAssistant {
 				o.captions = append(o.captions, v.Text)
+				o.capIDs = append(o.capIDs, v.PlaybackID)
 			}
 		case voiceproto.PlaybackStartMessage:
 			o.starts++
@@ -128,6 +133,11 @@ func (o budgetObserved) assertCaptions(t *testing.T, want ...string) {
 	t.Helper()
 	if !equalStrings(o.captions, want) {
 		t.Fatalf("assistant captions = %q, want %q", o.captions, want)
+	}
+	for i, id := range o.capIDs {
+		if id != "" {
+			t.Fatalf("caption %q carries playback ID %q, want none", o.captions[i], id)
+		}
 	}
 	if len(o.errs) != 0 {
 		t.Fatalf("session errors = %+v, want none (no duplicate generic alert)", o.errs)
@@ -171,10 +181,7 @@ func TestPlanningBudget_SynthesisExhaustionShowsNoticeAnswerAndStatus(t *testing
 	if r.inner.plans != 1 || r.inner.synths != 0 {
 		t.Fatalf("upstream plans=%d synths=%d, want 1 and 0", r.inner.plans, r.inner.synths)
 	}
-	if len(o.captions) != 3 || o.captions[0] != voiceproto.BudgetSpeechRefusedText || o.captions[1] == "" || o.captions[2] != voiceproto.AudioUnavailableText {
-		t.Fatalf("assistant captions = %q, want notice, answer text, status", o.captions)
-	}
-	o.assertCaptions(t, o.captions...)
+	o.assertCaptions(t, voiceproto.BudgetSpeechRefusedText, budgetHelloAnswer, voiceproto.AudioUnavailableText)
 	r.assertNoSends(t)
 }
 

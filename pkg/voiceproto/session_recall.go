@@ -583,9 +583,13 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		// see. A genuinely superseded synthesis (user spoke, muted or playback
 		// changed) stays quiet.
 		if synthErr != nil && (errors.Is(synthErr, errPlaybackGateDenied) || !errors.Is(synthErr, errPlaybackSuperseded)) {
-			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_synthesis_failed")
-			audioUnavailable = true
 			budgetRefused = errors.Is(synthErr, ErrTurnBudgetExhausted)
+			if budgetRefused {
+				s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_turn_budget_synthesis_refused")
+			} else {
+				s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_synthesis_failed")
+			}
+			audioUnavailable = true
 		}
 	} else if recovery != recallRecoveryNone && s.speechAllowedForTurnLocked() {
 		// Hub-authored clarification or neutral disclosure: speak it only
@@ -635,6 +639,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			frames = nil
 			playText = out.text
 			audioUnavailable = false
+			budgetRefused = false
 		}
 	}
 
