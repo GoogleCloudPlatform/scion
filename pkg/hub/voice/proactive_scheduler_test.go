@@ -508,7 +508,7 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 			require.True(t, h.sched.EvaluateAndSpeak(ctx))
 
 			items := h.rec.Session.DrainOutboundOrdered()
-			starts, _, captions, frames := countOutboundKinds(items)
+			starts, _, captions, frames := countSpeechOutbound(items)
 			require.Equal(t, 1, starts)
 			require.Equal(t, 1, captions)
 			require.Greater(t, frames, 0)
@@ -661,7 +661,7 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 
 					require.False(t, h.sched.EvaluateAndSpeak(ctx))
 					items := h.rec.Session.DrainOutboundOrdered()
-					starts, _, _, frames := countOutboundKinds(items)
+					starts, _, _, frames := countSpeechOutbound(items)
 					require.Equal(t, 0, starts)
 					require.Equal(t, 0, frames)
 
@@ -756,12 +756,14 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 			h := newParityHarness(t, prov, false, "")
 			u1 := h.seedUpdateWithTopic("topic-1", "First update interrupted after claim", h.clock())
 
-			// On the second VerifyAccess call (inside onBeforeFrames right
+			// On the third VerifyAccess call (inside onBeforeFrames right
 			// before ClaimForSpeech commits), hide visibility so
 			// SpeakProactiveUpdate returns ProactiveSpeechInterruptedAfterClaim.
 			h.mu.Lock()
 			h.onVerifyAccess = func(callNum int, u *store.VoiceProactiveUpdate) {
-				if u.ID == u1.ID && callNum == 2 {
+				// Call 1 is the pre-synthesis check, call 2 the pre-cue
+				// revalidation, call 3 the revalidation inside the claim.
+				if u.ID == u1.ID && callNum == 3 {
 					visFalse := false
 					_ = h.rec.Session.HandleActivityUpdate(ctx, voiceproto.ActivityUpdateMessage{
 						V:        voiceproto.ProtocolVersion,
@@ -779,7 +781,7 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 
 			// u1 must be settled as interrupted with zero playback.start frames.
 			items := h.rec.Session.DrainOutboundOrdered()
-			starts, _, _, frames := countOutboundKinds(items)
+			starts, _, _, frames := countSpeechOutbound(items)
 			require.Equal(t, 0, starts)
 			require.Equal(t, 0, frames)
 			got1, err := h.ps.GetUpdate(ctx, h.ownerID, u1.ID)
@@ -810,7 +812,7 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 
 			require.True(t, h.sched.EvaluateAndSpeak(ctx))
 			items2 := h.rec.Session.DrainOutboundOrdered()
-			starts2, _, _, frames2 := countOutboundKinds(items2)
+			starts2, _, _, frames2 := countSpeechOutbound(items2)
 			require.Equal(t, 1, starts2)
 			require.Greater(t, frames2, 0)
 
@@ -1000,7 +1002,7 @@ func TestProactiveScheduler_MarkDirtyMidEmptyListDoesNotEngageIdleBackoff(t *tes
 	h.advance(10 * time.Millisecond)
 	require.True(t, h.sched.EvaluateAndSpeak(ctx))
 	items := h.rec.Session.DrainOutboundOrdered()
-	starts, _, _, frames := countOutboundKinds(items)
+	starts, _, _, frames := countSpeechOutbound(items)
 	require.Equal(t, 1, starts)
 	require.Greater(t, frames, 0)
 }

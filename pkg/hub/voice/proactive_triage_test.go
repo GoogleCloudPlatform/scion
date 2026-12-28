@@ -360,15 +360,22 @@ func TestProactiveTriage_FullLiveLifecycleSettlementThenLaterAndDismiss(t *testi
 		require.True(t, h.sched.EvaluateAndSpeak(ctx), "expected scheduler to claim and start playback")
 
 		// Drain outbound frames to get playback_id/generation/final frame seq and send completed ack.
-		msgs, frames := sess.DrainOutbound()
+		msgs, allFrames := sess.DrainOutbound()
 		var pbStart *voiceproto.PlaybackStartMessage
 		for _, m := range msgs {
-			if p, ok := m.(voiceproto.PlaybackStartMessage); ok {
+			// Skip the nonverbal arrival cue stream that precedes the speech.
+			if p, ok := m.(voiceproto.PlaybackStartMessage); ok && p.Kind != voiceproto.PlaybackKindCue {
 				cp := p
 				pbStart = &cp
 			}
 		}
 		require.NotNil(t, pbStart, "expected playback.start for proactive update")
+		var frames []voiceproto.AudioFrame
+		for _, f := range allFrames {
+			if f.Flags&voiceproto.FrameFlagCue == 0 {
+				frames = append(frames, f)
+			}
+		}
 		lastSeq := pbStart.StartSeq + int64(len(frames)) - 1
 		if lastSeq < pbStart.StartSeq {
 			lastSeq = pbStart.StartSeq

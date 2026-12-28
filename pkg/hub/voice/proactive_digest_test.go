@@ -307,7 +307,7 @@ func TestProactiveDigest_GeminiOpenAIParity(t *testing.T) {
 			require.Equal(t, 2, digestFrames[0].ProjectCount)
 			require.Len(t, digestFrames[0].UpdateIDs, 5)
 			require.Equal(t, "You have 5 updates from 2 projects. Want the highlights?", digestFrames[0].Prompt)
-			require.Equal(t, []voiceproto.PlaybackKind{voiceproto.PlaybackKindProactiveDigest}, startKinds)
+			require.Equal(t, []voiceproto.PlaybackKind{voiceproto.PlaybackKindCue, voiceproto.PlaybackKindProactiveDigest}, startKinds, "one arrival cue, then the digest offer")
 
 			// Verify atomic DB records: 1 digest_offer rate event (null update_id) + 1 proactive_digest attempt.
 			rateEvents, err := h.client.VoiceProactiveRateEvent.Query().

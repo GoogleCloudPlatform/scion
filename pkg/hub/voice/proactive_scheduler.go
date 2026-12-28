@@ -117,6 +117,9 @@ type ProactiveSchedulerConfig struct {
 	OnLeaseLost          func(generation int64, reason string)
 	Metrics              *ProactiveMetrics
 	Logger               *slog.Logger
+	// CueMemory carries arrival-cue memory across scheduler replacement
+	// (reconnect). Nil gives this scheduler private memory.
+	CueMemory *ProactiveCueMemory
 }
 
 type proactiveRenderKey struct {
@@ -148,6 +151,7 @@ type ProactiveScheduler struct {
 	metrics              *ProactiveMetrics
 	logger               *slog.Logger
 	gateCounts           gateCounters
+	cueMemory            *ProactiveCueMemory
 
 	mu                    sync.Mutex
 	evaluating            bool
@@ -195,6 +199,10 @@ func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
 	if metrics == nil {
 		metrics = DefaultProactiveMetrics()
 	}
+	cueMem := cfg.CueMemory
+	if cueMem == nil {
+		cueMem = NewProactiveCueMemory()
+	}
 	return &ProactiveScheduler{
 		store:                cfg.Store,
 		leaseCtrl:            cfg.LeaseCtrl,
@@ -214,6 +222,7 @@ func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
 		metrics:              metrics,
 		logger:               lg,
 		attemptedSummaries:   make(map[proactiveRenderKey]string),
+		cueMemory:            cueMem,
 	}
 }
 
@@ -486,8 +495,9 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			}
 		}
 
-		var claimedAttemptID string
-		onBeforeFrames := func(callCtx context.Context) error {
+		// revalidate re-verifies all eligibility + live source access. It runs
+		// before the arrival cue and again immediately before ClaimForSpeech.
+		revalidate := func(callCtx context.Context) error {
 			// Re-verify all eligibility + live source access immediately before
 			// committing ClaimForSpeech and releasing frames.
 			if !s.isExperimentEnabled() {
@@ -500,6 +510,7 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			if pErr != nil || livePrefs == nil || !livePrefs.Enabled ||
 				livePrefs.DeliveryMode != store.VoiceProactiveDeliverySpoken ||
 				slices.Contains(livePrefs.MutedAgentIDs, cand.SenderAgentID) ||
+				!slices.Contains(livePrefs.AllowedCategories, cand.Category) ||
 				IsInQuietHours(livePrefs, s.now()) {
 				return store.ErrVoiceProactiveNotClaimable
 			}
@@ -517,7 +528,19 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			if usedSummary && (!liveAcc.FullBodyAuthorized || liveAcc.Sensitive || strings.TrimSpace(liveAcc.SourceMessageBody) == "") {
 				return store.ErrVoiceProactiveNotClaimable
 			}
+			return nil
+		}
 
+		// Nonverbal arrival cue: local chime only, fail-closed on the same
+		// revalidation plus the store-verified lease generation held for this
+		// cycle. Never consumes rate budget or a claim.
+		s.emitArrivalCue(ctx, []string{cand.ID}, leaseGen, revalidate)
+
+		var claimedAttemptID string
+		onBeforeFrames := func(callCtx context.Context) error {
+			if err := revalidate(callCtx); err != nil {
+				return err
+			}
 			claimRes, claimErr := s.store.ClaimForSpeech(callCtx, store.VoiceProactiveSpeechClaimInput{
 				OwnerUserID:     s.userID,
 				UpdateID:        cand.ID,
@@ -605,6 +628,49 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 		}
 	}
 	return false
+}
+
+// emitArrivalCue plays at most one arrival cue for a batch of update
+// identities. A cue is skipped when every identity already had one (an earlier
+// single-update cue, or a retried or linked digest of the same arrivals). The
+// cue is keyed by the first identity not yet cued, so a batch that loses its
+// first member still maps onto identities already remembered. Memory is owner-scoped
+// and outlives the scheduler (see ProactiveCueMemory).
+func (s *ProactiveScheduler) emitArrivalCue(ctx context.Context, ids []string, leaseGen int64, revalidate func(context.Context) error) {
+	fresh := s.cueMemory.unseen(ids)
+	if len(fresh) == 0 {
+		return
+	}
+	outcome, _ := s.rec.Session.EmitProactiveArrivalCue(ctx, s.cueMemory.state, fresh[0], func(callCtx context.Context) error {
+		if err := s.verifyCueLease(callCtx, leaseGen); err != nil {
+			return err
+		}
+		return revalidate(callCtx)
+	})
+	switch outcome {
+	case voiceproto.ProactiveCueEmitted, voiceproto.ProactiveCueDuplicate, voiceproto.ProactiveCueCoalesced:
+		s.cueMemory.remember(ids)
+	}
+}
+
+// verifyCueLease confirms against the store that this device still owns the
+// playback lease generation held for the current cycle. The arrival cue
+// fails closed on any loss, degradation or storage error.
+func (s *ProactiveScheduler) verifyCueLease(ctx context.Context, leaseGen int64) error {
+	if s.leaseCtrl == nil {
+		return store.ErrVoicePlaybackLeaseLost
+	}
+	if owner, gen, degraded := s.leaseCtrl.Status(); degraded || !owner || gen != leaseGen {
+		return store.ErrVoicePlaybackLeaseLost
+	}
+	ok, lostNow, latestGen, lostReason := s.leaseCtrl.VerifyForSynthesis(ctx)
+	if !ok {
+		if lostNow && s.onLeaseLost != nil {
+			s.onLeaseLost(latestGen, lostReason)
+		}
+		return store.ErrVoicePlaybackLeaseLost
+	}
+	return nil
 }
 
 func (s *ProactiveScheduler) checkSourceAccess(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
