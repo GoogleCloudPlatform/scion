@@ -15,7 +15,10 @@
 package runtime
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -633,4 +636,315 @@ func TestExpandVolumeEnv_GitHubTokenInstallationOnly(t *testing.T) {
 	if !strings.Contains(joinedNormal, "ghp_vol_secret_2") {
 		t.Errorf("expected non-installation volume target to expand GH_TOKEN: %s", joinedNormal)
 	}
+}
+
+// extractArgvBindsAndLabels extracts every host-path -v bind and every --label
+// key=value from a container run argv built by buildCommonRunArgs.
+func extractArgvBindsAndLabels(t *testing.T, args []string) ([]BindMount, map[string]string) {
+	t.Helper()
+	var binds []BindMount
+	labels := map[string]string{}
+	for i := 0; i+1 < len(args); i++ {
+		switch args[i] {
+		case "-v":
+			spec := strings.TrimSuffix(args[i+1], ":ro")
+			src, dst, ok := strings.Cut(spec, ":")
+			if !ok {
+				t.Fatalf("unexpected -v arg %q", args[i+1])
+			}
+			if !isNamedVolume(src) {
+				binds = append(binds, BindMount{Source: src, Destination: dst})
+			}
+			i++
+		case "--label":
+			k, v, ok := strings.Cut(args[i+1], "=")
+			if ok {
+				labels[k] = v
+			}
+			i++
+		}
+	}
+	return binds, labels
+}
+
+func TestBuildCommonRunArgs_RecordsRuntimeStagingBindsInLabel(t *testing.T) {
+	_, _, outside := controlPathFixture(t)
+	envStageDir := filepath.Join(outside, "scion-env-secrets-test")
+	sshStageDir := filepath.Join(outside, "scion-ssh-stage-test")
+	for _, d := range []string{envStageDir, sshStageDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cases := []struct {
+		name      string
+		envDir    string
+		sshDir    string
+		wantDests map[string]string
+	}{
+		{
+			name:      "staged_env_bind_recorded",
+			envDir:    envStageDir,
+			wantDests: map[string]string{containerEnvSecretsDir: envStageDir},
+		},
+		{
+			name:      "git_ssh_bind_recorded",
+			sshDir:    sshStageDir,
+			wantDests: map[string]string{containerGitSSHSourceDir: sshStageDir},
+		},
+		{
+			name:   "both_staging_binds_recorded",
+			envDir: envStageDir,
+			sshDir: sshStageDir,
+			wantDests: map[string]string{
+				containerEnvSecretsDir:   envStageDir,
+				containerGitSSHSourceDir: sshStageDir,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := controlPathRunConfig(api.VolumeMount{Source: outside, Target: "/mnt/data"})
+			cfg.envSecretsHostStagingDir = tc.envDir
+			cfg.gitSSHHostStagingDir = tc.sshDir
+
+			args, err := buildCommonRunArgs(cfg)
+			if err != nil {
+				t.Fatalf("buildCommonRunArgs: %v", err)
+			}
+			emitted, labels := extractArgvBindsAndLabels(t, args)
+			recorded, err := decodeBindSourcesLabel(labels)
+			if err != nil {
+				t.Fatalf("decodeBindSourcesLabel: %v", err)
+			}
+
+			gotRecorded := map[string]string{}
+			for _, b := range recorded {
+				gotRecorded[b.Destination] = b.Source
+			}
+			for dst, wantSrc := range tc.wantDests {
+				if gotRecorded[dst] != wantSrc {
+					t.Errorf("LabelBindSources[%q] = %q, want %q (recorded=%+v)", dst, gotRecorded[dst], wantSrc, recorded)
+				}
+			}
+
+			// Simulate the container runtime reporting every -v bind emitted by
+			// buildCommonRunArgs: VerifyContainerBinds must accept them.
+			ib := InspectedBinds{
+				ReportedKnown: true,
+				Labels:        labels,
+				Reported:      emitted,
+			}
+			if err := VerifyContainerBinds(ib); err != nil {
+				t.Fatalf("VerifyContainerBinds rejected runtime-emitted binds: %v", err)
+			}
+		})
+	}
+}
+
+func TestDockerAndPodman_RunWithEnvSecretPassesInspectVerification(t *testing.T) {
+	_, _, outside := controlPathFixture(t)
+	homeDir := filepath.Join(outside, "agent-home")
+	wsDir := filepath.Join(outside, "agent-ws")
+	for _, d := range []string{homeDir, wsDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fakeID := strings.Repeat("c", 64)
+
+	for _, rtKind := range []string{"docker", "podman"} {
+		t.Run(rtKind, func(t *testing.T) {
+			dir := t.TempDir()
+			argvLog := filepath.Join(dir, "argv.txt")
+			inspectJSON := filepath.Join(dir, "inspect.json")
+			cliPath := filepath.Join(dir, "fake-"+rtKind)
+			script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "run" ]; then
+  printf '%%s\n' "$@" > %q
+  echo %q
+  exit 0
+fi
+if [ "$1" = "inspect" ]; then
+  cat %q
+  exit 0
+fi
+exit 0
+`, argvLog, fakeID, inspectJSON)
+			if err := os.WriteFile(cliPath, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			var rt Runtime
+			if rtKind == "docker" {
+				rt = &DockerRuntime{Command: cliPath}
+			} else {
+				rt = &PodmanRuntime{Command: cliPath}
+			}
+
+			cfg := RunConfig{
+				Name:         "agent-envsec-verify-" + rtKind,
+				Image:        "scion:test",
+				HomeDir:      homeDir,
+				Workspace:    wsDir,
+				UnixUsername: "scion",
+				Harness:      &harness.Generic{},
+				ResolvedSecrets: []api.ResolvedSecret{
+					{
+						Name:   "API_KEY",
+						Type:   "environment",
+						Target: "API_KEY",
+						Value:  "unit-test-secret-value",
+						Source: "project",
+					},
+				},
+			}
+			id, err := rt.Run(context.Background(), cfg)
+			if err != nil {
+				t.Fatalf("%s Run: %v", rtKind, err)
+			}
+			t.Cleanup(func() { _ = rt.Delete(context.Background(), RunRef{ID: id}) })
+
+			argvBytes, err := os.ReadFile(argvLog)
+			if err != nil {
+				t.Fatalf("read argv log: %v", err)
+			}
+			argvLines := strings.Split(strings.TrimSpace(string(argvBytes)), "\n")
+			emitted, labels := extractArgvBindsAndLabels(t, argvLines)
+
+			// Build the exact JSON shape parseInspect consumes from the real
+			// -v binds and --label flags passed to `<rtKind> run`.
+			type inspectMount struct {
+				Type        string `json:"Type"`
+				Source      string `json:"Source"`
+				Destination string `json:"Destination"`
+			}
+			doc := struct {
+				Mounts []inspectMount    `json:"Mounts"`
+				Labels map[string]string `json:"Labels"`
+			}{
+				Labels: labels,
+			}
+			for _, b := range emitted {
+				doc.Mounts = append(doc.Mounts, inspectMount{
+					Type:        "bind",
+					Source:      b.Source,
+					Destination: b.Destination,
+				})
+			}
+			rawInspect, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(inspectJSON, rawInspect, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			insp := rt.(MountInspector)
+			ib, err := insp.InspectBindMounts(context.Background(), id)
+			if err != nil {
+				t.Fatalf("InspectBindMounts: %v", err)
+			}
+			if err := VerifyContainerBinds(ib); err != nil {
+				t.Fatalf("VerifyContainerBinds(%s) failed: %v", rtKind, err)
+			}
+		})
+	}
+}
+
+func TestBuildCommonRunArgs_RefusesControlPathStagingBinds(t *testing.T) {
+	_, global, _ := controlPathFixture(t)
+	credFile := filepath.Join(global, "broker-credentials.json")
+
+	for _, tc := range []struct {
+		name   string
+		envDir string
+		sshDir string
+	}{
+		{name: "env_secrets_global_dir", envDir: global},
+		{name: "env_secrets_cred_file", envDir: credFile},
+		{name: "git_ssh_global_dir", sshDir: global},
+		{name: "git_ssh_cred_file", sshDir: credFile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := controlPathRunConfig()
+			cfg.envSecretsHostStagingDir = tc.envDir
+			cfg.gitSSHHostStagingDir = tc.sshDir
+			if _, err := buildCommonRunArgs(cfg); !errors.Is(err, brokercontrol.ErrControlPathMount) {
+				t.Fatalf("buildCommonRunArgs(%s) err = %v, want ErrControlPathMount", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestVerifyContainerBinds_RefusesNonRuntimeOwnedBindsWithStagingPresent(t *testing.T) {
+	_, _, outside := controlPathFixture(t)
+	envStageDir := filepath.Join(outside, "scion-env-secrets-real")
+	otherDir := filepath.Join(outside, "other-host-dir")
+	for _, d := range []string{envStageDir, otherDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("extra_unrequested_bind_refused", func(t *testing.T) {
+		cfg := controlPathRunConfig(api.VolumeMount{Source: outside, Target: "/mnt/data"})
+		cfg.envSecretsHostStagingDir = envStageDir
+		args, err := buildCommonRunArgs(cfg)
+		if err != nil {
+			t.Fatalf("buildCommonRunArgs: %v", err)
+		}
+		emitted, labels := extractArgvBindsAndLabels(t, args)
+		ib := InspectedBinds{
+			ReportedKnown: true,
+			Labels:        labels,
+			Reported:      append(emitted, BindMount{Source: otherDir, Destination: "/mnt/unrequested"}),
+		}
+		if err := VerifyContainerBinds(ib); !errors.Is(err, brokercontrol.ErrControlPathMount) {
+			t.Fatalf("VerifyContainerBinds(extra bind) = %v, want ErrControlPathMount", err)
+		}
+	})
+
+	t.Run("tampered_staged_env_source_refused", func(t *testing.T) {
+		cfg := controlPathRunConfig(api.VolumeMount{Source: outside, Target: "/mnt/data"})
+		cfg.envSecretsHostStagingDir = envStageDir
+		args, err := buildCommonRunArgs(cfg)
+		if err != nil {
+			t.Fatalf("buildCommonRunArgs: %v", err)
+		}
+		emitted, labels := extractArgvBindsAndLabels(t, args)
+		for i := range emitted {
+			if emitted[i].Destination == containerEnvSecretsDir {
+				emitted[i].Source = otherDir
+			}
+		}
+		ib := InspectedBinds{
+			ReportedKnown: true,
+			Labels:        labels,
+			Reported:      emitted,
+		}
+		if err := VerifyContainerBinds(ib); !errors.Is(err, brokercontrol.ErrControlPathMount) {
+			t.Fatalf("VerifyContainerBinds(tampered source) = %v, want ErrControlPathMount", err)
+		}
+	})
+
+	t.Run("unrequested_staged_env_when_not_staged_refused", func(t *testing.T) {
+		cfg := controlPathRunConfig(api.VolumeMount{Source: outside, Target: "/mnt/data"})
+		args, err := buildCommonRunArgs(cfg)
+		if err != nil {
+			t.Fatalf("buildCommonRunArgs: %v", err)
+		}
+		emitted, labels := extractArgvBindsAndLabels(t, args)
+		ib := InspectedBinds{
+			ReportedKnown: true,
+			Labels:        labels,
+			Reported:      append(emitted, BindMount{Source: otherDir, Destination: containerEnvSecretsDir}),
+		}
+		if err := VerifyContainerBinds(ib); !errors.Is(err, brokercontrol.ErrControlPathMount) {
+			t.Fatalf("VerifyContainerBinds(unrequested staged-env) = %v, want ErrControlPathMount", err)
+		}
+	})
 }
