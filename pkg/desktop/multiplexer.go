@@ -85,6 +85,7 @@ type ViewerIdentity struct {
 	Role           string // "owner", "operator", "viewer"
 	GrantID        string
 	GrantCreatedAt time.Time
+	DisplayName    string // Human-readable name (never a raw UUID or contact data)
 }
 
 // outboundFrame binds an encoded RFB framebuffer update to the exact capture
@@ -344,6 +345,18 @@ func (m *SessionMultiplexer) CheckLiveViewerGrant(allocationID, connectionID, pr
 		return fmt.Errorf("%w: viewer connection %q belongs to a superseded grant", ErrTargetConnectionUnavailable, connectionID)
 	}
 	return nil
+}
+
+// LiveViewers returns a deterministic snapshot of all currently connected
+// viewer sessions on allocationID.
+func (m *SessionMultiplexer) LiveViewers(allocationID string) ([]LiveViewerInfo, error) {
+	m.mu.RLock()
+	closed := m.closed
+	m.mu.RUnlock()
+	if closed {
+		return nil, fmt.Errorf("%w: desktop session closed", ErrTargetConnectionUnavailable)
+	}
+	return m.gate.LiveViewers(allocationID)
 }
 
 // ActivateOperator activates principalID on the host gate for allocationID,
@@ -686,7 +699,8 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 			evicted = old
 		}
 		m.viewers[viewerID] = vc
-		m.gate.RegisterViewer(viewerID, ident.PrincipalID, ident.PrincipalKind, ident.Role)
+		ident.ViewerID = viewerID
+		m.gate.RegisterViewerWithIdentity(ident)
 		latest = m.latestFrame
 		registered = true
 		m.mu.Unlock()

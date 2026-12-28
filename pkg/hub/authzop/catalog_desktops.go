@@ -165,6 +165,26 @@ var desktopOperations = []OperationSpec{
 		Bearer: SessionOnly(ReasonInteractiveState),
 	},
 	{
+		ID:          "desktop.control.recipients",
+		Domain:      "desktop",
+		Description: "List live eligible human Owner and Operator viewer tabs that the current active driver may pass control to, excluding the sending tab. Uncached (Cache-Control: no-store); needs project read access and active driver authority on a non-watch-only desktop; a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/desktops/{id}/control/recipients", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialAgentJWT},
+		ResourceResolver: "desktop-project",
+		BasePermission:   "project.read",
+		Effects:          []SecurityEffect{EffectListScoped},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound, DenialConflict},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub/desktops", Function: "TestComponent_PassRecipients_TabLabelsAndHandoffRevalidation"},
+		},
+		Bearer: SessionOnly(ReasonInteractiveState),
+	},
+	{
 		ID:          "desktop.control",
 		Domain:      "desktop",
 		Description: "Take, pass, pause, confirm the target of, or acknowledge observation of desktop control (the active operator and generation). Needs project read access; the handler then applies the participant role matrix and generation checks, and a deleted desktop is 410. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)",

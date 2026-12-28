@@ -211,6 +211,20 @@ func (a *LocalBrokerAdapter) CheckLiveViewerGrant(ctx context.Context, brokerID,
 	return alloc.Mux.CheckLiveViewerGrant(allocationID, connectionID, principalID, expectedGrantID)
 }
 
+// LiveViewers returns a snapshot of all currently connected viewer sessions on
+// allocationID, including their stable desktop-unique tab labels.
+func (a *LocalBrokerAdapter) LiveViewers(ctx context.Context, brokerID, desktopID, allocationID string) ([]desktop.LiveViewerInfo, error) {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return nil, err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return nil, fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	return alloc.Mux.LiveViewers(allocationID)
+}
+
 // ActivateControl enables principalID on the host input gate for allocationID,
 // controlGen, and explicit live drivingConnID, and schedules full-frame
 // renewal for connected viewers.
