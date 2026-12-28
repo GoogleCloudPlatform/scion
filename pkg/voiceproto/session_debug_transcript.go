@@ -138,13 +138,9 @@ func (s *Session) HandleDebugPlaybackStatus(msg DebugPlaybackStatusMessage) erro
 	status := PlaybackStatus{}
 	if msg.CuePlayback != "" {
 		status.CuePlayback = PlaybackOutcome{Status: msg.CuePlayback, Reason: string(msg.Reason)}
-	} else {
-		status.CuePlayback = PlaybackOutcome{Status: PlaybackStatusUnavailable}
 	}
 	if msg.SpeechPlayback != "" {
 		status.SpeechPlayback = PlaybackOutcome{Status: msg.SpeechPlayback, Reason: string(msg.Reason)}
-	} else {
-		status.SpeechPlayback = PlaybackOutcome{Status: PlaybackStatusUnavailable}
 	}
 	s.debugSink.UpdatePlaybackStatus(msg.PlaybackID, status)
 	return nil
@@ -523,7 +519,6 @@ func (s *Session) recordDebugPlaybackAckLocked(playbackID string, status Playbac
 		return
 	}
 	s.debugSink.UpdatePlaybackStatus(playbackID, PlaybackStatus{
-		CuePlayback:         PlaybackOutcome{Status: PlaybackStatusUnavailable},
 		SpeechPlayback:      PlaybackOutcome{Status: status, Reason: reason},
 		PlaybackAckReceived: ackReceived,
 	})

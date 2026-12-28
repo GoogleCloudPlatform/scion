@@ -190,6 +190,200 @@ func TestDebugStore_PlaybackStatusUpdatesActiveEntry(t *testing.T) {
 	assert.True(t, entries[0].BrowserPlaybackStatus.PlaybackAckReceived)
 }
 
+func TestDebugStore_PlaybackStatusNonClobberingMergeBothOrdersAndDuplicates(t *testing.T) {
+	newEntry := func(t *testing.T) (*DebugCaptureStore, voiceproto.DebugTranscriptSink) {
+		t.Helper()
+		st, _ := newTestDebugStore(DebugCaptureConfig{})
+		_, err := st.Start("u1")
+		require.NoError(t, err)
+		sink := st.Sink("u1", allowAll)
+		ev := synthTurn("spoken reply")
+		ev.BrowserPlaybackStatus = voiceproto.PlaybackStatus{
+			CuePlayback:         voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusSkipped, Reason: voiceproto.DebugReasonNoCueEmitted},
+			SpeechPlayback:      voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK, Reason: voiceproto.DebugReasonPendingAck},
+			PlaybackAckReceived: false,
+		}
+		record(sink, ev)
+		return st, sink
+	}
+
+	readStatus := func(t *testing.T, st *DebugCaptureStore) voiceproto.PlaybackStatus {
+		t.Helper()
+		_, entries, err := st.Entries("u1", "")
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		return entries[0].BrowserPlaybackStatus
+	}
+
+	t.Run("completed ack and cue-only browser status preserve both in either order", func(t *testing.T) {
+		ack := voiceproto.PlaybackStatus{
+			SpeechPlayback:      voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK},
+			PlaybackAckReceived: true,
+		}
+		cue := voiceproto.PlaybackStatus{
+			CuePlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK},
+		}
+
+		st1, sink1 := newEntry(t)
+		sink1.UpdatePlaybackStatus("pb", ack)
+		sink1.UpdatePlaybackStatus("pb", cue)
+		got1 := readStatus(t, st1)
+
+		st2, sink2 := newEntry(t)
+		sink2.UpdatePlaybackStatus("pb", cue)
+		sink2.UpdatePlaybackStatus("pb", ack)
+		got2 := readStatus(t, st2)
+
+		want := voiceproto.PlaybackStatus{
+			CuePlayback:         voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK},
+			SpeechPlayback:      voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK},
+			PlaybackAckReceived: true,
+		}
+		assert.Equal(t, want, got1)
+		assert.Equal(t, want, got2)
+	})
+
+	t.Run("browser failure and interrupted ack and cancel preserve failure and ack in all orders", func(t *testing.T) {
+		browserFail := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusFailed,
+				Reason: voiceproto.DebugReasonWorkletFailed,
+			},
+		}
+		ackInt := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonClientInterrupted,
+			},
+			PlaybackAckReceived: true,
+		}
+		cancel := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonClientCancelled,
+			},
+		}
+		cueOK := voiceproto.PlaybackStatus{
+			CuePlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK},
+		}
+
+		orders := [][]voiceproto.PlaybackStatus{
+			{cueOK, browserFail, ackInt, cancel},
+			{ackInt, browserFail, cueOK, cancel},
+			{cancel, ackInt, cueOK, browserFail},
+		}
+		want := voiceproto.PlaybackStatus{
+			CuePlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK},
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusFailed,
+				Reason: voiceproto.DebugReasonWorkletFailed,
+			},
+			PlaybackAckReceived: true,
+		}
+		for i, seq := range orders {
+			st, sink := newEntry(t)
+			for _, u := range seq {
+				sink.UpdatePlaybackStatus("pb", u)
+			}
+			assert.Equal(t, want, readStatus(t, st), "order %d", i)
+		}
+	})
+
+	t.Run("browser interrupted and interrupted ack preserve both sources in either order", func(t *testing.T) {
+		browserInt := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonInterrupted,
+			},
+		}
+		ackInt := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonClientInterrupted,
+			},
+			PlaybackAckReceived: true,
+		}
+
+		st1, sink1 := newEntry(t)
+		sink1.UpdatePlaybackStatus("pb", ackInt)
+		sink1.UpdatePlaybackStatus("pb", browserInt)
+		got1 := readStatus(t, st1)
+
+		st2, sink2 := newEntry(t)
+		sink2.UpdatePlaybackStatus("pb", browserInt)
+		sink2.UpdatePlaybackStatus("pb", ackInt)
+		got2 := readStatus(t, st2)
+
+		want := voiceproto.PlaybackStatus{
+			CuePlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusSkipped, Reason: voiceproto.DebugReasonNoCueEmitted},
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonInterrupted,
+			},
+			PlaybackAckReceived: true,
+		}
+		assert.Equal(t, want, got1)
+		assert.Equal(t, want, got2)
+	})
+
+	t.Run("interrupted ack alone keeps client_interrupted and never infers failure", func(t *testing.T) {
+		st, sink := newEntry(t)
+		sink.UpdatePlaybackStatus("pb", voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonClientInterrupted,
+			},
+			PlaybackAckReceived: true,
+		})
+		got := readStatus(t, st)
+		assert.True(t, got.PlaybackAckReceived)
+		assert.Equal(t, voiceproto.PlaybackStatusInterrupted, got.SpeechPlayback.Status)
+		assert.Equal(t, voiceproto.DebugReasonClientInterrupted, got.SpeechPlayback.Reason)
+		assert.Equal(t, voiceproto.PlaybackStatusSkipped, got.CuePlayback.Status)
+		assert.Equal(t, voiceproto.DebugReasonNoCueEmitted, got.CuePlayback.Reason)
+	})
+
+	t.Run("duplicates preserve ack, specific reason, and sibling outcomes", func(t *testing.T) {
+		st, sink := newEntry(t)
+		sink.UpdatePlaybackStatus("pb", voiceproto.PlaybackStatus{
+			CuePlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK},
+		})
+		sink.UpdatePlaybackStatus("pb", voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusFailed,
+				Reason: voiceproto.DebugReasonAudioContextFailed,
+			},
+		})
+		sink.UpdatePlaybackStatus("pb", voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonClientInterrupted,
+			},
+			PlaybackAckReceived: true,
+		})
+		// Duplicate failure without reason and duplicate ack must not clobber.
+		sink.UpdatePlaybackStatus("pb", voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusFailed},
+		})
+		sink.UpdatePlaybackStatus("pb", voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonClientInterrupted,
+			},
+			PlaybackAckReceived: true,
+		})
+		got := readStatus(t, st)
+		assert.Equal(t, voiceproto.PlaybackStatus{
+			CuePlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK},
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusFailed,
+				Reason: voiceproto.DebugReasonAudioContextFailed,
+			},
+			PlaybackAckReceived: true,
+		}, got)
+	})
+}
+
 func TestDebugStore_NoBackfillAndCrossCaptureBinding(t *testing.T) {
 	st, _ := newTestDebugStore(DebugCaptureConfig{})
 	sink := st.Sink("u1", allowAll)

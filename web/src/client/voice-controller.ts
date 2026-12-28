@@ -157,7 +157,10 @@ import {
   notifyDebugSessionLost,
   onDebugExplicitStart,
 } from './voice-debug-transcript-wire.js';
-import type { DebugPlaybackStatusInput } from './voice-debug-transcript-contract.js';
+import type {
+  DebugPlaybackReason,
+  DebugPlaybackStatusInput,
+} from './voice-debug-transcript-contract.js';
 import {
   buildVoiceFeed,
   splitVoiceReplyLists,
@@ -5010,7 +5013,11 @@ export class VoiceController {
     return changed;
   }
 
-  private handlePlaybackEnqueueRejected(playbackId: string, generation: number): void {
+  private handlePlaybackEnqueueRejected(
+    playbackId: string,
+    generation: number,
+    err?: unknown
+  ): void {
     if (
       !this.playbackActive ||
       playbackId !== this.activePlaybackId ||
@@ -5026,7 +5033,7 @@ export class VoiceController {
         ? this.activePlaybackKind
         : 'none';
     this.diagnosticsStore.recordPlaybackEnded(diagKind, 'failed');
-    this.reportDebugPlayback(diagKind, 'failed');
+    this.reportDebugPlayback(diagKind, 'failed', classifyDebugPlaybackEnqueueReason(err));
     if (diagKind === 'reply') {
       this.diagnosticsStore.recordSpeechFailed('browser_playback_failed', 'browser');
     }
@@ -5510,10 +5517,21 @@ export class VoiceController {
   private interruptPlayback(reason: string, shouldNotify = true): void {
     const gen = this.activePlaybackGeneration;
     const playbackId = this.activePlaybackId;
+    const wasActive = this.playbackActive;
+    const diagKind =
+      this.activePlaybackKind === 'cue' ||
+      this.activePlaybackKind === 'reply' ||
+      this.activePlaybackKind === 'receipt'
+        ? this.activePlaybackKind
+        : 'none';
     const nextMinGen = gen + 1;
 
     this.audioEngine.flushPlayback(nextMinGen);
     this.playbackActive = false;
+
+    if (wasActive && playbackId && gen >= 1) {
+      this.reportDebugPlayback(diagKind, 'interrupted', classifyDebugInterruptReason(reason));
+    }
 
     if (playbackId && gen >= 1) {
       // Acknowledge before fencing: the fence raises the local generation floor
@@ -6194,8 +6212,8 @@ export class VoiceController {
         (renderedGen, renderedSeq, queueDepth) =>
           this.handleFrameRendered(playbackId, renderedGen, renderedSeq, queueDepth)
       );
-    } catch {
-      this.handlePlaybackEnqueueRejected(playbackId, generation);
+    } catch (err) {
+      this.handlePlaybackEnqueueRejected(playbackId, generation, err);
       return;
     }
     enqueueResult
@@ -6213,8 +6231,8 @@ export class VoiceController {
           }
         }
       })
-      .catch(() => {
-        this.handlePlaybackEnqueueRejected(playbackId, generation);
+      .catch((err) => {
+        this.handlePlaybackEnqueueRejected(playbackId, generation, err);
       });
   }
 
@@ -6238,7 +6256,11 @@ export class VoiceController {
         diagKind,
         msg.reason === 'error' ? 'failed' : 'interrupted'
       );
-      this.reportDebugPlayback(diagKind, msg.reason === 'error' ? 'failed' : 'interrupted');
+      this.reportDebugPlayback(
+        diagKind,
+        msg.reason === 'error' ? 'failed' : 'interrupted',
+        msg.reason === 'cancelled' ? 'interrupted' : undefined
+      );
       if (this.activePlaybackKind === 'reply') {
         for (const msgId of this.activePlaybackMessageIds) {
           const prev = this.cardPlayStates[msgId];
@@ -6346,9 +6368,11 @@ export class VoiceController {
    */
   private reportDebugPlayback(
     kind: 'cue' | 'reply' | 'receipt' | 'none',
-    outcome: 'ok' | 'interrupted' | 'failed'
+    outcome: 'ok' | 'interrupted' | 'failed',
+    reason?: DebugPlaybackReason
   ): void {
     if (kind !== 'cue' && kind !== 'reply') return;
+    if (!this.activePlaybackId) return;
     if (this.activePlaybackEpoch !== this.wsClient.currentEpoch) return;
     // Bind to the capture lease that was authorized when playback started.
     if (
@@ -6359,9 +6383,10 @@ export class VoiceController {
     }
     if (!this.debugWire.isAuthorized(Date.now()) || !debugReportingGateOpen()) return;
     const input: DebugPlaybackStatusInput = {
-      ...(this.activePlaybackId ? { playbackId: this.activePlaybackId } : {}),
+      playbackId: this.activePlaybackId,
       generation: this.activePlaybackGeneration,
       ...(kind === 'cue' ? { cue: outcome === 'ok' ? 'ok' : 'failed' } : { speech: outcome }),
+      ...(reason ? { reason } : {}),
     };
     const frame = this.debugWire.buildPlaybackStatus(Date.now(), input);
     if (frame) this.wsClient.sendDebugPlaybackStatus(frame);
@@ -7561,6 +7586,44 @@ export function onVoiceAccountTeardown(listener: () => void): () => void {
   return () => {
     accountTeardownListeners.delete(listener);
   };
+}
+
+function classifyDebugPlaybackEnqueueReason(err: unknown): DebugPlaybackReason | undefined {
+  if (err instanceof VoiceAudioError) {
+    if (err.code === 'worklet_failed') return 'worklet_failed';
+    if (err.code === 'unsupported_hardware') {
+      if (/worklet/i.test(err.message)) return 'worklet_failed';
+      if (/audiocontext/i.test(err.message)) return 'audio_context_failed';
+    }
+    return undefined;
+  }
+  if (err instanceof Error) {
+    if (err.name === 'NotAllowedError' || /audiocontext/i.test(err.message)) {
+      return 'audio_context_failed';
+    }
+    if (/audioworklet|worklet/i.test(err.message)) return 'worklet_failed';
+  }
+  return undefined;
+}
+
+function classifyDebugInterruptReason(reason: string): DebugPlaybackReason | undefined {
+  switch (reason) {
+    case 'page_hidden':
+      return 'away_while_hidden';
+    case 'card_selected':
+      return 'superseded';
+    case 'audio_interrupted':
+    case 'user_stop':
+    case 'user_barge_in':
+    case 'user_toggle_barge_in':
+    case 'user_ptt_barge_in':
+    case 'mic_off':
+    case 'playback_lease_lost':
+    case 'playback_lease_released':
+      return 'interrupted';
+    default:
+      return undefined;
+  }
 }
 
 function notifyVoiceAccountTeardownListeners(): void {

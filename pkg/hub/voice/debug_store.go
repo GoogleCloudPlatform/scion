@@ -744,6 +744,50 @@ func (k *debugSink) UpdatePlaybackStatus(playbackID string, status voiceproto.Pl
 		return
 	}
 	if e := s.byPlayback[playbackID]; e != nil {
-		e.BrowserPlaybackStatus = status
+		mergePlaybackStatus(&e.BrowserPlaybackStatus, status)
 	}
+}
+
+func mergePlaybackStatus(dst *voiceproto.PlaybackStatus, src voiceproto.PlaybackStatus) {
+	if src.PlaybackAckReceived {
+		dst.PlaybackAckReceived = true
+	}
+	if src.CuePlayback.Status != "" {
+		mergePlaybackOutcome(&dst.CuePlayback, src.CuePlayback, false)
+	}
+	if src.SpeechPlayback.Status != "" {
+		mergePlaybackOutcome(&dst.SpeechPlayback, src.SpeechPlayback, src.PlaybackAckReceived)
+	}
+}
+
+func isBrowserSpecificPlaybackReason(reason string) bool {
+	return reason != "" && voiceproto.DebugPlaybackStatusReason(reason).Valid()
+}
+
+func mergePlaybackOutcome(dst *voiceproto.PlaybackOutcome, src voiceproto.PlaybackOutcome, fromAck bool) {
+	// Never let a later generic interrupted/cancel overwrite a concrete failure.
+	if dst.Status == voiceproto.PlaybackStatusFailed && src.Status == voiceproto.PlaybackStatusInterrupted {
+		return
+	}
+	// A completed/interrupted ack arriving after a browser-reported failure still
+	// records PlaybackAckReceived without downgrading the failure outcome.
+	if fromAck && dst.Status == voiceproto.PlaybackStatusFailed {
+		return
+	}
+	if dst.Status == src.Status {
+		if dst.Reason == voiceproto.DebugReasonPendingAck {
+			*dst = src
+			return
+		}
+		if src.Reason == "" {
+			return
+		}
+		if isBrowserSpecificPlaybackReason(dst.Reason) && !isBrowserSpecificPlaybackReason(src.Reason) {
+			return
+		}
+		if dst.Reason == voiceproto.DebugReasonClientInterrupted && src.Reason == voiceproto.DebugReasonClientCancelled {
+			return
+		}
+	}
+	*dst = src
 }
