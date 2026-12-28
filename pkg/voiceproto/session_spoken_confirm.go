@@ -37,7 +37,7 @@ const (
 	SpokenReadbackUnavailableText = "I couldn't read that back reliably, so I didn't send anything. Please ask again."
 	SpokenOverlapText             = "I may have heard my own voice while you were speaking, so I didn't send anything. Please ask again."
 	SpokenUnverifiedText          = "I can't verify spoken sends in this session. I didn't send anything."
-	SpokenNothingPendingText      = "There's nothing waiting to send. I didn't send anything."
+	SpokenNothingPendingText      = "There's nothing waiting to send. I didn't send anything this time."
 	SpokenDeliveryUnknownText     = "I can't confirm delivery. Check the conversation before trying again."
 	SpokenSendFailedText          = "I couldn't send that."
 
@@ -96,6 +96,10 @@ type spokenConfirmState struct {
 	// sounding (frames are assumed to play in real time from emission).
 	audibleUntil time.Time
 	counters     SpokenCounters
+	// staleNext is set when a pending request was just dropped (consumed,
+	// invalidated or cleared on reconnect). The next turn may then treat a bare
+	// stale "yes"/"no" as aimed at that request. It is cleared by every turn.
+	staleNext bool
 }
 
 func newSpokenConfirmState(cfg SpokenConfirmConfig) *spokenConfirmState {
@@ -144,6 +148,7 @@ func (s *Session) spokenInvalidateLocked(reason string) {
 	p := sp.pending
 	sp.pending = nil
 	sp.armed = ""
+	sp.staleNext = true
 	sp.fence.Invalidate()
 	sp.counters.Invalidations++
 	if s.drafts != nil {
@@ -638,8 +643,13 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 	sealedEv *SealedEvidence,
 ) (bool, error) {
 	sp := s.spokenConfirm
-	if sp == nil || sp.pending == nil {
+	if sp == nil {
 		return false, nil
+	}
+	staleCtx := sp.staleNext
+	sp.staleNext = false
+	if sp.pending == nil {
+		return s.refuseStaleSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, sealedEv, staleCtx)
 	}
 	p := sp.pending
 	now := s.clock()
@@ -652,6 +662,7 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 	// Consume: after this point the pending request can never be confirmed.
 	sp.pending = nil
 	sp.armed = ""
+	sp.staleNext = true
 
 	verified := sealedEv != nil && sealedEv.Final && !sealedEv.Unavailable && !sealedEv.Conflicting && !sealedEv.Canceled && strings.TrimSpace(sealedEv.Text) != ""
 	decision := spoken.DecisionNone
@@ -693,14 +704,20 @@ func (s *Session) tryHandleSpokenConfirmAfterPlanLocked(
 		return true, s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, text, DirectOutcomeAnswer, false)
 	}
 	switch {
+	case expired || !draftLive:
+		// Expiry is decided before cancellation: only a live request can be
+		// cancelled by the user.
+		cancelDraft(DraftCancelSuperseded)
+		sp.counters.Invalidations++
+		if verified && s.agentOffer == nil && (decision == spoken.DecisionConfirm || decision == spoken.DecisionCancel || isBareYes(sealedEv.Text)) {
+			sp.staleNext = true
+			return say(SpokenNothingPendingText, DirectOutcomeAnswer)
+		}
+		return false, nil
 	case decision == spoken.DecisionCancel:
 		cancelDraft(DraftCancelUser)
 		sp.counters.Cancellations++
 		return say(SpokenCancelledText, DirectOutcomeAnswer)
-	case expired || !draftLive:
-		cancelDraft(DraftCancelSuperseded)
-		sp.counters.Invalidations++
-		return false, nil
 	case !verified || consumeErr != nil:
 		cancelDraft(DraftCancelSuperseded)
 		sp.counters.Refusals++
@@ -822,4 +839,26 @@ func (s *Session) spokenCaptureOverlapsAudioLocked(start time.Time) bool {
 // captioned as unspoken. Caller holds s.mu; it is released before return.
 func (s *Session) speakFixedLimitationLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64) error {
 	return s.emitSpokenSpeechLocked(turnCtx, provider, in, turnEpoch, turnID, SpokenReadbackUnavailableText, DirectOutcomeLimitation, false)
+}
+
+func isBareYes(text string) bool { return agentOfferYes[normalizeOfferReply(text)] }
+
+// refuseStaleSpokenLocked answers a confirmation that no longer has a pending
+// request: "send it" always, and a bare yes/cancel only on the turn right after
+// a pending request was dropped. A currently armed agent offer keeps its own
+// handling. Nothing is dispatched and no offer is armed. Caller holds s.mu;
+// when handled is true s.mu has been released.
+func (s *Session) refuseStaleSpokenLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, sealedEv *SealedEvidence, staleCtx bool) (bool, error) {
+	sp := s.spokenConfirm
+	if s.agentOffer != nil || sealedEv == nil || !sealedEv.Final || sealedEv.Unavailable || sealedEv.Conflicting || sealedEv.Canceled {
+		return false, nil
+	}
+	d := spoken.Match(sealedEv.Text)
+	staleReply := staleCtx && (d == spoken.DecisionCancel || isBareYes(sealedEv.Text))
+	if d != spoken.DecisionConfirm && !staleReply {
+		return false, nil
+	}
+	sp.counters.Refusals++
+	sp.staleNext = true // repeated stale turns keep being refused
+	return true, s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, SpokenNothingPendingText, DirectOutcomeAnswer, false)
 }

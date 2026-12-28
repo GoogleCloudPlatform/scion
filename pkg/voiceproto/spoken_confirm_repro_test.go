@@ -26,13 +26,10 @@ import (
 // target/body, the audible outcome (assistant caption) and the pending state.
 
 const (
-	// Truth-pins of current behavior on main (d0d0bcf9).
-	reproCancelledText          = "Okay, I didn't send it."
-	reproStaleSendAfterExpiry   = "I can\u2019t help with that directly. Would you like me to ask an agent?"
-	reproStaleYesAfterExpiry    = "Nothing was sent. Who should I ask, and what should the message say?"
-	reproRetargetReadback       = "To Scout in Orbit. Message \u2014 ship it. " + SpokenInstructionsText
-	reproRetargetBody           = "ship it"
-	reproStaleReplayAfterSendIt = reproStaleSendAfterExpiry
+	reproCancelledText    = "Okay, I didn't send it."
+	reproNothingPending   = "There's nothing waiting to send. I didn't send anything this time."
+	reproRetargetReadback = "To Scout in Orbit. Message \u2014 ship it. " + SpokenInstructionsText
+	reproRetargetBody     = "ship it"
 )
 
 // reproPlayback requires the last turn to have produced real scripted speech: a
@@ -72,6 +69,9 @@ func (h *spokenHarness) reproExpectNoSend(t *testing.T, phrase, wantCaption stri
 	if h.sess.SpokenPending() {
 		t.Fatalf("%q left a pending request", phrase)
 	}
+	if h.sess.agentOffer != nil && wantCaption == reproNothingPending {
+		t.Fatalf("%q armed an agent offer", phrase)
+	}
 	if got := h.reproPlayback(t); got != wantCaption {
 		t.Fatalf("%q caption = %q, want %q", phrase, got, wantCaption)
 	}
@@ -93,7 +93,7 @@ func TestSpokenConfirmRepro_PositiveControlDispatchesOnceToExactTarget(t *testin
 		t.Fatalf("receipt = %q", got)
 	}
 	// Stale replay of the confirmation does not re-dispatch.
-	h.reproExpectNoSend(t, "send it", reproStaleReplayAfterSendIt)
+	h.reproExpectNoSend(t, "send it", reproNothingPending)
 }
 
 func TestSpokenConfirmRepro_CancelThenSendItDispatchesNothing(t *testing.T) {
@@ -102,7 +102,7 @@ func TestSpokenConfirmRepro_CancelThenSendItDispatchesNothing(t *testing.T) {
 			h := newSpokenHarness(t, true, spoken.ModeOn)
 			requestAndReadback(t, h)
 			h.reproExpectNoSend(t, word, reproCancelledText)
-			h.reproExpectNoSend(t, "send it", reproStaleSendAfterExpiry)
+			h.reproExpectNoSend(t, "send it", reproNothingPending)
 			if n := h.sent(); n != 0 {
 				t.Fatalf("dispatches = %d", n)
 			}
@@ -123,13 +123,9 @@ func TestSpokenConfirmRepro_ExpiryThenSendItDispatchesNothing(t *testing.T) {
 			if sweep {
 				h.sess.SweepExpiredDrafts()
 			}
-			// Truth-pin: the expired confirmation is dropped silently into normal
-			// planning, so the user hears the generic no-answer line and is never
-			// told the request expired.
-			h.reproExpectNoSend(t, "send it", reproStaleSendAfterExpiry)
-			// This "yes" is the second utterance: it answers the agent offer the
-			// preceding no-answer line armed, not the expired confirmation.
-			h.reproExpectNoSend(t, "yes", reproStaleYesAfterExpiry)
+			h.reproExpectNoSend(t, "send it", reproNothingPending)
+			// The refusal arms no agent offer, so a following "yes" is refused too.
+			h.reproExpectNoSend(t, "yes", reproNothingPending)
 		})
 	}
 }
@@ -147,8 +143,6 @@ func TestSpokenConfirmRepro_YesAsFirstUtteranceAfterExpiryDispatchesNothing(t *t
 			if sweep {
 				h.sess.SweepExpiredDrafts()
 			}
-			// Records the actual first-utterance outcome; zero dispatch and no
-			// pending send are the contract, the caption is a truth-pin.
 			before := h.sent()
 			h.afterEchoGuard()
 			h.sess.DrainOutbound()
@@ -156,21 +150,23 @@ func TestSpokenConfirmRepro_YesAsFirstUtteranceAfterExpiryDispatchesNothing(t *t
 			if h.sent() != before || h.sess.SpokenPending() {
 				t.Fatalf("first yes after expiry: sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
 			}
-			if got := h.reproPlayback(t); got != reproStaleSendAfterExpiry {
-				t.Fatalf("first yes caption = %q, want %q", got, reproStaleSendAfterExpiry)
+			if got := h.reproPlayback(t); got != reproNothingPending {
+				t.Fatalf("first yes caption = %q, want %q", got, reproNothingPending)
 			}
 		})
 	}
 }
 
-func TestSpokenConfirmRepro_CancelAfterExpiryStillSaysCancelled(t *testing.T) {
+func TestSpokenConfirmRepro_CancelAfterExpiryIsNotACancellation(t *testing.T) {
 	h := newSpokenHarness(t, true, spoken.ModeOn)
 	requestAndReadback(t, h)
 	h.clk.Advance(DefaultDraftTTL + time.Second)
-	// Truth-pin of a current defect: Cancel is decided before expiry, so the
-	// user hears "Okay, I didn't send it." for a request that had already
-	// expired, rather than a "nothing is waiting" line.
-	h.reproExpectNoSend(t, "cancel", reproCancelledText)
+	// Expiry is decided before cancellation: the user never "cancels" an
+	// expired request.
+	h.reproExpectNoSend(t, "cancel", reproNothingPending)
+	if c := h.sess.spokenConfirm.counters.Cancellations; c != 0 {
+		t.Fatalf("Cancellations = %d, want 0", c)
+	}
 }
 
 func TestSpokenConfirmRepro_RetargetSendsOnlyToReplacement(t *testing.T) {
@@ -196,7 +192,7 @@ func TestSpokenConfirmRepro_RetargetSendsOnlyToReplacement(t *testing.T) {
 	if got := h.reproPlayback(t); got != "Sent to Scout in Orbit." {
 		t.Fatalf("receipt = %q", got)
 	}
-	h.reproExpectNoSend(t, "send it", reproStaleReplayAfterSendIt)
+	h.reproExpectNoSend(t, "send it", reproNothingPending)
 	for _, dm := range h.disp.SentDMs() {
 		if dm.Recipient == "scout-atlas" {
 			t.Fatalf("superseded target received %+v", dm)
@@ -213,6 +209,29 @@ func TestSpokenConfirmRepro_ReconnectCrossingPendingWindowDispatchesNothing(t *t
 	if h.sess.SpokenPending() {
 		t.Fatal("pending survived reconnect")
 	}
-	h.reproExpectNoSend(t, "send it", reproStaleSendAfterExpiry)
-	h.reproExpectNoSend(t, "yes", reproStaleYesAfterExpiry)
+	h.reproExpectNoSend(t, "send it", reproNothingPending)
+	h.reproExpectNoSend(t, "yes", reproNothingPending)
+}
+
+func TestSpokenConfirmRepro_GenuineAgentOfferStillAcceptsYes(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	// A stale confirmation is refused with no offer; an unrelated request then
+	// arms a genuine offer, and a bare "yes" only asks for recipient and wording.
+	h.reproExpectNoSend(t, "send it", reproNothingPending)
+	h.afterEchoGuard()
+	h.sess.DrainOutbound()
+	h.say(spokenEvidencePlan("what is the meaning of life", true))
+	if h.sess.agentOffer == nil {
+		t.Fatal("unrelated request did not arm an agent offer")
+	}
+	h.playOut()
+	h.afterEchoGuard()
+	h.sess.DrainOutbound()
+	h.say(spokenEvidencePlan("yes", true))
+	if got := h.reproPlayback(t); got != NoDispatchOfferAskText {
+		t.Fatalf("yes caption = %q, want %q", got, NoDispatchOfferAskText)
+	}
+	if n := h.sent(); n != 0 {
+		t.Fatalf("dispatches = %d", n)
+	}
 }

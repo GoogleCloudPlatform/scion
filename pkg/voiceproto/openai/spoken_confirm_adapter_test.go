@@ -486,13 +486,12 @@ func TestOpenAISpokenConfirm_AlteredReadbackNeverArmsSpeaksRefusalAndSendsNothin
 				t.Fatalf("dispatches = %d", n)
 			}
 			// The readback, the verified refusal, then the selected provider's
-			// spoken no-dispatch line for the later "send it" turn (nothing
-			// pending to send).
+			// spoken nothing-pending line for the later "send it" turn.
 			if n := r.synthCount(); n != 3 {
-				t.Fatalf("synthesis requests = %d, want the readback, the refusal and the no-dispatch line", n)
+				t.Fatalf("synthesis requests = %d, want the readback, the refusal and the nothing-pending line", n)
 			}
-			if text, _ := r.synth(3); text != voiceproto.NoDispatchUnsupportedText {
-				t.Fatalf("third synthesis = %q, want the no-dispatch line", text)
+			if text, _ := r.synth(3); text != voiceproto.SpokenNothingPendingText {
+				t.Fatalf("third synthesis = %q, want the nothing-pending line", text)
 			}
 		})
 	}
