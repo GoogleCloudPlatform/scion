@@ -3182,7 +3182,7 @@ func (s *Session) synthesizeVerifiedLocked(ctx context.Context, refID, text stri
 			s.activeSynthID = 0
 			s.inFlightSynthCancel = nil
 		}
-		return nil, "", false, errPlaybackSuperseded
+		return nil, "", false, errPlaybackGateDenied
 	}
 
 	if ts, ok := provider.(TranscriptSynthesizer); ok && (verify || captureTranscript) {
@@ -3842,6 +3842,12 @@ func (s *Session) nextPlayableReplyLocked() *ReplyRecord {
 }
 
 var errPlaybackSuperseded = errors.New("playback superseded during speech synthesis")
+
+// errPlaybackGateDenied is returned when the playback gate (for example a lost
+// playback lease) refuses synthesis. It wraps errPlaybackSuperseded so existing
+// callers keep treating it as a skipped playback; callers that must tell the
+// user speech is unavailable can match it first.
+var errPlaybackGateDenied = fmt.Errorf("%w: playback gate denied", errPlaybackSuperseded)
 
 func (s *Session) startPlaybackLocked(ctx context.Context, kind PlaybackKind, messageIDs []string, refID string, text string, frameCount int) error {
 	return s.startPlaybackWithCorrelationLocked(ctx, kind, messageIDs, refID, text, frameCount, captionCorrelation{})

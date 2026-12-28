@@ -307,8 +307,8 @@ func (s *Session) tryHandleAgentOfferAfterPlanLocked(turnCtx context.Context, pr
 // otherwise not eligible the line is a caption (intentional silence). When
 // speech was eligible but the provider cannot safely speak it (synthesis
 // failed, no transcript, or the transcript differs) the line is a caption plus
-// a recoverable speech_failed error, so the client can tell speech is
-// unavailable; no other voice is ever substituted. Nothing here sends. Caller
+// a timeline reason (no session.error: the client has no card to fail on this
+// path), so the caption alone tells the user speech is unavailable; no other voice is ever substituted. Nothing here sends. Caller
 // holds s.mu; it is released before return.
 func (s *Session) speakNoDispatchLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, text string) error {
 	discardLocalSpeech(provider, in.UtteranceID)
@@ -326,7 +326,6 @@ func (s *Session) speakNoDispatchLocked(turnCtx context.Context, provider Provid
 	unavailable := func(reason string) error {
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", reason)
 		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, text+NoDispatchAudioUnavailableSuffix, DirectOutcomeLimitation, visibleAnswerKindForOutcome(DirectOutcomeLimitation), true)
-		s.emitSpeechFailedErrorLocked("speech unavailable; nothing was sent", reason)
 		return finish()
 	}
 	if !s.speechAllowedForTurnLocked() {
@@ -340,6 +339,9 @@ func (s *Session) speakNoDispatchLocked(turnCtx context.Context, provider Provid
 		return nil
 	}
 	if synthErr != nil {
+		if errors.Is(synthErr, errPlaybackGateDenied) {
+			return unavailable("no_dispatch_playback_gate")
+		}
 		if errors.Is(synthErr, errPlaybackSuperseded) {
 			caption()
 			return finish()

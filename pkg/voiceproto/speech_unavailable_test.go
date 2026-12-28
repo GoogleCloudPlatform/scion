@@ -105,8 +105,8 @@ func TestNoSilentTurn_SelectedProviderCannotSpeak_CaptionAndSpeechUnavailable(t 
 			if o.frames != 0 || len(o.starts) != 0 || o.captions[0].PlaybackID != "" {
 				t.Fatalf("no audio may play when the selected provider cannot speak: frames=%d starts=%d", o.frames, len(o.starts))
 			}
-			if len(errs) != 1 || errs[0].Code != ErrCodeSpeechFailed || !errs[0].Recoverable {
-				t.Fatalf("errors = %+v, want one recoverable speech_failed (speech unavailable)", errs)
+			if len(errs) != 0 {
+				t.Fatalf("errors = %+v, want none: the caption status is the only signal (no extra alert or card failure)", errs)
 			}
 			if n := len(disp.SentDMs()); n != 0 {
 				t.Fatalf("sent %d DMs, want 0", n)
@@ -175,5 +175,34 @@ func TestNoSilentTurn_AwayCaptionIsNotMarkedAudioUnavailable(t *testing.T) {
 	o := r.observe()
 	if len(o.captions) != 1 || o.captions[0].Text != NoDispatchUnclearIntentText {
 		t.Fatalf("captions = %+v, want the plain line without an audio-unavailable mark", o.captions)
+	}
+}
+
+// A refused playback gate (for example a lost playback lease) means the
+// selected provider cannot speak here: same single status, no session.error,
+// no audio, no send.
+func TestNoSilentTurn_PlaybackGateDenied_CaptionMarkedUnavailable(t *testing.T) {
+	prov := withVerifiedSpeech(&fixedPlanProvider{plan: ProviderPlan{}})
+	sess, disp, ready := newDirectAnswersTestSessionRaw(t, prov, true)
+	sess.SetPlaybackGate(func(context.Context) bool { return false })
+	commitDirectTurn(t, sess, ready.Epoch, "utt_gate", "req_gate", "What is the weather?")
+	msgs, frames := sess.DrainOutbound()
+	var caps []CaptionUpdateMessage
+	for _, m := range msgs {
+		switch v := m.(type) {
+		case CaptionUpdateMessage:
+			caps = append(caps, v)
+		case SessionErrorMessage:
+			t.Fatalf("unexpected session.error: %+v", v)
+		case PlaybackStartMessage:
+			t.Fatalf("unexpected playback: %+v", v)
+		}
+	}
+	want := NoDispatchUnsupportedText + NoDispatchAudioUnavailableSuffix
+	if len(caps) != 1 || caps[0].Text != want || caps[0].PlaybackID != "" || len(frames) != 0 {
+		t.Fatalf("captions=%+v frames=%d, want one caption %q and no audio", caps, len(frames), want)
+	}
+	if n := len(disp.SentDMs()); n != 0 {
+		t.Fatalf("sent %d DMs, want 0", n)
 	}
 }

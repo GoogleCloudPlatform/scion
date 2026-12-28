@@ -1465,12 +1465,7 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 				case voiceproto.ToolResultMessage:
 					t.Fatalf("no-tool turn must not emit tool.result receipt: %+v", m)
 				case voiceproto.SessionErrorMessage:
-					// The mock "provider" answers the speak request with its own
-					// prose, which never verifies against the fixed line, so the
-					// only error allowed is speech unavailable.
-					if tc.wantAllowed || m.Code != voiceproto.ErrCodeSpeechFailed {
-						t.Fatalf("no-tool turn must not emit session.error: %+v", m)
-					}
+					t.Fatalf("no-tool turn must not emit session.error: %+v", m)
 				case voiceproto.CaptionUpdateMessage:
 					captions = append(captions, m)
 					if strings.Contains(m.Text, tc.spoken) {
@@ -1556,9 +1551,7 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 			case voiceproto.ToolResultMessage:
 				t.Fatalf("unexpected tool.result receipt: %+v", m)
 			case voiceproto.SessionErrorMessage:
-				if m.Code != voiceproto.ErrCodeSpeechFailed {
-					t.Fatalf("unexpected session.error: %+v", m)
-				}
+				t.Fatalf("unexpected session.error: %+v", m)
 			case voiceproto.CaptionUpdateMessage:
 				captions = append(captions, m)
 			}
