@@ -194,47 +194,47 @@ func TestProactiveReasonCoverage_DistinctReasonsNeverConflated(t *testing.T) {
 	requireNoContentLeak(t, counts)
 }
 
-// TestProactiveReasonCoverage_PostGateRefusalsRecordNoGateReason documents a
-// gap against ptone/scion#12978: refusals after the pre-candidate gates (no
-// candidate, muted agent, disallowed category, source-access denial) return
-// false without recording any reason code. The test pins the current fail-closed
-// behaviour (no speech, no provider call, no content in evidence); when those
-// decision points gain codes, update the expected maps to the new literals.
-func TestProactiveReasonCoverage_PostGateRefusalsRecordNoGateReason(t *testing.T) {
+// TestProactiveReasonCoverage_PostGateRefusalsRecordReason pins that refusals
+// after the pre-candidate gates (no candidate, muted agent, disallowed
+// category, source-access denial) each record exactly one closed, content-free
+// reason code and emit nothing: no provider call, no playback start or frames.
+func TestProactiveReasonCoverage_PostGateRefusalsRecordReason(t *testing.T) {
 	ctx := context.Background()
 
-	refused := func(t *testing.T, h *parityHarness) {
+	refused := func(t *testing.T, h *parityHarness, code string) {
 		t.Helper()
 		require.False(t, h.sched.EvaluateAndSpeak(ctx))
-		require.Empty(t, h.sched.GateReasonCounts(), "gap: no content-free reason is recorded here")
-		calls, _, _ := h.mock.snapshot()
-		require.Zero(t, calls)
+		counts := h.sched.GateReasonCounts()
+		require.Equal(t, map[string]int64{code: 1}, counts)
+		requireNoContentLeak(t, counts)
+		requireNoSynthesis(t, h)
+		requireNoEmission(t, h)
 	}
 
 	t.Run("no_candidate", func(t *testing.T) {
 		h := newParityHarness(t, "gemini", false, "")
 		h.advance(2 * time.Second)
-		refused(t, h)
+		refused(t, h, "no_candidates")
 	})
 	t.Run("muted_agent_suppression", func(t *testing.T) {
 		h := reasonHarness(t)
 		setPrefs(t, h, func(p *store.VoiceProactivePreferences) {
 			p.MutedAgentIDs = []string{h.agentID}
 		})
-		refused(t, h)
+		refused(t, h, "suppressed")
 	})
 	t.Run("category_not_allowed", func(t *testing.T) {
 		h := reasonHarness(t)
 		setPrefs(t, h, func(p *store.VoiceProactivePreferences) {
 			p.AllowedCategories = []string{"category_that_matches_nothing"}
 		})
-		refused(t, h)
+		refused(t, h, "category_policy")
 	})
 	t.Run("source_access_lost", func(t *testing.T) {
 		h := reasonHarness(t)
 		h.mu.Lock()
 		h.accessResult.Allowed = false
 		h.mu.Unlock()
-		refused(t, h)
+		refused(t, h, "source_access_denied")
 	})
 }
