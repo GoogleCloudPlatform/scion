@@ -64,6 +64,13 @@ const (
 	GateReasonCategoryPolicy
 	GateReasonSourceAccessDenied
 	GateReasonSourceAccessError
+	// Digest-specific candidate exclusion and whole-offer suppression codes
+	// (ptone/scion#12978). Closed, content-free, and distinct from downstream
+	// speech/ack outcomes tracked on ProactiveMetrics.
+	GateReasonProjectScopePolicy
+	GateReasonAgentScopePolicy
+	GateReasonDecisionNotPending
+	GateReasonDigestAlreadyOffered
 
 	gateReasonCount // sentinel; keep last
 )
@@ -96,6 +103,22 @@ var gateReasonNames = [gateReasonCount]string{
 	GateReasonCategoryPolicy:              "category_policy",
 	GateReasonSourceAccessDenied:          "source_access_denied",
 	GateReasonSourceAccessError:           "source_access_error",
+	GateReasonProjectScopePolicy:          "project_scope_policy",
+	GateReasonAgentScopePolicy:            "agent_scope_policy",
+	GateReasonDecisionNotPending:          "decision_not_pending",
+	GateReasonDigestAlreadyOffered:        "digest_already_offered",
+}
+
+// revalidateError carries the closed ProactiveGateReason that caused a pre-cue
+// or pre-claim revalidation check to fail. It intentionally does not wrap
+// store.ErrVoiceProactiveNotClaimable so recordClaimRefusal never misclassifies
+// a revalidation refusal as ProactiveRefusalAlreadyClaimed.
+type revalidateError struct {
+	reason ProactiveGateReason
+}
+
+func (e revalidateError) Error() string {
+	return "proactive revalidate refused: " + e.reason.String()
 }
 
 // String returns the stable snake_case code, or "unknown" for out-of-range values.

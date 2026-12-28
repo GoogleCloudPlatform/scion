@@ -14,7 +14,9 @@
 package voice
 
 import (
+	"encoding/json"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -44,4 +46,61 @@ func TestProactiveScheduler_GateReasonCountsBounded(t *testing.T) {
 	s.recordGate(GateReasonQuietHours)
 	s.recordGate(ProactiveGateReason(250)) // out of range is dropped
 	require.Equal(t, map[string]int64{"quiet_hours": 2}, s.GateReasonCounts())
+}
+
+func TestClassifyProactiveInterruptReason_ExplicitClientInterruptedAndPlaybackError(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want ProactiveInterruptReason
+	}{
+		{"client_interrupted", ProactiveInterruptClientInterrupted},
+		{"  CLIENT_INTERRUPTED  ", ProactiveInterruptClientInterrupted},
+		{"playback_error", ProactiveInterruptPlaybackError},
+		{"audio_playback_error_secret_device_99", ProactiveInterruptPlaybackError},
+		// Generic "interrupted" must never be inferred as playback_error or client_interrupted.
+		{"interrupted", ProactiveInterruptOther},
+		{"unknown_secret_summary_xyz", ProactiveInterruptOther},
+	}
+	for _, tc := range cases {
+		require.Equal(t, tc.want, ClassifyProactiveInterruptReason(tc.raw), "raw=%q", tc.raw)
+	}
+	require.Equal(t, ProactiveInterruptReason("client_interrupted"), ProactiveInterruptClientInterrupted)
+	require.Equal(t, ProactiveInterruptReason("playback_error"), ProactiveInterruptPlaybackError)
+}
+
+func TestProactiveMetrics_DownstreamCountersBoundedAndZeroValueSafe(t *testing.T) {
+	var m ProactiveMetrics
+	m.RecordSpeechOutcome(ProactiveSpeechOutcomeSynthFailed)
+	m.RecordSpeechOutcome(ProactiveSpeechOutcomeVerifyRejected)
+	m.RecordSpeechOutcome(ProactiveSpeechOutcomeSkippedBusy)
+	m.RecordSpeechOutcome(ProactiveSpeechOutcomeInterruptedBeforeClaim)
+	m.RecordSpeechOutcome(ProactiveSpeechOutcomeReason("secret_unbounded_code_123"))
+
+	m.RecordAckOutcome(ProactiveAckOutcomeCompleted)
+	m.RecordAckOutcome(ProactiveAckOutcomeInterrupted)
+	m.RecordAckOutcome(ProactiveAckOutcome("secret_ack_code_456"))
+
+	m.RecordRefusal(ProactiveRefusalReason("unbounded_refusal_789"))
+
+	snap := m.Snapshot()
+	require.Equal(t, map[ProactiveSpeechOutcomeReason]int64{
+		ProactiveSpeechOutcomeSynthFailed:            1,
+		ProactiveSpeechOutcomeVerifyRejected:         1,
+		ProactiveSpeechOutcomeSkippedBusy:            1,
+		ProactiveSpeechOutcomeInterruptedBeforeClaim: 1,
+	}, snap.SpeechOutcomes)
+	require.Equal(t, map[ProactiveAckOutcome]int64{
+		ProactiveAckOutcomeCompleted:   1,
+		ProactiveAckOutcomeInterrupted: 1,
+	}, snap.AckOutcomes)
+	// Unknown refusal must never collapse into already_claimed.
+	require.Zero(t, snap.ClaimRefusals[ProactiveRefusalAlreadyClaimed])
+	require.Equal(t, int64(1), snap.ClaimRefusals[ProactiveRefusalClaimError])
+
+	raw, err := json.Marshal(snap)
+	require.NoError(t, err)
+	for _, forbidden := range []string{"secret", "unbounded", "123", "456", "789"} {
+		require.False(t, strings.Contains(strings.ToLower(string(raw)), forbidden),
+			"snapshot leaked %q: %s", forbidden, string(raw))
+	}
 }

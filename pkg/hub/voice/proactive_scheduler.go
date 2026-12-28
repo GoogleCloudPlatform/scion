@@ -445,7 +445,8 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	// items (or >= 1 item older than 2 minutes / in catch_up) remain after
 	// topic deduplication and live recheck, offer 1 grouped digest instead of
 	// reading individual items aloud.
-	if handled, started := s.tryOfferDigest(ctx, now, leaseGen, prefs, snap, digestRows); handled {
+	handled, started, digestExclusions := s.tryOfferDigest(ctx, now, leaseGen, prefs, snap, digestRows)
+	if handled {
 		return started
 	}
 
@@ -453,8 +454,32 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
+	// Preserve every candidate exclusion observed during BuildDigestPlan once,
+	// deduplicating only repeated observations of the same (candidate, reason)
+	// pair within this evaluation cycle without persisting IDs, changing
+	// speech, or issuing extra access reads.
+	var remainingDigestExclusions map[digestExclusion]struct{}
+	if len(digestExclusions) > 0 {
+		remainingDigestExclusions = make(map[digestExclusion]struct{}, len(digestExclusions))
+		for _, ex := range digestExclusions {
+			remainingDigestExclusions[ex] = struct{}{}
+		}
+	}
+	recordSingleExclusion := func(updateID string, r ProactiveGateReason) {
+		if len(remainingDigestExclusions) > 0 {
+			delete(remainingDigestExclusions, digestExclusion{updateID: updateID, reason: r})
+		}
+		s.recordGate(r)
+	}
+	defer func() {
+		for ex := range remainingDigestExclusions {
+			s.recordGate(ex.reason)
+		}
+	}()
 	if len(candidates) == 0 {
-		s.recordGate(GateReasonNoCandidates)
+		if len(digestExclusions) == 0 {
+			s.recordGate(GateReasonNoCandidates)
+		}
 		return false
 	}
 	for _, cand := range candidates {
@@ -465,22 +490,22 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			continue
 		}
 		if slices.Contains(prefs.MutedAgentIDs, cand.SenderAgentID) {
-			s.recordGate(GateReasonSuppressed)
+			recordSingleExclusion(cand.ID, GateReasonSuppressed)
 			continue
 		}
 		if !slices.Contains(prefs.AllowedCategories, cand.Category) {
-			s.recordGate(GateReasonCategoryPolicy)
+			recordSingleExclusion(cand.ID, GateReasonCategoryPolicy)
 			continue
 		}
 
 		// Gate 7 (pre-synthesis): live source visibility & membership check.
 		acc, accErr := s.checkSourceAccess(ctx, snap, cand)
 		if accErr != nil {
-			s.recordGate(GateReasonSourceAccessError)
+			recordSingleExclusion(cand.ID, GateReasonSourceAccessError)
 			continue
 		}
 		if !acc.Allowed {
-			s.recordGate(GateReasonSourceAccessDenied)
+			recordSingleExclusion(cand.ID, GateReasonSourceAccessDenied)
 			continue
 		}
 
@@ -513,32 +538,56 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			// Re-verify all eligibility + live source access immediately before
 			// committing ClaimForSpeech and releasing frames.
 			if !s.isExperimentEnabled() {
-				return store.ErrVoiceProactiveNotClaimable
+				return revalidateError{reason: GateReasonExperimentOff}
 			}
-			if liveFG := s.rec.Session.ProactiveForegroundSnapshot(); !liveFG.Connected || !liveFG.ProactiveGranted {
-				return store.ErrVoiceProactiveNotClaimable
+			liveFG := s.rec.Session.ProactiveForegroundSnapshot()
+			if !liveFG.Connected {
+				return revalidateError{reason: GateReasonNotConnected}
+			}
+			if !liveFG.ProactiveGranted {
+				return revalidateError{reason: GateReasonNotGranted}
 			}
 			livePrefs, pErr := s.store.GetPreferences(callCtx, s.userID)
-			if pErr != nil || livePrefs == nil || !livePrefs.Enabled ||
-				livePrefs.DeliveryMode != store.VoiceProactiveDeliverySpoken ||
-				slices.Contains(livePrefs.MutedAgentIDs, cand.SenderAgentID) ||
-				!slices.Contains(livePrefs.AllowedCategories, cand.Category) ||
-				IsInQuietHours(livePrefs, s.now()) {
-				return store.ErrVoiceProactiveNotClaimable
+			if pErr != nil || livePrefs == nil {
+				return revalidateError{reason: GateReasonPreferencesUnavailable}
+			}
+			if !livePrefs.Enabled {
+				return revalidateError{reason: GateReasonAccountDisabled}
+			}
+			if livePrefs.DeliveryMode != store.VoiceProactiveDeliverySpoken {
+				return revalidateError{reason: GateReasonCardsOnly}
+			}
+			if slices.Contains(livePrefs.MutedAgentIDs, cand.SenderAgentID) {
+				return revalidateError{reason: GateReasonSuppressed}
+			}
+			if !slices.Contains(livePrefs.AllowedCategories, cand.Category) {
+				return revalidateError{reason: GateReasonCategoryPolicy}
+			}
+			if IsInQuietHours(livePrefs, s.now()) {
+				return revalidateError{reason: GateReasonQuietHours}
 			}
 			livePerm, dErr := s.store.GetDevicePermission(callCtx, s.userID, s.installationID)
-			if dErr != nil || livePerm == nil || !livePerm.AllowAnnouncements || livePerm.Muted {
-				return store.ErrVoiceProactiveNotClaimable
+			if dErr != nil || livePerm == nil {
+				return revalidateError{reason: GateReasonDevicePermissionUnavailable}
+			}
+			if !livePerm.AllowAnnouncements {
+				return revalidateError{reason: GateReasonAnnouncementsOff}
+			}
+			if livePerm.Muted {
+				return revalidateError{reason: GateReasonDeviceMuted}
 			}
 			liveAcc, lErr := s.checkSourceAccess(callCtx, s.rec.CurrentAuthSnapshot(), cand)
-			if lErr != nil || !liveAcc.Allowed {
-				return store.ErrVoiceProactiveNotClaimable
+			if lErr != nil {
+				return revalidateError{reason: GateReasonSourceAccessError}
+			}
+			if !liveAcc.Allowed {
+				return revalidateError{reason: GateReasonSourceAccessDenied}
 			}
 			if !acc.Sensitive && liveAcc.Sensitive {
-				return store.ErrVoiceProactiveNotClaimable
+				return revalidateError{reason: GateReasonSourceAccessDenied}
 			}
 			if usedSummary && (!liveAcc.FullBodyAuthorized || liveAcc.Sensitive || strings.TrimSpace(liveAcc.SourceMessageBody) == "") {
-				return store.ErrVoiceProactiveNotClaimable
+				return revalidateError{reason: GateReasonSourceAccessDenied}
 			}
 			return nil
 		}
@@ -605,15 +654,14 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 		case voiceproto.ProactiveSpeechStarted:
 			return true
 
-		case voiceproto.ProactiveSpeechSynthFailed, voiceproto.ProactiveSpeechVerifyRejected:
-			// Withhold audio, transition to card_only, zero automatic retries.
-			if _, mErr := s.store.MarkUpdateCardOnly(ctx, s.userID, cand.ID, s.now()); mErr != nil {
-				s.logger.Warn("voice proactive mark card_only failed",
-					"user_id", s.userID,
-					"update_id", cand.ID,
-					"error", mErr,
-				)
-			}
+		case voiceproto.ProactiveSpeechSynthFailed:
+			s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeSynthFailed)
+			s.markUpdateCardOnly(ctx, cand.ID)
+			return false
+
+		case voiceproto.ProactiveSpeechVerifyRejected:
+			s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeVerifyRejected)
+			s.markUpdateCardOnly(ctx, cand.ID)
 			return false
 
 		case voiceproto.ProactiveSpeechInterruptedAfterClaim:
@@ -635,11 +683,28 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			// Item was resolved/superseded/claimed elsewhere; try next candidate.
 			continue
 
-		case voiceproto.ProactiveSpeechInterrupted, voiceproto.ProactiveSpeechSkippedBusy:
+		case voiceproto.ProactiveSpeechInterrupted:
+			s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeInterruptedBeforeClaim)
+			return false
+
+		case voiceproto.ProactiveSpeechSkippedBusy:
+			s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeSkippedBusy)
 			return false
 		}
 	}
 	return false
+}
+
+// markUpdateCardOnly withholds audio and transitions a failed-synth or
+// verification-rejected update to card_only with zero automatic retries.
+func (s *ProactiveScheduler) markUpdateCardOnly(ctx context.Context, updateID string) {
+	if _, mErr := s.store.MarkUpdateCardOnly(ctx, s.userID, updateID, s.now()); mErr != nil {
+		s.logger.Warn("voice proactive mark card_only failed",
+			"user_id", s.userID,
+			"update_id", updateID,
+			"error", mErr,
+		)
+	}
 }
 
 // emitArrivalCue plays at most one arrival cue for a batch of update
@@ -755,6 +820,11 @@ func (s *ProactiveScheduler) FlushAcks(ctx context.Context) {
 	acks := s.rec.Session.DrainProactiveAcks()
 	for _, ack := range acks {
 		completed := ack.Status == voiceproto.PlaybackAckCompleted
+		if completed {
+			s.metrics.RecordAckOutcome(ProactiveAckOutcomeCompleted)
+		} else {
+			s.metrics.RecordAckOutcome(ProactiveAckOutcomeInterrupted)
+		}
 		if ack.Kind == voiceproto.PlaybackKindProactiveDigest {
 			s.mu.Lock()
 			attID := ""
