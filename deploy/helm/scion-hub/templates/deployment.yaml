@@ -683,7 +683,7 @@ spec:
         {{- if $relayTls.csiEnabled }}
         - name: relay-tls-csi
           csi:
-            driver: secrets-store.csi.k8s.io
+            driver: {{ include "scion-hub.csiDriver" . }}
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ $relayTls.spcName | quote }}
@@ -707,7 +707,7 @@ spec:
         {{- if $conduitCfg.peerSecretCsiEnabled }}
         - name: conduit-peer-csi
           csi:
-            driver: secrets-store.csi.k8s.io
+            driver: {{ include "scion-hub.csiDriver" . }}
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "scion-hub.csiSecretProviderClassName" . | quote }}
@@ -716,7 +716,7 @@ spec:
         {{- else if $conduitCfg.peerSecretCsiEnabled }}
         - name: conduit-peer-csi
           csi:
-            driver: secrets-store.csi.k8s.io
+            driver: {{ include "scion-hub.csiDriver" . }}
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "scion-hub.csiSecretProviderClassName" . | quote }}

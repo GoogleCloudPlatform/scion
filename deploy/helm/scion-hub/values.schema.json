@@ -986,7 +986,7 @@
         "peerSecretCsi": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Optional GKE Secret Manager CSI mode (provider: gcp) projecting the shared HMAC peer secret into a namespace-local Kubernetes Secret via SecretProviderClass secretObjects.",
+          "description": "Optional Secret Manager CSI mode projecting the shared HMAC peer secret into a namespace-local Kubernetes Secret via SecretProviderClass secretObjects. Uses conduit.internalTls.csi.driver and conduit.internalTls.csi.provider.",
           "properties": {
             "enabled": {"type": "boolean"},
             "secret": {"type": "string"},
@@ -1008,9 +1008,21 @@
             "csi": {
               "type": "object",
               "additionalProperties": false,
-              "description": "Optional GKE Secret Manager CSI mode (provider: gcp) mounting tls.crt, tls.key, and ca.crt via secrets-store.csi.k8s.io.",
+              "description": "Optional Secret Manager CSI mode mounting tls.crt, tls.key, and ca.crt via a Secrets Store CSI driver. driver and provider also apply to conduit.peerSecretCsi.",
               "properties": {
                 "enabled": {"type": "boolean"},
+                "driver": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253,
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+                  "description": "CSI driver name mounted on pod volumes when CSI mode is enabled. Default secrets-store.csi.k8s.io (upstream Secrets Store CSI Driver); set to secrets-store-gke.csi.k8s.io for the GKE managed Secret Manager add-on (--enable-secret-manager)."
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": ["gcp", "gke"],
+                  "description": "SecretProviderClass spec.provider when CSI mode is enabled. Default gcp (upstream GCP provider); set to gke for the GKE managed Secret Manager add-on (--enable-secret-manager)."
+                },
                 "secretProviderClassName": {"type": "string"},
                 "certSecret": {"type": "string"},
                 "keySecret": {"type": "string"},
