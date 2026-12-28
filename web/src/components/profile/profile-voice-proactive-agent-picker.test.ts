@@ -61,6 +61,7 @@ describe('scion-profile-voice-proactive selected agents picker', () => {
   let store: VoiceProactiveStore;
   let fetchMock: ReturnType<typeof vi.fn<(input: string, init?: RequestInit) => Promise<Response>>>;
   let agentUrls: string[];
+  let agentsOverride: ((url: string) => Promise<Response>) | null;
 
   beforeEach(() => {
     resetVoiceProactiveStoreForTests();
@@ -68,6 +69,7 @@ describe('scion-profile-voice-proactive selected agents picker', () => {
     fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>();
     vi.stubGlobal('fetch', fetchMock);
     agentUrls = [];
+    agentsOverride = null;
   });
 
   afterEach(() => {
@@ -108,6 +110,7 @@ describe('scion-profile-voice-proactive selected agents picker', () => {
       }
       if (input.startsWith('/api/v1/agents')) {
         agentUrls.push(input);
+        if (agentsOverride) return agentsOverride(input);
         const qs = new URL(input, 'http://x').searchParams;
         const start = Number(qs.get('cursor') ?? 0);
         const slice = agents.slice(start, start + pageSize);
@@ -267,7 +270,10 @@ describe('scion-profile-voice-proactive selected agents picker', () => {
     expect(input.getAttribute('aria-activedescendant')).toBe('agent-opt-1');
     await key(input, 'Enter');
     expect(qa('[data-agent-id]').map((r) => r.dataset.agentId)).toEqual(['a2']);
-    await key(input, 'Escape');
+    await vi.waitFor(() => expect(active()).toBe(q('[data-agent-add]')));
+    expect(q('[data-agent-picker-input]')).toBeNull();
+    const again = await openPicker();
+    await key(again, 'Escape');
     await vi.waitFor(() => expect(active()).toBe(q('[data-agent-add]')));
     expect(q('[data-agent-picker-input]')).toBeNull();
   });
@@ -303,5 +309,157 @@ describe('scion-profile-voice-proactive selected agents picker', () => {
     await el.updateComplete;
     expect(qa('[data-agent-id]').map((r) => r.dataset.agentId)).toEqual(['a1']);
     expect(el.shadowRoot!.textContent).toContain('Muted source: a9');
+  });
+
+  it('closes the picker and restores + Add agent on selection', async () => {
+    await mount(makePrefs(), [{ id: 'a1', name: 'Build' }]);
+    await openPicker();
+    qa('[data-agent-option]')[0].click();
+    await el.updateComplete;
+    expect(q('[data-agent-picker-input]')).toBeNull();
+    await vi.waitFor(() => expect(active()).toBe(q('[data-agent-add]')));
+    expect(q('[data-agent-add]')!.hasAttribute('hidden')).toBe(false);
+  });
+
+  it('offers a touch-accessible Cancel for an unfinished row', async () => {
+    await mount(makePrefs(), [{ id: 'a1', name: 'Build' }]);
+    const input = await openPicker();
+    await type(input, 'bu');
+    q('[data-agent-picker-cancel]')!.click();
+    await el.updateComplete;
+    expect(q('[data-agent-picker-input]')).toBeNull();
+    expect(qa('[data-agent-id]')).toHaveLength(0);
+    await vi.waitFor(() => expect(active()).toBe(q('[data-agent-add]')));
+  });
+
+  it('clears picker state on account Cancel, Save and scope exit', async () => {
+    await mount(makePrefs({ allowed_agent_ids: ['a1'] }), [{ id: 'a1', name: 'Build' }]);
+    const dirty = async (): Promise<void> => {
+      const t = q<HTMLInputElement>('[data-proactive-enabled]')!;
+      t.checked = !t.checked;
+      t.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+    };
+    await dirty();
+    await openPicker();
+    q('[data-proactive-cancel]')!.click();
+    await el.updateComplete;
+    expect(q('[data-agent-picker-input]')).toBeNull();
+
+    await dirty();
+    await openPicker();
+    fetchMock.mockResolvedValueOnce(jsonRes(makePrefs({ allowed_agent_ids: ['a1'], revision: 2 })));
+    q('[data-proactive-save]')!.click();
+    await el.updateComplete;
+    expect(q('[data-agent-picker-input]')).toBeNull();
+    await vi.waitFor(() => expect(q('[data-proactive-account-saved]')).toBeTruthy());
+
+    await openPicker();
+    const all = q<HTMLInputElement>(
+      'input[name="proactive-agent-scope"][value="all_in_projects"]'
+    )!;
+    all.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(q('[data-proactive-agent-picker]')).toBeNull();
+    q<HTMLInputElement>('input[name="proactive-agent-scope"][value="selected"]')!.dispatchEvent(
+      new Event('change')
+    );
+    await el.updateComplete;
+    expect(q('[data-agent-picker-input]')).toBeNull();
+  });
+
+  it('announces removals in a live region', async () => {
+    await mount(makePrefs({ allowed_agent_ids: ['a1'] }), [{ id: 'a1', name: 'Build' }]);
+    const live = q('[data-agent-announce]')!;
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    q('[data-agent-remove]')!.click();
+    await vi.waitFor(() => expect(live.textContent).toContain('Removed Build'));
+  });
+
+  it('shows loading, not "No matching agents", while the directory loads', async () => {
+    agentsOverride = () => new Promise<Response>(() => undefined);
+    await mount(makePrefs({ allowed_agent_ids: ['a1'] }), []);
+    await openPicker();
+    expect(q('[data-agent-loading]')).toBeTruthy();
+    expect(q('[data-agent-no-match]')).toBeNull();
+    expect(q('[data-agent-id="a1"]')!.textContent).toContain('Unavailable agent (a1)');
+  });
+
+  it('shows an error with Retry, keeps saved rows, and still loads project options', async () => {
+    agentsOverride = () => Promise.resolve(jsonRes({}, 500));
+    await mount(makePrefs({ allowed_agent_ids: ['a1'] }), []);
+    await openPicker();
+    await vi.waitFor(() => expect(q('[data-agent-error]')).toBeTruthy());
+    expect(q('[data-agent-no-match]')).toBeNull();
+    expect(q('[data-agent-id="a1"]')).toBeTruthy();
+    expect(fetchMock.mock.calls.some((c) => c[0] === '/api/v1/projects')).toBe(true);
+
+    agentsOverride = null;
+    // Serve a real directory on retry.
+    const agents = [{ id: 'a1', name: 'Build', projectId: 'proj-a' }];
+    agentsOverride = () => Promise.resolve(jsonRes({ agents }));
+    q('[data-agent-retry]')!.click();
+    await vi.waitFor(() => expect(q('[data-agent-error]')).toBeNull());
+    expect(q('[data-agent-id="a1"]')!.textContent).toContain('Build');
+  });
+
+  it('keeps loaded agents and flags an error when a later page throws', async () => {
+    agentsOverride = (url) =>
+      url.includes('cursor=')
+        ? Promise.reject(new Error('network'))
+        : Promise.resolve(jsonRes({ agents: [{ id: 'a1', name: 'Build' }], nextCursor: 'c2' }));
+    await mount(makePrefs(), []);
+    await openPicker();
+    await vi.waitFor(() => expect(q('[data-agent-error]')).toBeTruthy());
+    expect(qa('[data-agent-option]').map((o) => o.dataset.agentOption)).toEqual(['a1']);
+    expect(el.shadowRoot!.querySelector('[data-agent-picker-input]')).toBeTruthy();
+  });
+
+  it('continues past the page cap with Load more and says results are partial', async () => {
+    const agents: Agent[] = Array.from({ length: 25 * 200 + 5 }, (_, i) => ({
+      id: `id-${i}`,
+      name: `w${i}`,
+    }));
+    await mount(makePrefs(), agents, 200);
+    expect(agentUrls).toHaveLength(25);
+    const input = await openPicker();
+    await type(input, 'w5004');
+    expect(qa('[data-agent-option]')).toHaveLength(0);
+    expect(q('[data-agent-truncated]')!.textContent).toContain('5000');
+    expect(q('[data-agent-no-match]')).toBeTruthy();
+    q('[data-agent-load-more]')!.click();
+    await vi.waitFor(() => expect(qa('[data-agent-option]')).toHaveLength(1));
+    expect(qa('[data-agent-option]')[0].dataset.agentOption).toBe('id-5004');
+    expect(q('[data-agent-truncated]')).toBeNull();
+  });
+
+  it('falls back to a short ID when duplicate names lack project metadata', async () => {
+    await mount(makePrefs(), [
+      { id: 'abcdef12-0000', name: 'Build' },
+      { id: '99887766-1111', name: 'Build' },
+    ]);
+    const input = await openPicker();
+    await type(input, 'build');
+    const opts = qa('[data-agent-option]');
+    expect(opts[0].textContent).toContain('ID abcdef12');
+    expect(opts[1].textContent).toContain('ID 99887766');
+    opts[1].click();
+    await el.updateComplete;
+    expect(q('[data-agent-id="99887766-1111"]')!.textContent).toContain('Build (ID 99887766)');
+  });
+
+  it('does not select on Enter while an IME composition is active', async () => {
+    await mount(makePrefs(), [{ id: 'a1', name: 'Build' }]);
+    const input = await openPicker();
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+    await el.updateComplete;
+    expect(qa('[data-agent-id]')).toHaveLength(0);
   });
 });
