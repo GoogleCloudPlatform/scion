@@ -15,6 +15,7 @@
 package voice
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -47,6 +48,18 @@ func newDebugWire(t *testing.T, gate bool, withDebugDeps bool) (*debugWire, Deps
 	return newDebugWireCfg(t, gate, withDebugDeps, DefaultConfig())
 }
 
+type verifiedSimProvider struct {
+	*voiceproto.SimProvider
+}
+
+func (p *verifiedSimProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, string, error) {
+	frames, err := p.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+	if err != nil {
+		return nil, "", err
+	}
+	return frames, text, nil
+}
+
 func newDebugWireCfg(t *testing.T, gate bool, withDebugDeps bool, cfg Config) (*debugWire, Deps) {
 	t.Helper()
 	fd := newFakeDeps()
@@ -56,7 +69,7 @@ func newDebugWireCfg(t *testing.T, gate bool, withDebugDeps bool, cfg Config) (*
 	if withDebugDeps {
 		deps = dd
 	}
-	prov := voiceproto.NewSimProvider()
+	prov := &verifiedSimProvider{SimProvider: voiceproto.NewSimProvider()}
 	disp := voiceproto.NewSimDispatcher([]voiceproto.DirectoryAgent{{AgentID: "designer", Project: "alpha", Allowed: true}})
 	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
 		return voiceproto.NewSession(prov, disp, sc)

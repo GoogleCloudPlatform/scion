@@ -1450,6 +1450,14 @@ func (p *configurableTestProvider) SynthesizeSpeech(_ context.Context, _ string,
 	return [][]byte{make([]byte, format.BytesPerFrame())}, nil
 }
 
+func (p *configurableTestProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, string, error) {
+	frames, err := p.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+	if err != nil {
+		return nil, "", err
+	}
+	return frames, text, nil
+}
+
 type countingTestDispatcher struct {
 	calls   atomic.Int32
 	receipt voiceproto.DispatchReceipt

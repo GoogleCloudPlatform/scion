@@ -51,6 +51,14 @@ func (p *budgetProbeProvider) SynthesizeSpeech(ctx context.Context, ref, text st
 	return p.SimProvider.SynthesizeSpeech(ctx, ref, text, f, n)
 }
 
+func (p *budgetProbeProvider) SynthesizeSpeechWithTranscript(ctx context.Context, ref, text string, f voiceproto.AudioFormat, n int) ([][]byte, string, error) {
+	frames, err := p.SynthesizeSpeech(ctx, ref, text, f, n)
+	if err != nil {
+		return nil, "", err
+	}
+	return frames, text, nil
+}
+
 type budgetRig struct {
 	clk   *limiterFakeClock
 	inner *budgetProbeProvider

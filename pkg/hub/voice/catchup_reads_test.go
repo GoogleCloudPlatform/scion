@@ -171,6 +171,14 @@ func (p *catchupMockProvider) SynthesizeSpeech(ctx context.Context, refID string
 	return out, nil
 }
 
+func (p *catchupMockProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, string, error) {
+	frames, err := p.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+	if err != nil {
+		return nil, "", err
+	}
+	return frames, text, nil
+}
+
 func (p *catchupMockProvider) stats() (planCalls int, capturedBytes []int, synthCalls []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
