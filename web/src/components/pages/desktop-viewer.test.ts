@@ -2202,6 +2202,92 @@ describe('scion-page-desktop-viewer Slice 3A states, display names, Manage acces
     ).toHaveLength(1);
   });
 
+  it.each([
+    ['declined', 'declined your request'],
+    ['canceled', 'You canceled your request'],
+    ['expired', 'no longer active'],
+  ])(
+    'requester sees a %s outcome banner without focus change, worded per reason, and can ask again',
+    async (reason, wording) => {
+      const { sockets } = installMockWS();
+      const ownRequest = {
+        request_id: 'req-1',
+        requester_principal_id: VIEWER_UUID,
+        requester_connection_id: 'conn-1',
+        requester_display_name: 'Participant',
+        requester_tab_label: 'Participant · Tab 1',
+        requester_role: 'operator',
+        session_generation: 1,
+        control_generation: 2,
+      };
+      const scenario: HandoffScenario = {
+        desktop: handoffDesktop({
+          active_operator_id: OWNER_UUID,
+          active_operator_kind: 'human',
+          active_operator_display_name: 'Maya Chen',
+          control_requests: [ownRequest],
+        }),
+        calls: [],
+        drivingAck: false,
+        respond: () => undefined,
+      };
+      installHandoffFetch(scenario);
+      const el = mountHandoffViewer(VIEWER_UUID);
+      await vi.waitFor(() => expect(sockets.length).toBe(1));
+      await vi.waitFor(() => expect(el.getConnectionId()).toBe('conn-1'));
+      await vi.waitFor(() => expect(q(el, 'desktop-cancel-request-btn')).not.toBeNull());
+
+      const focusTarget = document.createElement('input');
+      document.body.appendChild(focusTarget);
+      focusTarget.focus();
+      expect(document.activeElement).toBe(focusTarget);
+
+      scenario.desktop = {
+        ...scenario.desktop,
+        control_requests: undefined,
+        control_request_outcomes: [
+          {
+            request_id: 'req-1',
+            requester_connection_id: 'conn-1',
+            reason: reason as 'declined' | 'canceled' | 'expired',
+          },
+        ],
+      };
+      await (el as unknown as { loadDesktop(b: boolean): Promise<void> }).loadDesktop(false);
+      await vi.waitFor(() => expect(q(el, 'desktop-request-outcome')).not.toBeNull());
+      const banner = q(el, 'desktop-request-outcome')!;
+      expect(banner.getAttribute('data-reason')).toBe(reason);
+      expect(banner.textContent).toContain(wording);
+      for (const other of [
+        'declined your request',
+        'You canceled your request',
+        'no longer active',
+      ]) {
+        if (other !== wording) expect(banner.textContent).not.toContain(other);
+      }
+      expect(banner.textContent).not.toContain('req-1');
+      expect(banner.textContent).not.toContain('conn-1');
+      expect(document.activeElement).toBe(focusTarget);
+      expect(q(el, 'desktop-ask-control-btn')).not.toBeNull();
+
+      // Asking again clears the notice and a fresh request is accepted.
+      scenario.respond = (url, init) => {
+        if (url.endsWith('/control/requests') && init?.method === 'POST') {
+          scenario.desktop = {
+            ...scenario.desktop,
+            control_requests: [{ ...ownRequest, request_id: 'req-2' }],
+          };
+          return jsonResponse(201, { ...ownRequest, request_id: 'req-2' });
+        }
+        return undefined;
+      };
+      q(el, 'desktop-ask-control-btn')!.click();
+      await vi.waitFor(() => expect(q(el, 'desktop-cancel-request-btn')).not.toBeNull());
+      expect(q(el, 'desktop-request-outcome')).toBeNull();
+      focusTarget.remove();
+    }
+  );
+
   it('driver sees incoming requests without losing focus or keystrokes, Later collapses to a count badge with a reopenable queue, Decline removes, and a stale request-bound Pass refreshes the queue', async () => {
     const { sockets, sent } = installMockWS();
     const requests = [
@@ -2510,7 +2596,10 @@ describe('scion-page-desktop-viewer Slice 3A states, display names, Manage acces
         q(el, 'desktop-pass-picker')!.querySelectorAll('[data-testid="desktop-pass-recipient"]')
       ).toHaveLength(1)
     );
-    expect(q(el, 'desktop-pass-notice')?.textContent).toContain('choose a recipient again');
+    expect(q(el, 'desktop-pass-notice')?.textContent?.trim()).toBe(
+      'That tab is no longer connected. Choose another recipient.'
+    );
+    expect(q(el, 'desktop-pass-notice')?.textContent).not.toContain('conn-b1');
     expect(q(el, 'desktop-pass-submit-btn')?.hasAttribute('disabled')).toBe(true);
     expect(tabStatus(el)).toBe('Operating');
     expect(passCalls).toBe(1);

@@ -58,6 +58,34 @@ type ControlRequestResponse struct {
 	CreatedAt             time.Time `json:"created_at"`
 }
 
+// Control request outcome reasons surfaced to the requester. They carry no
+// identifiers beyond the requester's own request and tab.
+const (
+	ControlRequestOutcomeDeclined = "declined" // the active driver declined
+	ControlRequestOutcomeCanceled = "canceled" // the requester withdrew it
+	ControlRequestOutcomeExpired  = "expired"  // a binding stopped matching
+)
+
+// controlRequestOutcomeTTL bounds how long a settled request outcome stays
+// readable by its requester.
+const controlRequestOutcomeTTL = 2 * time.Minute
+
+// ControlRequestOutcomeResponse tells a requester why one of its own requests
+// is no longer pending. It is projected only to the requesting principal.
+type ControlRequestOutcomeResponse struct {
+	RequestID             string    `json:"request_id"`
+	RequesterConnectionID string    `json:"requester_connection_id"`
+	Reason                string    `json:"reason"`
+	At                    time.Time `json:"at"`
+}
+
+type controlRequestOutcome struct {
+	requestID   string
+	principalID string
+	reason      string
+	at          time.Time
+}
+
 // controlRequest is one tab-specific Ask for Control bound to the requester's
 // exact connection and grant and to the driver, allocation and generations
 // observed when it was made. It lives only in Hub memory for the single-Hub
@@ -89,6 +117,9 @@ type controlRequest struct {
 type controlRequestQueue struct {
 	mu        sync.Mutex
 	byDesktop map[string][]*controlRequest
+	// outcomes holds the latest settled outcome per desktop and requester
+	// connection id, in memory only and expired after controlRequestOutcomeTTL.
+	outcomes map[string]map[string]controlRequestOutcome
 }
 
 // maxPendingControlRequestsPerDesktop bounds Hub memory per desktop: live
@@ -104,6 +135,7 @@ func (q *controlRequestQueue) add(r *controlRequest) {
 	if q.byDesktop == nil {
 		q.byDesktop = make(map[string][]*controlRequest)
 	}
+	delete(q.outcomes[r.DesktopID], r.RequesterConnectionID)
 	kept := q.byDesktop[r.DesktopID][:0]
 	for _, cur := range q.byDesktop[r.DesktopID] {
 		if cur.RequesterConnectionID != r.RequesterConnectionID {
@@ -141,23 +173,41 @@ func (q *controlRequestQueue) get(desktopID, id string) *controlRequest {
 	return nil
 }
 
-func (q *controlRequestQueue) remove(desktopID, id string) bool {
-	return q.retain(desktopID, func(r *controlRequest) bool { return r.ID != id }) > 0
+func (q *controlRequestQueue) remove(desktopID, id, reason string) bool {
+	return q.retain(desktopID, reason, func(r *controlRequest) bool { return r.ID != id }) > 0
 }
 
 func (q *controlRequestQueue) dropDesktop(desktopID string) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	delete(q.byDesktop, desktopID)
+	q.retain(desktopID, ControlRequestOutcomeExpired, func(*controlRequest) bool { return false })
 }
 
 func (q *controlRequestQueue) dropPrincipal(desktopID, principalID string) {
-	q.retain(desktopID, func(r *controlRequest) bool { return r.RequesterPrincipalID != principalID })
+	q.retain(desktopID, ControlRequestOutcomeExpired, func(r *controlRequest) bool { return r.RequesterPrincipalID != principalID })
 }
 
-// retain keeps only requests for which keep returns true and reports how
-// many were dropped.
-func (q *controlRequestQueue) retain(desktopID string, keep func(*controlRequest) bool) int {
+// outcomesFor returns the unexpired settled outcomes of principalID's own
+// requests on desktopID, oldest first.
+func (q *controlRequestQueue) outcomesFor(desktopID, principalID string, now time.Time) []ControlRequestOutcomeResponse {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var out []ControlRequestOutcomeResponse
+	for connID, o := range q.outcomes[desktopID] {
+		if now.Sub(o.at) > controlRequestOutcomeTTL {
+			delete(q.outcomes[desktopID], connID)
+			continue
+		}
+		if o.principalID != principalID {
+			continue
+		}
+		out = append(out, ControlRequestOutcomeResponse{RequestID: o.requestID, RequesterConnectionID: connID, Reason: o.reason, At: o.at})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out
+}
+
+// retain keeps only requests for which keep returns true, records reason as
+// the outcome of each dropped request, and reports how many were dropped.
+func (q *controlRequestQueue) retain(desktopID, reason string, keep func(*controlRequest) bool) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	src := q.byDesktop[desktopID]
@@ -171,6 +221,15 @@ func (q *controlRequestQueue) retain(desktopID string, keep func(*controlRequest
 			kept = append(kept, r)
 		} else {
 			dropped++
+			if q.outcomes == nil {
+				q.outcomes = make(map[string]map[string]controlRequestOutcome)
+			}
+			if q.outcomes[desktopID] == nil {
+				q.outcomes[desktopID] = make(map[string]controlRequestOutcome)
+			}
+			q.outcomes[desktopID][r.RequesterConnectionID] = controlRequestOutcome{
+				requestID: r.ID, principalID: r.RequesterPrincipalID, reason: reason, at: time.Now().UTC(),
+			}
 		}
 	}
 	if len(kept) == 0 {
@@ -225,7 +284,7 @@ func (h *Handlers) liveControlRequests(ctx context.Context, d *store.Desktop, st
 	out := make([]ControlRequestResponse, 0, len(pending))
 	for _, r := range pending {
 		if !h.controlRequestStillValid(ctx, d, st, r) {
-			h.requests.remove(d.ID, r.ID)
+			h.requests.remove(d.ID, r.ID, ControlRequestOutcomeExpired)
 			continue
 		}
 		name := displayByID[r.RequesterPrincipalID]
@@ -267,7 +326,7 @@ func (h *Handlers) validateRequestForPass(ctx context.Context, d *store.Desktop,
 		(drivingConnID == "" || r.DriverConnectionID == drivingConnID) &&
 		h.controlRequestStillValid(ctx, d, st, r)
 	if !ok {
-		h.requests.remove(d.ID, id)
+		h.requests.remove(d.ID, id, ControlRequestOutcomeExpired)
 	}
 	return ok
 }
@@ -445,7 +504,7 @@ func (h *Handlers) handleControlRequestCancel(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusForbidden, "not_requester", "only the requester may cancel a control request")
 		return
 	}
-	h.requests.remove(d.ID, requestID)
+	h.requests.remove(d.ID, requestID, ControlRequestOutcomeCanceled)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"desktop_id": d.ID,
 		"request_id": requestID,
@@ -487,7 +546,7 @@ func (h *Handlers) handleControlRequestDecline(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusNotFound, "request_not_found", "control request not found or no longer pending")
 		return
 	}
-	h.requests.remove(d.ID, requestID)
+	h.requests.remove(d.ID, requestID, ControlRequestOutcomeDeclined)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"desktop_id": d.ID,
 		"request_id": requestID,

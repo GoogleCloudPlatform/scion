@@ -78,6 +78,16 @@ export interface DesktopSummary {
   control_ack?: DesktopControlAck;
   /** Pending Ask for Control requests while a human drives; absent when none. */
   control_requests?: DesktopControlRequest[];
+  /** Why the caller's own recent requests are no longer pending; absent when none. */
+  control_request_outcomes?: DesktopControlRequestOutcome[];
+}
+
+/** Settled outcome of one of the caller's own Ask for Control requests. */
+export interface DesktopControlRequestOutcome {
+  request_id: string;
+  requester_connection_id: string;
+  reason: 'declined' | 'canceled' | 'expired';
+  at?: string;
 }
 
 /** One pending Ask for Control request, bound to the requester's exact tab. */
