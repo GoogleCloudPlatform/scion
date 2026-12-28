@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tic-Tac-Toe</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="app">
+    <header class="header" data-review-id="game-header">
+      <div class="title-group">
+        <h1>Tic-Tac-Toe</h1>
+        <span id="game-badge" class="badge">Game #1</span>
+      </div>
+      <div id="conn-badge" class="conn-badge conn-pending" aria-live="polite">Connecting…</div>
+    </header>
+
+    <section id="turn-banner" class="banner" data-review-id="turn-banner" aria-live="polite">
+      <span id="turn-indicator" class="turn-chip mark-x">X</span>
+      <span id="turn-text" class="turn-text">X's turn — tap any open square</span>
+      <span id="move-counter" class="move-counter">0 / 9</span>
+    </section>
+
+    <section class="board-wrap" data-review-id="board-grid">
+      <div id="board" class="board" role="grid" aria-label="Tic-Tac-Toe 3 by 3 board">
+        <button type="button" class="cell" data-cell="0" aria-label="Cell A1, empty"><span class="coord">A1</span><span class="mark"></span></button>
+        <button type="button" class="cell" data-cell="1" aria-label="Cell B1, empty"><span class="coord">B1</span><span class="mark"></span></button>
+        <button type="button" class="cell" data-cell="2" aria-label="Cell C1, empty"><span class="coord">C1</span><span class="mark"></span></button>
+        <button type="button" class="cell" data-cell="3" aria-label="Cell A2, empty"><span class="coord">A2</span><span class="mark"></span></button>
+        <button type="button" class="cell" data-cell="4" aria-label="Cell B2, empty"><span class="coord">B2</span><span class="mark"></span></button>
+        <button type="button" class="cell" data-cell="5" aria-label="Cell C2, empty"><span class="coord">C2</span><span class="mark"></span></button>
+        <button type="button" class="cell" data-cell="6" aria-label="Cell A3, empty"><span class="coord">A3</span><span class="mark"></span></button>
+        <button type="button" class="cell" data-cell="7" aria-label="Cell B3, empty"><span class="coord">B3</span><span class="mark"></span></button>
+        <button type="button" class="cell" data-cell="8" aria-label="Cell C3, empty"><span class="coord">C3</span><span class="mark"></span></button>
+      </div>
+    </section>
+
+    <div id="feedback" class="feedback" role="status" aria-live="polite"></div>
+
+    <section class="controls" data-review-id="controls-bar">
+      <button type="button" id="btn-new-game" class="btn btn-primary" disabled>New Game</button>
+      <button type="button" id="btn-reset-all" class="btn btn-secondary" disabled>Reset Scores</button>
+    </section>
+
+    <section class="scoreboard" data-review-id="scoreboard" aria-label="Scoreboard">
+      <div class="score-card">
+        <span class="score-label mark-x">X Wins</span>
+        <strong id="score-x" class="score-val">0</strong>
+      </div>
+      <div class="score-card">
+        <span class="score-label">Draws</span>
+        <strong id="score-d" class="score-val">0</strong>
+      </div>
+      <div class="score-card">
+        <span class="score-label mark-o">O Wins</span>
+        <strong id="score-o" class="score-val">0</strong>
+      </div>
+    </section>
+
+    <section class="history-card" data-review-id="move-history">
+      <div class="history-head">
+        <h2>Move History</h2>
+        <span id="state-rev" class="rev-label">rev 0</span>
+      </div>
+      <ol id="history-list" class="history-list">
+        <li class="history-empty">No moves yet.</li>
+      </ol>
+    </section>
+  </main>
+
+  <script src="./scion-app-helper.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

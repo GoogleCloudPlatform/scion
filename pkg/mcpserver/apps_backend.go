@@ -49,21 +49,38 @@ type AppLoadRequest struct {
 	Surface string `json:"surface"`
 }
 
+// ArtifactVersionFile describes one file in a ready artifact version.
+type ArtifactVersionFile struct {
+	Path      string `json:"path"`
+	Size      int64  `json:"size"`
+	MediaType string `json:"mediaType,omitempty"`
+	Digest    string `json:"digest,omitempty"`
+}
+
+// ArtifactVersionDetail is the minimal version inventory read from
+// GET /api/v1/artifacts/{id}/versions/{seq} for adapter-side srcdoc inlining.
+type ArtifactVersionDetail struct {
+	Seq       int                   `json:"seq"`
+	EntryPath string                `json:"entryPath"`
+	Files     []ArtifactVersionFile `json:"files"`
+}
+
 // AppLoadResult is the response body returned by POST /api/v1/artifacts/{id}/app/load.
-// Binding, ownerAvailability, and state snapshot fields are kept out of
+// Binding, ownerAvailability, authoredBundle, and state snapshot fields are kept out of
 // model-visible tool text, StructuredContent, and logs.
 type AppLoadResult struct {
-	Seq               int             `json:"seq"`
-	OwnerDisplayName  string          `json:"ownerDisplayName,omitempty"`
-	OwnerAvailability string          `json:"ownerAvailability,omitempty"`
-	Digest            string          `json:"digest,omitempty"`
-	Actions           json.RawMessage `json:"actions"`
-	Enabled           bool            `json:"enabled"`
-	Binding           string          `json:"binding,omitempty"`
-	ExpiresAt         string          `json:"expiresAt,omitempty"`
-	StateScope        string          `json:"stateScope,omitempty"`
-	State             json.RawMessage `json:"state,omitempty"`
-	StateRevision     int             `json:"stateRevision,omitempty"`
+	Seq               int                    `json:"seq"`
+	OwnerDisplayName  string                 `json:"ownerDisplayName,omitempty"`
+	OwnerAvailability string                 `json:"ownerAvailability,omitempty"`
+	Digest            string                 `json:"digest,omitempty"`
+	Actions           json.RawMessage        `json:"actions"`
+	Enabled           bool                   `json:"enabled"`
+	Binding           string                 `json:"binding,omitempty"`
+	ExpiresAt         string                 `json:"expiresAt,omitempty"`
+	StateScope        string                 `json:"stateScope,omitempty"`
+	State             json.RawMessage        `json:"state,omitempty"`
+	StateRevision     int                    `json:"stateRevision,omitempty"`
+	AuthoredBundle    *AuthoredBundlePayload `json:"authoredBundle,omitempty"`
 }
 
 // AppCreateRequestInput is the request body sent to POST /api/v1/artifacts/{id}/app/requests.
@@ -160,6 +177,71 @@ func (b *hubBackend) GetArtifactInfo(ctx context.Context, c Credential, artifact
 	}
 	summary := decoded.Artifact
 	return &summary, nil
+}
+
+func (b *hubBackend) GetArtifactVersion(ctx context.Context, c Credential, artifactID string, seq int) (*ArtifactVersionDetail, error) {
+	if err := validatePathSegment("artifact_id", artifactID); err != nil {
+		return nil, err
+	}
+	if seq <= 0 {
+		return nil, fmt.Errorf("invalid seq: must be a positive integer")
+	}
+	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(seq)
+	resp, err := b.doAuthenticatedHubRequest(ctx, c, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	type envelope struct {
+		Version *ArtifactVersionDetail `json:"version"`
+	}
+	decoded, err := apiclient.DecodeRequired[envelope](resp)
+	if err != nil {
+		return nil, err
+	}
+	if decoded.Version == nil {
+		return nil, fmt.Errorf("artifact version %d metadata missing", seq)
+	}
+	return decoded.Version, nil
+}
+
+func (b *hubBackend) GetArtifactFile(ctx context.Context, c Credential, artifactID string, seq int, filePath string) ([]byte, string, error) {
+	if err := validatePathSegment("artifact_id", artifactID); err != nil {
+		return nil, "", err
+	}
+	if seq <= 0 {
+		return nil, "", fmt.Errorf("invalid seq: must be a positive integer")
+	}
+	if filePath == "" || strings.HasPrefix(filePath, "/") || strings.Contains(filePath, "\\") || strings.ContainsRune(filePath, 0) {
+		return nil, "", fmt.Errorf("invalid file path %q", filePath)
+	}
+	rawSegs := strings.Split(filePath, "/")
+	escapedSegs := make([]string, len(rawSegs))
+	for i, seg := range rawSegs {
+		if seg == "" || seg == "." || seg == ".." {
+			return nil, "", fmt.Errorf("invalid file path segment in %q", filePath)
+		}
+		escapedSegs[i] = url.PathEscape(seg)
+	}
+	reqPath := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(seq) + "/files/" + strings.Join(escapedSegs, "/")
+	resp, err := b.doAuthenticatedHubRequest(ctx, c, http.MethodGet, reqPath, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("hub returned HTTP %d for artifact file %q", resp.StatusCode, filePath)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAuthoredBundleBytes+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(data) > maxAuthoredBundleBytes {
+		return nil, "", fmt.Errorf("artifact file %q exceeds %d byte limit", filePath, maxAuthoredBundleBytes)
+	}
+	return data, resp.Header.Get("Content-Type"), nil
 }
 
 // clampAppOwnerAvailability restricts ownerAvailability to the closed set of

@@ -66,6 +66,23 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   var state = createEmptyState();
   var cardEl = null;
   var typedCardEl = null;
+  var authoredIframeEl = null;
+  var authoredPort = null;
+  var authoredReadyTimer = null;
+  var authoredFrameGenCounter = 0;
+  var currentHostTheme = 'light';
+  var appliedAuthoredThemeOverrides = Object.create(null);
+
+  var AUTHORED_READY_TIMEOUT_MS = 5000;
+  var ALLOWED_SCION_THEME_TOKENS = [
+    '--scion-surface',
+    '--scion-surface-subtle',
+    '--scion-text',
+    '--scion-text-secondary',
+    '--scion-divider',
+    '--scion-accent',
+    '--scion-selection-fill',
+  ];
 
   function createEmptyState() {
     return {
@@ -85,7 +102,13 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       pickerLoading: false,
       pickerSelecting: false,
       pickerMatches: [],
-      cardMode: '', // 'status-check' | 'typed-app'
+      cardMode: '', // 'status-check' | 'typed-app' | 'authored-app'
+      authoredEntry: '',
+      authoredSrcdocHtml: '',
+      authoredReady: false,
+      authoredBridgeMountId: '',
+      authoredFrameGen: 0,
+      authoredLastPushedRev: 0,
       mountId: '',
       digest: '',
       signedToken: '',
@@ -172,6 +195,10 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     if (displayModeTimer !== null) {
       clearTimeout(displayModeTimer);
       displayModeTimer = null;
+    }
+    if (authoredReadyTimer !== null) {
+      clearTimeout(authoredReadyTimer);
+      authoredReadyTimer = null;
     }
     displayModeInFlight = false;
   }
@@ -507,15 +534,129 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     notifySizeChanged();
   }
 
+  function isSafeThemeTokenValue(val) {
+    if (typeof val !== 'string') return false;
+    var trimmed = val.trim();
+    if (!trimmed || trimmed.length > 128) return false;
+    if (/[\x00-\x1f\x7f;{}<>"'\\]/.test(trimmed)) return false;
+    var lower = trimmed.toLowerCase();
+    if (
+      lower.indexOf('url(') !== -1 ||
+      lower.indexOf('expression(') !== -1 ||
+      lower.indexOf('@import') !== -1 ||
+      lower.indexOf('javascript:') !== -1
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function mapHostStyleVariablesToScionTokens(variables) {
+    var mapped = Object.create(null);
+    if (!isPlainObject(variables)) return mapped;
+
+    function pick(keys) {
+      for (var i = 0; i < keys.length; i++) {
+        var raw = variables[keys[i]];
+        if (isSafeThemeTokenValue(raw)) return raw.trim();
+      }
+      return '';
+    }
+
+    var surface = pick(['--color-background-primary', '--scion-surface']);
+    if (surface) mapped['--scion-surface'] = surface;
+
+    var surfaceSubtle = pick(['--color-background-secondary', '--scion-surface-subtle']);
+    if (surfaceSubtle) mapped['--scion-surface-subtle'] = surfaceSubtle;
+
+    var text = pick(['--color-text-primary', '--scion-text']);
+    if (text) mapped['--scion-text'] = text;
+
+    var textSecondary = pick(['--color-text-secondary', '--scion-text-secondary']);
+    if (textSecondary) mapped['--scion-text-secondary'] = textSecondary;
+
+    var divider = pick(['--color-border-secondary', '--color-border-primary', '--scion-divider']);
+    if (divider) mapped['--scion-divider'] = divider;
+
+    var accent = pick(['--color-ring-primary', '--color-ring-info', '--scion-accent']);
+    if (accent) mapped['--scion-accent'] = accent;
+
+    var selFill = pick(['--color-background-info', '--scion-selection-fill']);
+    if (selFill) mapped['--scion-selection-fill'] = selFill;
+
+    return mapped;
+  }
+
+  function buildCurrentAuthoredThemeTokens() {
+    var out = {};
+    for (var i = 0; i < ALLOWED_SCION_THEME_TOKENS.length; i++) {
+      var k = ALLOWED_SCION_THEME_TOKENS[i];
+      if (typeof appliedAuthoredThemeOverrides[k] === 'string' && appliedAuthoredThemeOverrides[k]) {
+        out[k] = appliedAuthoredThemeOverrides[k];
+      }
+    }
+    return out;
+  }
+
+  function postAuthoredPortMessage(type, correlationId, payload) {
+    if (!authoredPort || !state.authoredBridgeMountId || !state.authoredFrameGen) return;
+    try {
+      authoredPort.postMessage({
+        protocol: 'scion.app.v1',
+        mountId: state.authoredBridgeMountId,
+        generation: state.authoredFrameGen,
+        type: type,
+        correlationId: correlationId,
+        payload: payload || {},
+      });
+    } catch (_) {
+      // ignore closed port
+    }
+  }
+
+  function pushThemeToAuthoredFrame(theme, tokens) {
+    if (state.cardMode !== 'authored-app' || !authoredPort || !state.authoredReady) return;
+    postAuthoredPortMessage('setTheme', 'shell:theme', {
+      theme: theme,
+      tokens: tokens || {},
+    });
+  }
+
   function applyHostTheme(hostContext) {
-    if (!hostContext || (hostContext.theme !== 'light' && hostContext.theme !== 'dark')) return;
-    if (document.documentElement) {
-      if (document.documentElement.style) {
-        document.documentElement.style.colorScheme = hostContext.theme;
+    if (!hostContext) return;
+    var themeUpdated = false;
+    if (hostContext.theme === 'light' || hostContext.theme === 'dark') {
+      currentHostTheme = hostContext.theme;
+      themeUpdated = true;
+      if (document.documentElement) {
+        if (document.documentElement.style) {
+          document.documentElement.style.colorScheme = hostContext.theme;
+        }
+        if (document.documentElement.dataset) {
+          document.documentElement.dataset.theme = hostContext.theme;
+        }
       }
-      if (document.documentElement.dataset) {
-        document.documentElement.dataset.theme = hostContext.theme;
+    }
+
+    var hasStyleSnapshot =
+      isPlainObject(hostContext.styles) && isPlainObject(hostContext.styles.variables);
+    if (hasStyleSnapshot) {
+      var mapped = mapHostStyleVariablesToScionTokens(hostContext.styles.variables);
+      var delta = {};
+      for (var i = 0; i < ALLOWED_SCION_THEME_TOKENS.length; i++) {
+        var key = ALLOWED_SCION_THEME_TOKENS[i];
+        if (mapped[key]) {
+          appliedAuthoredThemeOverrides[key] = mapped[key];
+          delta[key] = mapped[key];
+        } else if (appliedAuthoredThemeOverrides[key]) {
+          delete appliedAuthoredThemeOverrides[key];
+          delta[key] = '';
+        }
       }
+      pushThemeToAuthoredFrame(currentHostTheme, delta);
+    } else if (themeUpdated) {
+      // Partial notification updating theme only: do not wipe previously applied overrides.
+      pushThemeToAuthoredFrame(currentHostTheme, {});
     }
   }
 
@@ -891,6 +1032,39 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
         runPickerFind({ browse: true }, 'browse');
       });
     }
+    var authoredReloadBtn = document.getElementById('authored-reload-btn');
+    if (authoredReloadBtn) {
+      authoredReloadBtn.addEventListener('click', function () {
+        onTypedReloadIntent();
+      });
+    }
+    var authoredFallbackBtn = document.getElementById('authored-fallback-btn');
+    if (authoredFallbackBtn) {
+      authoredFallbackBtn.addEventListener('click', function () {
+        fallbackAuthoredToTypedCard('Switched to generic controls.');
+      });
+    }
+    var authoredCancelBtn = document.getElementById('authored-review-cancel-btn');
+    if (authoredCancelBtn) {
+      authoredCancelBtn.addEventListener('click', function () {
+        onAuthoredCancelIntent();
+      });
+    }
+    var authoredConfirmBtn = document.getElementById('authored-review-confirm-btn');
+    if (authoredConfirmBtn) {
+      authoredConfirmBtn.addEventListener('click', function () {
+        onAuthoredConfirmIntent();
+      });
+    }
+    var authoredRestoreConfirmBtn = document.getElementById('authored-restore-confirm-btn');
+    if (authoredRestoreConfirmBtn) {
+      authoredRestoreConfirmBtn.addEventListener('click', function () {
+        state.skipConfirmationByAction = Object.create(null);
+        state.statusMessage = 'Confirmation restored for all actions.';
+        state.liveAnnouncement = state.statusMessage;
+        renderCard();
+      });
+    }
   }
 
   function measureSize() {
@@ -1044,7 +1218,38 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     notifySizeChanged();
   }
 
+  function teardownAuthoredFrame() {
+    if (authoredReadyTimer !== null) {
+      clearTimeout(authoredReadyTimer);
+      authoredReadyTimer = null;
+    }
+    if (authoredPort) {
+      try {
+        authoredPort.onmessage = null;
+        authoredPort.close();
+      } catch (_) {
+        // ignore
+      }
+      authoredPort = null;
+    }
+    if (authoredIframeEl && authoredIframeEl.parentNode) {
+      authoredIframeEl.parentNode.removeChild(authoredIframeEl);
+    }
+    authoredIframeEl = null;
+    var slot = document.getElementById('authored-frame-slot');
+    if (slot) {
+      while (slot.firstChild) slot.removeChild(slot.firstChild);
+    }
+    var authoredMount = document.getElementById('authored-app-mount');
+    if (authoredMount) authoredMount.hidden = true;
+    var reviewBar = document.getElementById('authored-review-bar');
+    if (reviewBar) reviewBar.hidden = true;
+    var skipBanner = document.getElementById('authored-skip-banner');
+    if (skipBanner) skipBanner.hidden = true;
+  }
+
   function unmountCards() {
+    teardownAuthoredFrame();
     var mount = document.getElementById('interactive-mount');
     if (mount) {
       while (mount.firstChild) {
@@ -1053,6 +1258,286 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     }
     cardEl = null;
     typedCardEl = null;
+  }
+
+  function pushStateToAuthoredFrame() {
+    if (
+      state.cardMode !== 'authored-app' ||
+      !authoredPort ||
+      !state.authoredReady ||
+      state.stateStatus !== 'ready' ||
+      !state.stateSnapshot ||
+      state.stateRevision <= 0
+    ) {
+      return;
+    }
+    if (state.stateRevision < state.authoredLastPushedRev) {
+      return;
+    }
+    state.authoredLastPushedRev = state.stateRevision;
+    postAuthoredPortMessage('state', 'shell:state-' + state.stateRevision, {
+      state: state.stateSnapshot,
+      revision: state.stateRevision,
+    });
+  }
+
+  function fallbackAuthoredToTypedCard(reasonMessage) {
+    if (state.cardMode !== 'authored-app') return;
+    if (state.pendingReview && state.pendingReview.correlationId) {
+      postAuthoredPortMessage('declined', state.pendingReview.correlationId, {
+        reason: 'fallback',
+      });
+    }
+    teardownAuthoredFrame();
+    state.cardMode = 'typed-app';
+    state.authoredReady = false;
+    state.authoredBridgeMountId = '';
+    state.authoredFrameGen = 0;
+    state.authoredLastPushedRev = 0;
+    state.pendingReview = null;
+    state.reviewOpen = false;
+    if (reasonMessage) {
+      state.statusMessage = reasonMessage;
+      state.liveAnnouncement = reasonMessage;
+    }
+    ensureTypedCardElement();
+    setInteractiveVisible(true);
+    renderCard();
+  }
+
+  function handleAuthoredPortMessage(expectedGen, expectedMountId, expectedFrameGen, ev) {
+    if (expectedGen !== generation || !authoredPort) return;
+    var msg = ev && ev.data;
+    if (!isPlainObject(msg)) return;
+    if (msg.mountId !== expectedMountId || msg.generation !== expectedFrameGen) return;
+    // App-only host: ignore review protocol or unknown protocols.
+    if (msg.protocol !== 'scion.app.v1') return;
+
+    if (msg.type === 'ready') {
+      if (authoredReadyTimer !== null) {
+        clearTimeout(authoredReadyTimer);
+        authoredReadyTimer = null;
+      }
+      var payload = isPlainObject(msg.payload) ? msg.payload : {};
+      var readyFile = typeof payload.file === 'string' ? payload.file : '';
+      var allowedFile =
+        readyFile === '' ||
+        readyFile === 'srcdoc' ||
+        readyFile === 'index.html' ||
+        (state.authoredEntry && readyFile === state.authoredEntry);
+      if (!allowedFile) {
+        fallbackAuthoredToTypedCard('Unexpected authored frame entry; showing generic controls.');
+        return;
+      }
+      state.authoredReady = true;
+      pushStateToAuthoredFrame();
+      renderCard();
+      notifySizeChanged();
+      return;
+    }
+
+    if (msg.type === 'propose') {
+      var corrId = typeof msg.correlationId === 'string' ? msg.correlationId : '';
+      if (!corrId) return;
+      var prop = isPlainObject(msg.payload) ? msg.payload : {};
+      var actionName = typeof prop.action === 'string' ? prop.action.trim() : '';
+      var rawInput = isPlainObject(prop.input) ? prop.input : {};
+
+      if (state.submitting || state.reviewOpen || state.pendingReview) {
+        postAuthoredPortMessage('declined', corrId, { reason: 'busy' });
+        return;
+      }
+      var action = state.typedActionsByName[actionName];
+      if (!action || !typedKit) {
+        postAuthoredPortMessage('failed', corrId, { reason: 'unknown_action' });
+        return;
+      }
+      var checked = typedKit.validateTypedInput(rawInput, action.input);
+      if (!checked.ok) {
+        postAuthoredPortMessage('failed', corrId, { reason: 'invalid_input' });
+        return;
+      }
+      if (!canRunNow()) {
+        postAuthoredPortMessage('failed', corrId, { reason: 'unavailable' });
+        return;
+      }
+
+      // Explicit per-action confirmation is ON by default; never inherit Web autoConfirm.
+      if (state.skipConfirmationByAction[action.name] === true) {
+        submitActionInternal(action.name, checked.value, true, true, corrId);
+        return;
+      }
+
+      state.pendingReview = {
+        actionName: action.name,
+        actionLabel: action.label,
+        input: checked.value,
+        inputFields: formatInputFieldsForReview(checked.value),
+        bindingSnapshot: state.signedToken,
+        digestSnapshot: state.digest,
+        stateRevisionSnapshot: state.stateRevision,
+        correlationId: corrId,
+      };
+      state.reviewOpen = true;
+      state.phase = 'review';
+      renderCard();
+      var confirmBtn = document.getElementById('authored-review-confirm-btn');
+      if (confirmBtn && typeof confirmBtn.focus === 'function') {
+        confirmBtn.focus();
+      }
+    }
+  }
+
+  function onAuthoredCancelIntent() {
+    var pr = state.pendingReview;
+    state.pendingReview = null;
+    state.reviewOpen = false;
+    state.phase = 'idle';
+    if (pr && pr.correlationId) {
+      postAuthoredPortMessage('declined', pr.correlationId, { reason: 'cancelled' });
+    }
+    state.statusMessage = 'Action cancelled.';
+    state.liveAnnouncement = state.statusMessage;
+    renderCard();
+  }
+
+  function onAuthoredConfirmIntent() {
+    if (state.submitting || !typedKit) return;
+    var pr = state.pendingReview;
+    var skipEl = document.getElementById('authored-review-skip-input');
+    var wantSkip = Boolean(skipEl && skipEl.checked);
+    state.pendingReview = null;
+    state.reviewOpen = false;
+
+    if (!pr || !canRunNow()) {
+      if (pr && pr.correlationId) {
+        postAuthoredPortMessage('declined', pr.correlationId, { reason: 'unavailable' });
+      }
+      state.phase = 'idle';
+      state.statusMessage = 'Review is no longer valid. Please review and try again.';
+      state.liveAnnouncement = state.statusMessage;
+      renderCard();
+      return;
+    }
+
+    if (
+      state.signedToken !== pr.bindingSnapshot ||
+      state.digest !== pr.digestSnapshot ||
+      state.stateRevision !== pr.stateRevisionSnapshot
+    ) {
+      if (pr.correlationId) {
+        postAuthoredPortMessage('declined', pr.correlationId, { reason: 'stale_state' });
+      }
+      state.phase = 'idle';
+      state.statusMessage =
+        'App state or session binding changed while reviewing. Please review again before submitting.';
+      state.liveAnnouncement = state.statusMessage;
+      renderCard();
+      return;
+    }
+
+    var action = state.typedActionsByName[pr.actionName];
+    if (!action) {
+      if (pr.correlationId) {
+        postAuthoredPortMessage('failed', pr.correlationId, { reason: 'unknown_action' });
+      }
+      state.phase = 'idle';
+      renderCard();
+      return;
+    }
+    var checked = typedKit.validateTypedInput(pr.input, action.input);
+    if (!checked.ok) {
+      if (pr.correlationId) {
+        postAuthoredPortMessage('failed', pr.correlationId, { reason: 'invalid_input' });
+      }
+      state.phase = 'idle';
+      state.statusMessage = checked.error;
+      state.liveAnnouncement = state.statusMessage;
+      renderCard();
+      return;
+    }
+
+    submitActionInternal(action.name, checked.value, wantSkip, true, pr.correlationId);
+  }
+
+  function mountAuthoredApp(gen) {
+    teardownAuthoredFrame();
+    var mount = document.getElementById('interactive-mount');
+    if (mount) mount.hidden = true;
+    var note = document.getElementById('preview-only-note');
+    if (note) note.hidden = true;
+    var authoredMount = document.getElementById('authored-app-mount');
+    var slot = document.getElementById('authored-frame-slot');
+    if (!authoredMount || !slot || typeof MessageChannel !== 'function') {
+      fallbackAuthoredToTypedCard('Isolated frame bridge unavailable; showing generic controls.');
+      return;
+    }
+
+    authoredMount.hidden = false;
+    var iframe = document.createElement('iframe');
+    iframe.className = 'authored-app-frame';
+    iframe.setAttribute('sandbox', 'allow-scripts');
+    iframe.setAttribute('referrerpolicy', 'no-referrer');
+    iframe.title = state.title || 'Scion interactive app';
+
+    iframe.addEventListener('load', function () {
+      if (gen !== generation || authoredIframeEl !== iframe) return;
+      if (!iframe.contentWindow) {
+        fallbackAuthoredToTypedCard('Authored frame window unavailable; showing generic controls.');
+        return;
+      }
+      if (authoredPort) {
+        try {
+          authoredPort.onmessage = null;
+          authoredPort.close();
+        } catch (_) {
+          // ignore
+        }
+        authoredPort = null;
+      }
+      var channel = new MessageChannel();
+      var bridgeMountId = generateUUID() || 'authored-' + gen + '-' + Date.now();
+      var frameGen = ++authoredFrameGenCounter;
+      authoredPort = channel.port1;
+      state.authoredBridgeMountId = bridgeMountId;
+      state.authoredFrameGen = frameGen;
+      state.authoredReady = false;
+      state.authoredLastPushedRev = 0;
+
+      authoredPort.onmessage = function (ev) {
+        handleAuthoredPortMessage(gen, bridgeMountId, frameGen, ev);
+      };
+      authoredPort.start();
+
+      try {
+        iframe.contentWindow.postMessage(
+          {
+            type: 'scion.app.v1:bootstrap',
+            mountId: bridgeMountId,
+            generation: frameGen,
+            theme: currentHostTheme,
+            tokens: buildCurrentAuthoredThemeTokens(),
+            channels: ['app'],
+          },
+          '*',
+          [channel.port2]
+        );
+      } catch (_) {
+        fallbackAuthoredToTypedCard('Could not bootstrap authored frame; showing generic controls.');
+      }
+    });
+
+    authoredReadyTimer = setTimeout(function () {
+      authoredReadyTimer = null;
+      if (gen !== generation || state.cardMode !== 'authored-app' || state.authoredReady) return;
+      fallbackAuthoredToTypedCard('Authored view did not initialize in time; showing generic controls.');
+    }, AUTHORED_READY_TIMEOUT_MS);
+
+    authoredIframeEl = iframe;
+    iframe.srcdoc = state.authoredSrcdocHtml;
+    slot.appendChild(iframe);
+    renderCard();
+    notifySizeChanged();
   }
 
   function ensureCardElement() {
@@ -1110,13 +1595,107 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   }
 
   function canRunNow() {
-    if (state.cardMode === 'typed-app') {
+    if (state.cardMode === 'typed-app' || state.cardMode === 'authored-app') {
       return hasValidBindingNow() && state.typedActions.length > 0;
     }
     return hasValidBindingNow() && Boolean(state.matchedAction);
   }
 
+  function renderAuthoredShellChrome() {
+    var statusEl = document.getElementById('authored-status');
+    if (statusEl) {
+      if (state.accessDenied) {
+        statusEl.textContent = state.reauthMessage || 'Access unavailable.';
+      } else if (state.statusMessage) {
+        statusEl.textContent = state.statusMessage;
+      } else if (state.syncMessage) {
+        statusEl.textContent = state.syncMessage;
+      } else if (!state.authoredReady) {
+        statusEl.textContent = 'Connecting authored app view…';
+      } else if (state.stateRevision > 0) {
+        statusEl.textContent =
+          'Connected · v' + state.seq + ' · state rev ' + state.stateRevision;
+      } else {
+        statusEl.textContent = 'Connected · v' + state.seq;
+      }
+    }
+
+    var reloadBtn = document.getElementById('authored-reload-btn');
+    if (reloadBtn) {
+      reloadBtn.disabled = state.accessDenied || state.syncState === 'reloading';
+    }
+
+    var skipBanner = document.getElementById('authored-skip-banner');
+    if (skipBanner) {
+      var skippedLabels = [];
+      for (var sIdx = 0; sIdx < state.typedActions.length; sIdx++) {
+        var act = state.typedActions[sIdx];
+        if (state.skipConfirmationByAction[act.name] === true) {
+          skippedLabels.push(act.label || act.name);
+        }
+      }
+      if (skippedLabels.length > 0 && !state.accessDenied) {
+        var skipTextEl = document.getElementById('authored-skip-text');
+        if (skipTextEl) {
+          skipTextEl.textContent =
+            'Confirmation off for: ' +
+            skippedLabels.join(', ') +
+            ' (this mount only) — clicks dispatch immediately.';
+        }
+        skipBanner.hidden = false;
+      } else {
+        skipBanner.hidden = true;
+      }
+    }
+
+    var reviewBar = document.getElementById('authored-review-bar');
+    if (reviewBar) {
+      if (state.reviewOpen && state.pendingReview && !state.accessDenied) {
+        var titleEl = document.getElementById('authored-review-title');
+        if (titleEl) {
+          titleEl.textContent = 'Confirm action: ' + state.pendingReview.actionLabel;
+        }
+        var skipLabelEl = document.getElementById('authored-review-skip-label');
+        if (skipLabelEl) {
+          skipLabelEl.textContent =
+            'Skip confirmation for ' +
+            state.pendingReview.actionLabel +
+            ' while this board is open';
+        }
+        var detailsEl = document.getElementById('authored-review-details');
+        if (detailsEl) {
+          var parts = [];
+          var fields = state.pendingReview.inputFields || [];
+          for (var i = 0; i < fields.length; i++) {
+            parts.push(fields[i].key + '=' + fields[i].value);
+          }
+          var inputSummary = parts.length > 0 ? parts.join(', ') : '{}';
+          var ownerPart = state.ownerDisplayName ? ' · owner ' + state.ownerDisplayName : '';
+          detailsEl.textContent =
+            state.pendingReview.actionName +
+            ' (' +
+            inputSummary +
+            ') on v' +
+            state.seq +
+            ownerPart;
+        }
+        var skipEl = document.getElementById('authored-review-skip-input');
+        if (skipEl) skipEl.checked = false;
+        var confirmBtn = document.getElementById('authored-review-confirm-btn');
+        if (confirmBtn) confirmBtn.disabled = state.submitting || !canRunNow();
+        reviewBar.hidden = false;
+      } else {
+        reviewBar.hidden = true;
+      }
+    }
+    notifySizeChanged();
+  }
+
   function renderCard() {
+    if (state.cardMode === 'authored-app') {
+      renderAuthoredShellChrome();
+      return;
+    }
     if (state.cardMode === 'typed-app') {
       if (!typedCardEl) return;
       typedCardEl.model = {
@@ -1294,6 +1873,11 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
         loaded.stateRevision !== state.stateRevision ||
         JSON.stringify(loaded.state) !== JSON.stringify(state.stateSnapshot);
       if (dataChanged && state.reviewOpen) {
+        if (state.pendingReview && state.pendingReview.correlationId) {
+          postAuthoredPortMessage('declined', state.pendingReview.correlationId, {
+            reason: 'stale_state',
+          });
+        }
         state.pendingReview = null;
         state.reviewOpen = false;
         state.phase = 'idle';
@@ -1311,6 +1895,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
         state.syncState = 'synced';
         state.syncMessage = '';
       }
+      pushStateToAuthoredFrame();
       return;
     }
 
@@ -1336,7 +1921,9 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   }
 
   function reloadAppLoad(reason, expectedMinRev) {
-    if (state.accessDenied || state.cardMode !== 'typed-app') return;
+    if (state.accessDenied || (state.cardMode !== 'typed-app' && state.cardMode !== 'authored-app')) {
+      return;
+    }
     var gen = generation;
     var myLoadSeq = ++loadSeq;
     var pinnedArtifactId = state.artifactId;
@@ -1572,11 +2159,19 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
   // --- Shared submission, recovery, and wait observation ---
 
-  function submitActionInternal(actionName, inputObj, wantSkip, isTypedMode) {
-    if (state.submitting || !canRunNow()) return;
+  function submitActionInternal(actionName, inputObj, wantSkip, isTypedMode, proposalCorrelationId) {
+    if (state.submitting || !canRunNow()) {
+      if (proposalCorrelationId) {
+        postAuthoredPortMessage('failed', proposalCorrelationId, { reason: 'unavailable' });
+      }
+      return;
+    }
     var gen = generation;
     var opId = generateUUID();
     if (!opId) {
+      if (proposalCorrelationId) {
+        postAuthoredPortMessage('failed', proposalCorrelationId, { reason: 'internal' });
+      }
       state.phase = 'failed';
       state.statusMessage = 'Cannot submit action without a secure random UUID generator.';
       state.liveAnnouncement = state.statusMessage;
@@ -1606,6 +2201,9 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
         if (!res || res.isError) {
           var errText = extractToolText(res);
+          if (proposalCorrelationId) {
+            postAuthoredPortMessage('failed', proposalCorrelationId, { reason: 'action_failed' });
+          }
           if (isTypedMode) {
             delete state.skipConfirmationByAction[actionName];
           } else {
@@ -1652,6 +2250,9 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
         state.recentChecksLoaded = false;
 
         if (!validAcceptance) {
+          if (proposalCorrelationId) {
+            postAuthoredPortMessage('failed', proposalCorrelationId, { reason: 'unknown_outcome' });
+          }
           if (isTypedMode) {
             delete state.skipConfirmationByAction[actionName];
           } else {
@@ -1665,6 +2266,9 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
           return;
         }
 
+        if (proposalCorrelationId) {
+          postAuthoredPortMessage('accepted', proposalCorrelationId, {});
+        }
         if (wantSkip) {
           if (isTypedMode) {
             state.skipConfirmationByAction[actionName] = true;
@@ -1687,6 +2291,9 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       function () {
         if (gen !== generation) return;
         state.submitting = false;
+        if (proposalCorrelationId) {
+          postAuthoredPortMessage('failed', proposalCorrelationId, { reason: 'transport_error' });
+        }
         if (isTypedMode) {
           delete state.skipConfirmationByAction[actionName];
         } else {
@@ -1704,7 +2311,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   }
 
   function resolveActionDescriptor(actionName) {
-    if (state.cardMode === 'typed-app') {
+    if (state.cardMode === 'typed-app' || state.cardMode === 'authored-app') {
       return state.typedActionsByName[actionName] || null;
     }
     if (state.matchedAction && state.matchedAction.name === actionName) {
@@ -1815,7 +2422,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
   function validateOutputForAction(actDesc, rawResult) {
     if (!actDesc) return null;
-    if (state.cardMode === 'typed-app') {
+    if (state.cardMode === 'typed-app' || state.cardMode === 'authored-app') {
       return typedKit ? typedKit.validateTypedOutput(rawResult, actDesc.output) : null;
     }
     return kit ? kit.validateResultOutput(rawResult, actDesc.output) : null;
@@ -1973,7 +2580,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
             if (isActiveSubmit) {
               state.phase = 'completed';
               state.statusMessage = fields
-                ? state.cardMode === 'typed-app'
+                ? state.cardMode === 'typed-app' || state.cardMode === 'authored-app'
                   ? actLabel + ' completed.'
                   : 'Check completed.'
                 : state.selectedResult.errorMessage;
@@ -1981,8 +2588,8 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
             }
             renderCard();
 
-            // Read-only app_load reload after completion for typed apps (never invokes owner).
-            if (isActiveSubmit && state.cardMode === 'typed-app') {
+            // Read-only app_load reload after completion for typed and authored apps (never invokes owner).
+            if (isActiveSubmit && (state.cardMode === 'typed-app' || state.cardMode === 'authored-app')) {
               reloadAppLoad('post-complete', state.stateRevision);
             }
             return;
@@ -2298,6 +2905,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       artifact_id: state.artifactId,
       seq: state.seq,
       mount_id: state.mountId,
+      include_bundle: true,
     }).then(
       function (res) {
         if (gen !== generation || myLoadSeq !== loadSeq) return;
@@ -2357,7 +2965,21 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
           return;
         }
 
-        state.cardMode = 'typed-app';
+        var hasAuthoredBundle =
+          isPlainObject(loaded.authoredBundle) &&
+          typeof loaded.authoredBundle.srcdocHtml === 'string' &&
+          loaded.authoredBundle.srcdocHtml.length > 0;
+
+        if (hasAuthoredBundle) {
+          state.cardMode = 'authored-app';
+          state.authoredEntry =
+            typeof loaded.authoredBundle.entry === 'string' ? loaded.authoredBundle.entry : '';
+          state.authoredSrcdocHtml = loaded.authoredBundle.srcdocHtml;
+          state.authoredReady = false;
+          state.authoredLastPushedRev = 0;
+        } else {
+          state.cardMode = 'typed-app';
+        }
         state.typedActions = normalized;
         state.typedActionsByName = Object.create(null);
         for (var i = 0; i < normalized.length; i++) {
@@ -2382,9 +3004,13 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
         }
 
         setSupportedInteractiveStatus();
-        ensureTypedCardElement();
-        setInteractiveVisible(true);
-        renderCard();
+        if (hasAuthoredBundle) {
+          mountAuthoredApp(gen);
+        } else {
+          ensureTypedCardElement();
+          setInteractiveVisible(true);
+          renderCard();
+        }
       },
       function () {
         if (gen !== generation || myLoadSeq !== loadSeq) return;
