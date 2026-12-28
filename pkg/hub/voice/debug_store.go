@@ -784,6 +784,14 @@ func playbackOutcomeRank(o voiceproto.PlaybackOutcome) int {
 	}
 }
 
+// playbackReasonRank orders closed playback reasons by specificity within the
+// same PlaybackOutcomeStatus: empty/pending_ack (0) < client_cancelled (1) <
+// client_interrupted (2) < other non-browser reasons (3) < generic browser
+// interrupted (4) < specific observed browser causes (audio_context_failed,
+// worklet_failed, away_while_hidden, superseded) (5).
+//
+// Equal-specificity ties keep the first recorded reason (dst) so duplicates
+// remain idempotent without adding wire fields.
 func playbackReasonRank(reason string) int {
 	switch {
 	case reason == "", reason == voiceproto.DebugReasonPendingAck:
@@ -792,8 +800,10 @@ func playbackReasonRank(reason string) int {
 		return 1
 	case reason == voiceproto.DebugReasonClientInterrupted:
 		return 2
-	case voiceproto.DebugPlaybackStatusReason(reason).Valid():
+	case reason == voiceproto.DebugReasonInterrupted:
 		return 4
+	case voiceproto.DebugPlaybackStatusReason(reason).Valid():
+		return 5
 	default:
 		return 3
 	}

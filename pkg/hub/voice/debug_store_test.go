@@ -460,6 +460,46 @@ func TestDebugStore_PlaybackStatusNonClobberingMergeBothOrdersAndDuplicates(t *t
 		}
 	})
 
+	t.Run("specific browser interrupt cause wins over generic interrupted in both orders and repeats", func(t *testing.T) {
+		genericInt := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonInterrupted,
+			},
+		}
+		for _, specificReason := range []string{
+			voiceproto.DebugReasonAwayWhileHidden,
+			voiceproto.DebugReasonSuperseded,
+		} {
+			specificInt := voiceproto.PlaybackStatus{
+				SpeechPlayback: voiceproto.PlaybackOutcome{
+					Status: voiceproto.PlaybackStatusInterrupted,
+					Reason: specificReason,
+				},
+			}
+			want := voiceproto.PlaybackStatus{
+				CuePlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusSkipped, Reason: voiceproto.DebugReasonNoCueEmitted},
+				SpeechPlayback: voiceproto.PlaybackOutcome{
+					Status: voiceproto.PlaybackStatusInterrupted,
+					Reason: specificReason,
+				},
+				PlaybackAckReceived: false,
+			}
+			for i, seq := range [][]voiceproto.PlaybackStatus{
+				{genericInt, specificInt},
+				{specificInt, genericInt},
+				{genericInt, specificInt, genericInt, specificInt},
+				{specificInt, genericInt, specificInt, genericInt},
+			} {
+				st, sink := newEntry(t)
+				for _, u := range seq {
+					sink.UpdatePlaybackStatus("pb", u)
+				}
+				assert.Equal(t, want, readStatus(t, st), "reason=%s order=%d", specificReason, i)
+			}
+		}
+	})
+
 	t.Run("interrupted ack alone keeps client_interrupted and never infers failure", func(t *testing.T) {
 		st, sink := newEntry(t)
 		sink.UpdatePlaybackStatus("pb", voiceproto.PlaybackStatus{
