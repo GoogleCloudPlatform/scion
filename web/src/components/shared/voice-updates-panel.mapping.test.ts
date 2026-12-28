@@ -24,6 +24,7 @@
 import { describe, expect, it } from 'vitest';
 import type { VoiceProactiveDeliveryStatus } from '../../client/voice-proactive.js';
 import {
+  formatMuteSourceCopy,
   getUpdateStatusBadge,
   pendingReasonLabel,
   type PendingReasonEvidence,
@@ -39,8 +40,8 @@ const KNOWN_STATUSES: Array<[VoiceProactiveDeliveryStatus, string, string]> = [
   ['dismissed', 'Dismissed', 'neutral'],
   ['superseded', 'Superseded', 'neutral'],
   ['expired', 'Expired', 'neutral'],
-  ['card_only', 'Cards only', 'neutral'],
-  ['catch_up', 'Cards only', 'neutral'],
+  ['card_only', 'No auto-announcement', 'neutral'],
+  ['catch_up', 'Catch-up', 'neutral'],
 ];
 
 const TERMINAL_OR_SENT_LABELS = ['Played', 'Resolved', 'Playing', 'Interrupted', 'Expired'];
@@ -57,6 +58,18 @@ describe('status badge mapping fixtures', () => {
     const pending = getUpdateStatusBadge('pending');
     expect(pending.icon).toBe('clock');
     expect(pending.tone).toBe('info');
+  });
+
+  it('distinguishes card_only, catch_up, and unrecognized statuses with distinct labels and icons', () => {
+    const cardOnly = getUpdateStatusBadge('card_only');
+    const catchUp = getUpdateStatusBadge('catch_up');
+    const unknown = getUpdateStatusBadge('bogus' as VoiceProactiveDeliveryStatus);
+
+    expect(cardOnly).toEqual({ label: 'No auto-announcement', icon: 'inbox', tone: 'neutral' });
+    expect(catchUp).toEqual({ label: 'Catch-up', icon: 'collection', tone: 'neutral' });
+    expect(unknown).toEqual({ label: 'Status unknown', icon: 'question-circle', tone: 'neutral' });
+    expect(new Set([cardOnly.label, catchUp.label, unknown.label]).size).toBe(3);
+    expect(new Set([cardOnly.icon, catchUp.icon, unknown.icon]).size).toBe(3);
   });
 });
 
@@ -154,7 +167,7 @@ describe('reason priority and non-pending isolation', () => {
         announcementsOff: true,
         quietHoursActive: true,
       })
-    ).toBe('Cards only');
+    ).toBe('No auto-announcement');
     expect(
       pendingReasonLabel({ deviceMuted: true, announcementsOff: true, quietHoursActive: true })
     ).toBe('Muted on this device');
@@ -175,5 +188,50 @@ describe('reason priority and non-pending isolation', () => {
       if (status === 'pending') continue;
       expect(getUpdateStatusBadge(status, ev)).toEqual(getUpdateStatusBadge(status));
     }
+  });
+});
+
+describe('formatMuteSourceCopy', () => {
+  const expectedHint =
+    'Dismiss hides just this update. Mute stops future cards and announcements from this agent on all your devices.';
+
+  it('includes agent and project context when both are provided', () => {
+    expect(formatMuteSourceCopy('Build', 'Atlas')).toEqual({
+      buttonLabel: 'Mute updates from Build',
+      buttonAriaLabel: 'Mute updates from Build (Atlas)',
+      scopeHint: expectedHint,
+      successNotice: 'Updates from Build (Atlas) muted on all your devices.',
+    });
+  });
+
+  it('omits empty project parens when project is missing or whitespace', () => {
+    for (const project of ['', '   ', undefined, null]) {
+      expect(formatMuteSourceCopy('Build', project)).toEqual({
+        buttonLabel: 'Mute updates from Build',
+        buttonAriaLabel: 'Mute updates from Build',
+        scopeHint: expectedHint,
+        successNotice: 'Updates from Build muted on all your devices.',
+      });
+    }
+  });
+
+  it('falls back to "this agent" while keeping project context when agent is missing', () => {
+    for (const agent of ['', '   ', undefined, null]) {
+      expect(formatMuteSourceCopy(agent, 'Atlas')).toEqual({
+        buttonLabel: 'Mute updates from this agent',
+        buttonAriaLabel: 'Mute updates from this agent (Atlas)',
+        scopeHint: expectedHint,
+        successNotice: 'Updates from this agent (Atlas) muted on all your devices.',
+      });
+    }
+  });
+
+  it('falls back cleanly when both agent and project are missing', () => {
+    expect(formatMuteSourceCopy(undefined, undefined)).toEqual({
+      buttonLabel: 'Mute updates from this agent',
+      buttonAriaLabel: 'Mute updates from this agent',
+      scopeHint: expectedHint,
+      successNotice: 'Updates from this agent muted on all your devices.',
+    });
   });
 });
