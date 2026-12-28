@@ -86,6 +86,8 @@ while [ "$stopping" -eq 0 ]; do
 	started=$SECONDS
 	wayvnc 127.0.0.1 "$VNC_PORT" &
 	vnc_pid=$!
+	# A signal between the fork and the assignment above missed vnc_pid.
+	if [ "$stopping" -ne 0 ]; then kill -TERM "$vnc_pid" 2>/dev/null || true; fi
 	wait "$vnc_pid" || true
 	if [ "$stopping" -ne 0 ]; then
 		# Signalled: stop() already sent TERM; reap wayvnc before sway.

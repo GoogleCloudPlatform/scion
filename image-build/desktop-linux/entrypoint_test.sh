@@ -45,13 +45,20 @@ fi
 trap 'touch "$T_DIR/sway.term"; exit 0' TERM
 while :; do sleep 0.05; done
 SHIM
-# Fake wayvnc: FAKE_WAYVNC=fail exits 1 at once; run stays up until TERM.
+# Fake wayvnc: fail exits 1 at once; flaky fails fast except every 3rd start,
+# which stays up 1.5s; run stays up until TERM (after FAKE_WAYVNC_TERM_DELAY).
 cat >"$root/bin/wayvnc" <<'SHIM'
 #!/usr/bin/env bash
 echo $$ >>"$T_DIR/wayvnc.pids"
 echo start >>"$T_DIR/wayvnc.starts"
 if [ "${FAKE_WAYVNC:-run}" = fail ]; then exit 1; fi
-trap 'touch "$T_DIR/wayvnc.term"; exit 0' TERM
+if [ "${FAKE_WAYVNC:-run}" = flaky ]; then
+	n="$(wc -l <"$T_DIR/wayvnc.starts")"
+	if [ $((n % 3)) -ne 0 ]; then exit 1; fi
+	sleep 1.5
+	exit 1
+fi
+trap 'sleep "${FAKE_WAYVNC_TERM_DELAY:-0}"; touch "$T_DIR/wayvnc.term"; exit 0' TERM
 while :; do sleep 0.05; done
 SHIM
 chmod +x "$root/bin/sway" "$root/bin/wayvnc"
@@ -75,6 +82,8 @@ start_case() {
 	ep=$!
 	set +m
 }
+
+nstarts() { if [ -f "$T_DIR/wayvnc.starts" ]; then wc -l <"$T_DIR/wayvnc.starts"; else echo 0; fi; }
 
 # wait_for FILE: poll up to 5s.
 wait_for() {
@@ -113,15 +122,29 @@ if wait_exit "$ep" 200 && [ "$rc" -ne 0 ] && [ -e "$T_DIR/sway.term" ] && no_lea
 	ok "persistent wayvnc failure stops after 3 attempts, terminates sway (rc=$rc)"
 else bad "bounded wayvnc failure (rc=${rc:-timeout}, starts=$(wc -l <"$T_DIR/wayvnc.starts" 2>/dev/null))"; fi
 
-# (b2) A run that lasts >= healthy seconds resets the failure count: with
-# HEALTHY_SECONDS=0 every run is healthy, so the entrypoint never gives up.
+# (b2) With HEALTHY_SECONDS=0 every run counts as healthy, so it never gives up.
 export WAYVNC_HEALTHY_SECONDS=0
 start_case b2
 sleep 1
 if kill -0 "$ep" 2>/dev/null && [ "$(wc -l <"$T_DIR/wayvnc.starts")" -gt 3 ]; then
-	ok "healthy-length runs reset the consecutive failure count"
+	ok "HEALTHY_SECONDS=0 never trips the failure limit"
 else bad "healthy reset"; fi
 kill -TERM "$ep" 2>/dev/null; wait_exit "$ep" 100 || true
+export WAYVNC_HEALTHY_SECONDS=30
+
+# (b3) Flaky wayvnc: two quick failures then a healthy-length run, repeatedly.
+# The healthy run must reset the count (max 3), so it survives many starts.
+export FAKE_WAYVNC=flaky WAYVNC_MAX_CONSECUTIVE_FAILURES=3 WAYVNC_HEALTHY_SECONDS=1
+start_case b3
+for _ in $(seq 1 300); do
+	[ "$(nstarts)" -ge 8 ] && break
+	kill -0 "$ep" 2>/dev/null || break
+	sleep 0.05
+done
+if kill -0 "$ep" 2>/dev/null && [ "$(nstarts)" -ge 8 ]; then
+	ok "a healthy-length run resets the consecutive failure count (>6 starts, still alive)"
+else bad "healthy reset with flaky wayvnc (starts=$(wc -l <"$T_DIR/wayvnc.starts" 2>/dev/null))"; fi
+kill -TERM "$ep" 2>/dev/null; wait_exit "$ep" 200 || true
 export WAYVNC_HEALTHY_SECONDS=30
 
 # (c) SIGTERM during startup (socket never appears) exits 0 promptly.
@@ -145,14 +168,16 @@ if wait_exit "$ep" 60 && [ "$rc" -eq 0 ] && [ -e "$T_DIR/sway.term" ] && no_leak
 else bad "startup SIGINT (rc=${rc:-timeout})"; fi
 
 # (d) SIGTERM / SIGINT in steady state terminates wayvnc and sway, exits 0.
-export FAKE_SWAY_SOCKET=1 SWAY_STARTUP_TICKS=100
+# wayvnc takes 0.5s to exit on TERM, so sway is already gone when it is
+# reaped: only the post-wait stopping check avoids a bogus "sway exited".
+export FAKE_SWAY_SOCKET=1 FAKE_WAYVNC=run SWAY_STARTUP_TICKS=100 FAKE_WAYVNC_TERM_DELAY=0.5
 for sig in TERM INT; do
 	start_case "d$sig"
 	wait_for "$T_DIR/wayvnc.pids"
 	sleep 0.3
 	kill -"$sig" "$ep"
 	if wait_exit "$ep" 60 && [ "$rc" -eq 0 ] && [ -e "$T_DIR/wayvnc.term" ] \
-		&& [ -e "$T_DIR/sway.term" ] && no_leaks; then
+		&& [ -e "$T_DIR/sway.term" ] && no_leaks && ! grep -q "sway exited" "$T_DIR/out"; then
 		ok "SIG$sig in steady state exits 0 and terminates wayvnc and sway"
 	else bad "steady-state SIG$sig (rc=${rc:-timeout})"; fi
 done
