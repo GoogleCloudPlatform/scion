@@ -264,6 +264,29 @@ describe('<scion-page-voice>', () => {
       expect(live.textContent!.trim()).toBe('');
     });
 
+    it('playback_lease_lost session.error does not claim another tab in the rendered page', async () => {
+      const { el, controller, sockets } = await mountPage();
+      await controller.connect();
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.error',
+          code: 'playback_lease_lost',
+          message: 'lost',
+          recoverable: true,
+        })
+      );
+      await vi.waitFor(() => expect(controller.getState().playbackOwner).toBe(false));
+      await el.updateComplete;
+      const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      expect(text).toContain('Audio playback stopped on this tab.');
+      expect(text).not.toMatch(/moved to another tab/i);
+      expect(text).not.toMatch(/Another tab or device has audio control/i);
+      expect(text).not.toMatch(/playing on another tab/i);
+      const live = el.shadowRoot!.querySelector('[data-playback-lease-announcer]')!;
+      expect(live.textContent!.trim()).toBe('');
+    });
+
     it('owner: active-on-this-tab copy', async () => {
       const { pill } = await renderWith({ playbackOwner: true, playbackActiveElsewhere: false });
       expect(pill.textContent!.trim()).toBe('Audio active on this tab');

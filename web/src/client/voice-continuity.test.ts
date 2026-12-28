@@ -285,7 +285,7 @@ describe('Voice continuity protocol codec', () => {
     expect(formatSessionErrorMessage('storage_unavailable')).toContain(
       'Voice continuity storage is temporarily unavailable'
     );
-    expect(formatSessionErrorMessage('playback_lease_lost')).toContain('another tab or device');
+    expect(formatSessionErrorMessage('playback_lease_lost')).toContain('stopped on this tab');
     expect(
       formatSessionErrorMessage('provider_error', { preReady: false, stage: 'commit' })
     ).toContain('Nothing was sent');
@@ -829,6 +829,29 @@ describe('VoiceController continuity state machine & C3 guards', () => {
       expect(controller.getState().playbackLeaseAnnouncement).toBe(
         'Another tab or device has audio control.'
       );
+      controller.destroyForTests();
+      vi.unstubAllGlobals();
+    });
+
+    it('status response with a null playback_lease does not throw or change ownership', async () => {
+      const raw = holdRawFetch();
+      const { controller } = await connectWith({
+        playback_owner: true,
+        playback_lease_generation: 3,
+      });
+      void controller.refreshContinuityStatus();
+      await new Promise((r) => setTimeout(r, 0));
+      await raw.respond(200, {
+        degraded: false,
+        continuation_verified: false,
+        playback_lease: null,
+        replay_offered_reply_ids: ['reply-null-lease'],
+      });
+      const st = controller.getState();
+      // The rest of the response is still applied (a throw would be swallowed).
+      expect(st.replayOfferedReplyIds).toContain('reply-null-lease');
+      expect(st.playbackOwner).toBe(true);
+      expect(st.playbackLeaseGeneration).toBe(3);
       controller.destroyForTests();
       vi.unstubAllGlobals();
     });

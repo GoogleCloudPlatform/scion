@@ -7102,7 +7102,7 @@ export class VoiceController {
   private applyContinuityStatusResponse(body: ContinuityStatusResponse, applyLease = true): void {
     const lease = applyLease ? body.playback_lease : undefined;
     const staleGeneration =
-      lease !== undefined &&
+      lease != null &&
       typeof lease.generation === 'number' &&
       lease.generation < this.playbackLeaseGeneration;
     // A response overtaken by a socket ownership message or a newer generation

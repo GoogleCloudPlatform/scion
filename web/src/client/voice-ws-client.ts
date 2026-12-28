@@ -275,7 +275,7 @@ export function formatSessionErrorMessage(
     case 'storage_unavailable':
       return 'Voice continuity storage is temporarily unavailable. Sending messages and automatic audio playback are paused until storage recovers.';
     case 'playback_lease_lost':
-      return 'Audio playback moved to another tab or device.';
+      return 'Audio playback stopped on this tab.';
     case 'ack_failed':
       return 'Unable to save reply dismissal. Please try again.';
     case 'idle_timeout':
