@@ -398,13 +398,10 @@ func (s *DesktopStore) ReleaseDesktopGuestConnection(ctx context.Context, bindin
 	return n > 0, nil
 }
 
-// RevokeDesktopGuestBindings implements store.DesktopGuestStore.
-func (s *DesktopStore) RevokeDesktopGuestBindings(ctx context.Context, desktopID, allocationID, reason string) (int, error) {
-	if desktopID == "" {
-		return 0, fmt.Errorf("%w: desktop id is required", store.ErrInvalidInput)
-	}
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	q := s.client.DesktopGuestBinding.Update().
+// revokeGuestBindingsTx revokes the live bindings of desktopID (of one
+// allocation when allocationID is set) in c.
+func revokeGuestBindingsTx(ctx context.Context, c *ent.Client, desktopID, allocationID, reason string, now time.Time) (int, error) {
+	q := c.DesktopGuestBinding.Update().
 		Where(desktopguestbinding.DesktopIDEQ(desktopID), desktopguestbinding.StateNEQ(store.DesktopGuestRevoked))
 	if allocationID != "" {
 		q = q.Where(desktopguestbinding.AllocationIDEQ(allocationID))
@@ -416,6 +413,14 @@ func (s *DesktopStore) RevokeDesktopGuestBindings(ctx context.Context, desktopID
 		return 0, mapError(err)
 	}
 	return n, nil
+}
+
+// RevokeDesktopGuestBindings implements store.DesktopGuestStore.
+func (s *DesktopStore) RevokeDesktopGuestBindings(ctx context.Context, desktopID, allocationID, reason string) (int, error) {
+	if desktopID == "" {
+		return 0, fmt.Errorf("%w: desktop id is required", store.ErrInvalidInput)
+	}
+	return revokeGuestBindingsTx(ctx, s.client, desktopID, allocationID, reason, time.Now().UTC().Truncate(time.Microsecond))
 }
 
 // GetDesktopGuestBinding implements store.DesktopGuestStore.
@@ -431,8 +436,8 @@ func (s *DesktopStore) GetDesktopGuestBinding(ctx context.Context, id string) (*
 // confirmation (the launch writer's confirmed dispatch fact with no open
 // quarantine) and the bound connection are joined here, in one transaction
 // under the desktop row lock, in whichever order they arrived.
-func (s *DesktopStore) EvaluateDesktopGuestMedia(ctx context.Context, bindingID, sessionID string, epoch int64, launch store.DesktopGuestLaunch) (store.DesktopGuestMedia, error) {
-	now := time.Now().UTC().Truncate(time.Microsecond)
+func (s *DesktopStore) EvaluateDesktopGuestMedia(ctx context.Context, bindingID, sessionID string, epoch int64, launch store.DesktopGuestLaunch, now time.Time) (store.DesktopGuestMedia, error) {
+	now = now.UTC().Truncate(time.Microsecond)
 	var out store.DesktopGuestMedia
 	err := s.withDesktopTx(ctx, func(c *ent.Client) error {
 		row, err := s.guestLaunchTx(ctx, c, launch, now)

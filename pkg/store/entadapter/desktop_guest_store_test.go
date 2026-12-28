@@ -89,7 +89,7 @@ func (f *guestFixture) confirmProvider() {
 }
 
 func (f *guestFixture) media(id, sess string, epoch int64) store.DesktopGuestMedia {
-	m, err := f.st.EvaluateDesktopGuestMedia(context.Background(), id, sess, epoch, f.launch)
+	m, err := f.st.EvaluateDesktopGuestMedia(context.Background(), id, sess, epoch, f.launch, f.now)
 	require.NoError(f.t, err)
 	return m
 }

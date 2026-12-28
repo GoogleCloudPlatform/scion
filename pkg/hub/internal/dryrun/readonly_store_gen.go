@@ -1626,7 +1626,7 @@ func (r *ReadOnlyStore) EnsureRunAttributionForAgent(_ context.Context, _ string
 	return nil, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) EvaluateDesktopGuestMedia(_ context.Context, _ string, _ string, _ int64, _ store.DesktopGuestLaunch) (store.DesktopGuestMedia, error) {
+func (r *ReadOnlyStore) EvaluateDesktopGuestMedia(_ context.Context, _ string, _ string, _ int64, _ store.DesktopGuestLaunch, _ time.Time) (store.DesktopGuestMedia, error) {
 	return store.DesktopGuestMedia{}, ErrReadOnly
 }
 

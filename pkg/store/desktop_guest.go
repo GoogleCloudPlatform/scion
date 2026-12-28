@@ -204,5 +204,5 @@ type DesktopGuestStore interface {
 	GetDesktopGuestBinding(ctx context.Context, id string) (*DesktopGuestBinding, error)
 	// EvaluateDesktopGuestMedia joins the guest connection with the current
 	// provider observation of the same launch.
-	EvaluateDesktopGuestMedia(ctx context.Context, bindingID, sessionID string, epoch int64, launch DesktopGuestLaunch) (DesktopGuestMedia, error)
+	EvaluateDesktopGuestMedia(ctx context.Context, bindingID, sessionID string, epoch int64, launch DesktopGuestLaunch, now time.Time) (DesktopGuestMedia, error)
 }
