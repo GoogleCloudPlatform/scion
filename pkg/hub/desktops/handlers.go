@@ -243,7 +243,10 @@ type DesktopResponse struct {
 	StreamPath                string                        `json:"stream_path"`
 	Participants              []*DesktopParticipantResponse `json:"participants"`
 	ControlRequests           []ControlRequestResponse      `json:"control_requests,omitempty"`
-	ControlAck                *desktop.ControlAck           `json:"control_ack,omitempty"`
+	// ControlRequestOutcomes tells the caller why its own recent requests
+	// are no longer pending (declined, canceled or expired).
+	ControlRequestOutcomes []ControlRequestOutcomeResponse `json:"control_request_outcomes,omitempty"`
+	ControlAck             *desktop.ControlAck             `json:"control_ack,omitempty"`
 }
 
 type apiError struct {
@@ -2321,6 +2324,7 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 		StreamPath:                "/api/v1/desktops/" + d.ID + "/stream",
 		Participants:              participants,
 		ControlRequests:           controlRequests,
+		ControlRequestOutcomes:    h.requests.outcomesFor(d.ID, caller.PrincipalID, time.Now().UTC()),
 		ControlAck:                ack,
 	}, nil
 }

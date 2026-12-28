@@ -176,6 +176,26 @@ async function refreshViewerStatus(page: Page): Promise<void> {
   });
 }
 
+/** Parks focus on a plain input in the page so a later notice can prove it never moved focus. */
+async function parkFocus(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const input = document.createElement('input');
+    input.id = 'e2e-focus-probe';
+    input.setAttribute('aria-label', 'focus probe');
+    document.body.appendChild(input);
+    input.focus();
+  });
+}
+
+async function activeElementId(page: Page): Promise<string> {
+  return page.evaluate(() => document.activeElement?.id ?? '');
+}
+
+async function startDriving(page: Page): Promise<void> {
+  await page.getByTestId('desktop-take-control-btn').click();
+  await expect(page.getByTestId('desktop-canvas')).toHaveAttribute('data-input-state', 'enabled');
+}
+
 test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', () => {
   test('[COMPONENT] D1 experiment gating, 403 ineligible project, 422 agent-only broker, and list without thumbnails', async ({
     browser,
@@ -2036,6 +2056,196 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       );
 
       await ctxB.request.delete(`/api/v1/desktops/${desktop.id}`);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+  test('[COMPONENT] Ask for Control outcomes (#13009): decline seen by the requester without focus theft, canceled and expired worded differently, ask again works, repeat after authority loss refused', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB, pageB: bobTab } = await openParticipantContexts(browser);
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Request Outcomes Desktop');
+      await addParticipantApi(ctxA, desktop.id, state.bobUserId, 'operator');
+      const viewerUrl = `/projects/${state.eligibleProjectId}/desktops/${desktop.id}`;
+      await pageA.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await bobTab.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await expect.poll(() => readViewerConnectionId(pageA)).not.toBe('');
+      await expect.poll(() => readViewerConnectionId(bobTab)).not.toBe('');
+      await startDriving(pageA);
+
+      // (a) Decline: the requester sees a decline notice and focus does not move.
+      await refreshViewerStatus(bobTab);
+      await bobTab.getByTestId('desktop-ask-control-btn').click();
+      await expect(bobTab.getByTestId('desktop-cancel-request-btn')).toBeVisible();
+      await parkFocus(bobTab);
+      await refreshViewerStatus(pageA);
+      await pageA.getByTestId('desktop-request-decline-btn').click();
+      await refreshViewerStatus(bobTab);
+      const outcome = bobTab.getByTestId('desktop-request-outcome');
+      await expect(outcome).toBeVisible();
+      await expect(outcome).toHaveAttribute('data-reason', 'declined');
+      await expect(outcome).toContainText('declined your request');
+      expect(await activeElementId(bobTab)).toBe('e2e-focus-probe');
+      const declinedText = await outcome.innerText();
+      expect(declinedText).not.toContain(state.aliceUserId);
+      expect(declinedText).not.toContain(state.bobUserId);
+
+      // (c) Asking again after a decline succeeds and clears the notice.
+      await bobTab.getByTestId('desktop-ask-control-btn').click();
+      await expect(bobTab.getByTestId('desktop-cancel-request-btn')).toBeVisible();
+      await expect(outcome).toHaveCount(0);
+
+      // (b) Self-cancellation is worded differently from a decline.
+      await bobTab.getByTestId('desktop-cancel-request-btn').click();
+      await expect(outcome).toHaveAttribute('data-reason', 'canceled');
+      await expect(outcome).toContainText('You canceled your request');
+      await expect(outcome).not.toContainText('declined');
+
+      // (b) Expiry (driver's authority ended) is a third wording.
+      await bobTab.getByTestId('desktop-ask-control-btn').click();
+      await expect(bobTab.getByTestId('desktop-cancel-request-btn')).toBeVisible();
+      const pauseRes = await ctxA.request.post(`/api/v1/desktops/${desktop.id}/control/pause`, {
+        data: {},
+      });
+      expect(pauseRes.ok()).toBe(true);
+      await refreshViewerStatus(bobTab);
+      await expect(outcome).toHaveAttribute('data-reason', 'expired');
+      await expect(outcome).toContainText('no longer active');
+      await expect(outcome).not.toContainText('declined');
+      await expect(outcome).not.toContainText('canceled');
+
+      // (d) Authority loss: after demotion the repeat request is refused by the Hub.
+      await refreshViewerStatus(pageA);
+      await startDriving(pageA);
+      const bobConn = await readViewerConnectionId(bobTab);
+      await refreshViewerStatus(bobTab);
+      await bobTab.getByTestId('desktop-ask-control-btn').click();
+      await expect(bobTab.getByTestId('desktop-cancel-request-btn')).toBeVisible();
+      await addParticipantApi(ctxA, desktop.id, state.bobUserId, 'viewer');
+      const repeat = await ctxB.request.post(`/api/v1/desktops/${desktop.id}/control/requests`, {
+        data: { connection_id: bobConn },
+      });
+      expect(repeat.status()).toBe(403);
+      await refreshViewerStatus(bobTab);
+      await expect(bobTab.getByTestId('desktop-ask-control-btn')).toHaveCount(0);
+      await expect(bobTab.getByTestId('desktop-cancel-request-btn')).toHaveCount(0);
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
+  test('[COMPONENT] Pass to a closed recipient tab (#13010): concise error, driver keeps control, list refreshed with explicit reselection and no sibling substitution', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB, pageB: bobTab1 } = await openParticipantContexts(browser);
+    const bobTab2 = await ctxB.newPage();
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Pass Closed Recipient Desktop');
+      await addParticipantApi(ctxA, desktop.id, state.bobUserId, 'operator');
+      const viewerUrl = `/projects/${state.eligibleProjectId}/desktops/${desktop.id}`;
+      await pageA.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await bobTab1.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await bobTab2.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await expect.poll(() => readViewerConnectionId(bobTab1)).not.toBe('');
+      await expect.poll(() => readViewerConnectionId(bobTab2)).not.toBe('');
+      await startDriving(pageA);
+
+      await pageA.getByTestId('desktop-pass-btn').click();
+      const recipients = pageA.getByTestId('desktop-pass-recipient');
+      await expect(recipients).toHaveCount(2);
+      const tab2Option = recipients.filter({ hasText: 'Tab 2' });
+      await expect(tab2Option).toHaveCount(1);
+
+      // Bob Tab 2 closes after the picker opened; Alice still chooses it.
+      await bobTab2.close();
+      await expect.poll(async () => (await readControlState(desktop.id)).viewer_count).toBe(2);
+      await tab2Option.click();
+      await pageA.getByTestId('desktop-pass-submit-btn').click();
+
+      // (a) Concise error, no ids; driver unchanged; nothing transferred.
+      const notice = pageA.getByTestId('desktop-pass-notice');
+      await expect(notice).toHaveText('That tab is no longer connected. Choose another recipient.');
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+      await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'enabled'
+      );
+      const afterFail = await readControlState(desktop.id);
+      expect(afterFail.gate_status.control_paused).toBe(false);
+      expect(afterFail.gate_status.active_operator_id).toBe(state.aliceUserId);
+
+      // (c) Sibling tab of the same person is not substituted: the list refreshed and nothing is selected.
+      await expect(recipients).toHaveCount(1);
+      await expect(recipients.first()).toContainText('Tab 1');
+      await expect(pageA.getByTestId('desktop-pass-submit-btn')).toBeDisabled();
+      await refreshViewerStatus(bobTab1);
+      await expect(bobTab1.getByTestId('desktop-tab-status')).toHaveText('Observing');
+
+      // (b) Explicit reselection of the still-connected tab succeeds.
+      await recipients.first().click();
+      await pageA.getByTestId('desktop-pass-submit-btn').click();
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Observing');
+      await pushFrame(desktop.id, 'live');
+      await refreshViewerStatus(bobTab1);
+      await expect(bobTab1.getByTestId('desktop-tab-status')).toHaveText('Operating');
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
+  test('[COMPONENT] Demoting an Operator with a pending request (#13002): the request is cancelled on all of their tabs, does not reappear, and the unrelated driver is preserved', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB, pageB: bobTab1 } = await openParticipantContexts(browser);
+    const bobTab2 = await ctxB.newPage();
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Demote Pending Request Desktop');
+      await addParticipantApi(ctxA, desktop.id, state.bobUserId, 'operator');
+      const viewerUrl = `/projects/${state.eligibleProjectId}/desktops/${desktop.id}`;
+      await pageA.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await bobTab1.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await bobTab2.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await expect.poll(() => readViewerConnectionId(bobTab1)).not.toBe('');
+      await expect.poll(() => readViewerConnectionId(bobTab2)).not.toBe('');
+      await startDriving(pageA);
+
+      for (const tab of [bobTab1, bobTab2]) {
+        await refreshViewerStatus(tab);
+        await tab.getByTestId('desktop-ask-control-btn').click();
+        await expect(tab.getByTestId('desktop-cancel-request-btn')).toBeVisible();
+      }
+      await refreshViewerStatus(pageA);
+      await expect(pageA.getByTestId('desktop-control-request-item')).toHaveCount(2);
+
+      await addParticipantApi(ctxA, desktop.id, state.bobUserId, 'viewer');
+
+      // Both of Bob's tabs drop the request; it never reappears on later refreshes.
+      for (let i = 0; i < 2; i++) {
+        for (const tab of [bobTab1, bobTab2]) {
+          await refreshViewerStatus(tab);
+          await expect(tab.getByTestId('desktop-cancel-request-btn')).toHaveCount(0);
+          await expect(tab.getByTestId('desktop-own-request-hint')).toHaveCount(0);
+          await expect(tab.getByTestId('desktop-ask-control-btn')).toHaveCount(0);
+        }
+      }
+      await refreshViewerStatus(pageA);
+      await expect(pageA.getByTestId('desktop-control-request-banner')).toHaveCount(0);
+
+      // The unrelated driver is preserved.
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+      const st = await readControlState(desktop.id);
+      expect(st.gate_status.control_paused).toBe(false);
+      expect(st.gate_status.active_operator_id).toBe(state.aliceUserId);
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
     } finally {
       await ctxA.close();
       await ctxB.close();

@@ -97,6 +97,26 @@ async function readApiErrorMessage(res: Response, fallback: string): Promise<str
   }
 }
 
+async function readApiErrorCode(res: Response): Promise<string> {
+  try {
+    const body = (await res.clone().json()) as DesktopApiErrorBody;
+    return body.error?.code ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Shown when the chosen Pass recipient tab closed; never names ids or hub detail. */
+const PASS_RECIPIENT_GONE_MESSAGE = 'That tab is no longer connected. Choose another recipient.';
+
+/** Requester-facing wording per settled Ask for Control outcome (no ids). */
+const REQUEST_OUTCOME_MESSAGES: Record<string, string> = {
+  declined: 'The current operator declined your request for control. You can ask again.',
+  canceled: 'You canceled your request for control. You can ask again.',
+  expired:
+    'Your request for control is no longer active because the operator or session changed. You can ask again if you still have access.',
+};
+
 /** A handoff answer that means "the world moved": refresh and re-choose, never retry blindly. */
 function isStaleHandoffStatus(status: number): boolean {
   return status === 409 || status === 404 || status === 410;
@@ -169,6 +189,9 @@ export class ScionPageDesktopViewer extends LitElement {
   @state() private deferredRequestIds: ReadonlySet<string> = new Set();
   @state() private requestQueueOpen = false;
   @state() private requestNotice: string | null = null;
+  /** Settled outcome of this tab's own last request (declined, canceled or expired), shown without taking focus. */
+  @state() private requestOutcome: { reason: string; message: string } | null = null;
+  private handledOutcomeRequestIds = new Set<string>();
   @state() private requestBusy = false;
 
   private rfbClient: DesktopRfbClient | null = null;
@@ -418,7 +441,7 @@ export class ScionPageDesktopViewer extends LitElement {
       color: var(--scion-neutral-50);
     }
 
-    .handoff-btn[aria-pressed='true'] {
+    .handoff-btn[aria-selected='true'] {
       border-color: var(--scion-primary-500);
       box-shadow: inset 0 0 0 1px var(--scion-primary-500);
     }
@@ -1408,7 +1431,30 @@ export class ScionPageDesktopViewer extends LitElement {
     return d.active_operator_id !== this.getCurrentUserId();
   }
 
+  /**
+   * Surfaces why this tab's own request settled. The notice is an in-page
+   * status banner: nothing here moves focus. Outcomes are shown once per
+   * request and dropped when this tab is driving or asks again.
+   */
+  private reconcileRequestOutcome(data: DesktopSummary): void {
+    if (!this.connectionId) return;
+    if (
+      (data.control_requests ?? []).some((r) => r.requester_connection_id === this.connectionId)
+    ) {
+      this.requestOutcome = null;
+      return;
+    }
+    for (const o of data.control_request_outcomes ?? []) {
+      if (o.requester_connection_id !== this.connectionId) continue;
+      if (this.handledOutcomeRequestIds.has(o.request_id)) continue;
+      this.handledOutcomeRequestIds.add(o.request_id);
+      const message = REQUEST_OUTCOME_MESSAGES[o.reason] ?? REQUEST_OUTCOME_MESSAGES.expired;
+      this.requestOutcome = this.isDrivingHere() ? null : { reason: o.reason, message };
+    }
+  }
+
   private reconcileHandoffState(data: DesktopSummary): void {
+    this.reconcileRequestOutcome(data);
     const live = new Set((data.control_requests ?? []).map((r) => r.request_id));
     if (Array.from(this.deferredRequestIds).some((id) => !live.has(id))) {
       this.deferredRequestIds = new Set(
@@ -1438,7 +1484,7 @@ export class ScionPageDesktopViewer extends LitElement {
     await this.loadPassRecipients();
   }
 
-  private async loadPassRecipients(): Promise<void> {
+  private async loadPassRecipients(keepNotice?: string): Promise<void> {
     if (!this.desktop || !this.connectionId) return;
     this.passRecipientsLoading = true;
     this.passSelectedConnectionId = null;
@@ -1460,7 +1506,9 @@ export class ScionPageDesktopViewer extends LitElement {
       this.passRecipientsAllocationId = body.allocation_id ?? '';
       this.passRecipientsControlGeneration = body.control_generation ?? 0;
       if (this.passRecipients.length === 0) {
-        this.passNotice = 'Nobody is currently able to receive control.';
+        this.passNotice = keepNotice
+          ? `${keepNotice} Nobody else is currently able to receive control.`
+          : 'Nobody is currently able to receive control.';
       }
     } catch (err) {
       this.passRecipients = [];
@@ -1498,8 +1546,12 @@ export class ScionPageDesktopViewer extends LitElement {
         authErrors: 'caller',
       });
       if (!res.ok) {
+        const code = await readApiErrorCode(res);
         const msg = await readApiErrorMessage(res, `Failed to pass control (${res.status})`);
-        if (isStaleHandoffStatus(res.status)) {
+        if (code === 'target_connection_unavailable') {
+          this.passNotice = PASS_RECIPIENT_GONE_MESSAGE;
+          await this.loadPassRecipients(PASS_RECIPIENT_GONE_MESSAGE);
+        } else if (isStaleHandoffStatus(res.status)) {
           this.passNotice = `${msg} The list was refreshed — choose a recipient again.`;
           await this.loadPassRecipients();
         } else {
@@ -1566,6 +1618,7 @@ export class ScionPageDesktopViewer extends LitElement {
     if (!d || !this.connectionId || this.requestBusy) return;
     this.requestBusy = true;
     this.requestNotice = null;
+    this.requestOutcome = null;
     try {
       const res = await apiFetch(`/api/v1/desktops/${encodeURIComponent(d.id)}/control/requests`, {
         method: 'POST',
@@ -2336,15 +2389,13 @@ export class ScionPageDesktopViewer extends LitElement {
               <ul class="recipient-list" role="listbox" aria-label="Pass control to">
                 ${this.passRecipients.map(
                   (r) => html`
-                    <li
-                      role="option"
-                      aria-selected=${String(r.connection_id === this.passSelectedConnectionId)}
-                    >
+                    <li role="presentation">
                       <button
                         type="button"
+                        role="option"
+                        aria-selected=${String(r.connection_id === this.passSelectedConnectionId)}
                         class="handoff-btn"
                         data-testid="desktop-pass-recipient"
-                        aria-pressed=${String(r.connection_id === this.passSelectedConnectionId)}
                         @click=${(): void => {
                           this.passSelectedConnectionId = r.connection_id;
                         }}
@@ -2418,6 +2469,30 @@ export class ScionPageDesktopViewer extends LitElement {
 
   private renderOwnRequestHint(): TemplateResult | typeof nothing {
     const own = this.pendingOwnRequest();
+    if (!own && !this.requestNotice && this.requestOutcome) {
+      return html`
+        <div
+          class="status-banner warning"
+          role="status"
+          data-testid="desktop-request-outcome"
+          data-reason=${this.requestOutcome.reason}
+        >
+          <sl-icon name="info-circle"></sl-icon>
+          <span>${this.requestOutcome.message}</span>
+          <button
+            type="button"
+            class="handoff-btn"
+            data-testid="desktop-request-outcome-dismiss-btn"
+            @mousedown=${preventFocusSteal}
+            @click=${(): void => {
+              this.requestOutcome = null;
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      `;
+    }
     if (!own && !this.requestNotice) return nothing;
     if (!own) {
       return html`

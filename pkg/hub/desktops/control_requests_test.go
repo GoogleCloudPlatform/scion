@@ -220,6 +220,14 @@ func TestComponent_ControlRequests_QueueLifecycleAndStalePass(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, again.StatusCode)
 	assert.Equal(t, "request_not_found", decodeAPIErrorCode(t, again))
 	require.Len(t, env.getDesktop(t, d.ID, aliceID).ControlRequests, 1)
+	// The decline is visible to the requester only, as a sanitized outcome.
+	bobAfterDecline := env.getDesktop(t, d.ID, bobID)
+	require.Len(t, bobAfterDecline.ControlRequestOutcomes, 1)
+	assert.Equal(t, ControlRequestOutcomeDeclined, bobAfterDecline.ControlRequestOutcomes[0].Reason)
+	assert.Equal(t, req2.RequestID, bobAfterDecline.ControlRequestOutcomes[0].RequestID)
+	assert.Equal(t, req2.RequesterConnectionID, bobAfterDecline.ControlRequestOutcomes[0].RequesterConnectionID)
+	assert.Empty(t, env.getDesktop(t, d.ID, aliceID).ControlRequestOutcomes)
+	assert.Empty(t, env.getDesktop(t, d.ID, carolID).ControlRequestOutcomes)
 
 	passWith := func(rid, conn string) *http.Response {
 		return env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/pass", aliceID, store.DesktopPrincipalHuman, ControlRequest{
@@ -257,6 +265,14 @@ func TestComponent_ControlRequests_QueueLifecycleAndStalePass(t *testing.T) {
 	assert.Equal(t, http.StatusOK, bobCancel.StatusCode)
 	_ = bobCancel.Body.Close()
 	assert.Empty(t, env.getDesktop(t, d.ID, aliceID).ControlRequests)
+	var canceledSeen bool
+	for _, o := range env.getDesktop(t, d.ID, bobID).ControlRequestOutcomes {
+		if o.RequestID == req1.RequestID {
+			canceledSeen = true
+			assert.Equal(t, ControlRequestOutcomeCanceled, o.Reason)
+		}
+	}
+	assert.True(t, canceledSeen, "self-cancellation is reported to the requester as canceled")
 
 	// Stale Pass after cancel: refused, nothing moves.
 	stale := passWith(req1.RequestID, mB1.ConnectionID)
