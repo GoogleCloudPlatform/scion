@@ -451,14 +451,22 @@ func (h *parityHarness) seedUpdate(summary string, createdAt time.Time) *store.V
 	return h.seedUpdateWithTopic("release-block", summary, createdAt)
 }
 
+// countOutboundKinds counts speech playback only: nonverbal arrival-cue
+// streams (cue playback.start and FrameFlagCue frames) are excluded and are
+// counted by countArrivalCueStreams.
 func countOutboundKinds(items []voiceproto.OutboundItem) (starts, ends, captions, audioFrames int) {
 	for _, it := range items {
 		if it.Frame != nil {
-			audioFrames++
+			if it.Frame.Flags&voiceproto.FrameFlagCue == 0 {
+				audioFrames++
+			}
 			continue
 		}
-		switch it.Message.(type) {
+		switch m := it.Message.(type) {
 		case voiceproto.PlaybackStartMessage:
+			if m.Kind == voiceproto.PlaybackKindCue {
+				continue
+			}
 			starts++
 		case voiceproto.PlaybackEndMessage:
 			ends++
@@ -756,12 +764,14 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 			h := newParityHarness(t, prov, false, "")
 			u1 := h.seedUpdateWithTopic("topic-1", "First update interrupted after claim", h.clock())
 
-			// On the second VerifyAccess call (inside onBeforeFrames right
+			// On the third VerifyAccess call (inside onBeforeFrames right
 			// before ClaimForSpeech commits), hide visibility so
 			// SpeakProactiveUpdate returns ProactiveSpeechInterruptedAfterClaim.
 			h.mu.Lock()
 			h.onVerifyAccess = func(callNum int, u *store.VoiceProactiveUpdate) {
-				if u.ID == u1.ID && callNum == 2 {
+				// Call 1 is the pre-synthesis check, call 2 the pre-cue
+				// revalidation, call 3 the revalidation inside the claim.
+				if u.ID == u1.ID && callNum == 3 {
 					visFalse := false
 					_ = h.rec.Session.HandleActivityUpdate(ctx, voiceproto.ActivityUpdateMessage{
 						V:        voiceproto.ProtocolVersion,
@@ -870,9 +880,12 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 				ParentVerified: true,
 			}))
 			initial := h.rec.Session.DrainOutboundOrdered()
-			starts, _, _, frames := countOutboundKinds(initial)
-			require.GreaterOrEqual(t, starts, 1, "expected normal foreground reply playback.start")
-			require.Greater(t, frames, 0)
+			// A foreground reply may open with its own nonverbal cue stream,
+			// so count every playback.start here.
+			require.GreaterOrEqual(t, countAllPlaybackStarts(initial), 1, "expected normal foreground reply playback.start")
+			_, _, _, speechFrames := countOutboundKinds(initial)
+			_, cueFrames := countArrivalCueStreams(initial)
+			require.Greater(t, speechFrames+cueFrames, 0)
 
 			// Fire proactive wakes (resolved topic, disabled prefs, muted device)
 			// while no proactive update is active; none may interrupt the reply.

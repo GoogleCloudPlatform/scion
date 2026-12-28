@@ -1,0 +1,240 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package voice
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+)
+
+// countArrivalCueStreams counts nonverbal arrival-cue streams and their
+// frames. Speech playback is counted separately by countOutboundKinds.
+func countArrivalCueStreams(items []voiceproto.OutboundItem) (streams, frames int) {
+	for _, it := range items {
+		if it.Frame != nil {
+			if it.Frame.Flags&voiceproto.FrameFlagCue != 0 {
+				frames++
+			}
+			continue
+		}
+		if m, ok := it.Message.(voiceproto.PlaybackStartMessage); ok && m.Kind == voiceproto.PlaybackKindCue {
+			streams++
+		}
+	}
+	return
+}
+
+// countAllPlaybackStarts counts every playback.start, including cue streams.
+func countAllPlaybackStarts(items []voiceproto.OutboundItem) (n int) {
+	for _, it := range items {
+		if _, ok := it.Message.(voiceproto.PlaybackStartMessage); ok {
+			n++
+		}
+	}
+	return
+}
+
+// cueAndSpeechStartIndex returns the index of the first cue playback.start and of the first
+// non-cue playback.start (-1 when absent).
+func cueAndSpeechStartIndex(items []voiceproto.OutboundItem) (cue, speech int) {
+	cue, speech = -1, -1
+	for i, it := range items {
+		m, ok := it.Message.(voiceproto.PlaybackStartMessage)
+		if !ok {
+			continue
+		}
+		if m.Kind == voiceproto.PlaybackKindCue {
+			if cue < 0 {
+				cue = i
+			}
+		} else if speech < 0 {
+			speech = i
+		}
+	}
+	return
+}
+
+func TestProactiveArrivalCueWiring(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("single_arrival_one_cue_then_one_speech", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		h.seedUpdate("Build blocked", h.clock())
+		h.advance(2 * time.Second)
+
+		require.True(t, h.sched.EvaluateAndSpeak(ctx))
+		items := h.rec.Session.DrainOutboundOrdered()
+		cues, cueFrames := countArrivalCueStreams(items)
+		require.Equal(t, 1, cues)
+		require.Greater(t, cueFrames, 0)
+		starts, _, _, frames := countOutboundKinds(items)
+		require.Equal(t, 1, starts)
+		require.Greater(t, frames, 0)
+		cueAt, speechAt := cueAndSpeechStartIndex(items)
+		require.Less(t, cueAt, speechAt, "cue must precede speech")
+		calls, _, _ := h.mock.snapshot()
+		require.Equal(t, 1, calls, "the cue must never reach the provider")
+		require.Empty(t, h.sched.GateReasonCounts())
+	})
+
+	t.Run("synthesis_failure_leaves_one_cue_and_no_speech", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", true, "")
+		u := h.seedUpdate("Build blocked", h.clock())
+		h.advance(2 * time.Second)
+
+		require.False(t, h.sched.EvaluateAndSpeak(ctx))
+		items := h.rec.Session.DrainOutboundOrdered()
+		cues, _ := countArrivalCueStreams(items)
+		require.Equal(t, 1, cues)
+		starts, _, _, frames := countOutboundKinds(items)
+		require.Zero(t, starts)
+		require.Zero(t, frames)
+		got, err := h.ps.GetUpdate(ctx, h.ownerID, u.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.VoiceProactiveStatusCardOnly, got.DeliveryStatus)
+	})
+
+	t.Run("denial_before_cue_emits_neither", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			revoke func(t *testing.T, h *parityHarness)
+		}{
+			{"experiment_off", func(t *testing.T, h *parityHarness) {
+				h.mu.Lock()
+				h.expEnabled = false
+				h.mu.Unlock()
+			}},
+			{"source_access_revoked", func(t *testing.T, h *parityHarness) {
+				h.mu.Lock()
+				h.accessResult.Allowed = false
+				h.mu.Unlock()
+			}},
+			{"account_disabled", func(t *testing.T, h *parityHarness) {
+				setPrefs(t, h, func(p *store.VoiceProactivePreferences) { p.Enabled = false })
+			}},
+			{"lease_taken_over", func(t *testing.T, h *parityHarness) {
+				// Another device claims the playback lease.
+				cont, err := h.cs.AttachOrCreateContinuation(ctx, h.ownerID, "", "vd_other_1", "hub-1", time.Hour)
+				require.NoError(t, err)
+				other := newPlaybackLeaseController(h.cs, h.ownerID, "vd_other_1", "vi_other_1", cont.Continuation.ID, "hub-1", 15*time.Second, h.clock, nil, nil)
+				acquired, _, err := other.Claim(ctx, true)
+				require.NoError(t, err)
+				require.True(t, acquired)
+			}},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				h := newParityHarness(t, "gemini", false, "")
+				h.seedUpdate("Build blocked", h.clock())
+				h.advance(2 * time.Second)
+				// Call 1 is the pre-synthesis source check, which runs before
+				// the cue revalidation (call 2).
+				h.mu.Lock()
+				h.onVerifyAccess = func(callNum int, _ *store.VoiceProactiveUpdate) {
+					if callNum == 1 {
+						c.revoke(t, h)
+					}
+				}
+				h.mu.Unlock()
+
+				require.False(t, h.sched.EvaluateAndSpeak(ctx))
+				items := h.rec.Session.DrainOutboundOrdered()
+				cues, cueFrames := countArrivalCueStreams(items)
+				require.Zero(t, cues)
+				require.Zero(t, cueFrames)
+				starts, _, _, frames := countOutboundKinds(items)
+				require.Zero(t, starts)
+				require.Zero(t, frames)
+			})
+		}
+	})
+
+	t.Run("revocation_after_cue_leaves_cue_only", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		h.seedUpdate("Build blocked", h.clock())
+		h.advance(2 * time.Second)
+		// The harness applies a revocation to the next VerifyAccess call. Call
+		// 2 is the pre-cue revalidation (which still passes), so the claim
+		// revalidation (call 3) is the first to see the revocation.
+		h.mu.Lock()
+		h.onVerifyAccess = func(callNum int, _ *store.VoiceProactiveUpdate) {
+			if callNum == 2 {
+				h.mu.Lock()
+				h.accessResult.Allowed = false
+				h.mu.Unlock()
+			}
+		}
+		h.mu.Unlock()
+
+		require.False(t, h.sched.EvaluateAndSpeak(ctx))
+		h.mu.Lock()
+		verifyCalls := h.verifyCalls
+		h.mu.Unlock()
+		require.Equal(t, 3, verifyCalls, "pre-synthesis, pre-cue and claim-phase checks must all have run")
+		items := h.rec.Session.DrainOutboundOrdered()
+		cues, _ := countArrivalCueStreams(items)
+		require.Equal(t, 1, cues)
+		starts, _, _, frames := countOutboundKinds(items)
+		require.Zero(t, starts)
+		require.Zero(t, frames)
+		require.False(t, h.sched.IsBusy())
+	})
+
+	t.Run("burst_digest_gets_one_cue_and_no_repeat", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		for _, topic := range []string{"a", "b", "c", "d", "e"} {
+			h.seedUpdateWithTopic(topic, "Update "+topic, h.clock())
+		}
+		h.advance(2 * time.Second)
+
+		require.True(t, h.sched.EvaluateAndSpeak(ctx))
+		items := h.rec.Session.DrainOutboundOrdered()
+		cues, _ := countArrivalCueStreams(items)
+		require.Equal(t, 1, cues)
+		starts, _, _, _ := countOutboundKinds(items)
+		require.Equal(t, 1, starts)
+
+		for i := 0; i < 5; i++ {
+			h.advance(300 * time.Millisecond)
+			require.False(t, h.sched.EvaluateAndSpeak(ctx))
+		}
+		cues, _ = countArrivalCueStreams(h.rec.Session.DrainOutboundOrdered())
+		require.Zero(t, cues, "no repeat cue for the same batch")
+	})
+
+	t.Run("later_arrival_inside_window_is_coalesced", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", true, "")
+		h.seedUpdateWithTopic("first", "First", h.clock())
+		h.advance(2 * time.Second)
+		require.False(t, h.sched.EvaluateAndSpeak(ctx))
+		cues, _ := countArrivalCueStreams(h.rec.Session.DrainOutboundOrdered())
+		require.Equal(t, 1, cues)
+
+		// A second arrival well inside the 5s coalesce window must not chime.
+		h.seedUpdateWithTopic("second", "Second", h.clock())
+		h.advance(300 * time.Millisecond)
+		h.sched.EvaluateAndSpeak(ctx)
+		cues, _ = countArrivalCueStreams(h.rec.Session.DrainOutboundOrdered())
+		require.Zero(t, cues)
+	})
+}

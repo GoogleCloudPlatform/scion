@@ -341,8 +341,9 @@ func (s *ProactiveScheduler) tryOfferDigest(
 		ProjectCount: plan.ProjectCount,
 	}
 
-	var claimedAttemptID string
-	onBeforeFrames := func(callCtx context.Context) error {
+	// revalidate fails closed on the live eligibility of the whole batch. It
+	// runs before the arrival cue and again immediately before the claim.
+	revalidate := func(callCtx context.Context) error {
 		if !s.isExperimentEnabled() {
 			return store.ErrVoiceProactiveNotClaimable
 		}
@@ -374,6 +375,23 @@ func (s *ProactiveScheduler) tryOfferDigest(
 				liveAcc.DecisionStatus != "" && liveAcc.DecisionStatus != "pending" {
 				return store.ErrVoiceProactiveNotClaimable
 			}
+		}
+		return nil
+	}
+
+	// One nonverbal arrival cue per batch, keyed by the batch's first update so
+	// a retried offer of the same batch never chimes twice.
+	_, _ = s.rec.Session.EmitProactiveArrivalCue(ctx, s.cueState, updateIDs[0], func(callCtx context.Context) error {
+		if err := s.verifyCueLease(callCtx, leaseGen); err != nil {
+			return err
+		}
+		return revalidate(callCtx)
+	})
+
+	var claimedAttemptID string
+	onBeforeFrames := func(callCtx context.Context) error {
+		if err := revalidate(callCtx); err != nil {
+			return err
 		}
 
 		claimRes, claimErr := s.store.ClaimDigestOffer(callCtx, store.VoiceProactiveDigestClaimInput{
