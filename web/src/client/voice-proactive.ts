@@ -164,6 +164,11 @@ export interface PostUpdateActionRequest {
   action: ProactiveUpdateAction;
   later_mode?: ProactiveLaterMode;
   expected_revision: number;
+  installation_id?: string;
+  device_id?: string;
+  session_id?: string;
+  session_epoch?: number;
+  lease_generation?: number;
 }
 
 export interface PostUpdateActionResponse {
@@ -591,6 +596,15 @@ export interface VoiceProactiveWakeDetail {
   readonly kind?: 'update_changed' | 'device_changed' | 'prefs_changed' | 'visibility';
   readonly cursor_seq?: number;
   readonly installation_id?: string;
+  readonly action?: string;
+  readonly update_id?: string;
+  readonly revision?: number;
+  readonly reason?: string;
+  readonly topic_state?: string;
+  readonly device_id?: string;
+  readonly session_id?: string;
+  readonly session_epoch?: number;
+  readonly lease_generation?: number;
 }
 
 export type VoiceProactiveListener = (state: VoiceProactiveChromeState) => void;

@@ -222,7 +222,7 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
     target.delivery_status = 'resolved';
     target.revision += 1;
     hub.failNextActionPostStatus = { status: 409, code: 'action_conflict' };
-    await blockerCard.locator('[data-action-play]').click();
+    await blockerCard.locator('[data-action-dismiss]').click();
     await expect(panel.getByRole('alert')).toContainText('Resolved');
 
     // Failed refresh retains loaded cards with Stale · Retry banner and disables fresh-state actions.

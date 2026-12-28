@@ -6233,6 +6233,7 @@ export class ScionPageVoice extends LitElement {
               >
                 <scion-voice-updates-panel
                   .store=${this.activeProactiveStore()}
+                  .manualPlayController=${this.activeController()}
                 ></scion-voice-updates-panel>
               </section>
             `
