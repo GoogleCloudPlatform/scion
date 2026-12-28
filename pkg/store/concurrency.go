@@ -567,6 +567,17 @@ const (
 	// taken by PresenceStore write operations so the 16-lease cap and effective
 	// state recomputation are atomic under concurrent requests on PostgreSQL.
 	LockUserPresenceUser AdvisoryLockKey = 0x5C101010
+
+	// LockBrokerBudget is the CLASS ID for per-broker shared CPU/memory
+	// budget admission (ptone/scion#12807): a transaction-scoped
+	// pg_advisory_xact_lock(classid, objid) with objid
+	// StableProjectHash(brokerID), taken by QuotaStore.LockBrokerBudget
+	// inside the one admission transaction so the read of active charges
+	// and the insert of the new reservation set are atomic across Hub
+	// replicas on PostgreSQL. Distinct from LockQuotaEnforcement, whose
+	// session-level lock the count-only Reserve path holds for the same
+	// broker scope.
+	LockBrokerBudget AdvisoryLockKey = 0x5C101011
 )
 
 // AdvisoryLocker is implemented by backends that can take a cluster-wide

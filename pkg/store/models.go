@@ -6866,7 +6866,33 @@ const (
 	LimitLLMCostUSDPerUserProjectMonth = "llm_cost_usd_per_user_project_month"
 	LimitLLMCostUSDPerGroupDay         = "llm_cost_usd_per_group_day"
 	LimitLLMCostUSDPerGroupMonth       = "llm_cost_usd_per_group_month"
+
+	// Broker budget ledger limit definitions (ptone/scion#12807). Desktops
+	// and agents on a mixed Runtime Broker are charged CPU millicores and
+	// memory MiB against these two definitions, broker-scoped
+	// (QuotaScopeBroker, scope_id = broker ID) with the amount in
+	// UsageReservation.Reserved and a kind-prefixed resource ID
+	// ("desktop:<id>" or "agent:<id>", pkg/desktop/budget.ResourceKey). The
+	// capacity is configured per broker (budget.BrokerBudget), never read
+	// from DefaultValue or entitlement bindings, and the names are distinct
+	// from LimitMaxAgentsPerBroker so the agent reconcilers never touch
+	// these rows and the legacy count-only quota is unchanged.
+	LimitBrokerBudgetCPUMillis = "broker_budget_cpu_millis"
+	LimitBrokerBudgetMemoryMiB = "broker_budget_memory_mib"
+	// LimitResourceTypeBrokerBudget is the resource_type of both budget
+	// definitions; LimitUnitCPUMillis and LimitUnitMemoryMiB their units.
+	LimitResourceTypeBrokerBudget = "broker_budget"
+	LimitUnitCPUMillis            = "millicores"
+	LimitUnitMemoryMiB            = "mib"
 )
+
+// ReservationAggregate is the result of QuotaStore.AggregateActiveReservations:
+// the number of active reservations matched and the sum of their Reserved
+// amounts. Sum is 0 when Count is 0.
+type ReservationAggregate struct {
+	Count int64
+	Sum   int64
+}
 
 // =============================================================================
 // Access Constraints (AC1 — Operator Access Constraint Backend)

@@ -17,6 +17,7 @@ package entadapter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/limitdefinition"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagereservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -37,6 +39,9 @@ import (
 // QuotaStore implements store.QuotaStore using Ent ORM.
 type QuotaStore struct {
 	client *ent.Client
+	// inTx is true on the store WithTx passes to its callback; the
+	// transaction-scoped LockBrokerBudget refuses to run without it.
+	inTx bool
 }
 
 // NewQuotaStore creates a new Ent-backed QuotaStore.
@@ -585,6 +590,67 @@ func (q *QuotaStore) ReleaseReservationsByResource(ctx context.Context, resource
 		SetReleasedAt(now).
 		Save(ctx)
 	return mapError(err)
+}
+
+// AggregateActiveReservations counts the active reservations for a limit
+// and scope across every subject and sums their Reserved amounts, optionally
+// restricted to resource IDs with the given prefix.
+func (q *QuotaStore) AggregateActiveReservations(ctx context.Context, limitDefinitionID, scopeType, scopeID, resourceIDPrefix string) (store.ReservationAggregate, error) {
+	ldUID, err := parseUUID(limitDefinitionID)
+	if err != nil {
+		return store.ReservationAggregate{}, err
+	}
+	preds := []predicate.UsageReservation{
+		usagereservation.LimitDefinitionIDEQ(ldUID),
+		usagereservation.ScopeTypeEQ(usagereservation.ScopeType(scopeType)),
+		usagereservation.ScopeIDEQ(scopeID),
+		usagereservation.ReleasedAtIsNil(),
+	}
+	if resourceIDPrefix != "" {
+		preds = append(preds, usagereservation.ResourceIDHasPrefix(resourceIDPrefix))
+	}
+	var rows []struct {
+		Count       int64  `sql:"count"`
+		SumReserved *int64 `sql:"sum_reserved"`
+	}
+	if err := q.client.UsageReservation.Query().
+		Where(preds...).
+		Aggregate(
+			ent.As(ent.Count(), "count"),
+			ent.As(ent.Sum(usagereservation.FieldReserved), "sum_reserved"),
+		).
+		Scan(ctx, &rows); err != nil {
+		return store.ReservationAggregate{}, mapError(err)
+	}
+	if len(rows) == 0 {
+		return store.ReservationAggregate{}, nil
+	}
+	agg := store.ReservationAggregate{Count: rows[0].Count}
+	if rows[0].SumReserved != nil {
+		agg.Sum = *rows[0].SumReserved
+	}
+	return agg, nil
+}
+
+// LockBrokerBudget takes the transaction-scoped per-broker budget advisory
+// lock (store.LockBrokerBudget, StableProjectHash(brokerID)) on PostgreSQL.
+// It must run inside WithTx; on SQLite it is a no-op once inside one.
+func (q *QuotaStore) LockBrokerBudget(ctx context.Context, brokerID string) error {
+	if !q.inTx {
+		return fmt.Errorf("%w: LockBrokerBudget must be called inside WithTx", store.ErrInvalidInput)
+	}
+	if brokerID == "" {
+		return fmt.Errorf("%w: LockBrokerBudget requires a broker ID", store.ErrInvalidInput)
+	}
+	drv := q.client.Driver()
+	if drv.Dialect() != dialect.Postgres {
+		return nil
+	}
+	if err := drv.Exec(ctx, "SELECT pg_advisory_xact_lock($1, $2)",
+		[]any{int32(store.LockBrokerBudget), store.StableProjectHash(brokerID)}, nil); err != nil {
+		return fmt.Errorf("lock broker budget %s: %w", brokerID, err)
+	}
+	return nil
 }
 
 // ListActiveReservationsByScopeType returns active (non-released)
