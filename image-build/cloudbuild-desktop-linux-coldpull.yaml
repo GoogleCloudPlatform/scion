@@ -1,0 +1,52 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Cold-pull qualification of a published desktop-linux digest on a clean worker.
+# Run after cloudbuild-desktop-linux.yaml, passing the digest that build printed.
+# The worker starts with no local copy of the image: it pulls strictly by the
+# immutable @sha256 digest, requires the registry manifest to hash to that
+# digest, ties the pulled image ID to the manifest or config digest, and repeats
+# the --network=none guest suite. A failure fails this build, and the previously
+# qualified pin is left untouched (nothing here advances a pin). Uses the build
+# service account's read access only; the image holds no credentials and guest
+# containers get none.
+#
+#   gcloud builds submit --no-source --config image-build/cloudbuild-desktop-linux-coldpull.yaml \
+#     --substitutions _REGISTRY=<host>/<project>/<repo>,_IMAGE_NAME=<name>,_IMAGE_DIGEST=sha256:<hex>
+#
+# linux/arm64 is not exercised and stays runtime UNVERIFIED.
+substitutions:
+  _REGISTRY: ''      # REQUIRED
+  _IMAGE_NAME: ''    # REQUIRED
+  _IMAGE_DIGEST: ''  # REQUIRED: sha256:<64 hex>
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  env:
+    - 'DESKTOP_WORK=/workspace/desktop'
+    - 'DESKTOP_SCRATCH=/workspace/desktop-scratch'
+
+timeout: 1200s
+
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'cold-pull-and-verify'
+    entrypoint: 'bash'
+    args:
+      - 'image-build/scripts/desktop-publish.sh'
+      - 'coldpull'
+      - '$_REGISTRY'
+      - '$_IMAGE_NAME'
+      - '$_IMAGE_DIGEST'
+      - '$BUILD_ID'

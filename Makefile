@@ -1222,6 +1222,7 @@ test-image-scripts:
 	@bash ./image-build/scripts/test-verify-registry.sh
 	@bash ./image-build/scripts/test-assert-no-cgo.sh
 	@bash ./image-build/scripts/test-buildx-record-digest.sh
+	@bash ./image-build/scripts/test-desktop-publish-lib.sh
 	@bash ./deploy/cd/scripts/test-cd-scripts.sh
 
 ## check-image-go-dirs: Verify every Dockerfile that builds the root Go module copies all of its top-level Go dirs (ptone/scion#5453)

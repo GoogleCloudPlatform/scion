@@ -1,0 +1,122 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Repeatable dogfood publication of image-build/desktop-linux (linux/amd64).
+# Submit explicitly; nothing triggers it. It publishes nothing public, creates no
+# floating tag and deploys nothing.
+#
+#   gcloud builds submit --config image-build/cloudbuild-desktop-linux.yaml \
+#     --substitutions _REGISTRY=<host>/<project>/<repo>,_IMAGE_NAME=<name>,_COMMIT_SHA=$(git rev-parse HEAD) .
+#
+# Flow (build once, validate, promote the same bytes, never rebuild):
+#   1. build to a local OCI tarball (push=false, no provenance/sbom)
+#   2. run the guest validation suite against those exact bytes, before any
+#      registry write (--network=none guest containers, always cleaned up)
+#   3. push the extracted OCI layout unchanged with crane to a unique
+#      sha-<commit>-<build id> tag, then require the remote manifest and config
+#      digests to equal the validated ones
+#   4. cold-pull qualification is a separate clean-worker build:
+#      image-build/cloudbuild-desktop-linux-coldpull.yaml (by @sha256 digest)
+#
+# Project identifiers are never stored in this repository: _REGISTRY and
+# _IMAGE_NAME are required substitutions. The build's own service account
+# (default or one set at submit time) pushes; no guest credentials exist in the
+# image or in the guest containers. linux/arm64 is not built and stays
+# runtime UNVERIFIED.
+substitutions:
+  _REGISTRY: ''      # REQUIRED: <host>/<project>/<repo>
+  _IMAGE_NAME: ''    # REQUIRED: repository name inside _REGISTRY
+  _COMMIT_SHA: ''    # REQUIRED: full commit being built
+  _BUILD_TAG: ''     # optional; must be sha-<commit>-<id>, default derived from commit and build id
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  env:
+    - 'DESKTOP_WORK=/workspace/desktop'
+    - 'DESKTOP_SCRATCH=/workspace/desktop-scratch'
+
+timeout: 1800s
+
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'preflight'
+    entrypoint: 'bash'
+    args: ['image-build/scripts/desktop-publish.sh', 'preflight', '$_REGISTRY', '$_IMAGE_NAME', '$_COMMIT_SHA', '$_BUILD_TAG', '$BUILD_ID']
+
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'setup-buildx'
+    args: ['buildx', 'create', '--name', 'desktopbuilder', '--driver', 'docker-container', '--use']
+    env: ['DOCKER_CLI_EXPERIMENTAL=enabled']
+
+  # Step 1: build ONCE to a local OCI tarball. buildx-record-digest.sh is not
+  # used because it needs a pushing build; this build pushes nothing.
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-oci'
+    args:
+      - 'buildx'
+      - 'build'
+      - '--builder=desktopbuilder'
+      - '--platform=linux/amd64'
+      - '--provenance=false'
+      - '--sbom=false'
+      - '--build-arg=GIT_COMMIT=$_COMMIT_SHA'
+      - '--output=type=oci,dest=/workspace/desktop/image.tar'
+      - 'image-build/desktop-linux'
+    env: ['DOCKER_CLI_EXPERIMENTAL=enabled']
+
+  # Step 2: validate the exact bytes before anything is written to a registry.
+  # The worker's Docker cannot load an OCI tarball, so the bytes are staged in a
+  # throwaway registry local to this worker (digest-preserving) and pulled back
+  # by digest; the validate step proves the staged copy is byte-identical.
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'stage-local'
+    entrypoint: 'bash'
+    args: ['image-build/scripts/desktop-publish.sh', 'stage']
+
+  - name: 'gcr.io/go-containerregistry/crane@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b'
+    id: 'push-local-stage'
+    entrypoint: 'sh'
+    args:
+      - '-ec'
+      - |
+        crane push --insecure /workspace/desktop/oci desktop-localreg:5000/desktop-linux:staged
+        crane manifest --insecure desktop-localreg:5000/desktop-linux:staged > /workspace/desktop/report/staged-manifest.json
+
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'validate-local'
+    entrypoint: 'bash'
+    args: ['image-build/scripts/desktop-publish.sh', 'validate', '$BUILD_ID']
+
+  - name: 'gcr.io/cloud-builders/gcloud'
+    id: 'write-auth'
+    entrypoint: 'bash'
+    args: ['image-build/scripts/desktop-publish.sh', 'write-auth']
+
+  # Step 3: promote the unchanged OCI layout. crane pushes the layout's single
+  # manifest as-is (digest preserving); the tag is unique per build.
+  - name: 'gcr.io/go-containerregistry/crane@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b'
+    id: 'promote-unchanged'
+    entrypoint: 'sh'
+    env: ['DOCKER_CONFIG=/workspace/desktop/docker-config']
+    args:
+      - '-ec'
+      - |
+        . /workspace/desktop/state.env
+        crane push /workspace/desktop/oci "$$REF"
+        crane manifest "$$REF" > /workspace/desktop/report/remote-manifest.json
+
+  - name: 'gcr.io/cloud-builders/gcloud'
+    id: 'verify-remote'
+    entrypoint: 'bash'
+    args: ['image-build/scripts/desktop-publish.sh', 'verify-remote']

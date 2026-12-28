@@ -580,6 +580,15 @@ Individual harness bundles can also carry their own
 
 Avoid flow-style `images: [...]`, multi-line flow `args: [`, `]#` inside a quoted argument on a flow `args: [...]` line, separate `docker push` steps, or `bash -c` push steps: `scripts/test-build-release-images.sh` runs a guard test over every `image-build/cloudbuild*.yaml` config and fails if any unsupported form is detected (including in the exception configs `cloudbuild-omni.yaml` and `cloudbuild-hub-gke.yaml`) or if the parser output disagrees with the `Steps:` banner outside those two exceptions.
 
+## Desktop Guest Image Dogfood Publication (`cloudbuild-desktop-linux*.yaml`)
+
+Repeatable, explicitly submitted publication of `image-build/desktop-linux` (linux/amd64) to a private Artifact Registry repository. It implies no public release, rollout or deployment, never writes a floating tag, and keeps project identifiers out of the repository: `_REGISTRY` (`<host>/<project>/<repo>`), `_IMAGE_NAME` and `_COMMIT_SHA` are required substitutions.
+
+1. **Publish build** (`cloudbuild-desktop-linux.yaml`): builds once to a local OCI tarball (nothing pushed), runs the `--network=none` guest suite against those exact bytes, and only then uploads the unchanged OCI layout with `crane push` to a unique `sha-<commit>-<build id>` tag. It then requires the registry manifest and config digests to equal the validated ones. It never rebuilds after validation. The result is a published but **not yet qualified** digest.
+2. **Cold-pull build** (`cloudbuild-desktop-linux-coldpull.yaml`, `_IMAGE_DIGEST=sha256:...`): on a clean worker, pulls strictly by digest, checks the manifest hashes to that digest, ties the local image ID to the config digest (classic image store) or manifest digest (containerd store), rejecting any other ID, and repeats the guest suite. Only a passing run qualifies the digest. A failing run leaves the previously qualified pin in place; nothing in the pipeline advances a pin.
+
+Helpers live in `scripts/desktop-publish*.sh` (tests: `scripts/test-desktop-publish-lib.sh`, run by `make test-image-scripts`). The push uses the build's service account; the cold pull uses only its read access. The image and the guest containers hold no credentials. linux/arm64 is not built here and its runtime stays **UNVERIFIED**.
+
 ## GKE Hub Image (`cloudbuild-hub-gke.yaml`)
 
 The `deploy/helm/scion-hub` chart runs the hub with `runAsNonRoot` as uid 1000,
