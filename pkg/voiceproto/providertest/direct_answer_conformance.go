@@ -305,33 +305,33 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 			name:        "WithdrawalNeverTriggersAmbiguityFallback",
 			transcript:  "Never mind, forget the reporter",
 			reply:       "I sent your message to reporter.",
-			wantCaption: voiceproto.DirectLimitationText,
+			wantCaption: voiceproto.NoDispatchUnsupportedText,
 			wantKind:    voiceproto.DirectOutcomeLimitation,
-			wantSpoken:  false,
+			wantSpoken:  true,
 		},
 		{
 			name:        "MissingEvidence_ActionClaimRejected",
 			transcript:  "Check on reviewer-gamma",
 			reply:       "I sent your message to reviewer-gamma.",
-			wantCaption: voiceproto.DirectLimitationText,
+			wantCaption: voiceproto.NoDispatchUnsupportedText,
 			wantKind:    voiceproto.DirectOutcomeLimitation,
-			wantSpoken:  false,
+			wantSpoken:  true,
 		},
 		{
 			name:        "MissingEvidence_ExternalStateClaimRejected",
 			transcript:  "Is reviewer-gamma done?",
 			reply:       "The reviewer in gamma finished the task.",
-			wantCaption: voiceproto.DirectLimitationText,
+			wantCaption: voiceproto.NoDispatchUnsupportedText,
 			wantKind:    voiceproto.DirectOutcomeLimitation,
-			wantSpoken:  false,
+			wantSpoken:  true,
 		},
 		{
 			name:        "UnsupportedQuestion_FailsClosedToLimitation",
 			transcript:  "What is the weather in Tokyo?",
 			reply:       "It is sunny in Tokyo.",
-			wantCaption: voiceproto.DirectLimitationText,
+			wantCaption: voiceproto.NoDispatchUnsupportedText,
 			wantKind:    voiceproto.DirectOutcomeLimitation,
-			wantSpoken:  false,
+			wantSpoken:  true,
 		},
 		{
 			name:        "LastThingYouToldMe_CanonicalUnavailable_ZeroSends",
@@ -347,7 +347,7 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 			reply:       "I told you the build passed.",
 			wantCaption: voiceproto.EarlierAnswerUnavailableText,
 			wantKind:    voiceproto.DirectOutcomeLimitation,
-			wantSpoken:  false,
+			wantSpoken:  true,
 		},
 		{
 			name:        "ProjectCount_NoReadTool_DirectoryGuessRejected_ZeroSends",
@@ -355,7 +355,7 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 			reply:       "You have 3 projects.",
 			wantCaption: voiceproto.ProjectCountUnavailableText,
 			wantKind:    voiceproto.DirectOutcomeLimitation,
-			wantSpoken:  false,
+			wantSpoken:  true,
 		},
 		{
 			name:        "ProjectCount_NoReadTool_CanonicalLimitation_ZeroSends",
@@ -399,6 +399,9 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 			if gotSpoken := len(frames) > 0; gotSpoken != tc.wantSpoken {
 				t.Fatalf("spoken = %v (frames=%d), want %v", gotSpoken, len(frames), tc.wantSpoken)
 			}
+			if tc.wantSpoken {
+				assertSingleCompletedPlayback(t, r, msgs, frames, captions[0])
+			}
 		})
 	}
 
@@ -417,11 +420,40 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 		}
 		msgs, frames := r.sess.DrainOutbound()
 		captions := collectAssistantCaptions(t, msgs, false)
-		if len(captions) != 1 || captions[0].Text != voiceproto.DirectLimitationText || captions[0].OutcomeKind != voiceproto.DirectOutcomeLimitation {
-			t.Fatalf("captions = %+v, want 1 limitation %q", captions, voiceproto.DirectLimitationText)
+		// No input words and no final evidence were observed: missing input,
+		// reported as a temporary failure with a retry line that offers nothing
+		// a later spoken reply could not answer.
+		if len(captions) != 1 || captions[0].Text != voiceproto.NoDispatchRetryText || captions[0].OutcomeKind != voiceproto.DirectOutcomeLimitation {
+			t.Fatalf("captions = %+v, want 1 limitation %q", captions, voiceproto.NoDispatchRetryText)
 		}
-		if len(frames) != 0 {
-			t.Fatalf("audio-only ungrounded turn emitted %d audio frames, want 0", len(frames))
+		if len(frames) == 0 {
+			t.Fatal("audio-only ungrounded turn must speak its limitation, got 0 frames")
+		}
+		assertSingleCompletedPlayback(t, r, msgs, frames, captions[0])
+	})
+
+	t.Run("AudioOnly_TwoTurnsNeverOfferAnUnanswerableAgent", func(t *testing.T) {
+		r := newDirectAnswerRig(t, f, false, DirectAnswerScript{
+			Mode:      "direct",
+			ReplyText: "I sent your message to reporter.",
+		}, nil)
+		for i, id := range []string{"u_audio_a", "u_audio_b"} {
+			r.commitAudioOnlyTurn(t, id, "req_"+id, uint32(i+1))
+			msgs, frames := r.sess.DrainOutbound()
+			captions := collectAssistantCaptions(t, msgs, false)
+			if len(captions) != 1 || captions[0].Text != voiceproto.NoDispatchRetryText {
+				t.Fatalf("turn %d captions = %+v, want one retry line with no offer", i+1, captions)
+			}
+			if strings.Contains(captions[0].Text, "ask an agent") {
+				t.Fatalf("turn %d offered an agent its reply could not answer: %q", i+1, captions[0].Text)
+			}
+			if len(frames) == 0 {
+				t.Fatalf("turn %d: retry line must be audible", i+1)
+			}
+			assertSingleCompletedPlayback(t, r, msgs, frames, captions[0])
+		}
+		if got := r.disp.TotalDispatchCalls(); got != 0 {
+			t.Fatalf("DispatchCalls = %d, want 0", got)
 		}
 	})
 
@@ -556,4 +588,76 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 			}
 		}
 	})
+}
+
+// assertSingleCompletedPlayback requires exactly one playback for the turn,
+// the caption bound to it, every advertised frame emitted, and the playback to
+// complete when the client acknowledges the final frame. Zero sends are
+// asserted by the caller.
+func assertSingleCompletedPlayback(t *testing.T, r *directAnswerRig, msgs []voiceproto.Message, frames []voiceproto.AudioFrame, caption voiceproto.CaptionUpdateMessage) {
+	t.Helper()
+	var starts []voiceproto.PlaybackStartMessage
+	var ends []voiceproto.PlaybackEndMessage
+	for _, m := range msgs {
+		switch v := m.(type) {
+		case voiceproto.PlaybackStartMessage:
+			starts = append(starts, v)
+		case voiceproto.PlaybackEndMessage:
+			ends = append(ends, v)
+		}
+	}
+	if len(starts) != 1 {
+		t.Fatalf("playback.start count = %d, want exactly 1 (no duplicate narration)", len(starts))
+	}
+	start := starts[0]
+	if caption.PlaybackID != start.PlaybackID {
+		t.Fatalf("caption playback_id = %q, want %q (caption must match the audio it accompanies)", caption.PlaybackID, start.PlaybackID)
+	}
+	heard := len(frames)
+	for i := 0; i < start.TotalFrames; i++ {
+		if i >= heard {
+			more, moreFrames := r.sess.DrainOutbound()
+			heard += len(moreFrames)
+			ends = collectPlaybackEnds(ends, more)
+		}
+		if i >= heard {
+			t.Fatalf("playback advertises %d frames but only %d were emitted", start.TotalFrames, heard)
+		}
+		st := voiceproto.PlaybackAckProgress
+		if i == start.TotalFrames-1 {
+			st = voiceproto.PlaybackAckCompleted
+		}
+		if err := r.sess.HandlePlaybackAck(context.Background(), voiceproto.PlaybackAckMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck, Epoch: r.epoch,
+			PlaybackID: start.PlaybackID, Generation: start.Generation, Seq: int64(i), Status: st,
+		}); err != nil {
+			t.Fatalf("ack %d: %v", i, err)
+		}
+	}
+	more, moreFrames := r.sess.DrainOutbound()
+	heard += len(moreFrames)
+	for _, m := range more {
+		if v, ok := m.(voiceproto.PlaybackStartMessage); ok {
+			t.Fatalf("second playback started after completion: %+v", v)
+		}
+	}
+	ends = collectPlaybackEnds(ends, more)
+	if heard != start.TotalFrames {
+		t.Fatalf("emitted %d frames, advertised %d", heard, start.TotalFrames)
+	}
+	if len(ends) == 0 {
+		t.Fatal("playback never completed (no playback.end)")
+	}
+	if got := r.disp.TotalDispatchCalls(); got != 0 {
+		t.Fatalf("DispatchCalls after playback = %d, want 0", got)
+	}
+}
+
+func collectPlaybackEnds(ends []voiceproto.PlaybackEndMessage, msgs []voiceproto.Message) []voiceproto.PlaybackEndMessage {
+	for _, m := range msgs {
+		if v, ok := m.(voiceproto.PlaybackEndMessage); ok {
+			ends = append(ends, v)
+		}
+	}
+	return ends
 }

@@ -1445,8 +1445,14 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 			if err := runCommittedTurnErr(t, sess, epoch, "utt_dr", "req_dr", "Ask build-red for status", 1); err != nil {
 				t.Fatalf("runCommittedTurnErr: %v", err)
 			}
-			if got := providerTurns.Load(); got != 1 {
-				t.Fatalf("provider turns = %d, want 1 (zero auto-retry)", got)
+			// One planning turn plus, for a turn that ends in a no-dispatch line,
+			// one request for the selected provider to speak it: no retries.
+			wantTurns := int32(2)
+			if tc.wantAllowed {
+				wantTurns = 1
+			}
+			if got := providerTurns.Load(); got != wantTurns {
+				t.Fatalf("provider turns = %d, want %d (zero auto-retry)", got, wantTurns)
 			}
 			if len(disp.SentDMs()) != 0 {
 				t.Fatalf("no-tool turn must send 0 DMs")
@@ -1475,11 +1481,17 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 				}
 			}
 			if !tc.wantAllowed {
-				if sawSuppressedCaption || hasAudio {
-					t.Fatalf("unsupported no-tool output leaked to client: caption=%v audio=%v", sawSuppressedCaption, hasAudio)
+				if sawSuppressedCaption {
+					t.Fatalf("unsupported no-tool output leaked to client: caption=%v", sawSuppressedCaption)
 				}
 				if len(captions) != 1 {
 					t.Fatalf("expected 1 safe visible no-dispatch caption, got %d (%+v)", len(captions), captions)
+				}
+				// The provider's own prose never verifies against the fixed line, so
+				// nothing is heard: the line is shown marked Audio unavailable and is
+				// never bound to a playback.
+				if hasAudio || captions[0].Text != voiceproto.NoDispatchUnsupportedText+voiceproto.NoDispatchAudioUnavailableSuffix || captions[0].PlaybackID != "" {
+					t.Fatalf("expected the fixed line marked audio unavailable and no audio, got audio=%v caption=%+v", hasAudio, captions[0])
 				}
 				capMsg := captions[0]
 				if capMsg.Speaker != voiceproto.CaptionSpeakerAssistant || !capMsg.Final {
@@ -1521,14 +1533,16 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 		if err := runCommittedTurnErr(t, sess, epoch, "utt_empty", "req_empty", "Status?", 1); err != nil {
 			t.Fatalf("runCommittedTurnErr: %v", err)
 		}
-		if got := providerTurns.Load(); got != 1 {
-			t.Fatalf("provider turns = %d, want 1 (zero auto-retry)", got)
+		// One planning turn and one request for the selected provider to speak
+		// the line; the provider returns no audio, so nothing is heard.
+		if got := providerTurns.Load(); got != 2 {
+			t.Fatalf("provider turns = %d, want 2 (plan + one speak request, no retry)", got)
 		}
 		if len(disp.SentDMs()) != 0 {
 			t.Fatalf("dispatched %d DMs, want 0", len(disp.SentDMs()))
 		}
 		if len(sess.OutboundFrames()) != 0 {
-			t.Fatalf("emitted %d audio frames, want 0", len(sess.OutboundFrames()))
+			t.Fatalf("absent provider output must stay silent, got %d frames", len(sess.OutboundFrames()))
 		}
 
 		var captions []voiceproto.CaptionUpdateMessage
@@ -1542,8 +1556,9 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 				captions = append(captions, m)
 			}
 		}
-		if len(captions) != 1 || strings.Contains(strings.ToLower(captions[0].Text), "sent") {
-			t.Fatalf("expected 1 safe no-dispatch caption without 'sent', got %+v", captions)
+		if len(captions) != 1 || strings.Contains(strings.ToLower(captions[0].Text), "sent") ||
+			captions[0].Text != voiceproto.NoDispatchUnsupportedText+voiceproto.NoDispatchAudioUnavailableSuffix || captions[0].PlaybackID != "" {
+			t.Fatalf("expected 1 safe no-dispatch caption marked audio unavailable, got %+v", captions)
 		}
 	})
 

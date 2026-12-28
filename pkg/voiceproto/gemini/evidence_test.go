@@ -107,6 +107,10 @@ func startEvidenceMockServer(t *testing.T, script providertest.EvidenceScript, t
 						for _, p := range turn.Parts {
 							if p.Text != "" {
 								ms.promptCapture.RecordUserPart(p.Text)
+								// Isolated synthesis: speak (and report) the text asked for.
+								if ms.synthTag == 0 {
+									_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0002, voiceproto.DefaultAudioFormat(), 2), p.Text, true))
+								}
 							}
 						}
 					}
@@ -476,7 +480,7 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		})
 
 		t.Run("CaseB_Unsupported_"+label, func(t *testing.T) {
-			sess, _, disp, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+			sess, epoch, disp, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Text: "what a nice day",
 				Mode: providertest.EvidenceBeforeTool,
 			})
@@ -488,6 +492,9 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 			}
 			assertNoRecipientLeaked(t, sess.OutboundMessages())
 			pc.AssertPromptHygiene(t, "canary-zebra")
+			// Gemini input transcription is unavailable evidence, so the turn is
+			// a temporary failure with a retry line (no offer it could not answer), spoken once.
+			providertest.AssertSpokenNoDispatch(t, sess, epoch, voiceproto.NoDispatchRetryText)
 		})
 
 		t.Run("CaseB_NoEvidence_"+label, func(t *testing.T) {

@@ -531,6 +531,7 @@ type Session struct {
 	evidenceObserver     EvidenceObserver
 	enforcePreSendGround bool
 	spokenConfirm        *spokenConfirmState
+	agentOffer           *agentOfferState
 	draftSink            DraftSink
 	directory            []DirectoryAgent
 	withdrawnTurns       map[EvidenceTurnKey]struct{}
@@ -1913,6 +1914,12 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		return confirmErr
 	}
 
+	// A spoken "ask an agent?" offer is answered before any planned tool call
+	// can run; the answer never sends.
+	if handled, offerErr := s.tryHandleAgentOfferAfterPlanLocked(turnCtx, provider, in, turnEpoch, turnID, sealedEv); handled {
+		return offerErr
+	}
+
 	// Stage 3 hands-free proactive triage: when an active proactive update was
 	// spoken or explicitly presented in this session, intercept hands-free
 	// triage intents ("What failed?", "Later", "Dismiss that update", "Back to
@@ -2006,6 +2013,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			Evidence:         sealedEv,
 			DeliberateCommit: deliberateCommit,
 			ExecGate:         execGate,
+			SpeakSafeCaption: true,
 		})
 		if gateErr != nil {
 			return s.rejectTurnNotExecuted(turnCtx, t, gateErr)
@@ -2028,6 +2036,16 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 					kind = DirectOutcomeClarification
 				}
 				return s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, outcome.SpokenText, kind, outcome.SpokenReadback, nil)
+			}
+			if cat, line, speak := classifySendOutcome(outcome); speak {
+				// A verdict that is not an intentional silence (such as a
+				// withdrawal) must not leave the turn silent.
+				s.mu.Lock()
+				if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+					s.mu.Unlock()
+					return nil
+				}
+				return s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, cat, line, noPlanTurnText(in.Transcript, sealedEv), repliesRecognizable(noPlanTurnText(in.Transcript, sealedEv), sealedEv))
 			}
 			return nil
 		}
@@ -2264,12 +2282,14 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	}
 
 	// Committed turn finished with neither a tool call nor a direct outcome:
-	// emit a safe, truthful limitation outcome (caption only, zero audio, zero
-	// dispatch receipt, zero auto-retry) before draining any queued pending
-	// replies.
-	s.emitNoDispatchLimitationLocked(in.UtteranceID, in.Transcript)
+	// speak one fixed, truthful limitation that matches its caption (caption
+	// only when muted, away or unverified), with zero dispatch receipt and zero
+	// auto-retry, before draining any queued pending replies.
+	words := noPlanTurnText(in.Transcript, sealedEv)
+	speakErr := s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, classifyNoPlanTurn(words, sealedEv), "", words, repliesRecognizable(words, sealedEv))
 
 	// Clear in-flight turn marker before draining queued pending replies.
+	s.mu.Lock()
 	if s.inFlightTurnID == turnID {
 		s.inFlightTurnID = 0
 		s.inFlightCancel = nil
@@ -2278,7 +2298,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		s.drainOrOfferCatchupLocked(turnCtx)
 	}
 	s.mu.Unlock()
-	return nil
+	return speakErr
 }
 
 // ReconcileUnknown reconciles a previously unknown delivery without blind retry
@@ -3162,7 +3182,7 @@ func (s *Session) synthesizeVerifiedLocked(ctx context.Context, refID, text stri
 			s.activeSynthID = 0
 			s.inFlightSynthCancel = nil
 		}
-		return nil, "", false, errPlaybackSuperseded
+		return nil, "", false, errPlaybackGateDenied
 	}
 
 	if ts, ok := provider.(TranscriptSynthesizer); ok && (verify || captureTranscript) {
@@ -3823,6 +3843,12 @@ func (s *Session) nextPlayableReplyLocked() *ReplyRecord {
 
 var errPlaybackSuperseded = errors.New("playback superseded during speech synthesis")
 
+// errPlaybackGateDenied is returned when the playback gate (for example a lost
+// playback lease) refuses synthesis. It wraps errPlaybackSuperseded so existing
+// callers keep treating it as a skipped playback; callers that must tell the
+// user speech is unavailable can match it first.
+var errPlaybackGateDenied = fmt.Errorf("%w: playback gate denied", errPlaybackSuperseded)
+
 func (s *Session) startPlaybackLocked(ctx context.Context, kind PlaybackKind, messageIDs []string, refID string, text string, frameCount int) error {
 	return s.startPlaybackWithCorrelationLocked(ctx, kind, messageIDs, refID, text, frameCount, captionCorrelation{})
 }
@@ -4281,35 +4307,6 @@ func resolveDirectOutcomeWithCatalog(plan ProviderPlan, transcript string, direc
 		return validated, true, !ok
 	}
 	return DirectOutcome{}, false, false
-}
-
-func (s *Session) emitNoDispatchLimitationLocked(utteranceID, transcript string) {
-	text := DirectLimitationText
-	switch {
-	case isProjectCountQuery(transcript):
-		text = ProjectCountUnavailableText
-	case isExplicitAssistantPriorAnswerQuery(transcript), isAmbiguousPriorAnswerQuery(transcript):
-		text = NoPriorAnswerText
-	}
-	s.nextCaptionSeq++
-	captionMsg := CaptionUpdateMessage{
-		V:       ProtocolVersion,
-		Type:    TypeCaptionUpdate,
-		Epoch:   s.epoch,
-		Speaker: CaptionSpeakerAssistant,
-		SpanID:  fmt.Sprintf("cap_%04d", s.nextCaptionSeq),
-		Seq:     s.nextCaptionSeq,
-		Text:    text,
-		Final:   true,
-	}
-	if s.feedCorrelation {
-		captionMsg.UtteranceID = utteranceID
-	}
-	if s.directAnswers {
-		captionMsg.OutcomeKind = DirectOutcomeLimitation
-	}
-	_ = s.emitMessageLocked(captionMsg)
-	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", utteranceID)
 }
 
 func (s *Session) emitErrorLocked(code ErrorCode, message string, recoverable bool, requestID string) {

@@ -75,6 +75,8 @@ func startOpenAIEvidenceMockServer(t *testing.T, script providertest.EvidenceScr
 
 		var awaitingReceiptCreate bool
 		var committedItemID string
+		audioSeen := false
+		askedText := ""
 
 		for {
 			var raw map[string]json.RawMessage
@@ -120,6 +122,7 @@ func startOpenAIEvidenceMockServer(t *testing.T, script providertest.EvidenceScr
 				})
 
 			case "input_audio_buffer.commit":
+				audioSeen = true
 				ms.mu.Lock()
 				ms.itemSeq++
 				itemID := ms.script.ItemID
@@ -194,6 +197,7 @@ func startOpenAIEvidenceMockServer(t *testing.T, script providertest.EvidenceScr
 					} else if ci.Item.Role == "user" {
 						for _, c := range ci.Item.Content {
 							if c.Text != "" {
+								askedText = c.Text
 								ms.promptCapture.RecordUserPart(c.Text)
 							}
 						}
@@ -207,6 +211,15 @@ func startOpenAIEvidenceMockServer(t *testing.T, script providertest.EvidenceScr
 				sc := ms.script
 				ms.mu.Unlock()
 
+				if !audioSeen && !awaitingReceiptCreate {
+					// Isolated synthesis connection: speak (and report) the text asked for.
+					pcm := makeDeterministicPCM(0xBEEF0001, voiceproto.DefaultAudioFormat(), 3)
+					_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": respID}})
+					_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "response_id": respID, "delta": base64.StdEncoding.EncodeToString(pcm)})
+					_ = conn.WriteJSON(map[string]any{"type": "response.output_audio_transcript.done", "response_id": respID, "transcript": askedText})
+					_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": respID, "status": "completed"}})
+					continue
+				}
 				if awaitingReceiptCreate {
 					awaitingReceiptCreate = false
 					pcm := makeDeterministicPCM(0xCAFE0001, voiceproto.DefaultAudioFormat(), 2)
@@ -728,7 +741,7 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		})
 
 		t.Run("CaseB_Unsupported_"+label, func(t *testing.T) {
-			sess, _, disp, drafts, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+			sess, epoch, disp, drafts, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Text: "what a nice day",
 				Mode: providertest.EvidenceBeforeTool,
 			})
@@ -743,6 +756,24 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 			}
 			assertNoRecipientLeaked(t, sess.OutboundMessages())
 			pc.AssertPromptHygiene(t, "canary-zebra")
+			providertest.AssertSpokenNoDispatch(t, sess, epoch, voiceproto.NoDispatchUnclearIntentText)
+		})
+
+		t.Run("CaseB_RecipientNotVerified_"+label, func(t *testing.T) {
+			sess, epoch, disp, drafts, ev, _ := runCase(t, autoTurns, providertest.EvidenceScript{
+				Text: "Tell Build in Atlas",
+				Mode: providertest.EvidencePartialOnly,
+			})
+			if ev == nil || ev.Final {
+				t.Fatalf("expected non-final partial evidence, got %+v", ev)
+			}
+			if got := disp.DispatchCalls("req_ab"); got != 0 || len(disp.SentDMs()) != 0 {
+				t.Fatalf("unverified recipient dispatched (calls=%d dms=%d), want 0", got, len(disp.SentDMs()))
+			}
+			if len(*drafts) != 0 {
+				t.Fatalf("unverified recipient created %d drafts, want 0", len(*drafts))
+			}
+			providertest.AssertSpokenNoDispatch(t, sess, epoch, voiceproto.NoDispatchRecipientVerificationText)
 		})
 
 		t.Run("CaseB_NoEvidence_"+label, func(t *testing.T) {
