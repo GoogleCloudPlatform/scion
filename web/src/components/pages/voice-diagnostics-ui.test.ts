@@ -582,7 +582,7 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
       expect(connectLabel(el)).toBe('Reconnect');
       expect(q(el, '[data-diag-summary]')!.textContent).toContain('code 4401');
       // The actionable sign-in error is preserved, not replaced by the neutral status.
-      expect(q(el, '[data-error-kind]')!.textContent).toContain('Sign in again');
+      expect(q(el, '[data-error-kind]')!.textContent).toContain('Reconnect to check your access');
     });
   });
 });

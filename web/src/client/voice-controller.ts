@@ -147,6 +147,11 @@ import type {
 } from './voice-protocol.js';
 import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
 import {
+  RECONNECT_PREFLIGHT_COPY,
+  createReconnectPreflight,
+  type ReconnectPreflight,
+} from './voice-reconnect-preflight.js';
+import {
   DebugTranscriptWire,
   debugReportingGateOpen,
   notifyDebugSessionLost,
@@ -628,6 +633,11 @@ export class VoiceController {
   private connectionState: VoiceConnectionState = 'disconnected';
   /** Incremented by explicit disconnect() so pending connect() attempts end silently. */
   private explicitDisconnectEpoch = 0;
+  /** True after a 4401 close until a fresh handshake is opened through the preflight. */
+  private reconnectNeedsPreflight = false;
+  /** Cancels the in-flight reconnect preflight; non-null only while one is running. */
+  private reconnectPreflightAbort: AbortController | null = null;
+  private readonly reconnectPreflight: ReconnectPreflight = createReconnectPreflight();
   private localListening = false;
   private hotwordState: HotwordUiState = 'disarmed';
   private hotwordArmed = false;
@@ -1229,6 +1239,7 @@ export class VoiceController {
 
   /** Clears bounded tab diagnostics on account change / sign-out. */
   clearDiagnosticsForAccountChange(): void {
+    this.cancelReconnectPreflight();
     notifyVoiceAccountTeardownListeners();
     this.providerHydrationToken++;
     this.diagnosticsStore.clear();
@@ -1775,6 +1786,49 @@ export class VoiceController {
     }
   }
 
+  /** True when the next explicit Reconnect must pass the same-user preflight first. */
+  get reconnectRequiresPreflight(): boolean {
+    return this.reconnectNeedsPreflight;
+  }
+
+  /**
+   * User-initiated Reconnect after a 4401 close. Runs a fresh same-user `/auth/me` preflight and
+   * only on success opens exactly one fresh handshake. Any failure or cancellation opens no
+   * socket and shows the same opaque copy. Never starts the microphone or replays anything.
+   */
+  async reconnectAfterPreflight(expectedUserId: string | null): Promise<void> {
+    if (this.reconnectPreflightAbort) return; // single flight
+    const abort = new AbortController();
+    this.reconnectPreflightAbort = abort;
+    const epoch = this.explicitDisconnectEpoch;
+    this.error = null;
+    this.errorIsTransientPlayback = false;
+    this.notify();
+    try {
+      const result = await this.reconnectPreflight.run(expectedUserId ?? '', abort.signal);
+      const cancelled = abort.signal.aborted || epoch !== this.explicitDisconnectEpoch;
+      if (!result.ok || cancelled || !result.consumeHandshake()) {
+        if (!cancelled) this.showReconnectPreflightCopy();
+        return;
+      }
+      this.reconnectNeedsPreflight = false;
+    } finally {
+      if (this.reconnectPreflightAbort === abort) this.reconnectPreflightAbort = null;
+    }
+    await this.connect();
+  }
+
+  private showReconnectPreflightCopy(): void {
+    this.error = { kind: 'transport', message: RECONNECT_PREFLIGHT_COPY, recoverable: false };
+    this.errorIsTransientPlayback = false;
+    this.notify();
+  }
+
+  private cancelReconnectPreflight(): void {
+    this.reconnectPreflightAbort?.abort();
+    this.reconnectPreflightAbort = null;
+  }
+
   /**
    * Explicit Disconnect: ends Voice in this tab. Stops capture, local listening
    * and playback, discards uncommitted speech, and closes the transport even
@@ -1784,6 +1838,7 @@ export class VoiceController {
    */
   disconnect(): void {
     this.explicitDisconnectEpoch++;
+    this.cancelReconnectPreflight();
     this.sessionHelp = null;
     this.endLocalSessionActivity();
     this.micOffNoticePending = false;
@@ -4977,6 +5032,7 @@ export class VoiceController {
     this.playbackActive = false;
 
     if (reason === 'account_teardown') {
+      this.cancelReconnectPreflight();
       this.debugWire.fence();
       notifyVoiceAccountTeardownListeners();
       this.hydrationToken++;
@@ -6685,9 +6741,11 @@ export class VoiceController {
       this.micOffNoticePending = false;
     } else if (info.protocolCode !== 'client_exit') {
       const providerUnconfigured = info.errorCode === 'provider_error' && info.terminal;
+      if (info.code === 4401) this.reconnectNeedsPreflight = true;
       this.error = {
         kind: 'transport',
-        message: info.userMessage,
+        // 4401 is opaque: no inference of expiry or revocation is shown.
+        message: info.code === 4401 ? RECONNECT_PREFLIGHT_COPY : info.userMessage,
         recoverable: !info.terminal,
         ...(providerUnconfigured ? { providerUnconfigured: true } : {}),
       };

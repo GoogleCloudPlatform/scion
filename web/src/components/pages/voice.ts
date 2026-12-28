@@ -2472,7 +2472,12 @@ export class ScionPageVoice extends LitElement {
 
   private handleConnectClick(): void {
     this.keepConnectionFocus = performance.now();
-    void this.activeController().connect();
+    const ctrl = this.activeController();
+    if (ctrl.reconnectRequiresPreflight) {
+      void ctrl.reconnectAfterPreflight(this.pageData?.user?.id ?? null);
+      return;
+    }
+    void ctrl.connect();
   }
 
   private handleDisconnectClick(): void {
