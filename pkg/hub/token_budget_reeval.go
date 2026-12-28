@@ -156,6 +156,9 @@ func (e *TokenBudgetEvaluator) budgetResourceEnabled(resourceType string) bool {
 	if store.UsageBudgetResourceRequiresPricing(resourceType) && !e.pricingEnabled() {
 		return false
 	}
+	if store.UsageBudgetResourceRequiresOperationalQuotas(resourceType) && !e.operationalQuotasEnabled() {
+		return false
+	}
 	return true
 }
 
@@ -271,16 +274,7 @@ func budgetWindowForLimit(limitName string, now time.Time) (start, end time.Time
 	if !found {
 		return time.Time{}, time.Time{}, false
 	}
-	switch spec.WindowKind {
-	case store.UsageBudgetWindowDay:
-		s, e := utcDayWindow(now)
-		return s, e, true
-	case store.UsageBudgetWindowMonth:
-		s, e := utcMonthWindow(now)
-		return s, e, true
-	default:
-		return time.Time{}, time.Time{}, false
-	}
+	return store.ResolveUsageBudgetWindow(spec.WindowKind, now)
 }
 
 // budgetEvalSpecFromRow reconstructs a budgetEvalSpec from an existing
@@ -419,19 +413,33 @@ func (e *TokenBudgetEvaluator) OverrideBudgetState(
 	}
 
 	var sum store.UsageBudgetCounterSum
-	if spec.scopeKind == store.UsageScopeKindGroup {
-		sum, err = e.store.SumUsageGroupRollupWindow(
-			ctx, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+	var consumed int64
+	if spec.counterColumn == store.UsageBudgetCounterQuotaMillis {
+		qSum, qErr := e.store.SumQuotaUsageWindow(
+			ctx, spec.scopeKind, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
 		)
+		if qErr != nil {
+			return nil, fmt.Errorf("sum quota usage window: %w", qErr)
+		}
+		if qSum != nil {
+			consumed = qSum.TotalWeightedMillis
+			sum.Saturated = qSum.Saturated
+		}
 	} else {
-		sum, err = e.store.SumUsageScopeCounterWindow(
-			ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
-		)
+		if spec.scopeKind == store.UsageScopeKindGroup {
+			sum, err = e.store.SumUsageGroupRollupWindow(
+				ctx, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+			)
+		} else {
+			sum, err = e.store.SumUsageScopeCounterWindow(
+				ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
+			)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("sum scope counter window: %w", err)
+		}
+		consumed = budgetConsumedFromSum(spec.counterColumn, sum)
 	}
-	if err != nil {
-		return nil, fmt.Errorf("sum scope counter window: %w", err)
-	}
-	consumed := budgetConsumedFromSum(spec.counterColumn, sum)
 
 	var nextState string
 	if nextOverride != nil {
@@ -788,20 +796,33 @@ func (e *TokenBudgetEvaluator) reevaluateSpec(
 			return fmt.Errorf("resolve effective token limit %q: %w", spec.limitName, err)
 		}
 
-		var sum store.UsageBudgetCounterSum
-		if spec.scopeKind == store.UsageScopeKindGroup {
-			sum, err = e.store.SumUsageGroupRollupWindow(
-				ctx, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+		var consumed int64
+		if spec.counterColumn == store.UsageBudgetCounterQuotaMillis {
+			qSum, qErr := e.store.SumQuotaUsageWindow(
+				ctx, spec.scopeKind, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
 			)
+			if qErr != nil {
+				return fmt.Errorf("sum quota usage window: %w", qErr)
+			}
+			if qSum != nil {
+				consumed = qSum.TotalWeightedMillis
+			}
 		} else {
-			sum, err = e.store.SumUsageScopeCounterWindow(
-				ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
-			)
+			var sum store.UsageBudgetCounterSum
+			if spec.scopeKind == store.UsageScopeKindGroup {
+				sum, err = e.store.SumUsageGroupRollupWindow(
+					ctx, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+				)
+			} else {
+				sum, err = e.store.SumUsageScopeCounterWindow(
+					ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
+				)
+			}
+			if err != nil {
+				return fmt.Errorf("sum scope counter window: %w", err)
+			}
+			consumed = budgetConsumedFromSum(spec.counterColumn, sum)
 		}
-		if err != nil {
-			return fmt.Errorf("sum scope counter window: %w", err)
-		}
-		consumed := budgetConsumedFromSum(spec.counterColumn, sum)
 
 		if existing == nil {
 			// No row exists yet. Only create one if a finite cap applies and

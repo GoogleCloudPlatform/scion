@@ -87,6 +87,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/tablesweep"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trajectoryrepair"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/usagequota"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
@@ -3299,6 +3300,11 @@ type Server struct {
 	pricingOnce     sync.Once
 	pricingProvider *hubpricing.Provider
 	pricingHandlers *hubpricing.Handlers
+
+	// usageQuotaHandlers serves the /api/v1/admin/quota-weights endpoint
+	// behind tokenomics.operational_quotas (ptone/scion#13114).
+	usageQuotaOnce     sync.Once
+	usageQuotaHandlers *usagequota.Handlers
 
 	// delegateHandlers serves the personal live-agent delegate API behind
 	// hub.voice_mode (ptone/scion#12181).
@@ -10029,6 +10035,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/limits", s.guarded("/api/v1/admin/limits", s.handleAdminLimits))
 	s.mux.HandleFunc("/api/v1/admin/limits/", s.guarded("/api/v1/admin/limits/", s.handleAdminLimitByID))
 	s.mux.HandleFunc("/api/v1/admin/entitlements/", s.guarded("/api/v1/admin/entitlements/", s.handleAdminEntitlementByID))
+	s.mux.HandleFunc("/api/v1/admin/quota-weights", s.guarded("/api/v1/admin/quota-weights", s.handleAdminQuotaWeights))
 	s.mux.HandleFunc("/api/v1/admin/usage", s.guarded("/api/v1/admin/usage", s.handleAdminUsage))
 	s.mux.HandleFunc("/api/v1/admin/usage/", s.guarded("/api/v1/admin/usage/", s.handleAdminUsageByLimit))
 	s.mux.HandleFunc("/api/v1/usage/me", s.guarded("/api/v1/usage/me", s.handleUsageMe))

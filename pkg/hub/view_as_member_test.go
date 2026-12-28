@@ -886,6 +886,7 @@ func TestViewAsMember_AllRouteHubAdminReturn403(t *testing.T) {
 		"/api/v1/admin/limits":        true,
 		"/api/v1/admin/limits/":       true,
 		"/api/v1/admin/permissions":   true,
+		"/api/v1/admin/quota-weights": true,
 		"/api/v1/admin/roles":         true,
 		"/api/v1/admin/roles/":        true,
 		"/api/v1/admin/roles/export":  true,

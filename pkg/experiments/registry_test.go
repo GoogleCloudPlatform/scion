@@ -1301,3 +1301,25 @@ func TestTokenomicsPricingExperimentRegistered(t *testing.T) {
 		t.Fatalf("unexpected registration for %s: %+v", TokenomicsPricing, e)
 	}
 }
+
+// TestTokenomicsOperationalQuotasExperimentRegistered pins
+// tokenomics.operational_quotas (ptone/scion#13114): server+web layers, alpha,
+// default off, owned by tokenomics.
+func TestTokenomicsOperationalQuotasExperimentRegistered(t *testing.T) {
+	if TokenomicsOperationalQuotas != "tokenomics.operational_quotas" {
+		t.Fatalf("frozen name changed: got %q, want %q", TokenomicsOperationalQuotas, "tokenomics.operational_quotas")
+	}
+	e, ok := Default().Lookup(TokenomicsOperationalQuotas)
+	if !ok {
+		t.Fatalf("%s is not registered", TokenomicsOperationalQuotas)
+	}
+	if e.Default {
+		t.Fatalf("%s must default to off", TokenomicsOperationalQuotas)
+	}
+	if len(e.Layers) != 2 || !e.HasLayer(LayerServer) || !e.HasLayer(LayerWeb) {
+		t.Fatalf("%s must have both LayerServer and LayerWeb, got %v", TokenomicsOperationalQuotas, e.Layers)
+	}
+	if e.Stage != StageAlpha || e.Issue != "ptone/scion#13114" || e.Owner != "tokenomics" {
+		t.Fatalf("unexpected registration for %s: %+v", TokenomicsOperationalQuotas, e)
+	}
+}

@@ -236,11 +236,9 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 			return
 		}
 
-		var winStart, winEnd time.Time
-		if info.spec.WindowKind == store.UsageBudgetWindowDay {
-			winStart, winEnd = utcDayWindow(now)
-		} else {
-			winStart, winEnd = utcMonthWindow(now)
+		winStart, winEnd, ok := store.ResolveUsageBudgetWindow(info.spec.WindowKind, now)
+		if !ok {
+			continue
 		}
 
 		sum, err := s.store.SumUsageGroupRollupWindow(ctx, group.ID, pk.projectScopeID, winStart, winEnd)

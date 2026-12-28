@@ -132,13 +132,14 @@ type BudgetNoticeStatus struct {
 // configured usage budget LimitDefinitions and persists monotonic state
 // transitions in usage_budget_state using optimistic CAS on state_version.
 type TokenBudgetEvaluator struct {
-	store            store.Store
-	quota            *QuotaService
-	pooledGroups     *PooledGroupResolver
-	logger           *slog.Logger
-	enabledFn        func() bool
-	pricingEnabledFn func() bool
-	nowFn            func() time.Time
+	store                      store.Store
+	quota                      *QuotaService
+	pooledGroups               *PooledGroupResolver
+	logger                     *slog.Logger
+	enabledFn                  func() bool
+	pricingEnabledFn           func() bool
+	operationalQuotasEnabledFn func() bool
+	nowFn                      func() time.Time
 
 	hookMu        sync.RWMutex
 	thresholdHook BudgetThresholdHook
@@ -223,6 +224,24 @@ func (e *TokenBudgetEvaluator) SetPricingEnabledFunc(fn func() bool) {
 	}
 }
 
+func (e *TokenBudgetEvaluator) operationalQuotasEnabled() bool {
+	if !e.enabled() {
+		return false
+	}
+	if e.operationalQuotasEnabledFn == nil {
+		return false
+	}
+	return e.operationalQuotasEnabledFn()
+}
+
+// SetOperationalQuotasEnabledFunc configures the predicate controlling whether
+// operational weighted quotas (resource_type = "llm_units") are evaluated.
+func (e *TokenBudgetEvaluator) SetOperationalQuotasEnabledFunc(fn func() bool) {
+	if e != nil {
+		e.operationalQuotasEnabledFn = fn
+	}
+}
+
 func budgetConsumedFromSum(counterColumn store.UsageBudgetCounterMetric, sum store.UsageBudgetCounterSum) int64 {
 	switch counterColumn {
 	case store.UsageBudgetCounterCost:
@@ -263,18 +282,12 @@ func (e *TokenBudgetEvaluator) fireThresholdHook(ctx context.Context, crossing B
 
 // utcDayWindow returns the half-open UTC day window [00:00, next 00:00) containing ts.
 func utcDayWindow(ts time.Time) (start, end time.Time) {
-	u := ts.UTC()
-	start = time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
-	end = start.AddDate(0, 0, 1)
-	return start, end
+	return store.UTCDayWindow(ts)
 }
 
 // utcMonthWindow returns the half-open UTC calendar month window [1st 00:00, next 1st 00:00) containing ts.
 func utcMonthWindow(ts time.Time) (start, end time.Time) {
-	u := ts.UTC()
-	start = time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC)
-	end = start.AddDate(0, 1, 0)
-	return start, end
+	return store.UTCMonthWindow(ts)
 }
 
 // exceedsPercent reports whether consumed/cap >= pct/100 without int64 overflow
@@ -458,17 +471,16 @@ func (e *TokenBudgetEvaluator) EvaluateIngestedEventsWithNotice(ctx context.Cont
 	}
 
 	includeCost := e.pricingEnabled()
+	includeOperationalQuotas := e.operationalQuotasEnabled()
 	for _, ev := range inserted {
 		if ev == nil || ev.ProjectID == "" {
 			continue
 		}
-		dayStart, dayEnd := utcDayWindow(ev.EventTS)
-		monthStart, monthEnd := utcMonthWindow(ev.EventTS)
 		billingUserID := ""
 		if ev.BillingUserID != nil {
 			billingUserID = *ev.BillingUserID
 		}
-		for _, spec := range applicableTokenBudgetSpecs(ev.ProjectID, billingUserID, ev.ChargedGroupIDs, dayStart, dayEnd, monthStart, monthEnd, includeCost) {
+		for _, spec := range applicableTokenBudgetSpecs(ev.ProjectID, billingUserID, ev.ChargedGroupIDs, ev.EventTS, includeCost, includeOperationalQuotas) {
 			addIfOpen(spec)
 		}
 	}
@@ -543,8 +555,6 @@ func (e *TokenBudgetEvaluator) HighestActiveBudgetNotice(ctx context.Context, pr
 		return nil
 	}
 	now := e.now()
-	dayStart, dayEnd := utcDayWindow(now)
-	monthStart, monthEnd := utcMonthWindow(now)
 	var groupIDs []string
 	if billingUserID != "" && e.pooledGroups != nil {
 		var err error
@@ -554,7 +564,7 @@ func (e *TokenBudgetEvaluator) HighestActiveBudgetNotice(ctx context.Context, pr
 				"billing_user_id", billingUserID, "error", err)
 		}
 	}
-	specs := applicableTokenBudgetSpecs(projectID, billingUserID, groupIDs, dayStart, dayEnd, monthStart, monthEnd, e.pricingEnabled())
+	specs := applicableTokenBudgetSpecs(projectID, billingUserID, groupIDs, now, e.pricingEnabled(), e.operationalQuotasEnabled())
 
 	type scopeQuery struct {
 		scopeKind      string
@@ -653,22 +663,18 @@ func (e *TokenBudgetEvaluator) HighestActiveBudgetNotice(ctx context.Context, pr
 	return bestNotice
 }
 
-func windowBoundsForSpec(kind store.UsageBudgetWindowKind, dayStart, dayEnd, monthStart, monthEnd time.Time) (time.Time, time.Time) {
-	if kind == store.UsageBudgetWindowMonth {
-		return monthStart, monthEnd
-	}
-	return dayStart, dayEnd
-}
-
 func budgetSpecsForScope(
 	scopeKind, scopeID, projectScopeID string,
-	dayStart, dayEnd, monthStart, monthEnd time.Time,
-	includeCost bool,
+	ts time.Time,
+	includeCost, includeOperationalQuotas bool,
 ) []budgetEvalSpec {
-	limitSpecs := store.UsageBudgetLimitSpecsByScope(scopeKind, includeCost)
+	limitSpecs := store.UsageBudgetLimitSpecsByScopeFiltered(scopeKind, includeCost, includeOperationalQuotas)
 	out := make([]budgetEvalSpec, 0, len(limitSpecs))
 	for _, ls := range limitSpecs {
-		winStart, winEnd := windowBoundsForSpec(ls.WindowKind, dayStart, dayEnd, monthStart, monthEnd)
+		winStart, winEnd, ok := store.ResolveUsageBudgetWindow(ls.WindowKind, ts)
+		if !ok {
+			continue
+		}
 		spec := budgetEvalSpec{
 			limitName:      ls.Name,
 			resourceType:   ls.ResourceType,
@@ -709,32 +715,32 @@ func budgetSpecsForScope(
 	return out
 }
 
-func applicableTokenBudgetSpecs(projectID, billingUserID string, groupIDs []string, dayStart, dayEnd, monthStart, monthEnd time.Time, includeCost bool) []budgetEvalSpec {
-	specs := budgetSpecsForScope(store.UsageScopeKindProject, projectID, "", dayStart, dayEnd, monthStart, monthEnd, includeCost)
+func applicableTokenBudgetSpecs(projectID, billingUserID string, groupIDs []string, ts time.Time, includeCost, includeOperationalQuotas bool) []budgetEvalSpec {
+	specs := budgetSpecsForScope(store.UsageScopeKindProject, projectID, "", ts, includeCost, includeOperationalQuotas)
 	if billingUserID != "" {
-		specs = append(specs, budgetSpecsForScope(store.UsageScopeKindUser, billingUserID, "", dayStart, dayEnd, monthStart, monthEnd, includeCost)...)
-		specs = append(specs, budgetSpecsForScope(store.UsageScopeKindUserProject, billingUserID, projectID, dayStart, dayEnd, monthStart, monthEnd, includeCost)...)
+		specs = append(specs, budgetSpecsForScope(store.UsageScopeKindUser, billingUserID, "", ts, includeCost, includeOperationalQuotas)...)
+		specs = append(specs, budgetSpecsForScope(store.UsageScopeKindUserProject, billingUserID, projectID, ts, includeCost, includeOperationalQuotas)...)
 	}
 	// Pooled user-group scopes (Tokenomics P3.3, P9.2b, §4.4): system-wide and
-	// project-scoped day/month pools for each charged/effective group.
+	// project-scoped pools for each charged/effective group.
 	for _, gid := range groupIDs {
 		if gid == "" {
 			continue
 		}
-		specs = append(specs, groupTokenBudgetSpecs(gid, "", dayStart, dayEnd, monthStart, monthEnd, includeCost)...)
-		specs = append(specs, groupTokenBudgetSpecs(gid, projectID, dayStart, dayEnd, monthStart, monthEnd, includeCost)...)
+		specs = append(specs, groupTokenBudgetSpecs(gid, "", ts, includeCost, includeOperationalQuotas)...)
+		specs = append(specs, groupTokenBudgetSpecs(gid, projectID, ts, includeCost, includeOperationalQuotas)...)
 	}
 	return specs
 }
 
-func groupTokenBudgetSpecs(groupID, projectScopeID string, dayStart, dayEnd, monthStart, monthEnd time.Time, includeCost bool) []budgetEvalSpec {
-	return budgetSpecsForScope(store.UsageScopeKindGroup, groupID, projectScopeID, dayStart, dayEnd, monthStart, monthEnd, includeCost)
+func groupTokenBudgetSpecs(groupID, projectScopeID string, ts time.Time, includeCost, includeOperationalQuotas bool) []budgetEvalSpec {
+	return budgetSpecsForScope(store.UsageScopeKindGroup, groupID, projectScopeID, ts, includeCost, includeOperationalQuotas)
 }
 
-// EvaluateGroupScope evaluates the active UTC day and month pooled-group
-// budgets for (groupID, projectScopeID) at `now`. Called by the pooled-group
-// seeder right after writing origin="seed" rows so usage_budget_state reflects
-// newly seeded spend immediately.
+// EvaluateGroupScope evaluates the active pooled-group budgets for
+// (groupID, projectScopeID) at `now`. Called by the pooled-group seeder right
+// after writing origin="seed" rows so usage_budget_state reflects newly seeded
+// spend immediately.
 func (e *TokenBudgetEvaluator) EvaluateGroupScope(ctx context.Context, groupID, projectScopeID string, now time.Time) error {
 	if !e.enabled() || groupID == "" {
 		return nil
@@ -744,9 +750,7 @@ func (e *TokenBudgetEvaluator) EvaluateGroupScope(ctx context.Context, groupID, 
 	} else {
 		now = now.UTC()
 	}
-	dayStart, dayEnd := utcDayWindow(now)
-	monthStart, monthEnd := utcMonthWindow(now)
-	specs := groupTokenBudgetSpecs(groupID, projectScopeID, dayStart, dayEnd, monthStart, monthEnd, e.pricingEnabled())
+	specs := groupTokenBudgetSpecs(groupID, projectScopeID, now, e.pricingEnabled(), e.operationalQuotasEnabled())
 	evalCache := newTokenLimitEvalCache(e.quota)
 	for _, spec := range specs {
 		if _, _, err := e.evaluateSpec(ctx, spec, evalCache); err != nil {
@@ -797,8 +801,6 @@ func (e *TokenBudgetEvaluator) IsScopeExhaustedForAction(
 		return ok
 	}
 
-	dayStart, dayEnd := utcDayWindow(now)
-	monthStart, monthEnd := utcMonthWindow(now)
 	var groupIDs []string
 	if billingUserID != "" && e.pooledGroups != nil {
 		var err error
@@ -807,7 +809,7 @@ func (e *TokenBudgetEvaluator) IsScopeExhaustedForAction(
 			return nil, fmt.Errorf("resolve pooled groups for admission check: %w", err)
 		}
 	}
-	specs := applicableTokenBudgetSpecs(projectID, billingUserID, groupIDs, dayStart, dayEnd, monthStart, monthEnd, e.pricingEnabled())
+	specs := applicableTokenBudgetSpecs(projectID, billingUserID, groupIDs, now, e.pricingEnabled(), e.operationalQuotasEnabled())
 
 	evalCache := newTokenLimitEvalCache(e.quota)
 	out := &BudgetExhaustionStatus{Exhausted: false}
@@ -949,19 +951,33 @@ func (e *TokenBudgetEvaluator) evaluateSpecWithSum(
 		}
 
 		var sum store.UsageBudgetCounterSum
-		if spec.scopeKind == store.UsageScopeKindGroup {
-			sum, err = e.store.SumUsageGroupRollupWindow(
-				ctx, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+		var consumed int64
+		if spec.counterColumn == store.UsageBudgetCounterQuotaMillis {
+			qSum, qErr := e.store.SumQuotaUsageWindow(
+				ctx, spec.scopeKind, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
 			)
+			if qErr != nil {
+				return nil, "", store.UsageBudgetCounterSum{}, fmt.Errorf("sum quota usage window: %w", qErr)
+			}
+			if qSum != nil {
+				consumed = qSum.TotalWeightedMillis
+				sum.Saturated = qSum.Saturated
+			}
 		} else {
-			sum, err = e.store.SumUsageScopeCounterWindow(
-				ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
-			)
+			if spec.scopeKind == store.UsageScopeKindGroup {
+				sum, err = e.store.SumUsageGroupRollupWindow(
+					ctx, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+				)
+			} else {
+				sum, err = e.store.SumUsageScopeCounterWindow(
+					ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC,
+				)
+			}
+			if err != nil {
+				return nil, "", store.UsageBudgetCounterSum{}, fmt.Errorf("sum scope counter window: %w", err)
+			}
+			consumed = budgetConsumedFromSum(spec.counterColumn, sum)
 		}
-		if err != nil {
-			return nil, "", store.UsageBudgetCounterSum{}, fmt.Errorf("sum scope counter window: %w", err)
-		}
-		consumed := budgetConsumedFromSum(spec.counterColumn, sum)
 		computedState := computeBudgetState(consumed, capVal)
 
 		if existing == nil {
@@ -1101,6 +1117,7 @@ func (s *Server) TokenBudgetEvaluator() *TokenBudgetEvaluator {
 		eval.SetPricingEnabledFunc(func() bool {
 			return s.experimentEnabled(experiments.TokenomicsPricing)
 		})
+		eval.SetOperationalQuotasEnabledFunc(s.operationalQuotasEnabled)
 		eval.SetPooledGroupResolver(s.pooledGroupResolver)
 		if s.budgetBreachHandler == nil {
 			var q durablequeue.Queue
@@ -1137,6 +1154,9 @@ func (s *Server) reconcileTokenBudgets(ctx context.Context) {
 	seedTokenBudgetLimitDefinitions(ctx, s.store)
 	if s.experimentEnabled(experiments.TokenomicsPricing) {
 		seedCostBudgetLimitDefinitions(ctx, s.store)
+	}
+	if s.experimentEnabled(experiments.TokenomicsOperationalQuotas) {
+		seedOperationalQuotaLimitDefinitions(ctx, s.store)
 	}
 	s.startGroupBudgetSeedDrainer(ctx)
 }

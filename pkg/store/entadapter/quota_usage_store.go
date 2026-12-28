@@ -347,6 +347,13 @@ func (s *UsageLedgerStore) SumQuotaUsageWindow(
 		out.ExcludedAnomalies = saturatingAddWithFlag(out.ExcludedAnomalies, r.ExcludedAnomalies, &out.Saturated)
 		out.UnmeteredCalls = saturatingAddWithFlag(out.UnmeteredCalls, r.UnmeteredCalls, &out.Saturated)
 
+		sub.EventCount = saturatingAddWithFlag(sub.EventCount, r.EventCount, &sub.Saturated)
+		sub.InputKnownEvents = saturatingAddWithFlag(sub.InputKnownEvents, r.InputKnownEvents, &sub.Saturated)
+		sub.OutputKnownEvents = saturatingAddWithFlag(sub.OutputKnownEvents, r.OutputKnownEvents, &sub.Saturated)
+		sub.CacheReadKnownEvents = saturatingAddWithFlag(sub.CacheReadKnownEvents, r.CacheReadKnownEvents, &sub.Saturated)
+		sub.CacheWriteKnownEvents = saturatingAddWithFlag(sub.CacheWriteKnownEvents, r.CacheWriteKnownEvents, &sub.Saturated)
+		sub.ExcludedAnomalies = saturatingAddWithFlag(sub.ExcludedAnomalies, r.ExcludedAnomalies, &sub.Saturated)
+
 		rcpt := r.LastReceiptAt.UTC().Truncate(time.Microsecond)
 		if out.LastReceiptAt == nil || rcpt.After(*out.LastReceiptAt) {
 			t := rcpt

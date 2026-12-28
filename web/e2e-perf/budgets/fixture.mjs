@@ -232,6 +232,7 @@ export function buildFixture() {
           'project.applications': false,
           'project.template_bundles': false,
           'scm.multi_provider': false,
+          'tokenomics.operational_quotas': false,
           'tokenomics.pricing': false,
           'tokenomics.token_budgets': false,
           'tokenomics.trajectory_capture': false,

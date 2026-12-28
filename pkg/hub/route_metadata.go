@@ -1640,6 +1640,12 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Permission:     "quota.read", Resource: "quota", Action: "read",
 		BearerTarget: "hub_instance",
 	},
+	"/api/v1/admin/quota-weights": {
+		Pattern: "/api/v1/admin/quota-weights", RouteID: "admin.quotaWeights",
+		Classification: RouteHubAdmin,
+		Permission:     "quota.read", Resource: "quota", Action: "read",
+		BearerTarget: "hub_instance",
+	},
 	"/api/v1/admin/usage": {
 		Pattern: "/api/v1/admin/usage", RouteID: "admin.usage",
 		Classification: RouteHubAdmin,

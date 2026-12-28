@@ -82,6 +82,12 @@ type QuotaUsageRevisionSubtotal struct {
 	CacheReadWeightedMillis  int64     `json:"cacheReadWeightedMillis"`
 	CacheWriteWeightedMillis int64     `json:"cacheWriteWeightedMillis"`
 	SubtotalMillis           int64     `json:"subtotalMillis"`
+	EventCount               int64     `json:"eventCount"`
+	InputKnownEvents         int64     `json:"inputKnownEvents"`
+	OutputKnownEvents        int64     `json:"outputKnownEvents"`
+	CacheReadKnownEvents     int64     `json:"cacheReadKnownEvents"`
+	CacheWriteKnownEvents    int64     `json:"cacheWriteKnownEvents"`
+	ExcludedAnomalies        int64     `json:"excludedAnomalies"`
 	Saturated                bool      `json:"saturated"`
 }
 

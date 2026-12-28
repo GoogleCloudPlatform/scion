@@ -313,6 +313,7 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/admin/limits":                                                 "admin",         // Admin limits
 	"/api/v1/admin/limits/":                                                "admin",         // Admin limit by ID
 	"/api/v1/admin/entitlements/":                                          "admin",         // Admin entitlement by ID
+	"/api/v1/admin/quota-weights":                                          "admin",         // Hub-wide operational quota weight schedule (behind tokenomics.operational_quotas)
 	"/api/v1/admin/pricing/overrides":                                      "admin",         // Hub pricing overrides (behind tokenomics.pricing)
 	"/api/v1/admin/pricing/overrides/":                                     "admin",         // Hub pricing override by ID (behind tokenomics.pricing)
 	"/api/v1/admin/pricing/aliases":                                        "admin",         // Hub pricing aliases (behind tokenomics.pricing)

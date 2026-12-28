@@ -1001,6 +1001,13 @@ const TokenomicsCloudLoggingUsageForwarder = "tokenomics.cloud_logging_usage_for
 // cost estimate fields in usage APIs and Web UI (ptone/scion#9266). Default off.
 const TokenomicsPricing = "tokenomics.pricing"
 
+// TokenomicsOperationalQuotas gates Track 1 operational weighted quotas
+// (ptone/scion#13114): Hub-wide weight schedule (/api/v1/admin/quota-weights),
+// ingest-time weighted charging (quota_usage_daily), weekly weighted quota
+// enforcement (llm_units_per_user_week), and authorized personal pacing views.
+// Requires tokenomics.usage_ledger and tokenomics.token_budgets. Default off.
+const TokenomicsOperationalQuotas = "tokenomics.operational_quotas"
+
 // AccessConstraints gates the access constraints management API and Web UI
 // (ptone/scion#9080). Server layer: while off, /api/v1/admin/access-constraints*
 // and /api/v1/admin/access-constraint-previews* answer 404. Stored access
@@ -1160,6 +1167,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#9266",
 		Owner:       "tokenomics",
 		ReviewBy:    "2027-06-03",
+	},
+	{
+		Name:        TokenomicsOperationalQuotas,
+		Title:       "Tokenomics operational quotas",
+		Description: "Enables Track 1 operational weighted quotas: editable Hub-wide weight schedule, ingest-time weighted charging, weekly personal quota enforcement, and pacing views. Requires tokenomics.usage_ledger and tokenomics.token_budgets.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#13114",
+		Owner:       "tokenomics",
+		ReviewBy:    "2027-06-28",
 	},
 	{
 		Name:        TemplateDriftWarning,

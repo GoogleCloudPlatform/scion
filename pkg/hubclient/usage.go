@@ -337,33 +337,72 @@ func buildUsageSummaryQuery(opts *UsageQueryOptions) url.Values {
 	return q
 }
 
+// QuotaWeightRates mirrors usagequota.QuotaWeightRates for weighted quota breakdowns.
+type QuotaWeightRates struct {
+	Input      string `json:"input"`
+	Output     string `json:"output"`
+	CacheRead  string `json:"cache_read"`
+	CacheWrite string `json:"cache_write"`
+}
+
+// QuotaRawCounts mirrors usagequota.QuotaRawCounts for weighted quota breakdowns.
+type QuotaRawCounts struct {
+	Input      *int64 `json:"input"`
+	Output     *int64 `json:"output"`
+	CacheRead  *int64 `json:"cache_read"`
+	CacheWrite *int64 `json:"cache_write"`
+}
+
+// QuotaWeightedMillis mirrors usagequota.QuotaWeightedMillis for weighted quota breakdowns.
+type QuotaWeightedMillis struct {
+	Input      int64 `json:"input"`
+	Output     int64 `json:"output"`
+	CacheRead  int64 `json:"cache_read"`
+	CacheWrite int64 `json:"cache_write"`
+}
+
+// QuotaContribution mirrors usagequota.QuotaContribution for per-revision weighted quota breakdowns.
+type QuotaContribution struct {
+	Revision       int64               `json:"revision"`
+	EffectiveFrom  time.Time           `json:"effective_from"`
+	Weights        QuotaWeightRates    `json:"weights"`
+	Raw            QuotaRawCounts      `json:"raw"`
+	WeightedMillis QuotaWeightedMillis `json:"weighted_millis"`
+	SubtotalMillis int64               `json:"subtotal_millis"`
+	Saturated      bool                `json:"saturated,omitempty"`
+}
+
 // UsageBudgetEntry mirrors hub.UsageBudgetEntry for active usage budgets.
 type UsageBudgetEntry struct {
-	ID                string    `json:"id,omitempty"`
-	LimitDefinitionID string    `json:"limit_definition_id"`
-	LimitName         string    `json:"limit_name"`
-	Unit              string    `json:"unit"`
-	ScopeKind         string    `json:"scope_kind"`
-	ScopeID           string    `json:"scope_id"`
-	ProjectScopeID    string    `json:"project_scope_id,omitempty"`
-	WindowStartUTC    time.Time `json:"window_start_utc"`
-	WindowEndUTC      time.Time `json:"window_end_utc"`
-	Cap               *int64    `json:"cap"`
-	TokenAction       string    `json:"token_action"`
-	Consumed          int64     `json:"consumed"`
-	Coverage          string    `json:"coverage,omitempty"`
-	UnpricedEvents    int64     `json:"unpriced_events,omitempty"`
-	UnpricedTokens    int64     `json:"unpriced_tokens,omitempty"`
+	ID                string     `json:"id,omitempty"`
+	LimitDefinitionID string     `json:"limit_definition_id"`
+	LimitName         string     `json:"limit_name"`
+	Unit              string     `json:"unit"`
+	ScopeKind         string     `json:"scope_kind"`
+	ScopeID           string     `json:"scope_id"`
+	ProjectScopeID    string     `json:"project_scope_id,omitempty"`
+	WindowStartUTC    time.Time  `json:"window_start_utc"`
+	WindowEndUTC      time.Time  `json:"window_end_utc"`
+	Cap               *int64     `json:"cap"`
+	CapExact          *string    `json:"cap_exact,omitempty"`
+	TokenAction       string     `json:"token_action"`
+	Consumed          int64      `json:"consumed"`
+	ConsumedExact     *string    `json:"consumed_exact,omitempty"`
+	LastReceiptAt     *time.Time `json:"last_receipt_at,omitempty"`
+	Coverage          string     `json:"coverage,omitempty"`
+	UnpricedEvents    int64      `json:"unpriced_events,omitempty"`
+	UnpricedTokens    int64      `json:"unpriced_tokens,omitempty"`
 	// UnmeteredEvents is a lower-bound indicator of events in the window
 	// written without cost metering (exact for post-migration rows; a lower
 	// bound on merged pre-migration scope-counter buckets).
-	UnmeteredEvents    int64      `json:"unmetered_events,omitempty"`
-	Saturated          bool       `json:"saturated,omitempty"`
-	State              string     `json:"state"`
-	ThresholdsNotified int64      `json:"thresholds_notified"`
-	OverrideUntil      *time.Time `json:"override_until"`
-	StateVersion       int64      `json:"state_version"`
-	AsOf               time.Time  `json:"as_of"`
+	UnmeteredEvents    int64               `json:"unmetered_events,omitempty"`
+	Saturated          bool                `json:"saturated,omitempty"`
+	Contributions      []QuotaContribution `json:"contributions,omitempty"`
+	State              string              `json:"state"`
+	ThresholdsNotified int64               `json:"thresholds_notified"`
+	OverrideUntil      *time.Time          `json:"override_until"`
+	StateVersion       int64               `json:"state_version"`
+	AsOf               time.Time           `json:"as_of"`
 
 	// Raw is the exact JSON body returned by the Hub on single-entry responses
 	// (such as :override) for verbatim --json passthrough.

@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/usagequota"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -378,6 +379,21 @@ func (sw *UsageRetentionSweeper) registerDefaultTargets(st store.UsageRetentionS
 		},
 		SweepBatch: st.SweepRunAttributionBatch,
 	})
+	if qbs, ok := st.(interface {
+		SweepQuotaUsageDaily(ctx context.Context, cutoffDayUTC time.Time, limit int) (int64, error)
+	}); ok {
+		sw.RegisterTarget(UsageRetentionTarget{
+			Name: "quota_usage_daily",
+			RetentionDays: func(cfg config.ResolvedTelemetryRetention) int {
+				if cfg.UsageEventsDays > usagequota.MinQuotaUsageRetentionDays {
+					return cfg.UsageEventsDays
+				}
+				return usagequota.MinQuotaUsageRetentionDays
+			},
+			ComputeCutoff: usagequota.QuotaUsageRetentionCutoff,
+			SweepBatch:    qbs.SweepQuotaUsageDaily,
+		})
+	}
 }
 
 // hourlyRollupsRetentionCutoff returns the UTC hour-aligned cutoff matching
