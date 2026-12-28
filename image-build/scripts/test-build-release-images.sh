@@ -1923,6 +1923,13 @@ check_cloudbuild_config_guard() {
         return 1
       fi
       ;;
+    image-build/cloudbuild-desktop-linux.yaml)
+      # Dogfood publication config: builds a local OCI tarball (no buildx push,
+      # no images: list) and promotes it with crane to a private registry. It is
+      # not a release channel image, so the release parser must see no pushed
+      # image; the banner is not meaningful.
+      want_parsed=""
+      ;;
     *)
       want_parsed="${banner}"
       ;;
