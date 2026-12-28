@@ -655,12 +655,13 @@ describe('scion-voice-playback content-free PCM frame counters (48 kHz device / 
       renderedNonzeroPcmFrames: 0,
     });
 
-    // 3-frame nonzero reply
+    // 3-frame nonzero reply (with a same-generation cue frame ignored during the active attempt)
     counter.beginAttempt(2);
     for (let seq = 0; seq < 3; seq++) {
       postFrame(p, 2, seq, makeRampFrame(1000));
     }
-    render(p, 30);
+    postFrame(p, 2, 99, makeRampFrame(500), { isCue: true });
+    render(p, 40);
     cursor = drainIntoCounter(p, counter, cursor);
     counter.endAttempt(2);
     expect(counter.snapshot()).toEqual({
@@ -705,6 +706,16 @@ describe('scion-voice-playback content-free PCM frame counters (48 kHz device / 
     expect(counter.snapshot()).toEqual({
       renderedPcmFrames: 2,
       renderedNonzeroPcmFrames: 2,
+    });
+
+    // Without a flush raising minGeneration, an older-generation rendered event is still rejected
+    const noFlushCounter = new VoicePlaybackFrameCounter();
+    noFlushCounter.beginAttempt(2);
+    noFlushCounter.recordRendered(1, 0, { consumed: true, nonzero: true, isCue: false });
+    noFlushCounter.recordRendered(2, 0, { consumed: true, nonzero: true, isCue: false });
+    expect(noFlushCounter.snapshot()).toEqual({
+      renderedPcmFrames: 1,
+      renderedNonzeroPcmFrames: 1,
     });
   });
 

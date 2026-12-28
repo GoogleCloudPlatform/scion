@@ -86,10 +86,6 @@ export class VoicePlaybackFrameCounter {
   private attemptActive = false;
   private readonly seenSeqs = new Set<number>();
 
-  get currentGeneration(): number {
-    return this.activeGeneration;
-  }
-
   beginAttempt(generation: number, options?: VoicePlaybackFrameOptions): void {
     if (options?.isCue) return;
     if (generation < this.minGeneration || generation < this.activeGeneration) {
@@ -398,9 +394,6 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   ): Promise<void> {
     const ctx = await this.ensureAudioContextWithWorklet();
     this.onRenderedCallback = onRendered;
-    if (!options?.isCue && generation > this.frameCounter.currentGeneration) {
-      this.frameCounter.beginAttempt(generation);
-    }
     if (!this.playbackNode) {
       const node = new AudioWorkletNode(ctx, 'scion-voice-playback', {
         numberOfInputs: 0,
