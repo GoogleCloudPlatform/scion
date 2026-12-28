@@ -33,6 +33,7 @@ const (
 	GateReasonNone ProactiveGateReason = iota
 	GateReasonExperimentOff
 	GateReasonNotConnected
+	GateReasonNotGranted
 	GateReasonNotVisible
 	GateReasonNotAudioReady
 	GateReasonAway
@@ -42,33 +43,46 @@ const (
 	GateReasonLeaseDegraded
 	GateReasonLeaseVerifyFailed
 	GateReasonPreferencesUnavailable
+	GateReasonAccountDisabled
 	GateReasonCardsOnly
+	// GateReasonQuietHours covers every IsInQuietHours refusal, including the
+	// fail-closed result for an unverified or invalid time zone. It must never
+	// be projected directly as "Quiet hours active."; user-facing copy needs
+	// separate authoritative quiet-hours evidence.
 	GateReasonQuietHours
 	GateReasonDeviceUnknown
+	GateReasonDevicePermissionUnavailable
+	GateReasonAnnouncementsOff
 	GateReasonDeviceMuted
+	GateReasonRateBudgetUnavailable
 	GateReasonRateLimited
 
 	gateReasonCount // sentinel; keep last
 )
 
 var gateReasonNames = [gateReasonCount]string{
-	GateReasonNone:                   "none",
-	GateReasonExperimentOff:          "experiment_off",
-	GateReasonNotConnected:           "not_connected",
-	GateReasonNotVisible:             "not_visible",
-	GateReasonNotAudioReady:          "not_audio_ready",
-	GateReasonAway:                   "away",
-	GateReasonReadinessStale:         "readiness_stale",
-	GateReasonForegroundBusy:         "foreground_busy",
-	GateReasonLeaseNotOwner:          "lease_not_owner",
-	GateReasonLeaseDegraded:          "lease_degraded",
-	GateReasonLeaseVerifyFailed:      "lease_verify_failed",
-	GateReasonPreferencesUnavailable: "preferences_unavailable",
-	GateReasonCardsOnly:              "cards_only",
-	GateReasonQuietHours:             "quiet_hours",
-	GateReasonDeviceUnknown:          "device_unknown",
-	GateReasonDeviceMuted:            "device_muted",
-	GateReasonRateLimited:            "rate_limited",
+	GateReasonNone:                        "none",
+	GateReasonExperimentOff:               "experiment_off",
+	GateReasonNotConnected:                "not_connected",
+	GateReasonNotGranted:                  "proactive_not_granted",
+	GateReasonNotVisible:                  "not_visible",
+	GateReasonNotAudioReady:               "not_audio_ready",
+	GateReasonAway:                        "away",
+	GateReasonReadinessStale:              "readiness_stale",
+	GateReasonForegroundBusy:              "foreground_busy",
+	GateReasonLeaseNotOwner:               "lease_not_owner",
+	GateReasonLeaseDegraded:               "lease_degraded",
+	GateReasonLeaseVerifyFailed:           "lease_verify_failed",
+	GateReasonPreferencesUnavailable:      "preferences_unavailable",
+	GateReasonAccountDisabled:             "account_disabled",
+	GateReasonCardsOnly:                   "cards_only",
+	GateReasonQuietHours:                  "quiet_hours",
+	GateReasonDeviceUnknown:               "device_unknown",
+	GateReasonDevicePermissionUnavailable: "device_permission_unavailable",
+	GateReasonAnnouncementsOff:            "announcements_off",
+	GateReasonDeviceMuted:                 "device_muted",
+	GateReasonRateBudgetUnavailable:       "rate_budget_unavailable",
+	GateReasonRateLimited:                 "rate_limited",
 }
 
 // String returns the stable snake_case code, or "unknown" for out-of-range values.
@@ -120,8 +134,10 @@ func (s *ProactiveScheduler) evaluateGates(ctx context.Context, now time.Time) (
 
 	fg := s.rec.Session.ProactiveForegroundSnapshot()
 	switch {
-	case !fg.Connected || !fg.ProactiveGranted:
+	case !fg.Connected:
 		return nil, GateReasonNotConnected
+	case !fg.ProactiveGranted:
+		return nil, GateReasonNotGranted
 	case !fg.Visible:
 		return nil, GateReasonNotVisible
 	case !fg.AudioReady:
@@ -167,7 +183,10 @@ func (s *ProactiveScheduler) evaluateGates(ctx context.Context, now time.Time) (
 	if err != nil || prefs == nil {
 		return nil, GateReasonPreferencesUnavailable
 	}
-	if !prefs.Enabled || prefs.DeliveryMode != store.VoiceProactiveDeliverySpoken {
+	if !prefs.Enabled {
+		return nil, GateReasonAccountDisabled
+	}
+	if prefs.DeliveryMode != store.VoiceProactiveDeliverySpoken {
 		return nil, GateReasonCardsOnly
 	}
 	if IsInQuietHours(prefs, now) {
@@ -179,8 +198,11 @@ func (s *ProactiveScheduler) evaluateGates(ctx context.Context, now time.Time) (
 		return nil, GateReasonDeviceUnknown
 	}
 	perm, err := s.store.GetDevicePermission(ctx, s.userID, s.installationID)
-	if err != nil || perm == nil || !perm.AllowAnnouncements {
-		return nil, GateReasonDeviceUnknown
+	if err != nil || perm == nil {
+		return nil, GateReasonDevicePermissionUnavailable
+	}
+	if !perm.AllowAnnouncements {
+		return nil, GateReasonAnnouncementsOff
 	}
 	if perm.Muted {
 		return nil, GateReasonDeviceMuted

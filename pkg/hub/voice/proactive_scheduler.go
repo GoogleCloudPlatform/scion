@@ -420,7 +420,11 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	// updates do not trigger wasted provider TTS calls before ClaimForSpeech /
 	// ClaimDigestOffer rejects them. The in-tx check remains authoritative.
 	rateAllowed, rateErr := s.store.CheckRateBudget(ctx, s.userID)
-	if rateErr != nil || !rateAllowed {
+	if rateErr != nil {
+		s.recordGate(GateReasonRateBudgetUnavailable)
+		return false
+	}
+	if !rateAllowed {
 		s.recordGate(GateReasonRateLimited)
 		return false
 	}
