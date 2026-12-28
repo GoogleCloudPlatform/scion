@@ -198,8 +198,10 @@ async function measureHeader(page: Page) {
         right: rect.right,
         width: rect.width,
         height: rect.height,
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
         fontSize: parseFloat(cs.fontSize),
-        truncated: el.scrollWidth > el.clientWidth,
+        truncated: el.clientWidth > 0 && el.scrollWidth > el.clientWidth,
         textOverflow: cs.textOverflow,
       };
     };
@@ -225,15 +227,20 @@ async function measureHeader(page: Page) {
       left: h.left,
       right: h.right,
       innerWidth: window.innerWidth,
+      titleWidth: titleBox ? titleBox.getBoundingClientRect().width : null,
+      titleTop: titleBox ? titleBox.getBoundingClientRect().top : null,
       titleRight: titleBox ? titleBox.getBoundingClientRect().right : null,
       contextLeft: contextBox ? contextBox.getBoundingClientRect().left : null,
       contextRight: contextBox ? contextBox.getBoundingClientRect().right : null,
       contextTop: contextBox ? contextBox.getBoundingClientRect().top : null,
       actionsLeft: a.left,
+      actionsBottom: a.bottom,
+      actionsWidth: a.width,
       statusBadge:
         statusBadgeEl && statusRect
           ? {
               status: statusBadgeEl.getAttribute('status'),
+              width: statusRect.width,
               left: statusRect.left,
               right: statusRect.right,
               top: statusRect.top,
@@ -276,6 +283,8 @@ function expectOneLine(
   what: string
 ): void {
   expect(line, `${what} is rendered`).not.toBeNull();
+  expect(line!.width, `${what} has positive visible width`).toBeGreaterThan(0);
+  expect(line!.clientWidth, `${what} has positive clientWidth`).toBeGreaterThan(0);
   expect(line!.height, `${what} stays on one line`).toBeLessThan(line!.fontSize * 1.75);
   expect(line!.textOverflow, `${what} truncates with an ellipsis`).toBe('ellipsis');
 }
@@ -292,18 +301,27 @@ test.describe('agent DM header', () => {
     test(`stays one compact row with ${what}, with every button on screen`, async ({ page }) => {
       await openAgentDM(page, peerName);
       const m = await measureHeader(page);
-      expect(m.height, 'header height').toBeLessThanOrEqual(76);
+      const viewportWidth = page.viewportSize()?.width ?? 0;
+      if (viewportWidth >= 375) {
+        expect(m.height, 'header height').toBeLessThanOrEqual(76);
+      } else {
+        expect(m.height, 'ultra-narrow wrapped header height').toBeLessThanOrEqual(112);
+      }
       expectOneLine(m.name, 'the agent name');
+      expect(m.name!.width, 'agent name has readable width').toBeGreaterThanOrEqual(24);
       expectOneLine(m.crumb, 'the project breadcrumb');
       expect(m.statusBadge?.status, 'agent status badge rendered').toBe('working');
+      expect(m.statusBadge!.width, 'agent status badge has readable width').toBeGreaterThanOrEqual(
+        24
+      );
       expect(
-        m.statusBadge!.left,
-        'agent status badge sits immediately to the right of the agent name'
-      ).toBeGreaterThanOrEqual(m.name!.right - 0.5);
+        m.statusBadge!.right,
+        'compact status badge sits left-aligned before the agent breadcrumb on row 2'
+      ).toBeLessThanOrEqual(m.breadcrumbLeft! + 0.5);
       expect(
-        m.statusBadge!.left - m.name!.right,
-        'agent status badge is adjacent to the agent name'
-      ).toBeLessThanOrEqual(20);
+        m.statusBadge!.top,
+        'compact status badge sits below header actions'
+      ).toBeGreaterThanOrEqual(m.actionsBottom - 0.5);
       expect(m.hasEmoji, 'no standalone robot emoji in the header').toBe(false);
       expect(m.projectHref, 'project breadcrumb links to project overview').toBe(
         `/projects/${PROJECT_A.id}`
@@ -529,15 +547,16 @@ test.describe('agent DM header', () => {
     await expect(avatar).toBeVisible({ timeout: 15_000 });
     await expect(avatar).toHaveAttribute('size', '42');
     const m = await measureHeader(page);
+    expectOneLine(m.name, 'group conversation title');
+    expect(m.name!.width, 'short group title (#general) stays readable').toBeGreaterThanOrEqual(24);
     expect(m.statusBadge?.status, 'group status badge rendered').toBe('working');
+    expect(m.statusBadge!.width, 'group status badge has readable width').toBeGreaterThanOrEqual(
+      24
+    );
     expect(
-      m.statusBadge!.left,
-      'group status badge sits immediately to the right of the avatar'
-    ).toBeGreaterThanOrEqual(m.groupAvatar!.right - 0.5);
-    expect(
-      m.statusBadge!.left - m.groupAvatar!.right,
-      'group status badge is adjacent to the avatar'
-    ).toBeLessThanOrEqual(20);
+      m.statusBadge!.right,
+      'compact group status badge sits left-aligned ahead of the breadcrumb'
+    ).toBeLessThanOrEqual(m.breadcrumbLeft! + 0.5);
     await assertNoHorizontalOverflow(page);
   });
 });
@@ -1018,7 +1037,8 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
   test('enlarged group avatar keeps header height unchanged and preserves title ellipsis', async ({
     page,
   }) => {
-    const phone = (page.viewportSize()?.width ?? 0) <= 768;
+    const viewportWidth = page.viewportSize()?.width ?? 0;
+    const phone = viewportWidth <= 768;
     const expectedSize = phone ? 42 : 36;
 
     // Baseline: same group conversation with default agent, without avatar.
@@ -1026,7 +1046,7 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
     const baseline = await measureHeader(page);
     expect(baseline.groupAvatar, 'no avatar in baseline').toBeNull();
 
-    // With enlarged group avatar: header height must remain unchanged.
+    // With enlarged group avatar: header height must remain unchanged on desktop, 390, and 375.
     await openGroupWithDefaultAgent(page, LONG_THREAD_NAME, TEST_AVATAR);
     const withAvatar = await measureHeader(page);
 
@@ -1040,34 +1060,81 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       Math.abs(withAvatar.groupAvatar!.height - expectedSize),
       'group avatar rendered height matches size'
     ).toBeLessThanOrEqual(1);
-    expect(
-      Math.abs(withAvatar.height - baseline.height),
-      `header height unchanged (baseline=${baseline.height}, withAvatar=${withAvatar.height})`
-    ).toBeLessThanOrEqual(0.5);
+    if (viewportWidth >= 375) {
+      expect(
+        Math.abs(withAvatar.height - baseline.height),
+        `header height unchanged (baseline=${baseline.height}, withAvatar=${withAvatar.height})`
+      ).toBeLessThanOrEqual(0.5);
+    }
 
     expectOneLine(withAvatar.name, 'long group conversation title');
+    expect(
+      withAvatar.name!.width,
+      `long group title retains readable width (titleWidth=${withAvatar.titleWidth}, actionsWidth=${withAvatar.actionsWidth})`
+    ).toBeGreaterThanOrEqual(24);
     expect(withAvatar.name!.truncated, 'long group title truncates with ellipsis').toBe(true);
+    expect(
+      withAvatar.groupAvatar!.right,
+      'group avatar stays inside title container'
+    ).toBeLessThanOrEqual(withAvatar.titleRight! + 0.5);
 
     expect(withAvatar.statusBadge?.status, 'group activity badge rendered').toBe('working');
     expect(
-      withAvatar.statusBadge!.left,
-      'group activity badge sits immediately right of the avatar'
-    ).toBeGreaterThanOrEqual(withAvatar.groupAvatar!.right - 0.5);
-    expect(
-      withAvatar.statusBadge!.left - withAvatar.groupAvatar!.right,
-      'group activity badge is adjacent to the avatar'
-    ).toBeLessThanOrEqual(20);
-    if ((page.viewportSize()?.width ?? 0) >= 375) {
-      expect(
-        withAvatar.statusBadge!.right,
-        'group activity badge does not overlap header actions'
-      ).toBeLessThanOrEqual(withAvatar.actionsLeft + 0.5);
-    }
+      withAvatar.statusBadge!.width,
+      'group activity badge retains readable width'
+    ).toBeGreaterThanOrEqual(24);
+
     if (!phone) {
       expect(
+        withAvatar.statusBadge!.left,
+        'desktop group activity badge sits immediately right of the avatar'
+      ).toBeGreaterThanOrEqual(withAvatar.groupAvatar!.right - 0.5);
+      expect(
+        withAvatar.statusBadge!.left - withAvatar.groupAvatar!.right,
+        'desktop group activity badge is adjacent to the avatar'
+      ).toBeLessThanOrEqual(20);
+      expect(
         withAvatar.statusBadge!.right,
-        'group activity badge sits left of the right-hand breadcrumb'
+        'desktop group activity badge stays inside title container'
+      ).toBeLessThanOrEqual(withAvatar.titleRight! + 0.5);
+      expect(
+        withAvatar.statusBadge!.right,
+        'desktop group activity badge sits left of the right-hand breadcrumb'
       ).toBeLessThanOrEqual(withAvatar.breadcrumbLeft! + 0.5);
+      expect(
+        withAvatar.statusBadge!.right,
+        'desktop group activity badge does not overlap header actions'
+      ).toBeLessThanOrEqual(withAvatar.actionsLeft + 0.5);
+    } else {
+      // Compact mobile: badge sits left-aligned on the context row ahead of the breadcrumb.
+      expect(
+        withAvatar.statusBadge!.right,
+        'compact group activity badge sits left of the breadcrumb'
+      ).toBeLessThanOrEqual(withAvatar.breadcrumbLeft! + 0.5);
+      expect(
+        withAvatar.statusBadge!.top,
+        'compact group activity badge sits below header actions (no overlap)'
+      ).toBeGreaterThanOrEqual(withAvatar.actionsBottom - 0.5);
+      expect(
+        withAvatar.statusBadge!.right,
+        'compact group activity badge stays inside header'
+      ).toBeLessThanOrEqual(withAvatar.right + 0.5);
+      if (viewportWidth >= 375) {
+        expect(
+          withAvatar.groupAvatar!.right,
+          'group avatar does not overlap header actions'
+        ).toBeLessThanOrEqual(withAvatar.actionsLeft + 0.5);
+      } else {
+        // <= 360px: title wraps to its own full-width row below header actions.
+        expect(
+          withAvatar.titleTop,
+          'ultra-narrow title row wraps below header actions (no overlap)'
+        ).toBeGreaterThanOrEqual(withAvatar.actionsBottom - 0.5);
+        expect(
+          withAvatar.groupAvatar!.right,
+          'ultra-narrow group avatar stays inside header'
+        ).toBeLessThanOrEqual(withAvatar.right + 0.5);
+      }
     }
     if (phone) {
       await assertNoHorizontalOverflow(page);
@@ -1086,33 +1153,71 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
   test('DM header left-aligns activity badge next to agent name and preserves title ellipsis', async ({
     page,
   }) => {
-    const phone = (page.viewportSize()?.width ?? 0) <= 768;
+    const viewportWidth = page.viewportSize()?.width ?? 0;
+    const phone = viewportWidth <= 768;
     const veryLongAgentName = `${LONG_AGENT_NAME} with-additional-trailing-characters-to-overflow-wide-desktop-headers-0123456789`;
     await openAgentDM(page, veryLongAgentName, TEST_AVATAR);
     const m = await measureHeader(page);
 
     expectOneLine(m.name, 'long agent name');
+    expect(
+      m.name!.width,
+      `long agent name retains readable width (titleWidth=${m.titleWidth}, actionsWidth=${m.actionsWidth})`
+    ).toBeGreaterThanOrEqual(24);
     expect(m.name!.truncated, 'long agent name truncates with ellipsis').toBe(true);
     expect(m.statusBadge?.status, 'DM activity badge rendered').toBe('working');
-    expect(
-      m.statusBadge!.left,
-      'DM activity badge sits immediately right of the agent name'
-    ).toBeGreaterThanOrEqual(m.name!.right - 0.5);
-    expect(
-      m.statusBadge!.left - m.name!.right,
-      'DM activity badge is adjacent to the agent name'
-    ).toBeLessThanOrEqual(20);
-    if ((page.viewportSize()?.width ?? 0) >= 375) {
-      expect(
-        m.statusBadge!.right,
-        'DM activity badge does not overlap header actions'
-      ).toBeLessThanOrEqual(m.actionsLeft + 0.5);
-    }
+    expect(m.statusBadge!.width, 'DM activity badge retains readable width').toBeGreaterThanOrEqual(
+      24
+    );
+
     if (!phone) {
       expect(
+        m.statusBadge!.left,
+        'desktop DM activity badge sits immediately right of the agent name'
+      ).toBeGreaterThanOrEqual(m.name!.right - 0.5);
+      expect(
+        m.statusBadge!.left - m.name!.right,
+        'desktop DM activity badge is adjacent to the agent name'
+      ).toBeLessThanOrEqual(20);
+      expect(
         m.statusBadge!.right,
-        'DM activity badge sits left of the right-hand breadcrumb'
+        'desktop DM activity badge stays inside title container'
+      ).toBeLessThanOrEqual(m.titleRight! + 0.5);
+      expect(
+        m.statusBadge!.right,
+        'desktop DM activity badge sits left of the right-hand breadcrumb'
       ).toBeLessThanOrEqual(m.breadcrumbLeft! + 0.5);
+      expect(
+        m.statusBadge!.right,
+        'desktop DM activity badge does not overlap header actions'
+      ).toBeLessThanOrEqual(m.actionsLeft + 0.5);
+    } else {
+      // Compact mobile: badge sits left-aligned on the context row ahead of the breadcrumb.
+      expect(
+        m.statusBadge!.right,
+        'compact DM activity badge sits left of the breadcrumb'
+      ).toBeLessThanOrEqual(m.breadcrumbLeft! + 0.5);
+      expect(
+        m.statusBadge!.top,
+        'compact DM activity badge sits below header actions (no overlap)'
+      ).toBeGreaterThanOrEqual(m.actionsBottom - 0.5);
+      expect(
+        m.statusBadge!.right,
+        'compact DM activity badge stays inside header'
+      ).toBeLessThanOrEqual(m.right + 0.5);
+      if (viewportWidth >= 375) {
+        expect(m.name!.right, 'DM agent name does not overlap header actions').toBeLessThanOrEqual(
+          m.actionsLeft + 0.5
+        );
+      } else {
+        expect(
+          m.titleTop,
+          'ultra-narrow DM title row wraps below header actions (no overlap)'
+        ).toBeGreaterThanOrEqual(m.actionsBottom - 0.5);
+        expect(m.name!.right, 'ultra-narrow DM agent name stays inside header').toBeLessThanOrEqual(
+          m.right + 0.5
+        );
+      }
     }
     if (phone) {
       await assertNoHorizontalOverflow(page);

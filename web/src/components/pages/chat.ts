@@ -1744,23 +1744,14 @@ export class ScionPageChat extends LitElement {
       gap: 0.5rem;
       flex: 1 1 auto;
       min-width: 0;
-      overflow-x: clip;
     }
 
     .conv-name {
       display: flex;
       align-items: center;
       gap: 0.375rem;
-      flex: 0 99999 auto;
       min-width: 0;
       max-width: 100%;
-    }
-
-    /* Keep a DM hero avatar (44px compact / 56px desktop) and a sliver of
-       truncated name text intact so the adjacent status badge never overlaps
-       the avatar on narrow mobile headers. */
-    .conv-name:has(> .conv-hero-avatar) {
-      min-width: 56px;
     }
 
     .conv-hero-avatar {
@@ -1774,7 +1765,8 @@ export class ScionPageChat extends LitElement {
       margin-block: -4px;
     }
 
-    /* Right-hand agent context (project/agent breadcrumb), rendered
+    /* Right-hand agent context (project/agent breadcrumb on desktop; activity
+       badge + breadcrumb left-aligned on row 2 in compact headers), rendered
        immediately left of the terminal icon for both agent DMs and group
        conversations with a default agent. A large flex-shrink ensures the
        breadcrumb absorbs overflow without taking even a subpixel from
@@ -1795,8 +1787,7 @@ export class ScionPageChat extends LitElement {
     }
 
     .conv-agent-status {
-      flex: 0 1 auto;
-      min-width: 0;
+      flex: none;
     }
 
     .conv-agent-breadcrumb {
@@ -1891,6 +1882,17 @@ export class ScionPageChat extends LitElement {
 
     .v2-thread-header.compact .conv-name {
       line-height: 1.3;
+    }
+
+    @media (max-width: 360px) {
+      .v2-thread-header.compact .conv-title {
+        order: 2;
+        flex: 1 0 100%;
+      }
+
+      .v2-thread-header.compact .conv-agent-context {
+        order: 3;
+      }
     }
 
     /*
@@ -8266,12 +8268,17 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
-   * Render the right-hand agent context cluster (project/agent breadcrumb
-   * links) immediately left of the terminal icon. Shared by agent DMs and
+   * Render the agent context cluster immediately left of the terminal icon
+   * (on desktop: project/agent breadcrumb links; in compact headers: wraps
+   * onto row 2 with the activity status badge left-aligned ahead of the
+   * breadcrumb so row 1 keeps the title readable). Shared by agent DMs and
    * group conversations with a default agent; omitted for user DMs and group
    * conversations without a default agent.
    */
-  private renderHeaderAgentContext(conv: V2ConversationState): TemplateResult | typeof nothing {
+  private renderHeaderAgentContext(
+    conv: V2ConversationState,
+    compact = false
+  ): TemplateResult | typeof nothing {
     let agentId: string;
     let agentName: string;
     let projectId: string;
@@ -8298,6 +8305,7 @@ export class ScionPageChat extends LitElement {
 
     return html`
       <div class="conv-agent-context">
+        ${compact ? this.renderHeaderAgentStatusBadge(conv) : nothing}
         <nav class="conv-agent-breadcrumb" aria-label="Breadcrumb">
           ${projectSlug
             ? projectHref
@@ -8378,7 +8386,7 @@ export class ScionPageChat extends LitElement {
                     : nothing}
                 <span class="conv-text">${conv.peerName}</span>
               </span>
-              ${this.renderHeaderAgentStatusBadge(conv)}
+              ${compact ? nothing : this.renderHeaderAgentStatusBadge(conv)}
             </div>`
           : html`
               ${conv.threadName
@@ -8402,11 +8410,11 @@ export class ScionPageChat extends LitElement {
                           phase-seed=${groupTitleHero.seed}
                         ></scion-agent-avatar>`
                       : nothing}
-                    ${this.renderHeaderAgentStatusBadge(conv)}
+                    ${compact ? nothing : this.renderHeaderAgentStatusBadge(conv)}
                   </div>`
                 : nothing}
             `}
-        ${this.renderHeaderAgentContext(conv)}
+        ${this.renderHeaderAgentContext(conv, compact)}
         <div class="header-actions">
           <span class="header-secondary">
             ${conv.isDM && conv.peerKind === 'agent' && conv.peerId
