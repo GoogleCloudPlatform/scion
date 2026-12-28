@@ -45,13 +45,14 @@ import (
 type callerCtxKey struct{}
 
 type testDeps struct {
-	mu                 sync.RWMutex
-	st                 store.Store
-	globalEnabled      bool
-	adapter            BrokerAdapter
-	authzProjectAccess func(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool
-	isEffectiveMember  func(ctx context.Context, userID, projectID string) (bool, error)
-	deniedPrincipals   sync.Map // principal id -> struct{}: simulated project access loss
+	mu                  sync.RWMutex
+	st                  store.Store
+	globalEnabled       bool
+	adapter             BrokerAdapter
+	authzProjectAccess  func(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool
+	isEffectiveMember   func(ctx context.Context, userID, projectID string) (bool, error)
+	hasContinuousMember func(ctx context.Context, userID, projectID string, since time.Time) (bool, error)
+	deniedPrincipals    sync.Map // principal id -> struct{}: simulated project access loss
 }
 
 func (d *testDeps) denyProjectAccess(principalID string) {
@@ -72,6 +73,10 @@ func (d *testDeps) ProjectAccessAllowed(ctx context.Context, project *store.Proj
 }
 
 func (d *testDeps) IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error) {
+	return d.IsEffectiveProjectMemberInStore(ctx, d.Store(), userID, projectID)
+}
+
+func (d *testDeps) IsEffectiveProjectMemberInStore(ctx context.Context, _ store.Store, userID, projectID string) (bool, error) {
 	if d.isEffectiveMember != nil {
 		return d.isEffectiveMember(ctx, userID, projectID)
 	}
@@ -79,8 +84,15 @@ func (d *testDeps) IsEffectiveProjectMember(ctx context.Context, userID, project
 	return !denied, nil
 }
 
-func (d *testDeps) HasContinuousProjectMembership(ctx context.Context, userID, projectID string, _ time.Time) (bool, error) {
-	return d.IsEffectiveProjectMember(ctx, userID, projectID)
+func (d *testDeps) HasContinuousProjectMembership(ctx context.Context, userID, projectID string, since time.Time) (bool, error) {
+	return d.HasContinuousProjectMembershipInStore(ctx, d.Store(), userID, projectID, since)
+}
+
+func (d *testDeps) HasContinuousProjectMembershipInStore(ctx context.Context, st store.Store, userID, projectID string, since time.Time) (bool, error) {
+	if d.hasContinuousMember != nil {
+		return d.hasContinuousMember(ctx, userID, projectID, since)
+	}
+	return d.IsEffectiveProjectMemberInStore(ctx, st, userID, projectID)
 }
 
 func (d *testDeps) IsDevUser(string) bool { return false }
@@ -168,6 +180,39 @@ func (s *testPrincipalStore) GetAgent(ctx context.Context, id string) (*store.Ag
 		return &cp, nil
 	}
 	return s.Store.GetAgent(ctx, id)
+}
+
+type txPrincipalStore struct {
+	store.Store
+	parent *testPrincipalStore
+}
+
+func (s *txPrincipalStore) GetUser(ctx context.Context, id string) (*store.User, error) {
+	s.parent.mu.RLock()
+	u, ok := s.parent.users[id]
+	s.parent.mu.RUnlock()
+	if ok {
+		cp := *u
+		return &cp, nil
+	}
+	return s.Store.GetUser(ctx, id)
+}
+
+func (s *txPrincipalStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
+	s.parent.mu.RLock()
+	a, ok := s.parent.agents[id]
+	s.parent.mu.RUnlock()
+	if ok {
+		cp := *a
+		return &cp, nil
+	}
+	return s.Store.GetAgent(ctx, id)
+}
+
+func (s *testPrincipalStore) WithTx(ctx context.Context, fn func(tx store.Store) error) error {
+	return s.Store.WithTx(ctx, func(tx store.Store) error {
+		return fn(&txPrincipalStore{Store: tx, parent: s})
+	})
 }
 
 type testEnv struct {

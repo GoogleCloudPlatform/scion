@@ -483,10 +483,68 @@ func (s *DesktopStore) lockDesktopRowTx(ctx context.Context, c *ent.Client, desk
 	return row, nil
 }
 
+// hasOtherEligibleOwnerTx reports whether desktopID has at least one Owner
+// participant other than excludePrincipalID that satisfies isEligibleOwner
+// (or any other stored Owner row when isEligibleOwner is nil). Callers must
+// hold the desktop row lock in c.
+func (s *DesktopStore) hasOtherEligibleOwnerTx(
+	ctx context.Context,
+	c *ent.Client,
+	desktopID, excludePrincipalID string,
+	isEligibleOwner store.DesktopOwnerEligibilityFunc,
+) (bool, error) {
+	if isEligibleOwner == nil {
+		count, err := c.DesktopParticipant.Query().
+			Where(
+				desktopparticipant.DesktopIDEQ(desktopID),
+				desktopparticipant.RoleEQ(store.DesktopRoleOwner),
+				desktopparticipant.PrincipalIDNEQ(excludePrincipalID),
+			).
+			Count(ctx)
+		if err != nil {
+			return false, mapError(err)
+		}
+		return count > 0, nil
+	}
+	others, err := c.DesktopParticipant.Query().
+		Where(
+			desktopparticipant.DesktopIDEQ(desktopID),
+			desktopparticipant.RoleEQ(store.DesktopRoleOwner),
+			desktopparticipant.PrincipalIDNEQ(excludePrincipalID),
+		).
+		All(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	for _, row := range others {
+		eligible, checkErr := isEligibleOwner(ctx, entDesktopParticipantToStore(row))
+		if checkErr != nil {
+			return false, checkErr
+		}
+		if eligible {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // UpsertDesktopParticipant creates or updates a participant's role on a Desktop.
 // Serializes on the desktop row and rejects demoting the last remaining Owner
 // with store.ErrLastDesktopOwner before mutating state.
 func (s *DesktopStore) UpsertDesktopParticipant(ctx context.Context, p *store.DesktopParticipant) error {
+	return s.UpsertDesktopParticipantWithOwnerCheck(ctx, p, nil)
+}
+
+// UpsertDesktopParticipantWithOwnerCheck creates or updates a participant's
+// role on a Desktop while serializing on the desktop row. When demoting an
+// existing Owner, it verifies inside the locked transaction that at least one
+// other Owner participant satisfies isEligibleOwner (or exists when nil),
+// returning store.ErrLastDesktopOwner without mutating state otherwise.
+func (s *DesktopStore) UpsertDesktopParticipantWithOwnerCheck(
+	ctx context.Context,
+	p *store.DesktopParticipant,
+	isEligibleOwner store.DesktopOwnerEligibilityFunc,
+) error {
 	if p == nil || p.DesktopID == "" || p.PrincipalID == "" {
 		return fmt.Errorf("%w: desktop_id and principal_id are required", store.ErrInvalidInput)
 	}
@@ -515,16 +573,11 @@ func (s *DesktopStore) UpsertDesktopParticipant(ctx context.Context, p *store.De
 			Only(ctx)
 		if err == nil {
 			if existing.Role == store.DesktopRoleOwner && p.Role != store.DesktopRoleOwner {
-				ownerCount, countErr := c.DesktopParticipant.Query().
-					Where(
-						desktopparticipant.DesktopIDEQ(p.DesktopID),
-						desktopparticipant.RoleEQ(store.DesktopRoleOwner),
-					).
-					Count(ctx)
-				if countErr != nil {
-					return mapError(countErr)
+				hasOther, checkErr := s.hasOtherEligibleOwnerTx(ctx, c, p.DesktopID, existing.PrincipalID, isEligibleOwner)
+				if checkErr != nil {
+					return checkErr
 				}
-				if ownerCount <= 1 {
+				if !hasOther {
 					return store.ErrLastDesktopOwner
 				}
 			}
@@ -611,6 +664,19 @@ func (s *DesktopStore) ListDesktopParticipants(ctx context.Context, desktopID st
 // desktopID, serializing on the desktop row and rejecting removal of the final
 // remaining Owner with store.ErrLastDesktopOwner before mutating state.
 func (s *DesktopStore) DeleteDesktopParticipantGuarded(ctx context.Context, desktopID, principalID string) error {
+	return s.DeleteDesktopParticipantGuardedWithOwnerCheck(ctx, desktopID, principalID, nil)
+}
+
+// DeleteDesktopParticipantGuardedWithOwnerCheck atomically removes a
+// participant from desktopID while serializing on the desktop row. When
+// removing an Owner, it verifies inside the locked transaction that at least
+// one other Owner participant satisfies isEligibleOwner (or exists when nil),
+// returning store.ErrLastDesktopOwner without mutating state otherwise.
+func (s *DesktopStore) DeleteDesktopParticipantGuardedWithOwnerCheck(
+	ctx context.Context,
+	desktopID, principalID string,
+	isEligibleOwner store.DesktopOwnerEligibilityFunc,
+) error {
 	if desktopID == "" || principalID == "" {
 		return store.ErrNotFound
 	}
@@ -631,16 +697,11 @@ func (s *DesktopStore) DeleteDesktopParticipantGuarded(ctx context.Context, desk
 			return mapError(err)
 		}
 		if target.Role == store.DesktopRoleOwner {
-			ownerCount, countErr := c.DesktopParticipant.Query().
-				Where(
-					desktopparticipant.DesktopIDEQ(desktopID),
-					desktopparticipant.RoleEQ(store.DesktopRoleOwner),
-				).
-				Count(ctx)
-			if countErr != nil {
-				return mapError(countErr)
+			hasOther, checkErr := s.hasOtherEligibleOwnerTx(ctx, c, desktopID, target.PrincipalID, isEligibleOwner)
+			if checkErr != nil {
+				return checkErr
 			}
-			if ownerCount <= 1 {
+			if !hasOther {
 				return store.ErrLastDesktopOwner
 			}
 		}

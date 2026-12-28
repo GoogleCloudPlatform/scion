@@ -322,11 +322,25 @@ func (d desktopDeps) ProjectAccessAllowed(ctx context.Context, project *store.Pr
 }
 
 func (d desktopDeps) IsEffectiveProjectMember(ctx context.Context, userID, projectID string) (bool, error) {
-	return userHasDesktopProjectMembership(ctx, d.s.store, d.s.authzService, userID, projectID)
+	return d.IsEffectiveProjectMemberInStore(ctx, d.s.store, userID, projectID)
+}
+
+func (d desktopDeps) IsEffectiveProjectMemberInStore(ctx context.Context, st store.Store, userID, projectID string) (bool, error) {
+	if st == nil {
+		st = d.s.store
+	}
+	return userHasDesktopProjectMembership(ctx, st, d.s.authzService, userID, projectID)
 }
 
 func (d desktopDeps) HasContinuousProjectMembership(ctx context.Context, userID, projectID string, since time.Time) (bool, error) {
-	return userHadQualifyingMembershipContinuous(ctx, d.s.store, d.s.authzService, userID, projectID, since, timeNow().UTC())
+	return d.HasContinuousProjectMembershipInStore(ctx, d.s.store, userID, projectID, since)
+}
+
+func (d desktopDeps) HasContinuousProjectMembershipInStore(ctx context.Context, st store.Store, userID, projectID string, since time.Time) (bool, error) {
+	if st == nil {
+		st = d.s.store
+	}
+	return userHadQualifyingMembershipContinuous(ctx, st, d.s.authzService, userID, projectID, since, timeNow().UTC())
 }
 
 func (d desktopDeps) IsDevUser(principalID string) bool {

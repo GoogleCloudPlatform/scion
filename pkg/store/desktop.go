@@ -52,6 +52,12 @@ func NextMonotonicTimestamp() time.Time {
 // role demotion would leave a Desktop with no remaining Owner.
 var ErrLastDesktopOwner = errors.New("last desktop owner required")
 
+// DesktopOwnerEligibilityFunc reports whether an existing Owner participant
+// row on a Desktop is currently eligible and continuous to satisfy the
+// last-owner guard inside a desktop-row-locked transaction. When nil, any
+// stored Owner row satisfies the guard.
+type DesktopOwnerEligibilityFunc func(ctx context.Context, owner *DesktopParticipant) (bool, error)
+
 // Desktop status values.
 const (
 	DesktopStatusProvisioning = "provisioning"
@@ -197,6 +203,11 @@ type DesktopStore interface {
 	// role on a Desktop, serializing on the desktop row. Demoting the final
 	// remaining Owner returns ErrLastDesktopOwner without mutating state.
 	UpsertDesktopParticipant(ctx context.Context, p *DesktopParticipant) error
+	// UpsertDesktopParticipantWithOwnerCheck behaves like
+	// UpsertDesktopParticipant, additionally verifying while holding the
+	// desktop row lock that at least one other Owner participant satisfies
+	// isEligibleOwner (when non-nil) before permitting an Owner demotion.
+	UpsertDesktopParticipantWithOwnerCheck(ctx context.Context, p *DesktopParticipant, isEligibleOwner DesktopOwnerEligibilityFunc) error
 	GetDesktopParticipant(ctx context.Context, desktopID, principalID string) (*DesktopParticipant, error)
 	ListDesktopParticipants(ctx context.Context, desktopID string) ([]*DesktopParticipant, error)
 	// DeleteDesktopParticipantGuarded atomically removes a participant from
@@ -204,6 +215,11 @@ type DesktopStore interface {
 	// ErrLastDesktopOwner without mutating state if the target is the final
 	// remaining Owner.
 	DeleteDesktopParticipantGuarded(ctx context.Context, desktopID, principalID string) error
+	// DeleteDesktopParticipantGuardedWithOwnerCheck behaves like
+	// DeleteDesktopParticipantGuarded, additionally verifying while holding
+	// the desktop row lock that at least one other Owner participant satisfies
+	// isEligibleOwner (when non-nil) before permitting an Owner removal.
+	DeleteDesktopParticipantGuardedWithOwnerCheck(ctx context.Context, desktopID, principalID string, isEligibleOwner DesktopOwnerEligibilityFunc) error
 	// DeleteDesktopParticipant unconditionally removes a participant from
 	// desktopID, even if they are the sole remaining Owner (used for project
 	// access loss and principal deletion).

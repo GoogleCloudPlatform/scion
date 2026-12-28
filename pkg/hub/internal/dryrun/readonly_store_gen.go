@@ -1199,6 +1199,10 @@ func (r *ReadOnlyStore) DeleteDesktopParticipantGuarded(_ context.Context, _ str
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) DeleteDesktopParticipantGuardedWithOwnerCheck(_ context.Context, _ string, _ string, _ store.DesktopOwnerEligibilityFunc) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) DeleteDesktopParticipantsForPrincipal(_ context.Context, _ string, _ string, _ time.Time) (int, []string, error) {
 	return 0, nil, ErrReadOnly
 }
@@ -6181,6 +6185,10 @@ func (r *ReadOnlyStore) UpsertConversationByExternalRef(_ context.Context, _ *st
 }
 
 func (r *ReadOnlyStore) UpsertDesktopParticipant(_ context.Context, _ *store.DesktopParticipant) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) UpsertDesktopParticipantWithOwnerCheck(_ context.Context, _ *store.DesktopParticipant, _ store.DesktopOwnerEligibilityFunc) error {
 	return ErrReadOnly
 }
 
