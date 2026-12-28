@@ -171,6 +171,23 @@ func RouteDesktopIncarnations(authoritative string) []Incarnation {
 	return []Incarnation{{Value: authoritative}}
 }
 
+// AdmitDesktopIncarnation admits a desktop guest only at exactly the
+// authoritative Hub-minted incarnation of its launch (Principal.Incarnation,
+// formatted from the desktop row by the Hub). There is no fallback: a Hello
+// without an incarnation is a protocol error, one for another launch is
+// superseded (4409), and a principal the Hub gave no incarnation is refused.
+func AdmitDesktopIncarnation(authoritative, presented string) (Incarnation, error) {
+	switch {
+	case authoritative == "":
+		return Incarnation{}, reject(conduit.CloseForbidden, ReasonForbidden, "desktop principal has no authoritative incarnation")
+	case presented == "":
+		return Incarnation{}, reject(conduit.CloseProtocolError, ReasonBadHello, "desktop Hello must carry capabilities.endpoint_incarnation")
+	case presented != authoritative:
+		return Incarnation{}, ErrSupersededIncarnation
+	}
+	return Incarnation{Value: authoritative}, nil
+}
+
 // admitIncarnation applies the policy for p's kind. Users carry no
 // incarnation.
 func admitIncarnation(p Principal, presented string) (Incarnation, error) {
@@ -179,6 +196,8 @@ func admitIncarnation(p Principal, presented string) (Incarnation, error) {
 		return AdmitAgentIncarnation(p.Agent, presented)
 	case registry.PrincipalBroker:
 		return AdmitBrokerIncarnation(p.Incarnation, presented)
+	case registry.PrincipalDesktop:
+		return AdmitDesktopIncarnation(p.Incarnation, presented)
 	case registry.PrincipalUser:
 		if presented != "" {
 			return Incarnation{}, reject(conduit.CloseProtocolError, ReasonBadHello, "user sessions carry no endpoint incarnation")

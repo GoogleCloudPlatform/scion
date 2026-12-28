@@ -502,3 +502,13 @@ func (s *DesktopStore) CheckDesktopGuestSession(ctx context.Context, bindingID, 
 	}
 	return out, nil
 }
+
+// GetDesktopGuestBindingByLaunch implements store.DesktopGuestStore.
+func (s *DesktopStore) GetDesktopGuestBindingByLaunch(ctx context.Context, allocationID string, incarnation int64) (*store.DesktopGuestBinding, error) {
+	row, err := s.client.DesktopGuestBinding.Query().
+		Where(desktopguestbinding.AllocationIDEQ(allocationID), desktopguestbinding.IncarnationEQ(incarnation)).Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entGuestToStore(row), nil
+}

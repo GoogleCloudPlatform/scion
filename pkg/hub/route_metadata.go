@@ -853,6 +853,19 @@ var routeMetadataTable = map[string]RouteMetadata{
 	// handler reads the agent row); runtime broker principals authenticate
 	// with broker HMAC through the shared /runtime-brokers/connect verifier,
 	// and their sessions carry the hub's transient broker RPCs.
+	// The two desktop guest routes authenticate their own credential (a
+	// one-use bootstrap, or a workload token) against the live launch
+	// binding in the handler; UnifiedAuthMiddleware passes only requests
+	// carrying that credential kind (isDesktopGuestRequest). 404 unless
+	// hub.conduit and hub.desktops are both on.
+	"/api/v1/desktop-guest/redeem": {
+		Pattern: "/api/v1/desktop-guest/redeem", RouteID: "desktop_guest.redeem",
+		Classification: RoutePublic,
+	},
+	"/api/v1/desktop-guest/refresh": {
+		Pattern: "/api/v1/desktop-guest/refresh", RouteID: "desktop_guest.refresh",
+		Classification: RoutePublic,
+	},
 	"/api/v1/conduit": {
 		Pattern: "/api/v1/conduit", RouteID: "conduit.session",
 		Classification:      RouteAgentToken,
@@ -2720,6 +2733,12 @@ func (s *Server) routeGuard(meta RouteMetadata, next http.HandlerFunc) http.Hand
 			// Agent token routes verify identity in middleware — just ensure identity present
 			identity := GetIdentityFromContext(r.Context())
 			if identity == nil {
+				// A desktop guest workload token is no identity; the
+				// handler admits it only against the live launch binding.
+				if isDesktopGuestRequest(r) {
+					next(w, r)
+					return
+				}
 				writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "authentication required", nil)
 				return
 			}

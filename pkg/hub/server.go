@@ -9893,6 +9893,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/gcs/object", s.guarded("/api/v1/gcs/object", s.handleGCSObject))
 	s.mux.HandleFunc("/api/v1/conduit/grant-keys", s.guarded("/api/v1/conduit/grant-keys", s.handleConduitGrantKeys))
 	s.mux.HandleFunc("/api/v1/conduit", s.guarded("/api/v1/conduit", s.handleConduit))
+	s.mux.HandleFunc("/api/v1/desktop-guest/redeem", s.guarded("/api/v1/desktop-guest/redeem", desktopGuestHandler(s, (*desktops.GuestCredentials).HandleRedeem)))
+	s.mux.HandleFunc("/api/v1/desktop-guest/refresh", s.guarded("/api/v1/desktop-guest/refresh", desktopGuestHandler(s, (*desktops.GuestCredentials).HandleRefresh)))
 
 	// Artifact service (pkg/artifacts).
 	// The patterns are literal here, not mounted through

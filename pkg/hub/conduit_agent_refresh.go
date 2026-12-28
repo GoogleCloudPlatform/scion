@@ -70,6 +70,9 @@ const conduitRefreshRoute = "/api/v1/conduit"
 // Sessions of other principals (brokers, users) do not refresh in band;
 // their AuthRefresh is refused with 4401, as before agent refresh existed.
 func (s *Server) conduitAgentRefresh(ctx context.Context, p relay.Principal, sess relay.RefreshSession, ar *conduitv1.AuthRefresh) error {
+	if p.Kind == registry.PrincipalDesktop {
+		return conduitDesktopRefresh(ctx, s, p, sess, ar)
+	}
 	if outcome, _ := s.conduitAgentRefreshCheck(ctx, p, sess, ar); outcome == conduitRefreshRefused {
 		return conduit.Reject(conduit.CloseUnauthenticated, relay.ReasonUnauthenticated)
 	}

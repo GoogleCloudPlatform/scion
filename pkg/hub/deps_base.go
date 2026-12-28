@@ -871,3 +871,24 @@ func notifyDesktopMemberLosses(ctx context.Context, s *Server, losses []desktopM
 		}
 	}
 }
+
+// desktopGuestHandler serves a desktop guest credential route. Both routes
+// answer 404 unless hub.conduit and hub.desktops are enabled, and verify the
+// guest credential themselves.
+func desktopGuestHandler(s *Server, serve func(*desktops.GuestCredentials, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.experimentEnabled(conduitExperiment) || !s.experimentEnabled(experiments.Desktops) {
+			NotFound(w, "route")
+			return
+		}
+		serve(desktops.NewGuestCredentials(s.store), w, r)
+	}
+}
+
+// CloseDesktopGuestSessions implements desktops.GuestSessionCloser: a deleted
+// launch's guest connection is closed at once. The store already revoked the
+// binding in the deleting transaction, so a connection that survives a
+// failed close still fails its next renewal and every eligibility check.
+func (d desktopDeps) CloseDesktopGuestSessions(ctx context.Context, desk *store.Desktop) {
+	conduitForgetDesktopGuest(ctx, d.s, desk)
+}

@@ -202,6 +202,8 @@ type DesktopGuestStore interface {
 	// connection currently bound. A superseded connection fails.
 	CheckDesktopGuestSession(ctx context.Context, bindingID, sessionID, tokenHash string, launch DesktopGuestLaunch, now time.Time) (*DesktopGuestBinding, error)
 	GetDesktopGuestBinding(ctx context.Context, id string) (*DesktopGuestBinding, error)
+	// GetDesktopGuestBindingByLaunch returns the binding of one launch.
+	GetDesktopGuestBindingByLaunch(ctx context.Context, allocationID string, incarnation int64) (*DesktopGuestBinding, error)
 	// EvaluateDesktopGuestMedia joins the guest connection with the current
 	// provider observation of the same launch.
 	EvaluateDesktopGuestMedia(ctx context.Context, bindingID, sessionID string, epoch int64, launch DesktopGuestLaunch, now time.Time) (DesktopGuestMedia, error)

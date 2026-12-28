@@ -2180,6 +2180,10 @@ func (r *ReadOnlyStore) GetDesktopGuestBinding(_ context.Context, _ string) (*st
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) GetDesktopGuestBindingByLaunch(_ context.Context, _ string, _ int64) (*store.DesktopGuestBinding, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) GetDesktopParticipant(_ context.Context, _ string, _ string) (*store.DesktopParticipant, error) {
 	return nil, ErrReadOnly
 }

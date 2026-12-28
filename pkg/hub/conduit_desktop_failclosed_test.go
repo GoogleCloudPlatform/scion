@@ -31,7 +31,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 )
 
-// Desktop guests have no production admission yet. Every hub conduit path
+// Desktop guests are admitted only through decideConduitDesktop (a live
+// launch binding). Every other hub conduit path
 // that switches on the principal kind must refuse a desktop principal
 // instead of treating it as an agent, a broker or a user (kind audit:
 // decideConduitFor has no desktop arm, serveConduitAdmitted, revalidation,
@@ -45,7 +46,8 @@ func TestConduitDesktopPrincipalFailsClosed_Serve(t *testing.T) {
 	s := &Server{}
 	rec := httptest.NewRecorder()
 	s.serveConduitAdmitted(rec, httptest.NewRequest(http.MethodGet, "/api/v1/conduit", nil), conduitAdmission{principal: desktopPrincipal()})
-	assert.Equal(t, http.StatusForbidden, rec.Code, "a desktop principal is never served a session")
+	// A request that is not a WebSocket upgrade never gets a session.
+	assert.GreaterOrEqual(t, rec.Code, http.StatusBadRequest, "a desktop principal is not served without an upgrade")
 	assert.NotEqual(t, http.StatusSwitchingProtocols, rec.Code)
 }
 

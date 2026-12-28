@@ -226,10 +226,10 @@ func TestAdmissionRefusals(t *testing.T) {
 		{name: "relay-peer may not hold a session", principal: relay.Principal{Kind: registry.PrincipalRelayPeer, ID: "relay-z"},
 			hello:    &conduitv1.Hello{PrincipalKind: conduitv1.PrincipalKind_PRINCIPAL_KIND_RELAY_PEER, PrincipalId: "relay-z"},
 			wantCode: conduit.CloseForbidden, wantToken: relay.ReasonForbidden},
-		// Production admission of desktop guests is disabled: a correctly
+		// A desktop principal the hub gave no authoritative incarnation is refused: a correctly
 		// authenticated desktop principal with a matching Hello is refused
 		// 4403 and writes no row, and neither kind can pose as the other.
-		{name: "desktop principal admission disabled", principal: relay.Principal{Kind: registry.PrincipalDesktop, ID: "alloc-1", ProjectID: project},
+		{name: "desktop principal without an authoritative incarnation", principal: relay.Principal{Kind: registry.PrincipalDesktop, ID: "alloc-1", ProjectID: project},
 			hello:    relaytest.DesktopHello("alloc-1", "inc-1"),
 			wantCode: conduit.CloseForbidden, wantToken: relay.ReasonForbidden},
 		{name: "desktop hello on an agent principal", principal: relay.Principal{Kind: registry.PrincipalAgent, ID: "alloc-1", ProjectID: project,
