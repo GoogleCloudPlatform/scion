@@ -14,71 +14,36 @@
 
 package voiceproto
 
-import (
-	_ "embed"
-)
-
-// ReceiptFallbackSpokenText is the exact phrase spoken by the embedded
-// fallback asset. It is also the caption shown while it plays, so the caption
-// always matches the audio.
-const ReceiptFallbackSpokenText = "Okay, I sent it"
-
-// DeniedReceiptFallbackSpokenText is the exact phrase spoken and captioned
-// when a denied receipt's non-canonical provider speech is suppressed.
+// DeniedReceiptFallbackSpokenText is the exact canonical caption shown when a
+// denied receipt's non-canonical provider speech is suppressed or cannot be
+// synthesized. It is never synthesized from a bundled asset.
 const DeniedReceiptFallbackSpokenText = "I didn't send that."
 
-// AmbiguousReceiptFallbackSpokenText is the exact phrase spoken and captioned
-// when an ambiguous receipt's non-canonical provider speech is suppressed.
+// AmbiguousReceiptFallbackSpokenText is the canonical caption for an ambiguous
+// receipt whose provider speech is suppressed or cannot be synthesized.
 const AmbiguousReceiptFallbackSpokenText = "Which agent or project did you mean?"
 
-// UnknownReceiptFallbackSpokenText is the exact phrase spoken and captioned
-// when an unknown receipt's non-canonical provider speech is suppressed.
+// UnknownReceiptFallbackSpokenText is the canonical caption for an unknown
+// receipt whose provider speech is suppressed or cannot be synthesized.
 const UnknownReceiptFallbackSpokenText = "Delivery status is unconfirmed."
 
-// receiptFallbackAssetRateHz is the sample rate of the embedded assets.
-const receiptFallbackAssetRateHz = 24000
-
-// receiptFallbackPCM is mono PCM16 little-endian speech of
-// ReceiptFallbackSpokenText at receiptFallbackAssetRateHz. See
-// assets/README.md for how it was generated.
-//
-//go:embed assets/okay_i_sent_it_24k.pcm
-var receiptFallbackPCM []byte
-
-//go:embed assets/i_didnt_send_that_24k.pcm
-var deniedReceiptFallbackPCM []byte
-
-//go:embed assets/which_agent_or_project_did_you_mean_24k.pcm
-var ambiguousReceiptFallbackPCM []byte
-
-//go:embed assets/delivery_status_is_unconfirmed_24k.pcm
-var unknownReceiptFallbackPCM []byte
-
-// receiptFallbackFrames returns the embedded fallback speech cut into frames
-// of the session's playback format, resampling (linear) when the negotiated
-// rate differs from the asset's. The final frame is zero-padded. It returns
-// nil when the format cannot carry the asset.
-func receiptFallbackFrames(format AudioFormat) [][]byte {
-	return pcmAssetFrames(receiptFallbackPCM, receiptFallbackAssetRateHz, format)
-}
-
-// nonAcceptedReceiptFallback returns the canonical spoken/caption line and
-// framed PCM16 audio for a non-accepted receipt whose provider speech was
-// suppressed by the receipt invariant.
-func nonAcceptedReceiptFallback(outcome ToolOutcome, format AudioFormat) (string, [][]byte, bool) {
+// nonAcceptedReceiptFallback returns the canonical caption for a non-accepted
+// receipt whose provider speech was suppressed by the receipt invariant or
+// could not be synthesized. It is display-only: no speech is bundled.
+func nonAcceptedReceiptFallback(outcome ToolOutcome) (string, bool) {
 	switch outcome {
 	case ToolOutcomeDenied:
-		return DeniedReceiptFallbackSpokenText, pcmAssetFrames(deniedReceiptFallbackPCM, receiptFallbackAssetRateHz, format), true
+		return DeniedReceiptFallbackSpokenText, true
 	case ToolOutcomeAmbiguous:
-		return AmbiguousReceiptFallbackSpokenText, pcmAssetFrames(ambiguousReceiptFallbackPCM, receiptFallbackAssetRateHz, format), true
+		return AmbiguousReceiptFallbackSpokenText, true
 	case ToolOutcomeUnknown:
-		return UnknownReceiptFallbackSpokenText, pcmAssetFrames(unknownReceiptFallbackPCM, receiptFallbackAssetRateHz, format), true
+		return UnknownReceiptFallbackSpokenText, true
 	default:
-		return "", nil, false
+		return "", false
 	}
 }
 
-// pcmAssetFrames cuts embedded mono PCM16 little-endian audio recorded at
+// pcmAssetFrames cuts embedded nonverbal-cue mono PCM16 little-endian audio recorded at
 // assetRateHz into frames of the session's playback format, resampling
 // (linear) when the rates differ. The final frame is zero-padded. It returns
 // nil when the format cannot carry the asset.

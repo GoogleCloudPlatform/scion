@@ -575,7 +575,8 @@ func TestSpokenConfirm_MissingTranscriptEvidenceRefusalHonorsPresenceAndInterrup
 				}
 			}
 		}
-		if starts != 0 || caption != SpokenUnverifiedText+" "+SpokenAudioUnavailableCaption || h.sent() != 0 {
+		// Deliberately away: the refusal is shown, never marked "Audio unavailable.".
+		if starts != 0 || caption != SpokenUnverifiedText || h.sent() != 0 {
 			t.Fatalf("playbacks=%d caption=%q sent=%d", starts, caption, h.sent())
 		}
 	})
@@ -871,23 +872,6 @@ type plainSynthProvider struct{ *scriptedSpokenProvider }
 
 func (p plainSynthProvider) SynthesizeSpeechWithTranscript() {} // shadow: not a TranscriptSynthesizer
 
-// bundledFramesPlayed requires the active playback to carry exactly the trusted
-// bundled asset (never provider audio) and returns its caption.
-func bundledFramesPlayed(t *testing.T, h *spokenHarness, asset []byte) string {
-	t.Helper()
-	want := pcmAssetFrames(asset, receiptFallbackAssetRateHz, DefaultAudioFormat())
-	got := h.sess.OutboundFrames()
-	if len(got) == 0 || len(got) > len(want) {
-		t.Fatalf("emitted %d frames, bundled asset has %d", len(got), len(want))
-	}
-	for i, f := range got {
-		if string(f.Payload) != string(want[i]) {
-			t.Fatalf("frame %d is not the bundled asset", i)
-		}
-	}
-	return h.playOut()
-}
-
 func TestSpokenConfirm_On_ProviderWithoutOutputTranscriptCaptionsLimitationWithoutAudio(t *testing.T) {
 	h := newSpokenHarness(t, true, spoken.ModeOn)
 	h.sess.mu.Lock()
@@ -1147,8 +1131,9 @@ func TestSpokenConfirm_LastMomentAuthorityChangeStopsDispatch(t *testing.T) {
 }
 
 // A receipt whose audio does not say what was authorized is never played and
-// never retried; the true receipt is shown as text and the send happened once.
-func TestSpokenConfirm_On_ContraryReceiptAudioIsReplacedByBundledReceipt(t *testing.T) {
+// never retried; the true receipt is shown as text with the display-only
+// status and the send happened once.
+func TestSpokenConfirm_On_ContraryReceiptAudioIsShownAsTextWithStatus(t *testing.T) {
 	h := newSpokenHarness(t, true, spoken.ModeOn)
 	requestAndReadback(t, h)
 	h.afterEchoGuard()
@@ -1168,30 +1153,14 @@ func TestSpokenConfirm_On_ContraryReceiptAudioIsReplacedByBundledReceipt(t *test
 	if receiptSynth != 1 {
 		t.Fatalf("receipt synthesis attempts = %d, want 1 (no retry)", receiptSynth)
 	}
-	// The contrary provider audio is never heard; the true outcome is spoken
-	// from the bundled "sent" line, with a matching caption.
-	if got := bundledFramesPlayed(t, h, receiptFallbackPCM); got != ReceiptFallbackSpokenText {
-		t.Fatalf("caption = %q", got)
+	// The contrary provider audio is never heard and nothing is substituted:
+	// the true outcome is captioned once with the status.
+	if n := len(h.sess.OutboundFrames()); n != 0 {
+		t.Fatalf("emitted %d audio frames, want 0", n)
 	}
-}
-
-// An uncertain delivery is never turned into a denial or a send by the fallback.
-func TestSpokenConfirm_ReceiptFallbackIsOutcomeAppropriate(t *testing.T) {
-	for _, tc := range []struct {
-		outcome ToolOutcome
-		want    string
-	}{
-		{ToolOutcomeAccepted, ReceiptFallbackSpokenText},
-		{ToolOutcomeUnknown, UnknownReceiptFallbackSpokenText},
-		{ToolOutcomeDenied, DeniedReceiptFallbackSpokenText},
-		{ToolOutcomeAmbiguous, DeniedReceiptFallbackSpokenText},
-	} {
-		if got := spokenLocalForReceipt(tc.outcome).Text; got != tc.want {
-			t.Fatalf("%v: fallback %q, want %q", tc.outcome, got, tc.want)
-		}
-	}
-	if spokenLocalForReceipt(ToolOutcomeUnknown).Text == DeniedReceiptFallbackSpokenText {
-		t.Fatal("unknown delivery must not be spoken as a denial")
+	got := h.lastCaption()
+	if !strings.HasPrefix(got, "Sent to") || !strings.HasSuffix(got, " "+SpokenAudioUnavailableCaption) || strings.Count(got, SpokenAudioUnavailableCaption) != 1 {
+		t.Fatalf("caption = %q, want the true receipt plus the status once", got)
 	}
 }
 
@@ -1373,5 +1342,72 @@ func TestSpokenConfirm_On_SessionChangeDuringFailedReadbackSynthesisIsSilent(t *
 	}
 	if got := h.lastCaption(); strings.Contains(got, SpokenAudioUnavailableCaption) {
 		t.Fatalf("stale turn captioned %q", got)
+	}
+}
+
+// A refused playback gate (for example a lost playback lease) on an otherwise
+// eligible turn shows the truthful outcome (no-send in ModeOn, the accepted
+// receipt in ModeOff) with the display-only status once, and never retries.
+func TestSpokenConfirm_PlaybackGateDeniedShowsTruthfulCaptionWithStatusOnce(t *testing.T) {
+	for _, mode := range []spoken.Mode{spoken.ModeOn, spoken.ModeOff} {
+		t.Run(string(mode), func(t *testing.T) {
+			h := newSpokenHarness(t, true, mode)
+			gateCalls := 0
+			h.sess.SetPlaybackGate(func(context.Context) bool { gateCalls++; return false })
+			h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+			// ModeOn: the readback cannot be spoken, so nothing is sent and the
+			// no-send limitation is shown with the status appended. ModeOff:
+			// the send proceeds and its receipt is shown, then the status.
+			want, wantSent := []string{SpokenReadbackUnavailableText + " " + SpokenAudioUnavailableCaption}, 0
+			if mode == spoken.ModeOff {
+				want, wantSent = []string{"Okay, I sent it.", AudioUnavailableText}, 1
+			}
+			var captions []string
+			for _, m := range h.sess.OutboundMessages() {
+				switch mm := m.(type) {
+				case CaptionUpdateMessage:
+					if mm.Speaker == CaptionSpeakerAssistant {
+						captions = append(captions, mm.Text)
+					}
+				case PlaybackStartMessage:
+					t.Fatalf("unexpected playback %+v", mm)
+				case SessionErrorMessage:
+					t.Fatalf("unexpected session.error %+v", mm)
+				}
+			}
+			if strings.Join(captions, "|") != strings.Join(want, "|") {
+				t.Fatalf("captions = %q, want %q", captions, want)
+			}
+			if n := len(h.sess.OutboundFrames()); n != 0 {
+				t.Fatalf("emitted %d audio frames", n)
+			}
+			if gateCalls != 1 {
+				t.Fatalf("gate consulted %d times, want 1 (no retry)", gateCalls)
+			}
+			if h.sent() != wantSent || h.sess.SpokenPending() {
+				t.Fatalf("sent=%d (want %d) pending=%v", h.sent(), wantSent, h.sess.SpokenPending())
+			}
+		})
+	}
+}
+
+// A gate denial on a turn that is no longer eligible (the user went away) is
+// deliberate silence: the caption carries no status.
+func TestSpokenConfirm_PlaybackGateDeniedWhileAwayHasNoStatus(t *testing.T) {
+	h := newSpokenHarness(t, true, spoken.ModeOn)
+	h.sess.SetPlaybackGate(func(context.Context) bool {
+		h.sess.mu.Lock()
+		h.sess.userPresent = false
+		h.sess.mu.Unlock()
+		return false
+	})
+	h.say(spokenSendPlan(sayTellScout, true, "scout", "atlas", "the build passed"))
+	for _, m := range h.sess.OutboundMessages() {
+		if cm, ok := m.(CaptionUpdateMessage); ok && strings.Contains(cm.Text, SpokenAudioUnavailableCaption) {
+			t.Fatalf("away turn carried the status: %q", cm.Text)
+		}
+	}
+	if h.sent() != 0 {
+		t.Fatalf("sent=%d", h.sent())
 	}
 }

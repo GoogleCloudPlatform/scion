@@ -900,6 +900,7 @@ func TestSession_Denied_NeverClaimsSuccess(t *testing.T) {
 	}
 	hallucinatedPCM := makeDeterministicPCM(0xBAD00002, format, 2)
 	var sawDeniedTool bool
+	var statusCount int
 	var pbStart *voiceproto.PlaybackStartMessage
 	var caption *voiceproto.CaptionUpdateMessage
 	for _, m := range sess.OutboundMessages() {
@@ -917,18 +918,22 @@ func TestSession_Denied_NeverClaimsSuccess(t *testing.T) {
 				pbStart = &cp
 			}
 		case voiceproto.CaptionUpdateMessage:
+			if msg.Text == voiceproto.AudioUnavailableText {
+				statusCount++
+				continue
+			}
 			cp := msg
 			caption = &cp
 		}
 	}
-	if !sawDeniedTool || pbStart == nil {
-		t.Fatalf("expected truthful denied tool.result (%v) and canonical fallback playback (%v)", sawDeniedTool, pbStart != nil)
+	if !sawDeniedTool || pbStart != nil {
+		t.Fatalf("expected truthful denied tool.result (%v) and no playback (%v)", sawDeniedTool, pbStart != nil)
 	}
-	if caption == nil || caption.Text != voiceproto.DeniedReceiptFallbackSpokenText || caption.PlaybackID != pbStart.PlaybackID {
-		t.Fatalf("caption = %+v, want %q bound to playback %q", caption, voiceproto.DeniedReceiptFallbackSpokenText, pbStart.PlaybackID)
+	if caption == nil || caption.Text != voiceproto.DeniedReceiptFallbackSpokenText || caption.PlaybackID != "" || statusCount != 1 {
+		t.Fatalf("caption = %+v status=%d, want %q with no playback and one status", caption, statusCount, voiceproto.DeniedReceiptFallbackSpokenText)
 	}
-	if len(sess.OutboundFrames()) < 2 {
-		t.Fatalf("expected multi-frame canonical denial fallback audio, got %d frames", len(sess.OutboundFrames()))
+	if len(sess.OutboundFrames()) != 0 {
+		t.Fatalf("expected no audio frames, got %d", len(sess.OutboundFrames()))
 	}
 	for _, f := range sess.OutboundFrames() {
 		if len(f.Payload) > 0 && bytes.Equal(f.Payload, hallucinatedPCM[:len(f.Payload)]) {
@@ -1067,6 +1072,7 @@ func TestSession_Unknown_StaysUnknownUntilReconciled(t *testing.T) {
 		t.Fatalf("InvariantOverrides = %d, want 1", got)
 	}
 	var sawUnknownTool bool
+	var statusCount int
 	var pbStart *voiceproto.PlaybackStartMessage
 	var caption *voiceproto.CaptionUpdateMessage
 	for _, m := range sess.OutboundMessages() {
@@ -1083,18 +1089,22 @@ func TestSession_Unknown_StaysUnknownUntilReconciled(t *testing.T) {
 				pbStart = &cp
 			}
 		case voiceproto.CaptionUpdateMessage:
+			if msg.Text == voiceproto.AudioUnavailableText {
+				statusCount++
+				continue
+			}
 			cp := msg
 			caption = &cp
 		}
 	}
-	if !sawUnknownTool || pbStart == nil {
-		t.Fatalf("expected unknown tool.result (%v) and canonical fallback playback (%v)", sawUnknownTool, pbStart != nil)
+	if !sawUnknownTool || pbStart != nil {
+		t.Fatalf("expected unknown tool.result (%v) and no playback (%v)", sawUnknownTool, pbStart != nil)
 	}
-	if caption == nil || caption.Text != voiceproto.UnknownReceiptFallbackSpokenText || caption.PlaybackID != pbStart.PlaybackID {
-		t.Fatalf("caption = %+v, want %q bound to playback %q", caption, voiceproto.UnknownReceiptFallbackSpokenText, pbStart.PlaybackID)
+	if caption == nil || caption.Text != voiceproto.UnknownReceiptFallbackSpokenText || caption.PlaybackID != "" || statusCount != 1 {
+		t.Fatalf("caption = %+v status=%d, want %q with no playback and one status", caption, statusCount, voiceproto.UnknownReceiptFallbackSpokenText)
 	}
-	if len(sess.OutboundFrames()) < 2 {
-		t.Fatalf("expected multi-frame canonical unknown fallback audio, got %d frames", len(sess.OutboundFrames()))
+	if len(sess.OutboundFrames()) != 0 {
+		t.Fatalf("expected no audio frames, got %d", len(sess.OutboundFrames()))
 	}
 
 	// Reconcile later -> resolves cleanly without duplicate dispatch.
@@ -1976,29 +1986,27 @@ func assertHandledReceiptFallback(t *testing.T, sess *voiceproto.Session, err, w
 	if !errors.Is(err, want) || errors.Is(err, other) || !errors.Is(err, ErrSpeechUnavailable) {
 		t.Fatalf("err = %v, want chain with %v (and ErrSpeechUnavailable) but not %v", err, want, other)
 	}
-	frames := sess.OutboundFrames()
-	// The fallback is multi-frame local speech (credit-paced), never a one-frame cue.
-	if len(frames) < 2 {
-		t.Fatalf("frames = %d, want the multi-frame spoken fallback", len(frames))
-	}
-	for _, f := range frames {
-		if f.Flags&voiceproto.FrameFlagCue != 0 {
-			t.Fatalf("fallback must not emit a cue frame")
-		}
+	// No substitute speech: neither a cue nor any playback frame.
+	if frames := sess.OutboundFrames(); len(frames) != 0 {
+		t.Fatalf("frames = %d, want none", len(frames))
 	}
 	var sawAccepted, sawCaption bool
+	statusCount := 0
 	for _, m := range sess.OutboundMessages() {
 		switch msg := m.(type) {
 		case voiceproto.ToolResultMessage:
 			sawAccepted = sawAccepted || (msg.Outcome == voiceproto.ToolOutcomeAccepted && msg.MessageID != "")
 		case voiceproto.CaptionUpdateMessage:
-			sawCaption = sawCaption || msg.Text == voiceproto.ReceiptFallbackSpokenText
+			sawCaption = sawCaption || msg.Text == voiceproto.ReceiptFallbackCaption
+			if msg.Text == voiceproto.AudioUnavailableText {
+				statusCount++
+			}
 		case voiceproto.SessionErrorMessage:
 			t.Fatalf("unexpected session.error %+v for handled fallback", msg)
 		}
 	}
-	if !sawAccepted || !sawCaption {
-		t.Fatalf("accepted tool.result=%v fallback caption=%v, want both", sawAccepted, sawCaption)
+	if !sawAccepted || !sawCaption || statusCount != 1 {
+		t.Fatalf("accepted tool.result=%v fallback caption=%v status=%d, want both and one status", sawAccepted, sawCaption, statusCount)
 	}
 }
 
@@ -2073,7 +2081,6 @@ func TestSession_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T) 
 	}
 
 	seenCaptions := map[voiceproto.ToolOutcome]string{}
-	seenFirstFrames := map[voiceproto.ToolOutcome]string{}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2141,6 +2148,7 @@ func TestSession_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T) 
 
 			var pbStart *voiceproto.PlaybackStartMessage
 			var caption *voiceproto.CaptionUpdateMessage
+			statusCount := 0
 			for _, m := range sess.OutboundMessages() {
 				switch msg := m.(type) {
 				case voiceproto.SessionErrorMessage:
@@ -2151,31 +2159,28 @@ func TestSession_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T) 
 						pbStart = &cp
 					}
 				case voiceproto.CaptionUpdateMessage:
+					if msg.Text == voiceproto.AudioUnavailableText {
+						statusCount++
+						continue
+					}
 					cp := msg
 					caption = &cp
 				}
 			}
-			if pbStart == nil || caption == nil || caption.Text != tc.wantCaption || caption.PlaybackID != pbStart.PlaybackID {
-				t.Fatalf("pbStart=%+v caption=%+v, want kind=%s caption=%q", pbStart, caption, tc.wantKind, tc.wantCaption)
+			if pbStart != nil || caption == nil || caption.Text != tc.wantCaption || caption.PlaybackID != "" || statusCount != 1 {
+				t.Fatalf("pbStart=%+v caption=%+v status=%d, want no playback, caption=%q and one status", pbStart, caption, statusCount, tc.wantCaption)
 			}
-			if caption.Text == voiceproto.ReceiptFallbackSpokenText {
+			if caption.Text == voiceproto.ReceiptFallbackCaption {
 				t.Fatalf("non-accepted fallback must not say %q", caption.Text)
 			}
-			frames := sess.OutboundFrames()
-			if len(frames) < 2 {
-				t.Fatalf("frames = %d, want multi-frame fallback speech", len(frames))
-			}
-			for _, f := range frames {
-				if bytes.Equal(f.Payload, hallucinatedPCM[:len(f.Payload)]) {
-					t.Fatal("hallucinated provider PCM leaked")
-				}
+			if frames := sess.OutboundFrames(); len(frames) != 0 {
+				t.Fatalf("frames = %d, want no audio (hallucinated provider PCM must not leak)", len(frames))
 			}
 			if len(diagEvents) == 0 {
 				t.Fatal("expected turn_diag events")
 			}
 			if tc.name == string(tc.wantOutcome) {
 				seenCaptions[tc.wantOutcome] = caption.Text
-				seenFirstFrames[tc.wantOutcome] = string(frames[0].Payload)
 			}
 		})
 	}
@@ -2186,9 +2191,6 @@ func TestSession_NonAcceptedSuppressed_DistinctCanonicalFallbacks(t *testing.T) 
 			a, b := outcomes[i], outcomes[j]
 			if seenCaptions[a] == seenCaptions[b] {
 				t.Fatalf("duplicate fallback caption %q across outcomes %s and %s", seenCaptions[a], a, b)
-			}
-			if seenFirstFrames[a] == seenFirstFrames[b] {
-				t.Fatalf("duplicate fallback audio across outcomes %s and %s", a, b)
 			}
 		}
 	}

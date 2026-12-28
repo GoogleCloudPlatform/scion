@@ -216,7 +216,7 @@ func TestHandlerPostReadyProviderErrorStagesAndSanitizedLogging(t *testing.T) {
 		}
 	}
 
-	parseProviderErrorLog := func(t *testing.T, logText string) map[string]any {
+	parseLogMsg := func(t *testing.T, logText, wantMsg string) map[string]any {
 		t.Helper()
 		for _, line := range strings.Split(strings.TrimSpace(logText), "\n") {
 			if strings.TrimSpace(line) == "" {
@@ -226,12 +226,17 @@ func TestHandlerPostReadyProviderErrorStagesAndSanitizedLogging(t *testing.T) {
 			if err := json.Unmarshal([]byte(line), &rec); err != nil {
 				continue
 			}
-			if rec["msg"] == "voice provider error" {
+			if rec["msg"] == wantMsg {
 				return rec
 			}
 		}
-		t.Fatalf("expected 'voice provider error' log record, got:\n%s", logText)
+		t.Fatalf("expected %q log record, got:\n%s", wantMsg, logText)
 		return nil
+	}
+
+	parseProviderErrorLog := func(t *testing.T, logText string) map[string]any {
+		t.Helper()
+		return parseLogMsg(t, logText, "voice provider error")
 	}
 
 	t.Run("planning_failure_vs_post_acceptance_speech_failure", func(t *testing.T) {
@@ -333,31 +338,23 @@ func TestHandlerPostReadyProviderErrorStagesAndSanitizedLogging(t *testing.T) {
 		speechReady := readControl(t, speechConn).(voiceproto.SessionReadyMessage)
 		sendCommittedUtterance(t, speechConn, speechReady.Epoch, "utt_speech_1", 1)
 
-		// Authoritative tool.result MUST arrive before the speech_synthesis provider_error.
+		// Authoritative tool.result MUST arrive before the receipt captions.
 		toolMsg, ok := readControl(t, speechConn).(voiceproto.ToolResultMessage)
 		if !ok {
-			t.Fatalf("expected ToolResultMessage before speech_synthesis error")
+			t.Fatalf("expected ToolResultMessage before the receipt captions")
 		}
 		if toolMsg.Outcome != voiceproto.ToolOutcomeAccepted || toolMsg.MessageID != "msg_committed_1" || toolMsg.RequestID == "" {
 			t.Fatalf("unexpected tool.result: %#v", toolMsg)
 		}
 
-		speechErrMsg, ok := readControl(t, speechConn).(voiceproto.SessionErrorMessage)
-		if !ok {
-			t.Fatalf("expected SessionErrorMessage on speech synthesis failure")
+		// The committed outcome stays visible with the display-only status;
+		// no generic provider_error frame follows.
+		speechCaps := readReceiptCaptions(t, speechConn)
+		if len(speechCaps) != 2 || speechCaps[0] != voiceproto.ReceiptFallbackCaption || speechCaps[1] != voiceproto.AudioUnavailableText {
+			t.Fatalf("captions = %q, want the accepted caption then the status", speechCaps)
 		}
-		if speechErrMsg.Code != voiceproto.ErrCodeProviderError ||
-			speechErrMsg.Stage != voiceproto.ErrorStageSpeechSynthesis ||
-			speechErrMsg.RequestID != toolMsg.RequestID ||
-			!speechErrMsg.Recoverable {
-			t.Fatalf("speech SessionErrorMessage = %#v, want code=provider_error stage=speech_synthesis request_id=%q recoverable=true", speechErrMsg, toolMsg.RequestID)
-		}
-		if speechErrMsg.Stage == planErrMsg.Stage {
-			t.Fatalf("expected distinct stages for planning (%q) and speech_synthesis (%q)", planErrMsg.Stage, speechErrMsg.Stage)
-		}
-		assertNoRawLeak(t, "speech session.error", speechErrMsg.Message)
 
-		speechLogRec := parseProviderErrorLog(t, speechLogs.String())
+		speechLogRec := parseLogMsg(t, speechLogs.String(), "voice provider error handled with fallback")
 		if speechLogRec["stage"] != string(voiceproto.ErrorStageSpeechSynthesis) || speechLogRec["cause"] != string(ProviderCauseProviderUnavailable) {
 			t.Fatalf("speech log = %#v, want stage=speech_synthesis cause=provider_unavailable", speechLogRec)
 		}
@@ -414,13 +411,12 @@ func TestHandlerPostReadyProviderErrorStagesAndSanitizedLogging(t *testing.T) {
 		sendCommittedUtterance(t, conn, ready.Epoch, "utt_receipt_1", 1)
 
 		toolMsg := readControl(t, conn).(voiceproto.ToolResultMessage)
-		errMsg := readControl(t, conn).(voiceproto.SessionErrorMessage)
-		if errMsg.Code != voiceproto.ErrCodeProviderError || errMsg.Stage != voiceproto.ErrorStageReceiptResponse || errMsg.RequestID != toolMsg.RequestID {
-			t.Fatalf("receipt_response error = %#v, want stage=receipt_response request_id=%q", errMsg, toolMsg.RequestID)
+		caps := readReceiptCaptions(t, conn)
+		if toolMsg.RequestID == "" || len(caps) != 2 || caps[0] != voiceproto.ReceiptFallbackCaption || caps[1] != voiceproto.AudioUnavailableText {
+			t.Fatalf("captions = %q, want the accepted caption then the status", caps)
 		}
-		assertNoRawLeak(t, "receipt_response session.error", errMsg.Message)
 
-		logRec := parseProviderErrorLog(t, logs.String())
+		logRec := parseLogMsg(t, logs.String(), "voice provider error handled with fallback")
 		if logRec["stage"] != string(voiceproto.ErrorStageReceiptResponse) || logRec["cause"] != string(ProviderCauseProviderUnavailable) {
 			t.Fatalf("receipt_response log = %#v, want stage=receipt_response cause=provider_unavailable", logRec)
 		}
@@ -488,7 +484,7 @@ func TestHandlerPostReadyProviderErrorStagesAndSanitizedLogging(t *testing.T) {
 
 // TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause covers accepted
 // receipts whose spoken confirmation is unavailable: the client gets a caption
-// and one cue instead of provider_error, and the Hub still logs which trigger
+// and the display-only status instead of provider_error, and the Hub still logs which trigger
 // fired exactly once, without any provider text.
 func TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause(t *testing.T) {
 	const raw = "RAW_PROVIDER_TEXT_MARKER"
@@ -581,8 +577,8 @@ func TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause(t *testing.T) {
 				UtteranceID: "utt_fb", StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
 			})
 
-			var sawTool, sawCaption, sawCue bool
-			for !sawCue || !sawCaption {
+			var sawTool, sawCaption, sawStatus bool
+			for !sawStatus || !sawCaption {
 				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 				mt, data, err := conn.ReadMessage()
 				if err != nil {
@@ -599,12 +595,12 @@ func TestHandlerHandledReceiptFallbacksLogDistinctSanitizedCause(t *testing.T) {
 				case voiceproto.ToolResultMessage:
 					sawTool = true
 				case voiceproto.CaptionUpdateMessage:
-					sawCaption = m.Text == voiceproto.ReceiptFallbackSpokenText
+					sawCaption = sawCaption || m.Text == voiceproto.ReceiptFallbackCaption
+					sawStatus = sawStatus || m.Text == voiceproto.AudioUnavailableText
 				case voiceproto.PlaybackStartMessage:
-					if m.Kind == voiceproto.PlaybackKindCue {
-						t.Fatalf("fallback must not emit a cue: %#v", m)
+					if m.Kind == voiceproto.PlaybackKindCue || m.Kind == voiceproto.PlaybackKindReceipt {
+						t.Fatalf("fallback must not emit a cue or receipt playback: %#v", m)
 					}
-					sawCue = m.Kind == voiceproto.PlaybackKindReceipt
 				case voiceproto.SessionErrorMessage:
 					t.Fatalf("handled fallback must not emit provider_error: %#v", m)
 				}
@@ -738,12 +734,12 @@ func TestHandlerSuppressedDenialFallbackLogsInvariantReasonWithoutRecoverableErr
 				UtteranceID: "utt_deny_" + tc.name, StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
 			})
 
-			var sawTool, sawCaption, sawPlayback bool
-			for !sawPlayback || !sawCaption {
+			var sawTool, sawCaption, sawStatus bool
+			for !sawStatus || !sawCaption {
 				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 				mt, data, err := conn.ReadMessage()
 				if err != nil {
-					t.Fatalf("read: %v (tool=%v caption=%v playback=%v)", err, sawTool, sawCaption, sawPlayback)
+					t.Fatalf("read: %v (tool=%v caption=%v status=%v)", err, sawTool, sawCaption, sawStatus)
 				}
 				if mt != websocket.TextMessage {
 					continue
@@ -756,15 +752,18 @@ func TestHandlerSuppressedDenialFallbackLogsInvariantReasonWithoutRecoverableErr
 				case voiceproto.ToolResultMessage:
 					sawTool = m.Outcome == tc.outcome
 				case voiceproto.CaptionUpdateMessage:
-					sawCaption = m.Text == tc.wantCaption
+					sawCaption = sawCaption || m.Text == tc.wantCaption
+					sawStatus = sawStatus || m.Text == voiceproto.AudioUnavailableText
 				case voiceproto.PlaybackStartMessage:
-					sawPlayback = m.Kind == tc.wantKind
+					if m.Kind == tc.wantKind {
+						t.Fatalf("suppressed %s fallback must not play audio: %#v", tc.name, m)
+					}
 				case voiceproto.SessionErrorMessage:
 					t.Fatalf("suppressed %s fallback must not emit session.error: %#v", tc.name, m)
 				}
 			}
-			if !sawTool || !sawCaption || !sawPlayback {
-				t.Fatalf("tool=%v caption=%v playback=%v, want all true", sawTool, sawCaption, sawPlayback)
+			if !sawTool || !sawCaption || !sawStatus {
+				t.Fatalf("tool=%v caption=%v status=%v, want all true", sawTool, sawCaption, sawStatus)
 			}
 
 			deadline := time.Now().Add(5 * time.Second)
@@ -1015,5 +1014,35 @@ func TestClassifyProviderErrorCause_OpenAIErrorClassesAndSanitizedLogs(t *testin
 		envRec["first_envelope_kind"] != string(voiceproto.EnvelopeKindInputCommitted) ||
 		envRec["last_envelope_kind"] != string(voiceproto.EnvelopeKindError) {
 		t.Fatalf("envelope log = %#v, want cause=provider_unavailable first=input_committed last=error", envRec)
+	}
+}
+
+// readReceiptCaptions reads assistant captions until the display-only status
+// arrives, failing on any session.error.
+func readReceiptCaptions(t *testing.T, conn *websocket.Conn) []string {
+	t.Helper()
+	var caps []string
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read: %v (captions=%q)", err, caps)
+		}
+		if mt != websocket.TextMessage {
+			continue
+		}
+		msg, err := voiceproto.UnmarshalMessage(data)
+		if err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		switch m := msg.(type) {
+		case voiceproto.SessionErrorMessage:
+			t.Fatalf("unexpected session.error: %#v", m)
+		case voiceproto.CaptionUpdateMessage:
+			caps = append(caps, m.Text)
+			if m.Text == voiceproto.AudioUnavailableText {
+				return caps
+			}
+		}
 	}
 }
