@@ -59,8 +59,6 @@ export interface PendingReasonEvidence {
   announcementsOff?: boolean | undefined;
   /** Quiet hours are authoritatively active right now. */
   quietHoursActive?: boolean | undefined;
-  /** Another tab or device is the confirmed current audio holder. */
-  audioHeldElsewhere?: boolean | undefined;
 }
 
 /** Returns the single most relevant setting for a pending update, or null. */
@@ -70,7 +68,6 @@ export function pendingReasonLabel(evidence?: PendingReasonEvidence): string | n
   if (evidence.deviceMuted === true) return 'Muted on this device';
   if (evidence.announcementsOff === true) return 'Announcements off on this device';
   if (evidence.quietHoursActive === true) return 'Quiet hours active';
-  if (evidence.audioHeldElsewhere === true) return 'Another tab or device has audio control';
   return null;
 }
 
@@ -518,6 +515,8 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   override disconnectedCallback(): void {
     this.connected = false;
     this.deliveryModeSeq++;
+    this.deliveryMode = null;
+    this.deliveryModeLoading = false;
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.unsubscribeWake?.();
     this.unsubscribeWake = null;
@@ -584,6 +583,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       // Preferences are only needed to explain pending cards; load them lazily.
       // A failed or cleared load is retried on the next refresh.
       if (
+        this.connected &&
         this.deliveryMode === null &&
         !this.deliveryModeLoading &&
         merged.some((u) => u.delivery_status === 'pending')

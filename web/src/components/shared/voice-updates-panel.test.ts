@@ -485,6 +485,45 @@ describe('scion-voice-updates-panel', () => {
       expect(badgeText('upd-p')).toBe('Pending');
     });
 
+    it('reloads preferences when the same panel is reattached after a settled load', async () => {
+      await mountPending('cards_only');
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      el.remove();
+      const before = prefsCalls;
+      document.body.appendChild(el);
+      await vi.waitFor(() => expect(prefsCalls).toBe(before + 1));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+    });
+
+    it('reloads preferences when reattached after detaching mid-request', async () => {
+      let resolveFirst: (r: Response) => void = () => undefined;
+      await mountPending((call) =>
+        call === 1
+          ? new Promise<Response>((r) => {
+              resolveFirst = r;
+            })
+          : Promise.resolve(prefsRes('cards_only'))
+      );
+      await vi.waitFor(() => expect(prefsCalls).toBe(1));
+      el.remove();
+      resolveFirst(prefsRes('spoken_when_eligible'));
+      await new Promise((r) => setTimeout(r, 20));
+      document.body.appendChild(el);
+      await vi.waitFor(() => expect(prefsCalls).toBe(2));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+    });
+
+    it('does not keep stale evidence across detach and reattach', async () => {
+      let mode = 'cards_only';
+      await mountPending(() => Promise.resolve(prefsRes(mode)));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      el.remove();
+      mode = 'spoken_when_eligible';
+      document.body.appendChild(el);
+      await vi.waitFor(() => expect(prefsCalls).toBe(2));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+    });
+
     it('shows plain Pending when no evidence is available', async () => {
       await mountPending();
       expect(badgeText('upd-p')).toBe('Pending');
@@ -541,11 +580,6 @@ describe('pendingReasonLabel / getUpdateStatusBadge', () => {
     ['announcements off', { announcementsOff: true }, 'Pending · Announcements off on this device'],
     ['quiet hours', { quietHoursActive: true }, 'Pending · Quiet hours active'],
     [
-      'held elsewhere',
-      { audioHeldElsewhere: true },
-      'Pending · Another tab or device has audio control',
-    ],
-    [
       'false flags',
       { deviceMuted: false, announcementsOff: false, quietHoursActive: false },
       'Pending',
@@ -557,19 +591,13 @@ describe('pendingReasonLabel / getUpdateStatusBadge', () => {
         deviceMuted: true,
         announcementsOff: true,
         quietHoursActive: true,
-        audioHeldElsewhere: true,
       },
       'Pending · Cards only',
     ],
     [
       'priority: muted beats later',
-      { deviceMuted: true, announcementsOff: true, audioHeldElsewhere: true },
+      { deviceMuted: true, announcementsOff: true },
       'Pending · Muted on this device',
-    ],
-    [
-      'priority: quiet hours beats holder',
-      { quietHoursActive: true, audioHeldElsewhere: true },
-      'Pending · Quiet hours active',
     ],
   ];
   it.each(cases)('pending with %s', (_name, evidence, label) => {
