@@ -609,6 +609,10 @@ func (h *Handlers) listProjectDesktops(w http.ResponseWriter, r *http.Request, p
 	writeJSON(w, http.StatusOK, map[string]any{"desktops": out})
 }
 
+// ErrCodeIsolatedProviderRequired is the stable refusal code for a placement
+// that would run a desktop session on an infrastructure host.
+const ErrCodeIsolatedProviderRequired = "desktop_isolated_provider_required"
+
 func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, project *store.Project, caller Caller) {
 	var req CreateDesktopRequest
 	if err := decodeBoundedJSON(w, r, &req, false); err != nil {
@@ -644,7 +648,6 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter is not configured")
 		return
 	}
-	adapter.EnsureBroker(broker)
 
 	desktopID := uuid.NewString()
 	targetID := broker.ID
@@ -655,6 +658,8 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 	allocationID, err := adapter.CreateDesktop(r.Context(), broker.ID, targetID, project.ID, desktopID, req.Name, 1, 1)
 	if err != nil {
 		switch {
+		case errors.Is(err, desktop.ErrIsolatedProviderRequired):
+			writeErr(w, http.StatusUnprocessableEntity, ErrCodeIsolatedProviderRequired, "runtime broker has no isolated desktop provider; desktop sessions never run on the Hub or Runtime Broker host")
 		case errors.Is(err, desktop.ErrDesktopWorkloadUnsupported):
 			writeErr(w, http.StatusUnprocessableEntity, "desktop_workload_unsupported", "runtime broker target does not support desktops workload")
 		case errors.Is(err, desktop.ErrDesktopWorkloadDisabled):
@@ -738,7 +743,7 @@ func (h *Handlers) resolveEligibleBroker(ctx context.Context, projectID, explici
 		if err != nil {
 			return nil, "broker_not_found", fmt.Sprintf("runtime broker %q not found", explicitBrokerID), http.StatusNotFound
 		}
-		if code, msg, st := checkBrokerDesktopEligibility(b); code != "" {
+		if code, msg, st := h.checkBrokerPlacement(b); code != "" {
 			return nil, code, msg, st
 		}
 		return b, "", "", http.StatusOK
@@ -757,7 +762,7 @@ func (h *Handlers) resolveEligibleBroker(ctx context.Context, projectID, explici
 		if err != nil {
 			continue
 		}
-		if code, msg, st := checkBrokerDesktopEligibility(b); code != "" {
+		if code, msg, st := h.checkBrokerPlacement(b); code != "" {
 			if firstReasonCode == "" {
 				firstReasonCode, firstReasonMsg, firstReasonStatus = code, msg, st
 			}
@@ -770,6 +775,19 @@ func (h *Handlers) resolveEligibleBroker(ctx context.Context, projectID, explici
 		return nil, firstReasonCode, firstReasonMsg, firstReasonStatus
 	}
 	return nil, "no_eligible_broker", "no runtime broker is linked to this project for desktops", http.StatusUnprocessableEntity
+}
+
+// checkBrokerPlacement applies workload eligibility and then requires an
+// isolated desktop provider, so a session is never placed on an infrastructure
+// host and a broker without a dispatch path fails here rather than as a late 502.
+func (h *Handlers) checkBrokerPlacement(b *store.RuntimeBroker) (errCode, errMsg string, status int) {
+	if code, msg, st := checkBrokerDesktopEligibility(b); code != "" {
+		return code, msg, st
+	}
+	if adapter := h.deps.BrokerAdapter(); adapter == nil || adapter.PlacementReady(b.ID) != nil {
+		return ErrCodeIsolatedProviderRequired, fmt.Sprintf("runtime broker %q has no isolated desktop provider; desktop sessions never run on the Hub or Runtime Broker host", b.ID), http.StatusUnprocessableEntity
+	}
+	return "", "", http.StatusOK
 }
 
 func checkBrokerDesktopEligibility(b *store.RuntimeBroker) (errCode, errMsg string, status int) {

@@ -43,7 +43,10 @@ type Caller struct {
 // BrokerAdapter abstracts the Hub-to-Runtime-Broker desktop lifecycle, control
 // acknowledgment, and authenticated viewer stream transport.
 type BrokerAdapter interface {
-	EnsureBroker(broker *store.RuntimeBroker)
+	// PlacementReady returns a non-nil error unless brokerID has an isolated
+	// desktop provider reachable from the Hub. It refuses placement before
+	// any capacity reservation or dispatch.
+	PlacementReady(brokerID string) error
 	CreateDesktop(ctx context.Context, brokerID, targetID, projectID, desktopID, name string, sessionGen, controlGen int64) (allocationID string, err error)
 	DeleteDesktop(ctx context.Context, brokerID, allocationID string) (released bool, err error)
 	PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error)

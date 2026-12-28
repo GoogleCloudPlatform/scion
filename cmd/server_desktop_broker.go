@@ -81,8 +81,9 @@ func (s *flatDesktopShutdownService) Stop(context.Context) {
 }
 
 // registerFlatDesktopBroker constructs and registers a local
-// BrokerDesktopManager for an activated flat Runtime Broker instance using the
-// real Linux Wayland/WayVNC SourceFactory (never a synthetic source).
+// BrokerDesktopManager for an activated flat Runtime Broker instance. Only an
+// operator-supplied fixed console can back it in production; otherwise it
+// refuses every allocation (never a host-launched or synthetic source).
 //
 // SupportedWorkloads and EnabledWorkloads are copied verbatim from inst
 // (nil defaults to agent-only ["agents"]; an explicit empty slice enables no
@@ -104,7 +105,7 @@ func registerFlatDesktopBroker(
 		if fc, configured, err := fixedConsoleForInstance(inst.Key, os.Getenv); configured {
 			// One fixed console: bound to one project, capacity one, never
 			// auto-placed. A configuration error fails closed and never falls
-			// back to the Linux session source.
+			// back to any host-launched source.
 			maxDesktops = 1
 			if err != nil {
 				slog.Error("Fixed desktop console configuration invalid; desktops disabled for this instance",
@@ -115,9 +116,9 @@ func registerFlatDesktopBroker(
 				binding = fc
 				factory = fc.SourceFactory()
 			}
-		} else {
-			factory = desktop.NewLinuxWaylandSourceFactory(desktop.DefaultLinuxWaylandSessionConfig())
 		}
+		// Otherwise factory stays nil: with no isolated provider the manager
+		// refuses every allocation. There is no host launcher to fall back to.
 	}
 	mgr := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
 		BrokerID:           brokerID,
@@ -142,7 +143,7 @@ func registerFlatDesktopBroker(
 // registerLegacyAgentOnlyDesktopBroker registers an agent-only fail-closed
 // BrokerDesktopManager for a legacy single-broker co-located server so desktop
 // requests fail closed with ErrDesktopWorkloadUnsupported/Disabled and spawn
-// zero desktop processes.
+// zero desktop processes. It has no source provider.
 func registerLegacyAgentOnlyDesktopBroker(adapter *desktops.LocalBrokerAdapter, brokerID string) *desktop.BrokerDesktopManager {
 	if adapter == nil || brokerID == "" {
 		return nil
@@ -152,7 +153,6 @@ func registerLegacyAgentOnlyDesktopBroker(adapter *desktops.LocalBrokerAdapter, 
 		TargetID:           brokerID,
 		SupportedWorkloads: []string{store.BrokerWorkloadAgents},
 		EnabledWorkloads:   []string{store.BrokerWorkloadAgents},
-		SourceFactory:      desktop.NewLinuxWaylandSourceFactory(desktop.DefaultLinuxWaylandSessionConfig()),
 	})
 	adapter.RegisterBroker(brokerID, mgr)
 	return mgr

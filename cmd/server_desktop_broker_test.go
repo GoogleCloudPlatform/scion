@@ -164,3 +164,31 @@ func TestDesktopBrokerStartupWiring_ContextCarriesAdapterToHubServerConfig(t *te
 	require.Error(t, err)
 	assert.Same(t, adapter, capturedCfg.DesktopBrokerAdapter)
 }
+
+// Default production wiring (no injected factory, no fixed console) must
+// refuse an opted-in desktop broker with the stable error, charging nothing
+// and spawning no process, regardless of environment.
+func TestDesktopBrokerProductionWiring_RefusesInfrastructureHost(t *testing.T) {
+	t.Setenv("SCION_DESKTOP_ALLOW_HOST_LAUNCH", "1")
+	adapter := desktops.NewLocalBrokerAdapter()
+	inst := config.V1RuntimeBrokerInstanceConfig{
+		Key:                "default",
+		SupportedWorkloads: []string{"agents", "desktops"},
+		EnabledWorkloads:   []string{"agents", "desktops"},
+	}
+	mgr := registerFlatDesktopBroker(adapter, "broker-prod", "docker:broker-prod", inst, nil)
+	require.NotNil(t, mgr)
+	require.NoError(t, mgr.CheckEligibility())
+	assert.Error(t, adapter.PlacementReady("broker-prod"))
+
+	_, err := adapter.CreateDesktop(context.Background(), "broker-prod", "docker:broker-prod", "proj-1", "dt-1", "D", 1, 1)
+	assert.ErrorIs(t, err, desktop.ErrIsolatedProviderRequired)
+	used, _, releases := mgr.CapacitySnapshot()
+	assert.Zero(t, used)
+	assert.Zero(t, releases)
+
+	legacy := registerLegacyAgentOnlyDesktopBroker(adapter, "legacy-prod")
+	assert.False(t, legacy.HasIsolatedProvider())
+	assert.Error(t, adapter.PlacementReady("legacy-prod"))
+	assert.Error(t, adapter.PlacementReady("remote-unregistered"))
+}

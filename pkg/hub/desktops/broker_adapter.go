@@ -22,20 +22,17 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
-	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // LocalBrokerAdapter routes Hub desktop operations to in-process
 // *desktop.BrokerDesktopManager instances keyed by brokerID. Unregistered
-// brokers fail closed unless synthetic auto-provisioning is explicitly enabled
-// for testing.
+// brokers fail closed.
 type LocalBrokerAdapter struct {
-	mu                      sync.RWMutex
-	brokers                 map[string]*desktop.BrokerDesktopManager
-	unreachable             map[string]bool
-	onHostPause             func(desktopID string, ack desktop.ControlAck)
-	onSessionGen            func(desktopID, allocationID string, sessionGen int64)
-	allowSyntheticProvision bool
+	mu           sync.RWMutex
+	brokers      map[string]*desktop.BrokerDesktopManager
+	unreachable  map[string]bool
+	onHostPause  func(desktopID string, ack desktop.ControlAck)
+	onSessionGen func(desktopID, allocationID string, sessionGen int64)
 }
 
 // NewLocalBrokerAdapter creates an empty fail-closed LocalBrokerAdapter.
@@ -46,16 +43,6 @@ func NewLocalBrokerAdapter() *LocalBrokerAdapter {
 	}
 }
 
-// WithSyntheticAutoProvision opts this adapter into auto-creating a synthetic
-// in-memory desktop manager for unregistered brokers (for tests only; never
-// enabled by default on production Hub routes).
-func (a *LocalBrokerAdapter) WithSyntheticAutoProvision() *LocalBrokerAdapter {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.allowSyntheticProvision = true
-	return a
-}
-
 // RegisterBroker registers a flat Runtime Broker desktop manager under brokerID.
 func (a *LocalBrokerAdapter) RegisterBroker(brokerID string, mgr *desktop.BrokerDesktopManager) {
 	a.mu.Lock()
@@ -63,35 +50,18 @@ func (a *LocalBrokerAdapter) RegisterBroker(brokerID string, mgr *desktop.Broker
 	a.brokers[brokerID] = mgr
 }
 
-// EnsureBroker auto-provisions an in-process synthetic BrokerDesktopManager
-// ONLY when WithSyntheticAutoProvision was explicitly enabled. By default,
-// unregistered brokers remain absent and fail closed so production routes
-// never report a synthetic desktop as ready.
-func (a *LocalBrokerAdapter) EnsureBroker(broker *store.RuntimeBroker) {
-	if broker == nil || broker.ID == "" {
-		return
+// PlacementReady reports whether brokerID has an isolated desktop provider
+// registered. A broker that merely advertises the desktops workload (for
+// example a remote broker with no dispatch path, or a co-located broker with
+// no isolated provider) is not ready, so placement refuses it early.
+func (a *LocalBrokerAdapter) PlacementReady(brokerID string) error {
+	a.mu.RLock()
+	mgr, ok := a.brokers[brokerID]
+	a.mu.RUnlock()
+	if !ok || !mgr.HasIsolatedProvider() {
+		return desktop.ErrIsolatedProviderRequired
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !a.allowSyntheticProvision {
-		return
-	}
-	if _, exists := a.brokers[broker.ID]; exists {
-		return
-	}
-	targetID := broker.ID
-	if broker.RuntimeTarget != nil && broker.RuntimeTarget.Type != "" {
-		targetID = broker.RuntimeTarget.Type + ":" + broker.ID
-	}
-	a.brokers[broker.ID] = desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
-		BrokerID:           broker.ID,
-		TargetID:           targetID,
-		SupportedWorkloads: broker.Capabilities.EffectiveSupportedWorkloads(),
-		EnabledWorkloads:   broker.Capabilities.EffectiveEnabledWorkloads(),
-		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
-			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(1024, 768, 1, 0x42)), nil
-		},
-	})
+	return nil
 }
 
 // SetOnHostPause registers a callback invoked whenever a desktop's host input

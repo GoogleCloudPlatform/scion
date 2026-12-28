@@ -78,6 +78,14 @@ type FixedConsoleConfig struct {
 	StateDir string
 }
 
+// A fixed console launches nothing and never starts a session on the Hub or
+// Runtime Broker host. It only dials the one address the operator configured
+// (a private forward to a separate machine or VM), as a view-only, project-bound
+// source with capacity one that generic placement never selects. The loopback or
+// private-socket check constrains the address form; that the forward leads off
+// the infrastructure host is the operator's responsibility and cannot be
+// verified here.
+
 // FixedConsole is a validated FixedConsoleConfig. It implements
 // ProjectBinding and supplies the single SourceFactory for the console.
 type FixedConsole struct {

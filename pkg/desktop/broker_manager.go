@@ -31,11 +31,15 @@ var (
 	ErrDesktopCapacityExhausted   = errors.New("runtime broker desktop capacity exhausted")
 	ErrAllocationNotFound         = errors.New("desktop allocation not found")
 	ErrBrokerDesktopManagerClosed = errors.New("runtime broker desktop manager is shutting down")
+	// ErrIsolatedProviderRequired is returned when no isolated desktop
+	// provider backs a broker. Desktop sessions never run directly on the Hub
+	// or Runtime Broker host, and nothing re-enables that.
+	ErrIsolatedProviderRequired = errors.New("desktop sessions require an isolated provider; running on the Hub or Runtime Broker host is prohibited")
 )
 
 // SourceFactory creates a CaptureSource for a newly provisioned desktop
-// allocation (e.g. a real RFBCaptureSource pointing at WayVNC, or a
-// SyntheticCaptureSource in simulation/component tests).
+// allocation (an isolated provider's source, or a fake in tests). A manager
+// without a SourceFactory refuses every allocation.
 type SourceFactory func(ctx context.Context, desktopID, allocationID string) (CaptureSource, error)
 
 // BrokerDesktopConfig configures a flat Runtime Broker's desktop workload
@@ -116,6 +120,12 @@ func (m *BrokerDesktopManager) ExcludedFromAutoPlacement() bool {
 	return m.cfg.Binding != nil
 }
 
+// HasIsolatedProvider reports whether a source provider is configured. A
+// manager without one refuses every allocation.
+func (m *BrokerDesktopManager) HasIsolatedProvider() bool {
+	return m.cfg.SourceFactory != nil
+}
+
 // CheckEligibility verifies target support ∩ local opt-in for desktops.
 func (m *BrokerDesktopManager) CheckEligibility() error {
 	m.mu.Lock()
@@ -155,6 +165,12 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 		m.mu.Unlock()
 		return nil, err
 	}
+	// Fail closed before any reservation: without an isolated provider the
+	// only remaining option would be the infrastructure host itself.
+	if m.cfg.SourceFactory == nil {
+		m.mu.Unlock()
+		return nil, ErrIsolatedProviderRequired
+	}
 	if existing, ok := m.byDesktopID[desktopID]; ok {
 		m.mu.Unlock()
 		return existing, nil
@@ -179,22 +195,16 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 	targetID := m.cfg.TargetID
 	m.mu.Unlock()
 
-	var src CaptureSource
-	var err error
-	if factory != nil {
-		src, err = factory(ctx, desktopID, allocationID)
-		if err != nil {
-			wrapped := fmt.Errorf("create desktop capture source: %w", err)
-			m.mu.Lock()
-			m.usedSlots--
-			delete(m.pending, desktopID)
-			pend.err = wrapped
-			close(pend.ready)
-			m.mu.Unlock()
-			return nil, wrapped
-		}
-	} else {
-		src = NewSyntheticCaptureSource(nil)
+	src, err := factory(ctx, desktopID, allocationID)
+	if err != nil {
+		wrapped := fmt.Errorf("create desktop capture source: %w", err)
+		m.mu.Lock()
+		m.usedSlots--
+		delete(m.pending, desktopID)
+		pend.err = wrapped
+		close(pend.ready)
+		m.mu.Unlock()
+		return nil, wrapped
 	}
 
 	m.mu.Lock()
