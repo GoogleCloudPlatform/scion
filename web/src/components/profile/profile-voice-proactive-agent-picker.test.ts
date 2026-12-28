@@ -1,0 +1,307 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  resetVoiceProactiveStoreForTests,
+  VoiceProactiveStore,
+  type VoiceProactivePreferences,
+} from '../../client/voice-proactive.js';
+import './profile-voice-proactive.js';
+import {
+  AGENT_SUGGESTION_LIMIT,
+  type ScionProfileVoiceProactive,
+} from './profile-voice-proactive.js';
+
+type Agent = { id: string; name: string; projectId?: string };
+
+function makePrefs(over: Partial<VoiceProactivePreferences> = {}): VoiceProactivePreferences {
+  return {
+    owner_user_id: 'user-1',
+    enabled: true,
+    delivery_mode: 'cards_only',
+    allowed_project_ids: [],
+    project_scope: 'all',
+    allowed_agent_ids: [],
+    agent_scope: 'selected',
+    muted_agent_ids: [],
+    allowed_categories: ['blocker'],
+    quiet_hours_enabled: false,
+    quiet_start_minute: null,
+    quiet_end_minute: null,
+    quiet_timezone: '',
+    revision: 1,
+    timezone_verified: false,
+    ...over,
+  };
+}
+
+function jsonRes(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('scion-profile-voice-proactive selected agents picker', () => {
+  let el: ScionProfileVoiceProactive;
+  let store: VoiceProactiveStore;
+  let fetchMock: ReturnType<typeof vi.fn<(input: string, init?: RequestInit) => Promise<Response>>>;
+  let agentUrls: string[];
+
+  beforeEach(() => {
+    resetVoiceProactiveStoreForTests();
+    store = new VoiceProactiveStore({ channel: null, setSinkIdSupported: false });
+    fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>();
+    vi.stubGlobal('fetch', fetchMock);
+    agentUrls = [];
+  });
+
+  afterEach(() => {
+    el?.remove();
+    store.dispose();
+    resetVoiceProactiveStoreForTests();
+    vi.unstubAllGlobals();
+  });
+
+  /** Serves agents in pages of `pageSize` via nextCursor. */
+  async function mount(prefs: VoiceProactivePreferences, agents: Agent[], pageSize = 200) {
+    fetchMock.mockImplementation((input: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (input === '/api/v1/voice/proactive/preferences' && method === 'GET') {
+        return Promise.resolve(jsonRes(prefs));
+      }
+      if (input.startsWith('/api/v1/voice/proactive/devices/')) {
+        return Promise.resolve(
+          jsonRes({
+            owner_user_id: 'user-1',
+            installation_id: store.getState().installationId,
+            device_label: 'This device',
+            allow_announcements: false,
+            muted: false,
+            revision: 0,
+          })
+        );
+      }
+      if (input === '/api/v1/projects') {
+        return Promise.resolve(
+          jsonRes({
+            projects: [
+              { id: 'proj-a', name: 'Atlas' },
+              { id: 'proj-b', name: 'Borealis' },
+            ],
+          })
+        );
+      }
+      if (input.startsWith('/api/v1/agents')) {
+        agentUrls.push(input);
+        const qs = new URL(input, 'http://x').searchParams;
+        const start = Number(qs.get('cursor') ?? 0);
+        const slice = agents.slice(start, start + pageSize);
+        const next = start + pageSize < agents.length ? String(start + pageSize) : undefined;
+        return Promise.resolve(jsonRes({ agents: slice, nextCursor: next }));
+      }
+      return Promise.resolve(jsonRes({}, 404));
+    });
+    el = document.createElement('scion-profile-voice-proactive') as ScionProfileVoiceProactive;
+    el.store = store;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-proactive-enabled]')).toBeTruthy();
+      expect(el.shadowRoot?.querySelector('[data-agent-add]')).toBeTruthy();
+    });
+    await vi.waitFor(() => {
+      expect(agentUrls.length).toBeGreaterThan(0);
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+  }
+
+  const q = <T extends HTMLElement>(sel: string): T | null => el.shadowRoot!.querySelector<T>(sel);
+  const qa = (sel: string): HTMLElement[] => Array.from(el.shadowRoot!.querySelectorAll(sel));
+  const active = (): Element | null => el.shadowRoot!.activeElement;
+
+  async function openPicker(): Promise<HTMLInputElement> {
+    q('[data-agent-add]')!.click();
+    await vi.waitFor(() => expect(q('[data-agent-picker-input]')).toBeTruthy());
+    await el.updateComplete;
+    return q<HTMLInputElement>('[data-agent-picker-input]')!;
+  }
+
+  async function type(input: HTMLInputElement, value: string): Promise<void> {
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+  }
+
+  async function key(input: HTMLElement, k: string): Promise<void> {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    await el.updateComplete;
+  }
+
+  it('renders selected rows only, not a checkbox list of all agents', async () => {
+    await mount(makePrefs({ allowed_agent_ids: ['a1'] }), [
+      { id: 'a1', name: 'Build', projectId: 'proj-a' },
+      { id: 'a2', name: 'Deploy', projectId: 'proj-a' },
+    ]);
+    expect(qa('[data-agent-id]').map((r) => r.dataset.agentId)).toEqual(['a1']);
+    expect(q('[data-proactive-agent-picker] input[type="checkbox"]')).toBeNull();
+    expect(q('[data-agent-picker-input]')).toBeNull();
+  });
+
+  it('shows empty-scope guidance and does not select anything implicitly', async () => {
+    await mount(makePrefs(), [{ id: 'a1', name: 'Build' }]);
+    expect(q('[data-agent-empty]')).toBeTruthy();
+    expect(qa('[data-agent-id]')).toHaveLength(0);
+  });
+
+  it('+ Add agent opens and focuses the autocomplete; selecting by click stores the agent ID', async () => {
+    await mount(makePrefs(), [
+      { id: 'a1', name: 'Build' },
+      { id: 'a2', name: 'Deploy' },
+    ]);
+    const input = await openPicker();
+    expect(active()).toBe(input);
+    await type(input, 'dep');
+    const opts = qa('[data-agent-option]');
+    expect(opts.map((o) => o.dataset.agentOption)).toEqual(['a2']);
+    opts[0].click();
+    await el.updateComplete;
+    expect(qa('[data-agent-id]').map((r) => r.dataset.agentId)).toEqual(['a2']);
+
+    fetchMock.mockResolvedValueOnce(jsonRes(makePrefs({ allowed_agent_ids: ['a2'], revision: 2 })));
+    q('[data-proactive-save]')!.click();
+    await vi.waitFor(() => expect(q('[data-proactive-account-saved]')).toBeTruthy());
+    const put = fetchMock.mock.calls.find((c) => c[1]?.method === 'PUT')!;
+    expect(JSON.parse(put[1]!.body as string).allowed_agent_ids).toEqual(['a2']);
+  });
+
+  it('disambiguates duplicate names by project and selects by ID', async () => {
+    await mount(makePrefs(), [
+      { id: 'a1', name: 'Build', projectId: 'proj-a' },
+      { id: 'a2', name: 'Build', projectId: 'proj-b' },
+    ]);
+    const input = await openPicker();
+    await type(input, 'build');
+    const opts = qa('[data-agent-option]');
+    expect(opts).toHaveLength(2);
+    expect(opts[0].textContent).toContain('Atlas');
+    expect(opts[1].textContent).toContain('Borealis');
+    opts[1].click();
+    await el.updateComplete;
+    const row = q('[data-agent-id="a2"]')!;
+    expect(row.textContent).toContain('Build (Borealis)');
+    expect(q('[data-agent-remove]')!.getAttribute('aria-label')).toBe('Remove Build (Borealis)');
+  });
+
+  it('prevents duplicate selections', async () => {
+    await mount(makePrefs({ allowed_agent_ids: ['a1'] }), [
+      { id: 'a1', name: 'Build' },
+      { id: 'a2', name: 'Bundle' },
+    ]);
+    const input = await openPicker();
+    await type(input, 'bu');
+    expect(qa('[data-agent-option]').map((o) => o.dataset.agentOption)).toEqual(['a2']);
+  });
+
+  it('loads beyond the first page and bounds suggestions', async () => {
+    const agents: Agent[] = Array.from({ length: 450 }, (_, i) => ({
+      id: `id-${i}`,
+      name: `worker-${i}`,
+    }));
+    await mount(makePrefs(), agents, 200);
+    expect(agentUrls).toHaveLength(3);
+    const input = await openPicker();
+    expect(qa('[data-agent-option]')).toHaveLength(AGENT_SUGGESTION_LIMIT);
+    await type(input, 'worker-449');
+    expect(qa('[data-agent-option]').map((o) => o.dataset.agentOption)).toEqual(['id-449']);
+  });
+
+  it('keeps saved unavailable entries visible and saved', async () => {
+    await mount(makePrefs({ allowed_agent_ids: ['gone-1', 'a1'] }), [{ id: 'a1', name: 'Build' }]);
+    const gone = q('[data-agent-id="gone-1"]')!;
+    expect(gone.textContent).toContain('Unavailable agent (gone-1)');
+    expect(gone.querySelector('[data-agent-remove]')!.getAttribute('aria-label')).toContain(
+      'gone-1'
+    );
+    fetchMock.mockResolvedValueOnce(
+      jsonRes(makePrefs({ allowed_agent_ids: ['gone-1', 'a1'], revision: 2 }))
+    );
+    const toggle = q<HTMLInputElement>('[data-proactive-enabled]')!;
+    toggle.checked = false;
+    toggle.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    q('[data-proactive-save]')!.click();
+    await vi.waitFor(() =>
+      expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PUT')).toBe(true)
+    );
+    const put = fetchMock.mock.calls.find((c) => c[1]?.method === 'PUT')!;
+    expect(JSON.parse(put[1]!.body as string).allowed_agent_ids).toEqual(['gone-1', 'a1']);
+  });
+
+  it('supports ArrowDown/ArrowUp/Enter and Escape from the keyboard', async () => {
+    await mount(makePrefs(), [
+      { id: 'a1', name: 'Alpha' },
+      { id: 'a2', name: 'Alpine' },
+      { id: 'a3', name: 'Alto' },
+    ]);
+    const input = await openPicker();
+    await type(input, 'al');
+    await key(input, 'ArrowDown');
+    await key(input, 'ArrowDown');
+    expect(input.getAttribute('aria-activedescendant')).toBe('agent-opt-2');
+    await key(input, 'ArrowUp');
+    expect(input.getAttribute('aria-activedescendant')).toBe('agent-opt-1');
+    await key(input, 'Enter');
+    expect(qa('[data-agent-id]').map((r) => r.dataset.agentId)).toEqual(['a2']);
+    await key(input, 'Escape');
+    await vi.waitFor(() => expect(active()).toBe(q('[data-agent-add]')));
+    expect(q('[data-agent-picker-input]')).toBeNull();
+  });
+
+  it('restores focus predictably after removing a row', async () => {
+    await mount(makePrefs({ allowed_agent_ids: ['a1', 'a2', 'a3'] }), [
+      { id: 'a1', name: 'One' },
+      { id: 'a2', name: 'Two' },
+      { id: 'a3', name: 'Three' },
+    ]);
+    q('[data-agent-id="a2"] [data-agent-remove]')!.click();
+    await vi.waitFor(() => expect(qa('[data-agent-id]')).toHaveLength(2));
+    expect(active()).toBe(q('[data-agent-id="a3"] [data-agent-remove]'));
+    q('[data-agent-id="a3"] [data-agent-remove]')!.click();
+    await vi.waitFor(() => expect(qa('[data-agent-id]')).toHaveLength(1));
+    expect(active()).toBe(q('[data-agent-id="a1"] [data-agent-remove]'));
+    q('[data-agent-id="a1"] [data-agent-remove]')!.click();
+    await vi.waitFor(() => expect(q('[data-agent-empty]')).toBeTruthy());
+    expect(active()).toBe(q('[data-agent-add]'));
+  });
+
+  it('Cancel discards picker edits and leaves muted agents unchanged', async () => {
+    await mount(makePrefs({ allowed_agent_ids: ['a1'], muted_agent_ids: ['a9'] }), [
+      { id: 'a1', name: 'Build' },
+      { id: 'a2', name: 'Deploy' },
+    ]);
+    const input = await openPicker();
+    await type(input, 'dep');
+    qa('[data-agent-option]')[0].click();
+    await el.updateComplete;
+    expect(qa('[data-agent-id]')).toHaveLength(2);
+    q('[data-proactive-cancel]')!.click();
+    await el.updateComplete;
+    expect(qa('[data-agent-id]').map((r) => r.dataset.agentId)).toEqual(['a1']);
+    expect(el.shadowRoot!.textContent).toContain('Muted source: a9');
+  });
+});

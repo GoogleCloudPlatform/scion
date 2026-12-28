@@ -101,7 +101,7 @@ describe('scion-profile-voice-proactive', () => {
       if (input === '/api/v1/projects') {
         return Promise.resolve(jsonRes({ projects: [{ id: 'proj-1', name: 'Atlas' }] }));
       }
-      if (input === '/api/v1/agents') {
+      if (input.startsWith('/api/v1/agents')) {
         return Promise.resolve(jsonRes({ agents: [{ id: 'agent-1', name: 'Build' }] }));
       }
       return Promise.resolve(jsonRes({}, 404));

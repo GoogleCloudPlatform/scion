@@ -51,6 +51,17 @@ interface ScopeOption {
   label: string;
 }
 
+interface AgentOption extends ScopeOption {
+  slug: string;
+  projectId: string;
+}
+
+/** Page size and page cap for loading the authorized agent directory. */
+const AGENT_PAGE_SIZE = 200;
+const AGENT_MAX_PAGES = 25;
+/** Maximum suggestions rendered by the Selected agents autocomplete. */
+export const AGENT_SUGGESTION_LIMIT = 8;
+
 const ALL_CATEGORIES: readonly { value: VoiceProactiveCategory; label: string }[] = [
   { value: 'blocker', label: 'Blocker' },
   { value: 'completion', label: 'Completion' },
@@ -169,7 +180,11 @@ export class ScionProfileVoiceProactive extends LitElement {
 
   // Scope picker options
   @state() private availableProjects: ScopeOption[] = [];
-  @state() private availableAgents: ScopeOption[] = [];
+  @state() private availableAgents: AgentOption[] = [];
+  @state() private agentDirectoryTruncated = false;
+  @state() private agentPickerOpen = false;
+  @state() private agentPickerQuery = '';
+  @state() private agentPickerActive = 0;
 
   // Device permission state
   @state() private devicePerm: VoiceDevicePermission | null = null;
@@ -333,6 +348,80 @@ export class ScionProfileVoiceProactive extends LitElement {
       margin-top: 0.625rem;
       padding-top: 0.625rem;
       border-top: 1px solid var(--scion-border);
+    }
+
+    .agent-picker {
+      margin-top: 0.625rem;
+      padding-top: 0.625rem;
+      border-top: 1px solid var(--scion-border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      align-items: flex-start;
+    }
+
+    .selected-agents,
+    .agent-combobox ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .selected-agents {
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      width: 100%;
+    }
+
+    .selected-agent {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .agent-combobox {
+      width: 100%;
+      max-width: 24rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .agent-combobox input {
+      min-height: 2.5rem;
+      padding: 0.375rem 0.5rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font: inherit;
+    }
+
+    .agent-combobox li[role='option'] {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.5rem;
+      min-height: 2.5rem;
+      align-items: center;
+      padding: 0.25rem 0.5rem;
+      cursor: pointer;
+      border-radius: var(--scion-radius);
+    }
+
+    .agent-combobox li[role='option'].active,
+    .agent-combobox li[role='option']:hover {
+      background: var(--scion-bg-subtle);
+    }
+
+    .option-project {
+      color: var(--scion-text-muted);
+      font-size: 0.8125rem;
+    }
+
+    [hidden] {
+      display: none !important;
     }
 
     .muted-sources-list {
@@ -574,9 +663,9 @@ export class ScionProfileVoiceProactive extends LitElement {
 
   private async loadScopeOptions(): Promise<void> {
     try {
-      const [projRes, agentRes] = await Promise.all([
+      const [projRes, agents] = await Promise.all([
         apiFetch('/api/v1/projects', { suppressAccessDeniedToast: true }),
-        apiFetch('/api/v1/agents', { suppressAccessDeniedToast: true }),
+        this.loadAgentDirectory(),
       ]);
       if (projRes.ok) {
         const body = (await projRes.json()) as {
@@ -587,18 +676,236 @@ export class ScionProfileVoiceProactive extends LitElement {
           .filter((p): p is { id: string; name?: string; slug?: string } => Boolean(p?.id))
           .map((p) => ({ id: p.id, label: p.name || p.slug || p.id }));
       }
-      if (agentRes.ok) {
-        const body = (await agentRes.json()) as {
-          agents?: Array<{ id?: string; name?: string; slug?: string }>;
-        };
-        const items = Array.isArray(body?.agents) ? body.agents : [];
-        this.availableAgents = items
-          .filter((a): a is { id: string; name?: string; slug?: string } => Boolean(a?.id))
-          .map((a) => ({ id: a.id, label: a.name || a.slug || a.id }));
+      if (agents) {
+        this.availableAgents = agents.options;
+        this.agentDirectoryTruncated = agents.truncated;
       }
     } catch {
       // Best-effort only; saved IDs still render cleanly.
     }
+  }
+
+  /** Follows nextCursor up to a bounded number of pages. */
+  private async loadAgentDirectory(): Promise<{
+    options: AgentOption[];
+    truncated: boolean;
+  } | null> {
+    const options: AgentOption[] = [];
+    const seen = new Set<string>();
+    let cursor = '';
+    for (let page = 0; page < AGENT_MAX_PAGES; page++) {
+      const qs = new URLSearchParams({ limit: String(AGENT_PAGE_SIZE) });
+      if (cursor) qs.set('cursor', cursor);
+      const res = await apiFetch(`/api/v1/agents?${qs.toString()}`, {
+        suppressAccessDeniedToast: true,
+      });
+      if (!res.ok) return page === 0 ? null : { options, truncated: true };
+      const body = (await res.json()) as {
+        agents?: Array<{ id?: string; name?: string; slug?: string; projectId?: string }>;
+        nextCursor?: string;
+      };
+      for (const a of Array.isArray(body?.agents) ? body.agents : []) {
+        if (!a?.id || seen.has(a.id)) continue;
+        seen.add(a.id);
+        options.push({
+          id: a.id,
+          label: a.name || a.slug || a.id,
+          slug: a.slug ?? '',
+          projectId: a.projectId ?? '',
+        });
+      }
+      cursor = body?.nextCursor ?? '';
+      if (!cursor) return { options, truncated: false };
+    }
+    return { options, truncated: true };
+  }
+
+  private projectLabel(projectId: string): string {
+    if (!projectId) return '';
+    return this.availableProjects.find((p) => p.id === projectId)?.label ?? '';
+  }
+
+  /** Agent label, with its project appended when the name is not unique. */
+  private agentDisplayLabel(opt: AgentOption): string {
+    const dup = this.availableAgents.some((a) => a.id !== opt.id && a.label === opt.label);
+    const project = dup ? this.projectLabel(opt.projectId) || opt.projectId : '';
+    return project ? `${opt.label} (${project})` : opt.label;
+  }
+
+  private agentSuggestions(): AgentOption[] {
+    const q = this.agentPickerQuery.trim().toLowerCase();
+    const taken = new Set(this.draft.allowedAgentIds);
+    const out: AgentOption[] = [];
+    for (const a of this.availableAgents) {
+      if (taken.has(a.id)) continue;
+      if (
+        q &&
+        !a.label.toLowerCase().includes(q) &&
+        !a.slug.toLowerCase().includes(q) &&
+        !this.projectLabel(a.projectId).toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      out.push(a);
+      if (out.length >= AGENT_SUGGESTION_LIMIT) break;
+    }
+    return out;
+  }
+
+  private async openAgentPicker(): Promise<void> {
+    this.agentPickerOpen = true;
+    this.agentPickerQuery = '';
+    this.agentPickerActive = 0;
+    await this.updateComplete;
+    this.shadowRoot?.querySelector<HTMLInputElement>('[data-agent-picker-input]')?.focus();
+  }
+
+  private closeAgentPicker(): void {
+    this.agentPickerOpen = false;
+    this.agentPickerQuery = '';
+    void this.updateComplete.then(() =>
+      this.shadowRoot?.querySelector<HTMLElement>('[data-agent-add]')?.focus()
+    );
+  }
+
+  private selectAgent(id: string): void {
+    if (this.draft.allowedAgentIds.includes(id)) return;
+    this.updateDraft({ allowedAgentIds: [...this.draft.allowedAgentIds, id] });
+    this.agentPickerQuery = '';
+    this.agentPickerActive = 0;
+    this.shadowRoot?.querySelector<HTMLInputElement>('[data-agent-picker-input]')?.focus();
+  }
+
+  private async removeSelectedAgent(id: string): Promise<void> {
+    const ids = this.draft.allowedAgentIds;
+    const idx = ids.indexOf(id);
+    if (idx < 0) return;
+    const next = ids.filter((x) => x !== id);
+    this.updateDraft({ allowedAgentIds: next });
+    await this.updateComplete;
+    const buttons = this.shadowRoot?.querySelectorAll<HTMLElement>('[data-agent-remove]');
+    const target =
+      buttons && buttons.length > 0 ? buttons[Math.min(idx, buttons.length - 1)] : null;
+    (target ?? this.shadowRoot?.querySelector<HTMLElement>('[data-agent-add]'))?.focus();
+  }
+
+  private onAgentPickerKeydown(e: KeyboardEvent): void {
+    const items = this.agentSuggestions();
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (items.length) this.agentPickerActive = (this.agentPickerActive + 1) % items.length;
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (items.length)
+        this.agentPickerActive = (this.agentPickerActive - 1 + items.length) % items.length;
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const pick = items[this.agentPickerActive];
+      if (pick) this.selectAgent(pick.id);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.closeAgentPicker();
+    }
+  }
+
+  private renderAgentPicker(): TemplateResult {
+    const suggestions = this.agentSuggestions();
+    const selected = this.draft.allowedAgentIds;
+    const active = Math.min(this.agentPickerActive, Math.max(suggestions.length - 1, 0));
+    return html`
+      <div class="agent-picker" data-proactive-agent-picker>
+        ${selected.length === 0
+          ? html`<span class="helper-text" data-agent-empty
+              >No agents selected. You will not receive agent updates until you add one.</span
+            >`
+          : html`
+              <ul class="selected-agents" aria-label="Selected agents">
+                ${selected.map((id) => {
+                  const opt = this.availableAgents.find((a) => a.id === id);
+                  const label = opt ? this.agentDisplayLabel(opt) : `Unavailable agent (${id})`;
+                  return html`
+                    <li class="selected-agent" data-agent-id=${id}>
+                      <span>${label}</span>
+                      <button
+                        type="button"
+                        class="btn icon-btn"
+                        data-agent-remove
+                        aria-label=${`Remove ${label}`}
+                        @click=${(): Promise<void> => this.removeSelectedAgent(id)}
+                      >
+                        <sl-icon name="trash" aria-hidden="true"></sl-icon>
+                      </button>
+                    </li>
+                  `;
+                })}
+              </ul>
+            `}
+        ${this.agentPickerOpen
+          ? html`
+              <div class="agent-combobox">
+                <input
+                  type="text"
+                  data-agent-picker-input
+                  role="combobox"
+                  autocomplete="off"
+                  aria-label="Search agents to add"
+                  aria-expanded=${suggestions.length > 0 ? 'true' : 'false'}
+                  aria-controls="agent-suggestions"
+                  aria-autocomplete="list"
+                  aria-activedescendant=${suggestions.length > 0 ? `agent-opt-${active}` : nothing}
+                  .value=${this.agentPickerQuery}
+                  @input=${(e: Event): void => {
+                    this.agentPickerQuery = (e.target as HTMLInputElement).value;
+                    this.agentPickerActive = 0;
+                  }}
+                  @keydown=${(e: KeyboardEvent): void => this.onAgentPickerKeydown(e)}
+                />
+                <ul id="agent-suggestions" role="listbox" aria-label="Matching agents">
+                  ${suggestions.map(
+                    (a, i) => html`
+                      <li
+                        id=${`agent-opt-${i}`}
+                        role="option"
+                        data-agent-option=${a.id}
+                        aria-selected=${i === active ? 'true' : 'false'}
+                        class=${i === active ? 'active' : ''}
+                        @mousedown=${(e: Event): void => e.preventDefault()}
+                        @click=${(): void => this.selectAgent(a.id)}
+                      >
+                        ${a.label}
+                        ${this.projectLabel(a.projectId)
+                          ? html`<span class="option-project"
+                              >${this.projectLabel(a.projectId)}</span
+                            >`
+                          : nothing}
+                      </li>
+                    `
+                  )}
+                </ul>
+                ${suggestions.length === 0
+                  ? html`<span class="helper-text" data-agent-no-match>No matching agents.</span>`
+                  : nothing}
+                ${this.agentDirectoryTruncated
+                  ? html`<span class="helper-text" data-agent-truncated
+                      >Showing agents from the first ${this.availableAgents.length} results. Type to
+                      narrow your search.</span
+                    >`
+                  : nothing}
+              </div>
+            `
+          : nothing}
+        <button
+          type="button"
+          class="btn"
+          data-agent-add
+          ?hidden=${this.agentPickerOpen}
+          @click=${(): Promise<void> => this.openAgentPicker()}
+        >
+          + Add agent
+        </button>
+      </div>
+    `;
   }
 
   private updateDraft(patch: Partial<AccountDraft>): void {
@@ -834,7 +1141,6 @@ export class ScionProfileVoiceProactive extends LitElement {
       this.availableProjects,
       this.draft.allowedProjectIds
     );
-    const agentOptions = this.mergedScopeOptions(this.availableAgents, this.draft.allowedAgentIds);
     const dirty = this.isAccountDirty();
 
     return html`
@@ -1085,33 +1391,7 @@ export class ScionProfileVoiceProactive extends LitElement {
                 <span>Selected agents</span>
               </label>
             </div>
-            ${this.draft.agentScope === 'selected'
-              ? html`
-                  <div class="scope-list" data-proactive-agent-picker>
-                    ${agentOptions.length === 0
-                      ? html`<span class="helper-text">No agents available to select.</span>`
-                      : agentOptions.map(
-                          (agent) => html`
-                            <label class="checkbox-row">
-                              <input
-                                type="checkbox"
-                                .checked=${this.draft.allowedAgentIds.includes(agent.id)}
-                                @change=${(e: Event): void =>
-                                  this.updateDraft({
-                                    allowedAgentIds: this.toggleListId(
-                                      this.draft.allowedAgentIds,
-                                      agent.id,
-                                      (e.target as HTMLInputElement).checked
-                                    ),
-                                  })}
-                              />
-                              <span>${agent.label}</span>
-                            </label>
-                          `
-                        )}
-                  </div>
-                `
-              : nothing}
+            ${this.draft.agentScope === 'selected' ? html` ${this.renderAgentPicker()} ` : nothing}
             ${this.draft.mutedAgentIds.length > 0
               ? html`
                   <ul class="muted-sources-list" aria-label="Muted sources">
