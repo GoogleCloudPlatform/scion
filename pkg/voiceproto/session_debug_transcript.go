@@ -77,10 +77,20 @@ func (s *Session) SetDebugTranscriptSink(sink DebugTranscriptSink, resolver Debu
 // epoch. For unnegotiated peers, this is a no-op so DisallowUnknownFields()
 // compatibility is strictly preserved.
 func (s *Session) EmitDebugTranscriptState(active bool, captureExpiresAt, expiresAt string, stopReason DebugTranscriptStopReason) error {
+	_, err := s.EmitDebugTranscriptStateAtEpoch(0, active, captureExpiresAt, expiresAt, stopReason)
+	return err
+}
+
+// EmitDebugTranscriptStateAtEpoch is EmitDebugTranscriptState with the
+// expected epoch checked atomically under the session lock: a non-zero
+// wantEpoch that no longer matches the session's current epoch emits nothing
+// and reports false, so an emitter that outlived its connection can never
+// publish into a successor epoch. It reports true when a frame was queued.
+func (s *Session) EmitDebugTranscriptStateAtEpoch(wantEpoch uint64, active bool, captureExpiresAt, expiresAt string, stopReason DebugTranscriptStopReason) (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.debugTranscriptNegotiated || !s.connected || !s.reconciled {
-		return nil
+	if !s.debugTranscriptNegotiated || !s.connected || !s.reconciled || (wantEpoch != 0 && wantEpoch != s.epoch) {
+		s.mu.Unlock()
+		return false, nil
 	}
 	msg := DebugTranscriptStateMessage{
 		V:                ProtocolVersion,
@@ -91,7 +101,18 @@ func (s *Session) EmitDebugTranscriptState(active bool, captureExpiresAt, expire
 		ExpiresAt:        expiresAt,
 		StopReason:       stopReason,
 	}
-	return s.emitMessageLocked(msg)
+	err := s.emitMessageLocked(msg)
+	// Frames emitted outside a client-driven call (capture start/stop/expiry)
+	// need the connection to flush them; the callback runs unlocked.
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	if notify != nil {
+		notify()
+	}
+	return true, nil
 }
 
 // HandleDebugPlaybackStatus processes a content-free debug.playback.status

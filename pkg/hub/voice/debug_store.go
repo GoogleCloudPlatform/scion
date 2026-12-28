@@ -169,6 +169,9 @@ type debugSession struct {
 	expiresAt  time.Time
 	stoppedAt  time.Time // zero while active
 	stopReason string
+	// stopWire is the closed WebSocket stop reason for the stop, distinct from
+	// the HTTP stopReason: a generic revoke never implies standing loss.
+	stopWire   voiceproto.DebugTranscriptStopReason
 	capReached bool
 	entries    []*DebugTranscriptEntry
 	byPlayback map[string]*DebugTranscriptEntry
@@ -193,11 +196,121 @@ type DebugCaptureStore struct {
 	owners  map[string][]*debugSession // oldest first
 	current map[string]string          // owner -> id of the most recently started log
 	nextGen uint64
+
+	subs    map[string]map[uint64]*DebugStateSub // owner -> lifecycle subscribers
+	nextSub uint64
 }
 
 // NewDebugCaptureStore constructs an empty store.
 func NewDebugCaptureStore(cfg DebugCaptureConfig) *DebugCaptureStore {
-	return &DebugCaptureStore{cfg: cfg.withDefaults(), owners: make(map[string][]*debugSession), current: make(map[string]string)}
+	return &DebugCaptureStore{cfg: cfg.withDefaults(), owners: make(map[string][]*debugSession), current: make(map[string]string), subs: make(map[string]map[uint64]*DebugStateSub)}
+}
+
+// DebugStateEvent is one capture lifecycle transition for an owner, captured
+// at the moment it happened. Active events carry the capture cutoff and no
+// reason; inactive events carry the closed wire reason (empty when unknown).
+type DebugStateEvent struct {
+	Active           bool
+	CaptureExpiresAt string
+	StopReason       voiceproto.DebugTranscriptStopReason
+}
+
+// maxDebugStateQueue bounds a subscriber's undelivered events.
+const maxDebugStateQueue = 16
+
+// DebugStateSub is an ordered, bounded queue of lifecycle events for one
+// owner. Events are never merged, so a Stop followed by a Start before the
+// consumer runs still yields the inactive event ahead of the new active one.
+type DebugStateSub struct {
+	ch chan struct{}
+	mu sync.Mutex
+	q  []DebugStateEvent
+}
+
+// Signal fires (coalesced) when events are pending; call Drain after it.
+func (d *DebugStateSub) Signal() <-chan struct{} { return d.ch }
+
+// Drain returns and clears the pending events in order.
+func (d *DebugStateSub) Drain() []DebugStateEvent {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := d.q
+	d.q = nil
+	return out
+}
+
+func (d *DebugStateSub) push(ev DebugStateEvent) {
+	d.mu.Lock()
+	if len(d.q) >= maxDebugStateQueue {
+		// Overflow: keep an inactive fence followed by the newest event so the
+		// consumer still sees the replacement of one capture by another.
+		d.q = append(d.q[:0], DebugStateEvent{})
+	}
+	d.q = append(d.q, ev)
+	d.mu.Unlock()
+	select {
+	case d.ch <- struct{}{}:
+	default:
+	}
+}
+
+// SubscribeState subscribes to the owner's capture lifecycle events and
+// returns, atomically with the registration, the owner's baseline state. Every
+// transition after the baseline is queued on the subscription, so the baseline
+// followed by the drained events is a gap-free, ordered stream. The store never
+// blocks on a subscriber.
+func (st *DebugCaptureStore) SubscribeState(owner string) (*DebugStateSub, DebugStateEvent, func()) {
+	sub := &DebugStateSub{ch: make(chan struct{}, 1)}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var baseline DebugStateEvent
+	if s := st.latestLocked(owner, st.now()); s != nil {
+		baseline = debugStateEventOf(s)
+	}
+	st.nextSub++
+	id := st.nextSub
+	if st.subs[owner] == nil {
+		st.subs[owner] = make(map[uint64]*DebugStateSub)
+	}
+	st.subs[owner][id] = sub
+	return sub, baseline, func() {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		delete(st.subs[owner], id)
+		if len(st.subs[owner]) == 0 {
+			delete(st.subs, owner)
+		}
+	}
+}
+
+func debugStateEventOf(s *debugSession) DebugStateEvent {
+	if s.active() {
+		return DebugStateEvent{Active: true, CaptureExpiresAt: s.captureEnd.UTC().Format(time.RFC3339Nano)}
+	}
+	return DebugStateEvent{StopReason: s.stopWire}
+}
+
+// notifyLocked publishes the state of s, a session that just changed, to the
+// owner's subscribers.
+func (st *DebugCaptureStore) notifyLocked(owner string, s *debugSession) {
+	if len(st.subs[owner]) == 0 {
+		return
+	}
+	ev := debugStateEventOf(s)
+	for _, sub := range st.subs[owner] {
+		sub.push(ev)
+	}
+}
+
+// StopWireReason returns the closed WebSocket stop reason of the owner's
+// latest capture, or "" when it is active or none is retained.
+func (st *DebugCaptureStore) StopWireReason(owner string) voiceproto.DebugTranscriptStopReason {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if s := st.latestLocked(owner, st.now()); s != nil && !s.active() {
+		return s.stopWire
+	}
+	return voiceproto.DebugStopReasonNone
 }
 
 func (st *DebugCaptureStore) now() time.Time { return st.cfg.Clock().UTC() }
@@ -222,10 +335,14 @@ func (st *DebugCaptureStore) sweepLocked(owner string, now time.Time) []*debugSe
 		if s.active() && (!gateOpen || gateToken != s.gateToken) {
 			s.stoppedAt = now
 			s.stopReason = DebugStopRevoked
+			s.stopWire = voiceproto.DebugStopReasonExperimentDisabled
+			st.notifyLocked(owner, s)
 		}
 		if s.active() && !now.Before(s.captureEnd) {
 			s.stoppedAt = s.captureEnd
 			s.stopReason = DebugStopCaptureExpired
+			s.stopWire = voiceproto.DebugStopReasonCaptureExpired
+			st.notifyLocked(owner, s)
 		}
 		kept = append(kept, s)
 	}
@@ -327,6 +444,7 @@ func (st *DebugCaptureStore) Start(owner string) (DebugTranscriptStatus, error) 
 	}
 	st.owners[owner] = append(list, s)
 	st.current[owner] = s.id
+	st.notifyLocked(owner, s)
 	// Idle cleanup: expire and delete this owner's data at the advertised
 	// times even if the owner never makes another request.
 	for _, d := range []time.Duration{st.cfg.CaptureWindow, st.cfg.CaptureWindow + st.cfg.Retention} {
@@ -383,23 +501,41 @@ func (st *DebugCaptureStore) Status(owner string) DebugTranscriptStatus {
 // Stop ends the owner's active capture and returns the latest status. Stopping
 // with nothing active is a no-op that returns the latest status.
 func (st *DebugCaptureStore) Stop(owner string) DebugTranscriptStatus {
-	return st.stop(owner, DebugStopUser)
+	return st.stop(owner, DebugStopUser, voiceproto.DebugStopReasonUserStopped)
 }
 
 // Revoke ends the owner's active capture because authorization was lost. It
 // is terminal: a later recovery of standing never resumes it, the owner must
 // Start a new capture.
+//
+// Revoke is generic (the owner's gate or eligibility closed), so its wire
+// reason is experiment_disabled; RevokeStanding is the only path that reports
+// standing_revoked.
 func (st *DebugCaptureStore) Revoke(owner string) DebugTranscriptStatus {
-	return st.stop(owner, DebugStopRevoked)
+	return st.stop(owner, DebugStopRevoked, voiceproto.DebugStopReasonExperimentDisabled)
 }
 
-func (st *DebugCaptureStore) stop(owner, reason string) DebugTranscriptStatus {
+// RevokeWithReason ends the owner's active capture with an explicit closed
+// wire reason; an empty reason makes no claim about why (inactive, no reason).
+func (st *DebugCaptureStore) RevokeWithReason(owner string, wire voiceproto.DebugTranscriptStopReason) DebugTranscriptStatus {
+	return st.stop(owner, DebugStopRevoked, wire)
+}
+
+// RevokeStanding ends the owner's active capture after a proven loss of
+// authorization standing. Over HTTP it is the same generic revoked status.
+func (st *DebugCaptureStore) RevokeStanding(owner string) DebugTranscriptStatus {
+	return st.stop(owner, DebugStopRevoked, voiceproto.DebugStopReasonStandingRevoked)
+}
+
+func (st *DebugCaptureStore) stop(owner, reason string, wire voiceproto.DebugTranscriptStopReason) DebugTranscriptStatus {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	now := st.now()
 	if s := st.activeLocked(owner, now); s != nil {
 		s.stoppedAt = now
 		s.stopReason = reason
+		s.stopWire = wire
+		st.notifyLocked(owner, s)
 	}
 	return st.statusOf(st.latestLocked(owner, now))
 }
@@ -442,8 +578,13 @@ func (st *DebugCaptureStore) DeleteSession(owner, sessionID string) (int, error)
 			continue
 		}
 		n := len(s.entries)
+		wasActive := s.active()
 		s.stopTimers()
 		s.stoppedAt, s.entries, s.byPlayback = st.now(), nil, nil
+		if wasActive {
+			s.stopWire = voiceproto.DebugStopReasonDeleted
+			st.notifyLocked(owner, s)
+		}
 		st.owners[owner] = append(list[:i:i], list[i+1:]...)
 		if len(st.owners[owner]) == 0 {
 			st.dropOwnerLocked(owner)
@@ -460,8 +601,13 @@ func (st *DebugCaptureStore) DeleteAll(owner string) int {
 	n := 0
 	for _, s := range st.sweepLocked(owner, st.now()) {
 		n += len(s.entries)
+		wasActive := s.active()
 		s.stopTimers()
 		s.stoppedAt, s.entries, s.byPlayback = st.now(), nil, nil
+		if wasActive {
+			s.stopWire = voiceproto.DebugStopReasonDeleted
+			st.notifyLocked(owner, s)
+		}
 	}
 	st.dropOwnerLocked(owner)
 	return n
