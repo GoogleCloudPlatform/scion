@@ -931,29 +931,58 @@ func TestSpokenConfirm_On_BundledLimitationIsSuppressedWhenAudioIsUnavailable(t 
 }
 
 type spokenDebugSink struct {
-	mu     sync.Mutex
-	events []string
+	mu      sync.Mutex
+	turns   []string
+	updates []string
 }
 
 func (r *spokenDebugSink) Active() bool { return true }
 func (r *spokenDebugSink) RecordTurn(ev TurnCaptureEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.events = append(r.events, fmt.Sprintf("%+v", ev))
+	r.turns = append(r.turns, fmt.Sprintf("%+v", ev))
 }
 func (r *spokenDebugSink) UpdatePlaybackStatus(id string, st PlaybackStatus) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.events = append(r.events, fmt.Sprintf("%s %+v", id, st))
+	r.updates = append(r.updates, fmt.Sprintf("%s %+v", id, st))
 }
 func (r *spokenDebugSink) dump() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return strings.Join(r.events, "\n")
+	all := append(append([]string(nil), r.turns...), r.updates...)
+	return strings.Join(all, "\n")
+}
+func (r *spokenDebugSink) turnCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.turns)
+}
+
+// noTranscriptSpokenProvider wraps scriptedSpokenProvider without implementing
+// TranscriptSynthesizer so spoken-confirm tests can exercise the no_transcript
+// spoken-unavailable path.
+type noTranscriptSpokenProvider struct {
+	inner *scriptedSpokenProvider
+}
+
+func (p *noTranscriptSpokenProvider) HasVerifiedSpeechInput() bool {
+	return p.inner.HasVerifiedSpeechInput()
+}
+func (p *noTranscriptSpokenProvider) PlanUtterance(ctx context.Context, req UtteranceRequest) (ProviderPlan, error) {
+	return p.inner.PlanUtterance(ctx, req)
+}
+func (p *noTranscriptSpokenProvider) RespondToReceipt(ctx context.Context, id string, res ToolResultMessage) (SpokenResponse, error) {
+	return p.inner.RespondToReceipt(ctx, id, res)
+}
+func (p *noTranscriptSpokenProvider) SynthesizeSpeech(ctx context.Context, ref, text string, format AudioFormat, frameCount int) ([][]byte, error) {
+	return p.inner.SynthesizeSpeech(ctx, ref, text, format, frameCount)
 }
 
 // The spoken-send flow carries the recipient, project and message body in its
-// readback and receipt; none of it may reach the opt-in debug capture.
+// readback and receipt; none of it may reach the opt-in debug capture,
+// including across all five spoken-unavailable paths (no_transcript,
+// mismatched_ts, synthesis_error, empty_ts, playback_gate_denied).
 func TestSpokenConfirm_NeverReachesDebugCapture(t *testing.T) {
 	const sentinel = "zebra-sentinel-8841"
 	run := func(t *testing.T, mode spoken.Mode, script func(h *spokenHarness)) {
@@ -961,8 +990,17 @@ func TestSpokenConfirm_NeverReachesDebugCapture(t *testing.T) {
 		sink := &spokenDebugSink{}
 		h.sess.SetDebugTranscriptSink(sink, nil)
 		script(h)
-		if out := sink.dump(); strings.Contains(out, sentinel) || strings.Contains(out, "Scout in Atlas") {
-			t.Fatalf("spoken-send content reached debug capture:\n%s", out)
+		// In ModeOn, spoken-confirm owns the readback/receipt/refusal speech
+		// via emitSpokenSpeechLocked and must record 0 debug turn events.
+		// In ModeOff, spoken confirmation is disabled and the ordinary tool
+		// receipt ("Okay, I sent it.") runs without recipient/project/body.
+		if mode == spoken.ModeOn {
+			if n := sink.turnCount(); n != 0 {
+				t.Fatalf("spoken-confirm ModeOn flow recorded %d debug turn events, want 0:\n%s", n, sink.dump())
+			}
+		}
+		if out := sink.dump(); strings.Contains(out, sentinel) || strings.Contains(out, "Scout in Atlas") || strings.Contains(out, SpokenAudioUnavailableCaption) {
+			t.Fatalf("spoken-send content or unavailable suffix reached debug capture:\n%s", out)
 		}
 	}
 	plan := func(h *spokenHarness) {
@@ -1006,6 +1044,73 @@ func TestSpokenConfirm_NeverReachesDebugCapture(t *testing.T) {
 	t.Run("on refusal", func(t *testing.T) {
 		run(t, spoken.ModeOn, func(h *spokenHarness) {
 			h.say(spokenSendPlan("tell scout in atlas "+sentinel, false, "scout", "atlas", sentinel))
+		})
+	})
+
+	// All five spoken-unavailable paths must show the truthful unavailable
+	// caption, emit zero audio frames/playback starts, and record 0 debug events.
+	assertUnavailableShown := func(t *testing.T, h *spokenHarness) {
+		t.Helper()
+		if n := len(h.sess.OutboundFrames()); n != 0 {
+			t.Fatalf("emitted %d audio frames, want 0", n)
+		}
+		shown := false
+		for _, m := range h.sess.OutboundMessages() {
+			if _, ok := m.(PlaybackStartMessage); ok {
+				t.Fatalf("unexpected playback.start on unavailable spoken path: %+v", m)
+			}
+			if c, ok := m.(CaptionUpdateMessage); ok && c.Speaker == CaptionSpeakerAssistant &&
+				(strings.Contains(c.Text, SpokenAudioUnavailableCaption) || strings.Contains(c.Text, AudioUnavailableText)) {
+				shown = true
+			}
+		}
+		if !shown {
+			t.Fatalf("spoken-unavailable path did not show %q; test is vacuous", SpokenAudioUnavailableCaption)
+		}
+	}
+
+	t.Run("unavailable/no_transcript", func(t *testing.T) {
+		run(t, spoken.ModeOn, func(h *spokenHarness) {
+			h.sess.mu.Lock()
+			h.sess.provider = &noTranscriptSpokenProvider{inner: h.prov}
+			h.sess.mu.Unlock()
+			plan(h)
+			assertUnavailableShown(t, h)
+		})
+	})
+	t.Run("unavailable/mismatched_ts", func(t *testing.T) {
+		run(t, spoken.ModeOn, func(h *spokenHarness) {
+			h.prov.transcript = func(string) string { return "Everything is fine." }
+			plan(h)
+			assertUnavailableShown(t, h)
+		})
+	})
+	t.Run("unavailable/synthesis_error", func(t *testing.T) {
+		run(t, spoken.ModeOn, func(h *spokenHarness) {
+			h.prov.synthHook = func(int) error { return errors.New("upstream down") }
+			plan(h)
+			assertUnavailableShown(t, h)
+		})
+	})
+	t.Run("unavailable/empty_ts", func(t *testing.T) {
+		run(t, spoken.ModeOn, func(h *spokenHarness) {
+			h.prov.transcript = func(string) string { return "" }
+			plan(h)
+			assertUnavailableShown(t, h)
+		})
+	})
+	t.Run("unavailable/playback_gate_denied_on", func(t *testing.T) {
+		run(t, spoken.ModeOn, func(h *spokenHarness) {
+			h.sess.SetPlaybackGate(func(context.Context) bool { return false })
+			plan(h)
+			assertUnavailableShown(t, h)
+		})
+	})
+	t.Run("unavailable/playback_gate_denied_off", func(t *testing.T) {
+		run(t, spoken.ModeOff, func(h *spokenHarness) {
+			h.sess.SetPlaybackGate(func(context.Context) bool { return false })
+			plan(h)
+			assertUnavailableShown(t, h)
 		})
 	})
 }
