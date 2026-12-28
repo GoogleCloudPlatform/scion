@@ -1101,33 +1101,34 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 	}
 
 	// Add all registered volumes. Every bind source, whatever produced it
-	// (workspace, home, configured volume, shared dir, git, auth file), is
-	// checked here against the Runtime Broker control paths, and the
-	// resolved source is what is mounted.
+	// (workspace, home, configured volume, shared dir, git, auth file,
+	// runtime staging dir), is checked here against the Runtime Broker
+	// control paths, and the resolved source is what is mounted and recorded
+	// in emittedBinds.
 	var emittedBinds []BindMount
-	for _, tgt := range volumeOrder {
-		spec := volumeMap[tgt]
-		src, err := checkBindSource(spec.src)
+	emitBind := func(rawSrc, tgt string, ro bool) (string, error) {
+		src, err := checkBindSource(rawSrc)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		if err := nfsScope.check(src); err != nil {
-			return nil, fmt.Errorf("bind mount at %s: %w", tgt, err)
+			return "", fmt.Errorf("bind mount at %s: %w", tgt, err)
 		}
 		val := fmt.Sprintf("%s:%s", src, tgt)
-		if spec.ro {
+		if ro {
 			val += ":ro"
 		}
 		addArg("-v", val)
 		if !isNamedVolume(src) {
 			emittedBinds = append(emittedBinds, BindMount{Source: src, Destination: tgt})
 		}
+		return src, nil
 	}
-	// The record of the binds (LabelBindSources) is emitted after every
-	// other label, below.
-	bindSourcesLabel, err := encodeBindSourcesLabel(emittedBinds)
-	if err != nil {
-		return nil, fmt.Errorf("recording container binds: %w", err)
+	for _, tgt := range volumeOrder {
+		spec := volumeMap[tgt]
+		if _, err := emitBind(spec.src, tgt, spec.ro); err != nil {
+			return nil, err
+		}
 	}
 
 	// (The whole repo root is never mounted read-write any more: the
@@ -1173,9 +1174,12 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 	// so key bytes never enter argv or container env. Both env vars are
 	// runtime-owned and emitted directly after addArg's reservedAgentEnvName filter.
 	if config.gitSSHHostStagingDir != "" {
-		addArg("-v", config.gitSSHHostStagingDir+":"+containerGitSSHSourceDir+":ro")
+		src, err := emitBind(config.gitSSHHostStagingDir, containerGitSSHSourceDir, true)
+		if err != nil {
+			return nil, err
+		}
 		addArg("--mount", "type=tmpfs,destination="+k8sMemDir)
-		addArg("--label", labelGitSSHStagingDir+"="+config.gitSSHHostStagingDir)
+		addArg("--label", labelGitSSHStagingDir+"="+src)
 		args = append(args,
 			"-e", stagedsecrets.GitSSHSourceDirEnv+"="+containerGitSSHSourceDir,
 			"-e", stagedsecrets.GitSSHDirEnv+"="+containerGitSSHDir,
@@ -1191,8 +1195,11 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 	// container path enters the container environment (never any secret value),
 	// emitted directly after addArg's reservedAgentEnvName filter.
 	if config.envSecretsHostStagingDir != "" {
-		addArg("-v", config.envSecretsHostStagingDir+":"+containerEnvSecretsDir)
-		addArg("--label", labelEnvSecretsStagingDir+"="+config.envSecretsHostStagingDir)
+		src, err := emitBind(config.envSecretsHostStagingDir, containerEnvSecretsDir, false)
+		if err != nil {
+			return nil, err
+		}
+		addArg("--label", labelEnvSecretsStagingDir+"="+src)
 		args = append(args, "-e", stagedsecrets.EnvSecretsDirEnv+"="+containerEnvSecretsDir)
 	}
 
@@ -1286,8 +1293,13 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 		addArg("--label", fmt.Sprintf("scion.template=%s", config.Template))
 	}
 
-	// The record of the binds goes last, so no earlier label can stand in
+	// The record of the binds goes last, after every bind mount has been
+	// emitted and after every other label, so no earlier label can stand in
 	// for it (LabelBindSources).
+	bindSourcesLabel, err := encodeBindSourcesLabel(emittedBinds)
+	if err != nil {
+		return nil, fmt.Errorf("recording container binds: %w", err)
+	}
 	addArg("--label", LabelBindSources+"="+bindSourcesLabel)
 
 	// Get command from harness.
