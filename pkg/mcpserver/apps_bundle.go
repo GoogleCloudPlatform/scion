@@ -185,51 +185,102 @@ func isDataURI(raw string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "data:")
 }
 
-func encodeDataURI(mediaType string, data []byte) string {
+func normalizeDataURIMediaType(mediaType string) string {
 	mt := strings.TrimSpace(mediaType)
 	if mt == "" {
-		mt = "application/octet-stream"
+		return "application/octet-stream"
 	}
+	return mt
+}
+
+func encodedDataURILen(mediaType string, rawLen int) int {
+	mt := normalizeDataURIMediaType(mediaType)
+	return len("data:") + len(mt) + len(";base64,") + base64.StdEncoding.EncodedLen(rawLen)
+}
+
+func encodeDataURI(mediaType string, data []byte) string {
+	mt := normalizeDataURIMediaType(mediaType)
 	return "data:" + mt + ";base64," + base64.StdEncoding.EncodeToString(data)
 }
 
-func rewriteCSSURLs(cssPath string, cssBytes []byte, fetchLocal func(string) ([]byte, string, error)) (string, error) {
+type srcdocBudget struct {
+	used  int
+	limit int
+}
+
+func (b *srcdocBudget) add(n int) error {
+	if n <= 0 {
+		return nil
+	}
+	if n > b.limit-b.used {
+		return fmt.Errorf("inlined srcdoc exceeds %d byte limit", b.limit)
+	}
+	b.used += n
+	return nil
+}
+
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if len(p) > l.limit-l.buf.Len() {
+		return 0, fmt.Errorf("inlined srcdoc exceeds %d byte limit", l.limit)
+	}
+	return l.buf.Write(p)
+}
+
+func rewriteCSSURLs(
+	cssPath string,
+	cssBytes []byte,
+	inlineDataURI func(resolved string) (string, error),
+) (string, error) {
 	cssText := string(cssBytes)
-	var firstErr error
-	replaced := reCSSURL.ReplaceAllStringFunc(cssText, func(match string) string {
-		if firstErr != nil {
-			return match
+	var out strings.Builder
+	pos := 0
+	for pos < len(cssText) {
+		loc := reCSSURL.FindStringSubmatchIndex(cssText[pos:])
+		if loc == nil {
+			out.WriteString(cssText[pos:])
+			break
 		}
-		sub := reCSSURL.FindStringSubmatch(match)
-		if len(sub) < 4 {
-			return match
-		}
-		rawTarget := strings.TrimSpace(sub[1])
-		if rawTarget == "" {
-			rawTarget = strings.TrimSpace(sub[2])
-		}
-		if rawTarget == "" {
-			rawTarget = strings.TrimSpace(sub[3])
+		matchStart := pos + loc[0]
+		matchEnd := pos + loc[1]
+		out.WriteString(cssText[pos:matchStart])
+
+		var rawTarget string
+		for _, grp := range [][2]int{{loc[2], loc[3]}, {loc[4], loc[5]}, {loc[6], loc[7]}} {
+			if grp[0] >= 0 && grp[1] >= 0 {
+				if cand := strings.TrimSpace(cssText[pos+grp[0] : pos+grp[1]]); cand != "" {
+					rawTarget = cand
+					break
+				}
+			}
 		}
 		if rawTarget == "" || strings.HasPrefix(rawTarget, "#") || isDataURI(rawTarget) {
-			return match
+			out.WriteString(cssText[matchStart:matchEnd])
+			pos = matchEnd
+			continue
 		}
 		resolved, err := resolveBundleRelativePath(cssPath, rawTarget)
 		if err != nil {
-			firstErr = err
-			return match
+			return "", err
 		}
-		b, mt, err := fetchLocal(resolved)
+		dataURI, err := inlineDataURI(resolved)
 		if err != nil {
-			firstErr = err
-			return match
+			return "", err
 		}
-		return fmt.Sprintf("url(%q)", encodeDataURI(mt, b))
-	})
-	if firstErr != nil {
-		return "", firstErr
+		if strings.ContainsAny(dataURI, "\"\\\n\r") {
+			fmt.Fprintf(&out, "url(%q)", dataURI)
+		} else {
+			out.WriteString(`url("`)
+			out.WriteString(dataURI)
+			out.WriteString(`")`)
+		}
+		pos = matchEnd
 	}
-	return reStyleClose.ReplaceAllString(replaced, `<\/$1`), nil
+	return reStyleClose.ReplaceAllString(out.String(), `<\/$1`), nil
 }
 
 // inlineAuthoredBundle transforms an unchanged scion.app.v1 HTML entry and its
@@ -243,9 +294,34 @@ func inlineAuthoredBundle(
 	if !isHTMLEntryPath(entryPath) {
 		return nil, fmt.Errorf("entry %q is not an HTML file", entryPath)
 	}
+	budget := &srcdocBudget{limit: maxAuthoredSrcdocBytes}
+	if err := budget.add(len(entryBytes)); err != nil {
+		return nil, err
+	}
+
 	doc, err := html.Parse(bytes.NewReader(entryBytes))
 	if err != nil {
 		return nil, fmt.Errorf("parse entry HTML: %w", err)
+	}
+
+	dataURICache := make(map[string]string)
+	inlineDataURI := func(resolved string) (string, error) {
+		if cached, ok := dataURICache[resolved]; ok {
+			if err := budget.add(len(cached)); err != nil {
+				return "", err
+			}
+			return cached, nil
+		}
+		b, mt, err := fetchLocal(resolved)
+		if err != nil {
+			return "", err
+		}
+		if err := budget.add(encodedDataURILen(mt, len(b))); err != nil {
+			return "", err
+		}
+		uri := encodeDataURI(mt, b)
+		dataURICache[resolved] = uri
+		return uri, nil
 	}
 
 	var (
@@ -309,11 +385,19 @@ func inlineAuthoredBundle(
 					if err != nil {
 						return fmt.Errorf("inline script %q: %w", resolved, err)
 					}
+					if err := budget.add(len(jsBytes)); err != nil {
+						return fmt.Errorf("inline script %q: %w", resolved, err)
+					}
 					jsText := string(jsBytes)
 					if strings.Contains(jsText, scionAppBootstrapMarker) {
 						hasHelper = true
 					}
 					escaped := reScriptClose.ReplaceAllString(jsText, `<\/$1`)
+					if extra := len(escaped) - len(jsBytes); extra > 0 {
+						if err := budget.add(extra); err != nil {
+							return fmt.Errorf("inline script %q: %w", resolved, err)
+						}
+					}
 					// Drop src, integrity, crossorigin; keep other attributes (e.g. type, data-review-id).
 					filtered := make([]html.Attribute, 0, len(n.Attr))
 					for _, a := range n.Attr {
@@ -373,7 +457,10 @@ func inlineAuthoredBundle(
 						if err != nil {
 							return fmt.Errorf("inline stylesheet %q: %w", resolved, err)
 						}
-						inlinedCSS, err := rewriteCSSURLs(resolved, cssBytes, fetchLocal)
+						if err := budget.add(len(cssBytes)); err != nil {
+							return fmt.Errorf("inline stylesheet %q: %w", resolved, err)
+						}
+						inlinedCSS, err := rewriteCSSURLs(resolved, cssBytes, inlineDataURI)
 						if err != nil {
 							return fmt.Errorf("rewrite css %q: %w", resolved, err)
 						}
@@ -395,11 +482,11 @@ func inlineAuthoredBundle(
 							if err != nil {
 								return fmt.Errorf("icon href: %w", err)
 							}
-							b, mt, err := fetchLocal(resolved)
+							uri, err := inlineDataURI(resolved)
 							if err != nil {
 								return fmt.Errorf("inline icon %q: %w", resolved, err)
 							}
-							n.Attr[hrefIdx].Val = encodeDataURI(mt, b)
+							n.Attr[hrefIdx].Val = uri
 						}
 					} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(n.Attr[hrefIdx].Val)), "http") ||
 						strings.HasPrefix(strings.TrimSpace(n.Attr[hrefIdx].Val), "//") {
@@ -417,11 +504,11 @@ func inlineAuthoredBundle(
 						if err != nil {
 							return fmt.Errorf("<%s src>: %w", tag, err)
 						}
-						b, mt, err := fetchLocal(resolved)
+						uri, err := inlineDataURI(resolved)
 						if err != nil {
 							return fmt.Errorf("inline <%s src=%q>: %w", tag, resolved, err)
 						}
-						n.Attr[i].Val = encodeDataURI(mt, b)
+						n.Attr[i].Val = uri
 					}
 				}
 			}
@@ -466,17 +553,14 @@ func inlineAuthoredBundle(
 		headNode.InsertBefore(cspMeta, headNode.FirstChild)
 	}
 
-	var out bytes.Buffer
-	if err := html.Render(&out, doc); err != nil {
+	out := &limitedBuffer{limit: maxAuthoredSrcdocBytes}
+	if err := html.Render(out, doc); err != nil {
 		return nil, fmt.Errorf("render inlined HTML: %w", err)
-	}
-	if out.Len() > maxAuthoredSrcdocBytes {
-		return nil, fmt.Errorf("inlined srcdoc exceeds %d byte limit", maxAuthoredSrcdocBytes)
 	}
 
 	return &AuthoredBundlePayload{
 		Entry:      entryPath,
-		SrcdocHTML: out.String(),
+		SrcdocHTML: out.buf.String(),
 		ReviewIDs:  reviewIDs,
 	}, nil
 }

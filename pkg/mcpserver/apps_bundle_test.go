@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -166,59 +167,157 @@ func TestInlineAuthoredBundle_EscapesScriptAndStyleCloseTags(t *testing.T) {
 	}
 }
 
+func TestResolveBundleRelativePath(t *testing.T) {
+	validCases := []struct {
+		base string
+		ref  string
+		want string
+	}{
+		{base: "index.html", ref: "./app.js", want: "app.js"},
+		{base: "index.html", ref: "img/icon.png", want: "img/icon.png"},
+		{base: "css/styles.css", ref: "../img/icon.png", want: "img/icon.png"},
+		{base: "index.html", ref: "app.js?v=1#top", want: "app.js"},
+	}
+	for _, tc := range validCases {
+		got, err := resolveBundleRelativePath(tc.base, tc.ref)
+		if err != nil {
+			t.Errorf("resolveBundleRelativePath(%q, %q) unexpected error: %v", tc.base, tc.ref, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("resolveBundleRelativePath(%q, %q) = %q, want %q", tc.base, tc.ref, got, tc.want)
+		}
+	}
+
+	invalidCases := []struct {
+		name       string
+		base       string
+		ref        string
+		wantSubstr string
+	}{
+		{name: "empty", base: "index.html", ref: "   ", wantSubstr: "empty"},
+		{name: "http scheme", base: "index.html", ref: "http://cdn.example/x.js", wantSubstr: "disallowed asset scheme"},
+		{name: "https scheme", base: "index.html", ref: "https://cdn.example/x.js", wantSubstr: "disallowed asset scheme"},
+		{name: "protocol-relative", base: "index.html", ref: "//cdn.example/x.js", wantSubstr: "disallowed asset scheme"},
+		{name: "javascript scheme", base: "index.html", ref: "javascript:alert(1)", wantSubstr: "disallowed asset scheme"},
+		{name: "data scheme", base: "index.html", ref: "data:text/javascript,1", wantSubstr: "disallowed asset scheme"},
+		{name: "file scheme", base: "index.html", ref: "file:///etc/passwd", wantSubstr: "disallowed asset scheme"},
+		{name: "blob scheme", base: "index.html", ref: "blob:https://example/1", wantSubstr: "disallowed asset scheme"},
+		{name: "absolute path", base: "index.html", ref: "/etc/passwd", wantSubstr: "invalid relative path"},
+		{name: "backslash path", base: "index.html", ref: `img\icon.png`, wantSubstr: "invalid relative path"},
+		{name: "nul byte", base: "index.html", ref: "app\x00.js", wantSubstr: "invalid relative path"},
+		{name: "parent traversal from root", base: "index.html", ref: "../escape.js", wantSubstr: "path escapes bundle root"},
+		{name: "bare dotdot", base: "index.html", ref: "..", wantSubstr: "path escapes bundle root"},
+		{name: "nested traversal beyond root", base: "css/styles.css", ref: "../../escape.png", wantSubstr: "path escapes bundle root"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveBundleRelativePath(tc.base, tc.ref)
+			if err == nil {
+				t.Fatalf("resolveBundleRelativePath(%q, %q) = %q, want error containing %q", tc.base, tc.ref, got, tc.wantSubstr)
+			}
+			if !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("resolveBundleRelativePath(%q, %q) error = %q, want substring %q", tc.base, tc.ref, err.Error(), tc.wantSubstr)
+			}
+		})
+	}
+}
+
 func TestInlineAuthoredBundle_RejectsIneligibleBundles(t *testing.T) {
 	helper := []byte(`/* scion.app.v1:bootstrap */`)
+	// Disallowed paths are intentionally present in extra so that rejection must
+	// come from the path/scheme guards rather than a missing-file error.
 	cases := []struct {
-		name  string
-		entry string
-		html  string
-		extra map[string][]byte
+		name       string
+		entry      string
+		html       string
+		extra      map[string][]byte
+		wantSubstr string
 	}{
 		{
-			name:  "non-html entry",
-			entry: "README.md",
-			html:  "# hello",
+			name:       "non-html entry",
+			entry:      "README.md",
+			html:       "# hello",
+			wantSubstr: "not an HTML file",
 		},
 		{
-			name:  "missing scion-app-helper",
-			entry: "index.html",
-			html:  `<!doctype html><html><body><p>Plain page</p></body></html>`,
+			name:       "missing scion-app-helper",
+			entry:      "index.html",
+			html:       `<!doctype html><html><body><p>Plain page</p></body></html>`,
+			wantSubstr: "does not include scion.app.v1 helper",
 		},
 		{
 			name:  "external script",
 			entry: "index.html",
 			html:  `<!doctype html><html><body><script src="https://cdn.example/x.js"></script><script src="./h.js"></script></body></html>`,
-			extra: map[string][]byte{"h.js": helper},
+			extra: map[string][]byte{
+				"h.js":                     helper,
+				"https://cdn.example/x.js": []byte(`console.log("x");`),
+			},
+			wantSubstr: "disallowed asset scheme",
+		},
+		{
+			name:  "protocol-relative script",
+			entry: "index.html",
+			html:  `<!doctype html><html><body><script src="//cdn.example/x.js"></script><script src="./h.js"></script></body></html>`,
+			extra: map[string][]byte{
+				"h.js":               helper,
+				"//cdn.example/x.js": []byte(`console.log("x");`),
+				"cdn.example/x.js":   []byte(`console.log("x");`),
+			},
+			wantSubstr: "disallowed asset scheme",
 		},
 		{
 			name:  "external stylesheet",
 			entry: "index.html",
 			html:  `<!doctype html><html><head><link rel="stylesheet" href="https://cdn.example/a.css"></head><body><script src="./h.js"></script></body></html>`,
-			extra: map[string][]byte{"h.js": helper},
+			extra: map[string][]byte{
+				"h.js":                      helper,
+				"https://cdn.example/a.css": []byte(`body{}`),
+			},
+			wantSubstr: "disallowed asset scheme",
 		},
 		{
 			name:  "path traversal script",
 			entry: "index.html",
 			html:  `<!doctype html><html><body><script src="../escape.js"></script><script src="./h.js"></script></body></html>`,
-			extra: map[string][]byte{"h.js": helper},
+			extra: map[string][]byte{
+				"h.js":         helper,
+				"../escape.js": []byte(`console.log("escaped");`),
+			},
+			wantSubstr: "path escapes bundle root",
 		},
 		{
-			name:  "missing local script",
+			name:  "path traversal css url",
 			entry: "index.html",
-			html:  `<!doctype html><html><body><script src="./missing.js"></script><script src="./h.js"></script></body></html>`,
-			extra: map[string][]byte{"h.js": helper},
+			html:  `<!doctype html><html><head><link rel="stylesheet" href="./s.css"></head><body><script src="./h.js"></script></body></html>`,
+			extra: map[string][]byte{
+				"h.js":          helper,
+				"s.css":         []byte(`body { background: url('../escape.png'); }`),
+				"../escape.png": {0x89, 0x50, 0x4e, 0x47},
+			},
+			wantSubstr: "path escapes bundle root",
 		},
 		{
-			name:  "nested iframe",
-			entry: "index.html",
-			html:  `<!doctype html><html><body><iframe src="https://evil.example"></iframe><script src="./h.js"></script></body></html>`,
-			extra: map[string][]byte{"h.js": helper},
+			name:       "missing local script",
+			entry:      "index.html",
+			html:       `<!doctype html><html><body><script src="./missing.js"></script><script src="./h.js"></script></body></html>`,
+			extra:      map[string][]byte{"h.js": helper},
+			wantSubstr: `missing "missing.js"`,
 		},
 		{
-			name:  "disallowed meta csp",
-			entry: "index.html",
-			html:  `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body><script src="./h.js"></script></body></html>`,
-			extra: map[string][]byte{"h.js": helper},
+			name:       "nested iframe",
+			entry:      "index.html",
+			html:       `<!doctype html><html><body><iframe src="https://evil.example"></iframe><script src="./h.js"></script></body></html>`,
+			extra:      map[string][]byte{"h.js": helper},
+			wantSubstr: "unsupported nested or base element <iframe>",
+		},
+		{
+			name:       "disallowed meta csp",
+			entry:      "index.html",
+			html:       `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body><script src="./h.js"></script></body></html>`,
+			extra:      map[string][]byte{"h.js": helper},
+			wantSubstr: "disallowed <meta",
 		},
 	}
 
@@ -232,11 +331,137 @@ func TestInlineAuthoredBundle_RejectsIneligibleBundles(t *testing.T) {
 				}
 				return nil, "", fmt.Errorf("missing %q", rel)
 			}
-			if _, err := inlineAuthoredBundle(tc.entry, []byte(tc.html), fetchLocal); err == nil {
+			_, err := inlineAuthoredBundle(tc.entry, []byte(tc.html), fetchLocal)
+			if err == nil {
 				t.Fatalf("expected inlineAuthoredBundle to reject %s, but got nil error", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("inlineAuthoredBundle(%s) error = %q, want substring %q", tc.name, err.Error(), tc.wantSubstr)
 			}
 		})
 	}
+}
+
+func TestInlineAuthoredBundle_RunningBudgetFailsFastOnRepeatedAsset(t *testing.T) {
+	helper := []byte(`/* scion.app.v1:bootstrap */`)
+	// 100 KiB raw PNG -> ~136 KiB base64 data URI.
+	// 4 MiB budget fits at most ~30 copies; 1,000 references would amplify to ~136 MiB without a running budget.
+	bigPNG := make([]byte, 100<<10)
+	copy(bigPNG, []byte{0x89, 0x50, 0x4e, 0x47})
+
+	t.Run("repeated HTML img refs", func(t *testing.T) {
+		var sb strings.Builder
+		sb.WriteString(`<!doctype html><html><body><script src="./h.js"></script>`)
+		for range 1000 {
+			sb.WriteString(`<img src="./big.png">`)
+		}
+		sb.WriteString(`</body></html>`)
+
+		var imgFetches int
+		fetchLocal := func(rel string) ([]byte, string, error) {
+			switch rel {
+			case "h.js":
+				return helper, "text/javascript", nil
+			case "big.png":
+				imgFetches++
+				return bigPNG, "image/png", nil
+			default:
+				return nil, "", fmt.Errorf("missing %q", rel)
+			}
+		}
+
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := inlineAuthoredBundle("index.html", []byte(sb.String()), fetchLocal)
+		runtime.ReadMemStats(&after)
+		if err == nil {
+			t.Fatalf("expected error when repeated img references exceed srcdoc budget")
+		}
+		if !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("error = %q, want budget limit error", err.Error())
+		}
+		if imgFetches > 35 {
+			t.Fatalf("expected inliner to abort as soon as running budget is exceeded, but fetched big.png %d times (out of 1000 refs)", imgFetches)
+		}
+		if allocDelta := after.TotalAlloc - before.TotalAlloc; allocDelta > 16<<20 {
+			t.Fatalf("expected bounded allocation on repeated img refs, allocated %d bytes (>16 MiB)", allocDelta)
+		}
+	})
+
+	t.Run("repeated CSS url refs", func(t *testing.T) {
+		var css strings.Builder
+		for i := range 5000 {
+			fmt.Fprintf(&css, ".c%d{background:url('./big.png');}", i)
+		}
+		htmlDoc := `<!doctype html><html><head><link rel="stylesheet" href="./s.css"></head><body><script src="./h.js"></script></body></html>`
+
+		var imgFetches int
+		fetchLocal := func(rel string) ([]byte, string, error) {
+			switch rel {
+			case "h.js":
+				return helper, "text/javascript", nil
+			case "s.css":
+				return []byte(css.String()), "text/css", nil
+			case "big.png":
+				imgFetches++
+				return bigPNG, "image/png", nil
+			default:
+				return nil, "", fmt.Errorf("missing %q", rel)
+			}
+		}
+
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := inlineAuthoredBundle("index.html", []byte(htmlDoc), fetchLocal)
+		runtime.ReadMemStats(&after)
+		if err == nil {
+			t.Fatalf("expected error when repeated CSS url() references exceed srcdoc budget")
+		}
+		if !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("error = %q, want budget limit error", err.Error())
+		}
+		if imgFetches > 35 {
+			t.Fatalf("expected CSS url rewriter to abort as soon as running budget is exceeded, but fetched big.png %d times (out of 5000 refs)", imgFetches)
+		}
+		// Without a running budget, 5,000 × 136 KiB would allocate ~680 MiB;
+		// with the running budget, total allocation stays O(4 MiB budget).
+		if allocDelta := after.TotalAlloc - before.TotalAlloc; allocDelta > 32<<20 {
+			t.Fatalf("expected bounded allocation on repeated CSS url() refs, allocated %d bytes (>32 MiB)", allocDelta)
+		}
+	})
+
+	t.Run("repeated script refs", func(t *testing.T) {
+		bigJS := append([]byte(`/* scion.app.v1:bootstrap */`), make([]byte, 100<<10)...)
+		for i := len(`/* scion.app.v1:bootstrap */`); i < len(bigJS); i++ {
+			bigJS[i] = ' '
+		}
+		var sb strings.Builder
+		sb.WriteString(`<!doctype html><html><body>`)
+		for range 100 {
+			sb.WriteString(`<script src="./big.js"></script>`)
+		}
+		sb.WriteString(`</body></html>`)
+
+		var jsFetches int
+		fetchLocal := func(rel string) ([]byte, string, error) {
+			if rel == "big.js" {
+				jsFetches++
+				return bigJS, "text/javascript", nil
+			}
+			return nil, "", fmt.Errorf("missing %q", rel)
+		}
+
+		_, err := inlineAuthoredBundle("index.html", []byte(sb.String()), fetchLocal)
+		if err == nil {
+			t.Fatalf("expected error when repeated script references exceed srcdoc budget")
+		}
+		if !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("error = %q, want budget limit error", err.Error())
+		}
+		if jsFetches > 45 {
+			t.Fatalf("expected script inliner to abort as soon as running budget is exceeded, but fetched big.js %d times (out of 100 refs)", jsFetches)
+		}
+	})
 }
 
 func TestMCPApps_AppLoadIncludeBundle_MetadataOnlyAndFallback(t *testing.T) {
