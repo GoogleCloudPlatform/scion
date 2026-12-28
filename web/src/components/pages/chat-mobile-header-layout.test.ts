@@ -15,13 +15,15 @@
  */
 
 /**
- * Conversation header layout contract (ptone/scion#9657):
+ * Conversation header layout contract (ptone/scion#9657, ptone/scion#13100):
  * - Far left (title): `# <conversation-name>` for group conversations,
- *   `<agent-name>` for agent DMs, in the same place and style.
- * - Right side, immediately left of the terminal icon / actions: agent status
- *   badge followed by the linked project / agent breadcrumb using `folder` and
- *   `robot` `<sl-icon>`s (omitted for user DMs and group conversations without
- *   a default agent; no standalone robot emoji).
+ *   `<agent-name>` for agent DMs, in the same place and style, with the
+ *   agent activity badge (`scion-status-badge.conv-agent-status`) left-aligned
+ *   immediately adjacent to the agent name (DM) or agent avatar (group).
+ * - Right side, immediately left of the terminal icon / actions: the linked
+ *   project / agent breadcrumb using `folder` and `robot` `<sl-icon>`s
+ *   (omitted for user DMs and group conversations without a default agent;
+ *   no standalone robot emoji).
  * - At narrow/mobile widths, the breadcrumb shrinks/truncates before the title
  *   while preserving header padding, icon hit areas, and keyboard-independent
  *   geometry.
@@ -153,30 +155,63 @@ function pageWithGroupConversation(defaultAgent: string): any {
 }
 
 describe('conversation header — consistent layout markup', () => {
-  it('renders agent DM with agent name on the left and status badge + linked project/agent breadcrumb right before actions', () => {
+  it('renders desktop and compact agent DM with icon-only status badge next to avatar/name and Search in More on compact only', () => {
     const name = '会話のとても長いエージェント名 with-a-very-long-unbroken-identifier-0123456789';
+
+    // Desktop (non-compact): icon-only badge in .conv-name before agent name; Search button on header row and not in More.
+    const desktopPage = phonePageWithAgentDM(name);
+    desktopPage.isMobileLayout = false;
+    const desktopHeader = renderToFragment(desktopPage.renderV2Conversation()).querySelector(
+      '.v2-thread-header'
+    );
+    expect(desktopHeader?.classList.contains('compact')).toBe(false);
+    const desktopTitle = desktopHeader?.querySelector('.conv-title');
+    const desktopConvName = desktopTitle?.querySelector('.conv-name');
+    const desktopBadge = desktopConvName?.querySelector(
+      'scion-chat-header-status-badge.conv-agent-status'
+    );
+    const desktopText = desktopConvName?.querySelector('.conv-text');
+    expect(desktopText?.textContent?.trim()).toBe(name);
+    expect(desktopBadge?.getAttribute('status')).toBe('working');
+    expect(Array.from(desktopConvName?.children ?? [])).toEqual([desktopBadge, desktopText]);
+    const desktopContext = desktopHeader?.querySelector('.conv-agent-context');
+    expect(
+      desktopContext?.querySelector('scion-chat-header-status-badge.conv-agent-status')
+    ).toBeNull();
+    expect(Array.from(desktopContext?.children ?? [])).toEqual([
+      desktopContext?.querySelector('.conv-agent-breadcrumb'),
+    ]);
+    expect(
+      desktopHeader?.querySelector('sl-icon-button[name="search"]')?.getAttribute('label')
+    ).toBe('Search messages');
+    expect(
+      desktopPage.headerMoreActions(desktopPage.v2Conversation).map((a: { id: string }) => a.id)
+    ).not.toContain('search');
+
+    // Compact (mobile / narrow): icon-only status badge stays in .conv-name on row 1;
+    // Search button is removed from the header row and placed 1st in More actions.
     const page = phonePageWithAgentDM(name);
     const header = renderToFragment(page.renderV2Conversation()).querySelector('.v2-thread-header');
 
     expect(header?.classList.contains('compact')).toBe(true);
 
-    // Far left: agent name only (no folder crumb or robot emoji inside .conv-title).
     const title = header?.querySelector('.conv-title');
-    expect(title?.querySelector('.conv-name .conv-text')?.textContent?.trim()).toBe(name);
+    const convName = title?.querySelector('.conv-name');
+    const statusBadge = convName?.querySelector('scion-chat-header-status-badge.conv-agent-status');
+    const convText = convName?.querySelector('.conv-text');
+    expect(convText?.textContent?.trim()).toBe(name);
+    expect(statusBadge?.getAttribute('status')).toBe('working');
+    expect(Array.from(convName?.children ?? [])).toEqual([statusBadge, convText]);
     expect(title?.querySelector('.conv-crumb')).toBeNull();
     expect(header?.textContent).not.toContain('🤖');
     expect(header?.querySelector('.conv-agent-emoji')).toBeNull();
 
-    // Right side, immediately left of .header-actions (which starts with terminal):
     const context = header?.querySelector('.conv-agent-context');
     expect(context).not.toBeNull();
     expect(context?.nextElementSibling?.classList.contains('header-actions')).toBe(true);
-    const statusBadge = context?.querySelector('scion-status-badge.conv-agent-status');
+    expect(context?.querySelector('scion-chat-header-status-badge.conv-agent-status')).toBeNull();
     const breadcrumb = context?.querySelector('.conv-agent-breadcrumb');
-    expect(statusBadge?.getAttribute('status')).toBe('working');
-    expect(statusBadge?.getAttribute('size')).toBe('small');
-    // Pin exact cluster child order: status badge -> breadcrumb.
-    expect(Array.from(context?.children ?? [])).toEqual([statusBadge, breadcrumb]);
+    expect(Array.from(context?.children ?? [])).toEqual([breadcrumb]);
 
     const projectLink = breadcrumb?.querySelector('a.conv-crumb');
     const sep = breadcrumb?.querySelector('.conv-crumb-sep');
@@ -191,43 +226,48 @@ describe('conversation header — consistent layout markup', () => {
     expect(agentLink?.querySelector('sl-icon')?.getAttribute('name')).toBe('robot');
     expect(agentLink?.querySelector('.conv-text')?.textContent?.trim()).toBe(name);
 
-    // First action button in .header-actions is the terminal icon.
+    // First action button in .header-actions is the terminal icon (hidden via .header-secondary on compact).
     expect(header?.querySelector('.header-actions sl-icon-button')?.getAttribute('name')).toBe(
       'terminal'
     );
 
-    // The compact row's controls, each with an accessible name.
+    // The compact row's controls, each with an accessible name; Search is removed from the header.
     for (const sel of ['.mobile-back', '.mobile-members', '.header-more']) {
       expect(header?.querySelector(sel)?.getAttribute('label'), sel).toBeTruthy();
     }
-    expect(header?.querySelector('sl-icon-button[name="search"]')?.getAttribute('label')).toBe(
-      'Search messages'
-    );
+    expect(header?.querySelector('sl-icon-button[name="search"]')).toBeNull();
+    const compactMore = page.headerMoreActions(page.v2Conversation);
+    expect(compactMore[0]).toMatchObject({
+      id: 'search',
+      label: 'Search messages',
+      icon: 'search',
+    });
     // The folded actions are still mounted (and offered by More), not dropped.
     expect(header?.querySelector('.header-secondary')).not.toBeNull();
   });
 
-  it('renders group conversation with default agent using the same right-hand status badge + linked breadcrumb', () => {
+  it('renders group conversation with default agent with left-aligned status badge and right-hand linked breadcrumb', () => {
     const page = pageWithGroupConversation('preston-agent');
     const header = renderToFragment(page.renderV2Conversation()).querySelector('.v2-thread-header');
 
-    // Far left: # <conversation-name>.
-    expect(header?.querySelector('.conv-title .hash')?.textContent?.trim()).toBe('#');
-    expect(header?.querySelector('.conv-title .conv-name .conv-text')?.textContent?.trim()).toBe(
-      'general'
-    );
+    // Far left: # <conversation-name> followed by status badge (no avatar configured).
+    const title = header?.querySelector('.conv-title');
+    const convName = title?.querySelector('.conv-name');
+    const statusBadge = title?.querySelector('scion-chat-header-status-badge.conv-agent-status');
+    expect(title?.querySelector('.hash')?.textContent?.trim()).toBe('#');
+    expect(convName?.querySelector('.conv-text')?.textContent?.trim()).toBe('general');
+    expect(statusBadge?.getAttribute('status')).toBe('working');
+    expect(Array.from(title?.children ?? [])).toEqual([convName, statusBadge]);
     expect(header?.textContent).not.toContain('🤖');
     expect(header?.querySelector('.conv-agent-emoji')).toBeNull();
 
-    // Right side, immediately left of .header-actions (which starts with terminal):
+    // Right side, immediately left of .header-actions (which starts with terminal): breadcrumb only.
     const context = header?.querySelector('.conv-agent-context');
     expect(context).not.toBeNull();
     expect(context?.nextElementSibling?.classList.contains('header-actions')).toBe(true);
-    const statusBadge = context?.querySelector('scion-status-badge.conv-agent-status');
+    expect(context?.querySelector('scion-chat-header-status-badge.conv-agent-status')).toBeNull();
     const breadcrumb = context?.querySelector('.conv-agent-breadcrumb');
-    expect(statusBadge?.getAttribute('status')).toBe('working');
-    expect(statusBadge?.getAttribute('size')).toBe('small');
-    expect(Array.from(context?.children ?? [])).toEqual([statusBadge, breadcrumb]);
+    expect(Array.from(context?.children ?? [])).toEqual([breadcrumb]);
 
     const projectLink = breadcrumb?.querySelector('a.conv-crumb');
     const sep = breadcrumb?.querySelector('.conv-crumb-sep');
@@ -244,6 +284,36 @@ describe('conversation header — consistent layout markup', () => {
     );
   });
 
+  it('preserves the suspended-state label and tooltip on the icon-only status badge', () => {
+    const dmPage = phonePageWithAgentDM('Coder One');
+    dmPage.v2AgentMembers[0].phase = 'suspended';
+    dmPage.v2AgentMembers[0].activity = 'idle';
+    dmPage.v2AgentMembers[0].suspendReason = 'idle';
+    const dmHeader = renderToFragment(dmPage.renderV2Conversation()).querySelector(
+      '.v2-thread-header'
+    );
+    const dmBadge = dmHeader?.querySelector(
+      '.conv-title .conv-name scion-chat-header-status-badge.conv-agent-status'
+    );
+    expect(dmBadge?.getAttribute('status')).toBe('suspended');
+    expect(dmBadge?.getAttribute('label')).toBe('suspended · idle (idle)');
+    expect(dmBadge?.getAttribute('tooltip')).toBeTruthy();
+
+    const groupPage = pageWithGroupConversation('preston-agent');
+    groupPage.v2AgentMembers[0].phase = 'suspended';
+    groupPage.v2AgentMembers[0].activity = 'idle';
+    groupPage.v2AgentMembers[0].suspendReason = 'idle';
+    const groupHeader = renderToFragment(groupPage.renderV2Conversation()).querySelector(
+      '.v2-thread-header'
+    );
+    const groupBadge = groupHeader?.querySelector(
+      '.conv-title scion-chat-header-status-badge.conv-agent-status'
+    );
+    expect(groupBadge?.getAttribute('status')).toBe('suspended');
+    expect(groupBadge?.getAttribute('label')).toBe('suspended · idle (idle)');
+    expect(groupBadge?.getAttribute('tooltip')).toBeTruthy();
+  });
+
   it('omits status badge and breadcrumb for a group conversation without a default agent', () => {
     const page = pageWithGroupConversation('');
     const header = renderToFragment(page.renderV2Conversation()).querySelector('.v2-thread-header');
@@ -251,6 +321,7 @@ describe('conversation header — consistent layout markup', () => {
     expect(header?.querySelector('.conv-title .conv-name .conv-text')?.textContent?.trim()).toBe(
       'general'
     );
+    expect(header?.querySelector('scion-chat-header-status-badge.conv-agent-status')).toBeNull();
     expect(header?.querySelector('.conv-agent-context')).toBeNull();
     expect(header?.textContent).not.toContain('🤖');
   });
@@ -276,11 +347,12 @@ describe('conversation header — consistent layout markup', () => {
       'Ada Lovelace'
     );
     expect(header?.querySelector('.conv-title sl-icon[name="person"]')).not.toBeNull();
+    expect(header?.querySelector('scion-chat-header-status-badge.conv-agent-status')).toBeNull();
     expect(header?.querySelector('.conv-agent-context')).toBeNull();
     expect(header?.textContent).not.toContain('🤖');
   });
 
-  it('renders dedicated agent avatar immediately right of group conversation title at 28px on desktop and omits avatar from conv-agent-crumb', () => {
+  it('renders dedicated agent avatar immediately right of group conversation title at 36px on desktop followed by status badge', () => {
     const page = pageWithGroupConversation('preston-agent');
     page.v2AgentMembers[0].avatar = {
       family: 'pocket-bots',
@@ -294,9 +366,11 @@ describe('conversation header — consistent layout markup', () => {
     const title = header?.querySelector('.conv-title');
     const convName = title?.querySelector('.conv-name');
     const avatar = title?.querySelector('scion-agent-avatar.conv-hero-avatar');
+    const statusBadge = title?.querySelector('scion-chat-header-status-badge.conv-agent-status');
     expect(avatar).not.toBeNull();
-    expect(Array.from(title?.children ?? [])).toEqual([convName, avatar]);
-    expect(avatar?.getAttribute('size')).toBe('28');
+    expect(statusBadge).not.toBeNull();
+    expect(Array.from(title?.children ?? [])).toEqual([convName, avatar, statusBadge]);
+    expect(avatar?.getAttribute('size')).toBe('36');
     expect(avatar?.getAttribute('state')).toBe('idle');
     expect(avatar?.getAttribute('placement')).toBe('conversation');
     expect(avatar?.hasAttribute('animated')).toBe(true);
@@ -311,7 +385,7 @@ describe('conversation header — consistent layout markup', () => {
     expect(agentCrumb?.querySelector('.conv-text')?.textContent?.trim()).toBe('preston-agent');
   });
 
-  it('renders dedicated agent avatar immediately right of group conversation title at 32px in compact headers and omits avatar from conv-agent-crumb', () => {
+  it('renders dedicated agent avatar immediately right of group conversation title at 42px in compact headers followed by icon-only status badge on row 1', () => {
     const page = pageWithGroupConversation('preston-agent');
     page.isMobileLayout = true;
     page.mobilePanel = 'center';
@@ -327,9 +401,14 @@ describe('conversation header — consistent layout markup', () => {
     const title = header?.querySelector('.conv-title');
     const convName = title?.querySelector('.conv-name');
     const avatar = title?.querySelector('scion-agent-avatar.conv-hero-avatar');
+    const statusBadge = title?.querySelector('scion-chat-header-status-badge.conv-agent-status');
+    const context = header?.querySelector('.conv-agent-context');
+    const breadcrumb = context?.querySelector('.conv-agent-breadcrumb');
     expect(avatar).not.toBeNull();
-    expect(Array.from(title?.children ?? [])).toEqual([convName, avatar]);
-    expect(avatar?.getAttribute('size')).toBe('32');
+    expect(statusBadge).not.toBeNull();
+    expect(Array.from(title?.children ?? [])).toEqual([convName, avatar, statusBadge]);
+    expect(Array.from(context?.children ?? [])).toEqual([breadcrumb]);
+    expect(avatar?.getAttribute('size')).toBe('42');
     expect(avatar?.getAttribute('state')).toBe('idle');
     expect(avatar?.getAttribute('placement')).toBe('conversation');
     expect(avatar?.hasAttribute('animated')).toBe(true);
@@ -339,7 +418,7 @@ describe('conversation header — consistent layout markup', () => {
     expect(agentCrumb?.querySelector('sl-icon')?.getAttribute('name')).toBe('robot');
   });
 
-  it('keeps agent DM avatar to the left of the agent name at 56px on desktop and 44px in compact headers', () => {
+  it('keeps agent DM avatar and icon-only badge to the left of the agent name at 56px on desktop and 44px in compact headers', () => {
     const avatarSpec = {
       family: 'pocket-bots',
       version: '1',
@@ -347,7 +426,7 @@ describe('conversation header — consistent layout markup', () => {
       palette: 'sky',
     };
 
-    // Desktop DM: 56px hero inside .conv-name before peer name; crumb has robot icon.
+    // Desktop DM: 56px hero + icon-only badge inside .conv-name before peer name; crumb has robot icon.
     const desktopPage = phonePageWithAgentDM('Coder One');
     desktopPage.isMobileLayout = false;
     desktopPage.v2AgentMembers[0].avatar = avatarSpec;
@@ -359,8 +438,15 @@ describe('conversation header — consistent layout markup', () => {
     const desktopAvatar = desktopName?.querySelector(
       ':scope > scion-agent-avatar.conv-hero-avatar'
     );
+    const desktopBadge = desktopName?.querySelector(
+      ':scope > scion-chat-header-status-badge.conv-agent-status'
+    );
     const desktopText = desktopName?.querySelector(':scope > .conv-text');
-    expect(Array.from(desktopName?.children ?? [])).toEqual([desktopAvatar, desktopText]);
+    expect(Array.from(desktopName?.children ?? [])).toEqual([
+      desktopAvatar,
+      desktopBadge,
+      desktopText,
+    ]);
     expect(desktopAvatar?.getAttribute('size')).toBe('56');
     expect(desktopAvatar?.getAttribute('state')).toBe('idle');
     expect(desktopAvatar?.hasAttribute('animated')).toBe(true);
@@ -369,7 +455,7 @@ describe('conversation header — consistent layout markup', () => {
       'robot'
     );
 
-    // Compact DM (narrow phone / landscape / tablet): 44px hero inside .conv-name
+    // Compact DM (narrow phone / landscape / tablet): 44px hero + icon-only badge inside .conv-name
     // immediately left of the agent slug; no redundant avatar in .conv-agent-crumb.
     const compactPage = phonePageWithAgentDM('scion-tutor');
     compactPage.v2AgentMembers[0].avatar = avatarSpec;
@@ -381,8 +467,15 @@ describe('conversation header — consistent layout markup', () => {
     const compactAvatar = compactName?.querySelector(
       ':scope > scion-agent-avatar.conv-hero-avatar'
     );
+    const compactBadge = compactName?.querySelector(
+      ':scope > scion-chat-header-status-badge.conv-agent-status'
+    );
     const compactText = compactName?.querySelector(':scope > .conv-text');
-    expect(Array.from(compactName?.children ?? [])).toEqual([compactAvatar, compactText]);
+    expect(Array.from(compactName?.children ?? [])).toEqual([
+      compactAvatar,
+      compactBadge,
+      compactText,
+    ]);
     expect(compactAvatar?.getAttribute('size')).toBe('44');
     expect(compactAvatar?.getAttribute('state')).toBe('idle');
     expect(compactAvatar?.hasAttribute('animated')).toBe(true);
@@ -489,6 +582,14 @@ describe('phone conversation header — style contract', () => {
       '.v2-thread-header.compact .conv-agent-context': ['order', 'flex', 'margin-left'],
       '.v2-thread-header.compact .conv-agent-breadcrumb': ['font-size'],
       '.v2-thread-header.compact .conv-name': ['line-height'],
+      '@media (max-width: 360px) .v2-thread-header.compact .conv-title:has(.conv-hero-avatar)': [
+        'order',
+        'flex',
+      ],
+      '@media (max-width: 360px) .v2-thread-header.compact .conv-agent-context': ['order'],
+      '@media (max-width: 360px) .v2-thread-header.compact .conv-agent-context + .header-actions': [
+        'margin-left',
+      ],
     };
     const isCompact = (key: string): boolean => key.includes('.v2-thread-header.compact');
     const compactKeys = [...rules.keys()].filter(isCompact);

@@ -248,7 +248,7 @@ test('@static thread-header icon buttons have a real 44px-tall hit area with no 
           hitsBelowBottom: atBelow === host || host.contains(atBelow),
         };
       };
-      const searchSelector = '.v2-thread-header sl-icon-button[label="Search messages"]';
+      const searchSelector = '.v2-thread-header sl-icon-button.header-more';
       const membersSelector = '.v2-thread-header sl-icon-button.mobile-members';
       const searchResult = probe(searchSelector);
       const membersResult = probe(membersSelector);

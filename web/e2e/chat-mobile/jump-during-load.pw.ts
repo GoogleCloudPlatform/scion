@@ -108,7 +108,13 @@ test('a search jump in the open thread during its initial load lands on the targ
   });
   await openGeneralThread(page);
 
-  await page.getByRole('button', { name: 'Search messages' }).click();
+  const headerSearch = page.locator('.v2-thread-header sl-icon-button[label="Search messages"]');
+  if ((await headerSearch.count()) > 0) {
+    await headerSearch.click();
+  } else {
+    await page.locator('.v2-thread-header .header-more').click();
+    await page.locator('scion-action-sheet[open] .item', { hasText: 'Search messages' }).click();
+  }
   await page.locator('.search-input').fill('jumped');
   const result = page.locator('.result-item', { hasText: TARGET_TEXT });
   await expect(result).toBeVisible({ timeout: 10_000 });

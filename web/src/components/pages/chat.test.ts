@@ -4452,6 +4452,7 @@ describe('conversation header More menu', () => {
     page.v2Conversation = conv;
     const actions = page.headerMoreActions(conv);
     expect(actions.map((a: { id: string }) => a.id)).toEqual([
+      'search',
       'terminal',
       'graph',
       'density-dense',
@@ -4592,17 +4593,19 @@ describe('conversation header More menu', () => {
         'export-clipboard',
       ]);
 
-      // Narrow header: compact class hides .header-secondary (terminal & graph)
-      // and folds terminal & graph into the More menu.
+      // Narrow header: compact class hides .header-secondary (terminal & graph),
+      // removes the header Search button, and folds search, terminal & graph into More.
       page.headerWidth = 300;
       const narrowHeader = renderToFragment(page.renderV2Conversation()).querySelector(
         '.v2-thread-header'
       );
       expect(narrowHeader!.classList.contains('compact')).toBe(true);
+      expect(narrowHeader!.querySelector('sl-icon-button[name="search"]')).toBeNull();
       const narrowMenuValues = Array.from(
         narrowHeader!.querySelectorAll('.header-more sl-menu-item')
       ).map((item) => item.getAttribute('value'));
       expect(narrowMenuValues).toEqual([
+        'search',
         'terminal',
         'graph',
         'density-dense',
@@ -4618,7 +4621,7 @@ describe('conversation header More menu', () => {
       // Decisions, star, search, More, and members remain outside .header-secondary.
       expect(narrowHeader!.querySelector('scion-chat-open-decisions')).not.toBeNull();
       expect(narrowHeader!.querySelector('scion-chat-starred-list')).not.toBeNull();
-      expect(narrowHeader!.querySelector('sl-icon-button[label="Search messages"]')).not.toBeNull();
+      expect(narrowHeader!.querySelector('sl-icon-button[label="Search messages"]')).toBeNull();
       expect(narrowHeader!.querySelector('.header-more')).not.toBeNull();
       expect(narrowHeader!.querySelector('.desktop-members')).not.toBeNull();
     } finally {
