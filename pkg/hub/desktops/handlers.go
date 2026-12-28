@@ -55,6 +55,11 @@ type Handlers struct {
 
 	deleteMu    sync.Mutex
 	deleteLocks map[string]*desktopDeleteLock
+
+	// streamRevalidate overrides defaultStreamRevalidateInterval for this
+	// handler set. It is fixed before the first request is served (tests set
+	// it right after construction); it is never mutated afterwards.
+	streamRevalidate time.Duration
 }
 
 func (h *Handlers) lockDesktopDelete(desktopID string) func() {
@@ -2301,12 +2306,19 @@ func (h *Handlers) handleFailedControlCommit(w http.ResponseWriter, r *http.Requ
 	writeErr(w, http.StatusConflict, "control_state_uncertain", "desktop control state changed concurrently")
 }
 
-// streamRevalidateInterval is how often an open stream re-verifies its
+// defaultStreamRevalidateInterval is how often an open stream re-verifies its
 // caller's live access. Project-member removal and participant revocation
 // close streams immediately through their own hooks; this tick is the
 // backstop for access loss with no hook (group membership, hub.desktops being
 // turned off, project eligibility changes).
-var streamRevalidateInterval = 15 * time.Second
+const defaultStreamRevalidateInterval = 15 * time.Second
+
+func (h *Handlers) revalidateInterval() time.Duration {
+	if h.streamRevalidate > 0 {
+		return h.streamRevalidate
+	}
+	return defaultStreamRevalidateInterval
+}
 
 // streamAccessStillValid reports whether caller may keep an open stream on d:
 // hub.desktops still enabled, project still eligible, live project read
@@ -2338,7 +2350,7 @@ func (h *Handlers) streamAccessStillValid(ctx context.Context, d *store.Desktop,
 // watchStreamAccess re-verifies access on every tick until done is closed and
 // revokes the caller's streams and control as soon as access is lost.
 func (h *Handlers) watchStreamAccess(ctx context.Context, done <-chan struct{}, d *store.Desktop, caller Caller, grant *store.DesktopParticipant) {
-	ticker := time.NewTicker(streamRevalidateInterval)
+	ticker := time.NewTicker(h.revalidateInterval())
 	defer ticker.Stop()
 	for {
 		select {
@@ -2401,9 +2413,18 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 		}
 		return latestPart.Role, true
 	}
+	// The watcher ends with the stream: the handler does not return until it
+	// has stopped, so no goroutine outlives the request.
 	done := make(chan struct{})
-	defer close(done)
-	go h.watchStreamAccess(streamCtx, done, d, caller, part)
+	watcherExited := make(chan struct{})
+	go func() {
+		defer close(watcherExited)
+		h.watchStreamAccess(streamCtx, done, d, caller, part)
+	}()
+	defer func() {
+		close(done)
+		<-watcherExited
+	}()
 	_ = adapter.ServeStreamAuthorized(w, r, d.BrokerID, d.ID, desktop.ViewerIdentity{
 		PrincipalID:    part.PrincipalID,
 		PrincipalKind:  part.PrincipalKind,

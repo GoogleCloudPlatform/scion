@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -175,11 +176,8 @@ func TestRevoke_ProjectMemberRemoval_OnlyAffectsThatPrincipal(t *testing.T) {
 // A caller whose project access disappears without any removal event is
 // disconnected by the periodic recheck.
 func TestRevoke_PeriodicRecheck_ProjectAccessLoss(t *testing.T) {
-	old := streamRevalidateInterval
-	streamRevalidateInterval = 50 * time.Millisecond
-	t.Cleanup(func() { streamRevalidateInterval = old })
-
 	f := newRevokeFixture(t, "sec8-periodic")
+	f.env.handler.streamRevalidate = 50 * time.Millisecond // set before any stream is served
 	f.createDesktop(t, "owner-1")
 	f.driveAs(t, "owner-1")
 
@@ -194,11 +192,8 @@ func TestRevoke_PeriodicRecheck_ProjectAccessLoss(t *testing.T) {
 
 // Turning hub.desktops off closes already-open streams, not just new dials.
 func TestRevoke_FlagOff_ClosesOpenStreams(t *testing.T) {
-	old := streamRevalidateInterval
-	streamRevalidateInterval = 50 * time.Millisecond
-	t.Cleanup(func() { streamRevalidateInterval = old })
-
 	f := newRevokeFixture(t, "flag-off-stream")
+	f.env.handler.streamRevalidate = 50 * time.Millisecond // set before any stream is served
 	f.createDesktop(t, "owner-1")
 	f.driveAs(t, "owner-1")
 
@@ -479,4 +474,27 @@ func TestRevoke_HostRoleUpdateFailure_DemotionFailsPromotionSucceeds(t *testing.
 	resp = f.setRole(t, "viewer-1", store.DesktopRoleOperator)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
+}
+
+// Closing a stream while the access watcher is ticking ends the watcher before
+// the handler returns: no watcher goroutine outlives its stream or the server.
+func TestRevoke_StreamTeardownStopsAccessWatcher(t *testing.T) {
+	f := newRevokeFixture(t, "watcher-teardown")
+	f.env.handler.streamRevalidate = 10 * time.Millisecond // set before any stream is served
+	f.createDesktop(t, "owner-1")
+	f.driveAs(t, "owner-1")
+
+	watchers := func() int {
+		buf := make([]byte, 1<<20)
+		return strings.Count(string(buf[:runtime.Stack(buf, true)]), "(*Handlers).watchStreamAccess")
+	}
+	require.Equal(t, 1, watchers(), "one watcher per open stream")
+
+	time.Sleep(50 * time.Millisecond) // let several ticks run before teardown
+	require.NoError(t, f.ws.Close())
+	// The upgraded connection is hijacked, so the server does not wait for it;
+	// the watcher must still stop once the stream handler returns.
+	require.Eventually(t, func() bool { return watchers() == 0 }, 3*time.Second, 10*time.Millisecond, "watcher stopped with the stream")
+	f.env.srv.Close()
+	assert.Zero(t, watchers(), "no watcher after server close")
 }
