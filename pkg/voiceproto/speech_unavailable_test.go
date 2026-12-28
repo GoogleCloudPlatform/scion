@@ -37,7 +37,7 @@ func (p *verifiedSpeechProvider) SynthesizeSpeechWithTranscript(ctx context.Cont
 	if p.err != nil {
 		return nil, "", p.err
 	}
-	frames, err := p.Provider.SynthesizeSpeech(ctx, refID, text, format, 3)
+	frames, err := p.SynthesizeSpeech(ctx, refID, text, format, 3)
 	if err != nil {
 		return nil, "", err
 	}

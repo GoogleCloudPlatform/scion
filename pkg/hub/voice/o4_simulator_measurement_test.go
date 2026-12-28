@@ -252,6 +252,10 @@ func TestO4OfflineSimulatorMeasurement_DefaultEnforcement(t *testing.T) {
 
 		cfg := DefaultConfig()
 		require.True(t, cfg.EnforcePreSendGround, "DefaultConfig must enforce pre-send grounding")
+		// Each spoken no-dispatch line is a provider synthesis turn that counts
+		// against the per-user budget.
+		cfg.MaxProviderTurnsPerMinute = 120
+		cfg.MaxProviderTurnsBurst = 30
 		cfg.ProviderMode = ProviderModeGemini
 		cfg.Gemini = GeminiProviderConfig{
 			EndpointURL:             mock.wsURL(),

@@ -703,9 +703,13 @@ func TestVoiceHandlerMemory_ReconnectOnOffOnRestoresMemoryAtSameVersion(t *testi
 		if err := conn.ReadJSON(&setup); err != nil {
 			return
 		}
-		setupMu.Lock()
-		lastSetup = string(setup)
-		setupMu.Unlock()
+		// Isolated speech-synthesis connections carry the renderer prompt, not
+		// the planning setup this test inspects.
+		if !strings.Contains(string(setup), "speech renderer for Scion Voice Mode") {
+			setupMu.Lock()
+			lastSetup = string(setup)
+			setupMu.Unlock()
+		}
 		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
 		for {
 			var msg json.RawMessage
