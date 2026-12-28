@@ -1180,3 +1180,44 @@ func TestDebugTranscript_ReplyOutcomeBindsAtOperationStart(t *testing.T) {
 		t.Fatal("fresh reply under B was not recorded")
 	}
 }
+
+func TestEmitDebugTranscriptStateAtEpoch_RejectsStaleEpoch(t *testing.T) {
+	sess := NewSession(NewSimProvider(), NewSimDispatcher(defaultTestAgents()), SessionConfig{
+		SessionID:          "vs_epoch_fence",
+		CreditWindowFrames: DefaultCreditWindowFrames,
+		IdleTimeout:        30 * time.Second,
+		Clock:              newFakeClock().Now,
+	})
+	sess.SetDebugTranscriptAllowed(true)
+	hello := SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+		Audio: DefaultAudioFormat(), RequestedCreditWindow: DefaultCreditWindowFrames,
+		Capabilities: []string{CapabilityDebugTranscriptV1},
+	}
+	ready1, err := sess.HandleHello(context.Background(), hello)
+	if err != nil || !ready1.DebugTranscriptV1 {
+		t.Fatalf("hello 1: %v negotiated=%v", err, ready1.DebugTranscriptV1)
+	}
+	oldEpoch := ready1.Epoch
+	if ok, err := sess.EmitDebugTranscriptStateAtEpoch(oldEpoch, false, "", "", DebugStopReasonNone); err != nil || !ok {
+		t.Fatalf("current epoch emit: ok=%v err=%v", ok, err)
+	}
+	sess.Disconnect()
+	hello.SessionID = "vs_epoch_fence"
+	ready2, err := sess.HandleHello(context.Background(), hello)
+	if err != nil || ready2.Epoch == oldEpoch {
+		t.Fatalf("hello 2: %v epoch %d vs %d", err, ready2.Epoch, oldEpoch)
+	}
+	ok, err := sess.EmitDebugTranscriptStateAtEpoch(oldEpoch, true, "2026-12-23T05:30:00Z", "", DebugStopReasonNone)
+	if err != nil || ok {
+		t.Fatalf("stale epoch emit: ok=%v err=%v, want ok=false", ok, err)
+	}
+	for _, m := range sess.OutboundMessages() {
+		if st, isState := m.(DebugTranscriptStateMessage); isState && st.Epoch == ready2.Epoch {
+			t.Fatal("stale-epoch emitter published into the new epoch")
+		}
+	}
+	if ok, err := sess.EmitDebugTranscriptStateAtEpoch(ready2.Epoch, true, "2026-12-23T05:30:00Z", "", DebugStopReasonNone); err != nil || !ok {
+		t.Fatalf("new epoch emit: ok=%v err=%v", ok, err)
+	}
+}

@@ -15,6 +15,8 @@
 package voice
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -184,4 +186,140 @@ func TestDebugTranscriptState_ReconnectReportsCurrentState(t *testing.T) {
 	st := requireDebugState(t, conn)
 	assert.True(t, st.Active)
 	assert.Equal(t, ready.Epoch, st.Epoch)
+}
+
+// stubStandingDeps drives Handler.recheckStanding with a fixed result.
+type stubStandingDeps struct {
+	*debugFakeDeps
+	res StandingResult
+}
+
+func (d *stubStandingDeps) RecheckStanding(context.Context, AuthSnapshot) StandingResult {
+	return d.res
+}
+
+func TestDebugTranscriptState_RecheckStandingReasonMapping(t *testing.T) {
+	cases := []struct {
+		res  StandingResult
+		want voiceproto.DebugTranscriptStopReason
+	}{
+		{StandingRevoked, voiceproto.DebugStopReasonStandingRevoked},
+		{StandingForbidden, voiceproto.DebugStopReasonStandingRevoked},
+		{StandingExperimentDisabled, voiceproto.DebugStopReasonExperimentDisabled},
+		{StandingTokenExpired, voiceproto.DebugStopReasonNone},
+		{StandingError, voiceproto.DebugStopReasonNone},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprint(tc.res), func(t *testing.T) {
+			st := NewDebugCaptureStore(DebugCaptureConfig{})
+			dd := &debugFakeDeps{fakeDeps: newFakeDeps(), store: st}
+			h := NewHandler(&stubStandingDeps{debugFakeDeps: dd, res: tc.res}, DefaultConfig())
+			_, err := st.Start("alice")
+			require.NoError(t, err)
+			sub, unsub := st.SubscribeState("alice")
+			defer unsub()
+
+			assert.Equal(t, tc.res, h.recheckStanding(context.Background(), AuthSnapshot{UserID: "alice"}))
+
+			evs := sub.Drain()
+			require.Len(t, evs, 1)
+			assert.False(t, evs[0].Active)
+			assert.Equal(t, tc.want, evs[0].StopReason)
+			assert.Equal(t, tc.want, st.StopWireReason("alice"))
+			assert.False(t, st.Status("alice").Active)
+		})
+	}
+
+	t.Run("allowed leaves capture running", func(t *testing.T) {
+		st := NewDebugCaptureStore(DebugCaptureConfig{})
+		dd := &debugFakeDeps{fakeDeps: newFakeDeps(), store: st}
+		h := NewHandler(&stubStandingDeps{debugFakeDeps: dd, res: StandingAllowed}, DefaultConfig())
+		_, err := st.Start("alice")
+		require.NoError(t, err)
+		h.recheckStanding(context.Background(), AuthSnapshot{UserID: "alice"})
+		assert.True(t, st.Status("alice").Active)
+	})
+}
+
+// A consumer that has not run yet must still see the inactive fence between a
+// stopped capture and its replacement, even with an identical clock (and so an
+// identical cutoff) or a changed one.
+func TestDebugTranscriptState_StopThenStartKeepsInactiveFence(t *testing.T) {
+	for name, advance := range map[string]time.Duration{"identical cutoff": 0, "changed cutoff": time.Second} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 12, 28, 7, 0, 0, 0, time.UTC)
+			st := NewDebugCaptureStore(DebugCaptureConfig{Clock: func() time.Time { return now }})
+			sub, unsub := st.SubscribeState("alice")
+			defer unsub()
+
+			_, err := st.Start("alice")
+			require.NoError(t, err)
+			st.Stop("alice")
+			now = now.Add(advance)
+			_, err = st.Start("alice")
+			require.NoError(t, err)
+
+			// The reader was paused for the whole sequence.
+			evs := sub.Drain()
+			require.Len(t, evs, 3)
+			assert.True(t, evs[0].Active)
+			assert.False(t, evs[1].Active)
+			assert.Equal(t, voiceproto.DebugStopReasonUserStopped, evs[1].StopReason)
+			assert.True(t, evs[2].Active)
+			assert.NotEmpty(t, evs[2].CaptureExpiresAt)
+			if advance == 0 {
+				assert.Equal(t, evs[0].CaptureExpiresAt, evs[2].CaptureExpiresAt)
+			} else {
+				assert.NotEqual(t, evs[0].CaptureExpiresAt, evs[2].CaptureExpiresAt)
+			}
+		})
+	}
+}
+
+func TestDebugTranscriptState_DeleteAndRestartKeepsInactiveFence(t *testing.T) {
+	st := NewDebugCaptureStore(DebugCaptureConfig{})
+	first, err := st.Start("alice")
+	require.NoError(t, err)
+	sub, unsub := st.SubscribeState("alice")
+	defer unsub()
+	_, err = st.DeleteSession("alice", *first.LogSessionID)
+	require.NoError(t, err)
+	_, err = st.Start("alice")
+	require.NoError(t, err)
+
+	evs := sub.Drain()
+	require.Len(t, evs, 2)
+	assert.False(t, evs[0].Active)
+	assert.Equal(t, voiceproto.DebugStopReasonDeleted, evs[0].StopReason)
+	assert.True(t, evs[1].Active)
+}
+
+func TestDebugTranscriptState_DeleteActiveDoesNotLeakOlderReason(t *testing.T) {
+	st := NewDebugCaptureStore(DebugCaptureConfig{})
+	_, err := st.Start("alice")
+	require.NoError(t, err)
+	st.Stop("alice") // older retained log stopped by the user
+	second, err := st.Start("alice")
+	require.NoError(t, err)
+	sub, unsub := st.SubscribeState("alice")
+	defer unsub()
+
+	st.DeleteAll("alice")
+	evs := sub.Drain()
+	require.Len(t, evs, 1)
+	assert.Equal(t, voiceproto.DebugStopReasonDeleted, evs[0].StopReason)
+	_ = second
+	assert.Equal(t, voiceproto.DebugStopReasonNone, st.StopWireReason("alice"))
+}
+
+func TestDebugStateSub_OverflowKeepsFenceBeforeNewest(t *testing.T) {
+	sub := &DebugStateSub{ch: make(chan struct{}, 1)}
+	for i := 0; i < maxDebugStateQueue+5; i++ {
+		sub.push(DebugStateEvent{Active: i%2 == 0, CaptureExpiresAt: fmt.Sprint(i)})
+	}
+	evs := sub.Drain()
+	require.LessOrEqual(t, len(evs), maxDebugStateQueue+1)
+	last := evs[len(evs)-1]
+	assert.Equal(t, fmt.Sprint(maxDebugStateQueue+4), last.CaptureExpiresAt)
+	assert.False(t, evs[len(evs)-2].Active, "inactive fence precedes the newest event")
 }

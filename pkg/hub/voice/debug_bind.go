@@ -41,19 +41,34 @@ func (h *Handler) bindDebugCapture(sess *voiceproto.Session, deps DebugCaptureDe
 	sess.SetDebugTranscriptSink(st.Sink(ownerUserID, deps.DebugTranscriptGateEnabled), nil)
 }
 
-// recheckStanding wraps Deps.RecheckStanding. Any loss of standing permanently
-// revokes the owner's active debug capture; recovering standing does not
-// resume it, so the owner must Start a new capture (explicit opt-in again).
+// recheckStanding wraps Deps.RecheckStanding. Any non-allowed result
+// permanently stops the owner's active debug capture; recovering standing does
+// not resume it, so the owner must Start a new capture (explicit opt-in again).
+// The wire stop reason claims only what the result proves: standing_revoked
+// for a revoked or forbidden account, experiment_disabled for a disabled
+// experiment, and no reason for anything uncertain (an expired token or a
+// failed recheck).
 func (h *Handler) recheckStanding(ctx context.Context, snap AuthSnapshot) StandingResult {
 	res := h.deps.RecheckStanding(ctx, snap)
 	if res != StandingAllowed && snap.UserID != "" {
 		if d, ok := h.deps.(DebugCaptureDeps); ok {
 			if st := d.DebugCaptureStore(); st != nil {
-				st.RevokeStanding(snap.UserID)
+				st.RevokeWithReason(snap.UserID, standingStopReason(res))
 			}
 		}
 	}
 	return res
+}
+
+func standingStopReason(res StandingResult) voiceproto.DebugTranscriptStopReason {
+	switch res {
+	case StandingRevoked, StandingForbidden:
+		return voiceproto.DebugStopReasonStandingRevoked
+	case StandingExperimentDisabled:
+		return voiceproto.DebugStopReasonExperimentDisabled
+	default:
+		return voiceproto.DebugStopReasonNone
+	}
 }
 
 // debugStateFrame derives the debug.transcript.state payload for owner from
@@ -68,10 +83,11 @@ func debugStateFrame(st *DebugCaptureStore, owner string) (active bool, captureE
 }
 
 // runDebugStateEmitter keeps the owner's browser capture indicator
-// Hub-authoritative: it emits the current state once on ready and then after
-// each lifecycle change, on the connection's epoch, until ctx ends. It emits
+// Hub-authoritative: it emits the current state once on ready and then every
+// lifecycle event in order, on the connection's epoch, until ctx ends. It emits
 // nothing unless the session negotiated debug_transcript_v1 and the gate is
-// open. Consecutive identical states are not re-sent.
+// open. Consecutive identical states are not re-sent, and an event is never
+// published into a later epoch (the epoch is checked atomically at emission).
 func (h *Handler) runDebugStateEmitter(ctx context.Context, sess *voiceproto.Session, deps DebugCaptureDeps, ownerUserID string, epoch uint64) {
 	if sess == nil || ownerUserID == "" || !sess.DebugTranscriptNegotiated() || !deps.DebugTranscriptGateEnabled() {
 		return
@@ -80,33 +96,29 @@ func (h *Handler) runDebugStateEmitter(ctx context.Context, sess *voiceproto.Ses
 	if st == nil {
 		return
 	}
-	sig, unsub := st.SubscribeState(ownerUserID)
+	// Subscribe before the baseline read so no transition falls in the gap.
+	sub, unsub := st.SubscribeState(ownerUserID)
 	defer unsub()
-	type sent struct {
-		active bool
-		exp    string
-		reason voiceproto.DebugTranscriptStopReason
-	}
-	var last *sent
-	emit := func() {
-		if sess.Epoch() != epoch {
+	var last *DebugStateEvent
+	emit := func(ev DebugStateEvent) {
+		if last != nil && *last == ev {
 			return
 		}
-		a, exp, reason := debugStateFrame(st, ownerUserID)
-		cur := sent{a, exp, reason}
-		if last != nil && *last == cur {
-			return
+		ok, err := sess.EmitDebugTranscriptStateAtEpoch(epoch, ev.Active, ev.CaptureExpiresAt, "", ev.StopReason)
+		if err == nil && ok {
+			last = &ev
 		}
-		last = &cur
-		_ = sess.EmitDebugTranscriptState(a, exp, "", reason)
 	}
-	emit()
+	a, exp, reason := debugStateFrame(st, ownerUserID)
+	emit(DebugStateEvent{Active: a, CaptureExpiresAt: exp, StopReason: reason})
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-sig:
-			emit()
+		case <-sub.Signal():
+			for _, ev := range sub.Drain() {
+				emit(ev)
+			}
 		}
 	}
 }
