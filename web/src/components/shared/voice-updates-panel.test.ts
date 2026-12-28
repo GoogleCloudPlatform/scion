@@ -238,6 +238,38 @@ describe('scion-voice-updates-panel', () => {
     });
   });
 
+  it('announces Status unknown after a conflict refetch returns an unrecognized status', async () => {
+    await mountWithUpdates([makeUpdate({ id: 'upd-1', revision: 1 })]);
+
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonRes({ error: { code: 'action_conflict', message: 'state changed' } }, 409)
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [makeUpdate({ id: 'upd-1', delivery_status: 'bogus' as never, revision: 2 })],
+          next_cursor: 12,
+          server_time: '2026-12-23T09:46:00Z',
+          unread_pending_count: 0,
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [],
+          next_cursor: 12,
+          server_time: '2026-12-23T09:46:00Z',
+          unread_pending_count: 0,
+        })
+      );
+
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-1"]')!.click();
+    await vi.waitFor(() => {
+      const notice = el.shadowRoot?.querySelector('[data-updates-conflict-notice]');
+      expect(notice?.getAttribute('role')).toBe('alert');
+      expect(notice?.textContent).toContain('Update state changed: Status unknown.');
+    });
+  });
+
   it('announces only polite count changes on delta arrival without full summary or stealing focus', async () => {
     await mountWithUpdates([makeUpdate({ id: 'upd-1', cursor_seq: 10 })]);
 
@@ -363,6 +395,28 @@ describe('scion-voice-updates-panel', () => {
     const alert = el.shadowRoot!.querySelector('[data-updates-conflict-notice]')!;
     expect(alert.getAttribute('role')).toBe('alert');
     expect(alert.textContent).toContain('no longer available');
+  });
+
+  it('renders Status unknown neutral badge for unrecognized status with no inferred pending or new actions', async () => {
+    await mountWithUpdates([makeUpdate({ id: 'upd-u', delivery_status: 'bogus' as never })]);
+    const badge = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-update-card="upd-u"] [data-update-status-badge]'
+    )!;
+    expect(badge.textContent!.replace(/\s+/g, ' ').trim()).toBe('Status unknown');
+    expect(badge.getAttribute('data-tone')).toBe('neutral');
+    const card = el.shadowRoot!.querySelector('[data-update-card="upd-u"]')!;
+    expect(card.textContent).not.toContain('Pending');
+    expect(card.textContent).not.toContain('Cards only');
+    // Unrecognized status is not actionable: no enabled play/later/dismiss actions.
+    expect(card.querySelector<HTMLButtonElement>('[data-action-play="upd-u"]')!.disabled).toBe(
+      true
+    );
+    expect(card.querySelector<HTMLButtonElement>('[data-later-trigger="upd-u"]')!.disabled).toBe(
+      true
+    );
+    expect(card.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-u"]')!.disabled).toBe(
+      true
+    );
   });
 
   describe('pending reason rendering', () => {
@@ -612,8 +666,21 @@ describe('pendingReasonLabel / getUpdateStatusBadge', () => {
     expect(getUpdateStatusBadge('card_only', ev).label).toBe('Cards only');
   });
 
-  it('unknown status falls back to Cards only', () => {
-    expect(getUpdateStatusBadge('bogus' as never).label).toBe('Cards only');
+  it('explicit card_only and catch_up keep the Cards only label', () => {
+    expect(getUpdateStatusBadge('card_only').label).toBe('Cards only');
+    expect(getUpdateStatusBadge('catch_up').label).toBe('Cards only');
+  });
+
+  it('missing or unrecognized status is neutral Status unknown, ignoring evidence', () => {
+    const ev: PendingReasonEvidence = { deliveryMode: 'cards_only', deviceMuted: true };
+    for (const st of ['bogus', '', undefined, null] as const) {
+      expect(getUpdateStatusBadge(st as never)).toEqual({
+        label: 'Status unknown',
+        icon: 'question-circle',
+        tone: 'neutral',
+      });
+      expect(getUpdateStatusBadge(st as never, ev).label).toBe('Status unknown');
+    }
   });
 
   it('exposes null when there is no reason', () => {

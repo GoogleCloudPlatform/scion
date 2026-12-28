@@ -102,8 +102,10 @@ export function getUpdateStatusBadge(
       return { label: 'Expired', icon: 'clock-history', tone: 'neutral' };
     case 'card_only':
     case 'catch_up':
-    default:
       return { label: 'Cards only', icon: 'inbox', tone: 'neutral' };
+    default:
+      // Missing or unrecognized status: never infer a reason from settings.
+      return { label: 'Status unknown', icon: 'question-circle', tone: 'neutral' };
   }
 }
 
