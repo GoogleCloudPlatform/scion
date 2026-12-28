@@ -16,6 +16,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  DEBUG_PLAYBACK_REASONS,
   DEBUG_WS_STOP_REASONS,
   INITIAL_DEBUG_LEASE_STATE,
   buildDebugPlaybackStatusFrame,
@@ -426,6 +427,57 @@ describe('buildDebugPlaybackStatusFrame', () => {
       playback_id: 'x'.repeat(128),
       speech_playback: 'ok',
     });
+  });
+
+  it('accepts every closed browser playback reason and rejects ack-only/unknown reasons', () => {
+    for (const reason of DEBUG_PLAYBACK_REASONS) {
+      expect(
+        buildDebugPlaybackStatusFrame(activeState(), NOW, {
+          playbackId: 'pb-r',
+          speech: reason === 'interrupted' ? 'interrupted' : 'failed',
+          reason,
+        })
+      ).toMatchObject({ reason });
+    }
+    for (const rejected of ['client_interrupted', 'playback_error', 'client_cancelled', 'other']) {
+      expect(
+        buildDebugPlaybackStatusFrame(activeState(), NOW, {
+          playbackId: 'pb-r',
+          speech: 'interrupted',
+          reason: rejected as unknown as typeof input.reason,
+        })
+      ).toBeNull();
+    }
+  });
+
+  it('emits only explicitly supplied cue or speech outcomes without filling sibling unavailable', () => {
+    const cueOnly = buildDebugPlaybackStatusFrame(activeState(), NOW, {
+      playbackId: 'pb-c',
+      cue: 'ok',
+    });
+    expect(cueOnly).toEqual({
+      v: 1,
+      type: 'debug.playback.status',
+      epoch: 7,
+      playback_id: 'pb-c',
+      cue_playback: 'ok',
+    });
+    expect(cueOnly).not.toHaveProperty('speech_playback');
+
+    const speechOnly = buildDebugPlaybackStatusFrame(activeState(), NOW, {
+      playbackId: 'pb-s',
+      speech: 'interrupted',
+      reason: 'interrupted',
+    });
+    expect(speechOnly).toEqual({
+      v: 1,
+      type: 'debug.playback.status',
+      epoch: 7,
+      playback_id: 'pb-s',
+      speech_playback: 'interrupted',
+      reason: 'interrupted',
+    });
+    expect(speechOnly).not.toHaveProperty('cue_playback');
   });
 });
 

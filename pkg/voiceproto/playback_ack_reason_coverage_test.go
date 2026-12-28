@@ -15,6 +15,7 @@
 package voiceproto
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strings"
@@ -172,7 +173,8 @@ func TestPlaybackAckReasons_DebugReasonTokensDistinctAndContentFree(t *testing.T
 		"AudioContextFailed": "audio_context_failed", "WorkletFailed": "worklet_failed",
 		"SynthesisFailed": "synthesis_failed", "LocalCue": "local_cue",
 		"CanonicalFallback": "canonical_fallback", "TranscriptPartial": "transcript_partial",
-		"ClientInterrupted": "client_interrupted", "ClientCancelled": "client_cancelled",
+		"Interrupted": "interrupted", "ClientInterrupted": "client_interrupted",
+		"ClientCancelled":     "client_cancelled",
 		"PlaybackStartFailed": "playback_start_failed", "NoCueEmitted": "no_cue_emitted",
 		"PendingAck": "pending_ack", "NoAudio": "no_audio",
 	}
@@ -187,7 +189,8 @@ func TestPlaybackAckReasons_DebugReasonTokensDistinctAndContentFree(t *testing.T
 		"AudioContextFailed": DebugReasonAudioContextFailed, "WorkletFailed": DebugReasonWorkletFailed,
 		"SynthesisFailed": DebugReasonSynthesisFailed, "LocalCue": DebugReasonLocalCue,
 		"CanonicalFallback": DebugReasonCanonicalFallback, "TranscriptPartial": DebugReasonTranscriptPartial,
-		"ClientInterrupted": DebugReasonClientInterrupted, "ClientCancelled": DebugReasonClientCancelled,
+		"Interrupted": DebugReasonInterrupted, "ClientInterrupted": DebugReasonClientInterrupted,
+		"ClientCancelled":     DebugReasonClientCancelled,
 		"PlaybackStartFailed": DebugReasonPlaybackStartFailed, "NoCueEmitted": DebugReasonNoCueEmitted,
 		"PendingAck": DebugReasonPendingAck, "NoAudio": DebugReasonNoAudio,
 	}
@@ -208,10 +211,136 @@ func TestPlaybackAckReasons_DebugReasonTokensDistinctAndContentFree(t *testing.T
 	// token of the same spelling, so the two vocabularies cannot drift apart.
 	for _, r := range []DebugPlaybackStatusReason{
 		DebugPlaybackReasonAudioContextFailed, DebugPlaybackReasonWorkletFailed,
-		DebugPlaybackReasonAwayWhileHidden, DebugPlaybackReasonSuperseded,
+		DebugPlaybackReasonAwayWhileHidden, DebugPlaybackReasonInterrupted,
+		DebugPlaybackReasonSuperseded,
 	} {
 		if _, ok := seen[string(r)]; !ok {
 			t.Errorf("playback reason %q has no matching debug transcript token", r)
 		}
+	}
+}
+
+func TestPlaybackAckReasons_HandleDebugPlaybackStatusSuppliesExplicitFieldsOnly(t *testing.T) {
+	sess := NewSession(NewSimProvider(), NewSimDispatcher(defaultTestAgents()), SessionConfig{
+		SessionID:          "vs_parity_explicit",
+		CreditWindowFrames: DefaultCreditWindowFrames,
+	})
+	sess.SetDebugTranscriptAllowed(true)
+	if _, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+		Audio: DefaultAudioFormat(), RequestedCreditWindow: DefaultCreditWindowFrames,
+		Capabilities: []string{CapabilityDebugTranscriptV1},
+	}); err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	sink := newRecordingDebugSink()
+	sess.SetDebugTranscriptSink(sink, nil)
+
+	// Cue-only frame must leave SpeechPlayback empty (not synthesized as unavailable).
+	if err := sess.HandleDebugPlaybackStatus(DebugPlaybackStatusMessage{
+		V: ProtocolVersion, Type: TypeDebugPlaybackStatus, Epoch: sess.Epoch(),
+		PlaybackID: "pb_cue_only", Generation: 1,
+		CuePlayback: PlaybackStatusOK,
+	}); err != nil {
+		t.Fatalf("HandleDebugPlaybackStatus cue-only: %v", err)
+	}
+
+	// Speech-only frame with browser "interrupted" must leave CuePlayback empty
+	// and preserve "interrupted" verbatim (never rewritten to client_interrupted).
+	if err := sess.HandleDebugPlaybackStatus(DebugPlaybackStatusMessage{
+		V: ProtocolVersion, Type: TypeDebugPlaybackStatus, Epoch: sess.Epoch(),
+		PlaybackID: "pb_speech_only", Generation: 2,
+		SpeechPlayback: PlaybackStatusInterrupted, Reason: DebugPlaybackReasonInterrupted,
+	}); err != nil {
+		t.Fatalf("HandleDebugPlaybackStatus speech-only: %v", err)
+	}
+
+	sink.mu.Lock()
+	cueUpdates := append([]PlaybackStatus(nil), sink.updates["pb_cue_only"]...)
+	speechUpdates := append([]PlaybackStatus(nil), sink.updates["pb_speech_only"]...)
+	sink.mu.Unlock()
+
+	if len(cueUpdates) != 1 {
+		t.Fatalf("cue updates = %d, want 1", len(cueUpdates))
+	}
+	if cueUpdates[0].CuePlayback.Status != PlaybackStatusOK {
+		t.Errorf("cue update CuePlayback = %+v, want ok", cueUpdates[0].CuePlayback)
+	}
+	if cueUpdates[0].SpeechPlayback != (PlaybackOutcome{}) {
+		t.Errorf("cue-only update must leave SpeechPlayback zero, got %+v", cueUpdates[0].SpeechPlayback)
+	}
+	if cueUpdates[0].PlaybackAckReceived {
+		t.Error("debug.playback.status must not set PlaybackAckReceived")
+	}
+
+	if len(speechUpdates) != 1 {
+		t.Fatalf("speech updates = %d, want 1", len(speechUpdates))
+	}
+	if speechUpdates[0].CuePlayback != (PlaybackOutcome{}) {
+		t.Errorf("speech-only update must leave CuePlayback zero, got %+v", speechUpdates[0].CuePlayback)
+	}
+	if speechUpdates[0].SpeechPlayback.Status != PlaybackStatusInterrupted ||
+		speechUpdates[0].SpeechPlayback.Reason != DebugReasonInterrupted {
+		t.Errorf("speech update = %+v, want interrupted/interrupted", speechUpdates[0].SpeechPlayback)
+	}
+	if speechUpdates[0].SpeechPlayback.Reason == DebugReasonClientInterrupted {
+		t.Error("browser interrupted must remain distinct from ack client_interrupted")
+	}
+}
+
+func TestPlaybackAckReasons_InterruptedAckReservesClientInterruptedAndNeverInfersError(t *testing.T) {
+	sess := NewSession(NewSimProvider(), NewSimDispatcher(defaultTestAgents()), SessionConfig{
+		SessionID:          "vs_parity_ack",
+		CreditWindowFrames: DefaultCreditWindowFrames,
+	})
+	sess.SetDebugTranscriptAllowed(true)
+	if _, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+		Audio: DefaultAudioFormat(), RequestedCreditWindow: DefaultCreditWindowFrames,
+		Capabilities: []string{CapabilityDebugTranscriptV1},
+	}); err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	sink := newRecordingDebugSink()
+	sess.SetDebugTranscriptSink(sink, nil)
+
+	sess.mu.Lock()
+	sess.activePlayback = &activePlaybackState{
+		PlaybackID:  "pb_ack_int",
+		Generation:  1,
+		Kind:        PlaybackKindReply,
+		LastSentSeq: 2,
+	}
+	sess.mu.Unlock()
+
+	if err := sess.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+		V: ProtocolVersion, Type: TypePlaybackAck, Epoch: sess.Epoch(),
+		PlaybackID: "pb_ack_int", Generation: 1, Seq: 1, Status: PlaybackAckInterrupted,
+	}); err != nil {
+		t.Fatalf("HandlePlaybackAck(interrupted): %v", err)
+	}
+
+	sink.mu.Lock()
+	ackUpdates := append([]PlaybackStatus(nil), sink.updates["pb_ack_int"]...)
+	sink.mu.Unlock()
+
+	if len(ackUpdates) != 1 {
+		t.Fatalf("ack updates = %d, want 1", len(ackUpdates))
+	}
+	u := ackUpdates[0]
+	if !u.PlaybackAckReceived {
+		t.Error("interrupted playback.ack must set PlaybackAckReceived=true")
+	}
+	if u.CuePlayback != (PlaybackOutcome{}) {
+		t.Errorf("playback.ack must leave CuePlayback zero, got %+v", u.CuePlayback)
+	}
+	if u.SpeechPlayback.Status != PlaybackStatusInterrupted {
+		t.Errorf("SpeechPlayback.Status = %q, want interrupted (must never infer failed)", u.SpeechPlayback.Status)
+	}
+	if u.SpeechPlayback.Reason != DebugReasonClientInterrupted {
+		t.Errorf("SpeechPlayback.Reason = %q, want client_interrupted", u.SpeechPlayback.Reason)
+	}
+	if strings.Contains(u.SpeechPlayback.Reason, "playback_error") {
+		t.Errorf("interrupted ack must never infer playback_error, got %q", u.SpeechPlayback.Reason)
 	}
 }

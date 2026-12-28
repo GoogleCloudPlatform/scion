@@ -23,15 +23,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetServerFlagStateForTests, setServerFlags } from '../utils/feature-flags.js';
 import { VOICE_DEBUG_TRANSCRIPT_FLAG } from '../utils/feature-flags.js';
+import { VoiceAudioError } from './voice-audio.js';
 import { VoiceController } from './voice-controller.js';
 import {
   VoiceDebugTranscriptController,
   resetVoiceDebugTranscriptControllerForTests,
 } from './voice-debug-transcript-controller.js';
 import {
+  FrameKind,
   VOICE_WS_EXT_SUBPROTOCOL,
   VOICE_WS_SUBPROTOCOL,
   defaultAudioFormat,
+  encodeAudioFrame,
 } from './voice-protocol.js';
 import { VoiceWSClient } from './voice-ws-client.js';
 import { CountingAudioEngine, RecordingSocket } from './testing/voice-fakes.js';
@@ -533,5 +536,258 @@ describe('debug transcript controller wiring (S2b)', () => {
     sockets[0].receive(state());
     failPlayback(sockets[0], 1);
     expect(sockets[0].controls('debug.playback.status')).toHaveLength(0);
+  });
+
+  describe('Slice 2 browser playback reason parity and exclusions', () => {
+    function startKind(
+      s: ProtoSocket,
+      kind: 'cue' | 'reply' | 'receipt' | 'proactive_update' | 'proactive_digest',
+      generation: number
+    ): void {
+      s.receive(
+        JSON.stringify({
+          v: 1,
+          type: 'playback.start',
+          epoch: s.readyEpoch,
+          playback_id: `pb_${kind}_${generation}`,
+          stream_id: generation,
+          generation,
+          kind,
+          audio: defaultAudioFormat(),
+          start_seq: 0,
+        })
+      );
+    }
+
+    function endKind(
+      s: ProtoSocket,
+      kind: 'cue' | 'reply' | 'receipt' | 'proactive_update' | 'proactive_digest',
+      generation: number,
+      reason: 'generated' | 'cancelled' | 'error'
+    ): void {
+      s.receive(
+        JSON.stringify({
+          v: 1,
+          type: 'playback.end',
+          epoch: s.readyEpoch,
+          playback_id: `pb_${kind}_${generation}`,
+          generation,
+          reason,
+          last_sent_seq: reason === 'generated' ? -1 : 0,
+        })
+      );
+    }
+
+    it('emits browser interrupted on cancelled reply and omits unknown error reasons', async () => {
+      const s = await startActive();
+      startKind(s, 'reply', 1);
+      endKind(s, 'reply', 1, 'cancelled');
+      startKind(s, 'reply', 2);
+      endKind(s, 'reply', 2, 'error');
+      startKind(s, 'cue', 3);
+      endKind(s, 'cue', 3, 'generated');
+
+      const frames = s.controls('debug.playback.status');
+      expect(frames).toHaveLength(3);
+      expect(frames[0]).toEqual({
+        v: 1,
+        type: 'debug.playback.status',
+        epoch: 1,
+        playback_id: 'pb_reply_1',
+        generation: 1,
+        speech_playback: 'interrupted',
+        reason: 'interrupted',
+      });
+      expect(frames[1]).toEqual({
+        v: 1,
+        type: 'debug.playback.status',
+        epoch: 1,
+        playback_id: 'pb_reply_2',
+        generation: 2,
+        speech_playback: 'failed',
+      });
+      expect(frames[1]).not.toHaveProperty('reason');
+      expect(frames[2]).toEqual({
+        v: 1,
+        type: 'debug.playback.status',
+        epoch: 1,
+        playback_id: 'pb_cue_3',
+        generation: 3,
+        cue_playback: 'ok',
+      });
+      expect(frames[2]).not.toHaveProperty('speech_playback');
+    });
+
+    it('reports typed worklet_failed on enqueue rejection and omits reason for arbitrary messages and generic NotAllowedError', async () => {
+      const audio = new CountingAudioEngine();
+      controller.destroyForTests();
+      controller = new VoiceController({
+        audioEngine: audio,
+        wsOptions: {
+          url: 'ws://localhost/api/v1/voice/ws',
+          wsFactory: () => {
+            const s = new ProtoSocket(VOICE_WS_EXT_SUBPROTOCOL);
+            sockets.push(s);
+            queueMicrotask(() => s.ready(granted, sockets.length));
+            return s as unknown as WebSocket;
+          },
+        },
+      });
+      fetchMock.mockImplementation(() => Promise.resolve(status()));
+      await controller.connect();
+      expect(await debug.startLog()).toBe(true);
+      const s = sockets[sockets.length - 1];
+      s.receive(state({ epoch: s.readyEpoch }));
+
+      const sendFrame = (gen: number) => {
+        s.onmessage?.({
+          data: encodeAudioFrame({
+            version: 1,
+            kind: FrameKind.Playback,
+            flags: 0,
+            streamId: gen,
+            epoch: s.readyEpoch,
+            generation: gen,
+            sequence: 0,
+            payload: new Uint8Array(8),
+          }),
+        } as MessageEvent);
+      };
+
+      const cases: Array<{ err: Error; wantReason?: string }> = [
+        {
+          err: new VoiceAudioError('worklet_failed', 'processor failed'),
+          wantReason: 'worklet_failed',
+        },
+        // Negative controls: arbitrary Error.message substrings, generic NotAllowedError,
+        // and non-worklet VoiceAudioError codes must omit reason rather than speculate.
+        { err: new Error('AudioContext suspended by autoplay policy') },
+        { err: new Error('AudioWorklet failed to initialize') },
+        { err: new DOMException('playback blocked', 'NotAllowedError') },
+        { err: new VoiceAudioError('unsupported_hardware', 'AudioContext unavailable') },
+        { err: new Error('unclassified device glitch') },
+      ];
+
+      for (let i = 0; i < cases.length; i++) {
+        const gen = i + 1;
+        const { err } = cases[i];
+        audio.enqueuePlaybackFrame = () => Promise.reject(err);
+        startKind(s, 'reply', gen);
+        sendFrame(gen);
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+
+      const frames = s.controls('debug.playback.status');
+      expect(frames).toHaveLength(cases.length);
+      for (let i = 0; i < cases.length; i++) {
+        const gen = i + 1;
+        const { wantReason } = cases[i];
+        if (wantReason) {
+          expect(frames[i]).toEqual({
+            v: 1,
+            type: 'debug.playback.status',
+            epoch: s.readyEpoch,
+            playback_id: `pb_reply_${gen}`,
+            generation: gen,
+            speech_playback: 'failed',
+            reason: wantReason,
+          });
+        } else {
+          expect(frames[i]).toEqual({
+            v: 1,
+            type: 'debug.playback.status',
+            epoch: s.readyEpoch,
+            playback_id: `pb_reply_${gen}`,
+            generation: gen,
+            speech_playback: 'failed',
+          });
+          expect(frames[i]).not.toHaveProperty('reason');
+        }
+      }
+    });
+
+    it('reports observed interrupt reasons (interrupted, superseded, away_while_hidden) and omits unknown ones', async () => {
+      const s = await startActive();
+      startKind(s, 'reply', 1);
+      controller.stopPlayback('user_stop');
+      startKind(s, 'reply', 2);
+      controller.stopPlayback('card_selected');
+      startKind(s, 'reply', 3);
+      controller.stopPlayback('page_hidden');
+      startKind(s, 'reply', 4);
+      controller.stopPlayback('custom_unknown_reason');
+
+      const frames = s.controls('debug.playback.status');
+      expect(frames).toHaveLength(4);
+      expect(frames[0]).toMatchObject({
+        playback_id: 'pb_reply_1',
+        speech_playback: 'interrupted',
+        reason: 'interrupted',
+      });
+      expect(frames[1]).toMatchObject({
+        playback_id: 'pb_reply_2',
+        speech_playback: 'interrupted',
+        reason: 'superseded',
+      });
+      expect(frames[2]).toMatchObject({
+        playback_id: 'pb_reply_3',
+        speech_playback: 'interrupted',
+        reason: 'away_while_hidden',
+      });
+      expect(frames[3]).toEqual({
+        v: 1,
+        type: 'debug.playback.status',
+        epoch: 1,
+        playback_id: 'pb_reply_4',
+        generation: 4,
+        speech_playback: 'interrupted',
+      });
+      expect(frames[3]).not.toHaveProperty('reason');
+    });
+
+    it.each(['proactive_update', 'proactive_digest', 'receipt'] as const)(
+      'emits zero debug.playback.status frames for excluded kind %s',
+      async (kind) => {
+        const s = await startActive();
+        startKind(s, kind, 1);
+        endKind(s, kind, 1, 'generated');
+        startKind(s, kind, 2);
+        endKind(s, kind, 2, 'error');
+        startKind(s, kind, 3);
+        controller.stopPlayback('user_stop');
+        expect(s.controls('debug.playback.status')).toHaveLength(0);
+      }
+    );
+
+    it('emits zero frames for stale epoch and replaced lease', async () => {
+      const s = await startActive();
+      // Stale epoch: reply started under epoch 1, socket drops, epoch 2 re-arms,
+      // old reply ends late under epoch 2 -> zero frames.
+      startKind(s, 'reply', 1);
+      s.drop();
+      await controller.connect();
+      const next = sockets[1];
+      expect(await debug.startLog()).toBe(true);
+      next.receive(state({ epoch: next.readyEpoch }));
+      endKind(next, 'reply', 1, 'error');
+      expect(next.controls('debug.playback.status')).toHaveLength(0);
+
+      // Replaced lease on the same epoch: reply starts under lease A, lease A
+      // stops, lease B starts, reply from A ends -> zero frames.
+      startKind(next, 'reply', 2);
+      next.receive(
+        state({
+          epoch: next.readyEpoch,
+          active: false,
+          stop_reason: 'user_stopped',
+          capture_expires_at: undefined,
+        })
+      );
+      expect(await debug.startLog()).toBe(true);
+      next.receive(state({ epoch: next.readyEpoch }));
+      endKind(next, 'reply', 2, 'cancelled');
+      expect(next.controls('debug.playback.status')).toHaveLength(0);
+    });
   });
 });

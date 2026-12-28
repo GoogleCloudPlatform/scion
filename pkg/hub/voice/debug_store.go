@@ -744,6 +744,82 @@ func (k *debugSink) UpdatePlaybackStatus(playbackID string, status voiceproto.Pl
 		return
 	}
 	if e := s.byPlayback[playbackID]; e != nil {
-		e.BrowserPlaybackStatus = status
+		mergePlaybackStatus(&e.BrowserPlaybackStatus, status)
+	}
+}
+
+func mergePlaybackStatus(dst *voiceproto.PlaybackStatus, src voiceproto.PlaybackStatus) {
+	if src.PlaybackAckReceived {
+		dst.PlaybackAckReceived = true
+	}
+	if src.CuePlayback.Status != "" {
+		mergePlaybackOutcome(&dst.CuePlayback, src.CuePlayback)
+	}
+	if src.SpeechPlayback.Status != "" {
+		mergePlaybackOutcome(&dst.SpeechPlayback, src.SpeechPlayback)
+	}
+}
+
+func playbackOutcomeRank(o voiceproto.PlaybackOutcome) int {
+	switch o.Status {
+	case "":
+		return 0
+	case voiceproto.PlaybackStatusUnavailable:
+		return 1
+	case voiceproto.PlaybackStatusSkipped:
+		return 2
+	case voiceproto.PlaybackStatusOK:
+		if o.Reason == voiceproto.DebugReasonPendingAck {
+			return 3
+		}
+		return 4
+	case voiceproto.PlaybackStatusPartial:
+		return 5
+	case voiceproto.PlaybackStatusInterrupted:
+		return 6
+	case voiceproto.PlaybackStatusFailed:
+		return 7
+	default:
+		return 0
+	}
+}
+
+// playbackReasonRank orders closed playback reasons by specificity within the
+// same PlaybackOutcomeStatus: empty/pending_ack (0) < client_cancelled (1) <
+// client_interrupted (2) < other non-browser reasons (3) < generic browser
+// interrupted (4) < specific observed browser causes (audio_context_failed,
+// worklet_failed, away_while_hidden, superseded) (5).
+//
+// Equal-specificity ties keep the first recorded reason (dst) so duplicates
+// remain idempotent without adding wire fields.
+func playbackReasonRank(reason string) int {
+	switch {
+	case reason == "", reason == voiceproto.DebugReasonPendingAck:
+		return 0
+	case reason == voiceproto.DebugReasonClientCancelled:
+		return 1
+	case reason == voiceproto.DebugReasonClientInterrupted:
+		return 2
+	case reason == voiceproto.DebugReasonInterrupted:
+		return 4
+	case voiceproto.DebugPlaybackStatusReason(reason).Valid():
+		return 5
+	default:
+		return 3
+	}
+}
+
+func mergePlaybackOutcome(dst *voiceproto.PlaybackOutcome, src voiceproto.PlaybackOutcome) {
+	dstRank := playbackOutcomeRank(*dst)
+	srcRank := playbackOutcomeRank(src)
+	if srcRank > dstRank {
+		*dst = src
+		return
+	}
+	if srcRank < dstRank {
+		return
+	}
+	if playbackReasonRank(src.Reason) > playbackReasonRank(dst.Reason) {
+		*dst = src
 	}
 }

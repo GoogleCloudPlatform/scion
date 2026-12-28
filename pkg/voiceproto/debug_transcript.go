@@ -87,6 +87,7 @@ const (
 	DebugReasonLocalCue              = "local_cue"
 	DebugReasonCanonicalFallback     = "canonical_fallback"
 	DebugReasonTranscriptPartial     = "transcript_partial"
+	DebugReasonInterrupted           = "interrupted"
 	DebugReasonClientInterrupted     = "client_interrupted"
 	DebugReasonClientCancelled       = "client_cancelled"
 	DebugReasonPlaybackStartFailed   = "playback_start_failed"
