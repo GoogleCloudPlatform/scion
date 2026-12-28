@@ -904,6 +904,7 @@ func TestComponent_Budget_PlacementIntentWithdrawnOnEveryPath(t *testing.T) {
 	ledger := newLedger(t, env)
 	env.deps.setBudget(ledger, true)
 	proj := env.seedProject(t, "intent-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	env.seedUser(t, "o1") // the hand-built server below bypasses the env helpers that seed the caller
 	broker, mgr := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
 	env.putBrokerSettings(t, broker.ID, twoDesktopBudget(), false)
 	origStore := env.deps.Store()
