@@ -1025,8 +1025,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			OnLeaseLost: func(gen int64, reason string) {
 				emitLeaseStatus(rec, false, gen, reason)
 			},
-			Logger:    h.logger(),
-			CueMemory: h.cueMemories.ForOwner(snap.UserID, cueClockNow(h.cfg.Clock)),
+			PublishWake: h.cfg.PublishProactiveWake,
+			Logger:      h.logger(),
+			CueMemory:   h.cueMemories.ForOwner(snap.UserID, cueClockNow(h.cfg.Clock)),
 		})
 		if leaseCtrl != nil && leaseCtrl.Enabled() {
 			if owner, gen, _ := leaseCtrl.Status(); owner && gen > 0 {
@@ -1588,7 +1589,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if proactiveSched != nil {
 					proactiveSched.HandleWake(connCtx, wake)
 					_ = flushOutbound(rec)
-					if !proactiveSched.IsBusy() {
+					if wake.Kind == "update_changed" && wake.Action == "play" {
+						if proactiveSched.HasPendingManualPlay() {
+							workerWG.Add(1)
+							go func() {
+								defer workerWG.Done()
+								proactiveSched.PlayPendingManual(connCtx)
+								_ = flushOutbound(rec)
+							}()
+						}
+					} else if !proactiveSched.IsBusy() {
 						workerWG.Add(1)
 						go func() {
 							defer workerWG.Done()

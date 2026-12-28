@@ -37,16 +37,17 @@ type ProactiveAckEvent struct {
 // visibility, audio-readiness, and hesitation state used by the Hub proactive
 // speech scheduler to enforce the 1.5s post-foreground quiet gate.
 type ProactiveForegroundState struct {
-	Connected         bool
-	ProactiveGranted  bool
-	Epoch             uint64
-	Presence          PresenceState
-	Visible           bool
-	AudioReady        bool
-	UserHesitating    bool
-	ForegroundBusy    bool
-	ForegroundClearAt time.Time
-	LastActivity      time.Time
+	Connected                  bool
+	ProactiveGranted           bool
+	Epoch                      uint64
+	Presence                   PresenceState
+	Visible                    bool
+	AudioReady                 bool
+	UserHesitating             bool
+	ForegroundBusy             bool
+	NonProactiveForegroundBusy bool
+	ForegroundClearAt          time.Time
+	LastActivity               time.Time
 	// ReadinessRequired is true when app_readiness_v1 is negotiated and the
 	// client reports mic off: freshness then comes only from LastReadiness.
 	ReadinessRequired bool
@@ -127,6 +128,35 @@ func (s *Session) isForegroundBusyLocked() bool {
 	return false
 }
 
+// isNonProactiveForegroundBusyLocked reports whether any non-proactive
+// foreground activity (user turn, capture, reply/receipt/card playback,
+// non-proactive synthesis, talking, hesitation, or active draft) is active.
+// Used by explicit manual Play to allow superseding another proactive update
+// or digest after validation without ever interrupting a foreground user turn.
+func (s *Session) isNonProactiveForegroundBusyLocked() bool {
+	if s.inFlightTurnID != 0 || len(s.turnQueue) > 0 || s.activeInput != nil {
+		return true
+	}
+	if s.pendingCardPlay != nil || s.activeCardPlay != nil {
+		return true
+	}
+	if s.activePlayback != nil &&
+		s.activePlayback.Kind != PlaybackKindProactiveUpdate &&
+		s.activePlayback.Kind != PlaybackKindProactiveDigest {
+		return true
+	}
+	if s.activeSynthID != 0 && !s.activeProactiveSynth {
+		return true
+	}
+	if s.talking || s.userHesitating {
+		return true
+	}
+	if s.drafts != nil && s.drafts.activeID != "" {
+		return true
+	}
+	return false
+}
+
 func (s *Session) refreshForegroundClearLocked() {
 	if !s.connected || !s.reconciled || !s.userPresent || s.inBackground || !s.visible || !s.audioReady || s.isForegroundBusyLocked() {
 		s.foregroundClearAt = time.Time{}
@@ -157,18 +187,19 @@ func (s *Session) ProactiveForegroundSnapshot() ProactiveForegroundState {
 	defer s.mu.Unlock()
 	s.refreshForegroundClearLocked()
 	return ProactiveForegroundState{
-		Connected:         s.connected && s.reconciled,
-		ProactiveGranted:  s.proactiveNegotiated,
-		Epoch:             s.epoch,
-		Presence:          s.presenceStateLocked(),
-		Visible:           s.visible,
-		AudioReady:        s.audioReady,
-		UserHesitating:    s.userHesitating,
-		ForegroundBusy:    s.isForegroundBusyLocked(),
-		ForegroundClearAt: s.foregroundClearAt,
-		LastActivity:      s.lastActivity,
-		ReadinessRequired: s.appReadinessV1 && s.micState == MicStateOff,
-		LastReadiness:     s.lastReadiness,
+		Connected:                  s.connected && s.reconciled,
+		ProactiveGranted:           s.proactiveNegotiated,
+		Epoch:                      s.epoch,
+		Presence:                   s.presenceStateLocked(),
+		Visible:                    s.visible,
+		AudioReady:                 s.audioReady,
+		UserHesitating:             s.userHesitating,
+		ForegroundBusy:             s.isForegroundBusyLocked(),
+		NonProactiveForegroundBusy: s.isNonProactiveForegroundBusyLocked(),
+		ForegroundClearAt:          s.foregroundClearAt,
+		LastActivity:               s.lastActivity,
+		ReadinessRequired:          s.appReadinessV1 && s.micState == MicStateOff,
+		LastReadiness:              s.lastReadiness,
 	}
 }
 
@@ -208,6 +239,23 @@ func (s *Session) EmitProactiveDigest(digest ProactiveDigestMessage) error {
 		notify()
 	}
 	return err
+}
+
+// EmitProactiveAudioUnavailable emits a single display-only "Audio unavailable."
+// status span with no playback ID when eligible proactive speech fails
+// synthesis or transcript verification (#13056). Never mutates update status.
+func (s *Session) EmitProactiveAudioUnavailable() {
+	s.mu.Lock()
+	if !s.connected || !s.reconciled {
+		s.mu.Unlock()
+		return
+	}
+	s.emitAudioUnavailableStatusLocked("", "")
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 }
 
 // CancelProactiveSpeech cancels only an in-flight proactive synthesis or an

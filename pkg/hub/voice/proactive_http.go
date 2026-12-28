@@ -111,6 +111,7 @@ type postUpdateActionRequest struct {
 	Action           string `json:"action"`
 	LaterMode        string `json:"later_mode,omitempty"` // "1h" | "next_session"
 	ExpectedRevision *int64 `json:"expected_revision"`
+	InstallationID   string `json:"installation_id,omitempty"`
 }
 
 type postUpdateActionResponse struct {
@@ -664,6 +665,11 @@ func (h *ProactiveHTTPHandler) HandleUpdateAction(w http.ResponseWriter, r *http
 			return
 		}
 	}
+	req.InstallationID = strings.TrimSpace(req.InstallationID)
+	if req.InstallationID != "" && !validateInstallationID(req.InstallationID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "invalid installation_id")
+		return
+	}
 
 	existing, err := h.deps.Store().GetUpdate(r.Context(), snap.UserID, updateID)
 	if err != nil {
@@ -725,13 +731,24 @@ func (h *ProactiveHTTPHandler) HandleUpdateAction(w http.ResponseWriter, r *http
 		return
 	}
 
-	h.deps.PublishWake(r.Context(), snap.UserID, ProactiveWakeEvent{
-		Kind:       "update_changed",
-		CursorSeq:  updated.CursorSeq,
-		TopicState: updated.TopicState,
-	})
 	if req.Action == "play" {
+		h.deps.PublishWake(r.Context(), snap.UserID, ProactiveWakeEvent{
+			Kind:           "update_changed",
+			Action:         "play",
+			UpdateID:       updated.ID,
+			Revision:       updated.Revision,
+			PlayToken:      uuid.NewString(),
+			CursorSeq:      updated.CursorSeq,
+			TopicState:     updated.TopicState,
+			InstallationID: req.InstallationID,
+		})
 		h.activeMetrics().RecordManualPlay()
+	} else {
+		h.deps.PublishWake(r.Context(), snap.UserID, ProactiveWakeEvent{
+			Kind:       "update_changed",
+			CursorSeq:  updated.CursorSeq,
+			TopicState: updated.TopicState,
+		})
 	}
 	if req.Action == "mute_source" {
 		h.deps.PublishWake(r.Context(), snap.UserID, ProactiveWakeEvent{
