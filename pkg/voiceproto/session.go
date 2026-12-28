@@ -354,6 +354,33 @@ type activePlaybackState struct {
 	SpokenReadback bool
 }
 
+// PlaybackFrameCounters is a content-free, Session-local snapshot of Hub-side
+// queued wire PCM16 playback frames for the active or most recent non-cue
+// playback attempt.
+//
+// Each unit is one successfully queued non-empty wire PCM16 frame (at least
+// one complete 16-bit sample, len(Payload) >= 2) measured on the Hub before
+// transport. Neither counter proves client delivery, playback, or audibility.
+//
+// Counters carry no IDs, text, raw audio, or waveforms. Totals from the last
+// non-cue attempt remain readable after completion or interruption until the
+// next accepted non-cue playback start/resume or session teardown (Close). Cue
+// streams neither clear nor increment these counters.
+type PlaybackFrameCounters struct {
+	EmittedPCMFrames        uint64
+	EmittedNonzeroPCMFrames uint64
+}
+
+// playbackFrameCounterState tracks Session-local Hub queueing counters for a
+// single non-cue playback attempt. Owned by Session.mu.
+type playbackFrameCounterState struct {
+	attemptPlaybackID string
+	attemptGeneration uint64
+	hasCounted        bool
+	lastCountedSeq    uint64
+	counts            PlaybackFrameCounters
+}
+
 type stopPlaybackOptions struct {
 	emitCancel        bool
 	cancelMessage     string
@@ -509,6 +536,9 @@ type Session struct {
 	// activePlayback, but clients ack them like any other playback; this lets
 	// a matching ack be consumed quietly. Bounded by maxPendingCues.
 	pendingCues []cueStreamState
+	// playbackFrameCounters holds content-free Hub-side PCM16 frame queueing
+	// totals for the active or most recent non-cue playback attempt.
+	playbackFrameCounters playbackFrameCounterState
 
 	replies                map[string]*ReplyRecord
 	sentRequests           []sentRequest
@@ -993,6 +1023,7 @@ func (s *Session) Close() {
 	}
 	s.unackedPlayback = nil
 	s.pendingCues = nil
+	s.playbackFrameCounters = playbackFrameCounterState{}
 	s.visibleAnswers = nil
 	s.debugAttemptSeq = nil
 	s.debugTurnGen = nil
@@ -4014,6 +4045,7 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 
 	pb.StartedAt = s.clock()
 	s.activePlayback = pb
+	s.resetPlaybackFrameCountersLocked(pb)
 	s.pumpPlaybackFramesLocked()
 	return nil
 }
@@ -4063,8 +4095,88 @@ func (s *Session) resumePlaybackLocked(prev *activePlaybackState, resumeFromSeq 
 	}
 
 	s.activePlayback = pb
+	s.resetPlaybackFrameCountersLocked(pb)
 	s.pumpPlaybackFramesLocked()
 	return nil
+}
+
+// PlaybackFrameCounters returns a point-in-time, content-free snapshot of the
+// Hub-side queued wire PCM16 playback frame counters for the active or most
+// recent non-cue playback attempt. Neither count proves delivery or audibility.
+func (s *Session) PlaybackFrameCounters() PlaybackFrameCounters {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.playbackFrameCounters.counts
+}
+
+// resetPlaybackFrameCountersLocked resets the Hub-side PCM frame counters for
+// an accepted non-cue playback start or resume. Cue playbacks neither clear
+// nor bind the counters. Caller holds s.mu.
+func (s *Session) resetPlaybackFrameCountersLocked(pb *activePlaybackState) {
+	if pb == nil || pb.Kind == PlaybackKindCue {
+		return
+	}
+	s.playbackFrameCounters = playbackFrameCounterState{
+		attemptPlaybackID: pb.PlaybackID,
+		attemptGeneration: pb.Generation,
+	}
+}
+
+// recordPlaybackFrameQueuedLocked accounts for a single wire PCM16 playback
+// frame after emitFrameLocked has successfully queued it on the Hub.
+//
+// Invariants enforced:
+//   - Cue streams (PlaybackKindCue or FrameFlagCue) never increment or clear.
+//   - Only frames matching the exact active non-cue attempt and generation are
+//     counted (stale and future generations are excluded).
+//   - Each sequence >= pb.StartSeq is counted at most once (duplicates ignored).
+//   - Empty (0-byte) and 1-byte payloads are excluded without altering wire
+//     sequencing or playback.ack behavior.
+//   - Nonzero requires at least one complete non-zero little-endian PCM16
+//     sample (trailing odd byte ignored).
+//
+// Caller holds s.mu.
+func (s *Session) recordPlaybackFrameQueuedLocked(pb *activePlaybackState, frame AudioFrame) {
+	if pb == nil || pb.Kind == PlaybackKindCue || frame.Flags&FrameFlagCue != 0 {
+		return
+	}
+	if frame.Kind != FrameKindPlayback {
+		return
+	}
+	if s.activePlayback != pb || frame.Generation != pb.Generation {
+		return
+	}
+	st := &s.playbackFrameCounters
+	if st.attemptPlaybackID != pb.PlaybackID || st.attemptGeneration != pb.Generation {
+		return
+	}
+	if pb.StartSeq < 0 || frame.Sequence < uint64(pb.StartSeq) {
+		return
+	}
+	if st.hasCounted && frame.Sequence <= st.lastCountedSeq {
+		return
+	}
+	st.hasCounted = true
+	st.lastCountedSeq = frame.Sequence
+	if len(frame.Payload) < 2 {
+		return
+	}
+	st.counts.EmittedPCMFrames++
+	if pcm16HasNonzeroSample(frame.Payload) {
+		st.counts.EmittedNonzeroPCMFrames++
+	}
+}
+
+// pcm16HasNonzeroSample reports whether payload contains at least one complete
+// 16-bit PCM sample with a non-zero value. Any trailing odd byte is ignored.
+func pcm16HasNonzeroSample(payload []byte) bool {
+	n := len(payload) &^ 1
+	for i := 0; i < n; i += 2 {
+		if payload[i] != 0 || payload[i+1] != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // pumpPlaybackFramesLocked emits outbound binary audio frames up to the bounded
@@ -4073,6 +4185,11 @@ func (s *Session) pumpPlaybackFramesLocked() {
 	pb := s.activePlayback
 	if pb == nil || !s.canEmitAudioLocked() {
 		return
+	}
+	if pb.Kind != PlaybackKindCue &&
+		(s.playbackFrameCounters.attemptPlaybackID != pb.PlaybackID ||
+			s.playbackFrameCounters.attemptGeneration != pb.Generation) {
+		s.resetPlaybackFrameCountersLocked(pb)
 	}
 
 	maxAllowedSeq := pb.LastAckedSeq + int64(s.creditWindowFrames)
@@ -4101,6 +4218,7 @@ func (s *Session) pumpPlaybackFramesLocked() {
 			s.emitSpeechFailedErrorLocked("failed to encode audio frame", "playback_start_failed")
 			return
 		}
+		s.recordPlaybackFrameQueuedLocked(pb, frame)
 		pb.LastSentSeq = nextSeq
 		s.spokenNoteAudioEmittedLocked(pb, int(nextSeq))
 		s.spokenNoteFrameEmittedLocked(pb, int(nextSeq), lastFrameIdx == nextSeq)
