@@ -503,6 +503,29 @@ describe('debug transcript controller wiring (S2b)', () => {
     expect(next.controls('debug.playback.status')).toHaveLength(0);
   });
 
+  it('on a fresh wire, playback that starts before the Start response succeeds is never reported', async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(status()));
+    await controller.connect();
+    const s = sockets[0];
+    let release: (r: Response) => void = () => undefined;
+    fetchMock.mockImplementation(
+      () =>
+        new Promise<Response>((r) => {
+          release = r;
+        })
+    );
+    const starting = debug.startLog();
+    s.receive(state()); // WS active before the HTTP Start succeeded
+    pbStart(s, 1); // before_HTTP_success
+    release(status());
+    expect(await starting).toBe(true);
+    pbEnd(s, 1);
+    expect(s.controls('debug.playback.status')).toHaveLength(0);
+    pbStart(s, 2); // after_HTTP_success
+    pbEnd(s, 2);
+    expect(s.controls('debug.playback.status')).toHaveLength(1);
+  });
+
   it('never reports when no debug controller gate is registered (fail closed)', async () => {
     fetchMock.mockImplementation(() => Promise.resolve(status()));
     debug.dispose();

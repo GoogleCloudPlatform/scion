@@ -6051,7 +6051,9 @@ export class VoiceController {
     }
     this.activePlaybackId = msg.playback_id;
     this.activePlaybackEpoch = this.wsClient.currentEpoch;
-    this.activePlaybackCaptureGen = this.debugWire.captureGeneration(Date.now());
+    this.activePlaybackCaptureGen = debugReportingGateOpen()
+      ? this.debugWire.captureGeneration(Date.now())
+      : 0;
     this.activePlaybackGeneration = msg.generation;
     this.lastAckedSeq = msg.start_seq - 1;
     this.committedSeq = msg.start_seq - 1;
