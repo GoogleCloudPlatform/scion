@@ -147,6 +147,11 @@ import type {
 } from './voice-protocol.js';
 import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
 import {
+  RECONNECT_PREFLIGHT_COPY,
+  createReconnectPreflight,
+  type ReconnectPreflight,
+} from './voice-reconnect-preflight.js';
+import {
   DebugTranscriptWire,
   debugReportingGateOpen,
   notifyDebugSessionLost,
@@ -390,6 +395,8 @@ export interface VoiceControllerState {
   /** Reply message_ids currently playing when playbackActive && activePlaybackKind === 'reply'. */
   readonly activeReplyPlaybackMessageIds?: readonly string[];
   readonly error: VoiceErrorBanner | null;
+  /** True after a 4401 close until the next session.ready; Reconnect must check access first. */
+  readonly reconnectNeedsAccessCheck: boolean;
   readonly replyCards: readonly ReplyCardMessage[];
   /** Pending-backlog hydration status: distinguishes loading / true empty / error. */
   readonly hydration: VoiceHydrationState;
@@ -628,6 +635,13 @@ export class VoiceController {
   private connectionState: VoiceConnectionState = 'disconnected';
   /** Incremented by explicit disconnect() so pending connect() attempts end silently. */
   private explicitDisconnectEpoch = 0;
+  /** True after a 4401 close until session.ready; direct socket-opening gestures are refused. */
+  private reconnectNeedsPreflight = false;
+  /** True from the spent preflight permit until session.ready or close. */
+  private reconnectHandshakeOpen = false;
+  /** Cancels the in-flight reconnect preflight; non-null only while one is running. */
+  private reconnectPreflightAbort: AbortController | null = null;
+  private readonly reconnectPreflight: ReconnectPreflight = createReconnectPreflight();
   private localListening = false;
   private hotwordState: HotwordUiState = 'disarmed';
   private hotwordArmed = false;
@@ -907,6 +921,8 @@ export class VoiceController {
           this.notify();
         },
         onReady: (ready) => {
+          this.reconnectNeedsPreflight = false;
+          this.reconnectHandshakeOpen = false;
           this.debugWire.resetForNewSession();
           if (!this.wsClient.debugTranscriptGranted) this.debugWire.fence();
           const resumed =
@@ -1159,6 +1175,7 @@ export class VoiceController {
       replayOfferedReplyIds: Array.from(this.replayOfferedReplyIds),
       duplicateSendWarning: this.hasRecentUnconfirmedIntent(),
       error: this.error,
+      reconnectNeedsAccessCheck: this.reconnectNeedsPreflight,
       replyCards: this.replyCards,
       hydration: this.hydration,
       historyHydration: this.historyHydration,
@@ -1229,6 +1246,7 @@ export class VoiceController {
 
   /** Clears bounded tab diagnostics on account change / sign-out. */
   clearDiagnosticsForAccountChange(): void {
+    this.cancelReconnectPreflight();
     notifyVoiceAccountTeardownListeners();
     this.providerHydrationToken++;
     this.diagnosticsStore.clear();
@@ -1749,6 +1767,21 @@ export class VoiceController {
 
   /** Connects (or reconnects) the WebSocket without starting microphone capture. */
   async connect(opts: { claimPlayback?: boolean } = {}): Promise<void> {
+    if (this.refuseWhileAccessCheckNeeded()) return;
+    await this.openConnection(opts);
+  }
+
+  /**
+   * After a 4401 no gesture may open a socket directly: shows the opaque copy (pointing to
+   * Reconnect) and returns true. Never acquires the microphone, sends input or claims playback.
+   */
+  private refuseWhileAccessCheckNeeded(): boolean {
+    if (!this.reconnectNeedsPreflight) return false;
+    this.showReconnectPreflightCopy();
+    return true;
+  }
+
+  private async openConnection(opts: { claimPlayback?: boolean } = {}): Promise<void> {
     this.nextConnectClaimPlayback = Boolean(opts.claimPlayback);
     if (opts.claimPlayback) {
       this.audioReady = true;
@@ -1775,6 +1808,54 @@ export class VoiceController {
     }
   }
 
+  /** True when the next explicit Reconnect must pass the same-user preflight first. */
+  get reconnectRequiresPreflight(): boolean {
+    return this.reconnectNeedsPreflight;
+  }
+
+  /**
+   * User-initiated Reconnect after a 4401 close. Runs a fresh same-user `/auth/me` preflight and
+   * only on success opens exactly one fresh handshake. Any failure or cancellation opens no
+   * socket and shows the same opaque copy. Never starts the microphone or replays anything.
+   */
+  async reconnectAfterPreflight(expectedUserId: string | null): Promise<void> {
+    if (this.reconnectPreflightAbort) return; // single flight
+    const abort = new AbortController();
+    this.reconnectPreflightAbort = abort;
+    const epoch = this.explicitDisconnectEpoch;
+    this.error = null;
+    this.errorIsTransientPlayback = false;
+    this.notify();
+    try {
+      const result = await this.reconnectPreflight.run(expectedUserId ?? '', abort.signal);
+      const cancelled = abort.signal.aborted || epoch !== this.explicitDisconnectEpoch;
+      if (!result.ok || cancelled || !result.consumeHandshake()) {
+        if (!cancelled) this.showReconnectPreflightCopy();
+        return;
+      }
+      this.reconnectHandshakeOpen = true;
+    } finally {
+      if (this.reconnectPreflightAbort === abort) this.reconnectPreflightAbort = null;
+    }
+    await this.openConnection();
+  }
+
+  private showReconnectPreflightCopy(): void {
+    this.error = { kind: 'transport', message: RECONNECT_PREFLIGHT_COPY, recoverable: false };
+    this.errorIsTransientPlayback = false;
+    this.notify();
+  }
+
+  private cancelReconnectPreflight(): void {
+    this.reconnectPreflightAbort?.abort();
+    this.reconnectPreflightAbort = null;
+    if (this.reconnectHandshakeOpen) {
+      // The permitted handshake never reached session.ready: abandon it, gate stays closed.
+      this.reconnectHandshakeOpen = false;
+      this.wsClient.close('client_exit', 'account_teardown');
+    }
+  }
+
   /**
    * Explicit Disconnect: ends Voice in this tab. Stops capture, local listening
    * and playback, discards uncommitted speech, and closes the transport even
@@ -1784,6 +1865,7 @@ export class VoiceController {
    */
   disconnect(): void {
     this.explicitDisconnectEpoch++;
+    this.cancelReconnectPreflight();
     this.sessionHelp = null;
     this.endLocalSessionActivity();
     this.micOffNoticePending = false;
@@ -1818,6 +1900,7 @@ export class VoiceController {
    * Never steals focus on remote tabs; if disconnected, opens a session claiming playback.
    */
   claimPlayback(): void {
+    if (this.connectionState !== 'connected' && this.refuseWhileAccessCheckNeeded()) return;
     this.audioReady = true;
     this.audioEngine.unlockPlayback?.();
     if (this.connectionState === 'connected' && this.wsClient.continuityGranted) {
@@ -1825,6 +1908,7 @@ export class VoiceController {
       return;
     }
     if (this.connectionState === 'disconnected') {
+      if (this.refuseWhileAccessCheckNeeded()) return;
       void this.connect({ claimPlayback: true });
     }
   }
@@ -2031,6 +2115,7 @@ export class VoiceController {
       return;
     }
     if (this.hotwordArmed || this.micState !== 'mic_off' || this.acquiringMic) return;
+    if (this.refuseWhileAccessCheckNeeded()) return;
 
     const gen = ++this.hotwordGeneration;
     const token = ++this.captureToken;
@@ -2484,6 +2569,12 @@ export class VoiceController {
     ) {
       return;
     }
+    if (this.reconnectNeedsPreflight) {
+      // A wake must not open a socket after 4401: stop listening and point to Reconnect.
+      this.disarmHotword('transport_lost');
+      this.refuseWhileAccessCheckNeeded();
+      return;
+    }
 
     const nowMs = Date.now();
     // Re-check suppression before acquiring cross-tab exclusive ownership;
@@ -2931,6 +3022,7 @@ export class VoiceController {
     if (getEffectiveVoiceMode() === null) return;
     if (this.micState !== 'mic_off' || this.acquiringMic) return;
     if (this.spokenSendsBlocked()) return;
+    if (this.refuseWhileAccessCheckNeeded()) return;
 
     const token = ++this.captureToken;
     this.audioReady = true;
@@ -3362,6 +3454,7 @@ export class VoiceController {
     if (this.spokenSendsBlocked()) return;
     if (getEffectiveVoiceMode() === null) return;
     if (this.micState !== 'mic_off' || this.acquiringMic || this.autoListening) return;
+    if (this.refuseWhileAccessCheckNeeded()) return;
 
     const token = ++this.captureToken;
     this.audioReady = true;
@@ -4977,6 +5070,7 @@ export class VoiceController {
     this.playbackActive = false;
 
     if (reason === 'account_teardown') {
+      this.cancelReconnectPreflight();
       this.debugWire.fence();
       notifyVoiceAccountTeardownListeners();
       this.hydrationToken++;
@@ -6685,9 +6779,11 @@ export class VoiceController {
       this.micOffNoticePending = false;
     } else if (info.protocolCode !== 'client_exit') {
       const providerUnconfigured = info.errorCode === 'provider_error' && info.terminal;
+      if (info.code === 4401) this.reconnectNeedsPreflight = true;
       this.error = {
         kind: 'transport',
-        message: info.userMessage,
+        // 4401 is opaque: no inference of expiry or revocation is shown.
+        message: info.code === 4401 ? RECONNECT_PREFLIGHT_COPY : info.userMessage,
         recoverable: !info.terminal,
         ...(providerUnconfigured ? { providerUnconfigured: true } : {}),
       };

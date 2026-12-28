@@ -50,6 +50,7 @@ import {
   resolveHotwordPhraseState,
 } from '../../client/voice-hotword-phrases.js';
 import type { HotwordSensitivity } from '../../client/voice-hotword-engine.js';
+import { RECONNECT_PREFLIGHT_COPY } from '../../client/voice-reconnect-preflight.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
 import {
   getVoiceProviderStatus,
@@ -199,6 +200,7 @@ export class ScionPageVoice extends LitElement {
   @state()
   private voiceState: VoiceControllerState = {
     micState: 'mic_off',
+    reconnectNeedsAccessCheck: false,
     connectionState: 'disconnected',
     localListening: false,
     hotwordState: 'disarmed',
@@ -2472,7 +2474,12 @@ export class ScionPageVoice extends LitElement {
 
   private handleConnectClick(): void {
     this.keepConnectionFocus = performance.now();
-    void this.activeController().connect();
+    const ctrl = this.activeController();
+    if (ctrl.reconnectRequiresPreflight) {
+      void ctrl.reconnectAfterPreflight(this.pageData?.user?.id ?? null);
+      return;
+    }
+    void ctrl.connect();
   }
 
   private handleDisconnectClick(): void {
@@ -2579,11 +2586,21 @@ export class ScionPageVoice extends LitElement {
   }
 
   /** Live (not history-only) replies are waiting, so a dropped connection needs recovery. */
+  /** True after a 4401 close while disconnected: one opaque status and Reconnect are shown. */
+  private accessCheckNeeded(): boolean {
+    return (
+      this.voiceState.reconnectNeedsAccessCheck === true &&
+      this.voiceState.connectionState !== 'connected'
+    );
+  }
+
   /** True while the top control is labelled Reconnect (see render of the connection action). */
   private reconnectControlShown(): boolean {
     return (
       this.voiceState.connectionState !== 'connected' &&
-      (this.hasActionableReplies() || this.liveDisconnectedAttempt() !== null)
+      (this.accessCheckNeeded() ||
+        this.hasActionableReplies() ||
+        this.liveDisconnectedAttempt() !== null)
     );
   }
 
@@ -5955,33 +5972,44 @@ export class ScionPageVoice extends LitElement {
               Open Chat
             </button>
           </div>
-          ${liveDisconnected
+          ${this.accessCheckNeeded()
             ? html`
                 <div
                   class="scoped-warning diag-failed-warning"
                   role="status"
                   data-live-disconnected
-                  data-attempt-index=${liveDisconnected.attempt_index}
+                  data-access-check
                 >
-                  Live disconnected. Use Reconnect when you are ready; details are in Diagnostics.
+                  ${RECONNECT_PREFLIGHT_COPY}
                 </div>
               `
-            : failedAttempt && currentFailed && !this.wasEstablishedSession(failedAttempt)
+            : liveDisconnected
               ? html`
                   <div
                     class="scoped-warning diag-failed-warning"
                     role="status"
-                    data-diag-failed-warning
-                    data-attempt-index=${failedAttempt.attempt_index}
+                    data-live-disconnected
+                    data-attempt-index=${liveDisconnected.attempt_index}
                   >
-                    Last failed attempt: ${failedAttempt.close_reason ?? 'unknown'} (code
-                    ${failedAttempt.ws_close_code ?? 'unknown'}) ·
-                    ${failedAttempt.support_ref !== 'unknown'
-                      ? `Ref: ${failedAttempt.support_ref}`
-                      : 'Ref: unavailable'}
+                    Live disconnected. Use Reconnect when you are ready; details are in Diagnostics.
                   </div>
                 `
-              : nothing}
+              : failedAttempt && currentFailed && !this.wasEstablishedSession(failedAttempt)
+                ? html`
+                    <div
+                      class="scoped-warning diag-failed-warning"
+                      role="status"
+                      data-diag-failed-warning
+                      data-attempt-index=${failedAttempt.attempt_index}
+                    >
+                      Last failed attempt: ${failedAttempt.close_reason ?? 'unknown'} (code
+                      ${failedAttempt.ws_close_code ?? 'unknown'}) ·
+                      ${failedAttempt.support_ref !== 'unknown'
+                        ? `Ref: ${failedAttempt.support_ref}`
+                        : 'Ref: unavailable'}
+                    </div>
+                  `
+                : nothing}
           ${this.clipboardFallbackText !== null
             ? html`
                 <div
@@ -6093,7 +6121,8 @@ export class ScionPageVoice extends LitElement {
           : nothing}
         ${error &&
         !(continuityDegraded && error.message === CONTINUITY_STORAGE_UNAVAILABLE_COPY) &&
-        !(liveDisconnected && error.message === CONNECTION_LOST_IDLE_MESSAGE)
+        !(liveDisconnected && error.message === CONNECTION_LOST_IDLE_MESSAGE) &&
+        !(this.accessCheckNeeded() && error.message === RECONNECT_PREFLIGHT_COPY)
           ? html`
               <div class="error-banner" role="alert" data-error-kind=${error.kind}>
                 <span

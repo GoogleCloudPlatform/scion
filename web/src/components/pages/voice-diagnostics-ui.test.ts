@@ -581,8 +581,82 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
       expect(q(el, '[data-live-disconnected]')).not.toBeNull();
       expect(connectLabel(el)).toBe('Reconnect');
       expect(q(el, '[data-diag-summary]')!.textContent).toContain('code 4401');
-      // The actionable sign-in error is preserved, not replaced by the neutral status.
-      expect(q(el, '[data-error-kind]')!.textContent).toContain('Sign in again');
+      // One opaque status; the error banner is not repeated.
+      expect(q(el, '[data-access-check]')!.textContent).toContain('Reconnect to check your access');
+      expect(q(el, '[data-error-kind]')).toBeNull();
+    });
+
+    describe('after 4401', () => {
+      const COPY = 'Live disconnected. Reconnect to check your access.';
+      const user = { id: 'u1', email: 'a@b', displayName: 'A' } as unknown as PageData['user'];
+      const statusText = (el: ScionPageVoice): string =>
+        el.shadowRoot!.textContent!.split(COPY).length - 1 + '';
+
+      function authMe(res: () => Response): ReturnType<typeof vi.fn> {
+        const spy = vi.fn();
+        const prev = (globalThis.fetch as typeof fetch).bind(globalThis);
+        vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes('/auth/me')) {
+            spy();
+            return Promise.resolve(res());
+          }
+          return prev(input, init);
+        });
+        return spy;
+      }
+
+      it('shows one opaque status and Reconnect after an established 4401', async () => {
+        const { el, controller, sockets } = await mountVoicePage({ user } as PageData);
+        const s = await connectReady(controller, sockets, el, ref1);
+        s.drop(4401, 'unauthorized');
+        await el.updateComplete;
+        expect(statusText(el)).toBe('1');
+        expect(connectLabel(el)).toBe('Reconnect');
+        expect(q(el, '[data-error-kind]')).toBeNull();
+      });
+
+      it('shows one opaque status and Reconnect after a second 4401 before ready', async () => {
+        const { el, controller, sockets } = await mountVoicePage({ user } as PageData);
+        const s = await connectReady(controller, sockets, el, ref1);
+        s.drop(4401, 'unauthorized');
+        await el.updateComplete;
+        authMe(() => new Response(JSON.stringify({ id: 'u1' }), { status: 200 }));
+        q(el, '[data-voice-connection-action="connect"]')!.dispatchEvent(new Event('click'));
+        await vi.waitFor(() => expect(sockets).toHaveLength(2));
+        sockets[1].open();
+        sockets[1].drop(4401, 'unauthorized');
+        await el.updateComplete;
+        expect(statusText(el)).toBe('1');
+        expect(connectLabel(el)).toBe('Reconnect');
+        expect(q(el, '[data-diag-failed-warning]')).toBeNull();
+      });
+
+      it('routes the Reconnect click through the same-user preflight', async () => {
+        const { el, controller, sockets } = await mountVoicePage({ user } as PageData);
+        const s = await connectReady(controller, sockets, el, ref1);
+        s.drop(4401, 'unauthorized');
+        await el.updateComplete;
+        const spy = authMe(() => new Response(JSON.stringify({ id: 'other' }), { status: 200 }));
+        q(el, '[data-voice-connection-action="connect"]')!.dispatchEvent(new Event('click'));
+        await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+        await el.updateComplete;
+        expect(sockets).toHaveLength(1);
+        expect(statusText(el)).toBe('1');
+      });
+
+      it('keeps ordinary network drops on the existing Connect/Reconnect path', async () => {
+        const { el, controller, sockets } = await mountVoicePage({ user } as PageData);
+        const s = await connectReady(controller, sockets, el, ref1);
+        s.drop(1006, 'network_drop');
+        await el.updateComplete;
+        expect(statusText(el)).toBe('0');
+        const spy = authMe(() => new Response('{}', { status: 200 }));
+        q(el, '[data-voice-connection-action="connect"]')!.dispatchEvent(new Event('click'));
+        await vi.waitFor(() => expect(sockets).toHaveLength(2));
+        expect(spy).not.toHaveBeenCalled();
+      });
     });
   });
 });
