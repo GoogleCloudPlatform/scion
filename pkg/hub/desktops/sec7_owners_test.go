@@ -722,7 +722,8 @@ func TestLastOwnerGuard_StaleExpiredCoOwnerCannotSatisfyGuard(t *testing.T) {
 	// Restore owner-a to owner for concurrent removal race.
 	f.addParticipant(t, "owner-c-live", "owner-a", store.DesktopRoleOwner)
 
-	// 4. Concurrent race (-race): owner-a and owner-c-live concurrently removing each other
+	// 4. Concurrent race (-race): a Hub admin (not a target, so neither request can lose
+	//    pre-mutation authz to the other's commit) concurrently removes owner-a and owner-c-live
 	//    while owner-b-stale exists -> exactly one succeeds (200), the other gets 409,
 	//    and at least one live eligible Owner remains.
 	start := make(chan struct{})
@@ -732,14 +733,14 @@ func TestLastOwnerGuard_StaleExpiredCoOwnerCannotSatisfyGuard(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-start
-		r := f.env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+f.d.ID+"/participants/owner-c-live", "owner-a", store.DesktopPrincipalHuman, nil)
+		r := adminReq(http.MethodDelete, "/api/v1/desktops/"+f.d.ID+"/participants/owner-c-live", "")
 		codes[0] = r.StatusCode
 		_ = r.Body.Close()
 	}()
 	go func() {
 		defer wg.Done()
 		<-start
-		r := f.env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+f.d.ID+"/participants/owner-a", "owner-c-live", store.DesktopPrincipalHuman, nil)
+		r := adminReq(http.MethodDelete, "/api/v1/desktops/"+f.d.ID+"/participants/owner-a", "")
 		codes[1] = r.StatusCode
 		_ = r.Body.Close()
 	}()
