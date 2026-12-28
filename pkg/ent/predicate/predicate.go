@@ -150,6 +150,9 @@ type DelegationEdge func(*sql.Selector)
 // Desktop is the predicate function for desktop builders.
 type Desktop func(*sql.Selector)
 
+// DesktopCreateIntent is the predicate function for desktopcreateintent builders.
+type DesktopCreateIntent func(*sql.Selector)
+
 // DesktopParticipant is the predicate function for desktopparticipant builders.
 type DesktopParticipant func(*sql.Selector)
 

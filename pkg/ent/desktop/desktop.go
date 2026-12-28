@@ -43,6 +43,18 @@ const (
 	FieldCapacityReleased = "capacity_released"
 	// FieldCreatedByID holds the string denoting the created_by_id field in the database.
 	FieldCreatedByID = "created_by_id"
+	// FieldIncarnation holds the string denoting the incarnation field in the database.
+	FieldIncarnation = "incarnation"
+	// FieldOperationID holds the string denoting the operation_id field in the database.
+	FieldOperationID = "operation_id"
+	// FieldRevision holds the string denoting the revision field in the database.
+	FieldRevision = "revision"
+	// FieldDispatchState holds the string denoting the dispatch_state field in the database.
+	FieldDispatchState = "dispatch_state"
+	// FieldQuarantined holds the string denoting the quarantined field in the database.
+	FieldQuarantined = "quarantined"
+	// FieldQuarantineReason holds the string denoting the quarantine_reason field in the database.
+	FieldQuarantineReason = "quarantine_reason"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
@@ -71,6 +83,12 @@ var Columns = []string{
 	FieldControlPaused,
 	FieldCapacityReleased,
 	FieldCreatedByID,
+	FieldIncarnation,
+	FieldOperationID,
+	FieldRevision,
+	FieldDispatchState,
+	FieldQuarantined,
+	FieldQuarantineReason,
 	FieldCreatedAt,
 	FieldUpdatedAt,
 	FieldDeletedAt,
@@ -117,6 +135,18 @@ var (
 	DefaultCapacityReleased bool
 	// DefaultCreatedByID holds the default value on creation for the "created_by_id" field.
 	DefaultCreatedByID string
+	// DefaultIncarnation holds the default value on creation for the "incarnation" field.
+	DefaultIncarnation int64
+	// DefaultOperationID holds the default value on creation for the "operation_id" field.
+	DefaultOperationID string
+	// DefaultRevision holds the default value on creation for the "revision" field.
+	DefaultRevision int64
+	// DefaultDispatchState holds the default value on creation for the "dispatch_state" field.
+	DefaultDispatchState string
+	// DefaultQuarantined holds the default value on creation for the "quarantined" field.
+	DefaultQuarantined bool
+	// DefaultQuarantineReason holds the default value on creation for the "quarantine_reason" field.
+	DefaultQuarantineReason string
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 	// DefaultUpdatedAt holds the default value on creation for the "updated_at" field.
@@ -208,6 +238,36 @@ func ByCapacityReleased(opts ...sql.OrderTermOption) OrderOption {
 // ByCreatedByID orders the results by the created_by_id field.
 func ByCreatedByID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldCreatedByID, opts...).ToFunc()
+}
+
+// ByIncarnation orders the results by the incarnation field.
+func ByIncarnation(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIncarnation, opts...).ToFunc()
+}
+
+// ByOperationID orders the results by the operation_id field.
+func ByOperationID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldOperationID, opts...).ToFunc()
+}
+
+// ByRevision orders the results by the revision field.
+func ByRevision(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRevision, opts...).ToFunc()
+}
+
+// ByDispatchState orders the results by the dispatch_state field.
+func ByDispatchState(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDispatchState, opts...).ToFunc()
+}
+
+// ByQuarantined orders the results by the quarantined field.
+func ByQuarantined(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldQuarantined, opts...).ToFunc()
+}
+
+// ByQuarantineReason orders the results by the quarantine_reason field.
+func ByQuarantineReason(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldQuarantineReason, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

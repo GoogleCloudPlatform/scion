@@ -47,6 +47,18 @@ type Desktop struct {
 	CapacityReleased bool `json:"capacity_released,omitempty"`
 	// CreatedByID holds the value of the "created_by_id" field.
 	CreatedByID string `json:"created_by_id,omitempty"`
+	// Incarnation holds the value of the "incarnation" field.
+	Incarnation int64 `json:"incarnation,omitempty"`
+	// OperationID holds the value of the "operation_id" field.
+	OperationID string `json:"operation_id,omitempty"`
+	// Revision holds the value of the "revision" field.
+	Revision int64 `json:"revision,omitempty"`
+	// DispatchState holds the value of the "dispatch_state" field.
+	DispatchState string `json:"dispatch_state,omitempty"`
+	// Quarantined holds the value of the "quarantined" field.
+	Quarantined bool `json:"quarantined,omitempty"`
+	// QuarantineReason holds the value of the "quarantine_reason" field.
+	QuarantineReason string `json:"quarantine_reason,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
@@ -61,11 +73,11 @@ func (*Desktop) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case desktop.FieldControlPaused, desktop.FieldCapacityReleased:
+		case desktop.FieldControlPaused, desktop.FieldCapacityReleased, desktop.FieldQuarantined:
 			values[i] = new(sql.NullBool)
-		case desktop.FieldSessionGeneration, desktop.FieldControlGeneration:
+		case desktop.FieldSessionGeneration, desktop.FieldControlGeneration, desktop.FieldIncarnation, desktop.FieldRevision:
 			values[i] = new(sql.NullInt64)
-		case desktop.FieldID, desktop.FieldProjectID, desktop.FieldName, desktop.FieldStatus, desktop.FieldBrokerID, desktop.FieldTargetID, desktop.FieldAllocationID, desktop.FieldActiveOperatorID, desktop.FieldActiveOperatorKind, desktop.FieldPendingOperatorID, desktop.FieldPendingOperatorKind, desktop.FieldCreatedByID:
+		case desktop.FieldID, desktop.FieldProjectID, desktop.FieldName, desktop.FieldStatus, desktop.FieldBrokerID, desktop.FieldTargetID, desktop.FieldAllocationID, desktop.FieldActiveOperatorID, desktop.FieldActiveOperatorKind, desktop.FieldPendingOperatorID, desktop.FieldPendingOperatorKind, desktop.FieldCreatedByID, desktop.FieldOperationID, desktop.FieldDispatchState, desktop.FieldQuarantineReason:
 			values[i] = new(sql.NullString)
 		case desktop.FieldCreatedAt, desktop.FieldUpdatedAt, desktop.FieldDeletedAt:
 			values[i] = new(sql.NullTime)
@@ -180,6 +192,42 @@ func (_m *Desktop) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.CreatedByID = value.String
 			}
+		case desktop.FieldIncarnation:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field incarnation", values[i])
+			} else if value.Valid {
+				_m.Incarnation = value.Int64
+			}
+		case desktop.FieldOperationID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field operation_id", values[i])
+			} else if value.Valid {
+				_m.OperationID = value.String
+			}
+		case desktop.FieldRevision:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field revision", values[i])
+			} else if value.Valid {
+				_m.Revision = value.Int64
+			}
+		case desktop.FieldDispatchState:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field dispatch_state", values[i])
+			} else if value.Valid {
+				_m.DispatchState = value.String
+			}
+		case desktop.FieldQuarantined:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field quarantined", values[i])
+			} else if value.Valid {
+				_m.Quarantined = value.Bool
+			}
+		case desktop.FieldQuarantineReason:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field quarantine_reason", values[i])
+			} else if value.Valid {
+				_m.QuarantineReason = value.String
+			}
 		case desktop.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created_at", values[i])
@@ -279,6 +327,24 @@ func (_m *Desktop) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("created_by_id=")
 	builder.WriteString(_m.CreatedByID)
+	builder.WriteString(", ")
+	builder.WriteString("incarnation=")
+	builder.WriteString(fmt.Sprintf("%v", _m.Incarnation))
+	builder.WriteString(", ")
+	builder.WriteString("operation_id=")
+	builder.WriteString(_m.OperationID)
+	builder.WriteString(", ")
+	builder.WriteString("revision=")
+	builder.WriteString(fmt.Sprintf("%v", _m.Revision))
+	builder.WriteString(", ")
+	builder.WriteString("dispatch_state=")
+	builder.WriteString(_m.DispatchState)
+	builder.WriteString(", ")
+	builder.WriteString("quarantined=")
+	builder.WriteString(fmt.Sprintf("%v", _m.Quarantined))
+	builder.WriteString(", ")
+	builder.WriteString("quarantine_reason=")
+	builder.WriteString(_m.QuarantineReason)
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

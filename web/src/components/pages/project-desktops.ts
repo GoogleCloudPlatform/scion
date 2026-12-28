@@ -50,6 +50,27 @@ import {
   type DesktopSummary,
 } from '../desktop/types.js';
 
+/** 4xx statuses that say nothing about whether the create was committed. */
+const RETRYABLE_4XX = new Set([408, 425, 429]);
+
+/**
+ * Error codes the Hub itself returns for a recorded desktop create
+ * (pkg/hub/desktops). After an uncertain attempt only these are terminal for
+ * the request ID; any other structured code (for example from an intermediary)
+ * says nothing about the recorded intent.
+ */
+const TERMINAL_CREATE_REFUSAL_CODES = new Set([
+  'request_id_conflict',
+  'desktop_deleted',
+  'desktop_capacity_exhausted',
+  'desktop_isolated_provider_required',
+  'desktop_source_unverified',
+  'desktop_workload_unsupported',
+  'desktop_workload_disabled',
+  'project_binding_mismatch',
+  'binding_retired',
+]);
+
 interface ParsedError {
   status: number;
   code: string;
@@ -89,6 +110,11 @@ export class ScionPageProjectDesktops extends LitElement {
   @state() private createBrokerId = '';
   @state() private creating = false;
   @state() private createError: ParsedError | null = null;
+  // Opaque client request ID of the current deliberate create. It is kept
+  // across transport retries and uncertain results (network error, 502/503/504)
+  // for the same payload so the Hub can deduplicate, and replaced for a changed
+  // payload, a definitive refusal or a fresh dialog.
+  private createRequest: { id: string; key: string; uncertain: boolean } | null = null;
 
   @state() private deletingId: string | null = null;
   @state() private isAdmin = false;
@@ -394,6 +420,7 @@ export class ScionPageProjectDesktops extends LitElement {
     this.createName = '';
     this.createBrokerId = '';
     this.createError = null;
+    this.createRequest = null;
     this.createDialogOpen = true;
   }
 
@@ -417,11 +444,19 @@ export class ScionPageProjectDesktops extends LitElement {
     this.creating = true;
     this.createError = null;
     try {
-      const payload: { name: string; broker_id?: string } = { name };
+      const payload: { name: string; broker_id?: string; request_id: string } = {
+        name,
+        request_id: '',
+      };
       const brokerId = this.createBrokerId.trim();
       if (brokerId) {
         payload.broker_id = brokerId;
       }
+      const key = JSON.stringify([name, brokerId]);
+      if (!this.createRequest || this.createRequest.key !== key) {
+        this.createRequest = { id: crypto.randomUUID(), key, uncertain: false };
+      }
+      payload.request_id = this.createRequest.id;
       const res = await apiFetch(
         `/api/v1/projects/${encodeURIComponent(this.projectId)}/desktops`,
         {
@@ -432,19 +467,64 @@ export class ScionPageProjectDesktops extends LitElement {
         }
       );
       if (!res.ok) {
-        this.createError = await parseDesktopApiError(
-          res,
-          `Failed to create desktop (${res.status})`
-        );
+        const parsed = await parseDesktopApiError(res, `Failed to create desktop (${res.status})`);
+        const request = this.createRequest;
+        if (res.status >= 500 || RETRYABLE_4XX.has(res.status)) {
+          // Ambiguous: the create may have committed.
+          if (request) request.uncertain = true;
+        } else if (!request?.uncertain) {
+          // Nothing earlier may have committed, so this refusal happened
+          // before any side effect and the next deliberate attempt is fresh.
+          this.createRequest = null;
+        } else if (TERMINAL_CREATE_REFUSAL_CODES.has(parsed.code)) {
+          // An earlier attempt may have committed. Only a structured Hub
+          // refusal of the recorded intent is terminal; 400/401/403/404 and
+          // proxy errors say nothing about it, so the ID is kept and a
+          // re-authenticated retry resumes the same create.
+          this.createRequest = null;
+        }
+        this.createError = parsed;
         return;
       }
-      const created = (await res.json()) as DesktopSummary;
+      // The request ID is kept until an authoritative desktop result has been
+      // read AND validated: a 2xx whose body is truncated or malformed is an
+      // uncertain result, and a retry must resume the same create.
+      let created: DesktopSummary;
+      try {
+        created = (await res.json()) as DesktopSummary;
+      } catch {
+        if (this.createRequest) this.createRequest.uncertain = true;
+        this.createError = {
+          status: 0,
+          code: 'response_unreadable',
+          message:
+            'The desktop may have been created but the response was incomplete. Retry to resume.',
+        };
+        return;
+      }
+      if (
+        !created ||
+        typeof created.id !== 'string' ||
+        created.id === '' ||
+        created.project_id !== this.projectId
+      ) {
+        if (this.createRequest) this.createRequest.uncertain = true;
+        this.createError = {
+          status: 0,
+          code: 'response_invalid',
+          message:
+            'The desktop may have been created but the response was invalid. Retry to resume.',
+        };
+        return;
+      }
+      this.createRequest = null;
       this.createDialogOpen = false;
       this.createName = '';
       this.createBrokerId = '';
       this.desktops = [created, ...this.desktops.filter((d) => d.id !== created.id)];
       showToast(`Created Linux desktop "${created.name}"`, 'success');
     } catch (err) {
+      if (this.createRequest) this.createRequest.uncertain = true;
       this.createError = {
         status: 0,
         code: 'network_error',

@@ -139,6 +139,36 @@ func CreatedByID(v string) predicate.Desktop {
 	return predicate.Desktop(sql.FieldEQ(FieldCreatedByID, v))
 }
 
+// Incarnation applies equality check predicate on the "incarnation" field. It's identical to IncarnationEQ.
+func Incarnation(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldIncarnation, v))
+}
+
+// OperationID applies equality check predicate on the "operation_id" field. It's identical to OperationIDEQ.
+func OperationID(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldOperationID, v))
+}
+
+// Revision applies equality check predicate on the "revision" field. It's identical to RevisionEQ.
+func Revision(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldRevision, v))
+}
+
+// DispatchState applies equality check predicate on the "dispatch_state" field. It's identical to DispatchStateEQ.
+func DispatchState(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldDispatchState, v))
+}
+
+// Quarantined applies equality check predicate on the "quarantined" field. It's identical to QuarantinedEQ.
+func Quarantined(v bool) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldQuarantined, v))
+}
+
+// QuarantineReason applies equality check predicate on the "quarantine_reason" field. It's identical to QuarantineReasonEQ.
+func QuarantineReason(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldQuarantineReason, v))
+}
+
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
 func CreatedAt(v time.Time) predicate.Desktop {
 	return predicate.Desktop(sql.FieldEQ(FieldCreatedAt, v))
@@ -1047,6 +1077,311 @@ func CreatedByIDEqualFold(v string) predicate.Desktop {
 // CreatedByIDContainsFold applies the ContainsFold predicate on the "created_by_id" field.
 func CreatedByIDContainsFold(v string) predicate.Desktop {
 	return predicate.Desktop(sql.FieldContainsFold(FieldCreatedByID, v))
+}
+
+// IncarnationEQ applies the EQ predicate on the "incarnation" field.
+func IncarnationEQ(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldIncarnation, v))
+}
+
+// IncarnationNEQ applies the NEQ predicate on the "incarnation" field.
+func IncarnationNEQ(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldNEQ(FieldIncarnation, v))
+}
+
+// IncarnationIn applies the In predicate on the "incarnation" field.
+func IncarnationIn(vs ...int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldIn(FieldIncarnation, vs...))
+}
+
+// IncarnationNotIn applies the NotIn predicate on the "incarnation" field.
+func IncarnationNotIn(vs ...int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldNotIn(FieldIncarnation, vs...))
+}
+
+// IncarnationGT applies the GT predicate on the "incarnation" field.
+func IncarnationGT(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldGT(FieldIncarnation, v))
+}
+
+// IncarnationGTE applies the GTE predicate on the "incarnation" field.
+func IncarnationGTE(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldGTE(FieldIncarnation, v))
+}
+
+// IncarnationLT applies the LT predicate on the "incarnation" field.
+func IncarnationLT(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldLT(FieldIncarnation, v))
+}
+
+// IncarnationLTE applies the LTE predicate on the "incarnation" field.
+func IncarnationLTE(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldLTE(FieldIncarnation, v))
+}
+
+// OperationIDEQ applies the EQ predicate on the "operation_id" field.
+func OperationIDEQ(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldOperationID, v))
+}
+
+// OperationIDNEQ applies the NEQ predicate on the "operation_id" field.
+func OperationIDNEQ(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldNEQ(FieldOperationID, v))
+}
+
+// OperationIDIn applies the In predicate on the "operation_id" field.
+func OperationIDIn(vs ...string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldIn(FieldOperationID, vs...))
+}
+
+// OperationIDNotIn applies the NotIn predicate on the "operation_id" field.
+func OperationIDNotIn(vs ...string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldNotIn(FieldOperationID, vs...))
+}
+
+// OperationIDGT applies the GT predicate on the "operation_id" field.
+func OperationIDGT(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldGT(FieldOperationID, v))
+}
+
+// OperationIDGTE applies the GTE predicate on the "operation_id" field.
+func OperationIDGTE(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldGTE(FieldOperationID, v))
+}
+
+// OperationIDLT applies the LT predicate on the "operation_id" field.
+func OperationIDLT(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldLT(FieldOperationID, v))
+}
+
+// OperationIDLTE applies the LTE predicate on the "operation_id" field.
+func OperationIDLTE(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldLTE(FieldOperationID, v))
+}
+
+// OperationIDContains applies the Contains predicate on the "operation_id" field.
+func OperationIDContains(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldContains(FieldOperationID, v))
+}
+
+// OperationIDHasPrefix applies the HasPrefix predicate on the "operation_id" field.
+func OperationIDHasPrefix(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldHasPrefix(FieldOperationID, v))
+}
+
+// OperationIDHasSuffix applies the HasSuffix predicate on the "operation_id" field.
+func OperationIDHasSuffix(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldHasSuffix(FieldOperationID, v))
+}
+
+// OperationIDIsNil applies the IsNil predicate on the "operation_id" field.
+func OperationIDIsNil() predicate.Desktop {
+	return predicate.Desktop(sql.FieldIsNull(FieldOperationID))
+}
+
+// OperationIDNotNil applies the NotNil predicate on the "operation_id" field.
+func OperationIDNotNil() predicate.Desktop {
+	return predicate.Desktop(sql.FieldNotNull(FieldOperationID))
+}
+
+// OperationIDEqualFold applies the EqualFold predicate on the "operation_id" field.
+func OperationIDEqualFold(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEqualFold(FieldOperationID, v))
+}
+
+// OperationIDContainsFold applies the ContainsFold predicate on the "operation_id" field.
+func OperationIDContainsFold(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldContainsFold(FieldOperationID, v))
+}
+
+// RevisionEQ applies the EQ predicate on the "revision" field.
+func RevisionEQ(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldRevision, v))
+}
+
+// RevisionNEQ applies the NEQ predicate on the "revision" field.
+func RevisionNEQ(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldNEQ(FieldRevision, v))
+}
+
+// RevisionIn applies the In predicate on the "revision" field.
+func RevisionIn(vs ...int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldIn(FieldRevision, vs...))
+}
+
+// RevisionNotIn applies the NotIn predicate on the "revision" field.
+func RevisionNotIn(vs ...int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldNotIn(FieldRevision, vs...))
+}
+
+// RevisionGT applies the GT predicate on the "revision" field.
+func RevisionGT(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldGT(FieldRevision, v))
+}
+
+// RevisionGTE applies the GTE predicate on the "revision" field.
+func RevisionGTE(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldGTE(FieldRevision, v))
+}
+
+// RevisionLT applies the LT predicate on the "revision" field.
+func RevisionLT(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldLT(FieldRevision, v))
+}
+
+// RevisionLTE applies the LTE predicate on the "revision" field.
+func RevisionLTE(v int64) predicate.Desktop {
+	return predicate.Desktop(sql.FieldLTE(FieldRevision, v))
+}
+
+// DispatchStateEQ applies the EQ predicate on the "dispatch_state" field.
+func DispatchStateEQ(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldDispatchState, v))
+}
+
+// DispatchStateNEQ applies the NEQ predicate on the "dispatch_state" field.
+func DispatchStateNEQ(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldNEQ(FieldDispatchState, v))
+}
+
+// DispatchStateIn applies the In predicate on the "dispatch_state" field.
+func DispatchStateIn(vs ...string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldIn(FieldDispatchState, vs...))
+}
+
+// DispatchStateNotIn applies the NotIn predicate on the "dispatch_state" field.
+func DispatchStateNotIn(vs ...string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldNotIn(FieldDispatchState, vs...))
+}
+
+// DispatchStateGT applies the GT predicate on the "dispatch_state" field.
+func DispatchStateGT(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldGT(FieldDispatchState, v))
+}
+
+// DispatchStateGTE applies the GTE predicate on the "dispatch_state" field.
+func DispatchStateGTE(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldGTE(FieldDispatchState, v))
+}
+
+// DispatchStateLT applies the LT predicate on the "dispatch_state" field.
+func DispatchStateLT(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldLT(FieldDispatchState, v))
+}
+
+// DispatchStateLTE applies the LTE predicate on the "dispatch_state" field.
+func DispatchStateLTE(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldLTE(FieldDispatchState, v))
+}
+
+// DispatchStateContains applies the Contains predicate on the "dispatch_state" field.
+func DispatchStateContains(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldContains(FieldDispatchState, v))
+}
+
+// DispatchStateHasPrefix applies the HasPrefix predicate on the "dispatch_state" field.
+func DispatchStateHasPrefix(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldHasPrefix(FieldDispatchState, v))
+}
+
+// DispatchStateHasSuffix applies the HasSuffix predicate on the "dispatch_state" field.
+func DispatchStateHasSuffix(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldHasSuffix(FieldDispatchState, v))
+}
+
+// DispatchStateEqualFold applies the EqualFold predicate on the "dispatch_state" field.
+func DispatchStateEqualFold(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEqualFold(FieldDispatchState, v))
+}
+
+// DispatchStateContainsFold applies the ContainsFold predicate on the "dispatch_state" field.
+func DispatchStateContainsFold(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldContainsFold(FieldDispatchState, v))
+}
+
+// QuarantinedEQ applies the EQ predicate on the "quarantined" field.
+func QuarantinedEQ(v bool) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldQuarantined, v))
+}
+
+// QuarantinedNEQ applies the NEQ predicate on the "quarantined" field.
+func QuarantinedNEQ(v bool) predicate.Desktop {
+	return predicate.Desktop(sql.FieldNEQ(FieldQuarantined, v))
+}
+
+// QuarantineReasonEQ applies the EQ predicate on the "quarantine_reason" field.
+func QuarantineReasonEQ(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEQ(FieldQuarantineReason, v))
+}
+
+// QuarantineReasonNEQ applies the NEQ predicate on the "quarantine_reason" field.
+func QuarantineReasonNEQ(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldNEQ(FieldQuarantineReason, v))
+}
+
+// QuarantineReasonIn applies the In predicate on the "quarantine_reason" field.
+func QuarantineReasonIn(vs ...string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldIn(FieldQuarantineReason, vs...))
+}
+
+// QuarantineReasonNotIn applies the NotIn predicate on the "quarantine_reason" field.
+func QuarantineReasonNotIn(vs ...string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldNotIn(FieldQuarantineReason, vs...))
+}
+
+// QuarantineReasonGT applies the GT predicate on the "quarantine_reason" field.
+func QuarantineReasonGT(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldGT(FieldQuarantineReason, v))
+}
+
+// QuarantineReasonGTE applies the GTE predicate on the "quarantine_reason" field.
+func QuarantineReasonGTE(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldGTE(FieldQuarantineReason, v))
+}
+
+// QuarantineReasonLT applies the LT predicate on the "quarantine_reason" field.
+func QuarantineReasonLT(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldLT(FieldQuarantineReason, v))
+}
+
+// QuarantineReasonLTE applies the LTE predicate on the "quarantine_reason" field.
+func QuarantineReasonLTE(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldLTE(FieldQuarantineReason, v))
+}
+
+// QuarantineReasonContains applies the Contains predicate on the "quarantine_reason" field.
+func QuarantineReasonContains(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldContains(FieldQuarantineReason, v))
+}
+
+// QuarantineReasonHasPrefix applies the HasPrefix predicate on the "quarantine_reason" field.
+func QuarantineReasonHasPrefix(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldHasPrefix(FieldQuarantineReason, v))
+}
+
+// QuarantineReasonHasSuffix applies the HasSuffix predicate on the "quarantine_reason" field.
+func QuarantineReasonHasSuffix(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldHasSuffix(FieldQuarantineReason, v))
+}
+
+// QuarantineReasonIsNil applies the IsNil predicate on the "quarantine_reason" field.
+func QuarantineReasonIsNil() predicate.Desktop {
+	return predicate.Desktop(sql.FieldIsNull(FieldQuarantineReason))
+}
+
+// QuarantineReasonNotNil applies the NotNil predicate on the "quarantine_reason" field.
+func QuarantineReasonNotNil() predicate.Desktop {
+	return predicate.Desktop(sql.FieldNotNull(FieldQuarantineReason))
+}
+
+// QuarantineReasonEqualFold applies the EqualFold predicate on the "quarantine_reason" field.
+func QuarantineReasonEqualFold(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldEqualFold(FieldQuarantineReason, v))
+}
+
+// QuarantineReasonContainsFold applies the ContainsFold predicate on the "quarantine_reason" field.
+func QuarantineReasonContainsFold(v string) predicate.Desktop {
+	return predicate.Desktop(sql.FieldContainsFold(FieldQuarantineReason, v))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.

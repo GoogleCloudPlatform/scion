@@ -207,7 +207,7 @@ func TestComponent_RealHubServer_FixedConsoleWatchOnlyBindingAndRetirement(t *te
 		return e.Error.Code
 	}
 	create := func(p *store.Project, brokerID string) (int, []byte) {
-		return do(http.MethodPost, "/api/v1/projects/"+p.ID+"/desktops", desktops.CreateDesktopRequest{Name: "fixed", BrokerID: brokerID})
+		return do(http.MethodPost, "/api/v1/projects/"+p.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: "fixed", BrokerID: brokerID})
 	}
 
 	// Foreign project: refused before attachment, even with explicit placement.
@@ -425,7 +425,7 @@ func TestComponent_RealHubServer_UnverifiedFixedConsoleMaskedRefusedAndCleanedUp
 		return e.Error.Code
 	}
 	create := func() (int, []byte) {
-		return do(http.MethodPost, "/api/v1/projects/"+project.ID+"/desktops", desktops.CreateDesktopRequest{Name: "fixed", BrokerID: broker.ID})
+		return do(http.MethodPost, "/api/v1/projects/"+project.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: "fixed", BrokerID: broker.ID})
 	}
 
 	// Pre-upgrade fixture state: a saved record with an open viewer.
@@ -519,7 +519,7 @@ func TestComponent_RealHubServer_UnverifiedFixedConsoleMaskedRefusedAndCleanedUp
 			require.Equal(t, desktops.ErrCodeSourceUnverified, errCode(body))
 		}
 		// Automatic placement never selects it either.
-		code, body = do(http.MethodPost, "/api/v1/projects/"+project.ID+"/desktops", desktops.CreateDesktopRequest{Name: "auto"})
+		code, body = do(http.MethodPost, "/api/v1/projects/"+project.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: "auto"})
 		require.Equal(t, http.StatusUnprocessableEntity, code)
 		require.Equal(t, "no_eligible_broker", errCode(body))
 		code, body = do(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{ConnectionID: "tab"})

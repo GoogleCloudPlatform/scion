@@ -204,7 +204,7 @@ func TestE2E_RealHubServer_MoveControlHere_AndControlRequestQueue(t *testing.T) 
 		_ = r.Body.Close()
 	}
 
-	resp := doReq(tokMaya, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{Name: "E2E Handoff Desktop"})
+	resp := doReq(tokMaya, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: "E2E Handoff Desktop"})
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	d := decodeDesktop(resp)
 	desktopID = d.ID

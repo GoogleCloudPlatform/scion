@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -234,6 +235,7 @@ func (s *testPrincipalStore) WithTx(ctx context.Context, fn func(tx store.Store)
 }
 
 type testEnv struct {
+	client  *ent.Client
 	st      store.Store
 	pstore  *testPrincipalStore
 	deps    *testDeps
@@ -293,6 +295,7 @@ func newComponentEnv(t *testing.T, globalEnabled bool) *testEnv {
 	t.Cleanup(srv.Close)
 
 	return &testEnv{
+		client:  client,
 		st:      pstore,
 		pstore:  pstore,
 		deps:    deps,
@@ -395,6 +398,12 @@ func (e *testEnv) doJSON(t *testing.T, method, path, principalID, principalKind 
 	t.Helper()
 	if method == http.MethodPost && strings.HasPrefix(path, "/api/v1/projects/") && strings.HasSuffix(path, "/desktops") && principalID != "" && (principalKind == "" || principalKind == store.DesktopPrincipalHuman) {
 		e.seedUser(t, principalID)
+	}
+	// A deliberate managed create always carries a fresh client request ID;
+	// tests exercising a missing, reused or changed ID send it explicitly.
+	if cr, ok := body.(CreateDesktopRequest); ok && cr.RequestID == "" {
+		cr.RequestID = uuid.NewString()
+		body = cr
 	}
 	var buf bytes.Buffer
 	if body != nil {
@@ -1157,36 +1166,37 @@ func TestComponent_ConditionalControlCommit_TakeRacedWithTakePreservesWinner(t *
 	}, 2*time.Second, 15*time.Millisecond)
 }
 
-type failParticipantUpsertStore struct {
+type failBeginCreateStore struct {
 	store.Store
 }
 
-func (f *failParticipantUpsertStore) UpsertDesktopParticipant(ctx context.Context, p *store.DesktopParticipant) error {
-	return store.ErrInvalidInput
+func (f *failBeginCreateStore) BeginDesktopCreate(ctx context.Context, in *store.DesktopCreateIntent, d *store.Desktop, owner *store.DesktopParticipant) (*store.DesktopCreateIntent, bool, error) {
+	return nil, false, store.ErrInvalidInput
 }
 
-func TestComponent_CreateDesktop_OwnerUpsertFailureCompensatesWithoutLeak(t *testing.T) {
+// The intent, provisioning row and Owner participant are one transaction, so a
+// failure leaves no ownerless desktop and, because nothing was recorded, no
+// capacity charge or broker dispatch.
+func TestComponent_CreateDesktop_AtomicIntentFailureLeavesNoSideEffects(t *testing.T) {
 	env := newComponentEnv(t, true)
 	proj := env.seedProject(t, "orphan-comp-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
 	_, mgr := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 1)
 
-	// Inject UpsertDesktopParticipant failure during CreateDesktop.
 	origStore := env.deps.Store()
-	env.deps.setStore(&failParticipantUpsertStore{Store: origStore})
+	env.deps.setStore(&failBeginCreateStore{Store: origStore})
 	defer func() { env.deps.setStore(origStore) }()
 
 	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "owner-1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "OrphanTest"})
 	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	// Broker capacity slot MUST be released and zero active desktops left behind.
 	used, _, releases := mgr.CapacitySnapshot()
-	assert.Equal(t, 0, used, "failed create must release broker capacity slot")
-	assert.Equal(t, 1, releases)
+	assert.Equal(t, 0, used, "no broker slot may be reserved without a recorded intent")
+	assert.Equal(t, 0, releases)
 
 	items, err := origStore.ListDesktopsByProject(context.Background(), proj.ID)
 	require.NoError(t, err)
-	assert.Empty(t, items, "failed create must leave zero active ownerless desktops")
+	assert.Empty(t, items, "failed create must leave zero desktops")
 }
 
 func TestComponent_ControlPrecedence_PendingWinnerResumedStaleLoser_AndDelayedHelper(t *testing.T) {
@@ -2472,7 +2482,7 @@ func TestComponent_SessionGenerationDisagreementKeepsAckBlocked(t *testing.T) {
 	// response keeps the value the viewer's fail-closed check compares.
 	stored, err := env.st.GetDesktop(context.Background(), d.ID)
 	require.NoError(t, err)
-	_, advanced, err := env.st.AdvanceDesktopSessionGeneration(context.Background(), d.ID, stored.AllocationID, 3)
+	_, advanced, err := env.st.AdvanceDesktopSessionGenerationGuarded(context.Background(), d.ID, *stored.GuardFor(liveDesktopStatuses...), 3)
 	require.NoError(t, err)
 	require.True(t, advanced)
 	ack := ackStreamMarker(t, env, d.ID, "o1", store.DesktopPrincipalHuman, m)

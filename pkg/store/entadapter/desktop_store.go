@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopcreateintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -58,6 +59,12 @@ func entDesktopToStore(e *ent.Desktop) *store.Desktop {
 		ControlPaused:       e.ControlPaused,
 		CapacityReleased:    e.CapacityReleased,
 		CreatedByID:         e.CreatedByID,
+		Incarnation:         e.Incarnation,
+		OperationID:         e.OperationID,
+		Revision:            e.Revision,
+		DispatchState:       e.DispatchState,
+		Quarantined:         e.Quarantined,
+		QuarantineReason:    e.QuarantineReason,
 		CreatedAt:           e.CreatedAt,
 		UpdatedAt:           e.UpdatedAt,
 		DeletedAt:           e.DeletedAt,
@@ -101,6 +108,15 @@ func (s *DesktopStore) CreateDesktop(ctx context.Context, d *store.Desktop) erro
 	if d.ControlGeneration <= 0 {
 		d.ControlGeneration = 1
 	}
+	if d.Incarnation <= 0 {
+		d.Incarnation = 1
+	}
+	if d.Revision <= 0 {
+		d.Revision = 1
+	}
+	if d.DispatchState == "" {
+		d.DispatchState = store.DesktopDispatchNone
+	}
 
 	b := s.client.Desktop.Create().
 		SetID(d.ID).
@@ -119,6 +135,12 @@ func (s *DesktopStore) CreateDesktop(ctx context.Context, d *store.Desktop) erro
 		SetControlPaused(d.ControlPaused).
 		SetCapacityReleased(d.CapacityReleased).
 		SetCreatedByID(d.CreatedByID).
+		SetIncarnation(d.Incarnation).
+		SetOperationID(d.OperationID).
+		SetRevision(d.Revision).
+		SetDispatchState(d.DispatchState).
+		SetQuarantined(d.Quarantined).
+		SetQuarantineReason(d.QuarantineReason).
 		SetCreatedAt(d.CreatedAt).
 		SetUpdatedAt(d.UpdatedAt)
 	if d.DeletedAt != nil {
@@ -179,6 +201,15 @@ func (s *DesktopStore) ListDesktopsByBroker(ctx context.Context, brokerID string
 		Where(
 			desktop.BrokerIDEQ(brokerID),
 			desktop.CapacityReleased(false),
+			// A create the Hub recorded but has not yet admitted (provisioning,
+			// nothing dispatched) holds no broker capacity: reconciliation must
+			// not charge it on its own, or it would slip past the admission
+			// check that decides whether it may charge at all.
+			desktop.Not(desktop.And(
+				desktop.StatusEQ(store.DesktopStatusProvisioning),
+				desktop.DispatchStateEQ(store.DesktopDispatchNone),
+				desktop.OperationIDNEQ(""),
+			)),
 		).
 		Order(ent.Asc(desktop.FieldCreatedAt)).
 		All(ctx)
@@ -210,6 +241,7 @@ func (s *DesktopStore) CommitDesktopControl(ctx context.Context, id string, expe
 			desktop.ControlPausedEQ(true),
 			desktop.ActiveOperatorIDEQ(""),
 		).
+		Where(guardPredicates(update.Guard)...).
 		SetActiveOperatorID(update.ActiveOperatorID).
 		SetActiveOperatorKind(update.ActiveOperatorKind).
 		SetPendingOperatorID(update.PendingOperatorID).
@@ -260,6 +292,7 @@ func (s *DesktopStore) SyncDesktopControlGeneration(ctx context.Context, id stri
 			desktop.ControlGenerationEQ(expectedGen),
 			desktop.ControlGenerationLT(targetGen),
 		).
+		Where(guardPredicates(update.Guard)...).
 		SetControlGeneration(targetGen).
 		SetActiveOperatorID(update.ActiveOperatorID).
 		SetActiveOperatorKind(update.ActiveOperatorKind).
@@ -292,39 +325,6 @@ func (s *DesktopStore) SyncDesktopControlGeneration(ctx context.Context, id stri
 	return entDesktopToStore(row), nil
 }
 
-// AdvanceDesktopSessionGeneration atomically raises session_generation to
-// newGen for the matching allocation (see store.DesktopStore).
-func (s *DesktopStore) AdvanceDesktopSessionGeneration(ctx context.Context, id, allocationID string, newGen int64) (*store.Desktop, bool, error) {
-	if id == "" {
-		return nil, false, store.ErrNotFound
-	}
-	if allocationID == "" || newGen <= 0 {
-		return nil, false, fmt.Errorf("%w: allocation id and positive session generation required", store.ErrInvalidInput)
-	}
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	affected, err := s.client.Desktop.Update().
-		Where(
-			desktop.IDEQ(id),
-			desktop.DeletedAtIsNil(),
-			desktop.AllocationIDEQ(allocationID),
-			desktop.SessionGenerationLT(newGen),
-		).
-		SetSessionGeneration(newGen).
-		SetUpdatedAt(now).
-		Save(ctx)
-	if err != nil {
-		return nil, false, mapError(err)
-	}
-	row, err := s.client.Desktop.Get(ctx, id)
-	if err != nil {
-		return nil, false, mapError(err)
-	}
-	if row.DeletedAt != nil {
-		return nil, false, store.ErrNotFound
-	}
-	return entDesktopToStore(row), affected > 0, nil
-}
-
 // AdvanceDesktopControl performs an atomic conditional compare-and-swap on
 // control_generation == expectedGen, incrementing control_generation by 1.
 // Competing concurrent take/pass/pause requests against the same expectedGen
@@ -339,7 +339,8 @@ func (s *DesktopStore) AdvanceDesktopControl(ctx context.Context, id string, exp
 			desktop.IDEQ(id),
 			desktop.DeletedAtIsNil(),
 			desktop.ControlGenerationEQ(expectedGen),
-		)
+		).
+		Where(guardPredicates(update.Guard)...)
 	if update.RequireUnoccupied {
 		q = q.Where(
 			desktop.ControlPausedEQ(true),
@@ -400,29 +401,65 @@ func (s *DesktopStore) MarkDesktopDeleting(ctx context.Context, id string, delet
 	if now.IsZero() {
 		now = time.Now().UTC().Truncate(time.Microsecond)
 	}
-	// First transition from active (deleted_at IS NULL) to deleting.
-	_, err := s.client.Desktop.Update().
-		Where(
-			desktop.IDEQ(id),
-			desktop.DeletedAtIsNil(),
-		).
-		SetStatus(store.DesktopStatusDeleting).
-		SetDeletedAt(now).
-		SetControlPaused(true).
-		SetActiveOperatorID("").
-		SetActiveOperatorKind("").
-		SetPendingOperatorID("").
-		SetPendingOperatorKind("").
-		SetUpdatedAt(now).
-		Save(ctx)
+	var out *store.Desktop
+	err := s.withDesktopTx(ctx, func(c *ent.Client) error {
+		// First transition from active (deleted_at IS NULL) to deleting.
+		// Deletion wins over every other writer: the intent's desired state
+		// moves to deleted in the same transaction and never returns.
+		affected, err := c.Desktop.Update().
+			Where(
+				desktop.IDEQ(id),
+				desktop.DeletedAtIsNil(),
+			).
+			SetStatus(store.DesktopStatusDeleting).
+			SetDeletedAt(now).
+			SetControlPaused(true).
+			SetActiveOperatorID("").
+			SetActiveOperatorKind("").
+			SetPendingOperatorID("").
+			SetPendingOperatorKind("").
+			AddRevision(1).
+			SetUpdatedAt(now).
+			Save(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if affected > 0 {
+			// A desktop that may hold a physical resource is quarantined
+			// until its teardown is confirmed (MarkDesktopCapacityReleased
+			// clears it); only rows that provably never dispatched are not.
+			if _, err := c.Desktop.Update().
+				Where(
+					desktop.IDEQ(id),
+					desktop.Or(
+						desktop.OperationIDEQ(""),
+						desktop.DispatchStateIn(store.DesktopDispatchAttempted, store.DesktopDispatchConfirmed),
+					),
+				).
+				SetQuarantined(true).
+				SetQuarantineReason("teardown not yet confirmed").
+				Save(ctx); err != nil {
+				return mapError(err)
+			}
+			if _, err := c.DesktopCreateIntent.Update().
+				Where(desktopcreateintent.DesktopIDEQ(id)).
+				SetDesiredState(store.DesktopIntentDesiredDeleted).
+				SetUpdatedAt(now).
+				Save(ctx); err != nil {
+				return mapError(err)
+			}
+		}
+		row, err := c.Desktop.Get(ctx, id)
+		if err != nil {
+			return mapError(err)
+		}
+		out = entDesktopToStore(row)
+		return nil
+	})
 	if err != nil {
-		return nil, mapError(err)
+		return nil, err
 	}
-	row, err := s.client.Desktop.Get(ctx, id)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	return entDesktopToStore(row), nil
+	return out, nil
 }
 
 // MarkDesktopCapacityReleased atomically marks status=deleted and
@@ -435,6 +472,7 @@ func (s *DesktopStore) MarkDesktopCapacityReleased(ctx context.Context, id strin
 	affected, err := s.client.Desktop.Update().
 		Where(
 			desktop.IDEQ(id),
+			desktop.DeletedAtNotNil(),
 			desktop.CapacityReleasedEQ(false),
 		).
 		SetStatus(store.DesktopStatusDeleted).
@@ -444,6 +482,9 @@ func (s *DesktopStore) MarkDesktopCapacityReleased(ctx context.Context, id strin
 		SetPendingOperatorID("").
 		SetPendingOperatorKind("").
 		SetCapacityReleased(true).
+		SetQuarantined(false).
+		SetQuarantineReason("").
+		AddRevision(1).
 		SetUpdatedAt(now).
 		Save(ctx)
 	if err != nil {

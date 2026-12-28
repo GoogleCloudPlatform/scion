@@ -24,6 +24,7 @@
  * isolated Linux compositor/editor VM in Phase 1.3).
  */
 
+import { randomUUID } from 'node:crypto';
 import { test, expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
 
 import { readState, type DesktopsE2EState } from './state.js';
@@ -86,7 +87,7 @@ async function openParticipantContexts(
 
 async function createDesktopApi(ctx: BrowserContext, name: string): Promise<DesktopApiResponse> {
   const res = await ctx.request.post(`/api/v1/projects/${state.eligibleProjectId}/desktops`, {
-    data: { name },
+    data: { name, request_id: randomUUID() },
   });
   expect(res.status()).toBe(201);
   return (await res.json()) as DesktopApiResponse;

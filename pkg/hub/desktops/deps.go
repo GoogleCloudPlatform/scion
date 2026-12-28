@@ -48,7 +48,15 @@ type BrokerAdapter interface {
 	// desktop provider reachable from the Hub. It refuses placement before
 	// any capacity reservation or dispatch.
 	PlacementReady(brokerID string) error
-	CreateDesktop(ctx context.Context, brokerID, targetID, projectID, desktopID, name string, sessionGen, controlGen int64) (allocationID string, err error)
+	// CreateDesktop dispatches the Hub-recorded create operation. It is
+	// idempotent on (spec.OperationID, spec.AllocationID): the broker
+	// coalesces exact retries and refuses mismatched reuse of either
+	// identifier with desktop.ErrOperationMismatch.
+	CreateDesktop(ctx context.Context, brokerID, targetID string, spec desktop.CreateSpec) (allocationID string, err error)
+	// InspectAllocation reports the broker's authoritative knowledge of one
+	// allocation. Only desktop.AllocationAbsent proves absence; unknown never
+	// does.
+	InspectAllocation(ctx context.Context, brokerID, allocationID string) (desktop.AllocationPresence, error)
 	DeleteDesktop(ctx context.Context, brokerID, allocationID string) (released bool, err error)
 	PauseAndAckControl(ctx context.Context, brokerID, desktopID, allocationID string, newControlGen int64) (desktop.ControlAck, error)
 	CheckLiveViewer(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID string) error

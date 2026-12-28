@@ -51,7 +51,7 @@ func TestDesktopBrokerStartupWiring_FlatOptInAndDefaultAgentOnly(t *testing.T) {
 	})
 	require.NotNil(t, defaultMgr)
 	assert.ErrorIs(t, defaultMgr.CheckEligibility(), desktop.ErrDesktopWorkloadUnsupported)
-	_, err := adapter.CreateDesktop(context.Background(), "broker-default", "docker:broker-default", "proj-1", "dt-1", "Blocked", 1, 1)
+	_, err := adapter.CreateDesktop(context.Background(), "broker-default", "docker:broker-default", desktop.CreateSpec{OperationID: "op-" + "dt-1", AllocationID: "alloc-" + "dt-1", Incarnation: 1, ProjectID: "proj-1", DesktopID: "dt-1", Name: "Blocked", SessionGen: 1, ControlGen: 1})
 	assert.ErrorIs(t, err, desktop.ErrDesktopWorkloadUnsupported)
 	assert.Equal(t, int32(0), defaultFactoryCalls.Load(), "agent-only broker must spawn zero desktop sessions")
 
@@ -75,7 +75,7 @@ func TestDesktopBrokerStartupWiring_FlatOptInAndDefaultAgentOnly(t *testing.T) {
 	})
 	require.NotNil(t, disabledMgr)
 	assert.ErrorIs(t, disabledMgr.CheckEligibility(), desktop.ErrDesktopWorkloadDisabled)
-	_, err = adapter.CreateDesktop(context.Background(), "broker-disabled", "docker:broker-disabled", "proj-1", "dt-2", "Blocked", 1, 1)
+	_, err = adapter.CreateDesktop(context.Background(), "broker-disabled", "docker:broker-disabled", desktop.CreateSpec{OperationID: "op-" + "dt-2", AllocationID: "alloc-" + "dt-2", Incarnation: 1, ProjectID: "proj-1", DesktopID: "dt-2", Name: "Blocked", SessionGen: 1, ControlGen: 1})
 	assert.ErrorIs(t, err, desktop.ErrDesktopWorkloadDisabled)
 	assert.Equal(t, int32(0), disabledFactoryCalls.Load())
 
@@ -116,7 +116,7 @@ func TestDesktopBrokerStartupWiring_FlatOptInAndDefaultAgentOnly(t *testing.T) {
 	shutdownSvc.Add(disabledMgr)
 	shutdownSvc.Add(optedInMgr)
 
-	allocID, err := adapter.CreateDesktop(context.Background(), "broker-opted-in", "docker:broker-opted-in", "proj-1", "dt-live", "Live", 1, 1)
+	allocID, err := adapter.CreateDesktop(context.Background(), "broker-opted-in", "docker:broker-opted-in", desktop.CreateSpec{OperationID: "op-" + "dt-live", AllocationID: "alloc-" + "dt-live", Incarnation: 1, ProjectID: "proj-1", DesktopID: "dt-live", Name: "Live", SessionGen: 1, ControlGen: 1})
 	require.NoError(t, err)
 	assert.NotEmpty(t, allocID)
 	assert.Equal(t, int32(1), optedInFactoryCalls.Load())
@@ -131,7 +131,7 @@ func TestDesktopBrokerStartupWiring_FlatOptInAndDefaultAgentOnly(t *testing.T) {
 	assert.Equal(t, 0, used)
 	assert.Equal(t, 1, releases)
 
-	_, err = adapter.CreateDesktop(context.Background(), "broker-opted-in", "docker:broker-opted-in", "proj-1", "dt-after-stop", "After Stop", 1, 1)
+	_, err = adapter.CreateDesktop(context.Background(), "broker-opted-in", "docker:broker-opted-in", desktop.CreateSpec{OperationID: "op-" + "dt-after-stop", AllocationID: "alloc-" + "dt-after-stop", Incarnation: 1, ProjectID: "proj-1", DesktopID: "dt-after-stop", Name: "After Stop", SessionGen: 1, ControlGen: 1})
 	assert.ErrorIs(t, err, desktop.ErrBrokerDesktopManagerClosed)
 }
 
@@ -140,7 +140,7 @@ func TestDesktopBrokerStartupWiring_LegacyAgentOnlyFailsClosed(t *testing.T) {
 	mgr := registerLegacyAgentOnlyDesktopBroker(adapter, "legacy-broker")
 	require.NotNil(t, mgr)
 	assert.ErrorIs(t, mgr.CheckEligibility(), desktop.ErrDesktopWorkloadUnsupported)
-	_, err := adapter.CreateDesktop(context.Background(), "legacy-broker", "legacy-broker", "proj-1", "dt-legacy", "Legacy", 1, 1)
+	_, err := adapter.CreateDesktop(context.Background(), "legacy-broker", "legacy-broker", desktop.CreateSpec{OperationID: "op-" + "dt-legacy", AllocationID: "alloc-" + "dt-legacy", Incarnation: 1, ProjectID: "proj-1", DesktopID: "dt-legacy", Name: "Legacy", SessionGen: 1, ControlGen: 1})
 	assert.ErrorIs(t, err, desktop.ErrDesktopWorkloadUnsupported)
 }
 
@@ -181,7 +181,7 @@ func TestDesktopBrokerProductionWiring_RefusesInfrastructureHost(t *testing.T) {
 	require.NoError(t, mgr.CheckEligibility())
 	assert.Error(t, adapter.PlacementReady("broker-prod"))
 
-	_, err := adapter.CreateDesktop(context.Background(), "broker-prod", "docker:broker-prod", "proj-1", "dt-1", "D", 1, 1)
+	_, err := adapter.CreateDesktop(context.Background(), "broker-prod", "docker:broker-prod", desktop.CreateSpec{OperationID: "op-" + "dt-1", AllocationID: "alloc-" + "dt-1", Incarnation: 1, ProjectID: "proj-1", DesktopID: "dt-1", Name: "D", SessionGen: 1, ControlGen: 1})
 	assert.ErrorIs(t, err, desktop.ErrIsolatedProviderRequired)
 	used, _, releases := mgr.CapacitySnapshot()
 	assert.Zero(t, used)

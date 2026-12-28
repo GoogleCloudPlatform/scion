@@ -181,7 +181,7 @@ func TestComponent_RealHubServer_ProjectMemberRemovalRevokesDesktopStreams(t *te
 			// Two desktops in the project, both with bob and carol enrolled.
 			var ids []string
 			for _, name := range []string{"Desk A", "Desk B"} {
-				resp := doReq(cfg.DevAuthToken, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{Name: name})
+				resp := doReq(cfg.DevAuthToken, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: name})
 				require.Equal(t, http.StatusCreated, resp.StatusCode)
 				var created desktops.DesktopResponse
 				require.NoError(t, json.NewDecoder(resp.Body).Decode(&created))

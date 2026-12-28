@@ -300,6 +300,116 @@ func (_u *DesktopUpdate) ClearCreatedByID() *DesktopUpdate {
 	return _u
 }
 
+// SetIncarnation sets the "incarnation" field.
+func (_u *DesktopUpdate) SetIncarnation(v int64) *DesktopUpdate {
+	_u.mutation.ResetIncarnation()
+	_u.mutation.SetIncarnation(v)
+	return _u
+}
+
+// SetNillableIncarnation sets the "incarnation" field if the given value is not nil.
+func (_u *DesktopUpdate) SetNillableIncarnation(v *int64) *DesktopUpdate {
+	if v != nil {
+		_u.SetIncarnation(*v)
+	}
+	return _u
+}
+
+// AddIncarnation adds value to the "incarnation" field.
+func (_u *DesktopUpdate) AddIncarnation(v int64) *DesktopUpdate {
+	_u.mutation.AddIncarnation(v)
+	return _u
+}
+
+// SetOperationID sets the "operation_id" field.
+func (_u *DesktopUpdate) SetOperationID(v string) *DesktopUpdate {
+	_u.mutation.SetOperationID(v)
+	return _u
+}
+
+// SetNillableOperationID sets the "operation_id" field if the given value is not nil.
+func (_u *DesktopUpdate) SetNillableOperationID(v *string) *DesktopUpdate {
+	if v != nil {
+		_u.SetOperationID(*v)
+	}
+	return _u
+}
+
+// ClearOperationID clears the value of the "operation_id" field.
+func (_u *DesktopUpdate) ClearOperationID() *DesktopUpdate {
+	_u.mutation.ClearOperationID()
+	return _u
+}
+
+// SetRevision sets the "revision" field.
+func (_u *DesktopUpdate) SetRevision(v int64) *DesktopUpdate {
+	_u.mutation.ResetRevision()
+	_u.mutation.SetRevision(v)
+	return _u
+}
+
+// SetNillableRevision sets the "revision" field if the given value is not nil.
+func (_u *DesktopUpdate) SetNillableRevision(v *int64) *DesktopUpdate {
+	if v != nil {
+		_u.SetRevision(*v)
+	}
+	return _u
+}
+
+// AddRevision adds value to the "revision" field.
+func (_u *DesktopUpdate) AddRevision(v int64) *DesktopUpdate {
+	_u.mutation.AddRevision(v)
+	return _u
+}
+
+// SetDispatchState sets the "dispatch_state" field.
+func (_u *DesktopUpdate) SetDispatchState(v string) *DesktopUpdate {
+	_u.mutation.SetDispatchState(v)
+	return _u
+}
+
+// SetNillableDispatchState sets the "dispatch_state" field if the given value is not nil.
+func (_u *DesktopUpdate) SetNillableDispatchState(v *string) *DesktopUpdate {
+	if v != nil {
+		_u.SetDispatchState(*v)
+	}
+	return _u
+}
+
+// SetQuarantined sets the "quarantined" field.
+func (_u *DesktopUpdate) SetQuarantined(v bool) *DesktopUpdate {
+	_u.mutation.SetQuarantined(v)
+	return _u
+}
+
+// SetNillableQuarantined sets the "quarantined" field if the given value is not nil.
+func (_u *DesktopUpdate) SetNillableQuarantined(v *bool) *DesktopUpdate {
+	if v != nil {
+		_u.SetQuarantined(*v)
+	}
+	return _u
+}
+
+// SetQuarantineReason sets the "quarantine_reason" field.
+func (_u *DesktopUpdate) SetQuarantineReason(v string) *DesktopUpdate {
+	_u.mutation.SetQuarantineReason(v)
+	return _u
+}
+
+// SetNillableQuarantineReason sets the "quarantine_reason" field if the given value is not nil.
+func (_u *DesktopUpdate) SetNillableQuarantineReason(v *string) *DesktopUpdate {
+	if v != nil {
+		_u.SetQuarantineReason(*v)
+	}
+	return _u
+}
+
+// ClearQuarantineReason clears the value of the "quarantine_reason" field.
+func (_u *DesktopUpdate) ClearQuarantineReason() *DesktopUpdate {
+	_u.mutation.ClearQuarantineReason()
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *DesktopUpdate) SetUpdatedAt(v time.Time) *DesktopUpdate {
 	_u.mutation.SetUpdatedAt(v)
@@ -468,6 +578,36 @@ func (_u *DesktopUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.CreatedByIDCleared() {
 		_spec.ClearField(desktop.FieldCreatedByID, field.TypeString)
+	}
+	if value, ok := _u.mutation.Incarnation(); ok {
+		_spec.SetField(desktop.FieldIncarnation, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedIncarnation(); ok {
+		_spec.AddField(desktop.FieldIncarnation, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.OperationID(); ok {
+		_spec.SetField(desktop.FieldOperationID, field.TypeString, value)
+	}
+	if _u.mutation.OperationIDCleared() {
+		_spec.ClearField(desktop.FieldOperationID, field.TypeString)
+	}
+	if value, ok := _u.mutation.Revision(); ok {
+		_spec.SetField(desktop.FieldRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRevision(); ok {
+		_spec.AddField(desktop.FieldRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.DispatchState(); ok {
+		_spec.SetField(desktop.FieldDispatchState, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Quarantined(); ok {
+		_spec.SetField(desktop.FieldQuarantined, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.QuarantineReason(); ok {
+		_spec.SetField(desktop.FieldQuarantineReason, field.TypeString, value)
+	}
+	if _u.mutation.QuarantineReasonCleared() {
+		_spec.ClearField(desktop.FieldQuarantineReason, field.TypeString)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(desktop.FieldUpdatedAt, field.TypeTime, value)
@@ -770,6 +910,116 @@ func (_u *DesktopUpdateOne) ClearCreatedByID() *DesktopUpdateOne {
 	return _u
 }
 
+// SetIncarnation sets the "incarnation" field.
+func (_u *DesktopUpdateOne) SetIncarnation(v int64) *DesktopUpdateOne {
+	_u.mutation.ResetIncarnation()
+	_u.mutation.SetIncarnation(v)
+	return _u
+}
+
+// SetNillableIncarnation sets the "incarnation" field if the given value is not nil.
+func (_u *DesktopUpdateOne) SetNillableIncarnation(v *int64) *DesktopUpdateOne {
+	if v != nil {
+		_u.SetIncarnation(*v)
+	}
+	return _u
+}
+
+// AddIncarnation adds value to the "incarnation" field.
+func (_u *DesktopUpdateOne) AddIncarnation(v int64) *DesktopUpdateOne {
+	_u.mutation.AddIncarnation(v)
+	return _u
+}
+
+// SetOperationID sets the "operation_id" field.
+func (_u *DesktopUpdateOne) SetOperationID(v string) *DesktopUpdateOne {
+	_u.mutation.SetOperationID(v)
+	return _u
+}
+
+// SetNillableOperationID sets the "operation_id" field if the given value is not nil.
+func (_u *DesktopUpdateOne) SetNillableOperationID(v *string) *DesktopUpdateOne {
+	if v != nil {
+		_u.SetOperationID(*v)
+	}
+	return _u
+}
+
+// ClearOperationID clears the value of the "operation_id" field.
+func (_u *DesktopUpdateOne) ClearOperationID() *DesktopUpdateOne {
+	_u.mutation.ClearOperationID()
+	return _u
+}
+
+// SetRevision sets the "revision" field.
+func (_u *DesktopUpdateOne) SetRevision(v int64) *DesktopUpdateOne {
+	_u.mutation.ResetRevision()
+	_u.mutation.SetRevision(v)
+	return _u
+}
+
+// SetNillableRevision sets the "revision" field if the given value is not nil.
+func (_u *DesktopUpdateOne) SetNillableRevision(v *int64) *DesktopUpdateOne {
+	if v != nil {
+		_u.SetRevision(*v)
+	}
+	return _u
+}
+
+// AddRevision adds value to the "revision" field.
+func (_u *DesktopUpdateOne) AddRevision(v int64) *DesktopUpdateOne {
+	_u.mutation.AddRevision(v)
+	return _u
+}
+
+// SetDispatchState sets the "dispatch_state" field.
+func (_u *DesktopUpdateOne) SetDispatchState(v string) *DesktopUpdateOne {
+	_u.mutation.SetDispatchState(v)
+	return _u
+}
+
+// SetNillableDispatchState sets the "dispatch_state" field if the given value is not nil.
+func (_u *DesktopUpdateOne) SetNillableDispatchState(v *string) *DesktopUpdateOne {
+	if v != nil {
+		_u.SetDispatchState(*v)
+	}
+	return _u
+}
+
+// SetQuarantined sets the "quarantined" field.
+func (_u *DesktopUpdateOne) SetQuarantined(v bool) *DesktopUpdateOne {
+	_u.mutation.SetQuarantined(v)
+	return _u
+}
+
+// SetNillableQuarantined sets the "quarantined" field if the given value is not nil.
+func (_u *DesktopUpdateOne) SetNillableQuarantined(v *bool) *DesktopUpdateOne {
+	if v != nil {
+		_u.SetQuarantined(*v)
+	}
+	return _u
+}
+
+// SetQuarantineReason sets the "quarantine_reason" field.
+func (_u *DesktopUpdateOne) SetQuarantineReason(v string) *DesktopUpdateOne {
+	_u.mutation.SetQuarantineReason(v)
+	return _u
+}
+
+// SetNillableQuarantineReason sets the "quarantine_reason" field if the given value is not nil.
+func (_u *DesktopUpdateOne) SetNillableQuarantineReason(v *string) *DesktopUpdateOne {
+	if v != nil {
+		_u.SetQuarantineReason(*v)
+	}
+	return _u
+}
+
+// ClearQuarantineReason clears the value of the "quarantine_reason" field.
+func (_u *DesktopUpdateOne) ClearQuarantineReason() *DesktopUpdateOne {
+	_u.mutation.ClearQuarantineReason()
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *DesktopUpdateOne) SetUpdatedAt(v time.Time) *DesktopUpdateOne {
 	_u.mutation.SetUpdatedAt(v)
@@ -968,6 +1218,36 @@ func (_u *DesktopUpdateOne) sqlSave(ctx context.Context) (_node *Desktop, err er
 	}
 	if _u.mutation.CreatedByIDCleared() {
 		_spec.ClearField(desktop.FieldCreatedByID, field.TypeString)
+	}
+	if value, ok := _u.mutation.Incarnation(); ok {
+		_spec.SetField(desktop.FieldIncarnation, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedIncarnation(); ok {
+		_spec.AddField(desktop.FieldIncarnation, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.OperationID(); ok {
+		_spec.SetField(desktop.FieldOperationID, field.TypeString, value)
+	}
+	if _u.mutation.OperationIDCleared() {
+		_spec.ClearField(desktop.FieldOperationID, field.TypeString)
+	}
+	if value, ok := _u.mutation.Revision(); ok {
+		_spec.SetField(desktop.FieldRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRevision(); ok {
+		_spec.AddField(desktop.FieldRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.DispatchState(); ok {
+		_spec.SetField(desktop.FieldDispatchState, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Quarantined(); ok {
+		_spec.SetField(desktop.FieldQuarantined, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.QuarantineReason(); ok {
+		_spec.SetField(desktop.FieldQuarantineReason, field.TypeString, value)
+	}
+	if _u.mutation.QuarantineReasonCleared() {
+		_spec.ClearField(desktop.FieldQuarantineReason, field.TypeString)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(desktop.FieldUpdatedAt, field.TypeTime, value)

@@ -297,30 +297,30 @@ func TestDesktopStore_AdvanceSessionGenerationIsAllocationScopedAndMonotonic(t *
 	}
 	require.NoError(t, st.CreateDesktop(ctx, d))
 
-	cur, advanced, err := st.AdvanceDesktopSessionGeneration(ctx, d.ID, alloc, 2)
+	cur, advanced, err := advanceSessionGen(ctx, st, d.ID, alloc, 2)
 	require.NoError(t, err)
 	assert.True(t, advanced)
 	assert.EqualValues(t, 2, cur.SessionGeneration)
 
 	for _, stale := range []int64{1, 2} {
-		cur, advanced, err = st.AdvanceDesktopSessionGeneration(ctx, d.ID, alloc, stale)
+		cur, advanced, err = advanceSessionGen(ctx, st, d.ID, alloc, stale)
 		require.NoError(t, err)
 		assert.False(t, advanced)
 		assert.EqualValues(t, 2, cur.SessionGeneration)
 	}
 
-	cur, advanced, err = st.AdvanceDesktopSessionGeneration(ctx, d.ID, uuid.NewString(), 9)
+	cur, advanced, err = advanceSessionGen(ctx, st, d.ID, uuid.NewString(), 9)
 	require.NoError(t, err)
 	assert.False(t, advanced)
 	assert.EqualValues(t, 2, cur.SessionGeneration)
 
-	_, _, err = st.AdvanceDesktopSessionGeneration(ctx, d.ID, "", 3)
+	_, _, err = advanceSessionGen(ctx, st, d.ID, "", 3)
 	assert.ErrorIs(t, err, store.ErrInvalidInput)
 
 	// Delete wins over a later report.
 	_, err = st.MarkDesktopDeleting(ctx, d.ID, time.Now().UTC())
 	require.NoError(t, err)
-	_, advanced, err = st.AdvanceDesktopSessionGeneration(ctx, d.ID, alloc, 5)
+	_, advanced, err = advanceSessionGen(ctx, st, d.ID, alloc, 5)
 	assert.ErrorIs(t, err, store.ErrNotFound)
 	assert.False(t, advanced)
 }
@@ -341,7 +341,7 @@ func TestDesktopStore_AdvanceSessionGenerationLeavesSoftDeletedRowUntouched(t *t
 	_, err := st.MarkDesktopDeleting(ctx, d.ID, time.Now().UTC())
 	require.NoError(t, err)
 
-	_, advanced, err := st.AdvanceDesktopSessionGeneration(ctx, d.ID, alloc, 7)
+	_, advanced, err := advanceSessionGen(ctx, st, d.ID, alloc, 7)
 	assert.ErrorIs(t, err, store.ErrNotFound)
 	assert.False(t, advanced)
 
@@ -623,4 +623,13 @@ func TestDesktopStore_LastOwnerGuardWithOwnerCheck_IgnoresIneligibleCoOwners(t *
 		}
 	}
 	assert.Equal(t, 1, liveOwners, "at least one eligible owner must remain")
+}
+
+// advanceSessionGen drives the guarded heartbeat writer for a pre-intent row
+// (incarnation 1, no operation) in a live state.
+func advanceSessionGen(ctx context.Context, st store.Store, id, allocationID string, newGen int64) (*store.Desktop, bool, error) {
+	return st.AdvanceDesktopSessionGenerationGuarded(ctx, id, store.DesktopWriteGuard{
+		AllocationID: allocationID, Incarnation: 1,
+		PermittedStatuses: []string{store.DesktopStatusRunning, store.DesktopStatusPaused},
+	}, newGen)
 }

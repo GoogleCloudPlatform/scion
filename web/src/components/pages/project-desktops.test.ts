@@ -250,3 +250,253 @@ describe('scion-page-project-desktops Delete visibility', () => {
     expect(deleteBtn(await mount('viewer-1', { adminStatusFails: true }))).toBeNull();
   });
 });
+
+describe('scion-page-project-desktops create request IDs', () => {
+  type CreateInternals = {
+    openCreateDialog(): void;
+    handleCreateSubmit(e: Event): Promise<void>;
+    desktops: unknown[];
+    createName: string;
+    createError: { code: string } | null;
+    createDialogOpen: boolean;
+  };
+
+  const createdBody = (name: string): string =>
+    JSON.stringify({
+      id: `desk-${name}`,
+      project_id: 'proj-1',
+      name,
+      status: 'running',
+      control_state: 'paused',
+      session_generation: 1,
+      control_generation: 1,
+      control_paused: true,
+      participants: [],
+    });
+
+  const truncated = (status: number): Response =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error('connection reset mid-body'));
+        },
+      }),
+      { status, headers: { 'Content-Type': 'application/json' } }
+    );
+
+  beforeAll(async () => {
+    await import('./project-desktops.js');
+  });
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setFeatureFlag(DESKTOPS_FLAG, true);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    setFeatureFlag(DESKTOPS_FLAG, false);
+  });
+
+  /** Mounts the page with POST responses taken, in order, from `posts`. */
+  async function mount(posts: Array<() => Response>): Promise<{
+    el: CreateInternals;
+    requestIds: string[];
+  }> {
+    const requestIds: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method === 'POST' && url.endsWith('/api/v1/projects/proj-1/desktops')) {
+        requestIds.push(
+          JSON.parse(typeof init.body === 'string' ? init.body : '{}').request_id as string
+        );
+        const next = posts.shift();
+        if (!next) throw new Error('unexpected extra create POST');
+        return Promise.resolve(next());
+      }
+      if (url.includes('/api/v1/projects/proj-1/desktops')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ desktops: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: 'proj-1', name: 'Demo' }), { status: 200 })
+      );
+    });
+    const page = document.createElement('scion-page-project-desktops') as ScionPageProjectDesktops;
+    page.projectId = 'proj-1';
+    document.body.appendChild(page);
+    await page.updateComplete;
+    const el = page as unknown as CreateInternals;
+    el.openCreateDialog();
+    el.createName = 'QA Box';
+    return { el, requestIds };
+  }
+
+  const submit = (el: CreateInternals): Promise<void> => el.handleCreateSubmit(new Event('submit'));
+
+  it('a truncated 201 body keeps the request ID so the same-dialog retry resumes one create', async () => {
+    const { el, requestIds } = await mount([
+      () => truncated(201),
+      () => new Response(createdBody('QA Box'), { status: 200 }),
+    ]);
+
+    await submit(el);
+    expect(el.createError?.code).toBe('response_unreadable');
+    expect(el.createDialogOpen).toBe(true);
+
+    await submit(el);
+    expect(requestIds).toHaveLength(2);
+    expect(requestIds[1]).toBe(requestIds[0]);
+    expect(el.createError).toBeNull();
+    expect(el.createDialogOpen).toBe(false);
+  });
+
+  it('keeps the request ID for a 2xx body that is not an authoritative desktop and for ambiguous 5xx', async () => {
+    const { el, requestIds } = await mount([
+      () => new Response(JSON.stringify({ ok: true }), { status: 201 }),
+      () => new Response(JSON.stringify({ error: { code: 'x', message: 'y' } }), { status: 503 }),
+      () => new Response(createdBody('QA Box'), { status: 201 }),
+    ]);
+
+    await submit(el);
+    expect(el.createError?.code).toBe('response_invalid');
+    await submit(el);
+    await submit(el);
+    expect(new Set(requestIds).size).toBe(1);
+    expect(requestIds).toHaveLength(3);
+  });
+
+  it('keeps the request ID for uncertain 4xx (408 timeout, 429 rate limit)', async () => {
+    const { el, requestIds } = await mount([
+      () => new Response('', { status: 408 }),
+      () => new Response('', { status: 429 }),
+      () => new Response(createdBody('QA Box'), { status: 201 }),
+    ]);
+
+    await submit(el);
+    await submit(el);
+    await submit(el);
+    expect(requestIds).toHaveLength(3);
+    expect(new Set(requestIds).size).toBe(1);
+  });
+
+  it('keeps the request ID through 401/403/404 after an uncertain commit and exposes no result while denied', async () => {
+    const { el, requestIds } = await mount([
+      () => truncated(201),
+      () =>
+        new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'expired' } }), {
+          status: 401,
+        }),
+      () =>
+        new Response(JSON.stringify({ error: { code: 'forbidden', message: 'denied' } }), {
+          status: 403,
+        }),
+      () => new Response('<html>not found</html>', { status: 404 }),
+      () => new Response(createdBody('QA Box'), { status: 200 }),
+    ]);
+
+    await submit(el);
+    for (let i = 0; i < 3; i++) {
+      await submit(el);
+      expect(el.createDialogOpen).toBe(true);
+      expect(el.desktops).toHaveLength(0);
+    }
+    await submit(el);
+    expect(requestIds).toHaveLength(5);
+    expect(new Set(requestIds).size).toBe(1);
+    expect(el.createDialogOpen).toBe(false);
+    expect(el.desktops).toHaveLength(1);
+  });
+
+  it('a foreign structured 409/410/422 from an intermediary after an uncertain commit keeps the request ID', async () => {
+    const foreign =
+      (status: number, code: string): (() => Response) =>
+      () =>
+        new Response(JSON.stringify({ error: { code, message: 'x' } }), { status });
+    const { el, requestIds } = await mount([
+      () => truncated(201),
+      foreign(409, 'proxy_conflict'),
+      foreign(410, 'upstream_gone'),
+      foreign(422, 'upstream_unprocessable'),
+      () => new Response(createdBody('QA Box'), { status: 201 }),
+    ]);
+
+    for (let i = 0; i < 5; i++) await submit(el);
+    expect(requestIds).toHaveLength(5);
+    expect(new Set(requestIds).size).toBe(1);
+  });
+
+  it.each([
+    [409, 'request_id_conflict'],
+    [410, 'desktop_deleted'],
+    [409, 'desktop_capacity_exhausted'],
+    [422, 'desktop_isolated_provider_required'],
+    [422, 'desktop_source_unverified'],
+    [403, 'project_binding_mismatch'],
+  ])(
+    'an authoritative Hub refusal %i %s after an uncertain commit resets the request ID',
+    async (status, code) => {
+      const { el, requestIds } = await mount([
+        () => truncated(201),
+        () => new Response(JSON.stringify({ error: { code, message: 'x' } }), { status }),
+        () => new Response(createdBody('QA Box'), { status: 201 }),
+      ]);
+
+      await submit(el);
+      await submit(el);
+      await submit(el);
+      expect(requestIds[1]).toBe(requestIds[0]);
+      expect(requestIds[2]).not.toBe(requestIds[0]);
+    }
+  );
+
+  it('a definitive 4xx refusal gives the next attempt with the same payload a fresh request ID', async () => {
+    const { el, requestIds } = await mount([
+      () =>
+        new Response(
+          JSON.stringify({ error: { code: 'desktop_capacity_exhausted', message: 'full' } }),
+          {
+            status: 409,
+          }
+        ),
+      () => new Response(createdBody('QA Box'), { status: 201 }),
+    ]);
+
+    await submit(el);
+    await submit(el);
+    expect(requestIds).toHaveLength(2);
+    expect(requestIds[1]).not.toBe(requestIds[0]);
+  });
+
+  it('a fresh deliberate create after a validated success gets a new request ID, even with the same name', async () => {
+    const { el, requestIds } = await mount([
+      () => new Response(createdBody('QA Box'), { status: 201 }),
+      () => new Response(createdBody('QA Box'), { status: 201 }),
+    ]);
+
+    await submit(el);
+    expect(el.createDialogOpen).toBe(false);
+
+    el.openCreateDialog();
+    el.createName = 'QA Box';
+    await submit(el);
+    expect(requestIds).toHaveLength(2);
+    expect(requestIds[1]).not.toBe(requestIds[0]);
+  });
+
+  it('a changed payload in the same dialog is a different create and gets a new request ID', async () => {
+    const { el, requestIds } = await mount([
+      () => truncated(201),
+      () => new Response(createdBody('Other'), { status: 201 }),
+    ]);
+
+    await submit(el);
+    el.createName = 'Other';
+    await submit(el);
+    expect(requestIds[1]).not.toBe(requestIds[0]);
+  });
+});

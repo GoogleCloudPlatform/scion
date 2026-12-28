@@ -164,13 +164,16 @@ func (a *LocalBrokerAdapter) BeginDesktopPlacement(brokerID, desktopID string) (
 	return mgr.BeginPlacementIntent(desktopID), true
 }
 
-// CreateDesktop reserves capacity and creates a desktop session on brokerID.
-func (a *LocalBrokerAdapter) CreateDesktop(ctx context.Context, brokerID, targetID, projectID, desktopID, name string, sessionGen, controlGen int64) (string, error) {
+// CreateDesktop reserves capacity and creates a desktop session on brokerID
+// for the Hub operation and allocation named by spec. It is idempotent on
+// (spec.OperationID, spec.AllocationID).
+func (a *LocalBrokerAdapter) CreateDesktop(ctx context.Context, brokerID, targetID string, spec desktop.CreateSpec) (string, error) {
 	mgr, err := a.lookup(brokerID)
 	if err != nil {
 		return "", err
 	}
-	alloc, err := mgr.ReserveAndCreate(ctx, projectID, desktopID, name, sessionGen, controlGen)
+	desktopID := spec.DesktopID
+	alloc, err := mgr.Create(ctx, spec)
 	if err != nil {
 		return "", err
 	}
@@ -192,6 +195,17 @@ func (a *LocalBrokerAdapter) CreateDesktop(ctx context.Context, brokerID, target
 		}
 	})
 	return alloc.AllocationID, nil
+}
+
+// InspectAllocation reports the broker's authoritative knowledge of
+// allocationID (see desktop.AllocationPresence). An allocation this manager
+// has no record of is AllocationUnknown, never absent.
+func (a *LocalBrokerAdapter) InspectAllocation(ctx context.Context, brokerID, allocationID string) (desktop.AllocationPresence, error) {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return desktop.AllocationUnknown, err
+	}
+	return mgr.Presence(allocationID), nil
 }
 
 // DeleteDesktop idempotently tears down the allocation and releases capacity once.

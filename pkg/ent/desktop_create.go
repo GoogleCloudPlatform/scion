@@ -217,6 +217,90 @@ func (_c *DesktopCreate) SetNillableCreatedByID(v *string) *DesktopCreate {
 	return _c
 }
 
+// SetIncarnation sets the "incarnation" field.
+func (_c *DesktopCreate) SetIncarnation(v int64) *DesktopCreate {
+	_c.mutation.SetIncarnation(v)
+	return _c
+}
+
+// SetNillableIncarnation sets the "incarnation" field if the given value is not nil.
+func (_c *DesktopCreate) SetNillableIncarnation(v *int64) *DesktopCreate {
+	if v != nil {
+		_c.SetIncarnation(*v)
+	}
+	return _c
+}
+
+// SetOperationID sets the "operation_id" field.
+func (_c *DesktopCreate) SetOperationID(v string) *DesktopCreate {
+	_c.mutation.SetOperationID(v)
+	return _c
+}
+
+// SetNillableOperationID sets the "operation_id" field if the given value is not nil.
+func (_c *DesktopCreate) SetNillableOperationID(v *string) *DesktopCreate {
+	if v != nil {
+		_c.SetOperationID(*v)
+	}
+	return _c
+}
+
+// SetRevision sets the "revision" field.
+func (_c *DesktopCreate) SetRevision(v int64) *DesktopCreate {
+	_c.mutation.SetRevision(v)
+	return _c
+}
+
+// SetNillableRevision sets the "revision" field if the given value is not nil.
+func (_c *DesktopCreate) SetNillableRevision(v *int64) *DesktopCreate {
+	if v != nil {
+		_c.SetRevision(*v)
+	}
+	return _c
+}
+
+// SetDispatchState sets the "dispatch_state" field.
+func (_c *DesktopCreate) SetDispatchState(v string) *DesktopCreate {
+	_c.mutation.SetDispatchState(v)
+	return _c
+}
+
+// SetNillableDispatchState sets the "dispatch_state" field if the given value is not nil.
+func (_c *DesktopCreate) SetNillableDispatchState(v *string) *DesktopCreate {
+	if v != nil {
+		_c.SetDispatchState(*v)
+	}
+	return _c
+}
+
+// SetQuarantined sets the "quarantined" field.
+func (_c *DesktopCreate) SetQuarantined(v bool) *DesktopCreate {
+	_c.mutation.SetQuarantined(v)
+	return _c
+}
+
+// SetNillableQuarantined sets the "quarantined" field if the given value is not nil.
+func (_c *DesktopCreate) SetNillableQuarantined(v *bool) *DesktopCreate {
+	if v != nil {
+		_c.SetQuarantined(*v)
+	}
+	return _c
+}
+
+// SetQuarantineReason sets the "quarantine_reason" field.
+func (_c *DesktopCreate) SetQuarantineReason(v string) *DesktopCreate {
+	_c.mutation.SetQuarantineReason(v)
+	return _c
+}
+
+// SetNillableQuarantineReason sets the "quarantine_reason" field if the given value is not nil.
+func (_c *DesktopCreate) SetNillableQuarantineReason(v *string) *DesktopCreate {
+	if v != nil {
+		_c.SetQuarantineReason(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *DesktopCreate) SetCreatedAt(v time.Time) *DesktopCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -352,6 +436,30 @@ func (_c *DesktopCreate) defaults() {
 		v := desktop.DefaultCreatedByID
 		_c.mutation.SetCreatedByID(v)
 	}
+	if _, ok := _c.mutation.Incarnation(); !ok {
+		v := desktop.DefaultIncarnation
+		_c.mutation.SetIncarnation(v)
+	}
+	if _, ok := _c.mutation.OperationID(); !ok {
+		v := desktop.DefaultOperationID
+		_c.mutation.SetOperationID(v)
+	}
+	if _, ok := _c.mutation.Revision(); !ok {
+		v := desktop.DefaultRevision
+		_c.mutation.SetRevision(v)
+	}
+	if _, ok := _c.mutation.DispatchState(); !ok {
+		v := desktop.DefaultDispatchState
+		_c.mutation.SetDispatchState(v)
+	}
+	if _, ok := _c.mutation.Quarantined(); !ok {
+		v := desktop.DefaultQuarantined
+		_c.mutation.SetQuarantined(v)
+	}
+	if _, ok := _c.mutation.QuarantineReason(); !ok {
+		v := desktop.DefaultQuarantineReason
+		_c.mutation.SetQuarantineReason(v)
+	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		v := desktop.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
@@ -394,6 +502,18 @@ func (_c *DesktopCreate) check() error {
 	}
 	if _, ok := _c.mutation.CapacityReleased(); !ok {
 		return &ValidationError{Name: "capacity_released", err: errors.New(`ent: missing required field "Desktop.capacity_released"`)}
+	}
+	if _, ok := _c.mutation.Incarnation(); !ok {
+		return &ValidationError{Name: "incarnation", err: errors.New(`ent: missing required field "Desktop.incarnation"`)}
+	}
+	if _, ok := _c.mutation.Revision(); !ok {
+		return &ValidationError{Name: "revision", err: errors.New(`ent: missing required field "Desktop.revision"`)}
+	}
+	if _, ok := _c.mutation.DispatchState(); !ok {
+		return &ValidationError{Name: "dispatch_state", err: errors.New(`ent: missing required field "Desktop.dispatch_state"`)}
+	}
+	if _, ok := _c.mutation.Quarantined(); !ok {
+		return &ValidationError{Name: "quarantined", err: errors.New(`ent: missing required field "Desktop.quarantined"`)}
 	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		return &ValidationError{Name: "created_at", err: errors.New(`ent: missing required field "Desktop.created_at"`)}
@@ -501,6 +621,30 @@ func (_c *DesktopCreate) createSpec() (*Desktop, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.CreatedByID(); ok {
 		_spec.SetField(desktop.FieldCreatedByID, field.TypeString, value)
 		_node.CreatedByID = value
+	}
+	if value, ok := _c.mutation.Incarnation(); ok {
+		_spec.SetField(desktop.FieldIncarnation, field.TypeInt64, value)
+		_node.Incarnation = value
+	}
+	if value, ok := _c.mutation.OperationID(); ok {
+		_spec.SetField(desktop.FieldOperationID, field.TypeString, value)
+		_node.OperationID = value
+	}
+	if value, ok := _c.mutation.Revision(); ok {
+		_spec.SetField(desktop.FieldRevision, field.TypeInt64, value)
+		_node.Revision = value
+	}
+	if value, ok := _c.mutation.DispatchState(); ok {
+		_spec.SetField(desktop.FieldDispatchState, field.TypeString, value)
+		_node.DispatchState = value
+	}
+	if value, ok := _c.mutation.Quarantined(); ok {
+		_spec.SetField(desktop.FieldQuarantined, field.TypeBool, value)
+		_node.Quarantined = value
+	}
+	if value, ok := _c.mutation.QuarantineReason(); ok {
+		_spec.SetField(desktop.FieldQuarantineReason, field.TypeString, value)
+		_node.QuarantineReason = value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(desktop.FieldCreatedAt, field.TypeTime, value)
@@ -803,6 +947,102 @@ func (u *DesktopUpsert) UpdateCreatedByID() *DesktopUpsert {
 // ClearCreatedByID clears the value of the "created_by_id" field.
 func (u *DesktopUpsert) ClearCreatedByID() *DesktopUpsert {
 	u.SetNull(desktop.FieldCreatedByID)
+	return u
+}
+
+// SetIncarnation sets the "incarnation" field.
+func (u *DesktopUpsert) SetIncarnation(v int64) *DesktopUpsert {
+	u.Set(desktop.FieldIncarnation, v)
+	return u
+}
+
+// UpdateIncarnation sets the "incarnation" field to the value that was provided on create.
+func (u *DesktopUpsert) UpdateIncarnation() *DesktopUpsert {
+	u.SetExcluded(desktop.FieldIncarnation)
+	return u
+}
+
+// AddIncarnation adds v to the "incarnation" field.
+func (u *DesktopUpsert) AddIncarnation(v int64) *DesktopUpsert {
+	u.Add(desktop.FieldIncarnation, v)
+	return u
+}
+
+// SetOperationID sets the "operation_id" field.
+func (u *DesktopUpsert) SetOperationID(v string) *DesktopUpsert {
+	u.Set(desktop.FieldOperationID, v)
+	return u
+}
+
+// UpdateOperationID sets the "operation_id" field to the value that was provided on create.
+func (u *DesktopUpsert) UpdateOperationID() *DesktopUpsert {
+	u.SetExcluded(desktop.FieldOperationID)
+	return u
+}
+
+// ClearOperationID clears the value of the "operation_id" field.
+func (u *DesktopUpsert) ClearOperationID() *DesktopUpsert {
+	u.SetNull(desktop.FieldOperationID)
+	return u
+}
+
+// SetRevision sets the "revision" field.
+func (u *DesktopUpsert) SetRevision(v int64) *DesktopUpsert {
+	u.Set(desktop.FieldRevision, v)
+	return u
+}
+
+// UpdateRevision sets the "revision" field to the value that was provided on create.
+func (u *DesktopUpsert) UpdateRevision() *DesktopUpsert {
+	u.SetExcluded(desktop.FieldRevision)
+	return u
+}
+
+// AddRevision adds v to the "revision" field.
+func (u *DesktopUpsert) AddRevision(v int64) *DesktopUpsert {
+	u.Add(desktop.FieldRevision, v)
+	return u
+}
+
+// SetDispatchState sets the "dispatch_state" field.
+func (u *DesktopUpsert) SetDispatchState(v string) *DesktopUpsert {
+	u.Set(desktop.FieldDispatchState, v)
+	return u
+}
+
+// UpdateDispatchState sets the "dispatch_state" field to the value that was provided on create.
+func (u *DesktopUpsert) UpdateDispatchState() *DesktopUpsert {
+	u.SetExcluded(desktop.FieldDispatchState)
+	return u
+}
+
+// SetQuarantined sets the "quarantined" field.
+func (u *DesktopUpsert) SetQuarantined(v bool) *DesktopUpsert {
+	u.Set(desktop.FieldQuarantined, v)
+	return u
+}
+
+// UpdateQuarantined sets the "quarantined" field to the value that was provided on create.
+func (u *DesktopUpsert) UpdateQuarantined() *DesktopUpsert {
+	u.SetExcluded(desktop.FieldQuarantined)
+	return u
+}
+
+// SetQuarantineReason sets the "quarantine_reason" field.
+func (u *DesktopUpsert) SetQuarantineReason(v string) *DesktopUpsert {
+	u.Set(desktop.FieldQuarantineReason, v)
+	return u
+}
+
+// UpdateQuarantineReason sets the "quarantine_reason" field to the value that was provided on create.
+func (u *DesktopUpsert) UpdateQuarantineReason() *DesktopUpsert {
+	u.SetExcluded(desktop.FieldQuarantineReason)
+	return u
+}
+
+// ClearQuarantineReason clears the value of the "quarantine_reason" field.
+func (u *DesktopUpsert) ClearQuarantineReason() *DesktopUpsert {
+	u.SetNull(desktop.FieldQuarantineReason)
 	return u
 }
 
@@ -1164,6 +1404,118 @@ func (u *DesktopUpsertOne) UpdateCreatedByID() *DesktopUpsertOne {
 func (u *DesktopUpsertOne) ClearCreatedByID() *DesktopUpsertOne {
 	return u.Update(func(s *DesktopUpsert) {
 		s.ClearCreatedByID()
+	})
+}
+
+// SetIncarnation sets the "incarnation" field.
+func (u *DesktopUpsertOne) SetIncarnation(v int64) *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetIncarnation(v)
+	})
+}
+
+// AddIncarnation adds v to the "incarnation" field.
+func (u *DesktopUpsertOne) AddIncarnation(v int64) *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.AddIncarnation(v)
+	})
+}
+
+// UpdateIncarnation sets the "incarnation" field to the value that was provided on create.
+func (u *DesktopUpsertOne) UpdateIncarnation() *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateIncarnation()
+	})
+}
+
+// SetOperationID sets the "operation_id" field.
+func (u *DesktopUpsertOne) SetOperationID(v string) *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetOperationID(v)
+	})
+}
+
+// UpdateOperationID sets the "operation_id" field to the value that was provided on create.
+func (u *DesktopUpsertOne) UpdateOperationID() *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateOperationID()
+	})
+}
+
+// ClearOperationID clears the value of the "operation_id" field.
+func (u *DesktopUpsertOne) ClearOperationID() *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.ClearOperationID()
+	})
+}
+
+// SetRevision sets the "revision" field.
+func (u *DesktopUpsertOne) SetRevision(v int64) *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetRevision(v)
+	})
+}
+
+// AddRevision adds v to the "revision" field.
+func (u *DesktopUpsertOne) AddRevision(v int64) *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.AddRevision(v)
+	})
+}
+
+// UpdateRevision sets the "revision" field to the value that was provided on create.
+func (u *DesktopUpsertOne) UpdateRevision() *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateRevision()
+	})
+}
+
+// SetDispatchState sets the "dispatch_state" field.
+func (u *DesktopUpsertOne) SetDispatchState(v string) *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetDispatchState(v)
+	})
+}
+
+// UpdateDispatchState sets the "dispatch_state" field to the value that was provided on create.
+func (u *DesktopUpsertOne) UpdateDispatchState() *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateDispatchState()
+	})
+}
+
+// SetQuarantined sets the "quarantined" field.
+func (u *DesktopUpsertOne) SetQuarantined(v bool) *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetQuarantined(v)
+	})
+}
+
+// UpdateQuarantined sets the "quarantined" field to the value that was provided on create.
+func (u *DesktopUpsertOne) UpdateQuarantined() *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateQuarantined()
+	})
+}
+
+// SetQuarantineReason sets the "quarantine_reason" field.
+func (u *DesktopUpsertOne) SetQuarantineReason(v string) *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetQuarantineReason(v)
+	})
+}
+
+// UpdateQuarantineReason sets the "quarantine_reason" field to the value that was provided on create.
+func (u *DesktopUpsertOne) UpdateQuarantineReason() *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateQuarantineReason()
+	})
+}
+
+// ClearQuarantineReason clears the value of the "quarantine_reason" field.
+func (u *DesktopUpsertOne) ClearQuarantineReason() *DesktopUpsertOne {
+	return u.Update(func(s *DesktopUpsert) {
+		s.ClearQuarantineReason()
 	})
 }
 
@@ -1697,6 +2049,118 @@ func (u *DesktopUpsertBulk) UpdateCreatedByID() *DesktopUpsertBulk {
 func (u *DesktopUpsertBulk) ClearCreatedByID() *DesktopUpsertBulk {
 	return u.Update(func(s *DesktopUpsert) {
 		s.ClearCreatedByID()
+	})
+}
+
+// SetIncarnation sets the "incarnation" field.
+func (u *DesktopUpsertBulk) SetIncarnation(v int64) *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetIncarnation(v)
+	})
+}
+
+// AddIncarnation adds v to the "incarnation" field.
+func (u *DesktopUpsertBulk) AddIncarnation(v int64) *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.AddIncarnation(v)
+	})
+}
+
+// UpdateIncarnation sets the "incarnation" field to the value that was provided on create.
+func (u *DesktopUpsertBulk) UpdateIncarnation() *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateIncarnation()
+	})
+}
+
+// SetOperationID sets the "operation_id" field.
+func (u *DesktopUpsertBulk) SetOperationID(v string) *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetOperationID(v)
+	})
+}
+
+// UpdateOperationID sets the "operation_id" field to the value that was provided on create.
+func (u *DesktopUpsertBulk) UpdateOperationID() *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateOperationID()
+	})
+}
+
+// ClearOperationID clears the value of the "operation_id" field.
+func (u *DesktopUpsertBulk) ClearOperationID() *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.ClearOperationID()
+	})
+}
+
+// SetRevision sets the "revision" field.
+func (u *DesktopUpsertBulk) SetRevision(v int64) *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetRevision(v)
+	})
+}
+
+// AddRevision adds v to the "revision" field.
+func (u *DesktopUpsertBulk) AddRevision(v int64) *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.AddRevision(v)
+	})
+}
+
+// UpdateRevision sets the "revision" field to the value that was provided on create.
+func (u *DesktopUpsertBulk) UpdateRevision() *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateRevision()
+	})
+}
+
+// SetDispatchState sets the "dispatch_state" field.
+func (u *DesktopUpsertBulk) SetDispatchState(v string) *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetDispatchState(v)
+	})
+}
+
+// UpdateDispatchState sets the "dispatch_state" field to the value that was provided on create.
+func (u *DesktopUpsertBulk) UpdateDispatchState() *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateDispatchState()
+	})
+}
+
+// SetQuarantined sets the "quarantined" field.
+func (u *DesktopUpsertBulk) SetQuarantined(v bool) *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetQuarantined(v)
+	})
+}
+
+// UpdateQuarantined sets the "quarantined" field to the value that was provided on create.
+func (u *DesktopUpsertBulk) UpdateQuarantined() *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateQuarantined()
+	})
+}
+
+// SetQuarantineReason sets the "quarantine_reason" field.
+func (u *DesktopUpsertBulk) SetQuarantineReason(v string) *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.SetQuarantineReason(v)
+	})
+}
+
+// UpdateQuarantineReason sets the "quarantine_reason" field to the value that was provided on create.
+func (u *DesktopUpsertBulk) UpdateQuarantineReason() *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.UpdateQuarantineReason()
+	})
+}
+
+// ClearQuarantineReason clears the value of the "quarantine_reason" field.
+func (u *DesktopUpsertBulk) ClearQuarantineReason() *DesktopUpsertBulk {
+	return u.Update(func(s *DesktopUpsert) {
+		s.ClearQuarantineReason()
 	})
 }
 
