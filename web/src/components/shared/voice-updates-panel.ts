@@ -11,9 +11,9 @@
  * Voice -> Updates view (`<scion-voice-updates-panel>`).
  *
  * Renders proactive agent update cards with explicit text + icon state badges,
- * Play / Play again, Later (1 hour / Next session), Dismiss + Undo, Mute this
- * source, Open thread (preserving return location), Review decision, stale-read
- * fallback banner, 409 conflict refetch, and a polite count-only live region
+ * Play / Play again, Later (1 hour / Next session), Dismiss + Undo, Mute updates
+ * from {agent}, Open thread (preserving return location), Review decision,
+ * stale-read fallback banner, 409 conflict refetch, and a polite live region
  * that never steals keyboard focus.
  */
 
@@ -64,11 +64,41 @@ export interface PendingReasonEvidence {
 /** Returns the single most relevant setting for a pending update, or null. */
 export function pendingReasonLabel(evidence?: PendingReasonEvidence): string | null {
   if (!evidence) return null;
-  if (evidence.deliveryMode === 'cards_only') return 'Cards only';
+  if (evidence.deliveryMode === 'cards_only') return 'No auto-announcement';
   if (evidence.deviceMuted === true) return 'Muted on this device';
   if (evidence.announcementsOff === true) return 'Announcements off on this device';
   if (evidence.quietHoursActive === true) return 'Quiet hours active';
   return null;
+}
+
+export interface MuteSourceCopy {
+  /** Visible text for the one-click mute button. */
+  buttonLabel: string;
+  /** Accessible name & tooltip including project context when available. */
+  buttonAriaLabel: string;
+  /** Pre-tap scope hint shared by Dismiss and Mute via aria-describedby. */
+  scopeHint: string;
+  /** Post-mute confirmation banner text (shown only after server success). */
+  successNotice: string;
+}
+
+export const CARD_ACTION_SCOPE_HINT =
+  'Dismiss hides just this update. Mute stops future cards and announcements from this agent on all your devices.';
+
+export function formatMuteSourceCopy(
+  agentSlug?: string | null,
+  projectSlug?: string | null
+): MuteSourceCopy {
+  const agent = agentSlug?.trim() || '';
+  const project = projectSlug?.trim() || '';
+  const agentTarget = agent || 'this agent';
+  const targetWithProject = project ? `${agentTarget} (${project})` : agentTarget;
+  return {
+    buttonLabel: `Mute updates from ${agentTarget}`,
+    buttonAriaLabel: `Mute updates from ${targetWithProject}`,
+    scopeHint: CARD_ACTION_SCOPE_HINT,
+    successNotice: `Updates from ${targetWithProject} muted on all your devices.`,
+  };
 }
 
 export function getUpdateStatusBadge(
@@ -101,8 +131,9 @@ export function getUpdateStatusBadge(
     case 'expired':
       return { label: 'Expired', icon: 'clock-history', tone: 'neutral' };
     case 'card_only':
+      return { label: 'No auto-announcement', icon: 'inbox', tone: 'neutral' };
     case 'catch_up':
-      return { label: 'Cards only', icon: 'inbox', tone: 'neutral' };
+      return { label: 'Catch-up', icon: 'collection', tone: 'neutral' };
     default:
       // Missing or unrecognized status: never infer a reason from settings.
       return { label: 'Status unknown', icon: 'question-circle', tone: 'neutral' };
@@ -196,8 +227,9 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   @state() private actionBusyId: string | null = null;
   @state() private openLaterMenuId: string | null = null;
   @state() private dismissedUndo: DismissedUndoRecord | null = null;
+  @state() private mutedNotice: string | null = null;
   @state() private conflictNotice: string | null = null;
-  @state() private countAnnouncement = '';
+  @state() private liveAnnouncement = '';
 
   private knownUpdateIds = new Set<string>();
   private hasInitialLoad = false;
@@ -256,6 +288,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     }
 
     .undo-bar,
+    .mute-notice,
     .conflict-banner {
       display: flex;
       flex-wrap: wrap;
@@ -269,6 +302,8 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       background: var(--scion-bg-subtle);
       color: var(--scion-text);
       font-size: 0.875rem;
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
 
     .updates-list {
@@ -351,6 +386,15 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       align-items: center;
       gap: 0.5rem;
       margin-top: 0.125rem;
+      min-width: 0;
+    }
+
+    .card-action-scope {
+      margin: 0;
+      font-size: 0.75rem;
+      line-height: 1.4;
+      color: var(--scion-text-muted);
+      overflow-wrap: anywhere;
     }
 
     .later-wrapper {
@@ -378,6 +422,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       justify-content: center;
       gap: 0.375rem;
       min-height: 2.25rem;
+      max-width: 100%;
       padding: 0.375rem 0.75rem;
       border-radius: var(--scion-radius);
       border: 1px solid var(--scion-border);
@@ -385,10 +430,16 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       color: var(--scion-text);
       font-size: 0.8125rem;
       font-weight: 500;
+      text-align: left;
+      overflow-wrap: anywhere;
       cursor: pointer;
       transition:
         background 0.15s ease,
         border-color 0.15s ease;
+    }
+
+    .action-btn > sl-icon {
+      flex-shrink: 0;
     }
 
     .action-btn:hover:not(:disabled) {
@@ -568,7 +619,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         }
       }
       if (newCount > 0) {
-        this.countAnnouncement =
+        this.liveAnnouncement =
           newCount === 1 ? '1 new agent update' : `${newCount} new agent updates`;
       }
 
@@ -666,6 +717,9 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     if (action === 'later') {
       this.openLaterMenuId = null;
     }
+    if (action === 'mute_source') {
+      this.mutedNotice = null;
+    }
 
     try {
       const res = await postProactiveUpdateAction(update.id, {
@@ -683,6 +737,13 @@ export class ScionVoiceUpdatesPanel extends LitElement {
           revision: res.update.revision,
           sender: res.update.sender_agent_slug || 'Agent',
         };
+      } else if (action === 'mute_source') {
+        const muteCopy = formatMuteSourceCopy(
+          res.update.sender_agent_slug ?? update.sender_agent_slug,
+          res.update.project_slug ?? update.project_slug
+        );
+        this.mutedNotice = muteCopy.successNotice;
+        this.liveAnnouncement = muteCopy.successNotice;
       }
     } catch (err) {
       if (
@@ -780,6 +841,8 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     const laterOpen = this.openLaterMenuId === update.id;
     const threadHref = buildUpdateThreadHref(update);
     const decisionHref = update.category === 'decision' ? buildUpdateDecisionHref(update) : null;
+    const muteCopy = formatMuteSourceCopy(update.sender_agent_slug, update.project_slug);
+    const scopeHintId = `card-action-scope-${update.id}`;
 
     return html`
       <li
@@ -862,6 +925,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
             type="button"
             class="action-btn"
             data-action-dismiss=${update.id}
+            aria-describedby=${scopeHintId}
             ?disabled=${disableFreshActions}
             @click=${(): void => void this.runCardAction(update, 'dismiss')}
           >
@@ -873,11 +937,14 @@ export class ScionVoiceUpdatesPanel extends LitElement {
             type="button"
             class="action-btn"
             data-action-mute-source=${update.id}
+            aria-label=${muteCopy.buttonAriaLabel}
+            aria-describedby=${scopeHintId}
+            title=${muteCopy.buttonAriaLabel}
             ?disabled=${stale || busy}
             @click=${(): void => void this.runCardAction(update, 'mute_source')}
           >
             <sl-icon name="bell-slash" aria-hidden="true"></sl-icon>
-            Mute this source
+            ${muteCopy.buttonLabel}
           </button>
 
           ${decisionHref
@@ -890,6 +957,10 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
           <a class="card-link" href=${threadHref} data-open-thread=${update.id}>Open thread</a>
         </div>
+
+        <p class="card-action-scope" id=${scopeHintId} data-card-action-scope=${update.id}>
+          ${muteCopy.scopeHint}
+        </p>
       </li>
     `;
   }
@@ -926,7 +997,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         aria-atomic="true"
         data-updates-live-region
       >
-        ${this.countAnnouncement}
+        ${this.liveAnnouncement}
       </div>
 
       ${this.staleError
@@ -954,7 +1025,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       ${this.dismissedUndo
         ? html`
             <div class="undo-bar" data-dismiss-toast>
-              <span>Update dismissed</span>
+              <span>Update dismissed (this item only)</span>
               <button
                 type="button"
                 class="action-btn"
@@ -964,6 +1035,16 @@ export class ScionVoiceUpdatesPanel extends LitElement {
               >
                 Undo
               </button>
+            </div>
+          `
+        : nothing}
+      ${this.mutedNotice
+        ? html`
+            <div class="mute-notice" data-mute-source-notice>
+              <span>${this.mutedNotice}</span>
+              <a class="card-link" href="/profile/voice" data-mute-manage-link>
+                Manage in Profile → Voice
+              </a>
             </div>
           `
         : nothing}

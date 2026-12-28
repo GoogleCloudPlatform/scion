@@ -142,10 +142,32 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
     const blockerCard = page.locator('[data-update-card="11111111-1111-4111-8111-111111111111"]');
     await expect(blockerCard).toContainText('Build · Atlas');
     await expect(blockerCard).toContainText('Blocker');
-    await expect(blockerCard.locator('[data-update-status-badge]')).toContainText('Cards only');
+    await expect(blockerCard.locator('[data-update-status-badge]')).toContainText(
+      'No auto-announcement'
+    );
+    await expect(blockerCard.locator('[data-action-mute-source]')).toContainText(
+      'Mute updates from Build'
+    );
+    const scopeHint = blockerCard.locator('[data-card-action-scope]');
+    await expect(scopeHint).toBeVisible();
+    await expect(scopeHint).toHaveText(
+      'Dismiss hides just this update. Mute stops future cards and announcements from this agent on all your devices.'
+    );
+    const scopeId = await scopeHint.getAttribute('id');
+    expect(scopeId).toBeTruthy();
+    await expect(blockerCard.locator('[data-action-dismiss]')).toHaveAttribute(
+      'aria-describedby',
+      scopeId!
+    );
+    await expect(blockerCard.locator('[data-action-mute-source]')).toHaveAttribute(
+      'aria-describedby',
+      scopeId!
+    );
 
     const decCard = page.locator('[data-update-card="77777777-7777-4777-8777-777777777777"]');
-    await expect(decCard.locator('[data-update-status-badge]')).toContainText('Pending');
+    await expect(decCard.locator('[data-update-status-badge]')).toContainText(
+      'Pending · No auto-announcement'
+    );
     await expect(decCard.locator('[data-review-decision]')).toBeVisible();
     await expect(blockerCard.locator('[data-open-thread]')).toHaveAttribute(
       'href',
@@ -164,18 +186,36 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
 
     // Dismiss + Undo restores card to card_only and keeps strictly 1 status region.
     await blockerCard.locator('[data-action-dismiss]').click();
-    await expect(page.locator('[data-dismiss-toast]')).toContainText('Update dismissed');
+    await expect(page.locator('[data-dismiss-toast]')).toContainText(
+      'Update dismissed (this item only)'
+    );
     await expect(panel.getByRole('status')).toHaveCount(1);
     await expect(blockerCard).toBeHidden();
     await page.locator('[data-undo-dismiss]').click();
     await expect(blockerCard).toBeVisible();
-    await expect(blockerCard.locator('[data-update-status-badge]')).toContainText('Cards only');
+    await expect(blockerCard.locator('[data-update-status-badge]')).toContainText(
+      'No auto-announcement'
+    );
 
-    // Mute this source updates account muted_agent_ids.
+    // Mute updates from Build updates account muted_agent_ids, shows confirmation banner + /profile/voice link, and announces once.
     await blockerCard.locator('[data-action-mute-source]').click();
     await expect
       .poll(() => hub.prefs.muted_agent_ids)
       .toContain('33333333-3333-4333-8333-333333333333');
+    const muteNotice = page.locator('[data-mute-source-notice]');
+    await expect(muteNotice).toBeVisible();
+    await expect(muteNotice).toContainText('Updates from Build (Atlas) muted on all your devices.');
+    await expect(muteNotice.locator('[data-mute-manage-link]')).toHaveAttribute(
+      'href',
+      '/profile/voice'
+    );
+    await expect(muteNotice.locator('[data-mute-manage-link]')).toHaveText(
+      'Manage in Profile → Voice'
+    );
+    await expect(panel.getByRole('status')).toHaveCount(1);
+    await expect(panel.getByRole('status')).toHaveText(
+      'Updates from Build (Atlas) muted on all your devices.'
+    );
 
     // 409 conflict on action refetches and announces updated state via role="alert".
     const target = hub.updates.find((u) => u.id === '11111111-1111-4111-8111-111111111111')!;
@@ -350,5 +390,78 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
     await hub.emitSseWake(page, 'update_changed');
     await expect(page.locator('[data-voice-updates-list]')).toContainText('Build-56');
     await expect(page.locator('[data-updates-live-region]')).toHaveText('1 new agent update');
+  });
+
+  test('Mute scope copy: long names wrap without overflow, missing metadata falls back, distinct statuses & no notice on mute failure', async ({
+    context,
+  }) => {
+    const longAgent = 'very-long-continuous-release-verification-agent-name-without-spaces';
+    const longProject = 'enterprise-platform-observability-pipeline-project-slug';
+    const longCardUpdate = makeSampleUpdate({
+      id: '22222222-2222-4222-8222-222222222221',
+      sender_agent_slug: longAgent,
+      project_slug: longProject,
+      delivery_status: 'catch_up',
+      cursor_seq: 11,
+    });
+    const missingMetaUpdate = makeSampleUpdate({
+      id: '22222222-2222-4222-8222-222222222222',
+      sender_agent_slug: '',
+      project_slug: '',
+      delivery_status: 'card_only',
+      cursor_seq: 12,
+    });
+    const unknownStatusUpdate = makeSampleUpdate({
+      id: '22222222-2222-4222-8222-222222222223',
+      sender_agent_slug: 'QA',
+      project_slug: 'Orion',
+      delivery_status: 'unrecognized_status' as never,
+      cursor_seq: 13,
+    });
+    const hub = await installProactiveMockHub(context, {
+      updates: [longCardUpdate, missingMetaUpdate, unknownStatusUpdate],
+    });
+    const page = await context.newPage();
+
+    await page.goto('/voice?tab=updates', { waitUntil: 'domcontentloaded' });
+    const panel = page.locator('scion-voice-updates-panel');
+    await panel.waitFor();
+
+    // Distinct status badges.
+    const longCard = page.locator('[data-update-card="22222222-2222-4222-8222-222222222221"]');
+    const missingCard = page.locator('[data-update-card="22222222-2222-4222-8222-222222222222"]');
+    const unknownCard = page.locator('[data-update-card="22222222-2222-4222-8222-222222222223"]');
+
+    await expect(longCard.locator('[data-update-status-badge]')).toContainText('Catch-up');
+    await expect(missingCard.locator('[data-update-status-badge]')).toContainText(
+      'No auto-announcement'
+    );
+    await expect(unknownCard.locator('[data-update-status-badge]')).toContainText('Status unknown');
+
+    // Missing metadata falls back cleanly to "this agent".
+    await expect(missingCard.locator('[data-action-mute-source]')).toContainText(
+      'Mute updates from this agent'
+    );
+    await expect(missingCard.locator('[data-card-action-scope]')).toBeVisible();
+
+    // Long agent & project names wrap cleanly without horizontal overflow (including at 480px mobile).
+    const longMuteBtn = longCard.locator('[data-action-mute-source]');
+    await expect(longMuteBtn).toContainText(`Mute updates from ${longAgent}`);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1
+    );
+    expect(overflow).toBe(false);
+    const cardBox = await longCard.boundingBox();
+    const btnBox = await longMuteBtn.boundingBox();
+    expect(cardBox).toBeTruthy();
+    expect(btnBox).toBeTruthy();
+    expect(btnBox!.x + btnBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width + 1);
+
+    // Mute failure shows no success notice and does not announce success.
+    hub.failNextActionPostStatus = { status: 409, code: 'action_conflict' };
+    await missingCard.locator('[data-action-mute-source]').click();
+    await expect(panel.getByRole('alert')).toBeVisible();
+    await expect(page.locator('[data-mute-source-notice]')).toBeHidden();
+    await expect(panel.getByRole('status')).toHaveText('');
   });
 });

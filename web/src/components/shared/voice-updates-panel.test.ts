@@ -157,6 +157,9 @@ describe('scion-voice-updates-panel', () => {
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('[data-dismiss-toast]')).toBeTruthy();
     });
+    expect(el.shadowRoot!.querySelector('[data-dismiss-toast]')?.textContent).toContain(
+      'Update dismissed (this item only)'
+    );
     expect(el.shadowRoot!.querySelectorAll('[role="status"]')).toHaveLength(1);
     expect(el.shadowRoot!.querySelector('[data-update-card="upd-1"]')).toBeNull();
 
@@ -177,6 +180,10 @@ describe('scion-voice-updates-panel', () => {
       expect(el.shadowRoot?.querySelector('[data-update-card="upd-1"]')).toBeTruthy();
     });
     expect(el.shadowRoot!.querySelector('[data-dismiss-toast]')).toBeNull();
+    expect(
+      el.shadowRoot!.querySelector('[data-update-card="upd-1"] [data-update-status-badge]')
+        ?.textContent
+    ).toContain('No auto-announcement');
   });
 
   it('retains loaded cards with Stale · Retry banner and disables fresh-state actions on refresh error', async () => {
@@ -406,6 +413,7 @@ describe('scion-voice-updates-panel', () => {
     expect(badge.getAttribute('data-tone')).toBe('neutral');
     const card = el.shadowRoot!.querySelector('[data-update-card="upd-u"]')!;
     expect(card.textContent).not.toContain('Pending');
+    expect(card.textContent).not.toContain('No auto-announcement');
     expect(card.textContent).not.toContain('Cards only');
     // Unrecognized status is not actionable: no enabled play/later/dismiss actions.
     expect(card.querySelector<HTMLButtonElement>('[data-action-play="upd-u"]')!.disabled).toBe(
@@ -416,6 +424,199 @@ describe('scion-voice-updates-panel', () => {
     );
     expect(card.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-u"]')!.disabled).toBe(
       true
+    );
+  });
+
+  it('renders distinct badges for card_only, catch_up, and unrecognized statuses side by side', async () => {
+    await mountWithUpdates([
+      makeUpdate({ id: 'upd-card', delivery_status: 'card_only', cursor_seq: 10 }),
+      makeUpdate({ id: 'upd-catch', delivery_status: 'catch_up', cursor_seq: 11 }),
+      makeUpdate({ id: 'upd-unk', delivery_status: 'bogus' as never, cursor_seq: 12 }),
+    ]);
+
+    const badgeOf = (id: string): string =>
+      el
+        .shadowRoot!.querySelector(`[data-update-card="${id}"] [data-update-status-badge]`)!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+
+    expect(badgeOf('upd-card')).toBe('No auto-announcement');
+    expect(badgeOf('upd-catch')).toBe('Catch-up');
+    expect(badgeOf('upd-unk')).toBe('Status unknown');
+
+    expect(
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-card"]')!.disabled
+    ).toBe(false);
+    expect(
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-catch"]')!.disabled
+    ).toBe(false);
+    expect(
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-unk"]')!.disabled
+    ).toBe(true);
+  });
+
+  it('renders one-click Mute button with agent/project context and aria-describedby scope hint', async () => {
+    await mountWithUpdates([
+      makeUpdate({ id: 'upd-1', sender_agent_slug: 'Build', project_slug: 'Atlas' }),
+    ]);
+
+    const card = el.shadowRoot!.querySelector('[data-update-card="upd-1"]')!;
+    const muteBtn = card.querySelector<HTMLButtonElement>('[data-action-mute-source="upd-1"]')!;
+    const dismissBtn = card.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-1"]')!;
+    const scopeHint = card.querySelector<HTMLElement>('[data-card-action-scope="upd-1"]')!;
+
+    expect(muteBtn.textContent?.replace(/\s+/g, ' ').trim()).toBe('Mute updates from Build');
+    expect(muteBtn.textContent).not.toContain('Mute this source');
+    expect(muteBtn.getAttribute('aria-label')).toBe('Mute updates from Build (Atlas)');
+    expect(muteBtn.getAttribute('title')).toBe('Mute updates from Build (Atlas)');
+
+    expect(scopeHint.id).toBe('card-action-scope-upd-1');
+    expect(scopeHint.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Dismiss hides just this update. Mute stops future cards and announcements from this agent on all your devices.'
+    );
+    expect(muteBtn.getAttribute('aria-describedby')).toBe(scopeHint.id);
+    expect(dismissBtn.getAttribute('aria-describedby')).toBe(scopeHint.id);
+  });
+
+  it('falls back to "this agent" cleanly when agent or project metadata is missing', async () => {
+    await mountWithUpdates([
+      makeUpdate({
+        id: 'upd-no-agent',
+        sender_agent_slug: '',
+        project_slug: 'Atlas',
+        cursor_seq: 10,
+      }),
+      makeUpdate({
+        id: 'upd-no-proj',
+        sender_agent_slug: 'QA',
+        project_slug: '   ',
+        cursor_seq: 11,
+      }),
+      makeUpdate({
+        id: 'upd-none',
+        sender_agent_slug: '',
+        project_slug: '',
+        cursor_seq: 12,
+      }),
+    ]);
+
+    const noAgentBtn = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-action-mute-source="upd-no-agent"]'
+    )!;
+    expect(noAgentBtn.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Mute updates from this agent'
+    );
+    expect(noAgentBtn.getAttribute('aria-label')).toBe('Mute updates from this agent (Atlas)');
+
+    const noProjBtn = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-action-mute-source="upd-no-proj"]'
+    )!;
+    expect(noProjBtn.textContent?.replace(/\s+/g, ' ').trim()).toBe('Mute updates from QA');
+    expect(noProjBtn.getAttribute('aria-label')).toBe('Mute updates from QA');
+
+    const noneBtn = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-action-mute-source="upd-none"]'
+    )!;
+    expect(noneBtn.textContent?.replace(/\s+/g, ' ').trim()).toBe('Mute updates from this agent');
+    expect(noneBtn.getAttribute('aria-label')).toBe('Mute updates from this agent');
+    expect(el.shadowRoot!.textContent).not.toMatch(/undefined|null|\(\)/);
+  });
+
+  it('shows post-mute confirmation banner with /profile/voice link and announces once on server success', async () => {
+    await mountWithUpdates([
+      makeUpdate({
+        id: 'upd-1',
+        sender_agent_slug: 'Build',
+        project_slug: 'Atlas',
+        delivery_status: 'pending',
+        revision: 1,
+      }),
+    ]);
+
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({
+        update: makeUpdate({
+          id: 'upd-1',
+          sender_agent_slug: 'Build',
+          project_slug: 'Atlas',
+          delivery_status: 'card_only',
+          revision: 2,
+          cursor_seq: 11,
+        }),
+      })
+    );
+
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-mute-source="upd-1"]')!.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-mute-source-notice]')).toBeTruthy();
+    });
+    const notice = el.shadowRoot!.querySelector('[data-mute-source-notice]')!;
+    expect(notice.getAttribute('role')).toBeNull();
+    expect(notice.textContent).toContain('Updates from Build (Atlas) muted on all your devices.');
+    const manageLink = notice.querySelector<HTMLAnchorElement>('[data-mute-manage-link]')!;
+    expect(manageLink.getAttribute('href')).toBe('/profile/voice');
+    expect(manageLink.textContent?.trim()).toBe('Manage in Profile → Voice');
+
+    // Card remains visible and transitions to No auto-announcement.
+    expect(
+      el.shadowRoot!.querySelector('[data-update-card="upd-1"] [data-update-status-badge]')
+        ?.textContent
+    ).toContain('No auto-announcement');
+
+    // Announced once via the single existing polite live region.
+    const statusRegions = el.shadowRoot!.querySelectorAll('[role="status"]');
+    expect(statusRegions).toHaveLength(1);
+    expect(statusRegions[0]?.textContent?.trim()).toBe(
+      'Updates from Build (Atlas) muted on all your devices.'
+    );
+  });
+
+  it('shows no mute success notice or live announcement on mute conflict or server failure', async () => {
+    await mountWithUpdates([makeUpdate({ id: 'upd-1', revision: 1 })]);
+
+    // 409 conflict
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonRes({ error: { code: 'action_conflict', message: 'conflict' } }, 409)
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [makeUpdate({ id: 'upd-1', delivery_status: 'resolved', revision: 2 })],
+          next_cursor: 12,
+          server_time: '2026-12-23T09:46:00Z',
+          unread_pending_count: 0,
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [],
+          next_cursor: 12,
+          server_time: '2026-12-23T09:46:00Z',
+          unread_pending_count: 0,
+        })
+      );
+
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-mute-source="upd-1"]')!.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-updates-conflict-notice]')).toBeTruthy();
+    });
+    expect(el.shadowRoot!.querySelector('[data-mute-source-notice]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-updates-live-region]')?.textContent?.trim()).toBe(
+      ''
+    );
+
+    // 500 failure
+    fetchMock.mockResolvedValueOnce(jsonRes({ error: { message: 'server error' } }, 500));
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-mute-source="upd-1"]')!.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-updates-conflict-notice]')?.textContent).toContain(
+        'server error'
+      );
+    });
+    expect(el.shadowRoot!.querySelector('[data-mute-source-notice]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-updates-live-region]')?.textContent?.trim()).toBe(
+      ''
     );
   });
 
@@ -493,11 +694,11 @@ describe('scion-voice-updates-panel', () => {
               second = r;
             })
       );
-      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · No auto-announcement'));
       wake('prefs_changed');
       await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
       second(prefsRes('cards_only'));
-      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · No auto-announcement'));
     });
 
     it('clears evidence when revalidation fails and recovers on a later refresh', async () => {
@@ -508,19 +709,19 @@ describe('scion-voice-updates-panel', () => {
             ? Promise.reject(new Error('offline'))
             : Promise.resolve(prefsRes('cards_only'))
       );
-      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · No auto-announcement'));
       wake('prefs_changed');
       await vi.waitFor(() => expect(prefsCalls).toBe(2));
       await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
       wake('update_changed');
-      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · No auto-announcement'));
     });
 
     it('revalidates on return to visibility', async () => {
       await mountPending((call) =>
         Promise.resolve(prefsRes(call === 1 ? 'cards_only' : 'spoken_when_eligible'))
       );
-      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · No auto-announcement'));
       document.dispatchEvent(new Event('visibilitychange'));
       await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
     });
@@ -541,12 +742,12 @@ describe('scion-voice-updates-panel', () => {
 
     it('reloads preferences when the same panel is reattached after a settled load', async () => {
       await mountPending('cards_only');
-      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · No auto-announcement'));
       el.remove();
       const before = prefsCalls;
       document.body.appendChild(el);
       await vi.waitFor(() => expect(prefsCalls).toBe(before + 1));
-      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · No auto-announcement'));
     });
 
     it('reloads preferences when reattached after detaching mid-request', async () => {
@@ -564,13 +765,13 @@ describe('scion-voice-updates-panel', () => {
       await new Promise((r) => setTimeout(r, 20));
       document.body.appendChild(el);
       await vi.waitFor(() => expect(prefsCalls).toBe(2));
-      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · No auto-announcement'));
     });
 
     it('does not keep stale evidence across detach and reattach', async () => {
       let mode = 'cards_only';
       await mountPending(() => Promise.resolve(prefsRes(mode)));
-      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · No auto-announcement'));
       el.remove();
       mode = 'spoken_when_eligible';
       document.body.appendChild(el);
@@ -585,7 +786,7 @@ describe('scion-voice-updates-panel', () => {
 
     it('shows the cards-only delivery-mode reason', async () => {
       await mountPending('cards_only');
-      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · No auto-announcement'));
     });
 
     it('renders device mute, then clears once evidence is cleared', async () => {
@@ -629,7 +830,7 @@ describe('pendingReasonLabel / getUpdateStatusBadge', () => {
     ['no evidence', undefined, 'Pending'],
     ['empty evidence', {}, 'Pending'],
     ['spoken mode only', { deliveryMode: 'spoken_when_eligible' }, 'Pending'],
-    ['cards only', { deliveryMode: 'cards_only' }, 'Pending · Cards only'],
+    ['cards only', { deliveryMode: 'cards_only' }, 'Pending · No auto-announcement'],
     ['muted', { deviceMuted: true }, 'Pending · Muted on this device'],
     ['announcements off', { announcementsOff: true }, 'Pending · Announcements off on this device'],
     ['quiet hours', { quietHoursActive: true }, 'Pending · Quiet hours active'],
@@ -646,7 +847,7 @@ describe('pendingReasonLabel / getUpdateStatusBadge', () => {
         announcementsOff: true,
         quietHoursActive: true,
       },
-      'Pending · Cards only',
+      'Pending · No auto-announcement',
     ],
     [
       'priority: muted beats later',
@@ -663,12 +864,21 @@ describe('pendingReasonLabel / getUpdateStatusBadge', () => {
     for (const st of ['claiming', 'spoken', 'snoozed', 'dismissed', 'expired'] as const) {
       expect(getUpdateStatusBadge(st, ev)).toEqual(getUpdateStatusBadge(st));
     }
-    expect(getUpdateStatusBadge('card_only', ev).label).toBe('Cards only');
+    expect(getUpdateStatusBadge('card_only', ev).label).toBe('No auto-announcement');
+    expect(getUpdateStatusBadge('catch_up', ev).label).toBe('Catch-up');
   });
 
-  it('explicit card_only and catch_up keep the Cards only label', () => {
-    expect(getUpdateStatusBadge('card_only').label).toBe('Cards only');
-    expect(getUpdateStatusBadge('catch_up').label).toBe('Cards only');
+  it('distinguishes explicit card_only and catch_up labels', () => {
+    expect(getUpdateStatusBadge('card_only')).toEqual({
+      label: 'No auto-announcement',
+      icon: 'inbox',
+      tone: 'neutral',
+    });
+    expect(getUpdateStatusBadge('catch_up')).toEqual({
+      label: 'Catch-up',
+      icon: 'collection',
+      tone: 'neutral',
+    });
   });
 
   it('missing or unrecognized status is neutral Status unknown, ignoring evidence', () => {
