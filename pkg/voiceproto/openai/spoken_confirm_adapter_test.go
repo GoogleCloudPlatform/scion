@@ -501,8 +501,14 @@ func TestOpenAISpokenConfirm_AlteredReadbackNeverArmsSpeaksRefusalAndSendsNothin
 			if n := len(r.disp.SentDMs()); n != 0 {
 				t.Fatalf("dispatches = %d", n)
 			}
-			if n := r.synthCount(); n != 2 {
-				t.Fatalf("synthesis requests = %d, want the readback and the verified refusal", n)
+			// The readback, the verified refusal, then the selected provider's
+			// spoken no-dispatch line for the later "send it" turn (nothing
+			// pending to send).
+			if n := r.synthCount(); n != 3 {
+				t.Fatalf("synthesis requests = %d, want the readback, the refusal and the no-dispatch line", n)
+			}
+			if text, _ := r.synth(3); text != voiceproto.NoDispatchUnsupportedText {
+				t.Fatalf("third synthesis = %q, want the no-dispatch line", text)
 			}
 		})
 	}
