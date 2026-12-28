@@ -72,6 +72,8 @@ export interface DesktopSummary {
   gray_screen_detected: boolean;
   /** True for a view-only desktop; absent (treated as false) on older hubs. */
   watch_only?: boolean;
+  /** True for a saved record whose source is an unverified fixed console: masked, never streamed. */
+  source_unverified?: boolean;
   viewer_count: number;
   stream_path: string;
   participants: DesktopParticipant[];

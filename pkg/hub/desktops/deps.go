@@ -71,6 +71,13 @@ type PlacementPolicy interface {
 	ExcludedFromAutoPlacement(brokerID string) bool
 }
 
+// SourceVerificationReporter is an optional BrokerAdapter capability
+// reporting that brokerID's desktop source is an unverified fixed console.
+// Saved records on such a broker are masked and never streamed.
+type SourceVerificationReporter interface {
+	DesktopSourceUnverified(brokerID string) bool
+}
+
 // WatchOnlyReporter is an optional BrokerAdapter capability reporting that a
 // live desktop is immutably Watch only (no Take, Pass or input).
 type WatchOnlyReporter interface {

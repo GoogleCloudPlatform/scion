@@ -17,61 +17,82 @@
 package cmd
 
 import (
-	"os"
+	"context"
+	"net"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 )
 
-func fixedEnv(m map[string]string) func(string) string {
-	return func(k string) string { return m[k] }
-}
-
-func TestFixedConsoleForInstance(t *testing.T) {
-	dir, err := os.MkdirTemp("", "fcc")
+// Production wiring refuses a configured fixed console for both address
+// forms, with no override. A listener probe proves nothing dials it.
+func TestFixedConsoleEnvIsIgnoredAndNeverDialed(t *testing.T) {
+	var dials atomic.Int32
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.Chmod(dir, 0o700))
-	pwFile := filepath.Join(dir, "pw")
-	require.NoError(t, os.WriteFile(pwFile, []byte("viewonly\n"), 0o600))
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			_ = c.Close()
+		}
+	}()
+	dir := t.TempDir()
+	sock, err := net.Listen("unix", filepath.Join(dir, "v.sock"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sock.Close() })
+	go func() {
+		for {
+			c, err := sock.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			_ = c.Close()
+		}
+	}()
 
-	base := map[string]string{
-		envFixedInstance:     "win",
-		envFixedConsoleID:    "win-trial",
-		envFixedProjectID:    "proj-1",
-		envFixedAddr:         "127.0.0.1:5900",
-		envFixedPasswordFile: pwFile,
-		envFixedStateDir:     filepath.Join(dir, "state"),
+	t.Setenv(envFixedInstance, "win")
+	t.Setenv("SCION_DESKTOP_FIXED_CONSOLE_ID", "win-trial")
+	t.Setenv("SCION_DESKTOP_FIXED_PROJECT_ID", "proj-1")
+	t.Setenv("SCION_DESKTOP_FIXED_PASSWORD", "viewonly")
+	t.Setenv("SCION_DESKTOP_FIXED_STATE_DIR", filepath.Join(dir, "state"))
+	t.Setenv("SCION_DESKTOP_ALLOW_UNVERIFIED_FIXED", "1")
+
+	for name, kv := range map[string][2]string{
+		"loopback": {"SCION_DESKTOP_FIXED_ADDR", ln.Addr().String()},
+		"unix":     {"SCION_DESKTOP_FIXED_SOCKET", filepath.Join(dir, "v.sock")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(kv[0], kv[1])
+			adapter := desktops.NewLocalBrokerAdapter()
+			inst := config.V1RuntimeBrokerInstanceConfig{
+				Key:                "win",
+				SupportedWorkloads: []string{"agents", "desktops"},
+				EnabledWorkloads:   []string{"agents", "desktops"},
+			}
+			mgr := registerFlatDesktopBroker(adapter, "broker-win", "docker:broker-win", inst, nil)
+			require.NotNil(t, mgr)
+			require.False(t, mgr.ExcludedFromAutoPlacement())
+			require.False(t, mgr.HasIsolatedProvider())
+			require.False(t, mgr.SourceVerified())
+			require.Error(t, adapter.PlacementReady("broker-win"))
+
+			_, err := adapter.CreateDesktop(context.Background(), "broker-win", "docker:broker-win", "proj-1", "dt-1", "D", 1, 1)
+			require.ErrorIs(t, err, desktop.ErrIsolatedProviderRequired)
+			used, _, _ := mgr.CapacitySnapshot()
+			require.Zero(t, used)
+		})
 	}
-
-	// Not designated for this instance: ordinary Linux path, nothing configured.
-	fc, configured, err := fixedConsoleForInstance("other", fixedEnv(base))
-	require.NoError(t, err)
-	require.False(t, configured)
-	require.Nil(t, fc)
-
-	fc, configured, err = fixedConsoleForInstance("win", fixedEnv(base))
-	require.NoError(t, err)
-	require.True(t, configured)
-	require.Equal(t, "proj-1", fc.ProjectID())
-
-	// Invalid configuration stays "configured" so the instance fails closed,
-	// and the credential is never echoed.
-	bad := map[string]string{}
-	for k, v := range base {
-		bad[k] = v
-	}
-	bad[envFixedAddr] = "10.0.0.5:5900"
-	delete(bad, envFixedPasswordFile)
-	bad[envFixedPassword] = "s3cretpw"
-	_, configured, err = fixedConsoleForInstance("win", fixedEnv(bad))
-	require.True(t, configured)
-	require.Error(t, err)
-	require.NotContains(t, err.Error(), "s3cretpw")
-
-	both := map[string]string{envFixedInstance: "win", envFixedAddr: "127.0.0.1:1", envFixedSocket: "/tmp/x"}
-	_, configured, err = fixedConsoleForInstance("win", fixedEnv(both))
-	require.True(t, configured)
-	require.Error(t, err)
+	require.Zero(t, dials.Load(), "no dial attempts on an unverified fixed endpoint")
 }

@@ -120,6 +120,19 @@ func (m *BrokerDesktopManager) ExcludedFromAutoPlacement() bool {
 	return m.cfg.Binding != nil
 }
 
+// SourceUnverified reports whether the broker is bound to a source whose
+// origin is not verified (a fixed console). Such a source is never attached,
+// dialed, counted toward capacity or reported as a managed desktop.
+func (m *BrokerDesktopManager) SourceUnverified() bool {
+	return m.cfg.Binding != nil && !m.cfg.Binding.SourceVerified()
+}
+
+// SourceVerified reports whether the broker has a source provider whose
+// origin is verified. Without one it has nothing to show or attach.
+func (m *BrokerDesktopManager) SourceVerified() bool {
+	return m.cfg.SourceFactory != nil && !m.SourceUnverified()
+}
+
 // HasIsolatedProvider reports whether a source provider is configured. A
 // manager without one refuses every allocation.
 func (m *BrokerDesktopManager) HasIsolatedProvider() bool {
@@ -152,6 +165,12 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 	if m.closed {
 		m.mu.Unlock()
 		return nil, ErrBrokerDesktopManagerClosed
+	}
+	// An unverified source is refused first: before project admission,
+	// capacity reservation and any dial.
+	if m.SourceUnverified() {
+		m.mu.Unlock()
+		return nil, ErrUnverifiedSource
 	}
 	// A bound source admits only its project, and only before it is retired.
 	// This runs before any capacity reservation or attachment.

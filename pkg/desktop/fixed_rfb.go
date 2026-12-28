@@ -26,6 +26,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -37,6 +38,12 @@ var (
 	// ErrBindingRetired is returned once the fixed console's binding has been
 	// retired by a Delete, until an operator provisions a clean console.
 	ErrBindingRetired = errors.New("fixed console binding is retired; operator must reprovision the console")
+	// ErrUnverifiedSource is returned for any desktop source whose origin is
+	// not cryptographically and externally verified. Every fixed console is
+	// unverified: a loopback or Unix-socket address cannot prove whether it
+	// leads to a local display or to a forwarded external machine, so nothing
+	// is created, attached or dialed for it.
+	ErrUnverifiedSource = errors.New("desktop source is unverified; fixed console endpoints are refused")
 )
 
 // ProjectBinding restricts a Runtime Broker's desktop source to one project
@@ -49,6 +56,9 @@ type ProjectBinding interface {
 	// Retire durably retires the binding (surviving broker restart). It is
 	// idempotent.
 	Retire() error
+	// SourceVerified reports whether the source's origin is verified. An
+	// unverified source is refused before any capacity reservation or dial.
+	SourceVerified() bool
 }
 
 var fixedConsoleIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -78,6 +88,18 @@ type FixedConsoleConfig struct {
 	StateDir string
 }
 
+// Production safeguard. No fixed console is ever verified in production: there
+// is no environment variable, flag or configuration that enables one, and the
+// broker wiring never constructs one. Watch-only mode, a credential, an
+// operator declaration and a project binding do not prove where an endpoint
+// leads. Fixed consoles exist only as test fixtures (NewFixedConsoleForTest,
+// which refuses to run outside a test binary).
+//
+// Any future external attachment must first meet the identity and local
+// consent requirements of ptone/scion#13123 (an authenticated, externally
+// identified session that the local person has consented to). That work is
+// separate and is not implemented here.
+//
 // A fixed console launches nothing and never starts a session on the Hub or
 // Runtime Broker host. It only dials the one address the operator configured
 // (a private forward to a separate machine or VM), as a view-only, project-bound
@@ -95,6 +117,8 @@ type FixedConsole struct {
 	password  rfbSecret
 	stateDir  string
 	marker    string
+	// testFixture is set only by NewFixedConsoleForTest.
+	testFixture bool
 }
 
 // NewFixedConsole validates cfg and returns a FixedConsole. The password is
@@ -128,6 +152,24 @@ func NewFixedConsole(cfg FixedConsoleConfig) (*FixedConsole, error) {
 		marker:    "retired-" + hex.EncodeToString(sum[:16]),
 	}, nil
 }
+
+// NewFixedConsoleForTest is NewFixedConsole for test fixtures that need an
+// attachable console. It panics outside a test binary, so production code can
+// never obtain a verified console from it.
+func NewFixedConsoleForTest(cfg FixedConsoleConfig) (*FixedConsole, error) {
+	if !testing.Testing() {
+		panic("desktop: NewFixedConsoleForTest is only available in test binaries")
+	}
+	c, err := NewFixedConsole(cfg)
+	if c != nil {
+		c.testFixture = true
+	}
+	return c, err
+}
+
+// SourceVerified implements ProjectBinding. It is true only for a test
+// fixture inside a test binary.
+func (c *FixedConsole) SourceVerified() bool { return c.testFixture && testing.Testing() }
 
 func validateFixedAddress(addr string) error {
 	if p, ok := strings.CutPrefix(addr, "unix://"); ok {
@@ -190,6 +232,10 @@ func (c *FixedConsole) Retire() error {
 // socket, the socket node's ownership immediately before each attach.
 func (c *FixedConsole) SourceFactory() SourceFactory {
 	return func(_ context.Context, _, _ string) (CaptureSource, error) {
+		// Refuse before any state check or dial.
+		if !c.SourceVerified() {
+			return nil, ErrUnverifiedSource
+		}
 		if err := c.Admit(c.projectID); err != nil {
 			return nil, err
 		}

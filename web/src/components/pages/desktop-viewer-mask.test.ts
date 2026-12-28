@@ -435,6 +435,47 @@ describe('scion-page-desktop-viewer surface masking and resize', () => {
     expect(acks).toEqual([1, 3]);
   });
 
+  it('masks and clears an open viewer when the record becomes an unverified fixed-console source, and a late paint or reconnect cannot repaint', async () => {
+    const { el, canvas } = await mount();
+    await paintInitial(el, canvas);
+    expect(nonZero(canvas)).toBeGreaterThan(0);
+    ws().emitBinary(fullFrame(16, 12, 0x55));
+    expect(rafQueue.size).toBeGreaterThan(0);
+
+    // The masked projection carries no broker, allocation or stream path.
+    desktopBody = summary({
+      status: 'unavailable',
+      control_state: 'unavailable',
+      frame_ready: false,
+      gray_screen_detected: true,
+      watch_only: true,
+      source_unverified: true,
+      broker_id: undefined,
+      target_id: undefined,
+      allocation_id: undefined,
+      stream_path: '',
+    });
+    await el.refreshStatus();
+    await vi.waitFor(() => expect(overlay(el)).not.toBeNull());
+    expect(nonZero(canvas)).toBe(0);
+
+    // A queued paint and a late frame on the old socket cannot repaint.
+    flushRaf();
+    expect(nonZero(canvas)).toBe(0);
+    ws().emitBinary(fullFrame(16, 12, 0x66));
+    ws().emitText(marker(2, 16, 12, 'tok-late'));
+    flushRaf();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(nonZero(canvas)).toBe(0);
+    expect(acks).toEqual([1]);
+
+    // Stream loss (the server refuses reopen) keeps the surface masked.
+    ws().drop();
+    await el.updateComplete;
+    expect(nonZero(canvas)).toBe(0);
+    expect(overlay(el)).not.toBeNull();
+  });
+
   it.each([
     ['revoked', 403],
     ['deleted', 404],

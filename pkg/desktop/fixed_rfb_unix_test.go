@@ -41,7 +41,7 @@ func privTempDir(t *testing.T) string {
 
 func newTestConsole(t *testing.T, sockDir, stateDir string) *FixedConsole {
 	t.Helper()
-	fc, err := NewFixedConsole(FixedConsoleConfig{
+	fc, err := NewFixedConsoleForTest(FixedConsoleConfig{
 		ConsoleID: "win-1",
 		ProjectID: "proj-bound",
 		Address:   "unix://" + filepath.Join(sockDir, "vnc.sock"),
@@ -257,4 +257,92 @@ func TestFixedConsoleDeleteAfterBrokerRestartStillRetires(t *testing.T) {
 	require.False(t, released)
 	_, err = mgr2.ReserveAndCreate(context.Background(), "proj-bound", "d2", "y", 1, 1)
 	require.ErrorIs(t, err, ErrBindingRetired)
+}
+
+// dialProbe counts connection attempts on a loopback TCP port and a Unix socket.
+type dialProbe struct {
+	tcpAddr string
+	sock    string
+	n       atomic.Int32
+}
+
+func newDialProbe(t *testing.T, sockDir string) *dialProbe {
+	t.Helper()
+	p := &dialProbe{sock: filepath.Join(sockDir, "vnc.sock")}
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	p.tcpAddr = tcp.Addr().String()
+	us, err := net.Listen("unix", p.sock)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tcp.Close(); _ = us.Close() })
+	for _, ln := range []net.Listener{tcp, us} {
+		go func(ln net.Listener) {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				p.n.Add(1)
+				_ = c.Close()
+			}
+		}(ln)
+	}
+	return p
+}
+
+// Every fixed console built outside the test-fixture constructor is
+// unverified: refused on create, never dialed, never charged.
+func TestUnverifiedFixedConsoleRefusedWithoutDialOrCharge(t *testing.T) {
+	sockDir := privTempDir(t)
+	probe := newDialProbe(t, sockDir)
+	for name, addr := range map[string]string{
+		"unix":     "unix://" + probe.sock,
+		"loopback": probe.tcpAddr,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fc, err := NewFixedConsole(FixedConsoleConfig{
+				ConsoleID: "win-1", ProjectID: "proj-bound", Address: addr,
+				Password: []byte("viewonly"), StateDir: privTempDir(t),
+			})
+			require.NoError(t, err)
+			require.False(t, fc.SourceVerified())
+
+			// The console's own factory refuses before dialing.
+			_, err = fc.SourceFactory()(context.Background(), "d", "a")
+			require.ErrorIs(t, err, ErrUnverifiedSource)
+
+			// A manager built over the real factory refuses create (explicit,
+			// reopen and recovery all enter ReserveAndCreate), even for the
+			// bound project, and reserves nothing.
+			mgr := NewBrokerDesktopManager(BrokerDesktopConfig{
+				BrokerID: "b", SupportedWorkloads: []string{"desktops"}, EnabledWorkloads: []string{"desktops"},
+				MaxDesktops: 1, SourceFactory: fc.SourceFactory(), Binding: fc,
+			})
+			t.Cleanup(func() { _ = mgr.Close() })
+			require.True(t, mgr.SourceUnverified())
+			require.False(t, mgr.SourceVerified())
+			for _, proj := range []string{"proj-bound", "proj-other"} {
+				for i := 0; i < 2; i++ { // second pass is the retry/recovery shape
+					_, err = mgr.ReserveAndCreate(context.Background(), proj, "d1", "x", 1, 1)
+					require.ErrorIs(t, err, ErrUnverifiedSource)
+				}
+			}
+			used, _, _ := mgr.CapacitySnapshot()
+			require.Zero(t, used, "no capacity charge for an unverified source")
+			_, ok := mgr.GetByDesktopID("d1")
+			require.False(t, ok)
+
+			// Cleanup remains local-only: retire writes a marker and never
+			// dials the console.
+			_, err = mgr.DeleteAllocation("any")
+			require.NoError(t, err)
+			require.ErrorIs(t, fc.Admit("proj-bound"), ErrBindingRetired)
+		})
+	}
+	require.Zero(t, probe.n.Load(), "no dial attempts for any unverified fixed endpoint")
+}
+
+func TestNewFixedConsoleForTestIsTestOnlyVerified(t *testing.T) {
+	fc := newTestConsole(t, privTempDir(t), privTempDir(t))
+	require.True(t, fc.SourceVerified())
 }

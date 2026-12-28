@@ -84,7 +84,8 @@ export type SurfaceMaskReason =
   | 'unready'
   | 'resizing'
   | 'revoked'
-  | 'deleted';
+  | 'deleted'
+  | 'unverified';
 
 export type BeforeCanvasPaintHook = (marker: ObservationMarker) => Promise<void> | void;
 
@@ -871,7 +872,8 @@ export class ScionPageDesktopViewer extends LitElement {
 
   private tryRevealSurface(): void {
     const reason = this.surfaceMask;
-    if (reason === null || reason === 'revoked' || reason === 'deleted') return;
+    if (reason === null || reason === 'revoked' || reason === 'deleted' || reason === 'unverified')
+      return;
     if (!this.freshFullFramePainted || this.streamState !== 'connected') return;
     if (!this.desktop || this.isCaptureUnready()) return;
     this.surfaceMask = null;
@@ -953,6 +955,13 @@ export class ScionPageDesktopViewer extends LitElement {
         }
         return;
       }
+      if (data.source_unverified) {
+        // A saved record on an unverified fixed-console source: mask, clear
+        // and close the stream for good. Nothing is reopened or repainted.
+        this.desktop = data;
+        this.teardownStream('unverified');
+        return;
+      }
       const prevCanSend = this.canSendInput();
       this.desktop = data;
       this.reconcileHandoffState(data);
@@ -991,7 +1000,13 @@ export class ScionPageDesktopViewer extends LitElement {
    * reveals only once that frame has been painted.
    */
   private syncSurfaceWithCaptureReadiness(): void {
-    if (this.surfaceMask === 'revoked' || this.surfaceMask === 'deleted') return;
+    if (
+      this.surfaceMask === 'revoked' ||
+      this.surfaceMask === 'deleted' ||
+      this.surfaceMask === 'unverified'
+    ) {
+      return;
+    }
     if (this.isCaptureUnready()) {
       if (this.surfaceMask !== 'unready') {
         this.maskSurface('unready');
@@ -1040,7 +1055,11 @@ export class ScionPageDesktopViewer extends LitElement {
         this.streamDetail = detail ?? null;
         if (nextState === 'disconnected' || nextState === 'error') {
           this.releaseAllPressedKeys(false);
-          if (this.surfaceMask !== 'revoked' && this.surfaceMask !== 'deleted') {
+          if (
+            this.surfaceMask !== 'revoked' &&
+            this.surfaceMask !== 'deleted' &&
+            this.surfaceMask !== 'unverified'
+          ) {
             this.maskSurface('disconnected');
           }
           void this.loadDesktop(false);
