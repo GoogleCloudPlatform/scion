@@ -372,12 +372,21 @@ describe('scion-voice-updates-panel', () => {
         .textContent!.replace(/\s+/g, ' ')
         .trim();
 
-    async function mountPending(deliveryMode?: string): Promise<void> {
+    type PrefsHandler = (call: number) => Promise<Response>;
+    let prefsCalls = 0;
+    const prefsRes = (mode: string): Response => jsonRes({ delivery_mode: mode });
+    const wake = (kind: string): void =>
+      (store as unknown as { handleLiveWake(d: { kind: string }): void }).handleLiveWake({ kind });
+
+    async function mountPending(deliveryMode?: string | PrefsHandler): Promise<void> {
+      prefsCalls = 0;
       const updates = [makeUpdate({ id: 'upd-p', delivery_status: 'pending' })];
       fetchMock.mockImplementation((input: string) => {
         if (input.includes('/preferences')) {
+          const call = ++prefsCalls;
+          if (typeof deliveryMode === 'function') return deliveryMode(call);
           if (!deliveryMode) return Promise.reject(new Error('prefs unavailable'));
-          return Promise.resolve(jsonRes({ delivery_mode: deliveryMode }));
+          return Promise.resolve(prefsRes(deliveryMode));
         }
         return Promise.resolve(
           jsonRes({
@@ -404,6 +413,78 @@ describe('scion-voice-updates-panel', () => {
       ...over,
     });
 
+    it('ignores a stale slow response that finishes after a newer prefs change', async () => {
+      let resolveFirst: (r: Response) => void = () => undefined;
+      await mountPending((call) =>
+        call === 1
+          ? new Promise<Response>((r) => {
+              resolveFirst = r;
+            })
+          : Promise.resolve(prefsRes('spoken_when_eligible'))
+      );
+      wake('prefs_changed');
+      await vi.waitFor(() => expect(prefsCalls).toBe(2));
+      resolveFirst(prefsRes('cards_only'));
+      await new Promise((r) => setTimeout(r, 20));
+      await el.updateComplete;
+      expect(badgeText('upd-p')).toBe('Pending');
+    });
+
+    it('clears cards-only immediately on invalidation and shows the new mode', async () => {
+      let second: (r: Response) => void = () => undefined;
+      await mountPending((call) =>
+        call === 1
+          ? Promise.resolve(prefsRes('cards_only'))
+          : new Promise<Response>((r) => {
+              second = r;
+            })
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      wake('prefs_changed');
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+      second(prefsRes('cards_only'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+    });
+
+    it('clears evidence when revalidation fails and recovers on a later refresh', async () => {
+      await mountPending((call) =>
+        call === 1
+          ? Promise.resolve(prefsRes('cards_only'))
+          : call === 2
+            ? Promise.reject(new Error('offline'))
+            : Promise.resolve(prefsRes('cards_only'))
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      wake('prefs_changed');
+      await vi.waitFor(() => expect(prefsCalls).toBe(2));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+      wake('update_changed');
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+    });
+
+    it('revalidates on return to visibility', async () => {
+      await mountPending((call) =>
+        Promise.resolve(prefsRes(call === 1 ? 'cards_only' : 'spoken_when_eligible'))
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+    });
+
+    it('drops a response that lands after the panel is removed', async () => {
+      let resolve: (r: Response) => void = () => undefined;
+      await mountPending(
+        () =>
+          new Promise<Response>((r) => {
+            resolve = r;
+          })
+      );
+      el.remove();
+      resolve(prefsRes('cards_only'));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(badgeText('upd-p')).toBe('Pending');
+    });
+
     it('shows plain Pending when no evidence is available', async () => {
       await mountPending();
       expect(badgeText('upd-p')).toBe('Pending');
@@ -428,12 +509,11 @@ describe('scion-voice-updates-panel', () => {
       await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
     });
 
-    it('renders announcements-off and audio-held-elsewhere transitions', async () => {
+    it('renders announcements-off transitions and ignores an unconfirmed holder claim', async () => {
       await mountPending();
       store.setPlaybackOwnerElsewhere(true);
-      await vi.waitFor(() =>
-        expect(badgeText('upd-p')).toBe('Pending · Another tab or device has audio control')
-      );
+      await el.updateComplete;
+      expect(badgeText('upd-p')).toBe('Pending');
       store.applyDevicePermissionFromServer(
         devicePerm({ allow_announcements: false, muted: false }) as never,
         false

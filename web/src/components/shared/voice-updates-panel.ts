@@ -203,7 +203,9 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   private knownUpdateIds = new Set<string>();
   private hasInitialLoad = false;
   private unsubscribeWake: (() => void) | null = null;
-  private deliveryModeRequested = false;
+  private deliveryModeSeq = 0;
+  private deliveryModeLoading = false;
+  private connected = false;
   private unsubscribeStore: (() => void) | null = null;
   @state() private deliveryMode: VoiceProactiveDeliveryMode | null = null;
   @state() private storeState: VoiceProactiveChromeState | null = null;
@@ -454,14 +456,16 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.connected = true;
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     const store = this.activeStore();
     this.storeState = store.getState();
     this.unsubscribeStore = store.subscribe((state) => {
       this.storeState = state;
     });
     this.unsubscribeWake = store.subscribeWake((detail) => {
-      if (detail.kind === 'prefs_changed') {
-        void this.loadDeliveryMode();
+      if (detail.kind === 'prefs_changed' || detail.kind === 'visibility') {
+        void this.refreshDeliveryMode();
       }
       if (detail.kind !== 'device_changed') {
         void this.loadUpdates(true);
@@ -470,14 +474,35 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     void this.loadUpdates(false);
   }
 
-  /** Loads the delivery mode; any failure clears it so no reason is shown. */
-  private async loadDeliveryMode(): Promise<void> {
-    try {
-      const prefs = await fetchProactivePreferences();
-      this.deliveryMode = prefs.delivery_mode;
-    } catch {
-      this.deliveryMode = null;
+  private readonly onVisibilityChange = (): void => {
+    if (document.visibilityState === 'visible') {
+      void this.refreshDeliveryMode();
     }
+  };
+
+  /** Drops the current delivery-mode evidence immediately, then reloads it. */
+  private async refreshDeliveryMode(): Promise<void> {
+    this.deliveryMode = null;
+    await this.loadDeliveryMode();
+  }
+
+  /**
+   * Loads the delivery mode. Only the latest request while the panel is
+   * connected may apply; any failure leaves no evidence so no reason is shown.
+   */
+  private async loadDeliveryMode(): Promise<void> {
+    const seq = ++this.deliveryModeSeq;
+    this.deliveryModeLoading = true;
+    let mode: VoiceProactiveDeliveryMode | null;
+    try {
+      mode = (await fetchProactivePreferences()).delivery_mode;
+    } catch {
+      mode = null;
+    }
+    if (seq !== this.deliveryModeSeq) return;
+    this.deliveryModeLoading = false;
+    if (!this.connected) return;
+    this.deliveryMode = mode;
   }
 
   private currentEvidence(): PendingReasonEvidence {
@@ -487,11 +512,13 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       deliveryMode: this.deliveryMode ?? undefined,
       deviceMuted: loaded ? s?.muted : undefined,
       announcementsOff: loaded ? s?.allowAnnouncements === false : undefined,
-      audioHeldElsewhere: s?.playbackOwnerElsewhere,
     };
   }
 
   override disconnectedCallback(): void {
+    this.connected = false;
+    this.deliveryModeSeq++;
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.unsubscribeWake?.();
     this.unsubscribeWake = null;
     this.unsubscribeStore?.();
@@ -555,8 +582,12 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
       void this.markVisibleUnseenCards(merged);
       // Preferences are only needed to explain pending cards; load them lazily.
-      if (!this.deliveryModeRequested && merged.some((u) => u.delivery_status === 'pending')) {
-        this.deliveryModeRequested = true;
+      // A failed or cleared load is retried on the next refresh.
+      if (
+        this.deliveryMode === null &&
+        !this.deliveryModeLoading &&
+        merged.some((u) => u.delivery_status === 'pending')
+      ) {
         void this.loadDeliveryMode();
       }
     } catch (err) {
