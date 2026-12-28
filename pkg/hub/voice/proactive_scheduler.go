@@ -147,6 +147,7 @@ type ProactiveScheduler struct {
 	onLeaseLost          func(generation int64, reason string)
 	metrics              *ProactiveMetrics
 	logger               *slog.Logger
+	gateCounts           gateCounters
 
 	mu                    sync.Mutex
 	evaluating            bool
@@ -386,65 +387,14 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 		_, _ = s.store.MoveExpiredPendingToCatchUp(ctx, s.userID, now.Add(-s.catchUpWindow), now)
 	}
 
-	// Gate 1: Voice Mode experiment enabled (hub.voice_mode via
-	// proactiveSpeechExperimentEnabled).
-	if !s.isExperimentEnabled() {
+	// Pre-candidate gates (experiment, session/foreground, lease, prefs,
+	// quiet hours, device permission); see evaluateGates for the fixed order.
+	pass, reason := s.evaluateGates(ctx, now)
+	if reason != GateReasonNone {
+		s.recordGate(reason)
 		return false
 	}
-
-	// Gate 4 & 6: session capability, visibility, presence, audio_ready, fresh
-	// heartbeat, and foreground clear >= 1.5s (with hesitation blocking clear).
-	fg := s.rec.Session.ProactiveForegroundSnapshot()
-	if !fg.Connected || !fg.ProactiveGranted || !fg.Visible || !fg.AudioReady || fg.Presence != voiceproto.PresenceActive {
-		return false
-	}
-	if fg.ReadinessRequired {
-		// Negotiated quiet mic-off playback needs a fresh current-epoch
-		// app.readiness receipt; activity and pongs cannot stand in for it.
-		if fg.LastReadiness.IsZero() || now.Sub(fg.LastReadiness) > s.leaseTTL {
-			return false
-		}
-	} else if !fg.LastActivity.IsZero() && now.Sub(fg.LastActivity) > s.leaseTTL {
-		return false
-	}
-	if fg.ForegroundBusy || fg.ForegroundClearAt.IsZero() || now.Sub(fg.ForegroundClearAt) < s.quietGate {
-		return false
-	}
-
-	// Gate 4 (lease): must hold active #12550 playback lease.
-	if s.leaseCtrl == nil || !s.leaseCtrl.Enabled() {
-		return false
-	}
-	owner, leaseGen, degraded := s.leaseCtrl.Status()
-	if !owner || degraded || leaseGen <= 0 {
-		return false
-	}
-	ok, lostNow, latestGen, lostReason := s.leaseCtrl.VerifyForSynthesis(ctx)
-	if !ok {
-		if lostNow && s.onLeaseLost != nil {
-			s.onLeaseLost(latestGen, lostReason)
-		}
-		return false
-	}
-
-	// Gate 2 & 5: account enabled, spoken_when_eligible, and not in quiet hours
-	// (fail-closed on unverified timezone).
-	prefs, err := s.store.GetPreferences(ctx, s.userID)
-	if err != nil || prefs == nil || !prefs.Enabled || prefs.DeliveryMode != store.VoiceProactiveDeliverySpoken {
-		return false
-	}
-	if IsInQuietHours(prefs, now) {
-		return false
-	}
-
-	// Gate 3: device permission allow_announcements == true && muted == false.
-	if s.installationID == "" {
-		return false
-	}
-	perm, err := s.store.GetDevicePermission(ctx, s.userID, s.installationID)
-	if err != nil || perm == nil || !perm.AllowAnnouncements || perm.Muted {
-		return false
-	}
+	leaseGen, prefs := pass.leaseGen, pass.prefs
 
 	// Candidate selection: snapshot wakeGen before reading so a concurrent
 	// MarkDirty() arriving while listing runs prevents re-engaging the
@@ -471,6 +421,7 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	// ClaimDigestOffer rejects them. The in-tx check remains authoritative.
 	rateAllowed, rateErr := s.store.CheckRateBudget(ctx, s.userID)
 	if rateErr != nil || !rateAllowed {
+		s.recordGate(GateReasonRateLimited)
 		return false
 	}
 
