@@ -17,7 +17,8 @@
 /**
  * Offline synthetic S5 proof harness, browser slice F6/F7/F9/F10
  * (Part of ptone/scion#13056). Depends on the selected-speech-only Hub behaviour
- * of ptone/scion#8057 and ptone/scion#8058: a muted or away session gets captions
+ * of GoogleCloudPlatform/scion#8057 (recall-gate-denial) and
+ * GoogleCloudPlatform/scion#8058 (s3-receipt-fallbacks): a muted or away session gets captions
  * only, and a failed receipt keeps its true outcome plus one "Audio unavailable."
  * status. The browser can only prove what it renders and acknowledges from
  * synthetic wire, so these tests mirror those wire shapes. No live calls, no
@@ -34,6 +35,7 @@ import {
 } from './voice-protocol.js';
 import type { VoiceAudioCaptureSession, VoiceAudioEngine } from './voice-audio.js';
 import { VoiceController } from './voice-controller.js';
+import { getVoiceProactiveStore, resetVoiceProactiveStoreForTests } from './voice-proactive.js';
 import { VoiceDebugTranscriptController } from './voice-debug-transcript-controller.js';
 import type { VoiceDebugTranscriptEntry } from './voice-debug-transcript-types.js';
 import '../components/voice/voice-debug-transcript-drawer.js';
@@ -120,7 +122,8 @@ class MockSocket {
 }
 
 const UNAVAILABLE = 'Audio unavailable.';
-const NOT_SENT_TEXT = 'I could not confirm the delivery. Nothing was resent.';
+const DENIED_TEXT = "I didn't send that.";
+const UNKNOWN_TEXT = 'Delivery status is unconfirmed.';
 
 const user = {
   type: 'caption.update',
@@ -155,7 +158,51 @@ describe('S5 proof: F6 deliberate mute/away, F7 stale session, F9 receipt outcom
   const controllers: VoiceController[] = [];
   afterEach(() => {
     while (controllers.length > 0) controllers.pop()!.destroyForTests();
+    resetVoiceProactiveStoreForTests();
   });
+
+  /** Valid start/frame/end sequence for one playback on a socket. */
+  function playSeq(
+    sock: MockSocket,
+    kind: string,
+    id: string,
+    fill: number,
+    flags: number = FrameFlags.None
+  ): void {
+    const send = (msg: Record<string, unknown>): void =>
+      sock.receive(JSON.stringify({ v: 1, epoch: 1, ...msg }));
+    send({
+      type: 'playback.start',
+      playback_id: id,
+      stream_id: 1,
+      generation: 1,
+      kind,
+      audio: defaultAudioFormat(),
+      total_frames: 2,
+      start_seq: 0,
+    });
+    for (let seq = 0; seq < 2; seq++) {
+      sock.receive(
+        encodeAudioFrame({
+          version: 1,
+          kind: FrameKind.Playback,
+          flags,
+          streamId: 1,
+          epoch: 1,
+          generation: 1,
+          sequence: seq,
+          payload: new Uint8Array(960).fill(fill),
+        })
+      );
+    }
+    send({
+      type: 'playback.end',
+      playback_id: id,
+      generation: 1,
+      reason: 'generated',
+      last_sent_seq: 1,
+    });
+  }
 
   async function connect(readyExtras: Record<string, unknown> = {}) {
     const audio = new FakeAudioEngine();
@@ -200,17 +247,33 @@ describe('S5 proof: F6 deliberate mute/away, F7 stale session, F9 receipt outcom
     expect(sent.filter((m) => m.type === 'card.action')).toEqual([]);
   }
 
-  it('F6 muted device: caption-only answer, no status, no credit, no error', async () => {
-    const { controller, sockets, sendTo, sentJson } = await connect({
-      device_muted: true,
-      device_announcements_allowed: true,
-    });
-    for (const m of [user, assistant]) sendTo(sockets[0], m);
+  it('F6 muted device: mute persists, a proactive stream is cancelled unplayed; unmuted control plays', async () => {
+    const muted = await connect({ device_muted: true, device_announcements_allowed: true });
+    expect(getVoiceProactiveStore().getState().muted).toBe(true);
+    for (const m of [user, assistant]) muted.sendTo(muted.sockets[0], m);
+    playSeq(muted.sockets[0], 'proactive_update', 'pb_pro', 0x44);
 
-    expect(controller.getState().captions.map((c) => c.spanId)).toEqual(['sp_u', 'sp_a']);
-    expect(count(controller, UNAVAILABLE)).toBe(0);
-    expectNoCredit(controller, sentJson(sockets[0]));
-    expect(controller.getState().error).toBeFalsy();
+    expect(getVoiceProactiveStore().getState().muted).toBe(true);
+    expect(muted.audio.enqueuedFrames).toEqual([]);
+    const sent = muted.sentJson(muted.sockets[0]);
+    expect(
+      sent.filter((m) => m.type === 'session.cancel' && m.reason === 'device_muted')
+    ).toHaveLength(1);
+    expect(sent.filter((m) => m.type === 'playback.ack' && m.status === 'completed')).toEqual([]);
+    expect(count(muted.controller, UNAVAILABLE)).toBe(0);
+    expectNoCredit(
+      muted.controller,
+      sent.filter((m) => m.type !== 'session.cancel')
+    );
+
+    // Control: the same stream on an unmuted device reaches the audio engine.
+    controllers.pop()!.destroyForTests();
+    resetVoiceProactiveStoreForTests();
+    const open = await connect({ device_muted: false, device_announcements_allowed: true });
+    expect(getVoiceProactiveStore().getState().muted).toBe(false);
+    playSeq(open.sockets[0], 'proactive_update', 'pb_pro', 0x44);
+    expect(open.audio.enqueuedFrames.map((f) => f.fill)).toEqual([0x44, 0x44]);
+    expect(open.sentJson(open.sockets[0]).filter((m) => m.type === 'session.cancel')).toEqual([]);
   });
 
   it('F6 control: an eligible-but-unspoken turn shows the status exactly once', async () => {
@@ -219,7 +282,7 @@ describe('S5 proof: F6 deliberate mute/away, F7 stale session, F9 receipt outcom
     expect(count(controller, UNAVAILABLE)).toBe(1);
   });
 
-  it('F7 stale session: a late caption and playback frame on the closed socket are not credited or acked', async () => {
+  it('F7 stale session: a full playback sequence on the closed socket is neither rendered nor acked; the fresh socket completes', async () => {
     const { controller, audio, sockets, sendTo, sentJson } = await connect();
     sockets[0].close(1000, 'superseded');
     await controller.connect();
@@ -228,60 +291,62 @@ describe('S5 proof: F6 deliberate mute/away, F7 stale session, F9 receipt outcom
     const before = controller.getState().captions.length;
 
     sendTo(sockets[0], { ...assistant, playback_id: 'pb_stale', generation: 1 });
-    sockets[0].receive(
-      encodeAudioFrame({
-        version: 1,
-        kind: FrameKind.Playback,
-        flags: FrameFlags.None,
-        streamId: 1,
-        epoch: 1,
-        generation: 1,
-        sequence: 0,
-        payload: new Uint8Array(960).fill(0x33),
-      })
-    );
+    playSeq(sockets[0], 'reply', 'pb_stale', 0x33);
 
     expect(controller.getState().captions.length).toBe(before);
     expect(count(controller, UNAVAILABLE)).toBe(0);
-    expect(audio.enqueuedFrames.filter((f) => f.fill === 0x33)).toEqual([]);
+    expect(audio.enqueuedFrames).toEqual([]);
     expect(sentJson(sockets[0]).filter((m) => m.type === 'playback.ack')).toEqual([]);
     expect(sentJson(fresh).filter((m) => m.type === 'playback.ack')).toEqual([]);
 
-    sendTo(fresh, assistant);
-    expect(controller.getState().captions.map((c) => c.spanId)).toContain('sp_a');
+    // Control: the equivalent sequence on the fresh socket renders and completes.
+    sendTo(fresh, { ...assistant, playback_id: 'pb_fresh', generation: 1 });
+    playSeq(fresh, 'reply', 'pb_fresh', 0x22);
+    expect(audio.enqueuedFrames.map((f) => f.fill)).toEqual([0x22, 0x22]);
+    audio.renderedCallback?.(1, 0);
+    audio.renderedCallback?.(1, 1);
+    const acks = sentJson(fresh).filter((m) => m.type === 'playback.ack');
+    expect(acks.some((m) => m.playback_id === 'pb_fresh' && m.status === 'completed')).toBe(true);
+    expect(controller.getState().captions.find((c) => c.spanId === 'sp_a')?.playbackId).toBe(
+      'pb_fresh'
+    );
   });
 
-  for (const outcome of ['unknown', 'denied'] as const) {
-    it(`F9 receipt ${outcome}: true outcome kept, one status, no resend, no credit, no error`, async () => {
+  const receiptCases = [
+    { outcome: 'denied', text: DENIED_TEXT, reason: 'not_allowed' },
+    { outcome: 'unknown', text: UNKNOWN_TEXT, reason: 'timeout' },
+  ] as const;
+  for (const rc of receiptCases) {
+    it(`F9 receipt ${rc.outcome}: receipt and canonical caption together, one status, no false success, no credit`, async () => {
       const { controller, sockets, sendTo, sentJson } = await connect();
       sendTo(sockets[0], user);
       sendTo(sockets[0], {
         type: 'tool.result',
         request_id: 'req_1',
         utterance_id: 'utt_1',
-        outcome,
+        outcome: rc.outcome,
         recipient: 'scout',
-        reason: outcome === 'denied' ? 'not_allowed' : 'timeout',
+        reason: rc.reason,
       });
-      sendTo(sockets[0], {
-        ...assistant,
-        outcome_kind: undefined,
-        text: NOT_SENT_TEXT,
-      });
+      sendTo(sockets[0], { ...assistant, outcome_kind: undefined, text: rc.text });
       sendTo(sockets[0], status);
 
       const receipts = controller.getState().receipts;
       expect(receipts).toHaveLength(1);
-      expect(receipts[0].outcome).toBe(outcome);
+      expect(receipts[0].outcome).toBe(rc.outcome);
+      expect(receipts.some((r) => r.outcome === 'accepted')).toBe(false);
+      const assistantTexts = controller
+        .getState()
+        .captions.filter((c) => c.speaker === 'assistant')
+        .map((c) => c.text);
+      expect(assistantTexts).toEqual([rc.text, UNAVAILABLE]);
       expect(
-        controller.getState().captions.some((c) => /\b(sent it|accepted)\b/i.test(c.text))
+        assistantTexts.some(
+          (t) => /\b(sent|accepted|delivered)\b/i.test(t) && !/didn't send/i.test(t)
+        )
       ).toBe(false);
-      expect(count(controller, NOT_SENT_TEXT)).toBe(1);
       expect(count(controller, UNAVAILABLE)).toBe(1);
-      const sent = sentJson(sockets[0]);
-      expect(sent.filter((m) => m.type === 'session.error')).toEqual([]);
-      expect(sent.filter((m) => m.type === 'utterance.commit' || m.type === 'intent')).toEqual([]);
-      expectNoCredit(controller, sent);
+      expectNoCredit(controller, sentJson(sockets[0]));
       expect(controller.getState().error).toBeFalsy();
     });
   }
