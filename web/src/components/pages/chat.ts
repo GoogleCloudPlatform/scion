@@ -1885,13 +1885,17 @@ export class ScionPageChat extends LitElement {
     }
 
     @media (max-width: 360px) {
-      .v2-thread-header.compact .conv-title {
+      .v2-thread-header.compact .conv-title:has(.conv-hero-avatar) {
         order: 2;
         flex: 1 0 100%;
       }
 
       .v2-thread-header.compact .conv-agent-context {
         order: 3;
+      }
+
+      .v2-thread-header.compact .conv-agent-context + .header-actions {
+        margin-left: auto;
       }
     }
 

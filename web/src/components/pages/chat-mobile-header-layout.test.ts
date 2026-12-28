@@ -552,8 +552,14 @@ describe('phone conversation header — style contract', () => {
       '.v2-thread-header.compact .conv-agent-context': ['order', 'flex', 'margin-left'],
       '.v2-thread-header.compact .conv-agent-breadcrumb': ['font-size'],
       '.v2-thread-header.compact .conv-name': ['line-height'],
-      '@media (max-width: 360px) .v2-thread-header.compact .conv-title': ['order', 'flex'],
+      '@media (max-width: 360px) .v2-thread-header.compact .conv-title:has(.conv-hero-avatar)': [
+        'order',
+        'flex',
+      ],
       '@media (max-width: 360px) .v2-thread-header.compact .conv-agent-context': ['order'],
+      '@media (max-width: 360px) .v2-thread-header.compact .conv-agent-context + .header-actions': [
+        'margin-left',
+      ],
     };
     const isCompact = (key: string): boolean => key.includes('.v2-thread-header.compact');
     const compactKeys = [...rules.keys()].filter(isCompact);

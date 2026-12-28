@@ -215,6 +215,7 @@ async function measureHeader(page: Page) {
         return { label: b.getAttribute('label') ?? '', left: r.left, right: r.right };
       });
     const h = header.getBoundingClientRect();
+    const headerCs = getComputedStyle(header);
     const a = actions.getBoundingClientRect();
     const statusBadgeEl = header.querySelector<HTMLElement>('scion-status-badge.conv-agent-status');
     const groupAvatarEl = header.querySelector<HTMLElement>(
@@ -226,6 +227,7 @@ async function measureHeader(page: Page) {
       height: h.height,
       left: h.left,
       right: h.right,
+      paddingRight: parseFloat(headerCs.paddingRight),
       innerWidth: window.innerWidth,
       titleWidth: titleBox ? titleBox.getBoundingClientRect().width : null,
       titleTop: titleBox ? titleBox.getBoundingClientRect().top : null,
@@ -234,6 +236,7 @@ async function measureHeader(page: Page) {
       contextRight: contextBox ? contextBox.getBoundingClientRect().right : null,
       contextTop: contextBox ? contextBox.getBoundingClientRect().top : null,
       actionsLeft: a.left,
+      actionsRight: a.right,
       actionsBottom: a.bottom,
       actionsWidth: a.width,
       statusBadge:
@@ -1045,6 +1048,16 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
     await openGroupWithDefaultAgent(page, LONG_THREAD_NAME);
     const baseline = await measureHeader(page);
     expect(baseline.groupAvatar, 'no avatar in baseline').toBeNull();
+    expect(
+      Math.abs(baseline.right - baseline.paddingRight - baseline.actionsRight),
+      `baseline header actions stay right-aligned (actionsRight=${baseline.actionsRight}, contentRight=${baseline.right - baseline.paddingRight})`
+    ).toBeLessThanOrEqual(1);
+    if (phone && viewportWidth <= 360) {
+      expect(
+        baseline.titleTop,
+        'group title without hero avatar stays on row 1 alongside header actions'
+      ).toBeLessThan(baseline.actionsBottom - 0.5);
+    }
 
     // With enlarged group avatar: header height must remain unchanged on desktop, 390, and 375.
     await openGroupWithDefaultAgent(page, LONG_THREAD_NAME, TEST_AVATAR);
@@ -1136,6 +1149,10 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
         ).toBeLessThanOrEqual(withAvatar.right + 0.5);
       }
     }
+    expect(
+      Math.abs(withAvatar.right - withAvatar.paddingRight - withAvatar.actionsRight),
+      `group header actions stay right-aligned (actionsRight=${withAvatar.actionsRight}, contentRight=${withAvatar.right - withAvatar.paddingRight})`
+    ).toBeLessThanOrEqual(1);
     if (phone) {
       await assertNoHorizontalOverflow(page);
     } else {
@@ -1219,6 +1236,10 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
         );
       }
     }
+    expect(
+      Math.abs(m.right - m.paddingRight - m.actionsRight),
+      `DM header actions stay right-aligned (actionsRight=${m.actionsRight}, contentRight=${m.right - m.paddingRight})`
+    ).toBeLessThanOrEqual(1);
     if (phone) {
       await assertNoHorizontalOverflow(page);
     } else {
