@@ -395,6 +395,8 @@ export interface VoiceControllerState {
   /** Reply message_ids currently playing when playbackActive && activePlaybackKind === 'reply'. */
   readonly activeReplyPlaybackMessageIds?: readonly string[];
   readonly error: VoiceErrorBanner | null;
+  /** True after a 4401 close until the next session.ready; Reconnect must check access first. */
+  readonly reconnectNeedsAccessCheck: boolean;
   readonly replyCards: readonly ReplyCardMessage[];
   /** Pending-backlog hydration status: distinguishes loading / true empty / error. */
   readonly hydration: VoiceHydrationState;
@@ -633,8 +635,10 @@ export class VoiceController {
   private connectionState: VoiceConnectionState = 'disconnected';
   /** Incremented by explicit disconnect() so pending connect() attempts end silently. */
   private explicitDisconnectEpoch = 0;
-  /** True after a 4401 close until a fresh handshake is opened through the preflight. */
+  /** True after a 4401 close until session.ready; direct socket-opening gestures are refused. */
   private reconnectNeedsPreflight = false;
+  /** True from the spent preflight permit until session.ready or close. */
+  private reconnectHandshakeOpen = false;
   /** Cancels the in-flight reconnect preflight; non-null only while one is running. */
   private reconnectPreflightAbort: AbortController | null = null;
   private readonly reconnectPreflight: ReconnectPreflight = createReconnectPreflight();
@@ -917,6 +921,8 @@ export class VoiceController {
           this.notify();
         },
         onReady: (ready) => {
+          this.reconnectNeedsPreflight = false;
+          this.reconnectHandshakeOpen = false;
           this.debugWire.resetForNewSession();
           if (!this.wsClient.debugTranscriptGranted) this.debugWire.fence();
           const resumed =
@@ -1169,6 +1175,7 @@ export class VoiceController {
       replayOfferedReplyIds: Array.from(this.replayOfferedReplyIds),
       duplicateSendWarning: this.hasRecentUnconfirmedIntent(),
       error: this.error,
+      reconnectNeedsAccessCheck: this.reconnectNeedsPreflight,
       replyCards: this.replyCards,
       hydration: this.hydration,
       historyHydration: this.historyHydration,
@@ -1760,6 +1767,21 @@ export class VoiceController {
 
   /** Connects (or reconnects) the WebSocket without starting microphone capture. */
   async connect(opts: { claimPlayback?: boolean } = {}): Promise<void> {
+    if (this.refuseWhileAccessCheckNeeded()) return;
+    await this.openConnection(opts);
+  }
+
+  /**
+   * After a 4401 no gesture may open a socket directly: shows the opaque copy (pointing to
+   * Reconnect) and returns true. Never acquires the microphone, sends input or claims playback.
+   */
+  private refuseWhileAccessCheckNeeded(): boolean {
+    if (!this.reconnectNeedsPreflight) return false;
+    this.showReconnectPreflightCopy();
+    return true;
+  }
+
+  private async openConnection(opts: { claimPlayback?: boolean } = {}): Promise<void> {
     this.nextConnectClaimPlayback = Boolean(opts.claimPlayback);
     if (opts.claimPlayback) {
       this.audioReady = true;
@@ -1811,11 +1833,11 @@ export class VoiceController {
         if (!cancelled) this.showReconnectPreflightCopy();
         return;
       }
-      this.reconnectNeedsPreflight = false;
+      this.reconnectHandshakeOpen = true;
     } finally {
       if (this.reconnectPreflightAbort === abort) this.reconnectPreflightAbort = null;
     }
-    await this.connect();
+    await this.openConnection();
   }
 
   private showReconnectPreflightCopy(): void {
@@ -1827,6 +1849,11 @@ export class VoiceController {
   private cancelReconnectPreflight(): void {
     this.reconnectPreflightAbort?.abort();
     this.reconnectPreflightAbort = null;
+    if (this.reconnectHandshakeOpen) {
+      // The permitted handshake never reached session.ready: abandon it, gate stays closed.
+      this.reconnectHandshakeOpen = false;
+      this.wsClient.close('client_exit', 'account_teardown');
+    }
   }
 
   /**
@@ -1873,6 +1900,7 @@ export class VoiceController {
    * Never steals focus on remote tabs; if disconnected, opens a session claiming playback.
    */
   claimPlayback(): void {
+    if (this.connectionState !== 'connected' && this.refuseWhileAccessCheckNeeded()) return;
     this.audioReady = true;
     this.audioEngine.unlockPlayback?.();
     if (this.connectionState === 'connected' && this.wsClient.continuityGranted) {
@@ -1880,6 +1908,7 @@ export class VoiceController {
       return;
     }
     if (this.connectionState === 'disconnected') {
+      if (this.refuseWhileAccessCheckNeeded()) return;
       void this.connect({ claimPlayback: true });
     }
   }
@@ -2086,6 +2115,7 @@ export class VoiceController {
       return;
     }
     if (this.hotwordArmed || this.micState !== 'mic_off' || this.acquiringMic) return;
+    if (this.refuseWhileAccessCheckNeeded()) return;
 
     const gen = ++this.hotwordGeneration;
     const token = ++this.captureToken;
@@ -2539,6 +2569,12 @@ export class VoiceController {
     ) {
       return;
     }
+    if (this.reconnectNeedsPreflight) {
+      // A wake must not open a socket after 4401: stop listening and point to Reconnect.
+      this.disarmHotword('transport_lost');
+      this.refuseWhileAccessCheckNeeded();
+      return;
+    }
 
     const nowMs = Date.now();
     // Re-check suppression before acquiring cross-tab exclusive ownership;
@@ -2986,6 +3022,7 @@ export class VoiceController {
     if (getEffectiveVoiceMode() === null) return;
     if (this.micState !== 'mic_off' || this.acquiringMic) return;
     if (this.spokenSendsBlocked()) return;
+    if (this.refuseWhileAccessCheckNeeded()) return;
 
     const token = ++this.captureToken;
     this.audioReady = true;
@@ -3417,6 +3454,7 @@ export class VoiceController {
     if (this.spokenSendsBlocked()) return;
     if (getEffectiveVoiceMode() === null) return;
     if (this.micState !== 'mic_off' || this.acquiringMic || this.autoListening) return;
+    if (this.refuseWhileAccessCheckNeeded()) return;
 
     const token = ++this.captureToken;
     this.audioReady = true;
