@@ -36,6 +36,7 @@ import {
 import { VoiceWSClient } from './voice-ws-client.js';
 import { CountingAudioEngine, RecordingSocket } from './testing/voice-fakes.js';
 
+const BAD = '{"v":1,"type":"debug.transcript.state"}';
 const CUTOFF = '2026-12-23T05:15:00Z';
 const state = (over: Record<string, unknown> = {}): string =>
   JSON.stringify({
@@ -49,11 +50,13 @@ const state = (over: Record<string, unknown> = {}): string =>
 
 class ProtoSocket extends RecordingSocket {
   protocol: string;
+  readyEpoch = 1;
   constructor(protocol: string) {
     super();
     this.protocol = protocol;
   }
   ready(caps: string[], epoch = 1): void {
+    this.readyEpoch = epoch;
     this.onopen?.(new Event('open'));
     this.receive(
       JSON.stringify({
@@ -164,7 +167,7 @@ describe('debug transcript controller wiring (S2b)', () => {
   let sockets: ProtoSocket[];
   let controller: VoiceController;
   let debug: VoiceDebugTranscriptController;
-  let fetchMock: ReturnType<typeof vi.fn<() => Promise<Response>>>;
+  let fetchMock: ReturnType<typeof vi.fn<(url: unknown) => Promise<Response>>>;
   let granted: string[];
 
   beforeEach(() => {
@@ -173,7 +176,7 @@ describe('debug transcript controller wiring (S2b)', () => {
     setServerFlags({ [VOICE_DEBUG_TRANSCRIPT_FLAG]: true });
     sockets = [];
     granted = ['debug_transcript_v1'];
-    fetchMock = vi.fn<() => Promise<Response>>();
+    fetchMock = vi.fn<(url: unknown) => Promise<Response>>();
     vi.stubGlobal('fetch', fetchMock);
     debug = new VoiceDebugTranscriptController({ createChannel: () => null });
     controller = new VoiceController({
@@ -183,7 +186,7 @@ describe('debug transcript controller wiring (S2b)', () => {
         wsFactory: () => {
           const s = new ProtoSocket(VOICE_WS_EXT_SUBPROTOCOL);
           sockets.push(s);
-          queueMicrotask(() => s.ready(granted));
+          queueMicrotask(() => s.ready(granted, sockets.length));
           return s as unknown as WebSocket;
         },
       },
@@ -231,7 +234,7 @@ describe('debug transcript controller wiring (S2b)', () => {
       JSON.stringify({
         v: 1,
         type: 'playback.start',
-        epoch: 1,
+        epoch: s.readyEpoch,
         playback_id: `pb_${generation}`,
         stream_id: generation,
         generation,
@@ -244,7 +247,7 @@ describe('debug transcript controller wiring (S2b)', () => {
       JSON.stringify({
         v: 1,
         type: 'playback.end',
-        epoch: 1,
+        epoch: s.readyEpoch,
         playback_id: `pb_${generation}`,
         generation,
         reason: 'error',
@@ -290,7 +293,7 @@ describe('debug transcript controller wiring (S2b)', () => {
     await controller.connect();
     const next = sockets[1];
     expect(next.helloMessages[0].capabilities).toContain('debug_transcript_v1');
-    next.receive(state());
+    next.receive(state({ epoch: next.readyEpoch }));
     failPlayback(next, 1);
     expect(next.controls('debug.playback.status')).toHaveLength(0);
     expect(debug.canReportPlaybackStatus()).toBe(false);
@@ -302,7 +305,7 @@ describe('debug transcript controller wiring (S2b)', () => {
     expect(debug.canReportPlaybackStatus()).toBe(false);
     await controller.connect();
     const next = sockets[1];
-    next.receive(state());
+    next.receive(state({ epoch: next.readyEpoch }));
     failPlayback(next, 1);
     expect(next.controls('debug.playback.status')).toHaveLength(0);
   });
@@ -314,6 +317,117 @@ describe('debug transcript controller wiring (S2b)', () => {
     expect(await debug.startLog()).toBe(true);
     s.receive(state({ epoch: 2 }));
     expect(debug.canReportPlaybackStatus()).toBe(true);
+  });
+
+  it('a failed Start after a fence never re-arms, even with HTTP active and a later WS active frame', async () => {
+    const s = await startActive();
+    s.receive(state({ stop_reason: 'user_stopped' })); // malformed -> fence
+    fetchMock.mockImplementation((url: unknown) =>
+      Promise.resolve(
+        String(url).endsWith('/start')
+          ? new Response('{}', { status: 503, headers: { 'Content-Type': 'application/json' } })
+          : status()
+      )
+    );
+    expect(await debug.startLog()).toBe(false);
+    s.drop();
+    await controller.connect();
+    const next = sockets[1];
+    await debug.fetchStatus();
+    next.receive(state({ epoch: next.readyEpoch }));
+    failPlayback(next, 1);
+    expect(next.controls('debug.playback.status')).toHaveLength(0);
+    expect(debug.canReportPlaybackStatus()).toBe(false);
+  });
+
+  it('a WS active frame racing ahead of the Start response reports only after Start succeeds', async () => {
+    const s = await startActive();
+    s.receive('{"v":1,"type":"debug.transcript.state"}');
+    let release: (r: Response) => void = () => undefined;
+    fetchMock.mockImplementation((url: unknown) =>
+      String(url).endsWith('/start')
+        ? new Promise<Response>((r) => {
+            release = r;
+          })
+        : Promise.resolve(status())
+    );
+    const starting = debug.startLog();
+    s.receive(state());
+    failPlayback(s, 1);
+    expect(s.controls('debug.playback.status')).toHaveLength(0);
+    release(status());
+    expect(await starting).toBe(true);
+    failPlayback(s, 2);
+    expect(s.controls('debug.playback.status')).toHaveLength(1);
+  });
+
+  it('a Start superseded by a fence while in flight does not re-arm', async () => {
+    const s = await startActive();
+    s.receive(BAD);
+    let release: (r: Response) => void = () => undefined;
+    fetchMock.mockImplementation((url: unknown) =>
+      String(url).endsWith('/start')
+        ? new Promise<Response>((r) => {
+            release = r;
+          })
+        : Promise.resolve(status())
+    );
+    const starting = debug.startLog();
+    s.receive(BAD); // malformed again while the Start is in flight
+    release(status());
+    await starting;
+    s.receive(state());
+    failPlayback(s, 1);
+    expect(s.controls('debug.playback.status')).toHaveLength(0);
+    expect(debug.canReportPlaybackStatus()).toBe(false);
+  });
+
+  it('valid frames for a non-current ready epoch are ignored; malformed still fences', async () => {
+    const s = await startActive();
+    s.receive(state({ epoch: 5, active: false })); // future epoch must not poison state
+    s.receive(state({ epoch: 0 + 1, capture_expires_at: CUTOFF }));
+    expect(debug.canReportPlaybackStatus()).toBe(true);
+    failPlayback(s, 1);
+    expect(s.controls('debug.playback.status')).toHaveLength(1);
+    s.receive(state({ epoch: 'bad' }));
+    expect(debug.canReportPlaybackStatus()).toBe(false);
+  });
+
+  it('late playback from epoch A is never reported under epoch B', async () => {
+    const s = await startActive();
+    s.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_a',
+        stream_id: 1,
+        generation: 1,
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+      })
+    );
+    s.drop();
+    expect(await controller.connect()).toBeUndefined();
+    const next = sockets[1];
+    expect(debug.canReportPlaybackStatus()).toBe(false);
+    // Re-arm for B with a genuine Start, then A's playback ends late under B.
+    expect(await debug.startLog()).toBe(true);
+    next.receive(state({ epoch: next.readyEpoch }));
+    next.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.end',
+        epoch: next.readyEpoch,
+        playback_id: 'pb_a',
+        generation: 1,
+        reason: 'error',
+        last_sent_seq: 0,
+      })
+    );
+    expect(debug.canReportPlaybackStatus()).toBe(true);
+    expect(next.controls('debug.playback.status')).toHaveLength(0);
   });
 
   it('never reports when no debug controller gate is registered (fail closed)', async () => {

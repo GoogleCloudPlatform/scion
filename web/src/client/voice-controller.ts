@@ -149,6 +149,7 @@ import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
 import {
   DebugTranscriptWire,
   debugReportingGateOpen,
+  notifyDebugSessionLost,
   onDebugExplicitStart,
 } from './voice-debug-transcript-wire.js';
 import type { DebugPlaybackStatusInput } from './voice-debug-transcript-contract.js';
@@ -786,6 +787,8 @@ export class VoiceController {
   private sessionHelp: SessionHelpPayload | null = null;
   private activePlaybackId: string | null = null;
   /** WS-side debug transcript lease (ptone/scion#12597 S2b); fenced on any malformed frame. */
+  /** Ready epoch under which the active playback started; never report it under another. */
+  private activePlaybackEpoch = 0;
   private readonly debugWire = new DebugTranscriptWire();
   private readonly unsubscribeDebugExplicitStart = onDebugExplicitStart(() =>
     this.debugWire.markExplicitStart()
@@ -967,13 +970,13 @@ export class VoiceController {
         onControlMessage: (msg) => this.handleControlMessage(msg),
         onPlaybackFrame: (frame) => this.handlePlaybackFrame(frame),
         onClose: (info) => this.handleTransportClose(info),
-        onDebugTranscriptState: (raw, granted) => {
+        onDebugTranscriptState: (raw, granted, readyEpoch) => {
           // Synchronous: a malformed or ungranted frame fences before anything else runs.
           if (!granted) {
             this.debugWire.fence();
             return;
           }
-          this.debugWire.onFrame(raw);
+          this.debugWire.onFrame(raw, readyEpoch);
         },
         onProtocolError: (err) => {
           this.error = {
@@ -6045,6 +6048,7 @@ export class VoiceController {
       this.errorIsTransientPlayback = false;
     }
     this.activePlaybackId = msg.playback_id;
+    this.activePlaybackEpoch = this.wsClient.currentEpoch;
     this.activePlaybackGeneration = msg.generation;
     this.lastAckedSeq = msg.start_seq - 1;
     this.committedSeq = msg.start_seq - 1;
@@ -6246,6 +6250,7 @@ export class VoiceController {
     outcome: 'ok' | 'interrupted' | 'failed'
   ): void {
     if (kind !== 'cue' && kind !== 'reply') return;
+    if (this.activePlaybackEpoch !== this.wsClient.currentEpoch) return;
     if (!this.debugWire.isAuthorized(Date.now()) || !debugReportingGateOpen()) return;
     const input: DebugPlaybackStatusInput = {
       ...(this.activePlaybackId ? { playbackId: this.activePlaybackId } : {}),
@@ -6654,7 +6659,9 @@ export class VoiceController {
   }
 
   private handleTransportClose(info: VoiceCloseInfo): void {
-    if (this.debugWire.getState().active) this.debugWire.fence();
+    notifyDebugSessionLost();
+    const wire = this.debugWire.getState();
+    if (wire.active || wire.explicitStartPending) this.debugWire.fence();
     this.stopReadinessRenewal();
     this.sessionHelp = null;
     this.endLocalSessionActivity();

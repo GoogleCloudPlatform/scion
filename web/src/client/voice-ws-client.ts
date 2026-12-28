@@ -129,7 +129,7 @@ export interface VoiceWSClientCallbacks {
    * Raw, unvalidated `debug.transcript.state` payload, delivered before generic
    * validation. `granted` is false when debug_transcript_v1 was not negotiated.
    */
-  onDebugTranscriptState?: (raw: unknown, granted: boolean) => void;
+  onDebugTranscriptState?: (raw: unknown, granted: boolean, readyEpoch: number) => void;
 }
 
 export type WebSocketFactory = (url: string, protocols: string[]) => WebSocket;
@@ -499,6 +499,7 @@ export const PREFERRED_CREDIT_WINDOW_FRAMES = 64;
 
 /** Cheap pre-validation peek: true only for JSON objects typed `debug.transcript.state`. */
 function peekDebugTranscriptState(data: string): { matched: boolean; raw?: unknown } {
+  if (!data.includes(DEBUG_TRANSCRIPT_STATE_TYPE)) return { matched: false };
   try {
     const raw: unknown = JSON.parse(data);
     if (
@@ -1239,7 +1240,11 @@ export class VoiceWSClient {
       // one still reaches the fence instead of being dropped as a protocol error.
       const debugRaw = peekDebugTranscriptState(data);
       if (debugRaw.matched) {
-        this.callbacks.onDebugTranscriptState?.(debugRaw.raw, this.debugTranscriptGranted);
+        this.callbacks.onDebugTranscriptState?.(
+          debugRaw.raw,
+          this.debugTranscriptGranted,
+          this.state === 'connected' ? this.epoch : 0
+        );
         return;
       }
       let msg: ServerVoiceMessage;

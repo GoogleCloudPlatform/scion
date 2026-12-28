@@ -204,3 +204,43 @@ describe('DebugTranscriptWire decode-error fence on an active lease', () => {
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
+describe('DebugTranscriptWire epoch and Start binding', () => {
+  it('ignores valid frames for a non-current ready epoch without changing state', () => {
+    const w = activeWire();
+    const before = w.getState();
+    expect(w.onFrame(valid({ epoch: 9 }), 7)).toEqual({
+      kind: 'ignored',
+      reason: 'epoch_mismatch',
+    });
+    expect(w.onFrame(valid({ epoch: 9, active: false }), 7)).toEqual({
+      kind: 'ignored',
+      reason: 'epoch_mismatch',
+    });
+    expect(w.getState()).toBe(before);
+    expect(w.onFrame(valid({ active: 'x' }), 7)).toEqual({ kind: 'fenced' });
+  });
+
+  it('applies an active frame that raced ahead of Start only once Start is marked', () => {
+    const w = new DebugTranscriptWire();
+    w.onFrame(valid({ active: false }));
+    expect(w.onFrame(valid({ epoch: 8 })).kind).toBe('ignored');
+    expect(w.isAuthorized(NOW)).toBe(false);
+    w.markExplicitStart();
+    expect(w.isAuthorized(NOW)).toBe(true);
+  });
+
+  it('drops a deferred active frame on fence or new session', () => {
+    for (const drop of [
+      (w: DebugTranscriptWire) => w.fence(),
+      (w: DebugTranscriptWire) => w.resetForNewSession(),
+    ]) {
+      const w = new DebugTranscriptWire();
+      w.onFrame(valid({ active: false }));
+      w.onFrame(valid({ epoch: 8 }));
+      drop(w);
+      w.markExplicitStart();
+      expect(w.isAuthorized(NOW)).toBe(false);
+    }
+  });
+});

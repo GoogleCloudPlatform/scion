@@ -37,11 +37,12 @@ import {
   type DebugLeaseState,
   type DebugPlaybackStatusFrame,
   type DebugPlaybackStatusInput,
+  type DebugTranscriptStateFrame,
 } from './voice-debug-transcript-contract.js';
 
 export type DebugWireFrameResult =
   | { readonly kind: 'applied'; readonly active: boolean }
-  | { readonly kind: 'ignored'; readonly reason: DebugLeaseIgnoreReason }
+  | { readonly kind: 'ignored'; readonly reason: DebugLeaseIgnoreReason | 'epoch_mismatch' }
   | { readonly kind: 'fenced' };
 
 /** Returns a fenced inactive state at the current epoch; never extends a cutoff. */
@@ -59,21 +60,39 @@ function fencedState(state: DebugLeaseState): DebugLeaseState {
 
 export class DebugTranscriptWire {
   private state: DebugLeaseState = INITIAL_DEBUG_LEASE_STATE;
+  /**
+   * A valid current-epoch active frame that arrived before the user's Start was
+   * confirmed. Applied only if a successful Start follows in the same session;
+   * dropped by any fence, inactive frame or session change.
+   */
+  private deferredActive: DebugTranscriptStateFrame | null = null;
 
   getState(): DebugLeaseState {
     return this.state;
   }
 
-  /** Handles one raw (already JSON-parsed, unvalidated) `debug.transcript.state` payload. */
-  onFrame(raw: unknown): DebugWireFrameResult {
+  /**
+   * Handles one raw (already JSON-parsed, unvalidated) `debug.transcript.state`
+   * payload. `currentEpoch` is the socket's ready epoch: a valid frame for any
+   * other epoch is ignored without touching state, while a malformed frame
+   * always fences.
+   */
+  onFrame(raw: unknown, currentEpoch?: number): DebugWireFrameResult {
     const decoded = decodeDebugTranscriptState(raw);
     if (!decoded.ok) {
       this.fence();
       return { kind: 'fenced' };
     }
+    if (currentEpoch !== undefined && decoded.value.epoch !== currentEpoch) {
+      return { kind: 'ignored', reason: 'epoch_mismatch' };
+    }
+    if (!decoded.value.active) this.deferredActive = null;
     const reduction = reduceDebugTranscriptState(this.state, decoded.value);
     this.state = reduction.state;
     if (!reduction.applied) {
+      if (reduction.ignored === 'restart_requires_user_start') {
+        this.deferredActive = decoded.value;
+      }
       return { kind: 'ignored', reason: reduction.ignored ?? 'stale_epoch' };
     }
     if (!reduction.state.active) notifyDebugLeaseFenced();
@@ -82,13 +101,21 @@ export class DebugTranscriptWire {
 
   /** Synchronously stops the lease; idempotent. */
   fence(): void {
+    this.deferredActive = null;
     this.state = fencedState(this.state);
     notifyDebugLeaseFenced();
   }
 
-  /** Records the user's explicit Start so the next active frame may enable the lease. */
+  /**
+   * Records a successful, still-current Start so the next active frame may
+   * enable the lease. An active frame that raced ahead of the Start response is
+   * applied now.
+   */
   markExplicitStart(): void {
     this.state = markExplicitStart(this.state);
+    const deferred = this.deferredActive;
+    this.deferredActive = null;
+    if (deferred) this.state = reduceDebugTranscriptState(this.state, deferred).state;
   }
 
   /**
@@ -97,10 +124,10 @@ export class DebugTranscriptWire {
    */
   resetForNewSession(): void {
     const wasActive = this.state.active;
+    this.deferredActive = null;
     this.state = {
       ...INITIAL_DEBUG_LEASE_STATE,
       awaitingExplicitStart: this.state.awaitingExplicitStart,
-      explicitStartPending: this.state.explicitStartPending,
     };
     if (wasActive) notifyDebugLeaseFenced();
   }
@@ -145,7 +172,12 @@ function notifyDebugLeaseFenced(): void {
 }
 
 /** The debug transcript controller registers its HTTP-side reporting gate here. */
-export function setDebugReportingGate(gate: (() => boolean) | null): void {
+export function setDebugReportingGate(
+  gate: (() => boolean) | null,
+  onlyIfCurrent?: () => boolean
+): void {
+  // Compare-and-clear: a disposed controller never removes a newer one's gate.
+  if (onlyIfCurrent !== undefined && reportingGate !== onlyIfCurrent) return;
   reportingGate = gate;
 }
 
@@ -154,7 +186,21 @@ export function debugReportingGateOpen(): boolean {
   return reportingGate?.() === true;
 }
 
-/** Subscribes to the user's explicit Start click (debug controller -> wire). */
+const sessionLostListeners = new Set<() => void>();
+
+/** Subscribes to socket close/replacement (invalidates any in-flight Start). */
+export function onDebugSessionLost(listener: () => void): () => void {
+  sessionLostListeners.add(listener);
+  return () => {
+    sessionLostListeners.delete(listener);
+  };
+}
+
+export function notifyDebugSessionLost(): void {
+  for (const l of [...sessionLostListeners]) l();
+}
+
+/** Subscribes to a successful, current Start (debug controller -> wire). */
 export function onDebugExplicitStart(listener: () => void): () => void {
   explicitStartListeners.add(listener);
   return () => {
