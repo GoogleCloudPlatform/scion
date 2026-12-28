@@ -225,6 +225,12 @@ export interface VoiceAudioEngine {
   setOutputSink?(sinkId: string): Promise<boolean>;
   /** Immediately flushes queued playback audio and advances the generation floor. */
   flushPlayback(minGeneration: number): void;
+  /**
+   * Optional: resets playback session state (worklet minGeneration, queued audio,
+   * frame counters, and output node isolation) on a changed voice session without
+   * closing AudioContext or disrupting microphone capture.
+   */
+  resetPlaybackSession?(): void;
   /** Releases AudioContext and worklet nodes (used on account teardown / unload). */
   dispose(): void;
 }
@@ -274,6 +280,8 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   private audioCtx: AudioContext | null = null;
   private workletLoadPromise: Promise<void> | null = null;
   private playbackNode: AudioWorkletNode | null = null;
+  private playbackSessionToken = 0;
+  private minPlaybackGeneration = 1;
   private selectedSinkId = '';
   private onUnderrunCallback: ((generation?: number) => void) | null = null;
   private onGapCallback: ((durationMs: number, generation?: number) => void) | null = null;
@@ -392,7 +400,20 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     ) => void,
     options?: VoicePlaybackFrameOptions
   ): Promise<void> {
-    const ctx = await this.ensureAudioContextWithWorklet();
+    const sessionToken = this.playbackSessionToken;
+    if (generation < this.minPlaybackGeneration) return;
+    let ctx: AudioContext;
+    try {
+      ctx = await this.ensureAudioContextWithWorklet();
+    } catch (err) {
+      if (sessionToken !== this.playbackSessionToken || generation < this.minPlaybackGeneration) {
+        return;
+      }
+      throw err;
+    }
+    if (sessionToken !== this.playbackSessionToken || generation < this.minPlaybackGeneration) {
+      return;
+    }
     this.onRenderedCallback = onRendered;
     if (!this.playbackNode) {
       const node = new AudioWorkletNode(ctx, 'scion-voice-playback', {
@@ -403,7 +424,11 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
           sourceSampleRateHz: format.sample_rate_hz,
         },
       });
+      const nodeSessionToken = this.playbackSessionToken;
       node.port.onmessage = (event: MessageEvent) => {
+        if (node !== this.playbackNode || nodeSessionToken !== this.playbackSessionToken) {
+          return;
+        }
         const msg = event.data as {
           type?: string;
           generation?: number;
@@ -537,12 +562,37 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   }
 
   flushPlayback(minGeneration: number): void {
+    if (minGeneration > this.minPlaybackGeneration) {
+      this.minPlaybackGeneration = minGeneration;
+    }
     this.frameCounter.flush(minGeneration);
     if (!this.playbackNode) return;
     try {
       this.playbackNode.port.postMessage({ type: 'flush', minGeneration });
     } catch {
       // Ignore closed port.
+    }
+  }
+
+  resetPlaybackSession(): void {
+    this.playbackSessionToken++;
+    this.minPlaybackGeneration = 1;
+    this.onRenderedCallback = null;
+    this.frameCounter.reset();
+    if (this.playbackNode) {
+      const node = this.playbackNode;
+      this.playbackNode = null;
+      node.port.onmessage = null;
+      try {
+        node.port.postMessage({ type: 'reset' });
+      } catch {
+        // Ignore closed port.
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore already-disconnected node.
+      }
     }
   }
 
@@ -561,6 +611,8 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   }
 
   dispose(): void {
+    this.playbackSessionToken++;
+    this.minPlaybackGeneration = 1;
     this.resetPlaybackGraph();
     this.frameCounter.reset();
     this.onRenderedCallback = null;
