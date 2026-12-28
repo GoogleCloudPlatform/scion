@@ -705,6 +705,8 @@ export interface SessionReadyMessage {
   catchup_recap_v1?: boolean;
   /** True only when the Hub granted the reply_renderer_v1 capability for this session. */
   reply_renderer_v1?: boolean;
+  /** Present only with spoken_confirm_v1; explicit false means spoken sends cannot be verified. Absent means unknown. */
+  spoken_send_verification?: boolean;
   /** True only when the Hub granted the draft capability for this session. */
   draft?: boolean;
   /** True only when the Hub granted the recall capability for this session. */
@@ -1802,6 +1804,12 @@ export function decodeServerMessage(
       }
       if (m.reply_renderer_v1 !== undefined && typeof m.reply_renderer_v1 !== 'boolean') {
         throw new Error('session.ready invalid reply_renderer_v1');
+      }
+      if (
+        m.spoken_send_verification !== undefined &&
+        typeof m.spoken_send_verification !== 'boolean'
+      ) {
+        throw new Error('session.ready invalid spoken_send_verification');
       }
       if (m.draft !== undefined && typeof m.draft !== 'boolean') {
         throw new Error('session.ready invalid draft');

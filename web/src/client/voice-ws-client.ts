@@ -521,6 +521,7 @@ export class VoiceWSClient {
   private replyRendererV1 = false;
   private replyStateV1 = false;
   private spokenConfirm = false;
+  private spokenSendVerification: boolean | null = null;
   private recall = false;
   private directAnswers = false;
   private helpCatalogV1 = false;
@@ -591,6 +592,11 @@ export class VoiceWSClient {
   /** True only when the Hub granted spoken_confirm_v1 for the current session. */
   get spokenConfirmGranted(): boolean {
     return this.spokenConfirm;
+  }
+
+  /** Explicit Hub report for spoken-send verification; null means unknown or not negotiated. */
+  get spokenSendVerificationReported(): boolean | null {
+    return this.spokenSendVerification;
   }
 
   /** True only when the Hub granted the recall capability for the current session. */
@@ -841,6 +847,7 @@ export class VoiceWSClient {
       this.continuity = false;
       this.continuityDegraded = false;
       this.spokenConfirm = false;
+      this.spokenSendVerification = null;
       this.recall = false;
       this.directAnswers = false;
       this.playRetryV1 = false;
@@ -887,6 +894,7 @@ export class VoiceWSClient {
     this.continuity = false;
     this.continuityDegraded = false;
     this.spokenConfirm = false;
+    this.spokenSendVerification = null;
     this.recall = false;
     this.directAnswers = false;
     this.replyStateV1 = false;
@@ -1226,6 +1234,10 @@ export class VoiceWSClient {
         msg.reply_renderer_v1 === true || grantedCaps.includes('reply_renderer_v1');
       this.replyStateV1 = grantedCaps.includes('reply_state_v1');
       this.spokenConfirm = grantedCaps.includes('spoken_confirm_v1');
+      this.spokenSendVerification =
+        this.spokenConfirm && typeof msg.spoken_send_verification === 'boolean'
+          ? msg.spoken_send_verification
+          : null;
       this.recall = msg.recall === true || grantedCaps.includes('recall');
       this.directAnswers = grantedCaps.includes('direct_answers');
       this.helpCatalogV1 = grantedCaps.includes('help_catalog_v1');

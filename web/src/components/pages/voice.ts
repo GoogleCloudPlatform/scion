@@ -282,6 +282,7 @@ export class ScionPageVoice extends LitElement {
     },
     spokenConfirmGranted: false,
     spokenUnsupportedNotice: null,
+    spokenSendUnavailableNotice: null,
     memoryStatus: null,
     memoryProposals: [],
     memoryAnnouncement: '',
@@ -5917,6 +5918,7 @@ export class ScionPageVoice extends LitElement {
 
           ${this.hotwordTestMode ||
           this.voiceState.spokenUnsupportedNotice ||
+          this.voiceState.spokenSendUnavailableNotice ||
           (getVoiceProviderStatus() === 'unconfigured' && connectionState !== 'connected')
             ? nothing
             : html`<p class="hint-text">
@@ -5927,6 +5929,13 @@ export class ScionPageVoice extends LitElement {
             ? html`
                 <p class="scoped-warning" data-spoken-unsupported-notice role="status">
                   ${this.voiceState.spokenUnsupportedNotice}
+                </p>
+              `
+            : nothing}
+          ${this.voiceState.spokenSendUnavailableNotice
+            ? html`
+                <p class="scoped-warning" data-spoken-send-unavailable-notice role="status">
+                  ${this.voiceState.spokenSendUnavailableNotice}
                 </p>
               `
             : nothing}

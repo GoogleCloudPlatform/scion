@@ -320,6 +320,13 @@ export const CARD_PLAY_UNAVAILABLE_COPY = 'This reply is no longer available to 
 export const SPOKEN_UNSUPPORTED_COPY =
   "This Hub can't confirm spoken sends with this app version. Live won't listen, and nothing was sent.";
 
+/**
+ * Text-only notice shown once per ready epoch when the Hub explicitly reports
+ * that spoken sends cannot be verified for the provider. Never spoken.
+ */
+export const SPOKEN_SEND_UNAVAILABLE_COPY =
+  'You can’t send messages by voice with this provider. Use Chat to send a message.';
+
 export const CARD_PLAY_FORBIDDEN_COPY =
   'Audio unavailable for this reply. You can read the reply here.';
 
@@ -457,6 +464,8 @@ export interface VoiceControllerState {
   readonly spokenConfirmGranted: boolean;
   /** Content-free, truthful notice shown while spoken sends are unsupported by the Hub. */
   readonly spokenUnsupportedNotice: string | null;
+  /** Inline notice when the Hub explicitly reports spoken sends cannot be verified; null otherwise. */
+  readonly spokenSendUnavailableNotice: string | null;
   /** Personal memory session status (null when hub.voice_mode is inactive). */
   readonly memoryStatus: VoiceMemoryStatusView | null;
   /** Voice-initiated save preview cards (`memory.proposal`). */
@@ -1102,6 +1111,7 @@ export class VoiceController {
       longMessageWarning: this.longMessageWarning,
       spokenConfirmGranted: this.wsClient.spokenConfirmGranted,
       spokenUnsupportedNotice: this.spokenUnsupportedNotice,
+      spokenSendUnavailableNotice: this.spokenSendUnavailableNoticeText(),
       memoryStatus: this.memoryStatus,
       memoryProposals: this.memoryProposals,
       memoryAnnouncement: this.memoryAnnouncement,
@@ -2839,6 +2849,19 @@ export class VoiceController {
     if (changed) {
       this.notify();
     }
+  }
+
+  /**
+   * Derived from the current ready epoch only: explicit false from the Hub
+   * while connected and spoken_confirm_v1 is granted. Absent/true yields null,
+   * and the legacy unsupported notice takes precedence (not granted).
+   */
+  private spokenSendUnavailableNoticeText(): string | null {
+    if (this.connectionState !== 'connected') return null;
+    if (!this.wsClient.spokenConfirmGranted) return null;
+    return this.wsClient.spokenSendVerificationReported === false
+      ? SPOKEN_SEND_UNAVAILABLE_COPY
+      : null;
   }
 
   /** True once a ready session lacks spoken_confirm_v1: no send-capable input may start. */

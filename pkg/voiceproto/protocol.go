@@ -1006,6 +1006,11 @@ type SessionReadyMessage struct {
 	// ReplyRendererV1 is true only when the client requested reply_renderer_v1
 	// and the Hub experiment hub.voice_mode is enabled.
 	ReplyRendererV1 bool `json:"reply_renderer_v1,omitempty"`
+	// SpokenSendVerification reports, only when spoken_confirm_v1 is negotiated
+	// and the provider's capability is authoritatively known, whether spoken
+	// sends can be verified. An explicit false must survive serialization;
+	// nil (omitted) means unknown.
+	SpokenSendVerification *bool `json:"spoken_send_verification,omitempty"`
 	// Continuity fields are populated only when SubprotocolV1Ext and the
 	// "continuity" capability are negotiated.
 	ContinuationID          string                    `json:"continuation_id,omitempty"`

@@ -29,7 +29,7 @@ import {
 } from './testing/voice-fakes.js';
 import { silence, tone } from './testing/synthetic-pcm.js';
 import { resetVoiceEventsStateForTests } from './voice-events.js';
-import { SPOKEN_UNSUPPORTED_COPY } from './voice-controller.js';
+import { SPOKEN_SEND_UNAVAILABLE_COPY, SPOKEN_UNSUPPORTED_COPY } from './voice-controller.js';
 import {
   decodeAudioFrame,
   defaultAudioFormat,
@@ -307,6 +307,60 @@ describe('spoken_confirm_v1 on the web', () => {
       expect(earlyAt - ackAt).toBeLessThan(ECHO_TAIL_MS);
       const frames = inputFrames(sock).filter((f) => f.streamId === Number(early.stream_id));
       expect([0, 1]).toContain(frames[0]!.sequence);
+      expect(sock.controls('card.action')).toEqual([]);
+      expect(obsoleteSendFrames(sock)).toEqual([]);
+    });
+  });
+
+  describe('spoken_send_verification notice', () => {
+    it('is null for true and absent, and set once for explicit false', async () => {
+      for (const v of [true, undefined]) {
+        harness({ spokenSendVerification: v });
+        await h.start();
+        expect(h.controller.getState().spokenSendUnavailableNotice).toBeNull();
+      }
+      harness({ spokenSendVerification: false });
+      await h.start();
+      expect(h.controller.getState().spokenSendUnavailableNotice).toBe(
+        SPOKEN_SEND_UNAVAILABLE_COPY
+      );
+      expect(h.controller.getState().spokenUnsupportedNotice).toBeNull();
+    });
+
+    it('is not shown when spoken_confirm_v1 is not granted (legacy notice wins)', async () => {
+      harness({ spokenConfirm: false, spokenSendVerification: false });
+      await h.start();
+      const state = h.controller.getState();
+      expect(state.spokenUnsupportedNotice).toBe(SPOKEN_UNSUPPORTED_COPY);
+      expect(state.spokenSendUnavailableNotice).toBeNull();
+    });
+
+    it('stays idempotent on a duplicate ready, clears on disconnect and follows reconnect changes', async () => {
+      harness({ spokenSendVerification: false });
+      await h.start();
+      const first = h.socket();
+      first.completeHandshake({ spokenSendVerification: false });
+      expect(h.controller.getState().spokenSendUnavailableNotice).toBe(
+        SPOKEN_SEND_UNAVAILABLE_COPY
+      );
+      first.completeHandshake({ spokenSendVerification: true });
+      expect(h.controller.getState().spokenSendUnavailableNotice).toBeNull();
+      first.completeHandshake({ spokenSendVerification: false });
+      expect(h.controller.getState().spokenSendUnavailableNotice).toBe(
+        SPOKEN_SEND_UNAVAILABLE_COPY
+      );
+      h.controller.disconnect();
+      expect(h.controller.getState().spokenSendUnavailableNotice).toBeNull();
+    });
+
+    it('emits no audio or dispatch and leaves non-send capture working', async () => {
+      harness({ spokenSendVerification: false });
+      await h.start();
+      const sock = h.socket();
+      expect(sock.frameCount).toBe(0);
+      expect(h.controller.getState().micState).not.toBe('mic_off');
+      await h.feed([silence(200), speech(1500), silence(1500)]);
+      expect(sock.inputStarts.length).toBeGreaterThan(0);
       expect(sock.controls('card.action')).toEqual([]);
       expect(obsoleteSendFrames(sock)).toEqual([]);
     });

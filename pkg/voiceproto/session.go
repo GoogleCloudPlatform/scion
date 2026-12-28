@@ -1303,6 +1303,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		DebugTranscriptV1:  s.debugTranscriptNegotiated,
 		Help:               helpPayload,
 	}
+	if s.spokenNegotiated {
+		ready.SpokenSendVerification = s.spokenSendVerificationLocked()
+	}
 	if s.extSubprotocol {
 		var granted []string
 		if s.autoTurns {

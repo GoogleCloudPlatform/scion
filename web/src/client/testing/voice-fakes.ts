@@ -152,6 +152,7 @@ export class RecordingSocket {
       autoTurns?: boolean | undefined;
       idleTimeoutMs?: number | undefined;
       spokenConfirm?: boolean | undefined;
+      spokenSendVerification?: boolean | undefined;
     } = {}
   ): void {
     this.readyState = RecordingSocket.OPEN;
@@ -161,6 +162,9 @@ export class RecordingSocket {
         v: 1,
         type: 'session.ready',
         capabilities: options.spokenConfirm === false ? [] : ['spoken_confirm_v1'],
+        ...(options.spokenSendVerification === undefined
+          ? {}
+          : { spoken_send_verification: options.spokenSendVerification }),
         session_id: 'vs_auto_1',
         epoch: 1,
         audio: defaultAudioFormat(),
@@ -218,6 +222,7 @@ export function createAutoHarness(
     autoTurns?: boolean;
     autoEnabled?: boolean;
     spokenConfirm?: boolean;
+    spokenSendVerification?: boolean | undefined;
   } = {}
 ): AutoHarness {
   setVoicePreferences({ mode: 'toggle_talk' });
@@ -237,6 +242,7 @@ export function createAutoHarness(
             s.completeHandshake({
               autoTurns: options.autoTurns,
               spokenConfirm: options.spokenConfirm,
+              spokenSendVerification: options.spokenSendVerification,
             })
           );
         }
