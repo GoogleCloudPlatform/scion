@@ -23,14 +23,17 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
 
-// Session-level planning-budget tests for the per-user provider turn limiter.
-// A real voiceproto.Session runs over rateLimitedProvider wrapping the
-// deterministic SimProvider, with a hand-advanced fake clock and a tiny
-// budget (production limits are untouched). Nothing sleeps, calls a live
-// provider, or sends. Tests named ...Current... pin today's behavior (the
-// exhaustion is surfaced as a recoverable session.error, not a spoken line);
-// the Pending tests record the requested behavior and are skipped until the
-// session wiring lands.
+// Session-level planning-budget baseline for the per-user provider turn
+// limiter. A real voiceproto.Session runs over rateLimitedProvider wrapping the
+// deterministic SimProvider, with a hand-advanced fake clock and a tiny budget
+// (production limits are untouched). Nothing sleeps, calls a live provider, or
+// sends.
+//
+// These tests pin CURRENT behavior only: exhaustion is surfaced as a
+// recoverable session.error with no audio. The session.error assertions are
+// expected to be superseded when the budget-exhaustion spoken/caption outcome
+// is wired (tracked in ptone/scion#13032); update them then. The zero-send,
+// zero-extra-provider-call, no-retry and recovery assertions should survive.
 
 type budgetProbeProvider struct {
 	*voiceproto.SimProvider
@@ -111,7 +114,9 @@ func (r *budgetRig) turn(t *testing.T, id, transcript string) budgetObserved {
 		case voiceproto.SessionErrorMessage:
 			o.errs = append(o.errs, v)
 		case voiceproto.CaptionUpdateMessage:
-			o.captions++
+			if v.Speaker == voiceproto.CaptionSpeakerAssistant {
+				o.captions++
+			}
 		case voiceproto.PlaybackStartMessage:
 			o.starts++
 		}
@@ -140,7 +145,10 @@ func TestPlanningBudget_CurrentSynthesisExhaustionIsSilentRecoverableError(t *te
 	if o.frames != 0 || o.starts != 0 {
 		t.Fatalf("frames=%d playbacks=%d, want no audio (no partial speech)", o.frames, o.starts)
 	}
-	if len(o.errs) != 1 || o.errs[0].Code != voiceproto.ErrCodeProviderError || o.errs[0].Stage != "speech_synthesis" || !o.errs[0].Recoverable {
+	if o.captions != 0 {
+		t.Fatalf("assistant captions = %d, want 0", o.captions)
+	}
+	if len(o.errs) != 1 || o.errs[0].Code != voiceproto.ErrCodeProviderError || o.errs[0].Stage != voiceproto.ErrorStageSpeechSynthesis || !o.errs[0].Recoverable {
 		t.Fatalf("session errors = %+v, want one recoverable provider_error at speech_synthesis", o.errs)
 	}
 	r.assertNoSends(t)
@@ -160,8 +168,11 @@ func TestPlanningBudget_CurrentPlanningExhaustionNeverReachesProviderOrSends(t *
 	if r.inner.plans != 0 || r.inner.synths != 0 {
 		t.Fatalf("upstream plans=%d synths=%d, want 0 and 0", r.inner.plans, r.inner.synths)
 	}
-	if o.frames != 0 || o.starts != 0 {
-		t.Fatalf("frames=%d playbacks=%d, want no audio", o.frames, o.starts)
+	if o.frames != 0 || o.starts != 0 || o.captions != 0 {
+		t.Fatalf("frames=%d playbacks=%d captions=%d, want no audio or assistant caption", o.frames, o.starts, o.captions)
+	}
+	if len(o.errs) != 1 || o.errs[0].Stage != voiceproto.ErrorStagePlanning || !o.errs[0].Recoverable {
+		t.Fatalf("session errors = %+v, want one recoverable error at the planning stage", o.errs)
 	}
 	r.assertNoSends(t)
 }
@@ -203,12 +214,4 @@ func TestPlanningBudget_RecoveryAfterRefillSpeaksNormally(t *testing.T) {
 		t.Fatalf("recovered turn: err=%v frames=%d errs=%+v, want normal speech", o.err, o.frames, o.errs)
 	}
 	r.assertNoSends(t)
-}
-
-func TestPlanningBudget_PendingSynthesisExhaustionSpeaksOneBundledLine(t *testing.T) {
-	t.Skip("pending session wiring: issue requires one safe bundled spoken line when exhausted during synthesis; today it is a recoverable session.error")
-}
-
-func TestPlanningBudget_PendingPlanningExhaustionSpeaksUnavailableNotice(t *testing.T) {
-	t.Skip("pending session wiring: issue requires one truthful spoken notice (no agent offer, no retry, no send) when exhausted at planning; today it is a recoverable session.error")
 }
