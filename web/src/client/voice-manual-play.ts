@@ -150,6 +150,14 @@ export interface PendingManualPlay {
   readonly committedRevision: number | null;
   /** Authoritative revision observed on `claiming` (`> committedRevision`), or null before claim. */
   readonly claimedRevision: number | null;
+  /** True when matching local WS `playback.start` was observed for this attempt. */
+  readonly playbackObserved: boolean;
+  /**
+   * True when an earlier unresolved attempt timed out at the same revision and
+   * binding, making pre-HTTP `play_refused` wakes ambiguous until HTTP 200
+   * confirms this attempt owns `expectedRevision + 1`.
+   */
+  readonly requiresHttpCommitBeforeRefusal: boolean;
   readonly installationId: string;
   readonly deviceId: string;
   readonly sessionId: string;
@@ -180,6 +188,12 @@ export interface ManualPlayHttpAcceptedResult {
   /** HTTP 200 on manual Play never transitions a card to `Played`. */
   readonly settledAsPlayed: false;
   readonly pending: PendingManualPlay | null;
+  /**
+   * Populated when an ambiguous early `play_refused` wake was buffered while
+   * this attempt's HTTP POST was in flight and flushed once HTTP 200 confirmed
+   * ownership of `committedRevision`.
+   */
+  readonly earlyRefusal?: Extract<ManualPlayWakeHandleResult, { readonly matched: true }>;
 }
 
 export type ManualPlayDeliveryReconcileOutcome =
@@ -200,6 +214,7 @@ export interface ManualPlayDeliveryReconcileResult {
 export type ManualPlayWakeHandleResult =
   | {
       readonly matched: false;
+      readonly buffered?: boolean;
     }
   | {
       readonly matched: true;
@@ -251,19 +266,32 @@ export interface VoiceManualPlayTrackerOptions {
   readonly scheduleTimers?: boolean;
 }
 
-interface RecentRefusalDedupeEntry {
+interface DedupeBindingTuple {
+  readonly installationId: string;
+  readonly deviceId: string;
+  readonly sessionId: string;
+  readonly sessionEpoch: number;
+  readonly leaseGeneration: number;
+}
+
+interface RecentRefusalDedupeEntry extends DedupeBindingTuple {
   readonly attemptId: string;
   readonly updateId: string;
   readonly revision: number;
-  readonly sessionEpoch: number;
   readonly recordedAtMs: number;
   consumedByCaption: boolean;
 }
 
-interface AttributedCaptionDedupeEntry {
+interface AttributedCaptionDedupeEntry extends DedupeBindingTuple {
   readonly attemptId: string;
-  readonly sessionEpoch: number;
   readonly recordedAtMs: number;
+}
+
+interface UnresolvedTimedOutAttempt extends DedupeBindingTuple {
+  readonly attemptId: string;
+  readonly updateId: string;
+  readonly expectedRevision: number;
+  readonly timedOutAtMs: number;
 }
 
 const NOT_OWNER_FEEDBACK =
@@ -607,6 +635,8 @@ export class VoiceManualPlayTracker {
   private nextAttemptSeq = 1;
   private readonly pendingByUpdateId = new Map<string, PendingManualPlay>();
   private readonly timersByUpdateId = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly bufferedEarlyRefusalsByAttemptId = new Map<string, VoiceManualPlayWakeDetail>();
+  private readonly unresolvedTimedOutByAttemptId = new Map<string, UnresolvedTimedOutAttempt>();
 
   private readonly attributedCaptionsByAttemptId = new Map<string, AttributedCaptionDedupeEntry>();
   private readonly recentRefusalsByAttemptId = new Map<string, RecentRefusalDedupeEntry>();
@@ -662,12 +692,25 @@ export class VoiceManualPlayTracker {
     }
 
     const attemptId = `mp_${this.nextAttemptSeq++}`;
+    const requiresHttpCommitBeforeRefusal = this.hasUnresolvedTimedOutMatch(
+      input.updateId,
+      preflight.request.expected_revision,
+      {
+        installationId: preflight.request.installation_id,
+        deviceId: preflight.request.device_id,
+        sessionId: preflight.request.session_id,
+        sessionEpoch: preflight.request.session_epoch,
+        leaseGeneration: preflight.request.lease_generation,
+      }
+    );
     const pending: PendingManualPlay = Object.freeze({
       attemptId,
       updateId: input.updateId,
       expectedRevision: preflight.request.expected_revision,
       committedRevision: null,
       claimedRevision: null,
+      playbackObserved: false,
+      requiresHttpCommitBeforeRefusal,
       installationId: preflight.request.installation_id,
       deviceId: preflight.request.device_id,
       sessionId: preflight.request.session_id,
@@ -715,8 +758,24 @@ export class VoiceManualPlayTracker {
     const updated: PendingManualPlay = Object.freeze({
       ...existing,
       committedRevision,
+      requiresHttpCommitBeforeRefusal: false,
     });
     this.pendingByUpdateId.set(updateId, updated);
+
+    const bufferedWake = this.bufferedEarlyRefusalsByAttemptId.get(attemptId);
+    if (bufferedWake) {
+      this.bufferedEarlyRefusalsByAttemptId.delete(attemptId);
+      if (matchesPlayRefusedWake(updated, bufferedWake)) {
+        const flushed = this.settleMatchedRefusal(updated, bufferedWake);
+        return {
+          accepted: true,
+          settledAsPlayed: false,
+          pending: null,
+          earlyRefusal: flushed,
+        };
+      }
+    }
+
     return {
       accepted: true,
       settledAsPlayed: false,
@@ -729,11 +788,45 @@ export class VoiceManualPlayTracker {
    * 400, 500, or network error), strictly gated on the owning `attemptId`.
    */
   recordHttpFailed(updateId: string, attemptId: string): boolean {
+    this.unresolvedTimedOutByAttemptId.delete(attemptId);
+    this.bufferedEarlyRefusalsByAttemptId.delete(attemptId);
     const existing = this.pendingByUpdateId.get(updateId);
     if (!existing || existing.attemptId !== attemptId) {
       return false;
     }
     return this.clearPending(updateId);
+  }
+
+  /**
+   * Records matching local WS `playback.start(kind: 'proactive_update')`
+   * evidence for an active attempt so a coalesced `spoken`/`interrupted`
+   * settlement (where the intermediate `claiming` refresh was coalesced) can
+   * still settle cleanly once an authoritative post-commit revision arrives.
+   */
+  recordLocalPlaybackStarted(
+    updateId: string,
+    binding: VoiceManualPlayBinding | null | undefined
+  ): boolean {
+    const existing = this.pendingByUpdateId.get(updateId);
+    if (!existing || !binding || !matchesBindingTuple(existing, binding)) {
+      return false;
+    }
+    if (existing.playbackObserved) {
+      return true;
+    }
+    const claimedAtMs = existing.claimedAtMs ?? this.now();
+    this.pendingByUpdateId.set(
+      updateId,
+      Object.freeze({
+        ...existing,
+        playbackObserved: true,
+        claimedAtMs,
+      })
+    );
+    if (!existing.claiming) {
+      this.armTimer(updateId, existing.attemptId, this.settleTimeoutMs, 'settle_timeout');
+    }
+    return true;
   }
 
   /**
@@ -814,9 +907,27 @@ export class VoiceManualPlayTracker {
     }
 
     if (deliveryStatus === 'spoken' || deliveryStatus === 'interrupted') {
-      const minSettledRevision =
-        existing.claimedRevision !== null ? existing.claimedRevision + 1 : commitRev + 2;
-      if (revision < minSettledRevision) {
+      // Revision distance alone cannot prove playback (e.g. metadata writes
+      // such as mark_seen/mute_source can bump revision while retaining
+      // historical 'spoken'). Require either an observed post-commit claim
+      // or matching local playback evidence for this attempt.
+      if (existing.claimedRevision !== null) {
+        if (revision <= existing.claimedRevision) {
+          return {
+            outcome: 'stale_ignored',
+            settledAsPlayed: false,
+            clearedPending: false,
+          };
+        }
+      } else if (existing.playbackObserved) {
+        if (revision <= commitRev) {
+          return {
+            outcome: 'stale_ignored',
+            settledAsPlayed: false,
+            clearedPending: false,
+          };
+        }
+      } else {
         return {
           outcome: 'stale_ignored',
           settledAsPlayed: false,
@@ -879,6 +990,20 @@ export class VoiceManualPlayTracker {
       return { matched: false };
     }
 
+    if (pending.committedRevision === null && pending.requiresHttpCommitBeforeRefusal) {
+      if (!this.bufferedEarlyRefusalsByAttemptId.has(pending.attemptId)) {
+        this.bufferedEarlyRefusalsByAttemptId.set(pending.attemptId, wake);
+      }
+      return { matched: false, buffered: true };
+    }
+
+    return this.settleMatchedRefusal(pending, wake);
+  }
+
+  private settleMatchedRefusal(
+    pending: PendingManualPlay,
+    wake: VoiceManualPlayWakeDetail
+  ): Extract<ManualPlayWakeHandleResult, { readonly matched: true }> {
     const nowMs = this.now();
     this.pruneDedupeState(nowMs);
     const attributedCaption = this.attributedCaptionsByAttemptId.get(pending.attemptId);
@@ -896,7 +1021,11 @@ export class VoiceManualPlayTracker {
           attemptId: pending.attemptId,
           updateId: pending.updateId,
           revision: rev,
+          installationId: pending.installationId,
+          deviceId: pending.deviceId,
+          sessionId: pending.sessionId,
           sessionEpoch: pending.sessionEpoch,
+          leaseGeneration: pending.leaseGeneration,
           recordedAtMs: nowMs,
           consumedByCaption: false,
         });
@@ -955,7 +1084,7 @@ export class VoiceManualPlayTracker {
       }
       const active = this.findPendingByAttemptId(attribution.attemptId);
       if (active && active.sessionEpoch === sessionEpoch) {
-        this.recordAttributedCaption(active.attemptId, sessionEpoch, nowMs);
+        this.recordAttributedCaption(active, nowMs);
         return {
           feedback: AUDIO_UNAVAILABLE_COPY,
           suppressAnnouncement: false,
@@ -995,7 +1124,7 @@ export class VoiceManualPlayTracker {
         active.sessionEpoch === sessionEpoch &&
         (active.committedRevision ?? active.expectedRevision + 1) === attribution.revision
       ) {
-        this.recordAttributedCaption(active.attemptId, sessionEpoch, nowMs);
+        this.recordAttributedCaption(active, nowMs);
         return {
           feedback: AUDIO_UNAVAILABLE_COPY,
           suppressAnnouncement: false,
@@ -1029,7 +1158,7 @@ export class VoiceManualPlayTracker {
 
     if (matchingActive.length === 1 && matchingRefusals.length === 0) {
       const target = matchingActive[0];
-      this.recordAttributedCaption(target.attemptId, sessionEpoch, nowMs);
+      this.recordAttributedCaption(target, nowMs);
       return {
         feedback: AUDIO_UNAVAILABLE_COPY,
         suppressAnnouncement: false,
@@ -1075,10 +1204,11 @@ export class VoiceManualPlayTracker {
     if (!nextBinding || !nextBinding.connected || !nextBinding.playbackOwner) {
       this.attributedCaptionsByAttemptId.clear();
       this.recentRefusalsByAttemptId.clear();
-    } else if (isPositiveSafeInteger(nextBinding.sessionEpoch)) {
+      this.unresolvedTimedOutByAttemptId.clear();
+    } else {
       for (const [attemptId, entry] of [...this.attributedCaptionsByAttemptId.entries()]) {
         if (
-          entry.sessionEpoch !== nextBinding.sessionEpoch ||
+          !matchesBindingTuple(entry, nextBinding) ||
           cancelled.some((c) => c.attemptId === attemptId)
         ) {
           this.attributedCaptionsByAttemptId.delete(attemptId);
@@ -1086,10 +1216,15 @@ export class VoiceManualPlayTracker {
       }
       for (const [attemptId, entry] of [...this.recentRefusalsByAttemptId.entries()]) {
         if (
-          entry.sessionEpoch !== nextBinding.sessionEpoch ||
+          !matchesBindingTuple(entry, nextBinding) ||
           cancelled.some((c) => c.attemptId === attemptId)
         ) {
           this.recentRefusalsByAttemptId.delete(attemptId);
+        }
+      }
+      for (const [attemptId, entry] of [...this.unresolvedTimedOutByAttemptId.entries()]) {
+        if (!matchesBindingTuple(entry, nextBinding)) {
+          this.unresolvedTimedOutByAttemptId.delete(attemptId);
         }
       }
     }
@@ -1105,8 +1240,9 @@ export class VoiceManualPlayTracker {
   expireTimedOut(nowMs: number = this.now()): readonly ManualPlayCancelledEvent[] {
     const expired: ManualPlayCancelledEvent[] = [];
     for (const pending of [...this.pendingByUpdateId.values()]) {
-      if (!pending.claiming) {
+      if (!pending.claiming && !pending.playbackObserved) {
         if (nowMs - pending.startedAtMs < this.timeoutMs) continue;
+        this.recordUnresolvedTimedOut(pending, nowMs);
         this.clearPending(pending.updateId);
         const event: ManualPlayCancelledEvent = {
           attemptId: pending.attemptId,
@@ -1146,6 +1282,8 @@ export class VoiceManualPlayTracker {
     }
     this.timersByUpdateId.clear();
     this.pendingByUpdateId.clear();
+    this.bufferedEarlyRefusalsByAttemptId.clear();
+    this.unresolvedTimedOutByAttemptId.clear();
     this.attributedCaptionsByAttemptId.clear();
     this.recentRefusalsByAttemptId.clear();
   }
@@ -1161,8 +1299,11 @@ export class VoiceManualPlayTracker {
     const timer = setTimeout(() => {
       const pending = this.pendingByUpdateId.get(updateId);
       if (!pending || pending.attemptId !== attemptId) return;
-      if (reason === 'timeout' && pending.claiming) return;
-      if (reason === 'settle_timeout' && !pending.claiming) return;
+      if (reason === 'timeout' && (pending.claiming || pending.playbackObserved)) return;
+      if (reason === 'settle_timeout' && !pending.claiming && !pending.playbackObserved) return;
+      if (reason === 'timeout') {
+        this.recordUnresolvedTimedOut(pending, this.now());
+      }
       this.clearPending(updateId);
       this.onTimeout?.({
         attemptId: pending.attemptId,
@@ -1190,6 +1331,7 @@ export class VoiceManualPlayTracker {
     const existing = this.pendingByUpdateId.get(updateId);
     if (existing) {
       this.attributedCaptionsByAttemptId.delete(existing.attemptId);
+      this.bufferedEarlyRefusalsByAttemptId.delete(existing.attemptId);
     }
     return this.pendingByUpdateId.delete(updateId);
   }
@@ -1201,10 +1343,50 @@ export class VoiceManualPlayTracker {
     return null;
   }
 
-  private recordAttributedCaption(attemptId: string, sessionEpoch: number, nowMs: number): void {
-    this.attributedCaptionsByAttemptId.set(attemptId, {
-      attemptId,
-      sessionEpoch,
+  private recordUnresolvedTimedOut(pending: PendingManualPlay, nowMs: number): void {
+    this.unresolvedTimedOutByAttemptId.set(pending.attemptId, {
+      attemptId: pending.attemptId,
+      updateId: pending.updateId,
+      expectedRevision: pending.expectedRevision,
+      installationId: pending.installationId,
+      deviceId: pending.deviceId,
+      sessionId: pending.sessionId,
+      sessionEpoch: pending.sessionEpoch,
+      leaseGeneration: pending.leaseGeneration,
+      timedOutAtMs: nowMs,
+    });
+    this.enforceMapBound(this.unresolvedTimedOutByAttemptId);
+  }
+
+  private hasUnresolvedTimedOutMatch(
+    updateId: string,
+    expectedRevision: number,
+    binding: DedupeBindingTuple
+  ): boolean {
+    for (const entry of this.unresolvedTimedOutByAttemptId.values()) {
+      if (
+        entry.updateId === updateId &&
+        entry.expectedRevision === expectedRevision &&
+        entry.installationId === binding.installationId &&
+        entry.deviceId === binding.deviceId &&
+        entry.sessionId === binding.sessionId &&
+        entry.sessionEpoch === binding.sessionEpoch &&
+        entry.leaseGeneration === binding.leaseGeneration
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private recordAttributedCaption(pending: PendingManualPlay, nowMs: number): void {
+    this.attributedCaptionsByAttemptId.set(pending.attemptId, {
+      attemptId: pending.attemptId,
+      installationId: pending.installationId,
+      deviceId: pending.deviceId,
+      sessionId: pending.sessionId,
+      sessionEpoch: pending.sessionEpoch,
+      leaseGeneration: pending.leaseGeneration,
       recordedAtMs: nowMs,
     });
     this.enforceMapBound(this.attributedCaptionsByAttemptId);
@@ -1235,6 +1417,18 @@ export class VoiceManualPlayTracker {
       map.delete(next.value);
     }
   }
+}
+
+function matchesBindingTuple(entry: DedupeBindingTuple, binding: VoiceManualPlayBinding): boolean {
+  return (
+    binding.connected === true &&
+    binding.playbackOwner === true &&
+    entry.installationId === binding.installationId &&
+    entry.deviceId === binding.deviceId &&
+    entry.sessionId === binding.sessionId &&
+    entry.sessionEpoch === binding.sessionEpoch &&
+    entry.leaseGeneration === binding.leaseGeneration
+  );
 }
 
 function classifyBindingDrift(

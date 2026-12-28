@@ -398,6 +398,66 @@ describe('VoiceManualPlayTracker', () => {
     expect(tracker.recordHttpFailed('upd-1', sameRevA.attemptId)).toBe(false);
     expect(tracker.getPending('upd-1')?.attemptId).toBe(sameRevB.attemptId);
     expect(tracker.getPending('upd-1')?.committedRevision).toBeNull();
+    expect(tracker.recordHttpFailed('upd-1', sameRevB.attemptId)).toBe(true);
+
+    // Case 3: Ambiguous early refusal on same-revision retry B after A timed out is buffered
+    // until B's HTTP outcome confirms ownership of rev 4 (discarded on 409/failure, flushed once on 200).
+    const ambigA = tracker.beginPlay({
+      updateId: 'upd-ambig',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(ambigA.ok).toBe(true);
+    if (!ambigA.ok) return;
+    clock += MANUAL_PLAY_TIMEOUT_MS + 1;
+    expect(tracker.expireTimedOut(clock)).toHaveLength(1);
+
+    const ambigB = tracker.beginPlay({
+      updateId: 'upd-ambig',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(ambigB.ok).toBe(true);
+    if (!ambigB.ok) return;
+
+    // Delayed refusal for rev 4 before B's HTTP settles must NOT prematurely clear B.
+    const bufferedRes = tracker.handleWake(
+      makeRefusedWake({ update_id: 'upd-ambig', revision: 4, reason: 'device_muted' })
+    );
+    expect(bufferedRes).toEqual({ matched: false, buffered: true });
+    expect(tracker.isInFlight('upd-ambig')).toBe(true);
+
+    // If B's HTTP 200 confirms B owns rev 4, the genuine early refusal flushes exactly once.
+    const bAccepted = tracker.recordHttpAccepted('upd-ambig', ambigB.attemptId, 4, 'card_only');
+    expect(bAccepted.accepted).toBe(true);
+    expect(bAccepted.settledAsPlayed).toBe(false);
+    expect(bAccepted.earlyRefusal).toMatchObject({
+      matched: true,
+      attemptId: ambigB.attemptId,
+      updateId: 'upd-ambig',
+      reason: 'device_muted',
+      settledAsPlayed: false,
+    });
+    expect(tracker.isInFlight('upd-ambig')).toBe(false);
+
+    // If instead B's HTTP fails (e.g. 409 conflict because A won rev 4), buffered refusal is discarded.
+    const ambigC = tracker.beginPlay({
+      updateId: 'upd-ambig',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(ambigC.ok).toBe(true);
+    if (!ambigC.ok) return;
+    expect(
+      tracker.handleWake(
+        makeRefusedWake({ update_id: 'upd-ambig', revision: 4, reason: 'account_disabled' })
+      )
+    ).toEqual({ matched: false, buffered: true });
+    expect(tracker.recordHttpFailed('upd-ambig', ambigC.attemptId)).toBe(true);
+    expect(tracker.isInFlight('upd-ambig')).toBe(false);
   });
 
   it('prevents replay false success on historically spoken/interrupted cards and requires fresh post-claim revision evidence', () => {
@@ -493,7 +553,8 @@ describe('VoiceManualPlayTracker', () => {
     });
     expect(tracker.isInFlight('upd-1')).toBe(false);
 
-    // Coalesced settlement (missed intermediate claiming rev 8, observed spoken directly at rev 9).
+    // Two metadata writes (e.g. mark_seen + mute_source) bumping rev 4 -> 5 -> 6 while
+    // retaining historical 'spoken' MUST NOT prove replay without claim or local playback!
     const replay2 = tracker.beginPlay({
       updateId: 'upd-1',
       expectedRevision: 6,
@@ -503,9 +564,27 @@ describe('VoiceManualPlayTracker', () => {
     expect(replay2.ok).toBe(true);
     if (!replay2.ok) return;
     tracker.recordHttpAccepted('upd-1', replay2.attemptId, 7, 'spoken');
-    // Rev 8 (commitRev + 1) without observed claiming is still too early for settled spoken.
-    expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 8).settledAsPlayed).toBe(false);
-    // Rev 9 (commitRev + 2) settles cleanly.
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 8)).toEqual({
+      outcome: 'stale_ignored',
+      settledAsPlayed: false,
+      clearedPending: false,
+    });
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 9)).toEqual({
+      outcome: 'stale_ignored',
+      settledAsPlayed: false,
+      clearedPending: false,
+    });
+    expect(tracker.isInFlight('upd-1')).toBe(true);
+
+    // Wrong-binding local playback start is ignored.
+    expect(
+      tracker.recordLocalPlaybackStarted('upd-1', makeBinding({ sessionId: 'vs_other' }))
+    ).toBe(false);
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 9).settledAsPlayed).toBe(false);
+
+    // Matching local playback start (coalesced claiming refresh) + post-commit spoken settles cleanly.
+    expect(tracker.recordLocalPlaybackStarted('upd-1', makeBinding())).toBe(true);
+    expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 7).settledAsPlayed).toBe(false);
     expect(tracker.reconcileDeliveryStatus('upd-1', 'spoken', 9)).toEqual({
       outcome: 'played',
       settledAsPlayed: true,
@@ -757,8 +836,33 @@ describe('VoiceManualPlayTracker', () => {
     );
     expect(rc1).toMatchObject({ matched: true, suppressAnnouncement: false });
 
-    // Binding change clears dedupe bookkeeping cleanly.
-    tracker.handleBindingChange(makeBinding({ sessionEpoch: 3 }));
+    // Full binding change (including same-epoch session_id replacement and leaseGeneration drift)
+    // invalidates recent refusal dedupe bookkeeping even when no attempt is currently pending.
+    tracker.handleBindingChange(makeBinding({ sessionId: 'vs_different', sessionEpoch: 2 }));
+    expect(tracker.handleAudioUnavailableCaption(2).suppressAnnouncement).toBe(false);
+
+    const a4 = tracker.beginPlay({
+      updateId: 'upd-lease-dedupe',
+      expectedRevision: 1,
+      deviceMuted: false,
+      binding: makeBinding({ sessionId: 'vs_different', sessionEpoch: 2, leaseGeneration: 7 }),
+    });
+    expect(a4.ok).toBe(true);
+    expect(
+      tracker.handleWake(
+        makeRefusedWake({
+          update_id: 'upd-lease-dedupe',
+          revision: 2,
+          session_id: 'vs_different',
+          session_epoch: 2,
+          lease_generation: 7,
+          reason: 'synth_failed',
+        })
+      ).matched
+    ).toBe(true);
+    tracker.handleBindingChange(
+      makeBinding({ sessionId: 'vs_different', sessionEpoch: 2, leaseGeneration: 8 })
+    );
     expect(tracker.handleAudioUnavailableCaption(2).suppressAnnouncement).toBe(false);
   });
 
