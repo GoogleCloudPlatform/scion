@@ -65,25 +65,33 @@ A proactive announcement moves through six stages:
 5. **Claim, Synthesis & Verification (`ProactiveMetrics`):** claim rejections
    from the store record `ProactiveRefusalReason` (`ErrVoiceProactiveNotClaimable`
    records neutral `not_claimable`; unexpected errors record `claim_error`).
-   Downstream speech failures/skips after gates pass record
-   `ProactiveSpeechOutcomeReason` (`synth_failed`, `verify_rejected`,
-   `skipped_busy`, `interrupted_before_claim`). Explicit manual Play requests
-   (`PlayPendingManual`) also increment `ProactiveGateReason` (via `refuseGate`)
-   and `ProactiveMetrics` downstream counters (`speech_outcomes`,
-   `claim_refusals`, `interruptions`, `manual_plays`), so totals reflect both
-   automatic `EvaluateAndSpeak` cycles and manual Play attempts.
-6. **Playback & Terminal Ack (`FlushAcks`):** `FlushAcks` drains proactive
-   terminal `playback.ack` events and records `ProactiveAckOutcome`
-   (`completed`, `interrupted`) for each drained ack **before** matching the
-   active attempt or settling it in the store (`settleDigestAttempt` /
-   `settleAttempt`). Store settlement can still fail afterward, so a
-   `completed` count does **not** establish that the store saved `spoken` state
-   or that audio was audible to the user. Interrupted acks classify as
-   `ProactiveInterruptClientInterrupted` (`client_interrupted`), never inferred
-   as `playback_error`. Browser `debug.playback.status` frames are **separate**
-   from this proactive lifecycle — they apply only to opt-in debug transcript
-   capture for non-proactive playback and are never emitted for
-   `proactive_update`, `proactive_digest`, or `receipt` (see §5.1).
+   Explicit `RecordSpeechOutcome` calls record `ProactiveSpeechOutcomeReason`
+   (`synth_failed`, `verify_rejected`, `skipped_busy`,
+   `interrupted_before_claim`), while claim rejections and post-claim
+   interruptions use their own counter families (`claim_refusals`,
+   `interruptions`). On explicit manual Play, `manual_plays` increments on HTTP
+   Play acceptance (`ProactiveHTTPHandler` → `RecordManualPlay`) **before** any
+   proof of playback, while `PlayPendingManual` contributes scheduler gate
+   (`refuseGate`) and downstream (`speech_outcomes`, `claim_refusals`,
+   `interruptions`) counts, so totals reflect both automatic `EvaluateAndSpeak`
+   cycles and manual Play attempts.
+6. **Playback & Terminal Ack (`FlushAcks`):** `FlushAcks` drains
+   `ProactiveAckEvent` entries (`DrainProactiveAcks`) and records
+   `ProactiveAckOutcome` (`completed`, `interrupted`) for each drained event
+   **before** matching the active attempt or settling it in the store
+   (`settleDigestAttempt` / `settleAttempt`). Store settlement can still fail
+   afterward, so a `completed` count does **not** establish that the store saved
+   `spoken` state or that audio was audible to the user. Interrupted
+   `ProactiveAckEvent` entries can originate either from a client `playback.ack`
+   (`status: "interrupted"`, which sets `Reason: "client_interrupted"`) or
+   internally inside `Session` (`stopActivePlaybackLocked`, e.g. `page_hidden`
+   or `input_start_barge_in`) without a client `playback.ack`; `FlushAcks`
+   classifies `ack.Reason` via `RecordInterruptionRaw` (never inferring
+   `playback_error` from a client interrupted ack). Browser
+   `debug.playback.status` frames are **separate** from this proactive lifecycle
+   — they apply only to opt-in debug transcript capture for non-proactive
+   playback and are never emitted for `proactive_update`, `proactive_digest`, or
+   `receipt` (see §5.1).
 
 ### Why aggregate counts cannot explain a specific card
 
@@ -115,16 +123,18 @@ A proactive announcement moves through six stages:
 
 ### 3.1 Pre-Candidate Eligibility Gates
 
-- **Observation point:** explicit `recordGate` calls in
+- **Observation point:** explicit `recordGate` / `refuseGate` calls in
   `ProactiveScheduler.EvaluateAndSpeak` (after `evaluateGates` in fixed
-  short-circuit order) and `ProactiveScheduler.PlayPendingManual` (`refuseGate`),
-  plus pre-claim `revalidateError` unwrapped in `recordClaimRefusal`. Failed
-  pre-cue checks inside `emitArrivalCue` discard the callback error and do not
-  guarantee a gate-counter increment.
-- **Counting unit:** **1 per stopped `EvaluateAndSpeak` cycle**, **1 per
-  refused `PlayPendingManual` request**, or **1 per failed pre-claim
-  revalidation** (totals are not automatic cycles alone). `none` indicates all
-  pre-candidate gates passed and is not incremented as a refusal.
+  short-circuit order) and `ProactiveScheduler.PlayPendingManual`, plus
+  pre-claim `revalidateError` unwrapped in `recordClaimRefusal`. Failed pre-cue
+  checks inside `emitArrivalCue` discard the callback error and do not guarantee
+  a gate-counter increment, and a busy `PlayPendingManual` returns early
+  (`skipped_busy`) before eligibility checks rather than incrementing a gate
+  counter.
+- **Counting unit:** **1 per explicit `recordGate` / `refuseGate` call** (not
+  every refusal across all paths increments this family, and totals are not
+  automatic cycles alone). `none` indicates all pre-candidate gates passed and
+  is not incremented as a refusal.
 
 | Code | Go Constant | Meaning |
 |---|---|---|
@@ -208,11 +218,14 @@ scalar counters `hold_time_count`, `hold_time_total_ms`, `hold_time_max_ms`,
 
 ### 4.2 Downstream Speech Outcomes (`ProactiveSpeechOutcomeReason`)
 
-- **Observation point:** digest (`proactive_digest.go`), automatic single-update
-  (`proactive_scheduler.go`), and explicit manual Play (`PlayPendingManual`)
-  speech execution after eligibility gates pass.
-- **Counting unit:** **1 per non-spoken downstream speech attempt** across both
-  automatic and manual Play paths (out-of-vocabulary values ignored).
+- **Observation point:** explicit `RecordSpeechOutcome` calls on digest
+  (`proactive_digest.go`), automatic single-update (`proactive_scheduler.go`),
+  and explicit manual Play (`PlayPendingManual`, including early `skipped_busy`
+  when an evaluation is already in progress) paths.
+- **Counting unit:** **1 per explicit `RecordSpeechOutcome` call** (out-of-vocabulary
+  values ignored). Not every non-spoken attempt increments this family: claim
+  rejections record `ProactiveRefusalReason` and post-claim interruptions record
+  `ProactiveInterruptReason`.
 
 | Code | Go Constant | Meaning |
 |---|---|---|
@@ -224,16 +237,21 @@ scalar counters `hold_time_count`, `hold_time_total_ms`, `hold_time_max_ms`,
 ### 4.3 Terminal Playback Ack Outcomes (`ProactiveAckOutcome`)
 
 - **Observation point:** `ProactiveScheduler.FlushAcks` (`proactive_scheduler.go`),
-  recorded for each drained proactive terminal ack **before** active-attempt
-  matching and store settlement (`settleDigestAttempt` / `settleAttempt`).
-- **Counting unit:** **1 per drained proactive terminal playback acknowledgment**
-  (out-of-vocabulary values ignored). Because settlement runs afterward and can
-  fail, `completed` does not establish saved `spoken` state or audibility.
+  recorded for each drained `ProactiveAckEvent` (`DrainProactiveAcks`) **before**
+  active-attempt matching and store settlement (`settleDigestAttempt` /
+  `settleAttempt`). Interrupted `ProactiveAckEvent`s can originate either from a
+  client `playback.ack` (`Reason: "client_interrupted"`) or internally inside
+  `Session` (`stopActivePlaybackLocked`, e.g. `page_hidden` or
+  `input_start_barge_in`) without a client `playback.ack`; `FlushAcks`
+  classifies `ack.Reason` via `RecordInterruptionRaw`.
+- **Counting unit:** **1 per drained `ProactiveAckEvent`** (out-of-vocabulary
+  values ignored). Because settlement runs afterward and can fail, `completed`
+  does not establish saved `spoken` state or audibility.
 
 | Code | Go Constant | Meaning |
 |---|---|---|
-| `completed` | `ProactiveAckOutcomeCompleted` | Terminal `playback.ack` reported `completed` (recorded before store settlement; does not guarantee persisted `spoken` state or audibility). |
-| `interrupted` | `ProactiveAckOutcomeInterrupted` | Terminal `playback.ack` reported `interrupted` (playback ended before completion). |
+| `completed` | `ProactiveAckOutcomeCompleted` | Drained `ProactiveAckEvent` carried `completed` status (recorded before store settlement; does not guarantee persisted `spoken` state or audibility). |
+| `interrupted` | `ProactiveAckOutcomeInterrupted` | Drained `ProactiveAckEvent` carried `interrupted` status (from a client `playback.ack` or an internal `Session` playback stop; `ack.Reason` is classified separately via `RecordInterruptionRaw`). |
 
 ### 4.4 Interruption Reasons (`ProactiveInterruptReason`)
 
