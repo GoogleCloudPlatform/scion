@@ -439,8 +439,8 @@ func TestSession_TruthfulLimitation_ReplacesRecipientPromptWithZeroSends(t *test
 		if count != 1 {
 			t.Fatalf("expected 1 caption, got %d", count)
 		}
-		if capMsg.Text != DirectLimitationText {
-			t.Fatalf("caption text = %q, want %q", capMsg.Text, DirectLimitationText)
+		if capMsg.Text != NoDispatchUnsupportedText {
+			t.Fatalf("caption text = %q, want %q", capMsg.Text, NoDispatchUnsupportedText)
 		}
 		if capMsg.OutcomeKind != DirectOutcomeLimitation {
 			t.Fatalf("outcome_kind = %q, want %q", capMsg.OutcomeKind, DirectOutcomeLimitation)

@@ -531,6 +531,7 @@ type Session struct {
 	evidenceObserver     EvidenceObserver
 	enforcePreSendGround bool
 	spokenConfirm        *spokenConfirmState
+	agentOffer           *agentOfferState
 	draftSink            DraftSink
 	directory            []DirectoryAgent
 	withdrawnTurns       map[EvidenceTurnKey]struct{}
@@ -1913,6 +1914,12 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		return confirmErr
 	}
 
+	// A spoken "ask an agent?" offer is answered before any planned tool call
+	// can run; the answer never sends.
+	if handled, offerErr := s.tryHandleAgentOfferAfterPlanLocked(turnCtx, provider, in, turnEpoch, turnID, sealedEv); handled {
+		return offerErr
+	}
+
 	// Stage 3 hands-free proactive triage: when an active proactive update was
 	// spoken or explicitly presented in this session, intercept hands-free
 	// triage intents ("What failed?", "Later", "Dismiss that update", "Back to
@@ -2030,7 +2037,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 				}
 				return s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, outcome.SpokenText, kind, outcome.SpokenReadback, nil)
 			}
-			if cat, speak := classifySendOutcome(outcome); speak {
+			if cat, line, speak := classifySendOutcome(outcome); speak {
 				// A verdict that is not an intentional silence (such as a
 				// withdrawal) must not leave the turn silent.
 				s.mu.Lock()
@@ -2038,7 +2045,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 					s.mu.Unlock()
 					return nil
 				}
-				return s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, cat)
+				return s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, cat, line, noPlanTurnText(in.Transcript, sealedEv))
 			}
 			return nil
 		}
@@ -2278,7 +2285,8 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	// speak one fixed, truthful limitation that matches its caption (caption
 	// only when muted, away or unverified), with zero dispatch receipt and zero
 	// auto-retry, before draining any queued pending replies.
-	speakErr := s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, NoDispatchUnsupported)
+	words := noPlanTurnText(in.Transcript, sealedEv)
+	speakErr := s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, classifyNoPlanTurn(words, sealedEv), "", words)
 
 	// Clear in-flight turn marker before draining queued pending replies.
 	s.mu.Lock()

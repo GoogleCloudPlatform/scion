@@ -305,7 +305,7 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 			name:        "WithdrawalNeverTriggersAmbiguityFallback",
 			transcript:  "Never mind, forget the reporter",
 			reply:       "I sent your message to reporter.",
-			wantCaption: voiceproto.DirectLimitationText,
+			wantCaption: voiceproto.NoDispatchUnsupportedText,
 			wantKind:    voiceproto.DirectOutcomeLimitation,
 			wantSpoken:  true,
 		},
@@ -313,7 +313,7 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 			name:        "MissingEvidence_ActionClaimRejected",
 			transcript:  "Check on reviewer-gamma",
 			reply:       "I sent your message to reviewer-gamma.",
-			wantCaption: voiceproto.DirectLimitationText,
+			wantCaption: voiceproto.NoDispatchUnsupportedText,
 			wantKind:    voiceproto.DirectOutcomeLimitation,
 			wantSpoken:  true,
 		},
@@ -321,7 +321,7 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 			name:        "MissingEvidence_ExternalStateClaimRejected",
 			transcript:  "Is reviewer-gamma done?",
 			reply:       "The reviewer in gamma finished the task.",
-			wantCaption: voiceproto.DirectLimitationText,
+			wantCaption: voiceproto.NoDispatchUnsupportedText,
 			wantKind:    voiceproto.DirectOutcomeLimitation,
 			wantSpoken:  true,
 		},
@@ -329,7 +329,7 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 			name:        "UnsupportedQuestion_FailsClosedToLimitation",
 			transcript:  "What is the weather in Tokyo?",
 			reply:       "It is sunny in Tokyo.",
-			wantCaption: voiceproto.DirectLimitationText,
+			wantCaption: voiceproto.NoDispatchUnsupportedText,
 			wantKind:    voiceproto.DirectOutcomeLimitation,
 			wantSpoken:  true,
 		},
@@ -420,8 +420,10 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 		}
 		msgs, frames := r.sess.DrainOutbound()
 		captions := collectAssistantCaptions(t, msgs, false)
-		if len(captions) != 1 || captions[0].Text != voiceproto.DirectLimitationText || captions[0].OutcomeKind != voiceproto.DirectOutcomeLimitation {
-			t.Fatalf("captions = %+v, want 1 limitation %q", captions, voiceproto.DirectLimitationText)
+		// No input words and no final evidence were observed: missing input,
+		// reported as a temporary failure rather than a guess about intent.
+		if len(captions) != 1 || captions[0].Text != voiceproto.NoDispatchTemporaryFailureText || captions[0].OutcomeKind != voiceproto.DirectOutcomeLimitation {
+			t.Fatalf("captions = %+v, want 1 limitation %q", captions, voiceproto.NoDispatchTemporaryFailureText)
 		}
 		if len(frames) == 0 {
 			t.Fatal("audio-only ungrounded turn must speak its limitation, got 0 frames")

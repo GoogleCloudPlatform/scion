@@ -37,8 +37,13 @@ type noSilentRun struct {
 // proposes a send to build/atlas and the sealed evidence is ev.
 func runNoSilentEvidenceTurn(t *testing.T, ev *InputEvidence, setup func(*Session)) noSilentRun {
 	t.Helper()
+	return runNoSilentEvidenceTurnCall(t, ProviderToolCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"}, ev, setup)
+}
+
+func runNoSilentEvidenceTurnCall(t *testing.T, call ProviderToolCall, ev *InputEvidence, setup func(*Session)) noSilentRun {
+	t.Helper()
 	prov := NewSimProvider()
-	prov.RegisterUtteranceRouteWithEvidence("route_ns", ProviderToolCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"}, ev)
+	prov.RegisterUtteranceRouteWithEvidence("route_ns", call, ev)
 	disp := NewSimDispatcher(noSilentDir)
 	sess := NewSession(prov, disp, SessionConfig{
 		SessionID:            "vs_no_silent",
@@ -234,5 +239,86 @@ func TestNoSilentTurn_InterruptionStopsOnceAndNeverRepeats(t *testing.T) {
 	}
 	if n := len(r.disp.SentDMs()); n != 0 {
 		t.Fatalf("sent %d DMs, want 0", n)
+	}
+}
+
+func TestNoSilentTurn_BodyClarificationKeepsSpecificPromptAudibly(t *testing.T) {
+	// A known recipient with no wording: the specific body prompt is spoken
+	// with a matching caption (not the generic unclear-intent line).
+	r := runNoSilentEvidenceTurnCall(t,
+		ProviderToolCall{TargetHint: "build", ProjectHint: "atlas", Body: ""},
+		&InputEvidence{Text: "Tell Build in Atlas", Final: true, Source: "sim"}, nil)
+	if n := len(r.disp.SentDMs()); n != 0 {
+		t.Fatalf("sent %d DMs, want 0", n)
+	}
+	o := r.observe()
+	if len(o.captions) != 1 || o.captions[0].Text != NoDispatchBodyPromptText {
+		t.Fatalf("captions = %+v, want exactly one %q", o.captions, NoDispatchBodyPromptText)
+	}
+	if len(o.starts) != 1 || o.frames == 0 || o.captions[0].PlaybackID != o.starts[0].PlaybackID {
+		t.Fatalf("body prompt not audible with its caption: starts=%d frames=%d", len(o.starts), o.frames)
+	}
+	if !noSilentTimelineCategory(r.sess, NoDispatchUnclearIntent) {
+		t.Fatalf("timeline lacks unclear_intent category: %+v", r.sess.Timeline())
+	}
+}
+
+func TestClassifySendOutcome_BodyClarificationKeepsBodyPrompt(t *testing.T) {
+	cat, text, ok := classifySendOutcome(SendOutcome{Kind: SendOutcomeClarifyBody})
+	if !ok || cat != NoDispatchUnclearIntent || text != NoDispatchBodyPromptText {
+		t.Fatalf("ClarifyBody = %q,%q,%v", cat, text, ok)
+	}
+	if _, _, ok := classifySendOutcome(SendOutcome{Kind: SendOutcomeClarifyBody, Stale: true}); ok {
+		t.Fatal("stale outcome must stay silent")
+	}
+	if _, _, ok := classifySendOutcome(SendOutcome{Kind: SendOutcomeDrafted}); ok {
+		t.Fatal("drafted outcome must stay as it is")
+	}
+}
+
+func TestNoSilentTurn_TalkingStaysCaptionOnly(t *testing.T) {
+	// The user is talking (mic open) when the turn finishes: output is not
+	// eligible, so the line is caption only.
+	r := runNoSilentEvidenceTurn(t, &InputEvidence{Text: "what a nice day", Final: true, Source: "sim"}, func(sess *Session) {
+		if err := sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: sess.epoch, Presence: PresenceTalking,
+		}); err != nil {
+			t.Fatalf("talking: %v", err)
+		}
+	})
+	o := r.observe()
+	if len(o.captions) != 1 || len(o.starts) != 0 || o.frames != 0 {
+		t.Fatalf("captions=%+v starts=%d frames=%d, want one caption and no audio", o.captions, len(o.starts), o.frames)
+	}
+}
+
+func TestClassifyNoPlanTurn_ObservedEvidence(t *testing.T) {
+	final := &SealedEvidence{Final: true}
+	cases := []struct {
+		name string
+		text string
+		ev   *SealedEvidence
+		want NoDispatchCategory
+	}{
+		{"words_known_or_not_are_unsupported", "What is the weather?", nil, NoDispatchUnsupported},
+		{"words_with_unavailable_evidence_still_unsupported", "What is the weather?", &SealedEvidence{Unavailable: true}, NoDispatchUnsupported},
+		{"unintelligible_final_evidence", "", final, NoDispatchUnclearIntent},
+		{"unavailable_evidence_no_words", "", &SealedEvidence{Unavailable: true}, NoDispatchTemporaryFailure},
+		{"conflicting_evidence_no_words", "", &SealedEvidence{Conflicting: true}, NoDispatchTemporaryFailure},
+		{"canceled_evidence_no_words", "", &SealedEvidence{Canceled: true}, NoDispatchTemporaryFailure},
+		{"no_input_no_evidence", "  ", nil, NoDispatchTemporaryFailure},
+	}
+	for _, tc := range cases {
+		if got := classifyNoPlanTurn(noPlanTurnText(tc.text, tc.ev), tc.ev); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+	// Known limitations keep their specific truthful line; others never claim a
+	// missing capability.
+	if got := noDispatchText(NoDispatchUnsupported, "How many projects do I have?"); got != ProjectCountUnavailableText {
+		t.Errorf("project count line = %q", got)
+	}
+	if got := noDispatchText(NoDispatchUnsupported, "What is the weather?"); got != NoDispatchUnsupportedText {
+		t.Errorf("weather line = %q", got)
 	}
 }

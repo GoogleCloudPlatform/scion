@@ -1483,7 +1483,7 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 				}
 				// Only the Hub's fixed line may be audible, bound to its caption;
 				// the model's own speech never is.
-				if !hasAudio || captions[0].Text != voiceproto.DirectLimitationText || captions[0].PlaybackID == "" {
+				if !hasAudio || captions[0].Text != voiceproto.NoDispatchUnsupportedText || captions[0].PlaybackID == "" {
 					t.Fatalf("expected the fixed limitation spoken with its caption, got audio=%v caption=%+v", hasAudio, captions[0])
 				}
 				capMsg := captions[0]
