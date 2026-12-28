@@ -15,6 +15,7 @@ package voiceproto
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -225,4 +226,61 @@ func TestSpokenConfirmStale_AudioUnavailableAndAway(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A withdrawal word in a send proposal vetoes authorization in both modes; the
+// only exception is a grounded "not" in ModeOn, which gets a readback and no
+// send until confirmed.
+func TestSpokenConfirmStale_WithdrawalWordInProposalNeverSends(t *testing.T) {
+	cases := []string{
+		"Tell Scout in Orbit the build passed, stop",
+		"Tell Scout in Orbit the build passed, wait",
+		"Tell Scout in Orbit the build passed, cancel",
+		"Tell Scout in Orbit the build passed, no",
+		"Tell Scout in Orbit the build passed, never mind",
+		"Tell Scout in Orbit the build passed, don't",
+		"Tell Scout in Orbit the build passed, not yet",
+	}
+	for _, mode := range []spoken.Mode{spoken.ModeOn, spoken.ModeOff} {
+		for _, text := range cases {
+			t.Run(fmt.Sprint(mode)+"/"+text, func(t *testing.T) {
+				h := newSpokenHarness(t, true, mode)
+				h.say(spokenSendPlan(text, true, "scout", "orbit", "the build passed"))
+				if h.sent() != 0 || h.sess.SpokenPending() {
+					t.Fatalf("sent=%d pending=%v (%+v)", h.sent(), h.sess.SpokenPending(), h.disp.SentDMs())
+				}
+				h.afterEchoGuard()
+				h.reproExpectNoSend(t, "send it", reproNothingPending)
+				if h.sent() != 0 {
+					t.Fatalf("stale replay dispatched: %+v", h.disp.SentDMs())
+				}
+			})
+		}
+	}
+}
+
+func TestSpokenConfirmStale_GroundedNotReadbackOnlyInModeOn(t *testing.T) {
+	const text = "Tell Scout in Orbit the build is not ready"
+	plan := spokenSendPlan(text, true, "scout", "orbit", "the build is not ready")
+	t.Run("ModeOn", func(t *testing.T) {
+		h := newSpokenHarness(t, true, spoken.ModeOn)
+		h.say(plan)
+		if h.sent() != 0 || !h.sess.SpokenPending() {
+			t.Fatalf("sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
+		}
+	})
+	t.Run("ModeOff", func(t *testing.T) {
+		h := newSpokenHarness(t, true, spoken.ModeOff)
+		h.say(plan)
+		if h.sent() != 0 || h.sess.SpokenPending() {
+			t.Fatalf("immediate send with a withdrawal word: sent=%d (%+v)", h.sent(), h.disp.SentDMs())
+		}
+	})
+	t.Run("ModeOn-ungrounded-not", func(t *testing.T) {
+		h := newSpokenHarness(t, true, spoken.ModeOn)
+		h.say(spokenSendPlan("Tell Scout in Orbit the build passed, not now", true, "scout", "orbit", "the build passed"))
+		if h.sent() != 0 || h.sess.SpokenPending() {
+			t.Fatalf("sent=%d pending=%v", h.sent(), h.sess.SpokenPending())
+		}
+	})
 }

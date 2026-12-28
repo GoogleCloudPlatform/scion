@@ -60,6 +60,12 @@ var withdrawalWords = map[string]struct{}{
 	"wait": {}, "never": {}, "nevermind": {}, "abort": {}, "halt": {},
 }
 
+// IsWithdrawalWord reports whether w (one word, any case) is a withdrawal word.
+func IsWithdrawalWord(w string) bool {
+	_, ok := withdrawalWords[strings.ToLower(strings.Trim(w, ".,!;:\"'?"))]
+	return ok
+}
+
 // Match classifies the entire final answer. It never extracts a matching
 // substring: only the complete answer, after case folding, whitespace
 // collapsing and removal of terminal . ! , ; punctuation, may confirm.

@@ -326,16 +326,21 @@ func (s *Session) spokenPrepare(ctx context.Context, in SendInput, turnEpoch uin
 		return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenUnsupportedText), nil
 	}
 	// A confirmation phrase never starts a request on its own.
+	embeddedNot := false
 	if ev != nil && ev.Final && !ev.Unavailable && !ev.Conflicting && !ev.Canceled {
-		// Only a whole-utterance reply is a confirmation phrase: a complete new
-		// request that merely contains a withdrawal word ("... is not ready")
-		// still starts a request.
-		if d := spoken.Match(ev.Text); d == spoken.DecisionConfirm || (d == spoken.DecisionCancel && agentOfferNo[normalizeOfferReply(ev.Text)]) {
+		// The conservative withdrawal veto applies to send authorization: any
+		// withdrawal word refuses. The one exception is a "not" that is part of
+		// the grounded message body ("... the build is not ready") and is the
+		// only withdrawal word; that may start a request, but only through the
+		// confirmed readback (never an immediate send, see below).
+		d := spoken.Match(ev.Text)
+		if d == spoken.DecisionConfirm || (d == spoken.DecisionCancel && !groundedNotOnly(ev.Text, verdict.DraftBody)) {
 			s.mu.Lock()
 			sp.counters.Refusals++
 			s.mu.Unlock()
 			return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenNothingPendingText), nil
 		}
+		embeddedNot = d == spoken.DecisionCancel
 	}
 	// A proposed send without usable final transcript evidence (absent, empty,
 	// partial-only or conflicting) is refused aloud with the bundled line. A
@@ -367,6 +372,14 @@ func (s *Session) spokenPrepare(ctx context.Context, in SendInput, turnEpoch uin
 		return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenUnverifiedText), nil
 	}
 	if triple.Mode == spoken.ModeOff {
+		if embeddedNot {
+			// No readback follows an immediate send, so any withdrawal word
+			// in the utterance refuses it.
+			s.mu.Lock()
+			sp.counters.Refusals++
+			s.mu.Unlock()
+			return spokenActDone, spoken.Triple{}, spokenRefusal(in, verdict, SpokenNothingPendingText), nil
+		}
 		// Immediate sends get the same acoustic protection as confirmed ones:
 		// capture that overlaps assistant audio or its echo tail never sends.
 		s.mu.Lock()
@@ -883,4 +896,27 @@ func (s *Session) refuseStaleSpokenLocked(turnCtx context.Context, provider Prov
 	sp.counters.Refusals++
 	sp.staleNext = true // repeated stale turns keep being refused
 	return true, s.speakSpokenLocked(turnCtx, provider, in, turnEpoch, turnID, SpokenNothingPendingText, DirectOutcomeAnswer, false)
+}
+
+// groundedNotOnly reports whether "not" is the only withdrawal word in the
+// utterance and also appears as a word of the grounded message body.
+func groundedNotOnly(utterance, body string) bool {
+	only := false
+	for _, w := range strings.Fields(normalizeOfferReply(utterance)) {
+		if spoken.IsWithdrawalWord(w) {
+			if w != "not" {
+				return false
+			}
+			only = true
+		}
+	}
+	if !only {
+		return false
+	}
+	for _, w := range strings.Fields(normalizeOfferReply(body)) {
+		if w == "not" {
+			return true
+		}
+	}
+	return false
 }
