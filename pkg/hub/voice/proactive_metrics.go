@@ -21,22 +21,38 @@ import (
 )
 
 // ProactiveInterruptReason is a closed-set, content-free reason category for
-// proactive speech interruptions (ptone/scion#12549).
+// proactive speech interruptions (ptone/scion#12549, ptone/scion#12978).
+//
+// Closed vocabulary:
+//   - "barge_in": user barge-in, speech start, PTT, or explicit user stop
+//   - "mute": device or agent muted
+//   - "lease_loss": playback lease lost or superseded
+//   - "visibility": page hidden, backgrounded, away, or ineligible
+//   - "prefs_changed": proactive preferences changed
+//   - "topic_closed": update topic resolved, superseded, or closed
+//   - "client_close": client connection closed
+//   - "client_interrupted": client sent an interrupted playback.ack (never inferred as playback_error)
+//   - "playback_error": explicit playback/audio error reported
+//   - "other": any other uncategorized stop reason
 type ProactiveInterruptReason string
 
 const (
-	ProactiveInterruptBargeIn      ProactiveInterruptReason = "barge_in"
-	ProactiveInterruptMute         ProactiveInterruptReason = "mute"
-	ProactiveInterruptLeaseLoss    ProactiveInterruptReason = "lease_loss"
-	ProactiveInterruptVisibility   ProactiveInterruptReason = "visibility"
-	ProactiveInterruptPrefsChanged ProactiveInterruptReason = "prefs_changed"
-	ProactiveInterruptTopicClosed  ProactiveInterruptReason = "topic_closed"
-	ProactiveInterruptClientClose  ProactiveInterruptReason = "client_close"
-	ProactiveInterruptOther        ProactiveInterruptReason = "other"
+	ProactiveInterruptBargeIn           ProactiveInterruptReason = "barge_in"
+	ProactiveInterruptMute              ProactiveInterruptReason = "mute"
+	ProactiveInterruptLeaseLoss         ProactiveInterruptReason = "lease_loss"
+	ProactiveInterruptVisibility        ProactiveInterruptReason = "visibility"
+	ProactiveInterruptPrefsChanged      ProactiveInterruptReason = "prefs_changed"
+	ProactiveInterruptTopicClosed       ProactiveInterruptReason = "topic_closed"
+	ProactiveInterruptClientClose       ProactiveInterruptReason = "client_close"
+	ProactiveInterruptClientInterrupted ProactiveInterruptReason = "client_interrupted"
+	ProactiveInterruptPlaybackError     ProactiveInterruptReason = "playback_error"
+	ProactiveInterruptOther             ProactiveInterruptReason = "other"
 )
 
 // ClassifyProactiveInterruptReason maps an internal playback stop reason to a
 // closed-set ProactiveInterruptReason. Raw strings are never stored.
+// "client_interrupted" and "playback_error" are classified explicitly; an
+// interrupted playback.ack is never inferred as "playback_error".
 func ClassifyProactiveInterruptReason(raw string) ProactiveInterruptReason {
 	norm := strings.ToLower(strings.TrimSpace(raw))
 	switch {
@@ -54,6 +70,10 @@ func ClassifyProactiveInterruptReason(raw string) ProactiveInterruptReason {
 		return ProactiveInterruptTopicClosed
 	case strings.Contains(norm, "close"):
 		return ProactiveInterruptClientClose
+	case strings.Contains(norm, "client_interrupted"):
+		return ProactiveInterruptClientInterrupted
+	case strings.Contains(norm, "playback_error"):
+		return ProactiveInterruptPlaybackError
 	default:
 		return ProactiveInterruptOther
 	}
@@ -68,6 +88,8 @@ func sanitizeProactiveInterruptReason(r ProactiveInterruptReason) ProactiveInter
 		ProactiveInterruptPrefsChanged,
 		ProactiveInterruptTopicClosed,
 		ProactiveInterruptClientClose,
+		ProactiveInterruptClientInterrupted,
+		ProactiveInterruptPlaybackError,
 		ProactiveInterruptOther:
 		return r
 	default:
@@ -77,6 +99,13 @@ func sanitizeProactiveInterruptReason(r ProactiveInterruptReason) ProactiveInter
 
 // ProactiveRefusalReason is a closed-set, content-free reason category for
 // duplicate-attempt or claim refusals.
+//
+// Closed vocabulary:
+//   - "already_claimed": store confirmed the update is no longer claimable (CAS/status)
+//   - "rate_limited": rate-budget check rejected the claim
+//   - "lease_lost": playback lease lost or superseded during claim
+//   - "duplicate_submission": duplicate proactive update submission rejected
+//   - "claim_error": unexpected/transient store error during claim (never miscounted as already_claimed)
 type ProactiveRefusalReason string
 
 const (
@@ -84,6 +113,7 @@ const (
 	ProactiveRefusalRateLimited         ProactiveRefusalReason = "rate_limited"
 	ProactiveRefusalLeaseLost           ProactiveRefusalReason = "lease_lost"
 	ProactiveRefusalDuplicateSubmission ProactiveRefusalReason = "duplicate_submission"
+	ProactiveRefusalClaimError          ProactiveRefusalReason = "claim_error"
 )
 
 func sanitizeProactiveRefusalReason(r ProactiveRefusalReason) ProactiveRefusalReason {
@@ -91,10 +121,64 @@ func sanitizeProactiveRefusalReason(r ProactiveRefusalReason) ProactiveRefusalRe
 	case ProactiveRefusalAlreadyClaimed,
 		ProactiveRefusalRateLimited,
 		ProactiveRefusalLeaseLost,
-		ProactiveRefusalDuplicateSubmission:
+		ProactiveRefusalDuplicateSubmission,
+		ProactiveRefusalClaimError:
 		return r
 	default:
-		return ProactiveRefusalAlreadyClaimed
+		return ProactiveRefusalClaimError
+	}
+}
+
+// ProactiveSpeechOutcomeReason is a closed-set, content-free reason category
+// for downstream proactive speech outcomes after eligibility gates pass
+// (ptone/scion#12978). Kept strictly separate from ProactiveGateReason.
+//
+// Closed vocabulary:
+//   - "synth_failed": provider TTS synthesis failed before frames were released
+//   - "verify_rejected": synthesized audio failed post-synthesis verification
+//   - "skipped_busy": session was busy with foreground or other playback
+//   - "interrupted_before_claim": speech was cancelled before claim committed
+type ProactiveSpeechOutcomeReason string
+
+const (
+	ProactiveSpeechOutcomeSynthFailed            ProactiveSpeechOutcomeReason = "synth_failed"
+	ProactiveSpeechOutcomeVerifyRejected         ProactiveSpeechOutcomeReason = "verify_rejected"
+	ProactiveSpeechOutcomeSkippedBusy            ProactiveSpeechOutcomeReason = "skipped_busy"
+	ProactiveSpeechOutcomeInterruptedBeforeClaim ProactiveSpeechOutcomeReason = "interrupted_before_claim"
+)
+
+func isValidProactiveSpeechOutcome(r ProactiveSpeechOutcomeReason) bool {
+	switch r {
+	case ProactiveSpeechOutcomeSynthFailed,
+		ProactiveSpeechOutcomeVerifyRejected,
+		ProactiveSpeechOutcomeSkippedBusy,
+		ProactiveSpeechOutcomeInterruptedBeforeClaim:
+		return true
+	default:
+		return false
+	}
+}
+
+// ProactiveAckOutcome is a closed-set, content-free outcome category for
+// terminal proactive playback acknowledgments settled by FlushAcks
+// (ptone/scion#12978).
+//
+// Closed vocabulary:
+//   - "completed": playback completed and settled as spoken
+//   - "interrupted": playback ended before completion
+type ProactiveAckOutcome string
+
+const (
+	ProactiveAckOutcomeCompleted   ProactiveAckOutcome = "completed"
+	ProactiveAckOutcomeInterrupted ProactiveAckOutcome = "interrupted"
+)
+
+func isValidProactiveAckOutcome(o ProactiveAckOutcome) bool {
+	switch o {
+	case ProactiveAckOutcomeCompleted, ProactiveAckOutcomeInterrupted:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -130,16 +214,18 @@ func classifyProactiveHoldBucket(d time.Duration) ProactiveHoldBucket {
 // zero message content, zero summaries, zero sender/project names, zero user
 // IDs, and zero update IDs.
 type ProactiveMetricsSnapshot struct {
-	HoldTimeCount        int64                              `json:"hold_time_count"`
-	HoldTimeTotalMs      int64                              `json:"hold_time_total_ms"`
-	HoldTimeMaxMs        int64                              `json:"hold_time_max_ms"`
-	HoldTimeBuckets      map[ProactiveHoldBucket]int64      `json:"hold_time_buckets"`
-	Interruptions        map[ProactiveInterruptReason]int64 `json:"interruptions"`
-	ManualPlays          int64                              `json:"manual_plays"`
-	ClaimRefusals        map[ProactiveRefusalReason]int64   `json:"claim_refusals"`
-	DigestOffers         int64                              `json:"digest_offers"`
-	DigestHighlightsRead int64                              `json:"digest_highlights_read"`
-	DigestDefers         int64                              `json:"digest_defers"`
+	HoldTimeCount        int64                                  `json:"hold_time_count"`
+	HoldTimeTotalMs      int64                                  `json:"hold_time_total_ms"`
+	HoldTimeMaxMs        int64                                  `json:"hold_time_max_ms"`
+	HoldTimeBuckets      map[ProactiveHoldBucket]int64          `json:"hold_time_buckets"`
+	Interruptions        map[ProactiveInterruptReason]int64     `json:"interruptions"`
+	ManualPlays          int64                                  `json:"manual_plays"`
+	ClaimRefusals        map[ProactiveRefusalReason]int64       `json:"claim_refusals"`
+	SpeechOutcomes       map[ProactiveSpeechOutcomeReason]int64 `json:"speech_outcomes"`
+	AckOutcomes          map[ProactiveAckOutcome]int64          `json:"ack_outcomes"`
+	DigestOffers         int64                                  `json:"digest_offers"`
+	DigestHighlightsRead int64                                  `json:"digest_highlights_read"`
+	DigestDefers         int64                                  `json:"digest_defers"`
 }
 
 // ProactiveMetrics records strictly content-free anonymized operational
@@ -153,6 +239,8 @@ type ProactiveMetrics struct {
 	interruptions        map[ProactiveInterruptReason]int64
 	manualPlays          int64
 	claimRefusals        map[ProactiveRefusalReason]int64
+	speechOutcomes       map[ProactiveSpeechOutcomeReason]int64
+	ackOutcomes          map[ProactiveAckOutcome]int64
 	digestOffers         int64
 	digestHighlightsRead int64
 	digestDefers         int64
@@ -173,6 +261,8 @@ func NewProactiveMetrics() *ProactiveMetrics {
 		holdTimeBuckets: make(map[ProactiveHoldBucket]int64),
 		interruptions:   make(map[ProactiveInterruptReason]int64),
 		claimRefusals:   make(map[ProactiveRefusalReason]int64),
+		speechOutcomes:  make(map[ProactiveSpeechOutcomeReason]int64),
+		ackOutcomes:     make(map[ProactiveAckOutcome]int64),
 	}
 }
 
@@ -244,6 +334,36 @@ func (m *ProactiveMetrics) RecordRefusal(reason ProactiveRefusalReason) {
 	m.mu.Unlock()
 }
 
+// RecordSpeechOutcome increments a closed-set downstream proactive speech
+// outcome counter. Out-of-vocabulary values are ignored so the map stays
+// strictly bounded.
+func (m *ProactiveMetrics) RecordSpeechOutcome(reason ProactiveSpeechOutcomeReason) {
+	if m == nil || !isValidProactiveSpeechOutcome(reason) {
+		return
+	}
+	m.mu.Lock()
+	if m.speechOutcomes == nil {
+		m.speechOutcomes = make(map[ProactiveSpeechOutcomeReason]int64)
+	}
+	m.speechOutcomes[reason]++
+	m.mu.Unlock()
+}
+
+// RecordAckOutcome increments a closed-set terminal proactive playback ack
+// outcome counter. Out-of-vocabulary values are ignored so the map stays
+// strictly bounded.
+func (m *ProactiveMetrics) RecordAckOutcome(outcome ProactiveAckOutcome) {
+	if m == nil || !isValidProactiveAckOutcome(outcome) {
+		return
+	}
+	m.mu.Lock()
+	if m.ackOutcomes == nil {
+		m.ackOutcomes = make(map[ProactiveAckOutcome]int64)
+	}
+	m.ackOutcomes[outcome]++
+	m.mu.Unlock()
+}
+
 // RecordDigestOffer increments the grouped catch-up digest offer counter.
 func (m *ProactiveMetrics) RecordDigestOffer() {
 	if m == nil {
@@ -283,6 +403,8 @@ func (m *ProactiveMetrics) Snapshot() ProactiveMetricsSnapshot {
 			HoldTimeBuckets: make(map[ProactiveHoldBucket]int64),
 			Interruptions:   make(map[ProactiveInterruptReason]int64),
 			ClaimRefusals:   make(map[ProactiveRefusalReason]int64),
+			SpeechOutcomes:  make(map[ProactiveSpeechOutcomeReason]int64),
+			AckOutcomes:     make(map[ProactiveAckOutcome]int64),
 		}
 	}
 	m.mu.Lock()
@@ -295,6 +417,8 @@ func (m *ProactiveMetrics) Snapshot() ProactiveMetricsSnapshot {
 		Interruptions:        make(map[ProactiveInterruptReason]int64, len(m.interruptions)),
 		ManualPlays:          m.manualPlays,
 		ClaimRefusals:        make(map[ProactiveRefusalReason]int64, len(m.claimRefusals)),
+		SpeechOutcomes:       make(map[ProactiveSpeechOutcomeReason]int64, len(m.speechOutcomes)),
+		AckOutcomes:          make(map[ProactiveAckOutcome]int64, len(m.ackOutcomes)),
 		DigestOffers:         m.digestOffers,
 		DigestHighlightsRead: m.digestHighlightsRead,
 		DigestDefers:         m.digestDefers,
@@ -307,6 +431,12 @@ func (m *ProactiveMetrics) Snapshot() ProactiveMetricsSnapshot {
 	}
 	for k, v := range m.claimRefusals {
 		snap.ClaimRefusals[k] = v
+	}
+	for k, v := range m.speechOutcomes {
+		snap.SpeechOutcomes[k] = v
+	}
+	for k, v := range m.ackOutcomes {
+		snap.AckOutcomes[k] = v
 	}
 	return snap
 }

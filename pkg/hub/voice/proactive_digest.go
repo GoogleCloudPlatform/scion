@@ -40,9 +40,10 @@ type DigestCandidate struct {
 // DigestPlan is the result of collecting, deduplicating, and live-rechecking
 // catch-up digest candidates (vm-pa-design.md §4.4).
 type DigestPlan struct {
-	Items        []DigestCandidate
-	ProjectCount int
-	HasCatchUp   bool
+	Items           []DigestCandidate
+	ProjectCount    int
+	HasCatchUp      bool
+	ExcludedReasons []ProactiveGateReason
 }
 
 // Eligible reports whether this plan meets the §4.4 grouped catch-up digest
@@ -137,32 +138,32 @@ func isNewerTopicRow(cand, cur *store.VoiceProactiveUpdate) bool {
 	return cand.CreatedAt.After(cur.CreatedAt)
 }
 
-func matchesDigestPreferences(prefs *store.VoiceProactivePreferences, u *store.VoiceProactiveUpdate) bool {
+func checkDigestPreferences(prefs *store.VoiceProactivePreferences, u *store.VoiceProactiveUpdate) ProactiveGateReason {
 	if prefs == nil || u == nil {
-		return false
+		return GateReasonPreferencesUnavailable
 	}
 	if slices.Contains(prefs.MutedAgentIDs, u.SenderAgentID) {
-		return false
+		return GateReasonSuppressed
 	}
 	if !slices.Contains(prefs.AllowedCategories, u.Category) {
-		return false
+		return GateReasonCategoryPolicy
 	}
 	switch prefs.ProjectScope {
 	case store.VoiceProactiveProjectScopeNone:
-		return false
+		return GateReasonProjectScopePolicy
 	case store.VoiceProactiveProjectScopeSelected:
 		if !slices.Contains(prefs.AllowedProjectIDs, u.ProjectID) {
-			return false
+			return GateReasonProjectScopePolicy
 		}
 	case store.VoiceProactiveProjectScopeAll:
 		// All projects allowed.
 	default:
-		return false
+		return GateReasonProjectScopePolicy
 	}
 	if prefs.AgentScope == store.VoiceProactiveAgentScopeSelected && !slices.Contains(prefs.AllowedAgentIDs, u.SenderAgentID) {
-		return false
+		return GateReasonAgentScopePolicy
 	}
-	return true
+	return GateReasonNone
 }
 
 // BuildDigestPlan deduplicates raw candidate rows, filters by account
@@ -202,7 +203,8 @@ func BuildDigestPlan(
 		if ctx.Err() != nil {
 			return DigestPlan{}
 		}
-		if !matchesDigestPreferences(prefs, cand) {
+		if prefReason := checkDigestPreferences(prefs, cand); prefReason != GateReasonNone {
+			plan.ExcludedReasons = append(plan.ExcludedReasons, prefReason)
 			continue
 		}
 
@@ -210,7 +212,12 @@ func BuildDigestPlan(
 		if verifyAccess != nil {
 			var err error
 			acc, err = verifyAccess(ctx, snap, cand)
-			if err != nil || !acc.Allowed {
+			if err != nil {
+				plan.ExcludedReasons = append(plan.ExcludedReasons, GateReasonSourceAccessError)
+				continue
+			}
+			if !acc.Allowed {
+				plan.ExcludedReasons = append(plan.ExcludedReasons, GateReasonSourceAccessDenied)
 				continue
 			}
 		} else {
@@ -224,6 +231,7 @@ func BuildDigestPlan(
 		// Fail-closed on resolved/non-pending decisions.
 		if cand.Category == store.VoiceProactiveCategoryDecision &&
 			acc.DecisionStatus != "" && acc.DecisionStatus != "pending" {
+			plan.ExcludedReasons = append(plan.ExcludedReasons, GateReasonDecisionNotPending)
 			continue
 		}
 
@@ -288,7 +296,10 @@ func (s *ProactiveScheduler) recordOfferedDigestIDsLocked(items []DigestCandidat
 // digest offer (§4.4). Returns handled=true when the scheduler took ownership
 // of the cycle (either spoke a digest offer, suppressed a repeat offer, or hit
 // a rate/lease/synth stop) so single-item speech does not double-speak items
-// belonging to the digest.
+// belonging to the digest. When handled=false, exclusions carries any candidate
+// exclusion reasons observed during BuildDigestPlan so EvaluateAndSpeak can
+// record them if no pending single-item candidates remain without double-counting
+// items that fall back to single-item evaluation.
 func (s *ProactiveScheduler) tryOfferDigest(
 	ctx context.Context,
 	now time.Time,
@@ -296,13 +307,17 @@ func (s *ProactiveScheduler) tryOfferDigest(
 	prefs *store.VoiceProactivePreferences,
 	snap AuthSnapshot,
 	rawRows []*store.VoiceProactiveUpdate,
-) (handled bool, started bool) {
+) (handled bool, started bool, exclusions []ProactiveGateReason) {
 	plan := BuildDigestPlan(ctx, rawRows, prefs, snap, now, s.catchUpWindow, s.verifyAccess)
 	if !plan.Eligible() {
-		return false, false
+		return false, false, plan.ExcludedReasons
 	}
 	if s.isDigestAlreadyOffered(plan.Items) {
-		return true, false
+		s.recordGate(GateReasonDigestAlreadyOffered)
+		return true, false, nil
+	}
+	for _, r := range plan.ExcludedReasons {
+		s.recordGate(r)
 	}
 
 	digestID := uuid.New().String()
@@ -345,35 +360,55 @@ func (s *ProactiveScheduler) tryOfferDigest(
 	// runs before the arrival cue and again immediately before the claim.
 	revalidate := func(callCtx context.Context) error {
 		if !s.isExperimentEnabled() {
-			return store.ErrVoiceProactiveNotClaimable
+			return revalidateError{reason: GateReasonExperimentOff}
 		}
-		if liveFG := s.rec.Session.ProactiveForegroundSnapshot(); !liveFG.Connected || !liveFG.ProactiveGranted {
-			return store.ErrVoiceProactiveNotClaimable
+		liveFG := s.rec.Session.ProactiveForegroundSnapshot()
+		if !liveFG.Connected {
+			return revalidateError{reason: GateReasonNotConnected}
+		}
+		if !liveFG.ProactiveGranted {
+			return revalidateError{reason: GateReasonNotGranted}
 		}
 		livePrefs, pErr := s.store.GetPreferences(callCtx, s.userID)
-		if pErr != nil || livePrefs == nil || !livePrefs.Enabled ||
-			livePrefs.DeliveryMode != store.VoiceProactiveDeliverySpoken ||
-			IsInQuietHours(livePrefs, s.now()) {
-			return store.ErrVoiceProactiveNotClaimable
+		if pErr != nil || livePrefs == nil {
+			return revalidateError{reason: GateReasonPreferencesUnavailable}
+		}
+		if !livePrefs.Enabled {
+			return revalidateError{reason: GateReasonAccountDisabled}
+		}
+		if livePrefs.DeliveryMode != store.VoiceProactiveDeliverySpoken {
+			return revalidateError{reason: GateReasonCardsOnly}
+		}
+		if IsInQuietHours(livePrefs, s.now()) {
+			return revalidateError{reason: GateReasonQuietHours}
 		}
 		livePerm, dErr := s.store.GetDevicePermission(callCtx, s.userID, s.installationID)
-		if dErr != nil || livePerm == nil || !livePerm.AllowAnnouncements || livePerm.Muted {
-			return store.ErrVoiceProactiveNotClaimable
+		if dErr != nil || livePerm == nil {
+			return revalidateError{reason: GateReasonDevicePermissionUnavailable}
+		}
+		if !livePerm.AllowAnnouncements {
+			return revalidateError{reason: GateReasonAnnouncementsOff}
+		}
+		if livePerm.Muted {
+			return revalidateError{reason: GateReasonDeviceMuted}
 		}
 
 		// Live-recheck all offered items fail-closed immediately before claim.
 		liveSnap := s.rec.CurrentAuthSnapshot()
 		for _, it := range plan.Items {
-			if !matchesDigestPreferences(livePrefs, it.Update) {
-				return store.ErrVoiceProactiveNotClaimable
+			if prefReason := checkDigestPreferences(livePrefs, it.Update); prefReason != GateReasonNone {
+				return revalidateError{reason: prefReason}
 			}
 			liveAcc, lErr := s.checkSourceAccess(callCtx, liveSnap, it.Update)
-			if lErr != nil || !liveAcc.Allowed {
-				return store.ErrVoiceProactiveNotClaimable
+			if lErr != nil {
+				return revalidateError{reason: GateReasonSourceAccessError}
+			}
+			if !liveAcc.Allowed {
+				return revalidateError{reason: GateReasonSourceAccessDenied}
 			}
 			if it.Update.Category == store.VoiceProactiveCategoryDecision &&
 				liveAcc.DecisionStatus != "" && liveAcc.DecisionStatus != "pending" {
-				return store.ErrVoiceProactiveNotClaimable
+				return revalidateError{reason: GateReasonDecisionNotPending}
 			}
 		}
 		return nil
@@ -427,7 +462,7 @@ func (s *ProactiveScheduler) tryOfferDigest(
 	outcome, speakErr := s.rec.Session.SpeakProactiveDigestOffer(ctx, digestMsg, refs, onBeforeFrames)
 	switch outcome {
 	case voiceproto.ProactiveSpeechStarted:
-		return true, true
+		return true, true, nil
 
 	case voiceproto.ProactiveSpeechInterruptedAfterClaim:
 		_, attID := s.clearActiveDigest()
@@ -436,28 +471,45 @@ func (s *ProactiveScheduler) tryOfferDigest(
 		}
 		s.settleDigestAttempt(ctx, attID, false)
 		s.metrics.RecordInterruption(ProactiveInterruptOther)
-		return true, false
+		return true, false, nil
 
 	case voiceproto.ProactiveSpeechClaimRejected:
 		s.recordClaimRefusal(speakErr)
-		return true, false
+		return true, false, nil
 
-	case voiceproto.ProactiveSpeechSynthFailed, voiceproto.ProactiveSpeechVerifyRejected:
-		return true, false
+	case voiceproto.ProactiveSpeechSynthFailed:
+		s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeSynthFailed)
+		return true, false, nil
 
-	case voiceproto.ProactiveSpeechInterrupted, voiceproto.ProactiveSpeechSkippedBusy:
-		return true, false
+	case voiceproto.ProactiveSpeechVerifyRejected:
+		s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeVerifyRejected)
+		return true, false, nil
+
+	case voiceproto.ProactiveSpeechInterrupted:
+		s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeInterruptedBeforeClaim)
+		return true, false, nil
+
+	case voiceproto.ProactiveSpeechSkippedBusy:
+		s.metrics.RecordSpeechOutcome(ProactiveSpeechOutcomeSkippedBusy)
+		return true, false, nil
 	}
-	return true, false
+	return true, false, nil
 }
 
 func (s *ProactiveScheduler) recordClaimRefusal(err error) {
+	var revalErr revalidateError
+	if errors.As(err, &revalErr) {
+		s.recordGate(revalErr.reason)
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrVoiceProactiveRateLimited):
 		s.metrics.RecordRefusal(ProactiveRefusalRateLimited)
 	case errors.Is(err, store.ErrVoicePlaybackLeaseLost):
 		s.metrics.RecordRefusal(ProactiveRefusalLeaseLost)
-	default:
+	case errors.Is(err, store.ErrVoiceProactiveNotClaimable):
 		s.metrics.RecordRefusal(ProactiveRefusalAlreadyClaimed)
+	default:
+		s.metrics.RecordRefusal(ProactiveRefusalClaimError)
 	}
 }
