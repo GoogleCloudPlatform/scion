@@ -910,7 +910,7 @@ func TestSession_SlowSynthesisSupersededByInputStart(t *testing.T) {
 	}
 	defer release()
 
-	sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_slow_synth"})
+	sess := NewSession(withVerifiedSpeech(prov), NewSimDispatcher(nil), SessionConfig{SessionID: "vs_slow_synth"})
 	ready, err := sess.HandleHello(ctx, SessionHelloMessage{
 		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindCLI, Audio: DefaultAudioFormat(),
 	})

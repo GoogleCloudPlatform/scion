@@ -413,12 +413,14 @@ func TestGeminiInboxConfirm_OfflineEvidenceMatrix(t *testing.T) {
 		}
 
 		// Turn 2: unrelated audio-only non-Inbox turn works normally (not blocked, 0 reads, 0 DMs).
-		msgs2, _ := runTurn(t, sess, epoch, 2, "", true)
+		// Gemini cached non-canonical planning audio ("Which agent did you mean?"), so exact
+		// verification withholds audio and shows the canonical caption + AudioUnavailableText.
+		msgs2, frames2 := runTurn(t, sess, epoch, 2, "", true)
 		if rec.reads != 0 || rec.accessCalls != 0 || len(disp.SentDMs()) != 0 {
 			t.Fatalf("turn 2: reads=%d access=%d dms=%d, want 0/0/0", rec.reads, rec.accessCalls, len(disp.SentDMs()))
 		}
-		if caps := captions(msgs2); len(caps) != 1 || caps[0] != voiceproto.CanonicalClarificationText(nil) {
-			t.Fatalf("turn 2 captions = %q, want [%q]", caps, voiceproto.CanonicalClarificationText(nil))
+		if caps := captions(msgs2); len(caps) != 2 || caps[0] != voiceproto.CanonicalClarificationText(nil) || caps[1] != voiceproto.AudioUnavailableText || len(frames2) != 0 {
+			t.Fatalf("turn 2 captions = %q frames=%d, want [%q %q] with 0 frames", caps, len(frames2), voiceproto.CanonicalClarificationText(nil), voiceproto.AudioUnavailableText)
 		}
 		if len(*diags) != 2 || (*diags)[0].ExecutedOp != voiceproto.TurnOpNone {
 			t.Fatalf("diags = %+v", *diags)
@@ -499,12 +501,12 @@ func TestGeminiInboxConfirm_OfflineEvidenceMatrix(t *testing.T) {
 
 	t.Run("non_inbox_audio_only_not_blocked", func(t *testing.T) {
 		sess, epoch, rec, disp, _, _ := newSession(t, "direct:Which agent did you mean?")
-		msgs, _ := runTurn(t, sess, epoch, 1, "", true)
+		msgs, frames := runTurn(t, sess, epoch, 1, "", true)
 		if rec.reads != 0 || len(disp.SentDMs()) != 0 {
 			t.Fatalf("reads=%d dms=%d", rec.reads, len(disp.SentDMs()))
 		}
-		if caps := captions(msgs); len(caps) != 1 || caps[0] != voiceproto.CanonicalClarificationText(nil) {
-			t.Fatalf("captions = %q", caps)
+		if caps := captions(msgs); len(caps) != 2 || caps[0] != voiceproto.CanonicalClarificationText(nil) || caps[1] != voiceproto.AudioUnavailableText || len(frames) != 0 {
+			t.Fatalf("captions = %q frames=%d, want [%q %q] with 0 frames", caps, len(frames), voiceproto.CanonicalClarificationText(nil), voiceproto.AudioUnavailableText)
 		}
 	})
 }

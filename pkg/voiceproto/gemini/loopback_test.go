@@ -721,10 +721,10 @@ func TestSession_Ambiguous_UnmutedClarification(t *testing.T) {
 		clarifyPCM := makeDeterministicPCM(0xC1A20001, format, 2)
 		ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
 			if _, ok := raw["clientContent"]; ok {
-				// Emit clarification across two chunks with turnComplete=true and NO toolCall.
+				// Emit canonical clarification across two chunks with turnComplete=true and NO toolCall.
 				half := len(clarifyPCM) / 2
-				_ = conn.WriteJSON(audioChunkMsg(clarifyPCM[:half], "Which build agent should I ask:", false))
-				_ = conn.WriteJSON(audioChunkMsg(clarifyPCM[half:], "build-red or build-blue?", true))
+				_ = conn.WriteJSON(audioChunkMsg(clarifyPCM[:half], "Which agent should I contact:", false))
+				_ = conn.WriteJSON(audioChunkMsg(clarifyPCM[half:], "build-red (red) or build-blue (blue)?", true))
 			}
 		})
 
@@ -1357,21 +1357,31 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 		name        string
 		spoken      string
 		wantAllowed bool
+		wantSpoken  bool
 	}{
+		{
+			name:        "canonical_clarification_plays_once",
+			spoken:      "Which agent should I contact: build-red (red) or build-blue (blue)?",
+			wantAllowed: true,
+			wantSpoken:  true,
+		},
 		{
 			name:        "genuine_clarification_question",
 			spoken:      "Which build agent should I ask?",
 			wantAllowed: true,
+			wantSpoken:  false,
 		},
 		{
 			name:        "which_project_send_it_to",
 			spoken:      "Which project should I send it to?",
 			wantAllowed: true,
+			wantSpoken:  false,
 		},
 		{
 			name:        "known_project_choices",
 			spoken:      "Red or blue?",
 			wantAllowed: true,
+			wantSpoken:  false,
 		},
 		{
 			name:        "no_tool_false_send_claim",
@@ -1486,8 +1496,14 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 			hasAudio := len(sess.OutboundFrames()) > 0
 
 			if tc.wantAllowed {
-				if len(captions) != 1 || !strings.HasSuffix(captions[0].Text, "?") || !hasAudio {
-					t.Fatalf("expected allowed clarification to emit Hub-rendered canonical caption (%+v) and audio (%v)", captions, hasAudio)
+				if tc.wantSpoken {
+					if len(captions) != 1 || !strings.HasSuffix(captions[0].Text, "?") || !hasAudio {
+						t.Fatalf("expected canonical clarification to emit caption (%+v) and audio (%v)", captions, hasAudio)
+					}
+				} else {
+					if len(captions) != 2 || !strings.HasSuffix(captions[0].Text, "?") || captions[1].Text != voiceproto.AudioUnavailableText || captions[0].PlaybackID != "" || hasAudio {
+						t.Fatalf("expected rewritten non-canonical clarification to withhold mismatched cached audio and show canonical caption + AudioUnavailableText, got captions=%+v audio=%v", captions, hasAudio)
+					}
 				}
 			}
 			if !tc.wantAllowed {

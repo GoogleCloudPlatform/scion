@@ -16,12 +16,14 @@ package voiceproto
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 // Deterministic spoken and captioned phrases for the absent-transcript Inbox
@@ -199,7 +201,8 @@ func (s *Session) emitInboxConfirmSpeechLocked(
 		return nil
 	}
 	clarifyCtx := WithSynthesisPurpose(turnCtx, SynthesisPurposeClarification)
-	frames, directTranscript, _, synthErr := s.synthesizeVerifiedLocked(clarifyCtx, "", direct.Text, 4, false)
+	verifyExact := requiresExactDirectVerification(direct.Kind)
+	frames, directTranscript, checked, synthErr := s.synthesizeVerifiedLocked(clarifyCtx, "", direct.Text, 4, verifyExact)
 	if synthErr != nil {
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_inbox_confirm_caption")
@@ -207,6 +210,10 @@ func (s *Session) emitInboxConfirmSpeechLocked(
 			return nil
 		}
 		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), true)
+		if verifyExact && (!errors.Is(synthErr, errPlaybackSuperseded) || errors.Is(synthErr, errPlaybackGateDenied)) && s.canEmitAudioLocked() && s.activePlayback == nil {
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "inbox_confirm_synthesis_failed")
+			s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
+		}
 		s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, "", false, DebugReasonTextOnlyFallback)
 		s.mu.Unlock()
 		if notify != nil {
@@ -228,6 +235,17 @@ func (s *Session) emitInboxConfirmSpeechLocked(
 		}
 		return nil
 	}
+	if verifyExact && (!checked || speech.VerifyExactTranscript(direct.Text, directTranscript) != speech.VerifyOK) {
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "inbox_confirm_speech_unverified")
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), true)
+		s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
+		s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, directTranscript, false, DebugReasonTextOnlyFallback)
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return nil
+	}
 	directCorr := captionCorrelation{
 		UtteranceID:       in.UtteranceID,
 		OutcomeKind:       direct.Kind,
@@ -235,6 +253,10 @@ func (s *Session) emitInboxConfirmSpeechLocked(
 	}
 	if err := s.beginPlaybackWithFramesLocked(pbKind, nil, direct.Text, frames, directCorr); err != nil {
 		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), true)
+		if verifyExact && s.canEmitAudioLocked() && s.activePlayback == nil {
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "inbox_confirm_playback_failed")
+			s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
+		}
 		s.mu.Unlock()
 		if notify != nil {
 			notify()

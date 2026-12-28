@@ -161,8 +161,9 @@ func TestDirectAnswerConformance_Gemini(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = adapter.Close() })
 		return providertest.DirectAnswerSubject{
-			Provider:      adapter,
-			PromptCapture: capture,
+			Provider:            adapter,
+			PromptCapture:       capture,
+			CachesPlanningAudio: true,
 		}
 	})
 }

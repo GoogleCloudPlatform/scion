@@ -57,6 +57,14 @@ func (p *priorAnswerCaptureProvider) SynthesizeSpeech(ctx context.Context, refID
 	return p.SimProvider.SynthesizeSpeech(ctx, refID, text, format, frameCount)
 }
 
+func (p *priorAnswerCaptureProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID, text string, format AudioFormat, frameCount int) ([][]byte, string, error) {
+	frames, err := p.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+	if err != nil {
+		return nil, "", err
+	}
+	return frames, text, nil
+}
+
 func (p *priorAnswerCaptureProvider) lastRequest() UtteranceRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
