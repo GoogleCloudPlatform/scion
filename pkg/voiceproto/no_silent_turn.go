@@ -79,7 +79,7 @@ const (
 	// NoDispatchAudioUnavailableSuffix marks a caption whose speech was eligible
 	// but could not be produced by the selected provider. The caption is never
 	// bound to a playback.
-	NoDispatchAudioUnavailableSuffix = " Audio unavailable."
+	NoDispatchAudioUnavailableSuffix = " " + AudioUnavailableText
 
 	// noDispatchOfferTTL bounds how long an agent offer stays answerable.
 	noDispatchOfferTTL = 60 * time.Second
