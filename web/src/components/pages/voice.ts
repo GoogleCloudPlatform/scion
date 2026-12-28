@@ -2580,7 +2580,29 @@ export class ScionPageVoice extends LitElement {
   /** Live (not history-only) replies are waiting, so a dropped connection needs recovery. */
   /** True while the top control is labelled Reconnect (see render of the connection action). */
   private reconnectControlShown(): boolean {
-    return this.voiceState.connectionState !== 'connected' && this.hasActionableReplies();
+    return (
+      this.voiceState.connectionState !== 'connected' &&
+      (this.hasActionableReplies() || this.liveDisconnectedAttempt() !== null)
+    );
+  }
+
+  /** True when the attempt had received session.ready before it closed abnormally. */
+  private wasEstablishedSession(attempt: VoiceDiagnosticsAttempt): boolean {
+    return attempt.stages.some((s) => s.stage === 'ws.ready_received');
+  }
+
+  /**
+   * The most recent attempt when it was an established session that dropped and the page is
+   * still disconnected; null for initial connect failures, after a reconnect starts, or while
+   * connected. Makes no claim about the cause of the drop.
+   */
+  private liveDisconnectedAttempt(): VoiceDiagnosticsAttempt | null {
+    if (this.voiceState.connectionState === 'connected') return null;
+    const snapshot = this.voiceState.diagnostics ?? EMPTY_DIAGNOSTICS;
+    const failed = snapshot.lastFailedAttempt;
+    const cur = snapshot.currentAttempt;
+    if (!failed || !cur || cur.attempt_index !== failed.attempt_index) return null;
+    return this.wasEstablishedSession(failed) ? failed : null;
   }
 
   private hasActionableReplies(): boolean {
@@ -2898,7 +2920,7 @@ export class ScionPageVoice extends LitElement {
     const connecting = connectionState === 'connecting';
     const connected = connectionState === 'connected';
     // The top control is the sole recovery action; the feed only points to it.
-    const recovering = !connected && this.hasActionableReplies();
+    const recovering = this.reconnectControlShown();
     const unavailable = (mode: VoiceActivationMode): boolean =>
       (mode === 'hotword' && !caps.hotwordAvailable) ||
       (mode === 'toggle_talk' && !caps.toggleTalkAvailable);
@@ -5529,6 +5551,9 @@ export class ScionPageVoice extends LitElement {
     if (cur.support_ref === 'unknown') {
       return `Ref: unavailable (disconnected before ready) · Code: ${cur.ws_close_code ?? 'unknown'} · Side: ${cur.initiating_side ?? 'unknown'}`;
     }
+    if (cur.status === 'failed' && this.wasEstablishedSession(cur)) {
+      return `Ref: ${cur.support_ref} · Disconnected after session was ready: ${cur.close_reason ?? 'unknown'} (code ${cur.ws_close_code ?? 'unknown'})`;
+    }
     if (cur.status === 'failed') {
       return `Ref: ${cur.support_ref} · Last failure: ${cur.close_reason ?? 'unknown'} (code ${cur.ws_close_code ?? 'unknown'})`;
     }
@@ -5619,7 +5644,12 @@ export class ScionPageVoice extends LitElement {
           ${showSeparateLastFailed
             ? html`
                 <div class="diag-last-failed" data-diag-last-failed>
-                  <strong>Last failed attempt:</strong> ${this.renderLastFailedSummary(failed)}
+                  <strong
+                    >${this.wasEstablishedSession(failed)
+                      ? 'Last disconnect (after session was ready):'
+                      : 'Last failed attempt:'}</strong
+                  >
+                  ${this.renderLastFailedSummary(failed)}
                 </div>
               `
             : nothing}
@@ -5786,6 +5816,7 @@ export class ScionPageVoice extends LitElement {
       this.voiceState;
     const diagnostics = this.voiceState.diagnostics ?? EMPTY_DIAGNOSTICS;
     const failedAttempt = diagnostics.lastFailedAttempt;
+    const liveDisconnected = this.liveDisconnectedAttempt();
     const unreadCount = this.proactiveState.unreadPendingCount;
     const continuityDegraded = this.voiceState.continuityDegraded === true;
     const playbackOwner = this.voiceState.playbackOwner !== false;
@@ -5899,22 +5930,33 @@ export class ScionPageVoice extends LitElement {
               Open Chat
             </button>
           </div>
-          ${failedAttempt
+          ${liveDisconnected
             ? html`
                 <div
                   class="scoped-warning diag-failed-warning"
                   role="status"
-                  data-diag-failed-warning
-                  data-attempt-index=${failedAttempt.attempt_index}
+                  data-live-disconnected
+                  data-attempt-index=${liveDisconnected.attempt_index}
                 >
-                  Last failed attempt: ${failedAttempt.close_reason ?? 'unknown'} (code
-                  ${failedAttempt.ws_close_code ?? 'unknown'}) ·
-                  ${failedAttempt.support_ref !== 'unknown'
-                    ? `Ref: ${failedAttempt.support_ref}`
-                    : 'Ref: unavailable'}
+                  Live disconnected. Use Reconnect when you are ready; details are in Diagnostics.
                 </div>
               `
-            : nothing}
+            : failedAttempt && !this.wasEstablishedSession(failedAttempt)
+              ? html`
+                  <div
+                    class="scoped-warning diag-failed-warning"
+                    role="status"
+                    data-diag-failed-warning
+                    data-attempt-index=${failedAttempt.attempt_index}
+                  >
+                    Last failed attempt: ${failedAttempt.close_reason ?? 'unknown'} (code
+                    ${failedAttempt.ws_close_code ?? 'unknown'}) ·
+                    ${failedAttempt.support_ref !== 'unknown'
+                      ? `Ref: ${failedAttempt.support_ref}`
+                      : 'Ref: unavailable'}
+                  </div>
+                `
+              : nothing}
           ${this.clipboardFallbackText !== null
             ? html`
                 <div

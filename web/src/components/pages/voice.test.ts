@@ -305,16 +305,16 @@ describe('<scion-page-voice>', () => {
     expect(banner!.textContent).not.toMatch(/press reconnect/i);
   });
 
-  it('keeps the toolbar-mic copy when no Reconnect control is shown', async () => {
+  it('offers Reconnect with the reconnect copy after an established session drops', async () => {
     const { el, controller, sockets } = await mountPage();
     const root = el.shadowRoot!;
     await controller.connect();
     sockets[0].onclose?.({ code: 1006, reason: 'network_drop' } as CloseEvent);
     await el.updateComplete;
-    expect(root.querySelector('[data-voice-reconnect]')).toBeNull();
+    expect(root.querySelector('[data-voice-reconnect]')).not.toBeNull();
     const text = root.querySelector('[data-error-kind]')?.textContent ?? '';
-    expect(text).toContain('Use the toolbar microphone');
-    expect(text).not.toContain('Select Reconnect');
+    expect(text).toContain('Select Reconnect');
+    expect(text).not.toContain('Use the toolbar microphone');
   });
 
   it('shows delivery uncertainty, not a resend or Reconnect prompt, for an in-flight send', async () => {
