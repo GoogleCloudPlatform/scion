@@ -458,6 +458,12 @@ export interface SherpaWorkerConfig {
   readonly workerUrl: string;
   /** Maximum in-flight `process()` frames before treating a stalled worker as failed. */
   readonly maxPendingFrames?: number;
+  /**
+   * When true, frames arriving while a worker `reset()` is in flight are posted
+   * behind the `{ reset }` message on the FIFO worker queue rather than dropped,
+   * preserving exact window-relative sample alignment with zero dropped frames.
+   */
+  readonly queueDuringReset?: boolean;
 }
 
 const DEFAULT_MAX_PENDING_WORKER_FRAMES = 64;
@@ -474,6 +480,7 @@ const DEFAULT_MAX_PENDING_WORKER_FRAMES = 64;
 export class SherpaWorkerHotwordDetector implements HotwordDetector {
   private readonly workerUrl: string;
   private readonly maxPendingFrames: number;
+  private readonly queueDuringReset: boolean;
   private worker: Worker | null = null;
   private readyPromise: Promise<void> | null = null;
   private generation = 0;
@@ -490,6 +497,7 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
       1,
       config.maxPendingFrames ?? DEFAULT_MAX_PENDING_WORKER_FRAMES
     );
+    this.queueDuringReset = config.queueDuringReset ?? false;
   }
 
   private mapMode(sensitivity: HotwordSensitivity): 'normal' | 'sensitive' | 'strict' {
@@ -624,9 +632,10 @@ export class SherpaWorkerHotwordDetector implements HotwordDetector {
 
   async process(samples16k: Float32Array): Promise<HotwordDetection | null> {
     if (!this.worker || samples16k.length === 0) return null;
-    // Drop frames while a worker reset() / model reconfigure is in flight, and
-    // record the dropped sample count so the controller fails closed on alignment.
-    if (this.armedResolve !== null) {
+    // Drop frames while a worker reset() / model reconfigure is in flight (unless
+    // FIFO queuing behind `{ reset }` is enabled), and record the dropped sample
+    // count so the controller fails closed on alignment.
+    if (this.armedResolve !== null && !this.queueDuringReset) {
       this.droppedSamples16k += samples16k.length;
       return null;
     }

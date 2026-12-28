@@ -16,9 +16,27 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { test, expect } from '@playwright/test';
-import type { ExpandedCorpusSummary, IntegratedWasmResult } from './lab-entry.js';
-import type { InPageMockStats } from './in-page-mock-receiver.js';
+import { test, expect, type Page } from '@playwright/test';
+import type {
+  ClippingCandidateOptions,
+  ClippingCandidateResult,
+  ExpandedCorpusSummary,
+  FalseWakeSweepOptions,
+  FalseWakeSweepResult,
+  IntegratedWasmResult,
+} from './lab-entry.js';
+import { InPageMockReceiver, type InPageMockStats } from './in-page-mock-receiver.js';
+import {
+  PLATFORM_READINESS_EXPECTATIONS,
+  formatDeviceReadinessSummary,
+  probeHotwordDeviceReadiness,
+  type HotwordDeviceReadinessReport,
+} from './device-readiness.js';
+import {
+  FrameKind,
+  VOICE_PROTOCOL_VERSION,
+  encodeAudioFrame,
+} from '../../src/client/voice-protocol.js';
 
 const EVIDENCE_DIR = process.env.HOTWORD_EVIDENCE_DIR || '';
 
@@ -35,11 +53,16 @@ interface LabWindow extends Window {
     runExpandedCorpusForSetting(
       sensitivity: 'standard' | 'sensitive'
     ): Promise<ExpandedCorpusSummary>;
+    runFalseWakeSweepCandidate(options: FalseWakeSweepOptions): Promise<FalseWakeSweepResult>;
+    runClippingCandidateComparison(
+      options: ClippingCandidateOptions
+    ): Promise<ClippingCandidateResult>;
     runIntegratedWasmE2E(
       boundaryMode?: 'now' | 'validated_phrase_end'
     ): Promise<IntegratedWasmResult>;
     getState(): { hotwordState: string; hotwordArmed: boolean; micState: string };
     getMockStats(): InPageMockStats;
+    getDeviceReadiness(): HotwordDeviceReadinessReport;
     simulateStateForScreenshot(
       state:
         | 'disarmed'
@@ -129,6 +152,21 @@ function alignReceiverToSource(source: Int16Array, receiver: Int16Array): number
   return Math.max(0, bestSrcOff - probeOffsetInReceiver);
 }
 
+async function gotoLabReady(page: Page): Promise<void> {
+  const authMeLoaded = page.waitForResponse((res) => res.url().endsWith('/auth/me'));
+  await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
+  await authMeLoaded;
+  await page.waitForFunction(() =>
+    Boolean(
+      document
+        .getElementById('voice-page')
+        ?.shadowRoot?.querySelector<HTMLButtonElement>('[data-voice-hotword-arm]')
+    )
+  );
+  await page.waitForTimeout(50);
+}
+
 test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded offline proofs', () => {
   test('loads lazily, makes zero external/WS audio requests, renders all Slice 2 UI states cleanly across 320/375/390/1280px', async ({
     page,
@@ -153,8 +191,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       }
     });
 
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
+    await gotoLabReady(page);
 
     const [loadedInitially, localOnlyVerified] = await page.evaluate(() => [
       (window as unknown as LabWindow).__HOTWORD_LAB__.isHotwordEngineLoaded(),
@@ -365,8 +402,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       }
     });
 
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
+    await gotoLabReady(page);
 
     // Configure real sherpa-onnx worker + synthetic mic on the REAL bound singleton.
     await page.evaluate(async () => {
@@ -537,8 +573,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       }
     });
 
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
+    await gotoLabReady(page);
 
     const mPreEarly = makeChirp24k(900, 1300, 40, 0.5);
     const mPreLate = makeChirp24k(1400, 1800, 40, 0.5);
@@ -716,8 +751,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
     );
     // Reload a clean lab page before the second paired run so history/preference
     // mutations from the first run cannot cross-contaminate the comparison.
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
+    await gotoLabReady(page);
     const validatedBoundary = await page.evaluate(() =>
       (window as unknown as LabWindow).__HOTWORD_LAB__.runIntegratedWasmE2E('validated_phrase_end')
     );
@@ -789,8 +823,7 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
       }
     });
 
-    await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
+    await gotoLabReady(page);
 
     const standard = await page.evaluate(() =>
       (window as unknown as LabWindow).__HOTWORD_LAB__.runExpandedCorpusForSetting('standard')
@@ -869,6 +902,750 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
         expect(result.sentinels).toEqual([]);
         expect(result.errorMessage).toContain(`Integrity check failed for ${tampered}`);
       }
+    }
+  });
+
+  test('zeroes retained replay AudioBuffer float channel data on Stop, Clear, natural onended, re-entrancy, and catch path; probes offline device readiness', async ({
+    page,
+    request,
+  }) => {
+    // Part A: Deterministic unit-level verification of InPageMockReceiver AudioBuffer zeroing,
+    // re-entrancy guard before ctx.resume(), and src.start() catch path.
+    interface StubAudioBuffer {
+      numberOfChannels: number;
+      length: number;
+      sampleRate: number;
+      getChannelData(channel: number): Float32Array;
+    }
+    interface StubBufferSource {
+      buffer: StubAudioBuffer | null;
+      onended: (() => void) | null;
+      started: boolean;
+      stopped: boolean;
+      connect(): void;
+      start(): void;
+      stop(): void;
+    }
+
+    const originalAudioContext = globalThis.AudioContext;
+    const installStubAudioContext = (opts?: { suspended?: boolean; throwOnStart?: boolean }) => {
+      const buffers: StubAudioBuffer[] = [];
+      const sources: StubBufferSource[] = [];
+      const resumeWaiters: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+      let resumeCalls = 0;
+
+      class StubAudioContext {
+        state: AudioContextState = opts?.suspended ? 'suspended' : 'running';
+        destination = {};
+        resume(): Promise<void> {
+          resumeCalls++;
+          if (this.state !== 'suspended') return Promise.resolve();
+          return new Promise<void>((resolve, reject) => {
+            resumeWaiters.push({
+              resolve: () => {
+                this.state = 'running';
+                resolve();
+              },
+              reject: (err: Error) => {
+                reject(err);
+              },
+            });
+          });
+        }
+        createBuffer(channels: number, length: number, sampleRate: number): StubAudioBuffer {
+          const chs = Array.from({ length: channels }, () => new Float32Array(length));
+          const buf: StubAudioBuffer = {
+            numberOfChannels: channels,
+            length,
+            sampleRate,
+            getChannelData: (c: number) => chs[c],
+          };
+          buffers.push(buf);
+          return buf;
+        }
+        createBufferSource(): StubBufferSource {
+          const src: StubBufferSource = {
+            buffer: null,
+            onended: null,
+            started: false,
+            stopped: false,
+            connect() {},
+            start() {
+              if (opts?.throwOnStart) throw new Error('Simulated src.start failure');
+              src.started = true;
+            },
+            stop() {
+              src.stopped = true;
+            },
+          };
+          sources.push(src);
+          return src;
+        }
+      }
+
+      Object.defineProperty(globalThis, 'AudioContext', {
+        value: StubAudioContext,
+        writable: true,
+        configurable: true,
+      });
+      return {
+        buffers,
+        sources,
+        resumeWaiters,
+        triggerResume: () => resumeWaiters[resumeWaiters.length - 1]?.resolve(),
+        getResumeCalls: () => resumeCalls,
+      };
+    };
+
+    const seedCommit = async (receiver: InPageMockReceiver) => {
+      const sock = receiver.createSocket();
+      await Promise.resolve();
+      sock.send(
+        JSON.stringify({
+          type: 'input.start',
+          utterance_id: 'utt_s3_1',
+          stream_id: 1,
+          trigger: 'hotword',
+        })
+      );
+      const pcm = new Int16Array([14000, -18000, 22000, -9000, 4096, -2048]);
+      sock.send(
+        encodeAudioFrame({
+          version: VOICE_PROTOCOL_VERSION,
+          kind: FrameKind.Input,
+          flags: 0,
+          streamId: 1,
+          epoch: 1,
+          generation: 0,
+          sequence: 0,
+          payload: new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength),
+        })
+      );
+      sock.send(
+        JSON.stringify({
+          type: 'input.end',
+          utterance_id: 'utt_s3_1',
+          disposition: 'commit',
+          reason: 'vad_end',
+        })
+      );
+    };
+
+    try {
+      const stub = installStubAudioContext();
+      const states: boolean[] = [];
+      const receiver = new InPageMockReceiver({ onReplayStateChange: (a) => states.push(a) });
+      await seedCommit(receiver);
+
+      // 1. Natural completion (onended)
+      const pNatural = receiver.playLatestReplay();
+      await Promise.resolve();
+      expect(stub.buffers).toHaveLength(1);
+      expect(stub.buffers[0].getChannelData(0).some((v) => v !== 0)).toBe(true);
+      stub.sources[0].onended?.();
+      expect(await pNatural).toBe(true);
+      expect(receiver.isReplayActive).toBe(false);
+      expect(stub.sources[0].onended).toBeNull();
+      expect(Array.from(stub.buffers[0].getChannelData(0)).every((v) => v === 0)).toBe(true);
+
+      // 2. Explicit Stop
+      const pStop = receiver.playLatestReplay();
+      await Promise.resolve();
+      expect(stub.buffers[1].getChannelData(0).some((v) => v !== 0)).toBe(true);
+      receiver.stopReplay();
+      expect(await pStop).toBe(false);
+      expect(receiver.isReplayActive).toBe(false);
+      expect(stub.sources[1].stopped).toBe(true);
+      expect(stub.sources[1].onended).toBeNull();
+      expect(Array.from(stub.buffers[1].getChannelData(0)).every((v) => v === 0)).toBe(true);
+
+      // 3. Clear mid-replay
+      const pClear = receiver.playLatestReplay();
+      await Promise.resolve();
+      expect(stub.buffers[2].getChannelData(0).some((v) => v !== 0)).toBe(true);
+      receiver.clearLatestReplay(false);
+      expect(await pClear).toBe(false);
+      expect(receiver.hasLatestReplay).toBe(false);
+      expect(receiver.isReplayActive).toBe(false);
+      expect(stub.sources[2].stopped).toBe(true);
+      expect(stub.sources[2].onended).toBeNull();
+      expect(Array.from(stub.buffers[2].getChannelData(0)).every((v) => v === 0)).toBe(true);
+      expect(states).toEqual([true, false, true, false, true, false]);
+
+      // 4. Re-entrancy guard before await ctx.resume()
+      const stubSusp = installStubAudioContext({ suspended: true });
+      const recSusp = new InPageMockReceiver();
+      await seedCommit(recSusp);
+      const pFirst = recSusp.playLatestReplay();
+      const pSecond = recSusp.playLatestReplay();
+      expect(await pSecond).toBe(false);
+      expect(stubSusp.getResumeCalls()).toBe(1);
+      expect(stubSusp.sources).toHaveLength(0);
+      stubSusp.triggerResume();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(stubSusp.sources).toHaveLength(1);
+      stubSusp.sources[0].onended?.();
+      expect(await pFirst).toBe(true);
+      expect(Array.from(stubSusp.buffers[0].getChannelData(0)).every((v) => v === 0)).toBe(true);
+
+      // 5. Catch path on src.start() throw
+      const stubErr = installStubAudioContext({ throwOnStart: true });
+      const errStates: boolean[] = [];
+      const recErr = new InPageMockReceiver({ onReplayStateChange: (a) => errStates.push(a) });
+      await seedCommit(recErr);
+      expect(await recErr.playLatestReplay()).toBe(false);
+      expect(recErr.isReplayActive).toBe(false);
+      expect(stubErr.sources[0].onended).toBeNull();
+      expect(Array.from(stubErr.buffers[0].getChannelData(0)).every((v) => v === 0)).toBe(true);
+      expect(errStates).toEqual([true, false]);
+
+      // 6. Stale deferred rejecting ctx.resume() must NOT clobber a newer active replay
+      const stubStale = installStubAudioContext({ suspended: true });
+      const staleStates: boolean[] = [];
+      const recStale = new InPageMockReceiver({ onReplayStateChange: (a) => staleStates.push(a) });
+      await seedCommit(recStale);
+      const pPlayA = recStale.playLatestReplay();
+      expect(stubStale.resumeWaiters).toHaveLength(1);
+      recStale.stopReplay();
+      const pPlayB = recStale.playLatestReplay();
+      expect(stubStale.resumeWaiters).toHaveLength(2);
+      // Resolve Play B's resume so Play B becomes active with a live source & non-zero buffer.
+      stubStale.resumeWaiters[1].resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(recStale.isReplayActive).toBe(true);
+      expect(stubStale.sources).toHaveLength(1);
+      expect(stubStale.buffers[0].getChannelData(0).some((v) => v !== 0)).toBe(true);
+      // Now reject Play A's stale resume: Play B must stay active and untouched.
+      stubStale.resumeWaiters[0].reject(new Error('Stale resume rejected'));
+      expect(await pPlayA).toBe(false);
+      expect(recStale.isReplayActive).toBe(true);
+      expect(stubStale.sources[0].stopped).toBe(false);
+      expect(stubStale.buffers[0].getChannelData(0).some((v) => v !== 0)).toBe(true);
+      expect(staleStates).toEqual([true]);
+      // Finish Play B naturally -> zeroes its buffer cleanly.
+      stubStale.sources[0].onended?.();
+      expect(await pPlayB).toBe(true);
+      expect(recStale.isReplayActive).toBe(false);
+      expect(Array.from(stubStale.buffers[0].getChannelData(0)).every((v) => v === 0)).toBe(true);
+      expect(staleStates).toEqual([true, false]);
+    } finally {
+      Object.defineProperty(globalThis, 'AudioContext', {
+        value: originalAudioContext,
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    // Part B: Pure device-readiness probe unit checks (verified, unknown, false, unbound, custom phrase)
+    const baseBrowserEnv = {
+      isSecureContext: true,
+      locationProtocol: 'http:',
+      locationHostname: '127.0.0.1',
+      hasWebLocks: true,
+      hasAudioWorklet: true,
+      hasWebAssembly: true,
+      compileMinimalWasm: () => undefined,
+      permissionsPolicyMic: 'allowed' as const,
+      hasBroadcastChannel: true,
+      webAudioSampleRateHz: 48000,
+    };
+
+    // 1. Verified local detector + bound mock transport -> ready
+    const verifiedProbe = probeHotwordDeviceReadiness({
+      ...baseBrowserEnv,
+      engineAssetsAvailable: true,
+      mockTransportBound: true,
+    });
+    expect(verifiedProbe.browserPrerequisitesMet).toBe(true);
+    expect(verifiedProbe.detectorAvailability.status).toBe('verified');
+    expect(verifiedProbe.detectorAvailability.allRequiredAvailable).toBe(true);
+    expect(verifiedProbe.readyForLocalHotword).toBe(true);
+    expect(verifiedProbe.blockingReasons).toEqual([]);
+    expect(formatDeviceReadinessSummary(verifiedProbe)).toContain('48000 Hz');
+
+    // 2. Unknown assets (null) -> browser checks passed, detector unverified, NOT ready
+    const unknownAssetsProbe = probeHotwordDeviceReadiness({
+      ...baseBrowserEnv,
+      engineAssetsAvailable: null,
+      mockTransportBound: true,
+    });
+    expect(unknownAssetsProbe.browserPrerequisitesMet).toBe(true);
+    expect(unknownAssetsProbe.detectorAvailability.status).toBe('unverified');
+    expect(unknownAssetsProbe.detectorAvailability.allRequiredAvailable).toBe(false);
+    expect(unknownAssetsProbe.readyForLocalHotword).toBe(false);
+    expect(formatDeviceReadinessSummary(unknownAssetsProbe)).toContain(
+      "Browser checks passed. Detector availability hasn't been verified."
+    );
+
+    // 3. Missing assets (false) -> detector unavailable, NOT ready
+    const missingAssetsProbe = probeHotwordDeviceReadiness({
+      ...baseBrowserEnv,
+      engineAssetsAvailable: false,
+      mockTransportBound: true,
+    });
+    expect(missingAssetsProbe.browserPrerequisitesMet).toBe(true);
+    expect(missingAssetsProbe.detectorAvailability.status).toBe('unavailable');
+    expect(missingAssetsProbe.readyForLocalHotword).toBe(false);
+
+    // 4. Unbound mock transport (false) -> unavailable, NOT ready
+    const unboundTransportProbe = probeHotwordDeviceReadiness({
+      ...baseBrowserEnv,
+      engineAssetsAvailable: true,
+      mockTransportBound: false,
+    });
+    expect(unboundTransportProbe.browserPrerequisitesMet).toBe(true);
+    expect(unboundTransportProbe.detectorAvailability.status).toBe('unavailable');
+    expect(unboundTransportProbe.readyForLocalHotword).toBe(false);
+
+    // 5. Saved custom phrase unsupported while detector verified & transport bound
+    const customPhraseProbe = probeHotwordDeviceReadiness({
+      ...baseBrowserEnv,
+      engineAssetsAvailable: true,
+      mockTransportBound: true,
+      savedPhrases: ['Computer'],
+      sensitivity: 'sensitive',
+    });
+    expect(customPhraseProbe.micOpenedForProbe).toBe(false);
+    expect(customPhraseProbe.detectorAvailability.status).toBe('verified');
+    expect(customPhraseProbe.detectorAvailability.allRequiredAvailable).toBe(true);
+    expect(customPhraseProbe.savedSettings.phraseSupported).toBe(false);
+    expect(customPhraseProbe.savedSettings.customUnavailablePhrase).toBe('Computer');
+    expect(customPhraseProbe.savedSettings.sensitivity).toBe('sensitive');
+    expect(customPhraseProbe.readyForLocalHotword).toBe(false);
+    expect(formatDeviceReadinessSummary(customPhraseProbe)).toContain("saved phrase 'Computer'");
+
+    // 6. Browser prerequisites fail closed
+    const failProbe = probeHotwordDeviceReadiness({
+      isSecureContext: false,
+      locationProtocol: 'http:',
+      locationHostname: '192.168.1.50',
+      hasWebLocks: false,
+      hasAudioWorklet: false,
+      hasWebAssembly: true,
+      compileMinimalWasm: () => {
+        throw new Error('CSP blocks wasm');
+      },
+      permissionsPolicyMic: 'denied',
+      engineAssetsAvailable: false,
+      mockTransportBound: false,
+      hasBroadcastChannel: false,
+      webAudioSampleRateHz: null,
+    });
+    expect(failProbe.browserPrerequisitesMet).toBe(false);
+    expect(failProbe.readyForLocalHotword).toBe(false);
+    expect(failProbe.detectorAvailability.status).toBe('unavailable');
+    expect(failProbe.detectorAvailability.allRequiredAvailable).toBe(false);
+    expect(failProbe.blockingReasons.length).toBe(7);
+    expect(PLATFORM_READINESS_EXPECTATIONS.every((p) => p.physicalMicTested === false)).toBe(true);
+
+    // Part C: Real Chromium browser proof of device readiness + real AudioBuffer zeroing
+    // on Stop, Clear, and natural onended completion.
+    await gotoLabReady(page);
+
+    const browserReadiness = await page.evaluate(() =>
+      (window as unknown as LabWindow).__HOTWORD_LAB__.getDeviceReadiness()
+    );
+    // Offline probe opens neither mic nor network; browser prerequisites pass while
+    // detector assets remain unverified until the user explicitly enables hotword.
+    expect(browserReadiness.micOpenedForProbe).toBe(false);
+    expect(browserReadiness.browserPrerequisitesMet).toBe(true);
+    expect(browserReadiness.detectorAvailability.status).toBe('unverified');
+    expect(browserReadiness.detectorAvailability.mockTransportBound).toBe(true);
+    expect(browserReadiness.readyForLocalHotword).toBe(false);
+    expect(browserReadiness.secureContext).toBe(true);
+    expect(browserReadiness.originKind).toBe('loopback');
+    expect(browserReadiness.webLocks).toBe(true);
+    expect(browserReadiness.audioWorklet).toBe(true);
+    expect(browserReadiness.webAssembly).toBe(true);
+    expect(browserReadiness.wasmCspAllowed).toBe(true);
+    expect(browserReadiness.broadcastChannel).toBe(true);
+    expect(typeof browserReadiness.webAudioSampleRateHz).toBe('number');
+
+    const health = (await (await request.get('/__health')).json()) as {
+      engineAvailable: boolean;
+      fixturesAvailable: boolean;
+      syntheticAvailable: boolean;
+    };
+    if (health.engineAvailable && health.fixturesAvailable && health.syntheticAvailable) {
+      await page.evaluate(async () => {
+        const created: AudioBuffer[] = [];
+        const origCreateBuffer = Reflect.get<AudioContext, 'createBuffer'>(
+          AudioContext.prototype,
+          'createBuffer'
+        );
+        AudioContext.prototype.createBuffer = function (
+          this: AudioContext,
+          numChannels: number,
+          length: number,
+          sampleRate: number
+        ) {
+          const b = origCreateBuffer.call(this, numChannels, length, sampleRate);
+          created.push(b);
+          return b;
+        };
+        (
+          window as unknown as { __CAPTURED_REPLAY_BUFFERS__: AudioBuffer[] }
+        ).__CAPTURED_REPLAY_BUFFERS__ = created;
+
+        const lab = (window as unknown as LabWindow).__HOTWORD_LAB__;
+        lab.enableSyntheticMicForVisibleControls();
+        await lab.configureSherpaWorker();
+      });
+
+      await page.locator('scion-page-voice [data-voice-hotword-arm]').click();
+      await page.waitForFunction(
+        () =>
+          (window as unknown as LabWindow).__HOTWORD_LAB__.getState().hotwordState === 'waiting',
+        undefined,
+        { timeout: 15_000 }
+      );
+      await page.evaluate(() =>
+        (window as unknown as LabWindow).__HOTWORD_LAB__.feedVisibleSyntheticWakeAndRequest()
+      );
+      await expect(page.locator('[data-lab-play-replay]')).toBeEnabled();
+
+      // 1. Play -> Stop (clicking the toggle button while active)
+      await page.locator('[data-lab-play-replay]').click();
+      await page.waitForFunction(
+        () => (window as unknown as LabWindow).__HOTWORD_LAB__.getMockStats().isReplayActive
+      );
+      await page.locator('[data-lab-play-replay]').click();
+      await page.waitForFunction(
+        () => !(window as unknown as LabWindow).__HOTWORD_LAB__.getMockStats().isReplayActive
+      );
+
+      // 2. Play -> natural completion (onended)
+      await page.locator('[data-lab-play-replay]').click();
+      await page.waitForFunction(
+        () => (window as unknown as LabWindow).__HOTWORD_LAB__.getMockStats().isReplayActive
+      );
+      await page.waitForFunction(
+        () => !(window as unknown as LabWindow).__HOTWORD_LAB__.getMockStats().isReplayActive,
+        undefined,
+        { timeout: 15_000 }
+      );
+
+      // 3. Play -> Clear mid-replay
+      await page.locator('[data-lab-play-replay]').click();
+      await page.waitForFunction(
+        () => (window as unknown as LabWindow).__HOTWORD_LAB__.getMockStats().isReplayActive
+      );
+      await page.locator('[data-lab-clear-replay]').click();
+      await expect(page.locator('[data-lab-play-replay]')).toBeDisabled();
+
+      const bufferCheck = await page.evaluate(() => {
+        const bufs = (window as unknown as { __CAPTURED_REPLAY_BUFFERS__: AudioBuffer[] })
+          .__CAPTURED_REPLAY_BUFFERS__;
+        return {
+          count: bufs.length,
+          allZeroed: bufs.every((b) => {
+            const ch = b.getChannelData(0);
+            for (let i = 0; i < ch.length; i++) {
+              if (ch[i] !== 0) return false;
+            }
+            return true;
+          }),
+        };
+      });
+      expect(bufferCheck.count).toBe(3);
+      expect(bufferCheck.allZeroed).toBe(true);
+    }
+
+    const outDir = ensureEvidenceDir();
+    if (outDir) {
+      fs.writeFileSync(
+        path.join(outDir, 'device-readiness-s3.json'),
+        JSON.stringify(
+          {
+            chromiumHeadlessProbe: browserReadiness,
+            platformExpectations: PLATFORM_READINESS_EXPECTATIONS,
+          },
+          null,
+          2
+        )
+      );
+    }
+  });
+
+  test('evaluates privacy-safe clipping candidates side-by-side against conservative now default across all 9 wake/pause scenarios and stretched final syllable', async ({
+    page,
+    request,
+  }) => {
+    const health = (await (await request.get('/__health')).json()) as {
+      engineAvailable: boolean;
+      fixturesAvailable: boolean;
+      syntheticAvailable: boolean;
+    };
+    test.skip(
+      !health.engineAvailable || !health.fixturesAvailable || !health.syntheticAvailable,
+      'Local sherpa-onnx engine, frozen fixtures, or synthetic corpus not mounted'
+    );
+
+    const candidates: ClippingCandidateOptions[] = [
+      {
+        id: 'now_baseline',
+        boundaryMode: 'now',
+        tailMarginMs: 120,
+        keywordsScore: 2,
+        numTrailingBlanks: 1,
+        queueDuringReset: false,
+      },
+      {
+        id: 'now_trailing0',
+        boundaryMode: 'now',
+        tailMarginMs: 120,
+        keywordsScore: 2,
+        numTrailingBlanks: 0,
+        queueDuringReset: true,
+      },
+      {
+        id: 'est120_queued',
+        boundaryMode: 'validated_phrase_end',
+        tailMarginMs: 120,
+        keywordsScore: 2,
+        numTrailingBlanks: 1,
+        queueDuringReset: true,
+      },
+      {
+        id: 'est160_queued',
+        boundaryMode: 'validated_phrase_end',
+        tailMarginMs: 160,
+        keywordsScore: 2,
+        numTrailingBlanks: 1,
+        queueDuringReset: true,
+      },
+      {
+        id: 'est200_queued',
+        boundaryMode: 'validated_phrase_end',
+        tailMarginMs: 200,
+        keywordsScore: 2,
+        numTrailingBlanks: 1,
+        queueDuringReset: true,
+      },
+    ];
+
+    const summary: Array<{
+      id: string;
+      boundaryMode: string;
+      tailMarginMs: number;
+      numTrailingBlanks: number;
+      queueDuringReset: boolean;
+      droppedFrameEvents: number;
+      standaloneStretchedFinal: ClippingCandidateResult['standaloneStretchedFinal'];
+      worstCaseClipMs: number;
+      worstCaseScenario: string;
+      totalPrePhraseLeakSamples: number;
+      totalPhraseOverlapSamples: number;
+      scenarios: Array<{
+        label: string;
+        sensitivity: string;
+        pauseMs: number;
+        missingFirstWordSamples: number;
+        firstWordClipMs: number;
+        prePhraseLeakSamples: number;
+        phraseActiveOverlapSamples: number;
+        missingLastWordSamples: number;
+      }>;
+    }> = [];
+
+    for (const cand of candidates) {
+      await page.goto('/voice-hotword-lab.html', { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => Boolean((window as unknown as LabWindow).__HOTWORD_LAB__));
+      const res = await page.evaluate(
+        (opts) =>
+          (window as unknown as LabWindow).__HOTWORD_LAB__.runClippingCandidateComparison(opts),
+        cand
+      );
+      const hwCommitted = res.mockStats.utterances.filter(
+        (u) => u.trigger === 'hotword' && u.disposition === 'commit'
+      );
+      expect(hwCommitted).toHaveLength(res.scenarios.length);
+
+      let worstCaseClipMs = 0;
+      let worstCaseScenario = '';
+      let totalPrePhraseLeakSamples = 0;
+      let totalPhraseOverlapSamples = 0;
+
+      const scenarioRows = res.scenarios.map((sc, idx) => {
+        const utt = hwCommitted[idx];
+        const sourcePcm = decodeBase64Int16(sc.sourcePcmBase64);
+        const receiverPcm = decodeBase64Int16(res.committedPcmByUtteranceId[utt.utteranceId]);
+        const nFirstRelaySrc24k = alignReceiverToSource(sourcePcm, receiverPcm);
+        const nLastRelaySrc24k = nFirstRelaySrc24k + receiverPcm.length;
+        const prePhraseLeakSamples = Math.max(0, sc.nPhraseStart24k - nFirstRelaySrc24k);
+        const phraseActiveOverlapSamples = Math.max(0, sc.nPhraseActiveEnd24k - nFirstRelaySrc24k);
+        const missingFirstWordSamples = Math.max(0, nFirstRelaySrc24k - sc.nReq1Start24k);
+        const firstWordClipMs = Number(((missingFirstWordSamples / 24000) * 1000).toFixed(1));
+        const missingLastWordSamples = Math.max(0, sc.nReqEnd24k - nLastRelaySrc24k);
+
+        totalPrePhraseLeakSamples += prePhraseLeakSamples;
+        totalPhraseOverlapSamples += phraseActiveOverlapSamples;
+        if (firstWordClipMs > worstCaseClipMs) {
+          worstCaseClipMs = firstWordClipMs;
+          worstCaseScenario = sc.label;
+        }
+        expect(prePhraseLeakSamples).toBe(0);
+        expect(missingLastWordSamples).toBe(0);
+
+        return {
+          label: sc.label,
+          sensitivity: sc.sensitivity,
+          pauseMs: sc.pauseMs,
+          missingFirstWordSamples,
+          firstWordClipMs,
+          prePhraseLeakSamples,
+          phraseActiveOverlapSamples,
+          missingLastWordSamples,
+        };
+      });
+
+      summary.push({
+        id: res.id,
+        boundaryMode: res.boundaryMode,
+        tailMarginMs: res.tailMarginMs,
+        numTrailingBlanks: res.numTrailingBlanks,
+        queueDuringReset: res.queueDuringReset,
+        droppedFrameEvents: res.droppedFrameEvents,
+        standaloneStretchedFinal: res.standaloneStretchedFinal,
+        worstCaseClipMs,
+        worstCaseScenario,
+        totalPrePhraseLeakSamples,
+        totalPhraseOverlapSamples,
+        scenarios: scenarioRows,
+      });
+    }
+
+    const nowRow = summary.find((s) => s.id === 'now_baseline')!;
+    expect(nowRow.totalPrePhraseLeakSamples).toBe(0);
+    expect(nowRow.totalPhraseOverlapSamples).toBe(0);
+    expect(nowRow.standaloneStretchedFinal.standard.standaloneOverlapSamples16k).toBe(0);
+    expect(nowRow.standaloneStretchedFinal.sensitive.standaloneOverlapSamples16k).toBe(0);
+
+    const outDir = ensureEvidenceDir();
+    if (outDir) {
+      fs.writeFileSync(
+        path.join(outDir, 'clipping-comparison-s3.json'),
+        JSON.stringify({ candidates: summary }, null, 2)
+      );
+    }
+  });
+
+  test('runs offline synthetic false-wake tuning sweep across thresholds, scores, trailing blanks, and BPE phrase spellings in Chromium WASM', async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(600_000);
+    const health = (await (await request.get('/__health')).json()) as {
+      engineAvailable: boolean;
+      fixturesAvailable: boolean;
+      syntheticAvailable: boolean;
+    };
+    test.skip(
+      !health.engineAvailable || !health.fixturesAvailable || !health.syntheticAvailable,
+      'Local sherpa-onnx engine, frozen fixtures, or synthetic corpus not mounted'
+    );
+
+    const sweepConfigs: FalseWakeSweepOptions[] = [
+      {
+        id: 'baseline_standard_0.15',
+        sensitivity: 'standard',
+        keywordsScore: 2,
+        keywordsThreshold: 0.15,
+        numTrailingBlanks: 1,
+      },
+      {
+        id: 'baseline_sensitive_0.07',
+        sensitivity: 'sensitive',
+        keywordsScore: 2,
+        keywordsThreshold: 0.07,
+        numTrailingBlanks: 1,
+      },
+      {
+        id: 'thresh_0.20_score_2.0',
+        sensitivity: 'standard',
+        keywordsScore: 2,
+        keywordsThreshold: 0.2,
+        numTrailingBlanks: 1,
+      },
+      {
+        id: 'thresh_0.25_strict_score_2.0',
+        sensitivity: 'strict',
+        keywordsScore: 2,
+        keywordsThreshold: 0.25,
+        numTrailingBlanks: 1,
+      },
+      {
+        id: 'thresh_0.15_score_1.5',
+        sensitivity: 'standard',
+        keywordsScore: 1.5,
+        keywordsThreshold: 0.15,
+        numTrailingBlanks: 1,
+      },
+      {
+        id: 'thresh_0.10_score_1.5',
+        sensitivity: 'sensitive',
+        keywordsScore: 1.5,
+        keywordsThreshold: 0.1,
+        numTrailingBlanks: 1,
+      },
+      {
+        id: 'thresh_0.20_score_2.5',
+        sensitivity: 'standard',
+        keywordsScore: 2.5,
+        keywordsThreshold: 0.2,
+        numTrailingBlanks: 1,
+      },
+      {
+        id: 'trailing0_thresh_0.15',
+        sensitivity: 'standard',
+        keywordsScore: 2,
+        keywordsThreshold: 0.15,
+        numTrailingBlanks: 0,
+      },
+      {
+        id: 'bpe_S_ION_thresh_0.15',
+        sensitivity: 'standard',
+        keywordsScore: 2,
+        keywordsThreshold: 0.15,
+        numTrailingBlanks: 1,
+        keywords: '▁HE Y ▁S ION @scion',
+      },
+      {
+        id: 'bpe_S_I_ON_thresh_0.15',
+        sensitivity: 'standard',
+        keywordsScore: 2,
+        keywordsThreshold: 0.15,
+        numTrailingBlanks: 1,
+        keywords: '▁HE Y ▁S I ON @scion',
+      },
+    ];
+
+    await gotoLabReady(page);
+
+    const results: FalseWakeSweepResult[] = [];
+    for (const cfg of sweepConfigs) {
+      const res = await page.evaluate(
+        (opts) => (window as unknown as LabWindow).__HOTWORD_LAB__.runFalseWakeSweepCandidate(opts),
+        cfg
+      );
+      expect(res.chimeFalseStarts).toBe(0);
+      expect(res.localReplayFalseStarts).toBe(0);
+      expect(res.duplicateStarts).toBe(0);
+      results.push(res);
+    }
+
+    const baseStd = results.find((r) => r.id === 'baseline_standard_0.15')!;
+    expect(baseStd.positives.hits).toBe(5);
+    expect(baseStd.negatives.falseStarts).toBe(1);
+
+    const outDir = ensureEvidenceDir();
+    if (outDir) {
+      fs.writeFileSync(
+        path.join(outDir, 'false-wake-sweep-s3.json'),
+        JSON.stringify({ candidates: results }, null, 2)
+      );
     }
   });
 });

@@ -105,7 +105,10 @@ export class InPageMockReceiver {
   private latestReceipt: string | null = null;
   private replayCtx: AudioContext | null = null;
   private replaySource: AudioBufferSourceNode | null = null;
+  private replayBuffer: AudioBuffer | null = null;
   private replayActive = false;
+  private replayStarting = false;
+  private replayToken = 0;
   private activeReplayCallback: ((active: boolean) => void) | null = null;
   private replayResolve: ((played: boolean) => void) | null = null;
   private readonly onSyntheticCommit:
@@ -181,6 +184,15 @@ export class InPageMockReceiver {
     };
   }
 
+  private zeroReplayBuffer(): void {
+    const buf = this.replayBuffer;
+    this.replayBuffer = null;
+    if (!buf) return;
+    for (let chIdx = 0; chIdx < buf.numberOfChannels; chIdx++) {
+      buf.getChannelData(chIdx).fill(0);
+    }
+  }
+
   /**
    * Explicitly plays back ONLY the latest volatile decoded request (never the
    * raw mic buffer), notifying the controller so hotword detection stays
@@ -189,9 +201,12 @@ export class InPageMockReceiver {
   async playLatestReplay(onReplayState?: (active: boolean) => void): Promise<boolean> {
     const pcm = this.latestDecodedPcm;
     if (!pcm || pcm.length === 0) return false;
+    // Re-entrancy guard: ignore overlapping play calls while resuming or playing.
+    if (this.replayStarting || this.replayActive) return false;
     const notifyReplay = onReplayState ?? this.defaultReplayCallback;
-    this.stopReplay();
     if (typeof AudioContext === 'undefined') return false;
+    const token = ++this.replayToken;
+    this.replayStarting = true;
     try {
       if (!this.replayCtx || this.replayCtx.state === 'closed') {
         this.replayCtx = new AudioContext({ sampleRate: 24000 });
@@ -200,8 +215,16 @@ export class InPageMockReceiver {
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
-      // Re-check after awaiting resume in case Clear/disarm/close ran meanwhile.
-      if (!this.latestDecodedPcm || this.latestDecodedPcm !== pcm || pcm.length === 0) {
+      // Re-check after awaiting resume in case Stop/Clear/disarm/close ran meanwhile.
+      if (
+        token !== this.replayToken ||
+        !this.latestDecodedPcm ||
+        this.latestDecodedPcm !== pcm ||
+        pcm.length === 0
+      ) {
+        if (token === this.replayToken) {
+          this.replayStarting = false;
+        }
         return false;
       }
       const buf = ctx.createBuffer(1, pcm.length, 24000);
@@ -212,7 +235,9 @@ export class InPageMockReceiver {
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.connect(ctx.destination);
+      this.replayBuffer = buf;
       this.replaySource = src;
+      this.replayStarting = false;
       this.replayActive = true;
       this.activeReplayCallback = notifyReplay;
       notifyReplay?.(true);
@@ -222,7 +247,9 @@ export class InPageMockReceiver {
         this.replayResolve = resolve;
         src.onended = () => {
           if (this.replaySource === src) {
+            src.onended = null;
             this.replaySource = null;
+            this.zeroReplayBuffer();
             this.replayActive = false;
             const cb = this.activeReplayCallback;
             this.activeReplayCallback = null;
@@ -236,6 +263,23 @@ export class InPageMockReceiver {
         src.start();
       });
     } catch {
+      // Ignore stale failures (e.g. a deferred ctx.resume() rejecting after Stop
+      // and a newer replay started) so they cannot clobber the active replay.
+      if (token !== this.replayToken) {
+        return false;
+      }
+      const src = this.replaySource;
+      this.replaySource = null;
+      if (src) {
+        try {
+          src.onended = null;
+          src.stop();
+        } catch {
+          // Ignore if source never started.
+        }
+      }
+      this.zeroReplayBuffer();
+      this.replayStarting = false;
       this.replayActive = false;
       this.activeReplayCallback = null;
       const done = this.replayResolve;
@@ -247,8 +291,10 @@ export class InPageMockReceiver {
     }
   }
 
-  /** Stops any active replay immediately, resolves pending promise, and ends suppression. */
+  /** Stops any active replay immediately, zeroes its AudioBuffer, resolves pending promise, and ends suppression. */
   stopReplay(onReplayState?: (active: boolean) => void): void {
+    this.replayToken++;
+    this.replayStarting = false;
     const src = this.replaySource;
     this.replaySource = null;
     if (src) {
@@ -259,6 +305,7 @@ export class InPageMockReceiver {
         // Ignore already-stopped source.
       }
     }
+    this.zeroReplayBuffer();
     const done = this.replayResolve;
     this.replayResolve = null;
     if (this.replayActive) {

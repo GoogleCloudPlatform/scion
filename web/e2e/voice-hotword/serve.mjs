@@ -70,13 +70,36 @@ const MIME = {
 const WORKER_CSP =
   "default-src 'none'; connect-src 'self' blob:; script-src 'self' blob: 'wasm-unsafe-eval'";
 
-function buildWorkerScript(tamperAsset = '', boundaryMode = 'now', tamperScript = '') {
+function buildWorkerScript(options = {}) {
+  const {
+    tamperAsset = '',
+    boundaryMode = 'now',
+    tamperScript = '',
+    tailMarginMs = 120,
+    keywordsScore = 2,
+    keywordsThreshold = null,
+    numTrailingBlanks = 1,
+    keywords = '▁HE Y ▁S I EN @scion',
+  } = options;
   const pinnedJson = JSON.stringify(PINNED_ENGINE_SHA256);
   return `
 const PINNED_SHA256 = ${pinnedJson};
 const TAMPER_ASSET = ${JSON.stringify(tamperAsset)};
 const TAMPER_SCRIPT = ${JSON.stringify(tamperScript)};
 const BOUNDARY_MODE = ${JSON.stringify(boundaryMode)};
+const TAIL_MARGIN_SEC = ${JSON.stringify(Math.max(0, Number(tailMarginMs) || 0) / 1000)};
+const KEYWORDS_SCORE = ${JSON.stringify(Number.isFinite(Number(keywordsScore)) ? Number(keywordsScore) : 2)};
+const KEYWORDS_THRESHOLD_OVERRIDE = ${JSON.stringify(
+    keywordsThreshold !== null && Number.isFinite(Number(keywordsThreshold))
+      ? Number(keywordsThreshold)
+      : null
+  )};
+const NUM_TRAILING_BLANKS = ${JSON.stringify(
+    Number.isInteger(Number(numTrailingBlanks)) && Number(numTrailingBlanks) >= 0
+      ? Number(numTrailingBlanks)
+      : 1
+  )};
+const KEYWORDS_SPEC = ${JSON.stringify(keywords || '▁HE Y ▁S I EN @scion')};
 async function sha256Hex(buf) {
   const digest = await crypto.subtle.digest('SHA-256', buf);
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -127,10 +150,17 @@ function reset(mode) {
     featConfig: { samplingRate: 16000, featureDim: 80 },
     modelConfig,
     maxActivePaths: 8,
-    numTrailingBlanks: 1,
-    keywordsScore: 2,
-    keywordsThreshold: mode === 'strict' ? 0.25 : mode === 'sensitive' ? 0.07 : 0.15,
-    keywords: '▁HE Y ▁S I EN @scion',
+    numTrailingBlanks: NUM_TRAILING_BLANKS,
+    keywordsScore: KEYWORDS_SCORE,
+    keywordsThreshold:
+      KEYWORDS_THRESHOLD_OVERRIDE !== null
+        ? KEYWORDS_THRESHOLD_OVERRIDE
+        : mode === 'strict'
+          ? 0.25
+          : mode === 'sensitive'
+            ? 0.07
+            : 0.15,
+    keywords: KEYWORDS_SPEC,
   });
   stream = kws.createStream();
 }
@@ -194,9 +224,12 @@ onmessage = ({ data }) => {
         const lastSec = r.start_time + r.timestamps[r.timestamps.length - 1];
         if (Number.isFinite(firstSec) && Number.isFinite(lastSec) && lastSec >= firstSec) {
           phraseStartSample = Math.max(0, Math.round(firstSec * 16000));
-          // Advance 3 Zipformer2 encoder frames (120 ms) past the last emitted BPE token
-          // to clear final-phoneme decay strictly after the wake phrase, clamped to count.
-          phraseEndSample = Math.min(count, Math.max(phraseStartSample, Math.round((lastSec + 0.12) * 16000)));
+          // Advance TAIL_MARGIN_SEC past the last emitted BPE token to clear
+          // final-phoneme decay strictly after the wake phrase, clamped to count.
+          phraseEndSample = Math.min(
+            count,
+            Math.max(phraseStartSample, Math.round((lastSec + TAIL_MARGIN_SEC) * 16000))
+          );
         }
       }
       postMessage({
@@ -336,6 +369,10 @@ const LAB_HTML = `<!doctype html>
         </p>
       </section>
       <div id="lab-voice-mount"></div>
+      <details class="lab-test-banner" data-lab-readiness-panel>
+        <summary class="lab-test-heading">Device readiness diagnostics (offline probe)</summary>
+        <pre class="lab-test-copy" data-lab-readiness-summary style="white-space: pre-wrap; margin-top: 0.5rem;">Probing local browser capabilities…</pre>
+      </details>
     </main>
     <script type="module" src="/e2e/voice-hotword/lab-entry.ts"></script>
   </body>
@@ -405,12 +442,36 @@ async function main() {
       const tamper = url.searchParams.get('tamper') || '';
       const tamperScript = url.searchParams.get('tamperScript') || '';
       const boundary = url.searchParams.get('boundary') || 'now';
+      const tailMarginMs = url.searchParams.has('tailMarginMs')
+        ? Number(url.searchParams.get('tailMarginMs'))
+        : 120;
+      const keywordsScore = url.searchParams.has('score')
+        ? Number(url.searchParams.get('score'))
+        : 2;
+      const keywordsThreshold = url.searchParams.has('threshold')
+        ? Number(url.searchParams.get('threshold'))
+        : null;
+      const numTrailingBlanks = url.searchParams.has('trailingBlanks')
+        ? Number(url.searchParams.get('trailingBlanks'))
+        : 1;
+      const keywords = url.searchParams.get('keywords') || '▁HE Y ▁S I EN @scion';
       res.writeHead(200, {
         'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'no-store',
         'Content-Security-Policy': WORKER_CSP,
       });
-      res.end(buildWorkerScript(tamper, boundary, tamperScript));
+      res.end(
+        buildWorkerScript({
+          tamperAsset: tamper,
+          boundaryMode: boundary,
+          tamperScript,
+          tailMarginMs,
+          keywordsScore,
+          keywordsThreshold,
+          numTrailingBlanks,
+          keywords,
+        })
+      );
       return;
     }
     if (url.pathname.startsWith('/hotword-engine/')) {

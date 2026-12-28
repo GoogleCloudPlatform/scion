@@ -1629,4 +1629,63 @@ describe('VM-3C-hotword Slice 2 — hardening, single source sample clock & life
     expect(maxNormalizedCorrelation(receiverPcm, mPre)).toBeLessThan(0.25);
     expect(maxNormalizedCorrelation(receiverPcm, mPhrase)).toBeLessThan(0.25);
   });
+
+  it('supports FIFO queuing behind reset in SherpaWorkerHotwordDetector when queueDuringReset is enabled', async () => {
+    const posted: unknown[] = [];
+    const instances: MockResetWorker[] = [];
+
+    class MockResetWorker {
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      constructor() {
+        instances.push(this);
+        queueMicrotask(() => this.onmessage?.({ data: { type: 'ready' } } as MessageEvent));
+      }
+      postMessage(msg: unknown): void {
+        posted.push(msg);
+      }
+      terminate(): void {}
+    }
+
+    const origWorker = globalThis.Worker;
+    Object.defineProperty(globalThis, 'Worker', {
+      value: MockResetWorker,
+      writable: true,
+      configurable: true,
+    });
+    try {
+      const det = new SherpaWorkerHotwordDetector({
+        workerUrl: '/fake-worker.js',
+        queueDuringReset: true,
+      });
+      const initPromise = det.init({ phrase: DEFAULT_HOTWORD_PHRASE, sensitivity: 'standard' });
+      await Promise.resolve();
+      await Promise.resolve();
+      // Worker has not yet replied { type: 'armed' } for generation 1.
+      const procPromise = det.process(new Float32Array(320));
+      expect(det.consumeDroppedSamples()).toBe(0);
+
+      // Now worker processes { reset } then { done } in FIFO order.
+      const workerInstance = instances[0];
+      expect(workerInstance).toBeDefined();
+      workerInstance.onmessage?.({ data: { type: 'armed', generation: 1 } } as MessageEvent);
+      await initPromise;
+      const doneMsg = posted.find(
+        (m): m is { done: boolean; seq: number } =>
+          typeof m === 'object' && m !== null && 'done' in m
+      );
+      expect(doneMsg).toBeDefined();
+      workerInstance.onmessage?.({
+        data: { type: 'done', generation: 1, seq: doneMsg!.seq },
+      } as MessageEvent);
+      await expect(procPromise).resolves.toBeNull();
+      det.dispose();
+    } finally {
+      Object.defineProperty(globalThis, 'Worker', {
+        value: origWorker,
+        writable: true,
+        configurable: true,
+      });
+    }
+  });
 });
