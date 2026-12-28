@@ -21,7 +21,12 @@ import {
   type VoiceProactiveUpdate,
 } from '../../client/voice-proactive.js';
 import './voice-updates-panel.js';
-import type { ScionVoiceUpdatesPanel } from './voice-updates-panel.js';
+import {
+  getUpdateStatusBadge,
+  pendingReasonLabel,
+  type PendingReasonEvidence,
+  type ScionVoiceUpdatesPanel,
+} from './voice-updates-panel.js';
 
 function makeUpdate(over: Partial<VoiceProactiveUpdate> = {}): VoiceProactiveUpdate {
   return {
@@ -121,9 +126,7 @@ describe('scion-voice-updates-panel', () => {
     const card = el.shadowRoot!.querySelector('[data-update-card="upd-dec"]')!;
     expect(card.querySelector('.update-heading')?.textContent).toContain('Build · Atlas');
     expect(card.querySelector('.update-heading')?.textContent).toContain('Decision');
-    expect(card.querySelector('[data-update-status-badge]')?.textContent).toContain(
-      'Waiting until you finish'
-    );
+    expect(card.querySelector('[data-update-status-badge]')?.textContent).toContain('Pending');
 
     const openThread = card.querySelector<HTMLAnchorElement>('[data-open-thread="upd-dec"]')!;
     expect(openThread.getAttribute('href')).toContain('returnTo=%2Fvoice%3Ftab%3Dupdates');
@@ -360,5 +363,152 @@ describe('scion-voice-updates-panel', () => {
     const alert = el.shadowRoot!.querySelector('[data-updates-conflict-notice]')!;
     expect(alert.getAttribute('role')).toBe('alert');
     expect(alert.textContent).toContain('no longer available');
+  });
+
+  describe('pending reason rendering', () => {
+    const badgeText = (id: string): string =>
+      el
+        .shadowRoot!.querySelector(`[data-update-card="${id}"] [data-update-status-badge]`)!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+
+    async function mountPending(deliveryMode?: string): Promise<void> {
+      const updates = [makeUpdate({ id: 'upd-p', delivery_status: 'pending' })];
+      fetchMock.mockImplementation((input: string) => {
+        if (input.includes('/preferences')) {
+          if (!deliveryMode) return Promise.reject(new Error('prefs unavailable'));
+          return Promise.resolve(jsonRes({ delivery_mode: deliveryMode }));
+        }
+        return Promise.resolve(
+          jsonRes({
+            updates,
+            next_cursor: 10,
+            server_time: '2026-12-23T09:45:00Z',
+            unread_pending_count: 0,
+          })
+        );
+      });
+      el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+      el.store = store;
+      document.body.appendChild(el);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-p"]')).toBeTruthy();
+      });
+    }
+
+    const devicePerm = (over: { allow_announcements: boolean; muted: boolean }) => ({
+      owner_user_id: 'user-1',
+      installation_id: store.getState().installationId,
+      device_label: 'Laptop',
+      revision: 1,
+      ...over,
+    });
+
+    it('shows plain Pending when no evidence is available', async () => {
+      await mountPending();
+      expect(badgeText('upd-p')).toBe('Pending');
+    });
+
+    it('shows the cards-only delivery-mode reason', async () => {
+      await mountPending('cards_only');
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Cards only'));
+    });
+
+    it('renders device mute, then clears once evidence is cleared', async () => {
+      await mountPending();
+      store.applyDevicePermissionFromServer(
+        devicePerm({ allow_announcements: true, muted: true }) as never,
+        false
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending · Muted on this device'));
+      store.applyDevicePermissionFromServer(
+        devicePerm({ allow_announcements: true, muted: false }) as never,
+        false
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+    });
+
+    it('renders announcements-off and audio-held-elsewhere transitions', async () => {
+      await mountPending();
+      store.setPlaybackOwnerElsewhere(true);
+      await vi.waitFor(() =>
+        expect(badgeText('upd-p')).toBe('Pending · Another tab or device has audio control')
+      );
+      store.applyDevicePermissionFromServer(
+        devicePerm({ allow_announcements: false, muted: false }) as never,
+        false
+      );
+      await vi.waitFor(() =>
+        expect(badgeText('upd-p')).toBe('Pending · Announcements off on this device')
+      );
+      store.setPlaybackOwnerElsewhere(false);
+      store.applyDevicePermissionFromServer(
+        devicePerm({ allow_announcements: true, muted: false }) as never,
+        false
+      );
+      await vi.waitFor(() => expect(badgeText('upd-p')).toBe('Pending'));
+    });
+  });
+});
+
+describe('pendingReasonLabel / getUpdateStatusBadge', () => {
+  const cases: Array<[string, PendingReasonEvidence | undefined, string]> = [
+    ['no evidence', undefined, 'Pending'],
+    ['empty evidence', {}, 'Pending'],
+    ['spoken mode only', { deliveryMode: 'spoken_when_eligible' }, 'Pending'],
+    ['cards only', { deliveryMode: 'cards_only' }, 'Pending · Cards only'],
+    ['muted', { deviceMuted: true }, 'Pending · Muted on this device'],
+    ['announcements off', { announcementsOff: true }, 'Pending · Announcements off on this device'],
+    ['quiet hours', { quietHoursActive: true }, 'Pending · Quiet hours active'],
+    [
+      'held elsewhere',
+      { audioHeldElsewhere: true },
+      'Pending · Another tab or device has audio control',
+    ],
+    [
+      'false flags',
+      { deviceMuted: false, announcementsOff: false, quietHoursActive: false },
+      'Pending',
+    ],
+    [
+      'priority: cards only beats all',
+      {
+        deliveryMode: 'cards_only',
+        deviceMuted: true,
+        announcementsOff: true,
+        quietHoursActive: true,
+        audioHeldElsewhere: true,
+      },
+      'Pending · Cards only',
+    ],
+    [
+      'priority: muted beats later',
+      { deviceMuted: true, announcementsOff: true, audioHeldElsewhere: true },
+      'Pending · Muted on this device',
+    ],
+    [
+      'priority: quiet hours beats holder',
+      { quietHoursActive: true, audioHeldElsewhere: true },
+      'Pending · Quiet hours active',
+    ],
+  ];
+  it.each(cases)('pending with %s', (_name, evidence, label) => {
+    expect(getUpdateStatusBadge('pending', evidence).label).toBe(label);
+  });
+
+  it('non-pending states ignore evidence', () => {
+    const ev: PendingReasonEvidence = { deviceMuted: true, deliveryMode: 'cards_only' };
+    for (const st of ['claiming', 'spoken', 'snoozed', 'dismissed', 'expired'] as const) {
+      expect(getUpdateStatusBadge(st, ev)).toEqual(getUpdateStatusBadge(st));
+    }
+    expect(getUpdateStatusBadge('card_only', ev).label).toBe('Cards only');
+  });
+
+  it('unknown status falls back to Cards only', () => {
+    expect(getUpdateStatusBadge('bogus' as never).label).toBe('Cards only');
+  });
+
+  it('exposes null when there is no reason', () => {
+    expect(pendingReasonLabel()).toBeNull();
   });
 });
