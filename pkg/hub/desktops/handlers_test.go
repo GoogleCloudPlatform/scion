@@ -796,6 +796,20 @@ func TestComponent_ConditionalControlCommit_RaceWithPauseAndDelete(t *testing.T)
 	})
 }
 
+// requireStreamTerminates drains any frames queued before the close and fails
+// unless the stream ends with a non-timeout closure before the deadline.
+func requireStreamTerminates(t *testing.T, ws *websocket.Conn, within time.Duration, msg string) {
+	t.Helper()
+	_ = ws.SetReadDeadline(time.Now().Add(within))
+	for {
+		if _, _, err := ws.ReadMessage(); err != nil {
+			var ne interface{ Timeout() bool }
+			require.False(t, errors.As(err, &ne) && ne.Timeout(), "%s: read timed out instead of closing: %v", msg, err)
+			return
+		}
+	}
+}
+
 func TestComponent_RecoverableDelete_BrokerUnreachableThenRecovered(t *testing.T) {
 	env := newComponentEnv(t, true)
 	proj := env.seedProject(t, "recover-del-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
@@ -831,9 +845,9 @@ func TestComponent_RecoverableDelete_BrokerUnreachableThenRecovered(t *testing.T
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	_ = resp.Body.Close()
 
-	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, _, wsErr := ws.ReadMessage()
-	assert.Error(t, wsErr, "retry delete must close live viewer streams")
+	// Frames queued before the close may still be readable; the stream must
+	// then terminate with a real closure (not a read timeout) within 2s.
+	requireStreamTerminates(t, ws, 2*time.Second, "retry delete must close live viewer streams")
 
 	stored, err = env.st.GetDesktop(context.Background(), d.ID)
 	require.NoError(t, err)
@@ -917,16 +931,23 @@ func TestComponent_RoleDowngradeAndHostPauseSyncAndTargetConfirm(t *testing.T) {
 
 		require.NoError(t, ownerWS.Close())
 
-		// Wait for host-initiated pause to sync back to Hub DB.
+		// Wait for the host-initiated pause to sync back to the Hub row that
+		// Take authorizes against. The GET response is derived from host state
+		// and reports "paused" before this sync lands, so it is not a
+		// substitute for the stored row.
 		require.Eventually(t, func() bool {
-			r := env.doJSON(t, http.MethodGet, "/api/v1/desktops/"+d.ID, "owner-1", store.DesktopPrincipalHuman, nil)
-			defer func() { _ = r.Body.Close() }()
-			var got DesktopResponse
-			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			row, err := env.st.GetDesktop(context.Background(), d.ID)
+			if err != nil {
 				return false
 			}
-			return got.ControlPaused && got.ActiveOperatorID == ""
-		}, 2*time.Second, 20*time.Millisecond)
+			a, ok := mgr.GetByDesktopID(d.ID)
+			if !ok {
+				return false
+			}
+			host := a.Mux.Status()
+			return row.ControlPaused && row.ActiveOperatorID == "" && row.PendingOperatorID == "" &&
+				host.ControlPaused && row.ControlGeneration == host.ControlGeneration
+		}, 2*time.Second, 5*time.Millisecond, "host pause must be synced to the Hub row")
 	}
 
 	// Final take after two disconnects succeeds on first try and broker matches DB.
