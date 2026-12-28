@@ -22,7 +22,8 @@
  *    PCM16 sample rate and posts exact `samplesPerFrame` transferable ArrayBuffers.
  * 2. `scion-voice-playback`: maintains a bounded PCM16 -> Float32 ring buffer with
  *    immediate generation-fenced flush (silence within one 128-sample render quantum)
- *    and posts `{ type: 'rendered', generation, seq, queueDepth }` notifications for playback.ack, plus a
+ *    and posts `{ type: 'rendered', generation, seq, queueDepth, consumed, nonzero, isCue }`
+ *    notifications for playback.ack and content-free PCM frame counters, plus a
  *    payload-free `{ type: 'underrun', generation }` when the queue runs dry after audio was playing.
  */
 
@@ -137,6 +138,8 @@ interface QueuedPlaybackFrame {
   seq: number;
   samples: Float32Array;
   offset: number;
+  isCue: boolean;
+  nonzeroWritten: boolean;
 }
 
 class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
@@ -170,6 +173,7 @@ class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
             seq: number;
             pcm: ArrayBuffer;
             sourceSampleRateHz?: number;
+            isCue?: boolean;
           }
         | { type: 'flush'; minGeneration: number };
       if (!msg) return;
@@ -196,13 +200,16 @@ class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
           this.queueDrops++;
           this.port.postMessage({ type: 'drop', total: this.queueDrops });
         }
-        const int16 = new Int16Array(msg.pcm);
+        const sampleCount = Math.floor(msg.pcm.byteLength / 2);
+        const int16 = sampleCount > 0 ? new Int16Array(msg.pcm, 0, sampleCount) : new Int16Array(0);
         const resampled = resamplePcm16ToDevice(int16, this.sourceSampleRateHz, sampleRate);
         this.queue.push({
           generation: msg.generation,
           seq: msg.seq,
           samples: resampled,
           offset: 0,
+          isCue: Boolean(msg.isCue),
+          nonzeroWritten: false,
         });
       }
     };
@@ -223,20 +230,31 @@ class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
       const remainingInFrame = head.samples.length - head.offset;
       const toCopy = Math.min(out.length - writeIdx, remainingInFrame);
       for (let i = 0; i < toCopy; i++) {
-        out[writeIdx + i] = head.samples[head.offset + i];
+        const sample = head.samples[head.offset + i];
+        out[writeIdx + i] = sample;
+        if (sample !== 0) {
+          head.nonzeroWritten = true;
+        }
       }
       writeIdx += toCopy;
-      this.lastRenderedGeneration = head.generation;
+      if (toCopy > 0) {
+        this.lastRenderedGeneration = head.generation;
+      }
       head.offset += toCopy;
 
       if (head.offset >= head.samples.length) {
         this.queue.shift();
+        const consumed = head.samples.length > 0;
+        const nonzero = consumed && head.nonzeroWritten;
         this.port.postMessage({
           type: 'rendered',
           generation: head.generation,
           seq: head.seq,
           // Frames still queued behind this one when it finished rendering.
           queueDepth: this.queue.length,
+          consumed,
+          nonzero,
+          isCue: head.isCue,
         });
       }
     }

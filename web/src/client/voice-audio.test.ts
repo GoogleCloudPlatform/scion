@@ -15,7 +15,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BrowserVoiceAudioEngine } from './voice-audio.js';
+import { BrowserVoiceAudioEngine, type VoicePlaybackRenderedMeta } from './voice-audio.js';
 import { defaultAudioFormat } from './voice-protocol.js';
 
 let nodes: FakeNode[] = [];
@@ -114,5 +114,268 @@ describe('BrowserVoiceAudioEngine playback unlock', () => {
     // Rejection falls back cleanly without throwing.
     setSinkId.mockRejectedValueOnce(new Error('NotAllowedError'));
     expect(await engine.setOutputSink('sink-denied')).toBe(false);
+  });
+});
+
+describe('BrowserVoiceAudioEngine PCM frame counter bridge', () => {
+  beforeEach(() => {
+    contexts = [];
+    nodes = [];
+    initialState = 'running';
+    vi.stubGlobal('AudioContext', FakeContext);
+    vi.stubGlobal('AudioWorkletNode', FakeNode);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  function emitWorkletRendered(
+    node: FakeNode,
+    msg: {
+      generation: number;
+      seq: number;
+      queueDepth: number;
+      consumed: boolean;
+      nonzero: boolean;
+      isCue?: boolean;
+    }
+  ): void {
+    const handler = node.port.onmessage as ((e: MessageEvent) => void) | null;
+    handler?.({ data: { type: 'rendered', ...msg } } as MessageEvent);
+  }
+
+  it('forwards consumed/nonzero/isCue metadata, counts non-cue consumed frames, retains on flush, and clears on dispose', async () => {
+    const engine = new BrowserVoiceAudioEngine();
+    const received: Array<{
+      generation: number;
+      seq: number;
+      queueDepth: number | undefined;
+      meta: VoicePlaybackRenderedMeta | undefined;
+    }> = [];
+    const onRendered = (
+      generation: number,
+      seq: number,
+      queueDepth?: number,
+      meta?: VoicePlaybackRenderedMeta
+    ) => {
+      received.push({ generation, seq, queueDepth, meta });
+    };
+
+    engine.beginPlaybackAttempt(1);
+    await engine.enqueuePlaybackFrame(1, 0, new Uint8Array(960), defaultAudioFormat(), onRendered);
+    await engine.enqueuePlaybackFrame(1, 1, new Uint8Array(0), defaultAudioFormat(), onRendered);
+    await engine.enqueuePlaybackFrame(1, 2, new Uint8Array(960), defaultAudioFormat(), onRendered);
+
+    const node = nodes[0];
+    // Nonzero consumed frame
+    emitWorkletRendered(node, {
+      generation: 1,
+      seq: 0,
+      queueDepth: 2,
+      consumed: true,
+      nonzero: true,
+      isCue: false,
+    });
+    // Empty input (consumed: false) — still fires onRendered for playback.ack, never increments counters
+    emitWorkletRendered(node, {
+      generation: 1,
+      seq: 1,
+      queueDepth: 1,
+      consumed: false,
+      nonzero: false,
+      isCue: false,
+    });
+    // Silent consumed frame
+    emitWorkletRendered(node, {
+      generation: 1,
+      seq: 2,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: false,
+      isCue: false,
+    });
+    // Duplicate (gen=1, seq=0) ignored by dedupe
+    emitWorkletRendered(node, {
+      generation: 1,
+      seq: 0,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: true,
+      isCue: false,
+    });
+
+    expect(received[0]?.meta).toEqual({ consumed: true, nonzero: true, isCue: false });
+    expect(received[1]?.meta).toEqual({ consumed: false, nonzero: false, isCue: false });
+    expect(received[2]?.meta).toEqual({ consumed: true, nonzero: false, isCue: false });
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 1,
+    });
+
+    // Flush retains last non-cue attempt totals and ignores late rendered events from the flushed generation
+    engine.flushPlayback(2);
+    emitWorkletRendered(node, {
+      generation: 1,
+      seq: 3,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: true,
+      isCue: false,
+    });
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 1,
+    });
+
+    // Cue forwards isCue:true to worklet and neither clears nor adds to retained totals
+    engine.beginPlaybackAttempt(2, { isCue: true });
+    await engine.enqueuePlaybackFrame(2, 0, new Uint8Array(960), defaultAudioFormat(), onRendered, {
+      isCue: true,
+    });
+    const lastCall = node.port.postMessage.mock.calls[node.port.postMessage.mock.calls.length - 1];
+    expect(lastCall?.[0]).toMatchObject({ type: 'frame', generation: 2, seq: 0, isCue: true });
+    emitWorkletRendered(node, {
+      generation: 2,
+      seq: 0,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: true,
+      isCue: true,
+    });
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 1,
+    });
+
+    // Teardown clears retained totals
+    engine.dispose();
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 0,
+      renderedNonzeroPcmFrames: 0,
+    });
+  });
+
+  it('keeps counters dormant on legacy calls without beginPlaybackAttempt while preserving playback and acks', async () => {
+    const engine = new BrowserVoiceAudioEngine();
+    const acks: Array<{ generation: number; seq: number }> = [];
+    const onRendered = (generation: number, seq: number) => {
+      acks.push({ generation, seq });
+    };
+
+    await engine.enqueuePlaybackFrame(1, 0, new Uint8Array(960), defaultAudioFormat(), onRendered);
+    const node = nodes[0];
+    expect(node.port.postMessage).toHaveBeenCalledTimes(1);
+
+    emitWorkletRendered(node, {
+      generation: 1,
+      seq: 0,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: true,
+      isCue: false,
+    });
+
+    expect(acks).toEqual([{ generation: 1, seq: 0 }]);
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 0,
+      renderedNonzeroPcmFrames: 0,
+    });
+  });
+
+  it('does not reset or increment retained totals on unbound future enqueue/rendered, and counts only after explicit beginPlaybackAttempt', async () => {
+    const engine = new BrowserVoiceAudioEngine();
+    const acks: Array<{ generation: number; seq: number }> = [];
+    const onRendered = (generation: number, seq: number) => {
+      acks.push({ generation, seq });
+    };
+
+    engine.beginPlaybackAttempt(1);
+    await engine.enqueuePlaybackFrame(1, 0, new Uint8Array(960), defaultAudioFormat(), onRendered);
+    await engine.enqueuePlaybackFrame(1, 1, new Uint8Array(960), defaultAudioFormat(), onRendered);
+    const node = nodes[0];
+    emitWorkletRendered(node, {
+      generation: 1,
+      seq: 0,
+      queueDepth: 1,
+      consumed: true,
+      nonzero: true,
+      isCue: false,
+    });
+    emitWorkletRendered(node, {
+      generation: 1,
+      seq: 1,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: false,
+      isCue: false,
+    });
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 1,
+    });
+
+    // Flush retains 2/1
+    engine.flushPlayback(2);
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 1,
+    });
+
+    // Unbound future enqueue (e.g. legacy caller or unmarked cue without beginPlaybackAttempt)
+    // must preserve playback/acks without resetting or incrementing retained totals.
+    await engine.enqueuePlaybackFrame(3, 0, new Uint8Array(960), defaultAudioFormat(), onRendered);
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 1,
+    });
+    emitWorkletRendered(node, {
+      generation: 3,
+      seq: 0,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: true,
+      isCue: false,
+    });
+    expect(acks).toContainEqual({ generation: 3, seq: 0 });
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 1,
+    });
+
+    // Explicit accepted non-cue start resets and counts
+    engine.beginPlaybackAttempt(4);
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 0,
+      renderedNonzeroPcmFrames: 0,
+    });
+    await engine.enqueuePlaybackFrame(4, 0, new Uint8Array(960), defaultAudioFormat(), onRendered);
+    emitWorkletRendered(node, {
+      generation: 4,
+      seq: 0,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: true,
+      isCue: false,
+    });
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 1,
+      renderedNonzeroPcmFrames: 1,
+    });
+
+    // Subsequent cue neither clears nor adds
+    engine.beginPlaybackAttempt(5, { isCue: true });
+    await engine.enqueuePlaybackFrame(5, 0, new Uint8Array(960), defaultAudioFormat(), onRendered, {
+      isCue: true,
+    });
+    emitWorkletRendered(node, {
+      generation: 5,
+      seq: 0,
+      queueDepth: 0,
+      consumed: true,
+      nonzero: true,
+      isCue: true,
+    });
+    expect(engine.playbackFrameCountersSnapshot()).toEqual({
+      renderedPcmFrames: 1,
+      renderedNonzeroPcmFrames: 1,
+    });
   });
 });

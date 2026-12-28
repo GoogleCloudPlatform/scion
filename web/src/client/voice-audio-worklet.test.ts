@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { VoicePlaybackFrameCounter } from './voice-audio.js';
 
 type Posted = {
   type: string;
@@ -23,6 +24,9 @@ type Posted = {
   queueDepth?: number;
   durationMs?: number;
   total?: number;
+  consumed?: boolean;
+  nonzero?: boolean;
+  isCue?: boolean;
 };
 interface PlaybackProcessor {
   port: { onmessage: ((e: MessageEvent) => void) | null; posted: Posted[] };
@@ -431,5 +435,348 @@ describe('scion-voice-playback resamplePcm16ToDevice levels, framing, and signed
       expect(p.port.posted.filter((m) => m.type === 'rendered')).toHaveLength(1);
       expect(underruns(p)).toHaveLength(0);
     }
+  });
+});
+
+describe('scion-voice-playback content-free PCM frame counters (48 kHz device / 24 kHz wire)', () => {
+  const g = globalThis as Record<string, unknown>;
+  const DEVICE_RATE = 48000;
+  const WIRE_RATE = 24000;
+
+  beforeEach(() => {
+    g.sampleRate = DEVICE_RATE;
+  });
+
+  afterEach(() => {
+    g.sampleRate = WIRE_RATE;
+  });
+
+  function makeRampFrame(offset = 1000): ArrayBuffer {
+    const pcm = new Int16Array(FRAME_SAMPLES);
+    for (let i = 0; i < FRAME_SAMPLES; i++) pcm[i] = offset + i;
+    return pcm.buffer;
+  }
+
+  function makeSilentFrame(): ArrayBuffer {
+    return new Int16Array(FRAME_SAMPLES).buffer;
+  }
+
+  function makePartialTailFrame(nonzeroSamples: number): ArrayBuffer {
+    const pcm = new Int16Array(FRAME_SAMPLES);
+    for (let i = 0; i < nonzeroSamples; i++) pcm[i] = 1200 + i;
+    return pcm.buffer;
+  }
+
+  function postFrame(
+    p: PlaybackProcessor,
+    generation: number,
+    seq: number,
+    pcm: ArrayBuffer,
+    options?: { isCue?: boolean }
+  ): void {
+    p.port.onmessage?.({
+      data: {
+        type: 'frame',
+        generation,
+        seq,
+        pcm,
+        sourceSampleRateHz: WIRE_RATE,
+        ...(options?.isCue ? { isCue: true } : {}),
+      },
+    } as MessageEvent);
+  }
+
+  function drainIntoCounter(
+    p: PlaybackProcessor,
+    counter: VoicePlaybackFrameCounter,
+    fromIndex: number
+  ): number {
+    for (let i = fromIndex; i < p.port.posted.length; i++) {
+      const m = p.port.posted[i];
+      if (m.type === 'rendered' && m.generation !== undefined && m.seq !== undefined) {
+        counter.recordRendered(m.generation, m.seq, {
+          consumed: Boolean(m.consumed),
+          nonzero: Boolean(m.nonzero),
+          isCue: Boolean(m.isCue),
+        });
+      }
+    }
+    return p.port.posted.length;
+  }
+
+  it('fixture 1 (nonzero PCM): counts 4 wire frames independent of ~30 process() calls and carries no content', () => {
+    const p = new PlaybackCtor({ processorOptions: { sourceSampleRateHz: WIRE_RATE } });
+    const counter = new VoicePlaybackFrameCounter();
+    counter.beginAttempt(1);
+
+    for (let seq = 0; seq < 4; seq++) {
+      postFrame(p, 1, seq, makeRampFrame(1000));
+    }
+    // 4 frames * 960 resampled samples = 3840 samples = 30 exact 128-sample quanta (+10 idle quanta)
+    render(p, 40);
+    drainIntoCounter(p, counter, 0);
+
+    const rendered = p.port.posted.filter((m) => m.type === 'rendered');
+    expect(rendered).toHaveLength(4);
+    for (const msg of rendered) {
+      expect(msg.consumed).toBe(true);
+      expect(msg.nonzero).toBe(true);
+      expect(msg.isCue).toBe(false);
+      // Strictly content-free: no raw audio, waveform, text, or IDs.
+      expect(Object.keys(msg).sort()).toEqual([
+        'consumed',
+        'generation',
+        'isCue',
+        'nonzero',
+        'queueDepth',
+        'seq',
+        'type',
+      ]);
+    }
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 4,
+      renderedNonzeroPcmFrames: 4,
+    });
+  });
+
+  it('fixture 2 (silent / zero PCM): counts consumed frames with zero nonzero count', () => {
+    const p = new PlaybackCtor({ processorOptions: { sourceSampleRateHz: WIRE_RATE } });
+    const counter = new VoicePlaybackFrameCounter();
+    counter.beginAttempt(1);
+
+    for (let seq = 0; seq < 4; seq++) {
+      postFrame(p, 1, seq, makeSilentFrame());
+    }
+    render(p, 40);
+    drainIntoCounter(p, counter, 0);
+
+    const rendered = p.port.posted.filter((m) => m.type === 'rendered');
+    expect(rendered).toHaveLength(4);
+    expect(rendered.every((m) => m.consumed === true && m.nonzero === false)).toBe(true);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 4,
+      renderedNonzeroPcmFrames: 0,
+    });
+  });
+
+  it('fixture 3 (empty input): 0-byte and 1-byte payloads post consumed:false and never increment counters', () => {
+    const p = new PlaybackCtor({ processorOptions: { sourceSampleRateHz: WIRE_RATE } });
+    const counter = new VoicePlaybackFrameCounter();
+    counter.beginAttempt(1);
+
+    postFrame(p, 1, 0, new ArrayBuffer(0));
+    postFrame(p, 1, 1, new ArrayBuffer(1));
+    render(p, 4);
+    drainIntoCounter(p, counter, 0);
+
+    const rendered = p.port.posted.filter((m) => m.type === 'rendered');
+    expect(rendered).toHaveLength(2);
+    expect(rendered.map((m) => m.seq)).toEqual([0, 1]);
+    expect(rendered.every((m) => m.consumed === false && m.nonzero === false)).toBe(true);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 0,
+      renderedNonzeroPcmFrames: 0,
+    });
+  });
+
+  it('fixture 4 (partial-tail zero-padded): matches wire frames and excludes WebAudio quantum padding', () => {
+    const p = new PlaybackCtor({ processorOptions: { sourceSampleRateHz: WIRE_RATE } });
+    const counter = new VoicePlaybackFrameCounter();
+    counter.beginAttempt(1);
+
+    // 1 full nonzero frame + 1 partial tail (100 nonzero samples + 380 zero-pad samples)
+    postFrame(p, 1, 0, makeRampFrame(1000));
+    postFrame(p, 1, 1, makePartialTailFrame(100));
+    // 2 frames = 1920 resampled samples = 15 quanta; render 30 quanta (15 idle zero-padded quanta)
+    render(p, 30);
+    drainIntoCounter(p, counter, 0);
+
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 2,
+    });
+
+    // Next attempt: 1 full nonzero frame + 1 all-zero padded tail -> 2 rendered, 1 nonzero
+    counter.beginAttempt(2);
+    const cursor = p.port.posted.length;
+    postFrame(p, 2, 0, makeRampFrame(1000));
+    postFrame(p, 2, 1, makePartialTailFrame(0));
+    render(p, 30);
+    drainIntoCounter(p, counter, cursor);
+
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 1,
+    });
+  });
+
+  it('fixture 5 (interrupted / partial flush): excludes partially copied flushed frame and retains totals', () => {
+    const p = new PlaybackCtor({ processorOptions: { sourceSampleRateHz: WIRE_RATE } });
+    const counter = new VoicePlaybackFrameCounter();
+    counter.beginAttempt(1);
+
+    for (let seq = 0; seq < 6; seq++) {
+      postFrame(p, 1, seq, makeRampFrame(1000));
+    }
+    // 2 frames = 1920 samples = 15 quanta; 17 quanta completes frames 0 & 1 and partially copies frame 2.
+    render(p, 17);
+    const cursor = drainIntoCounter(p, counter, 0);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 2,
+    });
+
+    // Interrupt with flush(2)
+    p.port.onmessage?.({ data: { type: 'flush', minGeneration: 2 } } as MessageEvent);
+    counter.flush(2);
+    render(p, 20);
+    drainIntoCounter(p, counter, cursor);
+
+    // Flushed in-progress frame 2 and queued frames 3..5 never posted rendered; totals stay readable.
+    expect(p.port.posted.filter((m) => m.type === 'rendered')).toHaveLength(2);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 2,
+    });
+  });
+
+  it('fixture 6 (cue excluded): cue frames neither add to nor clear non-cue speech totals', () => {
+    const p = new PlaybackCtor({ processorOptions: { sourceSampleRateHz: WIRE_RATE } });
+    const counter = new VoicePlaybackFrameCounter();
+
+    // 2-frame nonzero cue before reply
+    counter.beginAttempt(1, { isCue: true });
+    postFrame(p, 1, 0, makeRampFrame(500), { isCue: true });
+    postFrame(p, 1, 1, makeRampFrame(500), { isCue: true });
+    render(p, 20);
+    let cursor = drainIntoCounter(p, counter, 0);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 0,
+      renderedNonzeroPcmFrames: 0,
+    });
+
+    // 3-frame nonzero reply (with a same-generation cue frame ignored during the active attempt)
+    counter.beginAttempt(2);
+    for (let seq = 0; seq < 3; seq++) {
+      postFrame(p, 2, seq, makeRampFrame(1000));
+    }
+    postFrame(p, 2, 99, makeRampFrame(500), { isCue: true });
+    render(p, 40);
+    cursor = drainIntoCounter(p, counter, cursor);
+    counter.endAttempt(2);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 3,
+      renderedNonzeroPcmFrames: 3,
+    });
+
+    // Subsequent 2-frame nonzero cue neither clears nor adds to retained reply totals
+    counter.beginAttempt(3, { isCue: true });
+    postFrame(p, 3, 0, makeRampFrame(500), { isCue: true });
+    postFrame(p, 3, 1, makeRampFrame(500), { isCue: true });
+    render(p, 20);
+    drainIntoCounter(p, counter, cursor);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 3,
+      renderedNonzeroPcmFrames: 3,
+    });
+  });
+
+  it('fixture 7 (stale generation & dedupe): rejects stale generations and duplicate (generation, seq)', () => {
+    const p = new PlaybackCtor({ processorOptions: { sourceSampleRateHz: WIRE_RATE } });
+    const counter = new VoicePlaybackFrameCounter();
+
+    // Advance worklet and counter to generation 2
+    p.port.onmessage?.({ data: { type: 'flush', minGeneration: 2 } } as MessageEvent);
+    counter.flush(2);
+    counter.beginAttempt(2);
+
+    // Stale gen=1 frames dropped by worklet; gen=2 frames rendered
+    postFrame(p, 1, 0, makeRampFrame(1000));
+    postFrame(p, 2, 0, makeRampFrame(1000));
+    postFrame(p, 2, 1, makeRampFrame(1000));
+    render(p, 25);
+    drainIntoCounter(p, counter, 0);
+
+    // Stale rendered notification for gen=1 and duplicate (gen=2, seq=0) dropped by counter
+    counter.recordRendered(1, 0, { consumed: true, nonzero: true, isCue: false });
+    counter.recordRendered(2, 0, { consumed: true, nonzero: true, isCue: false });
+    // Stale beginAttempt for gen=1 does not reset gen=2 totals
+    counter.beginAttempt(1);
+
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 2,
+      renderedNonzeroPcmFrames: 2,
+    });
+
+    // Without a flush raising minGeneration, an older-generation rendered event is still rejected
+    const noFlushCounter = new VoicePlaybackFrameCounter();
+    noFlushCounter.beginAttempt(2);
+    noFlushCounter.recordRendered(1, 0, { consumed: true, nonzero: true, isCue: false });
+    noFlushCounter.recordRendered(2, 0, { consumed: true, nonzero: true, isCue: false });
+    expect(noFlushCounter.snapshot()).toEqual({
+      renderedPcmFrames: 1,
+      renderedNonzeroPcmFrames: 1,
+    });
+  });
+
+  it('fixture 8 (multi-attempt reset & retention): retains last non-cue attempt until next start/resume or teardown', () => {
+    const p = new PlaybackCtor({ processorOptions: { sourceSampleRateHz: WIRE_RATE } });
+    const counter = new VoicePlaybackFrameCounter();
+
+    // Attempt 1: 4 nonzero frames -> 4 / 4
+    counter.beginAttempt(1);
+    for (let seq = 0; seq < 4; seq++) postFrame(p, 1, seq, makeRampFrame(1000));
+    render(p, 40);
+    let cursor = drainIntoCounter(p, counter, 0);
+    counter.endAttempt(1);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 4,
+      renderedNonzeroPcmFrames: 4,
+    });
+
+    // Late rendered after endAttempt does not mutate retained totals
+    counter.recordRendered(1, 4, { consumed: true, nonzero: true, isCue: false });
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 4,
+      renderedNonzeroPcmFrames: 4,
+    });
+
+    // Attempt 2: accepted non-cue start resets immediately, then 2 silent + 1 nonzero -> 3 / 1
+    counter.beginAttempt(2);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 0,
+      renderedNonzeroPcmFrames: 0,
+    });
+    postFrame(p, 2, 0, makeSilentFrame());
+    postFrame(p, 2, 1, makeSilentFrame());
+    postFrame(p, 2, 2, makeRampFrame(1000));
+    render(p, 30);
+    cursor = drainIntoCounter(p, counter, cursor);
+    counter.endAttempt(2);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 3,
+      renderedNonzeroPcmFrames: 1,
+    });
+
+    // Accepted non-cue resume on same generation resets totals
+    counter.beginAttempt(2);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 0,
+      renderedNonzeroPcmFrames: 0,
+    });
+    postFrame(p, 2, 0, makeRampFrame(1000));
+    render(p, 15);
+    drainIntoCounter(p, counter, cursor);
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 1,
+      renderedNonzeroPcmFrames: 1,
+    });
+
+    // Teardown clears retained totals
+    counter.reset();
+    expect(counter.snapshot()).toEqual({
+      renderedPcmFrames: 0,
+      renderedNonzeroPcmFrames: 0,
+    });
   });
 });
