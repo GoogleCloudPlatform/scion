@@ -40,6 +40,7 @@ import { setBasePath } from '@shoelace-style/shoelace/dist/utilities/base-path.j
 
 import { setServerFlags, VOICE_MODE_FLAG } from '../../src/utils/feature-flags.js';
 import {
+  getVoicePreferences,
   publishVoiceChromeSnapshot,
   setVoiceCapabilities,
   setVoicePreferences,
@@ -61,10 +62,16 @@ import {
 } from '../../src/client/voice-audio.js';
 import type { AudioFormat } from '../../src/client/voice-protocol.js';
 import { InPageMockReceiver, type InPageMockStats } from './in-page-mock-receiver.js';
+import {
+  formatDeviceReadinessSummary,
+  probeHotwordDeviceReadiness,
+  type HotwordDeviceReadinessReport,
+} from './device-readiness.js';
 
 setBasePath('/shoelace');
 setServerFlags({ [VOICE_MODE_FLAG]: true });
-setVoiceCapabilities({ hotwordAvailable: true, toggleTalkAvailable: true });
+// Keep hotword unavailable until bootstrapLab verifies live in-page mock transport binding.
+setVoiceCapabilities({ hotwordAvailable: false, toggleTalkAvailable: true });
 setVoicePreferences({ mode: 'hotword', hotwordPhrases: [] });
 
 // Switchable audio engine: real browser mic by default, or synthetic PCM feeder
@@ -314,10 +321,18 @@ function int16ToBase64(samples: Int16Array): string {
   return btoa(bin);
 }
 
+const pcmFetchCache = new Map<string, Promise<Int16Array>>();
+
 async function fetchPcm16(url: string): Promise<Int16Array> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Fixture ${url} not found (${res.status})`);
-  return new Int16Array(await res.arrayBuffer());
+  let pending = pcmFetchCache.get(url);
+  if (!pending) {
+    pending = fetch(url).then(async (res) => {
+      if (!res.ok) throw new Error(`Fixture ${url} not found (${res.status})`);
+      return new Int16Array(await res.arrayBuffer());
+    });
+    pcmFetchCache.set(url, pending);
+  }
+  return await pending;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -463,6 +478,63 @@ export interface ExpandedCorpusSummary {
   readonly duplicateStarts: number;
 }
 
+export interface ClippingCandidateOptions {
+  readonly id: string;
+  readonly boundaryMode: 'now' | 'validated_phrase_end';
+  readonly tailMarginMs?: number;
+  readonly keywordsScore?: number;
+  readonly numTrailingBlanks?: number;
+  readonly queueDuringReset?: boolean;
+}
+
+export interface ClippingCandidateResult {
+  readonly id: string;
+  readonly boundaryMode: 'now' | 'validated_phrase_end';
+  readonly tailMarginMs: number;
+  readonly keywordsScore: number;
+  readonly numTrailingBlanks: number;
+  readonly queueDuringReset: boolean;
+  readonly scenarios: readonly ScenarioBoundaries[];
+  readonly mockStats: InPageMockStats;
+  readonly committedPcmByUtteranceId: Readonly<Record<string, string>>;
+  readonly droppedFrameEvents: number;
+  readonly standaloneStretchedFinal: {
+    readonly standard: {
+      readonly detected: boolean;
+      readonly wakeSample16k: number | null;
+      readonly phraseEndSample16k: number | null;
+      readonly activePhraseSamples16k: number;
+      readonly standaloneOverlapSamples16k: number;
+      readonly standaloneOverlapMs: number;
+    };
+    readonly sensitive: {
+      readonly detected: boolean;
+      readonly wakeSample16k: number | null;
+      readonly phraseEndSample16k: number | null;
+      readonly activePhraseSamples16k: number;
+      readonly standaloneOverlapSamples16k: number;
+      readonly standaloneOverlapMs: number;
+    };
+  };
+}
+
+export interface FalseWakeSweepOptions {
+  readonly id: string;
+  readonly sensitivity: HotwordSensitivity;
+  readonly keywordsScore?: number;
+  readonly keywordsThreshold?: number;
+  readonly numTrailingBlanks?: number;
+  readonly keywords?: string;
+}
+
+export interface FalseWakeSweepResult extends ExpandedCorpusSummary {
+  readonly id: string;
+  readonly keywordsScore: number;
+  readonly keywordsThreshold: number;
+  readonly numTrailingBlanks: number;
+  readonly keywords: string;
+}
+
 interface LabApi {
   isHotwordEngineLoaded(): boolean;
   isMockLocalOnlyVerified(): boolean;
@@ -479,11 +551,16 @@ interface LabApi {
     sensitivity: HotwordSensitivity
   ): Promise<WholeClipResult>;
   runExpandedCorpusForSetting(sensitivity: HotwordSensitivity): Promise<ExpandedCorpusSummary>;
+  runFalseWakeSweepCandidate(options: FalseWakeSweepOptions): Promise<FalseWakeSweepResult>;
+  runClippingCandidateComparison(
+    options: ClippingCandidateOptions
+  ): Promise<ClippingCandidateResult>;
   runIntegratedWasmE2E(
     boundaryMode?: 'now' | 'validated_phrase_end'
   ): Promise<IntegratedWasmResult>;
   getState(): ReturnType<typeof controller.getState>;
   getMockStats(): InPageMockStats;
+  getDeviceReadiness(): HotwordDeviceReadinessReport;
   arm(): Promise<void>;
   disarm(): void;
   simulateStateForScreenshot(
@@ -597,8 +674,31 @@ const labApi: LabApi = {
   async runExpandedCorpusForSetting(
     sensitivity: HotwordSensitivity
   ): Promise<ExpandedCorpusSummary> {
+    return await labApi.runFalseWakeSweepCandidate({
+      id: `baseline-${sensitivity}`,
+      sensitivity,
+    });
+  },
+
+  async runFalseWakeSweepCandidate(options: FalseWakeSweepOptions): Promise<FalseWakeSweepResult> {
     const mod = await loadVoiceHotwordEngine();
-    const detector = new mod.SherpaWorkerHotwordDetector({ workerUrl: '/hotword-worker.js' });
+    const sensitivity = options.sensitivity;
+    const keywordsScore = options.keywordsScore ?? 2;
+    const keywordsThreshold =
+      options.keywordsThreshold ??
+      (sensitivity === 'strict' ? 0.25 : sensitivity === 'sensitive' ? 0.07 : 0.15);
+    const numTrailingBlanks = options.numTrailingBlanks ?? 1;
+    const keywords = options.keywords ?? '▁HE Y ▁S I EN @scion';
+
+    const params = new URLSearchParams({
+      score: String(keywordsScore),
+      threshold: String(keywordsThreshold),
+      trailingBlanks: String(numTrailingBlanks),
+      keywords,
+    });
+    const detector = new mod.SherpaWorkerHotwordDetector({
+      workerUrl: `/hotword-worker.js?${params.toString()}`,
+    });
     const POSITIVES = ['p1', 'p2', 'p3', 'p11', 'test', 'joined'];
     const NEGATIVES = ['p4', 'p5', 'p6', 'p7', 'p9', 'science'];
     const NEAR_MATCHES = [
@@ -687,7 +787,12 @@ const labApi: LabApi = {
       );
 
       return {
+        id: options.id,
         sensitivity,
+        keywordsScore,
+        keywordsThreshold,
+        numTrailingBlanks,
+        keywords,
         positives: {
           total: POSITIVES.length,
           hits: posHits,
@@ -717,6 +822,261 @@ const labApi: LabApi = {
       };
     } finally {
       detector.dispose();
+    }
+  },
+
+  async runClippingCandidateComparison(
+    options: ClippingCandidateOptions
+  ): Promise<ClippingCandidateResult> {
+    const boundaryMode = options.boundaryMode;
+    const tailMarginMs = options.tailMarginMs ?? 120;
+    const keywordsScore = options.keywordsScore ?? 2;
+    const numTrailingBlanks = options.numTrailingBlanks ?? 1;
+    const queueDuringReset = options.queueDuringReset ?? false;
+
+    const workerParams = new URLSearchParams({
+      boundary: boundaryMode,
+      tailMarginMs: String(tailMarginMs),
+      score: String(keywordsScore),
+      trailingBlanks: String(numTrailingBlanks),
+    });
+    const workerUrl = `/hotword-worker.js?${workerParams.toString()}`;
+
+    const mod = await loadVoiceHotwordEngine();
+    const [
+      p1_16k,
+      p4_16k,
+      wakeFast16k,
+      wakeSlow16k,
+      wakeStretched16k,
+      inboxNormal16k,
+      inboxFast16k,
+      inboxLong16k,
+    ] = await Promise.all([
+      fetchPcm16('/hotword-fixtures/p1.pcm'),
+      fetchPcm16('/hotword-fixtures/p4.pcm'),
+      fetchPcm16('/hotword-synthetic/wake_p1_fast.pcm'),
+      fetchPcm16('/hotword-synthetic/wake_p1_slow.pcm'),
+      fetchPcm16('/hotword-synthetic/wake_p1_stretched_final.pcm'),
+      fetchPcm16('/hotword-synthetic/inbox_normal.pcm'),
+      fetchPcm16('/hotword-synthetic/inbox_fast.pcm'),
+      fetchPcm16('/hotword-synthetic/inbox_long.pcm'),
+    ]);
+
+    // 1. Standalone KWS timestamp audit on wake_p1_stretched_final.pcm (16 kHz) at BOTH sensitivities
+    const runStandaloneStretched = async (sensitivity: 'standard' | 'sensitive') => {
+      const standaloneDet = new mod.SherpaWorkerHotwordDetector({ workerUrl });
+      try {
+        await standaloneDet.init({ phrase: 'Hey Scion', sensitivity });
+        const leadPad = 4000;
+        const padded = new Float32Array(leadPad + wakeStretched16k.length + 12000);
+        for (let i = 0; i < wakeStretched16k.length; i++) {
+          padded[leadPad + i] = wakeStretched16k[i] / 32768;
+        }
+        for (let off = 0; off < padded.length; off += 320) {
+          const hit = await standaloneDet.process(
+            padded.subarray(off, Math.min(off + 320, padded.length))
+          );
+          if (hit) {
+            const activeEnd16k = leadPad + wakeStretched16k.length;
+            const boundary16k =
+              boundaryMode === 'validated_phrase_end' && hit.phraseEndSample !== undefined
+                ? hit.phraseEndSample
+                : (hit.sampleIndex ?? off + 320);
+            const overlapSamples = Math.max(0, activeEnd16k - boundary16k);
+            return {
+              detected: true,
+              wakeSample16k: hit.sampleIndex ?? off + 320,
+              phraseEndSample16k: hit.phraseEndSample ?? null,
+              activePhraseSamples16k: wakeStretched16k.length,
+              standaloneOverlapSamples16k: overlapSamples,
+              standaloneOverlapMs: Number(((overlapSamples / 16000) * 1000).toFixed(1)),
+            };
+          }
+        }
+        return {
+          detected: false,
+          wakeSample16k: null,
+          phraseEndSample16k: null,
+          activePhraseSamples16k: wakeStretched16k.length,
+          standaloneOverlapSamples16k: 0,
+          standaloneOverlapMs: 0,
+        };
+      } finally {
+        standaloneDet.dispose();
+      }
+    };
+    const standaloneStretchedFinal = {
+      standard: await runStandaloneStretched('standard'),
+      sensitive: await runStandaloneStretched('sensitive'),
+    };
+
+    // 2. Integrated VoiceController -> VoiceWsClient -> InPageMockReceiver 10-scenario run
+    const committedPcmByUtteranceId: Record<string, string> = {};
+    const runMock = new InPageMockReceiver({
+      onSyntheticCommit: (utteranceId, decodedPcm) => {
+        committedPcmByUtteranceId[utteranceId] = int16ToBase64(decodedPcm);
+      },
+    });
+    const p1_24k = upsample16kTo24k(p1_16k);
+    const p1Trim_24k = trimSilence24k(p1_24k);
+    const wakeFast_24k = upsample16kTo24k(wakeFast16k);
+    const wakeSlow_24k = upsample16kTo24k(wakeSlow16k);
+    const wakeStretched_24k = upsample16kTo24k(wakeStretched16k);
+    const p4_24k = upsample16kTo24k(p4_16k);
+    const inboxNormal_24k = trimSilence24k(upsample16kTo24k(inboxNormal16k));
+    const inboxFast_24k = trimSilence24k(upsample16kTo24k(inboxFast16k));
+    const inboxLong_24k = trimSilence24k(upsample16kTo24k(inboxLong16k));
+
+    const mPreEarly = makeChirp24k(900, 1300, 40, 0.5);
+    const mPreLate = makeChirp24k(1400, 1800, 40, 0.5);
+    const mPhrase = makeChirp24k(6400, 6800, 30, 0.25);
+    const mReq1 = makeChirp24k(3200, 3600, 20, 0.5);
+    const mReqEnd = makeChirp24k(4800, 5200, 30, 0.5);
+
+    const p1WithPilot = mixAt(p1_24k, mPhrase, Math.floor(p1Trim_24k.length / 2));
+    const p1TrimWithPilot = mixAt(p1Trim_24k, mPhrase, Math.floor(p1Trim_24k.length / 2));
+    const wakeFastWithPilot = mixAt(wakeFast_24k, mPhrase, Math.floor(wakeFast_24k.length / 2));
+    const wakeSlowWithPilot = mixAt(wakeSlow_24k, mPhrase, Math.floor(wakeSlow_24k.length / 2));
+    const wakeStretchedWithPilot = mixAt(
+      wakeStretched_24k,
+      mPhrase,
+      Math.floor(wakeStretched_24k.length / 2)
+    );
+
+    const buildStimulus = (
+      label: string,
+      wakeClip: Int16Array,
+      wakeActiveLen: number,
+      reqClip: Int16Array,
+      pauseMs: number,
+      extraSpeechMs: number,
+      sensitivity: HotwordSensitivity
+    ): { pcm: Int16Array; meta: ScenarioBoundaries } => {
+      const preRegion = concatInt16(
+        new Int16Array(2400),
+        mPreEarly,
+        new Int16Array(4800),
+        mPreLate,
+        new Int16Array(1200)
+      );
+      const pauseBuf = new Int16Array(Math.round((pauseMs * 24000) / 1000));
+      const extraSpeech =
+        extraSpeechMs > 0 ? makeSpeechTone24k(extraSpeechMs, 340) : new Int16Array(0);
+      const reqCore = concatInt16(mReq1, reqClip, extraSpeech, mReqEnd);
+      const tailSilence = new Int16Array(Math.round(1.5 * 24000));
+
+      const nPhraseStart24k = preRegion.length;
+      const nPhraseActiveEnd24k = nPhraseStart24k + wakeActiveLen;
+      const nPhraseEnd24k = nPhraseStart24k + wakeClip.length;
+      const nReq1Start24k = nPhraseEnd24k + pauseBuf.length;
+      const nReqEnd24k = nReq1Start24k + reqCore.length;
+      const pcm = concatInt16(preRegion, wakeClip, pauseBuf, reqCore, tailSilence);
+      const cleanReq = concatInt16(reqClip, extraSpeech);
+      return {
+        pcm,
+        meta: {
+          label,
+          sensitivity,
+          boundaryMode,
+          pauseMs,
+          nPhraseStart24k,
+          nPhraseActiveEnd24k,
+          nPhraseEnd24k,
+          nReq1Start24k,
+          nReqEnd24k,
+          sourcePcmBase64: int16ToBase64(pcm),
+          cleanRequestBase64: int16ToBase64(cleanReq),
+        },
+      };
+    };
+
+    const traces: VoiceHotwordTraceEvent[] = [];
+    setVoiceCapabilities({ hotwordAvailable: true, toggleTalkAvailable: true });
+    setVoicePreferences({ mode: 'hotword', hotwordPhrases: [] });
+    const hwAudio = makeFakeAudio();
+    const ctrl = new VoiceController({
+      audioEngine: hwAudio.engine,
+      hotwordDetectorFactory: () =>
+        new mod.SherpaWorkerHotwordDetector({
+          workerUrl,
+          queueDuringReset,
+        }),
+      onHotwordTrace: (ev) => traces.push(ev),
+      wsOptions: { url: 'ws://inpage.local/mock', wsFactory: () => runMock.createSocket() },
+    });
+
+    const scenarios: ScenarioBoundaries[] = [];
+    try {
+      await ctrl.connect();
+      await ctrl.armHotword();
+
+      const standardRuns: Array<[string, Int16Array, number, Int16Array, number, number]> = [
+        ['d09a-p1-p4-0ms-over3s', p1WithPilot, p1Trim_24k.length, p4_24k, 0, 2200],
+        ['d09a-p1-p4-300ms', p1WithPilot, p1Trim_24k.length, p4_24k, 300, 0],
+        ['d09a-p1-p4-800ms', p1WithPilot, p1Trim_24k.length, p4_24k, 800, 0],
+        ['inbox-fast-wake-0ms', wakeFastWithPilot, wakeFast_24k.length, inboxFast_24k, 0, 0],
+        ['inbox-slow-wake-0ms', wakeSlowWithPilot, wakeSlow_24k.length, inboxNormal_24k, 0, 0],
+        [
+          'inbox-stretched-final-0ms',
+          wakeStretchedWithPilot,
+          wakeStretched_24k.length,
+          inboxNormal_24k,
+          0,
+          0,
+        ],
+      ];
+      for (const [label, wake, activeLen, req, pauseMs, extraMs] of standardRuns) {
+        const s = buildStimulus(label, wake, activeLen, req, pauseMs, extraMs, 'standard');
+        scenarios.push(s.meta);
+        await hwAudio.feed(s.pcm, 3);
+        await sleep(220);
+      }
+
+      ctrl.setHotwordSensitivity('sensitive');
+      await sleep(700);
+      const sensRuns: Array<[string, Int16Array, number, Int16Array, number]> = [
+        ['inbox-long-over3s-sensitive-0ms', p1TrimWithPilot, p1Trim_24k.length, inboxLong_24k, 0],
+        ['inbox-fast-wake-sensitive-0ms', wakeFastWithPilot, wakeFast_24k.length, inboxFast_24k, 0],
+        [
+          'inbox-stretched-final-sensitive-0ms',
+          wakeStretchedWithPilot,
+          wakeStretched_24k.length,
+          inboxNormal_24k,
+          0,
+        ],
+        ['inbox-normal-sensitive-300ms', p1TrimWithPilot, p1Trim_24k.length, inboxNormal_24k, 300],
+        [
+          'inbox-normal-sensitive-800ms',
+          wakeSlowWithPilot,
+          wakeSlow_24k.length,
+          inboxNormal_24k,
+          800,
+        ],
+      ];
+      for (const [label, wake, activeLen, req, pauseMs] of sensRuns) {
+        const s = buildStimulus(label, wake, activeLen, req, pauseMs, 0, 'sensitive');
+        scenarios.push(s.meta);
+        await hwAudio.feed(s.pcm, 3);
+        await sleep(220);
+      }
+
+      return {
+        id: options.id,
+        boundaryMode,
+        tailMarginMs,
+        keywordsScore,
+        numTrailingBlanks,
+        queueDuringReset,
+        scenarios,
+        mockStats: runMock.getStats(),
+        committedPcmByUtteranceId,
+        droppedFrameEvents: traces.filter((t) => t.kind === 'frames_dropped').length,
+        standaloneStretchedFinal,
+      };
+    } finally {
+      ctrl.disarmHotword('teardown');
+      ctrl.destroyForTests();
     }
   },
 
@@ -1189,6 +1549,11 @@ const labApi: LabApi = {
 
   getState: () => controller.getState(),
   getMockStats: () => inPageMock.getStats(),
+  getDeviceReadiness: () =>
+    probeHotwordDeviceReadiness({
+      savedPhrases: getVoicePreferences().hotwordPhrases,
+      sensitivity: controller.getState().hotwordSensitivity,
+    }),
   arm: () => controller.armHotword(),
   disarm: () => controller.disarmHotword('stop'),
 
@@ -1277,18 +1642,8 @@ async function bootstrapLab(): Promise<void> {
     import('../../src/components/pages/voice.js'),
   ]);
 
-  const mount = document.getElementById('lab-voice-mount');
-  if (mount) {
-    const el = document.createElement('scion-page-voice') as VoicePageHost;
-    el.id = 'voice-page';
-    if (inPageMock.isTransportBound) {
-      el.hotwordTestMode = true;
-    }
-    mount.appendChild(el);
-    voicePageEl = el;
-  }
-
   if (inPageMock.isTransportBound) {
+    setVoiceCapabilities({ hotwordAvailable: true, toggleTalkAvailable: true });
     if (promiseEl) {
       promiseEl.textContent =
         "This test listens for 'Hey Scion' on this device. No audio leaves this browser. Nothing will be sent.";
@@ -1300,6 +1655,27 @@ async function bootstrapLab(): Promise<void> {
       promiseEl.textContent =
         'Isolated local mock transport could not be verified. Hotword testing is unavailable.';
     }
+  }
+
+  const mount = document.getElementById('lab-voice-mount');
+  if (mount) {
+    const el = document.createElement('scion-page-voice') as VoicePageHost;
+    el.id = 'voice-page';
+    if (inPageMock.isTransportBound) {
+      el.hotwordTestMode = true;
+    }
+    mount.appendChild(el);
+    voicePageEl = el;
+  }
+
+  const readinessSummaryEl = document.querySelector<HTMLElement>('[data-lab-readiness-summary]');
+  if (readinessSummaryEl) {
+    readinessSummaryEl.textContent = formatDeviceReadinessSummary(
+      probeHotwordDeviceReadiness({
+        savedPhrases: getVoicePreferences().hotwordPhrases,
+        sensitivity: controller.getState().hotwordSensitivity,
+      })
+    );
   }
 
   (window as unknown as { __HOTWORD_LAB__: LabApi }).__HOTWORD_LAB__ = labApi;
