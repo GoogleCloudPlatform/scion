@@ -51,6 +51,7 @@ class StubAudioEngine implements VoiceAudioEngine {
 
 class StubRecallSocket {
   static readonly OPEN = 1;
+  static readonly CLOSED = 3;
   binaryType: BinaryType = 'arraybuffer';
   readyState = StubRecallSocket.OPEN;
   protocol = VOICE_WS_RECALL_SUBPROTOCOL;
@@ -63,15 +64,17 @@ class StubRecallSocket {
   send(data: string | ArrayBuffer): void {
     if (typeof data === 'string') this.sent.push(data);
   }
-  close(): void {
-    this.onclose?.({ code: 1000, reason: 'client_exit' } as CloseEvent);
+  close(code = 1000, reason = 'client_exit'): void {
+    if (this.readyState === StubRecallSocket.CLOSED) return;
+    this.readyState = StubRecallSocket.CLOSED;
+    this.onclose?.({ code, reason } as CloseEvent);
   }
-  ready(capabilities?: string[]): void {
+  ready(capabilities?: string[], sessionId = 'vs_w3_1'): void {
     this.onopen?.(new Event('open'));
     this.receive({
       v: 1,
       type: 'session.ready',
-      session_id: 'vs_w3_1',
+      session_id: sessionId,
       epoch: 1,
       audio: defaultAudioFormat(),
       credit_window_frames: 12,
@@ -83,6 +86,11 @@ class StubRecallSocket {
   }
   receive(payload: Record<string, unknown>): void {
     this.onmessage?.({ data: JSON.stringify({ v: 1, epoch: 1, ...payload }) } as MessageEvent);
+  }
+  cardActions(): Array<{ type: string; action?: string; message_id?: string }> {
+    return this.sent
+      .map((raw) => JSON.parse(raw) as { type: string; action?: string; message_id?: string })
+      .filter((m) => m.type === 'card.action');
   }
 }
 
@@ -107,14 +115,17 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     el: ScionPageVoice;
     ctrl: VoiceController;
     sock: StubRecallSocket;
+    sockets: StubRecallSocket[];
   }> {
     let sock!: StubRecallSocket;
+    const sockets: StubRecallSocket[] = [];
     const ctrl = new VoiceController({
       audioEngine: new StubAudioEngine(),
       wsOptions: {
         url: 'ws://localhost/api/v1/voice/ws',
         wsFactory: () => {
           sock = new StubRecallSocket();
+          sockets.push(sock);
           return sock as unknown as WebSocket;
         },
       },
@@ -131,7 +142,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     sock.ready(capabilities);
     await connectPromise;
     await el.updateComplete;
-    return { el, ctrl, sock };
+    return { el, ctrl, sock, sockets };
   }
 
   it('does not label a caption-only recall turn as a spoken summary', async () => {
@@ -1019,6 +1030,132 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     expect(notice).not.toBeNull();
     expect(notice.textContent?.trim()).toBe("Couldn't use this reply.");
     expect(root.querySelector('.error-banner')).toBeNull();
+  });
+
+  it('clears stale focusNotice on disconnect so it does not resurface after reconnect with recall_focus_v1, while still surfacing a new focus_unavailable error', async () => {
+    const { el, ctrl, sockets } = await mount(undefined, ['recall_focus_v1']);
+    sockets[0]!.receive({
+      type: 'reply.card',
+      message_id: 'msg_reconn_1',
+      sender: 'designer',
+      project: 'alpha',
+      summary: 'Follow-up target.',
+      arrival_seq: 1,
+      playback_state: 'completed',
+    });
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('[data-discuss="msg_reconn_1"]')!.click();
+    await el.updateComplete;
+    expect(sockets[0]!.cardActions()).toEqual([
+      expect.objectContaining({ type: 'card.action', action: 'focus', message_id: 'msg_reconn_1' }),
+    ]);
+
+    // Session 1 receives focus_unavailable: notice is visible in state and DOM before disconnect.
+    sockets[0]!.receive({
+      type: 'session.error',
+      code: 'focus_unavailable',
+      message: 'refused',
+      recoverable: true,
+    });
+    await el.updateComplete;
+    expect(ctrl.getState().focusNotice).toBe("Couldn't use this reply.");
+    expect(root.querySelector('[data-focus-bar] [role="status"]')?.textContent?.trim()).toBe(
+      "Couldn't use this reply."
+    );
+    expect(root.querySelector('[data-dismiss-focus-notice]')).not.toBeNull();
+
+    // Transport drops (1006) and reconnects Session 2 with recall_focus_v1 still granted.
+    sockets[0]!.close(1006, 'drop');
+    await el.updateComplete;
+    expect(ctrl.getState().focusNotice).toBeNull();
+    expect(root.querySelector('[data-focus-bar]')).toBeNull();
+
+    const reconnect = ctrl.connect();
+    sockets[1]!.ready(['recall_focus_v1'], 'vs_w3_2');
+    await reconnect;
+    await el.updateComplete;
+
+    // Stale focusNotice from Session 1 must stay absent in state and DOM after reconnect.
+    expect(ctrl.getState().connectionState).toBe('connected');
+    expect(ctrl.getState().recallFocusGranted).toBe(true);
+    expect(ctrl.getState().focusedMessageId).toBeNull();
+    expect(ctrl.getState().focusNotice).toBeNull();
+    expect(root.querySelector('[data-focus-bar]')).toBeNull();
+    expect(root.querySelector('[data-dismiss-focus-notice]')).toBeNull();
+    expect(sockets[1]!.cardActions()).toHaveLength(0);
+
+    // A genuine new focus_unavailable error on Session 2 still surfaces in state and DOM.
+    root.querySelector<HTMLButtonElement>('[data-discuss="msg_reconn_1"]')!.click();
+    await el.updateComplete;
+    expect(sockets[1]!.cardActions()).toEqual([
+      expect.objectContaining({ type: 'card.action', action: 'focus', message_id: 'msg_reconn_1' }),
+    ]);
+
+    sockets[1]!.receive({
+      type: 'session.error',
+      code: 'focus_unavailable',
+      message: 'refused again',
+      recoverable: true,
+    });
+    await el.updateComplete;
+    expect(ctrl.getState().focusedMessageId).toBeNull();
+    expect(ctrl.getState().focusNotice).toBe("Couldn't use this reply.");
+    expect(root.querySelector('[data-focus-bar] [role="status"]')?.textContent?.trim()).toBe(
+      "Couldn't use this reply."
+    );
+    expect(root.querySelector('[data-dismiss-focus-notice]')).not.toBeNull();
+  });
+
+  it('unmounts focus controls on reverse capability loss (with-focus -> no-focus) while keeping reply card intact and emitting zero focus frames', async () => {
+    const { el, ctrl, sockets } = await mount(undefined, ['recall_focus_v1']);
+    sockets[0]!.receive({
+      type: 'reply.card',
+      message_id: 'msg_rev_loss_1',
+      sender: 'designer',
+      project: 'alpha',
+      summary: 'Focused before capability loss.',
+      arrival_seq: 1,
+      playback_state: 'completed',
+    });
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('[data-discuss="msg_rev_loss_1"]')!.click();
+    await el.updateComplete;
+
+    expect(ctrl.getState().recallFocusGranted).toBe(true);
+    expect(ctrl.getState().focusedMessageId).toBe('msg_rev_loss_1');
+    expect(root.querySelector('[data-reply-card="msg_rev_loss_1"]')).not.toBeNull();
+    expect(root.querySelector('[data-in-focus]')?.textContent?.trim()).toBe('Using this reply');
+    expect(root.querySelector('[data-clear-focus]')).not.toBeNull();
+    expect(root.querySelector('[data-focus-bar]')).not.toBeNull();
+    expect(sockets[0]!.cardActions()).toHaveLength(1);
+
+    // Drop Session 1 and reconnect Session 2 without recall_focus_v1.
+    sockets[0]!.close(1006, 'drop');
+    await el.updateComplete;
+
+    const reconnect = ctrl.connect();
+    sockets[1]!.ready([], 'vs_w3_rev_2');
+    await reconnect;
+    await el.updateComplete;
+
+    ctrl.focusCard('msg_rev_loss_1');
+    ctrl.clearFocus();
+    await el.updateComplete;
+
+    expect(ctrl.getState().connectionState).toBe('connected');
+    expect(ctrl.getState().recallFocusGranted).toBe(false);
+    expect(ctrl.getState().focusedMessageId).toBeNull();
+    expect(ctrl.getState().focusNotice).toBeNull();
+    expect(root.querySelector('[data-reply-card="msg_rev_loss_1"]')).not.toBeNull();
+    expect(root.querySelector('[data-discuss="msg_rev_loss_1"]')).toBeNull();
+    expect(root.querySelector('[data-in-focus]')).toBeNull();
+    expect(root.querySelector('[data-clear-focus]')).toBeNull();
+    expect(root.querySelector('[data-focus-bar]')).toBeNull();
+    expect(sockets[1]!.cardActions()).toHaveLength(0);
   });
 
   it.each(['Enter', ' '])(

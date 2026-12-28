@@ -457,6 +457,41 @@ describe('VoiceController recall behaviour', () => {
     expect(c.getState().focusedMessageId).toBeNull();
   });
 
+  it('clears stale focusNotice on disconnect when reconnecting with recall_focus_v1 still granted', async () => {
+    const c = harness();
+    const s1 = await connect(c, ['recall_focus_v1']);
+    c.focusCard('m1');
+    s1.receive({
+      v: 1,
+      type: 'session.error',
+      code: 'focus_unavailable',
+      message: 'refused',
+      recoverable: true,
+    });
+    expect(c.getState().focusedMessageId).toBeNull();
+    expect(c.getState().focusNotice).toBe("Couldn't use this reply.");
+
+    s1.close(1006, 'drop');
+    expect(c.getState().focusNotice).toBeNull();
+
+    const s2 = await connect(c, ['recall_focus_v1']);
+    expect(c.getState().recallFocusGranted).toBe(true);
+    expect(c.getState().focusedMessageId).toBeNull();
+    expect(c.getState().focusNotice).toBeNull();
+
+    // A genuine new focus_unavailable error on the new session still surfaces.
+    c.focusCard('m1');
+    s2.receive({
+      v: 1,
+      type: 'session.error',
+      code: 'focus_unavailable',
+      message: 'refused again',
+      recoverable: true,
+    });
+    expect(c.getState().focusedMessageId).toBeNull();
+    expect(c.getState().focusNotice).toBe("Couldn't use this reply.");
+  });
+
   it('stopAllCardAndCheckingActivity cancels pending checking lookups without starting capture while stopPlayback remains audio-only', async () => {
     const c = harness();
     const s = await connect(c);
