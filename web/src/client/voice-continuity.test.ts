@@ -770,6 +770,69 @@ describe('VoiceController continuity state machine & C3 guards', () => {
       vi.unstubAllGlobals();
     });
 
+    const statusBody = (l: object) => ({
+      degraded: false,
+      continuation_verified: false,
+      playback_lease: l,
+    });
+
+    it('fresh HTTP elsewhere after a socket claim clears the owner announcement', async () => {
+      const raw = holdRawFetch();
+      const { controller, socket } = await connectWith({
+        playback_owner: false,
+        playback_lease_generation: 3,
+      });
+      socket.receiveJson(lease({ owner: true, generation: 4, reason: 'claimed' }));
+      expect(controller.getState().playbackLeaseAnnouncement).toBe('Audio active on this tab.');
+      void controller.refreshContinuityStatus();
+      await new Promise((r) => setTimeout(r, 0));
+      await raw.respond(200, statusBody({ owner: false, active_elsewhere: true, generation: 4 }));
+      const st = controller.getState();
+      expect(st.playbackOwner).toBe(false);
+      expect(st.playbackActiveElsewhere).toBe(true);
+      expect(st.playbackLeaseAnnouncement).toBe('');
+      controller.destroyForTests();
+      vi.unstubAllGlobals();
+    });
+
+    it('fresh HTTP local after confirmed elsewhere clears the holder announcement', async () => {
+      const raw = holdRawFetch();
+      const { controller, socket } = await connectWith({
+        playback_owner: true,
+        playback_lease_generation: 3,
+      });
+      socket.receiveJson(lease({ owner: false, generation: 4, reason: 'taken_over' }));
+      await raw.respond(200, statusBody({ owner: false, active_elsewhere: true, generation: 4 }));
+      expect(controller.getState().playbackLeaseAnnouncement).toContain('audio control');
+      void controller.refreshContinuityStatus();
+      await new Promise((r) => setTimeout(r, 0));
+      await raw.respond(200, statusBody({ owner: true, active_elsewhere: false, generation: 4 }));
+      const st = controller.getState();
+      expect(st.playbackOwner).toBe(true);
+      expect(st.playbackActiveElsewhere).toBe(false);
+      expect(st.playbackLeaseAnnouncement).toBe('');
+      controller.destroyForTests();
+      vi.unstubAllGlobals();
+    });
+
+    it('unchanged fresh status keeps the existing announcement', async () => {
+      const raw = holdRawFetch();
+      const { controller, socket } = await connectWith({
+        playback_owner: true,
+        playback_lease_generation: 3,
+      });
+      socket.receiveJson(lease({ owner: false, generation: 4, reason: 'taken_over' }));
+      await raw.respond(200, statusBody({ owner: false, active_elsewhere: true, generation: 4 }));
+      void controller.refreshContinuityStatus();
+      await new Promise((r) => setTimeout(r, 0));
+      await raw.respond(200, statusBody({ owner: false, active_elsewhere: true, generation: 4 }));
+      expect(controller.getState().playbackLeaseAnnouncement).toBe(
+        'Another tab or device has audio control.'
+      );
+      controller.destroyForTests();
+      vi.unstubAllGlobals();
+    });
+
     it('playback_lease_lost error clears a stale announcement and stays neutral', async () => {
       holdStatusFetch();
       const { controller, socket } = await connectWith({ playback_owner: true });

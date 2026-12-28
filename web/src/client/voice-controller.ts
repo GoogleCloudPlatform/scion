@@ -7123,9 +7123,16 @@ export class VoiceController {
       if (this.playbackActiveElsewhere) {
         if (this.playbackMovePending) {
           this.playbackLeaseAnnouncement = 'Another tab or device has audio control.';
+        } else if (this.playbackLeaseAnnouncement === 'Audio active on this tab.') {
+          this.playbackLeaseAnnouncement = '';
         }
-      } else if (!this.playbackOwner) {
-        // No confirmed holder: drop a holder announcement that no longer holds.
+      } else if (this.playbackOwner) {
+        // Local ownership now holds: drop a holder announcement that no longer does.
+        if (this.playbackLeaseAnnouncement === 'Another tab or device has audio control.') {
+          this.playbackLeaseAnnouncement = '';
+        }
+      } else {
+        // No confirmed holder and not the owner: neither message holds.
         this.playbackLeaseAnnouncement = '';
       }
       this.playbackMovePending = false;
