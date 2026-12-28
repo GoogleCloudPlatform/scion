@@ -36,7 +36,8 @@ const (
 )
 
 // PrincipalKind identifies who dialed the session. Canonical strings:
-// broker, agent, user, relay-peer. The zero value is rejected.
+// broker, agent, user, relay-peer, desktop. The zero value is rejected.
+// Values are append-only: peers that predate a value reject it as unknown.
 type PrincipalKind int32
 
 const (
@@ -45,6 +46,7 @@ const (
 	PrincipalKind_PRINCIPAL_KIND_AGENT       PrincipalKind = 2
 	PrincipalKind_PRINCIPAL_KIND_USER        PrincipalKind = 3
 	PrincipalKind_PRINCIPAL_KIND_RELAY_PEER  PrincipalKind = 4
+	PrincipalKind_PRINCIPAL_KIND_DESKTOP     PrincipalKind = 5
 )
 
 // Enum value maps for PrincipalKind.
@@ -55,6 +57,7 @@ var (
 		2: "PRINCIPAL_KIND_AGENT",
 		3: "PRINCIPAL_KIND_USER",
 		4: "PRINCIPAL_KIND_RELAY_PEER",
+		5: "PRINCIPAL_KIND_DESKTOP",
 	}
 	PrincipalKind_value = map[string]int32{
 		"PRINCIPAL_KIND_UNSPECIFIED": 0,
@@ -62,6 +65,7 @@ var (
 		"PRINCIPAL_KIND_AGENT":       2,
 		"PRINCIPAL_KIND_USER":        3,
 		"PRINCIPAL_KIND_RELAY_PEER":  4,
+		"PRINCIPAL_KIND_DESKTOP":     5,
 	}
 )
 
@@ -1845,13 +1849,14 @@ const file_conduit_v1_conduit_proto_rawDesc = "" +
 	"\tstream_id\x18\x01 \x01(\rR\bstreamId\x12\x12\n" +
 	"\x04cols\x18\x02 \x01(\rR\x04cols\x12\x12\n" +
 	"\x04rows\x18\x03 \x01(\rR\x04rows\"\x12\n" +
-	"\x10GrantKeysChanged*\x9c\x01\n" +
+	"\x10GrantKeysChanged*\xb8\x01\n" +
 	"\rPrincipalKind\x12\x1e\n" +
 	"\x1aPRINCIPAL_KIND_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15PRINCIPAL_KIND_BROKER\x10\x01\x12\x18\n" +
 	"\x14PRINCIPAL_KIND_AGENT\x10\x02\x12\x17\n" +
 	"\x13PRINCIPAL_KIND_USER\x10\x03\x12\x1d\n" +
-	"\x19PRINCIPAL_KIND_RELAY_PEER\x10\x04*\x96\x01\n" +
+	"\x19PRINCIPAL_KIND_RELAY_PEER\x10\x04\x12\x1a\n" +
+	"\x16PRINCIPAL_KIND_DESKTOP\x10\x05*\x96\x01\n" +
 	"\n" +
 	"StreamKind\x12\x1b\n" +
 	"\x17STREAM_KIND_UNSPECIFIED\x10\x00\x12\x13\n" +

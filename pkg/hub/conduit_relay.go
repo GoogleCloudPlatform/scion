@@ -587,6 +587,11 @@ func (s *Server) conduitForgetAgent(ctx context.Context, agentID string) {
 	}
 }
 
+// errConduitPrincipalNotServed is the revalidation failure of a principal
+// kind the hub has no admission arm for (desktop guests until their
+// admission is enabled).
+var errConduitPrincipalNotServed = errors.New("principal kind is not served")
+
 // errConduitAgentGone is the revalidation failure of a deleted agent.
 var errConduitAgentGone = errors.New("agent no longer exists")
 
@@ -605,7 +610,9 @@ func (s *Server) conduitRevalidatePrincipal(ctx context.Context, p relay.Princip
 		// authorized when opened and re-checked by the stream re-check.
 		return nil
 	default:
-		return nil
+		// Desktop guests (and any kind added later) have no hub admission
+		// arm: fail closed instead of treating the principal as valid.
+		return fmt.Errorf("%w: principal kind %q", errConduitPrincipalNotServed, p.Kind)
 	}
 	a, err := s.store.GetAgent(ctx, p.ID)
 	switch {

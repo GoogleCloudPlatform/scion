@@ -25,6 +25,11 @@ const (
 	PrincipalAgent     = "agent"
 	PrincipalUser      = "user"
 	PrincipalRelayPeer = "relay-peer"
+	// PrincipalDesktop is a managed desktop guest. PrincipalID is the
+	// allocation id (never reused), the session's ExecScope carries the
+	// desktop id, ProjectID is required and EndpointIncarnation is the
+	// Hub-minted incarnation. It is a distinct kind, not an agent surrogate.
+	PrincipalDesktop = "desktop"
 )
 
 // Canonical transports (Phase 1 contract §2).
@@ -68,7 +73,7 @@ var (
 	// migrate; design v2.21.54).
 	ErrRelayFeaturesColumnMissing = errors.New("relay_instances.features missing: upgrade the hubs first")
 	// ErrNotRoutable is returned by Eligible for principal kinds that are
-	// never resolved by principal (user, relay-peer).
+	// never resolved by principal (user, relay-peer, unknown).
 	ErrNotRoutable = errors.New("conduit registry: principal kind is not routable by principal")
 	// ErrIncompleteWant is returned when a Want lacks a field needed to fence
 	// (the authoritative incarnation, or the project for an agent). Callers
@@ -183,8 +188,10 @@ type SessionRecord struct {
 // Want describes what a caller needs from a session. Matching is exact and
 // fails closed:
 //
-//   - ProjectID compares with "" meaning NULL. Agent lookups must set it
-//     (empty returns ErrIncompleteWant); broker lookups pass "".
+//   - ProjectID compares with "" meaning NULL. Agent and desktop lookups
+//     must set it (empty returns ErrIncompleteWant); broker lookups pass "".
+//   - Desktop lookups must also set ExecScope to the desktop id and may not
+//     set AnyExecScope: the desktop id is part of the identity.
 //   - ExecScope compares exactly with "" meaning NULL, so two sessions with
 //     different exec_scope are never interchangeable. A caller that needs a
 //     stateless capability and genuinely does not care which runtime scope

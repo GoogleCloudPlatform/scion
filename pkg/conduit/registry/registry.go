@@ -161,7 +161,7 @@ func (r *Registry) InsertSessionWithNextEpoch(ctx context.Context, rec SessionRe
 
 func validateSession(rec SessionRecord) error {
 	switch rec.PrincipalKind {
-	case PrincipalAgent, PrincipalBroker, PrincipalUser:
+	case PrincipalAgent, PrincipalBroker, PrincipalUser, PrincipalDesktop:
 	case PrincipalRelayPeer:
 		return fmt.Errorf("%w: relay-peer principals never have conduit_sessions rows", ErrInvalidInput)
 	default:
@@ -190,6 +190,10 @@ func validateSession(rec SessionRecord) error {
 		return fmt.Errorf("%w: agent sessions need a project_id", ErrInvalidInput)
 	case rec.PrincipalKind == PrincipalBroker && rec.ProjectID != "":
 		return fmt.Errorf("%w: broker sessions must not carry a project_id", ErrInvalidInput)
+	case rec.PrincipalKind == PrincipalDesktop && rec.ProjectID == "":
+		return fmt.Errorf("%w: desktop sessions need a project_id", ErrInvalidInput)
+	case rec.PrincipalKind == PrincipalDesktop && rec.ExecScope == "":
+		return fmt.Errorf("%w: desktop sessions need the desktop id as exec_scope", ErrInvalidInput)
 	}
 	return nil
 }
@@ -227,13 +231,13 @@ func (r *Registry) DeleteSessionCAS(ctx context.Context, sessionID, relayInstanc
 	return r.store.DeleteSessionCAS(ctx, sessionID, relayInstanceID, relayGen)
 }
 
-// ForgetPrincipalEpoch deletes an agent's epoch counter row when the agent
-// itself is deleted (agent uuids are never reused). Broker and user rows are
-// kept forever because those IDs are reused; asking to forget them is an
-// error.
+// ForgetPrincipalEpoch deletes an agent's or desktop allocation's epoch
+// counter row when it is deleted (agent uuids and allocation ids are never
+// reused). Broker and user rows are kept forever because those IDs are
+// reused; asking to forget them is an error.
 func (r *Registry) ForgetPrincipalEpoch(ctx context.Context, principalKind, principalID string) error {
-	if principalKind != PrincipalAgent {
-		return fmt.Errorf("%w: only agent epoch rows may be deleted (got %q)", ErrInvalidInput, principalKind)
+	if principalKind != PrincipalAgent && principalKind != PrincipalDesktop {
+		return fmt.Errorf("%w: only agent and desktop epoch rows may be deleted (got %q)", ErrInvalidInput, principalKind)
 	}
 	if principalID == "" {
 		return fmt.Errorf("%w: empty principal_id", ErrInvalidInput)
@@ -320,7 +324,7 @@ func checkWant(principalKind string, w Want) (Reason, error) {
 		return ReasonExecScopeMismatch, fmt.Errorf("%w: want sets both ExecScope and AnyExecScope", ErrInvalidInput)
 	}
 	switch principalKind {
-	case PrincipalAgent, PrincipalBroker:
+	case PrincipalAgent, PrincipalBroker, PrincipalDesktop:
 	default:
 		return ReasonOK, nil
 	}
@@ -330,6 +334,14 @@ func checkWant(principalKind string, w Want) (Reason, error) {
 	if principalKind == PrincipalAgent && w.ProjectID == "" {
 		return ReasonProjectMismatch, fmt.Errorf("%w: agent lookup without project", ErrIncompleteWant)
 	}
+	if principalKind == PrincipalDesktop {
+		if w.ProjectID == "" {
+			return ReasonProjectMismatch, fmt.Errorf("%w: desktop lookup without project", ErrIncompleteWant)
+		}
+		if w.AnyExecScope || w.ExecScope == "" {
+			return ReasonExecScopeMismatch, fmt.Errorf("%w: desktop lookup without desktop id", ErrIncompleteWant)
+		}
+	}
 	return ReasonOK, nil
 }
 
@@ -337,7 +349,7 @@ func checkWant(principalKind string, w Want) (Reason, error) {
 // serve w, filtered BEFORE ranking (live ∧ ¬draining ∧ project ∧ exec_scope
 // ∧ current incarnation ∧ capability ∧ current epoch) and then ranked
 // freshest-first (sessions on non-draining relays first, then last_seen,
-// then epoch, newest first). Only agent and broker principals are routable;
+// then epoch, newest first). Only agent, broker and desktop principals are routable;
 // other kinds return ErrNotRoutable.
 //
 // A session on a draining *relay* stays eligible (and admissible) and is
@@ -359,7 +371,7 @@ func (r *Registry) Eligible(ctx context.Context, principalKind, principalID stri
 // When at least one session is eligible, draining is nil.
 func (r *Registry) EligibleWithDraining(ctx context.Context, principalKind, principalID string, w Want, now time.Time) (eligible, draining []SessionRecord, err error) {
 	switch principalKind {
-	case PrincipalAgent, PrincipalBroker:
+	case PrincipalAgent, PrincipalBroker, PrincipalDesktop:
 	default:
 		return nil, nil, fmt.Errorf("%w: %q", ErrNotRoutable, principalKind)
 	}
@@ -470,7 +482,7 @@ func (r *Registry) Admission(ctx context.Context, sessionID string, w Want) (Dec
 func (r *Registry) classify(ps PrincipalSessions, v SessionView, w Want, now time.Time) Reason {
 	s := v.Session
 	switch s.PrincipalKind {
-	case PrincipalAgent, PrincipalBroker, PrincipalUser:
+	case PrincipalAgent, PrincipalBroker, PrincipalUser, PrincipalDesktop:
 	default:
 		return ReasonNotRoutable
 	}
@@ -574,8 +586,9 @@ func (r *Registry) LiveRelays(ctx context.Context, now time.Time) ([]RelayInstan
 // principal, per the kind-specific rule of design §3.4 ("Epoch currency by
 // principal kind"):
 //
-//   - agent: s.ConnectionEpoch == the principal's durable counter, so the
-//     newest connection fences every older one.
+//   - agent, desktop: s.ConnectionEpoch == the principal's durable counter,
+//     so the newest connection fences every older one (a desktop principal
+//     is one allocation, so a superseded allocation never beats a new one).
 //   - broker: no other session of the same broker on the same relay
 //     instance has a higher epoch (a reconnect to the same relay supersedes
 //     its predecessor; sessions on other relays stay current).
@@ -583,7 +596,7 @@ func (r *Registry) LiveRelays(ctx context.Context, now time.Time) ([]RelayInstan
 //   - relay-peer / unknown: false.
 func EpochCurrent(ps PrincipalSessions, s SessionRecord) bool {
 	switch s.PrincipalKind {
-	case PrincipalAgent:
+	case PrincipalAgent, PrincipalDesktop:
 		return ps.CurrentEpoch > 0 && s.ConnectionEpoch == ps.CurrentEpoch
 	case PrincipalBroker:
 		for _, o := range ps.Sessions {
