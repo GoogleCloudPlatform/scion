@@ -22,12 +22,13 @@
  * saved ANSI terminal pane using a read-only @xterm/xterm instance.
  */
 
-import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
+import { LitElement, html, css, nothing, unsafeCSS, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import type { AgentSuspendScreen } from '../../shared/types.js';
 import { apiFetch } from '../../client/api.js';
 import { visibleInterval } from '../../client/visible-interval.js';
+import { copyToClipboard, showCopyFailedToast } from '../../utils/clipboard.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 
@@ -42,9 +43,15 @@ export const MAX_SCREEN_COLS = 200;
 
 export const NO_SAVED_SCREEN_MESSAGE = 'No screen was saved when this agent was suspended.';
 
-type LoadStatus = 'idle' | 'loading' | 'loaded' | 'empty' | 'error';
+export type SuspendScreenLoadStatus = 'idle' | 'loading' | 'loaded' | 'empty' | 'error';
 
-export type SuspendScreenVariant = 'card' | 'underlay';
+export type SuspendScreenVariant = 'card' | 'pane';
+
+export interface SuspendScreenStateDetail {
+  status: SuspendScreenLoadStatus;
+  capturedAt?: string | undefined;
+  truncated: boolean;
+}
 
 /**
  * Builds the hub API path for fetching a saved suspend screen.
@@ -114,14 +121,24 @@ export class ScionAgentSuspendScreen extends LitElement {
   @property({ type: String, reflect: true })
   variant: SuspendScreenVariant = 'card';
 
+  /**
+   * When true, preserves an already-loaded snapshot across phase transitions
+   * away from 'suspended' (e.g., while resuming/starting before live PTY attaches).
+   */
+  @property({ type: Boolean })
+  retainSnapshot = false;
+
   @state()
-  private status: LoadStatus = 'idle';
+  private status: SuspendScreenLoadStatus = 'idle';
 
   @state()
   private screen: AgentSuspendScreen | null = null;
 
   @state()
   private xtermFallback = false;
+
+  @state()
+  private copied = false;
 
   // Re-render when the user's display-timezone preference changes.
   private readonly displayZone = new DisplayZoneController(this);
@@ -131,19 +148,18 @@ export class ScionAgentSuspendScreen extends LitElement {
   private terminal: Terminal | null = null;
   private xtermStyleInjected = false;
   private stopRelativeTimeTick: (() => void) | null = null;
+  private copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
   static override styles = css`
     :host {
       display: block;
     }
 
-    :host([variant='underlay']) {
-      position: absolute;
-      inset: 0;
-      overflow: hidden;
-      pointer-events: none;
-      user-select: none;
-      z-index: 0;
+    :host([variant='pane']) {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      min-height: 0;
     }
 
     .card {
@@ -224,45 +240,81 @@ export class ScionAgentSuspendScreen extends LitElement {
       color: #eaeaea;
     }
 
-    .underlay {
-      position: absolute;
-      inset: 0;
+    .pane-snapshot {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: ${unsafeCSS(TERMINAL_BACKGROUND)};
+      border-top: 2px dashed var(--scion-warning-border);
       overflow: hidden;
-      pointer-events: none;
-      user-select: none;
     }
 
-    .screen-viewport.underlay-viewport {
+    .pane-corner-bar {
       position: absolute;
-      inset: 0;
+      top: 0.5rem;
+      right: 0.625rem;
+      z-index: 2;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .snapshot-tag {
+      font-family: var(--scion-font-mono);
+      font-size: 0.6875rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 0.1875rem 0.4375rem;
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-neutral-900);
+      color: var(--scion-warning-300);
+      border: 1px solid var(--scion-warning-700);
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    .copy-snapshot-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      background: var(--scion-neutral-800);
+      color: var(--scion-neutral-100);
+      border: 1px solid var(--scion-neutral-600);
+      border-radius: var(--scion-radius-sm);
+      padding: 0.1875rem 0.5rem;
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .copy-snapshot-btn:hover {
+      background: var(--scion-neutral-700);
+      border-color: var(--scion-neutral-400);
+    }
+
+    .copy-snapshot-btn:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+    }
+
+    .screen-viewport.pane-viewport {
+      flex: 1;
+      min-height: 0;
       max-height: none;
       border: none;
       border-radius: 0;
-      overflow: hidden;
-      opacity: 0.18;
-      pointer-events: none;
-      user-select: none;
+      overflow: auto;
+      user-select: text;
       box-sizing: border-box;
     }
 
-    .underlay-caption {
-      position: absolute;
-      bottom: 0.75rem;
-      left: 50%;
-      transform: translateX(-50%);
-      max-width: calc(100% - 1.5rem);
-      padding: 0.25rem 0.625rem;
-      border-radius: var(--scion-radius-sm);
+    .pane-empty-canvas {
+      flex: 1;
+      min-height: 0;
       background: var(--scion-surface);
-      border: 1px solid var(--scion-border);
-      color: var(--scion-text-muted);
-      font-size: 0.75rem;
-      line-height: 1.3;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      pointer-events: none;
-      user-select: none;
     }
   `;
 
@@ -277,22 +329,52 @@ export class ScionAgentSuspendScreen extends LitElement {
     super.disconnectedCallback();
     this.stopRelativeTimeTick?.();
     this.stopRelativeTimeTick = null;
+    this.clearCopiedTimer();
     this.abortFetch();
     this.disposeTerminal();
   }
 
   protected override willUpdate(changedProperties: PropertyValues): void {
-    if (
-      changedProperties.has('agentId') ||
-      changedProperties.has('projectId') ||
-      changedProperties.has('phase')
-    ) {
+    const identityChanged = changedProperties.has('agentId') || changedProperties.has('projectId');
+    const phaseChanged = changedProperties.has('phase');
+    const retainChanged = changedProperties.has('retainSnapshot');
+
+    if (identityChanged) {
       if (this.phase === 'suspended' && this.agentId) {
         void this.loadScreen();
       } else {
         this.resetState();
       }
+      return;
     }
+
+    if (phaseChanged || retainChanged) {
+      if (this.phase === 'suspended' && this.agentId) {
+        if (this.status === 'idle') {
+          void this.loadScreen();
+        }
+      } else if (!this.retainSnapshot) {
+        this.resetState();
+      }
+    }
+  }
+
+  private clearCopiedTimer(): void {
+    if (this.copiedTimer !== null) {
+      clearTimeout(this.copiedTimer);
+      this.copiedTimer = null;
+    }
+  }
+
+  private notifyState(): void {
+    const detail: SuspendScreenStateDetail = {
+      status: this.status,
+      capturedAt: this.screen?.capturedAt,
+      truncated: Boolean(this.screen?.truncated),
+    };
+    this.dispatchEvent(
+      new CustomEvent<SuspendScreenStateDetail>('suspend-screen-state', { detail })
+    );
   }
 
   private abortFetch(): void {
@@ -315,22 +397,46 @@ export class ScionAgentSuspendScreen extends LitElement {
 
   private resetState(): void {
     this.fetchSeq += 1;
+    this.clearCopiedTimer();
+    this.copied = false;
     this.abortFetch();
     this.disposeTerminal();
     this.screen = null;
     this.xtermFallback = false;
     this.status = 'idle';
+    this.notifyState();
   }
 
   private isStale(seq: number, signal: AbortSignal): boolean {
     return (
-      signal.aborted || seq !== this.fetchSeq || !this.isConnected || this.phase !== 'suspended'
+      signal.aborted ||
+      seq !== this.fetchSeq ||
+      !this.isConnected ||
+      (this.phase !== 'suspended' && !this.retainSnapshot)
     );
+  }
+
+  private async handleCopyText(): Promise<void> {
+    if (!this.screen) return;
+    const ok = await copyToClipboard(stripAnsi(this.screen.content));
+    if (!this.isConnected) return;
+    if (ok) {
+      this.copied = true;
+      this.clearCopiedTimer();
+      this.copiedTimer = setTimeout(() => {
+        this.copied = false;
+        this.copiedTimer = null;
+      }, 1500);
+    } else {
+      showCopyFailedToast();
+    }
   }
 
   private async loadScreen(): Promise<void> {
     this.fetchSeq += 1;
     const seq = this.fetchSeq;
+    this.clearCopiedTimer();
+    this.copied = false;
     this.abortFetch();
     this.disposeTerminal();
 
@@ -341,6 +447,7 @@ export class ScionAgentSuspendScreen extends LitElement {
     this.screen = null;
     this.xtermFallback = false;
     this.status = 'loading';
+    this.notifyState();
 
     try {
       const res = await apiFetch(agentScreenUrl(this.agentId, this.projectId || undefined), {
@@ -352,17 +459,20 @@ export class ScionAgentSuspendScreen extends LitElement {
       if (!res) {
         console.warn('[AgentSuspendScreen] Empty response while fetching saved screen');
         this.status = 'error';
+        this.notifyState();
         return;
       }
 
       if (res.status === 404) {
         this.status = 'empty';
+        this.notifyState();
         return;
       }
 
       if (!res.ok) {
         console.warn('[AgentSuspendScreen] Failed to load saved screen:', res.status);
         this.status = 'error';
+        this.notifyState();
         return;
       }
 
@@ -371,11 +481,13 @@ export class ScionAgentSuspendScreen extends LitElement {
 
       if (!data || typeof data.content !== 'string' || data.content.length === 0) {
         this.status = 'empty';
+        this.notifyState();
         return;
       }
 
       this.screen = data;
       this.status = 'loaded';
+      this.notifyState();
 
       await this.updateComplete;
       if (this.isStale(seq, signal)) return;
@@ -386,6 +498,7 @@ export class ScionAgentSuspendScreen extends LitElement {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       console.warn('[AgentSuspendScreen] Error loading saved screen:', err);
       this.status = 'error';
+      this.notifyState();
     }
   }
 
@@ -450,10 +563,6 @@ export class ScionAgentSuspendScreen extends LitElement {
 
       this.terminal = term;
       term.open(container);
-      if (this.variant === 'underlay' && term.textarea) {
-        term.textarea.tabIndex = -1;
-        term.textarea.setAttribute('aria-hidden', 'true');
-      }
       term.write(content);
     } catch (err) {
       if (this.isStale(seq, signal)) return;
@@ -529,46 +638,54 @@ ${stripAnsi(this.screen.content)}</pre
     return nothing;
   }
 
-  private renderUnderlay() {
+  private renderPane() {
     if (this.status !== 'loaded' || !this.screen) {
-      return nothing;
+      return html`
+        <div
+          class="pane-empty-canvas"
+          data-testid="suspend-screen-empty-canvas"
+          aria-hidden="true"
+        ></div>
+      `;
     }
 
-    const capturedAt = this.screen.capturedAt;
-    const relativeTime = capturedAt ? formatRelative(capturedAt) : '';
-    const absoluteTime = capturedAt ? formatInstantWithZone(capturedAt) || capturedAt : '';
-    const captionText = relativeTime
-      ? `Last seen before suspend · ${relativeTime}`
-      : 'Last seen before suspend';
-
     return html`
-      <div class="underlay" data-testid="suspend-screen-underlay">
-        <div
-          class="screen-viewport underlay-viewport"
-          data-testid="suspend-screen-viewport"
-          aria-hidden="true"
-          inert
-        >
+      <section
+        class="pane-snapshot"
+        role="region"
+        aria-label="Read-only terminal snapshot"
+        data-testid="suspend-screen-pane"
+      >
+        <div class="pane-corner-bar">
+          <span class="snapshot-tag" data-testid="suspend-screen-tag">Read-only snapshot</span>
+          <button
+            type="button"
+            class="copy-snapshot-btn"
+            data-testid="suspend-screen-copy"
+            @click=${() => void this.handleCopyText()}
+          >
+            <sl-icon name=${this.copied ? 'check' : 'copy'} aria-hidden="true"></sl-icon>
+            <span>${this.copied ? 'Copied' : 'Copy text'}</span>
+          </button>
+        </div>
+        <div class="screen-viewport pane-viewport" data-testid="suspend-screen-viewport">
           ${this.xtermFallback
             ? html`<pre class="screen-fallback" data-testid="suspend-screen-fallback">
 ${stripAnsi(this.screen.content)}</pre
               >`
             : html`<div class="screen-terminal" data-testid="suspend-screen-terminal"></div>`}
         </div>
-        <div class="underlay-caption" data-testid="suspend-screen-caption" title=${absoluteTime}>
-          ${captionText}
-        </div>
-      </div>
+      </section>
     `;
   }
 
   override render() {
-    if (this.phase !== 'suspended' || !this.agentId) {
+    if ((this.phase !== 'suspended' && !this.retainSnapshot) || !this.agentId) {
       return nothing;
     }
 
-    if (this.variant === 'underlay') {
-      return this.renderUnderlay();
+    if (this.variant === 'pane') {
+      return this.renderPane();
     }
 
     return html`

@@ -1073,7 +1073,7 @@ describe('theme', () => {
     expect([...seen].sort()).toEqual([
       'active',
       'capture-auth-btn',
-      'error-state > button',
+      'error-state-actions > button',
       'metadata-retry',
       'pane-action-btn',
       'pane-action-btn toolbar-overflow-btn',
@@ -2242,7 +2242,7 @@ describe('suspended agent resume in terminal pane (#8954)', () => {
       page.shadowRoot?.querySelector('[data-testid="terminal-resume-unauthorized"]')
     ).toBeNull();
     expect(page.shadowRoot?.querySelector('.error-state')?.textContent).toContain(
-      'Agent phase is suspended'
+      'Agent suspended'
     );
   });
 
@@ -2255,7 +2255,7 @@ describe('suspended agent resume in terminal pane (#8954)', () => {
     });
     expect(page.shadowRoot?.querySelector('[data-testid="terminal-resume-btn"]')).toBeNull();
     const text = page.shadowRoot!.querySelector('.error-state')!.textContent!;
-    expect(text).toContain('Agent phase is suspended');
+    expect(text).toContain('Agent suspended');
     expect(text).toMatch(/owner|admin/i);
   });
 
@@ -4116,7 +4116,7 @@ describe('Text selection hint (ptone/scion#7577)', () => {
   });
 });
 
-describe('suspended agent last-screen underlay in terminal pane (#12912)', () => {
+describe('suspended agent Option A snapshot pane in terminal pane (#12912)', () => {
   const projectId = 'proj-underlay-1';
   const screenUrl = `/api/v1/projects/${projectId}/agents/${agentId}/screen`;
   const sampleScreen = {
@@ -4175,43 +4175,70 @@ describe('suspended agent last-screen underlay in terminal pane (#12912)', () =>
     return suspendedAgent;
   }
 
-  it('shows dimmed underlay with caption behind overlay while Resume and Retry stay interactive', async () => {
-    setupSuspendedWithScreen();
+  it('shows slim amber top banner with snapshot pill, truncated badge, and full-contrast read-only pane', async () => {
+    setupSuspendedWithScreen({
+      screenResponse: () => json({ ...sampleScreen, truncated: true }),
+    });
 
     await vi.waitFor(() => {
       const screenEl = page.shadowRoot?.querySelector(
-        '.error-state scion-agent-suspend-screen[variant="underlay"]'
+        '.error-state scion-agent-suspend-screen[variant="pane"]'
       );
       expect(screenEl).not.toBeNull();
       expect(
-        screenEl?.shadowRoot?.querySelector('[data-testid="suspend-screen-underlay"]')
+        screenEl?.shadowRoot?.querySelector('[data-testid="suspend-screen-pane"]')
+      ).not.toBeNull();
+      expect(
+        page.shadowRoot?.querySelector('[data-testid="terminal-snapshot-pill"]')
       ).not.toBeNull();
     });
 
+    const banner = page.shadowRoot!.querySelector('[data-testid="terminal-suspended-banner"]');
+    expect(banner).not.toBeNull();
+    expect(banner?.getAttribute('role')).toBe('region');
+    expect(banner?.getAttribute('aria-label')).toBe('Suspended agent status');
+    expect(banner?.textContent).toContain('Agent suspended');
+    expect(banner?.textContent).toContain('Suspended by the hub because it was idle');
+
+    const pill = page.shadowRoot!.querySelector('[data-testid="terminal-snapshot-pill"]');
+    expect(pill?.textContent?.trim()).toMatch(/^Snapshot · /);
+    const tooltip = pill?.closest('sl-tooltip');
+    expect(tooltip?.getAttribute('content')).toBeTruthy();
+
+    const truncated = page.shadowRoot!.querySelector('[data-testid="terminal-snapshot-truncated"]');
+    expect(truncated?.textContent?.trim()).toBe('truncated');
+
     const screenEl = page.shadowRoot!.querySelector(
-      '.error-state scion-agent-suspend-screen[variant="underlay"]'
+      '.error-state scion-agent-suspend-screen[variant="pane"]'
     )!;
+    const paneRegion = screenEl.shadowRoot!.querySelector('[data-testid="suspend-screen-pane"]');
+    expect(paneRegion?.getAttribute('role')).toBe('region');
+    expect(paneRegion?.getAttribute('aria-label')).toBe('Read-only terminal snapshot');
     const viewport = screenEl.shadowRoot!.querySelector('[data-testid="suspend-screen-viewport"]');
-    expect(viewport?.getAttribute('aria-hidden')).toBe('true');
-    expect(viewport?.hasAttribute('inert')).toBe(true);
+    expect(viewport?.getAttribute('aria-hidden')).toBeNull();
+    expect(viewport?.hasAttribute('inert')).toBe(false);
+    expect(
+      screenEl.shadowRoot!.querySelector('[data-testid="suspend-screen-tag"]')?.textContent?.trim()
+    ).toBe('Read-only snapshot');
+    expect(
+      screenEl.shadowRoot!.querySelector('[data-testid="suspend-screen-copy"]')?.textContent?.trim()
+    ).toContain('Copy text');
 
-    const caption = screenEl.shadowRoot!.querySelector('[data-testid="suspend-screen-caption"]');
-    expect(caption?.textContent?.trim()).toMatch(/^Last seen before suspend/);
-
-    // Overlay content remains interactive and keeps Resume -> Retry focus order.
-    const errorState = page.shadowRoot!.querySelector('.error-state')!;
-    const resumeBtn = errorState.querySelector<HTMLElement>('[data-testid="terminal-resume-btn"]');
-    const retryBtn = errorState.querySelector<HTMLButtonElement>('.secondary-retry-btn');
+    // Banner actions remain interactive and keep Resume -> Retry focus order.
+    const resumeBtn = banner!.querySelector<HTMLElement>('[data-testid="terminal-resume-btn"]');
+    const retryBtn = banner!.querySelector<HTMLButtonElement>('.secondary-retry-btn');
     expect(resumeBtn).not.toBeNull();
     expect(retryBtn).not.toBeNull();
     expect(retryBtn?.disabled).toBe(false);
     const actions = Array.from(
-      errorState.querySelectorAll('.error-actions > sl-button, .error-actions > button')
+      banner!.querySelectorAll(
+        '.suspended-banner-actions > sl-button, .suspended-banner-actions > button'
+      )
     );
     expect(actions).toEqual([resumeBtn, retryBtn]);
   });
 
-  it('renders no underlay and leaves overlay unchanged when capture is missing (404) or fetch fails (500)', async () => {
+  it('renders same banner over quiet empty canvas with no new error text when capture is missing (404) or fails (500)', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     for (const status of [404, 500] as const) {
       setupSuspendedWithScreen({
@@ -4228,21 +4255,28 @@ describe('suspended agent last-screen underlay in terminal pane (#12912)', () =>
       });
       await page.updateComplete;
 
+      const banner = page.shadowRoot?.querySelector('[data-testid="terminal-suspended-banner"]');
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain('Agent suspended');
+      expect(page.shadowRoot?.querySelector('[data-testid="terminal-snapshot-pill"]')).toBeNull();
+
       const screenEl = page.shadowRoot?.querySelector('scion-agent-suspend-screen');
       expect(
-        screenEl?.shadowRoot?.querySelector('[data-testid="suspend-screen-underlay"]') ?? null
+        screenEl?.shadowRoot?.querySelector('[data-testid="suspend-screen-pane"]') ?? null
       ).toBeNull();
       expect(
         screenEl?.shadowRoot?.querySelector('[data-testid="suspend-screen-empty"]') ?? null
       ).toBeNull();
+      expect(
+        screenEl?.shadowRoot?.querySelector('[data-testid="suspend-screen-empty-canvas"]') ?? null
+      ).not.toBeNull();
       const errorText = page.shadowRoot!.querySelector('.error-state')!.textContent!;
-      expect(errorText).toContain('Agent Unavailable');
       expect(errorText).not.toContain('No screen was saved');
     }
     warnSpy.mockRestore();
   });
 
-  it('does not mount underlay or fetch /screen when viewer lacks attach permission', async () => {
+  it('renders same banner over quiet empty canvas without fetching /screen when viewer lacks attach permission', async () => {
     setupSuspendedWithScreen({
       agentOverrides: { _capabilities: { actions: ['read', 'lifecycle'] } },
     });
@@ -4252,33 +4286,41 @@ describe('suspended agent last-screen underlay in terminal pane (#12912)', () =>
     });
     await page.updateComplete;
 
+    expect(
+      page.shadowRoot?.querySelector('[data-testid="terminal-suspended-banner"]')
+    ).not.toBeNull();
+    expect(
+      page.shadowRoot?.querySelector('[data-testid="suspend-screen-empty-canvas"]')
+    ).not.toBeNull();
     expect(page.shadowRoot?.querySelector('scion-agent-suspend-screen')).toBeNull();
     expect(fetcher.mock.calls.some(([url]) => requestUrl(url).endsWith('/screen'))).toBe(false);
   });
 
-  it('removes underlay when Resume starts and connects live terminal without a stale frame', async () => {
+  it('transitions banner inline on Resume and keeps snapshot visible until live PTY attaches', async () => {
     setupSuspendedWithScreen();
 
     await vi.waitFor(() => {
       const screenEl = page.shadowRoot?.querySelector('scion-agent-suspend-screen');
       expect(
-        screenEl?.shadowRoot?.querySelector('[data-testid="suspend-screen-underlay"]')
+        screenEl?.shadowRoot?.querySelector('[data-testid="suspend-screen-pane"]')
       ).not.toBeNull();
       expect(terminal.instances.length).toBeGreaterThanOrEqual(1);
     });
 
-    const underlayTerm = terminal.instances[0];
+    const snapshotTerm = terminal.instances[0];
     const source = FakeEventSource.instances[0];
     source.onopen?.();
     await vi.waitFor(() => expect(registry.metadata.get(agentId)?.availability).toBe('ready'));
 
+    let resolveStart!: (res: Response) => void;
+    const pendingStart = new Promise<Response>((resolve) => {
+      resolveStart = resolve;
+    });
     let isRunning = false;
     fetcher.mockImplementation((url, init) => {
       const href = requestUrl(url);
       if (href.endsWith(`/api/v1/agents/${agentId}/start`) && init?.method === 'POST') {
-        return Promise.resolve(
-          json({ id: agentId, projectId, name: 'test-agent', phase: 'starting' })
-        );
+        return pendingStart;
       }
       if (href.endsWith(`/api/v1/agents/${agentId}`)) {
         return Promise.resolve(
@@ -4296,11 +4338,36 @@ describe('suspended agent last-screen underlay in terminal pane (#12912)', () =>
 
     page.shadowRoot!.querySelector<HTMLElement>('[data-testid="terminal-resume-btn"]')!.click();
 
+    // While POST /start is in flight: banner shows "Resuming agent…" and snapshot stays mounted.
     await vi.waitFor(() => {
-      expect(page.shadowRoot?.querySelector('scion-agent-suspend-screen')).toBeNull();
+      const statusText = page.shadowRoot?.querySelector(
+        '.error-state [role="status"]'
+      )?.textContent;
+      expect(statusText).toContain('Resuming agent…');
     });
-    expect(underlayTerm.dispose).toHaveBeenCalledTimes(1);
+    expect(
+      page.shadowRoot
+        ?.querySelector('scion-agent-suspend-screen')
+        ?.shadowRoot?.querySelector('[data-testid="suspend-screen-pane"]')
+    ).not.toBeNull();
+    expect(snapshotTerm.dispose).not.toHaveBeenCalled();
 
+    // After POST /start resolves: banner shows "Starting agent…" and snapshot still stays visible.
+    resolveStart(json({ id: agentId, projectId, name: 'test-agent', phase: 'starting' }));
+    await vi.waitFor(() => {
+      const statusText = page.shadowRoot?.querySelector(
+        '.error-state [role="status"]'
+      )?.textContent;
+      expect(statusText).toContain('Starting agent…');
+    });
+    expect(
+      page.shadowRoot
+        ?.querySelector('scion-agent-suspend-screen')
+        ?.shadowRoot?.querySelector('[data-testid="suspend-screen-pane"]')
+    ).not.toBeNull();
+    expect(snapshotTerm.dispose).not.toHaveBeenCalled();
+
+    // Once SSE reports running and live PTY attaches, snapshot clears and disposes cleanly.
     isRunning = true;
     source.dispatchEvent(
       new MessageEvent('update', {
@@ -4321,15 +4388,16 @@ describe('suspended agent last-screen underlay in terminal pane (#12912)', () =>
 
     expect(page.session?.state.connection).toBe('connected');
     expect(page.shadowRoot?.querySelector('scion-agent-suspend-screen')).toBeNull();
+    expect(snapshotTerm.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('removes underlay when SSE transitions the agent out of suspended', async () => {
+  it('removes snapshot pane when SSE transitions the agent out of suspended', async () => {
     setupSuspendedWithScreen();
 
     await vi.waitFor(() => {
       const screenEl = page.shadowRoot?.querySelector('scion-agent-suspend-screen');
       expect(
-        screenEl?.shadowRoot?.querySelector('[data-testid="suspend-screen-underlay"]')
+        screenEl?.shadowRoot?.querySelector('[data-testid="suspend-screen-pane"]')
       ).not.toBeNull();
     });
 
