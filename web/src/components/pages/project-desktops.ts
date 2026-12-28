@@ -43,7 +43,12 @@ import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/di
 import '../shared/breadcrumb.js';
 import './not-found.js';
 import './desktop-viewer.js';
-import type { DesktopApiErrorBody, DesktopListResponse, DesktopSummary } from '../desktop/types.js';
+import {
+  formatActiveOperatorName,
+  type DesktopApiErrorBody,
+  type DesktopListResponse,
+  type DesktopSummary,
+} from '../desktop/types.js';
 
 interface ParsedError {
   status: number;
@@ -584,7 +589,7 @@ export class ScionPageProjectDesktops extends LitElement {
                 ${this.desktops.map((desktop) => {
                   const viewerPath = buildDesktopViewerPath(this.projectId, desktop.id);
                   const activeOp = desktop.active_operator_id
-                    ? `${desktop.active_operator_id}${desktop.active_operator_kind ? ` (${desktop.active_operator_kind})` : ''}`
+                    ? `${formatActiveOperatorName(desktop)}${desktop.active_operator_kind ? ` (${desktop.active_operator_kind})` : ''}`
                     : 'None (paused)';
                   return html`
                     <div

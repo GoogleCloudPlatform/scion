@@ -2599,3 +2599,101 @@ func TestComponent_EnrolledViewerAndOperatorCannotDeleteDesktop(t *testing.T) {
 		assert.True(t, ne.Timeout(), "owner stream must stay open, got %v", rerr)
 	}
 }
+
+func TestComponent_ParticipantDisplayNamesAndGrantSourceBoundary(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "display-names-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
+	env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
+
+	ownerID := uuid.NewString()
+	blankID := uuid.NewString()
+	agentID := uuid.NewString()
+
+	// Seed human users (one with display name, one with blank display name) and an agent with a slug.
+	require.NoError(t, env.st.CreateUser(context.Background(), &store.User{
+		ID:          ownerID,
+		Email:       "owner@example.com",
+		DisplayName: "Maya Chen",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}))
+	require.NoError(t, env.st.CreateUser(context.Background(), &store.User{
+		ID:          blankID,
+		Email:       "blank@example.com",
+		DisplayName: "",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}))
+	require.NoError(t, env.st.CreateAgent(context.Background(), &store.Agent{
+		ID:        agentID,
+		Slug:      "qa-bot",
+		Name:      "QA Helper Bot",
+		ProjectID: proj.ID,
+	}))
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", ownerID, store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Names Box"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	// Add blank-name human viewer and agent operator.
+	addViewer := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", ownerID, store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID:   blankID,
+		PrincipalKind: store.DesktopPrincipalHuman,
+		Role:          store.DesktopRoleViewer,
+	})
+	require.Equal(t, http.StatusOK, addViewer.StatusCode)
+	var addedViewer DesktopParticipantResponse
+	require.NoError(t, json.NewDecoder(addViewer.Body).Decode(&addedViewer))
+	_ = addViewer.Body.Close()
+	assert.Empty(t, addedViewer.DisplayName, "blank human display name must stay empty (never UUID or email)")
+	assert.Equal(t, "owner_grant", addedViewer.GrantSource)
+
+	addAgent := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", ownerID, store.DesktopPrincipalHuman, AddParticipantRequest{
+		PrincipalID:   agentID,
+		PrincipalKind: store.DesktopPrincipalAgent,
+		Role:          store.DesktopRoleOperator,
+	})
+	require.Equal(t, http.StatusOK, addAgent.StatusCode)
+	var addedAgent DesktopParticipantResponse
+	require.NoError(t, json.NewDecoder(addAgent.Body).Decode(&addedAgent))
+	_ = addAgent.Body.Close()
+	assert.Equal(t, "qa-bot", addedAgent.DisplayName, "agent display_name should use agent slug")
+
+	// Take control as owner so active_operator_display_name is populated.
+	ws, _, init := dialCorrelatedStream(t, env.srv.URL, d.ID, ownerID, store.DesktopPrincipalHuman)
+	defer func() { _ = ws.Close() }()
+	takeR := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", ownerID, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: init.ConnectionID})
+	require.Equal(t, http.StatusOK, takeR.StatusCode)
+	_ = takeR.Body.Close()
+
+	// Owner sees display names AND grant_source.
+	ownerGet := env.doJSON(t, http.MethodGet, "/api/v1/desktops/"+d.ID, ownerID, store.DesktopPrincipalHuman, nil)
+	require.Equal(t, http.StatusOK, ownerGet.StatusCode)
+	var ownerResp DesktopResponse
+	require.NoError(t, json.NewDecoder(ownerGet.Body).Decode(&ownerResp))
+	_ = ownerGet.Body.Close()
+	assert.Equal(t, "Maya Chen", ownerResp.ActiveOperatorDisplayName)
+	byID := map[string]*DesktopParticipantResponse{}
+	for _, p := range ownerResp.Participants {
+		byID[p.PrincipalID] = p
+	}
+	assert.Equal(t, "Maya Chen", byID[ownerID].DisplayName)
+	assert.Equal(t, "creator", byID[ownerID].GrantSource)
+	assert.Empty(t, byID[blankID].DisplayName)
+	assert.Equal(t, "owner_grant", byID[blankID].GrantSource)
+	assert.Equal(t, "qa-bot", byID[agentID].DisplayName)
+	assert.Equal(t, "owner_grant", byID[agentID].GrantSource)
+
+	// Ordinary viewer sees display names, NEVER grant_source.
+	viewerGet := env.doJSON(t, http.MethodGet, "/api/v1/desktops/"+d.ID, blankID, store.DesktopPrincipalHuman, nil)
+	require.Equal(t, http.StatusOK, viewerGet.StatusCode)
+	var viewerResp DesktopResponse
+	require.NoError(t, json.NewDecoder(viewerGet.Body).Decode(&viewerResp))
+	_ = viewerGet.Body.Close()
+	assert.Equal(t, "Maya Chen", viewerResp.ActiveOperatorDisplayName)
+	for _, p := range viewerResp.Participants {
+		assert.Empty(t, p.GrantSource, "non-owner viewer must not see grant_source for %s", p.PrincipalID)
+	}
+}

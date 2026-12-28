@@ -1492,3 +1492,418 @@ describe('scion-page-desktop-viewer Delete visibility', () => {
     expect(deleteBtn(await mount('viewer-1', { adminStatusFails: true }))).toBeNull();
   });
 });
+
+describe('scion-page-desktop-viewer Slice 3A states, display names, Manage access, and full screen', () => {
+  const OWNER_UUID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const VIEWER_UUID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+  let OrigWS: typeof WebSocket;
+
+  beforeAll(async () => {
+    await import('./desktop-viewer.js');
+  });
+
+  beforeEach(() => {
+    OrigWS = globalThis.WebSocket;
+    vi.restoreAllMocks();
+    clearAdminStatus();
+    setFeatureFlag(DESKTOPS_FLAG, true);
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    setFeatureFlag(DESKTOPS_FLAG, false);
+    vi.stubGlobal('WebSocket', OrigWS);
+  });
+
+  function installMockWS() {
+    const enc = new TextEncoder();
+    const sent: Array<Uint8Array | string> = [];
+    const sockets: MockWS[] = [];
+    class MockWS {
+      static readonly OPEN = 1;
+      readyState = 1;
+      binaryType = 'arraybuffer';
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      private step = 0;
+      constructor() {
+        sockets.push(this);
+        queueMicrotask(() => {
+          this.onopen?.();
+          this.emitBytes(enc.encode('RFB 003.008\n'));
+        });
+      }
+      emitBytes(bytes: Uint8Array): void {
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        this.onmessage?.(new MessageEvent('message', { data: ab }));
+      }
+      emitText(text: string): void {
+        this.onmessage?.(new MessageEvent('message', { data: text }));
+      }
+      close(): void {
+        this.readyState = 3;
+      }
+      send(data: Uint8Array | string): void {
+        sent.push(data);
+        this.step += 1;
+        if (this.step === 1) {
+          this.emitBytes(new Uint8Array([1, 1]));
+        } else if (this.step === 2) {
+          this.emitBytes(new Uint8Array([0, 0, 0, 0]));
+        } else if (this.step === 3) {
+          const init = new Uint8Array(24);
+          const v = new DataView(init.buffer);
+          v.setUint16(0, 16, false);
+          v.setUint16(2, 12, false);
+          this.emitBytes(init);
+          this.emitText(
+            JSON.stringify({
+              type: 'scion.observation_marker',
+              allocation_id: 'alloc-1',
+              connection_id: `conn-${sockets.length}`,
+              observation_seq: 0,
+              session_generation: 1,
+              control_generation: 1,
+              width: 16,
+              height: 12,
+              correlation_token: `tok-init-${sockets.length}`,
+            })
+          );
+        }
+      }
+    }
+    vi.stubGlobal('WebSocket', MockWS);
+    return { sockets, sent };
+  }
+
+  function fullFramePacket(w: number, h: number): Uint8Array {
+    const out = new Uint8Array(4 + 12 + w * h * 4);
+    const v = new DataView(out.buffer);
+    v.setUint16(2, 1, false);
+    v.setUint16(8, w, false);
+    v.setUint16(10, h, false);
+    for (let i = 16; i < out.length; i += 4) {
+      out[i] = 0x42;
+      out[i + 1] = 0xaa;
+      out[i + 2] = 0x11;
+      out[i + 3] = 0;
+    }
+    return out;
+  }
+
+  it('separates Connected/Disconnected from Observing/Operating, toggles inset outline, and supports Release Control, Disconnect, and Reconnect', async () => {
+    const { sockets } = installMockWS();
+    let controlState: 'active' | 'paused' = 'active';
+    let controlPaused = false;
+    let activeOpId: string | undefined = OWNER_UUID;
+    let pauseCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/v1/auth/admin-status')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ isAdmin: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.endsWith('/control/ack-observation')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ is_driving_connection: !controlPaused }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.endsWith('/control/pause') && init?.method === 'POST') {
+        pauseCalls += 1;
+        controlState = 'paused';
+        controlPaused = true;
+        activeOpId = undefined;
+      }
+      if (url.includes('/api/v1/desktops/desk-3a')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'desk-3a',
+              project_id: 'proj-1',
+              name: 'Slice 3A Desktop',
+              status: controlState,
+              control_state: controlState,
+              session_generation: 1,
+              control_generation: 2,
+              active_operator_id: activeOpId,
+              active_operator_kind: activeOpId ? 'human' : undefined,
+              active_operator_display_name: activeOpId ? 'Alice Owner' : undefined,
+              control_paused: controlPaused,
+              frame_ready: true,
+              gray_screen_detected: false,
+              watch_only: false,
+              viewer_count: 1,
+              stream_path: '/api/v1/desktops/desk-3a/stream',
+              participants: [
+                {
+                  principal_id: OWNER_UUID,
+                  principal_kind: 'human',
+                  display_name: 'Alice Owner',
+                  role: 'owner',
+                },
+                {
+                  principal_id: VIEWER_UUID,
+                  principal_kind: 'human',
+                  role: 'viewer',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    const el = document.createElement('scion-page-desktop-viewer') as ScionPageDesktopViewer;
+    el.projectId = 'proj-1';
+    el.desktopId = 'desk-3a';
+    el.pageData = {
+      path: '/projects/proj-1/desktops/desk-3a',
+      title: 'Desktop',
+      user: { id: OWNER_UUID, email: 'alice@example.com', name: 'Alice Owner' },
+    };
+    document.body.appendChild(el);
+    await vi.waitFor(() => expect(sockets.length).toBe(1));
+    await vi.waitFor(() => expect(el.getConnectionId()).toBe('conn-1'));
+
+    // Before ack: Connected + Observing, NO operating inset outline.
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="desktop-connection-state"]')?.textContent?.trim()
+    ).toBe('Connected');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="desktop-tab-status"]')?.textContent?.trim()
+    ).toBe('Observing');
+    expect(
+      el.shadowRoot
+        ?.querySelector('[data-testid="desktop-canvas-shell"]')
+        ?.getAttribute('data-operating')
+    ).toBe('false');
+
+    // Zero raw UUIDs rendered in visible text!
+    expect(el.shadowRoot?.textContent).not.toContain(OWNER_UUID);
+    expect(el.shadowRoot?.textContent).not.toContain(VIEWER_UUID);
+    expect(el.shadowRoot?.textContent).toContain('Alice Owner');
+
+    // Manage access sits beside Participants (NOT inside desktop-toolbar).
+    expect(
+      el.shadowRoot?.querySelector(
+        '[data-testid="desktop-participants"] [data-testid="desktop-manage-access-btn"]'
+      )
+    ).not.toBeNull();
+    expect(
+      el.shadowRoot?.querySelector(
+        '[data-testid="desktop-toolbar"] [data-testid="desktop-manage-access-btn"]'
+      )
+    ).toBeNull();
+
+    // Paint & ack -> Operating + high-contrast inset outline.
+    sockets[0].emitBytes(fullFramePacket(16, 12));
+    sockets[0].emitText(
+      JSON.stringify({
+        type: 'scion.observation_marker',
+        allocation_id: 'alloc-1',
+        connection_id: 'conn-1',
+        observation_seq: 1,
+        session_generation: 1,
+        control_generation: 2,
+        width: 16,
+        height: 12,
+        correlation_token: 'tok-1',
+      })
+    );
+    await vi.waitFor(() =>
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="desktop-tab-status"]')?.textContent?.trim()
+      ).toBe('Operating')
+    );
+    expect(
+      el.shadowRoot
+        ?.querySelector('[data-testid="desktop-canvas-shell"]')
+        ?.getAttribute('data-operating')
+    ).toBe('true');
+
+    // Release Control pauses input and keeps the viewer Connected as Observing.
+    (
+      el.shadowRoot?.querySelector('[data-testid="desktop-pause-control-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => expect(pauseCalls).toBe(1));
+    await vi.waitFor(() =>
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="desktop-tab-status"]')?.textContent?.trim()
+      ).toBe('Observing')
+    );
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="desktop-connection-state"]')?.textContent?.trim()
+    ).toBe('Connected');
+    expect(
+      el.shadowRoot
+        ?.querySelector('[data-testid="desktop-canvas-shell"]')
+        ?.getAttribute('data-operating')
+    ).toBe('false');
+
+    // Disconnect clears pixels (opaque privacy mask) and offers Reconnect.
+    await vi.waitFor(() => {
+      const btn = el.shadowRoot?.querySelector('[data-testid="desktop-disconnect-btn"]');
+      expect(btn).not.toBeNull();
+      expect(btn?.hasAttribute('disabled')).toBe(false);
+    });
+    (el.shadowRoot?.querySelector('[data-testid="desktop-disconnect-btn"]') as HTMLElement).click();
+    await vi.waitFor(() =>
+      expect(
+        el.shadowRoot
+          ?.querySelector('[data-testid="desktop-connection-state"]')
+          ?.textContent?.trim()
+      ).toBe('Disconnected')
+    );
+    expect(el.shadowRoot?.querySelector('[data-testid="desktop-canvas-overlay"]')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-testid="desktop-reconnect-btn"]')).not.toBeNull();
+
+    // Reconnect rejoins strictly as Observing (never auto-operating).
+    (el.shadowRoot?.querySelector('[data-testid="desktop-reconnect-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => expect(sockets.length).toBe(2));
+    await vi.waitFor(() => expect(el.getConnectionId()).toBe('conn-2'));
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="desktop-tab-status"]')?.textContent?.trim()
+    ).toBe('Observing');
+  });
+
+  it('offers Return to Desktops (not Reconnect) when grant is revoked (403)', async () => {
+    installMockWS();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/v1/desktops/desk-revoked')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ error: { code: 'forbidden', message: 'access revoked' } }),
+            {
+              status: 403,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          )
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    const el = document.createElement('scion-page-desktop-viewer') as ScionPageDesktopViewer;
+    el.projectId = 'proj-1';
+    el.desktopId = 'desk-revoked';
+    el.pageData = {
+      path: '/projects/proj-1/desktops/desk-revoked',
+      title: 'Desktop',
+      user: { id: VIEWER_UUID, email: 'bob@example.com', name: 'Bob' },
+    };
+    document.body.appendChild(el);
+
+    await vi.waitFor(() =>
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="desktop-return-to-desktops"]')
+      ).not.toBeNull()
+    );
+    expect(el.shadowRoot?.querySelector('[data-testid="desktop-reconnect-btn"]')).toBeNull();
+    expect(
+      el.shadowRoot
+        ?.querySelector('[data-testid="desktop-return-to-desktops"]')
+        ?.getAttribute('href')
+    ).toBe('/projects/proj-1/desktops');
+  });
+
+  it('supports expanded in-page full-screen fallback, exits locally on Escape without sending RFB Escape, and keeps privacy mask in full screen', async () => {
+    const { sockets, sent } = installMockWS();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/v1/auth/admin-status')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ isAdmin: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.includes('/api/v1/desktops/desk-fs')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'desk-fs',
+              project_id: 'proj-1',
+              name: 'Fullscreen Desktop',
+              status: 'paused',
+              control_state: 'paused',
+              session_generation: 1,
+              control_generation: 1,
+              control_paused: true,
+              frame_ready: true,
+              gray_screen_detected: false,
+              watch_only: false,
+              viewer_count: 1,
+              stream_path: '/api/v1/desktops/desk-fs/stream',
+              participants: [
+                {
+                  principal_id: OWNER_UUID,
+                  principal_kind: 'human',
+                  display_name: 'Alice Owner',
+                  role: 'owner',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    const el = document.createElement('scion-page-desktop-viewer') as ScionPageDesktopViewer;
+    el.projectId = 'proj-1';
+    el.desktopId = 'desk-fs';
+    el.pageData = {
+      path: '/projects/proj-1/desktops/desk-fs',
+      title: 'Desktop',
+      user: { id: OWNER_UUID, email: 'alice@example.com', name: 'Alice Owner' },
+    };
+    document.body.appendChild(el);
+    await vi.waitFor(() => expect(sockets.length).toBe(1));
+    await vi.waitFor(() => expect(el.getConnectionId()).toBe('conn-1'));
+
+    // Enter full screen (HappyDOM has no native requestFullscreen -> expanded fallback).
+    (el.shadowRoot?.querySelector('[data-testid="desktop-fullscreen-btn"]') as HTMLElement).click();
+    await vi.waitFor(() =>
+      expect(
+        el.shadowRoot
+          ?.querySelector('[data-testid="desktop-viewer-stage"]')
+          ?.getAttribute('data-fullscreen')
+      ).toBe('expanded')
+    );
+
+    // Privacy mask stays inside the full-screen stage container when disconnected.
+    expect(
+      el.shadowRoot?.querySelector(
+        '[data-testid="desktop-viewer-stage"] [data-testid="desktop-canvas-overlay"]'
+      )
+    ).not.toBeNull();
+
+    // Pressing Escape exits full screen locally without sending RFB KeyEvent (0xff1b).
+    const sentBefore = sent.length;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await vi.waitFor(() =>
+      expect(
+        el.shadowRoot
+          ?.querySelector('[data-testid="desktop-viewer-stage"]')
+          ?.getAttribute('data-fullscreen')
+      ).toBe('none')
+    );
+    expect(sent.length).toBe(sentBefore);
+  });
+});

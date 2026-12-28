@@ -936,8 +936,10 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
         0
       );
 
-      // Participant B Tab 1 clicks Reconnect -> stream reopens as observer with Control paused,
-      // preserving the live desktop allocation!
+      // Participant B Tab 1 clicks Disconnect then Reconnect -> stream reopens as observer with
+      // Control paused, preserving the live desktop allocation!
+      await pageB1.getByTestId('desktop-disconnect-btn').click();
+      await expect(pageB1.getByTestId('desktop-reconnect-btn')).toBeVisible();
       await pageB1.getByTestId('desktop-reconnect-btn').click();
       await expect
         .poll(async () => {
@@ -1353,6 +1355,242 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       });
       await pageA.waitForTimeout(200);
       expect(await canvasPixelsNonZero()).toBe(0);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
+  test('[COMPONENT] Manage Access (#12809): Owner observing invites member, promotes without taking control, demotes active operator (Watch survives & unrelated driver preserved), and removes access', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB, pageB } = await openParticipantContexts(browser);
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Manage Access Slice 3A');
+      const viewerUrl = `/projects/${state.eligibleProjectId}/desktops/${desktop.id}`;
+
+      // Alice (Owner) opens viewer and stays Observing (never takes control yet).
+      await pageA.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await expect.poll(() => readViewerConnectionId(pageA)).not.toBe('');
+      await expect(pageA.getByTestId('desktop-connection-state')).toHaveText('Connected');
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Observing');
+
+      // Zero raw UUIDs in visible text.
+      const participantsText = await pageA.getByTestId('desktop-participants').innerText();
+      const operatorText = await pageA.getByTestId('desktop-active-operator-card').innerText();
+      expect(participantsText).not.toContain(state.aliceUserId);
+      expect(participantsText).not.toContain(state.bobUserId);
+      expect(operatorText).not.toContain(state.aliceUserId);
+      expect(operatorText).not.toContain(state.bobUserId);
+      expect(participantsText).toContain('Alice Owner');
+
+      // Manage access sits beside Participants (out of primary toolbar).
+      await expect(
+        pageA.getByTestId('desktop-toolbar').getByTestId('desktop-manage-access-btn')
+      ).toHaveCount(0);
+      await pageA.getByTestId('desktop-manage-access-btn').click();
+      const dialog = pageA.getByTestId('desktop-manage-access-dialog');
+      await expect(dialog).toBeVisible();
+      await expect(pageA.getByTestId('manage-access-tab-participants')).toHaveAttribute(
+        'aria-selected',
+        'true'
+      );
+      await expect(pageA.getByTestId('manage-access-owner-protected')).toBeVisible();
+
+      // Invite Bob Participant (desktop-only, Viewer by default).
+      await pageA.getByTestId('manage-access-tab-invite').click();
+      await expect(pageA.getByTestId('manage-access-invite-scope-note')).toContainText(
+        'Desktop-only access'
+      );
+      const memberSelect = pageA.getByTestId('manage-access-invite-member-select');
+      await expect(memberSelect).toBeVisible();
+      await memberSelect.selectOption(`human:${state.bobUserId}`);
+      await expect(pageA.getByTestId('manage-access-invite-role-select')).toHaveValue('viewer');
+      await expect(pageA.getByTestId('manage-access-invite-preview')).toContainText(
+        'Grant Bob Participant desktop-only Viewer access'
+      );
+      await pageA.getByTestId('manage-access-invite-submit-btn').click();
+
+      // Authoritative reread shows Bob Participant in Current participants as Viewer.
+      const bobRow = pageA
+        .getByTestId('manage-access-participant-row')
+        .filter({ hasText: 'Bob Participant' });
+      await expect(bobRow).toBeVisible();
+      await expect(bobRow.getByTestId('manage-access-participant-role')).toHaveText('Viewer');
+
+      // Bob opens viewer and watches live frame as Viewer (Observing).
+      await pageB.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
+      await expect.poll(() => readCanvasTopLeftPixel(pageB)).toEqual([0x42, 0xee, 0x11, 0xff]);
+      await expect(pageB.getByTestId('desktop-my-role')).toContainText('Viewer');
+      await expect(pageB.getByTestId('desktop-tab-status')).toHaveText('Observing');
+
+      // Alice (still Observing) promotes Bob Viewer -> Operator; promotion never takes control.
+      await bobRow.getByTestId('manage-access-role-select').selectOption('operator');
+      await expect(pageA.getByTestId('manage-access-role-preview')).toContainText(
+        'Promotion never takes control automatically'
+      );
+      await pageA.getByTestId('manage-access-role-confirm-btn').click();
+      await expect(bobRow.getByTestId('manage-access-participant-role')).toHaveText('Operator');
+      await expect(pageA.getByTestId('desktop-control-state')).toHaveText('Control paused');
+
+      // Bob takes control and types 'm' (0x6d) -> accepted!
+      await refreshViewerStatus(pageB);
+      await pageB.getByTestId('desktop-take-control-btn').click();
+      await expect(pageB.getByTestId('desktop-tab-status')).toHaveText('Operating');
+      await expect(pageB.getByTestId('desktop-canvas-shell')).toHaveAttribute(
+        'data-operating',
+        'true'
+      );
+      await pageB.getByTestId('desktop-canvas').focus();
+      await pageB.keyboard.press('m');
+      await expect
+        .poll(async () =>
+          ((await readControlState(desktop.id)).injected ?? [])
+            .filter((ev) => ev.kind === 'key' && ev.key_down)
+            .map((ev) => ev.keysym)
+        )
+        .toEqual([0x6d]);
+
+      // Alice (still Observing!) demotes active Operator Bob -> Viewer.
+      await refreshViewerStatus(pageA);
+      await expect(bobRow.getByTestId('manage-access-participant-activity')).toHaveText(
+        'Operating'
+      );
+      await bobRow.getByTestId('manage-access-role-select').selectOption('viewer');
+      await expect(pageA.getByTestId('manage-access-role-preview')).toContainText(
+        'Watch remains available'
+      );
+      await pageA.getByTestId('manage-access-role-confirm-btn').click();
+      await expect(bobRow.getByTestId('manage-access-participant-role')).toHaveText('Viewer');
+
+      // Bob's input is fenced and control paused, while Watch survives with new live frames!
+      await refreshViewerStatus(pageB);
+      await expect(pageB.getByTestId('desktop-control-state')).toHaveText('Control paused');
+      await expect(pageB.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'blocked'
+      );
+      await pushFrame(desktop.id, 'live', 0x88);
+      await expect.poll(() => readCanvasTopLeftPixel(pageB)).toEqual([0x88, 0xee, 0x11, 0xff]);
+
+      // Unrelated driver preservation: Alice takes control, promotes then demotes Bob -> Alice keeps driving!
+      await pageA.getByTestId('manage-access-close-btn').click();
+      await pageA.getByTestId('desktop-take-control-btn').click();
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+
+      await pageA.getByTestId('desktop-manage-access-btn').click();
+      await bobRow.getByTestId('manage-access-role-select').selectOption('operator');
+      await pageA.getByTestId('manage-access-role-confirm-btn').click();
+      await expect(bobRow.getByTestId('manage-access-participant-role')).toHaveText('Operator');
+
+      await bobRow.getByTestId('manage-access-role-select').selectOption('viewer');
+      await expect(pageA.getByTestId('manage-access-role-preview')).toContainText(
+        'Alice Owner will keep control'
+      );
+      await pageA.getByTestId('manage-access-role-confirm-btn').click();
+      await expect(bobRow.getByTestId('manage-access-participant-role')).toHaveText('Viewer');
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+
+      // Remove desktop access for Bob requires explicit confirmation -> disconnects Bob & shows Return to Desktops.
+      await bobRow.getByTestId('manage-access-remove-btn').click();
+      await expect(pageA.getByTestId('manage-access-remove-confirm')).toContainText(
+        'without changing project or conversation membership'
+      );
+      await pageA.getByTestId('manage-access-remove-confirm-btn').click();
+      await expect(bobRow).toHaveCount(0);
+
+      await refreshViewerStatus(pageB);
+      await expect(pageB.getByTestId('desktop-return-to-desktops')).toBeVisible();
+      await expect(pageB.getByTestId('desktop-reconnect-btn')).toHaveCount(0);
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
+  test('[COMPONENT] Viewer States & Full Screen (#12812): Full screen enter/exit with local Escape, Disconnect clears pixels, Reconnect rejoins Observing', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB } = await openParticipantContexts(browser);
+    try {
+      const desktop = await createDesktopApi(ctxA, 'Fullscreen & Disconnect Desktop');
+      await pageA.goto(`/projects/${state.eligibleProjectId}/desktops/${desktop.id}`, {
+        waitUntil: 'domcontentloaded',
+      });
+      await expect.poll(() => readViewerConnectionId(pageA)).not.toBe('');
+      await expect.poll(() => readCanvasTopLeftPixel(pageA)).toEqual([0x42, 0xee, 0x11, 0xff]);
+
+      // Take control -> Operating + high-contrast inset outline.
+      await pageA.getByTestId('desktop-take-control-btn').click();
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+      await expect(pageA.getByTestId('desktop-canvas-shell')).toHaveAttribute(
+        'data-operating',
+        'true'
+      );
+
+      // Enter Full screen: layout-only change preserves Operating authority and shows Exit + Release Control.
+      await pageA.getByTestId('desktop-fullscreen-btn').click();
+      await expect(pageA.getByTestId('desktop-viewer-stage')).not.toHaveAttribute(
+        'data-fullscreen',
+        'none'
+      );
+      await expect(pageA.getByTestId('desktop-exit-fullscreen-btn')).toBeVisible();
+      await expect(pageA.getByTestId('desktop-fullscreen-release-btn')).toBeVisible();
+      await expect(pageA.getByTestId('desktop-canvas-shell')).toHaveAttribute(
+        'data-operating',
+        'true'
+      );
+
+      // Typing in full screen still delivers input ('f' = 0x66).
+      await pageA.getByTestId('desktop-canvas').focus();
+      await pageA.keyboard.press('f');
+      await expect
+        .poll(async () =>
+          ((await readControlState(desktop.id)).injected ?? [])
+            .filter((ev) => ev.kind === 'key' && ev.key_down)
+            .map((ev) => ev.keysym)
+        )
+        .toEqual([0x66]);
+
+      // Escape exits full screen locally WITHOUT sending Escape (0xff1b) to the remote desktop.
+      await pageA.keyboard.press('Escape');
+      await expect(pageA.getByTestId('desktop-viewer-stage')).toHaveAttribute(
+        'data-fullscreen',
+        'none'
+      );
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Operating');
+      const injectedAfterEsc = (await readControlState(desktop.id)).injected ?? [];
+      expect(injectedAfterEsc.some((ev) => ev.keysym === 0xff1b)).toBe(false);
+
+      // Release Control pauses input and keeps the viewer Connected as Observing.
+      await pageA.getByTestId('desktop-pause-control-btn').click();
+      await expect(pageA.getByTestId('desktop-connection-state')).toHaveText('Connected');
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Observing');
+      await expect(pageA.getByTestId('desktop-canvas-shell')).toHaveAttribute(
+        'data-operating',
+        'false'
+      );
+
+      // Disconnect clears pixels, shows opaque privacy mask, and offers Reconnect.
+      await pageA.getByTestId('desktop-disconnect-btn').click();
+      await expect(pageA.getByTestId('desktop-connection-state')).toHaveText('Disconnected');
+      await expect(pageA.getByTestId('desktop-canvas-overlay')).toBeVisible();
+      expect(await readCanvasTopLeftPixel(pageA)).toEqual([0, 0, 0, 0]);
+      await expect(pageA.getByTestId('desktop-reconnect-btn')).toBeVisible();
+
+      // Reconnect rejoins strictly as Observing (never auto-operating).
+      await pageA.getByTestId('desktop-reconnect-btn').click();
+      await expect.poll(() => readCanvasTopLeftPixel(pageA)).toEqual([0x42, 0xee, 0x11, 0xff]);
+      await expect(pageA.getByTestId('desktop-connection-state')).toHaveText('Connected');
+      await expect(pageA.getByTestId('desktop-tab-status')).toHaveText('Observing');
+      await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'blocked'
+      );
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
     } finally {
       await ctxA.close();
       await ctxB.close();

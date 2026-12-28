@@ -169,32 +169,47 @@ type AckObservationRequest struct {
 	Height            uint16 `json:"height"`
 }
 
+// DesktopParticipantResponse is the JSON representation of a DesktopParticipant
+// enriched with the principal's human display name or agent slug.
+type DesktopParticipantResponse struct {
+	ID            string    `json:"id"`
+	DesktopID     string    `json:"desktop_id"`
+	PrincipalID   string    `json:"principal_id"`
+	PrincipalKind string    `json:"principal_kind"`
+	DisplayName   string    `json:"display_name,omitempty"`
+	Role          string    `json:"role"`
+	GrantSource   string    `json:"grant_source,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
 // DesktopResponse is the sanitized JSON representation of a Desktop.
 // It intentionally never exposes raw broker/host URLs or observation
 // correlation material.
 type DesktopResponse struct {
-	ID                  string                      `json:"id"`
-	ProjectID           string                      `json:"project_id"`
-	Name                string                      `json:"name"`
-	Status              string                      `json:"status"`
-	ControlState        string                      `json:"control_state"`
-	BrokerID            string                      `json:"broker_id,omitempty"`
-	TargetID            string                      `json:"target_id,omitempty"`
-	AllocationID        string                      `json:"allocation_id,omitempty"`
-	SessionGeneration   int64                       `json:"session_generation"`
-	ControlGeneration   int64                       `json:"control_generation"`
-	ActiveOperatorID    string                      `json:"active_operator_id,omitempty"`
-	ActiveOperatorKind  string                      `json:"active_operator_kind,omitempty"`
-	PendingOperatorID   string                      `json:"pending_operator_id,omitempty"`
-	PendingOperatorKind string                      `json:"pending_operator_kind,omitempty"`
-	ControlPaused       bool                        `json:"control_paused"`
-	FrameReady          bool                        `json:"frame_ready"`
-	GrayScreenDetected  bool                        `json:"gray_screen_detected"`
-	WatchOnly           bool                        `json:"watch_only"`
-	ViewerCount         int                         `json:"viewer_count"`
-	StreamPath          string                      `json:"stream_path"`
-	Participants        []*store.DesktopParticipant `json:"participants"`
-	ControlAck          *desktop.ControlAck         `json:"control_ack,omitempty"`
+	ID                        string                        `json:"id"`
+	ProjectID                 string                        `json:"project_id"`
+	Name                      string                        `json:"name"`
+	Status                    string                        `json:"status"`
+	ControlState              string                        `json:"control_state"`
+	BrokerID                  string                        `json:"broker_id,omitempty"`
+	TargetID                  string                        `json:"target_id,omitempty"`
+	AllocationID              string                        `json:"allocation_id,omitempty"`
+	SessionGeneration         int64                         `json:"session_generation"`
+	ControlGeneration         int64                         `json:"control_generation"`
+	ActiveOperatorID          string                        `json:"active_operator_id,omitempty"`
+	ActiveOperatorKind        string                        `json:"active_operator_kind,omitempty"`
+	ActiveOperatorDisplayName string                        `json:"active_operator_display_name,omitempty"`
+	PendingOperatorID         string                        `json:"pending_operator_id,omitempty"`
+	PendingOperatorKind       string                        `json:"pending_operator_kind,omitempty"`
+	ControlPaused             bool                          `json:"control_paused"`
+	FrameReady                bool                          `json:"frame_ready"`
+	GrayScreenDetected        bool                          `json:"gray_screen_detected"`
+	WatchOnly                 bool                          `json:"watch_only"`
+	ViewerCount               int                           `json:"viewer_count"`
+	StreamPath                string                        `json:"stream_path"`
+	Participants              []*DesktopParticipantResponse `json:"participants"`
+	ControlAck                *desktop.ControlAck           `json:"control_ack,omitempty"`
 }
 
 type apiError struct {
@@ -1168,7 +1183,7 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 		return
 	}
 
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, h.toParticipantResponse(r.Context(), p, true))
 }
 
 func (h *Handlers) removeParticipant(w http.ResponseWriter, r *http.Request, d *store.Desktop, principalID string) {
@@ -2013,6 +2028,42 @@ func (h *Handlers) requireDesktopOwnerOrAdmin(w http.ResponseWriter, r *http.Req
 	return false
 }
 
+func (h *Handlers) resolvePrincipalDisplayName(ctx context.Context, principalID, principalKind string) string {
+	switch principalKind {
+	case store.DesktopPrincipalHuman:
+		u, err := h.deps.Store().GetUser(ctx, principalID)
+		if err == nil && u != nil {
+			return strings.TrimSpace(u.DisplayName)
+		}
+	case store.DesktopPrincipalAgent:
+		ag, err := h.deps.Store().GetAgent(ctx, principalID)
+		if err == nil && ag != nil {
+			if slug := strings.TrimSpace(ag.Slug); slug != "" {
+				return slug
+			}
+			return strings.TrimSpace(ag.Name)
+		}
+	}
+	return ""
+}
+
+func (h *Handlers) toParticipantResponse(ctx context.Context, p *store.DesktopParticipant, includeGrantSource bool) *DesktopParticipantResponse {
+	resp := &DesktopParticipantResponse{
+		ID:            p.ID,
+		DesktopID:     p.DesktopID,
+		PrincipalID:   p.PrincipalID,
+		PrincipalKind: p.PrincipalKind,
+		DisplayName:   h.resolvePrincipalDisplayName(ctx, p.PrincipalID, p.PrincipalKind),
+		Role:          p.Role,
+		CreatedAt:     p.CreatedAt,
+		UpdatedAt:     p.UpdatedAt,
+	}
+	if includeGrantSource {
+		resp.GrantSource = p.GrantSource
+	}
+	return resp
+}
+
 func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, caller Caller, ack *desktop.ControlAck) (DesktopResponse, error) {
 	rawParticipants, err := h.deps.Store().ListDesktopParticipants(ctx, d.ID)
 	if err != nil {
@@ -2020,10 +2071,10 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 	}
 	// Exclude unswept stale participants (e.g. expired-then-re-entered humans)
 	// before computing grant_source visibility or projecting the roster.
-	participants := make([]*store.DesktopParticipant, 0, len(rawParticipants))
+	eligibleParticipants := make([]*store.DesktopParticipant, 0, len(rawParticipants))
 	for _, p := range rawParticipants {
 		if p.GrantSource == "creator" && h.deps.IsDevUser(p.PrincipalID) {
-			participants = append(participants, p)
+			eligibleParticipants = append(eligibleParticipants, p)
 			continue
 		}
 		eligible, eErr := h.verifyParticipantEligible(ctx, d.ProjectID, p.PrincipalID, p.PrincipalKind)
@@ -2046,22 +2097,26 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 			_ = h.revokePrincipalAccessBefore(ctx, d, p.PrincipalID, p.CreatedAt)
 			continue
 		}
-		participants = append(participants, p)
+		eligibleParticipants = append(eligibleParticipants, p)
 	}
 	// Retain server-derived grant_source ONLY for authorized desktop Owners
 	// and administrators with explicit desktop management authority.
 	canSeeGrantSource := caller.IsAdmin
 	if !canSeeGrantSource {
-		for _, p := range participants {
+		for _, p := range eligibleParticipants {
 			if p.PrincipalID == caller.PrincipalID && p.Role == store.DesktopRoleOwner {
 				canSeeGrantSource = true
 				break
 			}
 		}
 	}
-	if !canSeeGrantSource {
-		for _, p := range participants {
-			p.GrantSource = ""
+	participants := make([]*DesktopParticipantResponse, 0, len(eligibleParticipants))
+	displayByID := make(map[string]string, len(eligibleParticipants))
+	for _, p := range eligibleParticipants {
+		pr := h.toParticipantResponse(ctx, p, canSeeGrantSource)
+		participants = append(participants, pr)
+		if pr.DisplayName != "" {
+			displayByID[pr.PrincipalID] = pr.DisplayName
 		}
 	}
 	var frameReady bool
@@ -2120,28 +2175,37 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 		controlPaused = true
 	}
 
+	activeOpDisplayName := ""
+	if activeOpID != "" {
+		activeOpDisplayName = displayByID[activeOpID]
+		if activeOpDisplayName == "" {
+			activeOpDisplayName = h.resolvePrincipalDisplayName(ctx, activeOpID, activeOpKind)
+		}
+	}
+
 	return DesktopResponse{
-		ID:                  d.ID,
-		ProjectID:           d.ProjectID,
-		Name:                d.Name,
-		Status:              status,
-		ControlState:        controlState,
-		BrokerID:            d.BrokerID,
-		TargetID:            d.TargetID,
-		AllocationID:        d.AllocationID,
-		SessionGeneration:   d.SessionGeneration,
-		ControlGeneration:   d.ControlGeneration,
-		ActiveOperatorID:    activeOpID,
-		ActiveOperatorKind:  activeOpKind,
-		PendingOperatorID:   d.PendingOperatorID,
-		PendingOperatorKind: d.PendingOperatorKind,
-		ControlPaused:       controlPaused,
-		FrameReady:          frameReady,
-		GrayScreenDetected:  grayDetected,
-		WatchOnly:           watchOnly,
-		ViewerCount:         viewerCount,
-		StreamPath:          "/api/v1/desktops/" + d.ID + "/stream",
-		Participants:        participants,
-		ControlAck:          ack,
+		ID:                        d.ID,
+		ProjectID:                 d.ProjectID,
+		Name:                      d.Name,
+		Status:                    status,
+		ControlState:              controlState,
+		BrokerID:                  d.BrokerID,
+		TargetID:                  d.TargetID,
+		AllocationID:              d.AllocationID,
+		SessionGeneration:         d.SessionGeneration,
+		ControlGeneration:         d.ControlGeneration,
+		ActiveOperatorID:          activeOpID,
+		ActiveOperatorKind:        activeOpKind,
+		ActiveOperatorDisplayName: activeOpDisplayName,
+		PendingOperatorID:         d.PendingOperatorID,
+		PendingOperatorKind:       d.PendingOperatorKind,
+		ControlPaused:             controlPaused,
+		FrameReady:                frameReady,
+		GrayScreenDetected:        grayDetected,
+		WatchOnly:                 watchOnly,
+		ViewerCount:               viewerCount,
+		StreamPath:                "/api/v1/desktops/" + d.ID + "/stream",
+		Participants:              participants,
+		ControlAck:                ack,
 	}, nil
 }

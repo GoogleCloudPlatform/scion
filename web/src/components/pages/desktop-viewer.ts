@@ -55,6 +55,7 @@ import {
 import { showToast } from '../../utils/toast.js';
 import '../shared/breadcrumb.js';
 import './not-found.js';
+import '../desktop/manage-access-dialog.js';
 import { isDesktopOwner, isHubAdmin } from '../desktop/delete-access.js';
 import { keyboardEventToKeysym } from '../desktop/keysym.js';
 import {
@@ -64,7 +65,9 @@ import {
   type RfbConnectionState,
 } from '../desktop/rfb-client.js';
 import {
+  formatActiveOperatorName,
   formatDesktopRole,
+  formatPrincipalDisplayName,
   type AckObservationPayload,
   type DesktopApiErrorBody,
   type DesktopParticipant,
@@ -105,6 +108,9 @@ export class ScionPageDesktopViewer extends LitElement {
   @query('canvas[data-testid="desktop-canvas"]')
   private canvasEl?: HTMLCanvasElement;
 
+  @query('[data-testid="desktop-viewer-stage"]')
+  private stageCardEl?: HTMLElement;
+
   @query('[data-testid="desktop-frame-count-value"]')
   private frameCountValueEl?: HTMLElement;
 
@@ -113,9 +119,13 @@ export class ScionPageDesktopViewer extends LitElement {
   @state() private desktop: DesktopSummary | null = null;
   @state() private loading = true;
   @state() private loadError: string | null = null;
+  @state() private terminalLoss: 'revoked' | 'deleted' | null = null;
   @state() private actionError: string | null = null;
   @state() private actionBusy = false;
   @state() private isAdmin = false;
+  @state() private manageAccessOpen = false;
+  @state() private nativeFullscreen = false;
+  @state() private expandedFullscreen = false;
   private adminCheckUserId = '';
 
   @state() private streamState: RfbConnectionState = 'disconnected';
@@ -129,7 +139,8 @@ export class ScionPageDesktopViewer extends LitElement {
   @state() private ackedMarker: ObservationMarker | null = null;
   @state() private isDrivingConnection = false;
   @state() private awaitingObservationAck = false;
-  @state() private hadHealthyFrame = false;
+  private hadHealthyFrame = false;
+  private hadParticipantGrant = false;
   @state() private blockedInputCount = 0;
 
   private rfbClient: DesktopRfbClient | null = null;
@@ -162,6 +173,8 @@ export class ScionPageDesktopViewer extends LitElement {
   private readonly pressedKeys = new Map<string, number>();
   /** Control generation on which `pressedKeys` were pressed. */
   private pressedKeysGeneration: number | null = null;
+  /** Suppresses the keyup following a local Escape that exited full screen. */
+  private suppressNextEscapeKeyUp = false;
 
   private readonly boundOnWindowBlur = (): void => {
     this.releaseAllPressedKeys(true);
@@ -172,6 +185,24 @@ export class ScionPageDesktopViewer extends LitElement {
       this.releaseAllPressedKeys(true);
     }
   };
+
+  private readonly boundOnFullscreenChange = (): void => {
+    const fsEl = this.shadowRoot?.fullscreenElement ?? document.fullscreenElement;
+    this.nativeFullscreen = Boolean(fsEl && (fsEl === this.stageCardEl || fsEl === this));
+  };
+
+  private readonly boundOnWindowKeyDown = (e: KeyboardEvent): void => {
+    if (this.isFullscreen && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.suppressNextEscapeKeyUp = true;
+      void this.exitFullscreen();
+    }
+  };
+
+  private get isFullscreen(): boolean {
+    return this.nativeFullscreen || this.expandedFullscreen;
+  }
 
   private readonly boundOnFlagsChanged = (): void => {
     const next = isFeatureEnabled(DESKTOPS_FLAG);
@@ -282,6 +313,23 @@ export class ScionPageDesktopViewer extends LitElement {
       border: 1px solid var(--scion-border);
       border-radius: var(--scion-radius-lg);
       overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .stage-card[data-fullscreen='expanded'] {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      border-radius: 0;
+      border: none;
+    }
+
+    .stage-card:fullscreen {
+      border-radius: 0;
+      border: none;
+      width: 100%;
+      height: 100%;
     }
 
     .stage-topbar {
@@ -297,6 +345,13 @@ export class ScionPageDesktopViewer extends LitElement {
       color: var(--scion-text-muted);
     }
 
+    .stage-topbar-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
     .canvas-shell {
       position: relative;
       display: flex;
@@ -306,9 +361,26 @@ export class ScionPageDesktopViewer extends LitElement {
       background: var(--scion-neutral-950);
     }
 
+    .stage-card[data-fullscreen='expanded'] .canvas-shell,
+    .stage-card:fullscreen .canvas-shell {
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+
+    .canvas-shell[data-operating='true']::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      box-shadow: inset 0 0 0 4px var(--scion-success-500);
+      pointer-events: none;
+      z-index: 2;
+    }
+
     canvas.desktop-canvas {
       display: block;
       max-width: 100%;
+      max-height: 100%;
+      width: auto;
       height: auto;
       outline: none;
       cursor: default;
@@ -325,22 +397,58 @@ export class ScionPageDesktopViewer extends LitElement {
     .canvas-overlay {
       position: absolute;
       inset: 0;
+      z-index: 3;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 0.5rem;
+      gap: 0.75rem;
       padding: 1.5rem;
       text-align: center;
       background: var(--scion-neutral-900);
       color: var(--scion-neutral-100);
       /* Fully opaque: nothing of the desktop may show through. */
       opacity: 1;
-      pointer-events: none;
+      pointer-events: auto;
     }
 
     .canvas-overlay sl-icon {
       font-size: 2rem;
+    }
+
+    .return-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.375rem 0.75rem;
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: var(--scion-text);
+      background: var(--scion-surface);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      text-decoration: none;
+    }
+
+    .return-link:hover {
+      border-color: var(--scion-primary-500);
+      color: var(--scion-primary-600);
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.625rem;
+    }
+
+    .panel-header h2 {
+      margin: 0;
+    }
+
+    .error-state-actions {
+      margin-top: 0.75rem;
     }
 
     .side-panel {
@@ -465,7 +573,9 @@ export class ScionPageDesktopViewer extends LitElement {
     super.connectedCallback();
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFlagsChanged);
     window.addEventListener('blur', this.boundOnWindowBlur);
+    window.addEventListener('keydown', this.boundOnWindowKeyDown, true);
     document.addEventListener('visibilitychange', this.boundOnVisibilityChange);
+    document.addEventListener('fullscreenchange', this.boundOnFullscreenChange);
     this.resolveRouteIds();
     this.enabled = isFeatureEnabled(DESKTOPS_FLAG);
     if (this.enabled) {
@@ -477,7 +587,9 @@ export class ScionPageDesktopViewer extends LitElement {
     super.disconnectedCallback();
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFlagsChanged);
     window.removeEventListener('blur', this.boundOnWindowBlur);
+    window.removeEventListener('keydown', this.boundOnWindowKeyDown, true);
     document.removeEventListener('visibilitychange', this.boundOnVisibilityChange);
+    document.removeEventListener('fullscreenchange', this.boundOnFullscreenChange);
     this.teardownStream();
   }
 
@@ -630,9 +742,16 @@ export class ScionPageDesktopViewer extends LitElement {
         if (gone || revoked) {
           // Mask and clear before the page state changes so the last picture
           // cannot linger for even one render.
-          this.teardownStream(gone ? 'deleted' : 'revoked');
+          const lossReason = gone ? 'deleted' : 'revoked';
+          this.terminalLoss = lossReason;
+          this.manageAccessOpen = false;
+          void this.exitFullscreen();
+          this.teardownStream(lossReason);
           this.loadError = msg;
           this.desktop = null;
+          if (initial) {
+            this.loading = false;
+          }
         } else if (initial) {
           this.loadError = msg;
         }
@@ -640,6 +759,28 @@ export class ScionPageDesktopViewer extends LitElement {
       }
       const data = (await res.json()) as DesktopSummary;
       if (!this.isConnected || !this.enabled || gen !== this.bootGeneration) {
+        return;
+      }
+      const uid = this.getCurrentUserId();
+      const hasGrant = Boolean(uid && data.participants?.some((p) => p.principal_id === uid));
+      if (hasGrant) {
+        this.hadParticipantGrant = true;
+      } else if (
+        uid &&
+        (this.hadParticipantGrant ||
+          (!this.isAdmin && !initial && this.streamState !== 'connected'))
+      ) {
+        // Participant grant was removed while the user still holds project read
+        // access (GET /desktops/{id} returns 200 without them in participants).
+        this.terminalLoss = 'revoked';
+        this.manageAccessOpen = false;
+        void this.exitFullscreen();
+        this.teardownStream('revoked');
+        this.loadError = 'Your access to this desktop was removed.';
+        this.desktop = null;
+        if (initial) {
+          this.loading = false;
+        }
         return;
       }
       const prevCanSend = this.canSendInput();
@@ -1143,9 +1284,75 @@ export class ScionPageDesktopViewer extends LitElement {
     }
   }
 
+  private async handleDisconnect(): Promise<void> {
+    if (!this.desktop || this.actionBusy) return;
+    const wasDriving = this.isCurrentUserActiveOperator() && this.isDrivingConnection;
+    this.releaseAllPressedKeys(wasDriving);
+    this.actionError = null;
+    if (wasDriving) {
+      try {
+        await apiFetch(`/api/v1/desktops/${encodeURIComponent(this.desktop.id)}/control/pause`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            expected_generation: this.desktop.control_generation,
+          }),
+          authErrors: 'caller',
+        });
+      } catch {
+        // Best-effort pause before closing the stream; host also pauses on driver disconnect.
+      }
+    }
+    this.isDrivingConnection = false;
+    this.connectionId = null;
+    this.streamState = 'disconnected';
+    this.streamDetail = 'Disconnected';
+    this.maskSurface('disconnected');
+    this.rfbClient?.disconnect();
+    this.rfbClient = null;
+    void this.loadDesktop(false);
+  }
+
   private handleReconnect(): void {
+    if (this.terminalLoss !== null) return;
     // Reconnect reopens the stream strictly as an observer without auto-claiming control.
     this.connectStream();
+  }
+
+  public async enterFullscreen(): Promise<void> {
+    this.manageAccessOpen = false;
+    const stage = this.stageCardEl;
+    if (
+      stage &&
+      typeof stage.requestFullscreen === 'function' &&
+      document.fullscreenEnabled !== false
+    ) {
+      try {
+        await stage.requestFullscreen();
+        this.nativeFullscreen = true;
+        this.expandedFullscreen = false;
+        return;
+      } catch {
+        // Fall through to expanded in-page view when Fullscreen API is unavailable or blocked.
+      }
+    }
+    this.expandedFullscreen = true;
+    this.nativeFullscreen = false;
+  }
+
+  public async exitFullscreen(): Promise<void> {
+    this.expandedFullscreen = false;
+    if (this.nativeFullscreen) {
+      this.nativeFullscreen = false;
+      const fsEl = this.shadowRoot?.fullscreenElement ?? document.fullscreenElement;
+      if (fsEl && typeof document.exitFullscreen === 'function') {
+        try {
+          await document.exitFullscreen();
+        } catch {
+          // Ignore exitFullscreen errors when already exited.
+        }
+      }
+    }
   }
 
   private async handleDeleteDesktop(): Promise<void> {
@@ -1212,6 +1419,13 @@ export class ScionPageDesktopViewer extends LitElement {
   }
 
   private handleCanvasKeyDown(e: KeyboardEvent): void {
+    if (this.isFullscreen && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.suppressNextEscapeKeyUp = true;
+      void this.exitFullscreen();
+      return;
+    }
     const keysym = keyboardEventToKeysym(e);
     if (keysym === null) return;
     e.preventDefault();
@@ -1235,6 +1449,11 @@ export class ScionPageDesktopViewer extends LitElement {
   }
 
   private handleCanvasKeyUp(e: KeyboardEvent): void {
+    if (e.key === 'Escape' && this.suppressNextEscapeKeyUp) {
+      this.suppressNextEscapeKeyUp = false;
+      e.preventDefault();
+      return;
+    }
     const trackId = this.getKeyTrackingId(e);
     const trackedKeysym = this.pressedKeys.get(trackId);
     const keysym = trackedKeysym ?? keyboardEventToKeysym(e);
@@ -1272,6 +1491,53 @@ export class ScionPageDesktopViewer extends LitElement {
     const y = Math.round(((e.clientY - rect.top) / rect.height) * canvas.height);
     const mask = buttonsOverride !== undefined ? buttonsOverride : e.buttons & 0x7;
     this.rfbClient?.sendPointerEvent(mask, x, y);
+  }
+
+  private renderConnectionBadge(): TemplateResult {
+    if (this.streamState === 'connected') {
+      return html`
+        <sl-badge variant="success" data-testid="desktop-connection-state">Connected</sl-badge>
+      `;
+    }
+    if (this.streamState === 'connecting') {
+      return html`
+        <sl-badge variant="neutral" data-testid="desktop-connection-state">Connecting</sl-badge>
+      `;
+    }
+    return html`
+      <sl-badge variant="danger" data-testid="desktop-connection-state">Disconnected</sl-badge>
+    `;
+  }
+
+  private renderTabStatusBadge(inputEnabled: boolean, watchOnly: boolean): TemplateResult {
+    if (this.streamState === 'disconnected' || this.streamState === 'error') {
+      return html`
+        <sl-badge variant="danger" data-testid="desktop-tab-status">Disconnected</sl-badge>
+      `;
+    }
+    if (watchOnly) {
+      return html`
+        <sl-badge variant="neutral" data-testid="desktop-tab-status">Watch only</sl-badge>
+      `;
+    }
+    if (inputEnabled) {
+      return html`
+        <sl-badge variant="success" data-testid="desktop-tab-status">Operating</sl-badge>
+      `;
+    }
+    if (this.desktop?.control_state === 'transferring') {
+      return html`
+        <sl-badge variant="warning" data-testid="desktop-tab-status">Transferring</sl-badge>
+      `;
+    }
+    if (this.isCaptureUnready()) {
+      return html`
+        <sl-badge variant="danger" data-testid="desktop-tab-status">Capture unready</sl-badge>
+      `;
+    }
+    return html`
+      <sl-badge variant="neutral" data-testid="desktop-tab-status">Observing</sl-badge>
+    `;
   }
 
   private renderControlStateBadge(): TemplateResult {
@@ -1369,19 +1635,23 @@ export class ScionPageDesktopViewer extends LitElement {
 
   private renderControlButtons(canOperateRole: boolean): TemplateResult {
     if (!this.desktop) return html``;
+    const isOccupied = this.desktop.control_state === 'active' && !this.desktop.control_paused;
     return html`
       <sl-button
         size="small"
         variant="primary"
         data-testid="desktop-take-control-btn"
         ?loading=${this.actionBusy}
-        ?disabled=${!canOperateRole || !this.connectionId || this.streamState !== 'connected'}
+        ?disabled=${!canOperateRole ||
+        !this.connectionId ||
+        this.streamState !== 'connected' ||
+        isOccupied}
         @click=${(): void => {
           void this.handleTakeControl();
         }}
       >
         <sl-icon slot="prefix" name="play-circle"></sl-icon>
-        Take control
+        Take Control
       </sl-button>
 
       <sl-button
@@ -1390,13 +1660,15 @@ export class ScionPageDesktopViewer extends LitElement {
         outline
         data-testid="desktop-pause-control-btn"
         ?loading=${this.actionBusy}
-        ?disabled=${this.desktop.control_paused || !canOperateRole}
+        ?disabled=${this.desktop.control_paused ||
+        !canOperateRole ||
+        !this.isCurrentUserActiveOperator()}
         @click=${(): void => {
           void this.handlePauseControl();
         }}
       >
         <sl-icon slot="prefix" name="pause-circle"></sl-icon>
-        Pause control
+        Release Control
       </sl-button>
     `;
   }
@@ -1406,11 +1678,12 @@ export class ScionPageDesktopViewer extends LitElement {
       return html`<scion-page-404 data-gated-by=${DESKTOPS_FLAG}></scion-page-404>`;
     }
 
+    const desktopsListPath = buildProjectDesktopsPath(this.projectId);
     const projectCrumb: Named = { id: this.projectId, label: this.projectName || this.projectId };
     const crumbs = [
       ...projectTrail(projectCrumb),
-      { label: 'Desktops', href: buildProjectDesktopsPath(this.projectId) },
-      current(this.desktop?.name || this.desktopId),
+      { label: 'Desktops', href: desktopsListPath },
+      current(this.desktop?.name || 'Desktop'),
     ];
 
     if (this.loading) {
@@ -1424,25 +1697,53 @@ export class ScionPageDesktopViewer extends LitElement {
     }
 
     if (this.loadError || !this.desktop) {
+      const lossHeadline =
+        this.terminalLoss === 'revoked'
+          ? 'Desktop access removed.'
+          : this.terminalLoss === 'deleted'
+            ? 'This desktop is no longer available.'
+            : '';
       return html`
         <scion-breadcrumb .items=${crumbs}></scion-breadcrumb>
         <div class="status-banner danger" role="alert" data-testid="desktop-viewer-error">
           <sl-icon name="exclamation-triangle"></sl-icon>
-          <span>${this.loadError || 'Desktop not found'}</span>
+          <span
+            >${lossHeadline ? `${lossHeadline} ` : ''}${this.loadError || 'Desktop not found'}</span
+          >
         </div>
+        ${this.projectId
+          ? html`
+              <div class="error-state-actions">
+                <a
+                  class="return-link"
+                  href=${desktopsListPath}
+                  data-testid="desktop-return-to-desktops"
+                >
+                  <sl-icon name="arrow-left-circle"></sl-icon>
+                  Return to Desktops
+                </a>
+              </div>
+            `
+          : nothing}
       `;
     }
 
     const myParticipant = this.getCurrentUserParticipant();
     const myRole = myParticipant?.role ?? 'viewer';
     const canOperateRole = myRole === 'owner' || myRole === 'operator';
-    const canDelete =
+    const canManageAccess =
       this.isAdmin || isDesktopOwner(this.getCurrentUserId(), this.desktop.participants);
     const inputEnabled = this.canSendInput();
     const watchOnly = this.desktop.watch_only === true;
+    const isConnected = this.streamState === 'connected' || this.streamState === 'connecting';
     const activeParticipant = this.desktop.participants?.find(
       (p) => p.principal_id === this.desktop?.active_operator_id
     );
+    const fullscreenMode = this.nativeFullscreen
+      ? 'native'
+      : this.expandedFullscreen
+        ? 'expanded'
+        : 'none';
 
     return html`
       <scion-breadcrumb .items=${crumbs}></scion-breadcrumb>
@@ -1450,6 +1751,7 @@ export class ScionPageDesktopViewer extends LitElement {
       <div class="viewer-header">
         <div class="viewer-title">
           <h1>${this.desktop.name}</h1>
+          ${this.renderConnectionBadge()} ${this.renderTabStatusBadge(inputEnabled, watchOnly)}
           ${this.renderControlStateBadge()}
           <sl-badge variant="neutral" data-testid="desktop-my-role">
             You: ${formatDesktopRole(myRole)}
@@ -1458,17 +1760,43 @@ export class ScionPageDesktopViewer extends LitElement {
       </div>
 
       <div class="viewer-toolbar" data-testid="desktop-toolbar">
-        <sl-button
-          size="small"
-          variant="default"
-          data-testid="desktop-watch-btn"
-          ?disabled=${this.streamState === 'connected' || this.streamState === 'connecting'}
-          @click=${(): void => this.connectStream()}
-        >
-          <sl-icon slot="prefix" name="eye"></sl-icon>
-          Watch
-        </sl-button>
-
+        ${isConnected
+          ? html`
+              <sl-button
+                size="small"
+                variant="default"
+                data-testid="desktop-disconnect-btn"
+                ?disabled=${this.actionBusy}
+                @click=${(): void => {
+                  void this.handleDisconnect();
+                }}
+              >
+                <sl-icon slot="prefix" name="plug"></sl-icon>
+                Disconnect
+              </sl-button>
+            `
+          : this.terminalLoss === null
+            ? html`
+                <sl-button
+                  size="small"
+                  variant="default"
+                  data-testid="desktop-reconnect-btn"
+                  @click=${(): void => this.handleReconnect()}
+                >
+                  <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+                  Reconnect
+                </sl-button>
+              `
+            : html`
+                <a
+                  class="return-link"
+                  href=${desktopsListPath}
+                  data-testid="desktop-return-to-desktops"
+                >
+                  <sl-icon name="arrow-left-circle"></sl-icon>
+                  Return to Desktops
+                </a>
+              `}
         ${watchOnly
           ? html`
               <sl-badge variant="neutral" data-testid="desktop-watch-only-indicator">
@@ -1478,19 +1806,9 @@ export class ScionPageDesktopViewer extends LitElement {
             `
           : html`${this.renderControlButtons(canOperateRole)}`}
 
-        <sl-button
-          size="small"
-          variant="default"
-          data-testid="desktop-reconnect-btn"
-          @click=${(): void => this.handleReconnect()}
-        >
-          <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
-          Reconnect
-        </sl-button>
-
         <div class="toolbar-spacer"></div>
 
-        ${canDelete
+        ${canManageAccess
           ? html`
               <sl-button
                 size="small"
@@ -1522,24 +1840,89 @@ export class ScionPageDesktopViewer extends LitElement {
       </div>
 
       <div class="viewer-layout">
-        <div class="stage-card">
+        <div
+          class="stage-card"
+          data-testid="desktop-viewer-stage"
+          data-fullscreen=${fullscreenMode}
+        >
           <div class="stage-topbar">
-            <span
-              data-testid="desktop-input-gate-status"
-              data-input-enabled=${String(inputEnabled)}
-            >
-              <sl-icon name="keyboard"></sl-icon>
-              ${inputEnabled
-                ? 'Input enabled (observation acknowledged)'
-                : 'Input blocked (observer / paused / unready)'}
-            </span>
-            <span data-testid="desktop-frame-counter">
-              Frames painted: <span data-testid="desktop-frame-count-value"></span> · Gen
-              ${this.desktop.control_generation}
-            </span>
+            <div class="stage-topbar-group">
+              ${this.isFullscreen ? this.renderTabStatusBadge(inputEnabled, watchOnly) : nothing}
+              <span
+                data-testid="desktop-input-gate-status"
+                data-input-enabled=${String(inputEnabled)}
+              >
+                <sl-icon name="keyboard"></sl-icon>
+                ${inputEnabled
+                  ? 'Operating — input enabled'
+                  : watchOnly
+                    ? 'Watch only — observation only'
+                    : this.desktop.control_state === 'transferring'
+                      ? 'Transferring control — input blocked'
+                      : this.isCaptureUnready()
+                        ? 'Capture unready — input blocked'
+                        : 'Observing — input blocked'}
+              </span>
+            </div>
+
+            <div class="stage-topbar-group">
+              <span data-testid="desktop-frame-counter">
+                Frames painted: <span data-testid="desktop-frame-count-value"></span> · Gen
+                ${this.desktop.control_generation}
+              </span>
+
+              ${this.isFullscreen && !watchOnly && inputEnabled
+                ? html`
+                    <sl-button
+                      size="small"
+                      variant="warning"
+                      outline
+                      data-testid="desktop-fullscreen-release-btn"
+                      ?loading=${this.actionBusy}
+                      @click=${(): void => {
+                        void this.handlePauseControl();
+                      }}
+                    >
+                      <sl-icon slot="prefix" name="pause-circle"></sl-icon>
+                      Release Control
+                    </sl-button>
+                  `
+                : nothing}
+              ${this.isFullscreen
+                ? html`
+                    <sl-button
+                      size="small"
+                      variant="default"
+                      data-testid="desktop-exit-fullscreen-btn"
+                      @click=${(): void => {
+                        void this.exitFullscreen();
+                      }}
+                    >
+                      <sl-icon slot="prefix" name="arrows-angle-contract"></sl-icon>
+                      Exit full screen
+                    </sl-button>
+                  `
+                : html`
+                    <sl-button
+                      size="small"
+                      variant="default"
+                      data-testid="desktop-fullscreen-btn"
+                      @click=${(): void => {
+                        void this.enterFullscreen();
+                      }}
+                    >
+                      <sl-icon slot="prefix" name="arrows-fullscreen"></sl-icon>
+                      Full screen
+                    </sl-button>
+                  `}
+            </div>
           </div>
 
-          <div class="canvas-shell">
+          <div
+            class="canvas-shell"
+            data-testid="desktop-canvas-shell"
+            data-operating=${String(inputEnabled)}
+          >
             <canvas
               class="desktop-canvas"
               data-testid="desktop-canvas"
@@ -1580,7 +1963,24 @@ export class ScionPageDesktopViewer extends LitElement {
                             : 'Capture unready / gray screen'
                           : 'Waiting for a fresh frame'}
                     </strong>
-                    <span>Input is disabled until a healthy live frame is rendered.</span>
+                    <span>
+                      ${this.streamState !== 'connected'
+                        ? 'Pixels cleared for privacy. Reconnect to rejoin as Observing.'
+                        : 'Input is disabled until a healthy live frame is rendered.'}
+                    </span>
+                    ${this.streamState !== 'connected' && this.terminalLoss === null
+                      ? html`
+                          <sl-button
+                            size="small"
+                            variant="primary"
+                            data-testid="desktop-overlay-reconnect-btn"
+                            @click=${(): void => this.handleReconnect()}
+                          >
+                            <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+                            Reconnect
+                          </sl-button>
+                        `
+                      : nothing}
                   </div>
                 `
               : nothing}
@@ -1593,35 +1993,61 @@ export class ScionPageDesktopViewer extends LitElement {
             <div class="operator-summary">
               <strong data-testid="desktop-active-operator">
                 ${this.desktop.active_operator_id
-                  ? `${this.desktop.active_operator_id} (${formatDesktopRole(activeParticipant?.role ?? 'operator')})`
+                  ? `${formatActiveOperatorName(this.desktop)} (${formatDesktopRole(activeParticipant?.role ?? 'operator')})`
                   : 'None — Control paused'}
               </strong>
               <span class="muted-label">
                 Session gen ${this.desktop.session_generation} · Control gen
                 ${this.desktop.control_generation}
               </span>
-              <span class="connection-meta" data-testid="desktop-connection-id">
-                Tab connection: ${this.connectionId ?? 'connecting…'}
-              </span>
             </div>
           </section>
 
           <section class="panel-card" data-testid="desktop-participants">
-            <h2>Participants (${this.desktop.participants?.length ?? 0})</h2>
+            <div class="panel-header">
+              <h2>Participants (${this.desktop.participants?.length ?? 0})</h2>
+              ${canManageAccess
+                ? html`
+                    <sl-button
+                      size="small"
+                      variant="default"
+                      data-testid="desktop-manage-access-btn"
+                      @click=${(): void => {
+                        this.manageAccessOpen = true;
+                      }}
+                    >
+                      <sl-icon slot="prefix" name="people"></sl-icon>
+                      Manage access
+                    </sl-button>
+                  `
+                : nothing}
+            </div>
             <ul class="participant-list">
               ${(this.desktop.participants ?? []).map((p) => {
+                const displayName = formatPrincipalDisplayName(p.display_name, p.principal_kind);
                 const isActive =
                   this.desktop?.control_state === 'active' &&
+                  !this.desktop.control_paused &&
                   this.desktop.active_operator_id === p.principal_id;
+                const isTransferring =
+                  this.desktop?.control_state === 'transferring' &&
+                  this.desktop.pending_operator_id === p.principal_id;
+                const isSelf = p.principal_id === this.getCurrentUserId();
                 return html`
                   <li class="participant-row" data-testid="desktop-participant-row">
                     <span class="participant-id">
                       <sl-icon name=${p.principal_kind === 'agent' ? 'robot' : 'person'}></sl-icon>
-                      ${p.principal_id}
+                      ${displayName}
                     </span>
                     <span class="participant-badges">
                       <sl-badge variant="neutral">${formatDesktopRole(p.role)}</sl-badge>
-                      ${isActive ? html`<sl-badge variant="success">Active</sl-badge>` : nothing}
+                      ${isActive
+                        ? html`<sl-badge variant="success">Operating</sl-badge>`
+                        : isTransferring
+                          ? html`<sl-badge variant="warning">Transferring</sl-badge>`
+                          : isSelf && this.streamState === 'connected'
+                            ? html`<sl-badge variant="neutral">Observing</sl-badge>`
+                            : nothing}
                     </span>
                   </li>
                 `;
@@ -1630,6 +2056,20 @@ export class ScionPageDesktopViewer extends LitElement {
           </section>
         </aside>
       </div>
+
+      <scion-desktop-manage-access-dialog
+        .open=${this.manageAccessOpen && !this.isFullscreen}
+        .projectId=${this.projectId}
+        .desktop=${this.desktop}
+        .currentUserId=${this.getCurrentUserId()}
+        .isAdmin=${this.isAdmin}
+        @manage-access-close=${(): void => {
+          this.manageAccessOpen = false;
+        }}
+        @desktop-access-changed=${(): void => {
+          void this.loadDesktop(false);
+        }}
+      ></scion-desktop-manage-access-dialog>
     `;
   }
 }

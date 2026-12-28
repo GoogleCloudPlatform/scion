@@ -170,7 +170,8 @@ export default async function globalSetup(): Promise<void> {
     bobStorageState
   );
 
-  // Grant Bob membership on the eligible project so project-access checks admit him.
+  // Grant Alice and Bob membership on the eligible project so SEC-7 effective
+  // project membership checks admit both (Hub admin role never bypasses SEC-7).
   const adminCtx = await request.newContext({
     baseURL: ready.hubUrl,
     extraHTTPHeaders: {
@@ -192,17 +193,22 @@ export default async function globalSetup(): Promise<void> {
     if (!memberRole) {
       throw new Error('project-member role not found in assignable-roles');
     }
-    const addRes = await adminCtx.post(`/api/v1/projects/${ready.eligibleProjectId}/members`, {
-      data: {
-        principalType: 'user',
-        principalId: bobUserId,
-        roleDefinitionId: memberRole.id,
-      },
-    });
-    if (!addRes.ok()) {
-      throw new Error(
-        `add Bob to eligible project failed: ${addRes.status()} ${await addRes.text()}`
-      );
+    for (const [label, userId] of [
+      ['Alice', aliceUserId],
+      ['Bob', bobUserId],
+    ] as const) {
+      const addRes = await adminCtx.post(`/api/v1/projects/${ready.eligibleProjectId}/members`, {
+        data: {
+          principalType: 'user',
+          principalId: userId,
+          roleDefinitionId: memberRole.id,
+        },
+      });
+      if (!addRes.ok()) {
+        throw new Error(
+          `add ${label} to eligible project failed: ${addRes.status()} ${await addRes.text()}`
+        );
+      }
     }
   } finally {
     await adminCtx.dispose();
