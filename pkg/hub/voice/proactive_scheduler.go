@@ -149,6 +149,7 @@ type ProactiveScheduler struct {
 	logger               *slog.Logger
 	gateCounts           gateCounters
 	cueState             *voiceproto.ProactiveCueState
+	cuedIDs              map[string]struct{} // guarded by mu
 
 	mu                    sync.Mutex
 	evaluating            bool
@@ -216,6 +217,7 @@ func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
 		logger:               lg,
 		attemptedSummaries:   make(map[proactiveRenderKey]string),
 		cueState:             voiceproto.NewProactiveCueState(),
+		cuedIDs:              make(map[string]struct{}),
 	}
 }
 
@@ -503,6 +505,7 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			if pErr != nil || livePrefs == nil || !livePrefs.Enabled ||
 				livePrefs.DeliveryMode != store.VoiceProactiveDeliverySpoken ||
 				slices.Contains(livePrefs.MutedAgentIDs, cand.SenderAgentID) ||
+				!slices.Contains(livePrefs.AllowedCategories, cand.Category) ||
 				IsInQuietHours(livePrefs, s.now()) {
 				return store.ErrVoiceProactiveNotClaimable
 			}
@@ -524,14 +527,9 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 		}
 
 		// Nonverbal arrival cue: local chime only, fail-closed on the same
-		// revalidation plus the lease generation held for this cycle. Never
-		// consumes rate budget or a claim; the spoken path below is unchanged.
-		_, _ = s.rec.Session.EmitProactiveArrivalCue(ctx, s.cueState, cand.ID, func(callCtx context.Context) error {
-			if err := s.verifyCueLease(callCtx, leaseGen); err != nil {
-				return err
-			}
-			return revalidate(callCtx)
-		})
+		// revalidation plus the store-verified lease generation held for this
+		// cycle. Never consumes rate budget or a claim.
+		s.emitArrivalCue(ctx, []string{cand.ID}, leaseGen, revalidate)
 
 		var claimedAttemptID string
 		onBeforeFrames := func(callCtx context.Context) error {
@@ -625,6 +623,43 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 		}
 	}
 	return false
+}
+
+// emitArrivalCue plays at most one arrival cue for a batch of update
+// identities. A cue is skipped when every identity already had one (an earlier
+// single-update cue, or a retried or linked digest of the same arrivals). The
+// cue is keyed by the first identity not yet cued, so a batch that loses its
+// first member still maps onto identities already remembered. Memory lives for
+// the scheduler's (per-connection) lifetime.
+func (s *ProactiveScheduler) emitArrivalCue(ctx context.Context, ids []string, leaseGen int64, revalidate func(context.Context) error) {
+	s.mu.Lock()
+	var fresh []string
+	for _, id := range ids {
+		if _, done := s.cuedIDs[id]; !done {
+			fresh = append(fresh, id)
+		}
+	}
+	s.mu.Unlock()
+	if len(fresh) == 0 {
+		return
+	}
+	outcome, _ := s.rec.Session.EmitProactiveArrivalCue(ctx, s.cueState, fresh[0], func(callCtx context.Context) error {
+		if err := s.verifyCueLease(callCtx, leaseGen); err != nil {
+			return err
+		}
+		return revalidate(callCtx)
+	})
+	switch outcome {
+	case voiceproto.ProactiveCueEmitted, voiceproto.ProactiveCueDuplicate, voiceproto.ProactiveCueCoalesced:
+		s.mu.Lock()
+		if len(s.cuedIDs) > 1024 {
+			s.cuedIDs = make(map[string]struct{})
+		}
+		for _, id := range ids {
+			s.cuedIDs[id] = struct{}{}
+		}
+		s.mu.Unlock()
+	}
 }
 
 // verifyCueLease confirms against the store that this device still owns the

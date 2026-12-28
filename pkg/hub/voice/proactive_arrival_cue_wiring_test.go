@@ -28,7 +28,7 @@ import (
 )
 
 // countArrivalCueStreams counts nonverbal arrival-cue streams and their
-// frames. Speech playback is counted separately by countOutboundKinds.
+// frames. Speech playback is counted separately by countSpeechOutbound.
 func countArrivalCueStreams(items []voiceproto.OutboundItem) (streams, frames int) {
 	for _, it := range items {
 		if it.Frame != nil {
@@ -44,11 +44,34 @@ func countArrivalCueStreams(items []voiceproto.OutboundItem) (streams, frames in
 	return
 }
 
-// countAllPlaybackStarts counts every playback.start, including cue streams.
-func countAllPlaybackStarts(items []voiceproto.OutboundItem) (n int) {
+// countSpeechOutbound is countOutboundKinds restricted to speech playback:
+// nonverbal arrival-cue streams are excluded. Use it for positive assertions;
+// keep countOutboundKinds (all streams) for silence assertions.
+func countSpeechOutbound(items []voiceproto.OutboundItem) (starts, ends, captions, audioFrames int) {
+	cueGen := map[uint64]bool{}
 	for _, it := range items {
-		if _, ok := it.Message.(voiceproto.PlaybackStartMessage); ok {
-			n++
+		if m, ok := it.Message.(voiceproto.PlaybackStartMessage); ok && m.Kind == voiceproto.PlaybackKindCue {
+			cueGen[m.Generation] = true
+		}
+	}
+	for _, it := range items {
+		if it.Frame != nil {
+			if it.Frame.Flags&voiceproto.FrameFlagCue == 0 {
+				audioFrames++
+			}
+			continue
+		}
+		switch m := it.Message.(type) {
+		case voiceproto.PlaybackStartMessage:
+			if m.Kind != voiceproto.PlaybackKindCue {
+				starts++
+			}
+		case voiceproto.PlaybackEndMessage:
+			if !cueGen[m.Generation] {
+				ends++
+			}
+		case voiceproto.CaptionUpdateMessage:
+			captions++
 		}
 	}
 	return
@@ -87,11 +110,12 @@ func TestProactiveArrivalCueWiring(t *testing.T) {
 		cues, cueFrames := countArrivalCueStreams(items)
 		require.Equal(t, 1, cues)
 		require.Greater(t, cueFrames, 0)
-		starts, _, _, frames := countOutboundKinds(items)
+		starts, _, _, frames := countSpeechOutbound(items)
 		require.Equal(t, 1, starts)
 		require.Greater(t, frames, 0)
 		cueAt, speechAt := cueAndSpeechStartIndex(items)
 		require.Less(t, cueAt, speechAt, "cue must precede speech")
+		requireCueEndsBeforeSpeechStarts(t, items)
 		calls, _, _ := h.mock.snapshot()
 		require.Equal(t, 1, calls, "the cue must never reach the provider")
 		require.Empty(t, h.sched.GateReasonCounts())
@@ -106,7 +130,7 @@ func TestProactiveArrivalCueWiring(t *testing.T) {
 		items := h.rec.Session.DrainOutboundOrdered()
 		cues, _ := countArrivalCueStreams(items)
 		require.Equal(t, 1, cues)
-		starts, _, _, frames := countOutboundKinds(items)
+		starts, _, _, frames := countSpeechOutbound(items)
 		require.Zero(t, starts)
 		require.Zero(t, frames)
 		got, err := h.ps.GetUpdate(ctx, h.ownerID, u.ID)
@@ -194,7 +218,7 @@ func TestProactiveArrivalCueWiring(t *testing.T) {
 		items := h.rec.Session.DrainOutboundOrdered()
 		cues, _ := countArrivalCueStreams(items)
 		require.Equal(t, 1, cues)
-		starts, _, _, frames := countOutboundKinds(items)
+		starts, _, _, frames := countSpeechOutbound(items)
 		require.Zero(t, starts)
 		require.Zero(t, frames)
 		require.False(t, h.sched.IsBusy())
@@ -211,7 +235,7 @@ func TestProactiveArrivalCueWiring(t *testing.T) {
 		items := h.rec.Session.DrainOutboundOrdered()
 		cues, _ := countArrivalCueStreams(items)
 		require.Equal(t, 1, cues)
-		starts, _, _, _ := countOutboundKinds(items)
+		starts, _, _, _ := countSpeechOutbound(items)
 		require.Equal(t, 1, starts)
 
 		for i := 0; i < 5; i++ {
@@ -236,5 +260,185 @@ func TestProactiveArrivalCueWiring(t *testing.T) {
 		h.sched.EvaluateAndSpeak(ctx)
 		cues, _ = countArrivalCueStreams(h.rec.Session.DrainOutboundOrdered())
 		require.Zero(t, cues)
+	})
+}
+
+// requireCueEndsBeforeSpeechStarts asserts the cue's playback.end precedes the
+// first speech playback.start in the emitted order.
+func requireCueEndsBeforeSpeechStarts(t *testing.T, items []voiceproto.OutboundItem) {
+	t.Helper()
+	cueGen := uint64(0)
+	cueEnd, speechStart := -1, -1
+	for i, it := range items {
+		switch m := it.Message.(type) {
+		case voiceproto.PlaybackStartMessage:
+			if m.Kind == voiceproto.PlaybackKindCue {
+				cueGen = m.Generation
+			} else if speechStart < 0 {
+				speechStart = i
+			}
+		case voiceproto.PlaybackEndMessage:
+			if cueGen != 0 && m.Generation == cueGen && cueEnd < 0 {
+				cueEnd = i
+			}
+		}
+	}
+	require.GreaterOrEqual(t, cueEnd, 0, "cue playback.end must be emitted")
+	require.GreaterOrEqual(t, speechStart, 0, "speech playback.start must be emitted")
+	require.Less(t, cueEnd, speechStart, "cue must end before speech starts")
+}
+
+func TestProactiveArrivalCueWiringDigestAndCategories(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("history_only_digest_speaks_without_cue", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		h.seedUpdate("Old blocker", h.clock().Add(-3*time.Minute))
+		h.advance(2 * time.Second)
+
+		require.True(t, h.sched.EvaluateAndSpeak(ctx))
+		items := h.rec.Session.DrainOutboundOrdered()
+		cues, cueFrames := countArrivalCueStreams(items)
+		require.Zero(t, cues)
+		require.Zero(t, cueFrames)
+		starts, _, _, frames := countSpeechOutbound(items)
+		require.Equal(t, 1, starts, "digest speech must be kept")
+		require.Greater(t, frames, 0)
+	})
+
+	t.Run("mixed_digest_gets_one_cue_before_speech", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		h.seedUpdateWithTopic("old", "Old blocker", h.clock().Add(-3*time.Minute))
+		h.seedUpdateWithTopic("fresh", "Fresh blocker", h.clock())
+		h.advance(2 * time.Second)
+
+		require.True(t, h.sched.EvaluateAndSpeak(ctx))
+		items := h.rec.Session.DrainOutboundOrdered()
+		cues, _ := countArrivalCueStreams(items)
+		require.Equal(t, 1, cues)
+		starts, _, _, _ := countSpeechOutbound(items)
+		require.Equal(t, 1, starts)
+		requireCueEndsBeforeSpeechStarts(t, items)
+	})
+
+	t.Run("retry_after_first_member_drops_out_does_not_rechime", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", true, "") // synthesis fails: the offer is not claimed
+		first := h.seedUpdateWithTopic("a", "A", h.clock())
+		h.seedUpdateWithTopic("b", "B", h.clock())
+		h.seedUpdateWithTopic("c", "C", h.clock())
+		h.advance(2 * time.Second)
+
+		h.sched.EvaluateAndSpeak(ctx)
+		cues, _ := countArrivalCueStreams(h.rec.Session.DrainOutboundOrdered())
+		require.Equal(t, 1, cues)
+
+		// The first member leaves the batch and the retry lands past the
+		// 5s coalesce window: the remaining identities already had their cue.
+		_, err := h.ps.MarkUpdateCardOnly(ctx, h.ownerID, first.ID, h.clock())
+		require.NoError(t, err)
+		h.advance(6 * time.Second)
+		h.sched.MarkDirty()
+		h.sched.EvaluateAndSpeak(ctx)
+		cues, _ = countArrivalCueStreams(h.rec.Session.DrainOutboundOrdered())
+		require.Zero(t, cues, "retry of the same arrivals must not chime again")
+	})
+
+	t.Run("new_arrival_after_window_chimes_again", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", true, "")
+		h.seedUpdateWithTopic("a", "A", h.clock())
+		h.advance(2 * time.Second)
+		h.sched.EvaluateAndSpeak(ctx)
+		cues, _ := countArrivalCueStreams(h.rec.Session.DrainOutboundOrdered())
+		require.Equal(t, 1, cues)
+
+		h.seedUpdateWithTopic("b", "B", h.clock())
+		h.advance(6 * time.Second)
+		h.sched.MarkDirty()
+		h.sched.EvaluateAndSpeak(ctx)
+		cues, _ = countArrivalCueStreams(h.rec.Session.DrainOutboundOrdered())
+		require.Equal(t, 1, cues, "a genuinely new arrival past the window earns its own cue")
+	})
+
+	t.Run("category_removed_before_cue_emits_nothing", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		h.seedUpdate("Build blocked", h.clock())
+		h.advance(2 * time.Second)
+		h.mu.Lock()
+		h.onVerifyAccess = func(callNum int, _ *store.VoiceProactiveUpdate) {
+			if callNum == 1 { // after candidate selection, before the cue
+				setPrefs(t, h, func(p *store.VoiceProactivePreferences) { p.AllowedCategories = nil })
+			}
+		}
+		h.mu.Unlock()
+
+		require.False(t, h.sched.EvaluateAndSpeak(ctx))
+		items := h.rec.Session.DrainOutboundOrdered()
+		starts, _, _, frames := countOutboundKinds(items)
+		require.Zero(t, starts, "no playback.start of any kind")
+		require.Zero(t, frames, "no audio frames of any kind")
+		cues, _ := countArrivalCueStreams(items)
+		require.Zero(t, cues)
+	})
+
+	t.Run("digest_lease_taken_over_before_cue_emits_nothing", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		for _, topic := range []string{"a", "b", "c"} {
+			h.seedUpdateWithTopic(topic, "Update "+topic, h.clock())
+		}
+		h.advance(2 * time.Second)
+		tookOver := false
+		h.mu.Lock()
+		h.onVerifyAccess = func(callNum int, _ *store.VoiceProactiveUpdate) {
+			if callNum == 3 && !tookOver { // during the digest-plan access checks, before the cue
+				tookOver = true
+				cont, err := h.cs.AttachOrCreateContinuation(ctx, h.ownerID, "", "vd_other_1", "hub-1", time.Hour)
+				require.NoError(t, err)
+				other := newPlaybackLeaseController(h.cs, h.ownerID, "vd_other_1", "vi_other_1", cont.Continuation.ID, "hub-1", 15*time.Second, h.clock, nil, nil)
+				acquired, _, err := other.Claim(ctx, true)
+				require.NoError(t, err)
+				require.True(t, acquired)
+			}
+		}
+		h.mu.Unlock()
+
+		require.False(t, h.sched.EvaluateAndSpeak(ctx))
+		require.True(t, tookOver, "the digest planning phase must have been reached")
+		require.Empty(t, h.sched.GateReasonCounts(), "the pre-candidate gates passed; only the cue lease check can have refused")
+		items := h.rec.Session.DrainOutboundOrdered()
+		starts, _, _, frames := countOutboundKinds(items)
+		require.Zero(t, starts)
+		require.Zero(t, frames)
+		cues, _ := countArrivalCueStreams(items)
+		require.Zero(t, cues)
+	})
+
+	t.Run("digest_revocation_after_cue_leaves_cue_only", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		for _, topic := range []string{"a", "b", "c"} {
+			h.seedUpdateWithTopic(topic, "Update "+topic, h.clock())
+		}
+		h.advance(2 * time.Second)
+		h.mu.Lock()
+		h.onVerifyAccess = func(callNum int, _ *store.VoiceProactiveUpdate) {
+			if callNum == 6 { // last cue-phase item check; applies to the next call
+				h.mu.Lock()
+				h.accessResult.Allowed = false
+				h.mu.Unlock()
+			}
+		}
+		h.mu.Unlock()
+
+		require.False(t, h.sched.EvaluateAndSpeak(ctx))
+		h.mu.Lock()
+		calls := h.verifyCalls
+		h.mu.Unlock()
+		require.Equal(t, 7, calls, "plan (3) + cue revalidation (3) + first claim-phase check refused")
+		items := h.rec.Session.DrainOutboundOrdered()
+		cues, _ := countArrivalCueStreams(items)
+		require.Equal(t, 1, cues)
+		starts, _, _, frames := countSpeechOutbound(items)
+		require.Zero(t, starts)
+		require.Zero(t, frames)
+		require.False(t, h.sched.IsBusy())
 	})
 }

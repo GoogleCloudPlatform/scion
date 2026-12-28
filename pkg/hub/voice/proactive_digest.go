@@ -379,14 +379,19 @@ func (s *ProactiveScheduler) tryOfferDigest(
 		return nil
 	}
 
-	// One nonverbal arrival cue per batch, keyed by the batch's first update so
-	// a retried offer of the same batch never chimes twice.
-	_, _ = s.rec.Session.EmitProactiveArrivalCue(ctx, s.cueState, updateIDs[0], func(callCtx context.Context) error {
-		if err := s.verifyCueLease(callCtx, leaseGen); err != nil {
-			return err
+	// One nonverbal arrival cue per batch of fresh arrivals. A history-only
+	// offer (catch_up or older than the catch-up window) is spoken without a
+	// chime; mixed batches chime for their fresh identities only.
+	var freshIDs []string
+	for _, it := range plan.Items {
+		u := it.Update
+		history := u.DeliveryStatus == store.VoiceProactiveStatusCatchUp ||
+			(!u.CreatedAt.IsZero() && now.Sub(u.CreatedAt) >= s.catchUpWindow)
+		if !history {
+			freshIDs = append(freshIDs, u.ID)
 		}
-		return revalidate(callCtx)
-	})
+	}
+	s.emitArrivalCue(ctx, freshIDs, leaseGen, revalidate)
 
 	var claimedAttemptID string
 	onBeforeFrames := func(callCtx context.Context) error {

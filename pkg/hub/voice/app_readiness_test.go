@@ -86,7 +86,7 @@ func (h *parityHarness) renewEvery5s(t *testing.T, total time.Duration) {
 func (h *parityHarness) requireSpokeOnce(t *testing.T) {
 	t.Helper()
 	require.True(t, h.sched.EvaluateAndSpeak(context.Background()))
-	starts, _, _, frames := countOutboundKinds(h.rec.Session.DrainOutboundOrdered())
+	starts, _, _, frames := countSpeechOutbound(h.rec.Session.DrainOutboundOrdered())
 	require.Equal(t, 1, starts)
 	require.Greater(t, frames, 0)
 	calls, _, _ := h.mock.snapshot()

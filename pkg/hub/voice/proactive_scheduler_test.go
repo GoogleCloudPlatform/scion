@@ -451,22 +451,14 @@ func (h *parityHarness) seedUpdate(summary string, createdAt time.Time) *store.V
 	return h.seedUpdateWithTopic("release-block", summary, createdAt)
 }
 
-// countOutboundKinds counts speech playback only: nonverbal arrival-cue
-// streams (cue playback.start and FrameFlagCue frames) are excluded and are
-// counted by countArrivalCueStreams.
 func countOutboundKinds(items []voiceproto.OutboundItem) (starts, ends, captions, audioFrames int) {
 	for _, it := range items {
 		if it.Frame != nil {
-			if it.Frame.Flags&voiceproto.FrameFlagCue == 0 {
-				audioFrames++
-			}
+			audioFrames++
 			continue
 		}
-		switch m := it.Message.(type) {
+		switch it.Message.(type) {
 		case voiceproto.PlaybackStartMessage:
-			if m.Kind == voiceproto.PlaybackKindCue {
-				continue
-			}
 			starts++
 		case voiceproto.PlaybackEndMessage:
 			ends++
@@ -516,7 +508,7 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 			require.True(t, h.sched.EvaluateAndSpeak(ctx))
 
 			items := h.rec.Session.DrainOutboundOrdered()
-			starts, _, captions, frames := countOutboundKinds(items)
+			starts, _, captions, frames := countSpeechOutbound(items)
 			require.Equal(t, 1, starts)
 			require.Equal(t, 1, captions)
 			require.Greater(t, frames, 0)
@@ -669,7 +661,7 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 
 					require.False(t, h.sched.EvaluateAndSpeak(ctx))
 					items := h.rec.Session.DrainOutboundOrdered()
-					starts, _, _, frames := countOutboundKinds(items)
+					starts, _, _, frames := countSpeechOutbound(items)
 					require.Equal(t, 0, starts)
 					require.Equal(t, 0, frames)
 
@@ -789,7 +781,7 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 
 			// u1 must be settled as interrupted with zero playback.start frames.
 			items := h.rec.Session.DrainOutboundOrdered()
-			starts, _, _, frames := countOutboundKinds(items)
+			starts, _, _, frames := countSpeechOutbound(items)
 			require.Equal(t, 0, starts)
 			require.Equal(t, 0, frames)
 			got1, err := h.ps.GetUpdate(ctx, h.ownerID, u1.ID)
@@ -820,7 +812,7 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 
 			require.True(t, h.sched.EvaluateAndSpeak(ctx))
 			items2 := h.rec.Session.DrainOutboundOrdered()
-			starts2, _, _, frames2 := countOutboundKinds(items2)
+			starts2, _, _, frames2 := countSpeechOutbound(items2)
 			require.Equal(t, 1, starts2)
 			require.Greater(t, frames2, 0)
 
@@ -880,12 +872,9 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 				ParentVerified: true,
 			}))
 			initial := h.rec.Session.DrainOutboundOrdered()
-			// A foreground reply may open with its own nonverbal cue stream,
-			// so count every playback.start here.
-			require.GreaterOrEqual(t, countAllPlaybackStarts(initial), 1, "expected normal foreground reply playback.start")
-			_, _, _, speechFrames := countOutboundKinds(initial)
-			_, cueFrames := countArrivalCueStreams(initial)
-			require.Greater(t, speechFrames+cueFrames, 0)
+			starts, _, _, frames := countOutboundKinds(initial)
+			require.GreaterOrEqual(t, starts, 1, "expected normal foreground reply playback.start")
+			require.Greater(t, frames, 0)
 
 			// Fire proactive wakes (resolved topic, disabled prefs, muted device)
 			// while no proactive update is active; none may interrupt the reply.
@@ -1013,7 +1002,7 @@ func TestProactiveScheduler_MarkDirtyMidEmptyListDoesNotEngageIdleBackoff(t *tes
 	h.advance(10 * time.Millisecond)
 	require.True(t, h.sched.EvaluateAndSpeak(ctx))
 	items := h.rec.Session.DrainOutboundOrdered()
-	starts, _, _, frames := countOutboundKinds(items)
+	starts, _, _, frames := countSpeechOutbound(items)
 	require.Equal(t, 1, starts)
 	require.Greater(t, frames, 0)
 }
