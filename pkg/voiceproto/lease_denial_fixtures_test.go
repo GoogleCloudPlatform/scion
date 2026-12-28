@@ -241,7 +241,7 @@ func TestLeaseDenial_SpokenConfirm_AwayNeverConsultsGateOrCreditsSpeech(t *testi
 	}
 }
 
-func TestLeaseDenial_Recall_GateDeniedVerifiedAnswerIsSilentNotUnavailable(t *testing.T) {
+func TestLeaseDenial_Recall_GateDeniedVerifiedAnswerShowsAudioUnavailableOnce(t *testing.T) {
 	r := newRecallRig(t, etaFacts(), "The designer said I expect it by three.", true)
 	gate := newGate(false)
 	r.sess.SetPlaybackGate(gate.fn)
@@ -254,15 +254,14 @@ func TestLeaseDenial_Recall_GateDeniedVerifiedAnswerIsSilentNotUnavailable(t *te
 	if len(frames) != 0 || countPlaybackStarts(msgs) != 0 {
 		t.Fatalf("gate-denied answer emitted audio: frames=%d", len(frames))
 	}
-	if hasText(assistantCaptions(msgs), AudioUnavailableText) {
-		t.Fatalf("captions %q: a gate denial is not a provider failure", assistantCaptions(msgs))
-	}
-	// The verified answer still cites its source and is shown as text.
+	// The verified answer still cites its source and is shown as text, followed
+	// by the display-only status exactly once.
 	if srcs := answerSources(msgs); len(srcs) != 1 || srcs[0].State != AnswerSourceVerified {
 		t.Fatalf("answer.source = %+v, want one verified", srcs)
 	}
-	if got := assistantCaptions(msgs); len(got) != 1 || got[0] != "The designer said I expect it by three." {
-		t.Fatalf("captions = %q, want the verified answer once", got)
+	got := assistantCaptions(msgs)
+	if len(got) != 2 || got[0] != "The designer said I expect it by three." || got[1] != AudioUnavailableText {
+		t.Fatalf("captions = %q, want the verified answer then %q once", got, AudioUnavailableText)
 	}
 }
 
