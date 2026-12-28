@@ -19,14 +19,6 @@ provider speech is suppressed.
 Hub-local spoken fallback when an unknown receipt's non-canonical provider
 speech is suppressed.
 
-`cant_verify_spoken_sends_24k.pcm` (~4.1 s, 197,558 bytes) speaks "I can't verify
-spoken sends in this session. I didn't send anything." and
-`couldnt_read_back_24k.pcm` (~4.6 s, 219,652 bytes) speaks "I couldn't read that
-back reliably, so I didn't send anything. Please ask again." They are the
-Hub-local audio for those two fixed spoken-send refusals (exact text, matching
-caption, no provider call). Both were generated with the same flite command
-below, using `textfile=` for the apostrophes.
-
 Generated offline with FFmpeg 7.1's `flite` source (CMU Flite, `slt` voice;
 BSD-style license, output carries no restriction), silence-trimmed and
 loudness-normalized (use `textfile=` when the text contains an apostrophe):
