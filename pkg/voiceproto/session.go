@@ -309,6 +309,10 @@ type activeInputState struct {
 	// sequence number of the first audio frame actually received.
 	WindowChallenge string
 	FirstSeq        uint64
+	// CaptureGen is the debug capture generation in force when input.start
+	// was accepted. It is carried through commit so a capture started or
+	// replaced mid-utterance never claims the turn.
+	CaptureGen uint64
 }
 
 // maxPendingCues bounds how many unacked cue streams are remembered.
@@ -410,6 +414,8 @@ type Session struct {
 	debugSink                 DebugTranscriptSink
 	debugRefResolver          DebugTranscriptRefResolver
 	debugAttemptSeq           map[string]int
+	debugTurnGen              map[uint64]uint64
+	debugPlaybackGen          map[string]uint64
 
 	// Committed-turn queue (see turn_queue.go). Owned by s.mu.
 	turnQueue        []*CommittedTurn
@@ -992,6 +998,8 @@ func (s *Session) Close() {
 	s.pendingCues = nil
 	s.visibleAnswers = nil
 	s.debugAttemptSeq = nil
+	s.debugTurnGen = nil
+	s.debugPlaybackGen = nil
 	s.onOutboundReady = nil
 	s.onReplyDiag = nil
 	s.talking = false
@@ -1363,6 +1371,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		if s.inboxReadV1 {
 			granted = append(granted, CapabilityInboxReadV1)
 		}
+		if s.debugTranscriptNegotiated {
+			granted = append(granted, CapabilityDebugTranscriptV1)
+		}
 		ready.Capabilities = granted
 	}
 	if err := s.emitMessageLocked(ready); err != nil {
@@ -1608,6 +1619,7 @@ func (s *Session) HandleInputStart(msg InputStartMessage, requestID string, tran
 		RequestID:   requestID,
 		AudioFormat: inAudio,
 		StartedAt:   s.clock(),
+		CaptureGen:  s.debugGenerationLocked(),
 	}
 	s.spokenBindInputStartLocked(s.activeInput)
 	return nil
@@ -3367,6 +3379,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 }
 
 func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyRecord, cueRefID string, attemptID string, manualPlay bool, requestedRendition RenditionKind) {
+	opGen := s.debugGenerationLocked() // bound at operation start, before any synthesis
 	entryKind := DebugEntryDelayedReply
 	if manualPlay {
 		entryKind = DebugEntryPlayRetry
@@ -3580,7 +3593,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 				ManualPlay:         true,
 			})
 		}
-		s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, "", false, VerifyOutcomeUnavailable, debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusFailed, Reason: DebugReasonSynthesisFailed}, "", 0)
+		s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, "", false, VerifyOutcomeUnavailable, debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusFailed, Reason: DebugReasonSynthesisFailed}, "", 0, opGen)
 		s.advanceAfterSpeechFailureLocked(ctx)
 		return
 	}
@@ -3660,7 +3673,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 					ManualPlay:         true,
 				})
 			}
-			s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, transcript, true, VerifyOutcomeFromReason(reason), debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusSkipped, Reason: DebugReasonVerifyRejected}, "", 0)
+			s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, transcript, true, VerifyOutcomeFromReason(reason), debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusSkipped, Reason: DebugReasonVerifyRejected}, "", 0, opGen)
 			s.advanceAfterSpeechFailureLocked(ctx)
 			return
 		}
@@ -3743,7 +3756,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 		if checked {
 			verifyOutcome = VerifyOutcomeOK
 		}
-		s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, transcript, checked, verifyOutcome, debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusFailed, Reason: DebugReasonPlaybackStartFailed}, "", 0)
+		s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, transcript, checked, verifyOutcome, debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusFailed, Reason: DebugReasonPlaybackStartFailed}, "", 0, opGen)
 		s.advanceAfterSpeechFailureLocked(ctx)
 		return
 	}
@@ -3776,7 +3789,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 		pbID = s.activePlayback.PlaybackID
 		gen = s.activePlayback.Generation
 	}
-	s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, transcript, checked, verifyOutcome, debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusOK, Reason: DebugReasonPendingAck}, pbID, gen)
+	s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, transcript, checked, verifyOutcome, debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusOK, Reason: DebugReasonPendingAck}, pbID, gen, opGen)
 	rec.PlaybackState = CardPlaybackPlaying
 	rec.SpeechFailedReason = ""
 	s.emitReplyCardWithAttemptLocked(rec, attemptID)
@@ -3861,6 +3874,7 @@ func (s *Session) startPlaybackWithDebugLocked(ctx context.Context, kind Playbac
 	if !s.canEmitAudioLocked() {
 		return errors.New("session not eligible for audio output")
 	}
+	meta.captureGen = s.debugGenerationLocked() // bound at operation start, before synthesis
 	if s.activePlayback != nil {
 		return fmt.Errorf("active playback %s (generation %d) must be stopped before starting new playback", s.activePlayback.PlaybackID, s.activePlayback.Generation)
 	}

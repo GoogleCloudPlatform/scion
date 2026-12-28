@@ -698,6 +698,34 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "PUT /api/v1/voice/memory/pause", RouteID: "voice.memory.pause",
 		Classification: RouteAuthenticated,
 	},
+	"GET /api/v1/voice/debug-transcripts/status": {
+		Pattern: "GET /api/v1/voice/debug-transcripts/status", RouteID: "voice.debugtranscript.status",
+		Classification: RouteAuthenticated,
+	},
+	"POST /api/v1/voice/debug-transcripts/start": {
+		Pattern: "POST /api/v1/voice/debug-transcripts/start", RouteID: "voice.debugtranscript.start",
+		Classification: RouteAuthenticated,
+	},
+	"POST /api/v1/voice/debug-transcripts/stop": {
+		Pattern: "POST /api/v1/voice/debug-transcripts/stop", RouteID: "voice.debugtranscript.stop",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/voice/debug-transcripts/entries": {
+		Pattern: "GET /api/v1/voice/debug-transcripts/entries", RouteID: "voice.debugtranscript.entries",
+		Classification: RouteAuthenticated,
+	},
+	"POST /api/v1/voice/debug-transcripts/export": {
+		Pattern: "POST /api/v1/voice/debug-transcripts/export", RouteID: "voice.debugtranscript.export",
+		Classification: RouteAuthenticated,
+	},
+	"DELETE /api/v1/voice/debug-transcripts/sessions/{id}": {
+		Pattern: "DELETE /api/v1/voice/debug-transcripts/sessions/{id}", RouteID: "voice.debugtranscript.deletesession",
+		Classification: RouteAuthenticated,
+	},
+	"DELETE /api/v1/voice/debug-transcripts": {
+		Pattern: "DELETE /api/v1/voice/debug-transcripts", RouteID: "voice.debugtranscript.deleteall",
+		Classification: RouteAuthenticated,
+	},
 
 	"/api/v1/agents/": {
 		Pattern: "/api/v1/agents/", RouteID: "agents.byId",

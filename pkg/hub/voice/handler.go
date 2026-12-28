@@ -912,7 +912,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 	// Synchronous standing + experiment recheck before session.hello.
 	diag.SetStage(DiagStageWSStandingCheck)
-	if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+	if res := h.recheckStanding(connCtx, snap); res != StandingAllowed {
 		closeForStanding(0, DiagStageWSStandingCheck, res)
 		return
 	}
@@ -1114,6 +1114,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	}
 	rec.Session.SetExtSubprotocol(extNegotiated)
 	rec.Session.SetMemoryAllowed(memoryAllowed)
+	debugDeps, hasDebugDeps := h.deps.(DebugCaptureDeps)
+	rec.Session.SetDebugTranscriptAllowed(extNegotiated && hasDebugDeps && debugDeps.DebugTranscriptGateEnabled())
 	if !memoryNegotiated {
 		rec.Session.ClearMemoryContext()
 	} else if helloMsg.SessionID != "" && hasMemDeps && memDeps.MemoryExperimentEnabled() {
@@ -1250,6 +1252,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		return
 	}
 	connEpoch.Store(ready.Epoch)
+	h.bindDebugCapture(rec.Session, debugDeps, hasDebugDeps, snap.UserID)
 	// Record this connection as the session's latest before session.ready is
 	// written: once the client sees ready it may immediately reconnect, and
 	// that successor must observe this connection as its prior_conn_ref.
@@ -1313,7 +1316,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	go func() {
 		defer workerWG.Done()
 		execGate := func(ctx context.Context, t *voiceproto.CommittedTurn) error {
-			if res := h.deps.RecheckStanding(ctx, snap); res != StandingAllowed {
+			if res := h.recheckStanding(ctx, snap); res != StandingAllowed {
 				closeForStanding(t.Epoch, DiagStageWSClosed, res)
 				return errTurnStandingDenied
 			}
@@ -1445,7 +1448,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		execGate := func(ctx context.Context, p *voiceproto.PendingCardPlay) error {
 			playReplyRef := rec.EnsureReplyRef(p.MessageID)
 			playLinkedTurnRef := rec.LinkedTurnRefForReply(p.MessageID)
-			if res := h.deps.RecheckStanding(ctx, snap); res != StandingAllowed {
+			if res := h.recheckStanding(ctx, snap); res != StandingAllowed {
 				playRef, _ := diag.EndPlay(p.MessageID)
 				diag.LogReplyStage("voice.handler", DiagStageReplyPlayEligibility, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
 					"play_refusal_reason", string(PlayRefusalStandingDenied),
@@ -1663,7 +1666,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 				wakeReplyRef := rec.EnsureReplyRef(wake.MessageID)
 				diag.LogReplyWakeReceived(wakeReplyRef)
-				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+				if res := h.recheckStanding(connCtx, snap); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
@@ -1685,7 +1688,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					replyStateCh = nil
 					continue
 				}
-				if res := h.deps.RecheckStanding(connCtx, rec.CurrentAuthSnapshot()); res != StandingAllowed {
+				if res := h.recheckStanding(connCtx, rec.CurrentAuthSnapshot()); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
@@ -1699,7 +1702,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				_ = flushOutbound(rec)
 			case <-recheckTicker.C:
 				curSnap := rec.CurrentAuthSnapshot()
-				if res := h.deps.RecheckStanding(connCtx, curSnap); res != StandingAllowed {
+				if res := h.recheckStanding(connCtx, curSnap); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
@@ -1800,7 +1803,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 			switch m := msg.(type) {
 			case voiceproto.InputStartMessage:
-				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+				if res := h.recheckStanding(connCtx, snap); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
@@ -1831,7 +1834,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 			case voiceproto.InputEndMessage:
 				if m.Disposition == voiceproto.InputDispositionCommit {
-					if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+					if res := h.recheckStanding(connCtx, snap); res != StandingAllowed {
 						closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 						return
 					}
@@ -1937,6 +1940,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 				flushReplyAcks(rec)
 
+			case voiceproto.DebugPlaybackStatusMessage:
+				if !rec.Session.DebugTranscriptNegotiated() {
+					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "debug.playback.status requires debug_transcript_v1 capability", websocket.CloseProtocolError, CloseReasonProtocolError)
+					return
+				}
+				_ = rec.Session.HandleDebugPlaybackStatus(m)
+
 			case voiceproto.PlaybackClaimMessage:
 				if !continuityNegotiated {
 					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "playback.claim requires continuity capability", websocket.CloseProtocolError, CloseReasonProtocolError)
@@ -1946,7 +1956,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					_ = writeRecoverableError(rec, h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeStaleEpoch, "", "stale epoch on playback.claim", "", ""), "")
 					continue
 				}
-				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+				if res := h.recheckStanding(connCtx, snap); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
@@ -1983,7 +1993,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					playLinkedTurnRef = rec.LinkedTurnRefForReply(m.MessageID)
 					diag.LogReplyStage("voice.handler", DiagStageReplyPlayActionWritten, DiagOutcomeOK, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef)
 				}
-				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+				if res := h.recheckStanding(connCtx, snap); res != StandingAllowed {
 					if m.Action == voiceproto.CardActionSelected {
 						diag.LogReplyStage("voice.handler", DiagStageReplyPlayEligibility, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
 							"play_refusal_reason", string(PlayRefusalStandingDenied),
@@ -2114,7 +2124,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 
 			case voiceproto.DraftActionMessage:
-				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+				if res := h.recheckStanding(connCtx, snap); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
@@ -2169,7 +2179,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "app.readiness not negotiated", websocket.CloseProtocolError, CloseReasonProtocolError)
 					return
 				}
-				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+				if res := h.recheckStanding(connCtx, snap); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}

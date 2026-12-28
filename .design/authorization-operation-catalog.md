@@ -637,6 +637,13 @@
 - [voice.memory.clear](#voicememoryclear) — Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_mode is off
 - [voice.memory.pause](#voicememorypause) — Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_mode is off
 - [voice.continuity.read](#voicecontinuityread) — Read owner-scoped Voice Mode continuity status (reconciled unresolved send intents, playback lease state, and replay-offered reply IDs) for the authenticated interactive human user; returns 404 while hub.voice_mode is off
+- [voice.debugtranscript.status](#voicedebugtranscriptstatus) — Read the authenticated human caller's own latest Voice Mode debug transcript capture status; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+- [voice.debugtranscript.start](#voicedebugtranscriptstart) — Start an explicit, bounded, in-memory Voice Mode debug transcript capture for the authenticated human caller; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+- [voice.debugtranscript.stop](#voicedebugtranscriptstop) — Stop the authenticated human caller's own active Voice Mode debug transcript capture; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+- [voice.debugtranscript.entries](#voicedebugtranscriptentries) — List the authenticated human caller's own captured Voice Mode debug transcript entries (no admin or cross-user read path); returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+- [voice.debugtranscript.export](#voicedebugtranscriptexport) — Explicitly export selected entries of the authenticated human caller's own Voice Mode debug transcript with optional field redaction; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+- [voice.debugtranscript.deletesession](#voicedebugtranscriptdeletesession) — Delete one of the authenticated human caller's own Voice Mode debug transcript capture sessions; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+- [voice.debugtranscript.deleteall](#voicedebugtranscriptdeleteall) — Delete every Voice Mode debug transcript capture session of the authenticated human caller; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
 - [desktop.list](#desktoplist) — List the live desktops of a project with sanitized control state and participants. Needs project read access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.create](#desktopcreate) — Create a desktop on an eligible broker for a project, recording the caller as its owner participant. Needs project update access. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
 - [desktop.read](#desktopread) — Read one desktop with sanitized control state and participants. Needs project read access; a deleted desktop is 404. 404 while the hub.desktops experiment is off; 403 when the project is not opted in (label scion.dev/desktops)
@@ -24328,6 +24335,244 @@
 ### Exemptions
 
 - **authentication_only:** Voice continuity status returns the caller's own reconciled voice send intents, playback lease status, and replay-offered reply IDs for their interactive human session; no project or agent permission applies (scope: caller's own interactive voice continuity state) — waives: `base_permission`
+
+---
+
+## voice.debugtranscript.status
+
+**Domain:** voice
+
+**Description:** Read the authenticated human caller's own latest Voice Mode debug transcript capture status; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/voice/debug-transcripts/status` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle`
+
+### Exemptions
+
+- **authentication_only:** Voice debug transcripts are strictly owner-scoped to the authenticated human user, held in bounded Hub memory only, and have no administrative or cross-user access path (scope: caller's own voice debug transcript capture) — waives: `base_permission`, `audit_obligation`
+
+---
+
+## voice.debugtranscript.start
+
+**Domain:** voice
+
+**Description:** Start an explicit, bounded, in-memory Voice Mode debug transcript capture for the authenticated human caller; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/voice/debug-transcripts/start` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `create-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle`
+
+### Exemptions
+
+- **authentication_only:** Voice debug transcripts are strictly owner-scoped to the authenticated human user, held in bounded Hub memory only, and have no administrative or cross-user access path (scope: caller's own voice debug transcript capture) — waives: `base_permission`, `audit_obligation`
+
+---
+
+## voice.debugtranscript.stop
+
+**Domain:** voice
+
+**Description:** Stop the authenticated human caller's own active Voice Mode debug transcript capture; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/voice/debug-transcripts/stop` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle`
+
+### Exemptions
+
+- **authentication_only:** Voice debug transcripts are strictly owner-scoped to the authenticated human user, held in bounded Hub memory only, and have no administrative or cross-user access path (scope: caller's own voice debug transcript capture) — waives: `base_permission`, `audit_obligation`
+
+---
+
+## voice.debugtranscript.entries
+
+**Domain:** voice
+
+**Description:** List the authenticated human caller's own captured Voice Mode debug transcript entries (no admin or cross-user read path); returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/voice/debug-transcripts/entries` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle`
+
+### Exemptions
+
+- **authentication_only:** Voice debug transcripts are strictly owner-scoped to the authenticated human user, held in bounded Hub memory only, and have no administrative or cross-user access path (scope: caller's own voice debug transcript capture) — waives: `base_permission`, `audit_obligation`
+
+---
+
+## voice.debugtranscript.export
+
+**Domain:** voice
+
+**Description:** Explicitly export selected entries of the authenticated human caller's own Voice Mode debug transcript with optional field redaction; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/voice/debug-transcripts/export` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle`
+
+### Exemptions
+
+- **authentication_only:** Voice debug transcripts are strictly owner-scoped to the authenticated human user, held in bounded Hub memory only, and have no administrative or cross-user access path (scope: caller's own voice debug transcript capture) — waives: `base_permission`, `audit_obligation`
+
+---
+
+## voice.debugtranscript.deletesession
+
+**Domain:** voice
+
+**Description:** Delete one of the authenticated human caller's own Voice Mode debug transcript capture sessions; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/voice/debug-transcripts/sessions/{id}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `delete-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle`
+
+### Exemptions
+
+- **authentication_only:** Voice debug transcripts are strictly owner-scoped to the authenticated human user, held in bounded Hub memory only, and have no administrative or cross-user access path (scope: caller's own voice debug transcript capture) — waives: `base_permission`, `audit_obligation`
+
+---
+
+## voice.debugtranscript.deleteall
+
+**Domain:** voice
+
+**Description:** Delete every Voice Mode debug transcript capture session of the authenticated human caller; returns 404 while hub.voice_mode or hub.voice_debug_transcript is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/voice/debug-transcripts` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `delete-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle`
+
+### Exemptions
+
+- **authentication_only:** Voice debug transcripts are strictly owner-scoped to the authenticated human user, held in bounded Hub memory only, and have no administrative or cross-user access path (scope: caller's own voice debug transcript capture) — waives: `base_permission`, `audit_obligation`
 
 ---
 

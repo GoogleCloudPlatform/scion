@@ -3659,6 +3659,8 @@ type Server struct {
 	voiceCatalogOnce            sync.Once
 	voiceCatalog                *hubvoice.VoiceCatalog
 	voiceMemoryStore            hubvoice.MemoryStore
+	voiceDebugOnce              sync.Once
+	voiceDebugStore             *hubvoice.DebugCaptureStore
 	voiceMemoryProposalVerifier hubvoice.ProposalVerifier
 	voiceConfigChangedMu        sync.RWMutex
 	voiceConfigChangedHooks     []func()
@@ -10245,6 +10247,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/voice/memory/{id}", s.guarded("DELETE /api/v1/voice/memory/{id}", voiceMemH.HandleDelete))
 	s.mux.HandleFunc("POST /api/v1/voice/memory/clear", s.guarded("POST /api/v1/voice/memory/clear", voiceMemH.HandleClear))
 	s.mux.HandleFunc("PUT /api/v1/voice/memory/pause", s.guarded("PUT /api/v1/voice/memory/pause", voiceMemH.HandlePause))
+
+	// Voice Mode opt-in debug transcript lifecycle (ptone/scion#12597). Owner-only;
+	// 404 experiment_disabled unless hub.voice_mode and hub.voice_debug_transcript are both on.
+	voiceDbgH := newVoiceDebugTranscriptHandler(s)
+	s.mux.HandleFunc("GET /api/v1/voice/debug-transcripts/status", s.guarded("GET /api/v1/voice/debug-transcripts/status", voiceDbgH.HandleStatus))
+	s.mux.HandleFunc("POST /api/v1/voice/debug-transcripts/start", s.guarded("POST /api/v1/voice/debug-transcripts/start", voiceDbgH.HandleStart))
+	s.mux.HandleFunc("POST /api/v1/voice/debug-transcripts/stop", s.guarded("POST /api/v1/voice/debug-transcripts/stop", voiceDbgH.HandleStop))
+	s.mux.HandleFunc("GET /api/v1/voice/debug-transcripts/entries", s.guarded("GET /api/v1/voice/debug-transcripts/entries", voiceDbgH.HandleEntries))
+	s.mux.HandleFunc("POST /api/v1/voice/debug-transcripts/export", s.guarded("POST /api/v1/voice/debug-transcripts/export", voiceDbgH.HandleExport))
+	s.mux.HandleFunc("DELETE /api/v1/voice/debug-transcripts/sessions/{id}", s.guarded("DELETE /api/v1/voice/debug-transcripts/sessions/{id}", voiceDbgH.HandleDeleteSession))
+	s.mux.HandleFunc("DELETE /api/v1/voice/debug-transcripts", s.guarded("DELETE /api/v1/voice/debug-transcripts", voiceDbgH.HandleDeleteAll))
 
 	// Voice Mode Hub-admin provider configuration (ptone/scion#12328) & preset voice catalog (ptone/scion#12373).
 	// Reads require hub.config.read; writes require hub.config.update + interactive session.

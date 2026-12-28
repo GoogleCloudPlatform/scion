@@ -724,6 +724,34 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.voice_mode experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceMemory_EndToEndAndSecurityInvariants enables hub.voice_mode and verifies human session admission and UAT/agent/non-human refusal",
 		Pin:    "TestVoiceMemory_EndToEndAndSecurityInvariants",
 	},
+	{OperationID: "voice.debugtranscript.status", Method: "GET", Pattern: "/api/v1/voice/debug-transcripts/status"}: {
+		Reason: "the route answers 404 while the hub.voice_mode and hub.voice_debug_transcript experiments are off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle enables both gates and verifies human session admission, owner isolation and refusal of other callers",
+		Pin:    "TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle",
+	},
+	{OperationID: "voice.debugtranscript.start", Method: "POST", Pattern: "/api/v1/voice/debug-transcripts/start"}: {
+		Reason: "the route answers 404 while the hub.voice_mode and hub.voice_debug_transcript experiments are off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle enables both gates and verifies human session admission, owner isolation and refusal of other callers",
+		Pin:    "TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle",
+	},
+	{OperationID: "voice.debugtranscript.stop", Method: "POST", Pattern: "/api/v1/voice/debug-transcripts/stop"}: {
+		Reason: "the route answers 404 while the hub.voice_mode and hub.voice_debug_transcript experiments are off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle enables both gates and verifies human session admission, owner isolation and refusal of other callers",
+		Pin:    "TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle",
+	},
+	{OperationID: "voice.debugtranscript.entries", Method: "GET", Pattern: "/api/v1/voice/debug-transcripts/entries"}: {
+		Reason: "the route answers 404 while the hub.voice_mode and hub.voice_debug_transcript experiments are off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle enables both gates and verifies human session admission, owner isolation and refusal of other callers",
+		Pin:    "TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle",
+	},
+	{OperationID: "voice.debugtranscript.export", Method: "POST", Pattern: "/api/v1/voice/debug-transcripts/export"}: {
+		Reason: "the route answers 404 while the hub.voice_mode and hub.voice_debug_transcript experiments are off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle enables both gates and verifies human session admission, owner isolation and refusal of other callers",
+		Pin:    "TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle",
+	},
+	{OperationID: "voice.debugtranscript.deletesession", Method: "DELETE", Pattern: "/api/v1/voice/debug-transcripts/sessions/{id}"}: {
+		Reason: "the route answers 404 while the hub.voice_mode and hub.voice_debug_transcript experiments are off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle enables both gates and verifies human session admission, owner isolation and refusal of other callers",
+		Pin:    "TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle",
+	},
+	{OperationID: "voice.debugtranscript.deleteall", Method: "DELETE", Pattern: "/api/v1/voice/debug-transcripts"}: {
+		Reason: "the route answers 404 while the hub.voice_mode and hub.voice_debug_transcript experiments are off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle enables both gates and verifies human session admission, owner isolation and refusal of other callers",
+		Pin:    "TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle",
+	},
 	{OperationID: "voice.continuity.read", Method: "GET", Pattern: "/api/v1/voice/continuity"}: {
 		Reason: "the route answers 404 while the hub.voice_mode experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceContinuityHTTP_AuthorizationAndIsolation enables hub.voice_mode and verifies human session admission, UAT/agent/visitor refusal, same-origin enforcement, and cross-user isolation",
 		Pin:    "TestVoiceContinuityHTTP_AuthorizationAndIsolation",

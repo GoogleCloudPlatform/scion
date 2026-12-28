@@ -210,6 +210,13 @@ var routeAuthzManifest = map[string]string{
 	"DELETE /api/v1/voice/memory/{id}":                     "authenticated", // DELETE: interactive human session only; forget caller's own voice memory; gated by hub.voice_mode
 	"POST /api/v1/voice/memory/clear":                      "authenticated", // POST: interactive human session only; clear caller's own voice memory; gated by hub.voice_mode
 	"PUT /api/v1/voice/memory/pause":                       "authenticated", // PUT: interactive human session only; pause/resume caller's own voice memory; gated by hub.voice_mode
+	"GET /api/v1/voice/debug-transcripts/status":           "authenticated", // GET: interactive human session only; owner-scoped voice debug transcript; gated by hub.voice_mode and hub.voice_debug_transcript
+	"POST /api/v1/voice/debug-transcripts/start":           "authenticated", // POST: interactive human session only; owner-scoped voice debug transcript; gated by hub.voice_mode and hub.voice_debug_transcript
+	"POST /api/v1/voice/debug-transcripts/stop":            "authenticated", // POST: interactive human session only; owner-scoped voice debug transcript; gated by hub.voice_mode and hub.voice_debug_transcript
+	"GET /api/v1/voice/debug-transcripts/entries":          "authenticated", // GET: interactive human session only; owner-scoped voice debug transcript; gated by hub.voice_mode and hub.voice_debug_transcript
+	"POST /api/v1/voice/debug-transcripts/export":          "authenticated", // POST: interactive human session only; owner-scoped voice debug transcript; gated by hub.voice_mode and hub.voice_debug_transcript
+	"DELETE /api/v1/voice/debug-transcripts/sessions/{id}": "authenticated", // DELETE: interactive human session only; owner-scoped voice debug transcript; gated by hub.voice_mode and hub.voice_debug_transcript
+	"DELETE /api/v1/voice/debug-transcripts":               "authenticated", // DELETE: interactive human session only; owner-scoped voice debug transcript; gated by hub.voice_mode and hub.voice_debug_transcript
 
 	// ── Hub-scoped injected skills ─────────────────────────────────────
 	"/api/v1/hub/settings/injected-skills": "authenticated", // GET: authenticated (any user), PUT: admin (role check in handler)
