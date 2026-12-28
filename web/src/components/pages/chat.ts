@@ -6344,23 +6344,10 @@ export class ScionPageChat extends LitElement {
       this._paletteTypeahead.stop();
       return;
     }
-    if (e.altKey) return;
+    if (e.altKey || e.shiftKey) return;
     // Exactly one of Ctrl/Meta — not both (e.g. some IMEs), not neither.
     if (e.metaKey === e.ctrlKey) return;
-    const key = e.key.toLowerCase();
-
-    // Cmd/Ctrl+Shift+F opens conversation search (keeps search reachable by
-    // keyboard even on compact headers where the Search icon folds into More).
-    if (e.shiftKey) {
-      if (key !== 'f' || !this.v2Conversation) return;
-      if (this._eventFromTerminalSurface(e)) return;
-      if (!this._paletteOpenGuardsHold()) return;
-      e.preventDefault();
-      void this.openSearch();
-      return;
-    }
-
-    if (key !== 'k') return;
+    if (e.key.toLowerCase() !== 'k') return;
 
     // Ctrl+K must keep reaching the terminal's PTY untouched, and a chat page
     // hidden behind the terminal workspace must perform zero palette state

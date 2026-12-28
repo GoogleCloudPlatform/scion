@@ -1256,7 +1256,7 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
     }
   });
 
-  test('icon-only badge exposes accessible name, tooltip, focus ring, and 44x44px hit target, and Search works via More on compact and shortcut everywhere', async ({
+  test('icon-only badge exposes accessible name, tooltip, focus ring, and 44x44px hit target, and Search works via More on compact and header button on desktop', async ({
     page,
   }) => {
     const viewportWidth = page.viewportSize()?.width ?? 0;
@@ -1305,12 +1305,6 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       (el) => (el as HTMLElement & { content: string }).content
     );
     expect(tipContent).toBe('working');
-
-    // Keyboard shortcut (Ctrl+Shift+F) opens Search on both desktop and compact.
-    await page.keyboard.press('Control+Shift+F');
-    await expect(page.locator('scion-chat-search')).toBeVisible({ timeout: 5_000 });
-    await page.locator('scion-chat-search sl-icon-button[label="Close search"]').click();
-    await expect(page.locator('scion-chat-search')).toHaveCount(0);
 
     // Search entry point: More sheet on compact, header button on desktop.
     if (phone) {

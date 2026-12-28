@@ -246,24 +246,6 @@ describe('conversation header — consistent layout markup', () => {
     expect(header?.querySelector('.header-secondary')).not.toBeNull();
   });
 
-  it('opens conversation search via Cmd/Ctrl+Shift+F keyboard shortcut', () => {
-    const page = phonePageWithAgentDM('Coder One');
-    const openSearchSpy = vi.spyOn(page, 'openSearch').mockResolvedValue(undefined);
-    vi.spyOn(page, '_isOnChatRoute').mockReturnValue(true);
-    vi.spyOn(page, '_isPageVisible').mockReturnValue(true);
-    vi.spyOn(page, '_isUnrelatedModalActive').mockReturnValue(false);
-
-    const event = new KeyboardEvent('keydown', {
-      key: 'F',
-      ctrlKey: true,
-      shiftKey: true,
-      cancelable: true,
-    });
-    page._handleGlobalKeydown(event);
-    expect(event.defaultPrevented).toBe(true);
-    expect(openSearchSpy).toHaveBeenCalledTimes(1);
-  });
-
   it('renders group conversation with default agent with left-aligned status badge and right-hand linked breadcrumb', () => {
     const page = pageWithGroupConversation('preston-agent');
     const header = renderToFragment(page.renderV2Conversation()).querySelector('.v2-thread-header');
