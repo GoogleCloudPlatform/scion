@@ -155,10 +155,13 @@ func seededOpenAIInboxFacts() recall.Facts {
 type openaiConfirmTurnScript struct {
 	evidenceText string // empty => absent input transcription
 	proposeInbox bool
-	directReply  string
+	// proposeReplies scripts a read_context call for agent replies instead of
+	// the Inbox.
+	proposeReplies bool
+	directReply    string
 }
 
-func startOpenAIInboxConfirmServer(t *testing.T, turns []openaiConfirmTurnScript) string {
+func startOpenAIInboxConfirmServer(t *testing.T, turns []openaiConfirmTurnScript, extraPhrases ...string) string {
 	t.Helper()
 	var mu sync.Mutex
 	turnIdx := 0
@@ -208,11 +211,11 @@ func startOpenAIInboxConfirmServer(t *testing.T, turns []openaiConfirmTurnScript
 					awaitingAnswer = true
 				} else {
 					for _, c := range item.Item.Content {
-						for _, phrase := range []string{
+						for _, phrase := range append([]string{
 							voiceproto.InboxConfirmPromptText,
 							voiceproto.InboxConfirmDeclinedText,
 							inboxSpeech,
-						} {
+						}, extraPhrases...) {
 							if strings.Contains(c.Text, phrase) {
 								synthPhrase = phrase
 							}
@@ -256,9 +259,12 @@ func startOpenAIInboxConfirmServer(t *testing.T, turns []openaiConfirmTurnScript
 						"transcript": sc.evidenceText,
 					})
 				}
-				if sc.proposeInbox {
+				if sc.proposeInbox || sc.proposeReplies {
 					callID := fmt.Sprintf("call_oai_%d", seq)
 					argsJSON := `{"facts":[{"kind":"inbox"}]}`
+					if sc.proposeReplies {
+						argsJSON = `{"facts":[{"kind":"replies","target_hint":"garden-planner"}]}`
+					}
 					_ = conn.WriteJSON(map[string]any{
 						"type":        "response.output_item.added",
 						"response_id": respID,

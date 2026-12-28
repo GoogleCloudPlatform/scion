@@ -1,0 +1,223 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package openai
+
+import (
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+)
+
+const (
+	openaiOneOverview  = "You have 1 reply waiting from garden planner in the yard project."
+	openaiManyOverview = "You have 3 replies waiting from garden planner and deploy bot."
+)
+
+func openaiPendingReplies(n int) []voiceproto.IncomingReply {
+	base := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	all := []voiceproto.IncomingReply{
+		{MessageID: "m1", ReplyToMessageID: "q1", Sender: "garden-planner", SenderAgentID: "agent_gp", Project: "yard", ProjectID: "proj_yard", Summary: "Synthetic one.", CreatedAt: base.Add(-3 * time.Minute)},
+		{MessageID: "m2", ReplyToMessageID: "q2", Sender: "garden-planner", SenderAgentID: "agent_gp", Project: "yard", ProjectID: "proj_yard", Summary: "Synthetic two.", CreatedAt: base.Add(-2 * time.Minute)},
+		{MessageID: "m3", ReplyToMessageID: "q3", Sender: "deploy-bot", SenderAgentID: "agent_db", Project: "ops", ProjectID: "proj_ops", Summary: "Synthetic three.", CreatedAt: base.Add(-time.Minute)},
+	}
+	return all[:n]
+}
+
+// TestOpenAIPendingQueue_SpokenMatrix drives the scripted OpenAI realtime
+// adapter through plural and bare pending asks with a wrong replies tool, a wrong
+// Inbox tool and no tool, for 0, 1 and many pending replies from mixed senders.
+// Each answer is spoken, acknowledged through completion, and sends, reads and
+// marks nothing heard.
+func TestOpenAIPendingQueue_SpokenMatrix(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{{AgentID: "agent_gp", Project: "yard", DisplayName: "Garden Planner", Allowed: true}}
+	pcm := makeDeterministicPCM(0x66660001, voiceproto.DefaultAudioFormat(), 2)
+	bpf := voiceproto.DefaultAudioFormat().BytesPerFrame()
+
+	type rig struct {
+		sess  *voiceproto.Session
+		epoch uint64
+		rec   *openaiInboxRecaller
+		disp  *voiceproto.SimDispatcher
+		diags *[]voiceproto.TurnDiagEvent
+	}
+	newRig := func(t *testing.T, turn openaiConfirmTurnScript, pending int) rig {
+		t.Helper()
+		wsURL := startOpenAIInboxConfirmServer(t, []openaiConfirmTurnScript{turn},
+			catalog.CanonicalPendingClarifyText, voiceproto.NoPendingRepliesText, openaiOneOverview, openaiManyOverview)
+		adapter, err := NewAdapter(Config{
+			EndpointURL: wsURL, CredentialLookup: StaticCredentialLookup("test-key"), Directory: dir,
+			RecallEnabled: true, ReadKinds: []recall.Kind{recall.KindInbox, recall.KindReplies},
+			EvidenceWaitTimeout: 50 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = adapter.Close() })
+		disp := voiceproto.NewSimDispatcher(dir)
+		sess := voiceproto.NewSession(adapter, disp, voiceproto.SessionConfig{
+			SessionID: "vs_oai_pending_queue", DiagProvider: "openai", Directory: dir, FeedCorrelation: true,
+		})
+		sess.SetExtSubprotocol(true)
+		rec := &openaiInboxRecaller{facts: seededOpenAIInboxFacts()}
+		sess.SetRecall(rec, true)
+		sess.SetReadKinds([]recall.Kind{recall.KindInbox, recall.KindReplies})
+		sess.SetRecallTuning(0, time.Hour, 0)
+		diags := &[]voiceproto.TurnDiagEvent{}
+		sess.SetOnTurnDiag(func(ev voiceproto.TurnDiagEvent) {
+			if ev.Stage == voiceproto.TurnDiagStageComplete {
+				*diags = append(*diags, ev)
+			}
+		})
+		ready, err := sess.HandleHello(t.Context(), voiceproto.SessionHelloMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello, ClientKind: voiceproto.ClientKindWeb,
+			Audio:        voiceproto.DefaultAudioFormat(),
+			Capabilities: []string{voiceproto.CapabilityRecall, voiceproto.CapabilityInboxReadV1, voiceproto.CapabilityDirectAnswers},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess.DrainOutbound()
+		if pending > 0 {
+			if err := sess.DeliverInitialBacklog(t.Context(), openaiPendingReplies(pending)); err != nil {
+				t.Fatal(err)
+			}
+			sess.DrainOutbound()
+			if got := len(sess.PendingReplyIDs()); got != pending {
+				t.Fatalf("setup: %d pending, want %d", got, pending)
+			}
+		}
+		return rig{sess, ready.Epoch, rec, disp, diags}
+	}
+
+	ask := func(t *testing.T, r rig, transcript string) ([]voiceproto.Message, []voiceproto.AudioFrame) {
+		t.Helper()
+		utt := "u_oai_pq"
+		if err := r.sess.HandleInputStart(voiceproto.InputStartMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: r.epoch,
+			UtteranceID: utt, StreamID: 1, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+		}, "req_"+utt, transcript); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 2 {
+			if err := r.sess.HandleInputFrame(voiceproto.AudioFrame{
+				Version: voiceproto.ProtocolVersion, Kind: voiceproto.FrameKindInput, StreamID: 1, Epoch: r.epoch,
+				Sequence: uint64(i), Payload: pcm[i*bpf : (i+1)*bpf],
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.sess.HandleInputEnd(t.Context(), voiceproto.InputEndMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: r.epoch,
+			UtteranceID: utt, StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return r.sess.DrainOutbound()
+	}
+
+	captions := func(msgs []voiceproto.Message) (out []string) {
+		for _, m := range msgs {
+			if c, ok := m.(voiceproto.CaptionUpdateMessage); ok && c.Speaker == voiceproto.CaptionSpeakerAssistant {
+				out = append(out, c.Text)
+			}
+		}
+		return
+	}
+	complete := func(t *testing.T, r rig, msgs []voiceproto.Message) voiceproto.PlaybackStartMessage {
+		t.Helper()
+		var starts []voiceproto.PlaybackStartMessage
+		for _, m := range msgs {
+			if ps, ok := m.(voiceproto.PlaybackStartMessage); ok {
+				starts = append(starts, ps)
+			}
+		}
+		if len(starts) != 1 || starts[0].Kind == voiceproto.PlaybackKindReply {
+			t.Fatalf("playback starts = %+v, want one non-reply playback", starts)
+		}
+		last := int64(starts[0].TotalFrames - 1)
+		for _, st := range []voiceproto.PlaybackAckStatus{voiceproto.PlaybackAckProgress, voiceproto.PlaybackAckCompleted} {
+			if err := r.sess.HandlePlaybackAck(t.Context(), voiceproto.PlaybackAckMessage{
+				V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck, Epoch: r.epoch,
+				PlaybackID: starts[0].PlaybackID, Generation: starts[0].Generation, Seq: last, Status: st,
+			}); err != nil {
+				t.Fatalf("ack %s: %v", st, err)
+			}
+		}
+		return starts[0]
+	}
+
+	tools := map[string]openaiConfirmTurnScript{
+		"wrong_inbox_tool":   {proposeInbox: true},
+		"wrong_replies_tool": {proposeReplies: true},
+		"no_tool":            {},
+	}
+	cases := []struct {
+		name       string
+		transcript string
+		pending    int
+		want       string
+		kind       voiceproto.PlaybackKind
+	}{
+		{"plural_zero", "What are my pending agent messages?", 0, voiceproto.NoPendingRepliesText, voiceproto.PlaybackKindReceipt},
+		{"plural_one", "What are my pending agent messages?", 1, openaiOneOverview, voiceproto.PlaybackKindReceipt},
+		{"plural_many_mixed", "What are my pending agent messages?", 3, openaiManyOverview, voiceproto.PlaybackKindReceipt},
+		{"bare_zero_clarifies", "pending", 0, catalog.CanonicalPendingClarifyText, voiceproto.PlaybackKindClarification},
+		{"bare_many_mixed", "pending", 3, openaiManyOverview, voiceproto.PlaybackKindReceipt},
+	}
+	for toolName, script := range tools {
+		for _, tc := range cases {
+			t.Run(toolName+"/"+tc.name, func(t *testing.T) {
+				script.evidenceText = ""
+				r := newRig(t, script, tc.pending)
+				msgs, frames := ask(t, r, tc.transcript)
+				if r.rec.reads != 0 || r.rec.accessCalls != 0 || len(r.disp.SentDMs()) != 0 {
+					t.Fatalf("reads=%d access=%d sends=%d, want 0/0/0", r.rec.reads, r.rec.accessCalls, len(r.disp.SentDMs()))
+				}
+				if caps := captions(msgs); len(caps) != 1 || caps[0] != tc.want {
+					t.Fatalf("captions = %q, want [%q]", caps, tc.want)
+				}
+				if len(frames) == 0 {
+					t.Fatal("expected spoken audio frames")
+				}
+				if ps := complete(t, r, msgs); ps.Kind != tc.kind {
+					t.Fatalf("playback kind = %q, want %q", ps.Kind, tc.kind)
+				}
+				if got := len(r.sess.PendingReplyIDs()); got != tc.pending {
+					t.Fatalf("pending after playback = %d, want %d (fallback must not mark originals heard)", got, tc.pending)
+				}
+				if len(*r.diags) != 1 || (*r.diags)[0].ExecutedOp != voiceproto.TurnOpNone {
+					t.Fatalf("diag = %+v", *r.diags)
+				}
+			})
+		}
+	}
+
+	t.Run("explicit_inbox_still_reads_inbox", func(t *testing.T) {
+		r := newRig(t, openaiConfirmTurnScript{proposeInbox: true}, 3)
+		msgs, frames := ask(t, r, "what's in my scion inbox")
+		if r.rec.reads != 1 || len(r.disp.SentDMs()) != 0 || len(frames) == 0 {
+			t.Fatalf("reads=%d sends=%d frames=%d", r.rec.reads, len(r.disp.SentDMs()), len(frames))
+		}
+		if caps := captions(msgs); len(caps) != 1 || caps[0] != recall.InboxSpeech(seededOpenAIInboxFacts().Inbox) {
+			t.Fatalf("captions = %q", caps)
+		}
+		if got := len(r.sess.PendingReplyIDs()); got != 3 {
+			t.Fatalf("pending = %d, want 3", got)
+		}
+	})
+}

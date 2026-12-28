@@ -2149,6 +2149,13 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		return nil
 	}
 
+	// A whole-queue pending ask with no tool call is still answered aloud: the
+	// plural pending-messages recap, or the bare "pending" clarification.
+	if ask := s.pendingQueueAskLocked(in, plan); ask != catalog.PendingQueueNone {
+		s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", pendingQueueDetailNoTool)
+		return s.handlePendingQueueAskLocked(turnCtx, provider, in, turnEpoch, turnID, in.RequestID, ask, false)
+	}
+
 	var (
 		direct     DirectOutcome
 		citedRec   *VisibleAnswerRecord

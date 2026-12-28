@@ -285,7 +285,6 @@ func TestClassifySourceMismatchWithPending(t *testing.T) {
 	inboxReq := []recall.FactRequest{{Kind: recall.KindInbox}}
 	for _, u := range []string{
 		"Catch me up", "catch me up.", "Please catch me up", "Catch me up on my pending messages",
-		"Summarize my pending messages", "summarize my pending replies", "Summarize the pending replies please",
 	} {
 		if act, _ := ClassifySourceMismatchWithPending(u, inboxReq, snap, 3); act != SourceMismatchRoutePendingReplies {
 			t.Errorf("%q with pending replies: got %q, want route_pending_replies", u, act)

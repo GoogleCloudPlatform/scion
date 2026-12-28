@@ -56,7 +56,34 @@ const (
 	// reject the read and emit unavailable_here. Nothing is sent: the user must
 	// repeat the request so it goes through send grounding on its own turn.
 	SourceMismatchRejectInboxForSend SourceMismatchAction = "reject_inbox_for_send"
+	// SourceMismatchPendingQueueRecap means the trusted transcript asked about
+	// the plural pending agent messages or replies as a whole (no Inbox, no
+	// named sender) while the model proposed a read or no tool at all; discard
+	// the read and speak a queue recap for 0, 1 or many pending replies.
+	SourceMismatchPendingQueueRecap SourceMismatchAction = "pending_queue_recap"
+	// SourceMismatchPendingQueueBare means the trusted transcript was only the
+	// bare word "pending"; speak the queue recap when replies are pending and
+	// otherwise ask whether agent replies or the Scion Inbox is meant. A single
+	// sender is never chosen implicitly.
+	SourceMismatchPendingQueueBare SourceMismatchAction = "pending_queue_bare"
 )
+
+// PendingQueueAsk classifies a trusted transcript that asks about the pending
+// agent reply queue as a whole.
+type PendingQueueAsk int
+
+const (
+	// PendingQueueNone is any other utterance.
+	PendingQueueNone PendingQueueAsk = iota
+	// PendingQueuePlural is a plural pending agent messages or replies ask.
+	PendingQueuePlural
+	// PendingQueueBare is the bare word "pending" (optionally as "what's pending").
+	PendingQueueBare
+)
+
+// CanonicalPendingClarifyText is the spoken clarification for a bare "pending"
+// when no agent reply is pending.
+const CanonicalPendingClarifyText = "Do you mean agent replies or your Scion Inbox?"
 
 // CanonicalInboxUnavailableText is the task-specific unavailable_here caption
 // for consolidated Scion Inbox reads.
@@ -100,8 +127,30 @@ var (
 	pendingLiveRepliesRe = regexp.MustCompile(
 		`^(?:please )?(?:` +
 			`catch me up(?: on (?:my |the )?pending (?:messages|replies))?` +
-			`|(?:summarize|recap|summarise) (?:my |the )?pending (?:messages|replies)` +
 			`)(?: please)?$`,
+	)
+
+	// Plural pending agent messages/replies asked about as a whole queue. Fixed
+	// shapes only: a named sender ("pending messages from Holly") or an Inbox
+	// mention never matches.
+	pendingQueuePluralRe = regexp.MustCompile(
+		`^(?:please |hey |ok |okay )*(?:` +
+			`(?:what(?:'s| is| are)?|which are|show me|tell me|read me|read|check|summarize|summarise|recap|list)` +
+			`|(?:do|did) i have(?: any)?` +
+			`|(?:are|is) there(?: any)?` +
+			`|(?:any)` +
+			`|how many` +
+			`)? ?(?:of )?(?:my |the |our )?(?:` +
+			`pending (?:agent |voice )?(?:messages|replies)` +
+			`|(?:waiting|unread|new) (?:agent|voice) (?:messages|replies)` +
+			`|(?:agent |voice )?(?:messages|replies) (?:that are |which are |are )?pending` +
+			`|(?:agent|voice) (?:messages|replies) (?:that are |which are |are )?waiting` +
+			`)(?: (?:do i have|are there|are waiting|are pending|i have))?(?: please)?$`,
+	)
+
+	// Bare "pending", with an optional question lead-in.
+	pendingQueueBareRe = regexp.MustCompile(
+		`^(?:please |hey |ok |okay )*(?:(?:what(?:'s| is)|anything|is anything|any|show me|tell me|check) )?pending(?: please)?$`,
 	)
 
 	// Send-shaped utterances: an optional polite lead-in, a messaging verb and
@@ -122,6 +171,26 @@ var (
 			`)\b`,
 	)
 )
+
+// ClassifyPendingQueueAsk reports whether a trusted transcript asks about the
+// pending agent reply queue as a whole. Quoted spans are data and never match;
+// any Inbox mention (an explicit Inbox ask) never matches.
+func ClassifyPendingQueueAsk(transcript string) PendingQueueAsk {
+	if strings.TrimSpace(transcript) == "" {
+		return PendingQueueNone
+	}
+	u := normalizeUtterance(StripQuotedSpans(transcript))
+	if u == "" || strings.Contains(u, "inbox") {
+		return PendingQueueNone
+	}
+	switch {
+	case pendingQueueBareRe.MatchString(u):
+		return PendingQueueBare
+	case pendingQueuePluralRe.MatchString(u):
+		return PendingQueuePlural
+	}
+	return PendingQueueNone
+}
 
 // ClassifySourceMismatch checks whether a model-proposed read_context call
 // conflicts with a trusted user transcript. Never routes from a quoted phrase
@@ -157,6 +226,15 @@ func ClassifySourceMismatchWithPending(transcript string, reqs []recall.FactRequ
 		case recall.KindInbox:
 			hasInbox = true
 		}
+	}
+
+	// Plural or bare pending-queue asks never resolve to one sender or to the
+	// Inbox, whichever read the model proposed.
+	switch ClassifyPendingQueueAsk(transcript) {
+	case PendingQueuePlural:
+		return SourceMismatchPendingQueueRecap, ""
+	case PendingQueueBare:
+		return SourceMismatchPendingQueueBare, ""
 	}
 
 	asksInbox := unambiguousInboxRe.MatchString(unquoted)
