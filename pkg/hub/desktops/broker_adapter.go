@@ -58,6 +58,9 @@ func (a *LocalBrokerAdapter) PlacementReady(brokerID string) error {
 	a.mu.RLock()
 	mgr, ok := a.brokers[brokerID]
 	a.mu.RUnlock()
+	if ok && mgr.SourceUnverified() {
+		return desktop.ErrUnverifiedSource
+	}
 	if !ok || !mgr.HasIsolatedProvider() {
 		return desktop.ErrIsolatedProviderRequired
 	}
@@ -339,6 +342,10 @@ func (a *LocalBrokerAdapter) ServeStreamAuthorized(
 		http.Error(w, "desktop host unavailable", http.StatusServiceUnavailable)
 		return err
 	}
+	if mgr.SourceUnverified() {
+		http.Error(w, "desktop source unverified", http.StatusConflict)
+		return desktop.ErrUnverifiedSource
+	}
 	alloc, ok := mgr.GetByDesktopID(desktopID)
 	if !ok || alloc.Mux == nil {
 		http.Error(w, "desktop session not found", http.StatusNotFound)
@@ -358,6 +365,15 @@ func (a *LocalBrokerAdapter) ExcludedFromAutoPlacement(brokerID string) bool {
 	defer a.mu.RUnlock()
 	mgr, ok := a.brokers[brokerID]
 	return ok && mgr.ExcludedFromAutoPlacement()
+}
+
+// DesktopSourceUnverified reports whether brokerID's desktop source is an
+// unverified fixed console.
+func (a *LocalBrokerAdapter) DesktopSourceUnverified(brokerID string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	mgr, ok := a.brokers[brokerID]
+	return ok && mgr.SourceUnverified()
 }
 
 // DesktopWatchOnly reports whether the live desktop's host gate is Watch only.

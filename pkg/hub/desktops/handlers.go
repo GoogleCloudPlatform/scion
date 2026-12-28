@@ -218,31 +218,35 @@ type DesktopParticipantResponse struct {
 // It intentionally never exposes raw broker/host URLs or observation
 // correlation material.
 type DesktopResponse struct {
-	ID                        string                        `json:"id"`
-	ProjectID                 string                        `json:"project_id"`
-	Name                      string                        `json:"name"`
-	Status                    string                        `json:"status"`
-	ControlState              string                        `json:"control_state"`
-	BrokerID                  string                        `json:"broker_id,omitempty"`
-	TargetID                  string                        `json:"target_id,omitempty"`
-	AllocationID              string                        `json:"allocation_id,omitempty"`
-	SessionGeneration         int64                         `json:"session_generation"`
-	ControlGeneration         int64                         `json:"control_generation"`
-	ActiveOperatorID          string                        `json:"active_operator_id,omitempty"`
-	ActiveOperatorKind        string                        `json:"active_operator_kind,omitempty"`
-	ActiveOperatorDisplayName string                        `json:"active_operator_display_name,omitempty"`
-	ActiveOperatorTabLabel    string                        `json:"active_operator_tab_label,omitempty"`
-	ActiveDrivingConnectionID string                        `json:"active_driving_connection_id,omitempty"`
-	PendingOperatorID         string                        `json:"pending_operator_id,omitempty"`
-	PendingOperatorKind       string                        `json:"pending_operator_kind,omitempty"`
-	ControlPaused             bool                          `json:"control_paused"`
-	FrameReady                bool                          `json:"frame_ready"`
-	GrayScreenDetected        bool                          `json:"gray_screen_detected"`
-	WatchOnly                 bool                          `json:"watch_only"`
-	ViewerCount               int                           `json:"viewer_count"`
-	StreamPath                string                        `json:"stream_path"`
-	Participants              []*DesktopParticipantResponse `json:"participants"`
-	ControlRequests           []ControlRequestResponse      `json:"control_requests,omitempty"`
+	ID                        string `json:"id"`
+	ProjectID                 string `json:"project_id"`
+	Name                      string `json:"name"`
+	Status                    string `json:"status"`
+	ControlState              string `json:"control_state"`
+	BrokerID                  string `json:"broker_id,omitempty"`
+	TargetID                  string `json:"target_id,omitempty"`
+	AllocationID              string `json:"allocation_id,omitempty"`
+	SessionGeneration         int64  `json:"session_generation"`
+	ControlGeneration         int64  `json:"control_generation"`
+	ActiveOperatorID          string `json:"active_operator_id,omitempty"`
+	ActiveOperatorKind        string `json:"active_operator_kind,omitempty"`
+	ActiveOperatorDisplayName string `json:"active_operator_display_name,omitempty"`
+	ActiveOperatorTabLabel    string `json:"active_operator_tab_label,omitempty"`
+	ActiveDrivingConnectionID string `json:"active_driving_connection_id,omitempty"`
+	PendingOperatorID         string `json:"pending_operator_id,omitempty"`
+	PendingOperatorKind       string `json:"pending_operator_kind,omitempty"`
+	ControlPaused             bool   `json:"control_paused"`
+	FrameReady                bool   `json:"frame_ready"`
+	GrayScreenDetected        bool   `json:"gray_screen_detected"`
+	WatchOnly                 bool   `json:"watch_only"`
+	// SourceUnverified marks a saved record whose desktop source is an
+	// unverified fixed console. Such a record is masked: no broker, target or
+	// allocation identifiers, no stream path, no frames, and no control.
+	SourceUnverified bool                          `json:"source_unverified,omitempty"`
+	ViewerCount      int                           `json:"viewer_count"`
+	StreamPath       string                        `json:"stream_path"`
+	Participants     []*DesktopParticipantResponse `json:"participants"`
+	ControlRequests  []ControlRequestResponse      `json:"control_requests,omitempty"`
 	// ControlRequestOutcomes tells the caller why its own recent requests
 	// are no longer pending (declined, canceled or expired).
 	ControlRequestOutcomes []ControlRequestOutcomeResponse `json:"control_request_outcomes,omitempty"`
@@ -613,6 +617,21 @@ func (h *Handlers) listProjectDesktops(w http.ResponseWriter, r *http.Request, p
 // that would run a desktop session on an infrastructure host.
 const ErrCodeIsolatedProviderRequired = "desktop_isolated_provider_required"
 
+// ErrCodeSourceUnverified is the stable refusal code for any desktop source
+// whose origin is not verified (every fixed console). Nothing is created,
+// attached or dialed for it. Any future external attachment must meet the
+// identity and local consent requirements of ptone/scion#13123.
+const ErrCodeSourceUnverified = "desktop_source_unverified"
+
+const sourceUnverifiedMessage = "this desktop source is unverified; fixed console endpoints are refused and nothing is attached or dialed"
+
+// sourceUnverified reports whether d is pinned to a broker whose desktop
+// source is an unverified fixed console.
+func (h *Handlers) sourceUnverified(d *store.Desktop) bool {
+	rep, ok := h.deps.BrokerAdapter().(SourceVerificationReporter)
+	return ok && d.BrokerID != "" && rep.DesktopSourceUnverified(d.BrokerID)
+}
+
 func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, project *store.Project, caller Caller) {
 	var req CreateDesktopRequest
 	if err := decodeBoundedJSON(w, r, &req, false); err != nil {
@@ -658,6 +677,8 @@ func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, 
 	allocationID, err := adapter.CreateDesktop(r.Context(), broker.ID, targetID, project.ID, desktopID, req.Name, 1, 1)
 	if err != nil {
 		switch {
+		case errors.Is(err, desktop.ErrUnverifiedSource):
+			writeErr(w, http.StatusUnprocessableEntity, ErrCodeSourceUnverified, sourceUnverifiedMessage)
 		case errors.Is(err, desktop.ErrIsolatedProviderRequired):
 			writeErr(w, http.StatusUnprocessableEntity, ErrCodeIsolatedProviderRequired, "runtime broker has no isolated desktop provider; desktop sessions never run on the Hub or Runtime Broker host")
 		case errors.Is(err, desktop.ErrDesktopWorkloadUnsupported):
@@ -783,6 +804,9 @@ func (h *Handlers) resolveEligibleBroker(ctx context.Context, projectID, explici
 func (h *Handlers) checkBrokerPlacement(b *store.RuntimeBroker) (errCode, errMsg string, status int) {
 	if code, msg, st := checkBrokerDesktopEligibility(b); code != "" {
 		return code, msg, st
+	}
+	if adapter := h.deps.BrokerAdapter(); adapter != nil && errors.Is(adapter.PlacementReady(b.ID), desktop.ErrUnverifiedSource) {
+		return ErrCodeSourceUnverified, sourceUnverifiedMessage, http.StatusUnprocessableEntity
 	}
 	if adapter := h.deps.BrokerAdapter(); adapter == nil || adapter.PlacementReady(b.ID) != nil {
 		return ErrCodeIsolatedProviderRequired, fmt.Sprintf("runtime broker %q has no isolated desktop provider; desktop sessions never run on the Hub or Runtime Broker host", b.ID), http.StatusUnprocessableEntity
@@ -2032,7 +2056,7 @@ var streamRevalidateInterval = 15 * time.Second
 // desktop participant grant (expectedGrantID, when non-empty) present on a live
 // desktop.
 func (h *Handlers) streamAccessStillValid(ctx context.Context, d *store.Desktop, caller Caller, expectedGrantID string) bool {
-	if !h.deps.GlobalDesktopsExperimentEnabled() {
+	if !h.deps.GlobalDesktopsExperimentEnabled() || h.sourceUnverified(d) {
 		return false
 	}
 	curProject, err := h.deps.Store().GetProject(ctx, d.ProjectID)
@@ -2096,6 +2120,12 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 	adapter := h.deps.BrokerAdapter()
 	if adapter == nil {
 		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter unavailable")
+		return
+	}
+	// Reopen of a saved unverified fixed-console record: refuse before any
+	// viewer registration or host lookup.
+	if h.sourceUnverified(d) {
+		writeErr(w, http.StatusConflict, ErrCodeSourceUnverified, sourceUnverifiedMessage)
 		return
 	}
 	displayName := h.resolveViewerDisplayIdentity(r.Context(), d, part.PrincipalID, part.PrincipalKind)
@@ -2225,6 +2255,28 @@ func (h *Handlers) buildDesktopResponse(ctx context.Context, d *store.Desktop, c
 			pr.DisplayName = name
 		}
 		participants = append(participants, pr)
+	}
+	if h.sourceUnverified(d) {
+		// Masked projection: no raw broker/target/allocation, stream path,
+		// frames or control for an unverified source, and no host query.
+		maskedStatus := ControlStateUnavailable
+		if d.Status == store.DesktopStatusDeleting || d.Status == store.DesktopStatusDeleted {
+			maskedStatus = d.Status
+		}
+		return DesktopResponse{
+			ID:                 d.ID,
+			ProjectID:          d.ProjectID,
+			Name:               d.Name,
+			Status:             maskedStatus,
+			ControlState:       ControlStateUnavailable,
+			SessionGeneration:  d.SessionGeneration,
+			ControlGeneration:  d.ControlGeneration,
+			ControlPaused:      true,
+			GrayScreenDetected: true,
+			WatchOnly:          true,
+			SourceUnverified:   true,
+			Participants:       participants,
+		}, nil
 	}
 	var frameReady bool
 	grayDetected := true

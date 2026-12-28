@@ -16,7 +16,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -81,9 +80,9 @@ func (s *flatDesktopShutdownService) Stop(context.Context) {
 }
 
 // registerFlatDesktopBroker constructs and registers a local
-// BrokerDesktopManager for an activated flat Runtime Broker instance. Only an
-// operator-supplied fixed console can back it in production; otherwise it
-// refuses every allocation (never a host-launched or synthetic source).
+// BrokerDesktopManager for an activated flat Runtime Broker instance. Production
+// passes no factory, so it refuses every allocation (never a host-launched,
+// fixed-console or synthetic source).
 //
 // SupportedWorkloads and EnabledWorkloads are copied verbatim from inst
 // (nil defaults to agent-only ["agents"]; an explicit empty slice enables no
@@ -97,37 +96,18 @@ func registerFlatDesktopBroker(
 	if adapter == nil || brokerID == "" {
 		return nil
 	}
-	var (
-		binding     desktop.ProjectBinding
-		maxDesktops int
-	)
 	if factory == nil {
-		if fc, configured, err := fixedConsoleForInstance(inst.Key, os.Getenv); configured {
-			// One fixed console: bound to one project, capacity one, never
-			// auto-placed. A configuration error fails closed and never falls
-			// back to any host-launched source.
-			maxDesktops = 1
-			if err != nil {
-				slog.Error("Fixed desktop console configuration invalid; desktops disabled for this instance",
-					"instance", inst.Key, "error", err)
-				binding = deniedBinding{err: err}
-				factory = func(context.Context, string, string) (desktop.CaptureSource, error) { return nil, err }
-			} else {
-				binding = fc
-				factory = fc.SourceFactory()
-			}
-		}
-		// Otherwise factory stays nil: with no isolated provider the manager
-		// refuses every allocation. There is no host launcher to fall back to.
+		// With no isolated provider the manager refuses every allocation.
+		// There is no host launcher and no fixed-console source to fall back
+		// to; a retired fixed-console selector is only reported.
+		warnIgnoredFixedConsole(inst.Key, os.Getenv)
 	}
 	mgr := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
 		BrokerID:           brokerID,
 		TargetID:           targetID,
 		SupportedWorkloads: cloneStringSlicePreserveEmpty(inst.SupportedWorkloads),
 		EnabledWorkloads:   cloneStringSlicePreserveEmpty(inst.EnabledWorkloads),
-		MaxDesktops:        maxDesktops,
 		SourceFactory:      factory,
-		Binding:            binding,
 	})
 	adapter.RegisterBroker(brokerID, mgr)
 	if err := mgr.CheckEligibility(); err == nil {
@@ -158,60 +138,24 @@ func registerLegacyAgentOnlyDesktopBroker(adapter *desktops.LocalBrokerAdapter, 
 	return mgr
 }
 
-// Broker environment for the fixed-console desktop source. It is read only
-// from the broker process environment; no API request can set any of it.
-const (
-	envFixedInstance     = "SCION_DESKTOP_FIXED_INSTANCE"      // instance key the console belongs to
-	envFixedConsoleID    = "SCION_DESKTOP_FIXED_CONSOLE_ID"    // binding identity for the retirement marker
-	envFixedProjectID    = "SCION_DESKTOP_FIXED_PROJECT_ID"    // the one project allowed to attach
-	envFixedSocket       = "SCION_DESKTOP_FIXED_SOCKET"        // absolute path of the private forward socket
-	envFixedAddr         = "SCION_DESKTOP_FIXED_ADDR"          // loopback host:port alternative
-	envFixedPasswordFile = "SCION_DESKTOP_FIXED_PASSWORD_FILE" // 0600 view-only credential file
-	envFixedPassword     = "SCION_DESKTOP_FIXED_PASSWORD"      // view-only credential (env alternative)
-	envFixedStateDir     = "SCION_DESKTOP_FIXED_STATE_DIR"     // 0700 dir for the retirement marker
-)
+// Retired environment for the former fixed-console desktop source. These
+// variables are no longer honored: a fixed console's loopback or Unix-socket
+// address cannot prove where it leads, so production never builds one and
+// there is no override. Setting them only logs a warning.
+//
+// Any future external attachment must meet the identity and local consent
+// requirements of ptone/scion#13123 first.
+const envFixedInstance = "SCION_DESKTOP_FIXED_INSTANCE"
 
-// deniedBinding refuses every attach; it stands in for a fixed console whose
-// configuration is invalid so the instance fails closed.
-type deniedBinding struct{ err error }
-
-func (b deniedBinding) Admit(string) error { return b.err }
-func (deniedBinding) Retire() error        { return nil }
-
-// fixedConsoleForInstance reports whether the broker environment designates
-// instanceKey as the fixed-console instance and, if so, builds the console.
-// Error messages never include the credential.
-func fixedConsoleForInstance(instanceKey string, getenv func(string) string) (*desktop.FixedConsole, bool, error) {
+// warnIgnoredFixedConsole logs when the retired fixed-console selector names
+// instanceKey. It never builds a source or reads the console's address or
+// credential.
+func warnIgnoredFixedConsole(instanceKey string, getenv func(string) string) bool {
 	target := strings.TrimSpace(getenv(envFixedInstance))
 	if target == "" || target != instanceKey {
-		return nil, false, nil
+		return false
 	}
-	addr := strings.TrimSpace(getenv(envFixedAddr))
-	if sock := strings.TrimSpace(getenv(envFixedSocket)); sock != "" {
-		if addr != "" {
-			return nil, true, errors.New("set only one of the fixed console socket and address")
-		}
-		addr = "unix://" + sock
-	}
-	var password []byte
-	switch file, env := strings.TrimSpace(getenv(envFixedPasswordFile)), getenv(envFixedPassword); {
-	case file != "" && env != "":
-		return nil, true, errors.New("set only one of the fixed console password file and password")
-	case file != "":
-		pw, err := desktop.LoadFixedConsolePassword(file)
-		if err != nil {
-			return nil, true, err
-		}
-		password = pw
-	default:
-		password = []byte(env)
-	}
-	fc, err := desktop.NewFixedConsole(desktop.FixedConsoleConfig{
-		ConsoleID: strings.TrimSpace(getenv(envFixedConsoleID)),
-		ProjectID: strings.TrimSpace(getenv(envFixedProjectID)),
-		Address:   addr,
-		Password:  password,
-		StateDir:  strings.TrimSpace(getenv(envFixedStateDir)),
-	})
-	return fc, true, err
+	slog.Warn("Fixed desktop console configuration is ignored: unverified fixed console endpoints are refused and desktops are disabled for this instance",
+		"instance", instanceKey)
+	return true
 }
