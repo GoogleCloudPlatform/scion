@@ -118,6 +118,7 @@ func TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &status))
 	require.True(t, status.Active)
 	require.NotEmpty(t, status.LogSessionID)
+	firstStatus := status
 	assert.True(t, sink.Active())
 	sink.RecordTurn(stamp())
 
@@ -196,10 +197,33 @@ func TestVoiceDebugTranscriptHTTP_OwnerOnlyLifecycle(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.False(t, entries[0].BrowserPlaybackStatus.PlaybackAckReceived)
 
-	// Delete removes the data and later writes stay rejected.
+	// Deleting the current log B makes it inaccessible and rejects late writes,
+	// and an unqualified read never falls back to the retained, revoked log A.
+	firstLogID := firstStatus.LogSessionID
 	rec = do(alice, http.MethodDelete, dbgBase+"/sessions/"+status.LogSessionID, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, http.StatusNotFound, do(alice, http.MethodDelete, dbgBase+"/sessions/"+status.LogSessionID, nil).Code)
 	assert.Equal(t, http.StatusNotFound, do(alice, http.MethodGet, dbgBase+"/entries", nil).Code)
+	assert.Equal(t, http.StatusNotFound, do(alice, http.MethodGet, dbgBase+"/entries?log_session_id="+status.LogSessionID, nil).Code)
+	rec = do(alice, http.MethodGet, dbgBase+"/status", nil)
+	assert.Contains(t, rec.Body.String(), `"active":false`)
+	assert.NotContains(t, rec.Body.String(), firstLogID, "status must not fall back to the older log")
+	assert.NotContains(t, rec.Body.String(), `"entry_count":1`)
+	assert.False(t, sink.Active())
+	sink.RecordTurn(stamp())
+	_, _, err = st.Entries(alice.ID, status.LogSessionID)
+	assert.Error(t, err)
+
+	// A stays readable only by explicit selection, and only by its owner.
+	rec = do(alice, http.MethodGet, dbgBase+"/entries?log_session_id="+firstLogID, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), sentinel)
+	assert.Equal(t, http.StatusNotFound, do(bob, http.MethodGet, dbgBase+"/entries?log_session_id="+firstLogID, nil).Code)
+
+	// Delete-all removes the rest.
+	rec = do(alice, http.MethodDelete, dbgBase, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, http.StatusNotFound, do(alice, http.MethodGet, dbgBase+"/entries?log_session_id="+firstLogID, nil).Code)
 	sink.RecordTurn(stamp())
 	_, _, err = st.Entries(alice.ID, "")
 	assert.Error(t, err)

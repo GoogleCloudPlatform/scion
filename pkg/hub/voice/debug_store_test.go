@@ -279,3 +279,25 @@ func TestDebugStore_IdleExpiryCleansUpWithoutFurtherRequests(t *testing.T) {
 	// No owner request is made from here on; the timers must delete the data.
 	require.Eventually(t, func() bool { return st.heldOwners() == 0 }, 3*time.Second, 10*time.Millisecond)
 }
+
+func TestDebugStore_DefaultReadNeverFallsBackToOlderLog(t *testing.T) {
+	st, _ := newTestDebugStore(DebugCaptureConfig{})
+	sink := st.Sink("u1", allowAll)
+	a, _ := st.Start("u1")
+	record(sink, synthTurn("log A"))
+	st.Revoke("u1") // A is stopped but retained
+	b, err := st.Start("u1")
+	require.NoError(t, err)
+	_, err = st.DeleteSession("u1", *b.LogSessionID)
+	require.NoError(t, err)
+
+	_, _, err = st.Entries("u1", "")
+	assert.ErrorIs(t, err, ErrDebugNotFound, "unqualified read must not fall back to A")
+	assert.Nil(t, st.Status("u1").LogSessionID, "status must not report A either")
+	record(sink, synthTurn("late write after B deleted"))
+	_, entries, err := st.Entries("u1", *a.LogSessionID)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "A is reachable by explicit id and untouched")
+	_, _, err = st.Entries("u1", *b.LogSessionID)
+	assert.ErrorIs(t, err, ErrDebugNotFound)
+}

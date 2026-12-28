@@ -191,12 +191,13 @@ type DebugCaptureStore struct {
 
 	mu      sync.Mutex
 	owners  map[string][]*debugSession // oldest first
+	current map[string]string          // owner -> id of the most recently started log
 	nextGen uint64
 }
 
 // NewDebugCaptureStore constructs an empty store.
 func NewDebugCaptureStore(cfg DebugCaptureConfig) *DebugCaptureStore {
-	return &DebugCaptureStore{cfg: cfg.withDefaults(), owners: make(map[string][]*debugSession)}
+	return &DebugCaptureStore{cfg: cfg.withDefaults(), owners: make(map[string][]*debugSession), current: make(map[string]string)}
 }
 
 func (st *DebugCaptureStore) now() time.Time { return st.cfg.Clock().UTC() }
@@ -232,7 +233,7 @@ func (st *DebugCaptureStore) sweepLocked(owner string, now time.Time) []*debugSe
 		list[i] = nil
 	}
 	if len(kept) == 0 {
-		delete(st.owners, owner)
+		st.dropOwnerLocked(owner)
 		return nil
 	}
 	st.owners[owner] = kept
@@ -325,6 +326,7 @@ func (st *DebugCaptureStore) Start(owner string) (DebugTranscriptStatus, error) 
 		byPlayback: make(map[string]*DebugTranscriptEntry),
 	}
 	st.owners[owner] = append(list, s)
+	st.current[owner] = s.id
 	// Idle cleanup: expire and delete this owner's data at the advertised
 	// times even if the owner never makes another request.
 	for _, d := range []time.Duration{st.cfg.CaptureWindow, st.cfg.CaptureWindow + st.cfg.Retention} {
@@ -352,12 +354,22 @@ func (st *DebugCaptureStore) sweepAllLocked(now time.Time) {
 	}
 }
 
+func (st *DebugCaptureStore) dropOwnerLocked(owner string) {
+	delete(st.owners, owner)
+	delete(st.current, owner)
+}
+
+// latestLocked returns the owner's most recently started log, or nil when it
+// is gone (stopped logs stay; deleted or expired ones do not). It never falls
+// back to an older log: those are reachable only by explicit id.
 func (st *DebugCaptureStore) latestLocked(owner string, now time.Time) *debugSession {
-	list := st.sweepLocked(owner, now)
-	if len(list) == 0 {
-		return nil
+	id := st.current[owner]
+	for _, s := range st.sweepLocked(owner, now) {
+		if s.id == id {
+			return s
+		}
 	}
-	return list[len(list)-1]
+	return nil
 }
 
 // Status reports the owner's latest capture session, or the zero (inactive)
@@ -401,9 +413,7 @@ func (st *DebugCaptureStore) Entries(owner, sessionID string) (DebugTranscriptSt
 	list := st.sweepLocked(owner, now)
 	var s *debugSession
 	if sessionID == "" {
-		if len(list) > 0 {
-			s = list[len(list)-1]
-		}
+		s = st.latestLocked(owner, now)
 	} else {
 		for _, c := range list {
 			if c.id == sessionID {
@@ -436,7 +446,7 @@ func (st *DebugCaptureStore) DeleteSession(owner, sessionID string) (int, error)
 		s.stoppedAt, s.entries, s.byPlayback = st.now(), nil, nil
 		st.owners[owner] = append(list[:i:i], list[i+1:]...)
 		if len(st.owners[owner]) == 0 {
-			delete(st.owners, owner)
+			st.dropOwnerLocked(owner)
 		}
 		return n, nil
 	}
@@ -453,7 +463,7 @@ func (st *DebugCaptureStore) DeleteAll(owner string) int {
 		s.stopTimers()
 		s.stoppedAt, s.entries, s.byPlayback = st.now(), nil, nil
 	}
-	delete(st.owners, owner)
+	st.dropOwnerLocked(owner)
 	return n
 }
 
