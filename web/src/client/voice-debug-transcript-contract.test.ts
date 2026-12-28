@@ -149,12 +149,12 @@ describe('stop vocabulary mapping', () => {
 describe('reduceDebugTranscriptState', () => {
   it('applies in-order frames and revokes', () => {
     const active = activeState();
-    expect(active).toMatchObject({ active: true, lastEpoch: 7, stop: null });
+    expect(active).toMatchObject({ active: true, sessionEpoch: 7, stop: null });
     const revoked = reduceDebugTranscriptState(active, frame(REVOKED_RAW));
     expect(revoked.applied).toBe(true);
     expect(revoked.state).toMatchObject({
       active: false,
-      lastEpoch: 8,
+      sessionEpoch: 8,
       awaitingExplicitStart: true,
       stop: { state: 'stopped', cause: 'revoked', standingLost: true },
     });
@@ -165,8 +165,10 @@ describe('reduceDebugTranscriptState', () => {
     const stale = reduceDebugTranscriptState(revoked, frame(ACTIVE_RAW));
     expect(stale).toMatchObject({ applied: false, ignored: 'stale_epoch' });
     expect(stale.state.active).toBe(false);
-    // Equal epoch is a replay, also ignored.
-    expect(reduceDebugTranscriptState(revoked, frame(REVOKED_RAW)).ignored).toBe('stale_epoch');
+    // Replaying the same inactive frame is idempotent and stays fenced.
+    const replay = reduceDebugTranscriptState(revoked, frame(REVOKED_RAW));
+    expect(replay.state.active).toBe(false);
+    expect(replay.state.awaitingExplicitStart).toBe(true);
   });
 
   it('never restarts after revocation without an explicit user Start', () => {
@@ -211,6 +213,122 @@ describe('reduceDebugTranscriptState', () => {
     const stopped = reduceDebugTranscriptState(active, frame(REVOKED_RAW)).state;
     expect(isDebugLeaseAuthorized(stopped, NOW)).toBe(false);
     expect(isDebugLeaseAuthorized(INITIAL_DEBUG_LEASE_STATE, NOW)).toBe(false);
+  });
+});
+
+describe('session-epoch ordering (same-epoch frames)', () => {
+  const at = (epoch: number, extra: Record<string, unknown> = {}) =>
+    frame({ ...ACTIVE_RAW, epoch, ...extra });
+  const stopAt = (epoch: number, reason = 'standing_revoked') =>
+    frame({ ...REVOKED_RAW, epoch, stop_reason: reason });
+  const fresh = () => markExplicitStart(INITIAL_DEBUG_LEASE_STATE);
+
+  it('start -> revoke on the same epoch fences immediately', () => {
+    const active = reduceDebugTranscriptState(fresh(), at(5)).state;
+    const r = reduceDebugTranscriptState(active, stopAt(5));
+    expect(r.applied).toBe(true);
+    expect(r.state).toMatchObject({
+      active: false,
+      sessionEpoch: 5,
+      stop: { cause: 'revoked', standingLost: true },
+    });
+    expect(isDebugLeaseAuthorized(r.state, NOW)).toBe(false);
+    expect(buildDebugPlaybackStatusFrame(r.state, NOW, { speech: 'ok' })).toBeNull();
+  });
+
+  it('same-epoch stale active after stop is ignored until a fresh explicit Start', () => {
+    const active = reduceDebugTranscriptState(fresh(), at(5)).state;
+    const stopped = reduceDebugTranscriptState(active, stopAt(5, 'user_stopped')).state;
+    const delayed = reduceDebugTranscriptState(stopped, at(5));
+    expect(delayed).toMatchObject({ applied: false, ignored: 'restart_requires_user_start' });
+    expect(delayed.state.active).toBe(false);
+    const restarted = reduceDebugTranscriptState(markExplicitStart(delayed.state), at(5));
+    expect(restarted.applied).toBe(true);
+    expect(restarted.state.active).toBe(true);
+  });
+
+  it('stop cancels a pending explicit Start', () => {
+    const pending = markExplicitStart(reduceDebugTranscriptState(fresh(), at(5)).state);
+    const stopped = reduceDebugTranscriptState(pending, stopAt(5)).state;
+    expect(stopped.explicitStartPending).toBe(false);
+    expect(reduceDebugTranscriptState(stopped, at(5)).applied).toBe(false);
+  });
+
+  it('rejects earlier-epoch frames of either kind', () => {
+    const active = reduceDebugTranscriptState(fresh(), at(6)).state;
+    expect(reduceDebugTranscriptState(active, stopAt(5))).toMatchObject({
+      applied: false,
+      ignored: 'stale_epoch',
+    });
+    const stopped = reduceDebugTranscriptState(active, stopAt(6)).state;
+    const old = reduceDebugTranscriptState(markExplicitStart(stopped), at(5));
+    expect(old).toMatchObject({ applied: false, ignored: 'stale_epoch' });
+    expect(old.state.active).toBe(false);
+  });
+
+  it('revoked@N then active@N+1 without Start is ignored', () => {
+    const stopped = reduceDebugTranscriptState(
+      reduceDebugTranscriptState(fresh(), at(5)).state,
+      stopAt(5)
+    ).state;
+    const r = reduceDebugTranscriptState(stopped, at(6));
+    expect(r).toMatchObject({ applied: false, ignored: 'restart_requires_user_start' });
+    expect(r.state.active).toBe(false);
+  });
+
+  it('socket replacement: new epoch continues the same lease without extending deadlines', () => {
+    const active = reduceDebugTranscriptState(fresh(), at(5)).state;
+    const later = at(6, { capture_expires_at: '2026-12-23T05:45:00Z' });
+    const r = reduceDebugTranscriptState(active, later);
+    expect(r.state).toMatchObject({ active: true, sessionEpoch: 6 });
+    expect(r.state.captureExpiresAt).toBe('2026-12-23T05:15:00Z');
+    // Old socket's delayed frames are rejected; the new socket can still revoke.
+    expect(reduceDebugTranscriptState(r.state, stopAt(5)).ignored).toBe('stale_epoch');
+    expect(reduceDebugTranscriptState(r.state, stopAt(6)).state.active).toBe(false);
+  });
+});
+
+describe('bounded capture cutoff', () => {
+  const base: DebugLeaseState = {
+    ...INITIAL_DEBUG_LEASE_STATE,
+    sessionEpoch: 3,
+    active: true,
+    captureExpiresAt: '2026-12-23T05:15:00Z',
+  };
+  it('authorizes only before a valid cutoff (boundary exclusive)', () => {
+    const cutoff = Date.parse('2026-12-23T05:15:00Z');
+    expect(isDebugLeaseAuthorized(base, cutoff - 1)).toBe(true);
+    expect(isDebugLeaseAuthorized(base, cutoff)).toBe(false);
+  });
+  it('fails closed on absent or invalid cutoff, even a year later or with a bad clock', () => {
+    expect(isDebugLeaseAuthorized({ ...base, captureExpiresAt: null }, NOW)).toBe(false);
+    expect(isDebugLeaseAuthorized({ ...base, captureExpiresAt: 'soon' }, NOW)).toBe(false);
+    expect(isDebugLeaseAuthorized({ ...base, captureExpiresAt: '2026-12-23' }, NOW)).toBe(false);
+    expect(isDebugLeaseAuthorized(base, Number.NaN)).toBe(false);
+    expect(
+      buildDebugPlaybackStatusFrame({ ...base, captureExpiresAt: null }, NOW, { speech: 'ok' })
+    ).toBeNull();
+  });
+  it('decoder rejects an active frame without a valid cutoff', () => {
+    const { capture_expires_at: _drop, ...noCutoff } = ACTIVE_RAW;
+    expect(decodeDebugTranscriptState(noCutoff).ok).toBe(false);
+    expect(decodeDebugTranscriptState({ ...ACTIVE_RAW, capture_expires_at: '' }).ok).toBe(false);
+    expect(decodeDebugTranscriptState({ ...ACTIVE_RAW, capture_expires_at: null }).ok).toBe(false);
+    expect(decodeDebugTranscriptState({ ...ACTIVE_RAW, capture_expires_at: 'soon' }).ok).toBe(
+      false
+    );
+    expect(decodeDebugTranscriptState(ACTIVE_RAW).ok).toBe(true);
+  });
+  it('inactive frames need no cutoff', () => {
+    expect(decodeDebugTranscriptState(REVOKED_RAW).ok).toBe(true);
+  });
+  it('rejects non-RFC3339 timestamps that Date.parse accepts', () => {
+    for (const bad of ['2026-12-23', 'Dec 23 2026 05:15:00 GMT', '2026-12-23 05:15:00Z']) {
+      expect(decodeDebugTranscriptState({ ...ACTIVE_RAW, expires_at: bad }).ok).toBe(false);
+    }
+    expect(
+      decodeDebugTranscriptState({ ...ACTIVE_RAW, expires_at: '2026-12-23T06:00:00.123+00:00' }).ok
+    ).toBe(true);
   });
 });
 

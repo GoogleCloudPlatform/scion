@@ -132,11 +132,15 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+function isRfc3339(v: unknown): v is string {
+  return typeof v === 'string' && RFC3339.test(v) && Number.isFinite(Date.parse(v));
+}
+
 function optionalTimestamp(v: unknown, name: string): DecodeResult<string | null> {
   if (v === undefined || v === null || v === '') return { ok: true, value: null };
-  if (typeof v !== 'string' || !Number.isFinite(Date.parse(v))) {
-    return fail(`invalid ${name}`);
-  }
+  if (!isRfc3339(v)) return fail(`invalid ${name}`);
   return { ok: true, value: v };
 }
 
@@ -161,6 +165,7 @@ export function decodeDebugTranscriptState(raw: unknown): DecodeResult<DebugTran
   if (raw.active && stopReason !== null) return fail('active frame carries stop_reason');
   const capture = optionalTimestamp(raw.capture_expires_at, 'capture_expires_at');
   if (!capture.ok) return capture;
+  if (raw.active && capture.value === null) return fail('active frame lacks capture_expires_at');
   const expires = optionalTimestamp(raw.expires_at, 'expires_at');
   if (!expires.ok) return expires;
   return {
@@ -180,7 +185,7 @@ export function decodeDebugTranscriptState(raw: unknown): DecodeResult<DebugTran
 // ---------------------------------------------------------------------------
 
 export interface DebugLeaseState {
-  readonly lastEpoch: number;
+  readonly sessionEpoch: number;
   readonly active: boolean;
   readonly captureExpiresAt: string | null;
   readonly expiresAt: string | null;
@@ -192,7 +197,7 @@ export interface DebugLeaseState {
 }
 
 export const INITIAL_DEBUG_LEASE_STATE: DebugLeaseState = Object.freeze({
-  lastEpoch: 0,
+  sessionEpoch: 0,
   active: false,
   captureExpiresAt: null,
   expiresAt: null,
@@ -214,23 +219,35 @@ export function markExplicitStart(state: DebugLeaseState): DebugLeaseState {
   return { ...state, explicitStartPending: true };
 }
 
+function earlier(a: string | null, b: string | null): string | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Date.parse(b) < Date.parse(a) ? b : a;
+}
+
 /**
- * Applies a decoded state frame. Epochs must strictly increase. After any
- * inactive frame an active frame is ignored unless the user explicitly started
- * a new lease; reconnects and gate recovery never restart capture.
+ * Applies a decoded state frame. \`frame.epoch\` is the Hub *session
+ * connection* epoch (not a per-frame sequence), so several frames legitimately
+ * share one epoch.
+ * - Any frame with an older epoch is ignored; an older epoch never un-fences.
+ * - An inactive frame at the current or a newer epoch applies immediately,
+ *   cancels a pending Start and fences later active frames.
+ * - After an inactive frame, active frames are ignored unless the user
+ *   explicitly started a new lease (reconnects and gate recovery never restart).
+ * - Re-delivery of the same lease (repeat or reconnect) never extends deadlines.
  */
 export function reduceDebugTranscriptState(
   state: DebugLeaseState,
   frame: DebugTranscriptStateFrame
 ): DebugLeaseReduction {
-  if (frame.epoch <= state.lastEpoch) {
+  if (frame.epoch < state.sessionEpoch) {
     return { state, applied: false, ignored: 'stale_epoch' };
   }
   if (!frame.active) {
     return {
       applied: true,
       state: {
-        lastEpoch: frame.epoch,
+        sessionEpoch: frame.epoch,
         active: false,
         captureExpiresAt: null,
         expiresAt: frame.expiresAt,
@@ -241,20 +258,22 @@ export function reduceDebugTranscriptState(
     };
   }
   if (state.awaitingExplicitStart && !state.explicitStartPending) {
-    // Consume the epoch so a replay cannot sneak in later, but stay inactive.
     return {
-      state: { ...state, lastEpoch: frame.epoch },
+      state: { ...state, sessionEpoch: frame.epoch },
       applied: false,
       ignored: 'restart_requires_user_start',
     };
   }
+  const sameLease = state.active;
   return {
     applied: true,
     state: {
-      lastEpoch: frame.epoch,
+      sessionEpoch: frame.epoch,
       active: true,
-      captureExpiresAt: frame.captureExpiresAt,
-      expiresAt: frame.expiresAt,
+      captureExpiresAt: sameLease
+        ? earlier(state.captureExpiresAt, frame.captureExpiresAt)
+        : frame.captureExpiresAt,
+      expiresAt: sameLease ? earlier(state.expiresAt, frame.expiresAt) : frame.expiresAt,
       awaitingExplicitStart: false,
       explicitStartPending: false,
       stop: null,
@@ -262,14 +281,14 @@ export function reduceDebugTranscriptState(
   };
 }
 
-/** True while the lease is active and its capture cutoff has not passed. */
+/**
+ * True only while the lease is active AND a valid bounded capture cutoff exists
+ * that has not passed. Fails closed on a missing/invalid cutoff or clock.
+ */
 export function isDebugLeaseAuthorized(state: DebugLeaseState, nowMs: number): boolean {
-  if (!state.active) return false;
-  if (state.captureExpiresAt) {
-    const cutoff = Date.parse(state.captureExpiresAt);
-    if (Number.isFinite(cutoff) && nowMs >= cutoff) return false;
-  }
-  return true;
+  if (!state.active || !Number.isFinite(nowMs)) return false;
+  if (!isRfc3339(state.captureExpiresAt)) return false;
+  return nowMs < Date.parse(state.captureExpiresAt);
 }
 
 // ---------------------------------------------------------------------------
@@ -328,7 +347,7 @@ export function buildDebugPlaybackStatusFrame(
   nowMs: number,
   input: DebugPlaybackStatusInput
 ): DebugPlaybackStatusFrame | null {
-  if (!isDebugLeaseAuthorized(state, nowMs) || state.lastEpoch < 1) return null;
+  if (!isDebugLeaseAuthorized(state, nowMs) || state.sessionEpoch < 1) return null;
   if (input.cue === undefined && input.speech === undefined) return null;
   if (input.cue !== undefined && !isOneOf(DEBUG_CUE_STATUSES, input.cue)) return null;
   if (input.speech !== undefined && !isOneOf(DEBUG_SPEECH_STATUSES, input.speech)) return null;
@@ -345,7 +364,7 @@ export function buildDebugPlaybackStatusFrame(
   return {
     v: 1,
     type: DEBUG_PLAYBACK_STATUS_TYPE,
-    epoch: state.lastEpoch,
+    epoch: state.sessionEpoch,
     ...(input.playbackId ? { playback_id: input.playbackId } : {}),
     ...(input.generation ? { generation: input.generation } : {}),
     ...(input.cue ? { cue_playback: input.cue } : {}),
