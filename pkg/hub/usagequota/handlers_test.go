@@ -272,7 +272,8 @@ func TestSweepQuotaUsageDaily_PreservesOpenWeekAcrossMonthBoundary(t *testing.T)
 	cutoff := QuotaUsageRetentionCutoff(now, 7) // floored to 35 days = 2026-10-27
 	deleted, err := deps.st.SweepQuotaUsageDaily(ctx, cutoff, 100)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), deleted)
+	// Old day fanned out across 4 scopes (agent, project, user, user_project).
+	assert.Equal(t, int64(4), deleted)
 
 	// Old day was swept.
 	oldSum, err := deps.st.SumQuotaUsageWindow(ctx, store.UsageScopeKindUser, userID, "", oldDay, oldDay.AddDate(0, 0, 1))

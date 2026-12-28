@@ -419,7 +419,7 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 		entries = append(entries, userEntries...)
 	}
 
-	visibleProjects, err := s.listCandidateUserProjectsForCaller(ctx, caller, targetUserID, boundaryProjectID, evalCache, openRows, monthUPSums, includeCost)
+	visibleProjects, err := s.listCandidateUserProjectsForCaller(ctx, caller, targetUserID, boundaryProjectID, evalCache, openRows, monthUPSums, includeCost, includeOperationalQuotas)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -476,6 +476,7 @@ func (s *Server) listCandidateUserProjectsForCaller(
 	openRows []*store.UsageBudgetState,
 	monthUPSums map[string]store.UsageBudgetCounterSum,
 	includeCost bool,
+	includeOperationalQuotas bool,
 ) ([]string, error) {
 	if boundaryProjectID != "" {
 		// Verify the caller can actually read the boundary project.
@@ -517,7 +518,7 @@ func (s *Server) listCandidateUserProjectsForCaller(
 
 	// Collect project-scoped bindings for user_project budget limits
 	// and detect whether a hub-wide default (>0) applies across projects.
-	upLimitSpecs := store.UsageBudgetLimitSpecsByScope(store.UsageScopeKindUserProject, includeCost)
+	upLimitSpecs := store.UsageBudgetLimitSpecsByScopeFiltered(store.UsageScopeKindUserProject, includeCost, includeOperationalQuotas)
 	upDefIDs := make(map[string]bool, len(upLimitSpecs))
 	hasHubWideUPDefault := false
 	for _, ls := range upLimitSpecs {
@@ -647,9 +648,15 @@ func (s *Server) buildBudgetEntries(
 			continue
 		}
 
-		capVal, action, err := evalCache.resolveForDef(
-			ctx, def, spec.bindingSubject, spec.bindingScope, spec.bindingScopeID,
-		)
+		var capVal int64
+		var action string
+		if spec.scopeKind == store.UsageScopeKindAgent {
+			capVal, action, err = evalCache.resolveAgentDefaultForDef(ctx, def, spec.bindingScopeID)
+		} else {
+			capVal, action, err = evalCache.resolveForDef(
+				ctx, def, spec.bindingSubject, spec.bindingScope, spec.bindingScopeID,
+			)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -701,7 +708,7 @@ func (s *Server) buildBudgetEntries(
 
 		if spec.counterColumn == store.UsageBudgetCounterQuotaMillis {
 			qSum, qErr := s.store.SumQuotaUsageWindow(
-				ctx, spec.scopeKind, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+				ctx, spec.scopeKind, spec.scopeID, quotaUsageProjectScopeID(spec), spec.windowStartUTC, spec.windowEndUTC,
 			)
 			if qErr != nil {
 				return nil, qErr

@@ -56,13 +56,26 @@ func (s *Server) tokenBudgetsEnabled() bool {
 		s.experimentEnabled(experiments.TokenomicsTokenBudgets)
 }
 
-// resolveAdmissionBillingUserID resolves the billing user for admission using
-// the exact same store resolver (resolveBillingUserIDTx) that populates
-// run_attribution.billing_user_id, ensuring attribution and admission never
-// disagree. Principal-less agents return "".
+// resolveAdmissionBillingUserID resolves the billing user for admission.
+// When operational quotas are enabled and agent.ID is set, it checks the
+// immutable quota_agent_origins record first (preserving explicit nil for
+// principal-less parents) before falling back to ResolveBillingUserID.
+// Store lookup errors are returned and never silently treated as nil.
 func (s *Server) resolveAdmissionBillingUserID(ctx context.Context, agent *store.Agent) (string, error) {
 	if s == nil || s.store == nil || agent == nil {
 		return "", nil
+	}
+	if s.operationalQuotasEnabled() && agent.ID != "" {
+		origin, err := s.store.GetAgentQuotaOrigin(ctx, agent.ID)
+		if err == nil && origin != nil {
+			if origin.InheritedUserID == nil {
+				return "", nil
+			}
+			return *origin.InheritedUserID, nil
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return "", fmt.Errorf("resolve agent quota origin for admission: %w", err)
+		}
 	}
 	uid, err := s.store.ResolveBillingUserID(ctx, agent.OwnerID, agent.CreatedBy, agent.Ancestry)
 	if err != nil {
@@ -147,9 +160,10 @@ func (s *Server) checkTokenBudgetAdmissionOpts(ctx context.Context, agent *store
 		return err
 	}
 
-	// Pass zero time.Time{} so IsScopeExhaustedForAction uses the evaluator's clock.
-	status, err := eval.IsScopeExhaustedForAction(
+	// Pass zero time.Time{} so IsAgentScopeExhaustedForAction uses the evaluator's clock.
+	status, err := eval.IsAgentScopeExhaustedForAction(
 		ctx,
+		agent.ID,
 		agent.ProjectID,
 		billingUserID,
 		time.Time{},

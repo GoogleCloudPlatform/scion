@@ -202,7 +202,20 @@ func (s *Server) commitAgentCreate(ctx context.Context, w agentCreateWrite) erro
 					}
 				}
 			}
-			if err := tx.CreateAgent(ctx, agent); err != nil {
+			if s.operationalQuotasEnabled() {
+				if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil {
+					originReq := &store.AgentQuotaOriginRequest{
+						ParentAgentID:         agentIdent.ID(),
+						PresentedRunID:        presentedAgentTokenRunID(ctx),
+						PresentedCredentialID: GetAgentCredentialIDFromContext(ctx),
+					}
+					if err := tx.CreateAgentWithQuotaOrigin(ctx, agent, originReq); err != nil {
+						return err
+					}
+				} else if err := tx.CreateAgent(ctx, agent); err != nil {
+					return err
+				}
+			} else if err := tx.CreateAgent(ctx, agent); err != nil {
 				return err
 			}
 			// §4 start double-check: after inserting the new agent row, verify

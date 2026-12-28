@@ -405,7 +405,9 @@ func (s *Server) listLimitDefinitions(w http.ResponseWriter, r *http.Request) {
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	if !s.experimentEnabled(experiments.TokenomicsTokenBudgets) || !s.experimentEnabled(experiments.TokenomicsPricing) {
+	if !s.experimentEnabled(experiments.TokenomicsTokenBudgets) ||
+		!s.experimentEnabled(experiments.TokenomicsPricing) ||
+		!s.operationalQuotasEnabled() {
 		filtered := make([]*store.LimitDefinition, 0, len(defs))
 		for _, def := range defs {
 			if !s.usageBudgetResourceVisible(def.ResourceType) {
@@ -615,6 +617,14 @@ func (s *Server) createEntitlement(w http.ResponseWriter, r *http.Request, limit
 		}
 		return
 	}
+	if err := usagequota.ValidateOperationalQuotaBindingShape(r.Context(), s.store, limitDef.Name, req.SubjectType, req.SubjectID, req.ScopeType, req.ScopeID); err != nil {
+		if errors.Is(err, store.ErrInvalidInput) {
+			BadRequest(w, err.Error())
+		} else {
+			writeErrorFromErr(w, err, "")
+		}
+		return
+	}
 
 	now := time.Now()
 	binding := &store.EntitlementBinding{
@@ -654,6 +664,10 @@ func (s *Server) createEntitlement(w http.ResponseWriter, r *http.Request, limit
 				}
 			}
 		}
+	}
+
+	if store.IsWeightedPooledGroupBudgetLimit(limitDef.Name) {
+		s.usageQuotaArea().OnWeightedGroupBindingCreated(r.Context(), limitDef, created)
 	}
 
 	setEntitlementETag(w, created)
@@ -811,6 +825,14 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 		}
 		return
 	}
+	if err := usagequota.ValidateOperationalQuotaBindingShape(r.Context(), s.store, limitDef.Name, req.SubjectType, req.SubjectID, req.ScopeType, req.ScopeID); err != nil {
+		if errors.Is(err, store.ErrInvalidInput) {
+			BadRequest(w, err.Error())
+		} else {
+			writeErrorFromErr(w, err, "")
+		}
+		return
+	}
 
 	tokenAction, err := normalizeAndValidateTokenAction(req.TokenAction, limitDef.ResourceType)
 	if err != nil {
@@ -891,6 +913,10 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 		}
 	}
 
+	if store.IsWeightedPooledGroupBudgetLimit(limitDef.Name) {
+		s.usageQuotaArea().OnWeightedGroupBindingUpdated(r.Context(), limitDef, &prev, updated)
+	}
+
 	setEntitlementETag(w, updated)
 	writeJSON(w, http.StatusOK, updated)
 
@@ -947,6 +973,10 @@ func (s *Server) deleteEntitlement(w http.ResponseWriter, r *http.Request, id st
 					"binding_id", id, "group_id", existing.SubjectID, "error", seedErr)
 			}
 		}
+	}
+
+	if existing != nil && limitDef != nil && store.IsWeightedPooledGroupBudgetLimit(limitDef.Name) {
+		s.usageQuotaArea().OnWeightedGroupBindingDeleted(r.Context(), limitDef, existing)
 	}
 
 	w.WriteHeader(http.StatusNoContent)

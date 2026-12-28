@@ -342,7 +342,8 @@ func (s *Server) PooledGroupResolver() *PooledGroupResolver {
 	return s.pooledGroupResolver
 }
 
-// InvalidatePooledGroupCacheAll clears this replica's pooled-group cache.
+// InvalidatePooledGroupCacheAll clears this replica's pooled-group cache
+// (and its independent weighted-group quota cache).
 func (s *Server) InvalidatePooledGroupCacheAll() {
 	if s == nil {
 		return
@@ -353,10 +354,11 @@ func (s *Server) InvalidatePooledGroupCacheAll() {
 	if r != nil {
 		r.InvalidateAll()
 	}
+	s.usageQuotaArea().WeightedGroups().InvalidateAll()
 }
 
 // InvalidatePooledGroupCacheForUser evicts userID from this replica's
-// pooled-group cache.
+// pooled-group cache (and its independent weighted-group quota cache).
 func (s *Server) InvalidatePooledGroupCacheForUser(userID string) {
 	if s == nil || userID == "" {
 		return
@@ -367,4 +369,5 @@ func (s *Server) InvalidatePooledGroupCacheForUser(userID string) {
 	if r != nil {
 		r.InvalidateUser(userID)
 	}
+	s.usageQuotaArea().WeightedGroups().InvalidateUser(userID)
 }
