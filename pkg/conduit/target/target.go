@@ -42,6 +42,11 @@ import (
 // absent or differs from the agent the broker is actually acting on.
 var ErrAgentMismatch = errors.New("conduit target: grant agent_id does not match the agent acted on")
 
+// ErrDesktopStreamsDisabled refuses every stream on a desktop target until
+// a pinned desktop stream kind exists: a desktop guest never accepts an
+// agent-style tcp/pty/ssh grant.
+var ErrDesktopStreamsDisabled = fmt.Errorf("%w: desktop targets accept no streams yet", grant.ErrExpectation)
+
 // ErrNoKeys means the target has no grant keys from the hub yet.
 var ErrNoKeys = errors.New("conduit target: no grant keys")
 
@@ -95,7 +100,7 @@ func (h *KeyHolder) Lookup(kid string) (grant.PublicKey, bool) {
 // no launch id is admitted as "gen-<N>" and every grant for it is minted
 // against "gen-<N>". Build it with IdentityFromWelcome.
 type Identity struct {
-	Kind        string // grant.TargetKindAgent | grant.TargetKindBroker
+	Kind        string // grant.TargetKindAgent | grant.TargetKindBroker (grant.TargetKindDesktop is refused by the Verifier)
 	ID          string
 	ProjectID   string // agents: the agent's project; brokers: unused (see Acting)
 	Incarnation string // Welcome.endpoint_incarnation (the admitted value)
@@ -174,6 +179,10 @@ func (v *Verifier) VerifyStreamOpen(ctx context.Context, b Binding, open *condui
 		if a, ok := params[grant.ParamAgentID]; ok && a != v.Identity.ID {
 			return nil, ErrAgentMismatch
 		}
+	case grant.TargetKindDesktop:
+		// No desktop stream kind exists yet, so a desktop target accepts
+		// nothing: never fall back to the agent/tcp path.
+		return nil, ErrDesktopStreamsDisabled
 	default:
 		return nil, fmt.Errorf("%w: target kind %q", grant.ErrExpectation, v.Identity.Kind)
 	}

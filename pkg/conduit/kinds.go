@@ -30,6 +30,9 @@ const (
 	PrincipalAgent     PrincipalKind = "agent"
 	PrincipalUser      PrincipalKind = "user"
 	PrincipalRelayPeer PrincipalKind = "relay-peer"
+	// PrincipalDesktop is a managed desktop guest workload. It is a distinct
+	// kind, never an agent surrogate: its principal id is the allocation id.
+	PrincipalDesktop PrincipalKind = "desktop"
 )
 
 var principalToProto = map[PrincipalKind]conduitv1.PrincipalKind{
@@ -37,6 +40,7 @@ var principalToProto = map[PrincipalKind]conduitv1.PrincipalKind{
 	PrincipalAgent:     conduitv1.PrincipalKind_PRINCIPAL_KIND_AGENT,
 	PrincipalUser:      conduitv1.PrincipalKind_PRINCIPAL_KIND_USER,
 	PrincipalRelayPeer: conduitv1.PrincipalKind_PRINCIPAL_KIND_RELAY_PEER,
+	PrincipalDesktop:   conduitv1.PrincipalKind_PRINCIPAL_KIND_DESKTOP,
 }
 
 // Proto converts k to its wire enum. Unknown kinds map to UNSPECIFIED,

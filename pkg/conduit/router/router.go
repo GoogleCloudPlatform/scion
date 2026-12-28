@@ -94,7 +94,7 @@ func (o Op) String() string {
 // Request names the target and what the caller needs.
 type Request struct {
 	Op   Op
-	Kind string // registry.PrincipalAgent | registry.PrincipalBroker
+	Kind string // registry.PrincipalAgent | PrincipalBroker | PrincipalDesktop
 	ID   string
 	// Want is the complete expectation except Incarnation, which must be
 	// empty: the router derives it from Agent / BrokerIncarnation.
@@ -103,6 +103,11 @@ type Request struct {
 	Agent relay.AgentIncarnationFacts
 	// BrokerIncarnation: the broker incarnation the caller knows (brokers).
 	BrokerIncarnation string
+	// DesktopIncarnation: the Hub-minted incarnation from the authoritative
+	// desktop row (desktops). ID is the allocation id; Want.ProjectID and
+	// Want.ExecScope (the desktop id) are required for a desktop request.
+	// A transport session id or epoch never stands in for it.
+	DesktopIncarnation string
 }
 
 // Config configures a Router.
@@ -201,6 +206,8 @@ func (r *Router) wants(req Request) ([]registry.Want, error) {
 		incs = relay.RouteAgentIncarnations(req.Agent)
 	case registry.PrincipalBroker:
 		incs = relay.RouteBrokerIncarnations(req.BrokerIncarnation)
+	case registry.PrincipalDesktop:
+		incs = relay.RouteDesktopIncarnations(req.DesktopIncarnation)
 	default:
 		return nil, fmt.Errorf("%w: principal kind %q is not routable", ErrInvalidRequest, req.Kind)
 	}

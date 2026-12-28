@@ -85,6 +85,18 @@ func TestAdmitAgentIncarnation(t *testing.T) {
 	}
 }
 
+// TestRouteDesktopIncarnations: a desktop routes on exactly the
+// authoritative Hub-minted incarnation, with no generation fallback and no
+// value at all (which fails the request closed) when none is known.
+func TestRouteDesktopIncarnations(t *testing.T) {
+	if got := relay.RouteDesktopIncarnations("inc-1"); len(got) != 1 || got[0] != (relay.Incarnation{Value: "inc-1"}) {
+		t.Fatalf("RouteDesktopIncarnations(inc-1) = %+v", got)
+	}
+	if got := relay.RouteDesktopIncarnations(""); len(got) != 0 {
+		t.Fatalf("RouteDesktopIncarnations(\"\") = %+v, want none", got)
+	}
+}
+
 // TestAdmitBrokerIncarnation: without an authoritative value (the hub
 // keeps none for brokers) a broker Hello must carry its process start id,
 // and one without it is refused with 4400 bad_hello; with an authoritative
@@ -213,6 +225,18 @@ func TestAdmissionRefusals(t *testing.T) {
 			wantCode: conduit.CloseForbidden, wantToken: relay.ReasonForbidden},
 		{name: "relay-peer may not hold a session", principal: relay.Principal{Kind: registry.PrincipalRelayPeer, ID: "relay-z"},
 			hello:    &conduitv1.Hello{PrincipalKind: conduitv1.PrincipalKind_PRINCIPAL_KIND_RELAY_PEER, PrincipalId: "relay-z"},
+			wantCode: conduit.CloseForbidden, wantToken: relay.ReasonForbidden},
+		// Production admission of desktop guests is disabled: a correctly
+		// authenticated desktop principal with a matching Hello is refused
+		// 4403 and writes no row, and neither kind can pose as the other.
+		{name: "desktop principal admission disabled", principal: relay.Principal{Kind: registry.PrincipalDesktop, ID: "alloc-1", ProjectID: project},
+			hello:    relaytest.DesktopHello("alloc-1", "inc-1"),
+			wantCode: conduit.CloseForbidden, wantToken: relay.ReasonForbidden},
+		{name: "desktop hello on an agent principal", principal: relay.Principal{Kind: registry.PrincipalAgent, ID: "alloc-1", ProjectID: project,
+			Agent: relay.AgentIncarnationFacts{LaunchID: "inc-1", Generation: 1}}, hello: relaytest.DesktopHello("alloc-1", "inc-1"),
+			wantCode: conduit.CloseForbidden, wantToken: relay.ReasonForbidden},
+		{name: "agent hello on a desktop principal", principal: relay.Principal{Kind: registry.PrincipalDesktop, ID: agentID, ProjectID: project},
+			hello:    relaytest.AgentHello(agentID, "L2", ""),
 			wantCode: conduit.CloseForbidden, wantToken: relay.ReasonForbidden},
 		{name: "session not admissible (no project)", principal: noProject, hello: l2,
 			wantCode: conduit.CloseForbidden, wantToken: relay.ReasonForbidden},

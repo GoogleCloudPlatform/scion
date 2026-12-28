@@ -71,3 +71,37 @@ func TestStreamKindsMatchGrant(t *testing.T) {
 		t.Fatalf("wire kinds %d, mapped kinds %d, table %d: keep the lists in step", n, len(streamToProto), len(tests))
 	}
 }
+
+// TestPrincipalKindWireValues pins the append-only wire values and that a
+// peer that predates a value (or any unknown value) is refused rather than
+// mapped to another kind.
+func TestPrincipalKindWireValues(t *testing.T) {
+	for _, tc := range []struct {
+		kind  PrincipalKind
+		wire  string
+		proto conduitv1.PrincipalKind
+		num   int32
+	}{
+		{PrincipalBroker, "broker", conduitv1.PrincipalKind_PRINCIPAL_KIND_BROKER, 1},
+		{PrincipalAgent, "agent", conduitv1.PrincipalKind_PRINCIPAL_KIND_AGENT, 2},
+		{PrincipalUser, "user", conduitv1.PrincipalKind_PRINCIPAL_KIND_USER, 3},
+		{PrincipalRelayPeer, "relay-peer", conduitv1.PrincipalKind_PRINCIPAL_KIND_RELAY_PEER, 4},
+		{PrincipalDesktop, "desktop", conduitv1.PrincipalKind_PRINCIPAL_KIND_DESKTOP, 5},
+	} {
+		if string(tc.kind) != tc.wire || tc.kind.Proto() != tc.proto || int32(tc.proto) != tc.num {
+			t.Errorf("%s: wire %q proto %v (%d)", tc.kind, tc.kind, tc.kind.Proto(), int32(tc.kind.Proto()))
+		}
+		got, err := PrincipalKindFromProto(tc.proto)
+		if err != nil || got != tc.kind {
+			t.Errorf("PrincipalKindFromProto(%v) = %q, %v", tc.proto, got, err)
+		}
+	}
+	for _, p := range []conduitv1.PrincipalKind{conduitv1.PrincipalKind_PRINCIPAL_KIND_UNSPECIFIED, 6, 99} {
+		if got, err := PrincipalKindFromProto(p); err == nil {
+			t.Errorf("PrincipalKindFromProto(%d) = %q, want an error", int32(p), got)
+		}
+	}
+	if PrincipalKind("desktop-ish").Proto() != conduitv1.PrincipalKind_PRINCIPAL_KIND_UNSPECIFIED {
+		t.Error("an unknown kind string must map to UNSPECIFIED")
+	}
+}

@@ -72,11 +72,14 @@ const (
 	StreamKindEvents = "events"
 )
 
-// Canonical target principal kinds (contracts.md §2). Only brokers and agents
-// accept streams.
+// Canonical target principal kinds (contracts.md §2). Brokers and agents
+// accept streams; desktop is a distinct target kind (ID = allocation id)
+// that no target verifier accepts yet, so no desktop grant can open a
+// stream until a desktop stream kind exists.
 const (
-	TargetKindBroker = "broker"
-	TargetKindAgent  = "agent"
+	TargetKindBroker  = "broker"
+	TargetKindAgent   = "agent"
+	TargetKindDesktop = "desktop"
 )
 
 // SubjectUserPrefix starts the sub of every grant the hub mints for a
@@ -201,7 +204,7 @@ type Target struct {
 }
 
 func (t Target) complete() bool {
-	return (t.Kind == TargetKindAgent || t.Kind == TargetKindBroker) &&
+	return (t.Kind == TargetKindAgent || t.Kind == TargetKindBroker || t.Kind == TargetKindDesktop) &&
 		t.ID != "" && t.EndpointIncarnation != "" && t.SessionID != "" && t.ConnectionEpoch > 0
 }
 

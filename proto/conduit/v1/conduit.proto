@@ -45,13 +45,15 @@ message Frame {
 }
 
 // PrincipalKind identifies who dialed the session. Canonical strings:
-// broker, agent, user, relay-peer. The zero value is rejected.
+// broker, agent, user, relay-peer, desktop. The zero value is rejected.
+// Values are append-only: peers that predate a value reject it as unknown.
 enum PrincipalKind {
   PRINCIPAL_KIND_UNSPECIFIED = 0;
   PRINCIPAL_KIND_BROKER = 1;
   PRINCIPAL_KIND_AGENT = 2;
   PRINCIPAL_KIND_USER = 3;
   PRINCIPAL_KIND_RELAY_PEER = 4;
+  PRINCIPAL_KIND_DESKTOP = 5;
 }
 
 // StreamKind defines the target-side semantics of a stream. Canonical

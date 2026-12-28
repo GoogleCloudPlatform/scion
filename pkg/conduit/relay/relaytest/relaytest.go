@@ -279,6 +279,15 @@ func BrokerHello(id, incarnation string) *conduitv1.Hello {
 	}
 }
 
+// DesktopHello builds a desktop guest Hello.
+func DesktopHello(allocationID, incarnation string) *conduitv1.Hello {
+	return &conduitv1.Hello{
+		PrincipalKind: conduitv1.PrincipalKind_PRINCIPAL_KIND_DESKTOP,
+		PrincipalId:   allocationID,
+		Capabilities:  &conduitv1.Capabilities{EndpointIncarnation: incarnation},
+	}
+}
+
 // UserHello builds a user Hello.
 func UserHello(id string) *conduitv1.Hello {
 	return &conduitv1.Hello{PrincipalKind: conduitv1.PrincipalKind_PRINCIPAL_KIND_USER, PrincipalId: id, Capabilities: &conduitv1.Capabilities{}}

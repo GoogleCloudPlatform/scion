@@ -160,6 +160,17 @@ func RouteBrokerIncarnations(known string) []Incarnation {
 	return []Incarnation{{Value: known}}
 }
 
+// RouteDesktopIncarnations lists the incarnations a router may ask for a
+// desktop allocation: exactly the Hub-minted incarnation of the
+// authoritative desktop row, and none when the caller has none (the
+// request then fails closed). There is no generation fallback.
+func RouteDesktopIncarnations(authoritative string) []Incarnation {
+	if authoritative == "" {
+		return nil
+	}
+	return []Incarnation{{Value: authoritative}}
+}
+
 // admitIncarnation applies the policy for p's kind. Users carry no
 // incarnation.
 func admitIncarnation(p Principal, presented string) (Incarnation, error) {
