@@ -171,6 +171,7 @@ func TestNoDispatchLines_HaveMatchingBundledAudio(t *testing.T) {
 	texts := []string{
 		NoDispatchUnclearIntentText, NoDispatchTemporaryFailureText, NoDispatchRecipientVerificationText,
 		NoDispatchUnsupportedText, ProjectCountUnavailableText, NoPriorAnswerText,
+		NoDispatchRetryText, NoDispatchBodyPromptText, NoDispatchOfferAskText, NoDispatchOfferDeclinedText,
 	}
 	seen := map[string]bool{}
 	for _, text := range texts {
@@ -300,8 +301,12 @@ func TestClassifyNoPlanTurn_ObservedEvidence(t *testing.T) {
 		ev   *SealedEvidence
 		want NoDispatchCategory
 	}{
-		{"words_known_or_not_are_unsupported", "What is the weather?", nil, NoDispatchUnsupported},
-		{"words_with_unavailable_evidence_still_unsupported", "What is the weather?", &SealedEvidence{Unavailable: true}, NoDispatchUnsupported},
+		{"known_limitation_project_count", "How many projects do I have?", nil, NoDispatchUnsupported},
+		{"known_limitation_prior_answer", "What was the last thing you told me?", nil, NoDispatchUnsupported},
+		{"unrecognized_words_stay_neutral", "What is the weather?", nil, NoDispatchNoAnswer},
+		{"words_with_unavailable_evidence_stay_neutral", "What is the weather?", &SealedEvidence{Unavailable: true}, NoDispatchNoAnswer},
+		{"bare_hesitation_is_unclear", "um uh", nil, NoDispatchUnclearIntent},
+		{"hesitation_inside_a_request_is_not_a_fragment", "um what is the weather", nil, NoDispatchNoAnswer},
 		{"unintelligible_final_evidence", "", final, NoDispatchUnclearIntent},
 		{"unavailable_evidence_no_words", "", &SealedEvidence{Unavailable: true}, NoDispatchTemporaryFailure},
 		{"conflicting_evidence_no_words", "", &SealedEvidence{Conflicting: true}, NoDispatchTemporaryFailure},
@@ -318,7 +323,61 @@ func TestClassifyNoPlanTurn_ObservedEvidence(t *testing.T) {
 	if got := noDispatchText(NoDispatchUnsupported, "How many projects do I have?"); got != ProjectCountUnavailableText {
 		t.Errorf("project count line = %q", got)
 	}
-	if got := noDispatchText(NoDispatchUnsupported, "What is the weather?"); got != NoDispatchUnsupportedText {
+	if got := noDispatchText(NoDispatchNoAnswer, "What is the weather?"); got != NoDispatchUnsupportedText {
 		t.Errorf("weather line = %q", got)
+	}
+}
+
+func TestNoSilentTurn_AmbiguousFragmentAndKnownLimitationTakeDistinctPaths(t *testing.T) {
+	want := map[string]struct {
+		cat  NoDispatchCategory
+		text string
+	}{
+		"um uh":                        {NoDispatchUnclearIntent, NoDispatchUnclearIntentText},
+		"What is the weather?":         {NoDispatchNoAnswer, NoDispatchUnsupportedText},
+		"How many projects do I have?": {NoDispatchUnsupported, ProjectCountUnavailableText},
+	}
+	i := 0
+	for words, w := range want {
+		i++
+		prov := &fixedPlanProvider{plan: ProviderPlan{}}
+		sess, disp, ready := newDirectAnswersTestSession(t, prov, true)
+		commitDirectTurn(t, sess, ready.Epoch, "utt_amb", "req_amb", words)
+		if len(disp.SentDMs()) != 0 {
+			t.Fatalf("%q: sent a DM", words)
+		}
+		var texts []string
+		for _, m := range sess.OutboundMessages() {
+			if c, ok := m.(CaptionUpdateMessage); ok {
+				texts = append(texts, c.Text)
+			}
+		}
+		if len(texts) != 1 || texts[0] != w.text {
+			t.Fatalf("%q: captions = %q, want %q", words, texts, w.text)
+		}
+		found := false
+		for _, ev := range sess.Timeline() {
+			if ev.Kind == TimelineNoDispatch && ev.Detail == "utt_amb category="+string(w.cat) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%q: timeline lacks category %q: %+v", words, w.cat, sess.Timeline())
+		}
+	}
+}
+
+func TestNoDispatch_RetryLineOffersNothing(t *testing.T) {
+	if noDispatchOffersAgent(NoDispatchRetryText) {
+		t.Fatal("the retry line must not arm an offer")
+	}
+	if local := noDispatchLocalSpeech(NoDispatchRetryText); local == nil {
+		t.Fatal("retry line has no bundled audio")
+	}
+	if repliesRecognizable("", nil) || repliesRecognizable("", &SealedEvidence{Unavailable: true}) {
+		t.Fatal("no words and no final evidence must not count as recognizable")
+	}
+	if !repliesRecognizable("", &SealedEvidence{Final: true}) || !repliesRecognizable("hello", nil) {
+		t.Fatal("final evidence or words must count as recognizable")
 	}
 }

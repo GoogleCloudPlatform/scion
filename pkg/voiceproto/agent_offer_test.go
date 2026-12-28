@@ -214,7 +214,7 @@ func TestAgentOffer_OfferAfterEachOfferingCategory(t *testing.T) {
 			t.Errorf("%q should arm an offer", text)
 		}
 	}
-	for _, text := range []string{NoDispatchRecipientVerificationText, NoDispatchBodyPromptText, ProjectCountUnavailableText, NoPriorAnswerText} {
+	for _, text := range []string{NoDispatchRetryText, NoDispatchRecipientVerificationText, NoDispatchBodyPromptText, ProjectCountUnavailableText, NoPriorAnswerText} {
 		if noDispatchOffersAgent(text) {
 			t.Errorf("%q must not arm an offer", text)
 		}
@@ -283,7 +283,7 @@ func TestAgentOffer_LaterCompleteRequestStillUsesNormalPath(t *testing.T) {
 	}
 }
 
-func TestAgentOffer_YesWhileAwayIsCaptionOnly(t *testing.T) {
+func TestAgentOffer_YesAfterAwayIsAnsweredOnceAndSendsNothing(t *testing.T) {
 	r := newOfferRig(t, []ProviderPlan{{}, offerAdversarial}, nil, nil)
 	r.wantLine(r.say("What is the weather?"), NoDispatchUnsupportedText)
 	if err := r.sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{

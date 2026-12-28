@@ -39,6 +39,10 @@ const (
 	// NoDispatchTemporaryFailure: the turn could not be completed because the
 	// evidence for it was unavailable or incomplete right now.
 	NoDispatchTemporaryFailure NoDispatchCategory = "temporary_failure"
+	// NoDispatchNoAnswer is the neutral diagnostic for words that matched no
+	// known limitation and are not a bare fragment: the session asserts neither
+	// understanding nor a missing capability.
+	NoDispatchNoAnswer NoDispatchCategory = "no_answer"
 	// NoDispatchRecipientVerification: the recipient could not be verified, so
 	// nothing was sent.
 	NoDispatchRecipientVerification NoDispatchCategory = "recipient_verification"
@@ -54,6 +58,10 @@ const (
 	// NoDispatchTemporaryFailureText is spoken and captioned for a temporary
 	// failure.
 	NoDispatchTemporaryFailureText = "I couldn’t finish that just now, and nothing was sent. Please try again, or I can ask an agent."
+	// NoDispatchRetryText is spoken when the turn failed and a spoken reply
+	// could not be recognized (no transcript and no final evidence), so it
+	// offers nothing it could not answer.
+	NoDispatchRetryText = "I couldn’t finish that just now, and nothing was sent. Please try again."
 	// NoDispatchRecipientVerificationText is spoken and captioned when the
 	// recipient could not be verified. It asks for a complete restatement
 	// because nothing from this turn is kept.
@@ -63,7 +71,7 @@ const (
 	NoDispatchBodyPromptText = "What should the message say? Please say the whole request again."
 	// NoDispatchOfferAskText answers an accepted agent offer. It asks for the
 	// recipient and wording only and sends nothing.
-	NoDispatchOfferAskText = "Okay. Who should I ask, and what should the message say? Nothing is sent until you confirm."
+	NoDispatchOfferAskText = "Nothing was sent. Who should I ask, and what should the message say?"
 	// NoDispatchOfferDeclinedText answers a declined agent offer.
 	NoDispatchOfferDeclinedText = "Okay, I won’t."
 
@@ -82,11 +90,13 @@ func noDispatchText(cat NoDispatchCategory, transcript string) string {
 	case NoDispatchUnclearIntent:
 		return NoDispatchUnclearIntentText
 	}
-	switch {
-	case isProjectCountQuery(transcript):
-		return ProjectCountUnavailableText
-	case isExplicitAssistantPriorAnswerQuery(transcript), isAmbiguousPriorAnswerQuery(transcript):
-		return NoPriorAnswerText
+	if cat == NoDispatchUnsupported {
+		switch {
+		case isProjectCountQuery(transcript):
+			return ProjectCountUnavailableText
+		case isExplicitAssistantPriorAnswerQuery(transcript), isAmbiguousPriorAnswerQuery(transcript):
+			return NoPriorAnswerText
+		}
 	}
 	return NoDispatchUnsupportedText
 }
@@ -95,20 +105,52 @@ func noDispatchText(cat NoDispatchCategory, transcript string) string {
 // tool call nor a direct outcome, from what was observed. text is the
 // transcript, or the final sealed evidence text for audio-only turns.
 //
-//   - words that match a known limitation: that specific limitation
-//   - any other words: the neutral "cannot help directly" line, which neither
-//     guesses comprehension nor names a missing capability
+//   - words that match a known limitation: unsupported, with its specific line
+//   - a bare hesitation ("um uh"): unclear intent
+//   - any other words: no_answer, the neutral "cannot help directly" line, which
+//     neither guesses comprehension nor names a missing capability
 //   - no words and final evidence with no words (unintelligible input): unclear
 //   - no words and no final evidence (unavailable, conflicting, canceled or
 //     absent): temporary failure (missing input)
 func classifyNoPlanTurn(text string, ev *SealedEvidence) NoDispatchCategory {
 	if strings.TrimSpace(text) != "" {
-		return NoDispatchUnsupported
+		switch {
+		case isProjectCountQuery(text), isExplicitAssistantPriorAnswerQuery(text), isAmbiguousPriorAnswerQuery(text):
+			return NoDispatchUnsupported
+		case isFillerFragment(text):
+			return NoDispatchUnclearIntent
+		}
+		return NoDispatchNoAnswer
 	}
 	if ev != nil && ev.Final && !ev.Unavailable && !ev.Conflicting && !ev.Canceled {
 		return NoDispatchUnclearIntent
 	}
 	return NoDispatchTemporaryFailure
+}
+
+var fillerWords = map[string]bool{"um": true, "umm": true, "uh": true, "uhh": true, "er": true, "erm": true, "ah": true, "hm": true, "hmm": true, "mm": true, "mhm": true, "huh": true}
+
+// isFillerFragment reports a bare hesitation such as "um uh": every word is a
+// filler. Nothing else is guessed from the words.
+func isFillerFragment(text string) bool {
+	words := strings.Fields(normalizeOfferReply(text))
+	if len(words) == 0 {
+		return false
+	}
+	for _, w := range words {
+		if !fillerWords[w] {
+			return false
+		}
+	}
+	return true
+}
+
+// repliesRecognizable reports whether the session has seen this turn that it
+// can recognize a spoken reply: it has the user's words (typed or final
+// evidence) or final evidence for the turn. Without it an offer could not be
+// answered.
+func repliesRecognizable(words string, ev *SealedEvidence) bool {
+	return strings.TrimSpace(words) != "" || (ev != nil && ev.Final)
 }
 
 // noPlanTurnText returns the effective words of a no-plan turn.
@@ -173,9 +215,14 @@ func classifySendOutcome(out SendOutcome) (NoDispatchCategory, string, bool) {
 // detail carries only the utterance ID and the category. A line that offers
 // to ask an agent arms a bounded, single-use offer. Caller holds s.mu; it is
 // released before return.
-func (s *Session) emitNoDispatchLimitationLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, cat NoDispatchCategory, text, effectiveWords string) error {
+func (s *Session) emitNoDispatchLimitationLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, cat NoDispatchCategory, text, effectiveWords string, recognizable bool) error {
 	if text == "" {
 		text = noDispatchText(cat, effectiveWords)
+	}
+	if !recognizable && text == NoDispatchTemporaryFailureText {
+		// A spoken reply could not be recognized this turn, so do not offer
+		// something the next "yes" could not answer.
+		text = NoDispatchRetryText
 	}
 	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", in.UtteranceID+" category="+string(cat))
 	if noDispatchOffersAgent(text) && s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
@@ -263,6 +310,9 @@ var noDispatchCantHelpPCM []byte
 //go:embed assets/no_dispatch_body_prompt_24k.pcm
 var noDispatchBodyPromptPCM []byte
 
+//go:embed assets/no_dispatch_retry_24k.pcm
+var noDispatchRetryPCM []byte
+
 //go:embed assets/no_dispatch_offer_ask_24k.pcm
 var noDispatchOfferAskPCM []byte
 
@@ -292,6 +342,8 @@ func noDispatchLocalSpeech(text string) *spokenLocalSpeech {
 		pcm = noDispatchRecipientVerificationPCM
 	case NoDispatchUnsupportedText:
 		pcm = noDispatchCantHelpPCM
+	case NoDispatchRetryText:
+		pcm = noDispatchRetryPCM
 	case NoDispatchBodyPromptText:
 		pcm = noDispatchBodyPromptPCM
 	case NoDispatchOfferAskText:

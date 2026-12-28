@@ -2045,7 +2045,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 					s.mu.Unlock()
 					return nil
 				}
-				return s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, cat, line, noPlanTurnText(in.Transcript, sealedEv))
+				return s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, cat, line, noPlanTurnText(in.Transcript, sealedEv), repliesRecognizable(noPlanTurnText(in.Transcript, sealedEv), sealedEv))
 			}
 			return nil
 		}
@@ -2286,7 +2286,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	// only when muted, away or unverified), with zero dispatch receipt and zero
 	// auto-retry, before draining any queued pending replies.
 	words := noPlanTurnText(in.Transcript, sealedEv)
-	speakErr := s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, classifyNoPlanTurn(words, sealedEv), "", words)
+	speakErr := s.emitNoDispatchLimitationLocked(turnCtx, provider, in, turnEpoch, turnID, classifyNoPlanTurn(words, sealedEv), "", words, repliesRecognizable(words, sealedEv))
 
 	// Clear in-flight turn marker before draining queued pending replies.
 	s.mu.Lock()

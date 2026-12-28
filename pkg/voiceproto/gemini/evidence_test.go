@@ -489,8 +489,8 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 			assertNoRecipientLeaked(t, sess.OutboundMessages())
 			pc.AssertPromptHygiene(t, "canary-zebra")
 			// Gemini input transcription is unavailable evidence, so the turn is
-			// a temporary failure, spoken once.
-			providertest.AssertSpokenNoDispatch(t, sess, epoch, voiceproto.NoDispatchTemporaryFailureText)
+			// a temporary failure with a retry line (no offer it could not answer), spoken once.
+			providertest.AssertSpokenNoDispatch(t, sess, epoch, voiceproto.NoDispatchRetryText)
 		})
 
 		t.Run("CaseB_NoEvidence_"+label, func(t *testing.T) {

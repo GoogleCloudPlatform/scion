@@ -140,7 +140,7 @@ func TestSession_CommittedNoToolTurn_EmitsSafeNoDispatchOutcome(t *testing.T) {
 
 	var sawTimeline bool
 	for _, ev := range sess.Timeline() {
-		if ev.Kind == TimelineNoDispatch && ev.Detail == "utt_notool_1 category=unsupported" {
+		if ev.Kind == TimelineNoDispatch && ev.Detail == "utt_notool_1 category=no_answer" {
 			sawTimeline = true
 		}
 	}

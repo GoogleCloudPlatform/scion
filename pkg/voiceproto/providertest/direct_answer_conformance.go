@@ -421,14 +421,40 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 		msgs, frames := r.sess.DrainOutbound()
 		captions := collectAssistantCaptions(t, msgs, false)
 		// No input words and no final evidence were observed: missing input,
-		// reported as a temporary failure rather than a guess about intent.
-		if len(captions) != 1 || captions[0].Text != voiceproto.NoDispatchTemporaryFailureText || captions[0].OutcomeKind != voiceproto.DirectOutcomeLimitation {
-			t.Fatalf("captions = %+v, want 1 limitation %q", captions, voiceproto.NoDispatchTemporaryFailureText)
+		// reported as a temporary failure with a retry line that offers nothing
+		// a later spoken reply could not answer.
+		if len(captions) != 1 || captions[0].Text != voiceproto.NoDispatchRetryText || captions[0].OutcomeKind != voiceproto.DirectOutcomeLimitation {
+			t.Fatalf("captions = %+v, want 1 limitation %q", captions, voiceproto.NoDispatchRetryText)
 		}
 		if len(frames) == 0 {
 			t.Fatal("audio-only ungrounded turn must speak its limitation, got 0 frames")
 		}
 		assertSingleCompletedPlayback(t, r, msgs, frames, captions[0])
+	})
+
+	t.Run("AudioOnly_TwoTurnsNeverOfferAnUnanswerableAgent", func(t *testing.T) {
+		r := newDirectAnswerRig(t, f, false, DirectAnswerScript{
+			Mode:      "direct",
+			ReplyText: "I sent your message to reporter.",
+		}, nil)
+		for i, id := range []string{"u_audio_a", "u_audio_b"} {
+			r.commitAudioOnlyTurn(t, id, "req_"+id, uint32(i+1))
+			msgs, frames := r.sess.DrainOutbound()
+			captions := collectAssistantCaptions(t, msgs, false)
+			if len(captions) != 1 || captions[0].Text != voiceproto.NoDispatchRetryText {
+				t.Fatalf("turn %d captions = %+v, want one retry line with no offer", i+1, captions)
+			}
+			if strings.Contains(captions[0].Text, "ask an agent") {
+				t.Fatalf("turn %d offered an agent its reply could not answer: %q", i+1, captions[0].Text)
+			}
+			if len(frames) == 0 {
+				t.Fatalf("turn %d: retry line must be audible", i+1)
+			}
+			assertSingleCompletedPlayback(t, r, msgs, frames, captions[0])
+		}
+		if got := r.disp.TotalDispatchCalls(); got != 0 {
+			t.Fatalf("DispatchCalls = %d, want 0", got)
+		}
 	})
 
 	t.Run("ProjectCount_ReadContextFiveProjectsIncludesTwoZeroAgent_NeverThree", func(t *testing.T) {
