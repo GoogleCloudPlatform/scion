@@ -44,7 +44,7 @@ const (
 
 const (
 	// NoDispatchUnclearIntentText is spoken and captioned for unclear intent.
-	NoDispatchUnclearIntentText = "I’m not sure what you’d like me to do. Could you rephrase, or would you like me to ask an agent?"
+	NoDispatchUnclearIntentText = "I’m not sure what you’d like me to do. Nothing sent. Could you rephrase, or would you like me to ask an agent?"
 	// NoDispatchUnsupportedText is spoken and captioned for an understood but
 	// unsupported request: the existing truthful limitation, which adapters
 	// and clients already depend on.

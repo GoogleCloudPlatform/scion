@@ -1475,11 +1475,16 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 				}
 			}
 			if !tc.wantAllowed {
-				if sawSuppressedCaption || hasAudio {
-					t.Fatalf("unsupported no-tool output leaked to client: caption=%v audio=%v", sawSuppressedCaption, hasAudio)
+				if sawSuppressedCaption {
+					t.Fatalf("unsupported no-tool output leaked to client: caption=%v", sawSuppressedCaption)
 				}
 				if len(captions) != 1 {
 					t.Fatalf("expected 1 safe visible no-dispatch caption, got %d (%+v)", len(captions), captions)
+				}
+				// Only the Hub's fixed line may be audible, bound to its caption;
+				// the model's own speech never is.
+				if !hasAudio || captions[0].Text != voiceproto.DirectLimitationText || captions[0].PlaybackID == "" {
+					t.Fatalf("expected the fixed limitation spoken with its caption, got audio=%v caption=%+v", hasAudio, captions[0])
 				}
 				capMsg := captions[0]
 				if capMsg.Speaker != voiceproto.CaptionSpeakerAssistant || !capMsg.Final {
@@ -1527,8 +1532,8 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 		if len(disp.SentDMs()) != 0 {
 			t.Fatalf("dispatched %d DMs, want 0", len(disp.SentDMs()))
 		}
-		if len(sess.OutboundFrames()) != 0 {
-			t.Fatalf("emitted %d audio frames, want 0", len(sess.OutboundFrames()))
+		if len(sess.OutboundFrames()) == 0 {
+			t.Fatal("empty no-tool turn must speak the fixed no-dispatch line, got 0 audio frames")
 		}
 
 		var captions []voiceproto.CaptionUpdateMessage
