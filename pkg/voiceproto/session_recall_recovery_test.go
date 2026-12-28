@@ -186,16 +186,16 @@ func recoveryScenarios() []recoveryScenario {
 
 // recoveryModes are the provider synthesis behaviors the Hub must survive.
 // Verified provider audio of the Hub wording is spoken; anything else falls
-// back to the bundled local line, never to the model's audio.
+// to caption-only with "Audio unavailable.", never to bundled speech or the model's audio.
 func recoveryModes() []struct {
-	name      string
-	configure func(p *offerTestProvider)
-	wantLocal bool
+	name            string
+	configure       func(p *offerTestProvider)
+	wantUnavailable bool
 } {
 	return []struct {
-		name      string
-		configure func(p *offerTestProvider)
-		wantLocal bool
+		name            string
+		configure       func(p *offerTestProvider)
+		wantUnavailable bool
 	}{
 		{"verified_synthesis", func(*offerTestProvider) {}, false},
 		{"synthesis_error", func(p *offerTestProvider) {
@@ -225,59 +225,60 @@ func TestRecallRecovery_SpeaksAndCompletesWithoutHearingOriginal(t *testing.T) {
 				}
 				r.assertNoSends(t, msgs)
 				starts := playbackStarts(msgs)
-				if len(starts) != 1 {
-					t.Fatalf("playback starts = %d, want exactly 1 (caption-only is the bug)", len(starts))
-				}
-				pb := starts[0]
-				_, local := recallRecoveryLocalLine(sc.kind, DefaultAudioFormat())
-				if mode.wantLocal && pb.TotalFrames != len(local) {
-					t.Fatalf("total frames = %d, want bundled local line (%d)", pb.TotalFrames, len(local))
-				}
-				if !mode.wantLocal && pb.TotalFrames != 4 {
-					t.Fatalf("total frames = %d, want verified Hub wording (4)", pb.TotalFrames)
-				}
 				caps := assistantCaptions(msgs)
-				// Literal spec: the caption of local playback is the exact
-				// bundled line the listener hears.
-				bundled := map[recallRecoveryKind]string{
-					recallRecoveryClarify:    "Which agent or project did you mean?",
-					recallRecoveryUnverified: "I can't repeat that reliably.",
-				}[sc.kind]
-				wantCaps := 1
-				if mode.wantLocal {
-					wantCaps = 2
-					if len(caps) < 1 || caps[0] != bundled {
-						t.Fatalf("playback caption = %q, want the bundled line %q", caps, bundled)
-					}
-				}
-				if len(caps) != wantCaps {
-					t.Fatalf("captions = %q, want %d", caps, wantCaps)
-				}
-				if authorized := caps[len(caps)-1]; sc.wantCaption != "" && authorized != sc.wantCaption {
-					t.Fatalf("authorized written caption = %q, want %q", authorized, sc.wantCaption)
-				}
 				for _, c := range caps {
 					if c == sc.answer {
 						t.Fatal("model prose must never be shown or spoken")
 					}
 				}
+				if mode.wantUnavailable {
+					// No selected provider could speak it: no audio at all, the
+					// authorized text plus one display-only status.
+					if len(starts) != 0 {
+						t.Fatalf("playback starts = %d, want 0 (no bundled or local speech)", len(starts))
+					}
+					if len(caps) != 2 || caps[1] != AudioUnavailableText {
+						t.Fatalf("captions = %q, want authorized text then %q", caps, AudioUnavailableText)
+					}
+					if sc.wantCaption != "" && caps[0] != sc.wantCaption {
+						t.Fatalf("authorized caption = %q, want %q", caps[0], sc.wantCaption)
+					}
+					for _, va := range r.sess.VisibleAnswers() {
+						if va.Text == AudioUnavailableText || va.PlaybackID != "" || va.Delivery != VisibleDeliveryEmittedCaptionOnly {
+							t.Fatalf("status must not be an answer or played: %+v", va)
+						}
+					}
+					if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
+						t.Fatalf("reply acks = %+v, want none", acks)
+					}
+					if n := len(r.disp.SentDMs()); n != 0 {
+						t.Fatalf("sent %d DMs, want 0", n)
+					}
+					return
+				}
+				if len(starts) != 1 {
+					t.Fatalf("playback starts = %d, want exactly 1 (caption-only is the bug)", len(starts))
+				}
+				pb := starts[0]
+				if pb.TotalFrames != 4 {
+					t.Fatalf("total frames = %d, want verified Hub wording (4)", pb.TotalFrames)
+				}
+				if len(caps) != 1 {
+					t.Fatalf("captions = %q, want 1", caps)
+				}
+				if sc.wantCaption != "" && caps[0] != sc.wantCaption {
+					t.Fatalf("authorized caption = %q, want %q", caps[0], sc.wantCaption)
+				}
 				va := r.sess.VisibleAnswers()
-				if len(va) != wantCaps || va[0].Delivery != VisibleDeliveryEmittedCaptionOnly || va[0].PlaybackID != pb.PlaybackID {
+				if len(va) != 1 || va[0].Delivery != VisibleDeliveryEmittedCaptionOnly || va[0].PlaybackID != pb.PlaybackID {
 					t.Fatalf("before ack visible = %+v", va)
 				}
-				if mode.wantLocal && (va[1].PlaybackID != "" || va[1].Delivery != VisibleDeliveryEmittedCaptionOnly) {
-					t.Fatalf("written context must be caption-only: %+v", va[1])
-				}
-
 				r.playOut(t, pb)
 				got := r.sess.VisibleAnswers()
-				if len(got) != wantCaps || got[0].Delivery != VisibleDeliveryPlaybackCompleted {
+				if len(got) != 1 || got[0].Delivery != VisibleDeliveryPlaybackCompleted {
 					t.Fatalf("after completion visible = %+v", got)
 				}
-				if mode.wantLocal && got[1].Delivery != VisibleDeliveryEmittedCaptionOnly {
-					t.Fatalf("written context became %q after playback completed", got[1].Delivery)
-				}
-				// A fallback or clarification never marks the original heard.
+				// A clarification never marks the original heard.
 				if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
 					t.Fatalf("reply acks = %+v, want none", acks)
 				}
@@ -291,7 +292,6 @@ func TestRecallRecovery_SpeaksAndCompletesWithoutHearingOriginal(t *testing.T) {
 
 func TestRecallRecovery_InterruptionIsNotCompletion(t *testing.T) {
 	r := newRecoveryRig(t, ambiguousFacts(), "Sure.")
-	r.prov.transcriptFn = func(context.Context, string, string) (string, error) { return "", errors.New("synthetic") }
 	msgs := r.ask(t)
 	starts := playbackStarts(msgs)
 	if len(starts) != 1 {
@@ -300,8 +300,8 @@ func TestRecallRecovery_InterruptionIsNotCompletion(t *testing.T) {
 	r.ack(t, starts[0], PlaybackAckProgress, 0)
 	r.ack(t, starts[0], PlaybackAckInterrupted, 0)
 	got := r.sess.VisibleAnswers()
-	if len(got) != 2 || got[0].Delivery != VisibleDeliveryInterrupted || got[1].Delivery != VisibleDeliveryEmittedCaptionOnly {
-		t.Fatalf("visible = %+v, want interrupted playback plus caption-only context", got)
+	if len(got) != 1 || got[0].Delivery != VisibleDeliveryInterrupted {
+		t.Fatalf("visible = %+v, want one interrupted playback", got)
 	}
 	if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
 		t.Fatalf("reply acks = %+v", acks)
@@ -310,6 +310,35 @@ func TestRecallRecovery_InterruptionIsNotCompletion(t *testing.T) {
 	r.sess.DrainOutbound()
 	if again := playbackStarts(drainMessages(r.sess)); len(again) != 0 {
 		t.Fatalf("late replay after interruption: %d starts", len(again))
+	}
+}
+
+// A nonverbal cue is never a spoken answer. When the provider cannot speak the
+// recovery wording, nothing is played, and an acknowledgment for a cue-like
+// playback the Hub never issued as speech cannot mark the answer completed.
+func TestRecallRecovery_NonverbalCueNeverCountsAsCompletedSpeech(t *testing.T) {
+	for _, sc := range recoveryScenarios() {
+		t.Run(sc.name, func(t *testing.T) {
+			r := newRecoveryRig(t, sc.facts(), sc.answer)
+			r.prov.transcriptFn = func(context.Context, string, string) (string, error) { return "", errors.New("synthetic") }
+			msgs := r.ask(t)
+			if n := len(playbackStarts(msgs)); n != 0 {
+				t.Fatalf("playback starts = %d, want 0", n)
+			}
+			// The Hub rejects the stray ack; it must still change nothing.
+			_ = r.sess.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+				V: ProtocolVersion, Type: TypePlaybackAck, Epoch: r.epoch,
+				PlaybackID: "pb_cue_marker", Generation: 1, Seq: 0, Status: PlaybackAckCompleted,
+			})
+			for _, va := range r.sess.VisibleAnswers() {
+				if va.Delivery == VisibleDeliveryPlaybackCompleted {
+					t.Fatalf("cue completion marked an answer as spoken: %+v", va)
+				}
+			}
+			if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
+				t.Fatalf("reply acks = %+v, want none", acks)
+			}
+		})
 	}
 }
 
@@ -417,28 +446,24 @@ func TestRecallRecoveryFor(t *testing.T) {
 	}
 }
 
-// Local playback must not record the model's own transcript as what was
-// spoken: the debug record carries the bundled line only.
-func TestRecallRecovery_LocalPlaybackDebugRecordHasNoModelTranscript(t *testing.T) {
+// With no speech, the debug record carries neither the model transcript nor the
+// display-only status as speech text.
+func TestRecallRecovery_UnavailableDebugRecordHasNoSpeechText(t *testing.T) {
 	r := newRecoveryRig(t, ambiguousFacts(), "Sure.", CapabilityDebugTranscriptV1)
 	sink := newRecordingDebugSink()
 	r.sess.SetDebugTranscriptSink(sink, nil)
 	r.prov.transcriptFn = func(context.Context, string, string) (string, error) { return "", errors.New("synthetic") }
 	msgs := r.ask(t)
-	if len(playbackStarts(msgs)) != 1 {
-		t.Fatal("local line did not play")
+	if len(playbackStarts(msgs)) != 0 {
+		t.Fatal("no speech source was available, but playback started")
 	}
-	events := sink.snapshot()
-	if len(events) == 0 {
-		t.Fatal("no debug record for the local playback")
-	}
-	for _, ev := range events {
+	for _, ev := range sink.snapshot() {
 		raw, err := json.Marshal(ev)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(raw), recoveryModelTranscript) {
-			t.Fatalf("debug record carries the model transcript: %s", raw)
+		if strings.Contains(string(raw), recoveryModelTranscript) || strings.Contains(string(raw), AudioUnavailableText) {
+			t.Fatalf("debug record carries model transcript or status text: %s", raw)
 		}
 	}
 }

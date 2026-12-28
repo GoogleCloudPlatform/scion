@@ -556,11 +556,10 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	var frames [][]byte
 	var recallTranscript string
 	recovery := recallRecoveryFor(out, facts)
-	localLine := false
+	audioUnavailable := false
 	// playText is the caption of the audio actually played: the verified Hub
-	// wording, or the exact bundled line when that is what is heard.
+	// wording.
 	playText := out.text
-	localPlayed := false
 	if out.speak && s.speechAllowedForTurnLocked() {
 		fc := out.frames
 		if fc <= 0 {
@@ -577,9 +576,11 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			return nil
 		}
 	} else if recovery != recallRecoveryNone && s.speechAllowedForTurnLocked() {
-		// Hub-authored clarification or neutral disclosure: speak it through
-		// verified synthesis, else a bundled local line. The model's own audio
-		// is never used, and nothing is spoken when speech is gated.
+		// Hub-authored clarification or neutral disclosure: speak it only
+		// through verified synthesis from the selected provider. No bundled or
+		// local speech and not the model's own audio is ever used; when the
+		// provider cannot speak it, the authorized text is shown with an
+		// "Audio unavailable." status. Nothing is spoken when speech is gated.
 		discardLocalSpeech(rp, call.ProviderToolCallID)
 		f, tr, checked, synthErr := s.synthesizeVerifiedLocked(WithSynthesisPurpose(ctx, SynthesisPurposeClarification), "", out.text, 4, true)
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, ctx) {
@@ -592,22 +593,13 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			// The user spoke, muted or playback changed: stay quiet.
 		case synthErr != nil:
 			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_recovery_synthesis_failed")
-			localLine = true
+			audioUnavailable = true
 		default:
 			if ok, reason := recallRecoveryVerified(out.text, tr, checked); ok {
 				frames, recallTranscript = f, tr
 			} else {
 				s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", reason)
-				localLine = true
-			}
-		}
-		if localLine {
-			if s.canEmitAudioLocked() && s.activePlayback == nil {
-				// The caption of local playback is the exact bundled line, so
-				// the listener's audio and the shown wording match.
-				if text, lf := recallRecoveryLocalLine(recovery, s.audioFormat); len(lf) > 0 {
-					frames, recallTranscript, playText, localPlayed = lf, "", text, true
-				}
+				audioUnavailable = true
 			}
 		}
 	}
@@ -627,7 +619,8 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 				fallbackReason: recall.FallbackReasonAccessRevoked,
 			}
 			frames = nil
-			playText, localPlayed = out.text, false
+			playText = out.text
+			audioUnavailable = false
 		}
 	}
 
@@ -684,7 +677,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	}
 	s.emitAnswerSourceLocked(in.UtteranceID, reqID, out)
 	rawRecallTr := recallTranscript
-	if rawRecallTr == "" && !localPlayed {
+	if rawRecallTr == "" && recovery == recallRecoveryNone {
 		rawRecallTr = spoken.RawProviderTranscript
 	}
 	if len(frames) > 0 && s.canEmitAudioLocked() {
@@ -701,11 +694,6 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 				rawProviderTranscript: rawRecallTr,
 				hasRawTranscript:      rawRecallTr != "",
 			})
-			if localPlayed && playText != out.text {
-				// The authorized wording stays visible as written context,
-				// distinct from the caption of the audio that was played.
-				s.emitTextReceiptWithVisibleKindLocked("", in.UtteranceID, out.text, DirectOutcomeNone, VisibleAnswerRecall)
-			}
 			s.mu.Unlock()
 			s.recordAndObserveRecallFallback(fallbackObserver, facts, out, !allowed)
 			return nil
@@ -713,6 +701,11 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	}
 	s.recordDebugTextTurnLocked(DebugEntryRecallTurn, turnID, reqID, in.UtteranceID, out.text, rawRecallTr, false, DebugReasonTextOnlyFallback)
 	s.emitTextReceiptWithVisibleKindLocked("", in.UtteranceID, out.text, DirectOutcomeNone, VisibleAnswerRecall)
+	if audioUnavailable {
+		// Display status only: not synthesized, not a visible answer, and not
+		// part of the debug record or any playback acknowledgment.
+		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, AudioUnavailableText, DirectOutcomeNone, VisibleAnswerRecall, true)
+	}
 	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", in.UtteranceID)
 	if s.inFlightTurnID == turnID {
 		s.inFlightTurnID = 0

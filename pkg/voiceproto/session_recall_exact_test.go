@@ -322,7 +322,7 @@ func TestExactRead_SameAgentMultiSourceAmbiguousAndSourceTextNeverForcesExact(t 
 	if len(srcs) == 0 || srcs[len(srcs)-1].State != AnswerSourceUnavailable {
 		t.Fatalf("sources = %+v, want unavailable", srcs)
 	}
-	if len(caps) != 2 || caps[0].Text != AmbiguousReceiptFallbackSpokenText || caps[1].Text != RecallAmbiguousSourceText {
+	if len(caps) != 2 || caps[0].Text != RecallAmbiguousSourceText || caps[1].Text != AudioUnavailableText {
 		t.Fatalf("caption = %+v, want %q", caps, RecallAmbiguousSourceText)
 	}
 	if len(disp.SentDMs()) != 0 {
@@ -575,7 +575,7 @@ func TestExactRead_LongOriginalDisclosesOnceAndKeepsSourceCard(t *testing.T) {
 		srcs[len(srcs)-1].Sources[0].CardRef.MessageID != "msg-long-1" {
 		t.Fatalf("long exact read must keep source card linked: %+v", srcs[len(srcs)-1].Sources)
 	}
-	if len(caps) != 2 || caps[0].Text != RecallRepeatUnavailableText || caps[1].Text != RecallOriginalTooLongText {
+	if len(caps) != 2 || caps[0].Text != RecallOriginalTooLongText || caps[1].Text != AudioUnavailableText {
 		t.Fatalf("long exact read caption=%+v, want %q", caps, RecallOriginalTooLongText)
 	}
 	if len(reasons) == 0 || reasons[len(reasons)-1] != recall.FallbackReasonOriginalTooLong {
@@ -752,7 +752,7 @@ func TestExactRead_FirstTurnDirectExplicitExactAndFactQuestionWithExactly(t *tes
 	if len(srcs3) == 0 || srcs3[len(srcs3)-1].State != AnswerSourceUnavailable {
 		t.Fatalf("two matching replies on direct exact: sources=%+v, want unavailable/clarify", srcs3)
 	}
-	if len(caps3) != 2 || caps3[0].Text != AmbiguousReceiptFallbackSpokenText || caps3[1].Text != RecallAmbiguousSourceText {
+	if len(caps3) != 2 || caps3[0].Text != RecallAmbiguousSourceText || caps3[1].Text != AudioUnavailableText {
 		t.Fatalf("two matching replies caption=%+v, want %q", caps3, RecallAmbiguousSourceText)
 	}
 

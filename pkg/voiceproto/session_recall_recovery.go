@@ -21,13 +21,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
-// RecallRepeatUnavailableText is the exact phrase spoken and captioned by the
-// embedded recovery asset when a recall clarification or unverified fallback
-// cannot be spoken through verified provider synthesis.
-const RecallRepeatUnavailableText = "I can't repeat that reliably."
-
-//go:embed assets/cant_repeat_reliably_24k.pcm
-var recallRepeatUnavailablePCM []byte
+// AudioUnavailableText is the display-only status shown beside an authorized
+// outcome that no selected provider could speak. It is never synthesized,
+// recorded as spoken or answered, or included in debug speech text.
+const AudioUnavailableText = "Audio unavailable."
 
 // recallRecoveryKind classifies a recall outcome that carries only Hub-authored
 // wording and must still be heard rather than silently captioned.
@@ -60,19 +57,6 @@ func recallRecoveryFor(out recallOutcome, facts recall.Facts) recallRecoveryKind
 		}
 	}
 	return recallRecoveryNone
-}
-
-// recallRecoveryLocalLine returns the bundled spoken line for kind, cut into
-// frames of the session's playback format. The line names no agent, project or
-// reply content.
-func recallRecoveryLocalLine(kind recallRecoveryKind, format AudioFormat) (string, [][]byte) {
-	switch kind {
-	case recallRecoveryClarify:
-		return AmbiguousReceiptFallbackSpokenText, pcmAssetFrames(ambiguousReceiptFallbackPCM, receiptFallbackAssetRateHz, format)
-	case recallRecoveryUnverified:
-		return RecallRepeatUnavailableText, pcmAssetFrames(recallRepeatUnavailablePCM, receiptFallbackAssetRateHz, format)
-	}
-	return "", nil
 }
 
 // recallRecoveryVerified reports whether provider audio for approved text is

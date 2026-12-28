@@ -207,7 +207,7 @@ func runS3RecallConformance(t *testing.T, f RecallFactory) {
 			case voiceproto.AnswerSourceMessage:
 				srcs = append(srcs, v)
 			case voiceproto.CaptionUpdateMessage:
-				if v.Speaker == voiceproto.CaptionSpeakerAssistant {
+				if v.Speaker == voiceproto.CaptionSpeakerAssistant && v.Text != voiceproto.AudioUnavailableText {
 					caps = append(caps, v.Text)
 				}
 			case voiceproto.ToolResultMessage:
@@ -333,7 +333,7 @@ func s3FactsCase(
 		case voiceproto.AnswerSourceMessage:
 			srcs = append(srcs, v)
 		case voiceproto.CaptionUpdateMessage:
-			if v.Speaker == voiceproto.CaptionSpeakerAssistant {
+			if v.Speaker == voiceproto.CaptionSpeakerAssistant && v.Text != voiceproto.AudioUnavailableText {
 				caps = append(caps, v.Text)
 			}
 		case voiceproto.ToolResultMessage:
@@ -357,12 +357,11 @@ func s3FactsCase(
 			t.Fatalf("%s: delivery = %q, want %q", name, srcs[0].Sources[0].Delivery, wantDelivery)
 		}
 	}
-	caps = authorizedCaptions(t, caps)
 	if len(caps) != 1 {
 		t.Fatalf("%s: captions = %q, want 1", name, caps)
 	}
-	// An unverified fallback is spoken as fixed Hub wording, never caption-only.
-	if wantSpoken = wantSpoken || wantState == voiceproto.AnswerSourceUnverifiedFallback; wantSpoken != (len(frames) > 0) {
+	// An unverified fallback has no bundled speech: it is never spoken here.
+	if wantSpoken != (len(frames) > 0) {
 		t.Fatalf("%s: spoken = %v, want %v (caption=%q)", name, len(frames) > 0, wantSpoken, caps[0])
 	}
 	if wantHas != "" && !strings.Contains(caps[0], wantHas) {

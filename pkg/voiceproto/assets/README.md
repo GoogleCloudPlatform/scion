@@ -55,14 +55,3 @@ cue played when delayed speech is unavailable. It is deterministic output of
 strip the header to get the PCM:
 
     python3 -I bottle_decay.py && tail -c +45 bottle-1360ms.wav > bottle_decay_24k.pcm
-
-`cant_repeat_reliably_24k.pcm` — raw mono PCM16 little-endian, 24 kHz, speaking
-"I can't repeat that reliably.". Used as the Hub-local spoken recovery when a
-recall turn's unverified fallback (or its clarification) cannot be spoken
-through verified provider synthesis. Generated with the same flite command as
-above, using `textfile=` for the apostrophe:
-
-    printf "I can't repeat that reliably." > /tmp/rr.txt && \
-    ffmpeg -f lavfi -i "flite=textfile=/tmp/rr.txt:voice=slt" \
-      -af "silenceremove=start_periods=1:start_threshold=-50dB,areverse,silenceremove=start_periods=1:start_threshold=-50dB,areverse,loudnorm=I=-20:TP=-2" \
-      -ar 24000 -ac 1 -f s16le cant_repeat_reliably_24k.pcm
