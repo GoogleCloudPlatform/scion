@@ -326,6 +326,140 @@ func TestDebugStore_PlaybackStatusNonClobberingMergeBothOrdersAndDuplicates(t *t
 		assert.Equal(t, want, got2)
 	})
 
+	t.Run("completed ack and browser interrupted preserve interruption and ack in both orders and duplicates", func(t *testing.T) {
+		completedAck := voiceproto.PlaybackStatus{
+			SpeechPlayback:      voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK},
+			PlaybackAckReceived: true,
+		}
+		browserInt := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonInterrupted,
+			},
+		}
+		want := voiceproto.PlaybackStatus{
+			CuePlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusSkipped, Reason: voiceproto.DebugReasonNoCueEmitted},
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonInterrupted,
+			},
+			PlaybackAckReceived: true,
+		}
+
+		for i, seq := range [][]voiceproto.PlaybackStatus{
+			{completedAck, browserInt},
+			{browserInt, completedAck},
+			{completedAck, browserInt, completedAck, browserInt},
+			{browserInt, completedAck, browserInt, completedAck},
+		} {
+			st, sink := newEntry(t)
+			for _, u := range seq {
+				sink.UpdatePlaybackStatus("pb", u)
+			}
+			assert.Equal(t, want, readStatus(t, st), "order %d", i)
+		}
+	})
+
+	t.Run("browser ok and interrupted ack preserve interruption and ack in both orders and duplicates", func(t *testing.T) {
+		browserOK := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK},
+		}
+		interruptedAck := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonClientInterrupted,
+			},
+			PlaybackAckReceived: true,
+		}
+		want := voiceproto.PlaybackStatus{
+			CuePlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusSkipped, Reason: voiceproto.DebugReasonNoCueEmitted},
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusInterrupted,
+				Reason: voiceproto.DebugReasonClientInterrupted,
+			},
+			PlaybackAckReceived: true,
+		}
+
+		for i, seq := range [][]voiceproto.PlaybackStatus{
+			{browserOK, interruptedAck},
+			{interruptedAck, browserOK},
+			{browserOK, interruptedAck, browserOK, interruptedAck},
+			{interruptedAck, browserOK, interruptedAck, browserOK},
+		} {
+			st, sink := newEntry(t)
+			for _, u := range seq {
+				sink.UpdatePlaybackStatus("pb", u)
+			}
+			assert.Equal(t, want, readStatus(t, st), "order %d", i)
+		}
+	})
+
+	t.Run("completed ack and browser failure preserve failure and ack in both orders and duplicates", func(t *testing.T) {
+		completedAck := voiceproto.PlaybackStatus{
+			SpeechPlayback:      voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusOK},
+			PlaybackAckReceived: true,
+		}
+		browserFail := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusFailed,
+				Reason: voiceproto.DebugReasonWorkletFailed,
+			},
+		}
+		want := voiceproto.PlaybackStatus{
+			CuePlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusSkipped, Reason: voiceproto.DebugReasonNoCueEmitted},
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusFailed,
+				Reason: voiceproto.DebugReasonWorkletFailed,
+			},
+			PlaybackAckReceived: true,
+		}
+
+		for i, seq := range [][]voiceproto.PlaybackStatus{
+			{completedAck, browserFail},
+			{browserFail, completedAck},
+			{browserFail, completedAck, browserFail, completedAck},
+		} {
+			st, sink := newEntry(t)
+			for _, u := range seq {
+				sink.UpdatePlaybackStatus("pb", u)
+			}
+			assert.Equal(t, want, readStatus(t, st), "order %d", i)
+		}
+	})
+
+	t.Run("same-status empty reason preserves concrete reason in both orders", func(t *testing.T) {
+		withReason := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusFailed,
+				Reason: voiceproto.DebugReasonWorkletFailed,
+			},
+		}
+		withoutReason := voiceproto.PlaybackStatus{
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusFailed,
+			},
+		}
+		want := voiceproto.PlaybackStatus{
+			CuePlayback: voiceproto.PlaybackOutcome{Status: voiceproto.PlaybackStatusSkipped, Reason: voiceproto.DebugReasonNoCueEmitted},
+			SpeechPlayback: voiceproto.PlaybackOutcome{
+				Status: voiceproto.PlaybackStatusFailed,
+				Reason: voiceproto.DebugReasonWorkletFailed,
+			},
+			PlaybackAckReceived: false,
+		}
+
+		for i, seq := range [][]voiceproto.PlaybackStatus{
+			{withReason, withoutReason},
+			{withoutReason, withReason},
+		} {
+			st, sink := newEntry(t)
+			for _, u := range seq {
+				sink.UpdatePlaybackStatus("pb", u)
+			}
+			assert.Equal(t, want, readStatus(t, st), "order %d", i)
+		}
+	})
+
 	t.Run("interrupted ack alone keeps client_interrupted and never infers failure", func(t *testing.T) {
 		st, sink := newEntry(t)
 		sink.UpdatePlaybackStatus("pb", voiceproto.PlaybackStatus{

@@ -7589,19 +7589,8 @@ export function onVoiceAccountTeardown(listener: () => void): () => void {
 }
 
 function classifyDebugPlaybackEnqueueReason(err: unknown): DebugPlaybackReason | undefined {
-  if (err instanceof VoiceAudioError) {
-    if (err.code === 'worklet_failed') return 'worklet_failed';
-    if (err.code === 'unsupported_hardware') {
-      if (/worklet/i.test(err.message)) return 'worklet_failed';
-      if (/audiocontext/i.test(err.message)) return 'audio_context_failed';
-    }
-    return undefined;
-  }
-  if (err instanceof Error) {
-    if (err.name === 'NotAllowedError' || /audiocontext/i.test(err.message)) {
-      return 'audio_context_failed';
-    }
-    if (/audioworklet|worklet/i.test(err.message)) return 'worklet_failed';
+  if (err instanceof VoiceAudioError && err.code === 'worklet_failed') {
+    return 'worklet_failed';
   }
   return undefined;
 }

@@ -618,7 +618,7 @@ describe('debug transcript controller wiring (S2b)', () => {
       expect(frames[2]).not.toHaveProperty('speech_playback');
     });
 
-    it('reports observed worklet_failed and audio_context_failed on enqueue rejection and omits unknown errors', async () => {
+    it('reports typed worklet_failed on enqueue rejection and omits reason for arbitrary messages and generic NotAllowedError', async () => {
       const audio = new CountingAudioEngine();
       controller.destroyForTests();
       controller = new VoiceController({
@@ -654,47 +654,57 @@ describe('debug transcript controller wiring (S2b)', () => {
         } as MessageEvent);
       };
 
-      audio.enqueuePlaybackFrame = () =>
-        Promise.reject(new VoiceAudioError('worklet_failed', 'processor failed'));
-      startKind(s, 'reply', 1);
-      sendFrame(1);
-      await Promise.resolve();
-      await Promise.resolve();
+      const cases: Array<{ err: Error; wantReason?: string }> = [
+        {
+          err: new VoiceAudioError('worklet_failed', 'processor failed'),
+          wantReason: 'worklet_failed',
+        },
+        // Negative controls: arbitrary Error.message substrings, generic NotAllowedError,
+        // and non-worklet VoiceAudioError codes must omit reason rather than speculate.
+        { err: new Error('AudioContext suspended by autoplay policy') },
+        { err: new Error('AudioWorklet failed to initialize') },
+        { err: new DOMException('playback blocked', 'NotAllowedError') },
+        { err: new VoiceAudioError('unsupported_hardware', 'AudioContext unavailable') },
+        { err: new Error('unclassified device glitch') },
+      ];
 
-      audio.enqueuePlaybackFrame = () =>
-        Promise.reject(new Error('AudioContext suspended by autoplay policy'));
-      startKind(s, 'reply', 2);
-      sendFrame(2);
-      await Promise.resolve();
-      await Promise.resolve();
-
-      audio.enqueuePlaybackFrame = () => Promise.reject(new Error('unclassified device glitch'));
-      startKind(s, 'reply', 3);
-      sendFrame(3);
-      await Promise.resolve();
-      await Promise.resolve();
+      for (let i = 0; i < cases.length; i++) {
+        const gen = i + 1;
+        const { err } = cases[i];
+        audio.enqueuePlaybackFrame = () => Promise.reject(err);
+        startKind(s, 'reply', gen);
+        sendFrame(gen);
+        await Promise.resolve();
+        await Promise.resolve();
+      }
 
       const frames = s.controls('debug.playback.status');
-      expect(frames).toHaveLength(3);
-      expect(frames[0]).toMatchObject({
-        playback_id: 'pb_reply_1',
-        speech_playback: 'failed',
-        reason: 'worklet_failed',
-      });
-      expect(frames[1]).toMatchObject({
-        playback_id: 'pb_reply_2',
-        speech_playback: 'failed',
-        reason: 'audio_context_failed',
-      });
-      expect(frames[2]).toEqual({
-        v: 1,
-        type: 'debug.playback.status',
-        epoch: s.readyEpoch,
-        playback_id: 'pb_reply_3',
-        generation: 3,
-        speech_playback: 'failed',
-      });
-      expect(frames[2]).not.toHaveProperty('reason');
+      expect(frames).toHaveLength(cases.length);
+      for (let i = 0; i < cases.length; i++) {
+        const gen = i + 1;
+        const { wantReason } = cases[i];
+        if (wantReason) {
+          expect(frames[i]).toEqual({
+            v: 1,
+            type: 'debug.playback.status',
+            epoch: s.readyEpoch,
+            playback_id: `pb_reply_${gen}`,
+            generation: gen,
+            speech_playback: 'failed',
+            reason: wantReason,
+          });
+        } else {
+          expect(frames[i]).toEqual({
+            v: 1,
+            type: 'debug.playback.status',
+            epoch: s.readyEpoch,
+            playback_id: `pb_reply_${gen}`,
+            generation: gen,
+            speech_playback: 'failed',
+          });
+          expect(frames[i]).not.toHaveProperty('reason');
+        }
+      }
     });
 
     it('reports observed interrupt reasons (interrupted, superseded, away_while_hidden) and omits unknown ones', async () => {

@@ -753,41 +753,63 @@ func mergePlaybackStatus(dst *voiceproto.PlaybackStatus, src voiceproto.Playback
 		dst.PlaybackAckReceived = true
 	}
 	if src.CuePlayback.Status != "" {
-		mergePlaybackOutcome(&dst.CuePlayback, src.CuePlayback, false)
+		mergePlaybackOutcome(&dst.CuePlayback, src.CuePlayback)
 	}
 	if src.SpeechPlayback.Status != "" {
-		mergePlaybackOutcome(&dst.SpeechPlayback, src.SpeechPlayback, src.PlaybackAckReceived)
+		mergePlaybackOutcome(&dst.SpeechPlayback, src.SpeechPlayback)
 	}
 }
 
-func isBrowserSpecificPlaybackReason(reason string) bool {
-	return reason != "" && voiceproto.DebugPlaybackStatusReason(reason).Valid()
+func playbackOutcomeRank(o voiceproto.PlaybackOutcome) int {
+	switch o.Status {
+	case "":
+		return 0
+	case voiceproto.PlaybackStatusUnavailable:
+		return 1
+	case voiceproto.PlaybackStatusSkipped:
+		return 2
+	case voiceproto.PlaybackStatusOK:
+		if o.Reason == voiceproto.DebugReasonPendingAck {
+			return 3
+		}
+		return 4
+	case voiceproto.PlaybackStatusPartial:
+		return 5
+	case voiceproto.PlaybackStatusInterrupted:
+		return 6
+	case voiceproto.PlaybackStatusFailed:
+		return 7
+	default:
+		return 0
+	}
 }
 
-func mergePlaybackOutcome(dst *voiceproto.PlaybackOutcome, src voiceproto.PlaybackOutcome, fromAck bool) {
-	// Never let a later generic interrupted/cancel overwrite a concrete failure.
-	if dst.Status == voiceproto.PlaybackStatusFailed && src.Status == voiceproto.PlaybackStatusInterrupted {
+func playbackReasonRank(reason string) int {
+	switch {
+	case reason == "", reason == voiceproto.DebugReasonPendingAck:
+		return 0
+	case reason == voiceproto.DebugReasonClientCancelled:
+		return 1
+	case reason == voiceproto.DebugReasonClientInterrupted:
+		return 2
+	case voiceproto.DebugPlaybackStatusReason(reason).Valid():
+		return 4
+	default:
+		return 3
+	}
+}
+
+func mergePlaybackOutcome(dst *voiceproto.PlaybackOutcome, src voiceproto.PlaybackOutcome) {
+	dstRank := playbackOutcomeRank(*dst)
+	srcRank := playbackOutcomeRank(src)
+	if srcRank > dstRank {
+		*dst = src
 		return
 	}
-	// A completed/interrupted ack arriving after a browser-reported failure still
-	// records PlaybackAckReceived without downgrading the failure outcome.
-	if fromAck && dst.Status == voiceproto.PlaybackStatusFailed {
+	if srcRank < dstRank {
 		return
 	}
-	if dst.Status == src.Status {
-		if dst.Reason == voiceproto.DebugReasonPendingAck {
-			*dst = src
-			return
-		}
-		if src.Reason == "" {
-			return
-		}
-		if isBrowserSpecificPlaybackReason(dst.Reason) && !isBrowserSpecificPlaybackReason(src.Reason) {
-			return
-		}
-		if dst.Reason == voiceproto.DebugReasonClientInterrupted && src.Reason == voiceproto.DebugReasonClientCancelled {
-			return
-		}
+	if playbackReasonRank(src.Reason) > playbackReasonRank(dst.Reason) {
+		*dst = src
 	}
-	*dst = src
 }
