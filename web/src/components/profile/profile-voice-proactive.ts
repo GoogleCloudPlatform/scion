@@ -855,7 +855,12 @@ export class ScionProfileVoiceProactive extends LitElement {
     const buttons = this.shadowRoot?.querySelectorAll<HTMLElement>('[data-agent-remove]');
     const target =
       buttons && buttons.length > 0 ? buttons[Math.min(idx, buttons.length - 1)] : null;
-    (target ?? this.shadowRoot?.querySelector<HTMLElement>('[data-agent-add]'))?.focus();
+    // With no rows left, focus the open search field (keeping its query) or, when
+    // the picker is closed, the visible Add button.
+    const fallback = this.agentPickerOpen
+      ? this.shadowRoot?.querySelector<HTMLElement>('[data-agent-picker-input]')
+      : this.shadowRoot?.querySelector<HTMLElement>('[data-agent-add]');
+    (target ?? fallback)?.focus();
   }
 
   private onAgentPickerKeydown(e: KeyboardEvent): void {

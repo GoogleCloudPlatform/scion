@@ -462,4 +462,18 @@ describe('scion-profile-voice-proactive selected agents picker', () => {
     await el.updateComplete;
     expect(qa('[data-agent-id]')).toHaveLength(0);
   });
+
+  it('focuses the open search field, keeping its query, when the last row is removed', async () => {
+    await mount(makePrefs({ allowed_agent_ids: ['a1'] }), [
+      { id: 'a1', name: 'Build' },
+      { id: 'a2', name: 'Deploy' },
+    ]);
+    const input = await openPicker();
+    await type(input, 'dep');
+    q('[data-agent-remove]')!.click();
+    await vi.waitFor(() => expect(qa('[data-agent-id]')).toHaveLength(0));
+    expect(active()).toBe(input);
+    expect(input.value).toBe('dep');
+    expect(q('[data-agent-add]')!.hasAttribute('hidden')).toBe(true);
+  });
 });
