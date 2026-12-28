@@ -509,3 +509,122 @@ func TestRecallRecovery_UnavailableDebugRecordHasNoSpeechText(t *testing.T) {
 		}
 	}
 }
+
+// failVerifiedSynthesis makes the selected provider fail every synthesis of
+// the verified answer. The hook runs inside the provider call, before the
+// failure is returned, so a test can change session state mid-synthesis. The
+// debug sink makes the session synthesize with transcript capture, which is
+// the call path the hook intercepts.
+func failVerifiedSynthesis(r *recoveryRig, during func()) *recordingDebugSink {
+	sink := newRecordingDebugSink()
+	r.sess.SetDebugTranscriptSink(sink, nil)
+	r.prov.transcriptFn = func(context.Context, string, string) (string, error) {
+		if during != nil {
+			during()
+		}
+		return "", errors.New("synthetic synthesis failure")
+	}
+	return sink
+}
+
+const verifiedAnswerText = "The designer said I expect it by three. Want me to check with them?"
+
+func TestRecallRecovery_VerifiedAnswerSynthesisFailureShowsStatusOnce(t *testing.T) {
+	r := newRecoveryRig(t, etaFacts(), verifiedAnswerText, CapabilityDebugTranscriptV1)
+	sink := failVerifiedSynthesis(r, nil)
+	msgs := r.ask(t)
+
+	if srcs := answerSources(msgs); len(srcs) != 1 || srcs[0].State != AnswerSourceVerified {
+		t.Fatalf("answer.source = %+v, want one verified", srcs)
+	}
+	if n := len(playbackStarts(msgs)); n != 0 {
+		t.Fatalf("playback starts = %d, want 0", n)
+	}
+	caps := assistantCaptions(msgs)
+	if len(caps) != 2 || caps[0] == AudioUnavailableText || caps[1] != AudioUnavailableText {
+		t.Fatalf("captions = %q, want the authorized answer then one %q", caps, AudioUnavailableText)
+	}
+	for _, va := range r.sess.VisibleAnswers() {
+		if va.Text == AudioUnavailableText || va.PlaybackID != "" || va.Delivery != VisibleDeliveryEmittedCaptionOnly {
+			t.Fatalf("status must not be an answer or played: %+v", va)
+		}
+	}
+	if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
+		t.Fatalf("reply acks = %+v, want none (zero speech credit)", acks)
+	}
+	r.assertNoSends(t, msgs)
+	events := sink.snapshot()
+	if len(events) == 0 {
+		t.Fatal("no debug record for the caption-only turn")
+	}
+	for _, ev := range events {
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), AudioUnavailableText) {
+			t.Fatalf("debug record carries the display-only status: %s", raw)
+		}
+	}
+}
+
+func TestRecallRecovery_VerifiedAnswerSynthesisFailureNeverShowsMisleadingStatus(t *testing.T) {
+	assertQuiet := func(t *testing.T, r *recoveryRig, msgs []Message) {
+		t.Helper()
+		for _, c := range assistantCaptions(msgs) {
+			if c == AudioUnavailableText {
+				t.Fatalf("misleading %q emitted", AudioUnavailableText)
+			}
+		}
+		for _, pb := range playbackStarts(msgs) {
+			if pb.Kind != PlaybackKindCue {
+				t.Fatalf("spoken playback started: %+v", pb)
+			}
+		}
+		if acks := r.sess.DrainReplyAcks(); len(acks) != 0 {
+			t.Fatalf("reply acks = %+v", acks)
+		}
+		r.assertNoSends(t, msgs)
+	}
+	t.Run("mute_or_away_during_synthesis", func(t *testing.T) {
+		r := newRecoveryRig(t, etaFacts(), verifiedAnswerText, CapabilityDebugTranscriptV1)
+		failVerifiedSynthesis(r, func() { r.setPresence(t, PresenceAway) })
+		assertQuiet(t, r, r.ask(t))
+	})
+	t.Run("user_speaks_during_synthesis", func(t *testing.T) {
+		r := newRecoveryRig(t, etaFacts(), verifiedAnswerText, CapabilityDebugTranscriptV1)
+		failVerifiedSynthesis(r, func() {
+			if err := r.sess.HandleInputStart(InputStartMessage{
+				V: ProtocolVersion, Type: TypeInputStart, Epoch: r.epoch, UtteranceID: "utt_barge_in",
+				StreamID: 99, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+			}, "req_barge_in", ""); err != nil {
+				t.Error(err)
+			}
+		})
+		assertQuiet(t, r, r.ask(t))
+	})
+	t.Run("away_after_failed_synthesis_before_emit", func(t *testing.T) {
+		// Pins the canEmitAudioLocked gate on the status line: the failure is
+		// already recorded when the user leaves, in the source re-check window.
+		r := newRecoveryRig(t, etaFacts(), verifiedAnswerText, CapabilityDebugTranscriptV1)
+		failVerifiedSynthesis(r, nil)
+		r.rec.mu.Lock()
+		r.rec.onAccess = func() { r.setPresence(t, PresenceAway) }
+		r.rec.mu.Unlock()
+		msgs := r.ask(t)
+		assertQuiet(t, r, msgs)
+		if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] == AudioUnavailableText {
+			t.Fatalf("captions = %q, want only the authorized answer", caps)
+		}
+	})
+	t.Run("revoked_access", func(t *testing.T) {
+		r := newRecoveryRig(t, etaFacts(), verifiedAnswerText, CapabilityDebugTranscriptV1)
+		failVerifiedSynthesis(r, nil)
+		r.rec.setAllow(false)
+		msgs := r.ask(t)
+		assertQuiet(t, r, msgs)
+		if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != RecallAccessChangedText {
+			t.Fatalf("captions = %q, want only %q", caps, RecallAccessChangedText)
+		}
+	})
+}

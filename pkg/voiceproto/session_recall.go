@@ -575,6 +575,13 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			s.mu.Unlock()
 			return nil
 		}
+		// A provider failure on an otherwise eligible turn keeps the authorized
+		// answer and shows the display-only status. A superseded synthesis
+		// (user spoke, muted or playback changed) stays quiet.
+		if synthErr != nil && !errors.Is(synthErr, errPlaybackSuperseded) {
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_synthesis_failed")
+			audioUnavailable = true
+		}
 	} else if recovery != recallRecoveryNone && s.speechAllowedForTurnLocked() {
 		// Hub-authored clarification or neutral disclosure: speak it only
 		// through verified synthesis from the selected provider. No bundled or
