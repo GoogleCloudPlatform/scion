@@ -45,7 +45,7 @@ func (s *dispatchSpyAdapter) CreateDesktop(ctx context.Context, brokerID, target
 
 func refusalCode(t *testing.T, resp *http.Response) string {
 	t.Helper()
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var body struct {
 		Error struct {
 			Code string `json:"code"`
