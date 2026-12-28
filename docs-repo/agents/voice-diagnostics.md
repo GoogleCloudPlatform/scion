@@ -32,10 +32,10 @@ Every vocabulary listed here obeys three invariants:
 > **No production readout consumes these proactive counters today.** Both
 > `GateReasonCounts()` and `ProactiveMetrics.Snapshot()` intentionally remain
 > in-memory only with zero `slog` emission — connection-scoped log events such
-> as `voice.conn.closed` carry `user_id` and `session_id`, so attaching
-> proactive counters to them would couple counts to user/session identifiers.
-> Dedicated identifier-free runtime aggregation is tracked separately in
-> [`ptone/scion#13174`](https://github.com/ptone/scion/issues/13174).
+> as `voice.conn.closed` carry `user_id` (and `session_id` when known), so
+> attaching proactive counters to them would couple counts to user/session
+> identifiers. Dedicated identifier-free runtime aggregation is tracked
+> separately in [`ptone/scion#13174`](https://github.com/ptone/scion/issues/13174).
 
 ---
 
@@ -56,24 +56,34 @@ A proactive announcement moves through six stages:
    single-update loop, an ephemeral per-cycle `(updateID, reason)` dedup set
    ensures each refused candidate is counted once per cycle without persisting
    IDs or issuing extra access reads.
-4. **Pre-Cue & Pre-Claim Revalidation (`revalidateError`):** re-checks gates
-   immediately before cue/claim. Revalidation failures unwrap `revalidateError`
-   in `recordClaimRefusal` and record the exact `ProactiveGateReason` (never
-   misclassified as `already_claimed`).
+4. **Pre-Cue & Pre-Claim Revalidation (`emitArrivalCue` vs `revalidateError`):**
+   `emitArrivalCue` discards the callback error from `EmitProactiveArrivalCue`,
+   so a failed pre-cue check does **not** guarantee a `ProactiveGateReason`
+   increment. By contrast, pre-claim revalidation failures return
+   `revalidateError`, which `recordClaimRefusal` unwraps to record the exact
+   `ProactiveGateReason` (never misclassified as `already_claimed`).
 5. **Claim, Synthesis & Verification (`ProactiveMetrics`):** claim rejections
    from the store record `ProactiveRefusalReason` (`ErrVoiceProactiveNotClaimable`
    records neutral `not_claimable`; unexpected errors record `claim_error`).
    Downstream speech failures/skips after gates pass record
    `ProactiveSpeechOutcomeReason` (`synth_failed`, `verify_rejected`,
-   `skipped_busy`, `interrupted_before_claim`).
-6. **Playback & Terminal Ack (`FlushAcks` + optional `debug.playback.status`):**
-   settled terminal `playback.ack` frames record `ProactiveAckOutcome`
-   (`completed`, `interrupted`). Interrupted acks classify as
+   `skipped_busy`, `interrupted_before_claim`). Explicit manual Play requests
+   (`PlayPendingManual`) also increment `ProactiveGateReason` (via `refuseGate`)
+   and `ProactiveMetrics` downstream counters (`speech_outcomes`,
+   `claim_refusals`, `interruptions`, `manual_plays`), so totals reflect both
+   automatic `EvaluateAndSpeak` cycles and manual Play attempts.
+6. **Playback & Terminal Ack (`FlushAcks`):** `FlushAcks` drains proactive
+   terminal `playback.ack` events and records `ProactiveAckOutcome`
+   (`completed`, `interrupted`) for each drained ack **before** matching the
+   active attempt or settling it in the store (`settleDigestAttempt` /
+   `settleAttempt`). Store settlement can still fail afterward, so a
+   `completed` count does **not** establish that the store saved `spoken` state
+   or that audio was audible to the user. Interrupted acks classify as
    `ProactiveInterruptClientInterrupted` (`client_interrupted`), never inferred
-   as `playback_error`. When an opt-in debug transcript lease is active,
-   browser-side `debug.playback.status` frames merge into the captured
-   `TurnCaptureEvent` via `debugSink.UpdatePlaybackStatus` without clobbering
-   higher-specificity outcomes.
+   as `playback_error`. Browser `debug.playback.status` frames are **separate**
+   from this proactive lifecycle — they apply only to opt-in debug transcript
+   capture for non-proactive playback and are never emitted for
+   `proactive_update`, `proactive_digest`, or `receipt` (see §5.1).
 
 ### Why aggregate counts cannot explain a specific card
 
@@ -105,10 +115,15 @@ A proactive announcement moves through six stages:
 
 ### 3.1 Pre-Candidate Eligibility Gates
 
-- **Observation point:** `ProactiveScheduler.evaluateGates` (fixed short-circuit
-  order), plus pre-cue / pre-claim revalidation (`revalidateError`).
-- **Counting unit:** **1 per stopped `EvaluateAndSpeak` cycle** (or **1 per
-  failed pre-cue / pre-claim revalidation**). `none` indicates all
+- **Observation point:** explicit `recordGate` calls in
+  `ProactiveScheduler.EvaluateAndSpeak` (after `evaluateGates` in fixed
+  short-circuit order) and `ProactiveScheduler.PlayPendingManual` (`refuseGate`),
+  plus pre-claim `revalidateError` unwrapped in `recordClaimRefusal`. Failed
+  pre-cue checks inside `emitArrivalCue` discard the callback error and do not
+  guarantee a gate-counter increment.
+- **Counting unit:** **1 per stopped `EvaluateAndSpeak` cycle**, **1 per
+  refused `PlayPendingManual` request**, or **1 per failed pre-claim
+  revalidation** (totals are not automatic cycles alone). `none` indicates all
   pre-candidate gates passed and is not incremented as a refusal.
 
 | Code | Go Constant | Meaning |
@@ -193,9 +208,11 @@ scalar counters `hold_time_count`, `hold_time_total_ms`, `hold_time_max_ms`,
 
 ### 4.2 Downstream Speech Outcomes (`ProactiveSpeechOutcomeReason`)
 
-- **Observation point:** digest (`proactive_digest.go`) and single-update
-  (`proactive_scheduler.go`) speech execution after eligibility gates pass.
-- **Counting unit:** **1 per non-spoken downstream speech attempt** (out-of-vocabulary values ignored).
+- **Observation point:** digest (`proactive_digest.go`), automatic single-update
+  (`proactive_scheduler.go`), and explicit manual Play (`PlayPendingManual`)
+  speech execution after eligibility gates pass.
+- **Counting unit:** **1 per non-spoken downstream speech attempt** across both
+  automatic and manual Play paths (out-of-vocabulary values ignored).
 
 | Code | Go Constant | Meaning |
 |---|---|---|
@@ -206,13 +223,17 @@ scalar counters `hold_time_count`, `hold_time_total_ms`, `hold_time_max_ms`,
 
 ### 4.3 Terminal Playback Ack Outcomes (`ProactiveAckOutcome`)
 
-- **Observation point:** `ProactiveScheduler.FlushAcks` (`proactive_scheduler.go`).
-- **Counting unit:** **1 per settled terminal proactive playback acknowledgment** (out-of-vocabulary values ignored).
+- **Observation point:** `ProactiveScheduler.FlushAcks` (`proactive_scheduler.go`),
+  recorded for each drained proactive terminal ack **before** active-attempt
+  matching and store settlement (`settleDigestAttempt` / `settleAttempt`).
+- **Counting unit:** **1 per drained proactive terminal playback acknowledgment**
+  (out-of-vocabulary values ignored). Because settlement runs afterward and can
+  fail, `completed` does not establish saved `spoken` state or audibility.
 
 | Code | Go Constant | Meaning |
 |---|---|---|
-| `completed` | `ProactiveAckOutcomeCompleted` | Playback completed and settled as spoken. |
-| `interrupted` | `ProactiveAckOutcomeInterrupted` | Playback ended before completion. |
+| `completed` | `ProactiveAckOutcomeCompleted` | Terminal `playback.ack` reported `completed` (recorded before store settlement; does not guarantee persisted `spoken` state or audibility). |
+| `interrupted` | `ProactiveAckOutcomeInterrupted` | Terminal `playback.ack` reported `interrupted` (playback ended before completion). |
 
 ### 4.4 Interruption Reasons (`ProactiveInterruptReason`)
 
@@ -260,9 +281,10 @@ scalar counters `hold_time_count`, `hold_time_total_ms`, `hold_time_max_ms`,
   (sent only when `debug_transcript_v1` is negotiated and an opt-in debug
   transcript lease is active; never sent for `proactive_update`,
   `proactive_digest`, or `receipt`, and never on `playback.ack`).
-- **Counting unit:** **1 status update per `playback_id`**, merged commutatively
-  into `TurnCaptureEvent.BrowserPlaybackStatus` by `debugSink.UpdatePlaybackStatus`
-  using a specificity-ranked lattice:
+- **Counting unit:** **0, 1, or more browser status reports per `playback_id`**
+  (a frame is not guaranteed for every playback), merged into
+  `TurnCaptureEvent.BrowserPlaybackStatus` by `debugSink.UpdatePlaybackStatus`
+  using a specificity-ranked precedence order:
   - Outcome status rank: `""` (0) < `unavailable` (1) < `skipped` (2) <
     `ok` w/ `pending_ack` (3) < `ok` (4) < `partial` (5) < `interrupted` (6) <
     `failed` (7).
@@ -270,7 +292,8 @@ scalar counters `hold_time_count`, `hold_time_total_ms`, `hold_time_max_ms`,
     `client_cancelled` (1) < `client_interrupted` (2) < other non-browser
     reasons (3) < browser `interrupted` (4) < specific browser causes
     (`audio_context_failed`, `worklet_failed`, `away_while_hidden`, `superseded`)
-    (5). Equal-rank ties keep the first recorded reason.
+    (5). Equal-rank ties keep the first recorded reason (so equal-rank merges
+    preserve arrival order rather than being strictly commutative).
 - **Exact Go ↔ TS parity:** every non-empty `DebugPlaybackStatusReason` in
   `pkg/voiceproto/debug_transcript.go` has a 1:1 match in both
   `DEBUG_PLAYBACK_REASONS` (`web/src/client/voice-debug-transcript-contract.ts`)
@@ -379,12 +402,12 @@ and the browser diagnostics ring buffer (`voice-diagnostics.ts`).
 
 | Internal Hub Code (`CloseReason`, 35) | External Wire / UI Code (`ExternalCloseReason` & TS `DiagCloseReason`, 21) | Notes |
 |---|---|---|
-| `resume_missing` | `resume_missing` | 1008 policy split |
-| `provider_unavailable` | `provider_unavailable` | 1008 policy split |
-| `input_rate_limit` | `input_rate_limit` | 1008 policy split |
-| `control_rate_limit` | `control_rate_limit` | 1008 policy split |
-| `duration_limit` | `duration_limit` | 1008 policy split |
-| `size_limit` | `size_limit` | 1008 policy split |
+| `resume_missing` | `resume_missing` | WS close code 1008 (policy violation) |
+| `provider_unavailable` | `provider_unavailable` | WS close code 1008 (policy violation) |
+| `input_rate_limit` | `input_rate_limit` | WS close code 1008 (policy violation) |
+| `control_rate_limit` | `control_rate_limit` | WS close code 1008 (policy violation) |
+| `duration_limit` | `duration_limit` | WS close code 1008 (policy violation) |
+| `size_limit` | `size_limit` | WS close code 1008 (policy violation) |
 | `expired`, `revoked`, `verification_unavailable` | `unauthorized` | 4401 internal standing details collapsed so private account standing is never exposed externally |
 | `forbidden` | `forbidden` | Standing |
 | `experiment_disabled` | `experiment_disabled` | Standing |
