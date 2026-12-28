@@ -238,6 +238,38 @@ describe('scion-voice-updates-panel', () => {
     });
   });
 
+  it('announces Status unknown after a conflict refetch returns an unrecognized status', async () => {
+    await mountWithUpdates([makeUpdate({ id: 'upd-1', revision: 1 })]);
+
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonRes({ error: { code: 'action_conflict', message: 'state changed' } }, 409)
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [makeUpdate({ id: 'upd-1', delivery_status: 'bogus' as never, revision: 2 })],
+          next_cursor: 12,
+          server_time: '2026-12-23T09:46:00Z',
+          unread_pending_count: 0,
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [],
+          next_cursor: 12,
+          server_time: '2026-12-23T09:46:00Z',
+          unread_pending_count: 0,
+        })
+      );
+
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-1"]')!.click();
+    await vi.waitFor(() => {
+      const notice = el.shadowRoot?.querySelector('[data-updates-conflict-notice]');
+      expect(notice?.getAttribute('role')).toBe('alert');
+      expect(notice?.textContent).toContain('Update state changed: Status unknown.');
+    });
+  });
+
   it('announces only polite count changes on delta arrival without full summary or stealing focus', async () => {
     await mountWithUpdates([makeUpdate({ id: 'upd-1', cursor_seq: 10 })]);
 
@@ -380,6 +412,9 @@ describe('scion-voice-updates-panel', () => {
       true
     );
     expect(card.querySelector<HTMLButtonElement>('[data-later-trigger="upd-u"]')!.disabled).toBe(
+      true
+    );
+    expect(card.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-u"]')!.disabled).toBe(
       true
     );
   });

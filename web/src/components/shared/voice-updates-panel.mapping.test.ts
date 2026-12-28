@@ -115,8 +115,8 @@ describe('unrecognized or missing delivery status is never success or failed', (
 
   it.each(bad.map((v) => [String(v), v]))('status %s', (_name, value) => {
     const badge = getUpdateStatusBadge(value as VoiceProactiveDeliveryStatus);
-    // Current behavior: unrecognized statuses fall back to the neutral cards-only badge.
-    expect(badge).toEqual({ label: 'Cards only', icon: 'inbox', tone: 'neutral' });
+    // Unrecognized or missing statuses render a neutral "Status unknown" badge.
+    expect(badge).toEqual({ label: 'Status unknown', icon: 'question-circle', tone: 'neutral' });
     expect(badge.tone).not.toBe('success');
     expect(badge.tone).not.toBe('warning');
     for (const l of TERMINAL_OR_SENT_LABELS) expect(badge.label).not.toBe(l);
