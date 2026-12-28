@@ -1281,7 +1281,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     });
   }
 
-  function fallbackAuthoredToTypedCard(reasonMessage) {
+  function fallbackAuthoredToTypedCard(reasonMessage, clearSkips) {
     if (state.cardMode !== 'authored-app') return;
     if (state.pendingReview && state.pendingReview.correlationId) {
       postAuthoredPortMessage('declined', state.pendingReview.correlationId, {
@@ -1296,6 +1296,10 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     state.authoredLastPushedRev = 0;
     state.pendingReview = null;
     state.reviewOpen = false;
+    state.phase = 'idle';
+    if (clearSkips) {
+      state.skipConfirmationByAction = Object.create(null);
+    }
     if (reasonMessage) {
       state.statusMessage = reasonMessage;
       state.liveAnnouncement = reasonMessage;
@@ -1339,6 +1343,10 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     if (msg.type === 'propose') {
       var corrId = typeof msg.correlationId === 'string' ? msg.correlationId : '';
       if (!corrId) return;
+      if (!state.authoredReady) {
+        postAuthoredPortMessage('failed', corrId, { reason: 'not_ready' });
+        return;
+      }
       var prop = isPlainObject(msg.payload) ? msg.payload : {};
       var actionName = typeof prop.action === 'string' ? prop.action.trim() : '';
       var rawInput = isPlainObject(prop.input) ? prop.input : {};
@@ -1480,10 +1488,24 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     iframe.setAttribute('referrerpolicy', 'no-referrer');
     iframe.title = state.title || 'Scion interactive app';
 
+    var initialLoadHandled = false;
     iframe.addEventListener('load', function () {
       if (gen !== generation || authoredIframeEl !== iframe) return;
+      if (initialLoadHandled) {
+        // Retire the authored mount on any unexpected second load: clear pending
+        // confirmation and per-action skip opt-outs and require a fresh trusted mount.
+        fallbackAuthoredToTypedCard(
+          'Authored frame reloaded unexpectedly; pending confirmation and opt-outs were cleared. Reopen this app for a fresh authored mount or use generic controls.',
+          true
+        );
+        return;
+      }
+      initialLoadHandled = true;
       if (!iframe.contentWindow) {
-        fallbackAuthoredToTypedCard('Authored frame window unavailable; showing generic controls.');
+        fallbackAuthoredToTypedCard(
+          'Authored frame window unavailable; showing generic controls.',
+          true
+        );
         return;
       }
       if (authoredPort) {
@@ -1523,7 +1545,10 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
           [channel.port2]
         );
       } catch (_) {
-        fallbackAuthoredToTypedCard('Could not bootstrap authored frame; showing generic controls.');
+        fallbackAuthoredToTypedCard(
+          'Could not bootstrap authored frame; showing generic controls.',
+          true
+        );
       }
     });
 

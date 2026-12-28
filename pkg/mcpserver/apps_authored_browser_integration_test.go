@@ -339,6 +339,37 @@ func TestMCPApps_IsolatedHubAndChromiumBrowser_AuthoredTicTacToe(t *testing.T) {
 		"scion-app.json": "application/json",
 	})
 
+	// Also publish a pre-ready probe bundle that attempts to send propose BEFORE sending ready.
+	preReadyFiles := map[string][]byte{
+		"index.html": []byte(`<!doctype html><html><body><div id="probe-reply">waiting</div><script>
+window.addEventListener("message", function (e) {
+  var d = e && e.data;
+  if (!d || d.type !== "scion.app.v1:bootstrap" || !e.ports || !e.ports[0]) return;
+  var p = e.ports[0];
+  p.onmessage = function (ev) {
+    var m = ev && ev.data;
+    if (m && m.correlationId === "pre-ready-1") {
+      document.getElementById("probe-reply").textContent = m.type + ":" + (m.payload && m.payload.reason || "");
+    }
+  };
+  p.start();
+  p.postMessage({
+    protocol: "scion.app.v1",
+    mountId: d.mountId,
+    generation: d.generation,
+    type: "propose",
+    correlationId: "pre-ready-1",
+    payload: { action: "make_move", input: { cell: 0 } }
+  });
+});
+</script></body></html>`),
+		"scion-app.json": tttFiles["scion-app.json"],
+	}
+	preReadyArtID := publishBundle("pre-ready-probe", "Pre-Ready Proposal Probe", preReadyFiles, map[string]string{
+		"index.html":     "text/html",
+		"scion-app.json": "application/json",
+	})
+
 	// Seed initial shared state (rev 1) for both artifacts.
 	var boardMu sync.Mutex
 	boardState := map[string]any{
@@ -368,6 +399,7 @@ func TestMCPApps_IsolatedHubAndChromiumBrowser_AuthoredTicTacToe(t *testing.T) {
 	}
 	putSharedState(tttArtID, boardState)
 	putSharedState(ineligArtID, boardState)
+	putSharedState(preReadyArtID, boardState)
 
 	// 3. Deterministic Tic-Tac-Toe owner handler with private result canary.
 	const privateResultCanary = "PRIVATE_TOOL_RESULT_CANARY_987654"
@@ -588,9 +620,33 @@ func TestMCPApps_IsolatedHubAndChromiumBrowser_AuthoredTicTacToe(t *testing.T) {
 		_, _ = fmt.Fprint(w, authoredTestHostHTML)
 	})
 	hostMux.HandleFunc("/web-review-check", func(w http.ResponseWriter, _ *http.Request) {
+		// Fetch the live Hub shared state via surface="web" app/load on the same pinned version
+		// to verify shared state continuity without replay.
+		loadBody, _ := json.Marshal(map[string]any{
+			"seq":     1,
+			"mountId": "web-reopen-check-mount",
+			"surface": artifacts.AppSurfaceWeb,
+		})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+tttArtID+"/app/load", bytes.NewReader(loadBody))
+		req.Header.Set("Authorization", "Bearer "+adaToken)
+		req.Header.Set("Content-Type", "application/json")
+		hubSrv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			http.Error(w, fmt.Sprintf("web app/load failed: %d %s", rec.Code, rec.Body.String()), http.StatusInternalServerError)
+			return
+		}
+		var webLoaded struct {
+			State         json.RawMessage `json:"state"`
+			StateRevision int             `json:"stateRevision"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &webLoaded); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		srcdocJSON, _ := json.Marshal(derivedSrcdocHTML)
-		_, _ = fmt.Fprintf(w, webReviewArmedCheckHTML, string(srcdocJSON))
+		_, _ = fmt.Fprintf(w, webReviewArmedCheckHTML, string(srcdocJSON), webLoaded.StateRevision, string(webLoaded.State))
 	})
 	hostTS := httptest.NewServer(hostMux)
 	t.Cleanup(hostTS.Close)
@@ -604,6 +660,7 @@ func TestMCPApps_IsolatedHubAndChromiumBrowser_AuthoredTicTacToe(t *testing.T) {
 		hostTS.URL,
 		tttArtID,
 		ineligArtID,
+		preReadyArtID,
 		privateResultCanary,
 	)
 	cmd := exec.CommandContext(ctx, nodeBin, "-e", driverScript)
@@ -728,8 +785,10 @@ const webReviewArmedCheckHTML = `<!doctype html>
 <script>
 (function() {
   const srcdocHtml = %s;
+  const liveStateRev = %d;
+  const liveStateObj = %s;
   const frame = document.getElementById("web-frame");
-  const received = { ready: false, reviewSelections: [], appProposals: [] };
+  const received = { ready: false, autoConfirm: true, reviewSelections: [], appProposals: [] };
   let port1 = null;
   window.__webReviewCheck = {
     getReceived: () => received,
@@ -768,14 +827,10 @@ const webReviewArmedCheckHTML = `<!doctype html>
           mountId: "web-mount-1",
           generation: 1,
           type: "state",
-          correlationId: "web:state-1",
+          correlationId: "web:state-" + liveStateRev,
           payload: {
-            revision: 1,
-            state: {
-              c0:"_",c1:"_",c2:"_",c3:"_",c4:"_",c5:"_",c6:"_",c7:"_",c8:"_",
-              turn:"X",status:"playing",win_line:"none",move_count:0,history:"",
-              x_wins:0,o_wins:0,draws:0,game_number:1
-            }
+            revision: liveStateRev,
+            state: liveStateObj
           }
         });
       } else if (m.protocol === "scion.app.v1" && m.type === "propose") {
@@ -809,6 +864,7 @@ const PROFILE = %q;
 const BASE = %q;
 const TTT_ART_ID = %q;
 const INELIG_ART_ID = %q;
+const PREREADY_ART_ID = %q;
 const CANARY = %q;
 
 async function startChromium() {
@@ -952,6 +1008,34 @@ async function getOwnerExecutions() {
     await cdp.send("Page.navigate", { url: BASE + "/host" });
     await waitFor(() => cdp.eval("Boolean(window.__testHost && window.__testHost.isInitialized())"), "host init");
 
+    // Instrument shell's MessagePort.prototype.postMessage to inspect every frame-bound message.
+    await cdp.eval([
+      "(() => {",
+      "  const w = document.getElementById('app-frame').contentWindow;",
+      "  w.__frameBoundMessages = [];",
+      "  const orig = w.MessagePort.prototype.postMessage;",
+      "  w.MessagePort.prototype.postMessage = function(msg) {",
+      "    try { w.__frameBoundMessages.push(JSON.stringify(msg)); } catch (_) {}",
+      "    return orig.apply(this, arguments);",
+      "  };",
+      "})()"
+    ].join("\n"));
+
+    // 1a. Verify pre-ready proposals are rejected with reason=not_ready and 0 dispatches.
+    await cdp.eval("window.__testHost.launchTool('open_app', { artifact_id: " + JSON.stringify(PREREADY_ART_ID) + ", seq: 1 })");
+    const preReadyReply = await waitFor(async () => {
+      for (const c of cdp.contexts.values()) {
+        try {
+          const txt = await cdp.eval("document.getElementById('probe-reply') && document.getElementById('probe-reply').textContent", c);
+          if (txt && txt !== "waiting") return txt;
+        } catch (_) {}
+      }
+      return null;
+    }, "pre-ready rejection reply");
+    assert.strictEqual(preReadyReply, "failed:not_ready", "pre-ready propose must be rejected with failed:not_ready");
+    assert.strictEqual(await getOwnerExecutions(), 0, "pre-ready propose must trigger 0 owner executions");
+
+    // 1b. Launch unchanged interactive-tictactoe.
     await cdp.eval("window.__testHost.launchTool('open_app', { artifact_id: " + JSON.stringify(TTT_ART_ID) + ", seq: 1 })");
 
     // Wait for opaque-origin srcdoc iframe execution context and Live badge.
@@ -1096,15 +1180,44 @@ async function getOwnerExecutions() {
     assert.strictEqual(logAfterCancel.toolCalls.filter(c => c.name === "app_action").length, 0, "Cancel must dispatch 0 app_action calls");
     assert.strictEqual(await getOwnerExecutions(), 0, "Cancel must execute 0 owner calls");
 
+    // Reload during a pending confirmation must retire the authored mount, clear pending choice, and dispatch 0 moves.
+    await cdp.eval("document.querySelector('button.cell[data-cell=\"0\"]').click()", srcdocCtxId);
+    await waitFor(() => cdp.eval("!document.getElementById('app-frame').contentDocument.getElementById('authored-review-bar').hidden"), "review bar open before reload");
+    await cdp.eval([
+      "(() => {",
+      "  const ifr = document.getElementById('app-frame').contentDocument.querySelector('iframe.authored-app-frame');",
+      "  ifr.srcdoc = ifr.srcdoc;",
+      "})()"
+    ].join("\n"));
+    await waitFor(() => cdp.eval([
+      "(() => {",
+      "  const d = document.getElementById('app-frame').contentDocument;",
+      "  return d.getElementById('authored-app-mount').hidden && d.getElementById('authored-review-bar').hidden && !d.querySelector('iframe.authored-app-frame') && Boolean(d.querySelector('scion-typed-app-card'));",
+      "})()"
+    ].join("\n")), "authored mount retired on second load during pending confirmation");
+    assert.strictEqual(await getOwnerExecutions(), 0, "reload during pending move must dispatch 0 moves");
+
+    // Fresh trusted mount after reload retirement to play the full 5-move X-win game.
+    await cdp.eval("window.__testHost.launchTool('open_app', { artifact_id: " + JSON.stringify(TTT_ART_ID) + ", seq: 1 })");
+    const gameCtxId = await waitFor(async () => {
+      for (const c of cdp.contexts.values()) {
+        try {
+          const badge = await cdp.eval("document.getElementById('conn-badge') && document.getElementById('conn-badge').textContent", c);
+          if (badge === "Live") return c;
+        } catch (_) {}
+      }
+      return null;
+    }, "fresh authored mount Live");
+
     // Full playable 5-move X-win game (A1, A2, B1, B2, C1 -> X wins on r0):
     // Move 1 (A1, cell 0): opt into skipping confirmation for Play cell ("make_move") and Confirm.
     const timings = [];
-    await cdp.eval("document.querySelector('button.cell[data-cell=\"0\"]').click()", srcdocCtxId);
+    await cdp.eval("document.querySelector('button.cell[data-cell=\"0\"]').click()", gameCtxId);
     await waitFor(() => cdp.eval("!document.getElementById('app-frame').contentDocument.getElementById('authored-review-bar').hidden"), "review bar reopen");
     await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-review-skip-input').checked = true");
     const m1Start = Date.now();
     await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-review-confirm-btn').click()");
-    await waitFor(async () => (await cdp.eval("document.getElementById('state-rev').textContent", srcdocCtxId)) === "rev 2", "state rev 2 pushed");
+    await waitFor(async () => (await cdp.eval("document.getElementById('state-rev').textContent", gameCtxId)) === "rev 2", "state rev 2 pushed");
     timings.push({ move: 1, coord: "A1", confirmed: true, totalMs: Date.now() - m1Start });
 
     // Verify persistent warning banner is visible for Play cell.
@@ -1118,7 +1231,7 @@ async function getOwnerExecutions() {
     assert.ok(skipBannerState.text.includes("Play cell"), "skip banner must name opted-out action");
 
     // Verify New Game and Reset Scores STILL require explicit confirmation (per-action scope!).
-    await cdp.eval("document.getElementById('btn-reset-all').click()", srcdocCtxId);
+    await cdp.eval("document.getElementById('btn-reset-all').click()", gameCtxId);
     await waitFor(() => cdp.eval("!document.getElementById('app-frame').contentDocument.getElementById('authored-review-bar').hidden"), "reset_scores still prompts");
     await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-review-cancel-btn').click()");
     await waitFor(() => cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-review-bar').hidden"), "reset_scores cancelled");
@@ -1133,16 +1246,16 @@ async function getOwnerExecutions() {
     ];
     for (const mv of followUpMoves) {
       const t0 = Date.now();
-      await cdp.eval("document.querySelector('button.cell[data-cell=\"" + mv.cell + "\"]').click()", srcdocCtxId);
+      await cdp.eval("document.querySelector('button.cell[data-cell=\"" + mv.cell + "\"]').click()", gameCtxId);
       await waitFor(async () => {
-        const fb = await cdp.eval("document.getElementById('feedback').textContent", srcdocCtxId);
+        const fb = await cdp.eval("document.getElementById('feedback').textContent", gameCtxId);
         return Boolean(fb && fb.length > 0);
-      }, "pending feedback move " + mv.move);
-      const feedbackMs = Date.now() - t0;
+      }, "pending DOM feedback move " + mv.move);
+      const domFeedbackMs = Date.now() - t0;
       const barHidden = await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-review-bar').hidden");
       assert.strictEqual(barHidden, true, "opted-out move " + mv.move + " must not show confirmation bar");
-      await waitFor(async () => (await cdp.eval("document.getElementById('state-rev').textContent", srcdocCtxId)) === mv.wantRev, "state " + mv.wantRev);
-      timings.push({ move: mv.move, coord: mv.coord, confirmed: false, feedbackMs, totalMs: Date.now() - t0 });
+      await waitFor(async () => (await cdp.eval("document.getElementById('state-rev').textContent", gameCtxId)) === mv.wantRev, "state " + mv.wantRev);
+      timings.push({ move: mv.move, coord: mv.coord, confirmed: false, domFeedbackMs, totalMs: Date.now() - t0 });
     }
     console.log("PLAYABLE_GAME_TIMINGS=" + JSON.stringify(timings));
 
@@ -1156,7 +1269,7 @@ async function getOwnerExecutions() {
       "  historyText: document.getElementById('history-list').textContent,",
       "  bodyText: document.body.textContent",
       "})"
-    ].join("\n"), srcdocCtxId);
+    ].join("\n"), gameCtxId);
     assert.strictEqual(postGame.cell0, "X");
     assert.strictEqual(postGame.cell1, "X");
     assert.strictEqual(postGame.cell2, "X");
@@ -1164,28 +1277,39 @@ async function getOwnerExecutions() {
     assert.strictEqual(postGame.scoreX, "1", "expected X score 1");
     assert.strictEqual(postGame.bodyText.includes(CANARY), false, "raw tool result canary must never enter authored iframe");
 
+    // Inspect EVERY actual frame-bound MessagePort message sent by the shell to the iframe.
+    const frameBound = await cdp.eval("document.getElementById('app-frame').contentWindow.__frameBoundMessages");
+    assert.ok(frameBound.length > 0, "expected captured frame-bound MessagePort messages");
+    for (const rawMsg of frameBound) {
+      assert.strictEqual(rawMsg.includes(CANARY), false, "canary leaked in frame-bound MessagePort message: " + rawMsg);
+      assert.strictEqual(rawMsg.includes("board_summary"), false, "raw action result leaked in frame-bound message: " + rawMsg);
+    }
+
     const logAfterGame = await cdp.eval("window.__testHost.getLog()");
     assert.strictEqual(logAfterGame.toolCalls.filter(c => c.name === "app_action").length, 5, "expected 5 app_action dispatches for 5 moves");
     assert.strictEqual(await getOwnerExecutions(), 5, "expected 5 owner executions for 5 moves");
     const appLoadCalls = logAfterGame.toolCalls.filter(c => c.name === "app_load");
-    assert.strictEqual(appLoadCalls.length, 6, "expected 1 initial app_load(include_bundle=true) + 5 post-complete reload app_loads");
-    assert.strictEqual(appLoadCalls[0].args.include_bundle, true);
-    for (let i = 1; i < appLoadCalls.length; i++) {
+    // 1 pre-ready probe + 1 initial ttt + 1 fresh ttt after reload + 5 post-complete reloads = 8
+    assert.strictEqual(appLoadCalls.length, 8, "expected 3 initial app_loads + 5 post-complete reloads, got " + appLoadCalls.length);
+    for (let i = 3; i < appLoadCalls.length; i++) {
       assert.ok(!appLoadCalls[i].args.include_bundle, "post-complete reload must not re-fetch bundle");
     }
 
-    // Restore confirmation button clears skip opt-out and hides warning banner.
-    await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-restore-confirm-btn').click()");
-    await waitFor(() => cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-skip-banner').hidden"), "skip banner hidden after restore");
-
-    // Manual fallback button switches cleanly to <scion-typed-app-card> with rev 2 intact.
-    await cdp.eval("document.getElementById('app-frame').contentDocument.getElementById('authored-fallback-btn').click()");
+    // Reload after opting out must retire the authored mount and clear skipConfirmationByAction with 0 extra dispatches.
+    await cdp.eval([
+      "(() => {",
+      "  const ifr = document.getElementById('app-frame').contentDocument.querySelector('iframe.authored-app-frame');",
+      "  ifr.srcdoc = ifr.srcdoc;",
+      "})()"
+    ].join("\n"));
     await waitFor(() => cdp.eval([
       "(() => {",
       "  const d = document.getElementById('app-frame').contentDocument;",
-      "  return d.getElementById('authored-app-mount').hidden && Boolean(d.querySelector('scion-typed-app-card'));",
+      "  const card = d.querySelector('scion-typed-app-card');",
+      "  return d.getElementById('authored-app-mount').hidden && d.getElementById('authored-skip-banner').hidden && Boolean(card) && Object.keys(card.model.skipConfirmationByAction || {}).length === 0;",
       "})()"
-    ].join("\n")), "manual fallback to generic typed card");
+    ].join("\n")), "authored mount retired and skips cleared on second load after opt-out");
+    assert.strictEqual(await getOwnerExecutions(), 5, "reload after opt-out must dispatch 0 extra moves");
 
     // Automatic fallback for ineligible bundle without scion-app-helper.js.
     await cdp.eval("window.__testHost.launchTool('open_app', { artifact_id: " + JSON.stringify(INELIG_ART_ID) + ", seq: 1 })");
@@ -1196,42 +1320,66 @@ async function getOwnerExecutions() {
       "})()"
     ].join("\n")), "automatic fallback for ineligible bundle");
 
-    // === Part 2: Separate Web-mode check (channels:["app","review"], armed review consumes click) ===
+    // === Part 2: Hub surface="web" state continuity (rev 6, no replay) + armed Review with auto-confirm ON ===
     await cdp.send("Page.navigate", { url: BASE + "/web-review-check" });
     await waitFor(() => cdp.eval("Boolean(window.__webReviewCheck && window.__webReviewCheck.getReceived().ready)"), "web review ready");
     const webSrcdocCtxId = await waitFor(async () => {
       for (const c of cdp.contexts.values()) {
         try {
-          const ok = await cdp.eval("Boolean(document.querySelector('button.cell[data-cell=\"4\"]'))", c);
-          if (ok) return c;
+          const rev = await cdp.eval("document.getElementById('state-rev') && document.getElementById('state-rev').textContent", c);
+          if (rev === "rev 6") return c;
         } catch (_) {}
       }
       return null;
-    }, "web srcdoc ctx");
+    }, "web srcdoc ctx at rev 6");
 
+    // Verify reopened Web view matches MCP game state (rev 6, X wins on r0, scoreX=1, 0 replay).
+    const webContinuity = await cdp.eval([
+      "({",
+      "  rev: document.getElementById('state-rev').textContent,",
+      "  cell0: document.querySelector('button.cell[data-cell=\"0\"] .mark').textContent,",
+      "  cell1: document.querySelector('button.cell[data-cell=\"1\"] .mark').textContent,",
+      "  cell2: document.querySelector('button.cell[data-cell=\"2\"] .mark').textContent,",
+      "  cell3: document.querySelector('button.cell[data-cell=\"3\"] .mark').textContent,",
+      "  cell4: document.querySelector('button.cell[data-cell=\"4\"] .mark').textContent,",
+      "  turnText: document.getElementById('turn-text').textContent,",
+      "  scoreX: document.getElementById('score-x').textContent",
+      "})"
+    ].join("\n"), webSrcdocCtxId);
+    assert.strictEqual(webContinuity.rev, "rev 6");
+    assert.strictEqual(webContinuity.cell0, "X");
+    assert.strictEqual(webContinuity.cell1, "X");
+    assert.strictEqual(webContinuity.cell2, "X");
+    assert.strictEqual(webContinuity.cell3, "O");
+    assert.strictEqual(webContinuity.cell4, "O");
+    assert.ok(webContinuity.turnText.includes("X wins!"));
+    assert.strictEqual(webContinuity.scoreX, "1");
+    assert.strictEqual(await getOwnerExecutions(), 5, "reopening in Web must not replay any owner execution");
+
+    // With autoConfirm ON, arm Review and pick a tagged control -> 1 selection, 0 proposals, unchanged rev 6.
     await cdp.eval("window.__webReviewCheck.armReview()");
     await waitFor(() => cdp.eval("window.scionApp.isReviewArmed()", webSrcdocCtxId), "review armed");
-    await cdp.eval("document.querySelector('button.cell[data-cell=\"4\"]').click()", webSrcdocCtxId);
+    await cdp.eval("document.querySelector('button.cell[data-cell=\"5\"]').click()", webSrcdocCtxId);
     const webRec = await waitFor(async () => {
       const r = await cdp.eval("window.__webReviewCheck.getReceived()");
       return r.reviewSelections.length > 0 ? r : null;
     }, "review selection received");
     assert.strictEqual(webRec.reviewSelections.length, 1);
     assert.strictEqual(webRec.reviewSelections[0].tag, "board-grid");
-    assert.strictEqual(webRec.appProposals.length, 0, "armed review must consume pick without proposing a move");
+    assert.strictEqual(webRec.appProposals.length, 0, "armed review must consume pick without proposing a move even with autoConfirm ON");
+    assert.strictEqual(await getOwnerExecutions(), 5);
 
-    // Exit Review and verify nothing replayed, then a fresh click in play mode proposes exactly one move.
+    // Exit Review and verify nothing replayed, then a fresh click on New Game proposes exactly one action.
     await cdp.eval("window.__webReviewCheck.disableReview()");
     const afterDisable = await cdp.eval("window.__webReviewCheck.getReceived()");
     assert.strictEqual(afterDisable.appProposals.length, 0, "disabling review must not replay prior click");
-    await cdp.eval("document.querySelector('button.cell[data-cell=\"4\"]').click()", webSrcdocCtxId);
+    await cdp.eval("document.getElementById('btn-new-game').click()", webSrcdocCtxId);
     const afterPlayClick = await waitFor(async () => {
       const r = await cdp.eval("window.__webReviewCheck.getReceived()");
       return r.appProposals.length > 0 ? r : null;
     }, "play mode proposal after exiting review");
     assert.strictEqual(afterPlayClick.appProposals.length, 1);
-    assert.strictEqual(afterPlayClick.appProposals[0].payload.action, "make_move");
-    assert.strictEqual(afterPlayClick.appProposals[0].payload.input.cell, 4);
+    assert.strictEqual(afterPlayClick.appProposals[0].payload.action, "new_game");
 
     console.log("ALL AUTHORED TICTACTOE CHROMIUM CHECKS PASSED");
   } finally {
