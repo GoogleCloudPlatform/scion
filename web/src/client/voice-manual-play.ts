@@ -194,6 +194,12 @@ export interface ManualPlayHttpAcceptedResult {
    * ownership of `committedRevision`.
    */
   readonly earlyRefusal?: Extract<ManualPlayWakeHandleResult, { readonly matched: true }>;
+  /**
+   * Populated when ambiguous pre-HTTP claim/local-playback/settlement evidence
+   * was buffered while this attempt's HTTP POST was in flight and replayed once
+   * HTTP 200 confirmed ownership of `committedRevision`.
+   */
+  readonly earlySettlement?: ManualPlayDeliveryReconcileResult;
 }
 
 export type ManualPlayDeliveryReconcileOutcome =
@@ -292,6 +298,11 @@ interface UnresolvedTimedOutAttempt extends DedupeBindingTuple {
   readonly updateId: string;
   readonly expectedRevision: number;
   readonly timedOutAtMs: number;
+}
+
+interface BufferedDeliveryEvent {
+  readonly deliveryStatus: VoiceProactiveDeliveryStatus;
+  readonly revision: number;
 }
 
 const NOT_OWNER_FEEDBACK =
@@ -636,6 +647,11 @@ export class VoiceManualPlayTracker {
   private readonly pendingByUpdateId = new Map<string, PendingManualPlay>();
   private readonly timersByUpdateId = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly bufferedEarlyRefusalsByAttemptId = new Map<string, VoiceManualPlayWakeDetail>();
+  private readonly bufferedEarlyPlaybackStartedByAttemptId = new Map<
+    string,
+    VoiceManualPlayBinding
+  >();
+  private readonly bufferedEarlyDeliveriesByAttemptId = new Map<string, BufferedDeliveryEvent[]>();
   private readonly unresolvedTimedOutByAttemptId = new Map<string, UnresolvedTimedOutAttempt>();
 
   private readonly attributedCaptionsByAttemptId = new Map<string, AttributedCaptionDedupeEntry>();
@@ -763,23 +779,43 @@ export class VoiceManualPlayTracker {
     this.pendingByUpdateId.set(updateId, updated);
 
     const bufferedWake = this.bufferedEarlyRefusalsByAttemptId.get(attemptId);
-    if (bufferedWake) {
-      this.bufferedEarlyRefusalsByAttemptId.delete(attemptId);
-      if (matchesPlayRefusedWake(updated, bufferedWake)) {
-        const flushed = this.settleMatchedRefusal(updated, bufferedWake);
-        return {
-          accepted: true,
-          settledAsPlayed: false,
-          pending: null,
-          earlyRefusal: flushed,
-        };
+    const bufferedPlaybackBinding = this.bufferedEarlyPlaybackStartedByAttemptId.get(attemptId);
+    const bufferedDeliveries = this.bufferedEarlyDeliveriesByAttemptId.get(attemptId);
+    this.bufferedEarlyRefusalsByAttemptId.delete(attemptId);
+    this.bufferedEarlyPlaybackStartedByAttemptId.delete(attemptId);
+    this.bufferedEarlyDeliveriesByAttemptId.delete(attemptId);
+
+    if (bufferedWake && matchesPlayRefusedWake(updated, bufferedWake)) {
+      const flushed = this.settleMatchedRefusal(updated, bufferedWake);
+      return {
+        accepted: true,
+        settledAsPlayed: false,
+        pending: null,
+        earlyRefusal: flushed,
+      };
+    }
+
+    if (bufferedPlaybackBinding) {
+      this.recordLocalPlaybackStarted(updateId, bufferedPlaybackBinding);
+    }
+
+    let earlySettlement: ManualPlayDeliveryReconcileResult | undefined;
+    if (bufferedDeliveries && bufferedDeliveries.length > 0) {
+      for (const ev of bufferedDeliveries) {
+        const res = this.reconcileDeliveryStatus(updateId, ev.deliveryStatus, ev.revision);
+        earlySettlement = res;
+        if (res.clearedPending) {
+          break;
+        }
       }
     }
 
+    const currentPending = this.pendingByUpdateId.get(updateId) ?? null;
     return {
       accepted: true,
       settledAsPlayed: false,
-      pending: updated,
+      pending: currentPending,
+      ...(earlySettlement ? { earlySettlement } : {}),
     };
   }
 
@@ -790,6 +826,8 @@ export class VoiceManualPlayTracker {
   recordHttpFailed(updateId: string, attemptId: string): boolean {
     this.unresolvedTimedOutByAttemptId.delete(attemptId);
     this.bufferedEarlyRefusalsByAttemptId.delete(attemptId);
+    this.bufferedEarlyPlaybackStartedByAttemptId.delete(attemptId);
+    this.bufferedEarlyDeliveriesByAttemptId.delete(attemptId);
     const existing = this.pendingByUpdateId.get(updateId);
     if (!existing || existing.attemptId !== attemptId) {
       return false;
@@ -802,6 +840,10 @@ export class VoiceManualPlayTracker {
    * evidence for an active attempt so a coalesced `spoken`/`interrupted`
    * settlement (where the intermediate `claiming` refresh was coalesced) can
    * still settle cleanly once an authoritative post-commit revision arrives.
+   *
+   * When the attempt is an ambiguous same-revision retry whose HTTP POST has
+   * not yet confirmed ownership, the local-start event is buffered until HTTP
+   * acceptance and discarded on HTTP failure, timeout, or binding drift.
    */
   recordLocalPlaybackStarted(
     updateId: string,
@@ -809,6 +851,12 @@ export class VoiceManualPlayTracker {
   ): boolean {
     const existing = this.pendingByUpdateId.get(updateId);
     if (!existing || !binding || !matchesBindingTuple(existing, binding)) {
+      return false;
+    }
+    if (existing.committedRevision === null && existing.requiresHttpCommitBeforeRefusal) {
+      if (!this.bufferedEarlyPlaybackStartedByAttemptId.has(existing.attemptId)) {
+        this.bufferedEarlyPlaybackStartedByAttemptId.set(existing.attemptId, binding);
+      }
       return false;
     }
     if (existing.playbackObserved) {
@@ -862,6 +910,22 @@ export class VoiceManualPlayTracker {
     if (!isPositiveSafeInteger(revision)) {
       return {
         outcome: 'stale_ignored',
+        settledAsPlayed: false,
+        clearedPending: false,
+      };
+    }
+
+    // For an ambiguous same-revision retry whose HTTP POST has not yet
+    // confirmed ownership, buffer delivery transitions until HTTP acceptance
+    // (and discard on conflict/failure, timeout, or binding drift).
+    if (existing.committedRevision === null && existing.requiresHttpCommitBeforeRefusal) {
+      const queue = this.bufferedEarlyDeliveriesByAttemptId.get(existing.attemptId) ?? [];
+      if (queue.length < MAX_AUDIO_UNAVAILABLE_DEDUPE_ENTRIES) {
+        queue.push({ deliveryStatus, revision });
+        this.bufferedEarlyDeliveriesByAttemptId.set(existing.attemptId, queue);
+      }
+      return {
+        outcome: 'pending',
         settledAsPlayed: false,
         clearedPending: false,
       };
@@ -1283,6 +1347,8 @@ export class VoiceManualPlayTracker {
     this.timersByUpdateId.clear();
     this.pendingByUpdateId.clear();
     this.bufferedEarlyRefusalsByAttemptId.clear();
+    this.bufferedEarlyPlaybackStartedByAttemptId.clear();
+    this.bufferedEarlyDeliveriesByAttemptId.clear();
     this.unresolvedTimedOutByAttemptId.clear();
     this.attributedCaptionsByAttemptId.clear();
     this.recentRefusalsByAttemptId.clear();
@@ -1332,6 +1398,8 @@ export class VoiceManualPlayTracker {
     if (existing) {
       this.attributedCaptionsByAttemptId.delete(existing.attemptId);
       this.bufferedEarlyRefusalsByAttemptId.delete(existing.attemptId);
+      this.bufferedEarlyPlaybackStartedByAttemptId.delete(existing.attemptId);
+      this.bufferedEarlyDeliveriesByAttemptId.delete(existing.attemptId);
     }
     return this.pendingByUpdateId.delete(updateId);
   }

@@ -458,6 +458,123 @@ describe('VoiceManualPlayTracker', () => {
     ).toEqual({ matched: false, buffered: true });
     expect(tracker.recordHttpFailed('upd-ambig', ambigC.attemptId)).toBe(true);
     expect(tracker.isInFlight('upd-ambig')).toBe(false);
+
+    // Case 4: Ambiguous same-revision retry B must not credit A's claiming/spoken or local playback
+    // before B's HTTP outcome confirms ownership (discarded on 409; flushed if B legitimately wins).
+    const raceA = tracker.beginPlay({
+      updateId: 'upd-race-claim',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(raceA.ok).toBe(true);
+    clock += MANUAL_PLAY_TIMEOUT_MS + 1;
+    expect(tracker.expireTimedOut(clock)).toHaveLength(1);
+
+    // 4a: A wins rev 4 -> claiming rev 5 -> spoken rev 6 while B's POST is still in flight; B gets 409.
+    const raceB = tracker.beginPlay({
+      updateId: 'upd-race-claim',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(raceB.ok).toBe(true);
+    if (!raceB.ok) return;
+    expect(tracker.reconcileDeliveryStatus('upd-race-claim', 'claiming', 5)).toEqual({
+      outcome: 'pending',
+      settledAsPlayed: false,
+      clearedPending: false,
+    });
+    expect(tracker.reconcileDeliveryStatus('upd-race-claim', 'spoken', 6)).toEqual({
+      outcome: 'pending',
+      settledAsPlayed: false,
+      clearedPending: false,
+    });
+    expect(tracker.isInFlight('upd-race-claim')).toBe(true);
+    expect(tracker.recordHttpFailed('upd-race-claim', raceB.attemptId)).toBe(true);
+    expect(tracker.isInFlight('upd-race-claim')).toBe(false);
+
+    // 4b: B legitimately wins rev 4 on claim path (SSE beat HTTP 200) -> replays cleanly on HTTP 200.
+    const raceBWin = tracker.beginPlay({
+      updateId: 'upd-race-claim',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(raceBWin.ok).toBe(true);
+    if (!raceBWin.ok) return;
+    expect(tracker.reconcileDeliveryStatus('upd-race-claim', 'claiming', 5).outcome).toBe(
+      'pending'
+    );
+    expect(tracker.reconcileDeliveryStatus('upd-race-claim', 'spoken', 6).settledAsPlayed).toBe(
+      false
+    );
+    const bWinAcc = tracker.recordHttpAccepted(
+      'upd-race-claim',
+      raceBWin.attemptId,
+      4,
+      'card_only'
+    );
+    expect(bWinAcc.accepted).toBe(true);
+    expect(bWinAcc.earlySettlement).toEqual({
+      outcome: 'played',
+      settledAsPlayed: true,
+      clearedPending: true,
+    });
+    expect(tracker.isInFlight('upd-race-claim')).toBe(false);
+
+    // 4c: Coalesced local-start path: A's local playback + spoken cannot settle B before 409,
+    // and B legitimately winning rev 4 flushes buffered local playback + spoken on HTTP 200.
+    const coalA = tracker.beginPlay({
+      updateId: 'upd-race-coal',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(coalA.ok).toBe(true);
+    clock += MANUAL_PLAY_TIMEOUT_MS + 1;
+    expect(tracker.expireTimedOut(clock)).toHaveLength(1);
+
+    const coalB409 = tracker.beginPlay({
+      updateId: 'upd-race-coal',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(coalB409.ok).toBe(true);
+    if (!coalB409.ok) return;
+    expect(tracker.recordLocalPlaybackStarted('upd-race-coal', makeBinding())).toBe(false);
+    expect(tracker.reconcileDeliveryStatus('upd-race-coal', 'spoken', 6).settledAsPlayed).toBe(
+      false
+    );
+    expect(tracker.isInFlight('upd-race-coal')).toBe(true);
+    expect(tracker.recordHttpFailed('upd-race-coal', coalB409.attemptId)).toBe(true);
+
+    const coalBWin = tracker.beginPlay({
+      updateId: 'upd-race-coal',
+      expectedRevision: 3,
+      deviceMuted: false,
+      binding: makeBinding(),
+    });
+    expect(coalBWin.ok).toBe(true);
+    if (!coalBWin.ok) return;
+    expect(tracker.recordLocalPlaybackStarted('upd-race-coal', makeBinding())).toBe(false);
+    expect(tracker.reconcileDeliveryStatus('upd-race-coal', 'spoken', 6).settledAsPlayed).toBe(
+      false
+    );
+    const coalWinAcc = tracker.recordHttpAccepted(
+      'upd-race-coal',
+      coalBWin.attemptId,
+      4,
+      'card_only'
+    );
+    expect(coalWinAcc.accepted).toBe(true);
+    expect(coalWinAcc.earlySettlement).toEqual({
+      outcome: 'played',
+      settledAsPlayed: true,
+      clearedPending: true,
+    });
+    expect(tracker.isInFlight('upd-race-coal')).toBe(false);
   });
 
   it('prevents replay false success on historically spoken/interrupted cards and requires fresh post-claim revision evidence', () => {
