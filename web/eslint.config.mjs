@@ -245,6 +245,7 @@ export default defineConfig([
       'e2e/system-one/*.ts',
       'e2e/terminal-coordinator/*.ts',
       'e2e/tokens/*.ts',
+      'e2e/voice-audio-unavailable/*.ts',
       'e2e/voice-continuity/*.ts',
       'e2e/voice-debug-transcript/*.ts',
       'e2e/voice-direct-answers/*.ts',
