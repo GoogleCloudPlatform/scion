@@ -36,7 +36,7 @@ Screen readers announce when listening starts, when a request is processing and 
 
 ## Draft confirmation before sending
 
-Pre-send grounding is enforced by default: speaking alone never sends an agent message directly. Every spoken send goes through a draft you confirm by selecting **Send** (and Gemini Live sessions use the blank composer instead).
+Pre-send grounding is enforced by default (controlled by the per-user `voiceConfirmBeforeSending` preference, which defaults to enabled and requires an explicit opt-out acknowledgment to disable): speaking alone never sends an agent message directly. Every spoken send goes through a draft you confirm by selecting **Send** (and Gemini Live sessions use the blank composer instead).
 
 :::caution
 If you see *"Draft review isn't available here. Spoken requests may send immediately."*, type your message instead if you need to review it first. Sending from the Voice blank composer is also unavailable until the Hub is updated.
@@ -99,7 +99,7 @@ The microphone is turned off, with a visible reason, and you start it again with
 All shipped Voice Mode capabilities are consolidated under `hub.voice_mode` (only the opt-in `hub.voice_debug_transcript` debug log remains separate; see [Experiments](/scion/reference/experiments/#server-experiments-with-notes)):
 
 - **Personal memory:** Sparse, user-confirmed personal memory with bounded startup hydration and voice-confirmed proposals. Manage, pause, edit, forget, or clear stored entries under **Profile → Voice → Memory**.
-- **Proactive updates:** Opted-in users can receive structured updates (`blocker`, `completion`, or `decision`) from agents via `scion message voice-delegate:<user-id> --proactive-kind <kind>` without a prior Voice exchange. Updates appear as cards in Voice Mode and can be spoken automatically.
+- **Proactive updates:** Opted-in users can receive structured updates (`blocker`, `completion`, or `decision`) from agents via `scion message voice-delegate:<user-id> --proactive-kind <kind>` without a prior Voice exchange. Updates appear as cards in Voice Mode and can be spoken automatically. Proactive read-alouds start with a short intro, and long or complex messages are summarized once you confirm; partial summaries state what they cover, and summaries are capped at 4,000 characters.
 - **Ask for an update:** On recall items, the guarded **Ask for an update** action sends a single update request to the Hub-held agent destination without duplicating sends.
 - **Grouped spoken catch-up and continuity:** Missed replies are summarized as a grouped **Catch-up summary** with source cards while keeping the full replies unplayed below. Session state and playback persist across reconnects and Hub replicas, and played state syncs across browser tabs.
 - **Reply lists and playback controls:** Replies are separated into **Pending** and **Previously played** lists, with bulk **Silence & dismiss all pending**, **Silence**, and **Clear played** actions, dedicated recall controls, and a single **Stop** / **Stop playback** control to halt audio playback.

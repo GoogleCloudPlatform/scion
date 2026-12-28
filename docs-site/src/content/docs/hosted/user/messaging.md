@@ -193,6 +193,15 @@ The Hub assigns **no meaning** to any emoji: 🛑 does not stop an agent, and �
 - **Unread Badges**: The tab title shows the same unread conversation count as the Chat mode badge.
 - **Per-Thread Draft Persistence**: Drafts are saved locally per-thread, so if you switch threads or close the tab, your unsent message remains waiting when you return.
 
+#### User Presence (Experimental)
+
+When the [`hub.user_presence`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled, the Web UI reports Scion-wide coarse **Active** and **Away** presence across all views:
+
+- **Active and Away states:** You appear **Active** while interacting with Scion and automatically transition to **Away** after 5 minutes of inactivity on a visible tab (or after a 15-second grace window when tabs are hidden). Multiple tabs open in the same browser profile for the same account collapse into a single presence lease.
+- **Chat indicators and ordering:** In Native Web Chat, **Away** members are shown with an amber indicator and the members sidebar orders participants by presence state.
+- **Visibility control:** In **Profile → Settings**, choose **Shared projects (people and agents)** (default), **People in shared projects only**, or **Hidden (off)**. Choosing **Hidden (off)** stops browser heartbeats, clears active leases, and shows you as offline to others without revealing that you opted out.
+- **Automatic clearing:** Presence is cleared immediately on logout, account suspension or deactivation, leaving a project, account deletion, or duplicate-user merge.
+
 ---
 
 ### Advanced Attachment Management
