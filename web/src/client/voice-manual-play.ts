@@ -42,6 +42,32 @@ const MAX_AUDIO_UNAVAILABLE_DEDUPE_ENTRIES = 64;
 /** Display-only speech-failure copy (emitted only for eligible speech failures). */
 export const AUDIO_UNAVAILABLE_COPY = 'Audio unavailable.';
 
+/** Neutral busy copy used when `foreground_busy`/`skipped_busy` has no confirmed local source. */
+export const BUSY_NEUTRAL_FEEDBACK = 'Voice is busy right now. Select Play to try again.';
+
+/** Busy copy used only when a confirmed current local playback attempt is active in this tab. */
+export const BUSY_LOCAL_PLAYBACK_FEEDBACK =
+  'Audio is playing in this tab. Stop playback, then select Play to try again.';
+
+/** Local tab evidence inspected when resolving recovery for a busy manual-Play refusal. */
+export interface ManualPlayBusyContext {
+  readonly binding: VoiceManualPlayBinding | null | undefined;
+  readonly playbackActive: boolean;
+  readonly activePlaybackId: string | null | undefined;
+  readonly canStopPlayback: boolean;
+}
+
+export type ManualPlayBusyRecovery =
+  | {
+      readonly kind: 'stop_playback';
+      readonly feedback: string;
+      readonly playbackId: string;
+    }
+  | {
+      readonly kind: 'neutral';
+      readonly feedback: string;
+    };
+
 /** Matches Hub `validateInstallationID`: non-empty, <= 128 printable non-space ASCII. */
 const BINDING_ID_RE = /^[\x21-\x7e]{1,128}$/;
 
@@ -523,7 +549,7 @@ export function mapPlayRefusedReason(reason: string | undefined): ManualPlayRefu
     case 'skipped_busy':
       return {
         reason: normalized,
-        feedback: 'Finish the active voice turn, then try again.',
+        feedback: BUSY_NEUTRAL_FEEDBACK,
         isAudioUnavailable: false,
         shouldRefetch: false,
       };
@@ -583,6 +609,47 @@ export function mapPlayRefusedReason(reason: string | undefined): ManualPlayRefu
         shouldRefetch: false,
       };
   }
+}
+
+/**
+ * Returns true iff `reason` is a busy manual-Play refusal (`foreground_busy` or
+ * `skipped_busy`), which by itself cannot identify whether local playback,
+ * remote activity, or a scheduler slot is holding the session.
+ */
+export function isBusyRefusalReason(reason: ManualPlayRefusedReason | undefined): boolean {
+  return reason === 'foreground_busy' || reason === 'skipped_busy';
+}
+
+/**
+ * Resolves context-aware recovery for `foreground_busy` / `skipped_busy`
+ * manual-Play refusals:
+ * - Offers `stop_playback` ONLY for a confirmed current local playback attempt
+ *   in this connected playback-owning tab (valid binding, `playbackActive`,
+ *   non-empty `activePlaybackId`, and `canStopPlayback`).
+ * - Falls back to `neutral` busy feedback + a way back to Play otherwise.
+ */
+export function resolveManualPlayBusyRecovery(
+  context: ManualPlayBusyContext
+): ManualPlayBusyRecovery {
+  const playbackId =
+    typeof context.activePlaybackId === 'string' ? context.activePlaybackId.trim() : '';
+  if (
+    context.canStopPlayback &&
+    context.playbackActive === true &&
+    playbackId.length > 0 &&
+    hasValidManualPlayBinding(context.binding)
+  ) {
+    return {
+      kind: 'stop_playback',
+      feedback: BUSY_LOCAL_PLAYBACK_FEEDBACK,
+      playbackId,
+    };
+  }
+
+  return {
+    kind: 'neutral',
+    feedback: BUSY_NEUTRAL_FEEDBACK,
+  };
 }
 
 /**

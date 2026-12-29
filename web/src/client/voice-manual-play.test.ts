@@ -18,8 +18,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AUDIO_UNAVAILABLE_COPY,
   AUDIO_UNAVAILABLE_DEDUPE_TTL_MS,
+  BUSY_LOCAL_PLAYBACK_FEEDBACK,
+  BUSY_NEUTRAL_FEEDBACK,
   buildManualPlayRequest,
   hasValidManualPlayBinding,
+  isBusyRefusalReason,
   isManualPlayPlayedStatus,
   isPositiveSafeInteger,
   isValidManualPlayBindingId,
@@ -28,6 +31,7 @@ import {
   mapPlayRefusedReason,
   matchesPlayRefusedWake,
   preflightManualPlay,
+  resolveManualPlayBusyRecovery,
   VoiceManualPlayTracker,
   type ManualPlayCancelledEvent,
   type VoiceManualPlayBinding,
@@ -232,6 +236,16 @@ describe('voice-manual-play refusal reason mapping & neutral lease truth', () =>
     );
     expect(mapPlayRefusedReason('source_access_error').shouldRefetch).toBe(false);
     expect(mapPlayRefusedReason('source_access_denied').shouldRefetch).toBe(true);
+
+    // Busy reasons never claim an active voice turn when alone.
+    for (const busyReason of ['foreground_busy', 'skipped_busy'] as const) {
+      const mapped = mapPlayRefusedReason(busyReason);
+      expect(mapped.feedback).toBe(BUSY_NEUTRAL_FEEDBACK);
+      expect(mapped.feedback).not.toContain('Finish the active voice turn');
+      expect(isBusyRefusalReason(busyReason)).toBe(true);
+    }
+    expect(isBusyRefusalReason('away')).toBe(false);
+    expect(isBusyRefusalReason('unknown')).toBe(false);
 
     // Arbitrary unrecognized reasons always normalize to 'unknown' (never raw content).
     for (const raw of ['synthetic-unrecognized', 'unexpected_future_code', '', '   ', undefined]) {
@@ -1049,5 +1063,59 @@ describe('VoiceManualPlayTracker', () => {
       expect(matched.settledAsPlayed).toBe(false);
     }
     expect(tracker.isInFlight('upd-1')).toBe(false);
+  });
+});
+
+describe('context-aware busy manual-Play recovery resolution', () => {
+  it('offers stop_playback only for a confirmed current local playback attempt in this connected owner tab and falls back to neutral otherwise', () => {
+    const confirmed = resolveManualPlayBusyRecovery({
+      binding: makeBinding(),
+      playbackActive: true,
+      activePlaybackId: 'pb_local_1',
+      canStopPlayback: true,
+    });
+    expect(confirmed).toEqual({
+      kind: 'stop_playback',
+      feedback: BUSY_LOCAL_PLAYBACK_FEEDBACK,
+      playbackId: 'pb_local_1',
+    });
+
+    // Missing playback id, inactive playback, non-owner, disconnected, or missing stopPlayback seam
+    // must all fail closed to neutral (never showing Stop playback).
+    const unconfirmedCases = [
+      { playbackActive: false, activePlaybackId: 'pb_local_1', canStopPlayback: true },
+      { playbackActive: true, activePlaybackId: null, canStopPlayback: true },
+      { playbackActive: true, activePlaybackId: '   ', canStopPlayback: true },
+      { playbackActive: true, activePlaybackId: 'pb_local_1', canStopPlayback: false },
+    ];
+    for (const patch of unconfirmedCases) {
+      expect(
+        resolveManualPlayBusyRecovery({
+          binding: makeBinding(),
+          ...patch,
+        })
+      ).toEqual({
+        kind: 'neutral',
+        feedback: BUSY_NEUTRAL_FEEDBACK,
+      });
+    }
+
+    expect(
+      resolveManualPlayBusyRecovery({
+        binding: makeBinding({ connected: false }),
+        playbackActive: true,
+        activePlaybackId: 'pb_local_1',
+        canStopPlayback: true,
+      }).kind
+    ).toBe('neutral');
+
+    expect(
+      resolveManualPlayBusyRecovery({
+        binding: makeBinding({ playbackOwner: false }),
+        playbackActive: true,
+        activePlaybackId: 'pb_local_1',
+        canStopPlayback: true,
+      }).kind
+    ).toBe('neutral');
   });
 });
