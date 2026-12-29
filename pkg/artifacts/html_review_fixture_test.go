@@ -16,20 +16,28 @@ package artifacts
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	xhtml "golang.org/x/net/html"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 )
 
 const (
 	htmlReviewStarterDir = "../../resources/platform_skills/scion-artifacts/html-review"
 	htmlReviewFixtureDir = "testdata/html-review"
+	tictactoeExampleDir  = "../../resources/platform_skills/scion-artifacts/interactive-app/examples/tictactoe"
 )
 
 // TestHTMLReviewLocalLinksExist verifies that every local href and src
@@ -102,6 +110,136 @@ func TestHTMLReviewFixtureMatchesStarter(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatalf("no files found under %s", fixtureRoot)
+	}
+}
+
+// TestTicTacToeExample_ReviewIndexMatchesHTML verifies that the shipped
+// interactive-app tictactoe example's scion-review.json parses cleanly through
+// the production HTML review index validator and matches every data-review-id
+// attribute in examples/tictactoe/index.html 1:1.
+func TestTicTacToeExample_ReviewIndexMatchesHTML(t *testing.T) {
+	ctx := context.Background()
+	exampleRoot := filepath.FromSlash(tictactoeExampleDir)
+
+	indexBytes, err := os.ReadFile(filepath.Join(exampleRoot, HTMLReviewIndexFile))
+	if err != nil {
+		t.Fatalf("read %s: %v", HTMLReviewIndexFile, err)
+	}
+	htmlBytes, err := os.ReadFile(filepath.Join(exampleRoot, "index.html"))
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+
+	// Upload the example's scion-review.json and index.html into a local blob
+	// store and validate through the production computeValidatedHTMLIndex path.
+	local, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		Bucket:    "test-bucket",
+		LocalPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("storage.NewLocal: %v", err)
+	}
+	const hubID = "hub-test"
+	putBlob := func(path, mediaType string, data []byte) File {
+		t.Helper()
+		sum := sha256.Sum256(data)
+		hexSum := hex.EncodeToString(sum[:])
+		if _, err := local.Upload(ctx, BlobPath(hubID, hexSum), bytes.NewReader(data), storage.UploadOptions{}); err != nil {
+			t.Fatalf("upload %s: %v", path, err)
+		}
+		return File{
+			Path:      path,
+			MediaType: mediaType,
+			SHA256:    hexSum,
+			Size:      int64(len(data)),
+		}
+	}
+
+	files := []File{
+		putBlob(HTMLReviewIndexFile, "application/json", indexBytes),
+		putBlob("index.html", "text/html", htmlBytes),
+	}
+	svc := &Service{}
+	validated, err := svc.computeValidatedHTMLIndex(ctx, backend{blobs: local, hubID: hubID}, files)
+	if err != nil {
+		t.Fatalf("computeValidatedHTMLIndex: %v", err)
+	}
+
+	// Independently parse index.html to extract all data-review-id attributes.
+	doc, err := xhtml.Parse(bytes.NewReader(htmlBytes))
+	if err != nil {
+		t.Fatalf("parse index.html: %v", err)
+	}
+	htmlCounts := make(map[string]int)
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		if n.Type == xhtml.ElementNode {
+			for _, attr := range n.Attr {
+				if attr.Key == "data-review-id" {
+					htmlCounts[attr.Val]++
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+
+	wantTags := []string{
+		"board-grid",
+		"controls-bar",
+		"game-header",
+		"move-history",
+		"scoreboard",
+		"turn-banner",
+	}
+
+	var htmlTags []string
+	for tag, count := range htmlCounts {
+		if count != 1 {
+			t.Errorf("index.html data-review-id=%q appears %d times, want 1", tag, count)
+		}
+		htmlTags = append(htmlTags, tag)
+	}
+	slices.Sort(htmlTags)
+	if !slices.Equal(htmlTags, wantTags) {
+		t.Fatalf("index.html data-review-id tags = %v, want %v", htmlTags, wantTags)
+	}
+
+	// Verify no declared target in scion-review.json was silently dropped.
+	var raw rawHTMLReviewIndex
+	if err := json.Unmarshal(indexBytes, &raw); err != nil {
+		t.Fatalf("unmarshal %s: %v", HTMLReviewIndexFile, err)
+	}
+	if raw.SchemaVersion != HTMLReviewIndexSchemaVersion {
+		t.Fatalf("schemaVersion = %d, want %d", raw.SchemaVersion, HTMLReviewIndexSchemaVersion)
+	}
+	if len(raw.Targets) != len(htmlTags) {
+		t.Fatalf("declared targets in %s = %d, want %d (matching index.html)", HTMLReviewIndexFile, len(raw.Targets), len(htmlTags))
+	}
+
+	if len(validated.DuplicateTags) != 0 {
+		t.Errorf("unexpected duplicate tags: %v", validated.DuplicateTags)
+	}
+
+	var validatedTags []string
+	for _, tgt := range validated.Targets {
+		if tgt.File != "index.html" {
+			t.Errorf("target %q file = %q, want %q", tgt.Tag, tgt.File, "index.html")
+		}
+		if strings.TrimSpace(tgt.Label) == "" {
+			t.Errorf("target %q has empty label", tgt.Tag)
+		}
+		if tgt.Dynamic {
+			t.Errorf("target %q has dynamic=true, want false for static index.html targets", tgt.Tag)
+		}
+		validatedTags = append(validatedTags, tgt.Tag)
+	}
+	slices.Sort(validatedTags)
+	if !slices.Equal(validatedTags, htmlTags) {
+		t.Fatalf("validated review targets = %v, want 1:1 match with index.html data-review-id tags %v", validatedTags, htmlTags)
 	}
 }
 
