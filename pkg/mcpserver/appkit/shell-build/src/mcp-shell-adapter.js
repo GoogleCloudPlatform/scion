@@ -80,9 +80,9 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   var PROMPT_FREE_BURST_LIMIT = 10;
   var PROMPT_FREE_BURST_WINDOW_MS = 60000;
   var ACTION_CONFIRMATION_CAPABILITY = 'action_confirmation_v1';
-  // Keep wire advertisement gated until Hub POST /api/v1/artifacts/{id}/app/load
-  // accepts the optional "capabilities" field (GoogleCloudPlatform/scion#8182).
-  var ADVERTISE_ACTION_CONFIRMATION_CAPABILITY = false;
+  // Advertise per-action confirmation enforcement strictly from this updated
+  // shell on each app_load call (never unconditionally from apps_backend.go).
+  var ADVERTISE_ACTION_CONFIRMATION_CAPABILITY = true;
   var ALLOWED_SCION_THEME_TOKENS = [
     '--scion-surface',
     '--scion-surface-subtle',

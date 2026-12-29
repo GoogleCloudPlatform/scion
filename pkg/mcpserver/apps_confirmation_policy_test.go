@@ -570,6 +570,9 @@ function deferred() {
     });
 
     const frame = await h.mountAndReadyFrame();
+    const initialLoad = h.toolCalls.find((c) => c.name === "app_load");
+    assert(initialLoad && Array.isArray(initialLoad.args.capabilities), "updated enforcing shell must advertise capabilities on app_load");
+    assert.deepStrictEqual(Array.from(initialLoad.args.capabilities), ["action_confirmation_v1"]);
     assert.strictEqual(h.ids["authored-review-bar"].hidden, true);
     assert.strictEqual(h.ids["authored-skip-banner"].hidden, true);
 
