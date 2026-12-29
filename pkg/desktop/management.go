@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -202,9 +203,8 @@ type ManagementResult struct {
 }
 
 type quarantinedAllocation struct {
-	entry    ProviderEntry
-	reason   string
-	slotHeld bool
+	entry  ProviderEntry
+	reason string
 }
 
 // cmdFence is the last accepted mutating command for one allocation.
@@ -352,6 +352,9 @@ func (m *BrokerDesktopManager) checkScope(c ManagementCommand) error {
 		if a.ProjectID != c.ProjectID || a.DesktopID != c.DesktopID {
 			return fmt.Errorf("%w: allocation %s is bound to another project or desktop", ErrCommandScope, c.AllocationID)
 		}
+	}
+	if _, ok := m.ambiguous[c.AllocationID]; ok {
+		return fmt.Errorf("%w: allocation %s", ErrInventoryAmbiguous, c.AllocationID)
 	}
 	if q, ok := m.quarantined[c.AllocationID]; ok {
 		if q.entry.ProjectID != c.ProjectID || q.entry.DesktopID != c.DesktopID {
@@ -506,9 +509,14 @@ func (m *BrokerDesktopManager) stopAllocation(ctx context.Context, id string) (*
 		m.mu.Unlock()
 		return nil, ErrAllocationNotFound
 	}
-	if cur.stopped && !cur.slotHeld {
+	holder := m.slots[id]
+	if cur.stopped && holder == nil {
 		m.mu.Unlock()
 		return cur, nil
+	}
+	var owner uint64
+	if holder != nil {
+		owner = holder.owner
 	}
 	next := *cur
 	next.stopped, next.Mux = true, nil
@@ -527,11 +535,8 @@ func (m *BrokerDesktopManager) stopAllocation(ctx context.Context, id string) (*
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.allocations[id] == &next && next.slotHeld {
-		next.slotHeld = false
-		if m.usedSlots > 0 {
-			m.usedSlots--
-		}
+	if m.allocations[id] == &next && owner != 0 {
+		m.relinquishSlotLocked(id, owner)
 	}
 	return &next, nil
 }
@@ -581,52 +586,74 @@ func (m *BrokerDesktopManager) startAllocation(ctx context.Context, c Management
 		m.mu.Unlock()
 		return nil, fmt.Errorf("%w: start must rotate the incarnation past %d", ErrStaleCommand, cur.Incarnation)
 	}
-	if m.usedSlots >= m.cfg.MaxDesktops {
+	if len(m.ambiguous) > 0 {
 		m.mu.Unlock()
-		return nil, fmt.Errorf("%w (broker=%s, used=%d, max=%d)", ErrDesktopCapacityExhausted, m.cfg.BrokerID, m.usedSlots, m.cfg.MaxDesktops)
+		return nil, fmt.Errorf("%w (broker=%s)", ErrInventoryAmbiguous, m.cfg.BrokerID)
 	}
-	m.usedSlots++
+	// The starting slot is owned before any provider work, even while the
+	// cached record says stopped. A slot an unconfirmed stop kept is taken
+	// over rather than charged again; a fresh one must fit.
+	var (
+		owner     uint64
+		priorHeld bool
+	)
+	if prior, held := m.slots[c.AllocationID]; held {
+		if prior.kind == slotStarting {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("%w: a start of %s is already in flight", ErrStaleCommand, c.AllocationID)
+		}
+		priorHeld, owner = true, prior.owner
+		prior.kind, prior.incarnation = slotStarting, c.Incarnation
+		m.touchLocked(c.AllocationID)
+	} else {
+		if used := m.usedLocked(); used >= m.cfg.MaxDesktops {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("%w (broker=%s, used=%d, max=%d)", ErrDesktopCapacityExhausted, m.cfg.BrokerID, used, m.cfg.MaxDesktops)
+		}
+		owner = m.reserveSlotLocked(c.AllocationID, spec.ProjectID, spec.DesktopID, c.Incarnation, slotStarting).owner
+	}
 	factory := m.cfg.SourceFactory
 	m.mu.Unlock()
 
-	fail := func(err error) (*BrokerAllocation, error) {
+	// settle hands the slot back when the workload is known not to run, and
+	// keeps it (as an ordinary live claim) when it may.
+	settle := func(confirmedNotRunning bool) {
 		m.mu.Lock()
-		if m.usedSlots > 0 {
-			m.usedSlots--
+		defer m.mu.Unlock()
+		if confirmedNotRunning {
+			m.relinquishSlotLocked(c.AllocationID, owner)
+			return
 		}
-		m.mu.Unlock()
+		if s := m.slots[c.AllocationID]; s != nil && s.owner == owner {
+			s.kind = slotLive
+		}
+	}
+	// fail handles a failure before the provider did anything: a slot that an
+	// earlier unconfirmed stop was already holding stays held.
+	fail := func(err error) (*BrokerAllocation, error) {
+		settle(!priorHeld)
 		return nil, err
 	}
-	// failStarted handles a failure after the provider already started the
+	// failStarted handles a failure after the provider may have started the
 	// workload: it is stopped again, and only if that is confirmed is the slot
 	// given back. Otherwise the allocation keeps its slot, so no running
 	// workload is left uncharged, and a later Stop or Delete resolves it.
 	failStarted := func(err error) (*BrokerAllocation, error) {
 		if m.cfg.Provider != nil {
 			if serr := m.cfg.Provider.Stop(ctx, c.AllocationID); serr != nil {
-				m.mu.Lock()
-				if cur2 := m.allocations[c.AllocationID]; cur2 == cur {
-					next := *cur
-					next.slotHeld = true
-					m.allocations[c.AllocationID] = &next
-					if m.byDesktopID[cur.DesktopID] == cur {
-						m.byDesktopID[cur.DesktopID] = &next
-					}
-				} else if m.usedSlots > 0 {
-					m.usedSlots--
-				}
-				m.mu.Unlock()
+				settle(false)
 				return nil, fmt.Errorf("%w: %v (and stopping the started workload failed: %v)", ErrProviderUnconfirmed, err, serr)
 			}
 		}
-		return fail(err)
+		settle(true)
+		return nil, err
 	}
 	if factory == nil {
 		return fail(ErrIsolatedProviderRequired)
 	}
 	if m.cfg.Provider != nil {
 		if err := m.cfg.Provider.Start(ctx, c.AllocationID, c.Incarnation); err != nil {
-			return fail(fmt.Errorf("%w: start: %v", ErrProviderUnconfirmed, err))
+			return failStarted(fmt.Errorf("%w: start: %v", ErrProviderUnconfirmed, err))
 		}
 	}
 	src, err := factory(ctx, c.DesktopID, c.AllocationID)
@@ -634,7 +661,7 @@ func (m *BrokerDesktopManager) startAllocation(ctx context.Context, c Management
 		return failStarted(fmt.Errorf("create desktop capture source: %w", err))
 	}
 	m.mu.Lock()
-	if m.closed || m.allocations[c.AllocationID] != cur {
+	if held := m.slots[c.AllocationID]; m.closed || m.allocations[c.AllocationID] != cur || held == nil || held.owner != owner {
 		m.mu.Unlock()
 		_ = src.Close()
 		return failStarted(ErrAllocationReleased)
@@ -642,8 +669,10 @@ func (m *BrokerDesktopManager) startAllocation(ctx context.Context, c Management
 	mux := NewSessionMultiplexer(c.AllocationID, spec.Name, spec.SessionGen, spec.ControlGen, src)
 	mux.Start(context.Background())
 	next := *cur
-	next.stopped, next.slotHeld, next.Mux = false, true, mux
+	next.stopped, next.Mux = false, mux
 	next.Incarnation, next.Name = c.Incarnation, spec.Name
+	m.slots[c.AllocationID].kind = slotLive
+	m.touchLocked(c.AllocationID)
 	m.allocations[c.AllocationID] = &next
 	m.byDesktopID[cur.DesktopID] = &next
 	m.mu.Unlock()
@@ -755,27 +784,11 @@ func (m *BrokerDesktopManager) finishDelete(id string, kind tombstone) (released
 		if m.byDesktopID[a.DesktopID] == a {
 			delete(m.byDesktopID, a.DesktopID)
 		}
-		if a.slotHeld {
-			a.slotHeld = false
-			released = true
-			if m.usedSlots > 0 {
-				m.usedSlots--
-			}
-			m.releaseCount++
-			m.allocationReleases[id]++
-		}
 	}
-	if q, ok := m.quarantined[id]; ok {
-		delete(m.quarantined, id)
-		if q.slotHeld {
-			released = true
-			if m.usedSlots > 0 {
-				m.usedSlots--
-			}
-			m.releaseCount++
-			m.allocationReleases[id]++
-		}
-	}
+	// One physical owner may be referenced by both the live record and a
+	// quarantine record; its single slot is released once.
+	delete(m.quarantined, id)
+	released = m.releaseSlotLocked(id)
 	return released
 }
 
@@ -825,14 +838,6 @@ func (m *BrokerDesktopManager) reconcile(ctx context.Context, expected []Expecte
 		defer l.Unlock()
 	}
 
-	entries, err := m.cfg.Provider.Inventory(ctx)
-	if err != nil {
-		return ManagementResult{}, fmt.Errorf("%w: %v", ErrProviderUnconfirmed, err)
-	}
-	byAlloc := make(map[string]ProviderEntry, len(entries))
-	for _, e := range entries {
-		byAlloc[e.AllocationID] = e
-	}
 	exp := make(map[string]ExpectedAllocation, len(expected))
 	for _, e := range expected {
 		exp[e.AllocationID] = e
@@ -842,9 +847,101 @@ func (m *BrokerDesktopManager) reconcile(ctx context.Context, expected []Expecte
 		exp   ExpectedAllocation
 		entry ProviderEntry
 	}
-	var adopt []adoption
+	var (
+		adopt   []adoption
+		factory SourceFactory
+	)
+	// An observation of an allocation outside the locked expected set may be
+	// overtaken by a create, release or delete that began after the inventory
+	// did. That is detected by the per-allocation ownership sequence, and the
+	// inventory is then taken afresh rather than published.
+	for attempt := 0; ; attempt++ {
+		m.mu.Lock()
+		startSeq := m.touchSeq
+		m.mu.Unlock()
+
+		entries, err := m.cfg.Provider.Inventory(ctx)
+		if err != nil {
+			return ManagementResult{}, fmt.Errorf("%w: %v", ErrProviderUnconfirmed, err)
+		}
+		// Inspect the list before reducing it to a map: two entries claiming
+		// one allocation cannot be told apart from one workload listed twice.
+		byAlloc := make(map[string]ProviderEntry, len(entries))
+		dup := map[string]bool{}
+		for _, e := range entries {
+			if _, again := byAlloc[e.AllocationID]; again {
+				dup[e.AllocationID] = true
+			}
+			byAlloc[e.AllocationID] = e
+		}
+
+		m.mu.Lock()
+		if len(dup) > 0 {
+			dupIDs := make([]string, 0, len(dup))
+			for id := range dup {
+				m.ambiguous[id] = struct{}{}
+				dupIDs = append(dupIDs, id)
+			}
+			m.mu.Unlock()
+			sort.Strings(dupIDs)
+			return ManagementResult{}, fmt.Errorf("%w: %s", ErrInventoryAmbiguous, strings.Join(dupIDs, ","))
+		}
+		stale := false
+		for _, entry := range entries {
+			if _, ok := exp[entry.AllocationID]; !ok && m.touched[entry.AllocationID] > startSeq {
+				stale = true
+				break
+			}
+		}
+		if stale {
+			m.mu.Unlock()
+			if attempt >= reconcileMaxAttempts-1 {
+				return ManagementResult{}, fmt.Errorf("%w: inventory kept changing underneath the observation", ErrProviderUnconfirmed)
+			}
+			continue
+		}
+		clear(m.ambiguous)
+
+		res.Inventory = nil
+		adopt = nil
+		m.applyInventoryLocked(&res, expected, exp, entries, byAlloc, func(e ExpectedAllocation, entry ProviderEntry) {
+			adopt = append(adopt, adoption{exp: e, entry: entry})
+		})
+		factory = m.cfg.SourceFactory
+		m.mu.Unlock()
+		break
+	}
+
+	for _, a := range adopt {
+		ok := m.adopt(ctx, factory, a.exp, a.entry)
+		if ok {
+			continue
+		}
+		for i := range res.Inventory {
+			if res.Inventory[i].AllocationID == a.exp.AllocationID {
+				res.Inventory[i].State = StateQuarantined
+				res.Inventory[i].Reason = "attributed workload could not be re-attached"
+			}
+		}
+	}
 
 	m.mu.Lock()
+	m.reconciled = true
+	m.mu.Unlock()
+	res.ProviderConfirmed = true
+	return res, nil
+}
+
+// reconcileMaxAttempts bounds how often an inventory is retaken because an
+// allocation outside the locked set changed owner while it was being read.
+const reconcileMaxAttempts = 3
+
+// applyInventoryLocked classifies one validated provider snapshot. m.mu must
+// be held. Expected allocations are judged by the Hub's record; any other
+// entry is first matched against this broker's own live, starting and pending
+// claims and only then, if nothing local owns it, quarantined.
+func (m *BrokerDesktopManager) applyInventoryLocked(res *ManagementResult, expected []ExpectedAllocation, exp map[string]ExpectedAllocation,
+	entries []ProviderEntry, byAlloc map[string]ProviderEntry, queueAdopt func(ExpectedAllocation, ProviderEntry)) {
 	for _, e := range expected {
 		// Late commands older than the Hub's record are refused from here on.
 		if f, ok := m.fences[e.AllocationID]; !ok || f.incarnation < e.Incarnation ||
@@ -877,112 +974,135 @@ func (m *BrokerDesktopManager) reconcile(ctx context.Context, expected []Expecte
 			if !entry.Running {
 				ie.State = StateStopped
 			}
-			if known == nil {
+			if known == nil && m.pendingByAlloc[e.AllocationID] == nil {
 				if e.Deleting {
 					m.tombstones[e.AllocationID] = tombstoneCancelled
 				}
-				adopt = append(adopt, adoption{exp: e, entry: entry})
+				queueAdopt(e, entry)
 			}
 		}
 		res.Inventory = append(res.Inventory, ie)
 	}
 	for _, entry := range entries {
-		if _, ok := exp[entry.AllocationID]; ok {
+		id := entry.AllocationID
+		if _, ok := exp[id]; ok {
 			continue
 		}
-		if _, ok := m.allocations[entry.AllocationID]; ok {
+		if _, ok := m.allocations[id]; ok {
+			continue
+		}
+		if m.ownsInFlightLocked(entry) {
+			// This broker's own create is still starting this workload.
 			continue
 		}
 		reason := "provider workload is not attributed by the Hub"
 		m.quarantineLocked(entry, reason)
 		res.Inventory = append(res.Inventory, InventoryEntry{
-			AllocationID: entry.AllocationID, DesktopID: entry.DesktopID, ProjectID: entry.ProjectID,
+			AllocationID: id, DesktopID: entry.DesktopID, ProjectID: entry.ProjectID,
 			Incarnation: entry.Incarnation, State: StateQuarantined, Reason: reason,
 		})
 	}
-	factory := m.cfg.SourceFactory
-	m.mu.Unlock()
-
-	for _, a := range adopt {
-		ok := m.adopt(ctx, factory, a.exp, a.entry)
-		if ok {
-			continue
-		}
-		for i := range res.Inventory {
-			if res.Inventory[i].AllocationID == a.exp.AllocationID {
-				res.Inventory[i].State = StateQuarantined
-				res.Inventory[i].Reason = "attributed workload could not be re-attached"
-			}
-		}
-	}
-
-	m.mu.Lock()
-	m.reconciled = true
-	m.mu.Unlock()
-	res.ProviderConfirmed = true
-	return res, nil
 }
 
-// quarantineLocked records an unattributed or mismatched provider workload and
-// keeps its capacity charge. m.mu must be held.
+// ownsInFlightLocked reports whether entry is the workload of a create this
+// broker has in flight: same allocation and the same project, desktop and
+// incarnation the create was admitted under. The same desktop under another
+// allocation, or another identity under the same allocation, is a different
+// workload. m.mu must be held.
+func (m *BrokerDesktopManager) ownsInFlightLocked(entry ProviderEntry) bool {
+	p := m.pendingByAlloc[entry.AllocationID]
+	if p == nil {
+		return false
+	}
+	return p.spec.ProjectID == entry.ProjectID && p.spec.DesktopID == entry.DesktopID && p.spec.Incarnation == entry.Incarnation
+}
+
+// quarantineLocked records an unattributed or mismatched provider workload. A
+// running one holds capacity, exactly one slot however many records refer to
+// it; a confirmed-stopped one holds none, and a later observation moves it
+// between the two. It never frees a slot some other claim holds. m.mu must be
+// held.
 func (m *BrokerDesktopManager) quarantineLocked(entry ProviderEntry, reason string) {
-	if q, ok := m.quarantined[entry.AllocationID]; ok {
-		q.entry, q.reason = entry, reason
-		return
+	id := entry.AllocationID
+	q, ok := m.quarantined[id]
+	if !ok {
+		q = &quarantinedAllocation{}
+		m.quarantined[id] = q
 	}
-	q := &quarantinedAllocation{entry: entry, reason: reason}
-	if entry.Running {
-		q.slotHeld = true
-		m.usedSlots++
+	q.entry, q.reason = entry, reason
+	held := m.slots[id]
+	switch {
+	case entry.Running && held == nil:
+		m.reserveSlotLocked(id, entry.ProjectID, entry.DesktopID, entry.Incarnation, slotQuarantine)
+	case !entry.Running && held != nil && held.kind == slotQuarantine:
+		delete(m.slots, id)
+		m.touchLocked(id)
 	}
-	m.quarantined[entry.AllocationID] = q
 }
 
 // adopt re-attaches a Hub-attributed provider workload. A running workload
+// holds its slot before the lock is released for the attach (transferred from
+// an earlier quarantine record or newly reserved, never charged twice) and
 // gets a fresh capture source and multiplexer, never a reused session.
 func (m *BrokerDesktopManager) adopt(ctx context.Context, factory SourceFactory, e ExpectedAllocation, entry ProviderEntry) bool {
 	alloc := &BrokerAllocation{
 		AllocationID: e.AllocationID, DesktopID: e.DesktopID, BrokerID: m.cfg.BrokerID, TargetID: m.cfg.TargetID,
 		ProjectID: e.ProjectID, Incarnation: entry.Incarnation, Name: e.Name,
 	}
-	if !entry.Running {
-		alloc.stopped = true
-		m.mu.Lock()
-		m.allocations[e.AllocationID] = alloc
-		m.byDesktopID[e.DesktopID] = alloc
+	id := e.AllocationID
+	m.mu.Lock()
+	if m.allocations[id] != nil || m.pendingByAlloc[id] != nil {
+		// Already adopted or being created: repeated adoption charges nothing.
 		m.mu.Unlock()
 		return true
 	}
-	if factory == nil || e.Deleting {
-		// A workload already marked for deletion is not re-attached for media.
-		if e.Deleting {
-			m.mu.Lock()
-			alloc.slotHeld = true
-			m.usedSlots++
-			m.allocations[e.AllocationID] = alloc
-			m.byDesktopID[e.DesktopID] = alloc
-			m.mu.Unlock()
-			return true
+	publish := func() {
+		delete(m.quarantined, id)
+		m.allocations[id] = alloc
+		m.byDesktopID[e.DesktopID] = alloc
+		m.touchLocked(id)
+	}
+	if !entry.Running {
+		alloc.stopped = true
+		if s := m.slots[id]; s != nil && s.kind == slotQuarantine {
+			delete(m.slots, id)
 		}
-		m.mu.Lock()
+		publish()
+		m.mu.Unlock()
+		return true
+	}
+	if e.Deleting {
+		// A workload already marked for deletion is not re-attached for media.
+		m.ensureSlotLocked(id, e.ProjectID, e.DesktopID, entry.Incarnation, slotLive)
+		publish()
+		m.mu.Unlock()
+		return true
+	}
+	if factory == nil {
 		m.quarantineLocked(entry, "attributed workload could not be re-attached")
 		m.mu.Unlock()
 		return false
 	}
-	src, err := factory(ctx, e.DesktopID, e.AllocationID)
-	if err != nil {
-		m.mu.Lock()
-		m.quarantineLocked(entry, "attributed workload could not be re-attached")
-		m.mu.Unlock()
-		return false
-	}
+	owner := m.ensureSlotLocked(id, e.ProjectID, e.DesktopID, entry.Incarnation, slotLive).owner
+	m.mu.Unlock()
+
+	src, err := factory(ctx, e.DesktopID, id)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	alloc.Mux = NewSessionMultiplexer(e.AllocationID, e.Name, e.SessionGen, e.ControlGen, src)
+	if err != nil {
+		// The workload still runs: it keeps its slot, as a quarantined claim.
+		m.quarantineLocked(entry, "attributed workload could not be re-attached")
+		if s := m.slots[id]; s != nil && s.owner == owner {
+			s.kind = slotQuarantine
+		}
+		return false
+	}
+	if s := m.slots[id]; s == nil || s.owner != owner || m.closed || m.allocations[id] != nil {
+		_ = src.Close()
+		return false
+	}
+	alloc.Mux = NewSessionMultiplexer(id, e.Name, e.SessionGen, e.ControlGen, src)
 	alloc.Mux.Start(context.Background())
-	alloc.slotHeld = true
-	m.usedSlots++
-	m.allocations[e.AllocationID] = alloc
-	m.byDesktopID[e.DesktopID] = alloc
+	publish()
 	return true
 }

@@ -426,8 +426,8 @@ func TestLateCleanupOfEarlierClaimCannotClearNewerClaim(t *testing.T) {
 	var staleA *claim
 	m.mu.Lock()
 	// Register A the same way create does, without running a factory.
-	staleA = &claim{spec: specA, pend: &pendingAllocation{ready: make(chan struct{})}, rec: &opRecord{spec: specA}}
-	m.usedSlots++
+	slotA := m.reserveSlotLocked(specA.AllocationID, specA.ProjectID, specA.DesktopID, specA.Incarnation, slotPending)
+	staleA = &claim{spec: specA, pend: &pendingAllocation{ready: make(chan struct{}), spec: specA, owner: slotA.owner}, rec: &opRecord{spec: specA}}
 	m.pending[specA.DesktopID] = staleA.pend
 	m.pendingByAlloc[specA.AllocationID] = staleA.pend
 	m.ops[specA.OperationID] = staleA.rec

@@ -17,6 +17,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -38,6 +39,13 @@ type fakeProvider struct {
 	stops     int
 	starts    int
 	destroyed []string
+	// dupes are extra rows appended to (or, with dupFirst, prepended to) the
+	// inventory, so two rows can claim one allocation in either order.
+	dupes    []ProviderEntry
+	dupFirst bool
+	// invHook runs after an inventory snapshot is taken and before it is
+	// returned, outside the provider lock.
+	invHook func()
 }
 
 func newFakeProvider() *fakeProvider { return &fakeProvider{entries: map[string]ProviderEntry{}} }
@@ -50,13 +58,25 @@ func (p *fakeProvider) put(e ProviderEntry) {
 
 func (p *fakeProvider) Inventory(context.Context) ([]ProviderEntry, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.invErr != nil {
-		return nil, p.invErr
+		err := p.invErr
+		p.mu.Unlock()
+		return nil, err
 	}
 	out := make([]ProviderEntry, 0, len(p.entries))
 	for _, e := range p.entries {
 		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].AllocationID < out[j].AllocationID })
+	if p.dupFirst {
+		out = append(append([]ProviderEntry{}, p.dupes...), out...)
+	} else {
+		out = append(out, p.dupes...)
+	}
+	hook := p.invHook
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
 	}
 	return out, nil
 }

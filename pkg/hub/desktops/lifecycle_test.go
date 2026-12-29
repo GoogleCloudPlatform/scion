@@ -47,6 +47,11 @@ func (p *hubProvider) put(e desktop.ProviderEntry) {
 	defer p.mu.Unlock()
 	p.entries[e.AllocationID] = e
 }
+func (p *hubProvider) remove(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.entries, id)
+}
 func (p *hubProvider) has(id string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -106,6 +111,9 @@ type mgmtFault struct {
 	// crashed or the network failed after its write-ahead).
 	dropBefore map[desktop.ManagementVerb]bool
 	calls      map[desktop.ManagementVerb]int
+	// afterManage, when set, runs after the broker answered and before the
+	// caller sees the reply (the window an observation can go stale in).
+	afterManage func(desktop.ManagementVerb)
 }
 
 func (m *mgmtFault) Manage(ctx context.Context, brokerID string, cmd desktop.ManagementCommand) (desktop.ManagementResult, error) {
@@ -121,6 +129,12 @@ func (m *mgmtFault) Manage(ctx context.Context, brokerID string, cmd desktop.Man
 		return desktop.ManagementResult{}, errors.New("command never reached the broker")
 	}
 	res, err := m.BrokerAdapter.(ManagementClient).Manage(ctx, brokerID, cmd)
+	m.mu.Lock()
+	after := m.afterManage
+	m.mu.Unlock()
+	if err == nil && after != nil {
+		after(cmd.Verb)
+	}
 	if err == nil && lose {
 		return desktop.ManagementResult{}, errors.New("broker reply lost")
 	}
@@ -1269,4 +1283,54 @@ func TestLifecycle_DeleteWinsBeforeCreateRetryAfterReconciliationNeverResurrects
 	_ = resp.Body.Close()
 	c, r, h = e.ledger.snapshot()
 	assert.Equal(t, [3]int{2, 1, 1}, [3]int{c, r, h})
+}
+
+// An observation computed from a provider inventory is applied only to the row
+// revision and incarnation it was computed for. Advancing either between the
+// inventory reply and the apply discards the observation with no transition.
+func TestLifecycle_InventoryObservationStaleAfterRowAdvancesIsDiscarded(t *testing.T) {
+	for _, advance := range []string{"revision-only", "incarnation"} {
+		t.Run(advance, func(t *testing.T) {
+			e := newLifecycleEnv(t, 2)
+			ctx := context.Background()
+			d := e.createDesktop(t, "o1-"+advance)
+			// The provider no longer lists the workload: applied to the row it
+			// was computed for, this confirmed absence would end the run.
+			e.prov.remove(d.AllocationID)
+
+			var bumped *store.Desktop
+			e.mf.mu.Lock()
+			e.mf.afterManage = func(v desktop.ManagementVerb) {
+				if v != desktop.VerbInventory || bumped != nil {
+					return
+				}
+				cur := e.row(t, d.ID)
+				yes := true
+				tr := store.DesktopTransition{Quarantine: &yes, QuarantineReason: "test-bump"}
+				if advance == "incarnation" {
+					tr.NewIncarnation = cur.Incarnation + 1
+				}
+				var err error
+				bumped, err = e.st.TransitionDesktop(ctx, d.ID, store.DesktopWriteGuard{
+					AllocationID: cur.AllocationID, Incarnation: cur.Incarnation, OperationID: cur.OperationID,
+					ExpectedRevision: cur.Revision, PermittedStatuses: []string{cur.Status}, AllowQuarantined: true,
+				}, tr)
+				require.NoError(t, err)
+			}
+			e.mf.mu.Unlock()
+
+			rep, err := e.handler.ReconcileBroker(ctx, e.broker.ID)
+			require.NoError(t, err)
+			require.NotNil(t, bumped)
+			require.Len(t, rep.Outcomes, 1)
+			assert.ErrorIs(t, rep.Outcomes[0].Err, ErrReportStale)
+
+			after := e.row(t, d.ID)
+			assert.Equal(t, bumped.Revision, after.Revision, "the stale observation wrote nothing")
+			assert.Equal(t, bumped.Status, after.Status)
+			assert.Equal(t, bumped.Incarnation, after.Incarnation)
+			assert.Equal(t, "test-bump", after.QuarantineReason)
+			assert.Equal(t, store.DesktopStatusRunning, after.Status)
+		})
+	}
 }
