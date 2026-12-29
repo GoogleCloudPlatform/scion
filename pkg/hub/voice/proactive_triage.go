@@ -25,15 +25,22 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
+const (
+	defaultUnreadCountPageLimit = maxUpdatesPageLimit
+	defaultUnreadCountMaxPages  = 20
+)
+
 // HubProactiveTriagerConfig configures a session-scoped HubProactiveTriager.
 type HubProactiveTriagerConfig struct {
-	Store        ProactiveStore
-	Deps         Deps
-	Snapshot     func() AuthSnapshot
-	UserID       string
-	VerifyAccess func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
-	PublishWake  func(ctx context.Context, userID string, evt ProactiveWakeEvent)
-	Clock        func() time.Time
+	Store          ProactiveStore
+	Deps           Deps
+	Snapshot       func() AuthSnapshot
+	UserID         string
+	VerifyAccess   func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
+	PublishWake    func(ctx context.Context, userID string, evt ProactiveWakeEvent)
+	Clock          func() time.Time
+	CountPageLimit int
+	CountMaxPages  int
 }
 
 // HubProactiveTriager implements voiceproto.ProactiveTriager against Hub
@@ -41,13 +48,15 @@ type HubProactiveTriagerConfig struct {
 // for linked source messages/reports, and revision-checked later/dismiss.
 // It never approves decisions, never writes #12551 memory, and never sends.
 type HubProactiveTriager struct {
-	store        ProactiveStore
-	deps         Deps
-	snapshot     func() AuthSnapshot
-	userID       string
-	verifyAccess func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
-	publishWake  func(ctx context.Context, userID string, evt ProactiveWakeEvent)
-	clock        func() time.Time
+	store          ProactiveStore
+	deps           Deps
+	snapshot       func() AuthSnapshot
+	userID         string
+	verifyAccess   func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
+	publishWake    func(ctx context.Context, userID string, evt ProactiveWakeEvent)
+	clock          func() time.Time
+	countPageLimit int
+	countMaxPages  int
 }
 
 // NewHubProactiveTriager constructs a HubProactiveTriager for a live session.
@@ -56,14 +65,24 @@ func NewHubProactiveTriager(cfg HubProactiveTriagerConfig) *HubProactiveTriager 
 	if clk == nil {
 		clk = time.Now
 	}
+	pageLimit := cfg.CountPageLimit
+	if pageLimit <= 0 || pageLimit > maxUpdatesPageLimit {
+		pageLimit = defaultUnreadCountPageLimit
+	}
+	maxPages := cfg.CountMaxPages
+	if maxPages <= 0 {
+		maxPages = defaultUnreadCountMaxPages
+	}
 	return &HubProactiveTriager{
-		store:        cfg.Store,
-		deps:         cfg.Deps,
-		snapshot:     cfg.Snapshot,
-		userID:       cfg.UserID,
-		verifyAccess: cfg.VerifyAccess,
-		publishWake:  cfg.PublishWake,
-		clock:        clk,
+		store:          cfg.Store,
+		deps:           cfg.Deps,
+		snapshot:       cfg.Snapshot,
+		userID:         cfg.UserID,
+		verifyAccess:   cfg.VerifyAccess,
+		publishWake:    cfg.PublishWake,
+		clock:          clk,
+		countPageLimit: pageLimit,
+		countMaxPages:  maxPages,
 	}
 }
 
@@ -294,4 +313,113 @@ func (t *HubProactiveTriager) applyAction(ctx context.Context, updateID string, 
 		})
 	}
 	return nil
+}
+
+// CountUnreadUpdates performs a live, read-only, cursor-paginated count of
+// authorized unread proactive updates for the session owner using the exact
+// same unread definition as the Updates badge (GET /api/v1/voice/updates):
+// unexpired, open-topic, unseen (SeenAt == nil), and in an unread delivery
+// status (pending, card_only, or catch_up), filtered by live VerifyAccess on
+// the current AuthSnapshot (never cached across calls, so unlock/revocation
+// changes take effect immediately), and deduplicated strictly by UpdateID and
+// SourceMessageID (never by sender, so two distinct updates from the same
+// sender count twice).
+//
+// Callers may state an exact count only when complete == true && err == nil.
+// When paging hits the bounded page cap while rows may remain, CountUnreadUpdates
+// returns (count, false, nil). On store/access lookup errors or unavailable
+// store, it returns (0, false, err) so callers never infer 0 on failure.
+func (t *HubProactiveTriager) CountUnreadUpdates(ctx context.Context) (int, bool, error) {
+	if t == nil || t.store == nil || strings.TrimSpace(t.userID) == "" {
+		return 0, false, errors.New("proactive store unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
+	snap := t.currentSnap()
+	now := t.now()
+
+	pageLimit := t.countPageLimit
+	if pageLimit <= 0 || pageLimit > maxUpdatesPageLimit {
+		pageLimit = defaultUnreadCountPageLimit
+	}
+	maxPages := t.countMaxPages
+	if maxPages <= 0 {
+		maxPages = defaultUnreadCountMaxPages
+	}
+
+	seenUpdateIDs := make(map[string]struct{})
+	seenMessageIDs := make(map[string]struct{})
+	var cursor int64
+	count := 0
+
+	for page := 0; page < maxPages; page++ {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+		rows, err := t.store.ListUpdates(ctx, t.userID, store.VoiceProactiveUpdateListOptions{
+			Cursor:          cursor,
+			Limit:           pageLimit,
+			IncludeArchived: false,
+		})
+		if err != nil {
+			return 0, false, err
+		}
+		if len(rows) == 0 {
+			return count, true, nil
+		}
+
+		nextCursor := cursor
+		for _, row := range rows {
+			if row == nil {
+				continue
+			}
+			if row.CursorSeq > nextCursor {
+				nextCursor = row.CursorSeq
+			}
+			if row.OwnerUserID != "" && row.OwnerUserID != t.userID {
+				continue
+			}
+			if !isUnreadProactiveBadgeRow(row, now) {
+				continue
+			}
+			updateID := strings.TrimSpace(row.ID)
+			msgID := strings.TrimSpace(row.SourceMessageID)
+			if updateID != "" {
+				if _, dup := seenUpdateIDs[updateID]; dup {
+					continue
+				}
+			}
+			if msgID != "" {
+				if _, dup := seenMessageIDs[msgID]; dup {
+					continue
+				}
+			}
+
+			acc, err := t.checkAccess(ctx, snap, row)
+			if err != nil {
+				return 0, false, err
+			}
+			if !acc.Allowed {
+				continue
+			}
+			if updateID != "" {
+				seenUpdateIDs[updateID] = struct{}{}
+			}
+			if msgID != "" {
+				seenMessageIDs[msgID] = struct{}{}
+			}
+			count++
+		}
+
+		if len(rows) < pageLimit {
+			return count, true, nil
+		}
+		if nextCursor <= cursor {
+			return 0, false, errors.New("proactive update cursor did not advance")
+		}
+		cursor = nextCursor
+	}
+
+	return count, false, nil
 }
