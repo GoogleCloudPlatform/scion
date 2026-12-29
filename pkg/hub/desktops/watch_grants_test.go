@@ -58,7 +58,7 @@ func rfbCapture(t *testing.T) func(context.Context) (io.ReadWriteCloser, error) 
 				return
 			}
 			go func(c net.Conn) {
-				defer c.Close()
+				defer func() { _ = c.Close() }()
 				read := func(n int) []byte {
 					b := make([]byte, n)
 					if _, err := io.ReadFull(c, b); err != nil {
