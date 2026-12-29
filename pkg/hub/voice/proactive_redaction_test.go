@@ -17,6 +17,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,7 +34,8 @@ import (
 
 type redactionContractStore struct {
 	ProactiveStore
-	rows []*store.VoiceProactiveUpdate
+	rows     []*store.VoiceProactiveUpdate
+	casCalls int
 }
 
 func (s *redactionContractStore) ListUpdates(_ context.Context, ownerUserID string, _ store.VoiceProactiveUpdateListOptions) ([]*store.VoiceProactiveUpdate, error) {
@@ -58,6 +60,7 @@ func (s *redactionContractStore) GetUpdate(_ context.Context, ownerUserID, updat
 }
 
 func (s *redactionContractStore) UpdateItemCAS(_ context.Context, u *store.VoiceProactiveUpdate, expectedRevision int64) (*store.VoiceProactiveUpdate, error) {
+	s.casCalls++
 	for i, r := range s.rows {
 		if r.OwnerUserID == u.OwnerUserID && r.ID == u.ID {
 			if r.Revision != expectedRevision {
@@ -509,4 +512,278 @@ func TestHandleUpdateAction_SensitiveScrubsSummaryPreservingWireShape(t *testing
 			}
 		})
 	}
+}
+
+func TestHandleUpdateAction_PostCommitTOCTOUDrift(t *testing.T) {
+	userID := uuid.NewString()
+	projID := uuid.NewString()
+	agentID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	const secretSummary = "CANARY_POST_COMMIT_DRIFT_SUMMARY"
+	const normalSummary = "Stable non-sensitive action summary"
+
+	for _, tc := range []struct {
+		name         string
+		action       string
+		summary      string
+		pre          SourceAccessResult
+		post         SourceAccessResult
+		postErr      error
+		wantRedacted bool
+		wantWake     string
+	}{
+		{
+			name:         "mark_seen_flips_sensitive_during_cas",
+			action:       "mark_seen",
+			summary:      secretSummary,
+			pre:          SourceAccessResult{Allowed: true, SenderAgentSlug: "sec-agent", ProjectSlug: "atlas", Sensitive: false},
+			post:         SourceAccessResult{Allowed: true, SenderAgentSlug: "sec-agent", ProjectSlug: "atlas", Sensitive: true},
+			wantRedacted: true,
+		},
+		{
+			name:         "play_flips_sensitive_during_cas",
+			action:       "play",
+			summary:      secretSummary,
+			pre:          SourceAccessResult{Allowed: true, SenderAgentSlug: "sec-agent", ProjectSlug: "atlas", Sensitive: false},
+			post:         SourceAccessResult{Allowed: true, SenderAgentSlug: "sec-agent", ProjectSlug: "atlas", Sensitive: true},
+			wantRedacted: true,
+			wantWake:     "play",
+		},
+		{
+			name:         "prior_sensitive_honored_when_post_clears",
+			action:       "mark_seen",
+			summary:      secretSummary,
+			pre:          SourceAccessResult{Allowed: true, SenderAgentSlug: "sec-agent", ProjectSlug: "atlas", Sensitive: true},
+			post:         SourceAccessResult{Allowed: true, SenderAgentSlug: "sec-agent", ProjectSlug: "atlas", Sensitive: false},
+			wantRedacted: true,
+		},
+		{
+			name:         "revoked_during_cas_withholds_summary_without_repeating_action",
+			action:       "mark_seen",
+			summary:      secretSummary,
+			pre:          SourceAccessResult{Allowed: true, SenderAgentSlug: "sec-agent", ProjectSlug: "atlas", Sensitive: false},
+			post:         SourceAccessResult{Allowed: false},
+			wantRedacted: true,
+		},
+		{
+			name:         "verify_error_during_cas_withholds_summary_without_repeating_action",
+			action:       "mark_seen",
+			summary:      secretSummary,
+			pre:          SourceAccessResult{Allowed: true, SenderAgentSlug: "sec-agent", ProjectSlug: "atlas", Sensitive: false},
+			postErr:      errors.New("transient access check error"),
+			wantRedacted: true,
+		},
+		{
+			name:         "stable_non_sensitive_preserves_summary",
+			action:       "mark_seen",
+			summary:      normalSummary,
+			pre:          SourceAccessResult{Allowed: true, SenderAgentSlug: "build-agent", ProjectSlug: "atlas", Sensitive: false},
+			post:         SourceAccessResult{Allowed: true, SenderAgentSlug: "build-agent", ProjectSlug: "atlas", Sensitive: false},
+			wantRedacted: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := &store.VoiceProactiveUpdate{
+				ID:              uuid.NewString(),
+				OwnerUserID:     userID,
+				ProjectID:       projID,
+				SenderAgentID:   agentID,
+				SenderAgentSlug: "sec-agent",
+				ProjectSlug:     "atlas",
+				Category:        store.VoiceProactiveCategoryBlocker,
+				Topic:           "topic",
+				TopicRevision:   1,
+				TopicState:      store.VoiceProactiveTopicOpen,
+				Summary:         tc.summary,
+				DeliveryStatus:  store.VoiceProactiveStatusCardOnly,
+				CursorSeq:       1,
+				Revision:        1,
+				CreatedAt:       now,
+				UpdatedAt:       now,
+				ExpiresAt:       now.Add(24 * time.Hour),
+			}
+
+			fakeStore := &redactionContractStore{rows: []*store.VoiceProactiveUpdate{row}}
+			verifyCalls := 0
+			deps := &redactionContractDeps{
+				store:  fakeStore,
+				userID: userID,
+				verifyAccess: func(_ context.Context, _ AuthSnapshot, _ *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+					verifyCalls++
+					if fakeStore.rows[0].Revision >= 2 {
+						return tc.post, tc.postErr
+					}
+					return tc.pre, nil
+				},
+			}
+			handler := NewProactiveHTTPHandler(deps)
+
+			body := `{"action":"` + tc.action + `","expected_revision":1}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/voice/updates/"+row.ID+"/action", strings.NewReader(body))
+			req.SetPathValue("id", row.ID)
+			rec := httptest.NewRecorder()
+			handler.HandleUpdateAction(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Equal(t, 1, fakeStore.casCalls, "committed CAS action must execute exactly once")
+			require.Equal(t, 2, verifyCalls, "must verify access before CAS and re-verify before response")
+
+			rawBody := rec.Body.String()
+			require.NotContains(t, rawBody, `"sensitive"`)
+
+			var resp struct {
+				Update struct {
+					ID       string `json:"id"`
+					Summary  string `json:"summary"`
+					Revision int64  `json:"revision"`
+				} `json:"update"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			require.Equal(t, row.ID, resp.Update.ID)
+			require.Equal(t, int64(2), resp.Update.Revision)
+
+			if tc.wantRedacted {
+				require.NotContains(t, rawBody, secretSummary, "withheld summary must never appear in HTTP action response")
+				require.Empty(t, resp.Update.Summary)
+				require.Equal(t, secretSummary, fakeStore.rows[0].Summary, "redaction must not mutate stored row in place")
+			} else {
+				require.Equal(t, normalSummary, resp.Update.Summary)
+			}
+			if tc.wantWake != "" {
+				require.Len(t, deps.wakes, 1)
+				require.Equal(t, tc.wantWake, deps.wakes[0].Action)
+			}
+		})
+	}
+}
+
+func TestCheckAndReadUpdate_PostRecallTOCTOUDrift(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.NewString()
+	projID := uuid.NewString()
+	agentID := uuid.NewString()
+	msgID := uuid.NewString()
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+	const secretSummary = "CANARY_POST_RECALL_SUMMARY"
+	const recallCanary = "CANARY_POST_RECALL_QUOTED_DETAIL"
+
+	row := &store.VoiceProactiveUpdate{
+		ID:              uuid.NewString(),
+		OwnerUserID:     userID,
+		SourceMessageID: msgID,
+		ProjectID:       projID,
+		SenderAgentID:   agentID,
+		SenderAgentSlug: "Build",
+		ProjectSlug:     "Atlas",
+		Category:        store.VoiceProactiveCategoryBlocker,
+		Topic:           "release",
+		TopicRevision:   1,
+		TopicState:      store.VoiceProactiveTopicOpen,
+		Summary:         secretSummary,
+		DeliveryStatus:  store.VoiceProactiveStatusSpoken,
+		Revision:        1,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		ExpiresAt:       now.Add(24 * time.Hour),
+	}
+	st := &redactionContractStore{rows: []*store.VoiceProactiveUpdate{row}}
+	ref := voiceproto.ProactiveUpdateRef{
+		UpdateID:        row.ID,
+		SourceMessageID: msgID,
+		SenderAgentID:   agentID,
+		Sender:          "Build",
+		Project:         "Atlas",
+		Sensitive:       false,
+	}
+
+	newRecallDeps := func() *redactionRecallDeps {
+		return &redactionRecallDeps{
+			recallFacts: recall.Facts{
+				Status: recall.StatusOK,
+				Facts: []recall.Fact{{
+					Kind:       recall.FactReply,
+					MessageID:  msgID,
+					AgentID:    agentID,
+					QuotedText: recallCanary,
+				}},
+			},
+		}
+	}
+
+	t.Run("sensitive_flip_during_recall_drops_quoted_and_cached_preview", func(t *testing.T) {
+		recallDeps := newRecallDeps()
+		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
+			Store:    st,
+			Deps:     recallDeps,
+			UserID:   userID,
+			Snapshot: func() AuthSnapshot { return AuthSnapshot{UserID: userID} },
+			VerifyAccess: func(_ context.Context, _ AuthSnapshot, _ *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				return SourceAccessResult{
+					Allowed:         true,
+					SenderAgentSlug: "Build",
+					ProjectSlug:     "Atlas",
+					Sensitive:       recallDeps.recallCalls > 0,
+				}, nil
+			},
+			Clock: func() time.Time { return now },
+		})
+
+		detail, err := triager.CheckAndReadUpdate(ctx, ref)
+		require.NoError(t, err)
+		require.True(t, detail.Allowed)
+		require.True(t, detail.Sensitive)
+		require.Empty(t, detail.Summary)
+		require.Empty(t, detail.DetailText)
+		require.Equal(t, 1, recallDeps.recallCalls)
+	})
+
+	t.Run("revoked_during_recall_fails_closed", func(t *testing.T) {
+		recallDeps := newRecallDeps()
+		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
+			Store:    st,
+			Deps:     recallDeps,
+			UserID:   userID,
+			Snapshot: func() AuthSnapshot { return AuthSnapshot{UserID: userID} },
+			VerifyAccess: func(_ context.Context, _ AuthSnapshot, _ *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				if recallDeps.recallCalls > 0 {
+					return SourceAccessResult{Allowed: false}, nil
+				}
+				return SourceAccessResult{Allowed: true, SenderAgentSlug: "Build", ProjectSlug: "Atlas"}, nil
+			},
+			Clock: func() time.Time { return now },
+		})
+
+		detail, err := triager.CheckAndReadUpdate(ctx, ref)
+		require.NoError(t, err)
+		require.False(t, detail.Allowed)
+		require.Empty(t, detail.Summary)
+		require.Empty(t, detail.DetailText)
+		require.Equal(t, 1, recallDeps.recallCalls)
+	})
+
+	t.Run("verify_error_during_recall_fails_closed", func(t *testing.T) {
+		recallDeps := newRecallDeps()
+		verifyErr := errors.New("post-recall verify failed")
+		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
+			Store:    st,
+			Deps:     recallDeps,
+			UserID:   userID,
+			Snapshot: func() AuthSnapshot { return AuthSnapshot{UserID: userID} },
+			VerifyAccess: func(_ context.Context, _ AuthSnapshot, _ *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				if recallDeps.recallCalls > 0 {
+					return SourceAccessResult{}, verifyErr
+				}
+				return SourceAccessResult{Allowed: true, SenderAgentSlug: "Build", ProjectSlug: "Atlas"}, nil
+			},
+			Clock: func() time.Time { return now },
+		})
+
+		detail, err := triager.CheckAndReadUpdate(ctx, ref)
+		require.ErrorIs(t, err, verifyErr)
+		require.False(t, detail.Allowed)
+		require.Empty(t, detail.Summary)
+		require.Empty(t, detail.DetailText)
+		require.Equal(t, 1, recallDeps.recallCalls)
+	})
 }

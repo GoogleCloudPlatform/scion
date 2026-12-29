@@ -183,6 +183,29 @@ func (t *HubProactiveTriager) checkAndReadUpdate(ctx context.Context, ref voicep
 			},
 		}
 		facts, rErr := t.deps.ReadRecall(ctx, snap, q)
+
+		// Re-verify live source access after ReadRecall before returning any
+		// quoted detail or cached preview so mid-lookup revocation, error, or
+		// sensitivity drift fails closed.
+		postAcc, postErr := t.checkAccess(ctx, t.currentSnap(), row)
+		if postErr != nil || !postAcc.Allowed {
+			return voiceproto.ProactiveSourceDetail{Allowed: false}, postErr
+		}
+		if postAcc.Sensitive {
+			detail.Sensitive = true
+			detail.Summary = ""
+			detail.DetailText = ""
+			detail.LacksDetail = false
+			return detail, nil
+		}
+		if postAcc.SenderAgentSlug != "" {
+			detail.Sender = postAcc.SenderAgentSlug
+		}
+		if postAcc.ProjectSlug != "" {
+			detail.Project = postAcc.ProjectSlug
+		}
+		detail.DecisionPending = row.Category == store.VoiceProactiveCategoryDecision && postAcc.DecisionStatus == "pending"
+
 		if rErr == nil && facts.Status == recall.StatusOK && len(facts.Facts) > 0 {
 			for _, f := range facts.Facts {
 				if f.MessageID == row.SourceMessageID && strings.TrimSpace(f.QuotedText) != "" {

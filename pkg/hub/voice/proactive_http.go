@@ -812,8 +812,25 @@ func (h *ProactiveHTTPHandler) HandleUpdateAction(w http.ResponseWriter, r *http
 		})
 	}
 
+	// Re-verify live source access after CAS commits so any sensitivity flip,
+	// revocation, or lookup error during the transaction withholds Summary in
+	// the response without repeating the already-committed action.
+	responseAccess := access
+	postAccess, postErr := h.deps.VerifyUpdateSourceAccess(r.Context(), snap, updated)
+	if postErr != nil || !postAccess.Allowed {
+		responseAccess.Sensitive = true
+	} else {
+		responseAccess.Sensitive = access.Sensitive || postAccess.Sensitive
+		if postAccess.SenderAgentSlug != "" {
+			responseAccess.SenderAgentSlug = postAccess.SenderAgentSlug
+		}
+		if postAccess.ProjectSlug != "" {
+			responseAccess.ProjectSlug = postAccess.ProjectSlug
+		}
+	}
+
 	writeJSONOK(w, postUpdateActionResponse{
-		Update:              redactProactiveUpdateForHTTP(updated, access),
+		Update:              redactProactiveUpdateForHTTP(updated, responseAccess),
 		PreferencesRevision: prefsRev,
 	})
 }
