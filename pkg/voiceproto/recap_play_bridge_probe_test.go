@@ -28,19 +28,26 @@ import (
 // Cross-feature checks: the grouped-recap focus ledger versus the
 // spoken play-pending presented list. Offline, scripted only.
 
-// intentProvider emulates a model-planned play_pending_reply call (the Gemini
-// path, which has no verified input transcript) when nextIntent is set;
-// otherwise it defers to the scripted provider.
+// intentProvider emulates a model-planned play_pending_reply call with verified
+// input transcription when nextIntent is set; otherwise it defers to the
+// scripted provider.
 type intentProvider struct {
 	*fakeRecapProvider
-	nextIntent *SpokenPlayIntent
+	nextIntent   *SpokenPlayIntent
+	nextEvidence string
 }
 
 func (p *intentProvider) PlanUtterance(ctx context.Context, req UtteranceRequest) (ProviderPlan, error) {
 	if p.nextIntent != nil {
 		in := *p.nextIntent
+		evText := p.nextEvidence
 		p.nextIntent = nil
-		return ProviderPlan{PendingReplyCall: &PendingReplyCall{ProviderToolCallID: "c1", Intent: in}}, nil
+		p.nextEvidence = ""
+		plan := ProviderPlan{PendingReplyCall: &PendingReplyCall{ProviderToolCallID: "c1", Intent: in}}
+		if evText != "" {
+			plan.Evidence = &InputEvidence{Source: "input_transcription", Text: evText, Final: true}
+		}
+		return plan, nil
 	}
 	return p.fakeRecapProvider.PlanUtterance(ctx, req)
 }
@@ -146,10 +153,10 @@ func (e *probeEnv) withAwayArrivals() {
 	e.s.DrainOutboundOrdered()
 }
 
-// turn runs one turn. mode "transcript" is a trusted transcript (OpenAI-style
-// verified input / text; deterministic matcher). mode "toolcall" is an
-// audio-only turn where the model emits play_pending_reply (Gemini-style, no
-// input transcription). It returns the assistant caption and the reply played.
+// turn runs one turn. mode "transcript" is a trusted text transcript
+// (deterministic matcher fast path). mode "toolcall" is an audio turn where
+// the model emits play_pending_reply corroborated by verified input evidence.
+// It returns the assistant caption and the reply played.
 func (e *probeEnv) turn(mode, text string, intent *SpokenPlayIntent) (caption, played string) {
 	e.t.Helper()
 	e.n++
@@ -158,6 +165,7 @@ func (e *probeEnv) turn(mode, text string, intent *SpokenPlayIntent) (caption, p
 	if mode == "toolcall" {
 		tr = ""
 		e.prov.nextIntent = intent
+		e.prov.nextEvidence = text
 	}
 	msgs := runCatalogTextTurn(e.t, e.s, e.epoch, uid, tr)
 	c, _ := firstAssistantCaption(msgs)

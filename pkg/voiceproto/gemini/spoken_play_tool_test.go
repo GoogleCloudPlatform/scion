@@ -24,13 +24,44 @@ import (
 )
 
 func TestSpokenPlayTool_DeclaredOnlyWhenEnabled(t *testing.T) {
-	on, _ := json.Marshal(buildSetupEnvelope(Config{SpokenPlayTool: true}))
+	env := buildSetupEnvelope(Config{SpokenPlayTool: true})
+	on, _ := json.Marshal(env)
 	off, _ := json.Marshal(buildSetupEnvelope(Config{}))
 	if !strings.Contains(string(on), voiceproto.PendingReplyToolName) {
 		t.Fatal("play_pending_reply must be declared when enabled")
 	}
 	if strings.Contains(string(off), voiceproto.PendingReplyToolName) {
 		t.Fatal("play_pending_reply must not be declared when disabled")
+	}
+	// Gemini has ProviderHasVerifiedSpeechInput == false: must declare only
+	// navigate_updates and list, never play_pending/play_it/play_ordinal/play_sender.
+	var found *wireFunctionDeclaration
+	for _, tool := range env.Setup.Tools {
+		for i := range tool.FunctionDeclarations {
+			if tool.FunctionDeclarations[i].Name == voiceproto.PendingReplyToolName {
+				found = &tool.FunctionDeclarations[i]
+				break
+			}
+		}
+	}
+	if found == nil {
+		t.Fatal("play_pending_reply declaration not found in setup envelope")
+	}
+	if !strings.Contains(found.Description, "Tap Play on the reply card.") {
+		t.Fatalf("Gemini play_pending_reply description missing honest tap hint: %q", found.Description)
+	}
+	declJSON, _ := json.Marshal(found)
+	declStr := string(declJSON)
+	for _, want := range []string{"navigate_updates", "list"} {
+		if !strings.Contains(declStr, want) {
+			t.Errorf("Gemini play_pending_reply missing allowed action %q: %s", want, declStr)
+		}
+	}
+	for _, forbid := range []string{"play_pending", "play_it", "play_ordinal", "play_sender"} {
+		// Note: tool name itself is "play_pending_reply", so check quoted enum/action tokens.
+		if strings.Contains(declStr, `"`+forbid+`"`) {
+			t.Errorf("Gemini play_pending_reply must not declare unverified playback action %q: %s", forbid, declStr)
+		}
 	}
 }
 

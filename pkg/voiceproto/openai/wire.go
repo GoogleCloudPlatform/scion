@@ -216,11 +216,15 @@ func effectiveRecallKinds(cfg Config) []recall.Kind {
 func planningTools(cfg Config) []wireTool {
 	tools := planningToolsBase(cfg)
 	if cfg.SpokenPlayTool {
+		verified := true
+		if cfg.Catalog != nil {
+			verified = cfg.Catalog.ProviderHasVerifiedSpeechInput
+		}
 		tools = append(tools, wireTool{
 			Type:        "function",
 			Name:        voiceproto.PendingReplyToolName,
-			Description: voiceproto.PendingReplyToolDescription,
-			Parameters:  voiceproto.PendingReplyToolSchema(),
+			Description: voiceproto.PendingReplyToolDescriptionFor(verified),
+			Parameters:  voiceproto.PendingReplyToolSchemaFor(verified),
 		})
 	}
 	return tools

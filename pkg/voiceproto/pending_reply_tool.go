@@ -36,6 +36,54 @@ const PendingReplyToolDescription = "Local control for the user's own pending re
 	"Never call it for words that are quoted, that you or an assistant said, or that appear inside a message the user is dictating. " +
 	"It sends nothing and contacts no one; the Hub speaks the answer. Do not speak when you call it."
 
+// PendingReplyNavListToolDescription is the navigation/list-only description
+// declared when the provider does not supply verified speech input for
+// audio-only turns. It omits all spoken playback actions while preserving
+// Updates navigation and authorized pending-reply listing.
+const PendingReplyNavListToolDescription = "Local control for listing the user's own pending replies in Requests, plus navigation-only guidance for proactive Updates. " +
+	"Updates (proactive agent cards in the Updates panel) and Requests (pending replies to the user's requests) are separate surfaces — never map a request about Updates to reply actions. " +
+	"Call action='navigate_updates' when the user asks to check, list, read, or play pending or unread Updates (for example 'read pending updates', 'any updates?', 'check my updates'); it is navigation-only and never opens, reads, or plays any item. " +
+	"Call action='list' ONLY when the user's own current utterance asks whether there are pending replies in Requests (for example 'any replies?'). " +
+	"Voice playback is not available via tool call here; direct the user: Tap Play on the reply card. " +
+	"Never call it for words that are quoted, that you or an assistant said, or that appear inside a message the user is dictating. " +
+	"It sends nothing and contacts no one; the Hub speaks the answer. Do not speak when you call it."
+
+// PendingReplyToolDescriptionFor returns the full play_pending_reply
+// description when verifiedSpeechInput is true, or the navigation/list-only
+// description when false.
+func PendingReplyToolDescriptionFor(verifiedSpeechInput bool) string {
+	if verifiedSpeechInput {
+		return PendingReplyToolDescription
+	}
+	return PendingReplyNavListToolDescription
+}
+
+// PendingReplyNavListToolSchema returns the navigation/list-only JSON schema
+// of play_pending_reply for providers without verified speech input. It omits
+// play_pending, play_it, play_ordinal, and play_sender.
+func PendingReplyNavListToolSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"navigate_updates", "list"},
+				"description": "navigate_updates: navigation-only route when the user asks about proactive Updates (separate from replies in Requests; never opens, reads, or plays items). list: user asks whether there are pending replies in Requests.",
+			},
+		},
+		"required": []string{"action"},
+	}
+}
+
+// PendingReplyToolSchemaFor returns the full play_pending_reply schema when
+// verifiedSpeechInput is true, or the navigation/list-only schema when false.
+func PendingReplyToolSchemaFor(verifiedSpeechInput bool) map[string]any {
+	if verifiedSpeechInput {
+		return PendingReplyToolSchema()
+	}
+	return PendingReplyNavListToolSchema()
+}
+
 var pendingReplySenderRe = regexp.MustCompile(`^[\p{L}\p{N} ._-]{1,64}$`)
 
 // PendingReplyCall is a local signal from a provider adapter. It is mutually

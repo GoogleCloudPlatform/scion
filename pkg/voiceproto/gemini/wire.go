@@ -336,8 +336,8 @@ func buildSetupEnvelope(cfg Config) setupEnvelope {
 	if cfg.SpokenPlayTool {
 		decls = append(decls, wireFunctionDeclaration{
 			Name:        voiceproto.PendingReplyToolName,
-			Description: voiceproto.PendingReplyToolDescription,
-			Parameters:  geminiSchema(voiceproto.PendingReplyToolSchema()),
+			Description: voiceproto.PendingReplyNavListToolDescription,
+			Parameters:  geminiSchema(voiceproto.PendingReplyNavListToolSchema()),
 		})
 	}
 

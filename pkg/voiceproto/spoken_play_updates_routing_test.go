@@ -480,17 +480,18 @@ func TestSpokenPlay_AudioOnlyGemini_CompetingSources_FirstAndRepeatedMixedTurns(
 		},
 	}
 
-	// Exercise both independent first actions (list and play_pending) and repeats.
+	// Exercise repeated unverified list turns (competing-source clarification)
+	// and verify that forged/unverified play_pending fails closed inertly.
 	sequences := []struct {
 		name    string
 		actions []SpokenPlayIntentKind
 	}{
 		{
 			name:    "start_list_then_repeats",
-			actions: []SpokenPlayIntentKind{SpokenPlayList, SpokenPlayPending, SpokenPlayPending},
+			actions: []SpokenPlayIntentKind{SpokenPlayList, SpokenPlayList, SpokenPlayPending},
 		},
 		{
-			name:    "start_play_pending_then_repeats",
+			name:    "forged_play_pending_then_list_clarifies",
 			actions: []SpokenPlayIntentKind{SpokenPlayPending, SpokenPlayList, SpokenPlayPending},
 		},
 	}
@@ -512,14 +513,18 @@ func TestSpokenPlay_AudioOnlyGemini_CompetingSources_FirstAndRepeatedMixedTurns(
 						}, nil
 					}
 					got, _ := h.sayAudio()
-					if got != "Do you mean Updates or replies in Requests?" {
+					if kind == SpokenPlayPending {
+						if got != "" {
+							t.Fatalf("turn %d (unverified play_pending): caption = %q, want empty (fail closed)", i+1, got)
+						}
+					} else if got != "Do you mean Updates or replies in Requests?" {
 						t.Fatalf("turn %d (kind=%d): caption = %q, want clarification", i+1, kind, got)
 					}
 					if strings.Contains(got, "BuildA") || strings.Contains(got, "BuildB") {
-						t.Fatalf("turn %d: clarification must not name any sender: %q", i+1, got)
+						t.Fatalf("turn %d: output must not name any sender: %q", i+1, got)
 					}
 					if played := h.drainReplyPlay(); played != "" {
-						t.Fatalf("turn %d: competing-sources clarification played reply %q", i+1, played)
+						t.Fatalf("turn %d: competing-sources turn played reply %q", i+1, played)
 					}
 					h.assertSafeInvariants(got, secretBody, "repA")
 				}
@@ -538,7 +543,7 @@ func TestSpokenPlay_AudioOnlyGemini_UpdatesOnlyAndNeither(t *testing.T) {
 			return ProviderPlan{
 				PendingReplyCall: &PendingReplyCall{
 					ProviderToolCallID: "c_uonly",
-					Intent:             SpokenPlayIntent{Kind: SpokenPlayPending},
+					Intent:             SpokenPlayIntent{Kind: SpokenPlayList},
 				},
 			}, nil
 		}
@@ -556,22 +561,35 @@ func TestSpokenPlay_AudioOnlyGemini_UpdatesOnlyAndNeither(t *testing.T) {
 	t.Run("missing_counter_nil_with_zero_replies_offers_safe_navigation", func(t *testing.T) {
 		h := newUpdatesRoutingHarness(t, true, nil)
 		h.present()
-		for _, kind := range []SpokenPlayIntentKind{SpokenPlayList, SpokenPlayPending} {
-			h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
-				return ProviderPlan{
-					PendingReplyCall: &PendingReplyCall{
-						ProviderToolCallID: "c_nil_empty",
-						Intent:             SpokenPlayIntent{Kind: kind},
-					},
-				}, nil
-			}
-			got, _ := h.sayAudio()
-			want := "You have no pending replies. Open Updates to choose a card."
-			if got != want {
-				t.Fatalf("kind=%d: caption = %q, want %q", kind, got, want)
-			}
-			h.assertSafeInvariants(got, "")
+		h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+			return ProviderPlan{
+				PendingReplyCall: &PendingReplyCall{
+					ProviderToolCallID: "c_nil_empty",
+					Intent:             SpokenPlayIntent{Kind: SpokenPlayList},
+				},
+			}, nil
 		}
+		got, _ := h.sayAudio()
+		want := "You have no pending replies. Open Updates to choose a card."
+		if got != want {
+			t.Fatalf("list: caption = %q, want %q", got, want)
+		}
+		h.assertSafeInvariants(got, "")
+
+		// Unverified play_pending fails closed inertly.
+		h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+			return ProviderPlan{
+				PendingReplyCall: &PendingReplyCall{
+					ProviderToolCallID: "c_nil_empty_play",
+					Intent:             SpokenPlayIntent{Kind: SpokenPlayPending},
+				},
+			}, nil
+		}
+		gotPlay, _ := h.sayAudio()
+		if gotPlay != "" {
+			t.Fatalf("unverified play_pending: caption = %q, want empty", gotPlay)
+		}
+		h.assertSafeInvariants(gotPlay, "")
 	})
 
 	t.Run("neither_replies_nor_updates", func(t *testing.T) {
@@ -670,7 +688,7 @@ func TestSpokenPlay_PositiveReplyControls_PreservedWithCompetingUpdates(t *testi
 		}
 	})
 
-	t.Run("audio_only_play_pending_succeeds_when_zero_updates_complete", func(t *testing.T) {
+	t.Run("audio_only_play_pending_fails_closed_even_when_zero_updates_complete", func(t *testing.T) {
 		h := newUpdatesRoutingHarness(t, true, func(context.Context) (UnreadUpdatesCount, error) {
 			return UnreadUpdatesCount{Count: 0, Complete: true}, nil
 		})
@@ -685,13 +703,14 @@ func TestSpokenPlay_PositiveReplyControls_PreservedWithCompetingUpdates(t *testi
 				},
 			}, nil
 		}
-		h.sayAudio()
-		if played := h.drainReplyPlay(); played != "repA" {
-			t.Fatalf("played = %q, want repA when Updates count is verified 0", played)
+		got, _ := h.sayAudio()
+		if got != "" {
+			t.Fatalf("unverified play_pending caption = %q, want empty", got)
 		}
-		if n := len(h.disp.SentDMs()); n != 0 {
-			t.Fatalf("dispatched %d messages, want 0", n)
+		if played := h.drainReplyPlay(); played != "" {
+			t.Fatalf("unverified play_pending played %q, want none", played)
 		}
+		h.assertSafeInvariants(got, secretBody, "repA")
 	})
 }
 
@@ -809,7 +828,11 @@ func TestSpokenPlay_AudioOnlyGemini_AccessRevokedDuringCounterLookup(t *testing.
 				}, nil
 			}
 			got, _ := h.sayAudio()
-			if got != "You have no pending replies." {
+			if kind == SpokenPlayPending {
+				if got != "" {
+					t.Fatalf("unverified play_pending caption = %q, want empty", got)
+				}
+			} else if got != "You have no pending replies." {
 				t.Fatalf("caption = %q, want %q", got, "You have no pending replies.")
 			}
 			if strings.Contains(got, "BuildA") {
@@ -868,7 +891,7 @@ func TestSpokenPlay_SubjectChangeFencesPriorReplySelection(t *testing.T) {
 					return ProviderPlan{
 						PendingReplyCall: &PendingReplyCall{
 							ProviderToolCallID: "c_mixed_mid",
-							Intent:             SpokenPlayIntent{Kind: SpokenPlayPending},
+							Intent:             SpokenPlayIntent{Kind: SpokenPlayList},
 						},
 					}, nil
 				}

@@ -160,14 +160,19 @@ type SessionFacts struct {
 
 // Snapshot is an immutable, revisioned session capability inventory.
 type Snapshot struct {
-	Revision         uint64
-	Provider         string
-	SendMode         SendMode
-	InboxMode        InboxMode
-	CallerCanOpenBox bool
-	Tasks            []ResolvedTask
-	AllowedKinds     []recall.Kind
+	Revision                       uint64
+	Provider                       string
+	SendMode                       SendMode
+	InboxMode                      InboxMode
+	ProviderHasVerifiedSpeechInput bool
+	CallerCanOpenBox               bool
+	Tasks                          []ResolvedTask
+	AllowedKinds                   []recall.Kind
 }
+
+// UnverifiedVoicePlayHint is the verbatim guidance for sessions where
+// audio-only turns cannot verify spoken reply playback.
+const UnverifiedVoicePlayHint = "Tap Play on the reply card."
 
 // BlankComposerSpokenPhrase is the verbatim spoken phrase for Gemini's
 // content-free blank-composer send mode.
@@ -399,6 +404,9 @@ func Resolve(facts SessionFacts) Snapshot {
 		case TaskVoicePending:
 			if facts.VoiceQueueReadAvailable {
 				avail = AvailabilityAvailable
+				if !facts.ProviderHasVerifiedSpeechInput {
+					d.BoundaryPhrase = UnverifiedVoicePlayHint
+				}
 			}
 		case TaskMemoryPropose:
 			if facts.MemoryEnabled && facts.ProviderSupportsProposeMemory && facts.ClientSupportsMemory {
@@ -429,13 +437,14 @@ func Resolve(facts SessionFacts) Snapshot {
 	}
 
 	return Snapshot{
-		Revision:         facts.Revision,
-		Provider:         facts.Provider,
-		SendMode:         sendMode,
-		InboxMode:        inboxMode,
-		CallerCanOpenBox: facts.CallerCanOpenInbox,
-		Tasks:            resolved,
-		AllowedKinds:     normalizeAllowedKinds(allowedKinds),
+		Revision:                       facts.Revision,
+		Provider:                       facts.Provider,
+		SendMode:                       sendMode,
+		InboxMode:                      inboxMode,
+		ProviderHasVerifiedSpeechInput: facts.ProviderHasVerifiedSpeechInput,
+		CallerCanOpenBox:               facts.CallerCanOpenInbox,
+		Tasks:                          resolved,
+		AllowedKinds:                   normalizeAllowedKinds(allowedKinds),
 	}
 }
 
