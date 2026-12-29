@@ -436,10 +436,28 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 	}
 	for k := range obj {
 		switch k {
-		case "seq", "mountId", "surface":
+		case "seq", "mountId", "surface", "capabilities":
 		default:
 			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("unknown field %q", k))
 			return
+		}
+	}
+	hasConfirmationCap := false
+	if capsRaw, present := obj["capabilities"]; present && capsRaw != nil {
+		capsSlice, ok := capsRaw.([]any)
+		if !ok || len(capsSlice) > 16 {
+			writeError(w, http.StatusBadRequest, "bad_request", "capabilities must be an array of at most 16 strings")
+			return
+		}
+		for _, item := range capsSlice {
+			capName, ok := item.(string)
+			if !ok || strings.TrimSpace(capName) == "" || len(capName) > 64 {
+				writeError(w, http.StatusBadRequest, "bad_request", "capabilities entries must be nonempty strings")
+				return
+			}
+			if capName == AppLoadCapabilityActionConfirmation {
+				hasConfirmationCap = true
+			}
 		}
 	}
 	var seq int
@@ -532,6 +550,21 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 	if err != nil {
 		slog.ErrorContext(ctx, "artifacts: app load parse contract failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal", "stored app contract is invalid")
+		return
+	}
+
+	// Compatibility gate (ptone/scion#13228): do not issue an actionable binding
+	// to an older/cached client that does not advertise action confirmation policy
+	// support when the manifest declares non-default confirmation policies.
+	if contract.RequiresActionConfirmationCapability() && !hasConfirmationCap {
+		writeJSON(w, http.StatusOK, appLoadResponse{
+			Seq:               appVer.Seq,
+			CurrentSeq:        a.CurrentSeq,
+			OwnerDisplayName:  checkRes.OwnerDisplayName,
+			OwnerAvailability: checkRes.OwnerAvailability,
+			Actions:           []AppActionContract{},
+			Enabled:           false,
+		})
 		return
 	}
 

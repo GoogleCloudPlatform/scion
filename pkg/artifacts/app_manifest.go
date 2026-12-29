@@ -74,6 +74,29 @@ func IsValidAppPreferredPlacement(s string) bool {
 	}
 }
 
+// App action confirmation policies declared in scion-app.json actions[].confirmation
+// (ptone/scion#13228).
+const (
+	AppActionConfirmationDefault = "default"
+	AppActionConfirmationNone    = "none"
+	AppActionConfirmationAlways  = "always"
+
+	// AppLoadCapabilityActionConfirmation is the POST /app/load capability token
+	// advertising client support for per-action confirmation enforcement.
+	AppLoadCapabilityActionConfirmation = "action_confirmation_v1"
+)
+
+// IsValidAppActionConfirmation reports whether s is one of the allowlisted
+// schemaVersion 1 actions[].confirmation values.
+func IsValidAppActionConfirmation(s string) bool {
+	switch s {
+	case AppActionConfirmationDefault, AppActionConfirmationNone, AppActionConfirmationAlways:
+		return true
+	default:
+		return false
+	}
+}
+
 // AppActionModify is the reserved Hub-owned action name used for trusted-chrome
 // in-app modification requests (POST /api/v1/artifacts/{id}/app/modify). It
 // cannot be declared in scion-app.json because appIdentifierPattern requires a
@@ -91,9 +114,10 @@ func IsReservedAppAction(action string) bool {
 // Hub-owned in-app modification requests.
 func ModifyAppActionContract() AppActionContract {
 	return AppActionContract{
-		Name:  AppActionModify,
-		Label: "Modify app",
-		Mode:  AppActionModeTyped,
+		Name:         AppActionModify,
+		Label:        "Modify app",
+		Mode:         AppActionModeTyped,
+		Confirmation: AppActionConfirmationAlways,
 		Input: map[string]AppFieldSchema{
 			"instructions": {
 				Kind:      AppFieldKindString,
@@ -133,11 +157,26 @@ type AppFieldSchema struct {
 
 // AppActionContract describes one declared action in a validated manifest v1.
 type AppActionContract struct {
-	Name   string                    `json:"name"`
-	Label  string                    `json:"label"`
-	Mode   string                    `json:"mode"`
-	Input  map[string]AppFieldSchema `json:"input"`
-	Output map[string]AppFieldSchema `json:"output"`
+	Name         string                    `json:"name"`
+	Label        string                    `json:"label"`
+	Mode         string                    `json:"mode"`
+	Confirmation string                    `json:"confirmation,omitempty"`
+	Input        map[string]AppFieldSchema `json:"input"`
+	Output       map[string]AppFieldSchema `json:"output"`
+}
+
+// EffectiveConfirmation returns the normalized policy for runtime enforcement.
+// Empty string and "default" map to "default"; any unrecognized non-empty value
+// fails closed to "always".
+func (a AppActionContract) EffectiveConfirmation() string {
+	switch a.Confirmation {
+	case "", AppActionConfirmationDefault:
+		return AppActionConfirmationDefault
+	case AppActionConfirmationNone:
+		return AppActionConfirmationNone
+	default:
+		return AppActionConfirmationAlways
+	}
 }
 
 // AppStateContract describes an optional Hub-managed state snapshot schema
@@ -168,6 +207,21 @@ func (c *AppManifestContract) ActionByName(name string) (AppActionContract, bool
 		}
 	}
 	return AppActionContract{}, false
+}
+
+// RequiresActionConfirmationCapability reports whether any declared action
+// specifies a non-default confirmation policy ("none" or "always") and therefore
+// requires an aware client advertising AppLoadCapabilityActionConfirmation on load.
+func (c *AppManifestContract) RequiresActionConfirmationCapability() bool {
+	if c == nil {
+		return false
+	}
+	for _, a := range c.Actions {
+		if a.EffectiveConfirmation() != AppActionConfirmationDefault {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrInvalidAppManifest is returned when scion-app.json fails v1 validation.
@@ -302,7 +356,7 @@ func ParseAndValidateAppManifest(raw []byte, expectedEntry string) (*AppManifest
 func validateManifestAction(obj map[string]any, idx int) (AppActionContract, error) {
 	for k := range obj {
 		switch k {
-		case "name", "label", "mode", "input", "output":
+		case "name", "label", "mode", "confirmation", "input", "output":
 		default:
 			return AppActionContract{}, fmt.Errorf("%w: actions[%d] has unknown member %q", ErrInvalidAppManifest, idx, k)
 		}
@@ -318,6 +372,15 @@ func validateManifestAction(obj map[string]any, idx int) (AppActionContract, err
 	mode, ok := obj["mode"].(string)
 	if !ok || mode != AppActionModeTyped {
 		return AppActionContract{}, fmt.Errorf("%w: actions[%d].mode must be %q", ErrInvalidAppManifest, idx, AppActionModeTyped)
+	}
+	var confirmation string
+	if confRaw, hasConf := obj["confirmation"]; hasConf {
+		conf, ok := confRaw.(string)
+		if !ok || !IsValidAppActionConfirmation(conf) {
+			return AppActionContract{}, fmt.Errorf("%w: actions[%d].confirmation must be %q, %q, or %q",
+				ErrInvalidAppManifest, idx, AppActionConfirmationDefault, AppActionConfirmationNone, AppActionConfirmationAlways)
+		}
+		confirmation = conf
 	}
 	inputObj, ok := obj["input"].(map[string]any)
 	if !ok {
@@ -336,11 +399,12 @@ func validateManifestAction(obj map[string]any, idx int) (AppActionContract, err
 		return AppActionContract{}, err
 	}
 	return AppActionContract{
-		Name:   name,
-		Label:  label,
-		Mode:   mode,
-		Input:  inputFields,
-		Output: outputFields,
+		Name:         name,
+		Label:        label,
+		Mode:         mode,
+		Confirmation: confirmation,
+		Input:        inputFields,
+		Output:       outputFields,
 	}, nil
 }
 

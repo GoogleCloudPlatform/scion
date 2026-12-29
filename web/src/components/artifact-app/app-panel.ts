@@ -29,6 +29,7 @@ import {
   MAX_APP_STRING_LENGTH,
   isTerminalAppRequestState,
   listArtifactAppRequests,
+  resolveActionConfirmation,
   safeAppErrorMessage,
   type AppActionContract,
   type AppOwnerAvailability,
@@ -850,8 +851,9 @@ export class ScionAppPanel extends LitElement {
                 <span class="notice-bar-content">
                   <sl-icon name="exclamation-triangle"></sl-icon>
                   <span>
-                    Confirm: Off for v${this.viewedSeq}. Actions from this app are sent to
-                    ${this.ownerDisplayName || 'owning agent'} without asking.
+                    ${this.actions.some((a) => resolveActionConfirmation(a) === 'always')
+                      ? `Confirm: Off for v${this.viewedSeq}. Standard actions are sent to ${this.ownerDisplayName || 'owning agent'} without asking; actions marked always-confirm still ask.`
+                      : `Confirm: Off for v${this.viewedSeq}. Actions from this app are sent to ${this.ownerDisplayName || 'owning agent'} without asking.`}
                   </span>
                 </span>
                 <button

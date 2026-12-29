@@ -32,12 +32,30 @@ export interface AppFieldSchema {
   enum?: string[] | undefined;
 }
 
+export type AppActionConfirmation = 'default' | 'none' | 'always';
+
 export interface AppActionContract {
   name: string;
   label: string;
   mode: string;
+  confirmation?: AppActionConfirmation | undefined;
   input: Record<string, AppFieldSchema>;
   output: Record<string, AppFieldSchema>;
+}
+
+/**
+ * Resolves an action's confirmation policy fail-closed:
+ * undefined / '' / 'default' -> 'default'
+ * 'none' -> 'none'
+ * 'always' or any unrecognized non-empty value -> 'always'
+ */
+export function resolveActionConfirmation(
+  action: Pick<AppActionContract, 'confirmation'> | null | undefined
+): AppActionConfirmation {
+  const raw: unknown = action?.confirmation;
+  if (raw === undefined || raw === '' || raw === 'default') return 'default';
+  if (raw === 'none') return 'none';
+  return 'always';
 }
 
 export type AppOwnerAvailability = 'available' | 'auto_wake' | 'suspended' | 'unavailable';
@@ -98,6 +116,7 @@ export interface AppViewerHistoryResponse {
 export type AppScalarValue = string | number | boolean;
 
 export const APP_ACTION_MODIFY = '$scion_modify_app';
+export const APP_LOAD_CAPABILITY_ACTION_CONFIRMATION = 'action_confirmation_v1';
 export const MAX_APP_STRING_LENGTH = 2000;
 export const MAX_APP_PAYLOAD_BYTES = 16 * 1024;
 export const MIN_APP_INT_VALUE = -2147483647;
@@ -317,6 +336,7 @@ export async function loadArtifactApp(
       seq: params.seq,
       mountId: params.mountId,
       surface: params.surface ?? 'web',
+      capabilities: [APP_LOAD_CAPABILITY_ACTION_CONFIRMATION],
     }),
     signal: signal ?? null,
   });

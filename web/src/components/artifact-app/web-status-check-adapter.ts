@@ -31,8 +31,10 @@ import {
   generateOperationId,
   listArtifactAppRequests,
   loadArtifactApp,
+  resolveActionConfirmation,
   safeAppErrorMessage,
   waitArtifactAppRequest,
+  type AppActionConfirmation,
   type AppActionContract,
   type AppOwnerAvailability,
   type AppViewerRequestProjection,
@@ -118,6 +120,11 @@ export class ScionWebStatusCheckAdapter extends LitElement {
         this.matchedAction = nextAction;
         if (this.matchedAction && this.artifactId && this.viewedSeq > 0) {
           void this.loadWebBinding();
+        }
+      } else if (nextAction && this.matchedAction?.confirmation !== nextAction.confirmation) {
+        this.matchedAction = nextAction;
+        if (resolveActionConfirmation(nextAction) !== 'default') {
+          this.skipConfirmationActive = false;
         }
       }
     }
@@ -260,10 +267,16 @@ export class ScionWebStatusCheckAdapter extends LitElement {
     );
   }
 
+  private matchedActionConfirmation(): AppActionConfirmation {
+    return resolveActionConfirmation(this.matchedAction);
+  }
+
   private syncCardModel(): void {
     const card =
       this.renderRoot.querySelector<ScionStatusCheckCardElement>('scion-status-check-card');
     if (!card || !this.matchedAction) return;
+    const policy = this.matchedActionConfirmation();
+    const allowSkipConfirmation = policy !== 'always';
     card.model = {
       title: this.artifactTitle || 'Status check',
       version: this.viewedSeq,
@@ -273,7 +286,8 @@ export class ScionWebStatusCheckAdapter extends LitElement {
       phase: this.phase,
       canRun: this.canRunNow(),
       canRecover: !this.accessDenied && Boolean(this.matchedAction),
-      skipConfirmationActive: this.skipConfirmationActive,
+      allowSkipConfirmation,
+      skipConfirmationActive: policy === 'default' && this.skipConfirmationActive,
       reviewOpen: this.reviewOpen,
       reviewInputSummary: '{}',
       recentChecks: this.recentChecks,
@@ -293,7 +307,12 @@ export class ScionWebStatusCheckAdapter extends LitElement {
 
   private onRun = (): void => {
     if (this.submitting || !this.canRunNow()) return;
-    if (this.skipConfirmationActive) {
+    const policy = this.matchedActionConfirmation();
+    if (policy === 'none') {
+      void this.submitAction(false);
+      return;
+    }
+    if (policy === 'default' && this.skipConfirmationActive) {
       void this.submitAction(true);
       return;
     }
@@ -310,7 +329,8 @@ export class ScionWebStatusCheckAdapter extends LitElement {
 
   private onConfirm = (ev: CustomEvent<{ skipConfirmation?: boolean }>): void => {
     if (this.submitting || !this.canRunNow()) return;
-    const wantSkip = Boolean(ev.detail?.skipConfirmation);
+    const policy = this.matchedActionConfirmation();
+    const wantSkip = policy === 'default' && Boolean(ev.detail?.skipConfirmation);
     this.reviewOpen = false;
     void this.submitAction(wantSkip);
   };
@@ -358,7 +378,7 @@ export class ScionWebStatusCheckAdapter extends LitElement {
         return;
       }
 
-      if (wantSkip) {
+      if (wantSkip && this.matchedActionConfirmation() === 'default') {
         this.skipConfirmationActive = true;
       }
       this.phase = 'pending';

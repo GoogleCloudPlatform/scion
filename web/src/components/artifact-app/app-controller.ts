@@ -41,6 +41,7 @@ import {
   getArtifactAppRequest,
   isTerminalAppRequestState,
   loadArtifactApp,
+  resolveActionConfirmation,
   safeAppErrorMessage,
   validateAndNormalizeAppInput,
   waitArtifactAppRequest,
@@ -65,6 +66,8 @@ export { clearAllAutoConfirmStorage };
 export const AUTO_CONFIRM_BURST_LIMIT = 10;
 export const AUTO_CONFIRM_BURST_WINDOW_MS = 60_000;
 export const AUTO_CONFIRM_PAUSED_BURST_REASON = 'Confirmation turned back on after rapid requests.';
+export const PROMPT_FREE_RATE_LIMIT_MESSAGE =
+  'Too many rapid actions. Wait a moment before trying again.';
 
 const AUTO_CONFIRM_KEY_V1_PREFIX = `${AUTO_CONFIRM_STORAGE_PREFIX}v1:`;
 
@@ -800,7 +803,7 @@ export class ArtifactAppController {
 
   private async submitProposalRequest(
     p: AppPendingProposal,
-    fromAutoConfirm = false
+    fromPromptFree = false
   ): Promise<void> {
     const expectedMount = p.mountId;
     const expectedGen = p.generation;
@@ -822,7 +825,7 @@ export class ArtifactAppController {
       this.submitting = false;
       this.unavailableRetry = false;
       this.dialogError = '';
-      if (!fromAutoConfirm) {
+      if (!fromPromptFree) {
         this.panelOpen = true;
       }
       this.statusError = '';
@@ -830,7 +833,7 @@ export class ArtifactAppController {
       this.activeCorrelationId = p.correlationId;
       this.activeMountId = expectedMount;
       this.activeGeneration = expectedGen;
-      this.activeRequestTracksClosed = fromAutoConfirm && !this.panelOpen;
+      this.activeRequestTracksClosed = fromPromptFree && !isTerminalAppRequestState(receipt.state);
       this.activeRequest = {
         id: receipt.id,
         seq: receipt.seq,
@@ -859,7 +862,7 @@ export class ArtifactAppController {
         err.code === 'agent_temporarily_unavailable'
       ) {
         // Ensure `<scion-app-confirm-dialog>` renders in manual Retry state
-        // even when the failed attempt was auto-confirmed (never auto-retry).
+        // even when the failed attempt was prompt-free (never auto-retry).
         this.pendingProposal = p;
         this.unavailableRetry = true;
         this.dialogError = safeAppErrorMessage(err.code);
@@ -874,7 +877,7 @@ export class ArtifactAppController {
         this.binding = '';
       }
       this.handleApiErrorAutoConfirmReset(err);
-      if (fromAutoConfirm) {
+      if (fromPromptFree) {
         this.statusError = safeAppErrorMessage(code);
       }
       this.bridge.sendFailed(p.correlationId, code);
@@ -1251,8 +1254,11 @@ export class ArtifactAppController {
       normalizedInput: validated.normalized,
     };
 
-    if (this.autoConfirm) {
-      // Serialize auto-confirmed actions to 1 in-flight request at a time so
+    const policy = resolveActionConfirmation(action);
+    const shouldPromptFree = policy === 'none' || (policy === 'default' && this.autoConfirm);
+
+    if (shouldPromptFree) {
+      // Serialize prompt-free actions to 1 in-flight request at a time so
       // rapid loops cannot overwrite activeRequest or saturate server quotas.
       if (
         this.submitting ||
@@ -1269,13 +1275,22 @@ export class ArtifactAppController {
         return;
       }
 
-      // Client-side burst circuit breaker: >10 rapid requests in 60s
-      // turns confirmation back on, clears storage, and falls back to explicit dialog.
+      // Shared client-side burst circuit breaker: >10 rapid prompt-free requests in 60s.
+      // - For `confirmation: "none"`, never falls back to a confirmation prompt; instead declines
+      //   with `rate_limited` and surfaces a visible cooldown error with no automatic replay.
+      // - For `confirmation: "default"` under viewer Confirm: Off, turns confirmation back on,
+      //   clears storage, and falls back to the explicit confirmation dialog.
       const now = Date.now();
       this.autoConfirmTimestamps = this.autoConfirmTimestamps.filter(
         (ts) => now - ts < AUTO_CONFIRM_BURST_WINDOW_MS
       );
       if (this.autoConfirmTimestamps.length >= AUTO_CONFIRM_BURST_LIMIT) {
+        if (policy === 'none') {
+          this.statusError = PROMPT_FREE_RATE_LIMIT_MESSAGE;
+          this.bridge.sendDeclined(ev.correlationId, 'rate_limited');
+          this.emit();
+          return;
+        }
         this.disableAutoConfirm(true, AUTO_CONFIRM_PAUSED_BURST_REASON);
         this.openConfirmDialogForProposal(proposal);
         return;
