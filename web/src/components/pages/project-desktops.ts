@@ -91,6 +91,14 @@ interface ParsedError {
   message: string;
 }
 
+interface CreateRequest {
+  id: string;
+  key: string;
+  name: string;
+  brokerId: string;
+  uncertain: boolean;
+}
+
 interface CreateError extends ParsedError {
   /** True when the attempt may have committed and retrying the same request resumes it. */
   uncertain: boolean;
@@ -134,7 +142,11 @@ export class ScionPageProjectDesktops extends LitElement {
   // for the same payload so the Hub can deduplicate, and replaced for a changed
   // payload, a definitive outcome or a deliberate new desktop. Closing and
   // reopening the dialog keeps it, so the same action stays retryable.
-  @state() private createRequest: { id: string; key: string; uncertain: boolean } | null = null;
+  // While `uncertain` is set the create may have committed: the fields are
+  // locked and every submit (Retry button or Enter) resends the original
+  // normalized `name`/`brokerId` with the original ID. Only "Start a new
+  // desktop" discards it.
+  @state() private createRequest: CreateRequest | null = null;
   // The signed-in actor and project the unresolved create belongs to. Create
   // state lives in page memory only and is discarded when either changes, so
   // a previous actor's request or result is never reused or shown.
@@ -373,6 +385,11 @@ export class ScionPageProjectDesktops extends LitElement {
         font-size: 0.875rem;
       }
 
+      .locked-note {
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted);
+      }
+
       .row-notice {
         font-size: 0.8125rem;
         color: var(--scion-warning-800);
@@ -514,7 +531,16 @@ export class ScionPageProjectDesktops extends LitElement {
   private async handleCreateSubmit(e: Event): Promise<void> {
     e.preventDefault();
     if (this.creating) return;
-    const name = this.createName.trim();
+    this.enforceCreateScope();
+    // A create that may have committed is retried exactly as first sent;
+    // whatever the fields hold is ignored and restored to the original.
+    const locked = this.createRequest?.uncertain ? this.createRequest : null;
+    if (locked) {
+      this.createName = locked.name;
+      this.createBrokerId = locked.brokerId;
+    }
+    const name = locked ? locked.name : this.createName.trim();
+    const brokerId = locked ? locked.brokerId : this.createBrokerId.trim();
     if (!name) {
       this.createError = {
         status: 400,
@@ -524,7 +550,6 @@ export class ScionPageProjectDesktops extends LitElement {
       };
       return;
     }
-    this.enforceCreateScope();
     const epoch = this.createEpoch;
     const projectId = this.projectId;
     this.createScope = { actorId: this.currentActorId(), projectId };
@@ -535,13 +560,12 @@ export class ScionPageProjectDesktops extends LitElement {
         name,
         request_id: '',
       };
-      const brokerId = this.createBrokerId.trim();
       if (brokerId) {
         payload.broker_id = brokerId;
       }
       const key = JSON.stringify([name, brokerId]);
-      if (!this.createRequest || this.createRequest.key !== key) {
-        this.createRequest = { id: crypto.randomUUID(), key, uncertain: false };
+      if (!this.createRequest || (!locked && this.createRequest.key !== key)) {
+        this.createRequest = { id: crypto.randomUUID(), key, name, brokerId, uncertain: false };
       }
       const request = this.createRequest;
       payload.request_id = request.id;
@@ -627,10 +651,7 @@ export class ScionPageProjectDesktops extends LitElement {
     }
   }
 
-  private markCreateUncertain(
-    request: { id: string; key: string; uncertain: boolean },
-    err: ParsedError
-  ): void {
+  private markCreateUncertain(request: CreateRequest, err: ParsedError): void {
     request.uncertain = true;
     this.createError = { ...err, uncertain: true };
   }
@@ -744,6 +765,9 @@ export class ScionPageProjectDesktops extends LitElement {
 
     const projectCrumb: Named = { id: this.projectId, label: this.projectName || this.projectId };
     const crumbs = [...projectTrail(projectCrumb), current('Desktops')];
+    // A create that may have committed: fields are locked and only the same
+    // request can be retried until "Start a new desktop".
+    const locked = this.createRequest?.uncertain === true;
 
     return html`
       <scion-breadcrumb .items=${crumbs}></scion-breadcrumb>
@@ -790,7 +814,7 @@ export class ScionPageProjectDesktops extends LitElement {
                 data-testid="create-retry-review"
                 @click=${(): void => this.openCreateDialog()}
               >
-                Review and retry
+                ${locked ? 'Review and retry' : 'Review'}
               </sl-button>
             </div>
           `
@@ -921,8 +945,10 @@ export class ScionPageProjectDesktops extends LitElement {
             placeholder="e.g. Linux QA Session"
             required
             data-testid="create-desktop-name"
+            ?readonly=${locked}
             .value=${this.createName}
             @sl-input=${(e: Event): void => {
+              if (this.createRequest?.uncertain) return;
               this.createName = (e.target as HTMLInputElement).value;
             }}
           ></sl-input>
@@ -932,14 +958,22 @@ export class ScionPageProjectDesktops extends LitElement {
             help-text="Leave blank for automatic placement on an eligible desktop-enabled broker."
             placeholder="Automatic"
             data-testid="create-desktop-broker"
+            ?readonly=${locked}
             .value=${this.createBrokerId}
             @sl-input=${(e: Event): void => {
+              if (this.createRequest?.uncertain) return;
               this.createBrokerId = (e.target as HTMLInputElement).value;
             }}
           ></sl-input>
+          ${locked
+            ? html`<div class="locked-note" data-testid="create-desktop-locked-note">
+                Retry sends this same request, so it cannot create a second desktop. To change the
+                name or broker, choose Start a new desktop; the earlier desktop may already exist.
+              </div>`
+            : nothing}
 
           <div class="dialog-footer">
-            ${this.createError && this.createError.code !== 'invalid_input'
+            ${locked
               ? html`
                   <sl-button
                     variant="text"
@@ -966,9 +1000,7 @@ export class ScionPageProjectDesktops extends LitElement {
               data-testid="create-desktop-submit"
               ?loading=${this.creating}
             >
-              ${this.createError && this.createError.code !== 'invalid_input'
-                ? 'Retry'
-                : 'Create Desktop'}
+              ${locked ? 'Retry' : 'Create Desktop'}
             </sl-button>
           </div>
         </form>

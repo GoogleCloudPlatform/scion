@@ -93,6 +93,7 @@ const pageDataFor = (userId: string, projectId = 'proj-1'): PageData => ({
 interface Harness {
   el: Internals;
   createIds: string[];
+  createBodies: Array<Record<string, unknown>>;
   deleteUrls: string[];
   listCalls: () => number;
   setList: (rows: Array<Record<string, unknown>>) => void;
@@ -109,6 +110,7 @@ async function mount(opts: {
   let list = opts.list ?? [];
   let lists = 0;
   const createIds: string[] = [];
+  const createBodies: Array<Record<string, unknown>> = [];
   const deleteUrls: string[] = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -116,9 +118,12 @@ async function mount(opts: {
       return json(200, { isAdmin: false, isSuperAdmin: false, permissions: [] });
     }
     if (init?.method === 'POST' && url.endsWith('/api/v1/projects/proj-1/desktops')) {
-      createIds.push(
-        JSON.parse(typeof init.body === 'string' ? init.body : '{}').request_id as string
-      );
+      const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<
+        string,
+        unknown
+      >;
+      createBodies.push(body);
+      createIds.push(body.request_id as string);
       const next = posts.shift();
       if (!next) throw new Error('unexpected extra create POST');
       return next();
@@ -149,6 +154,7 @@ async function mount(opts: {
   return {
     el: page,
     createIds,
+    createBodies,
     deleteUrls,
     listCalls: () => lists,
     setList: (rows) => {
@@ -182,6 +188,8 @@ const lastToast = (): [string, string] => {
 };
 
 beforeAll(async () => {
+  // The real Shoelace button, so a Retry click submits the form the way it does in the app.
+  await import('@shoelace-style/shoelace/dist/components/button/button.js');
   await import('./project-desktops.js');
 });
 
@@ -346,6 +354,122 @@ describe('project desktops Create: same-action retry across dismiss and reopen',
     expect(el.desktops).toHaveLength(0);
     expect(el.createError).toBeNull();
     expect(showToast).not.toHaveBeenCalled();
+  });
+});
+
+describe('project desktops Create: retry after editing', () => {
+  type Trigger = 'Retry button' | 'Enter';
+
+  /** Submits the dialog the way the user would: the Retry submit button or Enter in a field. */
+  async function trigger(el: Internals, how: Trigger, calls: string[]): Promise<void> {
+    const before = calls.length;
+    if (how === 'Retry button') {
+      const button = q(el, 'create-desktop-submit') as HTMLElement;
+      expect(button.textContent?.trim()).toBe('Retry');
+      button.click();
+    } else {
+      // Enter in a field submits the enclosing form.
+      const form = el.shadowRoot?.querySelector('form') as HTMLFormElement;
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    }
+    await vi.waitFor(() => expect(calls.length).toBe(before + 1));
+    await vi.waitFor(() => expect((el as unknown as { creating: boolean }).creating).toBe(false));
+    await el.updateComplete;
+  }
+
+  const edits: Array<[string, (el: Internals) => void]> = [
+    ['a changed name', (el) => (el.createName = 'Other Box')],
+    ['a changed broker', (el) => (el.createBrokerId = 'broker-b')],
+    ['whitespace-equivalent input', (el) => (el.createName = '   QA Box  ')],
+    [
+      'an edit that is reverted',
+      (el) => {
+        el.createName = 'Other Box';
+        el.createName = 'QA Box';
+      },
+    ],
+  ];
+
+  const triggers: Trigger[] = ['Retry button', 'Enter'];
+
+  for (const how of triggers) {
+    for (const [label, edit] of edits) {
+      it(`${how} after ${label} resends the original payload and request ID, and that retry succeeds`, async () => {
+        const { el, createIds, createBodies } = await mount({
+          posts: [hubError(503, 'broker_create_uncertain'), created('QA Box')],
+        });
+        await reopen(el);
+        el.createName = 'QA Box';
+        el.createBrokerId = 'broker-a';
+        await submit(el);
+        expect(el.createError?.code).toBe('broker_create_uncertain');
+
+        // The fields are read-only while the create may have committed.
+        expect(q(el, 'create-desktop-name')?.hasAttribute('readonly')).toBe(true);
+        expect(q(el, 'create-desktop-broker')?.hasAttribute('readonly')).toBe(true);
+        expect(q(el, 'create-desktop-locked-note')).not.toBeNull();
+
+        edit(el);
+        await el.updateComplete;
+        await trigger(el, how, createIds);
+
+        // No new request ID and no changed payload before explicit new intent.
+        expect(createIds).toEqual([createIds[0], createIds[0]]);
+        expect(createBodies[1]).toEqual(createBodies[0]);
+        expect(createBodies[1]).toMatchObject({ name: 'QA Box', broker_id: 'broker-a' });
+        // Positive: the original retry completes the create.
+        expect(el.createDialogOpen).toBe(false);
+        expect(el.desktops.map((d) => d.id)).toEqual(['desk-QA Box']);
+      });
+    }
+
+    it(`${how} after an edit, a dismissal and a reopen still retries the original request`, async () => {
+      const { el, createIds, createBodies } = await mount({
+        posts: [hubError(504, ''), created('QA Box')],
+      });
+      await reopen(el);
+      el.createName = 'QA Box';
+      await submit(el);
+      el.createName = 'Other Box';
+      await dismiss(el);
+      await reopen(el);
+      await trigger(el, how, createIds);
+      expect(createIds[1]).toBe(createIds[0]);
+      expect(createBodies[1]).toEqual(createBodies[0]);
+      expect(el.desktops.map((d) => d.id)).toEqual(['desk-QA Box']);
+    });
+  }
+
+  it('only an explicit "Start a new desktop" unlocks the fields, and that new intent sends a fresh request ID with the new payload', async () => {
+    const { el, createIds, createBodies } = await mount({
+      posts: [hubError(503, 'broker_create_uncertain'), created('Other Box')],
+    });
+    await reopen(el);
+    el.createName = 'QA Box';
+    await submit(el);
+
+    (q(el, 'create-desktop-new-intent') as HTMLElement).click();
+    await el.updateComplete;
+    expect(q(el, 'create-desktop-name')?.hasAttribute('readonly')).toBe(false);
+    expect(q(el, 'create-desktop-locked-note')).toBeNull();
+    expect(q(el, 'create-desktop-submit')?.textContent?.trim()).toBe('Create Desktop');
+
+    el.createName = 'Other Box';
+    await el.updateComplete;
+    const form = el.shadowRoot?.querySelector('form') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(createIds).toHaveLength(2));
+    expect(createIds[1]).not.toBe(createIds[0]);
+    expect(createBodies[1]).toMatchObject({ name: 'Other Box' });
+  });
+
+  it('a definitive refusal never shows a Retry label over a fresh request', async () => {
+    const { el } = await mount({ posts: [hubError(409, 'desktop_budget_exhausted')] });
+    await reopen(el);
+    el.createName = 'QA Box';
+    await submit(el);
+    expect(q(el, 'create-desktop-submit')?.textContent?.trim()).toBe('Create Desktop');
+    expect(q(el, 'create-desktop-name')?.hasAttribute('readonly')).toBe(false);
   });
 });
 

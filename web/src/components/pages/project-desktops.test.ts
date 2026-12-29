@@ -490,15 +490,16 @@ describe('scion-page-project-desktops create request IDs', () => {
     expect(requestIds[1]).not.toBe(requestIds[0]);
   });
 
-  it('a changed payload in the same dialog is a different create and gets a new request ID', async () => {
+  it('after an uncertain result, an edited name is ignored: the retry resends the original payload and request ID', async () => {
     const { el, requestIds } = await mount([
       () => truncated(201),
-      () => new Response(createdBody('Other'), { status: 201 }),
+      () => new Response(createdBody('QA Box'), { status: 201 }),
     ]);
 
     await submit(el);
     el.createName = 'Other';
     await submit(el);
-    expect(requestIds[1]).not.toBe(requestIds[0]);
+    expect(requestIds[1]).toBe(requestIds[0]);
+    expect(el.createName).toBe('QA Box');
   });
 });
