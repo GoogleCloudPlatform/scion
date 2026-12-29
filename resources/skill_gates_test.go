@@ -574,7 +574,12 @@ func TestPlatformSkillsFS_ScionArtifactsInteractiveApp(t *testing.T) {
 		"**No `\"result\"` payload is sent to the iframe**",
 		"32 KiB",
 		"window.scionApp.onReady(fn)",
+		"window.scionApp.onSettlement(fn)",
+		"window.scionApp.getStateRevision()",
 		"scion:app-ready",
+		"interactive-app/scion-optimistic-helper.js",
+		"interactive-app/examples/tictactoe/",
+		"pointerdown",
 		"scion artifact app respond",
 		`{"result":`,
 		`{"error":"cannot_answer"}`,
@@ -590,11 +595,34 @@ func TestPlatformSkillsFS_ScionArtifactsInteractiveApp(t *testing.T) {
 		t.Fatalf("reading embedded scion-artifacts/SKILL.md: %v", err)
 	}
 
-	for name, text := range map[string]string{
-		"scion-artifacts/interactive-app/scion-app-helper.js": string(embeddedHelper),
-		"scion-artifacts/references/interactive-app.md":       string(refRaw),
-		"scion-artifacts/SKILL.md":                            string(skillRaw),
-	} {
+	optHelper, err := fs.ReadFile(PlatformSkillsFS(), "scion-artifacts/interactive-app/scion-optimistic-helper.js")
+	if err != nil {
+		t.Fatalf("reading embedded scion-artifacts/interactive-app/scion-optimistic-helper.js: %v", err)
+	}
+	if len(optHelper) == 0 {
+		t.Fatal("embedded scion-artifacts/interactive-app/scion-optimistic-helper.js is empty")
+	}
+
+	tttFiles := []string{"index.html", "styles.css", "app.js", "scion-app.json", "scion-review.json"}
+	checkTexts := map[string]string{
+		"scion-artifacts/interactive-app/scion-app-helper.js":        string(embeddedHelper),
+		"scion-artifacts/interactive-app/scion-optimistic-helper.js": string(optHelper),
+		"scion-artifacts/references/interactive-app.md":              string(refRaw),
+		"scion-artifacts/SKILL.md":                                   string(skillRaw),
+	}
+	for _, rel := range tttFiles {
+		p := "scion-artifacts/interactive-app/examples/tictactoe/" + rel
+		raw, err := fs.ReadFile(PlatformSkillsFS(), p)
+		if err != nil {
+			t.Fatalf("reading embedded %s: %v", p, err)
+		}
+		if len(raw) == 0 {
+			t.Fatalf("embedded %s is empty", p)
+		}
+		checkTexts[p] = string(raw)
+	}
+
+	for name, text := range checkTexts {
 		for _, forbidden := range []string{
 			"pkg/artifacts/testdata/",
 			"resources/platform_skills/",

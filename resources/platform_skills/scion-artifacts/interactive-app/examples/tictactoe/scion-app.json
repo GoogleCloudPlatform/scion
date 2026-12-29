@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "entry": "index.html",
+  "state": {
+    "scope": "shared",
+    "fields": {
+      "c0": { "enum": ["_", "X", "O"] },
+      "c1": { "enum": ["_", "X", "O"] },
+      "c2": { "enum": ["_", "X", "O"] },
+      "c3": { "enum": ["_", "X", "O"] },
+      "c4": { "enum": ["_", "X", "O"] },
+      "c5": { "enum": ["_", "X", "O"] },
+      "c6": { "enum": ["_", "X", "O"] },
+      "c7": { "enum": ["_", "X", "O"] },
+      "c8": { "enum": ["_", "X", "O"] },
+      "turn": { "enum": ["X", "O"] },
+      "status": { "enum": ["playing", "x_wins", "o_wins", "draw"] },
+      "win_line": { "enum": ["none", "r0", "r1", "r2", "c0", "c1", "c2", "d0", "d1"] },
+      "move_count": { "type": "integer", "minimum": 0, "maximum": 9 },
+      "history": { "type": "string", "maxLength": 120 },
+      "x_wins": { "type": "integer", "minimum": 0, "maximum": 9999 },
+      "o_wins": { "type": "integer", "minimum": 0, "maximum": 9999 },
+      "draws": { "type": "integer", "minimum": 0, "maximum": 9999 },
+      "game_number": { "type": "integer", "minimum": 1, "maximum": 9999 }
+    }
+  },
+  "actions": [
+    {
+      "name": "make_move",
+      "label": "Play cell",
+      "mode": "typed",
+      "input": {
+        "cell": { "type": "integer", "minimum": 0, "maximum": 8 }
+      },
+      "output": {
+        "ok": { "type": "boolean" },
+        "error_code": { "enum": ["none", "out_of_bounds", "cell_occupied", "game_over"] },
+        "message": { "type": "string", "maxLength": 240 },
+        "board_summary": { "type": "string", "maxLength": 120 }
+      }
+    },
+    {
+      "name": "new_game",
+      "label": "New game",
+      "mode": "typed",
+      "input": {},
+      "output": {
+        "ok": { "type": "boolean" },
+        "error_code": { "enum": ["none"] },
+        "message": { "type": "string", "maxLength": 240 },
+        "game_number": { "type": "integer", "minimum": 1, "maximum": 9999 }
+      }
+    },
+    {
+      "name": "reset_scores",
+      "label": "Reset board & scores",
+      "mode": "typed",
+      "input": {},
+      "output": {
+        "ok": { "type": "boolean" },
+        "error_code": { "enum": ["none"] },
+        "message": { "type": "string", "maxLength": 240 }
+      }
+    }
+  ]
+}

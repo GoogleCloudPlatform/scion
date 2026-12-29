@@ -32,6 +32,8 @@
   var reviewArmed = false;
   var correlationSeq = 0;
   var pendingProposals = {};
+  var acceptedProposals = {};
+  var settlementListeners = [];
 
   function currentFileName() {
     try {
@@ -255,17 +257,38 @@
     }
     var corr = typeof msg.correlationId === "string" ? msg.correlationId : "";
     var resolver = corr ? pendingProposals[corr] : null;
-    if (!resolver) return;
-    if (msg.type === "declined" || msg.type === "failed" || msg.type === "completed") {
-      delete pendingProposals[corr];
-      resolver({
+    if (resolver) {
+      if (msg.type === "declined" || msg.type === "failed" || msg.type === "completed") {
+        delete pendingProposals[corr];
+        resolver({
+          status: msg.type,
+          reason: msg.payload && typeof msg.payload.reason === "string" ? msg.payload.reason : undefined,
+          correlationId: corr
+        });
+      } else if (msg.type === "accepted") {
+        // Resolve caller with accepted receipt; keep correlationId tracked so
+        // late completed/failed settlements reach onSettlement subscribers.
+        delete pendingProposals[corr];
+        acceptedProposals[corr] = true;
+        resolver({ status: "accepted", correlationId: corr });
+      }
+      return;
+    }
+    if (corr && acceptedProposals[corr] && (msg.type === "completed" || msg.type === "failed")) {
+      delete acceptedProposals[corr];
+      var settlement = {
+        correlationId: corr,
         status: msg.type,
         reason: msg.payload && typeof msg.payload.reason === "string" ? msg.payload.reason : undefined
-      });
-    } else if (msg.type === "accepted") {
-      // Resolve caller with accepted receipt; later completed/failed is handled by Scion chrome.
-      delete pendingProposals[corr];
-      resolver({ status: "accepted" });
+      };
+      var sListeners = settlementListeners.slice();
+      for (var j = 0; j < sListeners.length; j++) {
+        try {
+          sListeners[j](settlement);
+        } catch (_sErr) {
+          // isolate listener errors
+        }
+      }
     }
   }
 
@@ -418,6 +441,7 @@
     reviewEnabled = false;
     reviewArmed = false;
     pendingProposals = {};
+    acceptedProposals = {};
     latestState = null;
     latestStateRevision = 0;
 
@@ -470,6 +494,9 @@
     getState: function () {
       return cloneShallowState(latestState);
     },
+    getStateRevision: function () {
+      return latestStateRevision;
+    },
     onState: function (fn) {
       if (typeof fn !== "function") {
         return function () {};
@@ -485,6 +512,16 @@
       return function () {
         var idx = stateListeners.indexOf(fn);
         if (idx !== -1) stateListeners.splice(idx, 1);
+      };
+    },
+    onSettlement: function (fn) {
+      if (typeof fn !== "function") {
+        return function () {};
+      }
+      settlementListeners.push(fn);
+      return function () {
+        var idx = settlementListeners.indexOf(fn);
+        if (idx !== -1) settlementListeners.splice(idx, 1);
       };
     },
     propose: function (action, input) {
