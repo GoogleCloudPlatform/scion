@@ -25,7 +25,14 @@ import type { VoiceControllerState } from '../../client/voice-controller.js';
 import { getLoadedVoiceControllerModule } from '../../client/voice-controller-loader.js';
 import {
   AUDIO_UNAVAILABLE_COPY,
+  isBusyRefusalReason,
+  resolveConfirmedActiveDraft,
+  resolveManualPlayBusyRecovery,
   VoiceManualPlayTracker,
+  type ManualPlayBusyRecovery,
+  type ManualPlayRefusedReason,
+  type ManualPlayWakeHandleResult,
+  type VoiceActiveDraftRef,
   type VoiceManualPlayBinding,
 } from '../../client/voice-manual-play.js';
 import {
@@ -217,6 +224,16 @@ function isActionableStatus(update: VoiceProactiveUpdate): boolean {
 export interface VoiceManualPlayControllerSeam {
   getManualPlayBinding(): VoiceManualPlayBinding;
   subscribe(listener: (state: VoiceControllerState) => void): () => void;
+  stopPlayback?(reason?: string): void;
+  getActiveDraft?(): VoiceActiveDraftRef | null;
+}
+
+interface CardPlayNotice {
+  readonly message: string;
+  readonly reason?: ManualPlayRefusedReason | undefined;
+  readonly recovery?: ManualPlayBusyRecovery | undefined;
+  readonly sessionId?: string | null | undefined;
+  readonly sessionEpoch?: number | undefined;
 }
 
 interface DismissedUndoRecord {
@@ -243,6 +260,10 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   @property({ attribute: false })
   manualPlaySettleTimeoutMs: number | undefined = undefined;
 
+  /** Optional active draft evidence from the host page for non-cancelling busy recovery. */
+  @property({ attribute: false })
+  activeDraft: VoiceActiveDraftRef | null = null;
+
   @state() private updates: VoiceProactiveUpdate[] = [];
   @state() private cursor = 0;
   @state() private loading = true;
@@ -253,7 +274,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   @state() private dismissedUndo: DismissedUndoRecord | null = null;
   @state() private mutedNotice: string | null = null;
   @state() private conflictNotice: string | null = null;
-  @state() private playNotices: Readonly<Record<string, string>> = {};
+  @state() private playNotices: Readonly<Record<string, CardPlayNotice>> = {};
   @state() private manualPlayRevision = 0;
   @state() private liveAnnouncement = '';
 
@@ -262,6 +283,8 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   private unsubscribeWake: (() => void) | null = null;
   private unsubscribeController: (() => void) | null = null;
   private subscribedControllerRef: VoiceManualPlayControllerSeam | null = null;
+  private lastVoiceState: VoiceControllerState | null = null;
+  private lastBindingSessionKey: string | null = null;
   private manualPlayTracker: VoiceManualPlayTracker | null = null;
   private latestManualPlayAttemptId = new Map<string, string>();
   private earlyRefusedAttemptIdByUpdate = new Map<string, string>();
@@ -432,6 +455,11 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     }
 
     .play-notice {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
       margin: 0;
       padding: 0.375rem 0.625rem;
       border-radius: var(--scion-radius);
@@ -441,6 +469,16 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       font-size: 0.8125rem;
       line-height: 1.4;
       overflow-wrap: anywhere;
+    }
+
+    .play-notice-text {
+      margin: 0;
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .play-notice-action {
+      flex-shrink: 0;
     }
 
     .later-wrapper {
@@ -576,9 +614,10 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     return this.manualPlayTracker;
   }
 
-  private setPlayNotice(updateId: string, notice: string): void {
-    if (!notice) return;
-    this.playNotices = { ...this.playNotices, [updateId]: notice };
+  private setPlayNotice(updateId: string, notice: string | CardPlayNotice): void {
+    const entry: CardPlayNotice = typeof notice === 'string' ? { message: notice } : notice;
+    if (!entry.message) return;
+    this.playNotices = { ...this.playNotices, [updateId]: entry };
   }
 
   private clearPlayNotice(updateId: string): void {
@@ -588,12 +627,191 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     this.playNotices = next;
   }
 
+  private currentActiveDraft(voiceState: VoiceControllerState | null): VoiceActiveDraftRef | null {
+    if (this.activeDraft) return this.activeDraft;
+    const ctrl = this.activeManualPlayController();
+    const fromCtrl = ctrl?.getActiveDraft?.();
+    if (fromCtrl) return fromCtrl;
+    if (voiceState && 'activeDraft' in voiceState) {
+      const candidate = (voiceState as { readonly activeDraft?: unknown }).activeDraft;
+      if (candidate && typeof candidate === 'object') {
+        return candidate as VoiceActiveDraftRef;
+      }
+    }
+    return null;
+  }
+
+  private isConfirmedLocalPlayback(
+    ctrl: VoiceManualPlayControllerSeam | null,
+    voiceState: VoiceControllerState | null,
+    binding: VoiceManualPlayBinding | null
+  ): { readonly active: boolean; readonly playbackId: string | null } {
+    if (!ctrl || !voiceState || !binding || typeof ctrl.stopPlayback !== 'function') {
+      return { active: false, playbackId: null };
+    }
+    const playbackId =
+      typeof voiceState.activePlaybackId === 'string' ? voiceState.activePlaybackId.trim() : '';
+    const matchesLiveSession =
+      voiceState.connectionState === 'connected' &&
+      voiceState.playbackOwner === true &&
+      voiceState.sessionId === binding.sessionId &&
+      voiceState.epoch === binding.sessionEpoch;
+    if (voiceState.playbackActive === true && playbackId.length > 0 && matchesLiveSession) {
+      return { active: true, playbackId };
+    }
+    return { active: false, playbackId: null };
+  }
+
+  private applyPlayRefusal(
+    res: Extract<ManualPlayWakeHandleResult, { readonly matched: true }>
+  ): void {
+    if (!res.suppressAnnouncement) {
+      if (isBusyRefusalReason(res.reason)) {
+        const ctrl = this.activeManualPlayController();
+        const binding = ctrl?.getManualPlayBinding() ?? null;
+        const localPlayback = this.isConfirmedLocalPlayback(ctrl, this.lastVoiceState, binding);
+        const recovery = resolveManualPlayBusyRecovery({
+          binding,
+          playbackActive: localPlayback.active,
+          activePlaybackId: localPlayback.playbackId,
+          canStopPlayback: typeof ctrl?.stopPlayback === 'function',
+          activeDraft: this.currentActiveDraft(this.lastVoiceState),
+        });
+        this.setPlayNotice(res.updateId, {
+          message: recovery.feedback,
+          reason: res.reason,
+          recovery,
+          sessionId: binding?.sessionId ?? null,
+          sessionEpoch: binding?.sessionEpoch,
+        });
+        this.liveAnnouncement = recovery.feedback;
+      } else {
+        this.setPlayNotice(res.updateId, {
+          message: res.feedback,
+          reason: res.reason,
+        });
+        this.liveAnnouncement = res.feedback;
+      }
+    }
+    if (res.shouldRefetch) {
+      void this.loadUpdates(true);
+    }
+  }
+
+  private pruneStaleBusyNotices(
+    ctrl: VoiceManualPlayControllerSeam | null,
+    voiceState: VoiceControllerState | null,
+    binding: VoiceManualPlayBinding | null
+  ): void {
+    const entries = Object.entries(this.playNotices);
+    if (entries.length === 0) return;
+
+    const localPlayback = this.isConfirmedLocalPlayback(ctrl, voiceState, binding);
+    const confirmedDraft = resolveConfirmedActiveDraft(this.currentActiveDraft(voiceState));
+    const currentSessionKey =
+      binding?.connected && binding.sessionId
+        ? `${binding.sessionId}:${binding.sessionEpoch}`
+        : null;
+
+    let changed = false;
+    const next: Record<string, CardPlayNotice> = {};
+    for (const [id, notice] of entries) {
+      if (!isBusyRefusalReason(notice.reason)) {
+        next[id] = notice;
+        continue;
+      }
+      const noticeSessionKey = notice.sessionId
+        ? `${notice.sessionId}:${notice.sessionEpoch ?? 0}`
+        : null;
+      if (
+        noticeSessionKey &&
+        currentSessionKey !== noticeSessionKey &&
+        this.lastBindingSessionKey !== null
+      ) {
+        changed = true;
+        continue;
+      }
+      if (
+        notice.recovery?.kind === 'stop_playback' &&
+        (!localPlayback.active || localPlayback.playbackId !== notice.recovery.playbackId)
+      ) {
+        changed = true;
+        continue;
+      }
+      if (
+        notice.recovery?.kind === 'open_draft' &&
+        (!confirmedDraft || confirmedDraft.draftId !== notice.recovery.draftId)
+      ) {
+        changed = true;
+        continue;
+      }
+      next[id] = notice;
+    }
+    if (changed) {
+      this.playNotices = next;
+    }
+  }
+
+  private focusPlayButton(updateId: string): void {
+    void this.updateComplete.then(() => {
+      if (!this.connected) return;
+      const btn = this.renderRoot.querySelector<HTMLButtonElement>(
+        `[data-action-play="${CSS.escape(updateId)}"]`
+      );
+      btn?.focus();
+    });
+  }
+
+  private handleBusyStopPlayback(updateId: string): void {
+    const notice = this.playNotices[updateId];
+    if (notice?.recovery?.kind !== 'stop_playback') {
+      this.clearPlayNotice(updateId);
+      return;
+    }
+    const ctrl = this.activeManualPlayController();
+    const binding = ctrl?.getManualPlayBinding() ?? null;
+    const localPlayback = this.isConfirmedLocalPlayback(ctrl, this.lastVoiceState, binding);
+    const stoppedPlaybackId = notice.recovery.playbackId;
+
+    if (localPlayback.active && localPlayback.playbackId === stoppedPlaybackId) {
+      ctrl?.stopPlayback?.('manual_play_busy_recovery');
+      this.liveAnnouncement = 'Playback stopped. Select Play to try again.';
+    }
+
+    // Clear this card's warning and any sibling cards waiting on the same stopped playback.
+    const next: Record<string, CardPlayNotice> = {};
+    let changed = false;
+    for (const [id, entry] of Object.entries(this.playNotices)) {
+      if (
+        id === updateId ||
+        (entry.recovery?.kind === 'stop_playback' &&
+          entry.recovery.playbackId === stoppedPlaybackId)
+      ) {
+        changed = true;
+        continue;
+      }
+      next[id] = entry;
+    }
+    if (changed) {
+      this.playNotices = next;
+    }
+    // Never auto-play after recovery; move focus back to Play for an explicit separate tap.
+    this.focusPlayButton(updateId);
+  }
+
+  private handleBusyBackToPlay(updateId: string): void {
+    this.clearPlayNotice(updateId);
+    this.focusPlayButton(updateId);
+  }
+
   private ensureControllerSubscription(): void {
     const ctrl = this.activeManualPlayController();
     if (ctrl === this.subscribedControllerRef) return;
     this.unsubscribeController?.();
     this.unsubscribeController = null;
     this.subscribedControllerRef = ctrl;
+    this.lastVoiceState = null;
+    this.lastBindingSessionKey = null;
     this.controllerSeeded = false;
     this.seenAudioUnavailableCaptions.clear();
     if (!ctrl) return;
@@ -608,6 +826,11 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   ): void {
     const tracker = this.ensureManualPlayTracker();
     const binding = ctrl.getManualPlayBinding();
+    this.lastVoiceState = voiceState;
+    this.lastBindingSessionKey =
+      binding.connected && binding.sessionId ? `${binding.sessionId}:${binding.sessionEpoch}` : '';
+
+    this.pruneStaleBusyNotices(ctrl, voiceState, binding);
 
     const cancelled = tracker.handleBindingChange(binding);
     if (cancelled.length > 0) {
@@ -684,13 +907,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         if (res.matched) {
           this.earlyRefusedAttemptIdByUpdate.set(res.updateId, res.attemptId);
           this.manualPlayRevision++;
-          if (!res.suppressAnnouncement) {
-            this.setPlayNotice(res.updateId, res.feedback);
-            this.liveAnnouncement = res.feedback;
-          }
-          if (res.shouldRefetch) {
-            void this.loadUpdates(true);
-          }
+          this.applyPlayRefusal(res);
         }
         return;
       }
@@ -702,6 +919,14 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       }
     });
     void this.loadUpdates(false);
+  }
+
+  override willUpdate(changed: PropertyValues): void {
+    super.willUpdate(changed);
+    if (this.connected && changed.has('activeDraft')) {
+      const ctrl = this.activeManualPlayController();
+      this.pruneStaleBusyNotices(ctrl, this.lastVoiceState, ctrl?.getManualPlayBinding() ?? null);
+    }
   }
 
   override updated(changed: PropertyValues): void {
@@ -765,6 +990,8 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     this.unsubscribeController?.();
     this.unsubscribeController = null;
     this.subscribedControllerRef = null;
+    this.lastVoiceState = null;
+    this.lastBindingSessionKey = null;
     this.manualPlayTracker?.dispose();
     this.manualPlayTracker = null;
     this.latestManualPlayAttemptId.clear();
@@ -836,7 +1063,11 @@ export class ScionVoiceUpdatesPanel extends LitElement {
           if (reconciled.outcome === 'claiming' || reconciled.clearedPending) {
             trackerChanged = true;
           }
-          if (reconciled.settledAsPlayed) {
+          if (
+            reconciled.outcome === 'claiming' ||
+            reconciled.settledAsPlayed ||
+            !isActionableStatus(item)
+          ) {
             this.clearPlayNotice(item.id);
           }
         }
@@ -990,15 +1221,12 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       this.manualPlayRevision++;
 
       if (accepted.earlyRefusal) {
-        if (!accepted.earlyRefusal.suppressAnnouncement) {
-          this.setPlayNotice(accepted.earlyRefusal.updateId, accepted.earlyRefusal.feedback);
-          this.liveAnnouncement = accepted.earlyRefusal.feedback;
-        }
-        if (accepted.earlyRefusal.shouldRefetch) {
-          void this.loadUpdates(true);
-        }
+        this.applyPlayRefusal(accepted.earlyRefusal);
       }
-      if (accepted.earlySettlement?.settledAsPlayed) {
+      if (
+        accepted.earlySettlement?.outcome === 'claiming' ||
+        accepted.earlySettlement?.settledAsPlayed
+      ) {
         this.clearPlayNotice(update.id);
       }
     } catch (err) {
@@ -1288,7 +1516,45 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
         ${playNotice
           ? html`
-              <p class="play-notice" role="alert" data-play-notice=${update.id}>${playNotice}</p>
+              <div class="play-notice" data-play-notice-container=${update.id}>
+                <p class="play-notice-text" role="alert" data-play-notice=${update.id}>
+                  ${playNotice.message}
+                </p>
+                ${playNotice.recovery?.kind === 'stop_playback'
+                  ? html`
+                      <button
+                        type="button"
+                        class="action-btn play-notice-action"
+                        data-busy-stop-playback=${update.id}
+                        @click=${(): void => this.handleBusyStopPlayback(update.id)}
+                      >
+                        <sl-icon name="stop-circle" aria-hidden="true"></sl-icon>
+                        Stop playback
+                      </button>
+                    `
+                  : playNotice.recovery?.kind === 'open_draft'
+                    ? html`
+                        <a
+                          class="card-link play-notice-action"
+                          href=${playNotice.recovery.draftHref}
+                          data-busy-open-draft=${update.id}
+                        >
+                          Open draft
+                        </a>
+                      `
+                    : playNotice.recovery?.kind === 'neutral'
+                      ? html`
+                          <button
+                            type="button"
+                            class="action-btn play-notice-action"
+                            data-busy-back-to-play=${update.id}
+                            @click=${(): void => this.handleBusyBackToPlay(update.id)}
+                          >
+                            Return to Play
+                          </button>
+                        `
+                      : nothing}
+              </div>
             `
           : nothing}
       </li>
