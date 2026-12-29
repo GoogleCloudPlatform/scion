@@ -6890,6 +6890,7 @@ export class VoiceController {
     }
     // The Hub-side focus is not assumed to survive.
     this.focusedMessageId = null;
+    this.focusNotice = null;
   }
 
   private handleTransportClose(info: VoiceCloseInfo): void {
