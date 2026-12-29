@@ -148,6 +148,35 @@ func isNewerTopicRow(cand, cur *store.VoiceProactiveUpdate) bool {
 	return cand.CreatedAt.After(cur.CreatedAt)
 }
 
+func checkScopePreferences(prefs *store.VoiceProactivePreferences, u *store.VoiceProactiveUpdate) ProactiveGateReason {
+	if prefs == nil || u == nil {
+		return GateReasonPreferencesUnavailable
+	}
+	switch prefs.ProjectScope {
+	case store.VoiceProactiveProjectScopeNone:
+		return GateReasonProjectScopePolicy
+	case store.VoiceProactiveProjectScopeSelected:
+		if u.ProjectID == "" || !slices.Contains(prefs.AllowedProjectIDs, u.ProjectID) {
+			return GateReasonProjectScopePolicy
+		}
+	case store.VoiceProactiveProjectScopeAll:
+		// All projects allowed.
+	default:
+		return GateReasonProjectScopePolicy
+	}
+	switch prefs.AgentScope {
+	case store.VoiceProactiveAgentScopeAllInProjects:
+		// All agents in allowed projects.
+	case store.VoiceProactiveAgentScopeSelected:
+		if u.SenderAgentID == "" || !slices.Contains(prefs.AllowedAgentIDs, u.SenderAgentID) {
+			return GateReasonAgentScopePolicy
+		}
+	default:
+		return GateReasonAgentScopePolicy
+	}
+	return GateReasonNone
+}
+
 func checkDigestPreferences(prefs *store.VoiceProactivePreferences, u *store.VoiceProactiveUpdate) ProactiveGateReason {
 	if prefs == nil || u == nil {
 		return GateReasonPreferencesUnavailable
@@ -158,22 +187,7 @@ func checkDigestPreferences(prefs *store.VoiceProactivePreferences, u *store.Voi
 	if !slices.Contains(prefs.AllowedCategories, u.Category) {
 		return GateReasonCategoryPolicy
 	}
-	switch prefs.ProjectScope {
-	case store.VoiceProactiveProjectScopeNone:
-		return GateReasonProjectScopePolicy
-	case store.VoiceProactiveProjectScopeSelected:
-		if !slices.Contains(prefs.AllowedProjectIDs, u.ProjectID) {
-			return GateReasonProjectScopePolicy
-		}
-	case store.VoiceProactiveProjectScopeAll:
-		// All projects allowed.
-	default:
-		return GateReasonProjectScopePolicy
-	}
-	if prefs.AgentScope == store.VoiceProactiveAgentScopeSelected && !slices.Contains(prefs.AllowedAgentIDs, u.SenderAgentID) {
-		return GateReasonAgentScopePolicy
-	}
-	return GateReasonNone
+	return checkScopePreferences(prefs, u)
 }
 
 // BuildDigestPlan deduplicates raw candidate rows, filters by account
