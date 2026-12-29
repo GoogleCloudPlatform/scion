@@ -532,7 +532,8 @@ var articleWords = map[string]bool{
 }
 
 // choiceIntroducers are words after which "a" functions as a choice label
-// (e.g. "Option A", "Plan A", "Tier A") rather than an ignorable article.
+// (e.g. "Option A", "Plan A", "Tier A", "queue A", "project A") rather than an
+// ignorable article.
 var choiceIntroducers = map[string]bool{
 	"option": true, "choice": true, "plan": true, "tier": true,
 	"track": true, "step": true, "phase": true, "group": true,
@@ -540,14 +541,44 @@ var choiceIntroducers = map[string]bool{
 	"section": true, "variant": true, "candidate": true, "alternative": true,
 	"level": true, "stage": true, "item": true, "case": true,
 	"model": true, "mode": true, "version": true, "path": true, "route": true,
+	"queue": true, "project": true, "code": true, "select": true,
+	"pick": true, "choose": true, "cluster": true, "zone": true,
+	"region": true, "pool": true, "bucket": true, "node": true,
+	"slot": true, "branch": true, "service": true, "server": true,
+	"host": true, "channel": true, "lane": true, "shard": true,
+	"partition": true, "replica": true, "target": true, "profile": true,
+}
+
+// nonArticleFollowers are words that cannot start an English noun phrase
+// immediately after the indefinite article "a"; when "a" appears before one of
+// these (or at the end of the utterance), it is a standalone choice/identifier
+// label rather than an ignorable article.
+var nonArticleFollowers = map[string]bool{
+	"from": true, "to": true, "for": true, "in": true, "on": true, "at": true,
+	"by": true, "of": true, "with": true, "without": true, "into": true,
+	"onto": true, "about": true, "over": true, "under": true, "through": true,
+	"between": true, "against": true, "before": true, "after": true,
+	"during": true, "until": true, "as": true, "than": true,
+	"or": true, "and": true, "but": true, "nor": true, "if": true,
+	"when": true, "while": true, "where": true, "because": true,
+	"since": true, "unless": true, "that": true, "which": true,
+	"who": true, "whom": true, "whose": true,
+	"is": true, "are": true, "was": true, "were": true,
+	"be": true, "been": true, "being": true,
+	"has": true, "have": true, "had": true,
+	"will": true, "would": true, "shall": true, "should": true,
+	"can": true, "could": true, "may": true, "might": true, "must": true,
+	"do": true, "does": true, "did": true, "not": true, "then": true,
+	"today": true, "tomorrow": true, "yesterday": true,
 }
 
 // harmlessFillerWords are pure hesitation and politeness fillers that do not
-// alter scope, assent, target, or choice labels. Words such as "just", "ok",
-// "okay", "that", and "a" are deliberately excluded from this global set.
+// alter scope, assent, certainty, target, or choice labels. Words such as
+// "just", "ok", "okay", "basically", "that", and "a" are deliberately excluded
+// from this global set.
 var harmlessFillerWords = map[string]bool{
 	"um": true, "uh": true, "ah": true, "er": true, "erm": true, "hmm": true,
-	"please": true, "actually": true, "basically": true,
+	"please": true, "actually": true,
 }
 
 // complementizerIntroducers are reporting and epistemic words after which
@@ -598,8 +629,24 @@ var nonClauseFollowers = map[string]bool{
 	"today": true, "tomorrow": true, "yesterday": true,
 }
 
+func isSingleLetterToken(t string) bool {
+	if len(t) != 1 {
+		return false
+	}
+	return t[0] >= 'a' && t[0] <= 'z'
+}
+
 func isChoiceLabelA(ts []string, idx int) bool {
-	return ts[idx] == "a" && idx > 0 && choiceIntroducers[ts[idx-1]]
+	if ts[idx] != "a" {
+		return false
+	}
+	if idx > 0 && (choiceIntroducers[ts[idx-1]] || isSingleLetterToken(ts[idx-1])) {
+		return true
+	}
+	if idx+1 >= len(ts) {
+		return true
+	}
+	return nonArticleFollowers[ts[idx+1]] || isSingleLetterToken(ts[idx+1])
 }
 
 func isBoundedComplementizerThat(ts []string, idx int) bool {
@@ -675,8 +722,15 @@ func editsAllowed(want, got []string) bool {
 	return prev[m]
 }
 
+type ownerRepoSpan struct {
+	key    string   // canonical "owner/repo" or "owner/repo#N" preserving the '/' boundary
+	tokens []string // normalized tokenize(span) sequence for unstructured transcripts
+}
+
 // ownerRepoBindingsMatch verifies that every owner/repo or owner/repo#N span
 // present in approved appears contiguously and in order in got, and vice versa.
+// When both sides contain explicit structured owner/repo spans, the slash
+// boundary between owner and repo (and any #N issue number) must also agree.
 func ownerRepoBindingsMatch(approved, transcript string, want, got []string) bool {
 	wantSpans := ownerRepoSpans(approved)
 	if len(wantSpans) > 0 && !spansAppearInOrder(wantSpans, got) {
@@ -686,7 +740,26 @@ func ownerRepoBindingsMatch(approved, transcript string, want, got []string) boo
 	if len(gotSpans) > 0 && !spansAppearInOrder(gotSpans, want) {
 		return false
 	}
+	if len(wantSpans) > 0 && len(gotSpans) > 0 {
+		if len(wantSpans) >= len(gotSpans) {
+			if !spanKeysSubsequence(gotSpans, wantSpans) {
+				return false
+			}
+		} else if !spanKeysSubsequence(wantSpans, gotSpans) {
+			return false
+		}
+	}
 	return true
+}
+
+func spanKeysSubsequence(sub, seq []ownerRepoSpan) bool {
+	i := 0
+	for _, s := range seq {
+		if i < len(sub) && s.key == sub[i].key {
+			i++
+		}
+	}
+	return i == len(sub)
 }
 
 func isRepoSegment(s string) (valid, hasLetter bool) {
@@ -719,9 +792,10 @@ func isASCIIAllDigits(s string) bool {
 }
 
 // ownerRepoSpans extracts owner/repo and owner/repo#N spans from raw text and
-// returns each span as its normalized tokenize sequence.
-func ownerRepoSpans(s string) [][]string {
-	var spans [][]string
+// returns each span with both its slash-delimited canonical key and its
+// normalized tokenize sequence.
+func ownerRepoSpans(s string) []ownerRepoSpan {
+	var spans []ownerRepoSpan
 	for _, field := range strings.Fields(stripPrivate(s)) {
 		tok := strings.Trim(field, ".,;:!?\"'()[]{}\u201c\u201d\u2018\u2019`")
 		if strings.Count(tok, "#") > 1 {
@@ -741,18 +815,22 @@ func ownerRepoSpans(s string) [][]string {
 			continue
 		}
 		if seq := tokenize(tok); len(seq) > 0 {
-			spans = append(spans, seq)
+			key := strings.ToLower(owner) + "/" + strings.ToLower(repo)
+			if hasHash {
+				key += "#" + normalizeNumberToken(issuePart)
+			}
+			spans = append(spans, ownerRepoSpan{key: key, tokens: seq})
 		}
 	}
 	return spans
 }
 
-func spansAppearInOrder(spans [][]string, tokens []string) bool {
+func spansAppearInOrder(spans []ownerRepoSpan, tokens []string) bool {
 	pos := 0
 	for _, span := range spans {
 		found := -1
-		for i := pos; i+len(span) <= len(tokens); i++ {
-			if slices.Equal(tokens[i:i+len(span)], span) {
+		for i := pos; i+len(span.tokens) <= len(tokens); i++ {
+			if slices.Equal(tokens[i:i+len(span.tokens)], span.tokens) {
 				found = i
 				break
 			}
@@ -760,7 +838,7 @@ func spansAppearInOrder(spans [][]string, tokens []string) bool {
 		if found < 0 {
 			return false
 		}
-		pos = found + len(span)
+		pos = found + len(span.tokens)
 	}
 	return true
 }

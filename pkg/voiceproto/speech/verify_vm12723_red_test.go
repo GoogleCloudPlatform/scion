@@ -118,6 +118,18 @@ func TestVerifyTranscript_OptionA_PositiveControls(t *testing.T) {
 			transcript: "The coordinator reviewed the staging release checklist before the afternoon cutoff window today.",
 			want:       VerifyOK,
 		},
+		{
+			name:       "PC-R3 faithful hyphenated owner/repo casing and punctuation",
+			approved:   "The detailed release report from the engineering team this morning says the primary repository is build-team/core#42 and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says the primary repository is BUILD-TEAM/Core#42, and the team will discuss the results in the next scheduled meeting",
+			want:       VerifyOK,
+		},
+		{
+			name:       "PC-R4 faithful spoken owner/repo without slash",
+			approved:   "Please review acme/router#4102 before the evening release window closes on Friday.",
+			transcript: "Please review acme router 4102 before the evening release window closes on Friday.",
+			want:       VerifyOK,
+		},
 	})
 }
 
@@ -215,6 +227,20 @@ func TestVerifyTranscript_OptionA_NoGlobalIgnoreList(t *testing.T) {
 			name:       "choice label A inserted after Option",
 			approved:   "The team recommended Option for the quarterly rollout plan after reviewing benchmarks.",
 			transcript: "The team recommended Option A for the quarterly rollout plan after reviewing benchmarks.",
+			want:       VerifyMismatch,
+		},
+
+		// "basically" weakens certainty and is not a harmless filler.
+		{
+			name:       "basically inserted weakens completion certainty",
+			approved:   "The detailed release report from the engineering team this morning says the build is complete and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says the build is basically complete and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "basically deleted strengthens completion certainty",
+			approved:   "The detailed release report from the engineering team this morning says the build is basically complete and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says the build is complete and the team will discuss the results in the next scheduled meeting.",
 			want:       VerifyMismatch,
 		},
 	})
@@ -332,6 +358,54 @@ func TestVerifyTranscript_OptionA_ChoiceLabelsBothSides(t *testing.T) {
 			transcript: "The committee selected Plan A for the database migration rehearsal before the weekend.",
 			want:       VerifyMismatch,
 		},
+		{
+			name:       "standalone identifier order B A C to B C A",
+			approved:   "The detailed release report from the engineering team this morning says the selected code is B A C and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says the selected code is B C A and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "standalone identifier order B C A to B A C",
+			approved:   "The detailed release report from the engineering team this morning says the selected code is B C A and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says the selected code is B A C and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "standalone queue A deleted before preposition",
+			approved:   "The detailed release report from the engineering team this morning says move the job from queue A to queue B and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says move the job from queue to queue B and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "standalone queue A inserted before preposition",
+			approved:   "The detailed release report from the engineering team this morning says move the job from queue to queue B and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says move the job from queue A to queue B and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "standalone select A from deleted",
+			approved:   "The detailed release report from the engineering team this morning says select A from the dropdown and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says select from the dropdown and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "standalone select A from inserted",
+			approved:   "The detailed release report from the engineering team this morning says select from the dropdown and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says select A from the dropdown and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "standalone project A to the project",
+			approved:   "The detailed release report from the engineering team this morning says use project A for the release and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says use the project for the release and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "standalone the project to project A",
+			approved:   "The detailed release report from the engineering team this morning says use the project for the release and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says use project A for the release and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
 	})
 }
 
@@ -428,6 +502,24 @@ func TestVerifyTranscript_OptionA_OwnerRepoBinding(t *testing.T) {
 			name:       "OR-15 cross-reference owner rebinding across two owner/repo#N spans",
 			approved:   "Please compare acme/router#4102 with nova/proxy#5203 after the nightly integration checks finish running on the canary cluster before the evening release window closes on Friday.",
 			transcript: "Please compare nova/router#4102 with acme/proxy#5203 after the nightly integration checks finish running on the canary cluster before the evening release window closes on Friday.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "OR-16 slash boundary shift build-team/core to build/team-core",
+			approved:   "The detailed release report from the engineering team this morning says the primary repository is build-team/core and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says the primary repository is build/team-core and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "OR-17 slash boundary shift build/team-core to build-team/core",
+			approved:   "The detailed release report from the engineering team this morning says the primary repository is build/team-core and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says the primary repository is build-team/core and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "OR-18 slash boundary shift with issue number build-team/core#42 to build/team-core#42",
+			approved:   "The detailed release report from the engineering team this morning says the primary issue is build-team/core#42 and the team will discuss the results in the next scheduled meeting.",
+			transcript: "The detailed release report from the engineering team this morning says the primary issue is build/team-core#42 and the team will discuss the results in the next scheduled meeting.",
 			want:       VerifyMismatch,
 		},
 	})
