@@ -587,6 +587,7 @@ func TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings(t *testing.T) {
 	hubAdmin := &store.User{ID: uuid.NewString(), Email: "ha-neg@example.com", DisplayName: "HA", Role: store.UserRoleMember, Status: "active"}
 	projOwner := &store.User{ID: uuid.NewString(), Email: "po-neg@example.com", DisplayName: "PO", Role: store.UserRoleMember, Status: "active"}
 	customUser := &store.User{ID: uuid.NewString(), Email: "custom-cfg@example.com", DisplayName: "Custom Cfg", Role: store.UserRoleMember, Status: "active"}
+	roleNoPermAdmin := &store.User{ID: uuid.NewString(), Email: "role-noperm@example.com", DisplayName: "Role No Perm", Role: store.UserRoleAdmin, Status: "active"}
 	testAdmin := &store.User{
 		ID:          uuid.NewString(),
 		Email:       "ta-neg@" + store.TestSuperAdminEmailDomain,
@@ -595,7 +596,7 @@ func TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings(t *testing.T) {
 		Kind:        store.UserKindTestHubAdmin,
 		Status:      "active",
 	}
-	for _, u := range []*store.User{hubAdmin, projOwner, customUser} {
+	for _, u := range []*store.User{hubAdmin, projOwner, customUser, roleNoPermAdmin} {
 		require.NoError(t, st.CreateUser(ctx, u))
 	}
 	bindHubAdminRole(t, st, hubAdmin.ID)
@@ -652,10 +653,17 @@ func TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings(t *testing.T) {
 		hubpacks.HeaderPackAcknowledge: "install",
 	}, withInteractiveSession(projOwner)).Code)
 
-	// 1. Custom permission without Hub admin / super-admin role -> 403 on Hub admin routes.
+	// 1. Permission-without-role: custom role holding hub.config.{read,update}
+	// without built-in Hub admin / super-admin role -> 403 on Hub admin routes.
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, withInteractiveSession(customUser)).Code)
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodPost, "/api/v1/admin/artifact-build-packs/validate", archive, nil, withInteractiveSession(customUser)).Code)
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs/review-report/1.0.0/export", nil, nil, withInteractiveSession(customUser)).Code)
+
+	// 1b. Role-without-permission: unscoped platform admin role without RBAC
+	// hub.config.{read,update} permission binding -> 403 on Hub admin routes.
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, withInteractiveSession(roleNoPermAdmin)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodPost, "/api/v1/admin/artifact-build-packs/validate", archive, nil, withInteractiveSession(roleNoPermAdmin)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs/review-report/1.0.0/export", nil, nil, withInteractiveSession(roleNoPermAdmin)).Code)
 
 	// 2. Test-identity denied on both Hub admin and project admin routes.
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, withInteractiveSession(testAdmin)).Code)
