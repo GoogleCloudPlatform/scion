@@ -1486,6 +1486,10 @@ func (s *Session) HandleAppReadiness(msg AppReadinessMessage) error {
 		return ErrAppReadinessNotNegotiated
 	}
 	s.micState = msg.MicState
+	if msg.MicState == MicStateOff && s.activeInput == nil {
+		s.userHesitating = false
+		s.talking = false
+	}
 	if !*msg.Visible {
 		s.visible = false
 	}
@@ -1531,6 +1535,9 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	if msg.MicState != "" {
 		s.micState = msg.MicState
 	}
+	if msg.MicState == MicStateOff && s.activeInput == nil {
+		s.userHesitating = false
+	}
 	s.cancelProactiveIfIneligibleLocked()
 	s.invalidateReadinessIfIneligibleLocked()
 
@@ -1538,6 +1545,7 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	case PresenceAway:
 		s.userPresent = false
 		s.talking = false
+		s.userHesitating = false
 		// Away never cancels a committed turn: queued and running turns are
 		// untouched. It stops speech and gates output until the user returns.
 		s.dropPendingCardPlayLocked("superseded")
@@ -1561,9 +1569,13 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 		return nil
 
 	case PresenceBackground:
-		// View change only: preserve last confirmed userPresent, talking, and activeInput.
+		// View change only: preserve last confirmed userPresent, talking, and activeInput,
+		// except an explicit mic_off without live capture clears stale talking.
 		s.inBackground = true
 		s.visible = false
+		if msg.MicState == MicStateOff && s.activeInput == nil {
+			s.talking = false
+		}
 		if s.activePlayback != nil && (s.activePlayback.Kind == PlaybackKindProactiveUpdate || s.activePlayback.Kind == PlaybackKindProactiveDigest) {
 			s.cancelInFlightSynthLocked()
 			s.stopActivePlaybackLocked(stopPlaybackOptions{
@@ -1578,7 +1590,12 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 		return nil
 
 	case PresenceTalking:
-		// Talking inhibits playback without falsely confirming presence if away.
+		// Talking inhibits playback without falsely confirming presence if away,
+		// unless the client explicitly reports mic_off with no active capture.
+		if msg.MicState == MicStateOff && s.activeInput == nil {
+			s.talking = false
+			return nil
+		}
 		s.talking = true
 		s.dropPendingCardPlayLocked("superseded")
 		s.cancelInFlightSynthLocked()

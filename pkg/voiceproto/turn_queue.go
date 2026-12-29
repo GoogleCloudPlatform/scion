@@ -158,6 +158,7 @@ func (s *Session) AdmitCommit(ctx context.Context, msg InputEndMessage) (AdmitRe
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.refreshForegroundClearLocked()
 	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
 		return res, err
 	}
@@ -182,6 +183,7 @@ func (s *Session) AdmitCommit(ctx context.Context, msg InputEndMessage) (AdmitRe
 	in.AudioBuf = nil
 	s.activeInput = nil
 	s.talking = false
+	s.userHesitating = false
 
 	// A user who started speaking from away has returned; run the shared
 	// return transition now that the capture has ended.

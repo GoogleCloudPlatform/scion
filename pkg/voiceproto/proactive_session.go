@@ -109,6 +109,20 @@ func (s *Session) DrainProactiveAcks() []ProactiveAckEvent {
 	return out
 }
 
+// hasLiveDraftLocked reports whether the session holds an active, unexpired
+// draft according to the authoritative session clock. It never mutates,
+// cancels, or sends the draft.
+func (s *Session) hasLiveDraftLocked() bool {
+	if s.drafts == nil || s.drafts.activeID == "" {
+		return false
+	}
+	d, ok := s.drafts.drafts[s.drafts.activeID]
+	if !ok || d.State != DraftStateDraft {
+		return false
+	}
+	return s.clock().Before(d.ExpiresAt)
+}
+
 // isForegroundBusyLocked reports whether any foreground user exchange, capture,
 // playback, synthesis, queued turn, pending draft, or mid-sentence hesitation
 // is currently active on the session.
@@ -122,7 +136,7 @@ func (s *Session) isForegroundBusyLocked() bool {
 	if s.talking || s.userHesitating {
 		return true
 	}
-	if s.drafts != nil && s.drafts.activeID != "" {
+	if s.hasLiveDraftLocked() {
 		return true
 	}
 	return false
@@ -151,7 +165,7 @@ func (s *Session) isNonProactiveForegroundBusyLocked() bool {
 	if s.talking || s.userHesitating {
 		return true
 	}
-	if s.drafts != nil && s.drafts.activeID != "" {
+	if s.hasLiveDraftLocked() {
 		return true
 	}
 	return false
