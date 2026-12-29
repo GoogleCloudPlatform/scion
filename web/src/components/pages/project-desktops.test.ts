@@ -434,6 +434,8 @@ describe('scion-page-project-desktops create request IDs', () => {
     [409, 'request_id_conflict'],
     [410, 'desktop_deleted'],
     [409, 'desktop_capacity_exhausted'],
+    [409, 'desktop_budget_exhausted'],
+    [502, 'broker_create_failed'],
     [422, 'desktop_isolated_provider_required'],
     [422, 'desktop_source_unverified'],
     [403, 'project_binding_mismatch'],

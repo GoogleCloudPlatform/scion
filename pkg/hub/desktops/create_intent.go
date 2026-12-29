@@ -351,13 +351,29 @@ func (h *Handlers) advanceCreate(ctx context.Context, w http.ResponseWriter, d *
 		ExpectedRevision: d.Revision, PermittedStatuses: []string{store.DesktopStatusProvisioning},
 		AllowQuarantined: true,
 	}
-	d, err = h.deps.Store().TransitionDesktop(ctx, d.ID, guard, store.DesktopTransition{
+	loaded := d
+	d, err = h.deps.Store().TransitionDesktop(ctx, loaded.ID, guard, store.DesktopTransition{
 		DispatchState: store.DesktopDispatchAttempted, Quarantine: &yes, QuarantineReason: "broker dispatch outcome unresolved",
 	})
 	if err != nil {
-		// Cancellation (or another writer) won before dispatch: nothing was sent.
+		if !errors.Is(err, store.ErrVersionConflict) && !errors.Is(err, store.ErrNotFound) {
+			// A store failure is not a cancellation. The charge stays with the
+			// row: a retry of the same request_id replays it and resumes.
+			writeErr(w, http.StatusInternalServerError, "store_error", "failed to record the dispatch attempt")
+			return loaded, true
+		}
+		// Cancellation (or another writer) won before dispatch: nothing was
+		// sent. A charge taken after the delete released its own was never
+		// seen by that delete: hand it back when the row provably never
+		// dispatched. Release is idempotent and keyed by the desktop ID.
+		if cur, gerr := h.deps.Store().GetDesktop(ctx, loaded.ID); gerr == nil &&
+			cur.OperationID != "" && cur.DispatchState != store.DesktopDispatchAttempted &&
+			cur.DispatchState != store.DesktopDispatchConfirmed &&
+			(cur.DeletedAt != nil || cur.Status == store.DesktopStatusDeleting || cur.Status == store.DesktopStatusDeleted) {
+			h.releaseDesktopBudget(ctx, loaded.BrokerID, loaded.ID)
+		}
 		h.writeCreateSuperseded(w)
-		return d, true
+		return loaded, true
 	}
 	attemptRev := d.Revision
 

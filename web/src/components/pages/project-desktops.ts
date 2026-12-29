@@ -63,6 +63,8 @@ const TERMINAL_CREATE_REFUSAL_CODES = new Set([
   'request_id_conflict',
   'desktop_deleted',
   'desktop_capacity_exhausted',
+  'desktop_budget_exhausted',
+  'broker_create_failed',
   'desktop_isolated_provider_required',
   'desktop_source_unverified',
   'desktop_workload_unsupported',
@@ -469,14 +471,17 @@ export class ScionPageProjectDesktops extends LitElement {
       if (!res.ok) {
         const parsed = await parseDesktopApiError(res, `Failed to create desktop (${res.status})`);
         const request = this.createRequest;
-        if (res.status >= 500 || RETRYABLE_4XX.has(res.status)) {
+        const hubRefusal = TERMINAL_CREATE_REFUSAL_CODES.has(parsed.code);
+        // A 5xx is ambiguous unless it carries a Hub refusal of the recorded
+        // intent (broker_create_failed replays the same answer forever).
+        if ((res.status >= 500 && !hubRefusal) || RETRYABLE_4XX.has(res.status)) {
           // Ambiguous: the create may have committed.
           if (request) request.uncertain = true;
         } else if (!request?.uncertain) {
           // Nothing earlier may have committed, so this refusal happened
           // before any side effect and the next deliberate attempt is fresh.
           this.createRequest = null;
-        } else if (TERMINAL_CREATE_REFUSAL_CODES.has(parsed.code)) {
+        } else if (hubRefusal) {
           // An earlier attempt may have committed. Only a structured Hub
           // refusal of the recorded intent is terminal; 400/401/403/404 and
           // proxy errors say nothing about it, so the ID is kept and a
