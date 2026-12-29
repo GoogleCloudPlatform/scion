@@ -492,6 +492,130 @@ describe('VoiceController recall behaviour', () => {
     expect(c.getState().focusNotice).toBe("Couldn't use this reply.");
   });
 
+  describe('focus is scoped to the session.ready epoch', () => {
+    const readyAgain = (s: MockSocket, epoch: number, capabilities: string[]) =>
+      s.receive({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_1',
+        epoch,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['spoken_confirm_v1', ...capabilities],
+      });
+
+    const refuseFocus = (s: MockSocket) =>
+      s.receive({
+        v: 1,
+        type: 'session.error',
+        code: 'focus_unavailable',
+        message: 'refused',
+        recoverable: true,
+      });
+
+    it('clears epoch-1 focus on a new session.ready that renews recall_focus_v1', async () => {
+      const c = harness();
+      const s = await connect(c, ['recall_focus_v1']);
+      c.focusCard('m1');
+      expect(c.getState().focusedMessageId).toBe('m1');
+
+      readyAgain(s, 2, ['recall_focus_v1']);
+      expect(c.getState().recallFocusGranted).toBe(true);
+      expect(c.getState().focusedMessageId).toBeNull();
+      expect(c.getState().focusNotice).toBeNull();
+    });
+
+    it('clears an epoch-1 focus notice on a new session.ready that renews recall_focus_v1', async () => {
+      const c = harness();
+      const s = await connect(c, ['recall_focus_v1']);
+      c.focusCard('m1');
+      refuseFocus(s);
+      expect(c.getState().focusNotice).toBe("Couldn't use this reply.");
+
+      readyAgain(s, 2, ['recall_focus_v1']);
+      expect(c.getState().recallFocusGranted).toBe(true);
+      expect(c.getState().focusNotice).toBeNull();
+    });
+
+    it('clears epoch-1 focus and notice on a new session.ready without recall_focus_v1', async () => {
+      const c = harness();
+      const s = await connect(c, ['recall_focus_v1']);
+      c.focusCard('m1');
+      refuseFocus(s);
+      c.focusCard('m2');
+      expect(c.getState().focusedMessageId).toBe('m2');
+
+      readyAgain(s, 2, []);
+      expect(c.getState().recallFocusGranted).toBe(false);
+      expect(c.getState().focusedMessageId).toBeNull();
+      expect(c.getState().focusNotice).toBeNull();
+    });
+
+    it('keeps focus cleared across drop and reconnect with recall_focus_v1 renewed', async () => {
+      const c = harness();
+      const s1 = await connect(c, ['recall_focus_v1']);
+      c.focusCard('m1');
+      expect(c.getState().focusedMessageId).toBe('m1');
+
+      s1.close(1006, 'drop');
+      const s2 = await connect(c, ['recall_focus_v1']);
+      expect(c.getState().recallFocusGranted).toBe(true);
+      expect(c.getState().focusedMessageId).toBeNull();
+      expect(c.getState().focusNotice).toBeNull();
+      // No focus is re-sent on the new connection.
+      expect(s2.actions()).toHaveLength(0);
+    });
+
+    it('accepts a fresh explicit focus after the new session.ready', async () => {
+      const c = harness();
+      const s = await connect(c, ['recall_focus_v1']);
+      c.focusCard('m1');
+      readyAgain(s, 2, ['recall_focus_v1']);
+      expect(c.getState().focusedMessageId).toBeNull();
+
+      const actionsBefore = s.actions().length;
+      c.focusCard('m2');
+      expect(c.getState().focusedMessageId).toBe('m2');
+      expect(s.actions()).toHaveLength(actionsBefore + 1);
+      expect(s.actions().at(-1)).toMatchObject({ action: 'focus', message_id: 'm2' });
+
+      c.clearFocus();
+      expect(c.getState().focusedMessageId).toBeNull();
+      expect(s.actions().at(-1)).toMatchObject({ action: 'clear_focus' });
+    });
+
+    it('does not clear active focus on non-session.ready messages', async () => {
+      const c = harness();
+      const s = await connect(c, ['recall_focus_v1']);
+      c.focusCard('m1');
+      s.receive({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm2',
+        sender: 'designer',
+        project: 'alpha',
+        summary: 's',
+        arrival_seq: 2,
+        playback_state: 'pending',
+      });
+      s.receive(answer('checking'));
+      s.receive(answer('verified', { sources: [] }));
+      s.receive({
+        v: 1,
+        type: 'session.error',
+        code: 'rate_limited',
+        message: 'x',
+        recoverable: true,
+      });
+      expect(c.getState().connectionState).toBe('connected');
+      expect(c.getState().focusedMessageId).toBe('m1');
+    });
+  });
+
   it('stopAllCardAndCheckingActivity cancels pending checking lookups without starting capture while stopPlayback remains audio-only', async () => {
     const c = harness();
     const s = await connect(c);
