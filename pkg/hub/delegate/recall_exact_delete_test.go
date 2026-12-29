@@ -34,7 +34,8 @@ import (
 // voice post-synthesis source check relies on: once a cited message row is
 // hard-deleted from the store, the exact source-ref read of that message returns
 // StatusEmpty while a second message from the same, still authorized sender
-// stays readable.
+// stays readable. Deleting only a reply's parent row keeps the reply readable
+// with unchanged text but Verified=false.
 func TestReadRecall_SourceRefAfterMessageRowDeleteIsEmpty(t *testing.T) {
 	env := newRecallEnv(t)
 	ctx := context.Background()
@@ -104,5 +105,20 @@ func TestReadRecall_SourceRefAfterMessageRowDeleteIsEmpty(t *testing.T) {
 
 	// The other message from the same sender is unaffected; the sender's
 	// authorization alone would not have caught the purge.
-	requireOne(readRef(recall.FactReply, repA.MessageID), recall.FactReply, repA.MessageID)
+	before := readRef(recall.FactReply, repA.MessageID)
+	requireOne(before, recall.FactReply, repA.MessageID)
+	require.True(t, before.Facts[0].Verified)
+
+	// Losing only the parent row keeps the reply readable with the same text
+	// but drops the verified parent link, which the voice release check
+	// compares against the cited fact.
+	_, err = db.DB().ExecContext(ctx, "DELETE FROM message_addressees WHERE message_id = ?", parentA)
+	require.NoError(t, err)
+	_, err = db.DB().ExecContext(ctx, "DELETE FROM messages WHERE id = ?", parentA)
+	require.NoError(t, err)
+	after := readRef(recall.FactReply, repA.MessageID)
+	requireOne(after, recall.FactReply, repA.MessageID)
+	assert.False(t, after.Facts[0].Verified)
+	assert.Equal(t, before.Facts[0].QuotedText, after.Facts[0].QuotedText)
+	assert.Equal(t, before.Facts[0].Truncated, after.Facts[0].Truncated)
 }

@@ -202,12 +202,29 @@ type citedSourceKey struct {
 	messageID string
 }
 
+// sourceRequirement is what one cited durable source must still satisfy at
+// release time. Duplicate cites of one source merge into the strictest
+// requirement regardless of order.
+type sourceRequirement struct {
+	key citedSourceKey
+	// requireVerified is set when any cite of a reply carried a verified
+	// parent link; sent facts never require it.
+	requireVerified bool
+	quotedText      string
+	truncated       bool
+	// conflict is set when two cites of one source disagree on the quoted
+	// text or truncation. No single re-read can match both, so it fails.
+	conflict bool
+}
+
 // CheckAccess re-authorizes every distinct cited sender through the same seam
 // that gates reply replay (CheckReplyAccess: live standing, agent not deleted,
 // user-to-agent authorization), then re-reads every distinct cited durable
-// reply or sent message through the exact source-ref read. A source that was
-// deleted, no longer matches, or is no longer authorized fails the check even
-// when its sender is still readable. Any failure suppresses the answer.
+// reply or sent message through the exact source-ref read. A source passes
+// only when it is still readable with the same identity, the same quoted text
+// and truncation, and, for a reply cited with a verified parent link, a
+// still-verified link. Anything else fails the check even when the sender is
+// still readable. Any failure suppresses the answer.
 func (r *sessionRecaller) CheckAccess(ctx context.Context, facts []recall.Fact) (bool, error) {
 	snap := r.snapshot()
 	for _, f := range facts {
@@ -219,15 +236,24 @@ func (r *sessionRecaller) CheckAccess(ctx context.Context, facts []recall.Fact) 
 		}
 	}
 	seen := make(map[string]bool, len(facts))
-	var sources []recall.Fact
-	seenSource := make(map[citedSourceKey]bool, len(facts))
+	var sources []*sourceRequirement
+	byKey := make(map[citedSourceKey]*sourceRequirement, len(facts))
 	for _, f := range facts {
 		if f.AgentID == "" {
 			return false, nil
 		}
-		if key, ok := durableSourceKey(f); ok && !seenSource[key] {
-			seenSource[key] = true
-			sources = append(sources, f)
+		if key, ok := durableSourceKey(f); ok {
+			req := byKey[key]
+			if req == nil {
+				req = &sourceRequirement{key: key, quotedText: f.QuotedText, truncated: f.Truncated}
+				byKey[key] = req
+				sources = append(sources, req)
+			} else if req.quotedText != f.QuotedText || req.truncated != f.Truncated {
+				req.conflict = true
+			}
+			if f.Kind == recall.FactReply && f.Verified {
+				req.requireVerified = true
+			}
 		}
 		if seen[f.AgentID] {
 			continue
@@ -240,8 +266,13 @@ func (r *sessionRecaller) CheckAccess(ctx context.Context, facts []recall.Fact) 
 	if len(sources) > maxCheckedSources {
 		return false, nil
 	}
-	for _, f := range sources {
-		ok, err := r.sourceStillReadable(ctx, snap, f)
+	for _, req := range sources {
+		if req.conflict {
+			return false, nil
+		}
+	}
+	for _, req := range sources {
+		ok, err := r.sourceStillReadable(ctx, snap, req)
 		if err != nil {
 			return false, err
 		}
@@ -267,15 +298,16 @@ func durableSourceKey(f recall.Fact) (citedSourceKey, bool) {
 
 // sourceStillReadable re-reads exactly the cited source with the live auth
 // snapshot. It reports true only for one ok fact with the same kind, agent and
-// message id. It never calls a provider.
-func (r *sessionRecaller) sourceStillReadable(ctx context.Context, snap AuthSnapshot, f recall.Fact) (bool, error) {
+// message id that also meets req's quoted text, truncation and parent-link
+// requirements. It never calls a provider.
+func (r *sessionRecaller) sourceStillReadable(ctx context.Context, snap AuthSnapshot, req *sourceRequirement) (bool, error) {
 	kind := recall.KindReplies
-	if f.Kind == recall.FactSent {
+	if req.key.kind == recall.FactSent {
 		kind = recall.KindSent
 	}
 	got, err := r.deps.ReadRecall(ctx, snap, recall.Query{
 		Requests:  []recall.FactRequest{{Kind: kind, Limit: 1, Exact: true}},
-		SourceRef: &recall.SourceRef{MessageID: f.MessageID, AgentID: f.AgentID, Kind: f.Kind},
+		SourceRef: &recall.SourceRef{MessageID: req.key.messageID, AgentID: req.key.agentID, Kind: req.key.kind},
 		Exact:     true,
 	})
 	if err != nil {
@@ -285,7 +317,16 @@ func (r *sessionRecaller) sourceStillReadable(ctx context.Context, snap AuthSnap
 		return false, nil
 	}
 	g := got.Facts[0]
-	return g.Kind == f.Kind && g.AgentID == f.AgentID && g.MessageID == f.MessageID, nil
+	if g.Kind != req.key.kind || g.AgentID != req.key.agentID || g.MessageID != req.key.messageID {
+		return false, nil
+	}
+	if g.QuotedText != req.quotedText || g.Truncated != req.truncated {
+		return false, nil
+	}
+	if req.requireVerified && !g.Verified {
+		return false, nil
+	}
+	return true, nil
 }
 
 var (

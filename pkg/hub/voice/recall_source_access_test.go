@@ -31,10 +31,11 @@ import (
 
 // sourceStore is a test double for the Hub's exact source-ref read. Like the
 // delegate read it answers one ok fact for a live (kind, agent, message)
-// record and StatusEmpty for a missing, deleted or unauthorized one.
+// record and StatusEmpty for a missing, deleted or unauthorized one. The
+// stored fact carries the current quoted text, truncation and parent link.
 type sourceStore struct {
 	mu        sync.Mutex
-	live      map[recall.SourceRef]bool
+	live      map[recall.SourceRef]recall.Fact
 	reads     []recall.SourceRef
 	discovery int
 	// override, when set, replaces the answer for a source-ref read.
@@ -44,12 +45,20 @@ type sourceStore struct {
 	senderCalls  []string
 }
 
-func newSourceStore(refs ...recall.SourceRef) *sourceStore {
-	s := &sourceStore{live: map[recall.SourceRef]bool{}, senderDenied: map[string]bool{}}
-	for _, r := range refs {
-		s.live[r] = true
+// newSourceStore stores each fact as the current durable record of its source.
+func newSourceStore(facts ...recall.Fact) *sourceStore {
+	s := &sourceStore{live: map[recall.SourceRef]recall.Fact{}, senderDenied: map[string]bool{}}
+	for _, f := range facts {
+		s.put(f)
 	}
 	return s
+}
+
+// put replaces the current durable record of f's source.
+func (s *sourceStore) put(f recall.Fact) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.live[refOf(f)] = f
 }
 
 func (s *sourceStore) delete(ref recall.SourceRef) {
@@ -70,12 +79,12 @@ func (s *sourceStore) read(_ context.Context, _ AuthSnapshot, q recall.Query) (r
 	if s.override != nil {
 		return s.override(ref)
 	}
-	if !s.live[ref] {
+	f, ok := s.live[ref]
+	if !ok {
 		return recall.Facts{Status: recall.StatusEmpty}, nil
 	}
-	return recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{{
-		Ref: "f1", Kind: ref.Kind, MessageID: ref.MessageID, AgentID: ref.AgentID, QuotedText: "body",
-	}}}, nil
+	f.Ref = "f1"
+	return recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{f}}, nil
 }
 
 func (s *sourceStore) access(senderAgentID string) bool {
@@ -100,7 +109,7 @@ func (s *sourceStore) recaller() *sessionRecaller {
 }
 
 func replyCite(agentID, messageID string) recall.Fact {
-	return recall.Fact{Kind: recall.FactReply, AgentID: agentID, MessageID: messageID, QuotedText: "body"}
+	return recall.Fact{Kind: recall.FactReply, AgentID: agentID, MessageID: messageID, QuotedText: "body", Verified: true}
 }
 
 func sentCite(agentID, messageID string) recall.Fact {
@@ -118,7 +127,7 @@ func TestSessionRecallerCheckAccess_PerSourceReauthorization(t *testing.T) {
 	sent := sentCite("agent-designer", "msg-sent")
 
 	t.Run("positive_control_all_sources_valid", func(t *testing.T) {
-		st := newSourceStore(refOf(a), refOf(b), refOf(sent))
+		st := newSourceStore(a, b, sent)
 		ok, err := st.recaller().CheckAccess(ctx, []recall.Fact{a, b, sent})
 		if err != nil || !ok {
 			t.Fatalf("CheckAccess = %v, %v; want true, nil", ok, err)
@@ -142,7 +151,7 @@ func TestSessionRecallerCheckAccess_PerSourceReauthorization(t *testing.T) {
 	})
 
 	t.Run("one_of_two_sources_from_one_sender_deleted", func(t *testing.T) {
-		st := newSourceStore(refOf(a), refOf(b))
+		st := newSourceStore(a, b)
 		st.delete(refOf(b))
 		ok, err := st.recaller().CheckAccess(ctx, []recall.Fact{a, b})
 		if err != nil || ok {
@@ -158,7 +167,7 @@ func TestSessionRecallerCheckAccess_PerSourceReauthorization(t *testing.T) {
 	})
 
 	t.Run("deleted_source_cited_first_stops_before_other_reads", func(t *testing.T) {
-		st := newSourceStore(refOf(a), refOf(b))
+		st := newSourceStore(a, b)
 		st.delete(refOf(a))
 		ok, err := st.recaller().CheckAccess(ctx, []recall.Fact{a, b})
 		if err != nil || ok {
@@ -171,7 +180,7 @@ func TestSessionRecallerCheckAccess_PerSourceReauthorization(t *testing.T) {
 
 	t.Run("duplicate_cite_reads_once_and_kind_is_part_of_key", func(t *testing.T) {
 		sameIDSent := sentCite("agent-designer", "msg-a")
-		st := newSourceStore(refOf(a), refOf(sameIDSent))
+		st := newSourceStore(a, sameIDSent)
 		ok, err := st.recaller().CheckAccess(ctx, []recall.Fact{a, a, sameIDSent})
 		if err != nil || !ok {
 			t.Fatalf("CheckAccess = %v, %v; want true, nil", ok, err)
@@ -183,7 +192,7 @@ func TestSessionRecallerCheckAccess_PerSourceReauthorization(t *testing.T) {
 	})
 
 	t.Run("sender_denied_still_fails_without_source_reads", func(t *testing.T) {
-		st := newSourceStore(refOf(a))
+		st := newSourceStore(a)
 		st.senderDenied["agent-designer"] = true
 		ok, err := st.recaller().CheckAccess(ctx, []recall.Fact{a})
 		if err != nil || ok {
@@ -196,7 +205,7 @@ func TestSessionRecallerCheckAccess_PerSourceReauthorization(t *testing.T) {
 
 	t.Run("second_sender_denied_with_valid_sources", func(t *testing.T) {
 		other := replyCite("agent-builder", "msg-c")
-		st := newSourceStore(refOf(a), refOf(other))
+		st := newSourceStore(a, other)
 		st.senderDenied["agent-builder"] = true
 		ok, err := st.recaller().CheckAccess(ctx, []recall.Fact{a, other})
 		if err != nil || ok {
@@ -213,7 +222,7 @@ func TestSessionRecallerCheckAccess_PerSourceReauthorization(t *testing.T) {
 	})
 
 	t.Run("read_error_fails_closed_with_error", func(t *testing.T) {
-		st := newSourceStore(refOf(a))
+		st := newSourceStore(a)
 		boom := errors.New("store down")
 		st.override = func(recall.SourceRef) (recall.Facts, error) { return recall.Facts{}, boom }
 		ok, err := st.recaller().CheckAccess(ctx, []recall.Fact{a})
@@ -224,20 +233,20 @@ func TestSessionRecallerCheckAccess_PerSourceReauthorization(t *testing.T) {
 
 	mismatches := map[string]func(ref recall.SourceRef) (recall.Facts, error){
 		"other_message": func(ref recall.SourceRef) (recall.Facts, error) {
-			return recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{{Kind: ref.Kind, AgentID: ref.AgentID, MessageID: "msg-newer"}}}, nil
+			return recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{{Kind: ref.Kind, AgentID: ref.AgentID, MessageID: "msg-newer", QuotedText: "body", Verified: true}}}, nil
 		},
 		"other_agent": func(ref recall.SourceRef) (recall.Facts, error) {
-			return recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{{Kind: ref.Kind, AgentID: "agent-other", MessageID: ref.MessageID}}}, nil
+			return recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{{Kind: ref.Kind, AgentID: "agent-other", MessageID: ref.MessageID, QuotedText: "body", Verified: true}}}, nil
 		},
 		"other_kind": func(ref recall.SourceRef) (recall.Facts, error) {
-			return recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{{Kind: recall.FactSent, AgentID: ref.AgentID, MessageID: ref.MessageID}}}, nil
+			return recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{{Kind: recall.FactSent, AgentID: ref.AgentID, MessageID: ref.MessageID, QuotedText: "body", Verified: true}}}, nil
 		},
 		"two_facts": func(ref recall.SourceRef) (recall.Facts, error) {
-			f := recall.Fact{Kind: ref.Kind, AgentID: ref.AgentID, MessageID: ref.MessageID}
+			f := recall.Fact{Kind: ref.Kind, AgentID: ref.AgentID, MessageID: ref.MessageID, QuotedText: "body", Verified: true}
 			return recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{f, f}}, nil
 		},
 		"not_ok_status_with_fact": func(ref recall.SourceRef) (recall.Facts, error) {
-			return recall.Facts{Status: recall.StatusUnavailable, Facts: []recall.Fact{{Kind: ref.Kind, AgentID: ref.AgentID, MessageID: ref.MessageID}}}, nil
+			return recall.Facts{Status: recall.StatusUnavailable, Facts: []recall.Fact{{Kind: ref.Kind, AgentID: ref.AgentID, MessageID: ref.MessageID, QuotedText: "body", Verified: true}}}, nil
 		},
 		"denied_reads_empty": func(recall.SourceRef) (recall.Facts, error) {
 			return recall.Facts{Status: recall.StatusEmpty}, nil
@@ -245,7 +254,7 @@ func TestSessionRecallerCheckAccess_PerSourceReauthorization(t *testing.T) {
 	}
 	for name, fn := range mismatches {
 		t.Run("mismatch_"+name, func(t *testing.T) {
-			st := newSourceStore(refOf(a))
+			st := newSourceStore(a)
 			st.override = fn
 			ok, err := st.recaller().CheckAccess(ctx, []recall.Fact{a})
 			if err != nil || ok {
@@ -279,7 +288,7 @@ func TestSessionRecallerCheckAccess_PerSourceReauthorization(t *testing.T) {
 		var facts []recall.Fact
 		for i := 0; i <= recall.MaxFactRequests*recall.MaxFactLimit; i++ {
 			f := replyCite("agent-designer", "msg-"+string(rune('a'+i)))
-			st.live[refOf(f)] = true
+			st.put(f)
 			facts = append(facts, f)
 		}
 		ok, err := st.recaller().CheckAccess(ctx, facts)
@@ -290,6 +299,96 @@ func TestSessionRecallerCheckAccess_PerSourceReauthorization(t *testing.T) {
 			t.Fatalf("source reads = %d, want 0 past the bound", len(reads))
 		}
 	})
+}
+
+// TestSessionRecallerCheckAccess_QuoteAndParentLinkMustStillMatch pins the
+// release requirements beyond identity: a reply cited with a verified parent
+// link must still be verified, and the quoted text and truncation of every
+// durable reply or sent source must be unchanged.
+func TestSessionRecallerCheckAccess_QuoteAndParentLinkMustStillMatch(t *testing.T) {
+	ctx := context.Background()
+	verified := replyCite("agent-designer", "msg-a")
+	unverified := replyCite("agent-designer", "msg-u")
+	unverified.Verified = false
+	sent := sentCite("agent-designer", "msg-s")
+
+	with := func(f recall.Fact, edit func(*recall.Fact)) recall.Fact {
+		edit(&f)
+		return f
+	}
+	cases := []struct {
+		name   string
+		stored []recall.Fact
+		cites  []recall.Fact
+		want   bool
+	}{
+		{"unchanged_verified_reply", []recall.Fact{verified}, []recall.Fact{verified}, true},
+		{"unchanged_unverified_reply", []recall.Fact{unverified}, []recall.Fact{unverified}, true},
+		{"unverified_reply_now_verified", []recall.Fact{with(unverified, func(f *recall.Fact) { f.Verified = true })}, []recall.Fact{unverified}, true},
+		{"unchanged_sent_never_requires_verified", []recall.Fact{sent}, []recall.Fact{sent}, true},
+		{"sent_cited_verified_reads_unverified", []recall.Fact{sent}, []recall.Fact{with(sent, func(f *recall.Fact) { f.Verified = true })}, true},
+		{"verified_reply_lost_parent_link", []recall.Fact{with(verified, func(f *recall.Fact) { f.Verified = false })}, []recall.Fact{verified}, false},
+		{"reply_quoted_text_changed", []recall.Fact{with(verified, func(f *recall.Fact) { f.QuotedText = "edited body" })}, []recall.Fact{verified}, false},
+		{"reply_truncation_changed", []recall.Fact{with(verified, func(f *recall.Fact) { f.Truncated = true })}, []recall.Fact{verified}, false},
+		{"unverified_reply_quoted_text_changed", []recall.Fact{with(unverified, func(f *recall.Fact) { f.QuotedText = "edited body" })}, []recall.Fact{unverified}, false},
+		{"sent_quoted_text_changed", []recall.Fact{with(sent, func(f *recall.Fact) { f.QuotedText = "edited body" })}, []recall.Fact{sent}, false},
+		{"sent_truncation_changed", []recall.Fact{with(sent, func(f *recall.Fact) { f.Truncated = true })}, []recall.Fact{sent}, false},
+		{"one_of_two_from_one_sender_lost_parent_link",
+			[]recall.Fact{verified, with(replyCite("agent-designer", "msg-b"), func(f *recall.Fact) { f.Verified = false })},
+			[]recall.Fact{verified, replyCite("agent-designer", "msg-b")}, false},
+		{"agent_only_unaffected", nil, []recall.Fact{{AgentID: "agent-designer"}}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newSourceStore(tc.stored...)
+			ok, err := st.recaller().CheckAccess(ctx, tc.cites)
+			if err != nil || ok != tc.want {
+				t.Fatalf("CheckAccess = %v, %v; want %v, nil", ok, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestSessionRecallerCheckAccess_DuplicateCitesKeepStrictestRequirement checks
+// that duplicate cites of one source merge into the strictest requirement in
+// either order.
+func TestSessionRecallerCheckAccess_DuplicateCitesKeepStrictestRequirement(t *testing.T) {
+	ctx := context.Background()
+	verified := replyCite("agent-designer", "msg-a")
+	unverified := verified
+	unverified.Verified = false
+	edited := verified
+	edited.QuotedText = "edited body"
+	truncated := verified
+	truncated.Truncated = true
+
+	for _, tc := range []struct {
+		name   string
+		stored recall.Fact
+		cites  []recall.Fact
+		want   bool
+		reads  int
+	}{
+		{"verified_then_unverified_parent_lost", unverified, []recall.Fact{verified, unverified}, false, 1},
+		{"unverified_then_verified_parent_lost", unverified, []recall.Fact{unverified, verified}, false, 1},
+		{"verified_then_unverified_parent_kept", verified, []recall.Fact{verified, unverified}, true, 1},
+		{"unverified_then_verified_parent_kept", verified, []recall.Fact{unverified, verified}, true, 1},
+		{"conflicting_text_original_first", verified, []recall.Fact{verified, edited}, false, 0},
+		{"conflicting_text_edited_first", verified, []recall.Fact{edited, verified}, false, 0},
+		{"conflicting_truncation_original_first", verified, []recall.Fact{verified, truncated}, false, 0},
+		{"conflicting_truncation_truncated_first", verified, []recall.Fact{truncated, verified}, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newSourceStore(tc.stored)
+			ok, err := st.recaller().CheckAccess(ctx, tc.cites)
+			if err != nil || ok != tc.want {
+				t.Fatalf("CheckAccess = %v, %v; want %v, nil", ok, err, tc.want)
+			}
+			if reads, _, _ := st.snapshot(); len(reads) != tc.reads {
+				t.Fatalf("source reads = %+v, want %d", reads, tc.reads)
+			}
+		})
+	}
 }
 
 func TestSessionRecallerCheckAccess_InboxSentinelSkipsSourceReads(t *testing.T) {
@@ -412,20 +511,27 @@ func (c *sourceWireConn) turn(utt string, stream uint32, settle time.Duration) {
 	}
 }
 
-// TestRecallWire_SourceDeletedDuringSynthesisSuppressesAnswer drives the real
-// handler and sessionRecaller: the cited source message is deleted after the
-// discovery read while its sender stays authorized. The post-synthesis check
+// TestRecallWire_SourceChangedDuringSynthesisSuppressesAnswer drives the real
+// handler and sessionRecaller: after the discovery read, while its sender
+// stays authorized, the cited reply is deleted, loses its verified parent
+// link, or has its quoted body or truncation changed. The post-synthesis check
 // must re-read that message and release nothing from it.
-func TestRecallWire_SourceDeletedDuringSynthesisSuppressesAnswer(t *testing.T) {
+func TestRecallWire_SourceChangedDuringSynthesisSuppressesAnswer(t *testing.T) {
 	const quote = "The rotation key is hunter-two and I rotate it at 3 pm."
 	const frames = 20
 	for _, tc := range []struct {
 		name   string
-		delete bool
-	}{{"control_source_valid", false}, {"source_deleted_during_synthesis", true}} {
+		change string
+	}{
+		{"control_source_valid", ""},
+		{"source_deleted_during_synthesis", "delete"},
+		{"parent_link_lost_during_synthesis", "parent_lost"},
+		{"quoted_body_changed_during_synthesis", "body_changed"},
+		{"truncation_changed_during_synthesis", "truncated"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
-			deleted := false
+			changed := false
 			var senderCalls []string
 			deps := newFakeDeps()
 			deps.recallOn = true
@@ -438,21 +544,32 @@ func TestRecallWire_SourceDeletedDuringSynthesisSuppressesAnswer(t *testing.T) {
 			deps.readRecall = func(_ context.Context, _ AuthSnapshot, q recall.Query) (recall.Facts, error) {
 				mu.Lock()
 				defer mu.Unlock()
-				if deleted {
-					return recall.Facts{Status: recall.StatusEmpty}, nil
+				fact := recall.Fact{
+					Ref: "f1", Kind: recall.FactReply, Speaker: "designer", Project: "alpha",
+					RecordedAt: time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC),
+					QuotedText: quote, Mentions: recall.ExtractMentions(quote), Verified: true,
+					MessageID: "msg-r2", AgentID: "agent-designer",
 				}
-				if q.SourceRef == nil && tc.delete {
-					deleted = true // deleted after the discovery read, during synthesis
+				if changed {
+					switch tc.change {
+					case "delete":
+						return recall.Facts{Status: recall.StatusEmpty}, nil
+					case "parent_lost":
+						fact.Verified = false
+					case "body_changed":
+						fact.QuotedText = "The rotation key is swordfish now."
+						fact.Mentions = nil
+					case "truncated":
+						fact.Truncated = true
+					}
+				}
+				if q.SourceRef == nil && tc.change != "" {
+					changed = true // changed after the discovery read, during synthesis
 				}
 				return recall.Facts{
-					Status: recall.StatusOK,
-					AsOf:   time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC),
-					Facts: []recall.Fact{{
-						Ref: "f1", Kind: recall.FactReply, Speaker: "designer", Project: "alpha",
-						RecordedAt: time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC),
-						QuotedText: quote, Mentions: recall.ExtractMentions(quote), Verified: true,
-						MessageID: "msg-r2", AgentID: "agent-designer",
-					}},
+					Status:     recall.StatusOK,
+					AsOf:       time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC),
+					Facts:      []recall.Fact{fact},
 					KnownNames: []string{"designer", "alpha"},
 				}, nil
 			}
@@ -471,10 +588,10 @@ func TestRecallWire_SourceDeletedDuringSynthesisSuppressesAnswer(t *testing.T) {
 			quoted := false
 			credited := false
 			for _, s := range c.caps {
-				quoted = quoted || strings.Contains(s, "hunter-two")
+				quoted = quoted || strings.Contains(s, "hunter-two") || strings.Contains(s, "swordfish")
 				credited = credited || strings.Contains(strings.ToLower(s), "designer")
 			}
-			if !tc.delete {
+			if tc.change == "" {
 				if c.src == nil || c.src.State != voiceproto.AnswerSourceVerified || len(c.src.Sources) != 1 || !quoted {
 					t.Fatalf("control: answer.source=%+v caps=%q", c.src, c.caps)
 				}
@@ -491,13 +608,13 @@ func TestRecallWire_SourceDeletedDuringSynthesisSuppressesAnswer(t *testing.T) {
 				t.Fatalf("access_changed carried sources or ask_update: %+v", c.src)
 			}
 			if quoted || credited {
-				t.Fatalf("deleted source leaked into captions: %q", c.caps)
+				t.Fatalf("changed source leaked into captions: %q", c.caps)
 			}
 			if len(c.caps) != 1 || c.caps[0] != voiceproto.RecallAccessChangedText {
 				t.Fatalf("captions = %q, want only %q", c.caps, voiceproto.RecallAccessChangedText)
 			}
 			if c.start != nil || c.bin != 0 {
-				t.Fatalf("frames released for a deleted source: playback.start=%+v frames=%d", c.start, c.bin)
+				t.Fatalf("frames released for a changed source: playback.start=%+v frames=%d", c.start, c.bin)
 			}
 			deps.assertDiscoveryThenSourceRecheck(t, "msg-r2", "agent-designer")
 		})
