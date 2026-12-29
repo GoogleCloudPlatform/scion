@@ -3727,15 +3727,25 @@ export class ScionPageVoice extends LitElement {
       </div>`;
     }
     const sources = msg.sources ?? [];
+    // Only states that actually performed a source read may claim a "Checked" timestamp;
+    // ambiguous / unopened / unavailable / failed / timeout answers never read a source.
+    const hasSourceRead = msg.state === 'verified' || msg.state === 'unverified_fallback';
     // The card owns the single checked time; it stays (as unavailable) after figures are withdrawn.
-    const isInboxCard =
-      msg.answer_kind === 'inbox' &&
-      (msg.state === 'verified' || msg.state === 'unverified_fallback');
+    const isInboxCard = msg.answer_kind === 'inbox' && hasSourceRead;
+    const showCheckedAsOf = Boolean(msg.as_of) && !isInboxCard && hasSourceRead;
     // A visible Hub caption already carries the reason; do not repeat it as a generic line.
     const inboxReasonSpoken =
       msg.answer_kind === 'inbox' &&
       msg.reason !== undefined &&
       this.answerCaptionText(item.captions, msg) !== null;
+    const copy = inboxReasonSpoken ? '' : this.stateCopy(msg);
+    const hasBody =
+      isInboxCard ||
+      sources.length > 0 ||
+      msg.state === 'verified' ||
+      msg.state === 'unverified_fallback' ||
+      copy !== '';
+    if (!hasBody && !showCheckedAsOf) return nothing;
     return html`
       <div
         class="answer-block"
@@ -3760,10 +3770,10 @@ export class ScionPageVoice extends LitElement {
               </ul>`
             : msg.state === 'verified'
               ? html`<p class="muted">No saved source for this answer.</p>`
-              : inboxReasonSpoken
-                ? nothing
-                : html`<p data-answer-copy>${this.stateCopy(msg)}</p>`}
-        ${msg.as_of && !isInboxCard
+              : copy
+                ? html`<p data-answer-copy>${copy}</p>`
+                : nothing}
+        ${showCheckedAsOf && msg.as_of
           ? html`<p class="muted" data-answer-as-of>
               Checked <time datetime=${msg.as_of}>${formatSourceTime(msg.as_of)}</time>
             </p>`
