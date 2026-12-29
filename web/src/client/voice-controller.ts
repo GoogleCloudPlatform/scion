@@ -5687,7 +5687,7 @@ export class VoiceController {
           ...this.proactiveCards.filter((c) => c.update_id !== msg.update_id),
           msg,
         ];
-        void getVoiceProactiveStore().hydrateUnreadCount();
+        getVoiceProactiveStore().notifyLiveUpdateWake(msg.update_id);
         this.notify();
         break;
       }

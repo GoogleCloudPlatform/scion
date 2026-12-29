@@ -40,6 +40,7 @@ import {
   fetchProactivePreferences,
   getVoiceProactiveStore,
   postProactiveUpdateAction,
+  reconcileFullProactiveSnapshot,
   reconcileProactiveUpdates,
   VoiceProactiveApiError,
   type ProactiveLaterMode,
@@ -295,6 +296,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   private markSeenConflictRevisions = new Map<string, number>();
   private refreshInFlight = false;
   private refreshQueued = false;
+  private refreshQueuedFull = false;
 
   static override styles = css`
     :host {
@@ -1005,6 +1007,9 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   async loadUpdates(isDelta = false): Promise<void> {
     if (this.refreshInFlight) {
       this.refreshQueued = true;
+      if (!isDelta) {
+        this.refreshQueuedFull = true;
+      }
       return;
     }
     this.refreshInFlight = true;
@@ -1024,8 +1029,10 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         includeArchived: useCursor > 0,
       });
 
-      const merged =
-        useCursor > 0 ? reconcileProactiveUpdates(this.updates, res.updates) : res.updates;
+      const isCompleteFullSnapshot = useCursor === 0 && !res.truncated;
+      const merged = isCompleteFullSnapshot
+        ? reconcileFullProactiveSnapshot(this.updates, res.updates)
+        : reconcileProactiveUpdates(this.updates, res.updates);
 
       // Announce polite count-only changes for newly arrived updates after initial load.
       let newCount = 0;
@@ -1044,7 +1051,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       }
 
       this.updates = merged;
-      this.cursor = Math.max(this.cursor, res.next_cursor);
+      this.cursor = useCursor > 0 ? Math.max(this.cursor, res.next_cursor) : res.next_cursor;
       this.staleError = null;
       this.hasInitialLoad = true;
 
@@ -1072,9 +1079,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         }
       }
 
-      const unreadCount =
-        useCursor > 0 ? countUnreadPendingUpdates(merged) : res.unread_pending_count;
-      this.activeStore().setUnreadPendingCount(unreadCount, true);
+      this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(merged), true);
 
       void this.markVisibleUnseenCards(merged);
       // Preferences are only needed to explain pending cards; load them lazily.
@@ -1095,8 +1100,10 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       this.refreshing = false;
       this.refreshInFlight = false;
       if (this.refreshQueued) {
+        const queuedIsDelta = !this.refreshQueuedFull;
         this.refreshQueued = false;
-        void this.loadUpdates(true);
+        this.refreshQueuedFull = false;
+        void this.loadUpdates(queuedIsDelta);
       }
     }
   }
@@ -1339,8 +1346,10 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         includeArchived: true,
       });
       if (!canApply()) return;
-      this.updates = res.updates;
-      this.cursor = Math.max(this.cursor, res.next_cursor);
+      this.updates = res.truncated
+        ? reconcileProactiveUpdates(this.updates, res.updates)
+        : reconcileFullProactiveSnapshot(this.updates, res.updates);
+      this.cursor = res.next_cursor;
       this.staleError = null;
       this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
       const refreshed = res.updates.find((u) => u.id === updateId);
@@ -1561,7 +1570,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
           aria-disabled=${this.refreshing || this.loading ? 'true' : 'false'}
           @click=${(): void => {
             if (!this.refreshing && !this.loading) {
-              void this.loadUpdates(true);
+              void this.loadUpdates(false);
             }
           }}
         >

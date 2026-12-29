@@ -25,6 +25,7 @@ import {
   INSTALLATION_ID_STORAGE_KEY,
   LEGACY_PROACTIVE_INSTALLATION_ID_STORAGE_KEY,
   parseTimeInputToMinutes,
+  reconcileFullProactiveSnapshot,
   reconcileProactiveUpdates,
   resetVoiceProactiveStoreForTests,
   saveOutputSinkId,
@@ -502,5 +503,183 @@ describe('voice-proactive client state and API', () => {
       })
     );
     expect(digest.type).toBe('proactive.digest');
+  });
+
+  it('reconcileFullProactiveSnapshot drops absent revoked items while preserving newer local revisions', () => {
+    const existing = [
+      makeUpdate({
+        id: 'upd-dismissed',
+        delivery_status: 'dismissed',
+        revision: 2,
+        cursor_seq: 12,
+      }),
+      makeUpdate({ id: 'upd-revoked', delivery_status: 'pending', revision: 1, cursor_seq: 11 }),
+      makeUpdate({ id: 'upd-keep', delivery_status: 'pending', revision: 1, cursor_seq: 10 }),
+    ];
+    const snapshot = [
+      makeUpdate({ id: 'upd-dismissed', delivery_status: 'pending', revision: 1, cursor_seq: 9 }),
+      makeUpdate({ id: 'upd-keep', delivery_status: 'spoken', revision: 2, cursor_seq: 13 }),
+    ];
+
+    const merged = reconcileFullProactiveSnapshot(existing, snapshot);
+    expect(merged.map((u) => u.id)).toEqual(['upd-keep', 'upd-dismissed']);
+    expect(merged.find((u) => u.id === 'upd-revoked')).toBeUndefined();
+    expect(merged.find((u) => u.id === 'upd-dismissed')?.delivery_status).toBe('dismissed');
+    expect(merged.find((u) => u.id === 'upd-keep')?.delivery_status).toBe('spoken');
+  });
+
+  it('notifyLiveUpdateWake wakes mounted listeners and falls back to hydrateUnreadCount when unmounted', async () => {
+    const store = new VoiceProactiveStore({
+      storage: new MemoryStorage(),
+      channel: null,
+      setSinkIdSupported: false,
+      attachLiveListeners: false,
+    });
+    const received: Array<Record<string, unknown>> = [];
+    const unsubscribe = store.subscribeWake((detail) => {
+      received.push(detail as Record<string, unknown>);
+    });
+
+    store.notifyLiveUpdateWake('upd-42');
+    expect(received).toEqual([{ kind: 'update_changed', update_id: 'upd-42' }]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    unsubscribe();
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            updates: [makeUpdate({ id: 'upd-42', delivery_status: 'pending', seen_at: null })],
+            next_cursor: 10,
+            server_time: '2026-12-28T20:00:00Z',
+            unread_pending_count: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            updates: [],
+            next_cursor: 10,
+            server_time: '2026-12-28T20:00:00Z',
+            unread_pending_count: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+    store.notifyLiveUpdateWake('upd-42');
+    await vi.waitFor(() => {
+      expect(store.getState().unreadPendingCount).toBe(1);
+    });
+    store.dispose();
+  });
+
+  it('continues paging across empty advancing pages to reach authorized B and stops on stationary cursor', async () => {
+    const requestedCursors: number[] = [];
+    const authorizedB = makeUpdate({
+      id: 'upd-b-after-filtered-page',
+      sender_agent_slug: 'Beta',
+      delivery_status: 'pending',
+      seen_at: null,
+      cursor_seq: 60,
+      revision: 1,
+    });
+
+    fetchMock.mockImplementation((input: string) => {
+      const url = new URL(input, 'http://localhost');
+      const cursor = Number(url.searchParams.get('cursor') ?? '0');
+      requestedCursors.push(cursor);
+      if (cursor === 0) {
+        // Page 1: Hub filtered all rows (access/expiry) after advancing next_cursor to 50.
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              updates: [],
+              next_cursor: 50,
+              server_time: '2026-12-28T20:00:00Z',
+              unread_pending_count: 0,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (cursor === 50) {
+        // Page 2: Contains authorized B at cursor_seq 60.
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              updates: [authorizedB],
+              next_cursor: 60,
+              server_time: '2026-12-28T20:00:01Z',
+              unread_pending_count: 1,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      // Page 3: Stationary cursor (no progress).
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            updates: [],
+            next_cursor: 60,
+            server_time: '2026-12-28T20:00:02Z',
+            unread_pending_count: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    const result = await fetchAllProactiveUpdates({ cursor: 0, limit: 50, includeArchived: false });
+    expect(requestedCursors).toEqual([0, 50, 60]);
+    expect(result.updates.map((u) => u.id)).toEqual(['upd-b-after-filtered-page']);
+    expect(result.next_cursor).toBe(60);
+    expect(result.unread_pending_count).toBe(1);
+
+    // Badge hydration also traverses the empty advancing page to count authorized B.
+    requestedCursors.length = 0;
+    const store = new VoiceProactiveStore({
+      storage: new MemoryStorage(),
+      channel: null,
+      setSinkIdSupported: false,
+      attachLiveListeners: false,
+    });
+    const hydrated = await store.hydrateUnreadCount();
+    expect(requestedCursors).toEqual([0, 50, 60]);
+    expect(hydrated).toBe(1);
+    expect(store.getState().unreadPendingCount).toBe(1);
+    store.dispose();
+  });
+
+  it('reports truncated=true when maxPages cap is reached while next_cursor is still advancing', async () => {
+    fetchMock.mockImplementation((input: string) => {
+      const url = new URL(input, 'http://localhost');
+      const cursor = Number(url.searchParams.get('cursor') ?? '0');
+      const next = cursor + 10;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            updates: [makeUpdate({ id: `upd-${next}`, cursor_seq: next })],
+            next_cursor: next,
+            server_time: '2026-12-28T20:00:00Z',
+            unread_pending_count: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    const result = await fetchAllProactiveUpdates({
+      cursor: 0,
+      limit: 1,
+      includeArchived: false,
+      maxPages: 2,
+    });
+    expect(result.updates).toHaveLength(2);
+    expect(result.next_cursor).toBe(20);
+    expect((result as { truncated?: boolean }).truncated).toBe(true);
   });
 });
