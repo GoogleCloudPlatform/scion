@@ -56,12 +56,18 @@ The bundled helper:
   - `window.scionApp.getState()` — returns a shallow copy of the latest
     Hub-managed state snapshot received from Scion chrome, or `null` before
     state has arrived.
+  - `window.scionApp.getStateRevision()` — returns the numeric revision of the
+    latest Hub-managed state snapshot (`0` before state has arrived).
   - `window.scionApp.onState(fn)` — subscribes `fn(state, revision)` to
     Hub-managed state updates (invokes immediately if state has already arrived
     and on every subsequent `state` message; returns an unsubscribe function).
+  - `window.scionApp.onSettlement(fn)` — subscribes
+    `fn({ correlationId, status, reason })` to late terminal `completed` or
+    `failed` messages that arrive after `propose()` already resolved with
+    `accepted`. Returns an unsubscribe function.
   - `window.scionApp.propose(action, input)` — sends a `propose` message and
     returns a `Promise` resolving to
-    `{ status: "accepted" | "declined" | "failed" | "completed", reason?: string }`
+    `{ status: "accepted" | "declined" | "failed" | "completed", reason?: string, correlationId?: string }`
     (returns `{ status: "failed", reason: "not_ready" }` before `ready`).
     For zero-input actions (declared with `"input": {}`), pass `{}` or omit
     `input`.
@@ -218,6 +224,97 @@ if (res.status === "declined" && res.reason === "busy") {
 } else if (res.status === "failed") {
   setStatus("Action could not be sent: " + (res.reason || "unknown"));
 }
+```
+
+## Optimistic updates (optional helper and worked example)
+
+For low-latency interactive apps (such as boards, checklists, or toggles) that
+want immediate visual feedback while waiting for the owning agent's saved state,
+use the **optional** companion helper
+`interactive-app/scion-optimistic-helper.js` alongside
+`interactive-app/scion-app-helper.js`. Apps that do not load the companion
+helper keep existing `scion.app.v1` behavior unchanged.
+
+Copy both scripts into your bundle folder and load them in order as classic
+local scripts (works identically in Scion Web and MCP `srcdoc` adapters):
+
+```html
+<script src="./scion-app-helper.js"></script>
+<script src="./scion-optimistic-helper.js"></script>
+<script src="./app.js"></script>
+```
+
+See the worked Tic-Tac-Toe example in `interactive-app/examples/tictactoe/`
+(`index.html`, `styles.css`, `app.js`, `scion-app.json`, `scion-review.json`)
+for a complete self-contained reference implementation.
+
+### Rules for safe optimistic rendering
+
+1. **Start previews in the play `click` handler — never `pointerdown` or
+   `touchstart`:** `scion-app-helper.js` intercepts armed Review picks in a
+   capture-phase `click` listener. Starting a pending preview on `pointerdown`
+   or `touchstart` can flash a pending mark before Review consumes the click.
+   Always start optimistic marks in the normal `click` handler after checking
+   `window.scionApp.isReady() && !window.scionApp.isReviewArmed()`.
+2. **Wait for matching saved state, not `accepted`:** `propose()` resolves with
+   `{ status: "accepted", correlationId }` as soon as chrome submits the
+   request — before the owner finishes (`completed`) and before the follow-up
+   `state` push arrives, and the request can still fail later. Keep the pending
+   mark visible (for example a faded mark plus a subtle pending dot) until a
+   matching `state` snapshot arrives, then promote it to solid.
+3. **Keep derived aggregates on saved state:** Leave turn indicators, scores,
+   totals, and move history derived strictly from saved state until the
+   matching saved state arrives. Keep transient pending UI (`aria-hidden` dots,
+   temporary status copy) out of public `data-review-id` labels.
+4. **Reconcile every non-happy path without replaying moves:**
+   - **Declined / immediate failure:** remove the pending mark and surface the
+     reason (`busy`, `review_active`, cancelled, or error).
+   - **Late failure (after `accepted`):** `scion-optimistic-helper.js` listens
+     to `window.scionApp.onSettlement()` and removes the pending mark,
+     restoring the saved board and surfacing the failure.
+   - **Conflict / stale state:** when `matchesState(state, revision, entry)`
+     returns `"conflict"` (or `{ status: "conflict", message }`), remove the
+     pending mark, render the saved state, and explain what changed.
+   - **Uncertain outcome (timeout, disconnect, missing state after `completed`,
+     or mount rotation):** clear the pending mark and recheck saved state
+     without automatically replaying `propose()`.
+
+```js
+// Subscribe to saved state BEFORE creating the tracker so currentState is
+// updated before the tracker reconciles pending entries and triggers render().
+window.scionApp.onState(function (state, revision) {
+  currentState = state;
+  currentRevision = revision;
+  render();
+});
+
+const optimistic = window.scionOptimistic.createTracker({
+  app: window.scionApp,
+  onChange: () => render(),
+  onEvent: (ev) => {
+    if (ev.type === "conflict") setFeedback(ev.message, true);
+    else if (ev.type === "failed") setFeedback("Action failed — restored saved state.", true);
+    else if (ev.type === "uncertain") setFeedback("Outcome unconfirmed — check saved state.", true);
+  }
+});
+
+cellBtn.addEventListener("click", function () {
+  if (!window.scionApp.isReady() || window.scionApp.isReviewArmed()) return;
+  optimistic.submit({
+    key: "cell:" + cellIdx,
+    action: "make_move",
+    input: { cell: cellIdx },
+    preview: { cell: cellIdx, mark: currentState.turn, coord: "B2" },
+    matchesState: (state, rev, entry) => {
+      const val = state["c" + entry.preview.cell];
+      if (val === entry.preview.mark && rev > entry.baseRevision) return "matched";
+      if (val === "X" || val === "O") {
+        return { status: "conflict", message: "Square was already taken by " + val + "." };
+      }
+      return "pending";
+    }
+  });
+});
 ```
 
 ## Modeling state with `state.fields`

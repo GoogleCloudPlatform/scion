@@ -122,6 +122,56 @@ func TestInlineAuthoredBundle_UnchangedTicTacToe(t *testing.T) {
 	}
 }
 
+func TestInlineAuthoredBundle_WorkedOptimisticTicTacToe(t *testing.T) {
+	skillDir := filepath.Join("..", "..", "resources", "platform_skills", "scion-artifacts", "interactive-app")
+	tttDir := filepath.Join(skillDir, "examples", "tictactoe")
+
+	files := make(map[string][]byte)
+	for _, name := range []string{"index.html", "styles.css", "app.js", "scion-app.json", "scion-review.json"} {
+		b, err := os.ReadFile(filepath.Join(tttDir, name))
+		if err != nil {
+			t.Fatalf("read worked example %s: %v", name, err)
+		}
+		files[name] = b
+	}
+	for _, helper := range []string{"scion-app-helper.js", "scion-optimistic-helper.js"} {
+		b, err := os.ReadFile(filepath.Join(skillDir, helper))
+		if err != nil {
+			t.Fatalf("read helper %s: %v", helper, err)
+		}
+		files[helper] = b
+	}
+
+	fetchLocal := func(rel string) ([]byte, string, error) {
+		b, ok := files[rel]
+		if !ok {
+			return nil, "", fmt.Errorf("missing %q", rel)
+		}
+		return b, pickMediaType(rel, "", ""), nil
+	}
+
+	payload, err := inlineAuthoredBundle("index.html", files["index.html"], fetchLocal)
+	if err != nil {
+		t.Fatalf("inlineAuthoredBundle failed on worked optimistic tictactoe: %v", err)
+	}
+	if payload.Entry != "index.html" {
+		t.Fatalf("Entry = %q, want index.html", payload.Entry)
+	}
+	for _, relRef := range []string{`src="./scion-app-helper.js"`, `src="./scion-optimistic-helper.js"`, `src="./app.js"`, `href="./styles.css"`} {
+		if strings.Contains(payload.SrcdocHTML, relRef) {
+			t.Fatalf("expected relative reference %s to be inlined", relRef)
+		}
+	}
+	for _, want := range []string{`scion.app.v1:bootstrap`, `window.scionOptimistic`, `is-pending-mark`, `--scion-surface`} {
+		if !strings.Contains(payload.SrcdocHTML, want) {
+			t.Fatalf("expected inlined worked example srcdoc HTML to contain %q", want)
+		}
+	}
+	if len(payload.ReviewIDs) != 6 {
+		t.Fatalf("expected 6 preserved review IDs, got %d (%v)", len(payload.ReviewIDs), payload.ReviewIDs)
+	}
+}
+
 func TestInlineAuthoredBundle_InlinesLocalImagesAndCSSURLs(t *testing.T) {
 	files := map[string][]byte{
 		"index.html":   []byte(`<!doctype html><html><head><link rel="stylesheet" href="./s.css"><link rel="icon" href="./img/icon.png"></head><body><img src="./img/icon.png"><script src="./helper.js"></script></body></html>`),
