@@ -279,6 +279,8 @@ type HookStore struct {
 	OnGetWebhookEndpoint                               func(ctx context.Context, id string) (*store.WebhookEndpoint, error)
 	OnDeleteWebhookEndpoint                            func(ctx context.Context, projectID, id string) ([]string, []string, error)
 	OnCreateTrigger                                    func(ctx context.Context, trigger *store.Trigger) error
+	OnSumQuotaUsageWindow                              func(ctx context.Context, scopeKind, scopeID, projectScopeID string, startUTC, endUTC time.Time) (*store.QuotaUsageWindowSum, error)
+	OnSumQuotaUsageWindowBatch                         func(ctx context.Context, keys []store.QuotaUsageWindowKey) (map[store.QuotaUsageWindowKey]*store.QuotaUsageWindowSum, error)
 }
 
 func (h *HookStore) AddGroupMember(ctx context.Context, member *store.GroupMember) error {
@@ -1965,4 +1967,18 @@ func (h *HookStore) SetProjectAppResourceProvenance(ctx context.Context, project
 		return h.OnSetProjectAppResourceProvenance(ctx, projectID, items)
 	}
 	return h.Store.SetProjectAppResourceProvenance(ctx, projectID, items)
+}
+
+func (h *HookStore) SumQuotaUsageWindow(ctx context.Context, scopeKind, scopeID, projectScopeID string, startUTC, endUTC time.Time) (*store.QuotaUsageWindowSum, error) {
+	if h.OnSumQuotaUsageWindow != nil && h.Fault.Active() {
+		return h.OnSumQuotaUsageWindow(ctx, scopeKind, scopeID, projectScopeID, startUTC, endUTC)
+	}
+	return h.Store.SumQuotaUsageWindow(ctx, scopeKind, scopeID, projectScopeID, startUTC, endUTC)
+}
+
+func (h *HookStore) SumQuotaUsageWindowBatch(ctx context.Context, keys []store.QuotaUsageWindowKey) (map[store.QuotaUsageWindowKey]*store.QuotaUsageWindowSum, error) {
+	if h.OnSumQuotaUsageWindowBatch != nil && h.Fault.Active() {
+		return h.OnSumQuotaUsageWindowBatch(ctx, keys)
+	}
+	return h.Store.SumQuotaUsageWindowBatch(ctx, keys)
 }

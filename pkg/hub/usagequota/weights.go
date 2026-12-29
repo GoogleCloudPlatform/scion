@@ -267,16 +267,66 @@ type QuotaWeightedMillis struct {
 	CacheWrite int64 `json:"cache_write"`
 }
 
+// QuotaWeightedMillisExact holds exact decimal-string int64 companions for the
+// 4 weighted contributions (in thousandths of a quota unit) so JavaScript
+// clients never lose precision above Number.MAX_SAFE_INTEGER.
+type QuotaWeightedMillisExact struct {
+	Input      string `json:"input"`
+	Output     string `json:"output"`
+	CacheRead  string `json:"cache_read"`
+	CacheWrite string `json:"cache_write"`
+}
+
 // QuotaContribution is one revision's breakdown row inside
-// UsageBudgetEntry.Contributions.
+// UsageBudgetEntry.Contributions and GroupBudgetItem.Contributions.
 type QuotaContribution struct {
-	Revision       int64               `json:"revision"`
-	EffectiveFrom  time.Time           `json:"effective_from"`
-	Weights        QuotaWeightRates    `json:"weights"`
-	Raw            QuotaRawCounts      `json:"raw"`
-	WeightedMillis QuotaWeightedMillis `json:"weighted_millis"`
-	SubtotalMillis int64               `json:"subtotal_millis"`
-	Saturated      bool                `json:"saturated,omitempty"`
+	Revision            int64                     `json:"revision"`
+	EffectiveFrom       time.Time                 `json:"effective_from"`
+	Weights             QuotaWeightRates          `json:"weights"`
+	Raw                 QuotaRawCounts            `json:"raw"`
+	WeightedMillis      QuotaWeightedMillis       `json:"weighted_millis"`
+	WeightedMillisExact *QuotaWeightedMillisExact `json:"weighted_millis_exact,omitempty"`
+	SubtotalMillis      int64                     `json:"subtotal_millis"`
+	SubtotalExact       string                    `json:"subtotal_exact,omitempty"`
+	EventCount          int64                     `json:"event_count"`
+	ExcludedAnomalies   int64                     `json:"excluded_anomalies,omitempty"`
+	UnmeteredCalls      int64                     `json:"unmetered_calls,omitempty"`
+	Saturated           bool                      `json:"saturated,omitempty"`
+}
+
+// RuleCanBlock reports whether a budget rule is currently capable of blocking
+// launches: it has a finite positive cap, a blocking token_action, and no
+// active override at asOf. This is intentionally independent of pool
+// collection completeness so clients can distinguish "Collecting usage" from
+// whether the rule can currently block launches.
+func RuleCanBlock(capVal *int64, tokenAction string, overrideUntil *time.Time, asOf time.Time) bool {
+	if capVal == nil || *capVal <= 0 {
+		return false
+	}
+	if overrideUntil != nil && overrideUntil.After(asOf) {
+		return false
+	}
+	switch tokenAction {
+	case store.TokenActionPauseNew, store.TokenActionSuspendAndPause:
+		return true
+	default:
+		return false
+	}
+}
+
+// EvaluatePoolObservation derives API observation fields for a weighted group
+// pool in the window starting at windowStartUTC.
+// collectionComplete is true once an active (non-ended) observation episode
+// began on or before windowStartUTC (covering the entire current window).
+func EvaluatePoolObservation(obs *store.QuotaPoolObservation, windowStartUTC time.Time) (startedAt *time.Time, collectionComplete bool, hadGap bool) {
+	if obs == nil {
+		return nil, false, false
+	}
+	st := obs.StartedAt.UTC()
+	startedAt = &st
+	hadGap = obs.HadGap
+	collectionComplete = obs.EndedAt == nil && !obs.StartedAt.After(windowStartUTC)
+	return startedAt, collectionComplete, hadGap
 }
 
 // BuildContributions projects store.QuotaUsageWindowSum revision subtotals into
@@ -325,8 +375,18 @@ func BuildContributions(sum *store.QuotaUsageWindowSum) []QuotaContribution {
 				CacheRead:  r.CacheReadWeightedMillis,
 				CacheWrite: r.CacheWriteWeightedMillis,
 			},
-			SubtotalMillis: r.SubtotalMillis,
-			Saturated:      r.Saturated,
+			WeightedMillisExact: &QuotaWeightedMillisExact{
+				Input:      strconv.FormatInt(r.InputWeightedMillis, 10),
+				Output:     strconv.FormatInt(r.OutputWeightedMillis, 10),
+				CacheRead:  strconv.FormatInt(r.CacheReadWeightedMillis, 10),
+				CacheWrite: strconv.FormatInt(r.CacheWriteWeightedMillis, 10),
+			},
+			SubtotalMillis:    r.SubtotalMillis,
+			SubtotalExact:     strconv.FormatInt(r.SubtotalMillis, 10),
+			EventCount:        r.EventCount,
+			ExcludedAnomalies: r.ExcludedAnomalies,
+			UnmeteredCalls:    r.UnmeteredCalls,
+			Saturated:         r.Saturated,
 		})
 	}
 	return out

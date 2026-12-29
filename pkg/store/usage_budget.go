@@ -99,7 +99,18 @@ type QuotaUsageRevisionSubtotal struct {
 	CacheReadKnownEvents     int64     `json:"cacheReadKnownEvents"`
 	CacheWriteKnownEvents    int64     `json:"cacheWriteKnownEvents"`
 	ExcludedAnomalies        int64     `json:"excludedAnomalies"`
+	UnmeteredCalls           int64     `json:"unmeteredCalls"`
 	Saturated                bool      `json:"saturated"`
+}
+
+// QuotaUsageWindowKey uniquely identifies one weighted quota window query
+// inside SumQuotaUsageWindowBatch.
+type QuotaUsageWindowKey struct {
+	ScopeKind      string
+	ScopeID        string
+	ProjectScopeID string
+	StartUTC       time.Time
+	EndUTC         time.Time
 }
 
 // QuotaUsageWindowSum holds the saturating weighted quota sum, coverage
@@ -394,6 +405,12 @@ type UsageBudgetStore interface {
 	// per-revision subtotals ordered by weight_revision ASC.
 	SumQuotaUsageWindow(ctx context.Context, scopeKind, scopeID, projectScopeID string, startUTC, endUTC time.Time) (*QuotaUsageWindowSum, error)
 
+	// SumQuotaUsageWindowBatch batches multiple SumQuotaUsageWindow lookups
+	// into O(1) store queries (one quota_usage_daily query + one
+	// quota_weight_revisions query), returning one QuotaUsageWindowSum per
+	// distinct key.
+	SumQuotaUsageWindowBatch(ctx context.Context, keys []QuotaUsageWindowKey) (map[QuotaUsageWindowKey]*QuotaUsageWindowSum, error)
+
 	// SweepQuotaUsageDaily deletes up to limit closed quota_usage_daily rows
 	// strictly older than cutoffDayUTC (day_utc < utcDayStart(cutoffDayUTC)).
 	SweepQuotaUsageDaily(ctx context.Context, cutoffDayUTC time.Time, limit int) (int64, error)
@@ -414,4 +431,8 @@ type UsageBudgetStore interface {
 	// GetQuotaPoolObservation returns the observation record for
 	// (groupID, projectScopeID, windowKind), or ErrNotFound if never observed.
 	GetQuotaPoolObservation(ctx context.Context, groupID, projectScopeID, windowKind string) (*QuotaPoolObservation, error)
+
+	// ListQuotaPoolObservations returns all observation records for the given
+	// group IDs in a single query.
+	ListQuotaPoolObservations(ctx context.Context, groupIDs []string) ([]*QuotaPoolObservation, error)
 }

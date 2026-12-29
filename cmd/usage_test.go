@@ -123,6 +123,10 @@ func (s *stubUsageService) GetProjectBudgets(_ context.Context, projectID string
 	return s.nextBudgetsResp(), s.err
 }
 
+func (s *stubUsageService) GetProjectBudgetsWithOptions(ctx context.Context, projectID string, _ *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+	return s.GetProjectBudgets(ctx, projectID)
+}
+
 func (s *stubUsageService) GetMeBudgets(_ context.Context) (*hubclient.UsageBudgetsResponse, error) {
 	s.lastMethod = "me_budgets"
 	s.lastID = ""
@@ -130,9 +134,24 @@ func (s *stubUsageService) GetMeBudgets(_ context.Context) (*hubclient.UsageBudg
 	return s.nextBudgetsResp(), s.err
 }
 
+func (s *stubUsageService) GetMeBudgetsWithOptions(ctx context.Context, _ *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+	return s.GetMeBudgets(ctx)
+}
+
 func (s *stubUsageService) GetUserBudgets(_ context.Context, userID string) (*hubclient.UsageBudgetsResponse, error) {
 	s.lastMethod = "user_budgets"
 	s.lastID = userID
+	s.budgetGetCalls++
+	return s.nextBudgetsResp(), s.err
+}
+
+func (s *stubUsageService) GetUserBudgetsWithOptions(ctx context.Context, userID string, _ *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+	return s.GetUserBudgets(ctx, userID)
+}
+
+func (s *stubUsageService) GetAgentBudgets(_ context.Context, agentID string, _ *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+	s.lastMethod = "agent_budgets"
+	s.lastID = agentID
 	s.budgetGetCalls++
 	return s.nextBudgetsResp(), s.err
 }

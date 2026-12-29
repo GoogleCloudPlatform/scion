@@ -490,6 +490,9 @@ func (s *GroupStore) DeleteGroup(ctx context.Context, id string) error {
 		if err := releaseDeletedGroupReservationsTx(ctx, c, canonicalID, parentIDs); err != nil {
 			return fmt.Errorf("releasing usage reservations for group %s: %w", canonicalID, mapError(err))
 		}
+		if err := endQuotaPoolObservationsForGroupTx(ctx, c, canonicalID, time.Now().UTC()); err != nil {
+			return fmt.Errorf("ending quota pool observations for group %s: %w", canonicalID, err)
+		}
 		return nil
 	})
 }

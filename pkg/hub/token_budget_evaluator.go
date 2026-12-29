@@ -84,8 +84,25 @@ type BudgetThresholdCrossing struct {
 // transition, each crossing fires at most once even under concurrent evaluators.
 type BudgetThresholdHook func(ctx context.Context, crossing BudgetThresholdCrossing)
 
+// BudgetBlocker describes one exhausted blocking budget rule returned by
+// IsAgentScopeExhaustedForAction.
+type BudgetBlocker struct {
+	LimitName      string
+	Unit           string
+	ScopeKind      string
+	ScopeID        string
+	ProjectScopeID string
+	Consumed       int64
+	Cap            int64
+	WindowStartUTC time.Time
+	WindowEndUTC   time.Time
+	TokenAction    string
+	OverrideUntil  *time.Time
+}
+
 // BudgetExhaustionStatus is returned by IsScopeExhaustedForAction (Seam 2 for
-// P3.2 admission gate; extended in P9.2b for unit and D-unpriced cost budgets).
+// P3.2 admission gate; extended in P9.2b for unit and D-unpriced cost budgets,
+// and in P3 for all exhausted blocking rules).
 type BudgetExhaustionStatus struct {
 	Exhausted      bool
 	HasActiveCap   bool
@@ -99,6 +116,7 @@ type BudgetExhaustionStatus struct {
 	WindowStartUTC time.Time
 	WindowEndUTC   time.Time
 	TokenAction    string
+	Blockers       []BudgetBlocker
 
 	// Populated when an active blocking (action-matching, non-overridden, cap > 0)
 	// USD cost budget has unpriced metered events (cost_unpriced_events > 0) in
@@ -937,9 +955,7 @@ func (e *TokenBudgetEvaluator) IsAgentScopeExhaustedForAction(
 		// active cap for usage.unmeasured_policy=deny (D9, D-unpriced).
 		out.HasActiveCap = true
 		if st.State == store.UsageBudgetStateExhausted {
-			return &BudgetExhaustionStatus{
-				Exhausted:      true,
-				HasActiveCap:   true,
+			blocker := BudgetBlocker{
 				LimitName:      spec.limitName,
 				Unit:           spec.unit,
 				ScopeKind:      spec.scopeKind,
@@ -950,7 +966,23 @@ func (e *TokenBudgetEvaluator) IsAgentScopeExhaustedForAction(
 				WindowStartUTC: st.WindowStartUTC,
 				WindowEndUTC:   st.WindowEndUTC,
 				TokenAction:    action,
-			}, nil
+				OverrideUntil:  st.OverrideUntil,
+			}
+			out.Blockers = append(out.Blockers, blocker)
+			if !out.Exhausted {
+				out.Exhausted = true
+				out.LimitName = blocker.LimitName
+				out.Unit = blocker.Unit
+				out.ScopeKind = blocker.ScopeKind
+				out.ScopeID = blocker.ScopeID
+				out.ProjectScopeID = blocker.ProjectScopeID
+				out.Consumed = blocker.Consumed
+				out.Cap = blocker.Cap
+				out.WindowStartUTC = blocker.WindowStartUTC
+				out.WindowEndUTC = blocker.WindowEndUTC
+				out.TokenAction = blocker.TokenAction
+			}
+			continue
 		}
 		// Deny under usage.unmeasured_policy = deny fires only on unpriced
 		// metered events (cost_unpriced_events > 0). Unmetered usage

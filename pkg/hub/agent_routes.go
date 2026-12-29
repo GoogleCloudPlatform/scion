@@ -50,6 +50,7 @@ const (
 	AgentRouteSecrets                    AgentSubRouteID = "agents.secrets"
 	AgentRouteMetricsSummary             AgentSubRouteID = "agents.metrics.summary"
 	AgentRouteUsage                      AgentSubRouteID = "agents.usage"
+	AgentRouteUsageBudgets               AgentSubRouteID = "agents.usage.budgets"
 	AgentRouteUsageEvents                AgentSubRouteID = "agents.usage.events"
 	AgentRouteUsageCapabilities          AgentSubRouteID = "agents.usage.capabilities"
 	AgentRouteTrajectoryPrepare          AgentSubRouteID = "agents.trajectory.segments.prepare"
@@ -233,6 +234,7 @@ const (
 	opAgentProactiveEligibility         authzop.OperationID = "agent.proactive.eligibility"
 	opAgentMetricsReport                authzop.OperationID = "agent.metrics.report"
 	opAgentUsageRead                    authzop.OperationID = "agent.usage.read"
+	opAgentUsageBudgetsRead             authzop.OperationID = "agent.usage.budgets.read"
 	opAgentUsageIngest                  authzop.OperationID = "agent.usage.ingest"
 	opAgentUsageCapabilities            authzop.OperationID = "agent.usage.capabilities"
 	opAgentTrajectoryPrepare            authzop.OperationID = "agent.trajectory.segments.prepare"
@@ -317,6 +319,7 @@ var agentSubRouteTable = []agentSubRouteRow{
 	{id: AgentRouteSecrets, form: agentFormByID, segs: []string{"secrets"}, opaque: true},
 	{id: AgentRouteMetricsSummary, form: agentFormByID, segs: []string{"metrics", "summary"}, ops: getOp(opAgentMetricsRead)},
 	{id: AgentRouteUsage, form: agentFormByID, segs: []string{"usage"}, ops: getOp(opAgentUsageRead)},
+	{id: AgentRouteUsageBudgets, form: agentFormByID, segs: []string{"usage", "budgets"}, ops: getOp(opAgentUsageBudgetsRead)},
 	{id: AgentRouteUsageEvents, form: agentFormByID, segs: []string{"usage", "events"}, ops: postOp(opAgentUsageIngest)},
 	{id: AgentRouteUsageCapabilities, form: agentFormByID, segs: []string{"usage", "capabilities"}, ops: getOp(opAgentUsageCapabilities)},
 	{id: AgentRouteTrajectoryPrepare, form: agentFormByID, segs: []string{"trajectory", "segments:prepare"}, ops: postOp(opAgentTrajectoryPrepare)},

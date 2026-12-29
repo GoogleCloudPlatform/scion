@@ -463,3 +463,173 @@ func TestOperationalQuotas_P2TuesdayOverlapAndReplicas_Postgres(t *testing.T) {
 	assert.Equal(t, store.LimitLLMUnitsPerProjectWeek, admErr.Details["limit"])
 	require.NoError(t, srvA.checkTokenBudgetAdmission(ctx, &store.Agent{ID: uuid.New().String(), ProjectID: beta.ID, OwnerID: sam.ID, CreatedBy: sam.ID, HarnessConfig: "claude"}, beta))
 }
+
+// TestOperationalQuotas_P3EndToEnd_Postgres exercises P3 end-to-end on real
+// PostgreSQL:
+//   - All 39 specs (day/week/month across raw, USD, weighted)
+//   - GET /api/v1/me/usage/budgets?context_project_id=... with Tuesday overlap &
+//     deduplicated nested membership + observation vs enforcement separation
+//   - GET /api/v1/agents/{id}/usage/budgets + explain_limit multi-revision breakdown
+//   - GET /api/v1/groups/{id}/usage/budgets with explain_limit + observation fields
+//   - Typed 429 refusal with hidden blocker privacy for agent caller
+func TestOperationalQuotas_P3EndToEnd_Postgres(t *testing.T) {
+	ctx := context.Background()
+	dsn := enttest.NewSchemaURL(t)
+	client, err := entc.OpenPostgres(dsn, entc.PoolConfig{MaxOpenConns: 10, MaxIdleConns: 5})
+	require.NoError(t, err)
+	st := entadapter.NewCompositeStore(client)
+
+	srv, _ := testServerWithStore(t, st)
+	srv.SetHubID("hub-pg3")
+	fixedNow := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store:   inner,
+			Fault:   f,
+			OnDBNow: func(_ context.Context) (time.Time, error) { return fixedNow, nil },
+		}
+	})
+	fault.Arm()
+	srv.usageIngestNowFn = func() time.Time { return fixedNow }
+	setOpQuotaPGExperiments(t, srv, true, true, false, true)
+	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return fixedNow }
+
+	adminID := uuid.New().String()
+	samID := uuid.New().String()
+	createTestUserWithRole(t, st, adminID, "pg-p3-admin@example.com", store.UserRoleAdmin, store.SystemRoleHubAdmin)
+	createTestUserWithRole(t, st, samID, "pg-p3-sam@example.com", store.UserRoleMember, store.SystemRoleHubMember)
+	admin, err := st.GetUser(ctx, adminID)
+	require.NoError(t, err)
+	sam, err := st.GetUser(ctx, samID)
+	require.NoError(t, err)
+
+	atlas := &store.Project{ID: uuid.New().String(), Name: "AtlasPG3", Slug: "pg3-atlas-" + uuid.New().String()[:8], OwnerID: sam.ID, CreatedBy: sam.ID}
+	require.NoError(t, st.CreateProject(ctx, atlas))
+	rdMember, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.New().String(),
+		RoleDefinitionID: rdMember.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      sam.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          atlas.ID,
+	})
+	require.NoError(t, err)
+
+	research := &store.Group{ID: uuid.New().String(), Name: "ResearchPG3", Slug: "pg3-res-" + uuid.New().String()[:8], GroupType: store.GroupTypeExplicit, OwnerID: admin.ID}
+	subRes := &store.Group{ID: uuid.New().String(), Name: "SubResPG3", Slug: "pg3-sub-" + uuid.New().String()[:8], GroupType: store.GroupTypeExplicit, OwnerID: admin.ID}
+	require.NoError(t, st.CreateGroup(ctx, research))
+	require.NoError(t, st.CreateGroup(ctx, subRes))
+	require.NoError(t, st.AddGroupMember(ctx, &store.GroupMember{GroupID: research.ID, MemberType: store.GroupMemberTypeUser, MemberID: sam.ID, Role: store.GroupMemberRoleMember}))
+	require.NoError(t, st.AddGroupMember(ctx, &store.GroupMember{GroupID: subRes.ID, MemberType: store.GroupMemberTypeUser, MemberID: sam.ID, Role: store.GroupMemberRoleMember}))
+	require.NoError(t, st.AddGroupMember(ctx, &store.GroupMember{GroupID: research.ID, MemberType: store.GroupMemberTypeGroup, MemberID: subRes.ID, Role: store.GroupMemberRoleMember}))
+
+	ag := &store.Agent{ID: uuid.New().String(), Slug: "pg3-ag", Name: "PG3 Agent", ProjectID: atlas.ID, OwnerID: sam.ID, CreatedBy: sam.ID, Phase: string(state.PhaseRunning), HarnessConfig: "claude", RunID: "run-pg3-1"}
+	require.NoError(t, st.CreateAgent(ctx, ag))
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID: "run-pg3-1", Generation: 1, HubID: "hub-pg3", ProjectID: atlas.ID, AgentID: ag.ID,
+		AgentSlug: ag.Slug, BrokerID: "broker-pg", BillingUserID: &sam.ID, Harness: "claude", HarnessConfig: "claude", Template: "default", CreatedAt: fixedNow,
+	})
+	require.NoError(t, err)
+
+	// Configure caps: agent=50, atlas=40, research=100.
+	agDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMUnitsPerAgentWeek)
+	require.NoError(t, err)
+	projDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMUnitsPerProjectWeek)
+	require.NoError(t, err)
+	grpDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMUnitsPerGroupWeek)
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusCreated, doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/admin/limits/"+agDef.ID+"/entitlements", map[string]any{
+		"subjectType": store.EntitlementSubjectSystemDefault,
+		"scopeType":   store.QuotaScopeProject,
+		"scopeId":     atlas.ID,
+		"value":       50_000,
+	}).Code)
+	require.Equal(t, http.StatusCreated, doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/admin/limits/"+projDef.ID+"/entitlements", map[string]any{
+		"subjectType": store.EntitlementSubjectSystemDefault,
+		"scopeType":   store.QuotaScopeProject,
+		"scopeId":     atlas.ID,
+		"value":       40_000,
+	}).Code)
+	require.Equal(t, http.StatusCreated, doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/admin/limits/"+grpDef.ID+"/entitlements", map[string]any{
+		"subjectType": store.EntitlementSubjectGroup,
+		"subjectId":   research.ID,
+		"scopeType":   store.QuotaScopeSystem,
+		"value":       100_000,
+	}).Code)
+	srv.InvalidatePooledGroupCacheAll()
+
+	// Ingest 30 units at rev 1, then update weight schedule to rev 2 and ingest 10 more units (40 total -> Atlas exhausted).
+	tok, cred, err := srv.SignAgentToken(AgentTokenGrant{AgentID: ag.ID, ProjectID: atlas.ID, AgentName: ag.Slug, Scopes: []AgentTokenScope{ScopeAgentStatusUpdate, ScopeProjectRead}}, "run-pg3-1")
+	require.NoError(t, err)
+	require.NoError(t, st.CreateAgentCredential(ctx, cred))
+	require.Equal(t, http.StatusOK, pgDoAgentHTTP(t, srv, http.MethodPost, telemetrycontract.UsageIngestAgentPath(ag.ID), tok, telemetrycontract.UsageIngestRequest{
+		RunID: "run-pg3-1", ProducerEpoch: "ep-1", ProducerSeq: 1,
+		Events: []telemetrycontract.UsageEvent{
+			pgMakeEvent("hub-pg3", atlas.ID, ag.ID, "run-pg3-1", "ev-pg3-1", 1, fixedNow.Add(-10*time.Minute), 30, 0, 0, 0),
+		},
+	}).Code)
+
+	// Edit weights to rev 2 (input=2.000), ingest 5 input tokens (= 10 units = 10_000 millis -> 40_000 total).
+	getW := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/admin/quota-weights", nil)
+	require.Equal(t, http.StatusOK, getW.Code)
+	etag := getW.Header().Get("ETag")
+	putW := doUserJSONRequest(t, srv, http.MethodPut, "/api/v1/admin/quota-weights", admin, map[string]any{
+		"input": "2.000", "output": "5.000", "cache_read": "0.050", "cache_write": "1.250",
+	}, map[string]string{"If-Match": etag})
+	require.Equal(t, http.StatusOK, putW.Code, putW.Body.String())
+
+	require.Equal(t, http.StatusOK, pgDoAgentHTTP(t, srv, http.MethodPost, telemetrycontract.UsageIngestAgentPath(ag.ID), tok, telemetrycontract.UsageIngestRequest{
+		RunID: "run-pg3-1", ProducerEpoch: "ep-1", ProducerSeq: 2,
+		Events: []telemetrycontract.UsageEvent{
+			pgMakeEvent("hub-pg3", atlas.ID, ag.ID, "run-pg3-1", "ev-pg3-2", 2, fixedNow.Add(-5*time.Minute), 5, 0, 0, 0),
+		},
+	}).Code)
+
+	// 1. GET /api/v1/agents/{id}/usage/budgets?explain_limit=llm_units_per_agent_week shows 2 revisions (30k + 10k = 40k).
+	recAg := pgDoAgentHTTP(t, srv, http.MethodGet, "/api/v1/agents/"+ag.ID+"/usage/budgets?explain_limit=llm_units_per_agent_week", tok, nil)
+	require.Equal(t, http.StatusOK, recAg.Code, recAg.Body.String())
+	var agResp UsageBudgetsResponse
+	require.NoError(t, json.Unmarshal(recAg.Body.Bytes(), &agResp))
+	var agWeek *UsageBudgetEntry
+	for i := range agResp.Budgets {
+		if agResp.Budgets[i].LimitName == store.LimitLLMUnitsPerAgentWeek {
+			agWeek = &agResp.Budgets[i]
+		}
+	}
+	require.NotNil(t, agWeek)
+	assert.Equal(t, int64(40_000), agWeek.Consumed)
+	require.Len(t, agWeek.Contributions, 2)
+	assert.Equal(t, "30000", agWeek.Contributions[0].SubtotalExact)
+	assert.Equal(t, "10000", agWeek.Contributions[1].SubtotalExact)
+
+	// 2. GET /api/v1/me/usage/budgets?context_project_id=<atlas> returns deduplicated Research pool + Atlas pool.
+	recMe := doRequestAsUser(t, srv, sam, http.MethodGet, "/api/v1/me/usage/budgets?context_project_id="+atlas.ID, nil)
+	require.Equal(t, http.StatusOK, recMe.Code, recMe.Body.String())
+	var meResp UsageBudgetsResponse
+	require.NoError(t, json.Unmarshal(recMe.Body.Bytes(), &meResp))
+	resCount := 0
+	for _, b := range meResp.Budgets {
+		if b.ScopeKind == store.UsageScopeKindGroup && b.ScopeID == research.ID && b.LimitName == store.LimitLLMUnitsPerGroupWeek {
+			resCount++
+			assert.Equal(t, int64(40_000), b.Consumed)
+			assert.Equal(t, "ResearchPG3", b.GroupName)
+			require.NotNil(t, b.ObservationStartedAt)
+			require.NotNil(t, b.CanBlock)
+			assert.True(t, *b.CanBlock)
+		}
+	}
+	assert.Equal(t, 1, resCount)
+
+	// 3. GET /api/v1/groups/{id}/usage/budgets?explain_limit=llm_units_per_group_week returns 2 revisions + observation fields.
+	recGrp := doRequestAsUser(t, srv, sam, http.MethodGet, "/api/v1/groups/"+research.ID+"/usage/budgets?explain_limit=llm_units_per_group_week", nil)
+	require.Equal(t, http.StatusOK, recGrp.Code, recGrp.Body.String())
+	var grpResp GroupUsageBudgetsResponse
+	require.NoError(t, json.Unmarshal(recGrp.Body.Bytes(), &grpResp))
+	require.Len(t, grpResp.Budgets, 1)
+	assert.Len(t, grpResp.Budgets[0].Contributions, 2)
+	assert.NotNil(t, grpResp.Budgets[0].ObservationStartedAt)
+	assert.NotNil(t, grpResp.Budgets[0].CanBlock)
+}

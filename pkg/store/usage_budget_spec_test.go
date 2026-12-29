@@ -24,7 +24,7 @@ import (
 
 func TestUsageBudgetLimitSpecTable(t *testing.T) {
 	all := AllUsageBudgetLimitSpecs()
-	require.Len(t, all, 21, "expected 8 llm_tokens + 8 llm_cost + 5 llm_units specs")
+	require.Len(t, all, 39, "expected 12 llm_tokens + 12 llm_cost + 15 llm_units specs")
 
 	seen := make(map[string]struct{}, len(all))
 	var tokenCount, costCount, unitCount, pooledCount int
@@ -76,33 +76,35 @@ func TestUsageBudgetLimitSpecTable(t *testing.T) {
 		}
 	}
 
-	assert.Equal(t, 8, tokenCount)
-	assert.Equal(t, 8, costCount)
-	assert.Equal(t, 5, unitCount)
-	assert.Equal(t, 4, pooledCount)
-	assert.Len(t, PooledGroupBudgetLimitNames(), 4)
+	assert.Equal(t, 12, tokenCount)
+	assert.Equal(t, 12, costCount)
+	assert.Equal(t, 15, unitCount)
+	assert.Equal(t, 6, pooledCount)
+	assert.Len(t, PooledGroupBudgetLimitNames(), 6)
+	assert.NotContains(t, PooledGroupBudgetLimitNames(), LimitLLMUnitsPerGroupDay)
 	assert.NotContains(t, PooledGroupBudgetLimitNames(), LimitLLMUnitsPerGroupWeek)
-	assert.Equal(t, []string{LimitLLMUnitsPerGroupWeek}, WeightedPooledGroupBudgetLimitNames())
-	assert.Len(t, UsageBudgetLimitSpecsByResourceType(LimitResourceTypeLLMTokens), 8)
-	assert.Len(t, UsageBudgetLimitSpecsByResourceType(LimitResourceTypeLLMCost), 8)
-	assert.Len(t, UsageBudgetLimitSpecsByResourceType(LimitResourceTypeLLMUnits), 5)
+	assert.NotContains(t, PooledGroupBudgetLimitNames(), LimitLLMUnitsPerGroupMonth)
+	assert.Equal(t, []string{LimitLLMUnitsPerGroupDay, LimitLLMUnitsPerGroupWeek, LimitLLMUnitsPerGroupMonth}, WeightedPooledGroupBudgetLimitNames())
+	assert.Len(t, UsageBudgetLimitSpecsByResourceType(LimitResourceTypeLLMTokens), 12)
+	assert.Len(t, UsageBudgetLimitSpecsByResourceType(LimitResourceTypeLLMCost), 12)
+	assert.Len(t, UsageBudgetLimitSpecsByResourceType(LimitResourceTypeLLMUnits), 15)
 
 	// Existing UsageBudgetLimitSpecsByScope keeps operational quotas excluded.
 	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindAgent, false), 0)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindProject, false), 2)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindProject, true), 4)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUser, false), 2)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUser, true), 4)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUserProject, true), 4)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindGroup, true), 4)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindProject, false), 3)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindProject, true), 6)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUser, false), 3)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUser, true), 6)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUserProject, true), 6)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindGroup, true), 6)
 
 	// Filtered helper independently gates pricing and operational quotas across all 5 scopes.
-	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindAgent, false, true), 1)
-	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindUser, false, true), 3)
-	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindUser, true, true), 5)
-	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindUserProject, false, true), 3)
-	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindProject, false, true), 3)
-	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindGroup, false, true), 3)
+	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindAgent, false, true), 3)
+	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindUser, false, true), 6)
+	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindUser, true, true), 9)
+	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindUserProject, false, true), 6)
+	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindProject, false, true), 6)
+	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindGroup, false, true), 6)
 
 	assert.False(t, IsUsageBudgetResourceType("agent"))
 	assert.False(t, UsageBudgetResourceRequiresPricing(LimitResourceTypeLLMTokens))

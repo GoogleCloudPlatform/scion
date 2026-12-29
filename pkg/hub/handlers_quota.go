@@ -340,6 +340,10 @@ func (s *Server) createLimitDefinition(w http.ResponseWriter, r *http.Request, u
 		BadRequest(w, "resource type is required")
 		return
 	}
+	if store.IsUsageBudgetResourceType(req.ResourceType) {
+		BadRequest(w, "metered usage budget limit definitions are system-managed and cannot be created with custom names")
+		return
+	}
 
 	// unit is trimmed but not required: it is optional (the admin UI treats
 	// it as optional, rendering "—"), and unit is not read by quota

@@ -1055,6 +1055,9 @@ func (s *ProjectStore) DeleteProject(ctx context.Context, id string) error {
 		if err := checkNoActiveWorkspaceMigration(ctx, client, uid); err != nil {
 			return err
 		}
+		if err := endQuotaPoolObservationsForProjectTx(ctx, client, uid.String(), time.Now().UTC()); err != nil {
+			return err
+		}
 		if err := client.Project.DeleteOneID(uid).Exec(ctx); err != nil {
 			return mapError(err)
 		}
