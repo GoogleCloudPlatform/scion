@@ -82,6 +82,17 @@ const (
 	SendModeBlankComposer SendMode = "blank_composer" // EnforcePreSendGround == true, unbound speech + client draft cap
 )
 
+// InboxMode describes the actual Scion Inbox behavior active in the session,
+// derived from Inbox read availability and whether the provider supplies
+// verified speech input for audio-only turns.
+type InboxMode string
+
+const (
+	InboxModeUnavailable InboxMode = "unavailable" // Inbox read not available in session
+	InboxModeSpoken      InboxMode = "spoken"      // verified speech input available (spoken or typed requests)
+	InboxModeTypedOnly   InboxMode = "typed_only"  // unbound speech input (typed request required; voice-only fails closed)
+)
+
 // MaxWebHelpItems caps the number of items projected to /voice "What can I ask?".
 const MaxWebHelpItems = 8
 
@@ -152,6 +163,7 @@ type Snapshot struct {
 	Revision         uint64
 	Provider         string
 	SendMode         SendMode
+	InboxMode        InboxMode
 	CallerCanOpenBox bool
 	Tasks            []ResolvedTask
 	AllowedKinds     []recall.Kind
@@ -163,6 +175,16 @@ const BlankComposerSpokenPhrase = "I can open a blank message. You choose the re
 
 // DraftConfirmSpokenPhrase is the spoken phrase for verified-speech draft confirmation.
 const DraftConfirmSpokenPhrase = "I can prepare a draft for you to review."
+
+// TypedInboxSpokenPhrase is the spoken help guidance when Inbox reads are
+// enabled but the provider cannot verify audio-only speech input and the caller
+// cannot open the Inbox page directly.
+const TypedInboxSpokenPhrase = "To check your Scion Inbox, type your request."
+
+// TypedOrOpenInboxSpokenPhrase is the spoken help guidance when Inbox reads are
+// enabled, the provider cannot verify audio-only speech input, and the caller is
+// authorized to open the Scion Inbox page.
+const TypedOrOpenInboxSpokenPhrase = "To check your Scion Inbox, type your request or open your Inbox."
 
 var registry = []TaskDef{
 	{
@@ -306,8 +328,8 @@ var registry = []TaskDef{
 // missing prerequisite resolves to AvailabilityUnavailable.
 func Resolve(facts SessionFacts) Snapshot {
 	sendMode := resolveSendMode(facts)
+	inboxMode := resolveInboxMode(facts)
 	recallBase := facts.RecallEnabled && facts.ProviderSupportsRecall && facts.ClientSupportsRecall
-	inboxAvail := facts.InboxReadAvailable && facts.ProviderSupportsRecall && facts.ClientSupportsRecall
 
 	resolved := make([]ResolvedTask, 0, len(registry))
 	var allowedKinds []recall.Kind
@@ -320,8 +342,17 @@ func Resolve(facts SessionFacts) Snapshot {
 		case TaskHelp:
 			avail = AvailabilityAvailable
 		case TaskInboxSummary:
-			if inboxAvail {
+			switch inboxMode {
+			case InboxModeSpoken:
 				avail = AvailabilityAvailable
+			case InboxModeTypedOnly:
+				avail = AvailabilityAvailable
+				d.Label = "Check your Scion Inbox (by typing)"
+				d.SpokenPhrase = "check your Scion Inbox when you type your request"
+				d.ExampleAsk = "Type: What needs my attention?"
+				d.BoundaryPhrase = "I can’t check your Scion Inbox from voice alone."
+			default:
+				avail = AvailabilityUnavailable
 			}
 		case TaskContactAgent:
 			switch sendMode {
@@ -397,6 +428,7 @@ func Resolve(facts SessionFacts) Snapshot {
 		Revision:         facts.Revision,
 		Provider:         facts.Provider,
 		SendMode:         sendMode,
+		InboxMode:        inboxMode,
 		CallerCanOpenBox: facts.CallerCanOpenInbox,
 		Tasks:            resolved,
 		AllowedKinds:     normalizeAllowedKinds(allowedKinds),
@@ -414,6 +446,16 @@ func normalizeAllowedKinds(allowed []recall.Kind) []recall.Kind {
 		}
 	}
 	return out
+}
+
+func resolveInboxMode(facts SessionFacts) InboxMode {
+	if !facts.InboxReadAvailable || !facts.ProviderSupportsRecall || !facts.ClientSupportsRecall {
+		return InboxModeUnavailable
+	}
+	if facts.ProviderHasVerifiedSpeechInput {
+		return InboxModeSpoken
+	}
+	return InboxModeTypedOnly
 }
 
 func resolveSendMode(facts SessionFacts) SendMode {
@@ -530,6 +572,9 @@ func (s Snapshot) WebHelpStatus() string {
 
 // WebHelpBoundary returns a single plain boundary sentence for /voice.
 func (s Snapshot) WebHelpBoundary() string {
+	if s.InboxMode == InboxModeTypedOnly {
+		return "I can’t check your Scion Inbox from voice alone, and I can’t approve a decision for you."
+	}
 	if s.AllowsTask(TaskInboxSummary) {
 		return "I can’t approve a decision for you."
 	}

@@ -562,8 +562,12 @@ func TestInboxConfirm_SkipsUnanswerablePromptWithoutVerifiedSpeechInput(t *testi
 					t.Fatal("turn 1 expected spoken limitation")
 				}
 				srcs1 := answerSources(msgs1)
-				if len(srcs1) != 1 || srcs1[0].State != AnswerSourceAmbiguous || srcs1[0].Inbox != nil {
-					t.Fatalf("turn 1 answer.source = %+v", srcs1)
+				wantKind := AnswerKindRecall
+				if mode.facts != nil && mode.facts.CallerCanOpenInbox {
+					wantKind = AnswerKindInbox
+				}
+				if len(srcs1) != 1 || srcs1[0].State != AnswerSourceAmbiguous || srcs1[0].AnswerKind != wantKind || srcs1[0].Inbox != nil || len(srcs1[0].Sources) != 0 {
+					t.Fatalf("turn 1 answer.source = %+v, want state=%q kind=%q", srcs1, AnswerSourceAmbiguous, wantKind)
 				}
 				if err := srcs1[0].Validate(); err != nil {
 					t.Fatalf("turn 1 answer.source invalid: %v", err)
@@ -677,6 +681,133 @@ func TestInboxConfirm_SkipsUnanswerablePromptWithoutVerifiedSpeechInput(t *testi
 		rig.turn(t, "Yes")
 		if rig.rec.reads != 1 || rig.rec.accessCalls != 1 || len(rig.disp.SentDMs()) != 0 {
 			t.Fatalf("turn 2 confirmed read: reads=%d access=%d dms=%d, want 1/1/0", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
+		}
+	})
+}
+
+func TestInboxConfirm_UnverifiedRequestAnswerKindGatedOnCallerCanOpenInbox(t *testing.T) {
+	t.Run("authorized_caller_with_inbox_cap_emits_AnswerKindInbox", func(t *testing.T) {
+		facts := inboxCatalogFacts(false)
+		facts.CallerCanOpenInbox = true
+		rig := newInboxConfirmRigWithConfig(t, nil, facts, inboxPlan("fc_1", nil))
+
+		msgs, _ := rig.turn(t, "")
+		if rig.rec.reads != 0 || rig.rec.accessCalls != 0 || len(rig.disp.SentDMs()) != 0 {
+			t.Fatalf("unexpected side effects: reads=%d access=%d dms=%d", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
+		}
+		srcs := answerSources(msgs)
+		if len(srcs) != 1 || srcs[0].State != AnswerSourceAmbiguous || srcs[0].AnswerKind != AnswerKindInbox || srcs[0].Inbox != nil || len(srcs[0].Sources) != 0 {
+			t.Fatalf("answer.source = %+v, want ambiguous/inbox without payload", srcs)
+		}
+		if err := srcs[0].Validate(); err != nil {
+			t.Fatalf("answer.source invalid: %v", err)
+		}
+	})
+
+	t.Run("unauthorized_caller_emits_AnswerKindRecall", func(t *testing.T) {
+		facts := inboxCatalogFacts(false)
+		facts.CallerCanOpenInbox = false
+		rig := newInboxConfirmRigWithConfig(t, nil, facts, inboxPlan("fc_1", nil))
+
+		msgs, _ := rig.turn(t, "")
+		if rig.rec.reads != 0 || rig.rec.accessCalls != 0 || len(rig.disp.SentDMs()) != 0 {
+			t.Fatalf("unexpected side effects: reads=%d access=%d dms=%d", rig.rec.reads, rig.rec.accessCalls, len(rig.disp.SentDMs()))
+		}
+		srcs := answerSources(msgs)
+		if len(srcs) != 1 || srcs[0].State != AnswerSourceAmbiguous || srcs[0].AnswerKind != AnswerKindRecall || srcs[0].Inbox != nil {
+			t.Fatalf("answer.source = %+v, want ambiguous/recall", srcs)
+		}
+	})
+
+	t.Run("legacy_client_without_inbox_read_v1_emits_AnswerKindRecall", func(t *testing.T) {
+		facts := inboxCatalogFacts(false)
+		facts.CallerCanOpenInbox = true
+		prov := &scriptedConfirmProvider{SimProvider: NewSimProvider(), turns: []func(UtteranceRequest) ProviderPlan{inboxPlan("fc_1", nil)}}
+		disp := NewSimDispatcher([]DirectoryAgent{{AgentID: "build", Project: "atlas", DisplayName: "Build", Allowed: true}})
+		sess := NewSession(prov, disp, SessionConfig{
+			SessionID:            "vs_inbox_legacy_cap",
+			Directory:            []DirectoryAgent{{AgentID: "build", Project: "atlas", DisplayName: "Build", Allowed: true}},
+			EnforcePreSendGround: true,
+			CatalogFacts:         facts,
+		})
+		sess.SetExtSubprotocol(true)
+		rec := &inboxRecaller{facts: seededInbox(t), allow: true}
+		sess.SetRecall(rec, true)
+		sess.SetReadKinds([]recall.Kind{recall.KindInbox})
+		sess.SetRecallTuning(0, time.Hour, 0)
+		ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+			V:            ProtocolVersion,
+			Type:         TypeSessionHello,
+			ClientKind:   ClientKindWeb,
+			Audio:        DefaultAudioFormat(),
+			Capabilities: []string{CapabilityRecall, CapabilityDirectAnswers}, // no CapabilityInboxReadV1
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess.DrainOutbound()
+
+		if err := sess.HandleInputStart(InputStartMessage{
+			V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: "u_leg", StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+		}, "req_leg", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := sess.HandleInputEnd(context.Background(), InputEndMessage{
+			V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: "u_leg", StreamID: 1, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		msgs, _ := sess.DrainOutbound()
+		srcs := answerSources(msgs)
+		if len(srcs) != 1 || srcs[0].State != AnswerSourceUnavailable || srcs[0].AnswerKind != AnswerKindRecall || srcs[0].Inbox != nil {
+			t.Fatalf("legacy client answer.source = %+v, want unavailable/recall without inbox payload", srcs)
+		}
+	})
+
+	t.Run("mid_session_catalog_revocation_drops_AnswerKindInbox", func(t *testing.T) {
+		facts := inboxCatalogFacts(false)
+		facts.CallerCanOpenInbox = true
+		rig := newInboxConfirmRigWithConfig(t, nil, facts, inboxPlan("fc_1", nil), inboxPlan("fc_2", nil))
+
+		msgs1, _ := rig.turn(t, "")
+		if srcs1 := answerSources(msgs1); len(srcs1) != 1 || srcs1[0].AnswerKind != AnswerKindInbox {
+			t.Fatalf("turn 1 answer.source = %+v, want inbox", srcs1)
+		}
+
+		rev2 := *facts
+		rev2.Revision = 2
+		rev2.CallerCanOpenInbox = false
+		if !rig.sess.RefreshCatalog(rev2) {
+			t.Fatal("RefreshCatalog rev 2 failed")
+		}
+		rig.sess.DrainOutbound()
+
+		msgs2, _ := rig.turn(t, "")
+		if srcs2 := answerSources(msgs2); len(srcs2) != 1 || srcs2[0].State != AnswerSourceAmbiguous || srcs2[0].AnswerKind != AnswerKindRecall {
+			t.Fatalf("turn 2 answer.source = %+v, want ambiguous/recall after revocation", srcs2)
+		}
+	})
+
+	t.Run("generic_ambiguous_recall_and_confirm_prompt_stay_AnswerKindRecall", func(t *testing.T) {
+		// Verified-speech confirmation prompt must remain AnswerKindRecall.
+		factsVerified := inboxCatalogFacts(true)
+		factsVerified.CallerCanOpenInbox = true
+		rigConfirm := newInboxConfirmRigWithConfig(t, nil, factsVerified, inboxPlan("fc_1", nil))
+		msgsConfirm, _ := rigConfirm.turn(t, "")
+		if srcs := answerSources(msgsConfirm); len(srcs) != 1 || srcs[0].State != AnswerSourceAmbiguous || srcs[0].AnswerKind != AnswerKindRecall {
+			t.Fatalf("confirm prompt answer.source = %+v, want ambiguous/recall", srcs)
+		}
+
+		// Ambiguous "What's waiting for me?" recall mismatch must remain AnswerKindRecall.
+		factsAmb := inboxCatalogFacts(false)
+		factsAmb.CallerCanOpenInbox = true
+		factsAmb.VoiceQueueReadAvailable = true
+		rigAmb := newInboxConfirmRigWithConfig(t, nil, factsAmb, inboxPlan("fc_amb", nil))
+		msgsAmb, _ := rigAmb.turn(t, "What's waiting for me?")
+		if srcs := answerSources(msgsAmb); len(srcs) != 1 || srcs[0].State != AnswerSourceAmbiguous || srcs[0].AnswerKind != AnswerKindRecall {
+			t.Fatalf("generic ambiguous recall answer.source = %+v, want ambiguous/recall", srcs)
 		}
 	})
 }

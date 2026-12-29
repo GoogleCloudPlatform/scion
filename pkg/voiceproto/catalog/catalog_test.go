@@ -195,6 +195,154 @@ func TestResolve_InboxGatedIndependentlyOfRecall(t *testing.T) {
 	}
 }
 
+func TestResolve_InboxModeAdaptsToVerifiedSpeechInput(t *testing.T) {
+	base := SessionFacts{
+		Revision:               1,
+		RecallEnabled:          true,
+		InboxReadAvailable:     true,
+		AuthorizedAgentCount:   1,
+		EnforcePreSendGround:   true,
+		ProviderSupportsRecall: true,
+		ClientSupportsDraft:    true,
+		ClientSupportsRecall:   true,
+	}
+
+	t.Run("verified_speech_keeps_spoken_inbox_help", func(t *testing.T) {
+		facts := base
+		facts.Provider = "openai"
+		facts.CallerCanOpenInbox = true
+		facts.ProviderHasVerifiedSpeechInput = true
+
+		snap := Resolve(facts)
+		if snap.InboxMode != InboxModeSpoken {
+			t.Fatalf("InboxMode = %q, want %q", snap.InboxMode, InboxModeSpoken)
+		}
+		if !snap.AllowsReadKind(recall.KindInbox) {
+			t.Fatal("expected KindInbox allowed")
+		}
+		pos := RenderSpokenHelp(snap, false)
+		if !strings.Contains(pos, "check your Scion Inbox") {
+			t.Fatalf("positive help %q missing spoken Inbox clause", pos)
+		}
+		if !strings.Contains(pos, "Try asking: What needs my attention?") {
+			t.Fatalf("positive help %q missing spoken Inbox example", pos)
+		}
+		neg := RenderSpokenHelp(snap, true)
+		if !strings.Contains(neg, "I can tell you what’s waiting in your Inbox.") {
+			t.Fatalf("negative help %q missing spoken Inbox line", neg)
+		}
+		var inboxItem *WebHelpItem
+		for _, it := range snap.WebHelpItems() {
+			if it.TaskID == string(TaskInboxSummary) {
+				cp := it
+				inboxItem = &cp
+				break
+			}
+		}
+		if inboxItem == nil || inboxItem.Label != "Check your Scion Inbox" || inboxItem.ExampleAsk != "What needs my attention?" {
+			t.Fatalf("web inbox item = %+v", inboxItem)
+		}
+	})
+
+	t.Run("unverified_speech_with_open_inbox_uses_typed_only_guidance", func(t *testing.T) {
+		facts := base
+		facts.Provider = "gemini"
+		facts.CallerCanOpenInbox = true
+		facts.ProviderHasVerifiedSpeechInput = false
+
+		snap := Resolve(facts)
+		if snap.InboxMode != InboxModeTypedOnly {
+			t.Fatalf("InboxMode = %q, want %q", snap.InboxMode, InboxModeTypedOnly)
+		}
+		// Trusted-text Inbox reads must remain allowed in AllowedReadKinds.
+		if !snap.AllowsReadKind(recall.KindInbox) {
+			t.Fatal("expected KindInbox to remain allowed for trusted-text requests")
+		}
+		pos := RenderSpokenHelp(snap, false)
+		if !strings.Contains(pos, TypedOrOpenInboxSpokenPhrase) {
+			t.Fatalf("positive help %q missing %q", pos, TypedOrOpenInboxSpokenPhrase)
+		}
+		if strings.Contains(pos, "Try asking: What needs my attention?") {
+			t.Fatalf("positive help %q must not steer voice users into unverified Inbox ask", pos)
+		}
+		if strings.Contains(pos, "I can check your Scion Inbox") {
+			t.Fatalf("positive help %q must not claim unconditional voice Inbox check", pos)
+		}
+		if !strings.Contains(pos, "Try asking: What did the designer say?") {
+			t.Fatalf("positive help %q should offer a voice-workable example ask", pos)
+		}
+		neg := RenderSpokenHelp(snap, true)
+		if !strings.Contains(neg, "I can’t check your Scion Inbox from voice alone; type your request or open your Inbox.") {
+			t.Fatalf("negative help = %q", neg)
+		}
+		var inboxItem *WebHelpItem
+		for _, it := range snap.WebHelpItems() {
+			if it.TaskID == string(TaskInboxSummary) {
+				cp := it
+				inboxItem = &cp
+				break
+			}
+		}
+		if inboxItem == nil || inboxItem.Label != "Check your Scion Inbox (by typing)" || inboxItem.ExampleAsk != "Type: What needs my attention?" {
+			t.Fatalf("web inbox item = %+v", inboxItem)
+		}
+		if !strings.Contains(snap.WebHelpBoundary(), "from voice alone") {
+			t.Fatalf("WebHelpBoundary = %q, want voice-alone boundary", snap.WebHelpBoundary())
+		}
+		if !strings.Contains(ProviderInstruction(snap), "require a typed request") {
+			t.Fatalf("ProviderInstruction = %q, want typed-request rule", ProviderInstruction(snap))
+		}
+	})
+
+	t.Run("unverified_speech_without_open_inbox_omits_open_link_guidance", func(t *testing.T) {
+		facts := base
+		facts.Provider = "gemini"
+		facts.CallerCanOpenInbox = false
+		facts.ProviderHasVerifiedSpeechInput = false
+
+		snap := Resolve(facts)
+		if snap.InboxMode != InboxModeTypedOnly {
+			t.Fatalf("InboxMode = %q, want %q", snap.InboxMode, InboxModeTypedOnly)
+		}
+		pos := RenderSpokenHelp(snap, false)
+		if !strings.Contains(pos, TypedInboxSpokenPhrase) {
+			t.Fatalf("positive help %q missing %q", pos, TypedInboxSpokenPhrase)
+		}
+		if strings.Contains(strings.ToLower(pos), "open your inbox") {
+			t.Fatalf("positive help %q must not offer opening Inbox when CallerCanOpenInbox is false", pos)
+		}
+		neg := RenderSpokenHelp(snap, true)
+		if !strings.Contains(neg, "I can’t check your Scion Inbox from voice alone; type your request to check it.") {
+			t.Fatalf("negative help = %q", neg)
+		}
+		if strings.Contains(strings.ToLower(neg), "open your inbox") {
+			t.Fatalf("negative help %q must not offer opening Inbox when CallerCanOpenInbox is false", neg)
+		}
+	})
+
+	t.Run("inbox_unavailable_omits_inbox_task", func(t *testing.T) {
+		facts := base
+		facts.Provider = "gemini"
+		facts.InboxReadAvailable = false
+		facts.CallerCanOpenInbox = false
+		facts.ProviderHasVerifiedSpeechInput = false
+
+		snap := Resolve(facts)
+		if snap.InboxMode != InboxModeUnavailable {
+			t.Fatalf("InboxMode = %q, want %q", snap.InboxMode, InboxModeUnavailable)
+		}
+		if snap.AllowsReadKind(recall.KindInbox) {
+			t.Fatal("expected KindInbox disallowed")
+		}
+		if strings.Contains(RenderSpokenHelp(snap, false), "Inbox") {
+			t.Fatalf("positive help must not mention unavailable Inbox: %q", RenderSpokenHelp(snap, false))
+		}
+		if !strings.Contains(RenderSpokenHelp(snap, true), "I can’t access your Scion Inbox here.") {
+			t.Fatalf("negative help = %q", RenderSpokenHelp(snap, true))
+		}
+	})
+}
+
 func TestMatchHelpIntent_PositiveNegativeAndQuotedGuard(t *testing.T) {
 	if ok, neg := MatchHelpIntent("What can you help me with?"); !ok || neg {
 		t.Fatalf("expected positive help, got ok=%v neg=%v", ok, neg)
