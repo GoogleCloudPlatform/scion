@@ -1623,4 +1623,36 @@ describe('voice-protocol app.readiness', () => {
     ) as { capabilities: string[] };
     expect(hello.capabilities).toEqual(['proactive', 'app_readiness_v1']);
   });
+
+  it('keeps proactive_catchup_recap_v1 in hello as a known capability and decodes proactive_catchup_recap playback.start', () => {
+    const hello = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'session.hello',
+        client_kind: 'web',
+        audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+        capabilities: ['proactive', 'proactive_catchup_recap_v1'],
+      } as Parameters<typeof encodeClientMessage>[0])
+    ) as { capabilities: string[] };
+    expect(hello.capabilities).toEqual(['proactive', 'proactive_catchup_recap_v1']);
+
+    const start = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_recap_1',
+        stream_id: 1,
+        generation: 1,
+        kind: 'proactive_catchup_recap',
+        audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+        start_seq: 0,
+      })
+    );
+    expect(start).toMatchObject({
+      type: 'playback.start',
+      playback_id: 'pb_recap_1',
+      kind: 'proactive_catchup_recap',
+    });
+  });
 });

@@ -1457,4 +1457,114 @@ describe('VoiceWSClient', () => {
     expect(client.replyStateV1Granted).toBe(false);
     expect(client.sendSessionSilence('all_pending')).toBe(false);
   });
+
+  it('requires scion.voice.v1.ext + proactive + proactive_catchup_recap_v1 and revokes on grant loss across reconnect', async () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new VoiceWSClient(
+      {},
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: (u, p) => {
+          const s = new FakeWebSocket(u, p);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+        getCapabilities: () => ['proactive', 'proactive_catchup_recap_v1'],
+      }
+    );
+
+    // 1. Legacy subprotocol (scion.voice.v1) never grants proactive_catchup_recap_v1.
+    const p1 = client.connect();
+    sockets[0].protocol = 'scion.voice.v1';
+    sockets[0].triggerOpen();
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_pcr_1',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['proactive', 'proactive_catchup_recap_v1'],
+      })
+    );
+    await p1;
+    expect(client.proactiveCatchupRecapGranted).toBe(false);
+    client.close('client_exit');
+
+    // 2. scion.voice.v1.ext with proactive_catchup_recap_v1 alone (missing proactive) does NOT grant.
+    const p2 = client.connect();
+    sockets[1].protocol = 'scion.voice.v1.ext';
+    sockets[1].triggerOpen();
+    sockets[1].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_pcr_2',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['proactive_catchup_recap_v1'],
+      })
+    );
+    await p2;
+    expect(client.proactiveCatchupRecapGranted).toBe(false);
+    client.close('client_exit');
+
+    // 3. scion.voice.v1.ext with BOTH proactive and proactive_catchup_recap_v1 grants.
+    const p3 = client.connect();
+    sockets[2].protocol = 'scion.voice.v1.ext';
+    sockets[2].triggerOpen();
+    expect(JSON.parse(sockets[2].sent[0] as string)).toMatchObject({
+      type: 'session.hello',
+      capabilities: ['proactive', 'proactive_catchup_recap_v1'],
+    });
+    sockets[2].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_pcr_3',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['proactive', 'proactive_catchup_recap_v1'],
+      })
+    );
+    await p3;
+    expect(client.proactiveCatchupRecapGranted).toBe(true);
+
+    // 4. Transport drop immediately revokes grant, and resume without token keeps it false (no sticky grant).
+    sockets[2].triggerClose(1006, 'drop');
+    expect(client.proactiveCatchupRecapGranted).toBe(false);
+
+    const p4 = client.connect();
+    sockets[3].protocol = 'scion.voice.v1.ext';
+    sockets[3].triggerOpen();
+    sockets[3].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_pcr_3',
+        epoch: 2,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['proactive'],
+      })
+    );
+    await p4;
+    expect(client.proactiveCatchupRecapGranted).toBe(false);
+    client.close('client_exit');
+  });
 });

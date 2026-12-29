@@ -1077,6 +1077,7 @@ export class VoiceController {
               'help_catalog_v1',
               'inbox_read_v1',
               'proactive',
+              'proactive_catchup_recap_v1',
               'app_readiness_v1',
             ];
             if (this.autoTurnsEnabled()) {
@@ -6491,12 +6492,16 @@ export class VoiceController {
         }
       }
     }
-    if (
-      (msg.kind === 'proactive_update' || msg.kind === 'proactive_digest') &&
-      getVoiceProactiveStore().getState().muted
-    ) {
+    if (msg.kind === 'proactive_catchup_recap' && !this.wsClient.proactiveCatchupRecapGranted) {
+      this.flushPlaybackOutput(msg.generation + 1);
+      this.wsClient.sendSessionCancel(msg.generation, 'unsupported_capability', msg.playback_id);
+      this.wsClient.fencePlaybackGeneration(msg.generation + 1);
+      return;
+    }
+    if (this.isProactivePlaybackKind(msg.kind) && getVoiceProactiveStore().getState().muted) {
       this.flushPlaybackOutput(msg.generation + 1);
       this.wsClient.sendSessionCancel(msg.generation, 'device_muted', msg.playback_id);
+      this.wsClient.fencePlaybackGeneration(msg.generation + 1);
       return;
     }
     if (msg.generation > this.activePlaybackGeneration) {
@@ -6605,10 +6610,25 @@ export class VoiceController {
     this.notify();
   }
 
+  private isProactivePlaybackKind(kind: string | null): boolean {
+    return (
+      kind === 'proactive_update' ||
+      kind === 'proactive_digest' ||
+      kind === 'proactive_catchup_recap'
+    );
+  }
+
   private handlePlaybackFrame(frame: AudioFrame): void {
     if (frame.generation < this.activePlaybackGeneration) return;
     // Nothing is played while the tab is hidden in hands-free mode.
     if (this.awayWhileHidden) return;
+    if (
+      this.isProactivePlaybackKind(this.activePlaybackKind) &&
+      getVoiceProactiveStore().getState().muted
+    ) {
+      this.interruptPlayback('device_muted');
+      return;
+    }
     if (frame.sequence > this.bufferedSeq) {
       const now = Date.now();
       const wasEmpty = this.bufferedSeq <= this.lastAckedSeq;

@@ -674,6 +674,18 @@ export class VoiceWSClient {
     );
   }
 
+  /**
+   * True only on scion.voice.v1.ext when the Hub echoed both proactive and
+   * proactive_catchup_recap_v1 for this session. Renegotiated on every connection.
+   */
+  get proactiveCatchupRecapGranted(): boolean {
+    return (
+      this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL &&
+      this.grantedCapabilities.includes('proactive') &&
+      this.grantedCapabilities.includes('proactive_catchup_recap_v1')
+    );
+  }
+
   /** True only on scion.voice.v1.ext when the Hub echoed debug_transcript_v1 for this session. */
   get debugTranscriptGranted(): boolean {
     return (

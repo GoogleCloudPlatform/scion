@@ -325,7 +325,8 @@ export type PlaybackKind =
   | 'remainder_offer'
   | 'catchup_recap'
   | 'proactive_update'
-  | 'proactive_digest';
+  | 'proactive_digest'
+  | 'proactive_catchup_recap';
 export type RecapStatus = 'playing' | 'completed' | 'stopped' | 'interrupted' | 'count_only';
 export type RecapOutcome = 'completed' | 'stopped';
 export type PlaybackEndReason = 'generated' | 'cancelled' | 'error';
@@ -426,6 +427,7 @@ export type VoiceSessionCapability =
   | 'help_catalog_v1'
   | 'inbox_read_v1'
   | 'proactive'
+  | 'proactive_catchup_recap_v1'
   | 'app_readiness_v1'
   | 'debug_transcript_v1';
 
@@ -450,6 +452,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'help_catalog_v1',
   'inbox_read_v1',
   'proactive',
+  'proactive_catchup_recap_v1',
   'app_readiness_v1',
   DEBUG_TRANSCRIPT_CAPABILITY,
 ]);
