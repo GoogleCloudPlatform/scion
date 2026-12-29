@@ -661,6 +661,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 				fallbackReason: recall.FallbackReasonAccessRevoked,
 			}
 			frames = nil
+			recallTranscript = ""
 			playText = out.text
 			audioUnavailable = false
 			budgetRefused = false
@@ -719,8 +720,11 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		frames = nil
 	}
 	s.emitAnswerSourceLocked(in.UtteranceID, reqID, out)
+	// A revoked answer keeps both provider transcripts out of the debug
+	// record: only the generic access-changed wording is recorded, with the
+	// provider transcript field skipped.
 	rawRecallTr := recallTranscript
-	if rawRecallTr == "" && recovery == recallRecoveryNone {
+	if rawRecallTr == "" && recovery == recallRecoveryNone && out.state != AnswerSourceAccessChanged {
 		rawRecallTr = spoken.RawProviderTranscript
 	}
 	if len(frames) > 0 && s.canEmitAudioLocked() {

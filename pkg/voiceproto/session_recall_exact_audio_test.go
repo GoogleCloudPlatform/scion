@@ -145,7 +145,9 @@ func runExactAudioTurn(t *testing.T, quote string, turn exactAudioTurn, prov Pro
 	sim.RegisterReadRoute(route, ReadScript{
 		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build-red", Limit: 1, Exact: turn.exact}}},
 		Answer: func(recall.Facts) (SpokenResponse, error) {
-			return SpokenResponse{Text: turn.answer, FrameCount: 3}, nil
+			// Real adapters report the read answer's provider transcript as
+			// the spoken text.
+			return SpokenResponse{Text: turn.answer, RawProviderTranscript: turn.answer, FrameCount: 3}, nil
 		},
 	})
 	s := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_exact_audio", FeedCorrelation: true})
@@ -404,4 +406,76 @@ func TestExactRecallAudio_StopAndReconnectDuringSynthesis(t *testing.T) {
 			t.Fatalf("reconnect during exact synthesis released frames=%d starts=%d", r.frames, r.starts)
 		}
 	})
+}
+
+// With opt-in debug capture on, a revocation during exact synthesis records
+// only the generic access-changed wording and a skipped provider transcript:
+// neither the synthesis transcript nor the read answer's raw provider
+// transcript reaches the debug record, whether the synthesis transcript
+// matched or not. Without a revocation the authorized transcript is recorded.
+func TestExactRecallAudio_RevocationKeepsQuoteOutOfDebugCapture(t *testing.T) {
+	const quote = "Deploy finished at 3pm."
+	approved := exactAudioLead + quote
+	for _, c := range []struct {
+		name, transcript string
+		revoke           bool
+	}{
+		{"revoked_matching_transcript", approved, true},
+		{"revoked_mismatched_transcript", exactAudioLead + "Deploy finished at 3 PM.", true},
+		{"authorized_control", approved, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sim := NewSimProvider()
+			prov := &exactTranscriptProvider{SimProvider: sim, transcript: c.transcript}
+			sink := newRecordingDebugSink()
+			r := runExactAudioTurn(t, quote, explicitExactTurn(quote), prov, sim, func(s *Session, rec *s5TestRecaller, _ uint64) {
+				s.SetDebugTranscriptSink(sink, nil)
+				if c.revoke {
+					prov.onSynth = func() { rec.revokedAtCB["agent-red"] = true }
+				}
+			})
+			sink.mu.Lock()
+			events := append([]TurnCaptureEvent(nil), sink.events...)
+			sink.mu.Unlock()
+			var recallEvents []TurnCaptureEvent
+			for _, ev := range events {
+				if ev.EntryKind == DebugEntryRecallTurn {
+					recallEvents = append(recallEvents, ev)
+				}
+			}
+			if len(recallEvents) != 1 {
+				t.Fatalf("recall debug events = %d, want 1 (capture must be active)", len(recallEvents))
+			}
+			ev := recallEvents[0]
+			if !c.revoke {
+				if r.state != AnswerSourceVerified || r.frames == 0 {
+					t.Fatalf("authorized control: state=%s frames=%d", r.state, r.frames)
+				}
+				if tx := ev.ProviderOutputTranscript.TaggedText.Text; tx == nil || *tx != approved {
+					t.Fatalf("authorized control provider transcript = %v, want %q", tx, approved)
+				}
+				return
+			}
+			if r.state != AnswerSourceAccessChanged || r.frames != 0 || r.starts != 0 {
+				t.Fatalf("revoked exact: state=%s frames=%d starts=%d", r.state, r.frames, r.starts)
+			}
+			if tx := ev.IntendedSpeech.Text; tx == nil || *tx != RecallAccessChangedText {
+				t.Fatalf("intended speech = %v, want %q", tx, RecallAccessChangedText)
+			}
+			if st := ev.ProviderOutputTranscript.TaggedText.Status; st != TaggedStatusSkipped || ev.ProviderOutputTranscript.TaggedText.Text != nil {
+				t.Fatalf("provider transcript field = %+v, want skipped with no text", ev.ProviderOutputTranscript.TaggedText)
+			}
+			for _, e := range events {
+				raw, err := json.Marshal(e)
+				if err != nil {
+					t.Fatalf("marshal debug event: %v", err)
+				}
+				for _, content := range []string{quote, "3 PM"} {
+					if strings.Contains(string(raw), content) {
+						t.Fatalf("debug event carries revoked content %q: %s", content, raw)
+					}
+				}
+			}
+		})
+	}
 }
