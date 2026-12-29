@@ -391,12 +391,14 @@ func (s *Session) clearReplyPlayLocked() {
 	s.replyPlayRunnerToken = 0
 }
 
-// cancelReplyPlayForStopLocked fences any pending or in-flight automatic
-// delayed-reply playback on an accepted unscoped Stop (session.cancel with
-// empty playback_id). Affected replies are held for explicit user selection
-// (preserving their cards and explicit Play) and the active runner token is
-// invalidated so unwinding workers emit zero late frames and do not
-// auto-promote queued replies after Stop. Caller holds s.mu.
+// cancelReplyPlayForStopLocked fences any pending, queued, or in-flight
+// automatic delayed-reply playback on an accepted unscoped Stop
+// (session.cancel with empty playback_id). Pre-Stop pending/queued replies are
+// held for explicit user selection (preserving their cards and explicit Play)
+// and the active runner token is invalidated so unwinding or freshly started
+// workers on a prior wake emit zero late frames and do not auto-promote
+// pre-Stop queued replies. New arrivals after Stop play normally.
+// Caller holds s.mu.
 func (s *Session) cancelReplyPlayForStopLocked() {
 	fenced := false
 	if s.pendingReplyPlay != nil {
@@ -413,7 +415,15 @@ func (s *Session) cancelReplyPlayForStopLocked() {
 		s.activeReplyPlay = nil
 		fenced = true
 	}
-	if fenced {
+	if fenced || s.activeSynthID != 0 {
+		for _, mid := range s.pendingOrder {
+			if r, ok := s.replies[mid]; ok && !r.Completed && !r.Dismissed {
+				r.AwaitExplicitSelection = true
+				if r.PlaybackState == CardPlaybackQueued {
+					r.PlaybackState = CardPlaybackPending
+				}
+			}
+		}
 		s.replyPlayRunnerActive = false
 		s.replyPlayRunnerToken = 0
 	}

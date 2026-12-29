@@ -690,6 +690,80 @@ func TestRehearsal12607_StopDuringPendingAndGates_FencesAutoPlayAndPreservesExpl
 		assertExplicitPlayWorks(t, sess, ready.Epoch, "msg-stop-pbgate")
 	})
 
+	t.Run("two_cards_stop_before_runner_fences_both_and_allows_explicit_play_and_new_arrivals", func(t *testing.T) {
+		prov := newRehearsalGatedProvider("msg-two-a", true)
+		close(prov.release)
+		sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_stop_two_cards"})
+		ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		_, _ = sess.DrainOutbound()
+
+		admitted, err := sess.AdmitDelayedReply(IncomingReply{
+			MessageID: "msg-two-a", Sender: "build-alpha", SenderAgentID: "agent-alpha",
+			Project: "alpha", Summary: "First queued reply.", FrameCount: 2,
+		})
+		if err != nil || !admitted {
+			t.Fatalf("AdmitDelayedReply A = (%v, %v), want (true, nil)", admitted, err)
+		}
+		if _, err := sess.AdmitDelayedReply(IncomingReply{
+			MessageID: "msg-two-b", Sender: "build-beta", SenderAgentID: "agent-beta",
+			Project: "alpha", Summary: "Second queued reply.", FrameCount: 2,
+		}); err != nil {
+			t.Fatalf("AdmitDelayedReply B: %v", err)
+		}
+		_, _ = sess.DrainOutbound()
+
+		// Consume the prior wake signal before Stop (simulating a worker that
+		// already pulled from ReplyPlayReady() before entering RunPendingReplyPlay).
+		<-sess.ReplyPlayReady()
+
+		if err := sess.HandleSessionCancel(SessionCancelMessage{
+			V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready.Epoch, Generation: 1, Reason: "user_stop",
+		}); err != nil {
+			t.Fatalf("HandleSessionCancel: %v", err)
+		}
+
+		// Fresh runner started from that old wake must emit zero audio and must not promote B.
+		sess.RunPendingReplyPlay(ctx, nil, nil)
+		assertZeroAudio(t, sess, "two_cards_stop_before_runner")
+
+		// A brand-new arrival after Stop must still admit and auto-play normally.
+		admittedC, err := sess.AdmitDelayedReply(IncomingReply{
+			MessageID: "msg-two-c", Sender: "build-gamma", SenderAgentID: "agent-gamma",
+			Project: "alpha", Summary: "New arrival after Stop.", FrameCount: 2,
+		})
+		if err != nil || !admittedC {
+			t.Fatalf("AdmitDelayedReply C = (%v, %v), want (true, nil)", admittedC, err)
+		}
+		_, _ = sess.DrainOutbound()
+		sess.RunPendingReplyPlay(ctx, nil, nil)
+		msgs, frames := sess.DrainOutbound()
+		var pbC PlaybackStartMessage
+		for _, m := range msgs {
+			if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply {
+				pbC = pb
+			}
+		}
+		if len(pbC.MessageIDs) != 1 || pbC.MessageIDs[0] != "msg-two-c" || len(frames) == 0 {
+			t.Fatalf("post-Stop arrival C did not play: pb=%+v frames=%d", pbC, len(frames))
+		}
+		if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready.Epoch,
+			PlaybackID: pbC.PlaybackID, Generation: pbC.Generation, Seq: 1, Status: PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("HandlePlaybackAck C: %v", err)
+		}
+		_, _ = sess.DrainOutbound()
+
+		// Explicit Play remains preserved for BOTH A and B.
+		assertExplicitPlayWorks(t, sess, ready.Epoch, "msg-two-a")
+		assertExplicitPlayWorks(t, sess, ready.Epoch, "msg-two-b")
+	})
+
 	t.Run("stale_epoch_stale_generation_and_unrelated_playback_protected", func(t *testing.T) {
 		for _, mode := range []string{"stale_epoch", "stale_generation", "unrelated_playback_id"} {
 			t.Run(mode, func(t *testing.T) {
