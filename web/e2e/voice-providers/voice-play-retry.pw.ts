@@ -498,7 +498,8 @@ test.describe('Voice Mode Play after unavailable speech (#12590)', () => {
         await captureVisual(page, '03-desktop-playing.png');
       }
 
-      // 6. Disconnect -> offline notice with single mic-free Reconnect button; Play/Dismiss disabled.
+      // 6. Disconnect -> offline notice with single mic-free Reconnect button. Play needs the
+      // voice WebSocket so it is disabled; Dismiss acks over HTTP so it stays enabled.
       hub.dropSocket(1006, 'network_drop');
       const reconnectBtn = page.locator('scion-page-voice [data-voice-reconnect]');
       await expect(reconnectBtn).toHaveCount(1);
@@ -506,7 +507,7 @@ test.describe('Voice Mode Play after unavailable speech (#12590)', () => {
       await expect(playBtn1).toBeDisabled();
       await expect(
         page.locator('scion-page-voice [data-reply-dismiss-button="reply-1"]')
-      ).toBeDisabled();
+      ).toBeEnabled();
 
       if (provider === 'gemini') {
         await captureVisual(page, '04-desktop-offline-reconnect.png');
@@ -566,13 +567,49 @@ test.describe('Voice Mode Play after unavailable speech (#12590)', () => {
     await expect(page.locator('scion-page-voice [data-reply-card]')).toHaveCount(3);
     await captureVisual(page, '05-narrow-post-reconnect-3-cards.png');
 
-    // Control: actual touch tap on Dismiss removes reply #3 cleanly.
+    // Control: actual touch tap on Dismiss removes reply #3 cleanly via the HTTP ack.
+    // Dismiss resolves the Hub reply id from GET /api/v1/delegate/replies, then POSTs
+    // /api/v1/delegate/replies/{id}/ack; it does not send a WebSocket card.action.
+    await page.route('**/api/v1/delegate/replies', (route) =>
+      route.fulfill({
+        json: {
+          replies: [
+            {
+              id: 'pending-reply-narrow-r3',
+              messageId: 'narrow-r3',
+              senderAgentSlug: 'worker-3',
+              projectSlug: 'mobile-demo',
+              body: 'Synthetic failed reply #3 text remains readable on narrow screens.',
+              state: 'presented',
+              createdAt: '2026-12-01T00:00:00Z',
+            },
+          ],
+        },
+      })
+    );
+    const acks: Array<{ path: string; body: unknown }> = [];
+    await page.route('**/api/v1/delegate/replies/*/ack', (route) => {
+      const request = route.request();
+      acks.push({ path: new URL(request.url()).pathname, body: request.postDataJSON() });
+      return route.fulfill({
+        json: {
+          id: 'pending-reply-narrow-r3',
+          message_id: 'narrow-r3',
+          state: 'acknowledged',
+          outcome: 'dismissed',
+        },
+      });
+    });
     const dismiss3 = page.locator('scion-page-voice [data-reply-dismiss-button="narrow-r3"]');
     await dismiss3.tap();
     await expect(page.locator('scion-page-voice [data-reply-card="narrow-r3"]')).toHaveCount(0);
-    expect(
-      hub.cardActions.some((m) => m.action === 'dismissed' && m.message_id === 'narrow-r3')
-    ).toBe(true);
+    expect(acks).toEqual([
+      {
+        path: '/api/v1/delegate/replies/pending-reply-narrow-r3/ack',
+        body: { action: 'acknowledged', reason: 'dismissed' },
+      },
+    ]);
+    expect(hub.cardActions.some((m) => m.action === 'dismissed')).toBe(false);
 
     // Path (1) tap reaching selectCard + Path (4) repeat synthesis failure on reply #1:
     // Verify immediate Preparing audio… visible BEFORE Hub responds, 1 selected per tap, 0 resends.
