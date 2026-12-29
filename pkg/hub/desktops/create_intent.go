@@ -336,7 +336,7 @@ func (h *Handlers) advanceCreate(ctx context.Context, w http.ResponseWriter, d *
 	spec := desktop.CreateSpec{
 		OperationID: d.OperationID, AllocationID: d.AllocationID, Incarnation: d.Incarnation,
 		ProjectID: d.ProjectID, DesktopID: d.ID, Name: d.Name,
-		SessionGen: d.SessionGeneration, ControlGen: d.ControlGeneration,
+		SessionGen: d.SessionGeneration, ControlGen: d.ControlGeneration, Revision: attemptRev,
 	}
 	allocID, err := adapter.CreateDesktop(ctx, d.BrokerID, d.TargetID, spec)
 	if err == nil && allocID != d.AllocationID {
@@ -361,6 +361,16 @@ func (h *Handlers) advanceCreate(ctx context.Context, w http.ResponseWriter, d *
 		if status, code, msg, definitive := refusalFor(err); definitive {
 			h.failCreateDispatched(ctx, d, attemptRev, status, code)
 			writeErr(w, status, code, msg)
+			return d, true
+		}
+		if errors.Is(err, desktop.ErrReconciliationRequired) {
+			// The broker admits nothing until provider inventory has been
+			// reconciled. Release this request's placement intent, then
+			// reconcile; no per-desktop lock is held across the broker calls.
+			// The same request ID retries.
+			withdrawIntent()
+			_, _ = h.ReconcileBroker(ctx, d.BrokerID)
+			writeErr(w, http.StatusServiceUnavailable, "broker_reconciling", "the runtime broker is reconciling its provider inventory; retry with the same request_id")
 			return d, true
 		}
 		// Once this request's own intent is withdrawn, a broker that settled
@@ -586,18 +596,26 @@ func (h *Handlers) teardown(ctx context.Context, deleting *store.Desktop) (*tear
 		if adapter == nil {
 			return nil, &teardownError{http.StatusServiceUnavailable, "broker_teardown_failed", "desktop broker adapter unavailable; retry delete to release capacity"}
 		}
-		rel, delErr := adapter.DeleteDesktop(ctx, deleting.BrokerID, deleting.AllocationID)
-		if delErr != nil {
-			return nil, &teardownError{http.StatusServiceUnavailable, "broker_teardown_failed", "runtime broker unreachable during teardown; retry delete to release capacity"}
-		}
-		brokerReleased = rel
-		// An unverified fixed console is not a managed resource: retiring its
-		// local saved record is authorized cleanup that never stops or dials
-		// the external machine, so no absence proof exists or is required.
-		if !brokerReleased && !h.sourceUnverified(deleting) {
-			pres, perr := adapter.InspectAllocation(ctx, deleting.BrokerID, deleting.AllocationID)
-			if perr != nil || pres != desktop.AllocationAbsent {
-				return nil, &teardownError{http.StatusServiceUnavailable, "broker_absence_unconfirmed", "the broker cannot confirm the allocation is gone; capacity is retained until authoritative reconciliation"}
+		if mc, ok := adapter.(ManagementClient); ok {
+			rel, terr := h.teardownViaManagement(ctx, mc, deleting)
+			if terr != nil {
+				return nil, terr
+			}
+			brokerReleased = rel
+		} else {
+			rel, delErr := adapter.DeleteDesktop(ctx, deleting.BrokerID, deleting.AllocationID)
+			if delErr != nil {
+				return nil, &teardownError{http.StatusServiceUnavailable, "broker_teardown_failed", "runtime broker unreachable during teardown; retry delete to release capacity"}
+			}
+			brokerReleased = rel
+			// An unverified fixed console is not a managed resource: retiring its
+			// local saved record is authorized cleanup that never stops or dials
+			// the external machine, so no absence proof exists or is required.
+			if !brokerReleased && !h.sourceUnverified(deleting) {
+				pres, perr := adapter.InspectAllocation(ctx, deleting.BrokerID, deleting.AllocationID)
+				if perr != nil || pres != desktop.AllocationAbsent {
+					return nil, &teardownError{http.StatusServiceUnavailable, "broker_absence_unconfirmed", "the broker cannot confirm the allocation is gone; capacity is retained until authoritative reconciliation"}
+				}
 			}
 		}
 	}

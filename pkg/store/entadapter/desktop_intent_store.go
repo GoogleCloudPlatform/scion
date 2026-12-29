@@ -194,6 +194,15 @@ func (s *DesktopStore) TransitionDesktop(ctx context.Context, id string, guard s
 		if t.DispatchState != "" {
 			q = q.SetDispatchState(t.DispatchState)
 		}
+		if t.NewIncarnation != 0 {
+			if t.NewIncarnation <= guard.Incarnation {
+				return fmt.Errorf("%w: incarnation must advance", store.ErrInvalidInput)
+			}
+			q = q.SetIncarnation(t.NewIncarnation)
+		}
+		if t.NewSessionGeneration != 0 {
+			q = q.Where(desktop.SessionGenerationLT(t.NewSessionGeneration)).SetSessionGeneration(t.NewSessionGeneration)
+		}
 		if t.Quarantine != nil {
 			q = q.SetQuarantined(*t.Quarantine)
 			if *t.Quarantine {

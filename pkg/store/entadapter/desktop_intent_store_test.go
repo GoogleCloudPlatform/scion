@@ -206,3 +206,107 @@ func TestDesktopStore_TransitionFencesStaleReportsWithinOneIncarnation(t *testin
 	require.NoError(t, err)
 	assert.False(t, newly, "a live desktop's capacity is never released without deletion")
 }
+
+func TestDesktopStore_TransitionRotatesIncarnationOnlyForward(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+	proj := &store.Project{ID: uuid.NewString(), Name: "rot", Slug: "rot"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	in, d, o := newIntentFixture(proj.ID, "r")
+	_, _, err := st.BeginDesktopCreate(ctx, in, d, o)
+	require.NoError(t, err)
+	g := store.DesktopWriteGuard{AllocationID: d.AllocationID, Incarnation: 1, OperationID: d.OperationID,
+		PermittedStatuses: []string{store.DesktopStatusProvisioning}}
+
+	_, err = st.TransitionDesktop(ctx, d.ID, g, store.DesktopTransition{NewIncarnation: 1})
+	assert.ErrorIs(t, err, store.ErrInvalidInput, "the run identity can only advance")
+	got, err := st.TransitionDesktop(ctx, d.ID, g, store.DesktopTransition{NewIncarnation: 2})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), got.Incarnation)
+	// The old incarnation's writer is now fenced.
+	_, err = st.TransitionDesktop(ctx, d.ID, g, store.DesktopTransition{Status: store.DesktopStatusError})
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+}
+
+func TestDesktopStore_TransitionSetsSessionGenerationWithIncarnationAtomically(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+	proj := &store.Project{ID: uuid.NewString(), Name: "sg", Slug: "sg"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	in, d, o := newIntentFixture(proj.ID, "r")
+	_, _, err := st.BeginDesktopCreate(ctx, in, d, o)
+	require.NoError(t, err)
+	g := store.DesktopWriteGuard{AllocationID: d.AllocationID, Incarnation: 1, OperationID: d.OperationID,
+		PermittedStatuses: []string{store.DesktopStatusProvisioning}}
+
+	// A non-advancing target is refused and nothing else in the write applies.
+	_, err = st.TransitionDesktop(ctx, d.ID, g, store.DesktopTransition{NewIncarnation: 2, NewSessionGeneration: 1})
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+	cur, err := st.GetDesktop(ctx, d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, [2]int64{1, 1}, [2]int64{cur.Incarnation, cur.SessionGeneration})
+
+	got, err := st.TransitionDesktop(ctx, d.ID, g, store.DesktopTransition{NewIncarnation: 2, NewSessionGeneration: 2})
+	require.NoError(t, err)
+	assert.Equal(t, [2]int64{2, 2}, [2]int64{got.Incarnation, got.SessionGeneration})
+}
+
+// ListDesktopsByBroker is the restart view of capacity-holding rows: it keeps
+// every row whose capacity is not released, including a deleting row whose
+// provider cleanup is unconfirmed, and excludes only a create that was
+// recorded but never admitted or dispatched.
+func TestDesktopStore_ListDesktopsByBrokerIncludesUnreleasedDeletingRows(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+	proj := &store.Project{ID: uuid.NewString(), Name: "lb", Slug: "lb"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	mk := func(rid string) *store.Desktop {
+		in, d, o := newIntentFixture(proj.ID, rid)
+		_, _, err := st.BeginDesktopCreate(ctx, in, d, o)
+		require.NoError(t, err)
+		return d
+	}
+	attempt := func(d *store.Desktop) {
+		yes := true
+		_, err := st.TransitionDesktop(ctx, d.ID, store.DesktopWriteGuard{
+			AllocationID: d.AllocationID, Incarnation: 1, OperationID: d.OperationID,
+			PermittedStatuses: []string{store.DesktopStatusProvisioning}, AllowQuarantined: true,
+		}, store.DesktopTransition{DispatchState: store.DesktopDispatchAttempted, Quarantine: &yes, QuarantineReason: "x"})
+		require.NoError(t, err)
+	}
+	live := mk("live")                   // dispatched, holds capacity
+	deletingUncertain := mk("uncertain") // dispatched, then deleted, cleanup unconfirmed
+	pending := mk("pending")             // recorded, never admitted: holds no capacity
+	released := mk("released")           // deleted and released: done
+	deletingNever := mk("never")         // deleted before any dispatch, not yet released
+	attempt(live)
+	no := false
+	_, err0 := st.TransitionDesktop(ctx, live.ID, store.DesktopWriteGuard{
+		AllocationID: live.AllocationID, Incarnation: 1, OperationID: live.OperationID,
+		PermittedStatuses: []string{store.DesktopStatusProvisioning}, AllowQuarantined: true,
+	}, store.DesktopTransition{Status: store.DesktopStatusRunning, DispatchState: store.DesktopDispatchConfirmed, Quarantine: &no})
+	require.NoError(t, err0)
+	attempt(deletingUncertain)
+	for _, d := range []*store.Desktop{deletingUncertain, released, deletingNever} {
+		_, err := st.MarkDesktopDeleting(ctx, d.ID, time.Now())
+		require.NoError(t, err)
+	}
+	_, _, err := st.MarkDesktopCapacityReleased(ctx, released.ID)
+	require.NoError(t, err)
+
+	rows, err := st.ListDesktopsByBroker(ctx, "b1")
+	require.NoError(t, err)
+	var got []string
+	for _, r := range rows {
+		got = append(got, r.ID)
+	}
+	assert.ElementsMatch(t, []string{live.ID, deletingUncertain.ID, deletingNever.ID}, got)
+	assert.NotContains(t, got, pending.ID, "a create that was never admitted holds no capacity")
+	assert.NotContains(t, got, released.ID)
+	uncertain, err := st.GetDesktop(ctx, deletingUncertain.ID)
+	require.NoError(t, err)
+	assert.True(t, uncertain.Quarantined, "an uncertain deleting row stays quarantined and listed through restart")
+}

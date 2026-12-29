@@ -66,6 +66,14 @@ const (
 	DesktopStatusDeleting     = "deleting"
 	DesktopStatusDeleted      = "deleted"
 	DesktopStatusError        = "error"
+	// DesktopStatusStopped: the run ended on an authorized Stop and the
+	// provider stopped execution. The desktop keeps its ID and allocation; a
+	// Start establishes a fresh incarnation.
+	DesktopStatusStopped = "stopped"
+	// DesktopStatusLost: the provider definitively proved the allocation
+	// absent while the Hub still wanted it running. Capacity stays charged
+	// until the desktop is deleted.
+	DesktopStatusLost = "lost"
 )
 
 // Desktop participant roles.
@@ -228,6 +236,13 @@ type DesktopTransition struct {
 	// same transaction when FailureCode is non-empty.
 	FailureCode   string
 	FailureStatus int
+	// NewIncarnation, when non-zero, rotates the run identity. It must be
+	// strictly greater than the guarded incarnation.
+	NewIncarnation int64
+	// NewSessionGeneration, when non-zero, sets the capture session
+	// generation in the same write. It must be strictly greater than the
+	// row's current value.
+	NewSessionGeneration int64
 }
 
 // DesktopParticipant represents one principal's role and grant source on a Desktop.
