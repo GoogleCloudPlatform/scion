@@ -767,4 +767,119 @@ func TestInterventionCoordinator_ReconcileExhaustedScopesRecoversMissedSchedule(
 	inRows2, err := cs.ListQuotaInterventionsByAgent(ctx, inScopeAg.ID, 10)
 	require.NoError(t, err)
 	require.Len(t, inRows2, 1)
+	assert.Equal(t, inRows[0].Revision, inRows2[0].Revision, "idempotent reconciler sweep must not bump pending revision")
+}
+
+func TestInterventionCoordinator_ReconcileExhaustedScopesPaginatesBeyond200Rows(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	targetProj := &store.Project{ID: uuid.NewString(), Name: "Target251", Slug: "target-251"}
+	require.NoError(t, cs.CreateProject(ctx, targetProj))
+
+	def, err := cs.CreateLimitDefinition(ctx, &store.LimitDefinition{
+		ID:           uuid.NewString(),
+		Name:         store.LimitLLMUnitsPerProjectWeek,
+		ResourceType: "llm_units",
+		Unit:         store.LimitUnitQuotaMillis,
+	})
+	require.NoError(t, err)
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+
+	// Seed 250 older exhausted pause_new usage_budget_state rows (> default page size of 200).
+	for i := 0; i < 250; i++ {
+		_, err = cs.CreateUsageBudgetState(ctx, &store.UsageBudgetState{
+			LimitDefinitionID: def.ID,
+			ScopeKind:         store.UsageScopeKindProject,
+			ScopeID:           "pause-only-proj-" + uuid.NewString(),
+			WindowStartUTC:    t0.Add(-24 * time.Hour),
+			WindowEndUTC:      t0.Add(24 * time.Hour),
+			State:             store.UsageBudgetStateExhausted,
+			ConsumedAtEval:    10_000,
+			CapAtEval:         10_000,
+		})
+		require.NoError(t, err)
+	}
+
+	// Seed 1 newer exhausted stop_and_pause usage_budget_state row (the 251st row).
+	_, err = cs.CreateUsageBudgetState(ctx, &store.UsageBudgetState{
+		LimitDefinitionID: def.ID,
+		ScopeKind:         store.UsageScopeKindProject,
+		ScopeID:           targetProj.ID,
+		WindowStartUTC:    t0.Add(-24 * time.Hour),
+		WindowEndUTC:      t0.Add(24 * time.Hour),
+		State:             store.UsageBudgetStateExhausted,
+		ConsumedAtEval:    40_000,
+		CapAtEval:         40_000,
+	})
+	require.NoError(t, err)
+
+	targetAg := store.Agent{
+		ID: uuid.NewString(), Slug: "worker-251", Name: "worker-251",
+		ProjectID: targetProj.ID, RuntimeBrokerID: "broker-1",
+		Phase: string(state.PhaseRunning), RunID: "run-251",
+	}
+
+	var inspected atomic.Int32
+	deps := &fakeInterventionDeps{
+		st:    cs,
+		hubID: "hub-a",
+		now:   t0,
+		resolveFn: func(_ context.Context, row *store.UsageBudgetState, _ time.Time) (*InterventionCrossing, error) {
+			inspected.Add(1)
+			if row.ScopeID != targetProj.ID {
+				// Non-actionable pause_new scope.
+				return nil, nil
+			}
+			return &InterventionCrossing{
+				CrossingID:     "reconcile:" + row.ID,
+				LimitDefID:     row.LimitDefinitionID,
+				LimitName:      store.LimitLLMUnitsPerProjectWeek,
+				Unit:           store.LimitUnitQuotaMillis,
+				ScopeKind:      row.ScopeKind,
+				ScopeID:        row.ScopeID,
+				WindowStartUTC: row.WindowStartUTC,
+				WindowEndUTC:   row.WindowEndUTC,
+				Consumed:       40_000,
+				Cap:            40_000,
+				Action:         store.TokenActionStopAndPause,
+			}, nil
+		},
+		findScopeFn: func(_ context.Context, crossing InterventionCrossing) ([]InterventionCandidate, error) {
+			if crossing.ScopeID != targetProj.ID {
+				return nil, nil
+			}
+			return []InterventionCandidate{{Agent: targetAg, Generation: 1}}, nil
+		},
+	}
+	deps.enabled.Store(true)
+	coord := NewInterventionCoordinator(deps)
+	coord.SetGracePeriod(30 * time.Second)
+
+	n, err := coord.ReconcileExhaustedScopes(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "251st stop_and_pause scope must not be starved behind 250 pause_new rows")
+	assert.Equal(t, int32(251), inspected.Load(), "reconciler must paginate across all 251 exhausted states")
+
+	rows, err := cs.ListQuotaInterventionsByAgent(ctx, targetAg.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, store.QuotaInterventionStatusPending, rows[0].Status)
+	assert.Equal(t, store.TokenActionStopAndPause, rows[0].NoticedAction)
+	assert.NotNil(t, rows[0].NoticeSentAt)
+	require.Len(t, deps.notices, 1)
+
+	// Re-running sweep does not bump revision or resend notice.
+	revBefore := rows[0].Revision
+	n2, err := coord.ReconcileExhaustedScopes(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n2)
+	rows2, err := cs.ListQuotaInterventionsByAgent(ctx, targetAg.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, rows2, 1)
+	assert.Equal(t, revBefore, rows2[0].Revision)
+	assert.Len(t, deps.notices, 1)
 }

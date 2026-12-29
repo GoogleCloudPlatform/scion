@@ -539,13 +539,85 @@ func TestQuotaInterventionStore_ListActiveExhaustedBudgetStates(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	got, err := cs.ListActiveExhaustedBudgetStates(ctx, t0, 50)
+	got, err := cs.ListActiveExhaustedBudgetStates(ctx, t0, nil, "", 50)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	gotIDs := []string{got[0].ID, got[1].ID}
 	assert.ElementsMatch(t, []string{r1.ID, r2.ID}, gotIDs)
 
-	limited, err := cs.ListActiveExhaustedBudgetStates(ctx, t0, 1)
+	page1, err := cs.ListActiveExhaustedBudgetStates(ctx, t0, nil, "", 1)
 	require.NoError(t, err)
-	require.Len(t, limited, 1)
+	require.Len(t, page1, 1)
+	cursorAt := page1[0].UpdatedAt
+	page2, err := cs.ListActiveExhaustedBudgetStates(ctx, t0, &cursorAt, page1[0].ID, 1)
+	require.NoError(t, err)
+	require.Len(t, page2, 1)
+	assert.NotEqual(t, page1[0].ID, page2[0].ID)
+	assert.ElementsMatch(t, []string{r1.ID, r2.ID}, []string{page1[0].ID, page2[0].ID})
+	cursorAt2 := page2[0].UpdatedAt
+	page3, err := cs.ListActiveExhaustedBudgetStates(ctx, t0, &cursorAt2, page2[0].ID, 1)
+	require.NoError(t, err)
+	assert.Empty(t, page3)
+}
+
+func TestQuotaInterventionStore_NoOpPendingUpsertDoesNotBumpRevision(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	agentID := uuid.NewString()
+	runID := "run-noop-rev"
+	limitDefID := uuid.NewString()
+
+	ref1 := store.QuotaInterventionRuleRef{
+		LimitDefID: limitDefID, LimitName: store.LimitLLMUnitsPerProjectWeek,
+		ScopeKind: store.UsageScopeKindProject, ScopeID: "proj-1",
+		WindowStartUTC: t0.Add(-time.Hour), Action: store.TokenActionStopAndPause,
+		CrossingID: "reconcile:state-1:1",
+	}
+	created, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: agentID, RunID: runID, Generation: 1,
+		Action: store.TokenActionStopAndPause, DueAt: t0.Add(30 * time.Second), Now: t0,
+		RuleRefs: []store.QuotaInterventionRuleRef{ref1},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), created.Intervention.Revision)
+
+	noticed, err := cs.MarkQuotaInterventionNoticed(ctx, created.Intervention.ID, 1, store.TokenActionStopAndPause, t0.Add(time.Second), t0.Add(31*time.Second))
+	require.NoError(t, err)
+	require.Equal(t, int64(2), noticed.Revision)
+
+	// Repeated upserts for the same logical rule with different crossing_id values must NOT bump revision.
+	for i := 2; i <= 5; i++ {
+		refDup := ref1
+		refDup.CrossingID = "reconcile:state-1:" + uuid.NewString()
+		res, uErr := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+			AgentID: agentID, RunID: runID, Generation: 1,
+			Action: store.TokenActionStopAndPause, DueAt: t0.Add(60 * time.Second), Now: t0.Add(time.Duration(i) * time.Second),
+			RuleRefs: []store.QuotaInterventionRuleRef{refDup},
+		})
+		require.NoError(t, uErr)
+		assert.False(t, res.Upgraded)
+		assert.False(t, res.NeedsNotice)
+		assert.Equal(t, int64(2), res.Intervention.Revision, "no-op pending upsert must not bump revision")
+		assert.Len(t, res.Intervention.RuleRefs, 1)
+	}
+
+	// A genuinely new logical rule DOES merge and bump revision.
+	refNew := store.QuotaInterventionRuleRef{
+		LimitDefID: uuid.NewString(), LimitName: store.LimitLLMUnitsPerUserWeek,
+		ScopeKind: store.UsageScopeKindUser, ScopeID: "user-1",
+		WindowStartUTC: t0.Add(-time.Hour), Action: store.TokenActionStopAndPause,
+		CrossingID: "reconcile:state-2:1",
+	}
+	merged, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: agentID, RunID: runID, Generation: 1,
+		Action: store.TokenActionStopAndPause, DueAt: t0.Add(60 * time.Second), Now: t0.Add(10 * time.Second),
+		RuleRefs: []store.QuotaInterventionRuleRef{refNew},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), merged.Intervention.Revision, "new logical rule ref must merge and bump revision")
+	assert.Len(t, merged.Intervention.RuleRefs, 2)
 }

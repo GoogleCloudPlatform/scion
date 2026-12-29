@@ -1155,7 +1155,7 @@ func TestOperationalQuotas_P4_ReconcilerRecoversMissedSchedule(t *testing.T) {
 	p4IngestWeightedUnits(t, srv, samAg, samTok, "run-sam-rec", "ev-rec-exhaust", 1, t0, 20)
 
 	// Confirm budget state is exhausted in DB, but no intervention or notice was scheduled yet.
-	states, err := st.ListActiveExhaustedBudgetStates(ctx, t0, 50)
+	states, err := st.ListActiveExhaustedBudgetStates(ctx, t0, nil, "", 50)
 	require.NoError(t, err)
 	require.NotEmpty(t, states, "exhausted budget state must be persisted")
 	samRows, err := st.ListQuotaInterventionsByAgent(ctx, samAg.ID, 10)

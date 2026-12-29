@@ -375,7 +375,7 @@ func (s *UsageLedgerStore) ListOpenUsageBudgetStatesForUser(ctx context.Context,
 }
 
 // ListActiveExhaustedBudgetStates implements store.UsageBudgetStore.ListActiveExhaustedBudgetStates.
-func (s *UsageLedgerStore) ListActiveExhaustedBudgetStates(ctx context.Context, now time.Time, limit int) ([]*store.UsageBudgetState, error) {
+func (s *UsageLedgerStore) ListActiveExhaustedBudgetStates(ctx context.Context, now time.Time, afterUpdatedAt *time.Time, afterID string, limit int) ([]*store.UsageBudgetState, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -388,8 +388,26 @@ func (s *UsageLedgerStore) ListActiveExhaustedBudgetStates(ctx context.Context, 
 				usagebudgetstate.OverrideUntilIsNil(),
 				usagebudgetstate.OverrideUntilLTE(atUTC),
 			),
-		).
-		Order(ent.Asc(usagebudgetstate.FieldUpdatedAt), ent.Asc(usagebudgetstate.FieldID))
+		)
+	if afterUpdatedAt != nil {
+		afterAt := afterUpdatedAt.UTC().Truncate(time.Microsecond)
+		if afterID != "" {
+			afterUID, err := parseGetID(afterID)
+			if err != nil {
+				return nil, err
+			}
+			q = q.Where(usagebudgetstate.Or(
+				usagebudgetstate.UpdatedAtGT(afterAt),
+				usagebudgetstate.And(
+					usagebudgetstate.UpdatedAtEQ(afterAt),
+					usagebudgetstate.IDGT(afterUID),
+				),
+			))
+		} else {
+			q = q.Where(usagebudgetstate.UpdatedAtGT(afterAt))
+		}
+	}
+	q = q.Order(ent.Asc(usagebudgetstate.FieldUpdatedAt), ent.Asc(usagebudgetstate.FieldID))
 	if limit > 0 {
 		q = q.Limit(limit)
 	}

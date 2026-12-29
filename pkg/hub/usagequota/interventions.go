@@ -57,8 +57,12 @@ const (
 	DefaultInterventionReconcileInterval = 15 * time.Second
 
 	// defaultInterventionReconcileBatchSize bounds the number of active
-	// exhausted budget states inspected per reconciler sweep.
+	// exhausted budget states fetched per keyset page during a reconciler sweep.
 	defaultInterventionReconcileBatchSize = 200
+
+	// maxInterventionReconcilePages is a safety bound on keyset pages inspected
+	// in a single reconciler sweep (500 * 200 = 100,000 rows).
+	maxInterventionReconcilePages = 500
 
 	// defaultInterventionNoticeConcurrency bounds concurrent best-effort
 	// running-agent notice dispatches so slow brokers do not starve later agents.
@@ -789,41 +793,59 @@ func (c *InterventionCoordinator) ReconcileExhaustedScopes(ctx context.Context) 
 	}
 
 	now := c.now()
-	rows, err := st.ListActiveExhaustedBudgetStates(ctx, now, defaultInterventionReconcileBatchSize)
-	if err != nil {
-		return 0, err
-	}
-
-	scheduled := 0
-	for _, row := range rows {
+	var (
+		afterUpdatedAt *time.Time
+		afterID        string
+		scheduled      int
+	)
+	for page := 0; page < maxInterventionReconcilePages; page++ {
 		if ctx.Err() != nil {
 			return scheduled, ctx.Err()
 		}
-		crossing, rErr := c.deps.ResolveExhaustedScopeCrossing(ctx, row, now)
-		if rErr != nil {
-			c.logger().Warn("quota intervention reconciler failed to resolve exhausted scope",
-				"state_id", row.ID, "scope_kind", row.ScopeKind, "scope_id", row.ScopeID, "error", rErr)
-			continue
+		rows, err := st.ListActiveExhaustedBudgetStates(ctx, now, afterUpdatedAt, afterID, defaultInterventionReconcileBatchSize)
+		if err != nil {
+			return scheduled, err
 		}
-		if crossing == nil || !IsRunningWorkAction(crossing.Action) {
-			continue
+		if len(rows) == 0 {
+			break
 		}
+		for _, row := range rows {
+			if ctx.Err() != nil {
+				return scheduled, ctx.Err()
+			}
+			crossing, rErr := c.deps.ResolveExhaustedScopeCrossing(ctx, row, now)
+			if rErr != nil {
+				c.logger().Warn("quota intervention reconciler failed to resolve exhausted scope",
+					"state_id", row.ID, "scope_kind", row.ScopeKind, "scope_id", row.ScopeID, "error", rErr)
+				continue
+			}
+			if crossing == nil || !IsRunningWorkAction(crossing.Action) {
+				continue
+			}
 
-		cands, fErr := c.deps.FindRunningAgentsInScope(ctx, *crossing)
-		if fErr != nil {
-			c.logger().Warn("quota intervention reconciler failed to enumerate agents in scope",
-				"limit", crossing.LimitName, "scope_kind", crossing.ScopeKind, "scope_id", crossing.ScopeID, "error", fErr)
-			continue
-		}
-		if len(cands) == 0 {
-			continue
-		}
+			cands, fErr := c.deps.FindRunningAgentsInScope(ctx, *crossing)
+			if fErr != nil {
+				c.logger().Warn("quota intervention reconciler failed to enumerate agents in scope",
+					"limit", crossing.LimitName, "scope_kind", crossing.ScopeKind, "scope_id", crossing.ScopeID, "error", fErr)
+				continue
+			}
+			if len(cands) == 0 {
+				continue
+			}
 
-		sched := c.ScheduleFromCrossing(ctx, *crossing, cands)
-		if len(sched.ToNotice) > 0 {
-			scheduled += len(sched.ToNotice)
-			c.DispatchNotices(ctx, *crossing, sched.ToNotice)
+			sched := c.ScheduleFromCrossing(ctx, *crossing, cands)
+			if len(sched.ToNotice) > 0 {
+				scheduled += len(sched.ToNotice)
+				c.DispatchNotices(ctx, *crossing, sched.ToNotice)
+			}
 		}
+		if len(rows) < defaultInterventionReconcileBatchSize {
+			break
+		}
+		last := rows[len(rows)-1]
+		t := last.UpdatedAt.UTC()
+		afterUpdatedAt = &t
+		afterID = last.ID
 	}
 	return scheduled, nil
 }

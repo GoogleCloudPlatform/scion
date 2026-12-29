@@ -94,7 +94,36 @@ type ruleRefKey struct {
 	projectScopeID string
 	windowStart    int64
 	action         string
-	crossingID     string
+}
+
+func logicalRuleRefKey(r store.QuotaInterventionRuleRef) ruleRefKey {
+	return ruleRefKey{
+		limitDefID:     r.LimitDefID,
+		scopeKind:      r.ScopeKind,
+		scopeID:        r.ScopeID,
+		projectScopeID: r.ProjectScopeID,
+		windowStart:    r.WindowStartUTC.UTC().Truncate(time.Microsecond).UnixMicro(),
+		action:         r.Action,
+	}
+}
+
+func ruleRefsLogicalEqual(a, b []store.QuotaInterventionRuleRef) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	seen := make(map[ruleRefKey]struct{}, len(a))
+	for _, r := range a {
+		seen[logicalRuleRefKey(r)] = struct{}{}
+	}
+	for _, r := range b {
+		if _, ok := seen[logicalRuleRefKey(r)]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func mergeQuotaInterventionRuleRefs(existing, incoming []store.QuotaInterventionRuleRef) []store.QuotaInterventionRuleRef {
@@ -102,15 +131,7 @@ func mergeQuotaInterventionRuleRefs(existing, incoming []store.QuotaIntervention
 	out := make([]store.QuotaInterventionRuleRef, 0, len(existing)+len(incoming))
 	add := func(r store.QuotaInterventionRuleRef) {
 		r.WindowStartUTC = r.WindowStartUTC.UTC().Truncate(time.Microsecond)
-		k := ruleRefKey{
-			limitDefID:     r.LimitDefID,
-			scopeKind:      r.ScopeKind,
-			scopeID:        r.ScopeID,
-			projectScopeID: r.ProjectScopeID,
-			windowStart:    r.WindowStartUTC.UnixMicro(),
-			action:         r.Action,
-			crossingID:     r.CrossingID,
-		}
+		k := logicalRuleRefKey(r)
 		if _, dup := seen[k]; dup {
 			return
 		}
@@ -142,7 +163,7 @@ func mergeQuotaInterventionRuleRefs(existing, incoming []store.QuotaIntervention
 		if out[i].Action != out[j].Action {
 			return out[i].Action < out[j].Action
 		}
-		return out[i].CrossingID < out[j].CrossingID
+		return out[i].LimitDefID < out[j].LimitDefID
 	})
 	return out
 }
@@ -303,6 +324,14 @@ func (s *UsageLedgerStore) UpsertQuotaIntervention(ctx context.Context, req stor
 		case store.QuotaInterventionStatusPending:
 			merged := mergeQuotaInterventionRuleRefs(existing.RuleRefs, req.RuleRefs)
 			upgraded := quotaInterventionActionRank(req.Action) > quotaInterventionActionRank(existing.Action)
+			if !upgraded && ruleRefsLogicalEqual(existing.RuleRefs, merged) {
+				stRow := entQuotaInterventionToStore(existing)
+				return &store.QuotaInterventionUpsertResult{
+					Intervention: stRow,
+					Upgraded:     false,
+					NeedsNotice:  stRow.NoticedAction != stRow.Action,
+				}, nil
+			}
 			upd := s.client.QuotaIntervention.Update().
 				Where(
 					quotaintervention.IDEQ(existing.ID),
