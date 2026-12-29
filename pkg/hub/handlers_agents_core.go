@@ -1598,15 +1598,23 @@ func (s *Server) reserveQuotaHTTP(ctx context.Context, w http.ResponseWriter, li
 
 // writeQuotaReserveError writes the response for a failed quota reservation
 // of limitName: 409 broker_reservation_scope_conflict when the resource
-// holds an active reservation on another Runtime Broker, 429 at the limit or
-// on lock contention, 500 otherwise.
+// holds an active reservation on another Runtime Broker, 429 at the limit
+// (an exhausted shared budget included: *brokerbudget.ExceededError unwraps
+// to store.ErrQuotaExceeded) or on lock contention, the classified status
+// and fixed text of a shared-budget refusal (*agentBudgetError: 400
+// validation_error, 409 conflict, 503 broker_draining or 503
+// broker_budget_unavailable; never the ledger's own error text, which is
+// logged at the refusal), 500 otherwise.
 func writeQuotaReserveError(w http.ResponseWriter, limitName string, err error) {
 	var conflict *ReservationScopeConflictError
+	var budgetErr *agentBudgetError
 	switch {
 	case errors.As(err, &conflict):
 		writeError(w, http.StatusConflict, ErrCodeBrokerReservationScopeConflict,
 			fmt.Sprintf("agent %s already holds capacity on Runtime Broker %s; it cannot be admitted on %s",
 				conflict.ResourceID, conflict.HeldScopeID, conflict.RequestedScopeID), nil)
+	case errors.As(err, &budgetErr):
+		writeError(w, budgetErr.Status, budgetErr.Code, budgetErr.Message, nil)
 	case errors.Is(err, store.ErrQuotaExceeded):
 		message, details := quotaRefusal(limitName, err)
 		writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded, message, details)
@@ -3610,6 +3618,14 @@ func (s *Server) createAgentInProject(
 	if req.ManagedAgent || !s.launchCommitQuotaAllowed(ctx) {
 		if runtimeBrokerID != "" {
 			if !s.checkAndReserveQuota(ctx, w, store.LimitMaxAgentsPerBroker, runtimeBrokerID, store.QuotaScopeBroker, runtimeBrokerID, agent.ID) {
+				return
+			}
+			// The broker's shared budget is charged with the count slot
+			// (checkAndReserveBrokerQuota does both for launch-commit
+			// reserves); a refusal rolls the slot back.
+			if _, err := agentBudgetAdmit(ctx, s, withBroker(agent, runtimeBrokerID)); err != nil {
+				s.releaseAgentQuotas(ctx, agent.ID, runtimeBrokerID)
+				writeQuotaReserveError(w, store.LimitMaxAgentsPerBroker, err)
 				return
 			}
 		}

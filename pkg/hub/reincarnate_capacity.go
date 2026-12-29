@@ -99,6 +99,13 @@ func (s *Server) rollbackReincarnationCapacity(ctx context.Context, agent *store
 	if s.releaseReservationIfIdleAt(ctx, store.LimitMaxAgentsPerBroker, agent.ID, agent.RunID, c.brokerReservationID) {
 		nudgeWakeRetryForBroker(ctx, s, agent.RuntimeBrokerID)
 	}
+	agentBudgetReleaseIf(ctx, s, agent, agent.RuntimeBrokerID, store.AgentReleaseCond{
+		ExpectedRunID:      agent.RunID,
+		NoStartKindClaim:   true,
+		NotCounted:         true,
+		LegacyRunningGrace: legacyRunningCreatedGrace,
+		CountPreDispatch:   !s.launchCommitQuotaAllowed(ctx),
+	})
 	s.releaseReservationIfIdleAt(ctx, store.LimitMaxAgentsPerProject, agent.ID, agent.RunID, c.projectReservationID)
 }
 
@@ -153,5 +160,11 @@ func (s *Server) releaseFailedReincarnationCapacity(ctx context.Context, agentID
 		return
 	}
 	s.releaseOwnedReservationIfIdle(ctx, store.LimitMaxAgentsPerBroker, agentID, owned.brokerReservationID)
+	// The shared-budget charge of the broker this reincarnation launched
+	// on is released under the same idle condition (releaseSlotIfIdle
+	// covers it only when a count row exists).
+	if row := s.readAgentForIdleRelease(ctx, agentID); row != nil {
+		agentBudgetReleaseIdle(ctx, s, agentID, row.RuntimeBrokerID)
+	}
 	s.releaseOwnedReservationIfIdle(ctx, store.LimitMaxAgentsPerProject, agentID, owned.projectReservationID)
 }

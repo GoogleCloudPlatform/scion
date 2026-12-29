@@ -93,6 +93,8 @@ func TestLaunchVocabularyValues(t *testing.T) {
 		{LaunchCodePrivateStatePermissions, "private_state_permissions"},
 		{LaunchCodePreviousPodUnconfirmed, "previous_pod_unconfirmed"},
 		{LaunchCodeSharedDirStorageUnconfigured, "shared_dir_storage_unconfigured"},
+		{LaunchCodeResourceCeilingUnsupported, "resource_ceiling_unsupported"},
+		{LaunchCodeResourceCeilingExceeded, "resource_ceiling_exceeded"},
 	} {
 		if c.got != c.want {
 			t.Errorf("constant value %q, want %q", c.got, c.want)

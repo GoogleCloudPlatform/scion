@@ -564,6 +564,8 @@ func capabilitiesFromStrings(names []string) *store.BrokerCapabilities {
 			caps.UnlimitedCountLimits = true
 		case "limitceilings", "limit_ceilings":
 			caps.LimitCeilings = true
+		case "resourceceiling", "resource_ceiling":
+			caps.ResourceCeiling = true
 		case "clearedresourcesubfields", "cleared_resource_subfields":
 			caps.ClearedResourceSubfields = true
 		case "startsinflight", "starts_in_flight":

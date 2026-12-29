@@ -17,6 +17,8 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -24,6 +26,11 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -206,7 +213,388 @@ func releaseBrokerQuotaByID(ctx context.Context, s *Server, resourceID, runtimeB
 		return
 	}
 	s.quotaService.Release(ctx, store.LimitMaxAgentsPerBroker, resourceID)
+	agentBudgetRelease(ctx, s, runtimeBrokerID, resourceID)
 	nudgeWakeRetryForBroker(ctx, s, runtimeBrokerID)
+}
+
+// agentBudgetError is a shared-budget refusal of an agent launch other than
+// an exhausted budget (which is a *brokerbudget.ExceededError, unwrapping
+// to store.ErrQuotaExceeded, answered 429 quota_exceeded like a count
+// refusal). Status, Code and Message are the sanitized HTTP answer
+// writeQuotaReserveError gives: fixed text, never the ledger error, whose
+// detail is logged where the refusal is made. The launch fails closed.
+type agentBudgetError struct {
+	BrokerID string
+	Status   int
+	Code     string
+	Message  string
+	err      error
+}
+
+func (e *agentBudgetError) Error() string {
+	return "shared budget admission refused on Runtime Broker " + e.BrokerID + ": " + e.err.Error()
+}
+
+func (e *agentBudgetError) Unwrap() error { return e.err }
+
+// Fixed answers of agentBudgetError (writeQuotaReserveError).
+const (
+	agentBudgetMsgInvalidRequest = "the agent's resource request cannot be charged against the runtime broker's shared budget: it is not a valid CPU or memory quantity"
+	agentBudgetMsgConflict       = "the agent's shared budget charge conflicts with the charge it already holds; stop the agent and retry"
+	agentBudgetMsgDraining       = "the runtime broker is draining; it admits no new agent launch"
+	agentBudgetMsgUnavailable    = "shared budget admission is unavailable on the runtime broker; retry later"
+)
+
+// classifyAgentBudgetError maps a ledger refusal to its answer: validation
+// (store.ErrInvalidInput, a malformed or negative request) 400
+// validation_error; a conflicting existing charge 409 conflict; a draining
+// broker 503 broker_draining; every accounting-unavailable condition (no
+// valid budget, enforcement off, reconciliation pending, the ledger's limit
+// definitions missing or incompatible) and any other failure 503
+// broker_budget_unavailable.
+func classifyAgentBudgetError(brokerID string, err error) *agentBudgetError {
+	e := &agentBudgetError{BrokerID: brokerID, err: err}
+	switch {
+	case errors.Is(err, store.ErrInvalidInput):
+		e.Status, e.Code, e.Message = http.StatusBadRequest, ErrCodeValidationError, agentBudgetMsgInvalidRequest
+	case errors.Is(err, brokerbudget.ErrReservationConflict):
+		e.Status, e.Code, e.Message = http.StatusConflict, ErrCodeConflict, agentBudgetMsgConflict
+	case errors.Is(err, brokerbudget.ErrBrokerDraining):
+		e.Status, e.Code, e.Message = http.StatusServiceUnavailable, ErrCodeBrokerDraining, agentBudgetMsgDraining
+	default:
+		e.Status, e.Code, e.Message = http.StatusServiceUnavailable, ErrCodeBrokerBudgetUnavailable, agentBudgetMsgUnavailable
+	}
+	return e
+}
+
+// errCountQuotaUnavailable: the count quota service is not configured, so
+// a shared-budget charge could never be released by the count-quota release
+// paths; budgeted admission refuses rather than charge (server.New always
+// sets quotaService; this guards a hub assembled without it).
+var errCountQuotaUnavailable = errors.New("count quota service not configured; shared budget admission refused")
+
+// agentBudgetAdmissionEnabled reports whether agent launches are charged
+// against a Runtime Broker's shared budget: the hub.desktops_broker_budget
+// experiment is on and the ledger exists. Off, every broker keeps the
+// count-only quota path unchanged (ptone/scion#12807).
+func agentBudgetAdmissionEnabled(s *Server) bool {
+	return s != nil && s.desktopBudgetLedger != nil && s.experimentEnabled(experiments.DesktopsBrokerBudget)
+}
+
+// agentBudgetRequest is the resource request the hub charges agent for: the
+// agent's own resources (AppliedConfig.InlineConfig.Resources, which at
+// create already merged the project defaults) over the hub's operational
+// agent_defaults.resources, measured by budget.RequestOfSpec (requests,
+// else limits, per dimension). The tiers only the Runtime Broker resolves
+// (its settings default_resources, profile and harness-override resources)
+// are not known here; the broker checks the request it resolves against
+// the charged ceiling before anything runs (agentBudgetCeiling). A
+// malformed or negative quantity is an error: the launch fails closed.
+func agentBudgetRequest(s *Server, agent *store.Agent) (budget.Request, error) {
+	var base *api.ResourceSpec
+	if d := s.hubAgentDefaults().DefaultResources; d != nil {
+		cp := *d
+		base = &cp
+	}
+	var own *api.ResourceSpec
+	if agent != nil && agent.AppliedConfig != nil && agent.AppliedConfig.InlineConfig != nil {
+		own = agent.AppliedConfig.InlineConfig.Resources
+	}
+	return budget.RequestOfSpec(config.MergeResourceSpec(base, own))
+}
+
+// agentBudgetAdmit charges agent against its Runtime Broker's shared budget
+// (brokerbudget.Ledger.Admit, kind agent, max(agent default,
+// agentBudgetRequest) per dimension) when agentBudgetAdmissionEnabled. A
+// broker without a desktopBudget is a legacy agent-only broker: nothing is
+// charged (OutcomeLegacy). A retry of an already-charged agent replays
+// (OutcomeReplayed) unless its request now exceeds the admitted charge,
+// which is a conflict: the launch is refused before execution rather than
+// run above its charge. Only OutcomeAdmitted made a charge this call must
+// roll back on a later failure. An exhausted budget is returned as the
+// ledger's *ExceededError (it unwraps to store.ErrQuotaExceeded, so every
+// count-quota error mapping applies); any other refusal is a classified
+// *agentBudgetError, its detail logged here. Fails closed: an error means
+// the launch must not proceed.
+func agentBudgetAdmit(ctx context.Context, s *Server, agent *store.Agent) (brokerbudget.Outcome, error) {
+	if agent == nil || agent.RuntimeBrokerID == "" || !agentBudgetAdmissionEnabled(s) {
+		return brokerbudget.OutcomeLegacy, nil
+	}
+	refuse := func(err error) (brokerbudget.Outcome, error) {
+		e := classifyAgentBudgetError(agent.RuntimeBrokerID, err)
+		s.lifecycleLogger().Warn("broker budget: agent admission refused",
+			"agent_id", agent.ID, "runtime_broker_id", agent.RuntimeBrokerID, "status", e.Status, "code", e.Code, "error", err)
+		return "", e
+	}
+	if s.quotaService == nil {
+		if !brokerHasSharedBudget(ctx, s, agent.RuntimeBrokerID) {
+			return brokerbudget.OutcomeLegacy, nil
+		}
+		return refuse(errCountQuotaUnavailable)
+	}
+	req, err := agentBudgetRequest(s, agent)
+	if err != nil {
+		return refuse(fmt.Errorf("%w: %w", store.ErrInvalidInput, err))
+	}
+	res, err := s.desktopBudgetLedger.Admit(ctx, brokerbudget.AdmitRequest{
+		BrokerID:   agent.RuntimeBrokerID,
+		Kind:       budget.KindAgent,
+		ResourceID: agent.ID,
+		Request:    req,
+	})
+	if err != nil {
+		var exceeded *brokerbudget.ExceededError
+		if errors.As(err, &exceeded) {
+			return "", err
+		}
+		return refuse(err)
+	}
+	return res.Outcome, nil
+}
+
+// agentBudgetCeiling is the resource ceiling a dispatch of agent carries to
+// its Runtime Broker (api.HubAgentDefaults.ResourceCeiling): the charge the
+// ledger holds for the agent on that broker, or, when none is held yet,
+// the charge admission would record (max(agent default, agentBudgetRequest)).
+// nil when agent charging is off or the broker has no shared budget. An
+// error means the ceiling cannot be established: the dispatch is refused
+// (resourceCeilingBrokerPrecheck) rather than sent unbounded.
+func agentBudgetCeiling(ctx context.Context, s *Server, agent *store.Agent) (*api.ResourceCeiling, error) {
+	if agent == nil || agent.RuntimeBrokerID == "" || !agentBudgetAdmissionEnabled(s) {
+		return nil, nil
+	}
+	b, err := brokerbudget.SettingsBudgetResolver(s.store)(ctx, agent.RuntimeBrokerID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve shared budget of broker %s: %w", agent.RuntimeBrokerID, err)
+	}
+	if b == nil {
+		return nil, nil
+	}
+	charge, held, err := s.desktopBudgetLedger.Charge(ctx, agent.RuntimeBrokerID, budget.KindAgent, agent.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read shared budget charge of agent %s: %w", agent.ID, err)
+	}
+	if !held {
+		req, err := agentBudgetRequest(s, agent)
+		if err != nil {
+			return nil, err
+		}
+		if charge, err = b.ChargeFor(budget.KindAgent, req); err != nil {
+			return nil, err
+		}
+	}
+	return &api.ResourceCeiling{CPUMillis: charge.CPUMillis, MemoryMiB: charge.MemoryMiB}, nil
+}
+
+// brokerHasSharedBudget reports whether brokerID's settings document names
+// a desktopBudget, so a release site can skip the ledger on a legacy
+// agent-only broker. A read failure reports true: attempting the release is
+// harmless.
+func brokerHasSharedBudget(ctx context.Context, s *Server, brokerID string) bool {
+	b, err := brokerbudget.SettingsBudgetResolver(s.store)(ctx, brokerID)
+	return err != nil || b != nil
+}
+
+// agentBudgetRelease releases agentID's shared-budget charge on brokerID
+// unconditionally, where the count slot is released unconditionally too
+// (a delete, a sweep row whose agent is gone, a deregistered broker). It
+// runs detached from ctx cancellation with quotaReleaseTimeout, is
+// idempotent (brokerbudget.Ledger.Release) and best-effort: a failure is
+// logged and left to the ledger's reconciliation. Reports whether a charge
+// was released.
+func agentBudgetRelease(ctx context.Context, s *Server, brokerID, agentID string) bool {
+	if s == nil || s.desktopBudgetLedger == nil || brokerID == "" || agentID == "" {
+		return false
+	}
+	rctx, cancel := detachedCleanupContext(ctx, quotaReleaseTimeout)
+	defer cancel()
+	if !brokerHasSharedBudget(rctx, s, brokerID) {
+		return false
+	}
+	released, err := s.desktopBudgetLedger.Release(rctx, brokerID, budget.KindAgent, agentID)
+	if err != nil {
+		s.lifecycleLogger().Warn("broker budget: releasing an agent charge failed; left to reconciliation",
+			"agent_id", agentID, "runtime_broker_id", brokerID, "error", err)
+		return false
+	}
+	return released
+}
+
+// agentBudgetReleaseIf releases agent's shared-budget charge on brokerID if
+// cond holds on the agent row locked inside the ledger's release
+// transaction (brokerbudget.Ledger.ReleaseAgentIf): the twin of every
+// conditional count release, evaluated on the same row under the same
+// condition, independent of whether a count row existed. cond.ReservationID
+// names a count row and is ignored here. Detached from ctx cancellation,
+// idempotent and best-effort. Reports whether a charge was released.
+func agentBudgetReleaseIf(ctx context.Context, s *Server, agent *store.Agent, brokerID string, cond store.AgentReleaseCond) bool {
+	if s == nil || s.desktopBudgetLedger == nil || agent == nil || brokerID == "" {
+		return false
+	}
+	rctx, cancel := detachedCleanupContext(ctx, quotaReleaseTimeout)
+	defer cancel()
+	if !brokerHasSharedBudget(rctx, s, brokerID) {
+		return false
+	}
+	cond.ReservationID = ""
+	released, err := s.desktopBudgetLedger.ReleaseAgentIf(rctx, brokerID, agent.ID, cond)
+	if err != nil {
+		s.lifecycleLogger().Warn("broker budget: conditional release of an agent charge failed; left to reconciliation",
+			"agent_id", agent.ID, "runtime_broker_id", brokerID, "error", err)
+		return false
+	}
+	return released
+}
+
+// agentBudgetReleaseIdle releases agentID's shared-budget charge on brokerID
+// if the stored agent row, as read now, holds no capacity and no start-kind
+// claim, keyed on the run ID it reads (the idle condition of
+// releaseIdleSlotOn). For a caller that owns no row read of its own, such as
+// a failed move releasing the target broker's charge.
+func agentBudgetReleaseIdle(ctx context.Context, s *Server, agentID, brokerID string) bool {
+	if s == nil || s.desktopBudgetLedger == nil || agentID == "" || brokerID == "" {
+		return false
+	}
+	rctx, cancel := detachedCleanupContext(ctx, quotaReleaseTimeout)
+	defer cancel()
+	row, err := s.store.GetAgent(rctx, agentID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return agentBudgetRelease(rctx, s, brokerID, agentID)
+		}
+		s.lifecycleLogger().Warn("broker budget: reading the agent for an idle release failed",
+			"agent_id", agentID, "error", err)
+		return false
+	}
+	return agentBudgetReleaseIf(rctx, s, row, brokerID, store.AgentReleaseCond{
+		ExpectedRunID:      row.RunID,
+		NoStartKindClaim:   true,
+		NotCounted:         true,
+		LegacyRunningGrace: legacyRunningCreatedGrace,
+		CountPreDispatch:   !s.launchCommitQuotaAllowed(rctx),
+	})
+}
+
+// reconcileAgentBudgetLedger runs the shared-budget ledger's reconciliation
+// over every broker (brokerbudget.Ledger.ReconcileAll) from the periodic
+// quota sweep, so a charge whose release slipped (a rollback after a failed
+// launch whose count slot was already held, a hub that died mid-launch) is
+// released once the agent row says the capacity is gone, and a live agent
+// that was never charged (a budget added while it ran) is charged. Only
+// while agent charging is on (agentBudgetAdmissionEnabled): with the
+// experiment off the sweep neither charges nor releases a budget row, so
+// turning the flag off freezes the ledger rather than rewriting it under
+// rules no admission applies. Best-effort: failures are logged.
+func reconcileAgentBudgetLedger(ctx context.Context, s *Server) {
+	if !agentBudgetAdmissionEnabled(s) {
+		return
+	}
+	if _, err := s.desktopBudgetLedger.ReconcileAll(ctx); err != nil {
+		s.agentLifecycleLog.Warn("broker budget: periodic reconciliation failed", "error", err)
+	}
+}
+
+// agentHoldsBudgetCapacity is the ledger's liveness predicate for an agent
+// charge (brokerbudget.Config.AgentHoldsCapacity): the count quota's own
+// rule at the store clock and in the count quota's accounting mode
+// (agentHoldsBrokerCapacityAt with countPreDispatch while any live hub
+// replica still reserves before dispatch), so a "created" row that holds a
+// count slot in that mode holds its budget charge too, and the budget never
+// releases a charge the count sweep would keep. The store clock failing
+// reads as the zero time, which keeps legacy rows (fail closed).
+func agentHoldsBudgetCapacity(ctx context.Context, s *Server, tx store.Store, a *store.Agent) (bool, error) {
+	// Every read goes through tx: the ledger calls this inside its
+	// reconcile transaction, and a read through the pool there can wait
+	// on that transaction itself (a single-connection SQLite store does).
+	now, err := tx.StoreClock(ctx)
+	if err != nil {
+		s.lifecycleLogger().Warn("broker budget: StoreClock failed; failing closed on time-gated capacity checks", "error", err)
+		now = time.Time{}
+	}
+	return agentHoldsBrokerCapacityAt(a, now, !launchCommitQuotaAllowedIn(ctx, s, tx)), nil
+}
+
+// launchCommitQuotaAllowedIn is launchCommitQuotaAllowed for a caller inside
+// a store transaction: it serves the gate's cached value while fresh and
+// otherwise reads the hub instance registry through tx, caching the result
+// like the pool path does (and failing closed on a read error).
+func launchCommitQuotaAllowedIn(ctx context.Context, s *Server, tx store.Store) bool {
+	if s == nil {
+		return false
+	}
+	g := &s.launchCommitQuotaGate
+	g.mu.Lock()
+	if !g.refreshedAt.IsZero() && launchCommitQuotaGateNow().Sub(g.refreshedAt) < launchCommitQuotaGateTTL {
+		val := g.value
+		g.mu.Unlock()
+		return val
+	}
+	g.mu.Unlock()
+	allowed, err := computeLaunchCommitQuotaGateOn(ctx, s, tx)
+	if err != nil {
+		s.lifecycleLogger().Warn("quota: hub instance registry check failed for launch_commit_quota_v1 gate; failing closed", "error", err)
+		allowed = false
+	}
+	g.mu.Lock()
+	g.refreshedAt = launchCommitQuotaGateNow()
+	g.value = allowed
+	g.mu.Unlock()
+	return allowed
+}
+
+// agentCountSlotHeld reports whether agentID holds an active
+// max_agents_per_broker reservation on brokerID, read through tx
+// (brokerbudget.Config.CountSlotHeld). No limit definition means no slot.
+func agentCountSlotHeld(ctx context.Context, tx store.Store, brokerID, agentID string) (bool, error) {
+	def, err := tx.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerBroker)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	res, err := tx.GetActiveReservation(ctx, def.ID, agentID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return res.ScopeType == store.QuotaScopeBroker && res.ScopeID == brokerID, nil
+}
+
+// agentsHoldingBrokerCapacity lists the agents on brokerID that hold broker
+// capacity (agentHoldsBudgetCapacity), read through tx, for the ledger's
+// reconciliation (brokerbudget.Config.AgentsHoldingCapacity). It is the
+// agent-side twin of the count sweep's backfill: an agent that runs on a
+// broker with a shared budget is charged whether or not its launch was.
+func agentsHoldingBrokerCapacity(ctx context.Context, s *Server, tx store.Store, brokerID string) ([]*store.Agent, error) {
+	var out []*store.Agent
+	cursor := ""
+	for {
+		page, err := tx.ListAgents(ctx, store.AgentFilter{RuntimeBrokerID: brokerID}, store.ListOptions{Limit: brokerScopedListLimit, Cursor: cursor, SkipTotalCount: true})
+		if err != nil {
+			return nil, fmt.Errorf("list agents of broker %s: %w", brokerID, err)
+		}
+		for i := range page.Items {
+			a := &page.Items[i]
+			if a.RuntimeBrokerID != brokerID {
+				continue
+			}
+			live, err := agentHoldsBudgetCapacity(ctx, s, tx, a)
+			if err != nil {
+				return nil, err
+			}
+			if live {
+				out = append(out, a)
+			}
+		}
+		if page.NextCursor == "" || len(page.Items) == 0 {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	return out, nil
 }
 
 // releaseBrokerQuota releases agent's max_agents_per_broker reservation, if
@@ -258,6 +646,9 @@ func (s *Server) releaseBrokerQuotaIf(ctx context.Context, agent *store.Agent, c
 			released = rel
 			return nil
 		})
+	// The shared-budget charge follows the same condition on the same
+	// locked row, whether or not a count row existed (ptone/scion#12807).
+	agentBudgetReleaseIf(ctx, s, agent, agent.RuntimeBrokerID, cond)
 	if released {
 		nudgeWakeRetryForBroker(ctx, s, agent.RuntimeBrokerID)
 	}
@@ -329,6 +720,15 @@ func (s *Server) releaseIdleSlotOn(ctx context.Context, row *store.Agent, broker
 	if broker == "" || row.RuntimeBrokerID != broker {
 		return
 	}
+	// The shared-budget charge is released under the idle condition even
+	// when no count row exists (an unlimited count cap records none).
+	agentBudgetReleaseIf(ctx, s, row, broker, store.AgentReleaseCond{
+		ExpectedRunID:      row.RunID,
+		NoStartKindClaim:   true,
+		NotCounted:         true,
+		LegacyRunningGrace: legacyRunningCreatedGrace,
+		CountPreDispatch:   !s.launchCommitQuotaAllowed(ctx),
+	})
 	def, err := s.store.GetLimitDefinitionByName(ctx, store.LimitMaxAgentsPerBroker)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -370,18 +770,42 @@ func (s *Server) releaseIdleSlotOn(ctx context.Context, row *store.Agent, broker
 	}
 }
 
-// checkAndReserveBrokerQuota reserves agent's max_agents_per_broker slot with
-// the cap check. Start-type dispatch sites call it through
-// beginStartDispatch. Returns nil if the reservation
-// succeeded, was already held (idempotent), or no limit is configured;
-// returns store.ErrQuotaExceeded or ErrQuotaLockContention otherwise.
-// created reports whether this call made a new reservation; on a subsequent
-// pre-launch failure release it conditionally via releaseBrokerQuotaIf.
+// checkAndReserveBrokerQuota admits agent on its Runtime Broker: it charges
+// the broker's shared budget first (agentBudgetAdmit; a no-op on a legacy
+// agent-only broker or while the experiment is off) and then reserves the
+// max_agents_per_broker slot with the cap check. Start-type dispatch sites
+// call it through beginStartDispatch. Returns nil if both succeeded, were
+// already held (idempotent), or no limit is configured; returns
+// store.ErrQuotaExceeded (a *brokerbudget.ExceededError for the budget),
+// ErrQuotaLockContention or an *agentBudgetError otherwise. A count refusal
+// after a budget charge this call made releases that charge before
+// returning (a replayed charge is left to its owner). created
+// reports whether this call made a new reservation in either ledger; on a
+// subsequent pre-launch failure release it conditionally via
+// releaseBrokerQuotaIf, which releases both under one condition.
 func (s *Server) checkAndReserveBrokerQuota(ctx context.Context, agent *store.Agent) (created bool, err error) {
-	if s.quotaService == nil || agent == nil || agent.RuntimeBrokerID == "" {
+	if agent == nil || agent.RuntimeBrokerID == "" {
 		return false, nil
 	}
-	return s.quotaService.Reserve(ctx, store.LimitMaxAgentsPerBroker, agent.RuntimeBrokerID, store.QuotaScopeBroker, agent.RuntimeBrokerID, agent.ID)
+	// The budget charge comes first so that a hub without a count quota
+	// service refuses a budgeted launch (agentBudgetAdmit fails closed)
+	// instead of admitting it unaccounted.
+	outcome, err := agentBudgetAdmit(ctx, s, agent)
+	if err != nil {
+		return false, err
+	}
+	charged := outcome == brokerbudget.OutcomeAdmitted
+	if s.quotaService == nil {
+		return false, nil
+	}
+	created, err = s.quotaService.Reserve(ctx, store.LimitMaxAgentsPerBroker, agent.RuntimeBrokerID, store.QuotaScopeBroker, agent.RuntimeBrokerID, agent.ID)
+	if err != nil {
+		if charged {
+			agentBudgetRelease(ctx, s, agent.RuntimeBrokerID, agent.ID)
+		}
+		return false, err
+	}
+	return created || charged, nil
 }
 
 // reassertBrokerReservation records agent's max_agents_per_broker
@@ -804,6 +1228,9 @@ func (s *Server) releaseObservedReservation(ctx context.Context, res *store.Usag
 		return false
 	}
 	if res.ScopeType == store.QuotaScopeBroker {
+		// The agent row is gone or soft-deleted: its shared-budget charge
+		// goes with the count slot.
+		agentBudgetRelease(ctx, s, res.ScopeID, res.ResourceID)
 		nudgeWakeRetryForBroker(ctx, s, res.ScopeID)
 	}
 	return true
@@ -827,6 +1254,16 @@ func (s *Server) releaseObservedIdleReservation(ctx context.Context, limitDefID 
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.agentLifecycleLog.Warn("quota reconcile: failed to release reservation",
 			"agent_id", agent.ID, "reservation_id", res.ID, "error", err)
+	}
+	if res.ScopeType == store.QuotaScopeBroker {
+		agentBudgetReleaseIf(ctx, s, agent, res.ScopeID, store.AgentReleaseCond{
+			ExpectedRunID:      agent.RunID,
+			NoStartKindClaim:   true,
+			NotCounted:         true,
+			LegacyRunningGrace: legacyRunningCreatedGrace,
+			CountPreDispatch:   countPreDispatch,
+			Now:                now,
+		})
 	}
 	if released && res.ScopeType == store.QuotaScopeBroker {
 		nudgeWakeRetryForBroker(ctx, s, res.ScopeID)
@@ -895,6 +1332,7 @@ func (s *Server) releaseDeregisteredScopeReservations(ctx context.Context, reser
 			released = map[string]bool{}
 		}
 		released[res.ID] = true
+		agentBudgetRelease(ctx, s, res.ScopeID, res.ResourceID)
 		s.quotaService.recordDeregisteredScopeReleased()
 		s.agentLifecycleLog.Warn(logPrefix+": capacity released: Runtime Broker deregistered; runtime state unknown",
 			"agent_id", res.ResourceID, "runtime_broker_id", res.ScopeID, "reservation_id", res.ID)

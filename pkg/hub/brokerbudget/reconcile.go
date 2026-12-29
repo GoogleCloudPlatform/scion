@@ -33,17 +33,30 @@ import (
 // cannot prove that no live allocation exists.
 const PendingGrace = 5 * time.Minute
 
+// InFlightGrace keeps a young agent charge whose agent row is on the broker
+// but does not hold capacity yet: an agent launch charges the budget before
+// its PhaseStarting write or start claim lands, and a reconciliation run in
+// that window (a budget change, the periodic pass) must not release the
+// charge the launch holds. Once the charge is older than this, the row's
+// evidence is trusted and the charge is released. Desktop charges have no
+// such window (a desktop's capacity_released flag is definitive) and
+// charges with no row at all are never released for their age
+// (PendingGrace).
+const InFlightGrace = 5 * time.Minute
+
 // ReconcileReport summarizes one broker's reconciliation.
 type ReconcileReport struct {
 	BrokerID string
 	// Kept charges matched a live workload. Unresolved charges have no
 	// desktop or agent row and no confirmed absence; they stay charged.
+	// InFlight charges belong to an agent row on the broker that holds no
+	// capacity yet and are younger than InFlightGrace; they stay charged.
 	// Released charges had a row saying the capacity is released, moved
 	// or no longer counted, or a confirmed absence. Charged live workloads
 	// had no charge and were charged at the class default (only under a
 	// valid budget). Repaired charges were missing one dimension. Unknown
 	// rows have a resource key of no known kind and are kept.
-	Kept, Unresolved, Released, Charged, Repaired, Unknown int
+	Kept, Unresolved, InFlight, Released, Charged, Repaired, Unknown int
 	// NoBudget is true when the broker has no valid shared budget (charges
 	// are kept and nothing new is charged); Retired when the broker row no
 	// longer exists (its charges are treated the same way).
@@ -208,18 +221,22 @@ func (p chargePair) createdAt() time.Time {
 //     included: an unconfirmed teardown still holds capacity) and released
 //     when the row says the capacity is released or the desktop moved;
 //   - an agent charge is kept while the agent row is on the broker and
-//     holds broker capacity (store.AgentHoldsBrokerCapacity, which counts
-//     in-flight launches) and released when the row says it moved or is
-//     no longer counted;
+//     holds broker capacity (Config.AgentHoldsCapacity, the count quota's
+//     predicate in its accounting mode; store.AgentHoldsBrokerCapacity when
+//     unset) or while the agent holds a live count-quota reservation on
+//     the broker (Config.CountSlotHeld), and released when the row says it
+//     moved or is no longer counted, except that a charge younger than
+//     InFlightGrace whose row is on the broker without capacity is kept as
+//     in flight (a launch charges before its starting write lands);
 //   - a charge with no row at all stays charged (unresolved) unless
 //     Config.AbsenceConfirmer positively confirms the broker holds no such
 //     allocation, in which case it is released; an unresolved charge older
 //     than PendingGrace is logged, never released for its age;
 //   - a kept charge missing one dimension is completed at the class
-//     default; under a valid budget, a desktop holding capacity with no
+//     price; under a valid budget, a desktop holding capacity with no
 //     charge is charged at the desktop default and, when
-//     Config.AgentsHoldingCapacity is set (the agent-charging slice), so
-//     are agents holding capacity;
+//     Config.AgentsHoldingCapacity is set, so are agents holding capacity,
+//     at max(agent default, the request Config.AgentRequest knows);
 //   - a row of unknown kind is kept;
 //   - a broker without a valid budget, or without a broker row, keeps its
 //     charges by the same rules and has nothing new charged: removing a
@@ -313,7 +330,7 @@ func (l *Ledger) reconcileBrokerLocked(ctx context.Context, brokerID string) (Re
 				rep.Unknown++
 				continue
 			}
-			state, err := workloadStateOf(ctx, tx, brokerID, kind, id, liveDesktops)
+			state, err := l.workloadStateOf(ctx, tx, brokerID, kind, id, liveDesktops)
 			if err != nil {
 				return err
 			}
@@ -331,6 +348,17 @@ func (l *Ledger) reconcileBrokerLocked(ctx context.Context, brokerID string) (Re
 				}
 			}
 			switch state {
+			case workloadIdle:
+				if kind == budget.KindAgent && l.now().Sub(p.createdAt()) < InFlightGrace {
+					chargedKeys[key] = true
+					rep.InFlight++
+					continue
+				}
+				if err := releasePair(p); err != nil {
+					return err
+				}
+				rep.Released++
+				continue
 			case workloadGone:
 				if err := releasePair(p); err != nil {
 					return err
@@ -353,7 +381,7 @@ func (l *Ledger) reconcileBrokerLocked(ctx context.Context, brokerID string) (Re
 			}
 			def := budget.DefaultDesktopCharge
 			if b != nil {
-				def = b.Default(kind)
+				def = l.priceOf(ctx, tx, b, kind, id)
 			} else if kind != budget.KindDesktop {
 				// No budget names an agent default: keep the half pair
 				// as it is rather than invent a price.
@@ -384,7 +412,7 @@ func (l *Ledger) reconcileBrokerLocked(ctx context.Context, brokerID string) (Re
 			if chargedKeys[key] {
 				return nil
 			}
-			def := b.Default(kind)
+			def := l.priceOf(ctx, tx, b, kind, id)
 			if _, err := insertRow(ctx, tx, defs.cpu.ID, brokerID, key, def.CPUMillis); err != nil {
 				return err
 			}
@@ -455,11 +483,45 @@ const (
 	// workloadGone: the row exists and says the capacity is released, or
 	// the workload is on another broker; or the absence is confirmed.
 	workloadGone
+	// workloadIdle: the row exists on the broker and holds no capacity
+	// (an agent that stopped, or one whose launch has charged but not yet
+	// written its starting state; see InFlightGrace).
+	workloadIdle
 	// workloadMissing: no row at all.
 	workloadMissing
 )
 
-func workloadStateOf(ctx context.Context, tx store.Store, brokerID string, kind budget.WorkloadKind, id string, liveDesktops map[string]*store.Desktop) (workloadState, error) {
+// priceOf is the charge ReconcileBroker records for a workload it charges
+// or repairs: the class default, raised for an agent to the request
+// Config.AgentRequest knows (never lowered; a request that cannot be read
+// is logged and priced at the default). Reads go through tx.
+func (l *Ledger) priceOf(ctx context.Context, tx store.Store, b *budget.BrokerBudget, kind budget.WorkloadKind, id string) budget.Charge {
+	def := b.Default(kind)
+	if kind != budget.KindAgent || l.agentRequest == nil {
+		return def
+	}
+	a, err := tx.GetAgent(ctx, id)
+	if err != nil {
+		l.logger.Warn("broker budget: agent request unknown during reconcile; charged at the agent default", "agent_id", id, "error", err)
+		return def
+	}
+	req, err := l.agentRequest(ctx, a)
+	if err != nil || req.Validate() != nil {
+		l.logger.Warn("broker budget: agent request invalid during reconcile; charged at the agent default", "agent_id", id, "error", err)
+		return def
+	}
+	return def.Max(budget.Charge(req))
+}
+
+// holdsCapacity is Config.AgentHoldsCapacity, or the store predicate.
+func (l *Ledger) holdsCapacity(ctx context.Context, tx store.Store, a *store.Agent) (bool, error) {
+	if l.agentHoldsCapacity == nil {
+		return store.AgentHoldsBrokerCapacity(a), nil
+	}
+	return l.agentHoldsCapacity(ctx, tx, a)
+}
+
+func (l *Ledger) workloadStateOf(ctx context.Context, tx store.Store, brokerID string, kind budget.WorkloadKind, id string, liveDesktops map[string]*store.Desktop) (workloadState, error) {
 	switch kind {
 	case budget.KindDesktop:
 		if d, ok := liveDesktops[id]; ok && d.BrokerID == brokerID && !d.CapacityReleased {
@@ -487,10 +549,26 @@ func workloadStateOf(ctx context.Context, tx store.Store, brokerID string, kind 
 			}
 			return workloadGone, fmt.Errorf("brokerbudget: read agent %s: %w", id, err)
 		}
-		if a.RuntimeBrokerID == brokerID && store.AgentHoldsBrokerCapacity(a) {
+		if a.RuntimeBrokerID != brokerID {
+			return workloadGone, nil
+		}
+		live, err := l.holdsCapacity(ctx, tx, a)
+		if err != nil {
+			return workloadGone, fmt.Errorf("brokerbudget: capacity of agent %s: %w", id, err)
+		}
+		if live {
 			return workloadLive, nil
 		}
-		return workloadGone, nil
+		if l.countSlotHeld != nil {
+			held, err := l.countSlotHeld(ctx, tx, brokerID, id)
+			if err != nil {
+				return workloadGone, fmt.Errorf("brokerbudget: count reservation of agent %s: %w", id, err)
+			}
+			if held {
+				return workloadLive, nil
+			}
+		}
+		return workloadIdle, nil
 	default:
 		return workloadGone, nil
 	}

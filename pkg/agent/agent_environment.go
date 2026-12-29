@@ -17,9 +17,12 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
 // Environment values in the persisted agent config (ptone/scion#4561).
@@ -177,14 +180,56 @@ func resolveEnvironmentResources(ctx context.Context, own *api.ResourceSpec, set
 }
 
 // applyEnvironmentResources sets cfg.Resources from the resource tiers (see
-// resolveEnvironmentResources) over cfg's own resources, then applies the
-// built-in CPU default when runtime.enforce_resource_defaults allows it.
-func applyEnvironmentResources(ctx context.Context, cfg *api.ScionConfig, settings *config.VersionedSettings, profileName, harnessConfigName string) {
+// resolveEnvironmentResources) over cfg's own resources, checks the result
+// against the Hub's shared-budget resource ceiling (checkResourceCeiling,
+// before the built-in CPU limit, which is a cap and not a request), then
+// applies the built-in CPU default when runtime.enforce_resource_defaults
+// allows it. The error is the ceiling refusal: the caller must not run the
+// agent.
+func applyEnvironmentResources(ctx context.Context, cfg *api.ScionConfig, settings *config.VersionedSettings, profileName, harnessConfigName string) error {
 	if cfg == nil {
-		return
+		return nil
 	}
 	cfg.Resources = resolveEnvironmentResources(ctx, cfg.Resources, settings, profileName, harnessConfigName)
+	if err := checkResourceCeiling(ctx, cfg.Resources); err != nil {
+		return err
+	}
 	if config.ShouldEnforceResourceDefaults(settings) {
 		applyBuiltinResourceDefaults(cfg)
 	}
+	return nil
+}
+
+// checkResourceCeiling refuses a resolved resource spec that exceeds the
+// shared-budget ceiling the Hub charged for this dispatch
+// (api.HubAgentDefaults.ResourceCeiling; ptone/scion#12807). The Hub
+// admitted the launch at the request it could see (the agent's own over
+// the hub defaults); the tiers only this broker resolves (settings
+// default_resources, profile resources, harness overrides) are measured
+// here by the same rule (budget.RequestOfSpec: requests, else limits) and
+// a request above the ceiling, or one that cannot be measured, is a typed
+// launch failure before anything runs. No ceiling (a legacy hub, file
+// mode, an uncharged dispatch) checks nothing.
+func checkResourceCeiling(ctx context.Context, res *api.ResourceSpec) error {
+	hd := api.HubAgentDefaultsFromContext(ctx)
+	if hd == nil || hd.ResourceCeiling.IsEmpty() {
+		return nil
+	}
+	req, err := budget.RequestOfSpec(res)
+	if err != nil {
+		return &runtime.LaunchFailure{
+			Code: api.LaunchCodeResourceCeilingExceeded,
+			Step: api.LaunchStepLaunching,
+			Err:  fmt.Errorf("resolved resource request cannot be measured against the shared budget ceiling: %w", err),
+		}
+	}
+	if req.Exceeds(hd.ResourceCeiling) {
+		return &runtime.LaunchFailure{
+			Code: api.LaunchCodeResourceCeilingExceeded,
+			Step: api.LaunchStepLaunching,
+			Err: fmt.Errorf("resolved resource request cpu=%dm memory=%dMi exceeds the shared budget ceiling cpu=%dm memory=%dMi",
+				req.CPUMillis, req.MemoryMiB, hd.ResourceCeiling.CPUMillis, hd.ResourceCeiling.MemoryMiB),
+		}
+	}
+	return nil
 }

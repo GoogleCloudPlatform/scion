@@ -755,6 +755,21 @@ func TestClassifyStartError_LaunchFailure(t *testing.T) {
 			t.Fatalf("message %q leaked raw image reference", msg)
 		}
 	})
+	t.Run("resource_ceiling_exceeded classifies cleanly without leaking the resolved amounts", func(t *testing.T) {
+		err := &scionrt.LaunchFailure{
+			Code: api.LaunchCodeResourceCeilingExceeded,
+			Step: api.LaunchStepLaunching,
+			Err:  errors.New("resolved resource request cpu=8000m memory=65536Mi exceeds the shared budget ceiling cpu=500m memory=512Mi"),
+		}
+		code, step, msg := classifyStartError(context.Background(), err, "", api.LaunchStepLaunching, store.LaunchKindStart)
+		wantMsg := launchFailureText[api.LaunchCodeResourceCeilingExceeded]
+		if code != api.LaunchCodeResourceCeilingExceeded || step != api.LaunchStepLaunching || msg != wantMsg {
+			t.Fatalf("got (%q, %q, %q), want (%q, %q, %q)", code, step, msg, api.LaunchCodeResourceCeilingExceeded, api.LaunchStepLaunching, wantMsg)
+		}
+		if strings.Contains(msg, "8000m") || strings.Contains(msg, "65536Mi") {
+			t.Fatalf("message %q leaked the resolved amounts", msg)
+		}
+	})
 	t.Run("limit_ceilings_unsupported classifies cleanly without leaking raw details", func(t *testing.T) {
 		err := &scionrt.LaunchFailure{
 			Code: api.LaunchCodeLimitCeilingsUnsupported,

@@ -595,6 +595,11 @@ type BrokerCapabilities struct {
 	// LimitCeilings indicates the broker enforces Hub-supplied LimitCeilings
 	// (store.BrokerCapabilities.LimitCeilings is its counterpart).
 	LimitCeilings bool `json:"limitCeilings,omitempty"`
+	// ResourceCeiling indicates the broker refuses a start whose resolved
+	// resource request exceeds the Hub-supplied shared-budget ceiling
+	// (store.BrokerCapabilities.ResourceCeiling is its counterpart;
+	// ptone/scion#12807).
+	ResourceCeiling bool `json:"resourceCeiling,omitempty"`
 	// ClearedResourceSubfields indicates the broker applies the resources
 	// sub-field entries of cleared_fields at start (ptone/scion#5676;
 	// store.BrokerCapabilities.ClearedResourceSubfields is its

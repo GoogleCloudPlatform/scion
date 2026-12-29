@@ -16,6 +16,7 @@ package desktop
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -125,6 +126,63 @@ func TestBrokerDesktopManager_PlacementIntentCoversPreRegistration(t *testing.T)
 	withdrawC := m.BeginPlacementIntent("desk-aborted")
 	withdrawC()
 	assert.False(t, m.KnowsDesktop("desk-aborted"))
+
+	released, err := m.DeleteAllocation(alloc.AllocationID)
+	require.NoError(t, err)
+	assert.True(t, released)
+	assert.False(t, m.KnowsDesktop(id))
+}
+
+// TestBrokerDesktopManager_PlacementIntentTokensOwnedConcurrently pins token
+// ownership under concurrency: many attempts for one desktop each hold their
+// own token, a withdrawal removes exactly its own token (twice is harmless),
+// the desktop stays known while any token or the allocation remains, and
+// nothing is left once every token is withdrawn.
+func TestBrokerDesktopManager_PlacementIntentTokensOwnedConcurrently(t *testing.T) {
+	m := newDrainTestManager()
+	const id = "desk-tokens"
+	const n = 32
+
+	withdraws := make([]func(), n)
+	var wg sync.WaitGroup
+	for i := range withdraws {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			withdraws[i] = m.BeginPlacementIntent(id)
+		}(i)
+	}
+	wg.Wait()
+	assert.Equal(t, n, m.PlacementIntents(id))
+	assert.True(t, m.KnowsDesktop(id))
+
+	// Half withdraw concurrently, each twice: exactly their tokens go.
+	for i := 0; i < n/2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			withdraws[i]()
+			withdraws[i]()
+		}(i)
+	}
+	wg.Wait()
+	assert.Equal(t, n/2, m.PlacementIntents(id))
+	assert.True(t, m.KnowsDesktop(id))
+
+	// The allocation lands while tokens are held; withdrawing the rest
+	// leaves the desktop known by its allocation alone.
+	alloc, err := m.ReserveAndCreate(context.Background(), "proj", id, "A", 1, 1)
+	require.NoError(t, err)
+	for i := n / 2; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			withdraws[i]()
+		}(i)
+	}
+	wg.Wait()
+	assert.Zero(t, m.PlacementIntents(id))
+	assert.True(t, m.KnowsDesktop(id), "known by its allocation")
 
 	released, err := m.DeleteAllocation(alloc.AllocationID)
 	require.NoError(t, err)

@@ -75,6 +75,9 @@ func StaticCapabilities(rt scionrt.Runtime, nodeImageRegistry string) *hubclient
 		// This broker enforces Hub-supplied LimitCeilings and echoes
 		// effective limits back to the Hub (ptone/scion#9371).
 		LimitCeilings: true,
+		// This broker refuses a start whose resolved resource request
+		// exceeds the Hub's shared-budget ceiling (ptone/scion#12807).
+		ResourceCeiling: true,
 		// This broker applies the resources sub-field entries of
 		// cleared_fields at start (ptone/scion#5676).
 		ClearedResourceSubfields: true,
@@ -218,6 +221,7 @@ func StaticCapabilityNames(rt scionrt.Runtime) []string {
 	add(c.ClearedFields, "clearedFields")
 	add(c.UnlimitedCountLimits, "unlimitedCountLimits")
 	add(c.LimitCeilings, "limitCeilings")
+	add(c.ResourceCeiling, "resourceCeiling")
 	add(c.ClearedResourceSubfields, "clearedResourceSubfields")
 	add(c.AttachmentDelivery, "attachmentDelivery")
 	add(c.HomeFiles, "homeFiles")

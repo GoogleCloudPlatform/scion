@@ -2438,6 +2438,13 @@ type RemoteHubAgentDefaults struct {
 	// (api.HubAgentDefaults.HomeStorage; ptone/scion#12085). Omitted when no
 	// override is configured or when homes="nfs" and hub.k8s_nfs_home is off.
 	HomeStorage *api.HubHomeStorageOverride `json:"homeStorage,omitempty"`
+	// ResourceCeiling carries the CPU and memory the Hub charged this
+	// dispatch against its Runtime Broker's shared budget
+	// (api.HubAgentDefaults.ResourceCeiling; ptone/scion#12807). Set only
+	// for a dispatch admitted against a desktopBudget
+	// (withDispatchResourceCeiling); a broker that advertises the
+	// resourceCeiling capability refuses a resolved request above it.
+	ResourceCeiling *api.ResourceCeiling `json:"resourceCeiling,omitempty"`
 }
 
 // RemoteGCPIdentityConfig holds GCP identity configuration sent from Hub to Broker.
@@ -4439,7 +4446,11 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 
 	// Initialize quota enforcement service (Permissions Phase 2B).
 	// limitOverride wires in the ptone/scion#2061 P2 per-broker settings
-	// override (design.md §5.2): see brokerSettingLimitOverride.
+	// override (design.md §5.2): see brokerSettingLimitOverride. New is the
+	// only production constructor and always sets it; shared-budget
+	// admission still refuses a budgeted launch when it is nil
+	// (agentBudgetAdmit), since the count-quota release paths that free a
+	// budget charge are no-ops without it.
 	srv.quotaService = &QuotaService{
 		store:  s,
 		logger: slog.Default().With("component", "quota"),
@@ -4951,6 +4962,22 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		BudgetVersion: brokerbudget.SettingsBudgetVersion(s),
 		Drain:         brokerbudget.SettingsDrainChecker(),
 		Enforced:      srv.brokerQuotasEnforced,
+		// Agents holding capacity on a broker with a shared budget are
+		// charged by reconciliation when their launch was not (a budget
+		// added while they ran, a hub restart mid-launch), at max(agent
+		// default, the request the hub knows); a charge is kept while the
+		// count quota's own predicate, in its accounting mode, says the
+		// agent holds capacity or while its count slot is live.
+		AgentsHoldingCapacity: func(ctx context.Context, tx store.Store, brokerID string) ([]*store.Agent, error) {
+			return agentsHoldingBrokerCapacity(ctx, srv, tx, brokerID)
+		},
+		AgentHoldsCapacity: func(ctx context.Context, tx store.Store, a *store.Agent) (bool, error) {
+			return agentHoldsBudgetCapacity(ctx, srv, tx, a)
+		},
+		CountSlotHeld: agentCountSlotHeld,
+		AgentRequest: func(_ context.Context, a *store.Agent) (budget.Request, error) {
+			return agentBudgetRequest(srv, a)
+		},
 		// A charge whose desktop row never appeared is released only when
 		// the co-located desktop provider confirms it holds no such
 		// allocation (ptone/scion#13027).
@@ -4968,8 +4995,20 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		slog.Warn("broker budget ledger unavailable; brokers with a shared budget refuse desktop placement", "error", err)
 	} else {
 		srv.desktopBudgetLedger = ledger
-		if _, err := ledger.ReconcileAll(ctx); err != nil {
-			slog.Warn("broker budget startup reconciliation failed; retried on first admission", "error", err)
+		// Startup reconciliation runs only while hub.desktops_broker_budget
+		// is on: with the experiment off the hub neither charges nor
+		// releases a budget row (the periodic sweep is gated the same way,
+		// reconcileAgentBudgetLedger), so a hub built over a ledger from an
+		// earlier run leaves live agents uncharged and existing charges as
+		// they are. Operational settings are installed after New
+		// (SetOperationalSettings), so a production start skips this pass;
+		// once the experiment is on, the ledger reconciles each broker
+		// before its first admission (ensureBrokerReconciled) and the
+		// periodic sweep covers the rest.
+		if agentBudgetAdmissionEnabled(srv) {
+			if _, err := ledger.ReconcileAll(ctx); err != nil {
+				slog.Warn("broker budget startup reconciliation failed; retried on first admission", "error", err)
+			}
 		}
 	}
 
@@ -7295,6 +7334,11 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	// is then omitted and broker behaviour is unchanged.
 	dispatcher.SetHubAgentDefaultsProvider(s.hubAgentDefaults)
 	dispatcher.SetAgentLimitsProvider(s.agentLimitCeilings)
+	// The shared-budget resource ceiling of a charged dispatch
+	// (ptone/scion#12807): the broker refuses a resolved request above it.
+	dispatcher.SetBudgetCeilingProvider(func(ctx context.Context, agent *store.Agent) (*api.ResourceCeiling, error) {
+		return agentBudgetCeiling(ctx, s, agent)
+	})
 	dispatcher.SetHomeStorageProvider(func() opsettings.HomeStorageSettings {
 		ops := s.operationalSettings.Load()
 		if ops == nil {

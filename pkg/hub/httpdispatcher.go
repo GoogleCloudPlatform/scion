@@ -391,6 +391,14 @@ type HTTPAgentDispatcher struct {
 	// off or no ceilings are configured).
 	agentLimitsProvider func() opsettings.AgentLimitsSettings
 
+	// budgetCeilingProvider returns the shared-budget resource ceiling a
+	// dispatch of the agent carries to its Runtime Broker (nil when the
+	// agent is not charged against a shared budget), or an error when the
+	// ceiling cannot be established (the dispatch is then refused, see
+	// resourceCeilingBrokerPrecheck). Set by SetBudgetCeilingProvider; nil
+	// sends no ceiling.
+	budgetCeilingProvider func(ctx context.Context, agent *store.Agent) (*api.ResourceCeiling, error)
+
 	// homeStorageProvider returns the hub's active live home_storage override
 	// at dispatch time (empty when unconfigured or when homes="nfs" and
 	// hub.k8s_nfs_home is off).
@@ -656,6 +664,13 @@ func (d *HTTPAgentDispatcher) SetHubAgentDefaultsProvider(fn func() opsettings.A
 // agent_limits ceilings, read on every create, start, and restart dispatch.
 func (d *HTTPAgentDispatcher) SetAgentLimitsProvider(fn func() opsettings.AgentLimitsSettings) {
 	d.agentLimitsProvider = fn
+}
+
+// SetBudgetCeilingProvider registers the accessor for the shared-budget
+// resource ceiling of a dispatch (ptone/scion#12807), read on every create,
+// provision, start and restart dispatch.
+func (d *HTTPAgentDispatcher) SetBudgetCeilingProvider(fn func(ctx context.Context, agent *store.Agent) (*api.ResourceCeiling, error)) {
+	d.budgetCeilingProvider = fn
 }
 
 // SetHomeStorageProvider registers the accessor for the hub's active live
@@ -1291,7 +1306,11 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		// or InlineConfig.Env, both of which outrank template and
 		// harness-config env at the broker) and lands at buildAgentEnv's
 		// lowest tier.
-		req.Config.HubAgentDefaults = withDispatchHomeStorage(
+		ceiling, err := d.dispatchResourceCeiling(ctx, agent)
+		if err != nil {
+			return nil, err
+		}
+		req.Config.HubAgentDefaults = withDispatchResourceCeiling(withDispatchHomeStorage(
 			withDispatchImageDigests(
 				withDispatchLimitCeilings(
 					withDispatchMappedKSA(
@@ -1306,7 +1325,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 				imageDigests,
 			),
 			d.homeStorageOverride(),
-		)
+		), ceiling)
 		req.Config.TelemetryPolicy = tel.telemetryPolicy()
 
 		req.ResolvedEnv = agent.AppliedConfig.Env
@@ -2666,6 +2685,10 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreate(ctx context.Context, agent *st
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
+	if err := d.resourceCeilingBrokerPrecheck(ctx, agent); err != nil {
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
 	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
@@ -2846,6 +2869,9 @@ func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.C
 		return err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
+		return err
+	}
+	if err := d.resourceCeilingBrokerPrecheck(ctx, agent); err != nil {
 		return err
 	}
 	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
@@ -3129,6 +3155,9 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreateWithGather(ctx context.Context,
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
 		return nil, err
 	}
+	if err := d.resourceCeilingBrokerPrecheck(ctx, agent); err != nil {
+		return nil, err
+	}
 	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
 		return nil, err
 	}
@@ -3385,6 +3414,9 @@ func (d *HTTPAgentDispatcher) finalizeEnv(ctx context.Context, agent *store.Agen
 		return nil, err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
+		return nil, err
+	}
+	if err := d.resourceCeilingBrokerPrecheck(ctx, agent); err != nil {
 		return nil, err
 	}
 	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
@@ -4945,6 +4977,10 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
+	if err := d.resourceCeilingBrokerPrecheck(ctx, agent); err != nil {
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
 	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
@@ -5120,12 +5156,16 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 	// and the hub defaults (ptone/scion#6625, ptone/scion#6858 Phase 4).
 	imageTag := d.dispatchImageTag(agent)
 	imageDigests := d.dispatchImageDigests()
+	ceiling, err := d.dispatchResourceCeiling(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
 	extras := StartExtras{
 		HubEndpoint:          d.effectiveAgentHubEndpoint(),
 		UserID:               agent.OwnerID,
 		ProvisionCredentials: d.resolveProvisionCredentials(ctx, agent, "DispatchAgentStart"),
 		Workspace:            startEnv.workspace,
-		HubAgentDefaults: withDispatchHomeStorage(
+		HubAgentDefaults: withDispatchResourceCeiling(withDispatchHomeStorage(
 			withDispatchImageDigests(
 				withDispatchLimitCeilings(
 					withDispatchMappedKSA(
@@ -5140,7 +5180,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 				imageDigests,
 			),
 			d.homeStorageOverride(),
-		),
+		), ceiling),
 		TelemetryPolicy:             tel.telemetryPolicy(),
 		Image:                       d.dispatchImageForBrokerWithDigests(agent, imageTag, imageDigests),
 		TemplateName:                agent.Template,
@@ -5606,6 +5646,9 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
 		return err
 	}
+	if err := d.resourceCeilingBrokerPrecheck(ctx, agent); err != nil {
+		return err
+	}
 	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
 		return err
 	}
@@ -5676,12 +5719,16 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 	// and the hub defaults (ptone/scion#6625, ptone/scion#6858 Phase 4).
 	imageTag := d.dispatchImageTag(agent)
 	imageDigests := d.dispatchImageDigests()
+	ceiling, err := d.dispatchResourceCeiling(ctx, agent)
+	if err != nil {
+		return err
+	}
 	extras := StartExtras{
 		HubEndpoint:          d.effectiveAgentHubEndpoint(),
 		UserID:               agent.OwnerID,
 		ProvisionCredentials: d.resolveProvisionCredentials(ctx, agent, "DispatchAgentRestart"),
 		Workspace:            startEnv.workspace,
-		HubAgentDefaults: withDispatchHomeStorage(
+		HubAgentDefaults: withDispatchResourceCeiling(withDispatchHomeStorage(
 			withDispatchImageDigests(
 				withDispatchLimitCeilings(
 					withDispatchMappedKSA(
@@ -5696,7 +5743,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 				imageDigests,
 			),
 			d.homeStorageOverride(),
-		),
+		), ceiling),
 		TelemetryPolicy:             tel.telemetryPolicy(),
 		Image:                       d.dispatchImageForBrokerWithDigests(agent, imageTag, imageDigests),
 		SharedWorkspace:             projectInfo.sharedWorkspace,

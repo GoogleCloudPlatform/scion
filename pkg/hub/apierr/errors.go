@@ -170,6 +170,16 @@ const (
 
 	// Quota enforcement error codes
 	ErrCodeQuotaExceeded = "quota_exceeded"
+	// ErrCodeBrokerBudgetUnavailable is returned (503) when an agent launch
+	// on a Runtime Broker with a shared budget cannot be admitted for a
+	// reason other than an exhausted budget: no valid budget, quota
+	// enforcement off, reconciliation pending or the ledger unavailable.
+	// The launch fails closed (ptone/scion#12807).
+	ErrCodeBrokerBudgetUnavailable = "broker_budget_unavailable"
+	// ErrCodeBrokerDraining is returned (503) when a Runtime Broker's shared
+	// budget refuses new work because the broker is draining
+	// (ptone/scion#12807).
+	ErrCodeBrokerDraining = "broker_draining"
 
 	// Runtime Broker codes (.design/flat-runtime-brokers-contract.md
 	// section 9). The first two are shared wire codes defined in pkg/api;

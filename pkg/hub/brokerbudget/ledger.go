@@ -47,12 +47,14 @@ import (
 // admission.
 type BudgetResolver func(ctx context.Context, brokerID string) (*budget.BrokerBudget, error)
 
-// DrainChecker reports whether brokerID is draining. It is evaluated inside
-// the admission transaction, under the broker serialization boundary, with
-// the transactional store, so an operator-set drain persisted in the
-// database is read in the same snapshot that the charge is written in. A
-// nil checker means no broker drains.
-type DrainChecker func(ctx context.Context, tx store.Store, brokerID string) (bool, error)
+// DrainChecker reports whether brokerID is draining workloads of kind. It
+// is evaluated inside the admission transaction, under the broker
+// serialization boundary, with the transactional store, so an operator-set
+// drain persisted in the database is read in the same snapshot that the
+// charge is written in. A nil checker means no broker drains. The kind lets
+// a drain of one workload class (the desktopDrain setting drains desktops)
+// leave the other class admissible.
+type DrainChecker func(ctx context.Context, tx store.Store, brokerID string, kind budget.WorkloadKind) (bool, error)
 
 // Config configures a Ledger.
 type Config struct {
@@ -73,6 +75,28 @@ type Config struct {
 	// quota; the agent-charging slice (S5) sets it so startup
 	// reconciliation covers both classes without redesign.
 	AgentsHoldingCapacity func(ctx context.Context, tx store.Store, brokerID string) ([]*store.Agent, error)
+	// AgentHoldsCapacity decides, for ReconcileBroker, whether a charged
+	// agent row on the broker still holds broker capacity: the hub supplies
+	// the count quota's own predicate evaluated at the store clock and in
+	// the count quota's accounting mode (a pre-dispatch "created" row holds
+	// capacity while any live hub replica still reserves before dispatch),
+	// so a budget charge is never released while the count slot of the
+	// same launch is live. nil means store.AgentHoldsBrokerCapacity.
+	AgentHoldsCapacity func(ctx context.Context, tx store.Store, a *store.Agent) (bool, error)
+	// CountSlotHeld reports whether agentID holds a live count-quota
+	// reservation on brokerID (read through tx). A charge whose agent row
+	// holds no capacity by AgentHoldsCapacity is still kept while such a
+	// reservation exists, in either accounting mode and however old the
+	// charge is: the count slot is the launch's own evidence that it is
+	// still accounted for, and the count sweep releases both by the same
+	// rules. nil never finds one.
+	CountSlotHeld func(ctx context.Context, tx store.Store, brokerID, agentID string) (bool, error)
+	// AgentRequest returns the resource request the hub knows for an agent
+	// (its own resources over the hub defaults), so ReconcileBroker charges
+	// or repairs an agent at max(agent default, request), as Admit would
+	// have. nil charges the agent default; an error is logged and charges
+	// the default too (a floor, never less).
+	AgentRequest func(ctx context.Context, a *store.Agent) (budget.Request, error)
 	// BudgetVersion returns an opaque version of brokerID's budget
 	// configuration (for the settings document, its revision). Together
 	// with the budget's content it keys per-broker readiness: a changed
@@ -105,6 +129,9 @@ type Ledger struct {
 	enforce func() bool
 
 	agentsHoldingCapacity func(ctx context.Context, tx store.Store, brokerID string) ([]*store.Agent, error)
+	agentHoldsCapacity    func(ctx context.Context, tx store.Store, a *store.Agent) (bool, error)
+	countSlotHeld         func(ctx context.Context, tx store.Store, brokerID, agentID string) (bool, error)
+	agentRequest          func(ctx context.Context, a *store.Agent) (budget.Request, error)
 	budgetVersion         func(ctx context.Context, brokerID string) (string, error)
 	absenceConfirmer      func(ctx context.Context, brokerID string, kind budget.WorkloadKind, id string) (bool, error)
 	now                   func() time.Time
@@ -151,6 +178,9 @@ func New(cfg Config) (*Ledger, error) {
 		enforce: cfg.Enforced,
 
 		agentsHoldingCapacity: cfg.AgentsHoldingCapacity,
+		agentHoldsCapacity:    cfg.AgentHoldsCapacity,
+		countSlotHeld:         cfg.CountSlotHeld,
+		agentRequest:          cfg.AgentRequest,
 		budgetVersion:         cfg.BudgetVersion,
 		absenceConfirmer:      cfg.AbsenceConfirmer,
 		now:                   now,
@@ -295,7 +325,7 @@ func (l *Ledger) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, erro
 			return nil
 		}
 		if l.drain != nil {
-			draining, err := l.drain(ctx, tx, req.BrokerID)
+			draining, err := l.drain(ctx, tx, req.BrokerID, req.Kind)
 			if err != nil {
 				return fmt.Errorf("brokerbudget: drain check for broker %s: %w", req.BrokerID, err)
 			}
@@ -438,12 +468,62 @@ func (l *Ledger) Release(ctx context.Context, brokerID string, kind budget.Workl
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
 	}
+	return l.releaseKey(ctx, brokerID, kind, resourceID, key, nil)
+}
+
+// ReleaseAgentIf releases agentID's agent charge on brokerID only if cond
+// holds on the agent row, read and locked (store.LockAgentRows) inside the
+// release transaction, under the broker lock: the shared-budget twin of
+// store.ReleaseReservationIfAgent, so every conditional release site of the
+// count-only quota (a stop, a suspend, a rollback after a failed dispatch,
+// an idle release when a claim clears) releases the charge under the same
+// condition on the same locked row. A missing agent row releases nothing
+// unless cond.OnlyIfAgentAbsent is set. cond.Now, when zero, is the ledger
+// clock. It reports whether a charge was released; a condition that does
+// not hold or no charge is (false, nil).
+func (l *Ledger) ReleaseAgentIf(ctx context.Context, brokerID, agentID string, cond store.AgentReleaseCond) (released bool, err error) {
+	if brokerID == "" {
+		return false, fmt.Errorf("%w: broker ID is required", store.ErrInvalidInput)
+	}
+	key, err := budget.ResourceKey(budget.KindAgent, agentID)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+	holds := func(tx store.Store) (bool, error) {
+		if err := tx.LockAgentRows(ctx, []string{agentID}); err != nil {
+			return false, fmt.Errorf("brokerbudget: lock agent %s: %w", agentID, err)
+		}
+		row, err := tx.GetAgent(ctx, agentID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return cond.OnlyIfAgentAbsent, nil
+			}
+			return false, fmt.Errorf("brokerbudget: read agent %s: %w", agentID, err)
+		}
+		now := cond.Now
+		if now.IsZero() {
+			now = l.now()
+		}
+		return cond.HoldsAt(row, now), nil
+	}
+	return l.releaseKey(ctx, brokerID, budget.KindAgent, agentID, key, holds)
+}
+
+// releaseKey releases key's rows on brokerID in one transaction under the
+// broker lock, after cond (when set) holds inside that transaction.
+func (l *Ledger) releaseKey(ctx context.Context, brokerID string, kind budget.WorkloadKind, resourceID, key string, cond func(tx store.Store) (bool, error)) (released bool, err error) {
 	unlock := l.lockBroker(brokerID)
 	defer unlock()
 
 	err = l.st.WithTx(ctx, func(tx store.Store) error {
 		if err := tx.LockBrokerBudget(ctx, brokerID); err != nil {
 			return fmt.Errorf("brokerbudget: lock broker %s: %w", brokerID, err)
+		}
+		if cond != nil {
+			ok, err := cond(tx)
+			if err != nil || !ok {
+				return err
+			}
 		}
 		defs, err := loadDefinitions(ctx, tx)
 		if err != nil {
@@ -607,6 +687,40 @@ func checkDefinitionCompatible(def, spec store.LimitDefinition) error {
 }
 
 // activeRow returns key's active reservation for a limit, or nil when none.
+// Charge returns the active charge of one workload on brokerID: the
+// amounts of its two ledger rows and held = true, or held = false when it
+// has no complete charge there (none, one dimension only, or charged on
+// another broker). A read outside the admission boundary, for a caller
+// that reports or forwards an admitted charge (the dispatch ceiling); it
+// decides nothing.
+func (l *Ledger) Charge(ctx context.Context, brokerID string, kind budget.WorkloadKind, resourceID string) (charge budget.Charge, held bool, err error) {
+	key, err := budget.ResourceKey(kind, resourceID)
+	if err != nil {
+		return budget.Charge{}, false, fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+	defs, err := loadDefinitions(ctx, l.st)
+	if err != nil {
+		return budget.Charge{}, false, err
+	}
+	cpuRow, err := activeRow(ctx, l.st, defs.cpu.ID, key)
+	if err != nil {
+		return budget.Charge{}, false, err
+	}
+	memRow, err := activeRow(ctx, l.st, defs.mem.ID, key)
+	if err != nil {
+		return budget.Charge{}, false, err
+	}
+	if cpuRow == nil || memRow == nil {
+		return budget.Charge{}, false, nil
+	}
+	for _, row := range []*store.UsageReservation{cpuRow, memRow} {
+		if row.ScopeType != store.QuotaScopeBroker || row.ScopeID != brokerID {
+			return budget.Charge{}, false, nil
+		}
+	}
+	return budget.Charge{CPUMillis: cpuRow.Reserved, MemoryMiB: memRow.Reserved}, true, nil
+}
+
 func activeRow(ctx context.Context, st store.Store, limitDefID, key string) (*store.UsageReservation, error) {
 	row, err := st.GetActiveReservation(ctx, limitDefID, key)
 	if err != nil {

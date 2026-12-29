@@ -105,6 +105,8 @@ var launchCodeLabels = map[string]string{
 	api.LaunchCodePrivateStatePermissions:              "broker state directories are group or world writable; run scion doctor on the broker host",
 	api.LaunchCodePreviousPodUnconfirmed:               "the previous agent pod has not finished terminating; retry later",
 	api.LaunchCodeSharedDirStorageUnconfigured:         "shared directory storage is not configured: set shared_dir_storage_class to a ReadWriteMany storage class, configure NFS project storage, or disable default_scratchpad and remove the project's shared directories",
+	api.LaunchCodeResourceCeilingUnsupported:           "the runtime broker does not enforce shared budget resource ceilings; upgrade the runtime broker",
+	api.LaunchCodeResourceCeilingExceeded:              "the agent's resolved resource request exceeds the shared budget charge admitted for it",
 }
 
 // launchStepLabel returns the label for a launch step. A step this CLI does

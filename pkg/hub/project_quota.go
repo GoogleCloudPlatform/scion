@@ -311,6 +311,7 @@ func (s *Server) reconcileProjectQuotaAfterPhaseWrite(ctx context.Context, agent
 func (s *Server) reconcileQuotaReservations(ctx context.Context) {
 	s.ReconcileStaleBrokerQuotaReservations(ctx)
 	s.ReconcileStaleProjectQuotaReservations(ctx)
+	reconcileAgentBudgetLedger(ctx, s)
 }
 
 // ReconcileStaleProjectQuotaReservations reconciles max_agents_per_project

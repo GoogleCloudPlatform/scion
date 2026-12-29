@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -142,7 +143,18 @@ func (s *Server) launchCommitQuotaAllowedFresh(ctx context.Context) bool {
 // computeLaunchCommitQuotaGate reads hub_instances and reports whether every
 // live row advertises api.HubInstanceFeatureLaunchCommitQuotaV1.
 func (s *Server) computeLaunchCommitQuotaGate(ctx context.Context) (bool, error) {
-	if s == nil || s.store == nil {
+	if s == nil {
+		return false, nil
+	}
+	return computeLaunchCommitQuotaGateOn(ctx, s, s.store)
+}
+
+// computeLaunchCommitQuotaGateOn is computeLaunchCommitQuotaGate reading
+// hub_instances through st: the pool store, or the transactional store of a
+// caller inside a store transaction (launchCommitQuotaAllowedIn), where a
+// pool read could wait on the caller's own transaction.
+func computeLaunchCommitQuotaGateOn(ctx context.Context, s *Server, st store.Store) (bool, error) {
+	if s == nil || st == nil {
 		return false, nil
 	}
 	if ctx == nil {
@@ -150,7 +162,7 @@ func (s *Server) computeLaunchCommitQuotaGate(ctx context.Context) (bool, error)
 	}
 	rctx, cancel := context.WithTimeout(ctx, launchCommitQuotaGateReadTimeout)
 	defer cancel()
-	rows, now, err := s.store.ListHubInstances(rctx, hubInstanceStaleAfter)
+	rows, now, err := st.ListHubInstances(rctx, hubInstanceStaleAfter)
 	if err != nil {
 		return false, err
 	}

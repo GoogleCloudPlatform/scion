@@ -150,6 +150,11 @@ type BrokerCapabilities struct {
 	// LimitCeilings indicates this broker enforces Hub-supplied LimitCeilings
 	// on create, start and restart.
 	LimitCeilings bool `json:"limitCeilings,omitempty"`
+	// ResourceCeiling indicates this broker refuses a start whose resolved
+	// resource request exceeds the Hub-supplied shared-budget ceiling
+	// (api.HubAgentDefaults.ResourceCeiling) before anything runs
+	// (ptone/scion#12807).
+	ResourceCeiling bool `json:"resourceCeiling,omitempty"`
 	// ClearedResourceSubfields indicates this broker applies the resources
 	// sub-field entries of cleared_fields (api.ResourceSubPaths) at start
 	// (ptone/scion#5676).

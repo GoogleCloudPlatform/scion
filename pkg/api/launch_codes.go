@@ -234,6 +234,16 @@ const (
 	// a shared directory whose PVC does not exist, and neither shared project
 	// storage (NFS) nor shared_dir_storage_class is configured.
 	LaunchCodeSharedDirStorageUnconfigured = "shared_dir_storage_unconfigured"
+	// LaunchCodeResourceCeilingUnsupported: the Hub charged the launch
+	// against its Runtime Broker's shared budget but the broker does not
+	// advertise the resourceCeiling capability, so it cannot be trusted to
+	// refuse a resolved request above the charge (ptone/scion#12807).
+	LaunchCodeResourceCeilingUnsupported = "resource_ceiling_unsupported"
+	// LaunchCodeResourceCeilingExceeded: the resource request the broker
+	// resolved at start exceeds, or cannot be measured against, the CPU and
+	// memory the Hub charged for the launch (HubAgentDefaults.ResourceCeiling);
+	// refused before anything runs (ptone/scion#12807).
+	LaunchCodeResourceCeilingExceeded = "resource_ceiling_exceeded"
 )
 
 // Image volume reasons refine existing launch codes without changing client labels.

@@ -840,7 +840,9 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		envProfile := startProfile
 		finalScionCfg = withEnvironment(finalScionCfg, ownEnv.clone())
 		finalScionCfg.Volumes = mergeEnvironmentVolumes(settingsVolumes, fileVolumes, ownEnv.Volumes)
-		applyEnvironmentResources(ctx, finalScionCfg, settings, envProfile, harnessConfigName)
+		if err := applyEnvironmentResources(ctx, finalScionCfg, settings, envProfile, harnessConfigName); err != nil {
+			return nil, err
+		}
 		// No configured volume (settings, profile, template, harness
 		// config, the requester's own) may reach a Runtime Broker control
 		// path or use an unsupported volume type for this runtime: refuse

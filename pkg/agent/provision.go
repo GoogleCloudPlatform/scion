@@ -3075,7 +3075,9 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 	// These are environment values: they are applied to the config returned
 	// here, but not persisted to scion-agent.json; Start applies them from
 	// current settings on every start (ptone/scion#4561).
-	applyEnvironmentResources(ctx, finalScionCfg, settings, profileName, harnessConfigName)
+	if err := applyEnvironmentResources(ctx, finalScionCfg, settings, profileName, harnessConfigName); err != nil {
+		return "", "", nil, err
+	}
 
 	// Mount the resolved workspace if an external source was determined
 	var workspaceVolume *api.VolumeMount
