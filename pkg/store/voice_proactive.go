@@ -57,6 +57,12 @@ const (
 	VoiceProactiveAttemptInterrupted = "interrupted"
 	VoiceProactiveAttemptAbandoned   = "abandoned"
 
+	VoiceProactiveRecapNone        = "none"
+	VoiceProactiveRecapClaimed     = "claimed"
+	VoiceProactiveRecapCompleted   = "completed"
+	VoiceProactiveRecapInterrupted = "interrupted"
+	VoiceProactiveRecapAbandoned   = "abandoned"
+
 	VoiceProactiveRateSingleUpdate = "single_update"
 	VoiceProactiveRateDigestOffer  = "digest_offer"
 
@@ -108,6 +114,36 @@ type VoiceProactiveDigestClaimInput struct {
 type VoiceProactiveDigestClaimResult struct {
 	DigestID    string
 	AttemptID   string
+	ClaimedAtMs int64
+}
+
+// VoiceProactiveRecapItemKey pins a grouped catch-up recap claim item to its
+// exact owner, update row ID, source_key, and topic_revision (excluding the
+// mutable optimistic-concurrency revision counter).
+type VoiceProactiveRecapItemKey struct {
+	OwnerUserID   string
+	UpdateID      string
+	SourceKey     string
+	TopicRevision int64
+}
+
+// VoiceProactiveRecapClaimInput configures an atomic ClaimCatchupRecap
+// transaction for a grouped pre-connect catch-up recap (ptone/scion#12731).
+type VoiceProactiveRecapClaimInput struct {
+	OwnerUserID     string
+	ClaimID         string // UUID; generated when empty
+	DeviceID        string
+	LeaseGeneration int64
+	ConnectCutoffAt time.Time
+	Items           []VoiceProactiveRecapItemKey
+}
+
+// VoiceProactiveRecapClaimResult holds the committed claim state returned by
+// ClaimCatchupRecap before playback.start and audio frames are emitted.
+type VoiceProactiveRecapClaimResult struct {
+	ClaimID     string
+	AttemptID   string
+	ClaimedIDs  []string
 	ClaimedAtMs int64
 }
 
@@ -214,6 +250,13 @@ type VoiceProactiveUpdate struct {
 	ActedOnAt            *time.Time `json:"acted_on_at,omitempty"`
 	ClaimedLeaseGen      int64      `json:"claimed_lease_gen"`
 	AttemptState         string     `json:"attempt_state"`
+	RecapState           string     `json:"recap_state,omitempty"`
+	RecapClaimID         string     `json:"recap_claim_id,omitempty"`
+	RecapAttemptID       string     `json:"recap_attempt_id,omitempty"`
+	RecapLeaseGen        int64      `json:"recap_lease_gen,omitempty"`
+	RecapClaimedAt       *time.Time `json:"recap_claimed_at,omitempty"`
+	RecapSettledAt       *time.Time `json:"recap_settled_at,omitempty"`
+	RecapOutcome         string     `json:"recap_outcome,omitempty"`
 	CursorSeq            int64      `json:"cursor_seq"`
 	Revision             int64      `json:"revision"`
 	CreatedAt            time.Time  `json:"created_at"`

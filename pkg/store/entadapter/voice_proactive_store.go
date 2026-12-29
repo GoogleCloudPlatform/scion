@@ -122,6 +122,11 @@ func entVoiceProactiveUpdateToStore(e *ent.VoiceProactiveUpdate) *store.VoicePro
 		ActedOnAt:            e.ActedOnAt,
 		ClaimedLeaseGen:      e.ClaimedLeaseGen,
 		AttemptState:         string(e.AttemptState),
+		RecapState:           string(e.RecapState),
+		RecapLeaseGen:        e.RecapLeaseGen,
+		RecapClaimedAt:       e.RecapClaimedAt,
+		RecapSettledAt:       e.RecapSettledAt,
+		RecapOutcome:         e.RecapOutcome,
 		CursorSeq:            e.CursorSeq,
 		Revision:             e.Revision,
 		CreatedAt:            e.CreatedAt,
@@ -133,6 +138,12 @@ func entVoiceProactiveUpdateToStore(e *ent.VoiceProactiveUpdate) *store.VoicePro
 	}
 	if e.IdempotencyKey != nil {
 		out.IdempotencyKey = *e.IdempotencyKey
+	}
+	if e.RecapClaimID != nil {
+		out.RecapClaimID = e.RecapClaimID.String()
+	}
+	if e.RecapAttemptID != nil {
+		out.RecapAttemptID = e.RecapAttemptID.String()
 	}
 	return out
 }

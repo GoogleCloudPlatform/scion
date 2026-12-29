@@ -65,9 +65,10 @@ const (
 type VoicePlaybackItemKind string
 
 const (
-	VoicePlaybackItemReply           VoicePlaybackItemKind = "reply"
-	VoicePlaybackItemProactiveUpdate VoicePlaybackItemKind = "proactive_update"
-	VoicePlaybackItemProactiveDigest VoicePlaybackItemKind = "proactive_digest"
+	VoicePlaybackItemReply                 VoicePlaybackItemKind = "reply"
+	VoicePlaybackItemProactiveUpdate       VoicePlaybackItemKind = "proactive_update"
+	VoicePlaybackItemProactiveDigest       VoicePlaybackItemKind = "proactive_digest"
+	VoicePlaybackItemProactiveCatchupRecap VoicePlaybackItemKind = "proactive_catchup_recap"
 )
 
 // VoiceContinuation is a minimal durable Voice Mode continuation checkpoint
