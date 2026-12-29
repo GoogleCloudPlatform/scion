@@ -2647,13 +2647,11 @@ func (s *Session) HandleSessionCancelWithScope(msg SessionCancelMessage) (scope 
 
 	s.cancelPendingCuesLocked("cancelled by client")
 	s.clearPendingInboxConfirmLocked()
-	if msg.PlaybackID == "" && s.activeSynthID != 0 {
-		if s.activeReplyPlay != nil {
-			if r, ok := s.replies[s.activeReplyPlay.MessageID]; ok && !r.Completed && !r.Dismissed {
-				r.AwaitExplicitSelection = true
-			}
+	if msg.PlaybackID == "" && msg.Generation >= s.generation {
+		s.cancelReplyPlayForStopLocked()
+		if s.activeSynthID != 0 {
+			s.cancelInFlightSynthLocked()
 		}
-		s.cancelInFlightSynthLocked()
 	}
 	if s.activePlayback == nil {
 		return PlaybackWatchdogScope{}, false, nil

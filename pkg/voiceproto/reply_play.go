@@ -390,3 +390,31 @@ func (s *Session) clearReplyPlayLocked() {
 	s.replyPlayRunnerActive = false
 	s.replyPlayRunnerToken = 0
 }
+
+// cancelReplyPlayForStopLocked fences any pending or in-flight automatic
+// delayed-reply playback on an accepted unscoped Stop (session.cancel with
+// empty playback_id). Affected replies are held for explicit user selection
+// (preserving their cards and explicit Play) and the active runner token is
+// invalidated so unwinding workers emit zero late frames and do not
+// auto-promote queued replies after Stop. Caller holds s.mu.
+func (s *Session) cancelReplyPlayForStopLocked() {
+	fenced := false
+	if s.pendingReplyPlay != nil {
+		if r, ok := s.replies[s.pendingReplyPlay.MessageID]; ok && !r.Completed && !r.Dismissed {
+			r.AwaitExplicitSelection = true
+		}
+		s.pendingReplyPlay = nil
+		fenced = true
+	}
+	if s.activeReplyPlay != nil {
+		if r, ok := s.replies[s.activeReplyPlay.MessageID]; ok && !r.Completed && !r.Dismissed {
+			r.AwaitExplicitSelection = true
+		}
+		s.activeReplyPlay = nil
+		fenced = true
+	}
+	if fenced {
+		s.replyPlayRunnerActive = false
+		s.replyPlayRunnerToken = 0
+	}
+}

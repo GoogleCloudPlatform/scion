@@ -1055,6 +1055,120 @@ func TestRehearsal12607_DelayedFailingExecGate_ReconnectPlaysAndSettlesOnce(t *t
 	}
 }
 
+func TestRehearsal12607_StopDuringExecGate_ZeroFramesAndExplicitPlayWorks(t *testing.T) {
+	deps := newRehearsalDeps(t)
+	baseProv := newRehearsalProvider()
+
+	gateEntered := make(chan struct{})
+	gateRelease := make(chan struct{})
+	t.Cleanup(func() { safeClose(gateRelease) })
+
+	var accessCalls atomic.Int32
+	deps.accessMu.Lock()
+	deps.accessHook = func(_ context.Context, _ AuthSnapshot, senderAgentID string) (bool, bool) {
+		if senderAgentID != "agent-stopgate" {
+			return false, true
+		}
+		if accessCalls.Add(1) == 1 {
+			close(gateEntered)
+			<-gateRelease
+			return true, true
+		}
+		return true, true
+	}
+	deps.accessMu.Unlock()
+
+	cfg := DefaultConfig()
+	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
+		return voiceproto.NewSession(rehearsalTranscriptProvider{baseProv}, voiceproto.NewSimDispatcher(deps.directory), sc)
+	}
+	ts, _ := startTestServer(t, deps, cfg)
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	writeControl(t, conn, voiceproto.SessionHelloMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb, Audio: voiceproto.DefaultAudioFormat(),
+	})
+	ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+	_ = conn.SetReadDeadline(time.Time{})
+	ev := startWSCollector(conn)
+
+	deps.registerAndWake(ResolvedReply{
+		ReplyID: "rep-stopgate", SenderAgentID: "agent-stopgate",
+		Incoming: voiceproto.IncomingReply{
+			MessageID: "msg-stopgate", Sender: "build-alpha", SenderAgentID: "agent-stopgate",
+			Project: "alpha", Summary: "Stop during gate.", FrameCount: 2,
+		},
+	})
+
+	select {
+	case c := <-ev.cards:
+		if c.MessageID != "msg-stopgate" {
+			t.Fatalf("card = %q, want msg-stopgate", c.MessageID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("never received initial reply.card")
+	}
+	select {
+	case <-gateEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("execGate never entered CheckReplyAccess")
+	}
+
+	// Send unscoped Stop while execGate is still in flight (activeSynthID == 0).
+	writeControl(t, conn, voiceproto.SessionCancelMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionCancel,
+		Epoch: ready.Epoch, Generation: 1, Reason: "user_stop",
+	})
+	time.Sleep(40 * time.Millisecond)
+
+	// Release execGate returning allowed=true; must emit 0 playback.start and 0 frames.
+	safeClose(gateRelease)
+	select {
+	case pb := <-ev.starts:
+		t.Fatalf("unexpected playback.start after Stop during execGate: %+v", pb)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if got := ev.binaryFrames.Load(); got != 0 {
+		t.Fatalf("emitted %d binary audio frames after Stop, want 0", got)
+	}
+	if got := baseProv.replySynthCalls.Load(); got != 0 {
+		t.Fatalf("replySynthCalls = %d after Stop, want 0", got)
+	}
+
+	// Explicit Play on the preserved card must still succeed and settle once.
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction,
+		Epoch: ready.Epoch, MessageID: "msg-stopgate", Action: voiceproto.CardActionSelected,
+	})
+	var pb voiceproto.PlaybackStartMessage
+	dl := time.After(2 * time.Second)
+	for pb.Kind != voiceproto.PlaybackKindReply {
+		select {
+		case pb = <-ev.starts:
+		case <-dl:
+			t.Fatal("explicit Play never emitted playback.start")
+		}
+	}
+	writeControl(t, conn, voiceproto.PlaybackAckMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck,
+		Epoch: ready.Epoch, PlaybackID: pb.PlaybackID, Generation: pb.Generation,
+		Seq: 1, Status: voiceproto.PlaybackAckCompleted,
+	})
+	ackDeadline := time.Now().Add(2 * time.Second)
+	for deps.acknowledgedCount() < 1 && time.Now().Before(ackDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := deps.acknowledgedCount(); got != 1 {
+		t.Fatalf("acknowledgedCount = %d, want 1", got)
+	}
+}
+
 // --- Requirement 5: No duplicate credit or sends (exact once-only admission/settlement) ---
 
 func TestRehearsal12607_Req5_NoDuplicateAdmissionOrSettlement(t *testing.T) {

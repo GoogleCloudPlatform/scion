@@ -516,3 +516,266 @@ func TestRehearsal12607_DeliverInitialBacklog_FlushesCardsBeforeStalledLinkedRec
 		t.Fatalf("after RenderLinkedRecap release: recap playbackStarts=%d frames=%d, want 1 and >0", playbackStarts, len(frames))
 	}
 }
+
+func TestRehearsal12607_StopDuringPendingAndGates_FencesAutoPlayAndPreservesExplicitPlay(t *testing.T) {
+	ctx := context.Background()
+
+	assertZeroAudio := func(t *testing.T, sess *Session, label string) {
+		t.Helper()
+		starts, frames := 0, 0
+		for _, it := range sess.DrainOutboundOrdered() {
+			if it.Frame != nil {
+				frames++
+			}
+			if _, ok := it.Message.(PlaybackStartMessage); ok {
+				starts++
+			}
+		}
+		if starts != 0 || frames != 0 {
+			t.Fatalf("%s: emitted %d playback.start and %d frames, want 0 and 0", label, starts, frames)
+		}
+	}
+
+	assertExplicitPlayWorks := func(t *testing.T, sess *Session, epoch uint64, msgID string) {
+		t.Helper()
+		if err := sess.HandleCardAction(ctx, CardActionMessage{
+			V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+			MessageID: msgID, Action: CardActionSelected,
+		}); err != nil {
+			t.Fatalf("explicit HandleCardAction(selected) for %s: %v", msgID, err)
+		}
+		msgs, frames := sess.DrainOutbound()
+		foundStart := false
+		for _, m := range msgs {
+			if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply && len(pb.MessageIDs) == 1 && pb.MessageIDs[0] == msgID {
+				foundStart = true
+			}
+		}
+		if !foundStart || len(frames) == 0 {
+			t.Fatalf("explicit Play for %s: foundStart=%v frames=%d, want true and >0", msgID, foundStart, len(frames))
+		}
+	}
+
+	t.Run("stop_during_pending_admission", func(t *testing.T) {
+		prov := newRehearsalGatedProvider("msg-stop-pending", true)
+		close(prov.release)
+		sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_stop_pending"})
+		ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		_, _ = sess.DrainOutbound()
+
+		admitted, err := sess.AdmitDelayedReply(IncomingReply{
+			MessageID: "msg-stop-pending", Sender: "build-alpha", SenderAgentID: "agent-alpha",
+			Project: "alpha", Summary: "Pending reply.", FrameCount: 2,
+		})
+		if err != nil || !admitted {
+			t.Fatalf("AdmitDelayedReply = (%v, %v), want (true, nil)", admitted, err)
+		}
+		_, _ = sess.DrainOutbound()
+
+		if err := sess.HandleSessionCancel(SessionCancelMessage{
+			V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready.Epoch, Generation: 1, Reason: "user_stop",
+		}); err != nil {
+			t.Fatalf("HandleSessionCancel: %v", err)
+		}
+
+		// Draining the worker must emit zero playback starts/frames and must not re-promote.
+		sess.RunPendingReplyPlay(ctx, nil, nil)
+		sess.RunPendingReplyPlay(ctx, nil, nil)
+		assertZeroAudio(t, sess, "stop_during_pending_admission")
+		if got := prov.synthCalls.Load(); got != 0 {
+			t.Fatalf("synthCalls = %d, want 0", got)
+		}
+
+		// Card remains preserved and explicit Play still works.
+		assertExplicitPlayWorks(t, sess, ready.Epoch, "msg-stop-pending")
+	})
+
+	t.Run("stop_during_exec_gate", func(t *testing.T) {
+		prov := newRehearsalGatedProvider("msg-stop-execgate", true)
+		close(prov.release)
+		sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_stop_execgate"})
+		ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		_, _ = sess.DrainOutbound()
+
+		admitted, err := sess.AdmitDelayedReply(IncomingReply{
+			MessageID: "msg-stop-execgate", Sender: "build-alpha", SenderAgentID: "agent-alpha",
+			Project: "alpha", Summary: "Build finished.", FrameCount: 2,
+		})
+		if err != nil || !admitted {
+			t.Fatalf("AdmitDelayedReply = (%v, %v), want (true, nil)", admitted, err)
+		}
+		// Queue a second reply behind it to confirm Stop also prevents immediate auto-promotion.
+		if _, err := sess.AdmitDelayedReply(IncomingReply{
+			MessageID: "msg-stop-queued", Sender: "build-beta", SenderAgentID: "agent-beta",
+			Project: "alpha", Summary: "Second reply.", FrameCount: 2,
+		}); err != nil {
+			t.Fatalf("AdmitDelayedReply queued: %v", err)
+		}
+		_, _ = sess.DrainOutbound()
+
+		var onResultCalls atomic.Int32
+		sess.RunPendingReplyPlay(ctx, func(_ context.Context, _ *PendingReplyPlay) error {
+			if err := sess.HandleSessionCancel(SessionCancelMessage{
+				V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready.Epoch, Generation: 1, Reason: "user_stop",
+			}); err != nil {
+				t.Fatalf("HandleSessionCancel: %v", err)
+			}
+			return nil
+		}, func(_ *PendingReplyPlay, _ error) {
+			onResultCalls.Add(1)
+		})
+
+		assertZeroAudio(t, sess, "stop_during_exec_gate")
+		if got := onResultCalls.Load(); got != 0 {
+			t.Fatalf("onResultCalls = %d, want 0 after Stop", got)
+		}
+		if got := prov.synthCalls.Load(); got != 0 {
+			t.Fatalf("synthCalls = %d, want 0", got)
+		}
+
+		// Card remains preserved and explicit Play still works.
+		assertExplicitPlayWorks(t, sess, ready.Epoch, "msg-stop-execgate")
+	})
+
+	t.Run("stop_during_playback_gate", func(t *testing.T) {
+		prov := newRehearsalGatedProvider("msg-stop-pbgate", true)
+		close(prov.release)
+		sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_stop_pbgate"})
+		ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		_, _ = sess.DrainOutbound()
+
+		var stopOnce sync.Once
+		sess.SetPlaybackGate(func(_ context.Context) bool {
+			stopOnce.Do(func() {
+				if err := sess.HandleSessionCancel(SessionCancelMessage{
+					V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready.Epoch, Generation: 1, Reason: "user_stop",
+				}); err != nil {
+					t.Errorf("HandleSessionCancel: %v", err)
+				}
+			})
+			return true
+		})
+
+		admitted, err := sess.AdmitDelayedReply(IncomingReply{
+			MessageID: "msg-stop-pbgate", Sender: "build-alpha", SenderAgentID: "agent-alpha",
+			Project: "alpha", Summary: "Playback gate reply.", FrameCount: 2,
+		})
+		if err != nil || !admitted {
+			t.Fatalf("AdmitDelayedReply = (%v, %v), want (true, nil)", admitted, err)
+		}
+		_, _ = sess.DrainOutbound()
+
+		sess.RunPendingReplyPlay(ctx, nil, nil)
+		assertZeroAudio(t, sess, "stop_during_playback_gate")
+		if got := prov.synthCalls.Load(); got != 0 {
+			t.Fatalf("synthCalls = %d, want 0", got)
+		}
+
+		// Explicit Play on the preserved card still succeeds under the same playbackGate.
+		assertExplicitPlayWorks(t, sess, ready.Epoch, "msg-stop-pbgate")
+	})
+
+	t.Run("stale_epoch_stale_generation_and_unrelated_playback_protected", func(t *testing.T) {
+		for _, mode := range []string{"stale_epoch", "stale_generation", "unrelated_playback_id"} {
+			t.Run(mode, func(t *testing.T) {
+				prov := newRehearsalGatedProvider("msg-prot", true)
+				close(prov.release)
+				sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_prot_" + mode})
+				ready1, err := sess.HandleHello(ctx, SessionHelloMessage{
+					V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+				})
+				if err != nil {
+					t.Fatalf("HandleHello 1: %v", err)
+				}
+				// Advance to epoch 2 so ready1.Epoch is a valid non-zero stale epoch.
+				ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+					V: ProtocolVersion, Type: TypeSessionHello, SessionID: ready1.SessionID,
+					ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+				})
+				if err != nil {
+					t.Fatalf("HandleHello 2: %v", err)
+				}
+				_, _ = sess.DrainOutbound()
+
+				if mode == "stale_generation" {
+					// Play and complete an earlier reply so s.generation advances (>= 2).
+					if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+						MessageID: "msg-prev", Sender: "build-prev", SenderAgentID: "agent-prev",
+						Project: "alpha", Summary: "Earlier reply.", FrameCount: 1,
+					}); err != nil {
+						t.Fatalf("DeliverDelayedReply prev: %v", err)
+					}
+					msgs, _ := sess.DrainOutbound()
+					for _, m := range msgs {
+						if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply {
+							if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+								V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready.Epoch,
+								PlaybackID: pb.PlaybackID, Generation: pb.Generation,
+								Seq: 0, Status: PlaybackAckCompleted,
+							}); err != nil {
+								t.Fatalf("HandlePlaybackAck prev: %v", err)
+							}
+						}
+					}
+					_, _ = sess.DrainOutbound()
+				}
+
+				admitted, err := sess.AdmitDelayedReply(IncomingReply{
+					MessageID: "msg-prot", Sender: "build-alpha", SenderAgentID: "agent-alpha",
+					Project: "alpha", Summary: "Protected reply.", FrameCount: 2,
+				})
+				if err != nil || !admitted {
+					t.Fatalf("AdmitDelayedReply = (%v, %v), want (true, nil)", admitted, err)
+				}
+				_, _ = sess.DrainOutbound()
+
+				sess.RunPendingReplyPlay(ctx, func(_ context.Context, _ *PendingReplyPlay) error {
+					switch mode {
+					case "stale_epoch":
+						if err := sess.HandleSessionCancel(SessionCancelMessage{
+							V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready1.Epoch, Generation: 1, Reason: "stale_epoch",
+						}); err == nil {
+							t.Error("expected stale_epoch cancel to return error")
+						}
+					case "stale_generation":
+						_ = sess.HandleSessionCancel(SessionCancelMessage{
+							V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready.Epoch, Generation: 1, Reason: "stale_gen",
+						})
+					case "unrelated_playback_id":
+						_ = sess.HandleSessionCancel(SessionCancelMessage{
+							V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready.Epoch, Generation: 1,
+							PlaybackID: "pb_unrelated", Reason: "unrelated_pb",
+						})
+					}
+					return nil
+				}, nil)
+
+				msgs, frames := sess.DrainOutbound()
+				foundStart := false
+				for _, m := range msgs {
+					if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply && len(pb.MessageIDs) == 1 && pb.MessageIDs[0] == "msg-prot" {
+						foundStart = true
+					}
+				}
+				if !foundStart || len(frames) == 0 {
+					t.Fatalf("%s: protected reply did not play (foundStart=%v frames=%d)", mode, foundStart, len(frames))
+				}
+			})
+		}
+	})
+}
