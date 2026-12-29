@@ -831,3 +831,125 @@ func TestWatchHarnessReady_SessionStartStallDetection_RetriesOnReportError(t *te
 		t.Errorf("local activity after late marker = %s, want idle", a)
 	}
 }
+
+func TestWatchHarnessReady_PromotedClassBSpecFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		hasInitialTask bool
+		wantActivity   state.Activity
+	}{
+		{name: "tasked_start", hasInitialTask: true, wantActivity: state.ActivityWorking},
+		{name: "promptless_or_resume", hasInitialTask: false, wantActivity: state.ActivityIdle},
+	} {
+		t.Run(tc.name+"_experiment_on", func(t *testing.T) {
+			f := newReadyWatchFixture(t)
+			promoted := state.DefaultReadySpec(state.ReadyStrategyHook)
+			promoted.Settle = 10 * time.Millisecond
+			promoted.Timeout = 10 * time.Second
+			env := map[string]string{
+				state.HarnessReadyEnv:   state.FormatReadySpecEnv(promoted),
+				"SCION_HUB_EXPERIMENTS": "hub.conduit," + experimentSessionStartStallDetection,
+			}
+			getenv := func(k string) string { return env[k] }
+
+			loaded := hooks.LoadReadySpec(getenv)
+			if loaded.Strategy != state.ReadyStrategyHook {
+				t.Fatalf("LoadReadySpec().Strategy = %q, want %q", loaded.Strategy, state.ReadyStrategyHook)
+			}
+			nonce, err := writeInitRunFile(loaded)
+			if err != nil {
+				t.Fatalf("writeInitRunFile: %v", err)
+			}
+			mode := state.ReadyModeForStrategy(loaded.Strategy)
+			if mode != state.ReadyModeHook {
+				t.Fatalf("ReadyModeForStrategy(%q) = %q, want %q", loaded.Strategy, mode, state.ReadyModeHook)
+			}
+
+			cfg := f.cfg(nonce, mode, time.Now())
+			cfg.Strategy = loaded.Strategy
+			cfg.Settle = loaded.Settle
+			cfg.Deadline = 25 * time.Millisecond
+			cfg.LatePollInterval = 15 * time.Millisecond
+			cfg.HasInitialTask = tc.hasInitialTask
+			cfg.SessionStartStallDetection = hubExperimentEnabled(getenv, experimentSessionStartStallDetection)
+
+			failedCh := make(chan string, 1)
+			cfg.ReportReadinessFailed = func(_ context.Context, reason, _ string) error {
+				select {
+				case failedCh <- reason:
+				default:
+				}
+				return nil
+			}
+
+			done := make(chan readyWatchOutcome, 1)
+			go func() {
+				done <- watchHarnessReady(context.Background(), cfg)
+			}()
+
+			select {
+			case reason := <-failedCh:
+				if reason != sessionStartTimeoutReason {
+					t.Fatalf("reason = %q, want %q", reason, sessionStartTimeoutReason)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for ReadinessFailed report on promoted Class B spec")
+			}
+
+			if a := f.status.CurrentActivity(); a != state.ActivityInitializing {
+				t.Fatalf("local activity at deadline = %s, want initializing", a)
+			}
+
+			// Late SessionStart marker retracts stall cleanly.
+			writeMarker(t, nonce)
+			select {
+			case outcome := <-done:
+				if outcome != readyOutcomeHookMarker {
+					t.Fatalf("outcome = %s, want %s", outcome, readyOutcomeHookMarker)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for late marker retraction")
+			}
+			if a := f.status.CurrentActivity(); a != tc.wantActivity {
+				t.Fatalf("local activity after late marker = %s, want %s", a, tc.wantActivity)
+			}
+		})
+
+		t.Run(tc.name+"_experiment_off", func(t *testing.T) {
+			f := newReadyWatchFixture(t)
+			delaySpec := state.DefaultReadySpec(state.ReadyStrategyDelay)
+			delaySpec.Settle = 15 * time.Millisecond
+			env := map[string]string{
+				state.HarnessReadyEnv:   state.FormatReadySpecEnv(delaySpec),
+				"SCION_HUB_EXPERIMENTS": "hub.conduit",
+			}
+			getenv := func(k string) string { return env[k] }
+
+			loaded := hooks.LoadReadySpec(getenv)
+			if loaded.Strategy != state.ReadyStrategyDelay {
+				t.Fatalf("LoadReadySpec().Strategy = %q, want %q", loaded.Strategy, state.ReadyStrategyDelay)
+			}
+			nonce, err := writeInitRunFile(loaded)
+			if err != nil {
+				t.Fatalf("writeInitRunFile: %v", err)
+			}
+			mode := state.ReadyModeForStrategy(loaded.Strategy)
+			if mode != state.ReadyModeSettle {
+				t.Fatalf("ReadyModeForStrategy(%q) = %q, want %q", loaded.Strategy, mode, state.ReadyModeSettle)
+			}
+
+			cfg := f.cfg(nonce, mode, time.Now())
+			cfg.Strategy = loaded.Strategy
+			cfg.Settle = loaded.Settle
+			cfg.HasInitialTask = tc.hasInitialTask
+			cfg.SessionStartStallDetection = hubExperimentEnabled(getenv, experimentSessionStartStallDetection)
+
+			if got := watchHarnessReady(context.Background(), cfg); got != readyOutcomeSettled {
+				t.Fatalf("outcome = %s, want %s", got, readyOutcomeSettled)
+			}
+			if a := f.status.CurrentActivity(); a != tc.wantActivity {
+				t.Fatalf("local activity = %s, want %s", a, tc.wantActivity)
+			}
+		})
+	}
+}
