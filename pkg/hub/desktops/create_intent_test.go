@@ -797,30 +797,3 @@ func TestCreateIntent_IneligibleParticipantDeniedBeforeIntentRead(t *testing.T) 
 	}
 	assert.Equal(t, want, env.effects(t), "ineligible replay adds no effects")
 }
-
-// A DELETE that lands after the create loaded the row but before it charged
-// must not leave the late charge behind: the create answers 410 and the real
-// ledger ends with every charge released.
-func TestCreateIntent_DeleteBetweenLoadAndChargeLeaksNoBudget(t *testing.T) {
-	env := newIntentEnv(t, 4)
-	var once sync.Once
-	var delCode int
-	env.fa.onPlacement = func(desktopID string) {
-		once.Do(func() {
-			resp := env.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+desktopID, "owner-1", store.DesktopPrincipalHuman, nil)
-			delCode = resp.StatusCode
-			_ = resp.Body.Close()
-		})
-	}
-	resp := env.create(t, "owner-1", CreateDesktopRequest{Name: "Raced", RequestID: "req-del-race"})
-	assert.Equal(t, http.StatusGone, resp.StatusCode)
-	_ = resp.Body.Close()
-	assert.Equal(t, http.StatusOK, delCode)
-
-	assert.Zero(t, realCharges(t, env), "no charge is left held on the deleted desktop")
-	c, r, h := env.ledger.snapshot()
-	assert.Equal(t, c, r, "every charge taken was released")
-	assert.Zero(t, h)
-	assert.Zero(t, env.effects(t).dispatches, "nothing was dispatched")
-	assert.Zero(t, env.effects(t).slots)
-}

@@ -317,64 +317,20 @@ func (h *Handlers) advanceCreate(ctx context.Context, w http.ResponseWriter, d *
 		}
 	}
 
-	// Budget charge on the shared broker ledger, keyed by the desktop ID:
-	// Admit replays a held charge, so a recovered operation never charges
-	// twice. Placement and budget refusals come back as typed answers.
-	broker, err := h.deps.Store().GetRuntimeBroker(ctx, d.BrokerID)
-	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, "capacity_unavailable", "capacity could not be reserved; retry the same request_id")
-		return d, true
-	}
-	charged, errCode, errMsg, status := h.admitDesktopBudget(ctx, adapter, broker, d.ID)
-	if errCode != "" {
-		if errCode == "desktop_budget_exhausted" {
+	adm := h.admitAndMarkAttempted(ctx, adapter, d)
+	if adm.failCode != "" {
+		if adm.definitive {
 			// Nothing was charged or dispatched: a definitive refusal.
-			h.failCreate(ctx, d, status, errCode)
+			h.failCreate(ctx, d, adm.status, adm.failCode)
 		}
-		writeErr(w, status, errCode, errMsg)
+		writeErr(w, adm.status, adm.failCode, adm.failMsg)
 		return d, true
 	}
-	if charged {
-		h.hookMu.RLock()
-		hook := h.afterBudgetAdmitHook
-		h.hookMu.RUnlock()
-		if hook != nil {
-			hook(d.BrokerID, d.ID)
-		}
-	}
-
-	// Write-ahead dispatch fact: from here a lost reply leaves the row
-	// quarantined, never silently "not dispatched".
-	yes := true
-	guard := store.DesktopWriteGuard{
-		AllocationID: d.AllocationID, Incarnation: d.Incarnation, OperationID: d.OperationID,
-		ExpectedRevision: d.Revision, PermittedStatuses: []string{store.DesktopStatusProvisioning},
-		AllowQuarantined: true,
-	}
-	loaded := d
-	d, err = h.deps.Store().TransitionDesktop(ctx, loaded.ID, guard, store.DesktopTransition{
-		DispatchState: store.DesktopDispatchAttempted, Quarantine: &yes, QuarantineReason: "broker dispatch outcome unresolved",
-	})
-	if err != nil {
-		if !errors.Is(err, store.ErrVersionConflict) && !errors.Is(err, store.ErrNotFound) {
-			// A store failure is not a cancellation. The charge stays with the
-			// row: a retry of the same request_id replays it and resumes.
-			writeErr(w, http.StatusInternalServerError, "store_error", "failed to record the dispatch attempt")
-			return loaded, true
-		}
-		// Cancellation (or another writer) won before dispatch: nothing was
-		// sent. A charge taken after the delete released its own was never
-		// seen by that delete: hand it back when the row provably never
-		// dispatched. Release is idempotent and keyed by the desktop ID.
-		if cur, gerr := h.deps.Store().GetDesktop(ctx, loaded.ID); gerr == nil &&
-			cur.OperationID != "" && cur.DispatchState != store.DesktopDispatchAttempted &&
-			cur.DispatchState != store.DesktopDispatchConfirmed &&
-			(cur.DeletedAt != nil || cur.Status == store.DesktopStatusDeleting || cur.Status == store.DesktopStatusDeleted) {
-			h.releaseDesktopBudget(ctx, loaded.BrokerID, loaded.ID)
-		}
+	if adm.superseded {
 		h.writeCreateSuperseded(w)
-		return loaded, true
+		return d, true
 	}
+	d = adm.d
 	attemptRev := d.Revision
 
 	spec := desktop.CreateSpec{
@@ -440,6 +396,110 @@ func (h *Handlers) advanceCreate(ctx context.Context, w http.ResponseWriter, d *
 		return d, true
 	}
 	return committed, false
+}
+
+// admission is the outcome of admitAndMarkAttempted.
+type admission struct {
+	d          *store.Desktop // the attempted row when admitted
+	superseded bool           // the create was cancelled before dispatch
+	failCode   string         // non-empty: the create stops here with this answer
+	failMsg    string
+	status     int
+	definitive bool // failCode is a final refusal of the recorded intent
+}
+
+// admitAndMarkAttempted is the single choke point between the Hub's recorded
+// intent and the broker dispatch: it reads the current row, takes the budget
+// charge and commits the write-ahead "attempted" fact. It holds the same
+// per-desktop lifecycle lock as Delete and teardown, so an in-process delete
+// cannot land between the read and the Attempted commit; no provider I/O runs
+// under that lock. Another Hub process holds no such lock, so a failed
+// Attempted commit re-reads the authoritative row and compensates the charge
+// ONLY when the durable row proves that exact operation was cancelled before
+// any dispatch (deleted, dispatch none or refused). A failed commit, a 410 or
+// a cancelled request alone never releases a charge a competing writer's
+// dispatch may still need.
+func (h *Handlers) admitAndMarkAttempted(ctx context.Context, adapter BrokerAdapter, d *store.Desktop) admission {
+	unlock := h.lockDesktopDelete(d.ID)
+	defer unlock()
+
+	cur, err := h.deps.Store().GetDesktop(ctx, d.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return admission{superseded: true}
+		}
+		return admission{failCode: "store_error", failMsg: "failed to load desktop for create", status: http.StatusInternalServerError}
+	}
+	if cur.DeletedAt != nil || cur.OperationID != d.OperationID ||
+		cur.Status == store.DesktopStatusDeleting || cur.Status == store.DesktopStatusDeleted {
+		// Cancelled before any charge was taken.
+		return admission{superseded: true}
+	}
+	if cur.Status != store.DesktopStatusProvisioning {
+		// Another Hub process already advanced this create: the retry reads it.
+		return admission{failCode: "create_conflict", failMsg: "another attempt is advancing this create; retry the same request_id", status: http.StatusServiceUnavailable}
+	}
+	d = cur
+
+	// Budget charge on the shared broker ledger, keyed by the desktop ID:
+	// Admit replays a held charge, so a recovered operation never charges
+	// twice. Placement and budget refusals come back as typed answers.
+	broker, err := h.deps.Store().GetRuntimeBroker(ctx, d.BrokerID)
+	if err != nil {
+		return admission{failCode: "capacity_unavailable", failMsg: "capacity could not be reserved; retry the same request_id", status: http.StatusServiceUnavailable}
+	}
+	charged, errCode, errMsg, status := h.admitDesktopBudget(ctx, adapter, broker, d.ID)
+	if errCode != "" {
+		return admission{failCode: errCode, failMsg: errMsg, status: status, definitive: errCode == "desktop_budget_exhausted"}
+	}
+	if charged {
+		h.hookMu.RLock()
+		hook := h.afterBudgetAdmitHook
+		h.hookMu.RUnlock()
+		if hook != nil {
+			hook(d.BrokerID, d.ID)
+		}
+	}
+
+	// Write-ahead dispatch fact: from here a lost reply leaves the row
+	// quarantined, never silently "not dispatched".
+	yes := true
+	guard := store.DesktopWriteGuard{
+		AllocationID: d.AllocationID, Incarnation: d.Incarnation, OperationID: d.OperationID,
+		ExpectedRevision: d.Revision, PermittedStatuses: []string{store.DesktopStatusProvisioning},
+		AllowQuarantined: true,
+	}
+	attempted, err := h.deps.Store().TransitionDesktop(ctx, d.ID, guard, store.DesktopTransition{
+		DispatchState: store.DesktopDispatchAttempted, Quarantine: &yes, QuarantineReason: "broker dispatch outcome unresolved",
+	})
+	if err == nil {
+		return admission{d: attempted}
+	}
+
+	// Re-read the authoritative row (another Hub process may have won).
+	latest, gerr := h.deps.Store().GetDesktop(ctx, d.ID)
+	switch {
+	case gerr == nil && latest.OperationID == d.OperationID && latest.DeletedAt != nil &&
+		(latest.DispatchState == store.DesktopDispatchNone || latest.DispatchState == store.DesktopDispatchRefused):
+		// Durable cancellation of this exact pre-dispatch operation: no
+		// dispatch can follow, so the late charge is handed back (idempotent,
+		// keyed by the desktop ID). A release failure keeps the charge with
+		// the deleting row: the next Delete or reconciliation clears it.
+		h.releaseDesktopBudget(ctx, d.BrokerID, d.ID)
+		return admission{superseded: true}
+	case gerr == nil && latest.DeletedAt != nil:
+		// Cancelled after another writer recorded a dispatch: the charge
+		// belongs to that dispatch and its teardown. Keep it.
+		return admission{superseded: true}
+	case errors.Is(err, store.ErrVersionConflict) || errors.Is(err, store.ErrNotFound):
+		// A competing writer won (not a cancellation): its charge is the one
+		// this create replayed. Keep it and let the client retry.
+		return admission{failCode: "create_conflict", failMsg: "another attempt is advancing this create; retry the same request_id", status: http.StatusServiceUnavailable}
+	default:
+		// A store failure is not a cancellation: keep the charge; a retry
+		// of the same request_id replays it and resumes.
+		return admission{failCode: "store_error", failMsg: "failed to record the dispatch attempt", status: http.StatusInternalServerError}
+	}
 }
 
 func (h *Handlers) writeCreateSuperseded(w http.ResponseWriter) {
