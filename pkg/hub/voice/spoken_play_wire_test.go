@@ -39,7 +39,13 @@ import (
 
 // spokenPlayRoute describes one scripted provider turn: the transcription the
 // provider reports for the user's audio and the play_pending_reply call the
-// model makes for it.
+// mock provider emits for it.
+//
+// Note on epistemic framing: any play_* tool call (play_pending, play_it,
+// play_ordinal, play_sender) scripted on the unverified Gemini mock adapter —
+// as well as quoted/echo tool calls on either mock adapter — is an offline
+// harness simulation of erroneous/forged tool selection, not observed live
+// provider behavior (unverified Gemini declares navigation/list actions only).
 type spokenPlayRoute struct {
 	pcm        []byte
 	transcript string
@@ -431,6 +437,13 @@ func (w *spokenPlayWireHarness) completePlaybackAndAssertPlayed(msgs []voiceprot
 // clarification, dismissal and revoked access before play, subject-change
 // fencing, barge-in and stop interruption, quoted/echo inertness, matched
 // Pending -> Played completion, no leftover active input, and zero dispatches.
+//
+// On the unverified Gemini mock adapter (verifiedInput=false), scripted play_*
+// tool calls are offline harness simulations of erroneous/forged tool selection
+// (not observed live provider behavior, since unverified Gemini declares
+// navigation/list only) used to verify the Hub-side fail-closed guard; positive
+// settlement, stop, barge-in, dismissal, and fencing paths are verified via
+// explicit card taps or trusted text.
 func TestHubWS_SpokenPlayPendingReplies(t *testing.T) {
 	for _, tc := range spokenPlayProviders() {
 		t.Run(tc.name+"/multi_reply_and_guards", func(t *testing.T) {
