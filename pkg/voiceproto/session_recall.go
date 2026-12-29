@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 // RecallProvider is the optional Provider capability for the read-only recall
@@ -572,15 +573,32 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		if fc <= 0 {
 			fc = 4
 		}
-		f, tr, _, synthErr := s.synthesizeVerifiedLocked(ctx, call.ProviderToolCallID, out.text, fc, false)
-		if synthErr == nil {
-			frames = f
-			recallTranscript = tr
+		// An exact quote readback is spoken only when the provider reports a
+		// transcript of the synthesized audio that exactly matches the
+		// authorized wording. A missing, unchecked or mismatched transcript
+		// keeps the authorized caption with an "Audio unavailable." status and
+		// releases no frames: there is no fresh synthesis and no relaxed
+		// fallback. Non-exact recall answers are unchanged.
+		synthCtx := ctx
+		if exactTurn {
+			synthCtx = WithSynthesisPurpose(ctx, SynthesisPurposeExactRecall)
 		}
+		f, tr, checked, synthErr := s.synthesizeVerifiedLocked(synthCtx, call.ProviderToolCallID, out.text, fc, exactTurn)
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, ctx) {
 			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_recall_synthesis")
 			s.mu.Unlock()
 			return nil
+		}
+		if synthErr == nil {
+			if exactTurn && (!checked || speech.VerifyExactTranscript(out.text, tr) != speech.VerifyOK) {
+				// The reason is content-free: neither the transcript nor
+				// the approved wording reaches the timeline or debug record.
+				s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "recall_exact_transcript_unverified")
+				audioUnavailable = true
+			} else {
+				frames = f
+				recallTranscript = tr
+			}
 		}
 		// A provider failure on an otherwise eligible turn keeps the authorized
 		// answer and shows the display-only status. A playback-gate denial wraps

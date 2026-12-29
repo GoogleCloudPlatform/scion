@@ -345,3 +345,25 @@ func TestGeminiRecallAnswerEndsProviderConversation(t *testing.T) {
 		t.Fatalf("setups before=%d after=%d, want a new connection", before, after)
 	}
 }
+
+// TestExactAudioConformance_Gemini proves exact quote readback releases audio
+// only for a verbatim provider transcript over the Gemini adapter.
+func TestExactAudioConformance_Gemini(t *testing.T) {
+	providertest.ExactAudioConformance(t, "gemini", func(t *testing.T, scripts map[uint32]providertest.RecallScript) providertest.RecallSubject {
+		rs, wsURL := startRecallServer(t, scripts)
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        providertest.Directory(),
+			RecallEnabled:    true,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		t.Cleanup(func() { _ = adapter.Close() })
+		return providertest.RecallSubject{
+			Subject:       providertest.Subject{Provider: adapter},
+			ToolResponses: rs.toolResponses,
+		}
+	})
+}
