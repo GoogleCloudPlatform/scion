@@ -175,18 +175,19 @@ func TestSessionStartStall_ClaudeHookEndToEnd(t *testing.T) {
 
 	// 3. Broker heartbeat reporting local initializing preserves stalled,
 	// StalledFromActivity, StallReason, and sanitized detail message.
-	hbBody, err := json.Marshal(BrokerHeartbeatRequest{
+	hbBody, err := json.Marshal(brokerHeartbeatRequest{
 		Status: store.BrokerStatusOnline,
-		Projects: []ProjectHeartbeat{
+		Projects: []brokerProjectHeartbeat{
 			{
-				ProjectID: project.ID,
-				Agents: []AgentHeartbeat{
+				ProjectID:  project.ID,
+				AgentCount: 1,
+				Agents: []brokerAgentHeartbeat{
 					{
 						Slug:            watched.Slug,
 						Phase:           string(state.PhaseRunning),
 						Activity:        string(state.ActivityInitializing),
 						ContainerStatus: "Up 2 minutes",
-						Detail:          &api.AgentDetail{Message: "Agent started"},
+						Message:         "Agent started",
 					},
 				},
 			},
