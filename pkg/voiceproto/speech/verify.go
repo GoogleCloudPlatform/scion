@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // VerifyReason says why a synthesis transcript was rejected. It is a fixed
@@ -54,19 +55,24 @@ const minMatchPercent = 90
 // seven" versus "47", "three fifteen" versus "3:15"). Numbers must match
 // exactly, so meaningful figures are neither dropped nor altered.
 func VerifyTranscript(approved, transcript string) VerifyReason {
-	want := tokenize(approved)
-	if len(tokenize(transcript)) == 0 {
+	wantText := tokenizeWithKeys(approved)
+	gotText := tokenizeWithKeys(transcript)
+	want := wantText.tokens
+	got := gotText.tokens
+	if len(got) == 0 {
 		return VerifyMissing
 	}
 	if !Speakable(transcript) {
 		return VerifyDense
 	}
-	got := tokenize(transcript)
 	if len(want) == 0 {
 		return VerifyMismatch
 	}
 	exactWant, exactGot := exactTokens(approved), exactTokens(transcript)
-	if !numbersEqual(want, got) || !slices.Equal(numericSignsOf(approved), numericSignsOf(transcript)) || !slices.Equal(valueUnitsOf(exactWant), valueUnitsOf(exactGot)) || !slices.Equal(polarityOf(want), polarityOf(got)) {
+	if !numbersEqual(want, got) ||
+		!numericSignsMatch(want, got, wantText.signKeys, gotText.signKeys) ||
+		!slices.Equal(valueUnitsOf(exactWant), valueUnitsOf(exactGot)) ||
+		!slices.Equal(polarityOf(want), polarityOf(got)) {
 		return VerifyMismatch
 	}
 	endsDiffer := got[0] != want[0] || got[len(got)-1] != want[len(want)-1]
@@ -108,12 +114,13 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 	if endsDiffer {
 		return VerifyPartial
 	}
-	wantSpanKeys, wantSpans := ownerRepoTokenKeys(approved)
-	gotSpanKeys, gotSpans := ownerRepoTokenKeys(transcript)
-	wantHomographKeys := homographTokenKeys(approved)
-	gotHomographKeys := homographTokenKeys(transcript)
-	if !ownerRepoBindingsMatch(wantSpans, gotSpans, want, got) ||
-		!editsAllowed(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHomographKeys) {
+	if !ownerRepoBindingsMatch(wantText.spans, gotText.spans, want, got) ||
+		!editsAllowed(
+			want, got,
+			wantText.spanKeys, gotText.spanKeys,
+			wantText.homographKeys, gotText.homographKeys,
+			wantText.signKeys, gotText.signKeys,
+		) {
 		return VerifyMismatch
 	}
 	return VerifyOK
@@ -132,10 +139,104 @@ var (
 	}
 )
 
+// tokenizedText holds normalized tokens and every parallel per-token key slice
+// produced by a single shared tokenization and number-folding pass. All key
+// slices have the exact same length as tokens by construction.
+type tokenizedText struct {
+	tokens        []string
+	spanKeys      []string
+	homographKeys []string
+	signKeys      []string
+	spans         []ownerRepoSpan
+}
+
+// tokenizeWithKeys runs one unified raw-token, key-extraction, and number-
+// folding pass over s so tokens, owner/repo span keys, homograph keys, and raw
+// unary numeric sign keys stay 1:1 aligned by construction.
+func tokenizeWithKeys(s string) tokenizedText {
+	clean := stripPrivate(s)
+	type fieldRange struct {
+		start, end int
+		spanKey    string
+		isSpan     bool
+	}
+	var rs []rune
+	var fields []fieldRange
+	for i := 0; i < len(clean); {
+		r, size := utf8.DecodeRuneInString(clean[i:])
+		if unicode.IsSpace(r) {
+			j := i + size
+			for j < len(clean) {
+				r2, sz2 := utf8.DecodeRuneInString(clean[j:])
+				if !unicode.IsSpace(r2) {
+					break
+				}
+				j += sz2
+			}
+			rs = append(rs, []rune(strings.ToLower(clean[i:j]))...)
+			i = j
+			continue
+		}
+		j := i + size
+		for j < len(clean) {
+			r2, sz2 := utf8.DecodeRuneInString(clean[j:])
+			if unicode.IsSpace(r2) {
+				break
+			}
+			j += sz2
+		}
+		field := clean[i:j]
+		start := len(rs)
+		rs = append(rs, []rune(strings.ToLower(field))...)
+		end := len(rs)
+		key, ok := parseOwnerRepoField(field)
+		fields = append(fields, fieldRange{
+			start:   start,
+			end:     end,
+			spanKey: key,
+			isSpan:  ok,
+		})
+		i = j
+	}
+
+	var allRaw []string
+	var allSpanKeys []string
+	var allHomKeys []string
+	var allSignKeys []string
+	var spans []ownerRepoSpan
+	for _, f := range fields {
+		fieldRaw, fieldHom, fieldSign := rawTokensInRange(rs, f.start, f.end)
+		allRaw = append(allRaw, fieldRaw...)
+		allHomKeys = append(allHomKeys, fieldHom...)
+		allSignKeys = append(allSignKeys, fieldSign...)
+		for range fieldRaw {
+			if f.isSpan {
+				allSpanKeys = append(allSpanKeys, f.spanKey)
+			} else {
+				allSpanKeys = append(allSpanKeys, "")
+			}
+		}
+		if f.isSpan {
+			if seq := foldNumbers(fieldRaw); len(seq) > 0 {
+				spans = append(spans, ownerRepoSpan{key: f.spanKey, tokens: seq})
+			}
+		}
+	}
+
+	toks, spanKeys, homKeys, signKeys := foldTokensWithKeys(allRaw, allSpanKeys, allHomKeys, allSignKeys)
+	return tokenizedText{
+		tokens:        toks,
+		spanKeys:      spanKeys,
+		homographKeys: homKeys,
+		signKeys:      signKeys,
+		spans:         spans,
+	}
+}
+
 // tokenize lowercases text, drops punctuation, splits clock times and
 // numbers apart from words, and folds spoken number words into digits.
 func tokenize(s string) []string {
-	return foldNumbers(rawTokensOf(strings.ToLower(stripPrivate(s))))
+	return tokenizeWithKeys(s).tokens
 }
 
 // apostropheHomographWords lists folded (apostrophe-stripped) tokens whose
@@ -154,19 +255,13 @@ var apostropheHomographWords = map[string]bool{
 	"wont":  true, // wont vs won't
 }
 
-func rawTokensOf(s string) []string {
-	raw, _, _ := rawTokensWithKeys(s)
-	return raw
-}
-
-func rawTokensWithKeys(s string) ([]string, []string, []string) {
+func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string) {
 	var raw []string
 	var homographKeys []string
 	var signKeys []string
 	var cur []rune
 	var curApos []rune
 	curStart := -1
-	rs := []rune(s)
 	flush := func() {
 		if len(cur) > 0 {
 			tok := string(cur)
@@ -186,7 +281,8 @@ func rawTokensWithKeys(s string) ([]string, []string, []string) {
 			curStart = -1
 		}
 	}
-	for i, r := range rs {
+	for i := start; i < end; i++ {
+		r := rs[i]
 		switch {
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
 			if len(cur) == 0 {
@@ -194,18 +290,18 @@ func rawTokensWithKeys(s string) ([]string, []string, []string) {
 			}
 			cur = append(cur, r)
 			curApos = append(curApos, r)
-		case (r == '\'' || r == '’') && i > 0 && i+1 < len(rs) &&
+		case (r == '\'' || r == '’') && i > start && i+1 < end &&
 			unicode.IsLetter(rs[i-1]) && unicode.IsLetter(rs[i+1]):
 			// Folded token strips the apostrophe ("it's" -> "its"), while
 			// curApos keeps a normalized ASCII apostrophe so homograph pairs
 			// remain distinguishable per occurrence.
 			curApos = append(curApos, '\'')
-		case r == '.' && i > 0 && i+1 < len(rs) &&
+		case r == '.' && i > start && i+1 < end &&
 			unicode.IsLetter(rs[i-1]) && unicode.IsLetter(rs[i+1]):
 			// "p.m." -> "pm", "i.d." -> "id"
-		case r == ',' && i > 0 && i+1 < len(rs) && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
+		case r == ',' && i > start && i+1 < end && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
 			// 1,000 -> 1000
-		case r == '.' && i > 0 && i+1 < len(rs) && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
+		case r == '.' && i > start && i+1 < end && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
 			cur = append(cur, r) // decimals stay whole
 			curApos = append(curApos, r)
 		default:
@@ -297,17 +393,35 @@ func unarySignBefore(rs []rune, start int) string {
 	return sign
 }
 
+// numericSignsFromKeys extracts the canonical unary sign ("", "-", or "+") for
+// each numeric occurrence in tokens, aligned 1:1 with numbersOf(tokens). It
+// fails closed (ok=false) when len(signKeys) != len(tokens).
+func numericSignsFromKeys(tokens, signKeys []string) ([]string, bool) {
+	if len(signKeys) != len(tokens) {
+		return nil, false
+	}
+	var signs []string
+	for i, tok := range tokens {
+		if isNumberToken(tok) {
+			signs = append(signs, signKeys[i])
+		}
+	}
+	return signs, true
+}
+
+func numericSignsMatch(want, got, wantSignKeys, gotSignKeys []string) bool {
+	ws, wok := numericSignsFromKeys(want, wantSignKeys)
+	gs, gok := numericSignsFromKeys(got, gotSignKeys)
+	return wok && gok && slices.Equal(ws, gs)
+}
+
 // numericSignsOf returns the canonical unary sign ("", "-", or "+") for each
 // numeric occurrence in s, aligned 1:1 with numbersOf(tokenize(s)).
 func numericSignsOf(s string) []string {
-	raw, _, rawSignKeys := rawTokensWithKeys(strings.ToLower(stripPrivate(s)))
-	folded := foldNumbers(raw)
-	foldedSigns := foldTokenKeys(raw, rawSignKeys)
-	var signs []string
-	for i, tok := range folded {
-		if isNumberToken(tok) {
-			signs = append(signs, foldedSigns[i])
-		}
+	t := tokenizeWithKeys(s)
+	signs, ok := numericSignsFromKeys(t.tokens, t.signKeys)
+	if !ok {
+		return nil
 	}
 	return signs
 }
@@ -316,30 +430,94 @@ func numericSignsOf(s string) []string {
 // ones combine ("forty","seven" -> "47"); "hundred" multiplies. Anything else
 // stays a separate number ("three","fifteen" -> "3","15").
 func foldNumbers(in []string) []string {
-	out := make([]string, 0, len(in))
-	for i := 0; i < len(in); i++ {
-		w := in[i]
+	toks, _, _, _ := foldTokensWithKeys(in, nil, nil, nil)
+	return toks
+}
+
+// foldTokensWithKeys folds spoken number words into digit tokens and folds
+// parallel per-token key slices in lockstep so every returned slice matches
+// len(tokens) by construction. Any nil key slice is skipped; any non-nil key
+// slice whose length differs from len(raw) fails closed by returning nil.
+func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outSpanKeys, outHomKeys, outSignKeys []string) {
+	if (spanKeys != nil && len(spanKeys) != len(raw)) ||
+		(homKeys != nil && len(homKeys) != len(raw)) ||
+		(signKeys != nil && len(signKeys) != len(raw)) {
+		return nil, nil, nil, nil
+	}
+	tokens = make([]string, 0, len(raw))
+	if spanKeys != nil {
+		outSpanKeys = make([]string, 0, len(raw))
+	}
+	if homKeys != nil {
+		outHomKeys = make([]string, 0, len(raw))
+	}
+	if signKeys != nil {
+		outSignKeys = make([]string, 0, len(raw))
+	}
+	keyAt := func(ks []string, i int) string {
+		if ks == nil {
+			return ""
+		}
+		return ks[i]
+	}
+	appendKeys := func(kSpan, kHom, kSign string) {
+		if spanKeys != nil {
+			outSpanKeys = append(outSpanKeys, kSpan)
+		}
+		if homKeys != nil {
+			outHomKeys = append(outHomKeys, kHom)
+		}
+		if signKeys != nil {
+			outSignKeys = append(outSignKeys, kSign)
+		}
+	}
+	for i := 0; i < len(raw); i++ {
+		w := raw[i]
+		kSpan := keyAt(spanKeys, i)
+		kHom := keyAt(homKeys, i)
+		kSign := keyAt(signKeys, i)
 		if n, ok := tensWords[w]; ok {
-			if i+1 < len(in) {
-				if u, ok := onesWords[in[i+1]]; ok && u >= 1 && u <= 9 {
+			if i+1 < len(raw) {
+				if u, ok := onesWords[raw[i+1]]; ok && u >= 1 && u <= 9 {
 					n += u
+					if kSpan == "" {
+						kSpan = keyAt(spanKeys, i+1)
+					}
+					if kHom == "" {
+						kHom = keyAt(homKeys, i+1)
+					}
+					if kSign == "" {
+						kSign = keyAt(signKeys, i+1)
+					}
 					i++
 				}
 			}
-			out = append(out, strconv.Itoa(n))
+			tokens = append(tokens, strconv.Itoa(n))
+			appendKeys(kSpan, kHom, kSign)
 			continue
 		}
 		if n, ok := onesWords[w]; ok {
-			if i+1 < len(in) && in[i+1] == "hundred" {
+			if i+1 < len(raw) && raw[i+1] == "hundred" {
 				n *= 100
+				if kSpan == "" {
+					kSpan = keyAt(spanKeys, i+1)
+				}
+				if kHom == "" {
+					kHom = keyAt(homKeys, i+1)
+				}
+				if kSign == "" {
+					kSign = keyAt(signKeys, i+1)
+				}
 				i++
 			}
-			out = append(out, strconv.Itoa(n))
+			tokens = append(tokens, strconv.Itoa(n))
+			appendKeys(kSpan, kHom, kSign)
 			continue
 		}
-		out = append(out, w)
+		tokens = append(tokens, w)
+		appendKeys(kSpan, kHom, kSign)
 	}
-	return out
+	return tokens, outSpanKeys, outHomKeys, outSignKeys
 }
 
 func isNumberToken(t string) bool {
@@ -853,10 +1031,17 @@ func spanKeysCompatible(wantKey, gotKey string) bool {
 // choice labels guarded on both sides, bounded complementizer "that",
 // non-meridiem "I am", and same-class outcome inflections). When both aligned
 // tokens carry an explicit owner/repo span key, their canonical slash-delimited
-// keys must also match at that occurrence. For apostrophe-stripping homographs,
-// aligned tokens must carry the same pre-strip form key at that occurrence. It
-// uses two rolling rows of O(len(got)) memory, matching lcsLen.
-func editsAllowed(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHomographKeys []string) bool {
+// keys must also match at that occurrence. For apostrophe-stripping homographs
+// and raw unary numeric signs, aligned tokens must carry the same key at that
+// occurrence. Any key-slice length mismatch fails closed (returns false without
+// panicking or shifting keys). It uses two rolling rows of O(len(got)) memory,
+// matching lcsLen.
+func editsAllowed(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHomographKeys, wantSignKeys, gotSignKeys []string) bool {
+	if len(wantSpanKeys) != len(want) || len(gotSpanKeys) != len(got) ||
+		len(wantHomographKeys) != len(want) || len(gotHomographKeys) != len(got) ||
+		len(wantSignKeys) != len(want) || len(gotSignKeys) != len(got) {
+		return false
+	}
 	n, m := len(want), len(got)
 	prev := make([]bool, m+1)
 	cur := make([]bool, m+1)
@@ -870,6 +1055,7 @@ func editsAllowed(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHo
 			ok := false
 			if prev[j-1] && spanKeysCompatible(wantSpanKeys[i-1], gotSpanKeys[j-1]) &&
 				wantHomographKeys[i-1] == gotHomographKeys[j-1] &&
+				wantSignKeys[i-1] == gotSignKeys[j-1] &&
 				(want[i-1] == got[j-1] || isApprovedSubstitution(want, i-1, got, j-1)) {
 				ok = true
 			} else if prev[j] && isApprovedSingleTokenEdit(want, i-1) {
@@ -929,66 +1115,14 @@ func parseOwnerRepoField(field string) (string, bool) {
 // ownerRepoTokenKeys extracts per-token canonical owner/repo keys (aligned 1:1
 // with tokenize(s)) and ordered ownerRepoSpan entries from raw text.
 func ownerRepoTokenKeys(s string) ([]string, []ownerRepoSpan) {
-	var allRaw []string
-	var allRawKeys []string
-	var spans []ownerRepoSpan
-	for _, field := range strings.Fields(stripPrivate(s)) {
-		fieldRaw := rawTokensOf(strings.ToLower(field))
-		key, ok := parseOwnerRepoField(field)
-		for _, tok := range fieldRaw {
-			allRaw = append(allRaw, tok)
-			if ok {
-				allRawKeys = append(allRawKeys, key)
-			} else {
-				allRawKeys = append(allRawKeys, "")
-			}
-		}
-		if ok {
-			if seq := foldNumbers(fieldRaw); len(seq) > 0 {
-				spans = append(spans, ownerRepoSpan{key: key, tokens: seq})
-			}
-		}
-	}
-	return foldTokenKeys(allRaw, allRawKeys), spans
+	t := tokenizeWithKeys(s)
+	return t.spanKeys, t.spans
 }
 
 // homographTokenKeys extracts per-token pre-apostrophe-strip homograph keys
 // aligned 1:1 with tokenize(s).
 func homographTokenKeys(s string) []string {
-	raw, rawKeys, _ := rawTokensWithKeys(strings.ToLower(stripPrivate(s)))
-	return foldTokenKeys(raw, rawKeys)
-}
-
-func foldTokenKeys(allRaw, allRawKeys []string) []string {
-	outKeys := make([]string, 0, len(allRaw))
-	for i := 0; i < len(allRaw); i++ {
-		w := allRaw[i]
-		key := allRawKeys[i]
-		if _, ok := tensWords[w]; ok {
-			if i+1 < len(allRaw) {
-				if u, ok := onesWords[allRaw[i+1]]; ok && u >= 1 && u <= 9 {
-					if key == "" {
-						key = allRawKeys[i+1]
-					}
-					i++
-				}
-			}
-			outKeys = append(outKeys, key)
-			continue
-		}
-		if _, ok := onesWords[w]; ok {
-			if i+1 < len(allRaw) && allRaw[i+1] == "hundred" {
-				if key == "" {
-					key = allRawKeys[i+1]
-				}
-				i++
-			}
-			outKeys = append(outKeys, key)
-			continue
-		}
-		outKeys = append(outKeys, key)
-	}
-	return outKeys
+	return tokenizeWithKeys(s).homographKeys
 }
 
 func isRepoSegment(s string) (valid, hasLetter bool) {
