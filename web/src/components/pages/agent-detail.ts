@@ -177,6 +177,7 @@ import {
 } from '../../utils/feature-flags.js';
 import type {
   QuotaContributionRevision,
+  QuotaInterventionView,
   UsageBudgetEntry,
   UsageBudgetsResponse,
 } from '../../shared/usage-budgets.js';
@@ -449,6 +450,12 @@ export class ScionPageAgentDetail extends LitElement {
 
   @state()
   private agentBudgets: UsageBudgetEntry[] = [];
+
+  @state()
+  private agentInterventions: QuotaInterventionView[] = [];
+
+  @state()
+  private agentBudgetsAsOf = '';
 
   @state()
   private agentBudgetsLoading = false;
@@ -2615,6 +2622,8 @@ export class ScionPageAgentDetail extends LitElement {
       if (!this.isConnected || this.agentId !== agentId || !this.agentQuotasEnabled) return;
       if (res.status === 404 || res.status === 403) {
         this.agentBudgets = [];
+        this.agentInterventions = [];
+        this.agentBudgetsAsOf = '';
         this.agentBudgetsLoadedForId = agentId;
         return;
       }
@@ -2623,6 +2632,8 @@ export class ScionPageAgentDetail extends LitElement {
       }
       const data = (await res.json()) as UsageBudgetsResponse;
       this.agentBudgets = data.budgets ?? [];
+      this.agentInterventions = data.interventions ?? [];
+      this.agentBudgetsAsOf = data.as_of ?? '';
       this.agentBudgetsLoadedForId = agentId;
     } catch (err) {
       if (!this.isConnected || this.agentId !== agentId) return;
@@ -2711,6 +2722,8 @@ export class ScionPageAgentDetail extends LitElement {
                         heading="Agent Quotas"
                         emptyMessage="No agent-level quotas configured for this agent."
                         .budgets=${this.agentBudgets}
+                        .interventions=${this.agentInterventions}
+                        .asOf=${this.agentBudgetsAsOf}
                         .explainBudget=${this.handleExplainAgentBudget}
                         ?loading=${this.agentBudgetsLoading}
                         .error=${this.agentBudgetsError}

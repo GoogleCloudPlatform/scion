@@ -1345,4 +1345,193 @@ describe('scion-page-admin-quotas — llm_tokens limits & entitlement edit (pton
       element.shadowRoot?.querySelector('[data-testid="entitlement-preview"]')?.textContent
     ).toContain('Shared by effective members');
   });
+
+  it('hides stop_and_pause when operational_quotas is off and exposes it with explicit state-loss warning when on', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+
+    const quotaLimit = {
+      id: 'limit-proj-week',
+      name: 'llm_units_per_project_week',
+      resourceType: 'llm_units',
+      unit: 'quota_millis',
+      description: 'Weekly shared project quota',
+      defaultValue: 0,
+      system: true,
+      createdAt: '2026-12-28T00:00:00Z',
+      updatedAt: '2026-12-28T00:00:00Z',
+    };
+    const tokenLimit = {
+      id: 'limit-tok-day',
+      name: 'llm_tokens_per_project_day',
+      resourceType: 'llm_tokens',
+      unit: 'tokens',
+      description: 'Daily project token budget',
+      defaultValue: 0,
+      system: true,
+      createdAt: '2026-12-28T00:00:00Z',
+      updatedAt: '2026-12-28T00:00:00Z',
+    };
+    const postBodies: Array<Record<string, unknown>> = [];
+
+    const stubFetch = () =>
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+          const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+          if (path.endsWith('/api/v1/admin/limits')) {
+            return Promise.resolve(jsonResponse({ items: [tokenLimit, quotaLimit] }));
+          }
+          if (path.endsWith('/api/v1/admin/usage')) {
+            return Promise.resolve(jsonResponse({ items: [] }));
+          }
+          if (path.endsWith('/api/v1/admin/quota-weights')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  revision: 1,
+                  effective_from: '2026-12-28T00:00:00Z',
+                  input: '1.000',
+                  output: '5.000',
+                  cache_read: '0.050',
+                  cache_write: '1.250',
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"1"' } }
+              )
+            );
+          }
+          if (path.includes('/entitlements')) {
+            if (init?.method === 'POST') {
+              postBodies.push(
+                JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<
+                  string,
+                  unknown
+                >
+              );
+              return Promise.resolve(jsonResponse({ id: 'bind-stop-1' }, 201));
+            }
+            return Promise.resolve(jsonResponse({ items: [] }));
+          }
+          return Promise.resolve(jsonResponse({}, 404));
+        })
+      );
+
+    // 1. operational_quotas OFF -> stop_and_pause option must not be exposed
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, false);
+    stubFetch();
+    element = document.createElement('scion-page-admin-quotas') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.textContent).toContain('llm_tokens_per_project_day');
+    });
+
+    (element.shadowRoot?.querySelector('tr.clickable') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="add-entitlement-btn"]')
+      ).not.toBeNull();
+    });
+    (
+      element.shadowRoot?.querySelector('[data-testid="add-entitlement-btn"]') as HTMLElement
+    ).click();
+    await element.updateComplete;
+
+    const actionSelectOff = element.shadowRoot?.querySelector(
+      '[data-testid="entitlement-token-action-select"]'
+    );
+    const optionsOff = Array.from(actionSelectOff?.querySelectorAll('sl-option') ?? []).map((o) =>
+      o.getAttribute('value')
+    );
+    expect(optionsOff).toContain('pause_new');
+    expect(optionsOff).toContain('suspend_and_pause');
+    expect(optionsOff).toContain('notify_only');
+    expect(optionsOff).not.toContain('stop_and_pause');
+
+    element.remove();
+
+    // 2. operational_quotas ON -> stop_and_pause exposed with warning & preview
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+    stubFetch();
+    element = document.createElement('scion-page-admin-quotas') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.textContent).toContain('llm_units_per_project_week');
+    });
+
+    const rows = Array.from(element.shadowRoot?.querySelectorAll('tr.clickable') ?? []);
+    const quotaRow = rows.find((r) => r.textContent?.includes('llm_units_per_project_week'));
+    (quotaRow as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="add-entitlement-btn"]')
+      ).not.toBeNull();
+    });
+    (
+      element.shadowRoot?.querySelector('[data-testid="add-entitlement-btn"]') as HTMLElement
+    ).click();
+    await element.updateComplete;
+
+    const actionSelectOn = element.shadowRoot?.querySelector(
+      '[data-testid="entitlement-token-action-select"]'
+    ) as HTMLSelectElement;
+    const optionsOn = Array.from(actionSelectOn.querySelectorAll('sl-option')).map((o) =>
+      o.getAttribute('value')
+    );
+    expect(optionsOn).toContain('stop_and_pause');
+
+    // Select suspend_and_pause -> resumable suspension warning
+    actionSelectOn.value = 'suspend_and_pause';
+    actionSelectOn.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    await element.updateComplete;
+
+    const suspendWarning = element.shadowRoot?.querySelector(
+      '[data-testid="entitlement-action-warning"]'
+    );
+    expect(suspendWarning?.getAttribute('data-action')).toBe('suspend_and_pause');
+    expect(suspendWarning?.textContent).toContain('Resumable suspension');
+
+    // Select stop_and_pause -> explicit loss-of-in-memory-state warning + preview
+    actionSelectOn.value = 'stop_and_pause';
+    actionSelectOn.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    await element.updateComplete;
+
+    const stopWarning = element.shadowRoot?.querySelector(
+      '[data-testid="entitlement-action-warning"]'
+    );
+    expect(stopWarning?.getAttribute('data-action')).toBe('stop_and_pause');
+    expect(stopWarning?.textContent).toContain('loses in-memory state');
+    expect(stopWarning?.textContent).toContain('~30s grace period');
+
+    const preview = element.shadowRoot?.querySelector('[data-testid="entitlement-preview"]');
+    expect(preview?.textContent).toContain('Stop & pause');
+    expect(preview?.textContent).toContain('loses in-memory state');
+
+    // Fill project ID & quota value and submit -> posts stop_and_pause
+    const scopeIdInput = element.shadowRoot?.querySelector(
+      '[data-testid="entitlement-scope-id"]'
+    ) as HTMLInputElement;
+    scopeIdInput.value = 'proj-atlas';
+    scopeIdInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+
+    const quotaInput = element.shadowRoot?.querySelector(
+      '[data-testid="entitlement-value-quota"]'
+    ) as HTMLInputElement;
+    quotaInput.value = '40';
+    quotaInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await element.updateComplete;
+
+    (
+      element.shadowRoot?.querySelector('[data-testid="entitlement-submit-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(postBodies.length).toBe(1);
+    });
+    expect(postBodies[0].tokenAction).toBe('stop_and_pause');
+    expect(postBodies[0].value).toBe(40_000);
+  });
 });

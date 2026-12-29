@@ -289,4 +289,48 @@ describe('typed budget refusal parsing & formatting (429 vs 403)', () => {
       'Provider rate limit'
     );
   });
+
+  it('renders stop_and_pause blockers alongside hidden-scope redaction without leaking names or IDs', () => {
+    const parsed = parseBudgetLaunchRefusal(
+      429,
+      'budget_exhausted',
+      {
+        limit: 'llm_units_per_project_week',
+        unit: 'quota_millis',
+        scopeKind: 'project',
+        scopeId: 'proj-atlas',
+        consumed: 40_000,
+        consumed_exact: '40000',
+        max: 40_000,
+        cap_exact: '40000',
+        windowEnd: '2027-01-04T00:00:00Z',
+        blockers: [
+          {
+            limit: 'llm_units_per_project_week',
+            action: 'stop_and_pause',
+            unit: 'quota_millis',
+            scopeKind: 'project',
+            scopeId: 'proj-atlas',
+            consumed: 40_000,
+            consumed_exact: '40000',
+            max: 40_000,
+            cap_exact: '40000',
+            windowEnd: '2027-01-04T00:00:00Z',
+          },
+        ],
+        hasHiddenBlockers: true,
+        hiddenBlockerCount: 2,
+      },
+      'quota exhausted'
+    );
+
+    expect(parsed.kind).toBe('budget_exhausted');
+    expect(parsed.visibleBlockers).toHaveLength(1);
+    expect(parsed.visibleBlockers[0].action).toBe('stop_and_pause');
+    expect(parsed.hasHiddenBlockers).toBe(true);
+    expect(parsed.fullMessage).toContain('Shared Project Weekly Quota');
+    expect(parsed.fullMessage).toContain('action: Stop & pause');
+    expect(parsed.fullMessage).toContain('Additional applicable quota restriction applies.');
+    expect(parsed.fullMessage).not.toContain('hidden');
+  });
 });

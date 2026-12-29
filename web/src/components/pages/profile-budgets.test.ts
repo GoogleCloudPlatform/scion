@@ -531,4 +531,67 @@ describe('scion-page-profile-budgets', () => {
     expect(teamPanel).not.toBeUndefined();
     expect(teamPanel?.shadowRoot?.querySelectorAll('[data-testid="budget-card"]').length).toBe(1);
   });
+
+  it('includes stop_and_pause rows in tightest blocking quota and renders Stop & pause badge', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+
+    const baseWindow = {
+      unit: 'quota_millis',
+      window_start_utc: '2026-12-28T00:00:00Z',
+      window_end_utc: '2027-01-04T00:00:00Z',
+      as_of: '2026-12-29T18:00:00Z',
+      state: 'warn',
+      thresholds_notified: 1,
+      override_until: null,
+      state_version: 1,
+      limit_definition_id: 'def-week',
+      can_block: true,
+    };
+
+    const fetchMock = vi.fn((input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url === '/api/v1/projects') {
+        return Promise.resolve(jsonResponse({ projects: [{ id: 'proj-atlas', name: 'Atlas' }] }));
+      }
+      return Promise.resolve(
+        jsonResponse({
+          scope: { kind: 'user', id: 'sam' },
+          as_of: '2026-12-29T18:00:00Z',
+          budgets: [
+            {
+              ...baseWindow,
+              id: 'b-sam-stop',
+              limit_name: 'llm_units_per_user_week',
+              scope_kind: 'user',
+              scope_id: 'sam',
+              consumed: 85_000,
+              consumed_exact: '85000',
+              cap: 100_000,
+              cap_exact: '100000',
+              token_action: 'stop_and_pause',
+            },
+          ],
+        })
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    element = document.createElement('scion-page-profile-budgets') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      const panels = Array.from(
+        element?.shadowRoot?.querySelectorAll('scion-token-budgets-panel') ?? []
+      );
+      const personalPanel = panels.find(
+        (p) => p.getAttribute('heading') === 'Personal Quotas & Budgets (All Projects)'
+      );
+      const badge = personalPanel?.shadowRoot?.querySelector('[data-testid="budget-action-badge"]');
+      expect(badge?.textContent?.trim()).toBe('Stop & pause');
+    });
+  });
 });
