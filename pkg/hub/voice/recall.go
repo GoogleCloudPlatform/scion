@@ -188,9 +188,26 @@ func (r *sessionRecaller) ReadWithMemory(ctx context.Context, q recall.Query) (r
 	return facts, usedRefs, usedEntries, maxMemVer, nil
 }
 
+// maxCheckedSources bounds the per-source re-reads one CheckAccess call may
+// make. A recall answer cites at most MaxFactRequests*MaxFactLimit facts, so a
+// larger set is not a real answer and fails closed.
+const maxCheckedSources = recall.MaxFactRequests * recall.MaxFactLimit
+
+// citedSourceKey identifies one durable cited source. Sources are keyed by
+// kind, agent and message, never by agent alone, so two messages from one
+// sender are each re-checked.
+type citedSourceKey struct {
+	kind      recall.FactKind
+	agentID   string
+	messageID string
+}
+
 // CheckAccess re-authorizes every distinct cited sender through the same seam
 // that gates reply replay (CheckReplyAccess: live standing, agent not deleted,
-// user-to-agent authorization). Any failure suppresses the answer.
+// user-to-agent authorization), then re-reads every distinct cited durable
+// reply or sent message through the exact source-ref read. A source that was
+// deleted, no longer matches, or is no longer authorized fails the check even
+// when its sender is still readable. Any failure suppresses the answer.
 func (r *sessionRecaller) CheckAccess(ctx context.Context, facts []recall.Fact) (bool, error) {
 	snap := r.snapshot()
 	for _, f := range facts {
@@ -202,9 +219,15 @@ func (r *sessionRecaller) CheckAccess(ctx context.Context, facts []recall.Fact) 
 		}
 	}
 	seen := make(map[string]bool, len(facts))
+	var sources []recall.Fact
+	seenSource := make(map[citedSourceKey]bool, len(facts))
 	for _, f := range facts {
 		if f.AgentID == "" {
 			return false, nil
+		}
+		if key, ok := durableSourceKey(f); ok && !seenSource[key] {
+			seenSource[key] = true
+			sources = append(sources, f)
 		}
 		if seen[f.AgentID] {
 			continue
@@ -214,7 +237,55 @@ func (r *sessionRecaller) CheckAccess(ctx context.Context, facts []recall.Fact) 
 			return false, nil
 		}
 	}
+	if len(sources) > maxCheckedSources {
+		return false, nil
+	}
+	for _, f := range sources {
+		ok, err := r.sourceStillReadable(ctx, snap, f)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, nil
+		}
+	}
 	return true, nil
+}
+
+// durableSourceKey reports the key of a cited durable reply or sent message.
+// Agent-only facts (focus prechecks) and session-local unknown sends carry no
+// message id and are covered by the sender check alone.
+func durableSourceKey(f recall.Fact) (citedSourceKey, bool) {
+	if f.Kind != recall.FactReply && f.Kind != recall.FactSent {
+		return citedSourceKey{}, false
+	}
+	if strings.TrimSpace(f.MessageID) == "" {
+		return citedSourceKey{}, false
+	}
+	return citedSourceKey{kind: f.Kind, agentID: f.AgentID, messageID: f.MessageID}, true
+}
+
+// sourceStillReadable re-reads exactly the cited source with the live auth
+// snapshot. It reports true only for one ok fact with the same kind, agent and
+// message id. It never calls a provider.
+func (r *sessionRecaller) sourceStillReadable(ctx context.Context, snap AuthSnapshot, f recall.Fact) (bool, error) {
+	kind := recall.KindReplies
+	if f.Kind == recall.FactSent {
+		kind = recall.KindSent
+	}
+	got, err := r.deps.ReadRecall(ctx, snap, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: kind, Limit: 1, Exact: true}},
+		SourceRef: &recall.SourceRef{MessageID: f.MessageID, AgentID: f.AgentID, Kind: f.Kind},
+		Exact:     true,
+	})
+	if err != nil {
+		return false, err
+	}
+	if got.Status != recall.StatusOK || len(got.Facts) != 1 {
+		return false, nil
+	}
+	g := got.Facts[0]
+	return g.Kind == f.Kind && g.AgentID == f.AgentID && g.MessageID == f.MessageID, nil
 }
 
 var (
