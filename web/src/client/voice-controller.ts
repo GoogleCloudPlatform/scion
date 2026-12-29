@@ -67,7 +67,15 @@ import type {
 import { voiceDebugTranscriptEnabled, voiceModeEnabled } from '../utils/feature-flags.js';
 import { VoiceEndpointer, type EndpointerEvent } from './voice-endpointer.js';
 import { getVoiceProactiveStore } from './voice-proactive.js';
-import type { VoiceManualPlayBinding } from './voice-manual-play.js';
+import {
+  AUDIO_UNLOCK_FAILED_COPY,
+  hasValidManualPlayBinding,
+  LEASE_CHANGED_STILL_OWNER_COPY,
+  MANUAL_PLAY_UNLOCK_TIMEOUT_MS,
+  manualPlayBindingsMatch,
+  type ManualPlayOutputReadyResult,
+  type VoiceManualPlayBinding,
+} from './voice-manual-play.js';
 import {
   UtteranceGate,
   VoiceOutbox,
@@ -909,6 +917,10 @@ export class VoiceController {
   private readinessTimer: ReturnType<typeof setInterval> | null = null;
   /** Set when output was interrupted; cleared only by verified output recovery. */
   private outputInterrupted = false;
+  /** True after output loss cleared Hub `s.audioReady` until `activity.update(audio_ready: true)` re-arms it. */
+  private hubAudioReadySyncNeeded = false;
+  /** Monotonic token invalidating any late-settling manual-Play output unlock. */
+  private manualPlayUnlockSeq = 0;
 
   private get audioReady(): boolean {
     return this.audioReadyValue;
@@ -1972,6 +1984,9 @@ export class VoiceController {
           user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
         }
       );
+      if (visible) {
+        this.hubAudioReadySyncNeeded = false;
+      }
       this.audioReady = true;
       if (this.wsClient.continuityGranted) {
         this.wsClient.sendPlaybackClaim('claim');
@@ -6188,6 +6203,221 @@ export class VoiceController {
     });
   }
 
+  /**
+   * Owner-only pre-Play output recovery for explicit Updates panel Play taps.
+   * Resumes a suspended/interrupted playback `AudioContext` strictly for the
+   * current authorized playback owner (without touching microphone capture,
+   * claiming playback, or reconnecting), bounds never-resolving resumes, and
+   * re-verifies full binding, visibility, authorization, and running output
+   * before syncing Hub readiness (`activity.update` before `app.readiness`).
+   */
+  async prepareManualPlayOutput(options?: {
+    timeoutMs?: number;
+  }): Promise<ManualPlayOutputReadyResult> {
+    if (this.reconnectNeedsPreflight) {
+      return {
+        ok: false,
+        reason: 'access_check_needed',
+        feedback: RECONNECT_PREFLIGHT_COPY,
+      };
+    }
+
+    const preBinding = this.getManualPlayBinding();
+    if (preBinding.connected !== true) {
+      return {
+        ok: false,
+        reason: 'disconnected',
+        feedback: 'Connect Voice to play this update.',
+      };
+    }
+    if (preBinding.playbackOwner !== true) {
+      return {
+        ok: false,
+        reason: 'not_playback_owner',
+        feedback:
+          'This tab does not currently control Voice audio. Select Listen here, then try again.',
+      };
+    }
+    if (!hasValidManualPlayBinding(preBinding)) {
+      return {
+        ok: false,
+        reason: 'invalid_binding',
+        feedback: 'Could not start audio in this tab. Try again.',
+      };
+    }
+    if (!this.wsClient.proactiveGranted) {
+      return {
+        ok: false,
+        reason: 'proactive_not_granted',
+        feedback: 'Proactive voice playback is not enabled for this account.',
+      };
+    }
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return {
+        ok: false,
+        reason: 'not_visible',
+        feedback: 'Keep this tab open and audio ready, then try again.',
+      };
+    }
+    if (this.awayWhileHidden) {
+      return {
+        ok: false,
+        reason: 'away',
+        feedback: 'Return to Live, then try again.',
+      };
+    }
+
+    const alreadyRunning = this.audioEngine.isOutputRunning?.() === true;
+    const unlockSeq = ++this.manualPlayUnlockSeq;
+
+    if (!alreadyRunning) {
+      const effectiveTimeoutMs =
+        options?.timeoutMs !== undefined && options.timeoutMs > 0
+          ? options.timeoutMs
+          : MANUAL_PLAY_UNLOCK_TIMEOUT_MS;
+
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const resumePromise = this.audioEngine.resumePlaybackOutput
+        ? Promise.resolve(this.audioEngine.resumePlaybackOutput()).catch(() => false)
+        : (() => {
+            this.audioEngine.unlockPlayback?.();
+            return Promise.resolve(this.audioEngine.isOutputRunning?.() === true);
+          })();
+
+      const resumed = await new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          timer = null;
+          resolve(false);
+        }, effectiveTimeoutMs);
+        void resumePromise.then(
+          (ok) => {
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            if (!timedOut) {
+              resolve(Boolean(ok));
+            }
+          },
+          () => {
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            if (!timedOut) {
+              resolve(false);
+            }
+          }
+        );
+      });
+
+      if (timedOut) {
+        return {
+          ok: false,
+          reason: 'audio_unlock_timed_out',
+          feedback: AUDIO_UNLOCK_FAILED_COPY,
+        };
+      }
+      if (this.reconnectNeedsPreflight) {
+        return {
+          ok: false,
+          reason: 'access_check_needed',
+          feedback: RECONNECT_PREFLIGHT_COPY,
+        };
+      }
+
+      const postBinding = this.getManualPlayBinding();
+      if (postBinding.connected !== true) {
+        return {
+          ok: false,
+          reason: 'disconnected',
+          feedback: 'Connect Voice to play this update.',
+        };
+      }
+      if (postBinding.playbackOwner !== true) {
+        return {
+          ok: false,
+          reason: 'lease_changed_during_resume',
+          feedback: 'Voice audio control changed for this tab. Select Listen here, then try again.',
+        };
+      }
+      if (!manualPlayBindingsMatch(preBinding, postBinding)) {
+        return {
+          ok: false,
+          reason: 'lease_changed_during_resume',
+          feedback: LEASE_CHANGED_STILL_OWNER_COPY,
+        };
+      }
+      if (unlockSeq !== this.manualPlayUnlockSeq) {
+        return {
+          ok: false,
+          reason: 'audio_unlock_failed',
+          feedback: AUDIO_UNLOCK_FAILED_COPY,
+        };
+      }
+      if (!this.wsClient.proactiveGranted) {
+        return {
+          ok: false,
+          reason: 'proactive_not_granted',
+          feedback: 'Proactive voice playback is not enabled for this account.',
+        };
+      }
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return {
+          ok: false,
+          reason: 'not_visible',
+          feedback: 'Keep this tab open and audio ready, then try again.',
+        };
+      }
+      if (this.awayWhileHidden) {
+        return {
+          ok: false,
+          reason: 'away',
+          feedback: 'Return to Live, then try again.',
+        };
+      }
+      if (!resumed || this.audioEngine.isOutputRunning?.() !== true) {
+        return {
+          ok: false,
+          reason: 'audio_unlock_failed',
+          feedback: AUDIO_UNLOCK_FAILED_COPY,
+        };
+      }
+    }
+
+    const needsHubAudioReady =
+      !this.audioReadyValue || this.outputInterrupted || this.hubAudioReadySyncNeeded;
+    if (needsHubAudioReady) {
+      if (this.micState === 'mic_off') {
+        this.lastUserHesitating = false;
+      }
+      this.wsClient.sendActivityUpdate(
+        this.micState === 'sending' ? 'talking' : 'active',
+        this.micState,
+        this.currentRoutePath(),
+        {
+          visible: true,
+          audio_ready: true,
+          user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
+        }
+      );
+      this.outputInterrupted = false;
+      this.hubAudioReadySyncNeeded = false;
+      this.audioReadyValue = true;
+    }
+    if (!alreadyRunning || needsHubAudioReady) {
+      this.sendReadiness();
+    }
+
+    return {
+      ok: true,
+      binding: this.getManualPlayBinding(),
+      unlocked: !alreadyRunning,
+    };
+  }
+
   private handlePlaybackStart(msg: PlaybackStartMessage): void {
     if (msg.generation < this.activePlaybackGeneration) return;
     if (msg.kind === 'reply' && msg.attempt_id) {
@@ -7078,6 +7308,7 @@ export class VoiceController {
    * replies/cards (clearing stale 'playing' state), and never auto-restarts.
    */
   private endLocalSessionActivity(): void {
+    this.manualPlayUnlockSeq++;
     if (this.hotwordArmed || (this.acquiringMic && this.activeTrigger === 'hotword')) {
       this.disarmHotword('transport_lost');
     }
@@ -7290,6 +7521,7 @@ export class VoiceController {
 
   private stopReadinessRenewal(): void {
     this.outputInterrupted = false;
+    this.hubAudioReadySyncNeeded = false;
     if (this.readinessTimer !== null) {
       clearInterval(this.readinessTimer);
       this.readinessTimer = null;
@@ -7309,6 +7541,7 @@ export class VoiceController {
       this.readinessTimer !== null && this.audioReadyValue && visible && !this.awayWhileHidden;
     this.audioReadyValue = false;
     if (this.readinessTimer === null) return;
+    this.hubAudioReadySyncNeeded = true;
     this.wsClient.sendAppReadiness(visible, false, this.micState);
   }
 

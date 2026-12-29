@@ -115,6 +115,60 @@ describe('BrowserVoiceAudioEngine playback unlock', () => {
     setSinkId.mockRejectedValueOnce(new Error('NotAllowedError'));
     expect(await engine.setOutputSink('sink-denied')).toBe(false);
   });
+
+  it('resumePlaybackOutput creates and resumes suspended or interrupted contexts and resolves true when running', async () => {
+    const engine = new BrowserVoiceAudioEngine();
+    expect(await engine.resumePlaybackOutput()).toBe(true);
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0].resumeCalls).toBe(1);
+    expect(engine.isOutputRunning()).toBe(true);
+
+    // Already running: resolves true without calling resume() again.
+    expect(await engine.resumePlaybackOutput()).toBe(true);
+    expect(contexts[0].resumeCalls).toBe(1);
+
+    // iOS interrupted state resumes cleanly.
+    contexts[0].state = 'interrupted';
+    expect(await engine.resumePlaybackOutput()).toBe(true);
+    expect(contexts[0].resumeCalls).toBe(2);
+  });
+
+  it('resumePlaybackOutput resolves false on rejection, still-suspended state, or disposal without touching microphone', async () => {
+    const getUserMedia = vi.fn();
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+
+    const engine = new BrowserVoiceAudioEngine();
+    engine.unlockPlayback();
+    contexts[0].state = 'suspended';
+
+    // Rejected resume() resolves false (never throws).
+    contexts[0].resume = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'));
+    expect(await engine.resumePlaybackOutput()).toBe(false);
+    expect(engine.isOutputRunning()).toBe(false);
+
+    // Resolves while still suspended -> false.
+    contexts[0].resume = vi.fn().mockResolvedValueOnce(undefined);
+    expect(await engine.resumePlaybackOutput()).toBe(false);
+
+    // Disposed before resume settles -> false.
+    let resolveLate!: () => void;
+    contexts[0].resume = vi.fn().mockImplementationOnce(
+      () =>
+        new Promise<void>((res) => {
+          resolveLate = () => {
+            contexts[0].state = 'running';
+            res();
+          };
+        })
+    );
+    const pending = engine.resumePlaybackOutput();
+    engine.dispose();
+    resolveLate();
+    expect(await pending).toBe(false);
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
 });
 
 describe('BrowserVoiceAudioEngine PCM frame counter bridge', () => {

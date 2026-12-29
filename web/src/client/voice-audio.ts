@@ -213,6 +213,13 @@ export interface VoiceAudioEngine {
    */
   unlockPlayback?(): void;
   /**
+   * Optional: called synchronously inside a user gesture (e.g. an Updates panel
+   * explicit Play tap) to create/resume the playback AudioContext and await
+   * confirmation that the context is verifiably `running`. Never throws and
+   * never touches microphone capture (`getUserMedia`).
+   */
+  resumePlaybackOutput?(): Promise<boolean>;
+  /**
    * Optional: true only while the playback AudioContext is verifiably running.
    * Absent engines are treated as recovered once a user gesture re-arms audio.
    */
@@ -508,6 +515,33 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
       }
     } catch {
       // Best-effort; the enqueue path reports real failures.
+    }
+  }
+
+  resumePlaybackOutput(): Promise<boolean> {
+    if (typeof AudioContext === 'undefined') return Promise.resolve(false);
+    try {
+      if (!this.audioCtx || this.audioCtx.state === 'closed') {
+        this.resetPlaybackGraph();
+        this.audioCtx = new AudioContext();
+        this.watchContextState(this.audioCtx);
+        if (this.selectedSinkId) {
+          void this.applySinkIdToContext(this.audioCtx, this.selectedSinkId);
+        }
+      }
+      const ctx = this.audioCtx;
+      if (ctx.state === 'running') {
+        return Promise.resolve(true);
+      }
+      if (!needsResume(ctx)) {
+        return Promise.resolve(false);
+      }
+      return ctx
+        .resume()
+        .then(() => this.audioCtx === ctx && ctx.state === 'running')
+        .catch(() => false);
+    } catch {
+      return Promise.resolve(false);
     }
   }
 
