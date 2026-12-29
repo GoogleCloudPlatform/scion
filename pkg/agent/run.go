@@ -1905,9 +1905,19 @@ authDone:
 	}
 	// The resolved ready spec and delivery-disabled signal for sciontool init.
 	// Always written: the resolved harness config is the source of truth, and
-	// a template or start env value must not override them.
+	// a template or start env value must not override them. When
+	// lifecycle.session_start_stall_detection is enabled, Class B harnesses
+	// (codex, antigravity, opencode, muse-code) are promoted from stock delay
+	// readiness to hook readiness while preserving pane_pattern/pane_diagnostics
+	// and explicit user overrides.
+	var resolvedReadySpec api.ReadySpec
 	if h != nil {
-		opts.Env[state.HarnessReadyEnv] = state.FormatReadySpecEnv(h.ReadySpec())
+		resolvedReadySpec = harness.PromoteReadySpecForSessionStall(
+			launchedHarnessName(h),
+			h.ReadySpec(),
+			hubExperimentEnabledInEnv(opts.Env, experimentSessionStartStallDetection),
+		)
+		opts.Env[state.HarnessReadyEnv] = state.FormatReadySpecEnv(resolvedReadySpec)
 		opts.Env[state.HarnessDeliveryEnv] = state.FormatDeliverySpecEnv(h.DeliverySpec())
 		if h.DeliverySpec().Disabled {
 			opts.Env[state.HarnessDeliveryDisabledEnv] = "1"
@@ -3147,7 +3157,7 @@ authDone:
 			deferredStandalone = standalone
 			hasDeferredResume = true
 			if opts.OnDeferredResumePrepare != nil {
-				opts.OnDeferredResumePrepare(deferredWake, deferredStandalone, h.ReadySpec())
+				opts.OnDeferredResumePrepare(deferredWake, deferredStandalone, resolvedReadySpec)
 			}
 			defer func() {
 				if !deferredArmed {
@@ -3164,7 +3174,7 @@ authDone:
 		task = ""
 		hasDeferredResume = true
 		if opts.OnDeferredResumePrepare != nil {
-			opts.OnDeferredResumePrepare(deferredWake, deferredStandalone, h.ReadySpec())
+			opts.OnDeferredResumePrepare(deferredWake, deferredStandalone, resolvedReadySpec)
 		}
 		defer func() {
 			if !deferredArmed {
@@ -6080,6 +6090,25 @@ func mergeExtraHosts(a, b []string) []string {
 		}
 	}
 	return result
+}
+
+// experimentSessionStartStallDetection mirrors
+// experiments.SessionStartStallDetection (pkg/agent does not import the
+// registry).
+const experimentSessionStartStallDetection = "lifecycle.session_start_stall_detection"
+
+// hubExperimentEnabledInEnv reports whether name appears in the
+// comma-separated SCION_HUB_EXPERIMENTS value in env.
+func hubExperimentEnabledInEnv(env map[string]string, name string) bool {
+	if len(env) == 0 || name == "" {
+		return false
+	}
+	for _, entry := range strings.Split(env["SCION_HUB_EXPERIMENTS"], ",") {
+		if strings.TrimSpace(entry) == name {
+			return true
+		}
+	}
+	return false
 }
 
 // launchedHarnessName is the name of the harness implementation this launch

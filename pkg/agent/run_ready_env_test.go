@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
@@ -226,4 +227,270 @@ profiles:
 		t.Fatalf("resume Start: %v", err)
 	}
 	check("resume (caller env overwritten)")
+}
+
+// TestRunAgent_SessionStartStallPromotion verifies that AgentManager.Start
+// promotes Class B harnesses (codex, antigravity, opencode, muse-code) from
+// stock delay (8s) to hook (1.5s settle, 90s timeout) in SCION_HARNESS_READY
+// and OnDeferredResumePrepare when lifecycle.session_start_stall_detection is
+// present in SCION_HUB_EXPERIMENTS, keeps them on delay when absent, leaves
+// Class C harnesses unchanged, preserves antigravity's pane_pattern,
+// pane_diagnostics, and delivery.verify, and respects explicit user overrides.
+func TestRunAgent_SessionStartStallPromotion(t *testing.T) {
+	hookDefault := state.DefaultReadySpec(state.ReadyStrategyHook)
+	delayDefault := state.DefaultReadySpec(state.ReadyStrategyDelay)
+	antigravityHook := hookDefault
+	antigravityHook.PanePattern = config.AntigravityReadyPanePattern
+	antigravityHook.PaneDiagnostics = []api.PaneDiagnostic{
+		{
+			Code:    config.AntigravityComposerExtraLinesCode,
+			Pattern: config.AntigravityComposerExtraLinesPattern,
+			Clear:   true,
+		},
+	}
+	antigravityDelay := delayDefault
+	antigravityDelay.PanePattern = config.AntigravityReadyPanePattern
+	antigravityDelay.PaneDiagnostics = antigravityHook.PaneDiagnostics
+
+	for _, tt := range []struct {
+		name               string
+		harness            string
+		readyYAML          string
+		hubExperiments     string
+		wantSpec           api.ReadySpec
+		wantMode           string
+		wantDeliveryVerify string
+	}{
+		{
+			name:           "codex_on_promoted",
+			harness:        "codex",
+			readyYAML:      "ready:\n  strategy: delay\n  settle: 8s\n",
+			hubExperiments: "hub.conduit," + experimentSessionStartStallDetection,
+			wantSpec:       hookDefault,
+			wantMode:       state.ReadyModeHook,
+		},
+		{
+			name:           "codex_off_stays_delay",
+			harness:        "codex",
+			readyYAML:      "ready:\n  strategy: delay\n  settle: 8s\n",
+			hubExperiments: "hub.conduit",
+			wantSpec:       delayDefault,
+			wantMode:       state.ReadyModeSettle,
+		},
+		{
+			name:               "antigravity_on_promoted_preserves_pane_and_delivery",
+			harness:            "antigravity",
+			readyYAML:          "ready:\n  strategy: delay\n  settle: 8s\n",
+			hubExperiments:     experimentSessionStartStallDetection,
+			wantSpec:           antigravityHook,
+			wantMode:           state.ReadyModeHook,
+			wantDeliveryVerify: state.DeliveryVerifyHook,
+		},
+		{
+			name:               "antigravity_off_stays_delay_preserves_pane_and_delivery",
+			harness:            "antigravity",
+			readyYAML:          "ready:\n  strategy: delay\n  settle: 8s\n",
+			hubExperiments:     "",
+			wantSpec:           antigravityDelay,
+			wantMode:           state.ReadyModeSettle,
+			wantDeliveryVerify: state.DeliveryVerifyHook,
+		},
+		{
+			name:           "opencode_on_promoted",
+			harness:        "opencode",
+			readyYAML:      "ready:\n  strategy: delay\n  settle: 8s\n",
+			hubExperiments: experimentSessionStartStallDetection,
+			wantSpec:       hookDefault,
+			wantMode:       state.ReadyModeHook,
+		},
+		{
+			name:           "muse_code_on_promoted",
+			harness:        "muse-code",
+			readyYAML:      "ready:\n  strategy: delay\n  settle: 8s\n",
+			hubExperiments: experimentSessionStartStallDetection,
+			wantSpec:       hookDefault,
+			wantMode:       state.ReadyModeHook,
+		},
+		{
+			name:           "copilot_class_c_stays_delay_even_when_on",
+			harness:        "copilot",
+			readyYAML:      "ready:\n  strategy: delay\n  settle: 8s\n",
+			hubExperiments: experimentSessionStartStallDetection,
+			wantSpec:       delayDefault,
+			wantMode:       state.ReadyModeSettle,
+		},
+		{
+			name:           "hermes_class_c_stays_delay_even_when_on",
+			harness:        "hermes",
+			readyYAML:      "ready:\n  strategy: delay\n  settle: 8s\n",
+			hubExperiments: experimentSessionStartStallDetection,
+			wantSpec:       delayDefault,
+			wantMode:       state.ReadyModeSettle,
+		},
+		{
+			name:           "codex_explicit_delay_override_preserved_when_on",
+			harness:        "codex",
+			readyYAML:      "ready:\n  strategy: delay\n  settle: 15s\n",
+			hubExperiments: experimentSessionStartStallDetection,
+			wantSpec:       api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 15 * time.Second},
+			wantMode:       state.ReadyModeSettle,
+		},
+		{
+			name:           "codex_explicit_hook_override_preserved_when_on",
+			harness:        "codex",
+			readyYAML:      "ready:\n  strategy: hook\n  settle: 3s\n  timeout: 45s\n",
+			hubExperiments: experimentSessionStartStallDetection,
+			wantSpec:       api.ReadySpec{Strategy: state.ReadyStrategyHook, Settle: 3 * time.Second, Timeout: 45 * time.Second},
+			wantMode:       state.ReadyModeHook,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			oldWd, _ := os.Getwd()
+			_ = os.Chdir(tmpDir)
+			t.Cleanup(func() { _ = os.Chdir(oldWd) })
+			t.Setenv("HOME", tmpDir)
+
+			globalScionDir := filepath.Join(tmpDir, ".scion")
+			hcDir := filepath.Join(globalScionDir, "harness-configs", "promo-hc")
+			_ = os.MkdirAll(filepath.Join(hcDir, "home"), 0o755)
+			_ = os.WriteFile(filepath.Join(hcDir, "config.yaml"),
+				[]byte("harness: "+tt.harness+"\nuser: scion\nimage: scion-test:latest\ncommand:\n  base: [tool]\n  task_flag: -p\n  resume_flag: --resume\n"+tt.readyYAML), 0o644)
+			tplDir := filepath.Join(globalScionDir, "templates", "default")
+			_ = os.MkdirAll(tplDir, 0o755)
+			_ = os.WriteFile(filepath.Join(tplDir, "scion-agent.json"),
+				[]byte(`{"default_harness_config":"promo-hc","task_flag":"-p"}`), 0o644)
+			_ = os.WriteFile(filepath.Join(globalScionDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: local
+profiles:
+  local:
+    runtime: docker
+`), 0o644)
+			projectScionDir := filepath.Join(tmpDir, "project", ".scion")
+			_ = os.MkdirAll(projectScionDir, 0o755)
+
+			var captured runtime.RunConfig
+			mgr := NewManager(&runtime.MockRuntime{
+				ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{}, nil
+				},
+				RunFunc: func(ctx context.Context, cfg runtime.RunConfig) (string, error) {
+					captured = cfg
+					return "mock-id", nil
+				},
+			})
+
+			checkEnv := func(step string) {
+				t.Helper()
+				var readyRaw, deliveryRaw string
+				for _, e := range captured.Env {
+					if v, ok := strings.CutPrefix(e, state.HarnessReadyEnv+"="); ok {
+						readyRaw = v
+					}
+					if v, ok := strings.CutPrefix(e, state.HarnessDeliveryEnv+"="); ok {
+						deliveryRaw = v
+					}
+				}
+				if readyRaw == "" {
+					t.Fatalf("%s: missing %s in container env", step, state.HarnessReadyEnv)
+				}
+				got, err := state.ParseReadySpecEnv(readyRaw)
+				if err != nil {
+					t.Fatalf("%s: ParseReadySpecEnv(%q): %v", step, readyRaw, err)
+				}
+				if !reflect.DeepEqual(got, tt.wantSpec) {
+					t.Errorf("%s: ReadySpec = %+v, want %+v", step, got, tt.wantSpec)
+				}
+				if mode := state.ReadyModeForStrategy(got.Strategy); mode != tt.wantMode {
+					t.Errorf("%s: ReadyModeForStrategy(%q) = %q, want %q", step, got.Strategy, mode, tt.wantMode)
+				}
+				if tt.wantDeliveryVerify != "" {
+					ds, err := state.ParseDeliverySpecEnv(deliveryRaw)
+					if err != nil {
+						t.Fatalf("%s: ParseDeliverySpecEnv(%q): %v", step, deliveryRaw, err)
+					}
+					if ds.Verify != tt.wantDeliveryVerify {
+						t.Errorf("%s: DeliverySpec.Verify = %q, want %q", step, ds.Verify, tt.wantDeliveryVerify)
+					}
+				}
+			}
+
+			allowHydratedTemplate(t, tplDir)
+			startEnv := map[string]string{}
+			if tt.hubExperiments != "" {
+				startEnv["SCION_HUB_EXPERIMENTS"] = tt.hubExperiments
+			}
+
+			// 1. Fresh start with task.
+			if _, err := mgr.Start(context.Background(), api.StartOptions{
+				Name: "promo-agent", Template: tplDir, ProjectPath: projectScionDir,
+				Task: "do work", NoAuth: true, Env: startEnv,
+			}); err != nil {
+				t.Fatalf("fresh tasked Start: %v", err)
+			}
+			checkEnv("fresh tasked start")
+
+			// 2. Non-native resume with WakeForMessage (verifies both SCION_HARNESS_READY
+			//    and OnDeferredResumePrepare receive the resolved/promoted ReadySpec).
+			captured = runtime.RunConfig{}
+			var deferredReady api.ReadySpec
+			var deferredPrepared bool
+			resumeEnv := map[string]string{}
+			if tt.hubExperiments != "" {
+				resumeEnv["SCION_HUB_EXPERIMENTS"] = tt.hubExperiments
+			}
+			if _, err := mgr.Start(context.Background(), api.StartOptions{
+				Name: "promo-agent", ProjectPath: projectScionDir, Resume: true,
+				WakeForMessage: true, NoAuth: true, Env: resumeEnv,
+				OnDeferredResumePrepare: func(_, _ string, ready api.ReadySpec) {
+					deferredPrepared = true
+					deferredReady = ready
+				},
+				OnDeferredResume: func(_, _ string) {},
+			}); err != nil {
+				t.Fatalf("resume Start: %v", err)
+			}
+			checkEnv("non-native resume")
+			if !deferredPrepared {
+				t.Fatalf("OnDeferredResumePrepare was not called on resume with WakeForMessage")
+			}
+			if !reflect.DeepEqual(deferredReady, tt.wantSpec) {
+				t.Errorf("OnDeferredResumePrepare ready = %+v, want %+v", deferredReady, tt.wantSpec)
+			}
+
+			// 3. Native Suspender memory restore cancels deferred resume without
+			//    arming OnDeferredResume (sciontool init / watchHarnessReady do not re-run).
+			var armed, cancelled bool
+			mgrRestore := NewManager(&runtime.MockRuntime{
+				ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{}, nil
+				},
+				RunFunc: func(ctx context.Context, cfg runtime.RunConfig) (string, error) {
+					if cfg.OnMemoryRestored != nil {
+						cfg.OnMemoryRestored()
+					}
+					return "mock-id", nil
+				},
+			})
+			restoreEnv := map[string]string{}
+			if tt.hubExperiments != "" {
+				restoreEnv["SCION_HUB_EXPERIMENTS"] = tt.hubExperiments
+			}
+			if _, err := mgrRestore.Start(context.Background(), api.StartOptions{
+				Name: "promo-agent", ProjectPath: projectScionDir, Resume: true,
+				WakeForMessage: true, NoAuth: true, Env: restoreEnv,
+				OnDeferredResumePrepare: func(_, _ string, _ api.ReadySpec) {},
+				OnDeferredResume:        func(_, _ string) { armed = true },
+				OnDeferredResumeCancel:  func() { cancelled = true },
+			}); err != nil {
+				t.Fatalf("memory-restore resume Start: %v", err)
+			}
+			if !cancelled {
+				t.Errorf("OnMemoryRestored did not trigger OnDeferredResumeCancel")
+			}
+			if armed {
+				t.Errorf("OnMemoryRestored must not arm OnDeferredResume")
+			}
+		})
+	}
 }
