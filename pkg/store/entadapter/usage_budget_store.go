@@ -390,7 +390,7 @@ func (s *UsageLedgerStore) ListActiveExhaustedBudgetStates(ctx context.Context, 
 			),
 		)
 	if afterUpdatedAt != nil {
-		afterAt := afterUpdatedAt.UTC().Truncate(time.Microsecond)
+		afterAt := afterUpdatedAt.UTC()
 		if afterID != "" {
 			afterUID, err := parseGetID(afterID)
 			if err != nil {

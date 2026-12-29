@@ -621,3 +621,67 @@ func TestQuotaInterventionStore_NoOpPendingUpsertDoesNotBumpRevision(t *testing.
 	assert.Equal(t, int64(3), merged.Intervention.Revision, "new logical rule ref must merge and bump revision")
 	assert.Len(t, merged.Intervention.RuleRefs, 2)
 }
+
+func TestQuotaInterventionStore_ListActiveExhaustedBudgetStates_NanosecondCursor(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	def, err := cs.CreateLimitDefinition(ctx, &store.LimitDefinition{
+		ID:           uuid.NewString(),
+		Name:         "test_exhausted_ns_cursor",
+		ResourceType: "llm_units",
+		Unit:         store.LimitUnitQuotaMillis,
+	})
+	require.NoError(t, err)
+	defUID, err := uuid.Parse(def.ID)
+	require.NoError(t, err)
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	ts1 := t0.Add(123 * time.Nanosecond)
+	ts2 := t0.Add(456 * time.Nanosecond)
+	ts3 := t0.Add(789 * time.Nanosecond)
+
+	ids := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	timestamps := []time.Time{ts1, ts2, ts3}
+	for i, id := range ids {
+		_, err = client.UsageBudgetState.Create().
+			SetID(id).
+			SetLimitDefinitionID(defUID).
+			SetScopeKind(store.UsageScopeKindProject).
+			SetScopeID("proj-ns-" + id.String()[:8]).
+			SetProjectScopeID("").
+			SetWindowStartUtc(t0.Add(-24 * time.Hour)).
+			SetWindowEndUtc(t0.Add(24 * time.Hour)).
+			SetState(store.UsageBudgetStateExhausted).
+			SetConsumedAtEval(100).
+			SetCapAtEval(100).
+			SetStateVersion(1).
+			SetCreatedAt(timestamps[i]).
+			SetUpdatedAt(timestamps[i]).
+			Save(ctx)
+		require.NoError(t, err)
+	}
+
+	var (
+		seen           = make(map[string]int)
+		afterUpdatedAt *time.Time
+		afterID        string
+	)
+	for step := 0; step < 5; step++ {
+		page, lErr := cs.ListActiveExhaustedBudgetStates(ctx, t0.Add(time.Second), afterUpdatedAt, afterID, 1)
+		require.NoError(t, lErr)
+		if len(page) == 0 {
+			break
+		}
+		require.Len(t, page, 1)
+		row := page[0]
+		seen[row.ID]++
+		assert.Equal(t, 1, seen[row.ID], "row %s must not be repeated across keyset pages", row.ID)
+		cur := row.UpdatedAt.UTC()
+		afterUpdatedAt = &cur
+		afterID = row.ID
+	}
+	assert.Len(t, seen, 3, "all 3 nanosecond-precision rows must be visited exactly once")
+}

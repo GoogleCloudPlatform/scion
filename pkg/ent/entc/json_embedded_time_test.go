@@ -53,6 +53,10 @@ var jsonEmbeddedTimeAllowlist = map[string]string{
 	// Normalised on every write by entadapter's normalizeJiraLinkStatus
 	// (CreateJiraProjectLink and MutateJiraProjectLink are the only writers of status).
 	"JiraProjectLink.Status.CheckedAt": "normalised to UTC in entadapter normalizeJiraLinkStatus",
+
+	// Normalised on every write by entadapter's mergeQuotaInterventionRuleRefs
+	// (UpsertQuotaIntervention and RecordSkippedQuotaIntervention are the only writers of rule_refs).
+	"QuotaIntervention.RuleRefs[].WindowStartUTC": "normalised to UTC in entadapter mergeQuotaInterventionRuleRefs",
 }
 
 var timeType = reflect.TypeOf(time.Time{})
