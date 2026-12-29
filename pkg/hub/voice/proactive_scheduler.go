@@ -306,7 +306,15 @@ func (s *ProactiveScheduler) publishUpdateChanged(ctx context.Context, u *store.
 }
 
 func (s *ProactiveScheduler) publishManualPlayRefused(ctx context.Context, req *manualPlayRequest, reason string) {
-	if s == nil || s.publishWake == nil || req == nil || reason == "" {
+	if s == nil || req == nil || reason == "" {
+		return
+	}
+	if s.logger != nil {
+		s.logger.Info("voice proactive manual play refused",
+			"reason", reason,
+		)
+	}
+	if s.publishWake == nil {
 		return
 	}
 	s.publishWake(ctx, s.userID, ProactiveWakeEvent{
@@ -321,6 +329,15 @@ func (s *ProactiveScheduler) publishManualPlayRefused(ctx context.Context, req *
 		SessionEpoch:    req.sessionEpoch,
 		LeaseGeneration: req.leaseGeneration,
 	})
+}
+
+func (s *ProactiveScheduler) logManualPlayWakeDropped(reason string) {
+	if s == nil || s.logger == nil || reason == "" {
+		return
+	}
+	s.logger.Debug("voice proactive manual play wake dropped",
+		"reason", reason,
+	)
 }
 
 func (s *ProactiveScheduler) recordSeenManualPlayLocked(key string) bool {
@@ -474,8 +491,20 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	}
 	s.mu.Unlock()
 	if runMaintenance {
-		_, _ = s.store.SweepExpiredUpdates(ctx, s.userID, now)
-		_, _ = s.store.MoveExpiredPendingToCatchUp(ctx, s.userID, now.Add(-s.catchUpWindow), now)
+		swept, sweepErr := s.store.SweepExpiredUpdates(ctx, s.userID, now)
+		moved, moveErr := s.store.MoveExpiredPendingToCatchUp(ctx, s.userID, now.Add(-s.catchUpWindow), now)
+		changed := 0
+		if sweepErr == nil && swept > 0 {
+			changed += swept
+		}
+		if moveErr == nil && moved > 0 {
+			changed += moved
+		}
+		if changed > 0 && s.publishWake != nil {
+			s.publishWake(ctx, s.userID, ProactiveWakeEvent{
+				Kind: "update_changed",
+			})
+		}
 	}
 
 	// Pre-candidate gates (experiment, session/foreground, lease, prefs,
@@ -1498,22 +1527,28 @@ func (s *ProactiveScheduler) HandleWake(ctx context.Context, evt ProactiveWakeEv
 		reqDev := strings.TrimSpace(evt.DeviceID)
 		reqSess := strings.TrimSpace(evt.SessionID)
 		if reqInst == "" || s.installationID == "" || reqInst != s.installationID {
+			s.logManualPlayWakeDropped("installation_mismatch")
 			return
 		}
 		if reqDev == "" || s.leaseCtrl == nil || strings.TrimSpace(s.leaseCtrl.DeviceID()) != reqDev {
+			s.logManualPlayWakeDropped("device_mismatch")
 			return
 		}
 		if reqSess == "" || strings.TrimSpace(s.rec.SessionID) != reqSess {
+			s.logManualPlayWakeDropped("session_mismatch")
 			return
 		}
 		if evt.SessionEpoch == 0 || s.rec.Session.Epoch() != evt.SessionEpoch {
+			s.logManualPlayWakeDropped("session_epoch_mismatch")
 			return
 		}
 		if evt.LeaseGeneration <= 0 {
+			s.logManualPlayWakeDropped("lease_generation_invalid")
 			return
 		}
 		uid := strings.TrimSpace(evt.UpdateID)
 		if uid == "" || evt.Revision <= 0 {
+			s.logManualPlayWakeDropped("update_target_invalid")
 			return
 		}
 		dedupeKey := strings.TrimSpace(evt.PlayToken)
@@ -1521,7 +1556,8 @@ func (s *ProactiveScheduler) HandleWake(ctx context.Context, evt ProactiveWakeEv
 			dedupeKey = fmt.Sprintf("%s:%d", uid, evt.Revision)
 		}
 		s.mu.Lock()
-		if s.recordSeenManualPlayLocked(dedupeKey) {
+		queued := s.recordSeenManualPlayLocked(dedupeKey)
+		if queued {
 			s.pendingManualPlay = &manualPlayRequest{
 				updateID:        uid,
 				revision:        evt.Revision,
@@ -1534,6 +1570,9 @@ func (s *ProactiveScheduler) HandleWake(ctx context.Context, evt ProactiveWakeEv
 			}
 		}
 		s.mu.Unlock()
+		if !queued {
+			s.logManualPlayWakeDropped("duplicate_play_wake")
+		}
 		return
 	}
 
