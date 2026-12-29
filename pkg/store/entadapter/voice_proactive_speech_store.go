@@ -48,7 +48,7 @@ func (s *VoiceProactiveStore) isPG() bool {
 
 func (s *VoiceProactiveStore) dbNowMsQuery() string {
 	if s.isPG() {
-		return "SELECT CAST(FLOOR(EXTRACT(EPOCH FROM NOW()) * 1000) AS BIGINT)"
+		return "SELECT CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS BIGINT)"
 	}
 	return "SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
 }
