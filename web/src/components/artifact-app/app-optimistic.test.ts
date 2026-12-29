@@ -203,10 +203,7 @@ async function mountBundle(opts: {
     });
   };
 
-  const sendState = (
-    revision: number,
-    state: Record<string, string | number | boolean>
-  ): void => {
+  const sendState = (revision: number, state: Record<string, string | number | boolean>): void => {
     sendApp('state', 'shell:state', { revision, state });
   };
 
@@ -367,7 +364,12 @@ describe('Optimistic-update helper & worked Tic-Tac-Toe example', () => {
         sawPendingMutation = true;
       }
     });
-    observer.observe(cell4, { attributes: true, subtree: true, characterData: true, childList: true });
+    observer.observe(cell4, {
+      attributes: true,
+      subtree: true,
+      characterData: true,
+      childList: true,
+    });
 
     cell4.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
     cell4.click();
