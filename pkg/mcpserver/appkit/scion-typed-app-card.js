@@ -218,6 +218,18 @@
   }
 
   /**
+   * Resolves an action's confirmation policy fail-closed:
+   * undefined / '' / 'default' -> 'default'
+   * 'none' -> 'none'
+   * 'always' or any other non-empty / non-string value -> 'always'
+   */
+  function resolveActionConfirmation(raw) {
+    if (raw === undefined || raw === '' || raw === 'default') return 'default';
+    if (raw === 'none') return 'none';
+    return 'always';
+  }
+
+  /**
    * Normalizes and validates declared manifest v1 typed actions.
    * Rejects duplicate names, unsafe keys, ambiguous field types, or unsupported
    * modes/schemas by returning null.
@@ -245,6 +257,7 @@
         name: act.name,
         label: act.label,
         mode: 'typed',
+        confirmation: resolveActionConfirmation(act.confirmation),
         input: input,
         output: output,
       });
@@ -507,6 +520,10 @@
   function normalizeModel(raw) {
     var src = isPlainObject(raw) ? raw : {};
     var actions = normalizeTypedActions(src.actions) || [];
+    var actionsByName = Object.create(null);
+    for (var actIdx = 0; actIdx < actions.length; actIdx++) {
+      actionsByName[actions[actIdx].name] = actions[actIdx];
+    }
     var rows = [];
     if (Array.isArray(src.recentChecks)) {
       for (var i = 0; i < src.recentChecks.length; i++) {
@@ -566,7 +583,10 @@
       for (var sIdx = 0; sIdx < skKeys.length; sIdx++) {
         var sk = skKeys[sIdx];
         if (!FORBIDDEN_KEYS[sk] && src.skipConfirmationByAction[sk] === true) {
-          skipMap[sk] = true;
+          var skAction = actionsByName[sk];
+          if (!skAction || skAction.confirmation === 'default') {
+            skipMap[sk] = true;
+          }
         }
       }
     }
@@ -708,6 +728,17 @@
     var next = normalizeModel(value);
     if (!next.reviewOpen || !this._lastReviewOpen) {
       this._reviewDraftSkip = false;
+    } else if (next.pendingReview) {
+      var revAct = null;
+      for (var rActIdx = 0; rActIdx < next.actions.length; rActIdx++) {
+        if (next.actions[rActIdx].name === next.pendingReview.actionName) {
+          revAct = next.actions[rActIdx];
+          break;
+        }
+      }
+      if (!revAct || resolveActionConfirmation(revAct.confirmation) !== 'default') {
+        this._reviewDraftSkip = false;
+      }
     }
     this._lastReviewOpen = next.reviewOpen;
 
@@ -1252,14 +1283,17 @@
       }
 
       var actionControls = this._el(doc, 'div', 'controls');
-      var isSkipActive = Boolean(m.skipConfirmationByAction[selectedAction.name]);
+      var actionConfirmation = resolveActionConfirmation(selectedAction.confirmation);
+      var isSkipActive =
+        actionConfirmation === 'default' && Boolean(m.skipConfirmationByAction[selectedAction.name]);
+      var isDirectRun = actionConfirmation === 'none' || isSkipActive;
       var runBtn = this._el(
         doc,
         'button',
         'btn btn-primary',
         m.phase === 'submitting'
           ? 'Submitting…'
-          : isSkipActive
+          : isDirectRun
             ? 'Run ' + selectedAction.label
             : 'Review ' + selectedAction.label
       );
@@ -1330,19 +1364,27 @@
       }
       review.appendChild(dl);
 
-      var skipLbl = this._el(doc, 'label', 'checkbox-label');
-      var skipCb = doc.createElement('input');
-      skipCb.type = 'checkbox';
-      skipCb.checked = this._reviewDraftSkip;
-      skipCb.setAttribute('data-kit-skip-checkbox', 'true');
-      skipCb.addEventListener('change', function () {
-        self._reviewDraftSkip = Boolean(skipCb.checked);
-      });
-      skipLbl.appendChild(skipCb);
-      skipLbl.appendChild(
-        doc.createTextNode('Skip confirmation for this action while this card is open')
-      );
-      review.appendChild(skipLbl);
+      var prAction = this._getActionByName(pr.actionName);
+      var prConfirmation = prAction
+        ? resolveActionConfirmation(prAction.confirmation)
+        : 'always';
+      var allowSkip = prConfirmation === 'default';
+
+      if (allowSkip) {
+        var skipLbl = this._el(doc, 'label', 'checkbox-label');
+        var skipCb = doc.createElement('input');
+        skipCb.type = 'checkbox';
+        skipCb.checked = this._reviewDraftSkip;
+        skipCb.setAttribute('data-kit-skip-checkbox', 'true');
+        skipCb.addEventListener('change', function () {
+          self._reviewDraftSkip = Boolean(skipCb.checked);
+        });
+        skipLbl.appendChild(skipCb);
+        skipLbl.appendChild(
+          doc.createTextNode('Skip confirmation for this action while this card is open')
+        );
+        review.appendChild(skipLbl);
+      }
 
       var reviewBtns = this._el(doc, 'div', 'controls');
       var confirmBtn = this._el(
@@ -1356,8 +1398,10 @@
       confirmBtn.setAttribute('data-kit-action', 'confirm');
       confirmBtn.addEventListener('click', function () {
         confirmBtn.disabled = true;
+        var emitSkip = allowSkip && Boolean(self._reviewDraftSkip);
+        self._reviewDraftSkip = false;
         self._emit('scion-app-confirm', {
-          skipConfirmation: Boolean(self._reviewDraftSkip),
+          skipConfirmation: emitSkip,
         });
       });
       reviewBtns.appendChild(confirmBtn);
@@ -1501,6 +1545,7 @@
     tagName: TAG_NAME,
     ElementClass: ScionTypedAppCard,
     validateTypedFieldSchema: validateTypedFieldSchema,
+    resolveActionConfirmation: resolveActionConfirmation,
     normalizeTypedActions: normalizeTypedActions,
     validateTypedInput: validateTypedInput,
     validateTypedOutput: validateTypedOutput,

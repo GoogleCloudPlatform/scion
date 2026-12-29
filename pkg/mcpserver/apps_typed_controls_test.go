@@ -1097,3 +1097,350 @@ function toolCalls(name) {
 		t.Fatalf("node typed controls test failed: %v\noutput:\n%s", err, string(out))
 	}
 }
+
+func TestMCPApps_TypedCard_ActionConfirmationPolicy_Node(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available in PATH")
+	}
+
+	harness := `
+const vm = require("vm");
+const assert = require("assert");
+const fs = require("fs");
+
+const kitScript = fs.readFileSync(0, "utf8");
+
+class FakeNode {
+  constructor(tag) {
+    this.tagName = tag ? tag.toUpperCase() : "#TEXT";
+    this.children = [];
+    this.attrs = {};
+    this.listeners = {};
+    this.textContent = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.selected = false;
+    this.value = "";
+    this.id = "";
+    this.type = "";
+    this.className = "";
+    this.shadowRoot = null;
+    this.ownerDocument = null;
+    this.parentNode = null;
+  }
+  get firstChild() { return this.children[0] || null; }
+  appendChild(ch) {
+    ch.parentNode = this;
+    if (!ch.ownerDocument) ch.ownerDocument = this.ownerDocument;
+    this.children.push(ch);
+    if (typeof ch.connectedCallback === "function") ch.connectedCallback();
+    return ch;
+  }
+  removeChild(ch) {
+    const idx = this.children.indexOf(ch);
+    if (idx >= 0) this.children.splice(idx, 1);
+    return ch;
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") this.id = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(type, fn) {
+    this.listeners[type] = this.listeners[type] || [];
+    this.listeners[type].push(fn);
+  }
+  dispatchEvent(ev) {
+    const list = this.listeners[ev.type] || [];
+    for (const fn of list) fn(ev);
+    if (ev.bubbles && this.parentNode) this.parentNode.dispatchEvent(ev);
+    return true;
+  }
+  attachShadow() {
+    this.shadowRoot = new FakeNode("#SHADOW");
+    this.shadowRoot.ownerDocument = this.ownerDocument;
+    return this.shadowRoot;
+  }
+  findAll(pred) {
+    const out = [];
+    function walk(n) {
+      if (pred(n)) out.push(n);
+      for (const c of n.children) walk(c);
+      if (n.shadowRoot) walk(n.shadowRoot);
+    }
+    walk(this);
+    return out;
+  }
+  find(pred) { return this.findAll(pred)[0] || null; }
+  allText() {
+    let s = this.textContent || "";
+    for (const c of this.children) s += " " + c.allText();
+    if (this.shadowRoot) s += " " + this.shadowRoot.allText();
+    return s;
+  }
+}
+
+class FakeCustomEvent {
+  constructor(type, init = {}) {
+    this.type = type;
+    this.detail = init.detail !== undefined ? init.detail : null;
+    this.bubbles = Boolean(init.bubbles);
+    this.composed = Boolean(init.composed);
+  }
+}
+
+const registry = new Map();
+const customElements = {
+  define(name, ctor) { registry.set(name, ctor); },
+  get(name) { return registry.get(name); }
+};
+
+const docObj = {
+  createElement(tag) {
+    const Ctor = registry.get(tag.toLowerCase());
+    const el = Ctor ? new Ctor() : new FakeNode(tag);
+    el.tagName = tag.toUpperCase();
+    el.ownerDocument = docObj;
+    return el;
+  },
+  createTextNode(text) {
+    const n = new FakeNode("#TEXT");
+    n.textContent = String(text);
+    n.ownerDocument = docObj;
+    return n;
+  }
+};
+
+const sandbox = {
+  window: {},
+  document: docObj,
+  HTMLElement: FakeNode,
+  CustomEvent: FakeCustomEvent,
+  customElements,
+  console: { debug() {}, log() {}, warn() {}, error() {} }
+};
+sandbox.globalThis = sandbox;
+
+vm.runInNewContext(kitScript, sandbox);
+
+const kit = sandbox.__scionTypedAppCardKit;
+assert.ok(kit, "expected __scionTypedAppCardKit export");
+
+// 1. normalizeTypedActions confirmation normalization (including fail-closed unknown & non-string values).
+function makeAction(name, label, extra) {
+  return Object.assign({
+    name,
+    label,
+    mode: "typed",
+    input: {},
+    output: { ok: { kind: "boolean", type: "boolean" } }
+  }, extra);
+}
+
+const normInput = [
+  makeAction("act_omitted", "Omitted", {}),
+  makeAction("act_empty", "Empty", { confirmation: "" }),
+  makeAction("act_default", "Default", { confirmation: "default" }),
+  makeAction("act_none", "None", { confirmation: "none" }),
+  makeAction("act_always", "Always", { confirmation: "always" }),
+  makeAction("act_never", "Never", { confirmation: "never" }),
+  makeAction("act_upper", "Upper", { confirmation: "NONE" }),
+  makeAction("act_null", "Null", { confirmation: null }),
+  makeAction("act_bool", "Bool", { confirmation: true }),
+  makeAction("act_num", "Num", { confirmation: 123 }),
+];
+
+const normalized = kit.normalizeTypedActions(normInput);
+assert.ok(Array.isArray(normalized) && normalized.length === normInput.length, "expected all actions normalized");
+
+const byName = Object.create(null);
+for (const a of normalized) byName[a.name] = a;
+
+assert.strictEqual(byName.act_omitted.confirmation, "default", "omitted -> default");
+assert.strictEqual(byName.act_empty.confirmation, "default", "empty string -> default");
+assert.strictEqual(byName.act_default.confirmation, "default", "default -> default");
+assert.strictEqual(byName.act_none.confirmation, "none", "none -> none");
+assert.strictEqual(byName.act_always.confirmation, "always", "always -> always");
+assert.strictEqual(byName.act_never.confirmation, "always", "unknown string 'never' fails closed -> always");
+assert.strictEqual(byName.act_upper.confirmation, "always", "wrong case 'NONE' fails closed -> always");
+assert.strictEqual(byName.act_null.confirmation, "always", "null fails closed -> always");
+assert.strictEqual(byName.act_bool.confirmation, "always", "boolean true fails closed -> always");
+assert.strictEqual(byName.act_num.confirmation, "always", "number 123 fails closed -> always");
+
+// 2. Rendering & event behavior across none, always, fail-closed unknown, default, and omitted.
+const card = docObj.createElement("scion-typed-app-card");
+const emitted = [];
+for (const evName of ["scion-app-run", "scion-app-confirm", "scion-app-cancel", "scion-app-restore-review"]) {
+  card.addEventListener(evName, (ev) => emitted.push({ type: ev.type, detail: ev.detail }));
+}
+
+const policyActions = [
+  {
+    name: "play_cell",
+    label: "Play cell",
+    mode: "typed",
+    confirmation: "none",
+    input: { cell: { kind: "integer", type: "integer", minimum: 0, maximum: 8 } },
+    output: { ok: { kind: "boolean", type: "boolean" } }
+  },
+  {
+    name: "reset_scores",
+    label: "Reset board & scores",
+    mode: "typed",
+    confirmation: "always",
+    input: {},
+    output: { ok: { kind: "boolean", type: "boolean" } }
+  },
+  {
+    name: "unknown_policy",
+    label: "Unknown policy",
+    mode: "typed",
+    confirmation: "never",
+    input: {},
+    output: { ok: { kind: "boolean", type: "boolean" } }
+  },
+  {
+    name: "new_game",
+    label: "New game",
+    mode: "typed",
+    confirmation: "default",
+    input: {},
+    output: { ok: { kind: "boolean", type: "boolean" } }
+  },
+  {
+    name: "legacy_action",
+    label: "Legacy action",
+    mode: "typed",
+    input: {},
+    output: { ok: { kind: "boolean", type: "boolean" } }
+  }
+];
+
+function baseModel(overrides) {
+  return Object.assign({
+    title: "Board Game",
+    version: 1,
+    owner: "Game Owner",
+    availability: "available",
+    phase: "idle",
+    canRun: true,
+    actions: policyActions,
+    skipConfirmationByAction: {}
+  }, overrides || {});
+}
+
+// 2a. confirmation: "none" -> "Run <label>", no skip badge, direct run intent on click without opening review.
+card.setModel(baseModel({ skipConfirmationByAction: { play_cell: true } }));
+assert.strictEqual(card.model.skipConfirmationByAction.play_cell, undefined, "none action must not retain skip opt-out flag");
+card.find((n) => n.getAttribute("data-kit-select-action") === "play_cell").dispatchEvent({ type: "click" });
+
+let runBtn = card.find((n) => n.getAttribute("data-kit-action") === "run");
+assert.strictEqual(runBtn.textContent, "Run Play cell", "none action must render 'Run <label>'");
+assert.strictEqual(card.find((n) => n.getAttribute("data-kit-skip-indicator") !== null), null, "none action must not show Confirmation off badge");
+assert.strictEqual(card.find((n) => n.getAttribute("data-kit-action") === "restore-review"), null, "none action must not show Restore confirmation");
+
+// Invalid input still blocked before emitting scion-app-run.
+const cellInput = card.find((n) => n.getAttribute("data-kit-field-input") === "cell");
+cellInput.value = "99";
+cellInput.dispatchEvent({ type: "input" });
+runBtn.dispatchEvent({ type: "click" });
+assert.strictEqual(emitted.length, 0, "invalid input on none action must not emit run");
+assert.ok(card.find((n) => n.getAttribute("data-kit-validation-error") === "true"), "invalid input must display validation error");
+
+// Valid input emits scion-app-run directly without opening review box.
+cellInput.value = "4";
+cellInput.dispatchEvent({ type: "input" });
+card.find((n) => n.getAttribute("data-kit-action") === "run").dispatchEvent({ type: "click" });
+assert.strictEqual(emitted.length, 1, "none action click must emit scion-app-run immediately");
+assert.strictEqual(emitted[0].type, "scion-app-run");
+assert.strictEqual(JSON.stringify(emitted[0].detail), JSON.stringify({ action: "play_cell", input: { cell: 4 } }));
+assert.strictEqual(card.find((n) => n.getAttribute("data-kit-review") === "true"), null, "none action must not open review box");
+
+// 2b. confirmation: "always" -> always "Review <label>", ignores skipConfirmationByAction, review omits skip checkbox and rejects skipConfirmation: true.
+emitted.length = 0;
+card.setModel(baseModel({ skipConfirmationByAction: { reset_scores: true } }));
+assert.strictEqual(card.model.skipConfirmationByAction.reset_scores, undefined, "always action must strip skipConfirmationByAction");
+card.find((n) => n.getAttribute("data-kit-select-action") === "reset_scores").dispatchEvent({ type: "click" });
+runBtn = card.find((n) => n.getAttribute("data-kit-action") === "run");
+assert.strictEqual(runBtn.textContent, "Review Reset board & scores", "always action must always render 'Review <label>'");
+assert.strictEqual(card.find((n) => n.getAttribute("data-kit-skip-indicator") !== null), null, "always action must never show Confirmation off badge");
+assert.strictEqual(card.find((n) => n.getAttribute("data-kit-action") === "restore-review"), null, "always action must never show Restore confirmation");
+
+card.setModel(baseModel({
+  reviewOpen: true,
+  pendingReview: { actionName: "reset_scores", actionLabel: "Reset board & scores", inputFields: [] },
+  skipConfirmationByAction: { reset_scores: true }
+}));
+assert.ok(card.find((n) => n.getAttribute("data-kit-review") === "true"), "always action review box must render");
+assert.strictEqual(card.find((n) => n.getAttribute("data-kit-skip-checkbox") === "true"), null, "always action review box must omit skip checkbox");
+assert.ok(!card.allText().includes("Skip confirmation"), "always action review box must not contain skip confirmation text");
+
+// Attempt to force skipConfirmation: true via draft state -> must still emit skipConfirmation: false.
+card._reviewDraftSkip = true;
+card.find((n) => n.getAttribute("data-kit-action") === "confirm").dispatchEvent({ type: "click" });
+assert.strictEqual(emitted.length, 1);
+assert.strictEqual(emitted[0].type, "scion-app-confirm");
+assert.strictEqual(JSON.stringify(emitted[0].detail), JSON.stringify({ skipConfirmation: false }), "always action must reject/ignore skipConfirmation: true");
+assert.strictEqual(card._reviewDraftSkip, false, "draft skip must be cleared");
+
+// 2c. Fail-closed unknown confirmation ("never") behaves identically to "always".
+emitted.length = 0;
+card.setModel(baseModel({ skipConfirmationByAction: { unknown_policy: true } }));
+assert.strictEqual(card.model.skipConfirmationByAction.unknown_policy, undefined, "fail-closed action must strip skipConfirmationByAction");
+card.find((n) => n.getAttribute("data-kit-select-action") === "unknown_policy").dispatchEvent({ type: "click" });
+assert.strictEqual(card.find((n) => n.getAttribute("data-kit-action") === "run").textContent, "Review Unknown policy");
+card.setModel(baseModel({
+  reviewOpen: true,
+  pendingReview: { actionName: "unknown_policy", actionLabel: "Unknown policy", inputFields: [] }
+}));
+assert.strictEqual(card.find((n) => n.getAttribute("data-kit-skip-checkbox") === "true"), null, "fail-closed action must omit skip checkbox");
+card._reviewDraftSkip = true;
+card.find((n) => n.getAttribute("data-kit-action") === "confirm").dispatchEvent({ type: "click" });
+assert.strictEqual(JSON.stringify(emitted[0].detail), JSON.stringify({ skipConfirmation: false }), "fail-closed action must emit skipConfirmation: false");
+
+// 2d. confirmation: "default" and omitted preserve existing behavior verbatim.
+for (const [actName, actLabel] of [["new_game", "New game"], ["legacy_action", "Legacy action"]]) {
+  emitted.length = 0;
+  card.setModel(baseModel());
+  card.find((n) => n.getAttribute("data-kit-select-action") === actName).dispatchEvent({ type: "click" });
+  assert.strictEqual(card.find((n) => n.getAttribute("data-kit-action") === "run").textContent, "Review " + actLabel, actName + " starts as Review");
+  assert.strictEqual(card.find((n) => n.getAttribute("data-kit-skip-indicator") !== null), null, actName + " has no skip badge before opt-out");
+
+  // Review box shows skip checkbox and emits skipConfirmation: true when checked.
+  card.setModel(baseModel({
+    reviewOpen: true,
+    pendingReview: { actionName: actName, actionLabel: actLabel, inputFields: [] }
+  }));
+  const skipCb = card.find((n) => n.getAttribute("data-kit-skip-checkbox") === "true");
+  assert.ok(skipCb, actName + " review box must render skip checkbox");
+  skipCb.checked = true;
+  skipCb.dispatchEvent({ type: "change" });
+  card.find((n) => n.getAttribute("data-kit-action") === "confirm").dispatchEvent({ type: "click" });
+  assert.strictEqual(emitted.length, 1);
+  assert.strictEqual(emitted[0].type, "scion-app-confirm");
+  assert.strictEqual(JSON.stringify(emitted[0].detail), JSON.stringify({ skipConfirmation: true }), actName + " must emit skipConfirmation: true when checked");
+
+  // When skipConfirmationByAction is active: primary button becomes "Run <label>" + Confirmation off badge + Restore confirmation.
+  emitted.length = 0;
+  card.setModel(baseModel({ skipConfirmationByAction: { [actName]: true } }));
+  assert.strictEqual(card.model.skipConfirmationByAction[actName], true);
+  assert.strictEqual(card.find((n) => n.getAttribute("data-kit-action") === "run").textContent, "Run " + actLabel, actName + " shows Run when skipped");
+  const badge = card.find((n) => n.getAttribute("data-kit-skip-indicator") === actName);
+  assert.ok(badge && badge.textContent === "Confirmation off", actName + " shows Confirmation off badge");
+  const restoreBtn = card.find((n) => n.getAttribute("data-kit-action") === "restore-review");
+  assert.ok(restoreBtn && restoreBtn.textContent === "Restore confirmation", actName + " shows Restore confirmation button");
+  restoreBtn.dispatchEvent({ type: "click" });
+  assert.strictEqual(emitted.length, 1);
+  assert.strictEqual(emitted[0].type, "scion-app-restore-review");
+  assert.strictEqual(JSON.stringify(emitted[0].detail), JSON.stringify({ action: actName }));
+}
+
+process.exit(0);
+`
+	cmd := exec.Command(nodePath, "-e", harness)
+	cmd.Stdin = strings.NewReader(embeddedTypedAppCardKitJS)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node typed card confirmation policy test failed: %v\noutput:\n%s", err, string(out))
+	}
+}
