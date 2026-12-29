@@ -615,4 +615,56 @@ describe('scion-artifact-standalone-view', () => {
     expect(toggleBtn!.getAttribute('aria-pressed')).toBe('true');
     expect(availBtn!.textContent?.trim()).toBe('v4 queued');
   });
+
+  it('renders Review control only for eligible HTML targets and dispatches standalone-view-review', async () => {
+    const el = mount({
+      kind: 'html',
+      title: 'Dashboard',
+      path: 'index.html',
+      url: 'https://view.example.test/api/v1/artifacts/view/cap-rev/index.html',
+      owner: 'alice',
+      artifactId: 'a-rev',
+      seq: 3,
+    });
+    await el.updateComplete;
+
+    // Hidden by default when reviewEnabled is false.
+    expect(el.shadowRoot!.querySelector('[data-testid="standalone-review-btn"]')).toBeNull();
+
+    // Visible when reviewEnabled is true for HTML targets.
+    el.reviewEnabled = true;
+    await el.updateComplete;
+    const revBtn = el.shadowRoot!.querySelector(
+      '[data-testid="standalone-review-btn"]'
+    ) as HTMLElement | null;
+    expect(revBtn).not.toBeNull();
+    expect(revBtn!.textContent).toContain('Review');
+    expect(revBtn!.getAttribute('variant')).toBe('default');
+
+    const onReview = vi.fn();
+    el.addEventListener('standalone-view-review', onReview);
+    revBtn!.click();
+    expect(onReview).toHaveBeenCalledTimes(1);
+    expect((onReview.mock.calls[0][0] as CustomEvent).detail).toEqual({
+      artifactId: 'a-rev',
+      seq: 3,
+      path: 'index.html',
+    });
+
+    el.reviewActive = true;
+    await el.updateComplete;
+    expect(revBtn!.getAttribute('variant')).toBe('primary');
+
+    // Never rendered for raw targets even if reviewEnabled is true.
+    el.target = {
+      kind: 'raw',
+      title: 'Notes',
+      path: 'notes.md',
+      rawUrl: '/api/v1/artifacts/a-1/versions/1/files/notes.md',
+      streamUrl: '/api/v1/artifacts/a-1/versions/1/files/notes.md?stream=1',
+      mediaType: 'text/markdown',
+    };
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="standalone-review-btn"]')).toBeNull();
+  });
 });

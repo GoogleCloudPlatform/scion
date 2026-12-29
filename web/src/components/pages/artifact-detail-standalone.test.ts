@@ -501,4 +501,221 @@ describe('scion-page-artifact-detail standalone PWA mode (ptone/scion#11723)', (
     expect(appLoadCalls).toBe(0);
     expect(el.shadowRoot!.querySelector('.app-mode-toggle')).toBeNull();
   });
+
+  it('shows feature-gated Review on installed Preview and standalone full view, consuming ?fullscreen=1', async () => {
+    setStandaloneMatchMedia(true);
+    let viewCalls = 0;
+    const htmlMeta = artifact('index.html', 'text/html');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/versions')) {
+          return Promise.resolve(new Response(JSON.stringify({ versions: [] }), { status: 200 }));
+        }
+        if (url.endsWith('/view') && method === 'POST') {
+          viewCalls++;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                url: `${VIEW_URL}?n=${viewCalls}`,
+                expiresAt: '2099-01-01T00:00:00Z',
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.includes('/html-discussion/pending')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ currentSeq: 1, items: [] }), { status: 200 })
+          );
+        }
+        if (url.includes('/html-discussion')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                canComment: true,
+                currentSeq: 1,
+                threads: [],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.includes('/api/v1/artifacts/')) {
+          return Promise.resolve(new Response(JSON.stringify(htmlMeta), { status: 200 }));
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      })
+    );
+
+    window.__SCION_FEATURES__ = {
+      'hub.artifacts': true,
+      'hub.artifacts_html_reviews': true,
+      'hub.artifacts_open_review_check': false,
+      'hub.artifacts_review_drafts': false,
+      'web.artifact_manage_access': false,
+    };
+    const path = `/projects/p-1/artifacts/${ID}?fullscreen=1`;
+    window.history.replaceState({}, '', path);
+    const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
+    el.pageData = { path } as ScionPageArtifactDetail['pageData'];
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-artifact-standalone-view')).not.toBeNull();
+    });
+
+    const viewer = el.shadowRoot!.querySelector('scion-artifact-standalone-view')!;
+    await vi.waitFor(() => {
+      expect(
+        viewer.shadowRoot?.querySelector('[data-testid="standalone-review-btn"]')
+      ).not.toBeNull();
+    });
+
+    // Clicking Review in standalone full view closes the standalone overlay,
+    // strips ?fullscreen=1, and opens the Preview Review panel on the same version and entry.
+    (
+      viewer.shadowRoot!.querySelector('[data-testid="standalone-review-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(viewer.shadowRoot?.querySelector('.standalone-shell')).toBeNull();
+      expect(el.shadowRoot!.querySelector('scion-html-review-panel')).not.toBeNull();
+    });
+    expect(window.location.search).toBe('');
+
+    const panel = el.shadowRoot!.querySelector('scion-html-review-panel') as HTMLElement & {
+      viewedSeq?: number;
+      entryPath?: string;
+    };
+    expect(panel.viewedSeq).toBe(1);
+    expect(panel.entryPath).toBe('index.html');
+
+    const previewReviewBtn = el.shadowRoot!.querySelector('.html-review-toggle') as HTMLElement;
+    expect(previewReviewBtn).not.toBeNull();
+    expect(previewReviewBtn.textContent).toContain('Review on');
+
+    // Repeat entry: open full view while Review is already open (simulating a draft marker on panel),
+    // then click Review again — the same panel instance stays open and intact (not toggled off).
+    panel.dataset.draftMarker = 'draft-in-progress';
+    (el.shadowRoot!.querySelector('.standalone-open-view') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        viewer.shadowRoot?.querySelector('[data-testid="standalone-review-btn"]')
+      ).not.toBeNull();
+    });
+    (
+      viewer.shadowRoot!.querySelector('[data-testid="standalone-review-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(viewer.shadowRoot?.querySelector('.standalone-shell')).toBeNull();
+    });
+    const panelAfter = el.shadowRoot!.querySelector(
+      'scion-html-review-panel'
+    ) as HTMLElement | null;
+    expect(panelAfter).toBe(panel);
+    expect(panelAfter!.dataset.draftMarker).toBe('draft-in-progress');
+    expect(el.shadowRoot!.querySelector('.html-review-toggle')?.textContent).toContain('Review on');
+
+    // Expanded review toolbar in standalone mode uses Open in full view (no target="_blank").
+    (el.shadowRoot!.querySelector('.html-expand-toggle') as HTMLElement).click();
+    await el.updateComplete;
+    const expandedOpen = el.shadowRoot!.querySelector(
+      '.html-expanded-toolbar .standalone-open-view'
+    );
+    expect(expandedOpen).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.html-expanded-toolbar .html-open-new-tab')).toBeNull();
+  });
+
+  it('hides Review on both installed Preview and standalone full view when hub.artifacts_html_reviews is off', async () => {
+    setStandaloneMatchMedia(true);
+    mockFetch(artifact('index.html', 'text/html'));
+    window.__SCION_FEATURES__ = {
+      'hub.artifacts': true,
+      'hub.artifacts_html_reviews': false,
+      'hub.artifacts_open_review_check': false,
+      'hub.artifacts_review_drafts': false,
+      'web.artifact_manage_access': false,
+    };
+    const path = `/projects/p-1/artifacts/${ID}`;
+    window.history.replaceState({}, '', path);
+    const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
+    el.pageData = { path } as ScionPageArtifactDetail['pageData'];
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('.entry-bar')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('.html-review-toggle')).toBeNull();
+
+    (el.shadowRoot!.querySelector('.standalone-open-view') as HTMLElement).click();
+    const viewer = el.shadowRoot!.querySelector('scion-artifact-standalone-view')!;
+    await vi.waitFor(() => {
+      expect(viewer.shadowRoot?.querySelector('.standalone-shell')).not.toBeNull();
+    });
+    expect(viewer.shadowRoot!.querySelector('[data-testid="standalone-review-btn"]')).toBeNull();
+  });
+
+  it('aborts opening Review on standalone handoff if a concurrent refresh changed artifact, version, or entry path', async () => {
+    setStandaloneMatchMedia(true);
+    mockFetch(artifact('index.html', 'text/html'));
+    window.__SCION_FEATURES__ = {
+      'hub.artifacts': true,
+      'hub.artifacts_html_reviews': true,
+      'hub.artifacts_open_review_check': false,
+      'hub.artifacts_review_drafts': false,
+      'web.artifact_manage_access': false,
+    };
+    const path = `/projects/p-1/artifacts/${ID}?fullscreen=1`;
+    window.history.replaceState({}, '', path);
+    const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
+    el.pageData = { path } as ScionPageArtifactDetail['pageData'];
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-artifact-standalone-view')).not.toBeNull();
+    });
+
+    const viewer = el.shadowRoot!.querySelector('scion-artifact-standalone-view')!;
+    await vi.waitFor(() => {
+      expect(
+        viewer.shadowRoot?.querySelector('[data-testid="standalone-review-btn"]')
+      ).not.toBeNull();
+    });
+
+    // Simulate a stale standalone-view-review event from v1 after a concurrent Live refresh
+    // moved the underlying detail page to v2 (or a different entry path).
+    viewer.dispatchEvent(
+      new CustomEvent('standalone-view-review', {
+        detail: { artifactId: ID, seq: 99, path: 'index.html' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await vi.waitFor(() => {
+      expect(viewer.shadowRoot?.querySelector('.standalone-shell')).toBeNull();
+    });
+    expect(window.location.search).toBe('');
+    expect(el.shadowRoot!.querySelector('scion-html-review-panel')).toBeNull();
+
+    // Re-open standalone and verify entry path mismatch also refuses to open Review.
+    (el.shadowRoot!.querySelector('.standalone-open-view') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        viewer.shadowRoot?.querySelector('[data-testid="standalone-review-btn"]')
+      ).not.toBeNull();
+    });
+    viewer.dispatchEvent(
+      new CustomEvent('standalone-view-review', {
+        detail: { artifactId: ID, seq: 1, path: 'other.html' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await vi.waitFor(() => {
+      expect(viewer.shadowRoot?.querySelector('.standalone-shell')).toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('scion-html-review-panel')).toBeNull();
+  });
 });
