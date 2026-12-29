@@ -32,6 +32,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -196,7 +197,8 @@ if [ -n "$SUPER_SECRET_TOKEN" ]; then
 fi
 if [ "$mode" = "sleep" ]; then
   sleep 30 &
-  echo $! > "$pidfile"
+  printf '%s\n' "$!" > "$pidfile.tmp"
+  mv "$pidfile.tmp" "$pidfile"
   wait
   exit 0
 fi
@@ -254,17 +256,60 @@ printf '{"exported":true}\n' > "$out"
 	}
 
 	// 5. Context timeout kills the entire process group including grandchildren.
+	// Synchronize on atomic PID file publication before expiring the context so
+	// slow process startup under CI/race load cannot race the deadline.
 	out3 := filepath.Join(t.TempDir(), "exp3.out")
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	err = runner(ctx, []string{fakeExporter, "--sleep", "--pidfile=" + pidFile, "--out={out}"}, out3, 4096)
+	safetyCtx, safetyCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer safetyCancel()
+	timeoutCtx, expireTimeout, cleanupTimeout := newTriggerDeadlineContext(safetyCtx)
+	defer cleanupTimeout()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runner(timeoutCtx, []string{fakeExporter, "--sleep", "--pidfile=" + pidFile, "--out={out}"}, out3, 4096)
+	}()
+	runnerJoined := false
+	defer func() {
+		if !runnerJoined {
+			cleanupTimeout()
+			if derr := <-errCh; derr != nil {
+				t.Logf("cleanup wait for export runner returned: %v", derr)
+			}
+		}
+	}()
+
+	var pidBytes []byte
+	pidWaitDeadline := time.Now().Add(5 * time.Second)
+	for {
+		var rerr error
+		pidBytes, rerr = os.ReadFile(pidFile)
+		if rerr == nil {
+			break
+		}
+		require.True(t, os.IsNotExist(rerr), "unexpected error reading grandchild PID file: %v", rerr)
+		select {
+		case err = <-errCh:
+			runnerJoined = true
+			t.Fatalf("runner exited before grandchild PID file was written: %v", err)
+		default:
+		}
+		if time.Now().After(pidWaitDeadline) {
+			expireTimeout()
+			err = <-errCh
+			runnerJoined = true
+			t.Fatalf("timed out waiting for grandchild PID file (runner err=%v)", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	grandchildPID, perr := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+	require.NoError(t, perr, "grandchild PID file should contain a valid PID, got %q", string(pidBytes))
+	require.Greater(t, grandchildPID, 0)
+
+	expireTimeout()
+	err = <-errCh
+	runnerJoined = true
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 
-	pidBytes, rerr := os.ReadFile(pidFile)
-	require.NoError(t, rerr, "grandchild should have recorded its PID before timeout")
-	grandchildPID, perr := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
-	require.NoError(t, perr)
-	require.Greater(t, grandchildPID, 0)
 	// Poll briefly for kernel teardown of the SIGKILLed grandchild.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -304,6 +349,58 @@ printf '{"exported":true}\n' > "$out"
 		elapsed := time.Since(start)
 		assert.Less(t, elapsed, 3*time.Second, "setsid grandchild holding fd 2 must not block runner (took %s)", elapsed)
 	}
+}
+
+type triggerDeadlineContext struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+	mu   sync.RWMutex
+	err  error
+}
+
+// newTriggerDeadlineContext wraps parent so a test can deterministically expire
+// the context with context.DeadlineExceeded after an external readiness signal
+// while still honoring parent's safety deadline.
+func newTriggerDeadlineContext(parent context.Context) (*triggerDeadlineContext, func(), func()) {
+	c := &triggerDeadlineContext{
+		Context: parent,
+		done:    make(chan struct{}),
+	}
+	stop := context.AfterFunc(parent, func() {
+		c.finish(parent.Err())
+	})
+	expire := func() {
+		c.finish(context.DeadlineExceeded)
+	}
+	cleanup := func() {
+		stop()
+		c.finish(context.Canceled)
+	}
+	return c, expire, cleanup
+}
+
+func (c *triggerDeadlineContext) finish(err error) {
+	c.once.Do(func() {
+		c.mu.Lock()
+		c.err = err
+		c.mu.Unlock()
+		close(c.done)
+	})
+}
+
+func (c *triggerDeadlineContext) Done() <-chan struct{} {
+	return c.done
+}
+
+func (c *triggerDeadlineContext) Err() error {
+	c.mu.RLock()
+	err := c.err
+	c.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	return c.Context.Err()
 }
 
 type rootDropUploader struct {
