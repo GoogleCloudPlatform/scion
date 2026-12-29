@@ -371,6 +371,87 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
     }
   });
 
+  test('arms hotword from a clean page load via Enable button without DevTools setup (zero egress)', async ({
+    page,
+    request,
+  }) => {
+    const healthRes = await request.get('/__health');
+    const health = (await healthRes.json()) as {
+      ok: boolean;
+      engineAvailable: boolean;
+      wsRelayDisabled: boolean;
+    };
+    test.skip(!health.engineAvailable, 'Local sherpa-onnx engine not mounted');
+    expect(health.wsRelayDisabled).toBe(true);
+
+    const wsUrls: string[] = [];
+    const nonLoopbackRequests: string[] = [];
+    page.on('websocket', (ws) => {
+      if (!ws.url().startsWith('ws://127.0.0.1:24678/')) {
+        wsUrls.push(ws.url());
+      }
+    });
+    page.on('request', (req) => {
+      const url = new URL(req.url());
+      if (
+        url.protocol !== 'blob:' &&
+        url.protocol !== 'data:' &&
+        url.hostname !== '127.0.0.1' &&
+        url.hostname !== 'localhost'
+      ) {
+        nonLoopbackRequests.push(req.url());
+      }
+    });
+
+    await gotoLabReady(page);
+
+    // Lazy loading invariant: engine module must NOT be loaded at boot.
+    const loadedAtBoot = await page.evaluate(() =>
+      (window as unknown as LabWindow).__HOTWORD_LAB__.isHotwordEngineLoaded()
+    );
+    expect(loadedAtBoot).toBe(false);
+
+    // Click the real Enable button directly (zero configureSherpaWorker() call).
+    await page.waitForFunction(() =>
+      Boolean(
+        document
+          .getElementById('voice-page')
+          ?.shadowRoot?.querySelector<HTMLButtonElement>('[data-voice-hotword-arm]')
+      )
+    );
+    await page.locator('scion-page-voice [data-voice-hotword-arm]').click();
+
+    await page.waitForFunction(
+      () => (window as unknown as LabWindow).__HOTWORD_LAB__.getState().hotwordState === 'waiting',
+      undefined,
+      { timeout: 20_000 }
+    );
+
+    const armedState = await page.evaluate(() => ({
+      state: (window as unknown as LabWindow).__HOTWORD_LAB__.getState(),
+      engineLoaded: (window as unknown as LabWindow).__HOTWORD_LAB__.isHotwordEngineLoaded(),
+    }));
+    expect(armedState.state.hotwordState).toBe('waiting');
+    expect(armedState.state.hotwordArmed).toBe(true);
+    expect(armedState.state.micState).toBe('on_device');
+    expect(armedState.engineLoaded).toBe(true);
+    expect(wsUrls).toHaveLength(0);
+    expect(nonLoopbackRequests).toHaveLength(0);
+
+    // Verify Stop disarms cleanly.
+    await page.locator('scion-page-voice [data-voice-hotword-stop]').click();
+    await page.waitForFunction(
+      () => !(window as unknown as LabWindow).__HOTWORD_LAB__.getState().hotwordArmed,
+      undefined,
+      { timeout: 5_000 }
+    );
+    const stoppedState = await page.evaluate(() =>
+      (window as unknown as LabWindow).__HOTWORD_LAB__.getState()
+    );
+    expect(stoppedState.hotwordArmed).toBe(false);
+    expect(stoppedState.micState).toBe('mic_off');
+  });
+
   test('exercises real visible page controls bound to InPageMockReceiver (hotword, Clear during replay, disarm-unavailable purge, and manual mode) with zero network audio', async ({
     page,
     request,
