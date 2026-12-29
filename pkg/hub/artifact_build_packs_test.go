@@ -53,6 +53,46 @@ func enableArtifactBuildPacksForTest(t testing.TB, srv *Server) {
 	require.True(t, srv.experimentEnabled(experiments.ArtifactBuildPacks))
 }
 
+func createTestProjectAgent(t *testing.T, st store.Store, projectID string) string {
+	t.Helper()
+	ctx := context.Background()
+	agentID := uuid.NewString()
+	require.NoError(t, st.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Slug:      "ag-" + agentID[:8],
+		Name:      "Agent " + agentID[:8],
+		ProjectID: projectID,
+		Phase:     "running",
+	}))
+	memberRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		PrincipalType:    "agent",
+		PrincipalID:      agentID,
+		RoleDefinitionID: memberRole.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+	})
+	require.NoError(t, err)
+	return agentID
+}
+
+func bindHubAdminRole(t *testing.T, st store.Store, userID string) {
+	t.Helper()
+	ctx := context.Background()
+	hubAdminRole, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		PrincipalType:    "user",
+		PrincipalID:      userID,
+		RoleDefinitionID: hubAdminRole.ID,
+		ScopeType:        store.RoleScopeSystem,
+	})
+	require.NoError(t, err)
+}
+
 func withProjectAgent(agentID, projectID string) func(context.Context) context.Context {
 	return func(ctx context.Context) context.Context {
 		claims := &AgentTokenClaims{
@@ -319,7 +359,8 @@ func TestArtifactBuildPacks_AuthzAndDualScopeRoundTrip(t *testing.T) {
 	require.Equal(t, projPack.Digest, recSrcProj.Header().Get(hubpacks.HeaderPackDigest))
 
 	// 5. Project-bound agent: denied on management, allowed on own project consumer, denied on Beta.
-	agentCtx := withProjectAgent("agent-alpha-1", projAlpha.ID)
+	agentAlphaID := createTestProjectAgent(t, st, projAlpha.ID)
+	agentCtx := withProjectAgent(agentAlphaID, projAlpha.ID)
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, agentCtx).Code)
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+projAlpha.ID+"/admin/artifact-build-packs", nil, nil, agentCtx).Code)
 	require.Equal(t, http.StatusOK, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+projAlpha.ID+"/artifact-build-packs", nil, nil, agentCtx).Code)
@@ -351,10 +392,12 @@ func TestArtifactBuildPacks_TwoHubReviewReportRoundTrip(t *testing.T) {
 	enableArtifactBuildPacksForTest(t, hubA)
 	enableArtifactBuildPacksForTest(t, hubB)
 
-	adminA := &store.User{ID: uuid.NewString(), Email: "admin-a@example.com", DisplayName: "Admin A", Role: store.UserRoleAdmin, Status: "active"}
-	adminB := &store.User{ID: uuid.NewString(), Email: "admin-b@example.com", DisplayName: "Admin B", Role: store.UserRoleAdmin, Status: "active"}
+	adminA := &store.User{ID: uuid.NewString(), Email: "admin-a@example.com", DisplayName: "Admin A", Role: store.UserRoleMember, Status: "active"}
+	adminB := &store.User{ID: uuid.NewString(), Email: "admin-b@example.com", DisplayName: "Admin B", Role: store.UserRoleMember, Status: "active"}
 	require.NoError(t, stA.CreateUser(ctx, adminA))
 	require.NoError(t, stB.CreateUser(ctx, adminB))
+	bindHubAdminRole(t, stA, adminA.ID)
+	bindHubAdminRole(t, stB, adminB.ID)
 
 	projA := &store.Project{ID: uuid.NewString(), Name: "RoundTripA", Slug: "rta-" + uuid.NewString()[:8], OwnerID: adminA.ID}
 	projB := &store.Project{ID: uuid.NewString(), Name: "RoundTripB", Slug: "rtb-" + uuid.NewString()[:8], OwnerID: adminB.ID}
@@ -371,7 +414,8 @@ func TestArtifactBuildPacks_TwoHubReviewReportRoundTrip(t *testing.T) {
 	require.Equal(t, http.StatusCreated, recInstA.Code, recInstA.Body.String())
 
 	// Agent fetches from Hub A and materializes into workspace.
-	agentACtx := withProjectAgent("agent-a", projA.ID)
+	agentAID := createTestProjectAgent(t, stA, projA.ID)
+	agentACtx := withProjectAgent(agentAID, projA.ID)
 	recFetchA := doRawPackRequest(hubA, http.MethodGet, "/api/v1/projects/"+projA.ID+"/artifact-build-packs/hub/review-report/1.0.0/source", nil, nil, agentACtx)
 	require.Equal(t, http.StatusOK, recFetchA.Code)
 	fetchedPackA, err := packfmt.ReadArchive(recFetchA.Body.Bytes())
@@ -406,7 +450,8 @@ func TestArtifactBuildPacks_TwoHubReviewReportRoundTrip(t *testing.T) {
 	require.Equal(t, http.StatusCreated, recInstB.Code, recInstB.Body.String())
 
 	// Fetch from Hub B and materialize -> compare every file byte-for-byte against Hub A!
-	agentBCtx := withProjectAgent("agent-b", projB.ID)
+	agentBID := createTestProjectAgent(t, stB, projB.ID)
+	agentBCtx := withProjectAgent(agentBID, projB.ID)
 	recFetchB := doRawPackRequest(hubB, http.MethodGet, "/api/v1/projects/"+projB.ID+"/artifact-build-packs/hub/review-report/1.0.0/source", nil, nil, agentBCtx)
 	require.Equal(t, http.StatusOK, recFetchB.Code)
 	fetchedPackB, err := packfmt.ReadArchive(recFetchB.Body.Bytes())
