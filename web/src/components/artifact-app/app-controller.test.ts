@@ -466,7 +466,7 @@ describe('ArtifactAppController & Trusted Chrome', () => {
     ctrl.destroy();
   });
 
-  it('rejects stale mount/version callbacks even when the same file reloads and stops polling on panel close', async () => {
+  it('rejects stale mount/version callbacks even when the same file reloads and keeps polling through panel close until remount', async () => {
     let waitAborted = false;
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = reqUrl(input);
@@ -543,19 +543,21 @@ describe('ArtifactAppController & Trusted Chrome', () => {
     await ctrl.confirmProposal();
     expect(snap!.polling).toBe(true);
 
-    // Closing panel stops polling immediately
+    // Closing panel keeps polling active for a non-terminal request until terminal state or remount
     ctrl.closePanel();
     await flush();
-    expect(waitAborted).toBe(true);
-    expect(snap!.polling).toBe(false);
+    expect(waitAborted).toBe(false);
+    expect(snap!.polling).toBe(true);
 
-    // Remount same file -> old port messages rejected, previous activeRequest cleared
+    // Remount same file -> aborts stale poll, rejects old port messages, clears previous activeRequest
     await ctrl.mount(mock.iframe, {
       artifactId: 'art-1',
       seq: 1,
       isCurrentVersion: true,
       allowedFiles: ['index.html'],
     });
+    expect(waitAborted).toBe(true);
+    expect(snap!.polling).toBe(false);
     expect(snap!.activeRequest).toBeNull();
     oldPort.postMessage({
       protocol: APP_BRIDGE_PROTOCOL,
@@ -1434,13 +1436,16 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     h.ctrl.destroy();
   });
 
-  it('does not show stale progress feedback when closing the panel mid-flight on a manually confirmed request', async () => {
+  it('keeps polling and settles completed state when closing the panel mid-flight on a manually confirmed request', async () => {
+    let loadCount = 0;
+    let resolveWait: ((res: Response) => void) | null = null;
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const url = reqUrl(input);
         const method = (init?.method ?? 'GET').toUpperCase();
         if (url.endsWith('/app/load') && method === 'POST') {
+          loadCount += 1;
           return Promise.resolve(
             makeJsonResponse({
               seq: 1,
@@ -1451,6 +1456,9 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
               enabled: true,
               binding: 'binding-manual-close',
               expiresAt: new Date(Date.now() + 300_000).toISOString(),
+              stateScope: 'shared',
+              state: { turn: loadCount },
+              stateRevision: loadCount,
             })
           );
         }
@@ -1469,7 +1477,8 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
           );
         }
         if (url.includes('/app/requests/req-manual-1/wait')) {
-          return new Promise<Response>((_resolve, reject) => {
+          return new Promise<Response>((resolve, reject) => {
+            resolveWait = resolve;
             init?.signal?.addEventListener('abort', () => {
               reject(new DOMException('aborted', 'AbortError'));
             });
@@ -1492,14 +1501,452 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     expect(h.getSnap().polling).toBe(true);
     expect(h.getSnap().activeRequest?.state).toBe('queued');
 
-    // Closing the panel stops polling on a manually confirmed request and must not leave a frozen progress chip.
+    // Closing the panel mid-flight keeps polling active and shows live progress feedback.
     h.ctrl.closePanel();
     await flush();
     expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().polling).toBe(true);
+    expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+      variant: 'progress',
+      label: `${EXPLAIN_ACTION.label}…`,
+    });
+
+    // When /wait settles to completed while closed, bridge receives completed + refreshed state revision 2.
+    resolveWait!(
+      makeJsonResponse({
+        id: 'req-manual-1',
+        seq: 1,
+        action: EXPLAIN_ACTION.name,
+        state: 'completed',
+        revision: 2,
+        result: { explanation: 'Done while panel closed' },
+      })
+    );
+    await flush();
+    await flush();
+
+    expect(h.getSnap().panelOpen).toBe(false);
     expect(h.getSnap().polling).toBe(false);
-    expect(describeCompactAppFeedback(h.getSnap())).toBeNull();
+    expect(h.getSnap().activeRequest?.state).toBe('completed');
+    expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+      variant: 'success',
+      label: `${EXPLAIN_ACTION.label} · Done`,
+    });
+    expect(
+      h.frameMessages.some((m) => m.type === 'completed' && m.correlationId === 'p-manual-1')
+    ).toBe(true);
+    const stateMsgs = h.frameMessages.filter((m) => m.type === 'state');
+    expect(stateMsgs).toHaveLength(2);
+    expect(stateMsgs[1].payload).toEqual({
+      revision: 2,
+      state: { turn: 2 },
+    });
 
     h.ctrl.destroy();
+  });
+
+  it('settles failure cleanly when closing the panel mid-flight on a manually confirmed request', async () => {
+    let resolveWait: ((res: Response) => void) | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Game Agent',
+              ownerAvailability: 'available',
+              digest: 'digest-manual-fail',
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-manual-fail',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+              stateScope: 'shared',
+              state: { turn: 1 },
+              stateRevision: 1,
+            })
+          );
+        }
+        if (url.endsWith('/app/requests') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                id: 'req-manual-fail',
+                seq: 1,
+                state: 'queued',
+                revision: 1,
+                deadline: new Date(Date.now() + 60_000).toISOString(),
+              },
+              202
+            )
+          );
+        }
+        if (url.includes('/app/requests/req-manual-fail/wait')) {
+          return new Promise<Response>((resolve, reject) => {
+            resolveWait = resolve;
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('aborted', 'AbortError'));
+            });
+          });
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
+    const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    h.propose('p-manual-fail');
+    await flush();
+    await h.ctrl.confirmProposal();
+    await flush();
+
+    h.ctrl.closePanel();
+    await flush();
+    expect(h.getSnap().polling).toBe(true);
+
+    resolveWait!(
+      makeJsonResponse({
+        id: 'req-manual-fail',
+        seq: 1,
+        action: EXPLAIN_ACTION.name,
+        state: 'failed',
+        revision: 2,
+        error: 'cannot_answer',
+      })
+    );
+    await flush();
+
+    expect(h.getSnap().polling).toBe(false);
+    expect(h.getSnap().activeRequest?.state).toBe('failed');
+    expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+      variant: 'error',
+      label: `${EXPLAIN_ACTION.label} · Failed`,
+    });
+    expect(
+      h.frameMessages.some(
+        (m) =>
+          m.type === 'failed' &&
+          m.correlationId === 'p-manual-fail' &&
+          (m.payload as Record<string, unknown>).reason === 'cannot_answer'
+      )
+    ).toBe(true);
+
+    h.ctrl.destroy();
+  });
+
+  it('emits terminal bridge signals and refreshes state from refreshActiveRequestStatus() without double-delivery', async () => {
+    // Completed case
+    let loadCount = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          loadCount += 1;
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Game Agent',
+              digest: 'digest-refresh-ok',
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-refresh-ok',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+              stateScope: 'shared',
+              state: { turn: loadCount },
+              stateRevision: loadCount,
+            })
+          );
+        }
+        if (url.endsWith('/app/requests') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                id: 'req-ref-ok',
+                seq: 1,
+                state: 'queued',
+                revision: 1,
+                deadline: new Date(Date.now() + 60_000).toISOString(),
+              },
+              202
+            )
+          );
+        }
+        if (url.includes('/app/requests/req-ref-ok/wait')) {
+          return Promise.resolve(
+            makeJsonResponse({ error: { code: 'request_failed', message: 'blip' } }, 502)
+          );
+        }
+        if (url.endsWith('/app/requests/req-ref-ok') && method === 'GET') {
+          return Promise.resolve(
+            makeJsonResponse({
+              id: 'req-ref-ok',
+              seq: 1,
+              action: EXPLAIN_ACTION.name,
+              state: 'completed',
+              revision: 2,
+              result: { explanation: 'Recovered via refresh' },
+            })
+          );
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
+    const hOk = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    hOk.propose('p-ref-ok');
+    await flush();
+    await hOk.ctrl.confirmProposal();
+    await flush();
+    expect(hOk.getSnap().polling).toBe(false);
+
+    await hOk.ctrl.refreshActiveRequestStatus();
+    await flush();
+    expect(hOk.getSnap().activeRequest?.state).toBe('completed');
+    expect(
+      hOk.frameMessages.filter((m) => m.type === 'completed' && m.correlationId === 'p-ref-ok')
+    ).toHaveLength(1);
+    const okStates = hOk.frameMessages.filter((m) => m.type === 'state');
+    expect(okStates).toHaveLength(2);
+    expect(okStates[1].payload).toEqual({ revision: 2, state: { turn: 2 } });
+
+    // A second manual refresh on an already-settled request must not double-emit completed.
+    await hOk.ctrl.refreshActiveRequestStatus();
+    await flush();
+    expect(
+      hOk.frameMessages.filter((m) => m.type === 'completed' && m.correlationId === 'p-ref-ok')
+    ).toHaveLength(1);
+    hOk.ctrl.destroy();
+
+    // Failed case
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Game Agent',
+              digest: 'digest-refresh-fail',
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-refresh-fail',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            })
+          );
+        }
+        if (url.endsWith('/app/requests') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                id: 'req-ref-fail',
+                seq: 1,
+                state: 'queued',
+                revision: 1,
+                deadline: new Date(Date.now() + 60_000).toISOString(),
+              },
+              202
+            )
+          );
+        }
+        if (url.includes('/app/requests/req-ref-fail/wait')) {
+          return Promise.resolve(
+            makeJsonResponse({ error: { code: 'request_failed', message: 'blip' } }, 502)
+          );
+        }
+        if (url.endsWith('/app/requests/req-ref-fail') && method === 'GET') {
+          return Promise.resolve(
+            makeJsonResponse({
+              id: 'req-ref-fail',
+              seq: 1,
+              action: EXPLAIN_ACTION.name,
+              state: 'failed',
+              revision: 2,
+              error: 'cannot_answer',
+            })
+          );
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
+    const hFail = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    hFail.propose('p-ref-fail');
+    await flush();
+    await hFail.ctrl.confirmProposal();
+    await flush();
+    expect(hFail.getSnap().polling).toBe(false);
+
+    await hFail.ctrl.refreshActiveRequestStatus();
+    await flush();
+    expect(hFail.getSnap().activeRequest?.state).toBe('failed');
+    expect(
+      hFail.frameMessages.filter(
+        (m) =>
+          m.type === 'failed' &&
+          m.correlationId === 'p-ref-fail' &&
+          (m.payload as Record<string, unknown>).reason === 'cannot_answer'
+      )
+    ).toHaveLength(1);
+    hFail.ctrl.destroy();
+  });
+
+  it('retries refreshStateFromLoad() once on transient failure and surfaces statusError when exhausted', async () => {
+    // Transient single failure -> retry succeeds and pushes state revision 2
+    let loadAttempts = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          loadAttempts += 1;
+          if (loadAttempts === 2) {
+            return Promise.resolve(
+              makeJsonResponse({ error: { code: 'request_failed', message: 'transient' } }, 502)
+            );
+          }
+          const rev = loadAttempts === 1 ? 1 : 2;
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Game Agent',
+              digest: 'digest-retry-ok',
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-retry-ok',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+              stateScope: 'shared',
+              state: { turn: rev },
+              stateRevision: rev,
+            })
+          );
+        }
+        if (url.endsWith('/app/requests') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                id: 'req-retry-ok',
+                seq: 1,
+                state: 'queued',
+                revision: 1,
+                deadline: new Date(Date.now() + 60_000).toISOString(),
+              },
+              202
+            )
+          );
+        }
+        if (url.includes('/app/requests/req-retry-ok/wait')) {
+          return Promise.resolve(
+            makeJsonResponse({
+              id: 'req-retry-ok',
+              seq: 1,
+              action: EXPLAIN_ACTION.name,
+              state: 'completed',
+              revision: 2,
+              result: { explanation: 'OK' },
+            })
+          );
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
+    const hRetry = await mountReadyController({
+      viewerId: 'user-ada',
+      artifactId: 'art-1',
+      seq: 1,
+    });
+    hRetry.propose('p-retry-ok');
+    await flush();
+    await hRetry.ctrl.confirmProposal();
+    await flush();
+    await flush();
+
+    expect(loadAttempts).toBe(3);
+    expect(hRetry.getSnap().statusError).toBe('');
+    const retryStates = hRetry.frameMessages.filter((m) => m.type === 'state');
+    expect(retryStates).toHaveLength(2);
+    expect(retryStates[1].payload).toEqual({ revision: 2, state: { turn: 2 } });
+    hRetry.ctrl.destroy();
+
+    // Persistent failure (both attempts fail) -> surfaces statusError
+    let failLoadAttempts = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          failLoadAttempts += 1;
+          if (failLoadAttempts > 1) {
+            return Promise.resolve(
+              makeJsonResponse({ error: { code: 'request_failed', message: 'down' } }, 502)
+            );
+          }
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Game Agent',
+              digest: 'digest-retry-fail',
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-retry-fail',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+              stateScope: 'shared',
+              state: { turn: 1 },
+              stateRevision: 1,
+            })
+          );
+        }
+        if (url.endsWith('/app/requests') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                id: 'req-retry-fail',
+                seq: 1,
+                state: 'queued',
+                revision: 1,
+                deadline: new Date(Date.now() + 60_000).toISOString(),
+              },
+              202
+            )
+          );
+        }
+        if (url.includes('/app/requests/req-retry-fail/wait')) {
+          return Promise.resolve(
+            makeJsonResponse({
+              id: 'req-retry-fail',
+              seq: 1,
+              action: EXPLAIN_ACTION.name,
+              state: 'completed',
+              revision: 2,
+              result: { explanation: 'OK' },
+            })
+          );
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
+    const hExhausted = await mountReadyController({
+      viewerId: 'user-ada',
+      artifactId: 'art-1',
+      seq: 1,
+    });
+    hExhausted.propose('p-retry-fail');
+    await flush();
+    await hExhausted.ctrl.confirmProposal();
+    await flush();
+    await flush();
+
+    expect(failLoadAttempts).toBe(3);
+    expect(hExhausted.getSnap().statusError).toBe(safeAppErrorMessage('request_failed'));
+    hExhausted.ctrl.destroy();
   });
 
   it('enforces foreground visibility gate and preserves review-mode blocking precedence', async () => {
