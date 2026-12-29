@@ -46,6 +46,12 @@ type spokenEntry struct {
 type spokenPresentation struct {
 	Epoch   uint64
 	Entries []spokenEntry
+	// Fenced is true after an Updates navigation turn or a competing-source
+	// clarification moved the subject away from a previously presented reply
+	// list. While Fenced is true in the current epoch, ambiguous "play it" and
+	// ordinal follow-ups clarify without playing or naming any old reply until
+	// the user explicitly lists replies again.
+	Fenced bool
 }
 
 const (
@@ -270,6 +276,7 @@ func (s *Session) presentPendingLocked(turnCtx context.Context, provider Provide
 // and returns with s.mu released.
 func (s *Session) handleUpdatesNavLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, verified bool) error {
 	if !verified || !s.proactiveNegotiated || s.unreadUpdatesCounter == nil {
+		s.spokenPresented = spokenPresentation{Epoch: s.epoch, Fenced: true}
 		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeLimitation, spokenUpdatesSafeNavCopy)
 	}
 	res, ok := s.countUnreadUpdatesWithUnlockLocked(turnCtx)
@@ -279,6 +286,7 @@ func (s *Session) handleUpdatesNavLocked(turnCtx context.Context, provider Provi
 		s.mu.Unlock()
 		return nil
 	}
+	s.spokenPresented = spokenPresentation{Epoch: s.epoch, Fenced: true}
 	if !ok || !res.Complete {
 		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeLimitation, spokenUpdatesSafeNavCopy)
 	}
@@ -325,16 +333,18 @@ func (s *Session) handleUncorroboratedListOrPendingLocked(turnCtx context.Contex
 	}
 	updatesMayExist := proactive && (!updatesOK || !updates.Complete || updates.Count > 0)
 	if len(all) > 0 && updatesMayExist {
-		// Competing sources (including unknown Updates state): clarify before
-		// playing or naming any reply, and leave s.spokenPresented unchanged.
+		// Competing sources (including unknown Updates state): fence any prior
+		// reply list and clarify before playing or naming any reply.
+		s.spokenPresented = spokenPresentation{Epoch: s.epoch, Fenced: true}
 		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification, spokenCompetingSourcesClarifyCopy)
 	}
 	if len(all) == 0 {
-		s.spokenPresented = spokenPresentation{Epoch: s.epoch, Entries: nil}
 		if updatesMayExist {
+			s.spokenPresented = spokenPresentation{Epoch: s.epoch, Fenced: true}
 			return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeLimitation,
 				presentationText(0, nil)+" "+spokenUpdatesSafeNavCopy)
 		}
+		s.spokenPresented = spokenPresentation{Epoch: s.epoch, Entries: nil}
 		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeAnswer, presentationText(0, nil))
 	}
 	if intent.Kind == SpokenPlayPending && len(all) == 1 {
@@ -384,6 +394,11 @@ func (s *Session) handleSpokenPlayLocked(turnCtx context.Context, provider Provi
 			kind = DirectOutcomeAnswer
 		}
 		return s.presentEntriesLocked(turnCtx, provider, in, turnEpoch, turnID, all, "", kind)
+	}
+
+	if s.spokenPresented.Epoch == s.epoch && s.spokenPresented.Fenced &&
+		(intent.Kind == SpokenPlayIt || intent.Kind == SpokenPlayOrdinal) {
+		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification, spokenCompetingSourcesClarifyCopy)
 	}
 
 	entries := s.presentedEntriesLocked()

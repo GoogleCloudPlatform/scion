@@ -822,3 +822,120 @@ func TestSpokenPlay_AudioOnlyGemini_AccessRevokedDuringCounterLookup(t *testing.
 		})
 	}
 }
+
+// TestSpokenPlay_SubjectChangeFencesPriorReplySelection verifies that an
+// Updates navigation turn or a competing-source clarification clears/fences any
+// previously presented reply list so ambiguous "play it" / ordinal follow-ups
+// clarify without playing or naming the old reply, while preserving the pending
+// card and allowing an explicit fresh reply list -> "Play it" afterward.
+func TestSpokenPlay_SubjectChangeFencesPriorReplySelection(t *testing.T) {
+	const secretBody = "RESTORED_REPLY_BODY_FENCED"
+
+	modes := []struct {
+		name      string
+		intervene func(h *updatesRoutingHarness) string
+		wantMid   string
+	}{
+		{
+			name: "updates_nav_text",
+			intervene: func(h *updatesRoutingHarness) string {
+				got, _ := h.sayText("Read pending updates")
+				return got
+			},
+			wantMid: "You have one unread update. Open Updates to choose a card.",
+		},
+		{
+			name: "updates_nav_audio_only",
+			intervene: func(h *updatesRoutingHarness) string {
+				h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+					return ProviderPlan{
+						PendingReplyCall: &PendingReplyCall{
+							ProviderToolCallID: "c_nav_mid",
+							Intent:             SpokenPlayIntent{Kind: SpokenPlayUpdatesNav},
+						},
+					}, nil
+				}
+				got, _ := h.sayAudio()
+				h.provider.planFn = nil
+				return got
+			},
+			wantMid: "Open Updates to choose a card.",
+		},
+		{
+			name: "competing_source_clarification",
+			intervene: func(h *updatesRoutingHarness) string {
+				h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+					return ProviderPlan{
+						PendingReplyCall: &PendingReplyCall{
+							ProviderToolCallID: "c_mixed_mid",
+							Intent:             SpokenPlayIntent{Kind: SpokenPlayPending},
+						},
+					}, nil
+				}
+				got, _ := h.sayAudio()
+				h.provider.planFn = nil
+				return got
+			},
+			wantMid: "Do you mean Updates or replies in Requests?",
+		},
+	}
+
+	followUps := []string{"Play it", "Play the first one"}
+
+	for _, mode := range modes {
+		for _, followUp := range followUps {
+			t.Run(mode.name+"/"+followUp, func(t *testing.T) {
+				h := newUpdatesRoutingHarness(t, true, func(context.Context) (UnreadUpdatesCount, error) {
+					return UnreadUpdatesCount{Count: 1, Complete: true}, nil
+				})
+				h.deliverReply("repA", "BuildA", secretBody, true)
+				h.present()
+
+				// Turn 1: list the restored reply so spokenPresented holds repA.
+				listCap, _ := h.sayText("Any replies?")
+				if listCap != "You still have one reply from BuildA waiting. Say 'play it' to hear it." {
+					t.Fatalf("turn 1 list caption = %q", listCap)
+				}
+				if played := h.drainReplyPlay(); played != "" {
+					t.Fatalf("turn 1 list played %q", played)
+				}
+
+				// Turn 2: subject changes via Updates navigation or competing-source clarification.
+				midCap := mode.intervene(h)
+				if midCap != mode.wantMid {
+					t.Fatalf("turn 2 caption = %q, want %q", midCap, mode.wantMid)
+				}
+				if played := h.drainReplyPlay(); played != "" {
+					t.Fatalf("turn 2 played %q", played)
+				}
+
+				// Turn 3: ambiguous follow-up must clarify without playing or naming BuildA.
+				got, _ := h.sayText(followUp)
+				if got != "Do you mean Updates or replies in Requests?" {
+					t.Fatalf("turn 3 (%q) caption = %q, want clarification", followUp, got)
+				}
+				if strings.Contains(got, "BuildA") {
+					t.Fatalf("turn 3 (%q) named old reply sender BuildA: %q", followUp, got)
+				}
+				if played := h.drainReplyPlay(); played != "" {
+					t.Fatalf("turn 3 (%q) played stale reply %q", followUp, played)
+				}
+				h.assertSafeInvariants(got, secretBody, "repA")
+
+				// Turn 4 & 5: pending card is preserved and an explicit fresh
+				// reply list -> "Play it" positive control succeeds.
+				freshList, _ := h.sayText("Any replies?")
+				if freshList != "You still have one reply from BuildA waiting. Say 'play it' to hear it." {
+					t.Fatalf("turn 4 fresh list caption = %q", freshList)
+				}
+				h.sayText("Play it")
+				if played := h.drainReplyPlay(); played != "repA" {
+					t.Fatalf("turn 5 fresh Play it played %q, want repA", played)
+				}
+				if n := len(h.disp.SentDMs()); n != 0 {
+					t.Fatalf("dispatched %d messages, want 0", n)
+				}
+			})
+		}
+	}
+}
