@@ -869,7 +869,9 @@ describe('<scion-page-voice>', () => {
     const root = el.shadowRoot!;
 
     await vi.waitFor(() =>
-      expect(root.querySelector('[data-dispatch-message-id="disp-solo"]')).not.toBeNull()
+      expect(
+        root.querySelector('[data-feed-history] [data-feed-history-request="parent:disp-solo"]')
+      ).not.toBeNull()
     );
     await el.updateComplete;
 
@@ -878,10 +880,14 @@ describe('<scion-page-voice>', () => {
     expect(audio.streams).toHaveLength(0);
     expect(root.querySelector('[data-pending-state="empty"]')).not.toBeNull();
     expect(root.querySelector('[data-pending-hint="offline"]')).toBeNull();
+    expect(root.querySelector('[data-voice-feed]')).toBeNull();
 
-    // Sent-only dispatch card uses "Sent to [recipient]" copy (not "Delivered") and keeps ID out of primary copy.
-    const soloEl = root.querySelector('[data-dispatch-message-id="disp-solo"]')!;
-    const soloBody = soloEl.querySelector('.dispatch-header .item-body')!.textContent ?? '';
+    // Sent-only hydrated accepted dispatch routes to History with "Sent to [recipient]" copy
+    // (not "Delivered") and keeps ID out of primary copy.
+    const soloEl = root.querySelector(
+      '[data-feed-history] [data-feed-history-request="parent:disp-solo"]'
+    )!;
+    const soloBody = soloEl.querySelector('[data-feed-history-request-summary]')!.textContent ?? '';
     expect(soloBody).toContain('Sent to');
     expect(soloBody).toContain('planner');
     expect(soloBody).not.toContain('Delivered');
@@ -963,7 +969,11 @@ describe('<scion-page-voice>', () => {
     const { el: el2 } = await mountPage();
     const root2 = el2.shadowRoot!;
     await vi.waitFor(() =>
-      expect(root2.querySelector('[data-dispatch-message-id="disp-hist-only"]')).not.toBeNull()
+      expect(
+        root2.querySelector(
+          '[data-feed-history] [data-feed-history-request="parent:disp-hist-only"]'
+        )
+      ).not.toBeNull()
     );
     // Pending section reports its own fetch error independently without hiding history.
     expect(root2.querySelector('[data-pending-state="error"]')).not.toBeNull();

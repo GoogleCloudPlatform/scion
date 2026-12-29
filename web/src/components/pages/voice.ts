@@ -103,7 +103,11 @@ import type {
 import { formatSourceExactTime, formatSourceTime } from '../../client/voice-time.js';
 import { hasRenderedCaptionSpan } from '../../client/voice-feed.js';
 import {
+  clearedHistoryStorageKey,
+  historyReceiptTokens,
+  loadClearedHistoryReceipts,
   projectFeedPresentation,
+  saveClearedHistoryReceipts,
   type VoiceFeedHistoryEntry,
 } from '../../client/voice-feed-classify.js';
 import { navigateTo, replaceSearch } from '../../client/navigation.js';
@@ -407,12 +411,16 @@ export class ScionPageVoice extends LitElement {
   private lastCardPlayAnnouncementSeq = 0;
   @state()
   private highlightedSpanId: string | null = null;
-  /** Request ids already present in History; a new live one is announced once. */
+  /** History entry keys already present; a new live receipt is announced once. */
   private announcedHistoryIds = new Set<string>();
   private historySeeded = false;
-  /** History request id that held focus before an update, to restore it afterwards. */
+  /** History entry key that held focus before an update, to restore it afterwards. */
   private focusedHistory: { request: string } | { outer: true } | null = null;
   @state() private historyAnnouncement = '';
+  /** Device-local opaque receipt tokens hidden from completed History. */
+  @state() private clearedHistoryKeys: ReadonlySet<string> = new Set();
+  private clearedHistoryScopeKey: string | null = null;
+  private clearedHistoryScopeInitialized = false;
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
   private lastReplyListAnnouncementSeq = 0;
   private unsubscribe: (() => void) | null = null;
@@ -1102,6 +1110,15 @@ export class ScionPageVoice extends LitElement {
         min-height: 44px;
         min-width: 44px;
       }
+
+      .feed-history-toolbar {
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      .feed-history-clear-btn {
+        width: 100%;
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1458,6 +1475,30 @@ export class ScionPageVoice extends LitElement {
       display: list-item;
       line-height: 2.75rem;
       font-weight: 600;
+    }
+
+    .feed-history-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem 0.75rem;
+      margin: 0.25rem 0 0.75rem;
+    }
+
+    .feed-history-scope-note {
+      margin: 0;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+      flex: 1 1 12rem;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .feed-history-clear-btn {
+      flex: 0 0 auto;
+      white-space: normal;
+      text-align: center;
     }
 
     .history-entry summary {
@@ -2327,6 +2368,7 @@ export class ScionPageVoice extends LitElement {
     window.addEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.onVoiceSettingsChanged);
     window.addEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.onVoiceSettingsChanged);
     window.addEventListener(VOICE_PROVIDER_STATUS_CHANGED_EVENT, this.onVoiceSettingsChanged);
+    window.addEventListener('storage', this.onClearedHistoryStorage);
     this.modeSelection = getVoicePreferences().mode;
     this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
     if (this.debugTranscriptEnabled) {
@@ -2335,6 +2377,7 @@ export class ScionPageVoice extends LitElement {
   }
 
   override willUpdate(changed: PropertyValues<this>): void {
+    this.syncClearedHistoryScope();
     this.trackFeedHistory();
     if (changed.has('pageData')) {
       const nextUserId = this.pageData?.user?.id ?? null;
@@ -2370,6 +2413,7 @@ export class ScionPageVoice extends LitElement {
     window.removeEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.onVoiceSettingsChanged);
     window.removeEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.onVoiceSettingsChanged);
     window.removeEventListener(VOICE_PROVIDER_STATUS_CHANGED_EVENT, this.onVoiceSettingsChanged);
+    window.removeEventListener('storage', this.onClearedHistoryStorage);
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.unsubscribeProactive?.();
@@ -2394,26 +2438,75 @@ export class ScionPageVoice extends LitElement {
    */
   private keepConnectionFocus = 0;
 
+  private currentHubOrigin(): string {
+    return typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'http://localhost';
+  }
+
+  private syncClearedHistoryScope(): void {
+    const origin = this.currentHubOrigin();
+    const userId = this.pageData?.user?.id ?? null;
+    const nextScopeKey = clearedHistoryStorageKey(origin, userId);
+    if (this.clearedHistoryScopeInitialized && nextScopeKey === this.clearedHistoryScopeKey) {
+      return;
+    }
+    const scopeChanged = this.clearedHistoryScopeInitialized;
+    this.clearedHistoryScopeInitialized = true;
+    this.clearedHistoryScopeKey = nextScopeKey;
+    this.clearedHistoryKeys = nextScopeKey
+      ? loadClearedHistoryReceipts(origin, userId)
+      : new Set<string>();
+    if (scopeChanged) {
+      this.announcedHistoryIds.clear();
+      this.historySeeded = false;
+      this.historyAnnouncement = '';
+    }
+  }
+
+  private onClearedHistoryStorage = (event: StorageEvent): void => {
+    if (!this.clearedHistoryScopeKey) return;
+    if (event.key !== null && event.key !== this.clearedHistoryScopeKey) return;
+    this.clearedHistoryKeys = loadClearedHistoryReceipts(
+      this.currentHubOrigin(),
+      this.pageData?.user?.id ?? null
+    );
+  };
+
+  private handleClearHistory(entries: readonly VoiceFeedHistoryEntry[]): void {
+    if (entries.length === 0) return;
+    const next = new Set(this.clearedHistoryKeys);
+    for (const entry of entries) {
+      for (const token of historyReceiptTokens(entry.item)) {
+        next.add(token);
+      }
+    }
+    this.clearedHistoryKeys = next;
+    saveClearedHistoryReceipts(this.currentHubOrigin(), this.pageData?.user?.id ?? null, next);
+    this.historyAnnouncement = 'Cleared completed history on this device.';
+  }
+
   /**
-   * Announces each newly recorded routine receipt once through the History live
-   * region. The first projection seeds the known set so hydration and remounts
-   * stay silent; leaving History (for example a warning arrives) forgets the id.
+   * Announces each newly recorded live routine receipt once through the History
+   * live region. Hydrated entries and initial mount seeding stay silent; leaving
+   * History (for example a warning arrives) forgets the key.
    */
   private trackFeedHistory(): void {
     const items = this.voiceState.activityItems ?? this.voiceState.feedItems ?? [];
-    const entries = projectFeedPresentation(items).historyEntries;
-    const present = new Set(entries.map((e) => e.requestId));
+    const entries = projectFeedPresentation(items, this.clearedHistoryKeys).historyEntries;
+    const present = new Set(entries.map((e) => e.key));
     for (const id of this.announcedHistoryIds) {
       if (!present.has(id)) this.announcedHistoryIds.delete(id);
     }
-    const fresh = entries.filter((e) => !this.announcedHistoryIds.has(e.requestId));
-    for (const e of fresh) this.announcedHistoryIds.add(e.requestId);
-    if (this.historySeeded && fresh.length > 0) {
-      const names = fresh.map((e) => e.item.recipient ?? 'agent');
+    const fresh = entries.filter((e) => !this.announcedHistoryIds.has(e.key));
+    for (const e of fresh) this.announcedHistoryIds.add(e.key);
+    const freshLive = fresh.filter((e) => e.item.source === 'live');
+    if (this.historySeeded && freshLive.length > 0) {
+      const names = freshLive.map((e) => e.item.recipient ?? 'agent');
       this.historyAnnouncement =
-        fresh.length === 1
+        freshLive.length === 1
           ? `Sent to ${names[0]}. Added to history (${entries.length}).`
-          : `${fresh.length} requests sent. Added to history (${entries.length}).`;
+          : `${freshLive.length} requests sent. Added to history (${entries.length}).`;
     }
     this.historySeeded = true;
     const active = this.activeElementInRoot();
@@ -2422,7 +2515,8 @@ export class ScionPageVoice extends LitElement {
       ?.getAttribute('data-feed-history-request');
     this.focusedHistory = request
       ? { request }
-      : active?.hasAttribute('data-feed-history-summary')
+      : active?.hasAttribute('data-feed-history-summary') ||
+          active?.hasAttribute('data-feed-history-clear')
         ? { outer: true }
         : null;
   }
@@ -5122,7 +5216,7 @@ export class ScionPageVoice extends LitElement {
     const recipient = item.recipient ?? 'agent';
     return html`
       <li class="history-entry" data-feed-item="dispatch" data-feed-presentation="history">
-        <details data-feed-history-request=${entry.requestId}>
+        <details data-feed-history-request=${entry.key}>
           <summary data-feed-history-request-summary>
             Sent to <strong>${recipient}</strong>${time ? html` · ${time}` : nothing}${ordinal
               ? html` · #${ordinal}`
@@ -5159,7 +5253,7 @@ export class ScionPageVoice extends LitElement {
       if (list.length < 2) continue;
       [...list]
         .sort((a, b) => a.item.sortOrderSeq - b.item.sortOrderSeq)
-        .forEach((e, i) => ordinals.set(e.requestId, i + 1));
+        .forEach((e, i) => ordinals.set(e.key, i + 1));
     }
     return ordinals;
   }
@@ -5180,11 +5274,24 @@ export class ScionPageVoice extends LitElement {
         ? html`
             <details class="feed-history reply-section-divider" data-feed-history>
               <summary data-feed-history-summary>History (${entries.length})</summary>
+              <div class="feed-history-toolbar" data-feed-history-toolbar>
+                <p class="feed-history-scope-note" data-feed-history-scope-note>
+                  Hides completed receipts on this device only. Original records stay intact.
+                </p>
+                <button
+                  type="button"
+                  class="secondary-button reply-list-btn feed-history-clear-btn"
+                  data-feed-history-clear
+                  @click=${() => this.handleClearHistory(entries)}
+                >
+                  Clear history (this device)
+                </button>
+              </div>
               <ul class="feed-list" data-feed-history-list>
                 ${repeat(
                   entries,
-                  (e) => e.requestId,
-                  (e) => this.renderHistoryEntry(e, ordinals.get(e.requestId))
+                  (e) => e.key,
+                  (e) => this.renderHistoryEntry(e, ordinals.get(e.key))
                 )}
               </ul>
             </details>
@@ -5234,7 +5341,10 @@ export class ScionPageVoice extends LitElement {
       catchupRecap,
     } = this.voiceState;
 
-    const projection = projectFeedPresentation(rawActivityItems ?? feedItems);
+    const projection = projectFeedPresentation(
+      rawActivityItems ?? feedItems,
+      this.clearedHistoryKeys
+    );
     const activityItems = projection.cardItems;
     const pendingHeadingLabel = pendingCountKnown ? `Pending (${pendingCount})` : 'Pending';
     const playedHeadingLabel =

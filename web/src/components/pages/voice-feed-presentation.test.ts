@@ -19,6 +19,8 @@ import { defaultAudioFormat, type AudioFormat } from '../../client/voice-protoco
 import type { VoiceAudioCaptureSession, VoiceAudioEngine } from '../../client/voice-audio.js';
 import { VoiceController } from '../../client/voice-controller.js';
 import { resetVoiceEventsStateForTests } from '../../client/voice-events.js';
+import type { PageData } from '../../shared/types.js';
+import { clearedHistoryStorageKey } from '../../client/voice-feed-classify.js';
 import './voice.js';
 import type { ScionPageVoice } from './voice.js';
 
@@ -119,39 +121,58 @@ describe('Live feed presentation', () => {
   const controllers: VoiceController[] = [];
   let writeText: ReturnType<typeof vi.fn>;
 
-  async function mountPage() {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((input: RequestInfo | URL) => {
-        const url =
-          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        if (url.includes('/api/v1/delegate/interactions')) {
-          return Promise.resolve(
-            new Response(JSON.stringify({ dispatches: [], completedReplies: [] }), { status: 200 })
-          );
-        }
-        if (url.includes('/api/v1/voice/voices')) {
-          return Promise.resolve(
-            new Response(JSON.stringify({ provider: 'gemini', voices: [] }), { status: 200 })
-          );
-        }
-        if (url.includes('/api/v1/voice/continuity')) {
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({
-                degraded: false,
-                continuation_verified: false,
-                playback_lease: { owner: true, active_elsewhere: false, generation: 1 },
-                unresolved_intents: [],
-                replay_offered_reply_ids: [],
-              }),
-              { status: 200 }
-            )
-          );
-        }
-        return Promise.resolve(new Response(JSON.stringify({ replies: [] }), { status: 200 }));
-      })
-    );
+  interface MountOptions {
+    userId?: string | null;
+    dispatches?: Array<Record<string, unknown>>;
+    completedReplies?: Array<Record<string, unknown>>;
+  }
+
+  function makePageData(userId: string): PageData {
+    return {
+      path: '/voice',
+      title: 'Live',
+      user: {
+        id: userId,
+        email: `${userId}@example.com`,
+        name: userId,
+        role: 'member',
+      },
+    };
+  }
+
+  async function mountPage(options: MountOptions = {}) {
+    const dispatches = options.dispatches ?? [];
+    const completedReplies = options.completedReplies ?? [];
+    const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/delegate/interactions')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ dispatches, completedReplies }), { status: 200 })
+        );
+      }
+      if (url.includes('/api/v1/voice/voices')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ provider: 'gemini', voices: [] }), { status: 200 })
+        );
+      }
+      if (url.includes('/api/v1/voice/continuity')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              degraded: false,
+              continuation_verified: false,
+              playback_lease: { owner: true, active_elsewhere: false, generation: 1 },
+              unresolved_intents: [],
+              replay_offered_reply_ids: [],
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({ replies: [] }), { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
     writeText = vi.fn(() => Promise.resolve());
     vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
     const sockets: StubSocket[] = [];
@@ -169,18 +190,23 @@ describe('Live feed presentation', () => {
     });
     controllers.push(controller);
     const el = document.createElement('scion-page-voice') as ScionPageVoice;
+    if (options.userId) {
+      el.pageData = makePageData(options.userId);
+    }
     el.controller = controller;
     document.body.appendChild(el);
     mounted.push(el);
     await el.updateComplete;
     await controller.connect();
-    return { el, sockets };
+    await el.updateComplete;
+    return { el, sockets, controller, fetchMock };
   }
 
   afterEach(() => {
     while (mounted.length > 0) mounted.pop()!.remove();
     while (controllers.length > 0) controllers.pop()!.destroyForTests();
     resetVoiceEventsStateForTests();
+    localStorage.clear();
     vi.unstubAllGlobals();
   });
 
@@ -399,5 +425,178 @@ describe('Live feed presentation', () => {
     send(sockets[0], warn(2));
     await el.updateComplete;
     expect(root.activeElement).toBe(other);
+  });
+
+  const hydratedDispatch = (id: string, recipientSlug = 'builder') => ({
+    messageId: id,
+    accepted: true,
+    recipientSlug,
+    projectSlug: 'alpha',
+    dispatchedAt: '2026-12-28T10:00:00Z',
+  });
+
+  it('routes clean hydrated accepted receipts to History silently without Needs attention cards', async () => {
+    const { el } = await mountPage({
+      userId: 'user-a',
+      dispatches: [hydratedDispatch('hyd_1'), hydratedDispatch('hyd_2', 'reviewer')],
+    });
+    await vi.waitFor(() => {
+      expect(sections(el.shadowRoot!).history).not.toBeNull();
+    });
+    const root = el.shadowRoot!;
+    const s = sections(root);
+    expect(s.cards).toHaveLength(0);
+    expect(s.history!.open).toBe(false);
+    expect(s.history!.querySelector('summary')!.textContent).toContain('History (2)');
+    expect(s.history!.querySelectorAll('[data-feed-history-request]')).toHaveLength(2);
+    // Hydrated arrivals must stay silent in the polite live region.
+    expect(root.querySelector('[data-feed-history-announcer]')!.textContent!.trim()).toBe('');
+  });
+
+  it('clears completed History on this device only without deleting records or hiding pending, warnings, replies, or future receipts', async () => {
+    const { el, sockets, fetchMock } = await mountPage({
+      userId: 'user-a',
+      dispatches: [hydratedDispatch('hyd_1')],
+    });
+    await vi.waitFor(() => {
+      expect(sections(el.shadowRoot!).history).not.toBeNull();
+    });
+    send(sockets[0], accepted(1));
+    send(sockets[0], caption('r1', 'utt_1', { request_id: 'req_1', text: 'Secret prompt text' }));
+    send(sockets[0], card('pending_1', { summary: 'Pending reply' }));
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    const history = sections(root).history!;
+    history.open = true;
+    const scopeNote = root.querySelector('[data-feed-history-scope-note]')!.textContent!.trim();
+    expect(scopeNote).toContain('this device only');
+    const clearBtn = root.querySelector<HTMLButtonElement>('[data-feed-history-clear]')!;
+    expect(clearBtn.textContent!.trim()).toBe('Clear history (this device)');
+    clearBtn.focus();
+    const fetchCallsBefore = fetchMock.mock.calls.length;
+    clearBtn.click();
+    await el.updateComplete;
+
+    // History emptied, focus returned to stable heading, announcement spoken, zero deletion calls.
+    expect(sections(root).history).toBeNull();
+    expect(fetchMock.mock.calls.length).toBe(fetchCallsBefore);
+    expect(root.activeElement).toBe(root.querySelector('[data-pending-heading]'));
+    expect(root.querySelector('[data-feed-history-announcer]')!.textContent!.trim()).toBe(
+      'Cleared completed history on this device.'
+    );
+    // Pending reply is still visible.
+    expect(root.querySelector('[data-reply-card="pending_1"]')).not.toBeNull();
+
+    // localStorage contains opaque receipt tokens only — zero message text or recipient names.
+    const storageKey = clearedHistoryStorageKey(window.location.origin, 'user-a')!;
+    const storedRaw = localStorage.getItem(storageKey)!;
+    expect(storedRaw).toContain('msg:hyd_1');
+    expect(storedRaw).toContain('req:req_1');
+    expect(storedRaw).toContain('msg:disp_1');
+    expect(storedRaw).not.toContain('Secret prompt text');
+    expect(storedRaw).not.toContain('builder');
+
+    // Warning arriving later for a cleared receipt still surfaces under Needs attention.
+    send(sockets[0], warn(1));
+    await el.updateComplete;
+    expect(sections(root).cards).toHaveLength(1);
+    expect(sections(root).cards[0].textContent).toContain('audio playback failed');
+
+    // A future receipt still appears in History.
+    send(sockets[0], accepted(2));
+    await el.updateComplete;
+    expect(sections(root).history).not.toBeNull();
+    expect(sections(root).history!.querySelectorAll('[data-feed-history-request]')).toHaveLength(1);
+  });
+
+  it('persists cleared History across reload and keeps duplicate/late events hidden', async () => {
+    const first = await mountPage({
+      userId: 'user-a',
+      dispatches: [hydratedDispatch('hyd_1')],
+    });
+    await vi.waitFor(() => {
+      expect(sections(first.el.shadowRoot!).history).not.toBeNull();
+    });
+    send(first.sockets[0], accepted(1));
+    await first.el.updateComplete;
+    first.el.shadowRoot!.querySelector<HTMLButtonElement>('[data-feed-history-clear]')!.click();
+    await first.el.updateComplete;
+    expect(sections(first.el.shadowRoot!).history).toBeNull();
+
+    // Duplicate/late live event for already-cleared req_1 stays hidden.
+    send(first.sockets[0], accepted(1));
+    await first.el.updateComplete;
+    expect(sections(first.el.shadowRoot!).history).toBeNull();
+
+    // Unmount and remount ("reload") with both previously cleared dispatches returning as hydrated.
+    first.el.remove();
+    mounted.pop();
+    first.controller.destroyForTests();
+    controllers.pop();
+
+    const reloaded = await mountPage({
+      userId: 'user-a',
+      dispatches: [hydratedDispatch('hyd_1'), hydratedDispatch('disp_1')],
+    });
+    await reloaded.controller.hydrateInteractionHistory();
+    await reloaded.el.updateComplete;
+    expect(sections(reloaded.el.shadowRoot!).history).toBeNull();
+    expect(sections(reloaded.el.shadowRoot!).cards).toHaveLength(0);
+
+    // Late hydration of a brand-new unseen dispatch still appears.
+    send(reloaded.sockets[0], accepted(9));
+    await reloaded.el.updateComplete;
+    expect(sections(reloaded.el.shadowRoot!).history).not.toBeNull();
+    expect(reloaded.el.shadowRoot!.querySelectorAll('[data-feed-history-request]')).toHaveLength(1);
+  });
+
+  it('isolates cleared History across signed-in account switches (user A vs user B)', async () => {
+    const { el } = await mountPage({
+      userId: 'user-a',
+      dispatches: [hydratedDispatch('hyd_shared')],
+    });
+    await vi.waitFor(() => {
+      expect(sections(el.shadowRoot!).history).not.toBeNull();
+    });
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-feed-history-clear]')!.click();
+    await el.updateComplete;
+    expect(sections(el.shadowRoot!).history).toBeNull();
+
+    // Switching to user B must NOT inherit user A's cleared receipts.
+    el.pageData = makePageData('user-b');
+    await el.updateComplete;
+    expect(sections(el.shadowRoot!).history).not.toBeNull();
+    expect(el.shadowRoot!.querySelectorAll('[data-feed-history-request]')).toHaveLength(1);
+
+    // Switching back to user A restores user A's cleared state.
+    el.pageData = makePageData('user-a');
+    await el.updateComplete;
+    expect(sections(el.shadowRoot!).history).toBeNull();
+  });
+
+  it('keeps Clear history mobile-accessible with 44px touch target and responsive stacking', async () => {
+    const { el } = await mountPage({
+      userId: 'user-a',
+      dispatches: [hydratedDispatch('hyd_mobile')],
+    });
+    await vi.waitFor(() => {
+      expect(sections(el.shadowRoot!).history).not.toBeNull();
+    });
+    el.style.width = '360px';
+    const root = el.shadowRoot!;
+    const history = sections(root).history!;
+    history.open = true;
+    await el.updateComplete;
+
+    const clearBtn = root.querySelector<HTMLButtonElement>('[data-feed-history-clear]')!;
+    expect(clearBtn.classList.contains('reply-list-btn')).toBe(true);
+    expect(clearBtn.classList.contains('feed-history-clear-btn')).toBe(true);
+    const stylesText = (el.constructor as typeof ScionPageVoice & { styles: { cssText: string } })
+      .styles.cssText;
+    expect(stylesText).toContain('.reply-list-btn');
+    expect(stylesText).toContain('min-height: 44px');
+    expect(stylesText).toContain('.feed-history-toolbar');
+    expect(stylesText).toContain('.feed-history-clear-btn');
   });
 });
