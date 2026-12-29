@@ -742,12 +742,13 @@ function deferred() {
   }
 
   // =========================================================================
-  // 5. Prompt-free burst circuit-breaker (10 / 60_000 ms):
-  //    - 10 rapid "none" dispatches succeed immediately
-  //    - 11th opens review bar and clears skipConfirmationByAction for "default"
-  //    - cancel keeps cooldown active until 60 s window drops below 10
-  //    - advancing >60 s resumes prompt-free dispatch
-  //    - explicit confirm also recovers prompt-free dispatch immediately
+  // 5. Mixed prompt-free burst circuit-breaker (10 / 60_000 ms) in authored-app:
+  //    - 5 skipped "default" + 5 "none" dispatches succeed immediately
+  //    - 11th "none" is declined with rate_limited, preserves skip choices,
+  //      shows visible cooldown notice, 0 prompts / 0 dispatches / 0 auto-replay
+  //    - "always" still requires confirmation
+  //    - skipped "default" retains prompt fallback and clears skip choices
+  //    - fresh "none" click once 60 s window clears dispatches once (0 auto-replay)
   // =========================================================================
   {
     let actionSeq = 0;
@@ -770,7 +771,7 @@ function deferred() {
 
     const frame = await h.mountAndReadyFrame();
 
-    // First enable skip on default action "new_game" via explicit confirm (does not consume prompt-free quota).
+    // Enable skip on default action "new_game" via explicit confirm (does not consume prompt-free quota).
     h.sendPropose(frame, "ng-setup", "new_game", {});
     await flushMicrotasks();
     h.ids["authored-review-skip-input"].checked = true;
@@ -780,63 +781,139 @@ function deferred() {
     const baselineActions = h.toolCalls.filter((c) => c.name === "app_action").length;
     assert.strictEqual(baselineActions, 1);
 
-    // Fire 10 rapid prompt-free "none" dispatches within 60 s.
-    for (let i = 1; i <= 10; i++) {
+    // Fire 5 skipped "default" + 5 "none" prompt-free dispatches within 60 s.
+    for (let i = 1; i <= 5; i++) {
       h.advanceTime(1000);
-      h.sendPropose(frame, "burst-" + i, "make_move", { cell: i % 9 });
+      h.sendPropose(frame, "burst-def-" + i, "new_game", {});
       await flushMicrotasks();
-      assert.strictEqual(h.ids["authored-review-bar"].hidden, true, "dispatch #" + i + " must succeed prompt-free");
+      assert.strictEqual(h.ids["authored-review-bar"].hidden, true, "skipped default #" + i + " must succeed prompt-free");
+    }
+    for (let i = 1; i <= 5; i++) {
+      h.advanceTime(1000);
+      h.sendPropose(frame, "burst-none-" + i, "make_move", { cell: i % 9 });
+      await flushMicrotasks();
+      assert.strictEqual(h.ids["authored-review-bar"].hidden, true, "none #" + i + " must succeed prompt-free");
     }
     assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, baselineActions + 10);
 
-    // 11th prompt-free dispatch within 60 s must trip burst circuit-breaker -> open review bar & clear default skips!
+    // 11th "none" proposal within 60 s: declined with rate_limited, no prompt,
+    // no dispatch, skip choices preserved, visible cooldown notice.
     h.advanceTime(1000);
-    h.sendPropose(frame, "burst-11", "make_move", { cell: 0 });
+    h.sendPropose(frame, "burst-11-none", "make_move", { cell: 0 });
     await flushMicrotasks();
-    assert.strictEqual(h.ids["authored-review-bar"].hidden, false, "11th rapid prompt-free dispatch must open review bar");
-    assert.strictEqual(h.ids["authored-review-skip-input"].hidden, true, "skip checkbox must stay hidden on burst-prompted none action");
-    assert.strictEqual(h.ids["authored-skip-banner"].hidden, true, "burst trip must clear skipConfirmationByAction for default actions");
+    const rateLimitedMsg = frame.messages.find((m) => m.correlationId === "burst-11-none" && m.type === "declined");
+    assert(rateLimitedMsg && rateLimitedMsg.payload.reason === "rate_limited", "11th none must decline with rate_limited");
+    assert.strictEqual(h.ids["authored-review-bar"].hidden, true, "11th none must NOT open review bar");
+    assert.strictEqual(h.ids["authored-skip-banner"].hidden, false, "rate-limited none must preserve skipConfirmationByAction");
+    assert(/rate-limited/i.test(h.ids["authored-status"].textContent), "expected visible cooldown notice in authored-status");
+    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, baselineActions + 10, "0 dispatches on rate_limited");
+
+    // "always" still requires explicit confirmation during cooldown.
+    h.sendPropose(frame, "burst-always", "reset_scores", {});
+    await flushMicrotasks();
+    assert.strictEqual(h.ids["authored-review-bar"].hidden, false, "always must still require confirmation");
+    assert.strictEqual(h.ids["authored-review-skip-input"].hidden, true);
+    h.ids["authored-review-cancel-btn"].click();
+    await flushMicrotasks();
+
+    // Skipped "default" during cooldown retains prompt fallback and clears skip choices.
+    h.sendPropose(frame, "burst-11-default", "new_game", {});
+    await flushMicrotasks();
+    assert.strictEqual(h.ids["authored-review-bar"].hidden, false, "skipped default must fall back to confirmation prompt");
+    assert.strictEqual(h.ids["authored-skip-banner"].hidden, true, "prompt fallback on skipped default must clear skipConfirmationByAction");
     assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, baselineActions + 10);
-
-    // Cancel 11th -> cooldown still active while 10 dispatches remain inside 60 s window.
-    h.ids["authored-review-cancel-btn"].click();
-    await flushMicrotasks();
-    h.advanceTime(1000);
-    h.sendPropose(frame, "burst-11-retry", "make_move", { cell: 1 });
-    await flushMicrotasks();
-    assert.strictEqual(h.ids["authored-review-bar"].hidden, false, "cooldown must remain active after cancel");
     h.ids["authored-review-cancel-btn"].click();
     await flushMicrotasks();
 
-    // Advance past 60 s so the rolling window drops below 10 -> prompt-free resumes!
+    // Advance past 60 s so capacity returns: 0 automatic replay, fresh click dispatches once.
     h.advanceTime(61000);
+    await flushMicrotasks();
+    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, baselineActions + 10, "must never auto-replay after cooldown");
     h.sendPropose(frame, "burst-after-cooldown", "make_move", { cell: 2 });
     await flushMicrotasks();
-    assert.strictEqual(h.ids["authored-review-bar"].hidden, true, "prompt-free must resume after 60 s window drops below 10");
+    assert.strictEqual(h.ids["authored-review-bar"].hidden, true, "fresh none click after cooldown must dispatch immediately");
     assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, baselineActions + 11);
+  }
 
-    // Now test explicit confirm recovery: 9 more rapid dispatches (total 10 in new window),
-    // then 11th opens review bar, explicit Confirm submits & resets window so 12th executes immediately.
-    for (let i = 1; i <= 9; i++) {
-      h.advanceTime(500);
-      h.sendPropose(frame, "burst2-" + i, "make_move", { cell: i % 9 });
+  // =========================================================================
+  // 5b. Mixed prompt-free burst in typed-app (<scion-typed-app-card>):
+  //     5 skipped "default" + 5 "none" -> 11th "none" rate-limited with
+  //     preserved skips and 0 prompts/dispatches; skipped "default" prompts
+  //     and clears skips; fresh "none" click after 60 s dispatches once.
+  // =========================================================================
+  {
+    let actionSeq = 0;
+    const actionByReqId = Object.create(null);
+    const h = makeHarness((name, args) => {
+      if (name === "app_load") {
+        return makeAppLoadResult(defaultPolicyActions(), { nowMs: h.now(), authored: false });
+      }
+      if (name === "app_action") {
+        actionSeq++;
+        const reqId = "req-tburst-" + actionSeq;
+        actionByReqId[reqId] = args.action;
+        return makeActionAccepted(reqId, args.action, h.now());
+      }
+      if (name === "app_wait") {
+        return makeWaitCompleted(args.request_id, actionByReqId[args.request_id] || "make_move");
+      }
+      throw new Error("unexpected tool " + name);
+    });
+
+    h.launchApp("art-typed-burst", 1, "Typed Burst");
+    await flushMicrotasks();
+    const typedCard = h.ids["interactive-mount"].children[0];
+    assert(typedCard && typedCard.tagName === "SCION-TYPED-APP-CARD");
+
+    // Enable skip on "new_game".
+    typedCard.dispatchEvent(new FakeCustomEvent("scion-app-run", { detail: { action: "new_game", input: {} } }));
+    await flushMicrotasks();
+    typedCard.dispatchEvent(new FakeCustomEvent("scion-app-confirm", { detail: { skipConfirmation: true } }));
+    await flushMicrotasks();
+    assert.strictEqual(typedCard.model.skipConfirmationByAction["new_game"], true);
+    const baseline = h.toolCalls.filter((c) => c.name === "app_action").length;
+    assert.strictEqual(baseline, 1);
+
+    // 5 skipped "default" + 5 "none".
+    for (let i = 1; i <= 5; i++) {
+      h.advanceTime(1000);
+      typedCard.dispatchEvent(new FakeCustomEvent("scion-app-run", { detail: { action: "new_game", input: {} } }));
       await flushMicrotasks();
-      assert.strictEqual(h.ids["authored-review-bar"].hidden, true);
+      assert.strictEqual(typedCard.model.reviewOpen, false);
     }
-    h.advanceTime(500);
-    h.sendPropose(frame, "burst2-11", "make_move", { cell: 3 });
-    await flushMicrotasks();
-    assert.strictEqual(h.ids["authored-review-bar"].hidden, false, "11th in second window must open review bar");
-    h.ids["authored-review-confirm-btn"].click();
-    await flushMicrotasks();
-    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, baselineActions + 21);
+    for (let i = 1; i <= 5; i++) {
+      h.advanceTime(1000);
+      typedCard.dispatchEvent(new FakeCustomEvent("scion-app-run", { detail: { action: "make_move", input: { cell: i % 9 } } }));
+      await flushMicrotasks();
+      assert.strictEqual(typedCard.model.reviewOpen, false);
+    }
+    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, baseline + 10);
 
-    // Next make_move after explicit confirm executes immediately.
-    h.advanceTime(500);
-    h.sendPropose(frame, "burst2-12", "make_move", { cell: 4 });
+    // 11th "none" -> rate-limited, no prompt, no dispatch, skip preserved, cooldown visible.
+    h.advanceTime(1000);
+    typedCard.dispatchEvent(new FakeCustomEvent("scion-app-run", { detail: { action: "make_move", input: { cell: 0 } } }));
     await flushMicrotasks();
-    assert.strictEqual(h.ids["authored-review-bar"].hidden, true, "explicit confirm must resume prompt-free none actions");
-    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, baselineActions + 22);
+    assert.strictEqual(typedCard.model.reviewOpen, false, "typed-app 11th none must not open review");
+    assert.strictEqual(typedCard.model.skipConfirmationByAction["new_game"], true, "typed-app rate-limited none must preserve skips");
+    assert(/rate-limited/i.test(typedCard.model.statusMessage), "typed-app expected visible cooldown notice");
+    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, baseline + 10);
+
+    // Skipped "default" -> prompt fallback and clears skips.
+    typedCard.dispatchEvent(new FakeCustomEvent("scion-app-run", { detail: { action: "new_game", input: {} } }));
+    await flushMicrotasks();
+    assert.strictEqual(typedCard.model.reviewOpen, true, "typed-app skipped default must prompt on burst");
+    assert.strictEqual(typedCard.model.skipConfirmationByAction["new_game"], undefined, "typed-app prompt fallback must clear skips");
+    typedCard.dispatchEvent(new FakeCustomEvent("scion-app-cancel"));
+    await flushMicrotasks();
+
+    // Advance past 60 s -> 0 auto-replay, fresh click dispatches once.
+    h.advanceTime(61000);
+    await flushMicrotasks();
+    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, baseline + 10);
+    typedCard.dispatchEvent(new FakeCustomEvent("scion-app-run", { detail: { action: "make_move", input: { cell: 3 } } }));
+    await flushMicrotasks();
+    assert.strictEqual(typedCard.model.reviewOpen, false);
+    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, baseline + 11);
   }
 
   // =========================================================================
@@ -932,6 +1009,31 @@ function deferred() {
     await flushMicrotasks();
     assert.strictEqual(scCard.model.reviewOpen, false, "status-check confirmation:none must execute immediately");
     assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, 1);
+
+    // 9 more rapid dispatches (total 10 in 60 s), then 11th is rate-limited with no prompt/dispatch.
+    for (let i = 2; i <= 10; i++) {
+      h.advanceTime(1000);
+      scCard.dispatchEvent(new FakeCustomEvent("scion-check-run"));
+      await flushMicrotasks();
+      assert.strictEqual(scCard.model.reviewOpen, false);
+    }
+    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, 10);
+
+    h.advanceTime(1000);
+    scCard.dispatchEvent(new FakeCustomEvent("scion-check-run"));
+    await flushMicrotasks();
+    assert.strictEqual(scCard.model.reviewOpen, false, "status-check 11th none must not open review");
+    assert(/rate-limited/i.test(scCard.model.statusMessage), "status-check expected visible cooldown notice");
+    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, 10);
+
+    // After 60 s cooldown clears: 0 auto-replay, fresh click dispatches once.
+    h.advanceTime(61000);
+    await flushMicrotasks();
+    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, 10);
+    scCard.dispatchEvent(new FakeCustomEvent("scion-check-run"));
+    await flushMicrotasks();
+    assert.strictEqual(scCard.model.reviewOpen, false);
+    assert.strictEqual(h.toolCalls.filter((c) => c.name === "app_action").length, 11);
   }
 
   console.log("ALL_CONFIRMATION_POLICY_TESTS_PASSED");

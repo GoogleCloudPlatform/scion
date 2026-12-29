@@ -201,8 +201,15 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     state.promptFreeDispatchTimestamps.push(now);
   }
 
-  function resetPromptFreeBurstWindow() {
-    state.promptFreeDispatchTimestamps = [];
+  function rateLimitPromptFreeNoneDispatch(actionLabel) {
+    var label = typeof actionLabel === 'string' && actionLabel ? actionLabel : 'This action';
+    state.statusMessage =
+      label +
+      ' is temporarily rate-limited after ' +
+      PROMPT_FREE_BURST_LIMIT +
+      ' rapid actions in 60 seconds. Wait for the cooldown window to clear and try again.';
+    state.liveAnnouncement = state.statusMessage;
+    renderCard();
   }
 
   function tripPromptFreeBurstCircuitBreaker() {
@@ -1498,13 +1505,21 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
       // Policy is pinned strictly from server-loaded manifest actions; never read from iframe propose.
       var policy = resolveActionConfirmationPolicy(action);
-      var shouldDispatchPromptFree =
-        policy === 'none' ||
-        (policy === 'default' && state.skipConfirmationByAction[action.name] === true);
-      if (shouldDispatchPromptFree) {
+      if (policy === 'none') {
+        if (isPromptFreeBurstLimited()) {
+          // Decline with rate_limited, preserve skipConfirmationByAction, no prompt/dispatch/replay.
+          postAuthoredPortMessage('declined', corrId, { reason: 'rate_limited' });
+          rateLimitPromptFreeNoneDispatch(action.label);
+          return;
+        }
+        recordPromptFreeDispatch();
+        submitActionInternal(action.name, checked.value, false, true, corrId);
+        return;
+      }
+      if (policy === 'default' && state.skipConfirmationByAction[action.name] === true) {
         if (!isPromptFreeBurstLimited()) {
           recordPromptFreeDispatch();
-          submitActionInternal(action.name, checked.value, policy === 'default', true, corrId);
+          submitActionInternal(action.name, checked.value, true, true, corrId);
           return;
         }
         tripPromptFreeBurstCircuitBreaker();
@@ -1602,7 +1617,6 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     var policy = resolveActionConfirmationPolicy(action);
     var effectiveWantSkip =
       policy === 'default' && Boolean(skipEl && !skipEl.disabled && wantSkip);
-    resetPromptFreeBurstWindow();
     submitActionInternal(action.name, checked.value, effectiveWantSkip, true, pr.correlationId);
   }
 
@@ -2204,12 +2218,21 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   function onRunIntent() {
     if (state.submitting || state.reviewOpen || !canRunNow()) return;
     var policy = resolveActionConfirmationPolicy(state.matchedAction);
-    var shouldDispatchPromptFree =
-      policy === 'none' || (policy === 'default' && state.skipConfirmationActive);
-    if (shouldDispatchPromptFree) {
+    if (policy === 'none') {
+      if (isPromptFreeBurstLimited()) {
+        rateLimitPromptFreeNoneDispatch(
+          state.matchedAction ? state.matchedAction.label : 'This action'
+        );
+        return;
+      }
+      recordPromptFreeDispatch();
+      submitStatusCheckAction(false);
+      return;
+    }
+    if (policy === 'default' && state.skipConfirmationActive) {
       if (!isPromptFreeBurstLimited()) {
         recordPromptFreeDispatch();
-        submitStatusCheckAction(policy === 'default');
+        submitStatusCheckAction(true);
         return;
       }
       tripPromptFreeBurstCircuitBreaker();
@@ -2231,7 +2254,6 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     var policy = resolveActionConfirmationPolicy(state.matchedAction);
     var wantSkip = policy === 'default' && Boolean(ev && ev.detail && ev.detail.skipConfirmation);
     state.reviewOpen = false;
-    resetPromptFreeBurstWindow();
     submitStatusCheckAction(wantSkip);
   }
 
@@ -2278,13 +2300,19 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     }
 
     var policy = resolveActionConfirmationPolicy(action);
-    var shouldDispatchPromptFree =
-      policy === 'none' ||
-      (policy === 'default' && state.skipConfirmationByAction[action.name] === true);
-    if (shouldDispatchPromptFree) {
+    if (policy === 'none') {
+      if (isPromptFreeBurstLimited()) {
+        rateLimitPromptFreeNoneDispatch(action.label);
+        return;
+      }
+      recordPromptFreeDispatch();
+      submitActionInternal(action.name, checked.value, false, true);
+      return;
+    }
+    if (policy === 'default' && state.skipConfirmationByAction[action.name] === true) {
       if (!isPromptFreeBurstLimited()) {
         recordPromptFreeDispatch();
-        submitActionInternal(action.name, checked.value, policy === 'default', true);
+        submitActionInternal(action.name, checked.value, true, true);
         return;
       }
       tripPromptFreeBurstCircuitBreaker();
@@ -2357,7 +2385,6 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
     var policy = resolveActionConfirmationPolicy(action);
     var wantSkip = policy === 'default' && Boolean(ev && ev.detail && ev.detail.skipConfirmation);
-    resetPromptFreeBurstWindow();
     submitActionInternal(action.name, checked.value, wantSkip, true);
   }
 
