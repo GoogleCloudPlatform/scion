@@ -43,8 +43,9 @@ func TestArtifactChangesStream_EndToEnd(t *testing.T) {
 	enableArtifactsForTest(t, srv)
 
 	setFlags := func(liveRefresh, htmlReviews bool) {
+		cur := srv.experimentRegistry()
 		var active []experiments.Experiment
-		for _, e := range srv.experimentRegistry().All() {
+		for _, e := range cur.All() {
 			switch e.Name {
 			case experiments.ArtifactsLiveRefresh:
 				e.Default = liveRefresh
@@ -53,9 +54,9 @@ func TestArtifactChangesStream_EndToEnd(t *testing.T) {
 			}
 			active = append(active, e)
 		}
-		reg, err := experiments.NewRegistry(active, nil)
+		reg, err := experiments.NewRegistry(active, cur.Retired())
 		require.NoError(t, err)
-		srv.experiments = reg
+		srv.setExperimentRegistry(reg)
 	}
 	setFlags(false, true)
 
