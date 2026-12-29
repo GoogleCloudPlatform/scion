@@ -30,6 +30,29 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// decodeAppLoadMeta verifies that res.Meta contains a non-nil mcpAppMetaKey
+// entry and decodes it into AppLoadResult so missing metadata cannot silently
+// unmarshal as a zero-valued struct.
+func decodeAppLoadMeta(t *testing.T, res *mcp.CallToolResult) AppLoadResult {
+	t.Helper()
+	if res.Meta == nil {
+		t.Fatal("CallToolResult.Meta is nil, expected app metadata")
+	}
+	appMeta, ok := res.Meta[mcpAppMetaKey]
+	if !ok || appMeta == nil {
+		t.Fatalf("CallToolResult.Meta is missing key %q", mcpAppMetaKey)
+	}
+	metaBytes, err := json.Marshal(appMeta)
+	if err != nil {
+		t.Fatalf("marshal _meta[%q]: %v", mcpAppMetaKey, err)
+	}
+	var out AppLoadResult
+	if err := json.Unmarshal(metaBytes, &out); err != nil {
+		t.Fatalf("unmarshal _meta[%q]: %v", mcpAppMetaKey, err)
+	}
+	return out
+}
+
 // TestMCPApps_AppLoad_NoUnconditionalCapabilitiesAndOldViewerGating verifies
 // mixed-version rollout safety for per-action confirmation policies:
 //  1. app_load must NEVER unconditionally inject capabilities (such as
@@ -238,13 +261,9 @@ func TestMCPApps_AppLoad_NoUnconditionalCapabilitiesAndOldViewerGating(t *testin
 	}
 
 	// Verify _meta["scion/app"] has enabled=false, no binding, stripped state, and no authoredBundle.
-	var policyMeta AppLoadResult
-	metaBytes, err := json.Marshal(policyLoadRes.Meta[mcpAppMetaKey])
-	if err != nil {
-		t.Fatalf("marshal policy _meta: %v", err)
-	}
-	if err := json.Unmarshal(metaBytes, &policyMeta); err != nil {
-		t.Fatalf("unmarshal policy _meta: %v", err)
+	policyMeta := decodeAppLoadMeta(t, policyLoadRes)
+	if policyMeta.Seq != 2 {
+		t.Fatalf("policyMeta.Seq = %d, want 2", policyMeta.Seq)
 	}
 	if policyMeta.Enabled {
 		t.Fatal("policyMeta.Enabled = true, want false")
@@ -319,14 +338,7 @@ func TestMCPApps_AppLoad_NoUnconditionalCapabilitiesAndOldViewerGating(t *testin
 		t.Fatalf("legacy summary = %+v, want Enabled=true ActionCount=1", legacySummary)
 	}
 
-	var legacyMeta AppLoadResult
-	legacyMetaBytes, err := json.Marshal(legacyLoadRes.Meta[mcpAppMetaKey])
-	if err != nil {
-		t.Fatalf("marshal legacy _meta: %v", err)
-	}
-	if err := json.Unmarshal(legacyMetaBytes, &legacyMeta); err != nil {
-		t.Fatalf("unmarshal legacy _meta: %v", err)
-	}
+	legacyMeta := decodeAppLoadMeta(t, legacyLoadRes)
 	if !legacyMeta.Enabled || legacyMeta.Binding != legacyBinding {
 		t.Fatalf("legacy meta enabled=%t binding=%q, want enabled=true binding=%q", legacyMeta.Enabled, legacyMeta.Binding, legacyBinding)
 	}
@@ -418,14 +430,7 @@ func TestMCPApps_AppLoad_DisabledWithPolicyActionsNeverMintsBinding(t *testing.T
 		t.Fatalf("app_load returned IsError=true: %+v", loadRes.Content)
 	}
 
-	var meta AppLoadResult
-	metaBytes, err := json.Marshal(loadRes.Meta[mcpAppMetaKey])
-	if err != nil {
-		t.Fatalf("marshal _meta: %v", err)
-	}
-	if err := json.Unmarshal(metaBytes, &meta); err != nil {
-		t.Fatalf("unmarshal _meta: %v", err)
-	}
+	meta := decodeAppLoadMeta(t, loadRes)
 	if meta.Enabled {
 		t.Fatal("meta.Enabled = true, want false")
 	}
