@@ -156,9 +156,10 @@ func (p *pendingAllocation) finish(alloc *BrokerAllocation, err error) {
 // Completion, failure and cleanup act only while the manager still holds this
 // exact claim, so a late cleanup can never clear a newer claim.
 type claim struct {
-	spec CreateSpec
-	pend *pendingAllocation
-	rec  *opRecord
+	spec                CreateSpec
+	pend                *pendingAllocation
+	rec                 *opRecord
+	inheritedUnresolved bool
 }
 
 // abortClaimLocked removes c's registrations and returns its slot, but only
@@ -673,6 +674,8 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 	}
 	// Atomically reserve (or reuse on exact-operation uncertain retry) the slot
 	// and insert an in-flight placeholder before releasing lock for startup.
+	// Record whether this claim inherited an unresolved slot before mutating it.
+	inheritedUnresolved := reuseSlot != nil
 	var slot *slotClaim
 	if reuseSlot != nil {
 		slot = reuseSlot
@@ -687,9 +690,10 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 		}
 	}
 	c := &claim{
-		spec: spec,
-		pend: &pendingAllocation{ready: make(chan struct{}), legacy: coalesceByDesktop, spec: spec, owner: slot.owner},
-		rec:  &opRecord{spec: spec, legacy: coalesceByDesktop},
+		spec:                spec,
+		pend:                &pendingAllocation{ready: make(chan struct{}), legacy: coalesceByDesktop, spec: spec, owner: slot.owner},
+		rec:                 &opRecord{spec: spec, legacy: coalesceByDesktop},
+		inheritedUnresolved: inheritedUnresolved,
 	}
 	m.pending[spec.DesktopID] = c.pend
 	m.pendingByAlloc[spec.AllocationID] = c.pend

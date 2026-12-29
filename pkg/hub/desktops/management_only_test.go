@@ -723,3 +723,94 @@ func TestManagementOnly_SignedHubAdapter_AmbiguousAbsenceRetainsDurableCharge(t 
 	_, _, held = ie.ledger.snapshot()
 	assert.Zero(t, held)
 }
+
+func TestManagementOnly_SignedHubAdapter_RefusedRetryAfterUncertainCreateRetainsCharge(t *testing.T) {
+	ctx := context.Background()
+	ie := newIntentEnv(t, 1)
+
+	mgmtProv := newHubMgmtProvider()
+	mgmtMgr := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID: ie.broker.ID, TargetID: "linux:" + ie.broker.ID,
+		SupportedWorkloads: []string{"desktops"}, EnabledWorkloads: []string{"desktops"},
+		MaxDesktops:        1,
+		ManagementProvider: mgmtProv,
+	})
+	adapter := newControlledDualModeAdapter(ie.adapter)
+	adapter.RegisterBroker(ie.broker.ID, mgmtMgr)
+	adapter.setSelected(ie.broker.ID, true)
+	ie.deps.setAdapter(adapter)
+
+	_, err := ie.handler.ReconcileBroker(ctx, ie.broker.ID)
+	require.NoError(t, err)
+
+	// Attempt 1: provider creates hub-inst-1, then reply is lost.
+	mgmtProv.mu.Lock()
+	mgmtProv.createAfterStore = true
+	mgmtProv.createErr = errors.New("lost create reply")
+	mgmtProv.mu.Unlock()
+
+	resp1 := ie.create(t, "owner-1", CreateDesktopRequest{Name: "Retry-Refused-D1", RequestID: "req-retry-refuse-1"})
+	defer func() { _ = resp1.Body.Close() }()
+	require.Equal(t, http.StatusBadGateway, resp1.StatusCode)
+
+	rows, err := ie.st.ListDesktopsByBroker(ctx, ie.broker.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	d1ID := rows[0].ID
+
+	// Attempt 2: same RequestID retry through signed Hub adapter hits a
+	// pre-start refusal -> must NOT become a definitive refusal and must NOT
+	// release broker slot or Hub budget charge.
+	mgmtProv.mu.Lock()
+	mgmtProv.createAfterStore = false
+	mgmtProv.createErr = fmt.Errorf("%w: transient pre-start refusal", desktop.ErrCreateRefusedBeforeStart)
+	mgmtProv.mu.Unlock()
+
+	resp2 := ie.create(t, "owner-1", CreateDesktopRequest{Name: "Retry-Refused-D1", RequestID: "req-retry-refuse-1"})
+	defer func() { _ = resp2.Body.Close() }()
+	assert.Equal(t, http.StatusBadGateway, resp2.StatusCode, "refused retry after uncertain create must stay retryable, not definitive failure")
+
+	d1Row, err := ie.st.GetDesktop(ctx, d1ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DesktopDispatchAttempted, d1Row.DispatchState, "must not transition to DesktopDispatchRefused")
+	assert.False(t, d1Row.CapacityReleased)
+	assert.False(t, mgmtMgr.DesktopSettledAbsent(d1ID))
+	used, _, rel := mgmtMgr.CapacitySnapshot()
+	assert.Equal(t, 1, used)
+	assert.Zero(t, rel)
+	charges, releases, held := ie.ledger.snapshot()
+	assert.Equal(t, 1, charges)
+	assert.Zero(t, releases)
+	assert.Equal(t, 1, held, "Hub budget charge must remain held after refused retry")
+	mgmtProv.mu.Lock()
+	assert.Len(t, mgmtProv.instances, 1)
+	mgmtProv.mu.Unlock()
+
+	// Attempt 3: provider recovers -> same RequestID retry succeeds with 1 slot & 1 charge.
+	mgmtProv.mu.Lock()
+	mgmtProv.createErr = nil
+	mgmtProv.mu.Unlock()
+	resp3 := ie.create(t, "owner-1", CreateDesktopRequest{Name: "Retry-Refused-D1", RequestID: "req-retry-refuse-1"})
+	require.Equal(t, http.StatusOK, resp3.StatusCode)
+	assert.Equal(t, d1ID, stringID(t, decodeBody(t, resp3)))
+
+	// Confirmed Delete destroys hub-inst-1 and frees both broker slot and Hub charge for reuse.
+	require.Equal(t, http.StatusOK, ie.deleteDesktopHTTP(t, d1ID))
+	mgmtProv.mu.Lock()
+	assert.Equal(t, []string{"hub-inst-1"}, mgmtProv.destroyedIDs)
+	mgmtProv.mu.Unlock()
+	used, _, rel = mgmtMgr.CapacitySnapshot()
+	assert.Zero(t, used)
+	assert.Equal(t, 1, rel)
+	charges, releases, held = ie.ledger.snapshot()
+	assert.Equal(t, 1, charges)
+	assert.Equal(t, 1, releases)
+	assert.Zero(t, held)
+
+	// Fresh Create reuses the freed last slot.
+	resp4 := ie.create(t, "owner-1", CreateDesktopRequest{Name: "Reuse-D2", RequestID: "req-retry-refuse-2"})
+	require.Equal(t, http.StatusCreated, resp4.StatusCode)
+	_ = decodeBody(t, resp4)
+	used, _, _ = mgmtMgr.CapacitySnapshot()
+	assert.Equal(t, 1, used)
+}

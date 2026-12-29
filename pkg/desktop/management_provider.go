@@ -198,21 +198,17 @@ func (m *BrokerDesktopManager) isTerminalLocked(allocationID string) bool {
 	return false
 }
 
-func (m *BrokerDesktopManager) failUncertainManagementCreate(c *claim, instanceID, reason string, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.pending[c.spec.DesktopID] == c.pend {
+func (m *BrokerDesktopManager) failUncertainManagementCreateLocked(c *claim, instanceID, reason string, err error) {
+	pendingOwned := m.pending[c.spec.DesktopID] == c.pend
+	if pendingOwned {
 		delete(m.pending, c.spec.DesktopID)
 	}
 	if m.pendingByAlloc[c.spec.AllocationID] == c.pend {
 		delete(m.pendingByAlloc, c.spec.AllocationID)
 	}
-	// Never call abortClaim or markSettledLocked on a possible dispatch:
-	// retain the slot claim and quarantine record so capacity stays held until
-	// reconciliation or confirmed DestroyInstance. Keep ops/allocOps bound to
-	// c.spec so an exact retry of the same operation can recover without a
-	// second slot charge.
-	if s := m.slots[c.spec.AllocationID]; s != nil && s.owner == c.pend.owner {
+	// Never call abortClaim or markSettledLocked on a possible dispatch, and
+	// never overwrite a newer owner's slot or quarantine record.
+	if s := m.slots[c.spec.AllocationID]; pendingOwned && s != nil && s.owner == c.pend.owner {
 		s.kind = slotQuarantine
 		s.createUnresolved = true
 		s.operationID = c.spec.OperationID
@@ -221,24 +217,40 @@ func (m *BrokerDesktopManager) failUncertainManagementCreate(c *claim, instanceI
 		// overwrite an existing bound instance.
 		_ = bindSlotInstanceLocked(s, instanceID)
 		m.touchLocked(c.spec.AllocationID)
-	}
-	if reason == "" {
-		reason = ReasonInspectUnconfirmed
-	}
-	m.quarantined[c.spec.AllocationID] = &quarantinedAllocation{
-		entry: ProviderEntry{
-			AllocationID: c.spec.AllocationID,
-			DesktopID:    c.spec.DesktopID,
-			ProjectID:    c.spec.ProjectID,
-			Incarnation:  c.spec.Incarnation,
-			Name:         c.spec.Name,
-			Running:      true,
-		},
-		operationID: c.spec.OperationID,
-		instanceID:  instanceID,
-		reason:      reason,
+
+		effectiveInstanceID := s.instanceID
+		if effectiveInstanceID == "" {
+			effectiveInstanceID = instanceID
+		}
+		if effectiveInstanceID == "" {
+			if prev := m.quarantined[c.spec.AllocationID]; prev != nil && prev.operationID == c.spec.OperationID {
+				effectiveInstanceID = prev.instanceID
+			}
+		}
+		if reason == "" {
+			reason = ReasonInspectUnconfirmed
+		}
+		m.quarantined[c.spec.AllocationID] = &quarantinedAllocation{
+			entry: ProviderEntry{
+				AllocationID: c.spec.AllocationID,
+				DesktopID:    c.spec.DesktopID,
+				ProjectID:    c.spec.ProjectID,
+				Incarnation:  c.spec.Incarnation,
+				Name:         c.spec.Name,
+				Running:      true,
+			},
+			operationID: c.spec.OperationID,
+			instanceID:  effectiveInstanceID,
+			reason:      reason,
+		}
 	}
 	c.pend.finish(nil, err)
+}
+
+func (m *BrokerDesktopManager) failUncertainManagementCreate(c *claim, instanceID, reason string, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.failUncertainManagementCreateLocked(c, instanceID, reason, err)
 }
 
 func (m *BrokerDesktopManager) completeManagementCreate(ctx context.Context, mp ManagementProvider, c *claim, brokerID, targetID string) (*BrokerAllocation, error) {
@@ -253,9 +265,26 @@ func (m *BrokerDesktopManager) completeManagementCreate(ctx context.Context, mp 
 	created, err := mp.Create(ctx, req)
 	if err != nil {
 		if errors.Is(err, ErrCreateRefusedBeforeStart) {
-			wrapped := fmt.Errorf("create desktop workload: %w", err)
-			m.abortClaim(c, wrapped)
-			return nil, wrapped
+			m.mu.Lock()
+			s := m.slots[c.spec.AllocationID]
+			freshAndUnbound := !c.inheritedUnresolved &&
+				m.pending[c.spec.DesktopID] == c.pend &&
+				s != nil && s.owner == c.pend.owner &&
+				!s.instanceBound
+			if freshAndUnbound {
+				wrapped := fmt.Errorf("create desktop workload: %w", err)
+				m.abortClaimLocked(c, wrapped)
+				m.mu.Unlock()
+				return nil, wrapped
+			}
+			// Prior uncertainty survives any number of refused retries:
+			// return ErrProviderUnconfirmed only (never wrap a refusal or
+			// drain sentinel) and preserve the slot, bound instance, operation
+			// mapping and quarantine.
+			unconfirmed := fmt.Errorf("%w: create retry refused while prior launch remains unresolved", ErrProviderUnconfirmed)
+			m.failUncertainManagementCreateLocked(c, created.InstanceID, ReasonInspectUnconfirmed, unconfirmed)
+			m.mu.Unlock()
+			return nil, unconfirmed
 		}
 		wrapped := fmt.Errorf("%w: create: %v", ErrProviderUnconfirmed, err)
 		m.failUncertainManagementCreate(c, created.InstanceID, ReasonInspectUnconfirmed, wrapped)

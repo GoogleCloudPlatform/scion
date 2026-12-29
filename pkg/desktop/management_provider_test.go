@@ -1732,3 +1732,268 @@ func TestManagementOnly_PrePublishBarriers(t *testing.T) {
 		assert.Equal(t, slotLive, s.kind)
 	})
 }
+
+func TestManagementOnly_RefusalAfterUncertainCreateRetainsOccupancy(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("without_partial_instance_id_repeated_refusals_and_exact_retry_recovery", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mp.createAfterStore = true
+		mp.createErr = errors.New("lost create reply")
+
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec1 := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec1,
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+
+		// Attempt 2: pre-start refusal with a coalesced waiter joining c.pend.
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		joined := make(chan struct{})
+		var enterOnce, joinOnce sync.Once
+		mp.mu.Lock()
+		mp.createAfterStore = false
+		mp.createErr = fmt.Errorf("%w: transient pre-start refusal", ErrCreateRefusedBeforeStart)
+		mp.onCreate = func(ManagementCreateRequest) {
+			enterOnce.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+		mp.mu.Unlock()
+		mgr.joinedPendingHook = func() {
+			joinOnce.Do(func() { close(joined) })
+		}
+
+		ch1 := make(chan error, 1)
+		go func() {
+			_, cerr := mgr.Create(ctx, spec1)
+			ch1 <- cerr
+		}()
+		<-entered
+		ch2 := make(chan error, 1)
+		go func() {
+			_, cerr := mgr.Create(ctx, spec1)
+			ch2 <- cerr
+		}()
+		<-joined
+		close(release)
+
+		err1 := <-ch1
+		err2 := <-ch2
+		for _, gotErr := range []error{err1, err2} {
+			require.ErrorIs(t, gotErr, ErrProviderUnconfirmed)
+			assert.NotErrorIs(t, gotErr, ErrCreateRefusedBeforeStart)
+			assert.NotErrorIs(t, gotErr, ErrBrokerDraining)
+		}
+
+		// Attempt 3: second consecutive refused retry through signed endpoint.
+		mp.mu.Lock()
+		mp.onCreate = nil
+		mp.mu.Unlock()
+		mgr.joinedPendingHook = nil
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec1,
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+		assert.NotErrorIs(t, err, ErrCreateRefusedBeforeStart)
+		assert.NotErrorIs(t, err, ErrBrokerDraining)
+
+		// Occupancy, provider instance, settled-absent, and conflict guards all hold.
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+		assert.Zero(t, rel)
+		assert.False(t, mgr.DesktopSettledAbsent("desk-1"))
+		mp.mu.Lock()
+		assert.Len(t, mp.instances, 1)
+		mp.mu.Unlock()
+		mgr.mu.Lock()
+		_, tombstoned := mgr.tombstones["alloc-1"]
+		fence := mgr.fences["alloc-1"]
+		mgr.mu.Unlock()
+		assert.False(t, tombstoned)
+		if fence != nil {
+			assert.False(t, fence.terminal)
+		}
+
+		// Another allocation cannot take the last slot; conflicting op cannot take over.
+		spec2 := CreateSpec{
+			OperationID: "op-2", AllocationID: "alloc-2", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-2", Name: "d2", Revision: 1,
+		}
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-2",
+			AllocationID: "alloc-2", Incarnation: 1, Revision: 1, Launch: &spec2,
+		}))
+		require.ErrorIs(t, err, ErrDesktopCapacityExhausted)
+
+		conflictSpec := spec1
+		conflictSpec.OperationID = "op-conflict"
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &conflictSpec,
+		}))
+		require.ErrorIs(t, err, ErrOperationMismatch)
+
+		// Recover via exact retry, confirm matched teardown, and reuse last slot.
+		mp.mu.Lock()
+		mp.createErr = nil
+		mp.mu.Unlock()
+		cres, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec1,
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, StateLive, cres.State)
+
+		dres, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, StateAbsent, dres.State)
+		assert.True(t, dres.Released)
+		mp.mu.Lock()
+		assert.Equal(t, []string{"inst-1"}, mp.destroyedIDs)
+		mp.mu.Unlock()
+
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-2",
+			AllocationID: "alloc-2", Incarnation: 1, Revision: 1, Launch: &spec2,
+		}))
+		require.NoError(t, err)
+		used, _, rel = mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+		assert.Equal(t, 1, rel)
+	})
+
+	t.Run("with_partial_instance_id_repeated_refusals_and_reconcile_recovery", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mp.inspectErr = errors.New("inspect unavailable on attempt 1")
+
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec1 := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec1,
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+
+		// Two consecutive refused retries returning empty InstanceID.
+		mp.mu.Lock()
+		mp.createErr = fmt.Errorf("%w: refused on retry", ErrCreateRefusedBeforeStart)
+		mp.mu.Unlock()
+		for i := 0; i < 2; i++ {
+			_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+				Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+				AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec1,
+			}))
+			require.ErrorIs(t, err, ErrProviderUnconfirmed)
+			assert.NotErrorIs(t, err, ErrCreateRefusedBeforeStart)
+			assert.NotErrorIs(t, err, ErrBrokerDraining)
+		}
+
+		// Bound inst-1, slot, and quarantine instanceID are all preserved.
+		used, _, _ := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+		assert.False(t, mgr.DesktopSettledAbsent("desk-1"))
+		mgr.mu.Lock()
+		assert.Equal(t, "inst-1", mgr.slots["alloc-1"].instanceID)
+		assert.True(t, mgr.slots["alloc-1"].instanceBound)
+		require.NotNil(t, mgr.quarantined["alloc-1"])
+		assert.Equal(t, "inst-1", mgr.quarantined["alloc-1"].instanceID)
+		mgr.mu.Unlock()
+
+		// Recover via authoritative reconciliation, then confirm matched teardown & reuse.
+		mp.mu.Lock()
+		mp.createErr = nil
+		mp.inspectErr = nil
+		mp.mu.Unlock()
+		invRes, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbInventory,
+			Expected: []ExpectedAllocation{{
+				AllocationID: "alloc-1", DesktopID: "desk-1", ProjectID: "proj-1",
+				Incarnation: 1, Revision: 1, OperationID: "op-1", Name: "d1",
+			}},
+		}))
+		require.NoError(t, err)
+		require.Len(t, invRes.Inventory, 1)
+		assert.Equal(t, StateLive, invRes.Inventory[0].State)
+
+		dres, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, StateAbsent, dres.State)
+		assert.True(t, dres.Released)
+		mp.mu.Lock()
+		assert.Equal(t, []string{"inst-1"}, mp.destroyedIDs)
+		mp.mu.Unlock()
+
+		spec2 := CreateSpec{
+			OperationID: "op-2", AllocationID: "alloc-2", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-2", Name: "d2", Revision: 1,
+		}
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-2",
+			AllocationID: "alloc-2", Incarnation: 1, Revision: 1, Launch: &spec2,
+		}))
+		require.NoError(t, err)
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+		assert.Equal(t, 1, rel)
+	})
+
+	t.Run("first_attempt_pre_start_refusal_releases_immediately", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mp.createErr = fmt.Errorf("%w: refused before start", ErrCreateRefusedBeforeStart)
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec1 := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec1,
+		}))
+		require.ErrorIs(t, err, ErrCreateRefusedBeforeStart)
+		used, _, _ := mgr.CapacitySnapshot()
+		assert.Zero(t, used)
+		assert.True(t, mgr.DesktopSettledAbsent("desk-1"))
+
+		// Subsequent create can use the slot immediately.
+		mp.mu.Lock()
+		mp.createErr = nil
+		mp.mu.Unlock()
+		spec2 := CreateSpec{
+			OperationID: "op-2", AllocationID: "alloc-2", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-2", Name: "d2", Revision: 1,
+		}
+		res, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-2",
+			AllocationID: "alloc-2", Incarnation: 1, Revision: 1, Launch: &spec2,
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, StateLive, res.State)
+	})
+}
