@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiverateevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiveupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -348,16 +349,48 @@ func (s *VoiceProactiveStore) SettleCatchupRecap(
 		}
 	}()
 
+	// 1. Fence against playback lease takeover and (for completion) lease
+	// expiry inside the settlement transaction. Acquire the lease lock before
+	// lockOwnerPrefsRow to preserve lock ordering with ClaimCatchupRecap.
+	if !s.isPG() {
+		if err := acquireSQLiteWriteLock(ctx, tx); err != nil {
+			return 0, fmt.Errorf("voice proactive store: acquire sqlite write lock: %w", err)
+		}
+	}
+	var dbNowMs int64
+	if err := tx.QueryRowContext(ctx, s.dbNowMsQuery()).Scan(&dbNowMs); err != nil {
+		return 0, fmt.Errorf("voice proactive store: read db clock: %w", err)
+	}
+	leaseQ := txClient.VoicePlaybackLease.Query().
+		Where(voiceplaybacklease.IDEQ(ownerUID))
+	if s.isPG() {
+		leaseQ = leaseQ.ForUpdate()
+	}
+	leaseRow, err := leaseQ.Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			if err := tx.Commit(); err != nil {
+				return 0, mapError(err)
+			}
+			committed = true
+			return 0, nil
+		}
+		return 0, mapError(err)
+	}
+	if leaseRow.Generation != leaseGen || (completed && leaseRow.ExpiresAtMs <= dbNowMs) {
+		if err := tx.Commit(); err != nil {
+			return 0, mapError(err)
+		}
+		committed = true
+		return 0, nil
+	}
+
 	if err := lockOwnerPrefsRow(ctx, txClient, ownerUID); err != nil {
 		return 0, err
 	}
 
 	var ts time.Time
 	if now.IsZero() {
-		var dbNowMs int64
-		if err := tx.QueryRowContext(ctx, s.dbNowMsQuery()).Scan(&dbNowMs); err != nil {
-			return 0, fmt.Errorf("voice proactive store: read db clock: %w", err)
-		}
 		ts = time.UnixMilli(dbNowMs).UTC()
 	} else {
 		ts = now.UTC().Truncate(time.Microsecond)

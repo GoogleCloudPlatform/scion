@@ -18,6 +18,7 @@ package entadapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiverateevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -912,4 +914,206 @@ func TestVoiceContinuityStore_ProactiveCatchupRecapItemKind(t *testing.T) {
 	offeredDigest, err := cs.ListReplayOfferedItemIDs(ctx, ownerID, store.VoicePlaybackItemProactiveDigest)
 	require.NoError(t, err)
 	require.Empty(t, offeredDigest)
+}
+
+// TestVoiceProactiveUpdate_JSONOmitsRecapFields pins that none of the 7
+// internal recap_* fields leak onto HTTP JSON wire responses for either
+// default untouched rows or populated claimed/settled rows.
+func TestVoiceProactiveUpdate_JSONOmitsRecapFields(t *testing.T) {
+	ctx := context.Background()
+	client := newTestEntClient(t)
+	ps := NewVoiceProactiveStore(client)
+	cs := NewVoiceContinuityStore(client)
+
+	ownerID := uuid.NewString()
+	deviceID := "vd_json_pin"
+	projID, agentID := uuid.NewString(), uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	leaseGen := acquireTestLease(t, cs, ownerID, deviceID, true)
+
+	u1 := seedRecapUpdate(t, ps, ownerID, projID, agentID, "", 1, now.Add(-20*time.Second), "Untouched blocker 1.")
+	u2 := seedRecapUpdate(t, ps, ownerID, projID, agentID, "", 1, now.Add(-10*time.Second), "Untouched blocker 2.")
+
+	forbiddenKeys := []string{
+		"recap_state",
+		"recap_claim_id",
+		"recap_attempt_id",
+		"recap_lease_gen",
+		"recap_claimed_at",
+		"recap_settled_at",
+		"recap_outcome",
+	}
+
+	assertNoRecapJSON := func(label string, u *store.VoiceProactiveUpdate) {
+		t.Helper()
+		raw, err := json.Marshal(u)
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal(raw, &decoded))
+		for _, k := range forbiddenKeys {
+			_, present := decoded[k]
+			require.False(t, present, "%s: JSON wire payload must not expose internal key %q (payload=%s)", label, k, string(raw))
+		}
+	}
+
+	// 1. Default untouched row (RecapState == "none").
+	require.Equal(t, store.VoiceProactiveRecapNone, u1.RecapState)
+	assertNoRecapJSON("default untouched row", u1)
+
+	// 2. Populated claimed + settled row (all 7 recap_* fields non-zero).
+	claim, err := ps.ClaimCatchupRecap(ctx, store.VoiceProactiveRecapClaimInput{
+		OwnerUserID:     ownerID,
+		DeviceID:        deviceID,
+		LeaseGeneration: leaseGen,
+		ConnectCutoffAt: now,
+		Items:           recapKeysFor(u1, u2),
+	})
+	require.NoError(t, err)
+	settled, err := ps.SettleCatchupRecap(ctx, ownerID, claim.ClaimID, claim.AttemptID, leaseGen, true, "completed", now.Add(time.Second))
+	require.NoError(t, err)
+	require.Equal(t, int64(2), settled)
+
+	populated, err := ps.GetUpdate(ctx, ownerID, u1.ID)
+	require.NoError(t, err)
+	require.Equal(t, store.VoiceProactiveRecapCompleted, populated.RecapState)
+	require.NotEmpty(t, populated.RecapClaimID)
+	require.NotEmpty(t, populated.RecapAttemptID)
+	require.Equal(t, leaseGen, populated.RecapLeaseGen)
+	require.NotNil(t, populated.RecapClaimedAt)
+	require.NotNil(t, populated.RecapSettledAt)
+	require.Equal(t, "completed", populated.RecapOutcome)
+	assertNoRecapJSON("populated settled row", populated)
+}
+
+// TestVoiceProactiveStore_CatchupRecap_LateGen1ACKAfterGen2TakeoverBeforeAbandonment
+// verifies that once gen2 takes over the playback lease, a late gen1 completed
+// ACK arriving BEFORE AbandonStaleRecapClaims runs is rejected as a 0-row
+// no-op, leaving the rows claimed until AbandonStaleRecapClaims transitions
+// them to abandoned.
+func TestVoiceProactiveStore_CatchupRecap_LateGen1ACKAfterGen2TakeoverBeforeAbandonment(t *testing.T) {
+	ctx := context.Background()
+	client := newTestEntClient(t)
+	ps := NewVoiceProactiveStore(client)
+	cs := NewVoiceContinuityStore(client)
+
+	ownerID := uuid.NewString()
+	projID, agentID := uuid.NewString(), uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// Tab A acquires gen1 and claims [u1, u2].
+	gen1 := acquireTestLease(t, cs, ownerID, "vd_tab_a", true)
+	u1 := seedRecapUpdate(t, ps, ownerID, projID, agentID, "", 1, now.Add(-20*time.Second), "Item 1.")
+	u2 := seedRecapUpdate(t, ps, ownerID, projID, agentID, "", 1, now.Add(-10*time.Second), "Item 2.")
+
+	claim1, err := ps.ClaimCatchupRecap(ctx, store.VoiceProactiveRecapClaimInput{
+		OwnerUserID:     ownerID,
+		DeviceID:        "vd_tab_a",
+		LeaseGeneration: gen1,
+		ConnectCutoffAt: now,
+		Items:           recapKeysFor(u1, u2),
+	})
+	require.NoError(t, err)
+
+	// Tab B takes over the playback lease at gen2 (AbandonStaleRecapClaims has
+	// NOT run yet).
+	gen2 := acquireTestLease(t, cs, ownerID, "vd_tab_b", true)
+	require.Greater(t, gen2, gen1)
+
+	// Late gen1 completed ACK arrives in the pre-abandonment window -> must be
+	// rejected as a 0-row no-op.
+	n, err := ps.SettleCatchupRecap(ctx, ownerID, claim1.ClaimID, claim1.AttemptID, gen1, true, "completed", now.Add(time.Second))
+	require.NoError(t, err)
+	require.Equal(t, int64(0), n, "late gen1 completed ACK after gen2 takeover must be fenced out even before abandonment")
+
+	// Attempt remains started and rows remain claimed until abandonment runs.
+	att, err := client.VoicePlaybackAttempt.Get(ctx, uuid.MustParse(claim1.AttemptID))
+	require.NoError(t, err)
+	require.Equal(t, voiceplaybackattempt.StateStarted, att.State)
+	for _, id := range []string{u1.ID, u2.ID} {
+		got, err := ps.GetUpdate(ctx, ownerID, id)
+		require.NoError(t, err)
+		require.Equal(t, store.VoiceProactiveRecapClaimed, got.RecapState)
+		require.Empty(t, got.RecapOutcome)
+		require.Nil(t, got.RecapSettledAt)
+	}
+
+	// AbandonStaleRecapClaims on gen2 now cleanly abandons the stale gen1 claim.
+	abandoned, err := ps.AbandonStaleRecapClaims(ctx, ownerID, gen2, now.Add(2*time.Second))
+	require.NoError(t, err)
+	require.Equal(t, int64(2), abandoned)
+
+	attAfter, err := client.VoicePlaybackAttempt.Get(ctx, uuid.MustParse(claim1.AttemptID))
+	require.NoError(t, err)
+	require.Equal(t, voiceplaybackattempt.StateAbandoned, attAfter.State)
+	for _, id := range []string{u1.ID, u2.ID} {
+		got, err := ps.GetUpdate(ctx, ownerID, id)
+		require.NoError(t, err)
+		require.Equal(t, store.VoiceProactiveRecapAbandoned, got.RecapState)
+		require.Equal(t, store.VoiceProactiveRecapAbandoned, got.RecapOutcome)
+		require.NotNil(t, got.RecapSettledAt)
+	}
+}
+
+// TestVoiceProactiveStore_CatchupRecap_ExpiredLeaseBlocksCompletionPreservesInterrupt
+// pins that once a playback lease has expired in DB time, a late completed ACK
+// settles 0 rows (no completion credit), while explicit disconnect/interrupt
+// settlement on the same un-superseded generation and subsequent abandonment
+// recovery remain intact.
+func TestVoiceProactiveStore_CatchupRecap_ExpiredLeaseBlocksCompletionPreservesInterrupt(t *testing.T) {
+	ctx := context.Background()
+	client := newTestEntClient(t)
+	ps := NewVoiceProactiveStore(client)
+	cs := NewVoiceContinuityStore(client)
+
+	ownerID := uuid.NewString()
+	ownerUID := uuid.MustParse(ownerID)
+	projID, agentID := uuid.NewString(), uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	gen1 := acquireTestLease(t, cs, ownerID, "vd_tab_a", true)
+	u1 := seedRecapUpdate(t, ps, ownerID, projID, agentID, "", 1, now.Add(-20*time.Second), "Item 1.")
+	u2 := seedRecapUpdate(t, ps, ownerID, projID, agentID, "", 1, now.Add(-10*time.Second), "Item 2.")
+
+	claim1, err := ps.ClaimCatchupRecap(ctx, store.VoiceProactiveRecapClaimInput{
+		OwnerUserID:     ownerID,
+		DeviceID:        "vd_tab_a",
+		LeaseGeneration: gen1,
+		ConnectCutoffAt: now,
+		Items:           recapKeysFor(u1, u2),
+	})
+	require.NoError(t, err)
+
+	// Force lease expiry in DB time (expires_at_ms in the past, same generation).
+	past := now.Add(-5 * time.Second)
+	_, err = client.VoicePlaybackLease.Update().
+		Where(voiceplaybacklease.IDEQ(ownerUID)).
+		SetExpiresAt(past).
+		SetExpiresAtMs(past.UnixMilli()).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// Late completed ACK on expired lease must settle 0 rows (no completion credit).
+	n, err := ps.SettleCatchupRecap(ctx, ownerID, claim1.ClaimID, claim1.AttemptID, gen1, true, "completed", time.Time{})
+	require.NoError(t, err)
+	require.Equal(t, int64(0), n, "expired lease must block completion credit")
+
+	att, err := client.VoicePlaybackAttempt.Get(ctx, uuid.MustParse(claim1.AttemptID))
+	require.NoError(t, err)
+	require.Equal(t, voiceplaybackattempt.StateStarted, att.State)
+	got1, err := ps.GetUpdate(ctx, ownerID, u1.ID)
+	require.NoError(t, err)
+	require.Equal(t, store.VoiceProactiveRecapClaimed, got1.RecapState)
+
+	// Interruption teardown on the same un-superseded generation still succeeds.
+	interrupted, err := ps.SettleCatchupRecap(ctx, ownerID, claim1.ClaimID, claim1.AttemptID, gen1, false, "disconnected", time.Time{})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), interrupted)
+
+	attAfter, err := client.VoicePlaybackAttempt.Get(ctx, uuid.MustParse(claim1.AttemptID))
+	require.NoError(t, err)
+	require.Equal(t, voiceplaybackattempt.StateInterrupted, attAfter.State)
+	got1After, err := ps.GetUpdate(ctx, ownerID, u1.ID)
+	require.NoError(t, err)
+	require.Equal(t, store.VoiceProactiveRecapInterrupted, got1After.RecapState)
+	require.Equal(t, "disconnected", got1After.RecapOutcome)
 }

@@ -250,13 +250,13 @@ type VoiceProactiveUpdate struct {
 	ActedOnAt            *time.Time `json:"acted_on_at,omitempty"`
 	ClaimedLeaseGen      int64      `json:"claimed_lease_gen"`
 	AttemptState         string     `json:"attempt_state"`
-	RecapState           string     `json:"recap_state,omitempty"`
-	RecapClaimID         string     `json:"recap_claim_id,omitempty"`
-	RecapAttemptID       string     `json:"recap_attempt_id,omitempty"`
-	RecapLeaseGen        int64      `json:"recap_lease_gen,omitempty"`
-	RecapClaimedAt       *time.Time `json:"recap_claimed_at,omitempty"`
-	RecapSettledAt       *time.Time `json:"recap_settled_at,omitempty"`
-	RecapOutcome         string     `json:"recap_outcome,omitempty"`
+	RecapState           string     `json:"-"`
+	RecapClaimID         string     `json:"-"`
+	RecapAttemptID       string     `json:"-"`
+	RecapLeaseGen        int64      `json:"-"`
+	RecapClaimedAt       *time.Time `json:"-"`
+	RecapSettledAt       *time.Time `json:"-"`
+	RecapOutcome         string     `json:"-"`
 	CursorSeq            int64      `json:"cursor_seq"`
 	Revision             int64      `json:"revision"`
 	CreatedAt            time.Time  `json:"created_at"`
