@@ -817,6 +817,14 @@ const CapabilityProactive = "proactive"
 // unless it is echoed in session.ready.capabilities.
 const CapabilityAppReadinessV1 = "app_readiness_v1"
 
+// CapabilityProactiveCatchupRecapV1 is the composable session capability that
+// opts a client into grouped proactive catch-up recap speech. It requires
+// SubprotocolV1Ext and a granted CapabilityProactive: the Hub echoes it in
+// session.ready.capabilities only when the hello requested it, the ext
+// subprotocol was selected, and proactive was granted. It is renegotiated on
+// every connection with no sticky grant across reconnect or resume.
+const CapabilityProactiveCatchupRecapV1 = "proactive_catchup_recap_v1"
+
 // CapabilityRecall is the independent session capability for voice recall
 // controls, negotiated orthogonally to auto_turns, draft, and continuity.
 const CapabilityRecall = "recall"
