@@ -386,10 +386,9 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
 
     const wsUrls: string[] = [];
     const nonLoopbackRequests: string[] = [];
+    const uploadRequests: string[] = [];
     page.on('websocket', (ws) => {
-      if (!ws.url().startsWith('ws://127.0.0.1:24678/')) {
-        wsUrls.push(ws.url());
-      }
+      wsUrls.push(ws.url());
     });
     page.on('request', (req) => {
       const url = new URL(req.url());
@@ -400,6 +399,11 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
         url.hostname !== 'localhost'
       ) {
         nonLoopbackRequests.push(req.url());
+      }
+      const method = req.method().toUpperCase();
+      const body = req.postDataBuffer();
+      if ((method !== 'GET' && method !== 'HEAD') || (body && body.byteLength > 0)) {
+        uploadRequests.push(`${method} ${req.url()} (${body?.byteLength ?? 0}B)`);
       }
     });
 
@@ -435,10 +439,9 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
     expect(armedState.state.hotwordArmed).toBe(true);
     expect(armedState.state.micState).toBe('on_device');
     expect(armedState.engineLoaded).toBe(true);
-    expect(wsUrls).toHaveLength(0);
-    expect(nonLoopbackRequests).toHaveLength(0);
 
-    // Verify Stop disarms cleanly.
+    // Verify Stop disarms cleanly and zero WebSockets, external requests, or
+    // audio uploads occurred through Stop.
     await page.locator('scion-page-voice [data-voice-hotword-stop]').click();
     await page.waitForFunction(
       () => !(window as unknown as LabWindow).__HOTWORD_LAB__.getState().hotwordArmed,
@@ -450,6 +453,9 @@ test.describe('VM-3C-hotword Slice 2 — in-page mock lab, hardening & expanded 
     );
     expect(stoppedState.hotwordArmed).toBe(false);
     expect(stoppedState.micState).toBe('mic_off');
+    expect(wsUrls).toEqual([]);
+    expect(nonLoopbackRequests).toEqual([]);
+    expect(uploadRequests).toEqual([]);
   });
 
   test('exercises real visible page controls bound to InPageMockReceiver (hotword, Clear during replay, disarm-unavailable purge, and manual mode) with zero network audio', async ({
