@@ -298,4 +298,150 @@ describe('scion-profile-voice-proactive', () => {
     const body = JSON.parse(init.body) as { muted: boolean };
     expect(body.muted).toBe(true);
   });
+
+  it('keeps unset quiet_timezone unset without browser auto-prefill while listing browser zone in select', async () => {
+    const origDTF = Intl.DateTimeFormat;
+    const dtfSpy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (
+      this: Intl.DateTimeFormat,
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions
+    ) {
+      const real = new origDTF(locales, options);
+      if (options?.timeZone === undefined) {
+        return {
+          ...real,
+          resolvedOptions: () => ({
+            ...real.resolvedOptions(),
+            timeZone: 'Pacific/Auckland',
+          }),
+        } as Intl.DateTimeFormat;
+      }
+      return real;
+    } as unknown as typeof Intl.DateTimeFormat);
+
+    try {
+      await mount(makePrefs({ quiet_timezone: '', timezone_verified: false }));
+
+      const tzSelect = el.shadowRoot!.querySelector<HTMLSelectElement>('#proactive-quiet-tz')!;
+      expect(tzSelect.value).toBe('');
+
+      const optionValues = Array.from(tzSelect.options).map((o) => o.value);
+      expect(optionValues).toContain('');
+      expect(optionValues).toContain('Pacific/Auckland');
+
+      const status = el.shadowRoot!.querySelector('[data-proactive-tz-status]')!;
+      expect(status.getAttribute('data-verified')).toBe('false');
+      expect(status.textContent).toContain('Select a verified time zone to enable quiet hours');
+    } finally {
+      dtfSpy.mockRestore();
+    }
+  });
+
+  it('transitions verified status when selecting and clearing quiet_timezone and saves quiet-hours payload', async () => {
+    await mount(
+      makePrefs({
+        quiet_hours_enabled: false,
+        quiet_start_minute: null,
+        quiet_end_minute: null,
+        quiet_timezone: '',
+        timezone_verified: false,
+        revision: 1,
+      })
+    );
+
+    const quietToggle = el.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-proactive-quiet-enabled]'
+    )!;
+    const startInput = el.shadowRoot!.querySelector<HTMLInputElement>('#proactive-quiet-start')!;
+    const endInput = el.shadowRoot!.querySelector<HTMLInputElement>('#proactive-quiet-end')!;
+    const tzSelect = el.shadowRoot!.querySelector<HTMLSelectElement>('#proactive-quiet-tz')!;
+
+    quietToggle.checked = true;
+    quietToggle.dispatchEvent(new Event('change'));
+    startInput.value = '22:00';
+    startInput.dispatchEvent(new Event('input'));
+    endInput.value = '07:00';
+    endInput.dispatchEvent(new Event('input'));
+    tzSelect.value = 'America/New_York';
+    tzSelect.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    let status = el.shadowRoot!.querySelector('[data-proactive-tz-status]')!;
+    expect(status.getAttribute('data-verified')).toBe('true');
+    expect(status.textContent).toContain('Verified time zone (America/New_York)');
+
+    const saved = makePrefs({
+      quiet_hours_enabled: true,
+      quiet_start_minute: 22 * 60,
+      quiet_end_minute: 7 * 60,
+      quiet_timezone: 'America/New_York',
+      timezone_verified: true,
+      revision: 2,
+    });
+    fetchMock.mockResolvedValueOnce(jsonRes(saved, 200));
+
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-proactive-save]')!.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-proactive-account-saved]')).toBeTruthy();
+    });
+
+    const putCall = fetchMock.mock.calls.find(
+      ([url, init]) => url === '/api/v1/voice/proactive/preferences' && init?.method === 'PUT'
+    );
+    expect(putCall).toBeTruthy();
+    const putBody = JSON.parse(String((putCall![1] as { body: string }).body)) as {
+      quiet_hours_enabled: boolean;
+      quiet_start_minute: number | null;
+      quiet_end_minute: number | null;
+      quiet_timezone: string;
+    };
+    expect(putBody.quiet_hours_enabled).toBe(true);
+    expect(putBody.quiet_start_minute).toBe(22 * 60);
+    expect(putBody.quiet_end_minute).toBe(7 * 60);
+    expect(putBody.quiet_timezone).toBe('America/New_York');
+
+    // Clearing the timezone transitions status back to unverified.
+    tzSelect.value = '';
+    tzSelect.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    status = el.shadowRoot!.querySelector('[data-proactive-tz-status]')!;
+    expect(status.getAttribute('data-verified')).toBe('false');
+    expect(status.textContent).toContain('Select a verified time zone to enable quiet hours');
+  });
+
+  it('respects server savedPrefs.timezone_verified=false over client isValidTimeZone while draft matches saved zone', async () => {
+    await mount(
+      makePrefs({
+        quiet_hours_enabled: true,
+        quiet_timezone: 'America/New_York',
+        timezone_verified: false,
+      })
+    );
+
+    const tzSelect = el.shadowRoot!.querySelector<HTMLSelectElement>('#proactive-quiet-tz')!;
+    const selectedOpt = tzSelect.querySelector<HTMLOptionElement>('option[selected]');
+    expect(selectedOpt?.value).toBe('America/New_York');
+
+    let status = el.shadowRoot!.querySelector('[data-proactive-tz-status]')!;
+    expect(status.getAttribute('data-verified')).toBe('false');
+    expect(status.textContent).toContain('Select a verified time zone to enable quiet hours');
+
+    // Selecting a different valid zone uses client validation until saved.
+    tzSelect.value = 'Europe/London';
+    tzSelect.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    status = el.shadowRoot!.querySelector('[data-proactive-tz-status]')!;
+    expect(status.getAttribute('data-verified')).toBe('true');
+    expect(status.textContent).toContain('Verified time zone (Europe/London)');
+
+    // Switching back to the saved zone restores server-reported unverified authority.
+    tzSelect.value = 'America/New_York';
+    tzSelect.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    status = el.shadowRoot!.querySelector('[data-proactive-tz-status]')!;
+    expect(status.getAttribute('data-verified')).toBe('false');
+  });
 });

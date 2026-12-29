@@ -282,6 +282,25 @@ func TestQuietHoursMatrix_DSTWallClockSemantics(t *testing.T) {
 		require.False(t, IsInQuietHours(p, utc(time.March, 14, 8, 0)), "04:00 EDT")
 	})
 
+	t.Run("end_inside_gap_ends_at_0300_wall", func(t *testing.T) {
+		// 01:30-02:30 on 2027-03-14: quiet 01:30-01:59 EST, then 07:00Z jumps
+		// to 03:00 EDT (curMin=180 >= 150), ending quiet hours after 30 elapsed min.
+		p := qhPrefs(true, zone, qhInt(qhMin(1, 30)), qhInt(qhMin(2, 30)))
+		require.False(t, IsInQuietHours(p, utc(time.March, 14, 6, 29)), "01:29 EST precedes start")
+		require.True(t, IsInQuietHours(p, utc(time.March, 14, 6, 30)), "01:30 EST inclusive start")
+		require.True(t, IsInQuietHours(p, utc(time.March, 14, 6, 59)), "01:59 EST last minute before gap")
+		require.False(t, IsInQuietHours(p, utc(time.March, 14, 7, 0)), "03:00 EDT past end inside gap")
+		quiet := 0
+		for at := utc(time.March, 14, 5, 0); at.Before(utc(time.March, 14, 9, 0)); at = at.Add(time.Minute) {
+			got := IsInQuietHours(p, at)
+			require.Equal(t, qhReference(true, zone, p.QuietStartMinute, p.QuietEndMinute, at), got, at.String())
+			if got {
+				quiet++
+			}
+		}
+		require.Equal(t, 30, quiet, "01:30-02:30 spans 30 elapsed minutes across the spring-forward gap")
+	})
+
 	t.Run("fall_back_repeated_hour_is_quiet_twice", func(t *testing.T) {
 		// 05:30Z = 01:30 EDT; 06:30Z = 01:30 EST (same wall reading twice).
 		first, second := utc(time.November, 7, 5, 30), utc(time.November, 7, 6, 30)
@@ -305,6 +324,46 @@ func TestQuietHoursMatrix_DSTWallClockSemantics(t *testing.T) {
 		require.True(t, IsInQuietHours(p, utc(time.November, 7, 5, 10)), "01:10 EDT")
 		require.True(t, IsInQuietHours(p, utc(time.November, 7, 6, 10)), "01:10 EST")
 		require.False(t, IsInQuietHours(p, utc(time.November, 7, 6, 30)), "01:30 EST is the exclusive end")
+	})
+
+	t.Run("fall_back_window_inside_repeated_hour_has_non_quiet_interlude", func(t *testing.T) {
+		// 01:00-01:30 on 2027-11-07: quiet 01:00-01:29 EDT, non-quiet 01:30-01:59 EDT,
+		// then re-enters quiet hours at 01:00-01:29 EST before ending at 01:30 EST.
+		p := qhPrefs(true, zone, qhInt(qhMin(1, 0)), qhInt(qhMin(1, 30)))
+		require.False(t, IsInQuietHours(p, utc(time.November, 7, 4, 59)), "00:59 EDT")
+		require.True(t, IsInQuietHours(p, utc(time.November, 7, 5, 0)), "01:00 EDT first entry")
+		require.True(t, IsInQuietHours(p, utc(time.November, 7, 5, 29)), "01:29 EDT")
+		require.False(t, IsInQuietHours(p, utc(time.November, 7, 5, 30)), "01:30 EDT temporary non-quiet interlude starts")
+		require.False(t, IsInQuietHours(p, utc(time.November, 7, 5, 59)), "01:59 EDT temporary non-quiet interlude continues")
+		require.True(t, IsInQuietHours(p, utc(time.November, 7, 6, 0)), "01:00 EST re-enters quiet hours")
+		require.True(t, IsInQuietHours(p, utc(time.November, 7, 6, 29)), "01:29 EST")
+		require.False(t, IsInQuietHours(p, utc(time.November, 7, 6, 30)), "01:30 EST final exclusive end")
+	})
+
+	t.Run("fall_back_end_inside_repeated_hour_reenters_on_standard_time", func(t *testing.T) {
+		// 00:00-01:30 on 2027-11-07: exits at 01:30 EDT, stays non-quiet through
+		// 01:59 EDT, then re-enters quiet hours at 01:00 EST until 01:30 EST.
+		p := qhPrefs(true, zone, qhInt(0), qhInt(qhMin(1, 30)))
+		require.True(t, IsInQuietHours(p, utc(time.November, 7, 5, 29)), "01:29 EDT")
+		require.False(t, IsInQuietHours(p, utc(time.November, 7, 5, 30)), "01:30 EDT temporary non-quiet interlude")
+		require.False(t, IsInQuietHours(p, utc(time.November, 7, 5, 59)), "01:59 EDT still non-quiet before fallback")
+		require.True(t, IsInQuietHours(p, utc(time.November, 7, 6, 0)), "01:00 EST re-enters quiet hours")
+		require.True(t, IsInQuietHours(p, utc(time.November, 7, 6, 29)), "01:29 EST")
+		require.False(t, IsInQuietHours(p, utc(time.November, 7, 6, 30)), "01:30 EST final exclusive end")
+	})
+
+	t.Run("fall_back_start_inside_repeated_hour_exits_temporarily_at_0100_est", func(t *testing.T) {
+		// 01:30-03:00 on 2027-11-07: quiet 01:30-01:59 EDT, exits at 01:00-01:29 EST,
+		// then re-enters at 01:30 EST until 03:00 EST.
+		p := qhPrefs(true, zone, qhInt(qhMin(1, 30)), qhInt(qhMin(3, 0)))
+		require.False(t, IsInQuietHours(p, utc(time.November, 7, 5, 29)), "01:29 EDT precedes start")
+		require.True(t, IsInQuietHours(p, utc(time.November, 7, 5, 30)), "01:30 EDT first entry")
+		require.True(t, IsInQuietHours(p, utc(time.November, 7, 5, 59)), "01:59 EDT")
+		require.False(t, IsInQuietHours(p, utc(time.November, 7, 6, 0)), "01:00 EST temporary non-quiet interlude")
+		require.False(t, IsInQuietHours(p, utc(time.November, 7, 6, 29)), "01:29 EST still non-quiet")
+		require.True(t, IsInQuietHours(p, utc(time.November, 7, 6, 30)), "01:30 EST re-enters quiet hours")
+		require.True(t, IsInQuietHours(p, utc(time.November, 7, 7, 59)), "02:59 EST")
+		require.False(t, IsInQuietHours(p, utc(time.November, 7, 8, 0)), "03:00 EST exclusive end")
 	})
 }
 
