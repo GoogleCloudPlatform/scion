@@ -44,6 +44,39 @@ func RequestOfSpec(spec *api.ResourceSpec) (Request, error) {
 	return Request{CPUMillis: cpu, MemoryMiB: mem}, nil
 }
 
+// RequestOfEffectiveSpec measures the request a Kubernetes pod will
+// actually be scheduled with: the common spec with the cpu/memory entries
+// of kubernetes.resources folded over it, mirroring
+// buildK8sResourceRequirements, where that map is applied on top and wins
+// over the common spec for both requests and limits. Measuring only the
+// common spec would let an agent declare a small resources request for
+// budget accounting while kubernetes.resources raises the pod's effective
+// CPU/memory far above the charge and the ceiling derived from it.
+// Extended resources in the map (for example GPUs) are not priced by the
+// budget and are ignored here, as they are in RequestOfSpec.
+func RequestOfEffectiveSpec(spec *api.ResourceSpec, k8s *api.K8sResources) (Request, error) {
+	if k8s == nil {
+		return RequestOfSpec(spec)
+	}
+	effective := api.ResourceSpec{}
+	if spec != nil {
+		effective = *spec
+	}
+	if v, ok := k8s.Requests["cpu"]; ok {
+		effective.Requests.CPU = v
+	}
+	if v, ok := k8s.Requests["memory"]; ok {
+		effective.Requests.Memory = v
+	}
+	if v, ok := k8s.Limits["cpu"]; ok {
+		effective.Limits.CPU = v
+	}
+	if v, ok := k8s.Limits["memory"]; ok {
+		effective.Limits.Memory = v
+	}
+	return RequestOfSpec(&effective)
+}
+
 // measure parses one dimension: request when set, else limit.
 func measure(request, limit, name string, parse func(string) (int64, error)) (int64, error) {
 	field, value := "requests."+name, request

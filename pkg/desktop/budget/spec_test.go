@@ -100,3 +100,50 @@ func TestRequestExceeds(t *testing.T) {
 		t.Fatal("an unspecified request fits any ceiling")
 	}
 }
+
+func TestRequestOfEffectiveSpec(t *testing.T) {
+	spec := &api.ResourceSpec{
+		Requests: api.ResourceList{CPU: "500m", Memory: "512Mi"},
+		Limits:   api.ResourceList{CPU: "500m", Memory: "512Mi"},
+	}
+	cases := []struct {
+		name string
+		spec *api.ResourceSpec
+		k8s  *api.K8sResources
+		want Request
+	}{
+		{"nil kubernetes resources measures the common spec", spec, nil, Request{CPUMillis: 500, MemoryMiB: 512}},
+		{"kubernetes requests override the charge", spec, &api.K8sResources{
+			Requests: map[string]string{"cpu": "64", "memory": "256Gi"},
+			Limits:   map[string]string{"cpu": "64", "memory": "256Gi"},
+		}, Request{CPUMillis: 64000, MemoryMiB: 262144}},
+		{"kubernetes limit fills an unset request", &api.ResourceSpec{}, &api.K8sResources{
+			Limits: map[string]string{"cpu": "4", "memory": "8Gi"},
+		}, Request{CPUMillis: 4000, MemoryMiB: 8192}},
+		{"one dimension overridden, the other from the common spec", spec, &api.K8sResources{
+			Requests: map[string]string{"cpu": "2"},
+		}, Request{CPUMillis: 2000, MemoryMiB: 512}},
+		{"extended resources are not priced", spec, &api.K8sResources{
+			Requests: map[string]string{"nvidia.com/gpu": "8"},
+		}, Request{CPUMillis: 500, MemoryMiB: 512}},
+		{"nil spec with kubernetes requests", nil, &api.K8sResources{
+			Requests: map[string]string{"cpu": "1", "memory": "1Gi"},
+		}, Request{CPUMillis: 1000, MemoryMiB: 1024}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := RequestOfEffectiveSpec(tc.spec, tc.k8s)
+			if err != nil {
+				t.Fatalf("RequestOfEffectiveSpec: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("RequestOfEffectiveSpec = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+	if _, err := RequestOfEffectiveSpec(spec, &api.K8sResources{
+		Requests: map[string]string{"cpu": "lots"},
+	}); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("malformed kubernetes cpu: err = %v, want ErrInvalidRequest", err)
+	}
+}

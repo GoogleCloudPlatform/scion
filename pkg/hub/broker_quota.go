@@ -284,8 +284,13 @@ func agentBudgetAdmissionEnabled(s *Server) bool {
 // agentBudgetRequest is the resource request the hub charges agent for: the
 // agent's own resources (AppliedConfig.InlineConfig.Resources, which at
 // create already merged the project defaults) over the hub's operational
-// agent_defaults.resources, measured by budget.RequestOfSpec (requests,
-// else limits, per dimension). The tiers only the Runtime Broker resolves
+// agent_defaults.resources, with the cpu/memory entries of the agent's
+// kubernetes.resources folded over the result
+// (budget.RequestOfEffectiveSpec: requests, else limits, per dimension).
+// The pod spec applies that map on top of the common spec, so charging
+// only the common spec would under-charge an agent that raises its
+// effective CPU/memory through kubernetes.resources. The tiers only the
+// Runtime Broker resolves
 // (its settings default_resources, profile and harness-override resources)
 // are not known here; the broker checks the request it resolves against
 // the charged ceiling before anything runs (agentBudgetCeiling). A
@@ -297,10 +302,14 @@ func agentBudgetRequest(s *Server, agent *store.Agent) (budget.Request, error) {
 		base = &cp
 	}
 	var own *api.ResourceSpec
+	var k8s *api.K8sResources
 	if agent != nil && agent.AppliedConfig != nil && agent.AppliedConfig.InlineConfig != nil {
 		own = agent.AppliedConfig.InlineConfig.Resources
+		if agent.AppliedConfig.InlineConfig.Kubernetes != nil {
+			k8s = agent.AppliedConfig.InlineConfig.Kubernetes.Resources
+		}
 	}
-	return budget.RequestOfSpec(config.MergeResourceSpec(base, own))
+	return budget.RequestOfEffectiveSpec(config.MergeResourceSpec(base, own), k8s)
 }
 
 // agentBudgetAdmit charges agent against its Runtime Broker's shared budget
