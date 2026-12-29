@@ -185,12 +185,13 @@ func (s *Session) DeliverInitialBacklog(ctx context.Context, replies []IncomingR
 	// Flush all backlog reply.cards to the transport before any synthesis or
 	// linked-recap rendering starts so a slow or stalled render/TTS never
 	// delays visible cards.
+	startEpoch := s.epoch
+	startCancelSeq := s.cancelSeq
 	if notify := s.onOutboundReady; notify != nil {
-		startEpoch := s.epoch
 		s.mu.Unlock()
 		notify()
 		s.mu.Lock()
-		if !s.connected || !s.reconciled || s.epoch != startEpoch {
+		if !s.connected || !s.reconciled || s.epoch != startEpoch || s.cancelSeq != startCancelSeq {
 			return nil
 		}
 	}
@@ -220,18 +221,25 @@ func (s *Session) DeliverInitialBacklog(ctx context.Context, replies []IncomingR
 		if singleEligible.Completed || singleEligible.Dismissed {
 			return nil
 		}
-		startEpoch := s.epoch
-		singleEligible.AwaitExplicitSelection = false
+		accessEpoch := s.epoch
+		accessCancelSeq := s.cancelSeq
 		allowed := s.accessAllowedWithUnlockLocked(ctx, singleEligible.SenderAgentID)
-		if s.epoch != startEpoch {
+		if s.epoch != accessEpoch {
+			return nil
+		}
+		if s.cancelSeq != accessCancelSeq {
+			if !singleEligible.Completed && !singleEligible.Dismissed {
+				singleEligible.AwaitExplicitSelection = true
+			}
 			return nil
 		}
 		if allowed {
-			if !singleEligible.Completed && !singleEligible.Dismissed && !singleEligible.AwaitExplicitSelection &&
+			if !singleEligible.Completed && !singleEligible.Dismissed &&
 				s.canEmitAudioLocked() &&
 				s.activePlayback == nil && s.activeSynthID == 0 &&
 				s.pendingCardPlay == nil && s.activeCardPlay == nil &&
 				s.pendingReplyPlay == nil && s.activeReplyPlay == nil {
+				singleEligible.AwaitExplicitSelection = false
 				s.playReplyWithCueLocked(ctx, singleEligible, "arrival_cue_"+singleEligible.MessageID, "", false)
 			}
 		} else {

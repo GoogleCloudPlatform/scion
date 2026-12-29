@@ -524,6 +524,7 @@ type Session struct {
 	epoch          uint64
 	generation     uint64
 	outputFence    uint64
+	cancelSeq      uint64
 	turnSeq        uint64
 	inFlightTurnID uint64
 	// runningRequestID/runningUtteranceID identify the turn the serial runner
@@ -2648,6 +2649,7 @@ func (s *Session) HandleSessionCancelWithScope(msg SessionCancelMessage) (scope 
 	s.cancelPendingCuesLocked("cancelled by client")
 	s.clearPendingInboxConfirmLocked()
 	if msg.PlaybackID == "" && msg.Generation >= s.generation {
+		s.cancelSeq++
 		s.cancelReplyPlayForStopLocked()
 		if s.activeSynthID != 0 {
 			s.cancelInFlightSynthLocked()

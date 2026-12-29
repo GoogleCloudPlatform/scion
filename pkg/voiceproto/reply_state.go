@@ -48,6 +48,7 @@ func (s *Session) HandleSilence(msg SessionSilenceMessage) error {
 		return err
 	}
 	s.lastActivity = s.clock()
+	s.cancelSeq++
 
 	if s.activeReplyPlay != nil {
 		if r, ok := s.replies[s.activeReplyPlay.MessageID]; ok && !r.Completed && !r.Dismissed {

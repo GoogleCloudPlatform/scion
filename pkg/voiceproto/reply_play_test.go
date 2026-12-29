@@ -507,6 +507,171 @@ func TestRehearsal12607_DeliverInitialBacklog_AbortsSinglePlayOnEpochChangeDurin
 	}
 }
 
+func TestRehearsal12607_DeliverInitialBacklog_SingleStopFlushAccessStaleAndPositive(t *testing.T) {
+	ctx := context.Background()
+
+	for _, mode := range []string{
+		"stop_during_pre_synth_flush",
+		"stop_during_access_check",
+		"stale_epoch_cancel_during_access_check",
+		"stale_generation_cancel_during_access_check",
+		"unrelated_playback_cancel_during_access_check",
+		"reconnect_during_access_check",
+		"positive_no_stop",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			prov := newRehearsalGatedProvider("msg-bl-single", true)
+			close(prov.release)
+
+			sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_bl_single_" + mode})
+			ready1, err := sess.HandleHello(ctx, SessionHelloMessage{
+				V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+				Audio:        DefaultAudioFormat(),
+				Capabilities: []string{CapabilityCatchupRecapV1},
+			})
+			if err != nil {
+				t.Fatalf("HandleHello 1: %v", err)
+			}
+			// Advance to epoch 2 so ready1.Epoch is a valid non-zero stale epoch.
+			ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+				V: ProtocolVersion, Type: TypeSessionHello, SessionID: ready1.SessionID,
+				ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+				Capabilities: []string{CapabilityCatchupRecapV1},
+			})
+			if err != nil {
+				t.Fatalf("HandleHello 2: %v", err)
+			}
+			_, _ = sess.DrainOutbound()
+
+			if mode == "stale_generation_cancel_during_access_check" {
+				// Complete an earlier reply so s.generation >= 2.
+				if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+					MessageID: "msg-bl-prev", Sender: "build-prev", SenderAgentID: "agent-prev",
+					Project: "alpha", Summary: "Earlier reply.", FrameCount: 1,
+				}); err != nil {
+					t.Fatalf("DeliverDelayedReply prev: %v", err)
+				}
+				msgs, _ := sess.DrainOutbound()
+				for _, m := range msgs {
+					if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply {
+						if err := sess.HandlePlaybackAck(ctx, PlaybackAckMessage{
+							V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready.Epoch,
+							PlaybackID: pb.PlaybackID, Generation: pb.Generation,
+							Seq: 0, Status: PlaybackAckCompleted,
+						}); err != nil {
+							t.Fatalf("HandlePlaybackAck prev: %v", err)
+						}
+					}
+				}
+				_, _ = sess.DrainOutbound()
+			}
+
+			if mode == "stop_during_pre_synth_flush" {
+				var flushOnce sync.Once
+				unreg := sess.SetOnOutboundReady(func() {
+					_, _ = sess.DrainOutbound()
+					flushOnce.Do(func() {
+						if err := sess.HandleSessionCancel(SessionCancelMessage{
+							V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready.Epoch, Generation: 1, Reason: "user_stop",
+						}); err != nil {
+							t.Errorf("HandleSessionCancel during flush: %v", err)
+						}
+					})
+				})
+				defer unreg()
+			}
+
+			var checkOnce sync.Once
+			sess.SetAccessChecker(func(_ context.Context, _ string) bool {
+				checkOnce.Do(func() {
+					switch mode {
+					case "stop_during_access_check":
+						if err := sess.HandleSessionCancel(SessionCancelMessage{
+							V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready.Epoch, Generation: 1, Reason: "user_stop",
+						}); err != nil {
+							t.Errorf("HandleSessionCancel during access check: %v", err)
+						}
+					case "stale_epoch_cancel_during_access_check":
+						if err := sess.HandleSessionCancel(SessionCancelMessage{
+							V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready1.Epoch, Generation: 1, Reason: "stale_epoch",
+						}); err == nil {
+							t.Error("expected stale_epoch cancel to return error")
+						}
+					case "stale_generation_cancel_during_access_check":
+						_ = sess.HandleSessionCancel(SessionCancelMessage{
+							V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready.Epoch, Generation: 1, Reason: "stale_gen",
+						})
+					case "unrelated_playback_cancel_during_access_check":
+						_ = sess.HandleSessionCancel(SessionCancelMessage{
+							V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready.Epoch, Generation: 1,
+							PlaybackID: "pb_unrelated", Reason: "unrelated_pb",
+						})
+					case "reconnect_during_access_check":
+						if _, err := sess.HandleHello(ctx, SessionHelloMessage{
+							V: ProtocolVersion, Type: TypeSessionHello, SessionID: ready.SessionID,
+							ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+							Capabilities: []string{CapabilityCatchupRecapV1},
+						}); err != nil {
+							t.Errorf("reconnect HandleHello: %v", err)
+						}
+						_, _ = sess.DrainOutbound()
+					}
+				})
+				return true
+			})
+
+			if err := sess.DeliverInitialBacklog(ctx, []IncomingReply{
+				{
+					MessageID: "msg-bl-single", Sender: "build-alpha", SenderAgentID: "agent-alpha",
+					Project: "alpha", Summary: "Single backlog reply.", FrameCount: 2, ParentVerified: true,
+				},
+			}); err != nil {
+				t.Fatalf("DeliverInitialBacklog: %v", err)
+			}
+
+			msgs, frames := sess.DrainOutbound()
+			starts := 0
+			for _, m := range msgs {
+				if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply {
+					starts++
+				}
+			}
+
+			switch mode {
+			case "stop_during_pre_synth_flush", "stop_during_access_check":
+				if starts != 0 || len(frames) != 0 || prov.synthCalls.Load() != 0 {
+					t.Fatalf("%s: emitted starts=%d frames=%d synth=%d, want 0/0/0", mode, starts, len(frames), prov.synthCalls.Load())
+				}
+				// Card remains preserved and explicitly playable.
+				if err := sess.HandleCardAction(ctx, CardActionMessage{
+					V: ProtocolVersion, Type: TypeCardAction, Epoch: ready.Epoch,
+					MessageID: "msg-bl-single", Action: CardActionSelected,
+				}); err != nil {
+					t.Fatalf("%s: explicit Play failed: %v", mode, err)
+				}
+				playMsgs, playFrames := sess.DrainOutbound()
+				foundPlay := false
+				for _, m := range playMsgs {
+					if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply && len(pb.MessageIDs) == 1 && pb.MessageIDs[0] == "msg-bl-single" {
+						foundPlay = true
+					}
+				}
+				if !foundPlay || len(playFrames) == 0 {
+					t.Fatalf("%s: explicit Play did not emit audio (foundPlay=%v frames=%d)", mode, foundPlay, len(playFrames))
+				}
+			case "reconnect_during_access_check":
+				if starts != 0 || len(frames) != 0 || prov.synthCalls.Load() != 0 {
+					t.Fatalf("%s: emitted starts=%d frames=%d synth=%d, want 0/0/0", mode, starts, len(frames), prov.synthCalls.Load())
+				}
+			default:
+				if starts != 1 || len(frames) == 0 {
+					t.Fatalf("%s: expected normal single-backlog playback, got starts=%d frames=%d", mode, starts, len(frames))
+				}
+			}
+		})
+	}
+}
+
 func TestRehearsal12607_DeliverInitialBacklog_FlushesCardsBeforeStalledLinkedRecap(t *testing.T) {
 	ctx := context.Background()
 	prov := newRehearsalGatedProvider("unused", true)
