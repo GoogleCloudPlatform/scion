@@ -441,6 +441,9 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
           total?: number;
         };
         if (msg?.type === 'rendered' && msg.generation !== undefined && msg.seq !== undefined) {
+          if (msg.generation < this.minPlaybackGeneration) {
+            return;
+          }
           const consumed = Boolean(msg.consumed);
           const meta: VoicePlaybackRenderedMeta = {
             consumed,

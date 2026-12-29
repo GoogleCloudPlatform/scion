@@ -325,6 +325,21 @@ export interface VoiceCardPlayAnnouncement {
 }
 
 export const CARD_PLAY_TIMEOUT_MS = 35_000;
+/** Phase 2 post-generated drain grace above outstanding playable audio. */
+export const PLAYBACK_WATCHDOG_DRAIN_GRACE_MS = 5_000;
+/** Phase 1a pre-generated local buffer stall grace above buffered playable audio. */
+export const PLAYBACK_WATCHDOG_LOCAL_GRACE_MS = 5_000;
+/** Phase 1b pre-generated network stall grace when no unrendered frames are buffered. */
+export const PLAYBACK_WATCHDOG_NET_GRACE_MS = 10_000;
+
+interface PlaybackWatchdogScope {
+  readonly sessionId: string | null;
+  readonly epoch: number;
+  readonly playbackId: string;
+  readonly generation: number;
+  readonly attemptToken: number;
+  readonly attemptId: string | null;
+}
 export const CARD_PLAY_PREPARING_COPY = 'Preparing audio…';
 export const CARD_PLAY_FAILED_COPY = 'Audio still unavailable. You can read the reply here.';
 export const CARD_PLAY_DISCONNECTED_COPY = 'Voice disconnected. Reconnect to play this reply.';
@@ -840,6 +855,13 @@ export class VoiceController {
   private minQueueDepthFrames: number | null = null;
   private workletQueueDrops = 0;
   private playbackAttemptToken = 0;
+  private settledPlaybackAttemptToken = -1;
+  private playbackWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private playbackStartedAtMs = 0;
+  private playbackEndReceivedAtMs = 0;
+  private playbackLastInboundAtMs = 0;
+  private playbackBufferNonEmptySinceMs = 0;
+  private playbackLastRealProgressAtMs = 0;
   private readonly playbackFrameCounter = new VoicePlaybackFrameCounter();
   // Generation of a cue whose playback.end(generated) arrived and whose queued audio
   // must keep draining if the next reply's playback.start follows immediately.
@@ -4269,6 +4291,7 @@ export class VoiceController {
     const prevPlaybackMessageIds = [...this.activePlaybackMessageIds];
     const wasPlaying = this.playbackActive;
 
+    this.clearPlaybackWatchdog();
     this.playbackActive = false;
     this.cueDrainGeneration = 0;
 
@@ -4750,6 +4773,7 @@ export class VoiceController {
         this.activePlaybackGeneration = nextMinGen;
         this.audioEngine.flushPlayback(nextMinGen);
         this.wsClient.fencePlaybackGeneration(nextMinGen);
+        this.clearPlaybackWatchdog();
         this.playbackActive = false;
       }
     }
@@ -4767,6 +4791,7 @@ export class VoiceController {
         this.activePlaybackGeneration = nextMinGen;
         this.audioEngine.flushPlayback(nextMinGen);
         this.wsClient.fencePlaybackGeneration(nextMinGen);
+        this.clearPlaybackWatchdog();
         this.playbackActive = false;
       }
 
@@ -4800,6 +4825,7 @@ export class VoiceController {
             this.activePlaybackGeneration = nextMinGen;
             this.audioEngine.flushPlayback(nextMinGen);
             this.wsClient.fencePlaybackGeneration(nextMinGen);
+            this.clearPlaybackWatchdog();
             this.playbackActive = false;
           }
           this.clearedRecapIds.add(this.catchupRecap.recapId);
@@ -5092,10 +5118,13 @@ export class VoiceController {
       !this.playbackActive ||
       attemptToken !== this.playbackAttemptToken ||
       playbackId !== this.activePlaybackId ||
-      generation < this.activePlaybackGeneration
+      generation < this.activePlaybackGeneration ||
+      this.settledPlaybackAttemptToken === attemptToken
     ) {
       return;
     }
+    this.clearPlaybackWatchdog();
+    this.settledPlaybackAttemptToken = attemptToken;
     const targetIds = this.activePlaybackKind === 'reply' ? [...this.activePlaybackMessageIds] : [];
     const diagKind =
       this.activePlaybackKind === 'cue' ||
@@ -5144,6 +5173,7 @@ export class VoiceController {
     this.localListening = false;
     this.stopCapture('stop', 'discard');
     this.resetAutoState();
+    this.clearPlaybackWatchdog();
     this.flushPlaybackOutput(this.activePlaybackGeneration + 1);
     this.playbackActive = false;
 
@@ -5588,9 +5618,19 @@ export class VoiceController {
   }
 
   private interruptPlayback(reason: string, shouldNotify = true): void {
+    this.clearPlaybackWatchdog();
+    if (
+      !this.playbackActive ||
+      (this.playbackAttemptToken > 0 &&
+        this.settledPlaybackAttemptToken === this.playbackAttemptToken)
+    ) {
+      return;
+    }
+    if (this.playbackAttemptToken > 0) {
+      this.settledPlaybackAttemptToken = this.playbackAttemptToken;
+    }
     const gen = this.activePlaybackGeneration;
     const playbackId = this.activePlaybackId;
-    const wasActive = this.playbackActive;
     const diagKind =
       this.activePlaybackKind === 'cue' ||
       this.activePlaybackKind === 'reply' ||
@@ -5602,11 +5642,8 @@ export class VoiceController {
     this.flushPlaybackOutput(nextMinGen);
     this.playbackActive = false;
 
-    if (wasActive && playbackId && gen >= 1) {
-      this.reportDebugPlayback(diagKind, 'interrupted', classifyDebugInterruptReason(reason));
-    }
-
     if (playbackId && gen >= 1) {
+      this.reportDebugPlayback(diagKind, 'interrupted', classifyDebugInterruptReason(reason));
       // Acknowledge before fencing: the fence raises the local generation floor
       // and would otherwise drop the interrupted ack for the very generation
       // being interrupted.
@@ -6198,8 +6235,15 @@ export class VoiceController {
       this.playbackFrameCounter.beginAttempt(msg.generation, { isCue: false });
       this.audioEngine.beginPlaybackAttempt?.(msg.generation, { isCue: false });
     }
+    this.clearPlaybackWatchdog();
     this.cueDrainGeneration = 0;
     this.playbackAttemptToken++;
+    const startedAtMs = Date.now();
+    this.playbackStartedAtMs = startedAtMs;
+    this.playbackEndReceivedAtMs = 0;
+    this.playbackLastInboundAtMs = startedAtMs;
+    this.playbackBufferNonEmptySinceMs = 0;
+    this.playbackLastRealProgressAtMs = 0;
     this.activePlaybackKind = msg.kind;
     this.activePlaybackMessageIds =
       msg.kind === 'reply' && Array.isArray(msg.message_ids) ? [...msg.message_ids] : [];
@@ -6277,6 +6321,7 @@ export class VoiceController {
     const diagKind =
       msg.kind === 'cue' || msg.kind === 'reply' || msg.kind === 'receipt' ? msg.kind : 'none';
     this.diagnosticsStore.recordPlaybackStarted(diagKind);
+    this.schedulePlaybackWatchdog(startedAtMs);
     this.notify();
   }
 
@@ -6285,7 +6330,14 @@ export class VoiceController {
     // Nothing is played while the tab is hidden in hands-free mode.
     if (this.awayWhileHidden) return;
     if (frame.sequence > this.bufferedSeq) {
+      const now = Date.now();
+      const wasEmpty = this.bufferedSeq <= this.lastAckedSeq;
       this.bufferedSeq = frame.sequence;
+      this.playbackLastInboundAtMs = now;
+      if (wasEmpty) {
+        this.playbackBufferNonEmptySinceMs = now;
+      }
+      this.schedulePlaybackWatchdog(now);
     }
     const playbackId = this.activePlaybackId;
     if (!playbackId) return;
@@ -6348,12 +6400,20 @@ export class VoiceController {
 
   private handlePlaybackEnd(msg: PlaybackEndMessage): void {
     if (msg.generation < this.activePlaybackGeneration) return;
+    if (
+      this.playbackAttemptToken > 0 &&
+      this.settledPlaybackAttemptToken === this.playbackAttemptToken
+    ) {
+      return;
+    }
     this.playbackEndReceived = true;
     this.playbackLastSentSeq = msg.last_sent_seq;
     this.cueDrainGeneration =
       msg.reason === 'generated' && this.activePlaybackKind === 'cue' ? msg.generation : 0;
 
     if (msg.reason !== 'generated') {
+      this.clearPlaybackWatchdog();
+      this.settledPlaybackAttemptToken = this.playbackAttemptToken;
       this.flushPlaybackOutput(msg.generation + 1);
       this.playbackActive = false;
       const diagKind =
@@ -6401,10 +6461,15 @@ export class VoiceController {
       return;
     }
 
+    const endReceivedAtMs = Date.now();
+    this.playbackEndReceivedAtMs = endReceivedAtMs;
+
     // If all frames were already rendered (or 0 frames), emit completed ack now.
     if (this.lastAckedSeq >= msg.last_sent_seq) {
       this.completePlayback(msg.playback_id, msg.generation, msg.last_sent_seq);
+      return;
     }
+    this.schedulePlaybackWatchdog(endReceivedAtMs);
   }
 
   private handleFrameRendered(
@@ -6419,7 +6484,8 @@ export class VoiceController {
       !this.playbackActive ||
       attemptToken !== this.playbackAttemptToken ||
       playbackId !== this.activePlaybackId ||
-      generation < this.activePlaybackGeneration
+      generation < this.activePlaybackGeneration ||
+      this.settledPlaybackAttemptToken === attemptToken
     ) {
       return;
     }
@@ -6439,12 +6505,20 @@ export class VoiceController {
         this.notify();
       }
     }
+    const advanced = seq > this.lastAckedSeq;
     if (seq > this.committedSeq) this.committedSeq = seq;
-    if (seq > this.lastAckedSeq) this.lastAckedSeq = seq;
+    if (advanced) {
+      this.lastAckedSeq = seq;
+      this.playbackLastRealProgressAtMs = Date.now();
+    }
 
     if (this.playbackEndReceived && seq >= this.playbackLastSentSeq) {
       this.completePlayback(playbackId, generation, seq);
       return;
+    }
+
+    if (advanced) {
+      this.schedulePlaybackWatchdog(this.playbackLastRealProgressAtMs);
     }
 
     this.wsClient.ackPlayback(playbackId, generation, seq, 'progress', 1);
@@ -6509,6 +6583,16 @@ export class VoiceController {
   }
 
   private completePlayback(playbackId: string, generation: number, seq: number): void {
+    this.clearPlaybackWatchdog();
+    if (
+      this.playbackAttemptToken > 0 &&
+      this.settledPlaybackAttemptToken === this.playbackAttemptToken
+    ) {
+      return;
+    }
+    if (this.playbackAttemptToken > 0) {
+      this.settledPlaybackAttemptToken = this.playbackAttemptToken;
+    }
     const acked = this.wsClient.ackPlayback(playbackId, generation, seq, 'completed', 1);
     if (acked && !this.completedPlaybackIds.includes(playbackId)) {
       this.completedPlaybackIds.push(playbackId);
@@ -6552,13 +6636,118 @@ export class VoiceController {
     this.notify();
   }
 
+  private clearPlaybackWatchdog(): void {
+    if (this.playbackWatchdogTimer !== null) {
+      clearTimeout(this.playbackWatchdogTimer);
+      this.playbackWatchdogTimer = null;
+    }
+  }
+
+  private schedulePlaybackWatchdog(now = Date.now()): void {
+    this.clearPlaybackWatchdog();
+    if (
+      !this.playbackActive ||
+      this.activePlaybackKind === 'cue' ||
+      !this.activePlaybackId ||
+      this.activePlaybackGeneration < 1 ||
+      this.settledPlaybackAttemptToken === this.playbackAttemptToken
+    ) {
+      return;
+    }
+
+    const frameDurationMs = Math.max(1, this.wsClient.audioFormat?.frame_duration_ms || 20);
+    let deadlineMs: number;
+    if (this.playbackEndReceived) {
+      // Phase 2: post-generated drain stall.
+      const remainingFrames = Math.max(0, this.playbackLastSentSeq - this.lastAckedSeq);
+      const outstandingMs = remainingFrames * frameDurationMs;
+      const anchor = Math.max(this.playbackEndReceivedAtMs, this.playbackLastRealProgressAtMs);
+      deadlineMs = anchor + outstandingMs + PLAYBACK_WATCHDOG_DRAIN_GRACE_MS;
+    } else if (this.bufferedSeq > this.lastAckedSeq) {
+      // Phase 1a: pre-generated local buffer stall.
+      const remainingFrames = this.bufferedSeq - this.lastAckedSeq;
+      const outstandingMs = remainingFrames * frameDurationMs;
+      const anchor = Math.max(
+        this.playbackStartedAtMs,
+        this.playbackBufferNonEmptySinceMs,
+        this.playbackLastRealProgressAtMs
+      );
+      deadlineMs = anchor + outstandingMs + PLAYBACK_WATCHDOG_LOCAL_GRACE_MS;
+    } else {
+      // Phase 1b: pre-generated network stall.
+      const anchor = Math.max(
+        this.playbackStartedAtMs,
+        this.playbackLastInboundAtMs,
+        this.playbackLastRealProgressAtMs
+      );
+      deadlineMs = anchor + PLAYBACK_WATCHDOG_NET_GRACE_MS;
+    }
+
+    const delayMs = Math.max(0, deadlineMs - now);
+    const scope: PlaybackWatchdogScope = {
+      sessionId: this.wsClient.currentSessionId,
+      epoch: this.activePlaybackEpoch,
+      playbackId: this.activePlaybackId,
+      generation: this.activePlaybackGeneration,
+      attemptToken: this.playbackAttemptToken,
+      attemptId: this.activePlaybackAttemptId,
+    };
+    this.playbackWatchdogTimer = setTimeout(() => {
+      this.handlePlaybackWatchdogTimeout(scope);
+    }, delayMs);
+  }
+
+  private handlePlaybackWatchdogTimeout(scope: PlaybackWatchdogScope): void {
+    this.playbackWatchdogTimer = null;
+    if (
+      !this.playbackActive ||
+      this.activePlaybackKind === 'cue' ||
+      this.wsClient.currentSessionId !== scope.sessionId ||
+      this.activePlaybackEpoch !== scope.epoch ||
+      this.wsClient.currentEpoch !== scope.epoch ||
+      this.activePlaybackId !== scope.playbackId ||
+      this.activePlaybackGeneration !== scope.generation ||
+      this.playbackAttemptToken !== scope.attemptToken ||
+      this.activePlaybackAttemptId !== scope.attemptId ||
+      this.settledPlaybackAttemptToken === scope.attemptToken
+    ) {
+      return;
+    }
+    const reason = this.playbackEndReceived ? 'playback_stalled' : 'playback_send_stalled';
+    const isReply = this.activePlaybackKind === 'reply';
+    const replyMessageIds = isReply ? [...this.activePlaybackMessageIds] : [];
+    this.interruptPlayback(reason, false);
+    if (isReply) {
+      for (const msgId of replyMessageIds) {
+        const prev = this.cardPlayStates[msgId];
+        if (!prev || (prev.phase !== 'preparing' && prev.phase !== 'playing')) continue;
+        this.clearCardPlayTimer(msgId);
+        this.setCardPlayState(msgId, {
+          phase: 'interrupted',
+          attemptId: null,
+          failureCount: prev.failureCount,
+          message: null,
+          canRetry: true,
+        });
+      }
+    }
+    this.notify();
+  }
+
   private flushPlaybackOutput(minGeneration: number): void {
     this.playbackFrameCounter.flush(minGeneration);
     this.audioEngine.flushPlayback(minGeneration);
   }
 
   private resetPlaybackTracking(): void {
+    this.clearPlaybackWatchdog();
     this.playbackAttemptToken++;
+    this.settledPlaybackAttemptToken = -1;
+    this.playbackStartedAtMs = 0;
+    this.playbackEndReceivedAtMs = 0;
+    this.playbackLastInboundAtMs = 0;
+    this.playbackBufferNonEmptySinceMs = 0;
+    this.playbackLastRealProgressAtMs = 0;
     this.playbackFrameCounter.reset();
     this.cueDrainGeneration = 0;
     this.activePlaybackKind = null;
@@ -6801,6 +6990,7 @@ export class VoiceController {
         this.activePlaybackGeneration >= 1
       ) {
         const nextMinGen = this.activePlaybackGeneration + 1;
+        this.clearPlaybackWatchdog();
         this.flushPlaybackOutput(nextMinGen);
         this.wsClient.fencePlaybackGeneration(nextMinGen);
         this.playbackActive = false;
@@ -6880,6 +7070,7 @@ export class VoiceController {
     this.stopCapture('transport_lost', 'discard');
     this.handleAutoTransportLoss();
     if (this.playbackActive) {
+      this.clearPlaybackWatchdog();
       this.flushPlaybackOutput(this.activePlaybackGeneration + 1);
       this.playbackActive = false;
     }
@@ -7217,6 +7408,7 @@ export class VoiceController {
       this.localListening = false;
       this.stopCapture('transport_lost', 'discard');
       if (hadPlayback) {
+        this.clearPlaybackWatchdog();
         this.flushPlaybackOutput(this.activePlaybackGeneration + 1);
         this.playbackActive = false;
       }
@@ -7747,6 +7939,8 @@ function classifyDebugInterruptReason(reason: string): DebugPlaybackReason | und
     case 'mic_off':
     case 'playback_lease_lost':
     case 'playback_lease_released':
+    case 'playback_stalled':
+    case 'playback_send_stalled':
       return 'interrupted';
     default:
       return undefined;
