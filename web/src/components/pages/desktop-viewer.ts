@@ -57,6 +57,16 @@ import '../shared/breadcrumb.js';
 import './not-found.js';
 import '../desktop/manage-access-dialog.js';
 import { isDesktopOwner, isHubAdmin } from '../desktop/delete-access.js';
+import {
+  classifyDeleteResponse,
+  deleteOutcomeMessage,
+  isConfirmedDelete,
+  lostReplyOutcome,
+  masksDesktop,
+  offersDeleteRetry,
+  type DeleteOutcome,
+  type DeleteOutcomeKind,
+} from '../desktop/delete-outcome.js';
 import { keyboardEventToKeysym } from '../desktop/keysym.js';
 import {
   DesktopRfbClient,
@@ -153,8 +163,15 @@ export class ScionPageDesktopViewer extends LitElement {
   @state() private desktop: DesktopSummary | null = null;
   @state() private loading = true;
   @state() private loadError: string | null = null;
-  @state() private terminalLoss: 'revoked' | 'deleted' | null = null;
+  /**
+   * Terminal loss of this desktop: access revoked, deleted as seen by a later
+   * read, or unavailable after a Delete answered with a generic 404/410
+   * (which never establishes removal and must not disclose existence).
+   */
+  @state() private terminalLoss: 'revoked' | 'deleted' | 'unavailable' | null = null;
   @state() private actionError: string | null = null;
+  /** Unresolved Delete outcome that offers an explicit Retry Delete. */
+  @state() private deleteRetryKind: DeleteOutcomeKind | null = null;
   @state() private actionBusy = false;
   @state() private isAdmin = false;
   @state() private manageAccessOpen = false;
@@ -1908,31 +1925,59 @@ export class ScionPageDesktopViewer extends LitElement {
   }
 
   private async handleDeleteDesktop(): Promise<void> {
-    if (!this.desktop || this.actionBusy) return;
+    const desktop = this.desktop;
+    if (!desktop || this.actionBusy) return;
     this.actionBusy = true;
     this.actionError = null;
+    this.deleteRetryKind = null;
+    let outcome: DeleteOutcome;
     try {
-      const res = await apiFetch(`/api/v1/desktops/${encodeURIComponent(this.desktop.id)}`, {
+      const res = await apiFetch(`/api/v1/desktops/${encodeURIComponent(desktop.id)}`, {
         method: 'DELETE',
         authErrors: 'caller',
       });
-      if (!res.ok && res.status !== 404 && res.status !== 410) {
-        this.actionError = await readApiErrorMessage(
-          res,
-          `Failed to delete desktop (${res.status})`
-        );
-        return;
-      }
-      this.teardownStream();
-      showToast(`Deleted desktop "${this.desktop.name}"`, 'neutral');
-      if (this.projectId) {
-        navigateTo(buildProjectDesktopsPath(this.projectId));
-      }
-    } catch (err) {
-      this.actionError = err instanceof Error ? err.message : 'Failed to delete desktop';
+      outcome = await classifyDeleteResponse(res, desktop.id);
+    } catch {
+      outcome = lostReplyOutcome();
     } finally {
       this.actionBusy = false;
     }
+    if (!this.isConnected || this.desktop?.id !== desktop.id) return;
+    this.applyDeleteOutcome(desktop, outcome.kind);
+  }
+
+  /**
+   * Applies a Delete outcome. Only a validated terminal reply announces
+   * removal. A masking outcome hides the picture and stops input before the
+   * page changes, without naming the desktop. Pending cleanup stops the
+   * stream (the desktop is already deleting) and keeps an explicit Retry
+   * Delete; other unresolved outcomes keep the session and offer the retry.
+   * The retry button itself still renders only for a current Owner/Admin.
+   */
+  private applyDeleteOutcome(desktop: DesktopSummary, kind: DeleteOutcomeKind): void {
+    const message = deleteOutcomeMessage(kind, desktop.name);
+    if (isConfirmedDelete(kind)) {
+      this.teardownStream('deleted');
+      showToast(message, 'neutral');
+      if (this.projectId) {
+        navigateTo(buildProjectDesktopsPath(this.projectId));
+      }
+      return;
+    }
+    if (masksDesktop(kind)) {
+      this.terminalLoss = kind === 'access_lost' ? 'revoked' : 'unavailable';
+      this.manageAccessOpen = false;
+      void this.exitFullscreen();
+      this.teardownStream('revoked');
+      this.loadError = message;
+      this.desktop = null;
+      return;
+    }
+    if (kind === 'pending_cleanup') {
+      this.teardownStream('disconnected');
+    }
+    this.deleteRetryKind = offersDeleteRetry(kind) ? kind : null;
+    this.actionError = message;
   }
 
   private getKeyTrackingId(e: Pick<KeyboardEvent, 'code' | 'key'>): string {
@@ -2721,7 +2766,7 @@ export class ScionPageDesktopViewer extends LitElement {
                 }}
               >
                 <sl-icon slot="prefix" name="trash"></sl-icon>
-                Delete
+                ${this.deleteRetryKind ? 'Retry Delete' : 'Delete'}
               </sl-button>
             `
           : nothing}
