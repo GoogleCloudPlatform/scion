@@ -26,6 +26,17 @@ import type { VoiceProactiveDeliveryStatus, VoiceProactiveWakeDetail } from './v
 /** Default client-side timeout waiting for Hub claim/refusal after manual Play. */
 export const MANUAL_PLAY_TIMEOUT_MS = 10_000;
 
+/** Default bound on awaiting `AudioContext.resume()` during explicit manual Play. */
+export const MANUAL_PLAY_UNLOCK_TIMEOUT_MS = 5_000;
+
+/** Honest recovery copy when suspended audio output fails to resume or times out. */
+export const AUDIO_UNLOCK_FAILED_COPY =
+  'Browser audio is paused in this tab. Check your browser or device audio settings, then select Play to try again.';
+
+/** Honest recovery copy when lease/session binding changes during resume while this tab still owns playback. */
+export const LEASE_CHANGED_STILL_OWNER_COPY =
+  'Voice audio control updated for this tab. Select Play to try again.';
+
 /**
  * Default client-side timeout waiting for terminal settlement (`spoken` or
  * `interrupted`) after `claiming`, so a missed terminal refresh cannot strand
@@ -80,6 +91,50 @@ export interface VoiceManualPlayBinding {
   readonly sessionId: string | null;
   readonly sessionEpoch: number;
   readonly leaseGeneration: number;
+}
+
+export type ManualPlayOutputReadyFailureReason =
+  | 'access_check_needed'
+  | 'disconnected'
+  | 'not_playback_owner'
+  | 'invalid_binding'
+  | 'not_visible'
+  | 'away'
+  | 'proactive_not_granted'
+  | 'lease_changed_during_resume'
+  | 'audio_unlock_failed'
+  | 'audio_unlock_timed_out'
+  | 'aborted';
+
+export type ManualPlayOutputReadyResult =
+  | {
+      readonly ok: true;
+      readonly binding: VoiceManualPlayBinding;
+      readonly unlocked: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: ManualPlayOutputReadyFailureReason;
+      readonly feedback: string;
+    };
+
+/**
+ * Returns true iff two manual-Play binding snapshots share the exact same
+ * `(installationId, deviceId, sessionId, sessionEpoch, leaseGeneration)` tuple
+ * and are both connected playback owners.
+ */
+export function manualPlayBindingsMatch(
+  a: VoiceManualPlayBinding | null | undefined,
+  b: VoiceManualPlayBinding | null | undefined
+): boolean {
+  if (!hasValidManualPlayBinding(a) || !hasValidManualPlayBinding(b)) return false;
+  return (
+    a.installationId === b.installationId &&
+    a.deviceId === b.deviceId &&
+    a.sessionId === b.sessionId &&
+    a.sessionEpoch === b.sessionEpoch &&
+    a.leaseGeneration === b.leaseGeneration
+  );
 }
 
 /** Exact JSON payload for `POST /api/v1/voice/updates/{id}/action` (`action: 'play'`). */

@@ -26,10 +26,15 @@ import type { VoiceControllerState } from '../../client/voice-controller.js';
 import { getLoadedVoiceControllerModule } from '../../client/voice-controller-loader.js';
 import {
   AUDIO_UNAVAILABLE_COPY,
+  AUDIO_UNLOCK_FAILED_COPY,
+  hasValidManualPlayBinding,
   isBusyRefusalReason,
+  LEASE_CHANGED_STILL_OWNER_COPY,
+  manualPlayBindingsMatch,
   resolveManualPlayBusyRecovery,
   VoiceManualPlayTracker,
   type ManualPlayBusyRecovery,
+  type ManualPlayOutputReadyResult,
   type ManualPlayRefusedReason,
   type ManualPlayWakeHandleResult,
   type VoiceManualPlayBinding,
@@ -225,6 +230,11 @@ export interface VoiceManualPlayControllerSeam {
   getManualPlayBinding(): VoiceManualPlayBinding;
   subscribe(listener: (state: VoiceControllerState) => void): () => void;
   stopPlayback?(reason?: string): void;
+  needsManualPlayOutputUnlock?(): boolean;
+  prepareManualPlayOutput?(options?: {
+    timeoutMs?: number;
+    isStillCurrent?: () => boolean;
+  }): Promise<ManualPlayOutputReadyResult>;
 }
 
 interface CardPlayNotice {
@@ -259,6 +269,10 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   @property({ attribute: false })
   manualPlaySettleTimeoutMs: number | undefined = undefined;
 
+  /** Optional override for suspended-output unlock timeout (used by tests). */
+  @property({ attribute: false })
+  manualPlayUnlockTimeoutMs: number | undefined = undefined;
+
   @state() private updates: VoiceProactiveUpdate[] = [];
   @state() private cursor = 0;
   @state() private loading = true;
@@ -282,6 +296,8 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   private lastVoiceState: VoiceControllerState | null = null;
   private lastBindingSessionKey: string | null = null;
   private manualPlayTracker: VoiceManualPlayTracker | null = null;
+  private unlockingPlayUpdateId: string | null = null;
+  private unlockingPlayToken = 0;
   private latestManualPlayAttemptId = new Map<string, string>();
   private earlyRefusedAttemptIdByUpdate = new Map<string, string>();
   private seenAudioUnavailableCaptions = new Set<string>();
@@ -976,6 +992,8 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
   override disconnectedCallback(): void {
     this.connected = false;
+    this.unlockingPlayUpdateId = null;
+    this.unlockingPlayToken++;
     this.deliveryModeSeq++;
     this.deliveryMode = null;
     this.deliveryModeLoading = false;
@@ -1168,15 +1186,112 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
   private async runManualPlay(update: VoiceProactiveUpdate): Promise<void> {
     if (this.staleError || !isActionableStatus(update)) return;
+    if (this.unlockingPlayUpdateId !== null) return;
     const tracker = this.ensureManualPlayTracker();
     if (tracker.isInFlight(update.id)) return;
 
     this.ensureControllerSubscription();
-    const binding = this.activeManualPlayController()?.getManualPlayBinding() ?? null;
-    const deviceMuted = Boolean(this.storeState?.muted);
+    const ctrl = this.activeManualPlayController();
+    let deviceMuted = Boolean(this.storeState?.muted);
+    let binding: VoiceManualPlayBinding | null = ctrl?.getManualPlayBinding() ?? null;
 
     this.conflictNotice = null;
     this.clearPlayNotice(update.id);
+
+    const shouldPrepareOutput =
+      !deviceMuted &&
+      Boolean(ctrl?.prepareManualPlayOutput) &&
+      (hasValidManualPlayBinding(binding) ||
+        Boolean(this.lastVoiceState?.reconnectNeedsAccessCheck)) &&
+      (ctrl?.needsManualPlayOutputUnlock ? ctrl.needsManualPlayOutputUnlock() : true);
+
+    if (shouldPrepareOutput && ctrl?.prepareManualPlayOutput) {
+      const unlockToken = ++this.unlockingPlayToken;
+      this.unlockingPlayUpdateId = update.id;
+      this.manualPlayRevision++;
+
+      const isUnlockStillCurrent = (): boolean => {
+        if (!this.connected || !this.isConnected || this.staleError) return false;
+        if (this.manualPlayTracker !== tracker) return false;
+        if (this.unlockingPlayToken !== unlockToken) return false;
+        if (this.storeState?.muted) return false;
+        if (tracker.isInFlight(update.id)) return false;
+        if (this.activeManualPlayController() !== ctrl) return false;
+        const latest = this.updates.find((u) => u.id === update.id);
+        return Boolean(latest && isActionableStatus(latest) && latest.revision === update.revision);
+      };
+
+      let prep: ManualPlayOutputReadyResult;
+      try {
+        prep = await ctrl.prepareManualPlayOutput({
+          ...(this.manualPlayUnlockTimeoutMs !== undefined
+            ? { timeoutMs: this.manualPlayUnlockTimeoutMs }
+            : {}),
+          isStillCurrent: isUnlockStillCurrent,
+        });
+      } catch {
+        prep = {
+          ok: false,
+          reason: 'audio_unlock_failed',
+          feedback: AUDIO_UNLOCK_FAILED_COPY,
+        };
+      } finally {
+        if (this.unlockingPlayToken === unlockToken) {
+          this.unlockingPlayUpdateId = null;
+          this.manualPlayRevision++;
+        }
+      }
+
+      if (!this.connected || !this.isConnected || this.staleError) return;
+      if (this.manualPlayTracker !== tracker) return;
+      if (this.unlockingPlayToken !== unlockToken) return;
+
+      const latestUpdate = this.updates.find((u) => u.id === update.id);
+      if (
+        !latestUpdate ||
+        !isActionableStatus(latestUpdate) ||
+        latestUpdate.revision !== update.revision
+      ) {
+        return;
+      }
+
+      deviceMuted = Boolean(this.storeState?.muted);
+      if (deviceMuted) {
+        const mutedCheck = tracker.beginPlay({
+          updateId: latestUpdate.id,
+          expectedRevision: latestUpdate.revision,
+          deviceMuted: true,
+          binding: ctrl.getManualPlayBinding(),
+        });
+        if (!mutedCheck.ok && mutedCheck.feedback) {
+          this.setPlayNotice(update.id, mutedCheck.feedback);
+          this.announceStatus(mutedCheck.feedback);
+        }
+        return;
+      }
+
+      if (!prep.ok) {
+        if (prep.feedback) {
+          this.setPlayNotice(update.id, prep.feedback);
+          this.announceStatus(prep.feedback);
+        }
+        return;
+      }
+
+      if (tracker.isInFlight(update.id)) return;
+      if (this.activeManualPlayController() !== ctrl) return;
+      const liveBinding = ctrl.getManualPlayBinding();
+      if (!manualPlayBindingsMatch(prep.binding, liveBinding)) {
+        const driftFeedback =
+          liveBinding.playbackOwner === true
+            ? LEASE_CHANGED_STILL_OWNER_COPY
+            : 'Voice audio control changed for this tab. Select Listen here, then try again.';
+        this.setPlayNotice(update.id, driftFeedback);
+        this.announceStatus(driftFeedback);
+        return;
+      }
+      binding = prep.binding;
+    }
 
     const begun = tracker.beginPlay({
       updateId: update.id,
@@ -1386,11 +1501,14 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     const summaryText = update.summary?.trim() || 'There is a new update to review.';
     void this.manualPlayRevision;
     const playInFlight = Boolean(this.manualPlayTracker?.isInFlight(update.id));
-    const busy = this.actionBusyId === update.id || playInFlight;
+    const unlockingThisCard = this.unlockingPlayUpdateId === update.id;
+    const unlockingAnyPlay = this.unlockingPlayUpdateId !== null;
+    const busy = this.actionBusyId === update.id || playInFlight || unlockingThisCard;
     const playNotice = this.playNotices[update.id] ?? null;
     const stale = Boolean(this.staleError);
     const actionable = isActionableStatus(update);
     const disableFreshActions = stale || busy || !actionable;
+    const disablePlayAction = disableFreshActions || unlockingAnyPlay;
     const playLabel =
       update.delivery_status === 'spoken' || update.delivery_status === 'interrupted'
         ? 'Play again'
@@ -1428,7 +1546,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
             type="button"
             class="action-btn"
             data-action-play=${update.id}
-            ?disabled=${disableFreshActions}
+            ?disabled=${disablePlayAction}
             @click=${(): void => void this.runCardAction(update, 'play')}
           >
             <sl-icon name="play-circle" aria-hidden="true"></sl-icon>
