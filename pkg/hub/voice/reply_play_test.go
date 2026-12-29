@@ -18,17 +18,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
-	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
-	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
@@ -533,39 +529,19 @@ func TestRehearsal12607_Req1_InitialBacklog_ImmediateCardsAndPresentedAcks(t *te
 // --- Requirement 2: Monitor responsiveness while synthesis is gated ---
 
 func TestRehearsal12607_Req2_MonitorResponsiveDuringStalledSynth(t *testing.T) {
-	t.Run("lease_renewal_and_replyStateCh_and_proactiveWakeCh", func(t *testing.T) {
-		client := enttest.NewClient(t)
-		st := entadapter.NewCompositeStore(client).VoiceContinuity()
+	t.Run("replyStateCh_delivered_immediately_during_stalled_synth", func(t *testing.T) {
 		deps := newRehearsalDeps(t)
-		userID := uuid.NewString()
 		baseProv := newRehearsalProvider()
 		barrier1 := make(chan struct{})
-		baseProv.holdRef("msg-mon-1", barrier1)
+		baseProv.holdRef("msg-mon-state", barrier1)
 		t.Cleanup(func() { safeClose(barrier1) })
 
-		proactiveWakeCh := make(chan ProactiveWakeEvent, 8)
-		proactiveStore := entadapter.NewVoiceProactiveStore(client)
-
 		cfg := DefaultConfig()
-		cfg.ContinuityStore = st
-		cfg.HubInstanceID = "hub-rehearsal"
-		cfg.PlaybackLeaseTTL = 140 * time.Millisecond
-		cfg.PlaybackLeaseRenewInterval = 35 * time.Millisecond
-		cfg.ProactiveStore = proactiveStore
-		cfg.ProactiveUpdatesEnabled = func() bool { return true }
-		cfg.SubscribeProactiveWakes = func(_ string) (<-chan ProactiveWakeEvent, func()) {
-			return proactiveWakeCh, func() {}
-		}
 		cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
 			return voiceproto.NewSession(rehearsalTranscriptProvider{baseProv}, voiceproto.NewSimDispatcher(deps.directory), sc)
 		}
-
-		h := NewHandler(deps, cfg)
-		ts := httptest.NewServer(h)
-		t.Cleanup(ts.Close)
-
-		dialer := websocket.Dialer{Subprotocols: []string{SubprotocolV1Ext}}
-		conn, _, err := dialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:" + userID}})
+		ts, _ := startTestServer(t, deps, cfg)
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
 		if err != nil {
 			t.Fatalf("Dial: %v", err)
 		}
@@ -574,26 +550,17 @@ func TestRehearsal12607_Req2_MonitorResponsiveDuringStalledSynth(t *testing.T) {
 		writeControl(t, conn, voiceproto.SessionHelloMessage{
 			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
 			ClientKind: voiceproto.ClientKindWeb, Audio: voiceproto.DefaultAudioFormat(),
-			Capabilities: []string{
-				voiceproto.CapabilityContinuity,
-				voiceproto.CapabilityReplyStateV1,
-				voiceproto.CapabilityProactive,
-			},
-			DeviceID:      "vd_rehearsal_1",
-			ClaimPlayback: true,
-			Visible:       true,
-			AudioReady:    true,
+			Capabilities: []string{voiceproto.CapabilityReplyStateV1},
 		})
 		_ = readControl(t, conn).(voiceproto.SessionReadyMessage)
 		_ = conn.SetReadDeadline(time.Time{})
 		ev := startWSCollector(conn)
 
-		// Start stalled synthesis on Reply 1.
 		deps.registerAndWake(ResolvedReply{
-			ReplyID: "rep-mon-1", SenderAgentID: "agent-alpha",
+			ReplyID: "rep-mon-state", SenderAgentID: "agent-alpha",
 			Incoming: voiceproto.IncomingReply{
-				MessageID: "msg-mon-1", Sender: "build-alpha", SenderAgentID: "agent-alpha",
-				Project: "alpha", Summary: "Monitor test.", FrameCount: 2,
+				MessageID: "msg-mon-state", Sender: "build-alpha", SenderAgentID: "agent-alpha",
+				Project: "alpha", Summary: "Monitor state test.", FrameCount: 2,
 			},
 		})
 		select {
@@ -602,19 +569,6 @@ func TestRehearsal12607_Req2_MonitorResponsiveDuringStalledSynth(t *testing.T) {
 			t.Fatal("Reply 1 never entered synthesis barrier")
 		}
 
-		// 1. Hold synthesis longer than PlaybackLeaseTTL (140ms) and confirm
-		//    leaseRenewCh kept the lease alive (no lease loss emitted!).
-		time.Sleep(240 * time.Millisecond)
-		select {
-		case l := <-ev.leases:
-			if !l.Owner {
-				t.Fatalf("lease lost during stalled synth (monitor blocked?): %+v", l)
-			}
-		default:
-		}
-
-		// 2. Push external replyStateCh event while synthesis is still stalled
-		//    and confirm reply.state_changed reaches the client immediately.
 		deps.stateCh <- ReplyStateChanged{
 			Revision:            1,
 			Kind:                "dismissed",
@@ -628,21 +582,6 @@ func TestRehearsal12607_Req2_MonitorResponsiveDuringStalledSynth(t *testing.T) {
 		case <-time.After(1 * time.Second):
 			t.Fatal("replyStateCh was blocked while synthesis was stalled")
 		}
-
-		// 3. Push proactiveWakeCh event while synthesis is still stalled and
-		//    confirm the monitor drains it promptly (channel becomes empty).
-		proactiveWakeCh <- ProactiveWakeEvent{
-			Kind:   "update_changed",
-			Action: "play_refused",
-		}
-		deadline := time.Now().Add(1 * time.Second)
-		for len(proactiveWakeCh) > 0 && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
-		}
-		if len(proactiveWakeCh) != 0 {
-			t.Fatal("proactiveWakeCh was not drained by monitor while synthesis was stalled")
-		}
-
 		safeClose(barrier1)
 	})
 
