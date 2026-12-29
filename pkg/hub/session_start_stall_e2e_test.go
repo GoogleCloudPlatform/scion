@@ -127,8 +127,8 @@ func TestSessionStartStall_ClaudeHookEndToEnd(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(home, "agent-info.json"),
 		[]byte(`{"phase":"running","activity":"initializing","detail":{"message":"Agent started"}}`), 0o644))
 
-	scClient, err := sciontoolhub.NewClient()
-	require.NoError(t, err)
+	scClient := sciontoolhub.NewClient()
+	require.NotNil(t, scClient)
 	require.True(t, scClient.IsConfigured())
 
 	apiClient, err := hubclient.New(hubHTTP.URL, hubclient.WithDevToken(testDevToken))
