@@ -48,6 +48,79 @@ type spokenPresentation struct {
 	Entries []spokenEntry
 }
 
+const (
+	// spokenUpdatesSafeNavCopy guides the user to the Updates view without
+	// promising Play or disclosing any card content.
+	spokenUpdatesSafeNavCopy = "Open Updates to choose a card."
+
+	// spokenCompetingSourcesClarifyCopy disambiguates an uncorroborated
+	// list/play_pending request when both Updates and replies in Requests may
+	// exist, before playing or naming any reply.
+	spokenCompetingSourcesClarifyCopy = "Do you mean Updates or replies in Requests?"
+)
+
+// UnreadUpdatesCount reports the live-authorized unread proactive Updates
+// count for a session without disclosing bodies, summaries, or sender details.
+//
+// Complete must be true only when the underlying query examined every
+// candidate without hitting a page cap or error; callers must never infer 0
+// when Complete is false or an error is returned.
+type UnreadUpdatesCount struct {
+	Count    int
+	Complete bool
+}
+
+// UnreadUpdatesCounter is an optional read-only seam supplied by the Hub to
+// query live-authorized unread proactive Updates. Implementations must
+// revalidate authorization on every call (never returning stale cached counts)
+// and deduplicate strictly by UpdateID / SourceMessageID (never by sender).
+type UnreadUpdatesCounter func(ctx context.Context) (UnreadUpdatesCount, error)
+
+// SetUnreadUpdatesCounter installs the optional read-only unread-Updates
+// counter used for spoken Updates navigation and competing-source
+// disambiguation.
+func (s *Session) SetUnreadUpdatesCounter(fn UnreadUpdatesCounter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unreadUpdatesCounter = fn
+}
+
+// countUnreadUpdatesWithUnlockLocked queries the optional read-only unread
+// Updates counter with s.mu released. Callers must revalidate
+// isTurnCurrentLocked after it returns.
+// Returns (res, true) only when proactive is negotiated, a counter is
+// installed, and it returned err == nil with a non-negative count.
+func (s *Session) countUnreadUpdatesWithUnlockLocked(ctx context.Context) (UnreadUpdatesCount, bool) {
+	if !s.proactiveNegotiated || s.unreadUpdatesCounter == nil {
+		return UnreadUpdatesCount{}, false
+	}
+	counter := s.unreadUpdatesCounter
+	s.mu.Unlock()
+	res, err := counter(ctx)
+	s.mu.Lock()
+	if err != nil || res.Count < 0 {
+		return UnreadUpdatesCount{}, false
+	}
+	return res, true
+}
+
+// filterLiveSpokenEntriesLocked drops any entry whose reply settled or was
+// dismissed while s.mu was released.
+func (s *Session) filterLiveSpokenEntriesLocked(entries []spokenEntry) []spokenEntry {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]spokenEntry, 0, len(entries))
+	for _, e := range entries {
+		rec, ok := s.replies[e.MessageID]
+		if !ok || rec.Completed || rec.Dismissed || rec.SenderAgentID != e.SenderAgentID {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 // SetSpokenPlayAllowed enables voice selection and playback of pending
 // replies. It is off by default so that no playback command is offered or
 // recognized unless the Hub supports it for this session.
@@ -176,16 +249,10 @@ func (s *Session) speakLocalLocked(turnCtx context.Context, provider Provider, i
 	return s.emitLocalDirectOutcomeLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcome{Kind: kind, Text: text}, true)
 }
 
-// presentPendingLocked lists the pending replies and records them as the
-// selection list. prefix is spoken first when non-empty.
-func (s *Session) presentPendingLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, prefix string, kind DirectOutcomeKind) error {
-	all := s.authorizedPendingEntriesLocked(turnCtx)
-	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
-		discardLocalSpeech(provider, in.UtteranceID)
-		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_play")
-		s.mu.Unlock()
-		return nil
-	}
+// presentEntriesLocked records all (capped to maxSpokenPresentedReplies) as
+// the selection list and speaks the rendered presentation. Caller holds s.mu
+// and returns with s.mu released.
+func (s *Session) presentEntriesLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, all []spokenEntry, prefix string, kind DirectOutcomeKind) error {
 	entries := all
 	if len(entries) > maxSpokenPresentedReplies {
 		entries = entries[:maxSpokenPresentedReplies]
@@ -198,17 +265,117 @@ func (s *Session) presentPendingLocked(turnCtx context.Context, provider Provide
 	return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, kind, text)
 }
 
+// presentPendingLocked lists the pending replies and records them as the
+// selection list. prefix is spoken first when non-empty.
+func (s *Session) presentPendingLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, prefix string, kind DirectOutcomeKind) error {
+	all := s.authorizedPendingEntriesLocked(turnCtx)
+	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+		discardLocalSpeech(provider, in.UtteranceID)
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_play")
+		s.mu.Unlock()
+		return nil
+	}
+	return s.presentEntriesLocked(turnCtx, provider, in, turnEpoch, turnID, all, prefix, kind)
+}
+
+// handleUpdatesNavLocked answers an explicit Updates navigation request.
+// It never opens items, reads bodies, plays audio for any card, mutates
+// s.spokenPresented, or dispatches messages. An exact count is stated only for
+// a verified request with a complete authorized result; errors and incomplete
+// results never infer 0. Caller holds s.mu and returns with s.mu released.
+func (s *Session) handleUpdatesNavLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, verified bool) error {
+	if !verified || !s.proactiveNegotiated || s.unreadUpdatesCounter == nil {
+		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeAnswer, spokenUpdatesSafeNavCopy)
+	}
+	res, ok := s.countUnreadUpdatesWithUnlockLocked(turnCtx)
+	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+		discardLocalSpeech(provider, in.UtteranceID)
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_play")
+		s.mu.Unlock()
+		return nil
+	}
+	if !ok || !res.Complete {
+		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeAnswer, spokenUpdatesSafeNavCopy)
+	}
+	var text string
+	switch res.Count {
+	case 0:
+		text = "You have no unread updates."
+	case 1:
+		text = "You have one unread update. " + spokenUpdatesSafeNavCopy
+	default:
+		text = fmt.Sprintf("You have %s unread updates. %s", spokenCount(res.Count), spokenUpdatesSafeNavCopy)
+	}
+	return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeAnswer, text)
+}
+
+// handleUncorroboratedListOrPendingLocked resolves an uncorroborated (audio-only)
+// list or play_pending tool call. When competing sources exist (pending replies
+// in Requests alongside unread Updates — or an Updates lookup that failed or
+// was incomplete so 0 cannot be inferred), it clarifies before playing or
+// naming any reply. Caller holds s.mu and returns with s.mu released.
+func (s *Session) handleUncorroboratedListOrPendingLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, intent SpokenPlayIntent) error {
+	all := s.authorizedPendingEntriesLocked(turnCtx)
+	hasCounter := s.proactiveNegotiated && s.unreadUpdatesCounter != nil
+	var updates UnreadUpdatesCount
+	var updatesOK bool
+	if hasCounter {
+		updates, updatesOK = s.countUnreadUpdatesWithUnlockLocked(turnCtx)
+	}
+	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+		discardLocalSpeech(provider, in.UtteranceID)
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_play")
+		s.mu.Unlock()
+		return nil
+	}
+	if hasCounter {
+		all = s.filterLiveSpokenEntriesLocked(all)
+	}
+	updatesMayExist := hasCounter && (!updatesOK || !updates.Complete || updates.Count > 0)
+	if len(all) > 0 && updatesMayExist {
+		// Competing sources: clarify before playing or naming any reply, and
+		// leave s.spokenPresented unchanged.
+		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification, spokenCompetingSourcesClarifyCopy)
+	}
+	if len(all) == 0 {
+		s.spokenPresented = spokenPresentation{Epoch: s.epoch, Entries: nil}
+		if updatesMayExist {
+			return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeAnswer,
+				presentationText(0, nil)+" "+spokenUpdatesSafeNavCopy)
+		}
+		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeAnswer, presentationText(0, nil))
+	}
+	if intent.Kind == SpokenPlayPending && len(all) == 1 {
+		s.spokenPresented = spokenPresentation{Epoch: s.epoch, Entries: all}
+		return s.playSpokenEntryLocked(turnCtx, provider, in, turnEpoch, turnID, all[0], intent.Full)
+	}
+	kind := DirectOutcomeAnswer
+	if intent.Kind == SpokenPlayPending {
+		kind = DirectOutcomeClarification
+	}
+	return s.presentEntriesLocked(turnCtx, provider, in, turnEpoch, turnID, all, "", kind)
+}
+
 // handleSpokenPlayLocked resolves a spoken playback intent. It never sends,
 // never starts the mic, and plays only through the card-play queue so the Hub
 // access gate and Pending -> Played semantics are shared with a tap. Caller
 // holds s.mu and returns with s.mu released.
-func (s *Session) handleSpokenPlayLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, intent SpokenPlayIntent) error {
+func (s *Session) handleSpokenPlayLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, intent SpokenPlayIntent, verified bool) error {
 	s.recordTimelineLocked(TimelineSpokenPlay, s.generation, "", "", fmt.Sprintf("intent=%d", intent.Kind))
 	switch intent.Kind {
+	case SpokenPlayUpdatesNav:
+		return s.handleUpdatesNavLocked(turnCtx, provider, in, turnEpoch, turnID, verified)
+
 	case SpokenPlayList:
+		if !verified {
+			return s.handleUncorroboratedListOrPendingLocked(turnCtx, provider, in, turnEpoch, turnID, intent)
+		}
 		return s.presentPendingLocked(turnCtx, provider, in, turnEpoch, turnID, "", DirectOutcomeAnswer)
 
 	case SpokenPlayPending:
+		if !verified {
+			return s.handleUncorroboratedListOrPendingLocked(turnCtx, provider, in, turnEpoch, turnID, intent)
+		}
 		all := s.authorizedPendingEntriesLocked(turnCtx)
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 			discardLocalSpeech(provider, in.UtteranceID)
@@ -224,7 +391,7 @@ func (s *Session) handleSpokenPlayLocked(turnCtx context.Context, provider Provi
 		if len(all) == 0 {
 			kind = DirectOutcomeAnswer
 		}
-		return s.presentPendingLocked(turnCtx, provider, in, turnEpoch, turnID, "", kind)
+		return s.presentEntriesLocked(turnCtx, provider, in, turnEpoch, turnID, all, "", kind)
 	}
 
 	entries := s.presentedEntriesLocked()
@@ -396,12 +563,14 @@ func (s *Session) handlePendingReplyCallLocked(turnCtx context.Context, provider
 		trusted = ev.Text
 	}
 	intent := call.Intent
+	verified := false
 	if trusted != "" {
 		matched, ok := MatchSpokenPlayIntent(trusted)
 		if !ok {
 			return inert("play_call_uncorroborated")
 		}
 		intent = matched
+		verified = true
 	}
-	return s.handleSpokenPlayLocked(turnCtx, provider, in, turnEpoch, turnID, intent)
+	return s.handleSpokenPlayLocked(turnCtx, provider, in, turnEpoch, turnID, intent, verified)
 }

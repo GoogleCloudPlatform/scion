@@ -612,9 +612,11 @@ type Session struct {
 	helpCatalogV1 bool
 	catalogDiag   CatalogDiagnostics
 
-	// Spoken playback of pending replies (ptone/scion#12738).
-	spokenPlayAllowed bool
-	spokenPresented   spokenPresentation
+	// Spoken playback of pending replies (ptone/scion#12738) and read-only
+	// Updates navigation routing (ptone/scion#13182).
+	spokenPlayAllowed    bool
+	spokenPresented      spokenPresentation
+	unreadUpdatesCounter UnreadUpdatesCounter
 
 	// Stage 3 hands-free proactive triage focus isolation (ptone/scion#12549):
 	// primaryFocus holds the user's original conversation focus (e.g. Design /
@@ -1836,14 +1838,14 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			return s.handleHelpIntentLocked(turnCtx, provider, in, turnEpoch, turnID, negative)
 		}
 	}
-	// Trusted-transcript fast path for voice selection and playback of pending
-	// replies: zero planning turns, zero reads, zero sends. Quoted phrases and
-	// audio-only turns never match.
+	// Trusted-transcript fast path for Updates navigation and voice selection /
+	// playback of pending replies: zero planning turns, zero reads, zero sends.
+	// Quoted phrases and audio-only turns never match.
 	if s.spokenPlayAllowed && in.Transcript != "" {
 		if intent, ok := MatchSpokenPlayIntent(in.Transcript); ok {
 			dg.fastPath(TurnOpSpokenPlay, inputCategoryFor(in.Transcript, nil))
 			clear(pcm)
-			return s.handleSpokenPlayLocked(turnCtx, provider, in, turnEpoch, turnID, intent)
+			return s.handleSpokenPlayLocked(turnCtx, provider, in, turnEpoch, turnID, intent, true)
 		}
 	}
 	s.mu.Unlock()
@@ -1979,6 +1981,14 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	if s.activeDigestOffer != nil || s.activeUpdateRef != nil {
 		if handled, triageErr := s.tryHandleProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, plan, sealedEv, evKey, gate); handled {
 			return triageErr
+		}
+	}
+
+	// Explicit Updates requests on verified provider input route to
+	// navigation-only guidance before reply selection or other planned calls.
+	if s.spokenPlayAllowed && sealedEv != nil && sealedEv.Final && !sealedEv.Unavailable && !sealedEv.Conflicting {
+		if intent, ok := MatchSpokenPlayIntent(sealedEv.Text); ok && intent.Kind == SpokenPlayUpdatesNav {
+			return s.handleSpokenPlayLocked(turnCtx, provider, in, turnEpoch, turnID, intent, true)
 		}
 	}
 

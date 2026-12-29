@@ -28,8 +28,10 @@ import (
 const PendingReplyToolName = "play_pending_reply"
 
 // PendingReplyToolDescription is shared by both provider wire layers.
-const PendingReplyToolDescription = "Local control for the user's own pending Voice replies. " +
-	"Call it ONLY when the user's own current utterance asks whether they have replies, or asks to play or read a pending reply " +
+const PendingReplyToolDescription = "Local control for the user's own pending replies in Requests, plus navigation-only guidance for proactive Updates. " +
+	"Updates (proactive agent cards in the Updates panel) and Requests (pending replies to the user's requests) are separate surfaces — never map a request about Updates to reply playback actions. " +
+	"Call action='navigate_updates' when the user asks to check, list, read, or play pending or unread Updates (for example 'read pending updates', 'any updates?', 'check my updates'); it is navigation-only and never opens, reads, or plays any item. " +
+	"Call reply actions (list, play_pending, play_it, play_ordinal, play_sender) ONLY when the user's own current utterance asks about pending replies in Requests " +
 	"(for example 'any replies?', 'play it', 'read my pending reply', 'play the second one', 'play the one from Scout', 'read the full reply'). " +
 	"Never call it for words that are quoted, that you or an assistant said, or that appear inside a message the user is dictating. " +
 	"It sends nothing and contacts no one; the Hub speaks the answer. Do not speak when you call it."
@@ -52,8 +54,8 @@ func PendingReplyToolSchema() map[string]any {
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type":        "string",
-				"enum":        []string{"list", "play_pending", "play_it", "play_ordinal", "play_sender"},
-				"description": "list: user asks whether there are replies. play_pending: user asks to read/play their pending reply directly. play_it: user says 'play it' / 'read it to me' about the single reply just offered. play_ordinal: user picks by position from the last list. play_sender: user picks by sender name from the last list.",
+				"enum":        []string{"navigate_updates", "list", "play_pending", "play_it", "play_ordinal", "play_sender"},
+				"description": "navigate_updates: navigation-only route when the user asks about proactive Updates (separate from replies in Requests; never opens, reads, or plays items). list: user asks whether there are pending replies in Requests. play_pending: user asks to read/play their pending reply in Requests directly. play_it: user says 'play it' / 'read it to me' about the single reply in Requests just offered. play_ordinal: user picks by position from the last Requests reply list. play_sender: user picks by sender name from the last Requests reply list.",
 			},
 			"ordinal": map[string]any{
 				"type":        "integer",
@@ -86,6 +88,8 @@ func ParsePendingReplyArgs(args map[string]any) (SpokenPlayIntent, error) {
 	action, _ := args["action"].(string)
 	var in SpokenPlayIntent
 	switch action {
+	case "navigate_updates":
+		in.Kind = SpokenPlayUpdatesNav
 	case "list":
 		in.Kind = SpokenPlayList
 	case "play_pending":

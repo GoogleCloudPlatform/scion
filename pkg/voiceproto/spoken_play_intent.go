@@ -38,6 +38,10 @@ const (
 	// SpokenPlaySender plays the entry from a named sender in the last
 	// presented list.
 	SpokenPlaySender
+	// SpokenPlayUpdatesNav navigates the user to the proactive Updates surface
+	// ("read pending updates", "any updates?"). It never selects, opens, reads,
+	// or plays any item and never mutates reply or update state.
+	SpokenPlayUpdatesNav
 )
 
 // SpokenPlayIntent is a parsed spoken playback request.
@@ -54,6 +58,14 @@ type SpokenPlayIntent struct {
 var (
 	spokenLeadRe  = regexp.MustCompile(`^(?:(?:please|ok|okay|hey|um|uh|so|and) )+`)
 	spokenTrailRe = regexp.MustCompile(`(?: please| now)+$`)
+
+	spokenUpdatesNavRe = regexp.MustCompile(
+		`^(?:` +
+			`(?:do i have |have i got |are there )?any (?:new |pending |unread |unheard |waiting )?updates?(?: for me| waiting| pending)?` +
+			`|what (?:new |pending |unread )?updates? do i have` +
+			`|(?:check|list|show|open) (?:my )?(?:new |pending |unread )?updates?` +
+			`|(?:play|read|read out|read me) (?:my )?(?:new |pending |unread |unheard )?updates?(?: to me)?` +
+			`)$`)
 
 	spokenListRe = regexp.MustCompile(
 		`^(?:` +
@@ -102,6 +114,8 @@ func MatchSpokenPlayIntent(transcript string) (SpokenPlayIntent, bool) {
 	switch {
 	case u == "":
 		return SpokenPlayIntent{}, false
+	case spokenUpdatesNavRe.MatchString(u):
+		return SpokenPlayIntent{Kind: SpokenPlayUpdatesNav}, true
 	case spokenListRe.MatchString(u):
 		return SpokenPlayIntent{Kind: SpokenPlayList}, true
 	case spokenPendingRe.MatchString(u):
