@@ -16,6 +16,7 @@ package desktops
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"net/http"
 	"sync"
@@ -30,6 +31,8 @@ import (
 type LocalBrokerAdapter struct {
 	mu           sync.RWMutex
 	brokers      map[string]*desktop.BrokerDesktopManager
+	endpoints    map[string]*desktop.ManagementEndpoint
+	keys         map[string][]byte
 	unreachable  map[string]bool
 	onHostPause  func(desktopID string, ack desktop.ControlAck)
 	onSessionGen func(desktopID, allocationID string, sessionGen int64)
@@ -39,6 +42,8 @@ type LocalBrokerAdapter struct {
 func NewLocalBrokerAdapter() *LocalBrokerAdapter {
 	return &LocalBrokerAdapter{
 		brokers:     make(map[string]*desktop.BrokerDesktopManager),
+		endpoints:   make(map[string]*desktop.ManagementEndpoint),
+		keys:        make(map[string][]byte),
 		unreachable: make(map[string]bool),
 	}
 }
@@ -48,6 +53,68 @@ func (a *LocalBrokerAdapter) RegisterBroker(brokerID string, mgr *desktop.Broker
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.brokers[brokerID] = mgr
+	// Every command to a broker is signed by the Hub and verified by the
+	// broker's endpoint, even in process.
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic(err)
+	}
+	a.keys[brokerID] = key
+	a.endpoints[brokerID] = desktop.NewManagementEndpoint(mgr, brokerID, key)
+}
+
+// Manage signs cmd with the Hub's key for brokerID and runs it through that
+// broker's authenticated management endpoint. A successful start or restart
+// re-wires the host callbacks onto the new run.
+func (a *LocalBrokerAdapter) Manage(ctx context.Context, brokerID string, cmd desktop.ManagementCommand) (desktop.ManagementResult, error) {
+	a.mu.RLock()
+	unreachable := a.unreachable[brokerID]
+	ep, ok := a.endpoints[brokerID]
+	key := a.keys[brokerID]
+	a.mu.RUnlock()
+	if unreachable {
+		return desktop.ManagementResult{}, fmt.Errorf("runtime broker %q unreachable", brokerID)
+	}
+	if !ok {
+		return desktop.ManagementResult{}, fmt.Errorf("runtime broker %q has no registered desktop provider", brokerID)
+	}
+	cmd.BrokerID = brokerID
+	cmd.IssuedAt = time.Now()
+	res, err := ep.Execute(ctx, desktop.SignManagementCommand(key, cmd))
+	if err == nil && (cmd.Verb == desktop.VerbCreate || cmd.Verb == desktop.VerbStart || cmd.Verb == desktop.VerbRestart) {
+		a.wireHostCallbacks(brokerID, cmd.DesktopID)
+	}
+	return res, err
+}
+
+func (a *LocalBrokerAdapter) wireHostCallbacks(brokerID, desktopID string) {
+	a.mu.RLock()
+	mgr := a.brokers[brokerID]
+	a.mu.RUnlock()
+	if mgr == nil {
+		return
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return
+	}
+	alloc.Mux.Gate().SetOnHostPause(func(ack desktop.ControlAck) {
+		a.mu.RLock()
+		cb := a.onHostPause
+		a.mu.RUnlock()
+		if cb != nil {
+			cb(desktopID, ack)
+		}
+	})
+	allocationID := alloc.AllocationID
+	alloc.Mux.Gate().SetOnSessionGeneration(func(sessionGen int64) {
+		a.mu.RLock()
+		cb := a.onSessionGen
+		a.mu.RUnlock()
+		if cb != nil {
+			cb(desktopID, allocationID, sessionGen)
+		}
+	})
 }
 
 // PlacementReady reports whether brokerID has an isolated desktop provider
@@ -168,33 +235,16 @@ func (a *LocalBrokerAdapter) BeginDesktopPlacement(brokerID, desktopID string) (
 // for the Hub operation and allocation named by spec. It is idempotent on
 // (spec.OperationID, spec.AllocationID).
 func (a *LocalBrokerAdapter) CreateDesktop(ctx context.Context, brokerID, targetID string, spec desktop.CreateSpec) (string, error) {
-	mgr, err := a.lookup(brokerID)
-	if err != nil {
+	if _, err := a.lookup(brokerID); err != nil {
 		return "", err
 	}
-	desktopID := spec.DesktopID
-	alloc, err := mgr.Create(ctx, spec)
-	if err != nil {
+	if _, err := a.Manage(ctx, brokerID, desktop.ManagementCommand{
+		Verb: desktop.VerbCreate, ProjectID: spec.ProjectID, DesktopID: spec.DesktopID,
+		AllocationID: spec.AllocationID, Incarnation: spec.Incarnation, Revision: spec.Revision, Launch: &spec,
+	}); err != nil {
 		return "", err
 	}
-	alloc.Mux.Gate().SetOnHostPause(func(ack desktop.ControlAck) {
-		a.mu.RLock()
-		cb := a.onHostPause
-		a.mu.RUnlock()
-		if cb != nil {
-			cb(desktopID, ack)
-		}
-	})
-	allocationID := alloc.AllocationID
-	alloc.Mux.Gate().SetOnSessionGeneration(func(sessionGen int64) {
-		a.mu.RLock()
-		cb := a.onSessionGen
-		a.mu.RUnlock()
-		if cb != nil {
-			cb(desktopID, allocationID, sessionGen)
-		}
-	})
-	return alloc.AllocationID, nil
+	return spec.AllocationID, nil
 }
 
 // InspectAllocation reports the broker's authoritative knowledge of

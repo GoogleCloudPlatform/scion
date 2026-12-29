@@ -65,6 +65,11 @@ type BrokerDesktopConfig struct {
 	// allocation lifetime (fixed console). Such a broker is excluded from
 	// generic auto-placement.
 	Binding ProjectBinding
+	// Provider, when set, is the isolated provider's authoritative inventory
+	// and lifecycle. A manager with a Provider admits no create or start
+	// until Reconcile has compared the provider inventory with the Hub's
+	// durable records.
+	Provider Provider
 }
 
 // BrokerAllocation represents one live desktop allocation owned by a flat
@@ -75,7 +80,20 @@ type BrokerAllocation struct {
 	BrokerID     string
 	TargetID     string
 	Mux          *SessionMultiplexer
-	released     bool
+	// ProjectID, Incarnation and Name bind the allocation to the Hub record
+	// that created it; management commands are scoped by them.
+	ProjectID   string
+	Incarnation int64
+	Name        string
+	released    bool
+	// stopped marks a run ended by an authorized Stop: it has no multiplexer.
+	stopped bool
+	// slotHeld reports whether this allocation currently holds a broker
+	// capacity slot. A stopped allocation holds none until it is started.
+	slotHeld bool
+	// deleting marks a delete whose provider cleanup is not yet confirmed. The
+	// slot stays held until it is.
+	deleting bool
 }
 
 // tombstone records why an allocation ID can never be created again.
@@ -88,6 +106,10 @@ const (
 	// tombstoneReleased: this process released a live allocation and knows it
 	// is gone.
 	tombstoneReleased
+	// tombstoneProviderAbsent: the isolated provider's own inventory proved
+	// the allocation absent while the Hub wanted it deleted. It fences a late
+	// create exactly like a release.
+	tombstoneProviderAbsent
 )
 
 // opRecord binds a Hub operation ID to the exact create it first carried.
@@ -208,6 +230,13 @@ type BrokerDesktopManager struct {
 	// Hub's persisted broker settings (SetDraining), never from heartbeat.
 	draining bool
 
+	// Provider lifecycle state (see management.go).
+	reconciled  bool
+	quarantined map[string]*quarantinedAllocation
+	fences      map[string]*cmdFence
+	allocLocks  map[string]*sync.Mutex
+	reconcileMu sync.Mutex
+
 	// beforeAdmitHook, when set (tests only), runs at the start of every
 	// create before any deduplication decision, so a test can hold callers at
 	// the boundary and release them together.
@@ -243,6 +272,10 @@ func NewBrokerDesktopManager(cfg BrokerDesktopConfig) *BrokerDesktopManager {
 		allocationReleases: make(map[string]int),
 		intents:            make(map[string]map[uint64]struct{}),
 		settled:            make(map[string]struct{}),
+		reconciled:         cfg.Provider == nil,
+		quarantined:        make(map[string]*quarantinedAllocation),
+		fences:             make(map[string]*cmdFence),
+		allocLocks:         make(map[string]*sync.Mutex),
 	}
 }
 
@@ -378,6 +411,10 @@ type CreateSpec struct {
 	Name         string
 	SessionGen   int64
 	ControlGen   int64
+	// Revision is the Hub row revision the command was issued at. It orders
+	// this create against later commands for the same allocation and is not
+	// part of the operation's identity.
+	Revision int64
 }
 
 func (c CreateSpec) valid() bool {
@@ -447,6 +484,12 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 	if m.closed {
 		m.mu.Unlock()
 		return nil, ErrBrokerDesktopManagerClosed
+	}
+	// Admission waits for provider reconciliation: after a restart the
+	// provider may hold workloads this process has no record of.
+	if !m.reconciled {
+		m.mu.Unlock()
+		return nil, ErrReconciliationRequired
 	}
 	// An unverified source is refused first: before project admission,
 	// capacity reservation and any dial.
@@ -602,6 +645,10 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 		BrokerID:     brokerID,
 		TargetID:     targetID,
 		Mux:          mux,
+		ProjectID:    spec.ProjectID,
+		Incarnation:  spec.Incarnation,
+		Name:         spec.Name,
+		slotHeld:     true,
 	}
 
 	m.allocations[allocationID] = alloc
@@ -667,7 +714,7 @@ func (m *BrokerDesktopManager) Presence(allocationID string) AllocationPresence 
 	if _, ok := m.pendingByAlloc[allocationID]; ok {
 		return AllocationLive
 	}
-	if t, ok := m.tombstones[allocationID]; ok && t == tombstoneReleased {
+	if t, ok := m.tombstones[allocationID]; ok && (t == tombstoneReleased || t == tombstoneProviderAbsent) {
 		return AllocationAbsent
 	}
 	return AllocationUnknown
@@ -723,8 +770,9 @@ func (m *BrokerDesktopManager) DeleteAllocation(allocationID string) (released b
 		delete(m.byDesktopID, alloc.DesktopID)
 		m.markSettledLocked(alloc.DesktopID)
 	}
-	if m.usedSlots > 0 {
+	if alloc.slotHeld && m.usedSlots > 0 {
 		m.usedSlots--
+		alloc.slotHeld = false
 	}
 	m.releaseCount++
 	m.allocationReleases[allocationID]++
@@ -746,8 +794,9 @@ func (m *BrokerDesktopManager) Close() error {
 		if !alloc.released {
 			alloc.released = true
 			m.tombstones[id] = tombstoneReleased
-			if m.usedSlots > 0 {
+			if alloc.slotHeld && m.usedSlots > 0 {
 				m.usedSlots--
+				alloc.slotHeld = false
 			}
 			m.releaseCount++
 			m.allocationReleases[id]++

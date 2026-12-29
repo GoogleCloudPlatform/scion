@@ -73,6 +73,13 @@ type BrokerAdapter interface {
 	SetOnSessionGeneration(fn func(desktopID, allocationID string, sessionGen int64))
 }
 
+// ManagementClient is an optional BrokerAdapter capability: the authenticated,
+// scoped Hub-to-broker lifecycle channel (create, inspect, health, inventory,
+// stop, start, restart, delete). It carries no media.
+type ManagementClient interface {
+	Manage(ctx context.Context, brokerID string, cmd desktop.ManagementCommand) (desktop.ManagementResult, error)
+}
+
 // PlacementPolicy is an optional BrokerAdapter capability. A broker whose
 // desktop source is bound to one project is never chosen by generic
 // placement; only an explicit broker_id naming it can attach.
