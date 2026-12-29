@@ -15,7 +15,9 @@
 package mcpserver
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -1236,7 +1238,12 @@ function deferred() {
 });
 `
 
-	cmd := exec.Command(nodePath, "-e", harness)
+	harnessPath := filepath.Join(t.TempDir(), "harness.js")
+	if err := os.WriteFile(harnessPath, []byte(harness), 0600); err != nil {
+		t.Fatalf("write harness file: %v", err)
+	}
+
+	cmd := exec.Command(nodePath, harnessPath)
 	cmd.Stdin = strings.NewReader(shellScript)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
