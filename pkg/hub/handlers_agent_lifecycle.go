@@ -1055,8 +1055,10 @@ func (s *Server) claimStalledSuspend(ctx context.Context, agent *store.Agent, co
 // start, with the agent in phase starting and an active launch. The
 // "restart" action reads the same body for AcceptAsyncLaunch only.
 type AgentLifecycleStartRequest struct {
-	ForceResume       bool `json:"forceResume,omitempty"`
-	AcceptAsyncLaunch bool `json:"acceptAsyncLaunch,omitempty"`
+	ForceResume       bool   `json:"forceResume,omitempty"`
+	AcceptAsyncLaunch bool   `json:"acceptAsyncLaunch,omitempty"`
+	ResumeOnly        bool   `json:"resumeOnly,omitempty"`
+	ExpectedAgentID   string `json:"expectedAgentId,omitempty"`
 }
 
 func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id, action string) {
@@ -1126,8 +1128,31 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 		}
 	}
 
+	var startReq AgentLifecycleStartRequest
+	if action == api.AgentActionStart {
+		if !decodeOptionalJSON(w, r, &startReq) {
+			return
+		}
+		if startReq.ExpectedAgentID != "" && agent.ID != startReq.ExpectedAgentID {
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				"agent identity does not match expected owner", nil)
+			return
+		}
+		if startReq.ResumeOnly && !agent.IdleSuspendClaimActive &&
+			store.EffectiveRestingPhase(agent) != string(state.PhaseSuspended) {
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				"agent is not suspended and cannot be resumed", nil)
+			return
+		}
+	}
+
 	// Managed agent lifecycle: handle directly without broker dispatch.
 	if isManagedAgentRuntime(agent.Runtime) {
+		if action == api.AgentActionStart && startReq.ResumeOnly {
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				"agent is not suspended and cannot be resumed", nil)
+			return
+		}
 		s.handleManagedAgentLifecycle(w, r, agent, action)
 		return
 	}
@@ -1237,10 +1262,6 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 		// phase: a running agent must not be recreated out from under
 		// itself, and a stopped or halted agent restarts fresh even if
 		// asked to resume, matching the create-agent path's behavior.
-		var startReq AgentLifecycleStartRequest
-		if !decodeOptionalJSON(w, r, &startReq) {
-			return
-		}
 		if agent.IdleSuspendClaimActive {
 			s.waitForIdleSuspendBeforeUserStart(ctx, agent)
 		}
@@ -1249,6 +1270,11 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 		// from resumes as that phase would (a suspended memory resumes
 		// its session). It is a local only; agent.Phase is not changed.
 		rest := store.EffectiveRestingPhase(agent)
+		if startReq.ResumeOnly && rest != string(state.PhaseSuspended) && !agent.IdleSuspendClaimActive {
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				"agent is not suspended and cannot be resumed", nil)
+			return
+		}
 		forcedRecovery := agent.Phase == string(state.PhaseError) && rest == string(state.PhaseError) && startReq.ForceResume
 		if forcedRecovery {
 			s.agentLifecycleLog.Warn("Force-resuming agent from error phase via lifecycle start",

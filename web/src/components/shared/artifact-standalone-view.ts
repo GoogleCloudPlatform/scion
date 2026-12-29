@@ -35,9 +35,11 @@ import { ARTIFACTS_APPS_FLAG, isFeatureEnabled } from '../../utils/feature-flags
 import {
   describeCompactAppFeedback,
   loadArtifactAppModule,
+  type AppLiveReadinessPhase,
   type ArtifactAppController,
   type ArtifactAppStateSnapshot,
 } from '../artifact-app/app-loader.js';
+import type { AppLoadResponse } from '../../client/artifacts-app.js';
 import type { HTMLReviewThemeChoice } from '../artifact-review/html-review-bridge.js';
 import type { ArtifactPreviewOpenDetail } from '../../client/artifact-preview.js';
 import {
@@ -84,6 +86,8 @@ export class ScionArtifactStandaloneView extends LitElement {
   @property({ attribute: false }) target: StandaloneArtifactViewTarget | null = null;
   @property({ type: Boolean }) liveRefreshEnabled = false;
   @property({ type: Boolean }) liveRefreshActive = false;
+  @property({ type: Boolean }) liveBusy = false;
+  @property({ type: String }) liveReadinessPhase: AppLiveReadinessPhase = 'idle';
   @property({ type: Number }) availableSeq = 0;
   @property({ type: Boolean }) deferredReload = false;
   @property({ type: Boolean }) refreshing = false;
@@ -95,6 +99,10 @@ export class ScionArtifactStandaloneView extends LitElement {
 
   get currentAppState(): ArtifactAppStateSnapshot | null {
     return this.appState;
+  }
+
+  syncAppLoadResponse(res: AppLoadResponse): void {
+    this.appController?.syncLoadResponse(res);
   }
 
   private abortController: AbortController | null = null;
@@ -563,6 +571,7 @@ export class ScionArtifactStandaloneView extends LitElement {
             type="button"
             class="live-toggle"
             aria-pressed=${this.liveRefreshActive ? 'true' : 'false'}
+            ?disabled=${this.liveBusy}
             data-testid="standalone-live-toggle"
             @click=${this.onLiveToggle}
           >
@@ -643,7 +652,7 @@ export class ScionArtifactStandaloneView extends LitElement {
       label = 'App panel';
     }
     const title = app.panelOpen ? 'Hide Scion app panel' : 'Show Scion app panel';
-    const compactFeedback = describeCompactAppFeedback(app);
+    const compactFeedback = describeCompactAppFeedback(app, this.liveReadinessPhase);
     return html`<span class="app-toolbar-controls" data-app-toolbar-controls>
       <button
         type="button"
@@ -799,6 +808,9 @@ export class ScionArtifactStandaloneView extends LitElement {
                 .isCurrentVersion=${t.app.isCurrentVersion}
                 .ownerDisplayName=${this.appState.ownerDisplayName}
                 .ownerAvailability=${this.appState.ownerAvailability}
+                .ownerWaking=${this.appState.ownerWaking || this.liveReadinessPhase === 'waking'}
+                .liveChecking=${this.liveReadinessPhase === 'checking'}
+                .ownerResuming=${this.liveReadinessPhase === 'resuming'}
                 .actions=${this.appState.actions}
                 .appEnabled=${this.appState.appEnabled}
                 .bridgeReady=${this.appState.bridgeReady}

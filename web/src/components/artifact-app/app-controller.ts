@@ -130,8 +130,11 @@ export interface ArtifactAppStateSnapshot {
   isCurrentVersion: boolean;
   appVersionDetected: boolean;
   appEnabled: boolean;
+  ownerAgentId: string;
   ownerDisplayName: string;
   ownerAvailability: AppOwnerAvailability | '';
+  ownerWaking: boolean;
+  canResumeOwner: boolean;
   actions: AppActionContract[];
   bridgeReady: boolean;
   bridgeTimedOut: boolean;
@@ -188,8 +191,11 @@ export class ArtifactAppController {
 
   private appVersionDetected = false;
   private appEnabled = false;
+  private ownerAgentId = '';
   private ownerDisplayName = '';
   private ownerAvailability: AppOwnerAvailability | '' = '';
+  private ownerWaking = false;
+  private canResumeOwner = false;
   private actions: AppActionContract[] = [];
   // Kept strictly in trusted memory; never sent to frame JS, URLs, or logs.
   private binding = '';
@@ -256,8 +262,11 @@ export class ArtifactAppController {
       isCurrentVersion: this.isCurrentVersion,
       appVersionDetected: this.appVersionDetected,
       appEnabled: this.appEnabled,
+      ownerAgentId: this.ownerAgentId,
       ownerDisplayName: this.ownerDisplayName,
       ownerAvailability: this.ownerAvailability,
+      ownerWaking: this.ownerWaking,
+      canResumeOwner: this.canResumeOwner,
       actions: this.actions,
       bridgeReady: this.bridgeReady,
       bridgeTimedOut: this.bridgeTimedOut,
@@ -755,8 +764,11 @@ export class ArtifactAppController {
     this.manifestDigest = '';
     this.appVersionDetected = false;
     this.appEnabled = false;
+    this.ownerAgentId = '';
     this.ownerDisplayName = '';
     this.ownerAvailability = '';
+    this.ownerWaking = false;
+    this.canResumeOwner = false;
     this.actions = [];
     this.binding = '';
     this.bindingExpiresAtMs = 0;
@@ -997,11 +1009,25 @@ export class ArtifactAppController {
     this.polling = false;
   }
 
+  /**
+   * Synchronizes owner availability and resume permission from an external
+   * `/app/load` response (e.g. Live readiness check) without discarding the
+   * current mount's bridge binding.
+   */
+  syncLoadResponse(res: AppLoadResponse): void {
+    if (!this.mountId) return;
+    if (res.seq > 0 && this.seq > 0 && res.seq !== this.seq) return;
+    this.applyLoadResponse(res, this.mountId, this.generation);
+  }
+
   private applyLoadResponse(res: AppLoadResponse, mountId: string, gen: number): void {
     if (this.mountId !== mountId || this.generation !== gen) return;
     const prevDigest = this.manifestDigest;
+    this.ownerAgentId = res.ownerAgentId ?? this.ownerAgentId;
     this.ownerDisplayName = res.ownerDisplayName ?? '';
     this.ownerAvailability = res.ownerAvailability ?? '';
+    this.ownerWaking = Boolean(res.ownerWaking);
+    this.canResumeOwner = Boolean(res.canResumeOwner);
     this.manifestDigest = res.digest ?? '';
     this.actions = Array.isArray(res.actions) ? res.actions : [];
     if (typeof res.currentSeq === 'number' && res.currentSeq > this.observedCurrentSeq) {
@@ -1066,7 +1092,8 @@ export class ArtifactAppController {
       autoConfirmKey !== null &&
       readAutoConfirmStorage(autoConfirmKey);
     const ownerUnavailable =
-      this.ownerAvailability === 'suspended' || this.ownerAvailability === 'unavailable';
+      !this.ownerWaking &&
+      (this.ownerAvailability === 'suspended' || this.ownerAvailability === 'unavailable');
     const needsImmediateAttention =
       !this.isCurrentVersion ||
       ownerUnavailable ||

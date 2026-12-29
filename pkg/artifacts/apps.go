@@ -77,6 +77,8 @@ const (
 type AppViewerCheckResult struct {
 	OwnerDisplayName  string
 	OwnerAvailability string
+	OwnerWaking       bool
+	CanResumeOwner    bool
 }
 
 // AppHost provides Hub-owned interactive app authorization, policy, signing,
@@ -190,8 +192,11 @@ func (s *Service) appFeatureEnabled(ctx context.Context) bool {
 type appLoadResponse struct {
 	Seq               int                 `json:"seq"`
 	CurrentSeq        int                 `json:"currentSeq,omitempty"`
+	OwnerAgentID      string              `json:"ownerAgentId,omitempty"`
 	OwnerDisplayName  string              `json:"ownerDisplayName,omitempty"`
 	OwnerAvailability string              `json:"ownerAvailability,omitempty"`
+	OwnerWaking       bool                `json:"ownerWaking,omitempty"`
+	CanResumeOwner    bool                `json:"canResumeOwner,omitempty"`
 	Digest            string              `json:"digest,omitempty"`
 	Actions           []AppActionContract `json:"actions"`
 	Enabled           bool                `json:"enabled"`
@@ -515,8 +520,11 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 		writeJSON(w, http.StatusOK, appLoadResponse{
 			Seq:               targetSeq,
 			CurrentSeq:        a.CurrentSeq,
+			OwnerAgentID:      a.OwnerRef,
 			OwnerDisplayName:  checkRes.OwnerDisplayName,
 			OwnerAvailability: checkRes.OwnerAvailability,
+			OwnerWaking:       checkRes.OwnerWaking,
+			CanResumeOwner:    checkRes.CanResumeOwner,
 			Actions:           []AppActionContract{},
 			Enabled:           false,
 		})
@@ -555,8 +563,11 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 	resp := appLoadResponse{
 		Seq:               appVer.Seq,
 		CurrentSeq:        a.CurrentSeq,
+		OwnerAgentID:      a.OwnerRef,
 		OwnerDisplayName:  checkRes.OwnerDisplayName,
 		OwnerAvailability: checkRes.OwnerAvailability,
+		OwnerWaking:       checkRes.OwnerWaking,
+		CanResumeOwner:    checkRes.CanResumeOwner,
 		Digest:            appVer.ManifestDigest,
 		Actions:           contract.Actions,
 		Enabled:           true,
