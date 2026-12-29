@@ -512,6 +512,15 @@ type Session struct {
 	cardPlayRunnerToken  uint64
 	cardPlayRunnerSeq    uint64
 
+	// Single-slot automatic delayed-reply playback worker (see reply_play.go). Owned by s.mu.
+	pendingReplyPlay      *PendingReplyPlay
+	activeReplyPlay       *PendingReplyPlay
+	replyPlayNotify       chan struct{}
+	replyPlayRunnerActive bool
+	replyPlayRunnerEpoch  uint64
+	replyPlayRunnerToken  uint64
+	replyPlayRunnerSeq    uint64
+
 	epoch          uint64
 	generation     uint64
 	outputFence    uint64
@@ -714,6 +723,7 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		feedCorrelation:      cfg.FeedCorrelation,
 		turnNotify:           make(chan struct{}, 1),
 		cardPlayNotify:       make(chan struct{}, 1),
+		replyPlayNotify:      make(chan struct{}, 1),
 		maxQueuedTurns:       cfg.MaxQueuedTurns,
 		maxQueuedBytes:       cfg.MaxQueuedTurnBytes,
 		draftAllowed:         draftAllowed,
@@ -1140,6 +1150,7 @@ func (s *Session) disconnectLocked() {
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
 	s.clearCardPlayLocked("disconnected")
+	s.clearReplyPlayLocked()
 	s.releaseRecapClaimLocked()
 	s.activeRecapSynthIDs = nil
 	s.clearActiveInputLocked()
@@ -1182,6 +1193,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
 	s.clearCardPlayLocked("superseded")
+	s.clearReplyPlayLocked()
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	s.admittedKeys = nil
@@ -2535,186 +2547,27 @@ func (s *Session) ReconcileUnknownWithUtterance(ctx context.Context, requestID, 
 
 // DeliverDelayedReply injects an asynchronous delayed reply from a project agent.
 // Delayed replies never trigger new provider tool calls.
+//
+// It admits the reply via AdmitDelayedReply, flushes the outbound card via
+// onOutboundReady when configured, and synchronously drains RunPendingReplyPlay
+// for direct callers. Transport handlers that must keep their monitor loop
+// non-blocking should call AdmitDelayedReply and drain RunPendingReplyPlay from
+// a bounded worker goroutine.
 func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) error {
-	if reply.MessageID == "" || reply.Sender == "" || reply.Project == "" || reply.Summary == "" {
-		return errors.New("incoming reply requires message_id, sender, project, and summary")
+	admitted, err := s.AdmitDelayedReply(reply)
+	if err != nil {
+		return err
 	}
-
+	if !admitted {
+		return nil
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Redelivery of an existing message_id in the same session is idempotent for
-	// active, pending, dismissed, and completed replies. Explicit replay is a
-	// separate user action (card.action selected).
-	if _, exists := s.replies[reply.MessageID]; exists {
-		return nil
-	}
-
-	s.nextArrivalSeq++
-	rec := &ReplyRecord{
-		IncomingReply: reply,
-		ArrivalSeq:    s.nextArrivalSeq,
-		PlaybackState: CardPlaybackPending,
-		CardPreserved: true,
-	}
-	s.replies[reply.MessageID] = rec
-	s.pendingOrder = append(s.pendingOrder, reply.MessageID)
-	s.pruneRetainedRepliesLocked()
-	s.recordTimelineLocked(TimelineArrival, s.generation, reply.MessageID, "", fmt.Sprintf("sender=%s project=%s", reply.Sender, reply.Project))
-
-	// Interrupted prior playback offers explicit "Play again" without surprise
-	// automatic replay.
-	if reply.ReplayOffered {
-		rec.AwaitExplicitSelection = true
-		s.returnedWithPending = true
-		if s.connected && s.reconciled {
-			s.emitReplyCardLocked(rec)
-		}
-		return nil
-	}
-
-	// Case 4: Away, disconnected, or not reconciled -> retain pending (held for
-	// explicit selection / catch-up on return), emit ZERO audio. If connected and
-	// reconciled while away, emit the card silently so the client can display it
-	// without generating audio.
-	// A reply arriving after the idle deadline is never presented on the
-	// expiring session; it stays pending for the next authorized session.
-	idleExpired := s.idleExpiredLocked(s.clock())
-	if !s.connected || !s.reconciled || !s.userPresent || idleExpired {
-		holdReason := "await_selection"
-		if !s.userPresent {
-			holdReason = "away"
-		}
-		if idleExpired {
-			holdReason = "session_expiring"
-		}
-		s.emitReplyDiagLocked(ReplyDiagEvent{
-			Stage:      "reply.queued_or_held",
-			Outcome:    "ok",
-			MessageID:  reply.MessageID,
-			HoldReason: holdReason,
-		})
-		rec.AwaitExplicitSelection = true
-		s.returnedWithPending = true
-		if s.connected && s.reconciled && !s.userPresent && !idleExpired {
-			s.emitReplyCardLocked(rec)
-			s.emitReplyDiagLocked(ReplyDiagEvent{
-				Stage:      "reply.card_enqueued",
-				Outcome:    "ok",
-				MessageID:  reply.MessageID,
-				HoldReason: holdReason,
-			})
-		}
-		return nil
-	}
-
-	// Past the hold cases the delivery is live and fresh; the first automatic
-	// read may announce it as new.
-	if !reply.PriorAttempt && !reply.Recapped && !rec.IsBacklog {
-		rec.FreshProactive = true
-	}
-
-	// Case 2: User is talking or active capture is open -> emit card, preserve
-	// turn, wait until safe (zero audio).
-	if s.talking || s.activeInput != nil {
-		s.emitReplyDiagLocked(ReplyDiagEvent{
-			Stage:      "reply.queued_or_held",
-			Outcome:    "ok",
-			MessageID:  reply.MessageID,
-			HoldReason: "user_speaking",
-		})
-		s.emitReplyCardLocked(rec)
-		s.emitReplyDiagLocked(ReplyDiagEvent{
-			Stage:      "reply.card_enqueued",
-			Outcome:    "ok",
-			MessageID:  reply.MessageID,
-			HoldReason: "user_speaking",
-		})
-		return nil
-	}
-
-	// Case 3: Another playback stream, in-flight synthesis, pending/active card play, or committed user turn is active -> emit queued card, queue in arrival order.
-	if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil {
-		holdReason := "synth_active"
-		if s.activePlayback != nil {
-			holdReason = "playback_active"
-		} else if s.inFlightTurnID != 0 {
-			holdReason = "turn_in_flight"
-		}
-		s.emitReplyDiagLocked(ReplyDiagEvent{
-			Stage:      "reply.queued_or_held",
-			Outcome:    "ok",
-			MessageID:  reply.MessageID,
-			HoldReason: holdReason,
-		})
-		rec.PlaybackState = CardPlaybackQueued
-		s.emitReplyCardLocked(rec)
-		s.emitReplyDiagLocked(ReplyDiagEvent{
-			Stage:      "reply.card_enqueued",
-			Outcome:    "ok",
-			MessageID:  reply.MessageID,
-			HoldReason: holdReason,
-		})
-		return nil
-	}
-
-	// Case 1: Present + quiet + connected (foreground or background) -> 1 card,
-	// 1 cue, 1 attributed summary without requiring a new user turn or tool call.
-	// If a playback lease gate is installed and this session does not currently
-	// own playback, deliver the text card only with zero audio.
-	if gate := s.playbackGate; gate != nil {
-		s.mu.Unlock()
-		owned := gate(ctx)
-		s.mu.Lock()
-		if !owned {
-			rec.AwaitExplicitSelection = true
-			s.emitReplyCardLocked(rec)
-			return nil
-		}
-		if rec.Completed || rec.Dismissed || !s.connected || !s.reconciled || !s.userPresent {
-			return nil
-		}
-	}
-	s.emitReplyDiagLocked(ReplyDiagEvent{
-		Stage:      "reply.queued_or_held",
-		Outcome:    "ok",
-		MessageID:  reply.MessageID,
-		HoldReason: "none",
-	})
-	s.emitReplyCardLocked(rec)
-	s.emitReplyDiagLocked(ReplyDiagEvent{
-		Stage:      "reply.card_enqueued",
-		Outcome:    "ok",
-		MessageID:  reply.MessageID,
-		HoldReason: "none",
-	})
-	// Flush the card to the transport before synthesis starts so a slow or
-	// stalled synthesis never delays the written card. The hook runs with s.mu
-	// released; playReplyWithCueLocked re-checks audio eligibility afterwards.
-	if notify := s.onOutboundReady; notify != nil {
-		s.mu.Unlock()
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if notify != nil {
 		notify()
-		s.mu.Lock()
-		// State may have changed while the lock was released; re-check
-		// eligibility so no audio starts for a reply that is no longer playable.
-		if rec.Completed || rec.Dismissed {
-			return nil
-		}
-		if !s.connected || !s.reconciled || !s.userPresent {
-			rec.AwaitExplicitSelection = true
-			s.returnedWithPending = true
-			return nil
-		}
-		if s.talking || s.activeInput != nil {
-			return nil
-		}
-		if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil {
-			rec.PlaybackState = CardPlaybackQueued
-			s.emitReplyCardLocked(rec)
-			return nil
-		}
 	}
-	s.playReplyWithCueLocked(ctx, rec, "arrival_cue_"+reply.MessageID, "", false)
+	s.RunPendingReplyPlay(ctx, nil, nil)
 	return nil
 }
 
@@ -2794,6 +2647,14 @@ func (s *Session) HandleSessionCancelWithScope(msg SessionCancelMessage) (scope 
 
 	s.cancelPendingCuesLocked("cancelled by client")
 	s.clearPendingInboxConfirmLocked()
+	if msg.PlaybackID == "" && s.activeSynthID != 0 {
+		if s.activeReplyPlay != nil {
+			if r, ok := s.replies[s.activeReplyPlay.MessageID]; ok && !r.Completed && !r.Dismissed {
+				r.AwaitExplicitSelection = true
+			}
+		}
+		s.cancelInFlightSynthLocked()
+	}
 	if s.activePlayback == nil {
 		return PlaybackWatchdogScope{}, false, nil
 	}
@@ -3063,6 +2924,7 @@ func (s *Session) CheckIdleTimeoutOutcome() IdleTimeoutOutcome {
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
 	s.clearCardPlayLocked("disconnected")
+	s.clearReplyPlayLocked()
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	s.clearPendingInboxConfirmLocked()
@@ -3119,6 +2981,7 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
 	s.clearCardPlayLocked("disconnected")
+	s.clearReplyPlayLocked()
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	s.clearPendingInboxConfirmLocked()
@@ -3166,6 +3029,7 @@ func (s *Session) cancelInFlightSynthLocked() {
 	s.activeSynthID = 0
 	s.activeSynthMessageID = ""
 	s.activeSynthRefID = ""
+	s.activeReplyPlay = nil
 	if s.inFlightSynthCancel != nil {
 		s.inFlightSynthCancel()
 		s.inFlightSynthCancel = nil
@@ -3902,6 +3766,55 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 			ManualPlay:    manualPlay,
 		})
 	}
+	// Revalidate live access, playback gate, and session liveness right before
+	// emitting cue or reply audio frames so a revocation, mute, or epoch change
+	// during stalled synthesis stops audio output before any frame is written.
+	preEmitEpoch := s.epoch
+	preEmitFence := s.outputFence
+	if rec.SenderAgentID != "" && !s.accessAllowedWithUnlockLocked(ctx, rec.SenderAgentID) {
+		if s.epoch != preEmitEpoch || s.outputFence != preEmitFence {
+			restoreSuperseded()
+			return
+		}
+		if !rec.Completed && !rec.Dismissed {
+			rec.AwaitExplicitSelection = true
+			if prevState == CardPlaybackSpeechFailed || prevState == CardPlaybackInterrupted {
+				rec.PlaybackState = prevState
+			} else {
+				rec.PlaybackState = CardPlaybackPending
+			}
+		}
+		if manualPlay {
+			s.emitReplyDiagLocked(ReplyDiagEvent{
+				Stage:             "reply.play_terminal",
+				Outcome:           "refused",
+				MessageID:         rec.MessageID,
+				PlayRefusalReason: "standing_denied",
+				ManualPlay:        true,
+			})
+		}
+		return
+	}
+	if gate := s.playbackGate; gate != nil {
+		s.mu.Unlock()
+		owned := gate(ctx)
+		s.mu.Lock()
+		if s.epoch != preEmitEpoch || s.outputFence != preEmitFence {
+			restoreSuperseded()
+			return
+		}
+		if !owned {
+			if !rec.Completed && !rec.Dismissed {
+				rec.AwaitExplicitSelection = true
+				restoreSuperseded()
+			}
+			return
+		}
+	}
+	if rec.Dismissed || (!manualPlay && rec.Completed) || !s.canEmitAudioLocked() || s.epoch != preEmitEpoch || s.outputFence != preEmitFence || s.activePlayback != nil || s.activeSynthID != 0 {
+		restoreSuperseded()
+		return
+	}
 	debugCueEmitted := false
 	if len(cueFrames) > 0 {
 		debugCueEmitted = s.emitCueFramesLocked(cueRefID, cueFrames) == nil
@@ -4031,7 +3944,9 @@ func (s *Session) advanceAfterSpeechFailureLocked(ctx context.Context) {
 }
 
 func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
-	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil {
+	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 ||
+		s.pendingCardPlay != nil || s.activeCardPlay != nil ||
+		s.pendingReplyPlay != nil || s.activeReplyPlay != nil {
 		return
 	}
 	if s.returnCuePending {

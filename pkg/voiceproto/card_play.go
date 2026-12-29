@@ -142,6 +142,12 @@ func (s *Session) AdmitCardAction(msg CardActionMessage) (admitted bool, err err
 		if s.activeCardPlay != nil && s.activeCardPlay.MessageID == msg.MessageID {
 			s.cancelInFlightSynthLocked()
 		}
+		if s.pendingReplyPlay != nil && s.pendingReplyPlay.MessageID == msg.MessageID {
+			s.pendingReplyPlay = nil
+		}
+		if s.activeReplyPlay != nil && s.activeReplyPlay.MessageID == msg.MessageID {
+			s.cancelInFlightSynthLocked()
+		}
 		if s.replyRendererAllowed && s.activeSynthMessageID == msg.MessageID {
 			s.cancelInFlightSynthLocked()
 		}

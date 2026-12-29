@@ -49,6 +49,12 @@ func (s *Session) HandleSilence(msg SessionSilenceMessage) error {
 	}
 	s.lastActivity = s.clock()
 
+	if s.activeReplyPlay != nil {
+		if r, ok := s.replies[s.activeReplyPlay.MessageID]; ok && !r.Completed && !r.Dismissed {
+			r.AwaitExplicitSelection = true
+		}
+	}
+	s.pendingReplyPlay = nil
 	s.cancelInFlightSynthLocked()
 	s.dropPendingCardPlayLocked("silenced")
 	s.cancelPendingCuesLocked("silenced by user")
@@ -127,6 +133,13 @@ func (s *Session) ApplyExternalReplyStateChangeLocked(ctx context.Context, ev Ex
 			s.advanceAfterCardPlayCancel = true
 			cancelledActive = true
 		}
+		if s.pendingReplyPlay != nil && s.pendingReplyPlay.MessageID == mid {
+			s.pendingReplyPlay = nil
+		}
+		if s.activeReplyPlay != nil && s.activeReplyPlay.MessageID == mid {
+			s.cancelInFlightSynthLocked()
+			cancelledActive = true
+		}
 		if s.activeSynthID != 0 && s.activeSynthRefID == mid {
 			s.cancelInFlightSynthLocked()
 			cancelledActive = true
@@ -188,6 +201,13 @@ func (s *Session) ApplyExternalReplyStateChangeLocked(ctx context.Context, ev Ex
 			s.advanceAfterCardPlayCancel = true
 			cancelledActive = true
 		}
+		if s.pendingReplyPlay != nil && s.pendingReplyPlay.MessageID == mid {
+			s.pendingReplyPlay = nil
+		}
+		if s.activeReplyPlay != nil && s.activeReplyPlay.MessageID == mid {
+			s.cancelInFlightSynthLocked()
+			cancelledActive = true
+		}
 		if s.activeSynthID != 0 && s.activeSynthRefID == mid {
 			s.cancelInFlightSynthLocked()
 			cancelledActive = true
@@ -217,8 +237,9 @@ func (s *Session) ApplyExternalReplyStateChangeLocked(ctx context.Context, ev Ex
 
 	// 4. If an active dismissed/completed synthesis or playback was cancelled
 	//    and a non-dismissed later arrival is eligible, advance the queue now.
-	//    When activeCardPlay is unwinding, runCardPlay's defer performs the advance.
-	if cancelledActive && ctx != nil && s.activeCardPlay == nil {
+	//    When activeCardPlay or activeReplyPlay is unwinding, its worker performs
+	//    the advance so the monitor goroutine never blocks on synthesis.
+	if cancelledActive && ctx != nil && s.activeCardPlay == nil && s.activeReplyPlay == nil {
 		s.maybeStartNextPendingReplyLocked(ctx)
 	}
 }

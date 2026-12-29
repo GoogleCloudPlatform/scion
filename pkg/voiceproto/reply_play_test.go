@@ -1,0 +1,518 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
+)
+
+type rehearsalGatedProvider struct {
+	*SimProvider
+	holdMsgID    string
+	entered      chan struct{}
+	release      chan struct{}
+	once         sync.Once
+	synthCalls   atomic.Int32
+	transcriptOK bool
+}
+
+func newRehearsalGatedProvider(holdMsgID string, transcriptOK bool) *rehearsalGatedProvider {
+	return &rehearsalGatedProvider{
+		SimProvider:  NewSimProvider(),
+		holdMsgID:    holdMsgID,
+		entered:      make(chan struct{}),
+		release:      make(chan struct{}),
+		transcriptOK: transcriptOK,
+	}
+}
+
+func (p *rehearsalGatedProvider) waitBarrier(ctx context.Context, refID string) error {
+	if refID != p.holdMsgID {
+		return nil
+	}
+	p.synthCalls.Add(1)
+	p.once.Do(func() { close(p.entered) })
+	select {
+	case <-p.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *rehearsalGatedProvider) SynthesizeSpeech(ctx context.Context, refID, text string, f AudioFormat, n int) ([][]byte, error) {
+	if err := p.waitBarrier(ctx, refID); err != nil {
+		return nil, err
+	}
+	return p.SimProvider.SynthesizeSpeech(ctx, refID, text, f, n)
+}
+
+func (p *rehearsalGatedProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID, text string, f AudioFormat, n int) ([][]byte, string, error) {
+	frames, err := p.SynthesizeSpeech(ctx, refID, text, f, n)
+	if err != nil {
+		return nil, "", err
+	}
+	return frames, text, nil
+}
+
+type stalledLinkedRecapRenderer struct {
+	inner   *replyrender.Renderer
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (r *stalledLinkedRecapRenderer) Render(ctx context.Context, userID string, req replyrender.Request) replyrender.Result {
+	return r.inner.Render(ctx, userID, req)
+}
+
+func (r *stalledLinkedRecapRenderer) RenderLinkedRecap(ctx context.Context, userID string, req replyrender.LinkedRecapRequest) replyrender.LinkedRecapResult {
+	r.once.Do(func() { close(r.entered) })
+	select {
+	case <-r.release:
+	case <-ctx.Done():
+		return replyrender.LinkedRecapResult{Outcome: replyrender.OutcomeFallbackProviderErr}
+	}
+	return r.inner.RenderLinkedRecap(ctx, userID, req)
+}
+
+func TestRehearsal12607_AdmitDelayedReply_IdempotentOnceOnly(t *testing.T) {
+	ctx := context.Background()
+	prov := newRehearsalGatedProvider("msg-once", true)
+	close(prov.release)
+
+	sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_once"})
+	if _, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+	}); err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	_, _ = sess.DrainOutbound()
+
+	reply := IncomingReply{
+		MessageID:     "msg-once",
+		Sender:        "build-alpha",
+		SenderAgentID: "agent-alpha",
+		Project:       "alpha",
+		Summary:       "Build passed.",
+		FrameCount:    2,
+	}
+
+	admitted1, err := sess.AdmitDelayedReply(reply)
+	if err != nil || !admitted1 {
+		t.Fatalf("first AdmitDelayedReply = (%v, %v), want (true, nil)", admitted1, err)
+	}
+	admitted2, err := sess.AdmitDelayedReply(reply)
+	if err != nil || admitted2 {
+		t.Fatalf("duplicate AdmitDelayedReply = (%v, %v), want (false, nil)", admitted2, err)
+	}
+
+	msgs, _ := sess.DrainOutbound()
+	cards := 0
+	for _, m := range msgs {
+		if m.MessageType() == TypeReplyCard {
+			cards++
+		}
+	}
+	if cards != 1 {
+		t.Fatalf("initial reply.card count = %d, want 1", cards)
+	}
+
+	sess.RunPendingReplyPlay(ctx, nil, nil)
+	if got := prov.synthCalls.Load(); got != 1 {
+		t.Fatalf("synthCalls = %d, want 1", got)
+	}
+	// Redelivery after playback started is also a no-op.
+	admitted3, err := sess.AdmitDelayedReply(reply)
+	if err != nil || admitted3 {
+		t.Fatalf("post-play AdmitDelayedReply = (%v, %v), want (false, nil)", admitted3, err)
+	}
+}
+
+func TestRehearsal12607_PlayReply_RevalidatesBeforeFrames(t *testing.T) {
+	for _, tc := range []string{
+		"access_revoked_during_stalled_synth",
+		"playback_gate_denied_during_stalled_synth",
+		"silence_mute_during_stalled_synth",
+		"stop_cancel_during_stalled_synth",
+		"epoch_change_during_stalled_synth",
+	} {
+		t.Run(tc, func(t *testing.T) {
+			ctx := context.Background()
+			prov := newRehearsalGatedProvider("msg-reval", true)
+			defer func() {
+				select {
+				case <-prov.release:
+				default:
+					close(prov.release)
+				}
+			}()
+
+			sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_reval_" + tc})
+			var accessOK atomic.Bool
+			accessOK.Store(true)
+			sess.SetAccessChecker(func(_ context.Context, _ string) bool {
+				return accessOK.Load()
+			})
+			var gateOK atomic.Bool
+			gateOK.Store(true)
+			sess.SetPlaybackGate(func(_ context.Context) bool {
+				return gateOK.Load()
+			})
+
+			ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+				V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+			})
+			if err != nil {
+				t.Fatalf("HandleHello: %v", err)
+			}
+			_, _ = sess.DrainOutbound()
+
+			admitted, err := sess.AdmitDelayedReply(IncomingReply{
+				MessageID:     "msg-reval",
+				Sender:        "build-alpha",
+				SenderAgentID: "agent-alpha",
+				Project:       "alpha",
+				Summary:       "Sensitive status.",
+				FrameCount:    2,
+			})
+			if err != nil || !admitted {
+				t.Fatalf("AdmitDelayedReply = (%v, %v), want (true, nil)", admitted, err)
+			}
+			_, _ = sess.DrainOutbound()
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				sess.RunPendingReplyPlay(ctx, nil, nil)
+			}()
+
+			select {
+			case <-prov.entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("synthesis never entered barrier")
+			}
+
+			switch tc {
+			case "access_revoked_during_stalled_synth":
+				accessOK.Store(false)
+			case "playback_gate_denied_during_stalled_synth":
+				gateOK.Store(false)
+			case "silence_mute_during_stalled_synth":
+				if err := sess.HandleSilence(SessionSilenceMessage{
+					V: ProtocolVersion, Type: TypeSessionSilence, Epoch: ready.Epoch, Scope: SilenceScopeAllPending,
+				}); err != nil {
+					t.Fatalf("HandleSilence: %v", err)
+				}
+			case "stop_cancel_during_stalled_synth":
+				if err := sess.HandleSessionCancel(SessionCancelMessage{
+					V: ProtocolVersion, Type: TypeSessionCancel, Epoch: ready.Epoch, Generation: 1, Reason: "user_stop",
+				}); err != nil {
+					t.Fatalf("HandleSessionCancel: %v", err)
+				}
+			case "epoch_change_during_stalled_synth":
+				if _, err := sess.HandleHello(ctx, SessionHelloMessage{
+					V: ProtocolVersion, Type: TypeSessionHello, SessionID: ready.SessionID,
+					ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+				}); err != nil {
+					t.Fatalf("reconnect HandleHello: %v", err)
+				}
+				_, _ = sess.DrainOutbound()
+			}
+
+			close(prov.release)
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("RunPendingReplyPlay did not return after release")
+			}
+
+			msgs, frames := sess.DrainOutbound()
+			if len(frames) != 0 {
+				t.Fatalf("%s: emitted %d audio frames, want 0", tc, len(frames))
+			}
+			for _, m := range msgs {
+				if m.MessageType() == TypePlaybackStart {
+					t.Fatalf("%s: emitted unexpected playback.start: %#v", tc, m)
+				}
+			}
+		})
+	}
+}
+
+func TestRehearsal12607_DelayedFailingGate_DoesNotMutateReconnectedEpoch(t *testing.T) {
+	ctx := context.Background()
+	prov := newRehearsalGatedProvider("msg-reconn", true)
+	close(prov.release)
+
+	sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_delayed_gate"})
+	ready1, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("HandleHello epoch 1: %v", err)
+	}
+	_, _ = sess.DrainOutbound()
+
+	admitted, err := sess.AdmitDelayedReply(IncomingReply{
+		MessageID:     "msg-reconn",
+		Sender:        "build-alpha",
+		SenderAgentID: "agent-alpha",
+		Project:       "alpha",
+		Summary:       "Build finished.",
+		FrameCount:    2,
+	})
+	if err != nil || !admitted {
+		t.Fatalf("AdmitDelayedReply = (%v, %v), want (true, nil)", admitted, err)
+	}
+	_, _ = sess.DrainOutbound()
+
+	gateEntered := make(chan struct{})
+	gateRelease := make(chan struct{})
+	var oldOnResultCalls atomic.Int32
+	oldDone := make(chan struct{})
+	go func() {
+		defer close(oldDone)
+		sess.RunPendingReplyPlay(ctx, func(_ context.Context, _ *PendingReplyPlay) error {
+			close(gateEntered)
+			<-gateRelease
+			return errors.New("delayed gate failure")
+		}, func(_ *PendingReplyPlay, _ error) {
+			oldOnResultCalls.Add(1)
+		})
+	}()
+
+	select {
+	case <-gateEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("delayed gate never entered")
+	}
+
+	// Reconnect on the same session ID, advancing the epoch before the old gate returns.
+	ready2, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, SessionID: ready1.SessionID,
+		ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("HandleHello epoch 2: %v", err)
+	}
+	if ready2.Epoch <= ready1.Epoch {
+		t.Fatalf("epoch did not advance: %d <= %d", ready2.Epoch, ready1.Epoch)
+	}
+	_, _ = sess.DrainOutbound()
+
+	// Release the old epoch's failing gate and wait for the superseded runner to exit.
+	close(gateRelease)
+	select {
+	case <-oldDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("superseded runner did not exit")
+	}
+
+	if got := oldOnResultCalls.Load(); got != 0 {
+		t.Fatalf("superseded worker invoked onResult %d times, want 0", got)
+	}
+
+	// The same-ID card must NOT have been mutated to AwaitExplicitSelection by the
+	// superseded epoch's gate error, so the new epoch's runner still plays it.
+	var newOnResultCalls atomic.Int32
+	sess.RunPendingReplyPlay(ctx, func(_ context.Context, p *PendingReplyPlay) error {
+		if p.Epoch != ready2.Epoch {
+			t.Errorf("new runner saw epoch %d, want %d", p.Epoch, ready2.Epoch)
+		}
+		return nil
+	}, func(_ *PendingReplyPlay, _ error) {
+		newOnResultCalls.Add(1)
+	})
+
+	if got := newOnResultCalls.Load(); got != 1 {
+		t.Fatalf("new runner onResult calls = %d, want 1", got)
+	}
+	msgs, frames := sess.DrainOutbound()
+	if len(frames) == 0 {
+		t.Fatal("new epoch emitted 0 audio frames, want > 0")
+	}
+	foundStart := false
+	for _, m := range msgs {
+		if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindReply && pb.Epoch == ready2.Epoch {
+			foundStart = true
+		}
+	}
+	if !foundStart {
+		t.Fatalf("new epoch did not emit playback.start for msg-reconn; msgs=%#v", msgs)
+	}
+}
+
+func TestRehearsal12607_DeliverInitialBacklog_FlushesCardsBeforeSynth(t *testing.T) {
+	ctx := context.Background()
+	prov := newRehearsalGatedProvider("msg-bl-1", true)
+	defer func() {
+		select {
+		case <-prov.release:
+		default:
+			close(prov.release)
+		}
+	}()
+
+	sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_backlog_flush"})
+	if _, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+		Audio:        DefaultAudioFormat(),
+		Capabilities: []string{CapabilityCatchupRecapV1},
+	}); err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	_, _ = sess.DrainOutbound()
+
+	var mu sync.Mutex
+	seenCards := map[string]bool{}
+	unreg := sess.SetOnOutboundReady(func() {
+		msgs, _ := sess.DrainOutbound()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, m := range msgs {
+			if c, ok := m.(ReplyCardMessage); ok {
+				seenCards[c.MessageID] = true
+			}
+		}
+	})
+	defer unreg()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- sess.DeliverInitialBacklog(ctx, []IncomingReply{
+			{MessageID: "msg-bl-1", Sender: "build-alpha", SenderAgentID: "agent-alpha", Project: "alpha", Summary: "Backlog one.", FrameCount: 2, ParentVerified: true},
+			{MessageID: "msg-bl-2", Sender: "build-beta", SenderAgentID: "agent-beta", Project: "alpha", Summary: "Backlog two.", FrameCount: 2, ParentVerified: false},
+		})
+	}()
+
+	select {
+	case <-prov.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("backlog synthesis never entered barrier")
+	}
+
+	mu.Lock()
+	got1, got2 := seenCards["msg-bl-1"], seenCards["msg-bl-2"]
+	mu.Unlock()
+	if !got1 || !got2 {
+		t.Fatalf("before synth release: seenCards={msg-bl-1:%v, msg-bl-2:%v}, want both true", got1, got2)
+	}
+
+	close(prov.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("DeliverInitialBacklog: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("DeliverInitialBacklog did not return after release")
+	}
+}
+
+func TestRehearsal12607_DeliverInitialBacklog_FlushesCardsBeforeStalledLinkedRecap(t *testing.T) {
+	ctx := context.Background()
+	prov := newRehearsalGatedProvider("unused", true)
+	close(prov.release)
+
+	approved := "The garden planner picked basil for the window and mint for the patio."
+	realRenderer := replyrender.NewRenderer(replyrender.Config{
+		Generator: &replyrender.FakeGenerator{Response: approved},
+	})
+	renderer := &stalledLinkedRecapRenderer{
+		inner:   realRenderer,
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	defer func() {
+		select {
+		case <-renderer.release:
+		default:
+			close(renderer.release)
+		}
+	}()
+
+	sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_backlog_linked_flush"})
+	sess.SetReplyRenderer(renderer, "user-1", true)
+	if _, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+		Audio:        DefaultAudioFormat(),
+		Capabilities: []string{CapabilityCatchupRecapV1, CapabilityReplyRendererV1},
+	}); err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	_, _ = sess.DrainOutbound()
+
+	var mu sync.Mutex
+	seenCards := map[string]bool{}
+	var playbackStarts int
+	unreg := sess.SetOnOutboundReady(func() {
+		msgs, _ := sess.DrainOutbound()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, m := range msgs {
+			if c, ok := m.(ReplyCardMessage); ok {
+				seenCards[c.MessageID] = true
+			}
+		}
+	})
+	defer unreg()
+
+	batch := linkedGardenBacklog(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))[:2]
+	done := make(chan error, 1)
+	go func() {
+		done <- sess.DeliverInitialBacklog(ctx, batch)
+	}()
+
+	select {
+	case <-renderer.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RenderLinkedRecap never entered barrier")
+	}
+
+	mu.Lock()
+	got1, got2 := seenCards[batch[0].MessageID], seenCards[batch[1].MessageID]
+	mu.Unlock()
+	if !got1 || !got2 {
+		t.Fatalf("before RenderLinkedRecap release: seenCards={%s:%v, %s:%v}, want both true", batch[0].MessageID, got1, batch[1].MessageID, got2)
+	}
+
+	close(renderer.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("DeliverInitialBacklog: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("DeliverInitialBacklog did not return after RenderLinkedRecap release")
+	}
+
+	msgs, frames := sess.DrainOutbound()
+	for _, m := range msgs {
+		if pb, ok := m.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindCatchupRecap {
+			playbackStarts++
+		}
+	}
+	if playbackStarts != 1 || len(frames) == 0 {
+		t.Fatalf("after RenderLinkedRecap release: recap playbackStarts=%d frames=%d, want 1 and >0", playbackStarts, len(frames))
+	}
+}
