@@ -186,6 +186,7 @@ import {
 } from '../../client/workspace-migration.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
+  operationalQuotasEnabled,
   projectApplicationsEnabled,
   projectTemplateBundlesEnabled,
   tokenBudgetsEnabled,
@@ -200,11 +201,13 @@ import {
 } from '../../client/branding.js';
 import '../shared/project-import-checklist-banner.js';
 import {
+  BUDGET_UNIT_QUOTA_MILLIS,
   BUDGET_UNIT_USD_MICROS,
   budgetStateDisplay,
   budgetUsagePercent,
   formatBudgetAmount,
   isOverrideActive,
+  isQuotaBudget,
   isUsdBudget,
   type UsageBudgetEntry,
   type UsageBudgetsResponse,
@@ -3336,7 +3339,11 @@ export class ScionPageProjectDetail extends LitElement {
   }
 
   private configuredBudgets(): UsageBudgetEntry[] {
-    return selectVisibleBudgets(this.projectBudgets, this.pricingFlagEnabled);
+    return selectVisibleBudgets(
+      this.projectBudgets,
+      this.pricingFlagEnabled,
+      operationalQuotasEnabled()
+    );
   }
 
   /** Budget bars for configured caps only; nothing when no cap is configured. */
@@ -3349,24 +3356,46 @@ export class ScionPageProjectDetail extends LitElement {
         ${visible.map((b) => {
           const info = budgetStateDisplay(b.state);
           const usd = isUsdBudget(b);
-          const effectiveUnit = usd ? BUDGET_UNIT_USD_MICROS : b.unit || 'tokens';
-          const isPartial = usd && b.coverage === 'partial';
-          const isSaturated = usd && Boolean(b.saturated);
+          const quota = isQuotaBudget(b);
+          const effectiveUnit = usd
+            ? BUDGET_UNIT_USD_MICROS
+            : quota
+              ? BUDGET_UNIT_QUOTA_MILLIS
+              : b.unit || 'tokens';
+          const isPartial = (usd || quota) && b.coverage === 'partial';
+          const isSaturated = (usd || quota) && Boolean(b.saturated);
           const windowLabel = b.limit_name.endsWith('_day')
             ? usd
               ? 'Daily Cost Budget (Est.)'
-              : 'Daily Budget'
-            : b.limit_name.endsWith('_month')
+              : quota
+                ? 'Daily Quota'
+                : 'Daily Budget'
+            : b.limit_name.endsWith('_week')
               ? usd
-                ? 'Monthly Cost Budget (Est.)'
-                : 'Monthly Budget'
-              : b.limit_name;
+                ? 'Weekly Cost Budget (Est.)'
+                : quota
+                  ? 'Weekly Quota'
+                  : 'Weekly Budget'
+              : b.limit_name.endsWith('_month')
+                ? usd
+                  ? 'Monthly Cost Budget (Est.)'
+                  : quota
+                    ? 'Monthly Quota'
+                    : 'Monthly Budget'
+                : b.limit_name;
           const consumedText = formatBudgetAmount(b.consumed, effectiveUnit, {
             saturated: isSaturated,
             partial: isPartial,
+            exact: quota ? b.consumed_exact : undefined,
           });
-          const capText = formatBudgetAmount(b.cap as number, effectiveUnit);
-          const pct = budgetUsagePercent(b.consumed, b.cap) ?? 0;
+          const capText = formatBudgetAmount(b.cap as number, effectiveUnit, {
+            exact: quota ? b.cap_exact : undefined,
+          });
+          const pct =
+            budgetUsagePercent(b.consumed, b.cap, {
+              consumed_exact: b.consumed_exact,
+              cap_exact: b.cap_exact,
+            }) ?? 0;
           const alert = isAlertBudgetState(b.state);
           return html`
             <div

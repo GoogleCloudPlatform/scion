@@ -14,20 +14,29 @@
  * limitations under the License.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   BUDGET_UNIT_QUOTA_MILLIS,
   BUDGET_UNIT_TOKENS,
   BUDGET_UNIT_USD_MICROS,
+  BudgetForegroundPoller,
+  budgetUsagePercent,
+  computeContextPacingSummary,
   computeWeeklyQuotaPacing,
+  computeWorkedQuotaExample,
+  floorPercentUsed,
   formatBudgetAmount,
   formatBudgetCoverageDetail,
   formatBudgetExact,
+  formatEntitlementPreview,
   formatLimitDisplayName,
   formatMicrosToUsdInput,
   formatNotifiedThresholds,
   formatQuotaMillisToUnits,
   formatQuotaUnitsInput,
+  getCollectionStatus,
+  getOperationalQuotaRuleShape,
+  isBudgetCanBlock,
   isBudgetResourceType,
   isBudgetUnmeasuredDenyActive,
   isLLMUnitsResourceType,
@@ -37,11 +46,13 @@ import {
   isUsdBudget,
   MAX_INT64_MICROS,
   parseQuotaUnitsToMillis,
+  parseQuotaWeightDecimal,
   parseUsdToMicros,
   RESOURCE_TYPE_LLM_UNITS,
   USAGE_BUDGET_THRESHOLD_BIT_100,
   USAGE_BUDGET_THRESHOLD_BIT_50,
   USAGE_BUDGET_THRESHOLD_BIT_80,
+  type UsageBudgetEntry,
 } from './usage-budgets.js';
 
 describe('parseUsdToMicros', () => {
@@ -291,9 +302,144 @@ describe('weighted quota helpers (quota_millis)', () => {
       percentElapsed: 25,
       remainingMillis: 50_000n,
       overMillis: 0n,
+      periodLabel: 'week',
       nextThresholdPercent: 80,
       nextThresholdConsequence: '80% warning notice',
     });
+  });
+
+  it('floors percentages below unreached thresholds (496/1000 -> 49%, 799/1000 -> 79%, 999/1000 -> 99%)', () => {
+    expect(floorPercentUsed(496n, 1000n)).toBe(49);
+    expect(floorPercentUsed(500n, 1000n)).toBe(50);
+    expect(floorPercentUsed(799n, 1000n)).toBe(79);
+    expect(floorPercentUsed(800n, 1000n)).toBe(80);
+    expect(floorPercentUsed(999n, 1000n)).toBe(99);
+    expect(floorPercentUsed(1000n, 1000n)).toBe(100);
+    expect(floorPercentUsed(1125n, 1000n)).toBe(112);
+
+    expect(budgetUsagePercent(496, 1000)).toBe(49);
+    expect(budgetUsagePercent(799, 1000)).toBe(79);
+    expect(budgetUsagePercent(999, 1000)).toBe(99);
+    expect(budgetUsagePercent(1000, 1000)).toBe(100);
+    expect(
+      budgetUsagePercent(0, 0, {
+        consumed_exact: '496000000000000000',
+        cap_exact: '1000000000000000000',
+      })
+    ).toBe(49);
+
+    const pacing496 = computeWeeklyQuotaPacing({
+      consumed: 496_000,
+      cap: 1_000_000,
+      window_start_utc: '2026-12-28T00:00:00Z',
+      window_end_utc: '2027-01-04T00:00:00Z',
+      as_of: '2026-12-29T18:00:00Z',
+      token_action: 'pause_new',
+    });
+    expect(pacing496?.percentUsed).toBe(49);
+    expect(pacing496?.nextThresholdPercent).toBe(50);
+  });
+
+  it('computes Tuesday overlap & pacing summary with tightest blocking quota and ignores notify-only rows', () => {
+    const baseWindow = {
+      unit: BUDGET_UNIT_QUOTA_MILLIS,
+      window_start_utc: '2026-12-28T00:00:00Z',
+      window_end_utc: '2027-01-04T00:00:00Z',
+      as_of: '2026-12-29T18:00:00Z',
+      state: 'ok',
+      thresholds_notified: 0,
+      override_until: null,
+      state_version: 1,
+      limit_definition_id: 'def-1',
+    };
+    const samPersonal: UsageBudgetEntry = {
+      ...baseWindow,
+      limit_name: 'llm_units_per_user_week',
+      scope_kind: 'user',
+      scope_id: 'sam',
+      consumed: 50_000,
+      consumed_exact: '50000',
+      cap: 100_000,
+      cap_exact: '100000',
+      token_action: 'pause_new',
+      can_block: true,
+    };
+    const researchTeam: UsageBudgetEntry = {
+      ...baseWindow,
+      limit_name: 'llm_units_per_group_week',
+      scope_kind: 'group',
+      scope_id: 'grp-research',
+      group_name: 'Research',
+      consumed: 30_000,
+      consumed_exact: '30000',
+      cap: 100_000,
+      cap_exact: '100000',
+      token_action: 'pause_new',
+      can_block: true,
+    };
+    const designTeam: UsageBudgetEntry = {
+      ...baseWindow,
+      limit_name: 'llm_units_per_group_week',
+      scope_kind: 'group',
+      scope_id: 'grp-design',
+      group_name: 'Design',
+      consumed: 30_000,
+      consumed_exact: '30000',
+      cap: 80_000,
+      cap_exact: '80000',
+      token_action: 'pause_new',
+      can_block: true,
+    };
+    const atlasProject: UsageBudgetEntry = {
+      ...baseWindow,
+      limit_name: 'llm_units_per_project_week',
+      scope_kind: 'project',
+      scope_id: 'proj-atlas',
+      consumed: 30_000,
+      consumed_exact: '30000',
+      cap: 40_000,
+      cap_exact: '40000',
+      token_action: 'pause_new',
+      can_block: true,
+    };
+    // Notify-only row with only 5 left must NOT constrain tightest blocking quota.
+    const shadowTeam: UsageBudgetEntry = {
+      ...baseWindow,
+      limit_name: 'llm_units_per_group_week',
+      scope_kind: 'group',
+      scope_id: 'grp-shadow',
+      group_name: 'Shadow',
+      consumed: 35_000,
+      consumed_exact: '35000',
+      cap: 40_000,
+      cap_exact: '40000',
+      token_action: 'notify_only',
+      can_block: false,
+    };
+    // USD row must never be compared against quota units.
+    const usdRow: UsageBudgetEntry = {
+      ...baseWindow,
+      unit: BUDGET_UNIT_USD_MICROS,
+      limit_name: 'llm_cost_usd_per_project_week',
+      scope_kind: 'project',
+      scope_id: 'proj-atlas',
+      consumed: 9_999,
+      cap: 10_000,
+      token_action: 'pause_new',
+      can_block: true,
+    };
+
+    const summary = computeContextPacingSummary(
+      samPersonal,
+      [samPersonal, researchTeam, designTeam, atlasProject, shadowTeam, usdRow],
+      { contextProjectName: 'Atlas' }
+    );
+    expect(summary).not.toBeNull();
+    expect(summary?.summaryLine).toBe(
+      '50% used · 25% of week elapsed · 50 left · 10 left in Atlas'
+    );
+    expect(summary?.tightestCaption).toBe('Tightest blocking quota for this context: Atlas');
+    expect(summary?.tightest?.remainingMillis).toBe(10_000n);
   });
 
   it('computes remaining/over amounts and 50/80/100 next thresholds accurately', () => {
@@ -316,7 +462,7 @@ describe('weighted quota helpers (quota_millis)', () => {
     expect(under100?.remainingMillis).toBe(15_000n);
 
     const overCap = computeWeeklyQuotaPacing({ ...base, consumed: 112_500 });
-    expect(overCap?.percentUsed).toBe(113);
+    expect(overCap?.percentUsed).toBe(112);
     expect(overCap?.remainingMillis).toBe(0n);
     expect(overCap?.overMillis).toBe(12_500n);
     expect(overCap?.nextThresholdPercent).toBeNull();
@@ -325,15 +471,165 @@ describe('weighted quota helpers (quota_millis)', () => {
     expect(computeWeeklyQuotaPacing({ ...base, cap: null, consumed: 10_000 })).toBeNull();
   });
 
-  it('formats quota partial coverage detail without referencing dollar pricing', () => {
+  it('formats quota partial coverage detail labeling unmetered_calls as calls (never events)', () => {
     const detail = formatBudgetCoverageDetail({
       unit: BUDGET_UNIT_QUOTA_MILLIS,
       limit_name: 'llm_units_per_user_week',
       coverage: 'partial',
-      unmetered_events: 2,
+      unmetered_calls: 2,
     });
     expect(detail).toContain('weighted usage is a lower bound');
-    expect(detail).toContain('2 unmetered events');
+    expect(detail).toContain('2 unmetered calls');
+    expect(detail).not.toContain('unmetered events');
     expect(detail).not.toContain('priced');
+  });
+
+  it('separates collection completeness from enforcement state (can_block)', () => {
+    const collectingBlocking = {
+      cap: 100_000,
+      token_action: 'pause_new',
+      override_until: null,
+      as_of: '2026-12-29T18:00:00Z',
+      observation_started_at: '2026-12-29T00:00:00Z',
+      collection_complete: false,
+      had_gap: true,
+      can_block: true,
+    };
+    expect(isBudgetCanBlock(collectingBlocking)).toBe(true);
+    expect(getCollectionStatus(collectingBlocking)).toEqual({
+      collecting: true,
+      observationStartedAt: '2026-12-29T00:00:00Z',
+      hadGap: true,
+    });
+
+    expect(
+      isBudgetCanBlock({
+        ...collectingBlocking,
+        can_block: false,
+        token_action: 'notify_only',
+      })
+    ).toBe(false);
+  });
+
+  it('validates quota weight decimals and computes the 340-unit worked example', () => {
+    expect(parseQuotaWeightDecimal('1')).toEqual({ ok: true, millis: 1000, canonical: '1.000' });
+    expect(parseQuotaWeightDecimal('0.001')).toEqual({ ok: true, millis: 1, canonical: '0.001' });
+    expect(parseQuotaWeightDecimal('1000.000')).toEqual({
+      ok: true,
+      millis: 1_000_000,
+      canonical: '1000.000',
+    });
+    expect(parseQuotaWeightDecimal('0').ok).toBe(false);
+    expect(parseQuotaWeightDecimal('-1').ok).toBe(false);
+    expect(parseQuotaWeightDecimal('1000.001').ok).toBe(false);
+    expect(parseQuotaWeightDecimal('1.2345').ok).toBe(false);
+    expect(parseQuotaWeightDecimal('1e2').ok).toBe(false);
+
+    const example = computeWorkedQuotaExample({
+      input: '1',
+      output: '5',
+      cache_read: '0.05',
+      cache_write: '1.25',
+    });
+    expect(example.valid).toBe(true);
+    expect(example.inputMillis).toBe(100_000n);
+    expect(example.outputMillis).toBe(100_000n);
+    expect(example.cacheReadMillis).toBe(40_000n);
+    expect(example.cacheWriteMillis).toBe(100_000n);
+    expect(example.totalMillis).toBe(340_000n);
+  });
+
+  it('enforces guided grant shapes and Each direct member vs Shared by effective members labels', () => {
+    const userRule = getOperationalQuotaRuleShape('llm_units_per_user_week');
+    expect(userRule?.allowedScopes).toEqual(['system']);
+    expect(userRule?.groupMembershipLabel).toBe('Each direct member');
+
+    const teamRule = getOperationalQuotaRuleShape('llm_units_per_group_week');
+    expect(teamRule?.allowedSubjects).toEqual(['group']);
+    expect(teamRule?.groupMembershipLabel).toBe('Shared by effective members');
+    expect(isPooledGroupLimit('llm_units_per_group_week')).toBe(true);
+
+    const agentRule = getOperationalQuotaRuleShape('llm_units_per_agent_week');
+    expect(agentRule?.allowedSubjects).toEqual(['system_default']);
+    expect(agentRule?.requiresExplicitProjectChoice).toBe(true);
+
+    const directPreview = formatEntitlementPreview({
+      limitName: 'llm_units_per_user_week',
+      resourceType: RESOURCE_TYPE_LLM_UNITS,
+      subjectType: 'group',
+      subjectId: 'grp-eng',
+      scopeType: 'system',
+      scopeId: '',
+      amountLabel: '100 units',
+      isUnlimited: false,
+      tokenAction: 'pause_new',
+    });
+    expect(directPreview).toContain('Each direct member of group grp-eng');
+
+    const teamPreview = formatEntitlementPreview({
+      limitName: 'llm_units_per_group_week',
+      resourceType: RESOURCE_TYPE_LLM_UNITS,
+      subjectType: 'group',
+      subjectId: 'grp-research',
+      scopeType: 'project',
+      scopeId: 'atlas',
+      amountLabel: '100 units',
+      isUnlimited: false,
+      tokenAction: 'pause_new',
+    });
+    expect(teamPreview).toContain('Shared by effective members');
+    expect(teamPreview).toContain('in project atlas');
+
+    const agentUnlimited = formatEntitlementPreview({
+      limitName: 'llm_units_per_agent_week',
+      resourceType: RESOURCE_TYPE_LLM_UNITS,
+      subjectType: 'system_default',
+      subjectId: '',
+      scopeType: 'project',
+      scopeId: 'atlas',
+      amountLabel: 'unlimited',
+      isUnlimited: true,
+      tokenAction: 'pause_new',
+    });
+    expect(agentUnlimited).toContain('explicitly unlimited (0');
+    expect(agentUnlimited).toContain('distinct from inheriting');
+  });
+});
+
+describe('BudgetForegroundPoller', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  });
+
+  it('polls on interval, suppresses when document.hidden is true, and refreshes on focus', async () => {
+    vi.useFakeTimers();
+    const onRefresh = vi.fn();
+    const poller = new BudgetForegroundPoller({
+      intervalMs: 10_000,
+      jitterMs: 0,
+      onRefresh,
+    });
+    poller.start();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    // Hide tab -> no polling
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    // Show tab -> immediate refresh
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+
+    // Focus -> immediate refresh
+    window.dispatchEvent(new Event('focus'));
+    expect(onRefresh).toHaveBeenCalledTimes(3);
+
+    poller.stop();
   });
 });

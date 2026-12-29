@@ -43,6 +43,8 @@ import {
   formatTokenAmount,
   formatTokenExact,
   formatUtcTimestamp,
+  getCollectionStatus,
+  isBudgetCanBlock,
   isBudgetUnmeasuredDenyActive,
   isOverrideActive,
   isQuotaBudget,
@@ -579,6 +581,52 @@ export class ScionTokenBudgetsPanel extends LitElement {
       margin-top: 0.125rem;
     }
 
+    .collection-banner {
+      margin-top: 0.625rem;
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius);
+      background: var(--sl-color-neutral-50);
+      border: 1px solid var(--sl-color-neutral-200);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+    }
+
+    .collection-banner sl-icon {
+      color: var(--scion-text-muted);
+      flex-shrink: 0;
+      margin-top: 0.125rem;
+    }
+
+    .breakdown-revision-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.375rem 0.875rem;
+      margin-top: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    @media (max-width: 480px) {
+      .panel {
+        padding: 0.875rem;
+      }
+
+      .budget-card {
+        padding: 0.75rem;
+      }
+
+      .budget-top,
+      .usage-row,
+      .pacing-row {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+    }
+
     .member-cost-partial {
       display: block;
       font-size: 0.75rem;
@@ -808,7 +856,10 @@ export class ScionTokenBudgetsPanel extends LitElement {
                                     ${formatBudgetAmount(
                                       rev.subtotal_millis,
                                       BUDGET_UNIT_QUOTA_MILLIS,
-                                      { saturated: rev.saturated }
+                                      {
+                                        saturated: rev.saturated,
+                                        exact: rev.subtotal_exact,
+                                      }
                                     )}
                                   </span>
                                 </div>
@@ -832,7 +883,8 @@ export class ScionTokenBudgetsPanel extends LitElement {
                                         <td class="num">
                                           ${formatBudgetAmount(
                                             rev.weighted_millis.input,
-                                            BUDGET_UNIT_QUOTA_MILLIS
+                                            BUDGET_UNIT_QUOTA_MILLIS,
+                                            { exact: rev.weighted_millis_exact?.input }
                                           )}
                                         </td>
                                       </tr>
@@ -845,7 +897,8 @@ export class ScionTokenBudgetsPanel extends LitElement {
                                         <td class="num">
                                           ${formatBudgetAmount(
                                             rev.weighted_millis.output,
-                                            BUDGET_UNIT_QUOTA_MILLIS
+                                            BUDGET_UNIT_QUOTA_MILLIS,
+                                            { exact: rev.weighted_millis_exact?.output }
                                           )}
                                         </td>
                                       </tr>
@@ -858,7 +911,8 @@ export class ScionTokenBudgetsPanel extends LitElement {
                                         <td class="num">
                                           ${formatBudgetAmount(
                                             rev.weighted_millis.cache_read,
-                                            BUDGET_UNIT_QUOTA_MILLIS
+                                            BUDGET_UNIT_QUOTA_MILLIS,
+                                            { exact: rev.weighted_millis_exact?.cache_read }
                                           )}
                                         </td>
                                       </tr>
@@ -871,13 +925,53 @@ export class ScionTokenBudgetsPanel extends LitElement {
                                         <td class="num">
                                           ${formatBudgetAmount(
                                             rev.weighted_millis.cache_write,
-                                            BUDGET_UNIT_QUOTA_MILLIS
+                                            BUDGET_UNIT_QUOTA_MILLIS,
+                                            { exact: rev.weighted_millis_exact?.cache_write }
                                           )}
                                         </td>
                                       </tr>
                                     </tbody>
                                   </table>
                                 </div>
+                                ${rev.event_count !== undefined ||
+                                (rev.unmetered_calls ?? 0) > 0 ||
+                                (rev.excluded_anomalies ?? 0) > 0 ||
+                                rev.saturated
+                                  ? html`
+                                      <div
+                                        class="breakdown-revision-meta"
+                                        data-testid="quota-breakdown-meta"
+                                      >
+                                        ${rev.event_count !== undefined
+                                          ? html`<span
+                                              >${formatNumber(rev.event_count)} events</span
+                                            >`
+                                          : nothing}
+                                        ${(rev.unmetered_calls ?? 0) > 0
+                                          ? html`<span data-testid="quota-breakdown-unmetered-calls"
+                                              >${formatNumber(rev.unmetered_calls!)} unmetered
+                                              call${rev.unmetered_calls === 1 ? '' : 's'}</span
+                                            >`
+                                          : nothing}
+                                        ${(rev.excluded_anomalies ?? 0) > 0
+                                          ? html`<span
+                                              data-testid="quota-breakdown-excluded-anomalies"
+                                              >${formatNumber(rev.excluded_anomalies!)} excluded
+                                              anomal${rev.excluded_anomalies === 1
+                                                ? 'y'
+                                                : 'ies'}</span
+                                            >`
+                                          : nothing}
+                                        ${rev.saturated
+                                          ? html`<sl-badge
+                                              variant="warning"
+                                              data-testid="quota-breakdown-saturated"
+                                              >Saturated</sl-badge
+                                            >`
+                                          : nothing}
+                                      </div>
+                                    `
+                                  : nothing}
                               </div>
                             `
                           )}
@@ -1099,7 +1193,10 @@ export class ScionTokenBudgetsPanel extends LitElement {
 
   private renderBudgetCard(budget: BudgetListItem): TemplateResult {
     const stateInfo = budgetStateDisplay(budget.state);
-    const pct = budgetUsagePercent(budget.consumed, budget.cap);
+    const pct = budgetUsagePercent(budget.consumed, budget.cap, {
+      consumed_exact: budget.consumed_exact,
+      cap_exact: budget.cap_exact,
+    });
     const activeOverride = isOverrideActive(budget);
     const isUnlimited = budget.cap === null || budget.cap <= 0;
     const actionVariant = tokenActionBadgeVariant(budget.token_action);
@@ -1122,6 +1219,12 @@ export class ScionTokenBudgetsPanel extends LitElement {
     const notifiedThresholds =
       usd || quota ? formatNotifiedThresholds(budget.thresholds_notified) : [];
     const pacing = quota ? computeWeeklyQuotaPacing(budget) : null;
+    const collectionStatus = quota ? getCollectionStatus(budget) : null;
+    const canBlock = isBudgetCanBlock(budget);
+    const displayName =
+      budget.group_name && budget.scope_kind === 'group'
+        ? `${formatLimitDisplayName(budget.limit_name)} — ${budget.group_name}`
+        : formatLimitDisplayName(budget.limit_name);
 
     const consumedFormatted = formatBudgetAmount(budget.consumed, effectiveUnit, {
       saturated: isSaturated,
@@ -1156,7 +1259,7 @@ export class ScionTokenBudgetsPanel extends LitElement {
         <div class="budget-top">
           <div class="budget-heading">
             <div class="budget-name-row">
-              <span class="budget-name">${formatLimitDisplayName(budget.limit_name)}</span>
+              <span class="budget-name">${displayName}</span>
               ${usd
                 ? html`<sl-badge variant="neutral" data-testid="budget-estimate-badge"
                     >Est.</sl-badge
@@ -1169,6 +1272,16 @@ export class ScionTokenBudgetsPanel extends LitElement {
               >
                 ${stateInfo.label}
               </sl-badge>
+              ${collectionStatus?.collecting
+                ? html`<sl-badge variant="neutral" data-testid="budget-collecting-badge">
+                    Collecting usage
+                  </sl-badge>`
+                : nothing}
+              ${collectionStatus?.hadGap
+                ? html`<sl-badge variant="warning" data-testid="budget-gap-badge">
+                    Collection gap
+                  </sl-badge>`
+                : nothing}
               ${isPartial
                 ? html`<sl-badge variant="warning" data-testid="budget-coverage-badge">
                     Partial coverage
@@ -1205,6 +1318,15 @@ export class ScionTokenBudgetsPanel extends LitElement {
             <sl-badge variant=${actionVariant} data-testid="budget-action-badge">
               ${actionText}
             </sl-badge>
+            ${quota && !isUnlimited
+              ? html`<sl-badge
+                  variant=${canBlock ? 'warning' : 'neutral'}
+                  data-testid="budget-enforcement-badge"
+                  data-can-block=${canBlock ? 'true' : 'false'}
+                >
+                  ${canBlock ? 'Blocks launches at cap' : 'Non-blocking'}
+                </sl-badge>`
+              : nothing}
             ${canModifyOverride
               ? html`
                   <sl-button
@@ -1254,7 +1376,7 @@ export class ScionTokenBudgetsPanel extends LitElement {
               <div class="pacing-row" data-testid="quota-pacing-summary">
                 <span class="pacing-summary">
                   ${isPartial ? '≥ ' : ''}${pacing.percentUsed}%${isSaturated ? '+' : ''} used ·
-                  ${pacing.percentElapsed}% of week elapsed ·
+                  ${pacing.percentElapsed}% of ${pacing.periodLabel} elapsed ·
                   ${pacing.overMillis > 0n
                     ? `${formatQuotaMillisToUnits(pacing.overMillis)} units over`
                     : `${formatQuotaMillisToUnits(pacing.remainingMillis)} units left`}
@@ -1306,6 +1428,34 @@ export class ScionTokenBudgetsPanel extends LitElement {
             : nothing}
         </div>
 
+        ${collectionStatus
+          ? html`
+              <div class="collection-banner" data-testid="budget-collection-notice">
+                <sl-icon name="info-circle"></sl-icon>
+                <span>
+                  ${collectionStatus.collecting
+                    ? html`Collecting
+                      usage${collectionStatus.observationStartedAt
+                        ? ` since ${formatInstantWithZone(collectionStatus.observationStartedAt)} (${formatUtcTimestamp(collectionStatus.observationStartedAt)})`
+                        : ''}
+                      — partial window observation.`
+                    : nothing}
+                  ${collectionStatus.hadGap
+                    ? html` A prior observation gap occurred before reactivation.`
+                    : nothing}
+                  ${!isUnlimited
+                    ? html` Enforcement status:
+                        <strong
+                          >${canBlock
+                            ? 'can block launches at cap'
+                            : 'does not block launches'}</strong
+                        >
+                        (${actionText}${activeOverride ? ', override active' : ''}).`
+                    : nothing}
+                </span>
+              </div>
+            `
+          : nothing}
         ${coverageDetail
           ? html`
               <div class="coverage-banner" data-testid="budget-coverage-notice">

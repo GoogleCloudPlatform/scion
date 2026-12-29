@@ -40,6 +40,7 @@
 - [agent.proactive.eligibility](#agentproactiveeligibility) — Check whether the calling agent is eligible to send a proactive update of a given category to a targeted user (voice-delegate:<user-id>); returns strictly boolean eligibility or 404 while hub.voice_mode is off
 - [agent.metrics.report](#agentmetricsreport) — Report runtime metrics for the calling agent
 - [agent.usage.read](#agentusageread) — Read an agent's Track 1 token usage summary and meter health (behind tokenomics.usage_ledger)
+- [agent.usage.budgets.read](#agentusagebudgetsread) — Read an agent's active operational quota budgets (behind tokenomics.usage_ledger and tokenomics.token_budgets)
 - [agent.usage.ingest](#agentusageingest) — Ingest canonical Track 1 usage events and meter health heartbeats for the calling agent (behind tokenomics.usage_ledger)
 - [agent.usage.capabilities](#agentusagecapabilities) — Probe Hub Track 1 usage ingest capabilities for the calling agent (behind tokenomics.usage_ledger)
 - [agent.trajectory.segments.prepare](#agenttrajectorysegmentsprepare) — Prepare a Track 2 raw trajectory segment upload and issue a short-lived no-overwrite upload URL for the calling agent (behind tokenomics.trajectory_capture)
@@ -1973,6 +1974,38 @@
 | Kind | Method | Pattern |
 |------|--------|---------|
 | http_route | GET | `/api/v1/agents/{id}/usage` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `agent_record`; boundaries `project`, `hub`)
+
+**Base Permission:** `agent.read`
+
+**Resource Resolver:** agent-from-url
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+
+---
+
+## agent.usage.budgets.read
+
+**Domain:** agent
+
+**Description:** Read an agent's active operational quota budgets (behind tokenomics.usage_ledger and tokenomics.token_budgets)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/agents/{id}/usage/budgets` |
 
 **Principals:** `user`, `agent`
 

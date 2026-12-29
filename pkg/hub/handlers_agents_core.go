@@ -5515,6 +5515,8 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 
 	case AgentRouteUsage:
 		s.handleAgentUsage(w, r, id)
+	case AgentRouteUsageBudgets:
+		handleAgentUsageBudgets(s, w, r, id)
 	case AgentRouteUsageEvents:
 		s.handleAgentUsageEvents(w, r, id)
 	case AgentRouteUsageCapabilities:

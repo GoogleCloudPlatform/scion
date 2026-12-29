@@ -48,11 +48,23 @@ type UsageService interface {
 	// GetProjectBudgets returns active token budgets for a project (GET /api/v1/projects/{id}/usage/budgets).
 	GetProjectBudgets(ctx context.Context, projectID string) (*UsageBudgetsResponse, error)
 
+	// GetProjectBudgetsWithOptions returns active budgets for a project with optional explain selectors.
+	GetProjectBudgetsWithOptions(ctx context.Context, projectID string, opts *BudgetQueryOptions) (*UsageBudgetsResponse, error)
+
 	// GetMeBudgets returns active token budgets for the calling user (GET /api/v1/me/usage/budgets).
 	GetMeBudgets(ctx context.Context) (*UsageBudgetsResponse, error)
 
+	// GetMeBudgetsWithOptions returns active budgets for the calling user with optional context_project_id and explain selectors.
+	GetMeBudgetsWithOptions(ctx context.Context, opts *BudgetQueryOptions) (*UsageBudgetsResponse, error)
+
 	// GetUserBudgets returns active token budgets for a user (GET /api/v1/users/{id}/usage/budgets).
 	GetUserBudgets(ctx context.Context, userID string) (*UsageBudgetsResponse, error)
+
+	// GetUserBudgetsWithOptions returns active budgets for a user with optional explain selectors.
+	GetUserBudgetsWithOptions(ctx context.Context, userID string, opts *BudgetQueryOptions) (*UsageBudgetsResponse, error)
+
+	// GetAgentBudgets returns active operational quota budgets for an agent (GET /api/v1/agents/{id}/usage/budgets).
+	GetAgentBudgets(ctx context.Context, agentID string, opts *BudgetQueryOptions) (*UsageBudgetsResponse, error)
 
 	// GetGroupBudgets returns active pooled-group token budgets (GET /api/v1/groups/{id}/usage/budgets).
 	GetGroupBudgets(ctx context.Context, groupIDOrSlug string, opts *GroupBudgetsQueryOptions) (*GroupUsageBudgetsResponse, error)
@@ -361,15 +373,36 @@ type QuotaWeightedMillis struct {
 	CacheWrite int64 `json:"cache_write"`
 }
 
+// QuotaWeightedMillisExact holds exact decimal-string int64 companions for
+// per-bucket weighted contributions (in thousandths of a quota unit).
+type QuotaWeightedMillisExact struct {
+	Input      string `json:"input"`
+	Output     string `json:"output"`
+	CacheRead  string `json:"cache_read"`
+	CacheWrite string `json:"cache_write"`
+}
+
 // QuotaContribution mirrors usagequota.QuotaContribution for per-revision weighted quota breakdowns.
 type QuotaContribution struct {
-	Revision       int64               `json:"revision"`
-	EffectiveFrom  time.Time           `json:"effective_from"`
-	Weights        QuotaWeightRates    `json:"weights"`
-	Raw            QuotaRawCounts      `json:"raw"`
-	WeightedMillis QuotaWeightedMillis `json:"weighted_millis"`
-	SubtotalMillis int64               `json:"subtotal_millis"`
-	Saturated      bool                `json:"saturated,omitempty"`
+	Revision            int64                     `json:"revision"`
+	EffectiveFrom       time.Time                 `json:"effective_from"`
+	Weights             QuotaWeightRates          `json:"weights"`
+	Raw                 QuotaRawCounts            `json:"raw"`
+	WeightedMillis      QuotaWeightedMillis       `json:"weighted_millis"`
+	WeightedMillisExact *QuotaWeightedMillisExact `json:"weighted_millis_exact,omitempty"`
+	SubtotalMillis      int64                     `json:"subtotal_millis"`
+	SubtotalExact       string                    `json:"subtotal_exact,omitempty"`
+	EventCount          int64                     `json:"event_count"`
+	ExcludedAnomalies   int64                     `json:"excluded_anomalies,omitempty"`
+	UnmeteredCalls      int64                     `json:"unmetered_calls,omitempty"`
+	Saturated           bool                      `json:"saturated,omitempty"`
+}
+
+// BudgetQueryOptions configures optional query parameters for budget read endpoints.
+type BudgetQueryOptions struct {
+	ContextProjectID string
+	ExplainLimit     string
+	ExplainProjectID string
 }
 
 // UsageBudgetEntry mirrors hub.UsageBudgetEntry for active usage budgets.
@@ -380,6 +413,7 @@ type UsageBudgetEntry struct {
 	Unit              string     `json:"unit"`
 	ScopeKind         string     `json:"scope_kind"`
 	ScopeID           string     `json:"scope_id"`
+	GroupName         string     `json:"group_name,omitempty"`
 	ProjectScopeID    string     `json:"project_scope_id,omitempty"`
 	WindowStartUTC    time.Time  `json:"window_start_utc"`
 	WindowEndUTC      time.Time  `json:"window_end_utc"`
@@ -395,14 +429,19 @@ type UsageBudgetEntry struct {
 	// UnmeteredEvents is a lower-bound indicator of events in the window
 	// written without cost metering (exact for post-migration rows; a lower
 	// bound on merged pre-migration scope-counter buckets).
-	UnmeteredEvents    int64               `json:"unmetered_events,omitempty"`
-	Saturated          bool                `json:"saturated,omitempty"`
-	Contributions      []QuotaContribution `json:"contributions,omitempty"`
-	State              string              `json:"state"`
-	ThresholdsNotified int64               `json:"thresholds_notified"`
-	OverrideUntil      *time.Time          `json:"override_until"`
-	StateVersion       int64               `json:"state_version"`
-	AsOf               time.Time           `json:"as_of"`
+	UnmeteredEvents      int64               `json:"unmetered_events,omitempty"`
+	UnmeteredCalls       int64               `json:"unmetered_calls,omitempty"`
+	Saturated            bool                `json:"saturated,omitempty"`
+	ObservationStartedAt *time.Time          `json:"observation_started_at,omitempty"`
+	CollectionComplete   *bool               `json:"collection_complete,omitempty"`
+	HadGap               bool                `json:"had_gap,omitempty"`
+	CanBlock             *bool               `json:"can_block,omitempty"`
+	Contributions        []QuotaContribution `json:"contributions,omitempty"`
+	State                string              `json:"state"`
+	ThresholdsNotified   int64               `json:"thresholds_notified"`
+	OverrideUntil        *time.Time          `json:"override_until"`
+	StateVersion         int64               `json:"state_version"`
+	AsOf                 time.Time           `json:"as_of"`
 
 	// Raw is the exact JSON body returned by the Hub on single-entry responses
 	// (such as :override) for verbatim --json passthrough.
@@ -434,30 +473,39 @@ type GroupBudgetMemberView struct {
 
 // GroupBudgetItem mirrors hub.GroupBudgetItem for pooled-group usage budgets.
 type GroupBudgetItem struct {
-	ID                 string                  `json:"id,omitempty"`
-	LimitDefinitionID  string                  `json:"limit_definition_id"`
-	LimitName          string                  `json:"limit_name"`
-	Unit               string                  `json:"unit"`
-	ScopeKind          string                  `json:"scope_kind"`
-	ScopeID            string                  `json:"scope_id"`
-	ProjectScopeID     string                  `json:"project_scope_id,omitempty"`
-	WindowStartUTC     time.Time               `json:"window_start_utc"`
-	WindowEndUTC       time.Time               `json:"window_end_utc"`
-	Cap                *int64                  `json:"cap"`
-	TokenAction        string                  `json:"token_action"`
-	Consumed           int64                   `json:"consumed"`
-	Coverage           string                  `json:"coverage,omitempty"`
-	UnpricedEvents     int64                   `json:"unpriced_events,omitempty"`
-	UnpricedTokens     int64                   `json:"unpriced_tokens,omitempty"`
-	UnmeteredEvents    int64                   `json:"unmetered_events,omitempty"`
-	Saturated          bool                    `json:"saturated,omitempty"`
-	State              string                  `json:"state"`
-	ThresholdsNotified int64                   `json:"thresholds_notified"`
-	OverrideUntil      *time.Time              `json:"override_until"`
-	StateVersion       int64                   `json:"state_version"`
-	AsOf               time.Time               `json:"as_of"`
-	NonAdditive        bool                    `json:"non_additive"`
-	Members            []GroupBudgetMemberView `json:"members,omitempty"`
+	ID                   string                  `json:"id,omitempty"`
+	LimitDefinitionID    string                  `json:"limit_definition_id"`
+	LimitName            string                  `json:"limit_name"`
+	Unit                 string                  `json:"unit"`
+	ScopeKind            string                  `json:"scope_kind"`
+	ScopeID              string                  `json:"scope_id"`
+	ProjectScopeID       string                  `json:"project_scope_id,omitempty"`
+	WindowStartUTC       time.Time               `json:"window_start_utc"`
+	WindowEndUTC         time.Time               `json:"window_end_utc"`
+	Cap                  *int64                  `json:"cap"`
+	CapExact             *string                 `json:"cap_exact,omitempty"`
+	TokenAction          string                  `json:"token_action"`
+	Consumed             int64                   `json:"consumed"`
+	ConsumedExact        *string                 `json:"consumed_exact,omitempty"`
+	LastReceiptAt        *time.Time              `json:"last_receipt_at,omitempty"`
+	Coverage             string                  `json:"coverage,omitempty"`
+	UnpricedEvents       int64                   `json:"unpriced_events,omitempty"`
+	UnpricedTokens       int64                   `json:"unpriced_tokens,omitempty"`
+	UnmeteredEvents      int64                   `json:"unmetered_events,omitempty"`
+	UnmeteredCalls       int64                   `json:"unmetered_calls,omitempty"`
+	Saturated            bool                    `json:"saturated,omitempty"`
+	ObservationStartedAt *time.Time              `json:"observation_started_at,omitempty"`
+	CollectionComplete   *bool                   `json:"collection_complete,omitempty"`
+	HadGap               bool                    `json:"had_gap,omitempty"`
+	CanBlock             *bool                   `json:"can_block,omitempty"`
+	Contributions        []QuotaContribution     `json:"contributions,omitempty"`
+	State                string                  `json:"state"`
+	ThresholdsNotified   int64                   `json:"thresholds_notified"`
+	OverrideUntil        *time.Time              `json:"override_until"`
+	StateVersion         int64                   `json:"state_version"`
+	AsOf                 time.Time               `json:"as_of"`
+	NonAdditive          bool                    `json:"non_additive"`
+	Members              []GroupBudgetMemberView `json:"members,omitempty"`
 }
 
 // GroupUsageBudgetsResponse mirrors hub.GroupUsageBudgetsResponse.
@@ -474,7 +522,9 @@ type GroupUsageBudgetsResponse struct {
 
 // GroupBudgetsQueryOptions configures query parameters for GET /api/v1/groups/{id}/usage/budgets.
 type GroupBudgetsQueryOptions struct {
-	ProjectID string
+	ProjectID        string
+	ExplainLimit     string
+	ExplainProjectID string
 }
 
 // OverrideUsageBudgetRequest is the payload for POST .../usage/budgets/{budgetId}:override.
@@ -486,24 +536,64 @@ type OverrideUsageBudgetRequest struct {
 	Reason        string     `json:"reason,omitempty"`
 }
 
+func buildBudgetQuery(opts *BudgetQueryOptions) url.Values {
+	if opts == nil {
+		return nil
+	}
+	q := url.Values{}
+	if v := strings.TrimSpace(opts.ContextProjectID); v != "" {
+		q.Set("context_project_id", v)
+	}
+	if v := strings.TrimSpace(opts.ExplainLimit); v != "" {
+		q.Set("explain_limit", v)
+	}
+	if v := strings.TrimSpace(opts.ExplainProjectID); v != "" {
+		q.Set("explain_project_id", v)
+	}
+	if len(q) == 0 {
+		return nil
+	}
+	return q
+}
+
 func (s *usageService) GetProjectBudgets(ctx context.Context, projectID string) (*UsageBudgetsResponse, error) {
+	return s.GetProjectBudgetsWithOptions(ctx, projectID, nil)
+}
+
+func (s *usageService) GetProjectBudgetsWithOptions(ctx context.Context, projectID string, opts *BudgetQueryOptions) (*UsageBudgetsResponse, error) {
 	if strings.TrimSpace(projectID) == "" {
 		return nil, errors.New("project ID is required")
 	}
 	path := fmt.Sprintf("/api/v1/projects/%s/usage/budgets", url.PathEscape(projectID))
-	return s.getBudgets(ctx, path)
+	return s.getBudgetsWithQuery(ctx, path, buildBudgetQuery(opts))
 }
 
 func (s *usageService) GetMeBudgets(ctx context.Context) (*UsageBudgetsResponse, error) {
-	return s.getBudgets(ctx, "/api/v1/me/usage/budgets")
+	return s.GetMeBudgetsWithOptions(ctx, nil)
+}
+
+func (s *usageService) GetMeBudgetsWithOptions(ctx context.Context, opts *BudgetQueryOptions) (*UsageBudgetsResponse, error) {
+	return s.getBudgetsWithQuery(ctx, "/api/v1/me/usage/budgets", buildBudgetQuery(opts))
 }
 
 func (s *usageService) GetUserBudgets(ctx context.Context, userID string) (*UsageBudgetsResponse, error) {
+	return s.GetUserBudgetsWithOptions(ctx, userID, nil)
+}
+
+func (s *usageService) GetUserBudgetsWithOptions(ctx context.Context, userID string, opts *BudgetQueryOptions) (*UsageBudgetsResponse, error) {
 	if strings.TrimSpace(userID) == "" {
 		return nil, errors.New("user ID is required")
 	}
 	path := fmt.Sprintf("/api/v1/users/%s/usage/budgets", url.PathEscape(userID))
-	return s.getBudgets(ctx, path)
+	return s.getBudgetsWithQuery(ctx, path, buildBudgetQuery(opts))
+}
+
+func (s *usageService) GetAgentBudgets(ctx context.Context, agentID string, opts *BudgetQueryOptions) (*UsageBudgetsResponse, error) {
+	if strings.TrimSpace(agentID) == "" {
+		return nil, errors.New("agent ID is required")
+	}
+	path := fmt.Sprintf("/api/v1/agents/%s/usage/budgets", url.PathEscape(agentID))
+	return s.getBudgetsWithQuery(ctx, path, buildBudgetQuery(opts))
 }
 
 func (s *usageService) GetGroupBudgets(ctx context.Context, groupIDOrSlug string, opts *GroupBudgetsQueryOptions) (*GroupUsageBudgetsResponse, error) {
@@ -512,8 +602,20 @@ func (s *usageService) GetGroupBudgets(ctx context.Context, groupIDOrSlug string
 	}
 	path := fmt.Sprintf("/api/v1/groups/%s/usage/budgets", url.PathEscape(groupIDOrSlug))
 	var query url.Values
-	if opts != nil && strings.TrimSpace(opts.ProjectID) != "" {
-		query = url.Values{"project_id": {strings.TrimSpace(opts.ProjectID)}}
+	if opts != nil {
+		query = url.Values{}
+		if v := strings.TrimSpace(opts.ProjectID); v != "" {
+			query.Set("project_id", v)
+		}
+		if v := strings.TrimSpace(opts.ExplainLimit); v != "" {
+			query.Set("explain_limit", v)
+		}
+		if v := strings.TrimSpace(opts.ExplainProjectID); v != "" {
+			query.Set("explain_project_id", v)
+		}
+		if len(query) == 0 {
+			query = nil
+		}
 	}
 	resp, err := s.c.getWithQuery(ctx, path, query, nil)
 	if err != nil {
@@ -556,8 +658,8 @@ func (s *usageService) OverrideUserBudget(ctx context.Context, userID, budgetID 
 	return s.postBudgetOverride(ctx, path, req)
 }
 
-func (s *usageService) getBudgets(ctx context.Context, path string) (*UsageBudgetsResponse, error) {
-	resp, err := s.c.get(ctx, path, nil)
+func (s *usageService) getBudgetsWithQuery(ctx context.Context, path string, query url.Values) (*UsageBudgetsResponse, error) {
+	resp, err := s.c.getWithQuery(ctx, path, query, nil)
 	if err != nil {
 		return nil, err
 	}

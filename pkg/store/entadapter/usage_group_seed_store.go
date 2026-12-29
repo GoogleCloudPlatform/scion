@@ -878,11 +878,16 @@ func (s *UsageLedgerStore) OpenUsageGroupChargingEpisode(
 		return entUsageGroupSeedToStore(existingOpen), false, nil
 	}
 
-	// Determine seed_from_utc = max(current UTC month start, previous episode's
-	// ended_at, previous episode's cutoff_at) so a rapid close-before-cutoff and
-	// reopen never overlaps the previous episode's [seed_from, cutoff_at) seed
-	// window (D6a, R1).
+	// Determine seed_from_utc = max(min(current UTC week start, current UTC month start),
+	// previous episode's ended_at, previous episode's cutoff_at) so a weekly
+	// pooled rule crossing a month boundary covers the full week while a rapid
+	// close-before-cutoff and reopen never overlaps the previous episode's
+	// [seed_from, cutoff_at) seed window (D6a, R1).
 	seedFrom := utcMonthStart(activatedAt)
+	weekStart, _ := store.UTCWeekWindow(activatedAt)
+	if weekStart.Before(seedFrom) {
+		seedFrom = weekStart
+	}
 	prevClosed, err := txClient.UsageGroupBudgetSeed.Query().
 		Where(
 			usagegroupbudgetseed.GroupIDEQ(groupID),

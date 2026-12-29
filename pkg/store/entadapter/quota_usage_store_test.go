@@ -1104,3 +1104,203 @@ func TestQuotaPoolObservations_AtomicWithEntitlementBindingCRUD(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(30_000), qSum.TotalWeightedMillis, "ending observation on delete must never erase quota_usage_daily")
 }
+
+// TestQuotaPoolObservations_GroupAndProjectDeletionCleanup verifies P3 O1:
+//   - Project deletion atomically ends open quota_pool_observations for that
+//     project_scope_id, while leaving global team pools (project_scope_id == "")
+//     and unrelated projects' observations open, and retaining quota_usage_daily.
+//   - Reactivation after delete/recreate records had_gap = true.
+//   - Group deletion atomically ends all open quota_pool_observations for that
+//     group_id, while leaving unrelated groups open and retaining quota_usage_daily.
+func TestQuotaPoolObservations_GroupAndProjectDeletionCleanup(t *testing.T) {
+	ctx := context.Background()
+	cs := NewCompositeStore(enttest.NewClient(t))
+	t.Cleanup(func() { _ = cs.Close() })
+
+	ownerID := uuid.New().String()
+	require.NoError(t, cs.CreateUser(ctx, &store.User{
+		ID:          ownerID,
+		Email:       "obs-cleanup@example.com",
+		DisplayName: "Obs Cleanup",
+		Role:        store.UserRoleAdmin,
+		Status:      store.UserStatusActive,
+	}))
+
+	p1 := &store.Project{ID: uuid.New().String(), Name: "Proj1", Slug: "obs-p1-" + uuid.New().String()[:8], OwnerID: ownerID, CreatedBy: ownerID}
+	p2 := &store.Project{ID: uuid.New().String(), Name: "Proj2", Slug: "obs-p2-" + uuid.New().String()[:8], OwnerID: ownerID, CreatedBy: ownerID}
+	require.NoError(t, cs.CreateProject(ctx, p1))
+	require.NoError(t, cs.CreateProject(ctx, p2))
+
+	g1 := &store.Group{ID: uuid.New().String(), Name: "Group1", Slug: "obs-g1-" + uuid.New().String()[:8], GroupType: store.GroupTypeExplicit, OwnerID: ownerID}
+	g2 := &store.Group{ID: uuid.New().String(), Name: "Group2", Slug: "obs-g2-" + uuid.New().String()[:8], GroupType: store.GroupTypeExplicit, OwnerID: ownerID}
+	require.NoError(t, cs.CreateGroup(ctx, g1))
+	require.NoError(t, cs.CreateGroup(ctx, g2))
+
+	t0 := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	wk := string(store.UsageBudgetWindowWeek)
+
+	// Open observations across global and project-scoped pools for both groups.
+	_, err := cs.RecordQuotaPoolObservationStart(ctx, g1.ID, "", wk, t0)
+	require.NoError(t, err)
+	_, err = cs.RecordQuotaPoolObservationStart(ctx, g1.ID, p1.ID, wk, t0)
+	require.NoError(t, err)
+	_, err = cs.RecordQuotaPoolObservationStart(ctx, g1.ID, p2.ID, wk, t0)
+	require.NoError(t, err)
+	_, err = cs.RecordQuotaPoolObservationStart(ctx, g2.ID, p1.ID, wk, t0)
+	require.NoError(t, err)
+	_, err = cs.RecordQuotaPoolObservationStart(ctx, g2.ID, "", wk, t0)
+	require.NoError(t, err)
+
+	// Ingest weighted usage into quota_usage_daily for g1 in p1 and global.
+	ts := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	agentID := uuid.New().String()
+	seedRunForIngestTest(t, cs, p1.ID, agentID, "run-del-1", &ownerID)
+	ev := makeStoreUsageEvent("hub-1", "evt-del-cleanup-1", "run-del-1", p1.ID, agentID, &ownerID, 1, ts, 40, 0, 0, 0)
+	ev.QuotaGroupIDs = []string{g1.ID}
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID:                  agentID,
+		Events:                   []*store.UsageEvent{ev},
+		OperationalQuotasEnabled: true,
+	})
+	require.NoError(t, err)
+
+	// 1. Delete p1: ends (g1, p1) and (g2, p1); leaves global pools and p2 open; retains quota_usage_daily.
+	require.NoError(t, cs.DeleteProject(ctx, p1.ID))
+
+	obsG1P1, err := cs.GetQuotaPoolObservation(ctx, g1.ID, p1.ID, wk)
+	require.NoError(t, err)
+	require.NotNil(t, obsG1P1.EndedAt, "project deletion must end (g1, p1) observation")
+
+	obsG2P1, err := cs.GetQuotaPoolObservation(ctx, g2.ID, p1.ID, wk)
+	require.NoError(t, err)
+	require.NotNil(t, obsG2P1.EndedAt, "project deletion must end (g2, p1) observation")
+
+	obsG1Global, err := cs.GetQuotaPoolObservation(ctx, g1.ID, "", wk)
+	require.NoError(t, err)
+	assert.Nil(t, obsG1Global.EndedAt, "project deletion must leave global team pool open")
+	assert.False(t, obsG1Global.HadGap)
+
+	obsG1P2, err := cs.GetQuotaPoolObservation(ctx, g1.ID, p2.ID, wk)
+	require.NoError(t, err)
+	assert.Nil(t, obsG1P2.EndedAt, "project deletion must leave unrelated project observation open")
+
+	obsG2Global, err := cs.GetQuotaPoolObservation(ctx, g2.ID, "", wk)
+	require.NoError(t, err)
+	assert.Nil(t, obsG2Global.EndedAt, "project deletion must leave unrelated group global pool open")
+
+	wStart, wEnd := store.UTCWeekWindow(ts)
+	sumG1P1, err := cs.SumQuotaUsageWindow(ctx, store.UsageScopeKindGroup, g1.ID, p1.ID, wStart, wEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(40_000), sumG1P1.TotalWeightedMillis, "project deletion must retain historical quota_usage_daily")
+
+	// 2. Reactivation after project delete/recreate records had_gap = true.
+	tReopen := time.Now().UTC().Add(time.Minute)
+	reopened, err := cs.RecordQuotaPoolObservationStart(ctx, g1.ID, p1.ID, wk, tReopen)
+	require.NoError(t, err)
+	assert.Nil(t, reopened.EndedAt)
+	assert.True(t, reopened.HadGap, "reactivating ended observation must record had_gap=true")
+
+	// 3. Delete g1: ends all open observations for g1 (global, p1, p2); leaves g2 open; retains quota_usage_daily.
+	require.NoError(t, cs.DeleteGroup(ctx, g1.ID))
+
+	for _, projScope := range []string{"", p1.ID, p2.ID} {
+		obs, oErr := cs.GetQuotaPoolObservation(ctx, g1.ID, projScope, wk)
+		require.NoError(t, oErr)
+		assert.NotNil(t, obs.EndedAt, "group deletion must end observation for project_scope_id=%q", projScope)
+	}
+
+	obsG2GlobalAfter, err := cs.GetQuotaPoolObservation(ctx, g2.ID, "", wk)
+	require.NoError(t, err)
+	assert.Nil(t, obsG2GlobalAfter.EndedAt, "deleting g1 must leave g2 global pool open")
+
+	sumG1GlobalAfter, err := cs.SumQuotaUsageWindow(ctx, store.UsageScopeKindGroup, g1.ID, "", wStart, wEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(40_000), sumG1GlobalAfter.TotalWeightedMillis, "group deletion must retain historical quota_usage_daily")
+
+	// ListQuotaPoolObservations returns rows for both groups in one query.
+	listed, err := cs.ListQuotaPoolObservations(ctx, []string{g1.ID, g2.ID})
+	require.NoError(t, err)
+	assert.Len(t, listed, 5)
+}
+
+func TestSumQuotaUsageWindowBatch_MatchesSingleQueriesAndUnmeteredCalls(t *testing.T) {
+	ctx := context.Background()
+	cs := NewCompositeStore(enttest.NewClient(t))
+	t.Cleanup(func() { _ = cs.Close() })
+
+	userID := uuid.New().String()
+	projA := createTestProject(t, cs, "batch-a")
+	projB := createTestProject(t, cs, "batch-b")
+	agentA := uuid.New().String()
+	groupID := uuid.New().String()
+	ts := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+
+	seedRunForIngestTest(t, cs, projA, agentA, "run-b1", &userID)
+	ev1 := makeStoreUsageEvent("hub-1", "evt-batch-1", "run-b1", projA, agentA, &userID, 1, ts, 100, 20, 800, 80)
+	ev1.QuotaGroupIDs = []string{groupID}
+	ev2 := &store.UsageEvent{
+		HubID:         "hub-1",
+		EventID:       "evt-batch-unmetered",
+		RunID:         "run-b1",
+		ProjectID:     projA,
+		AgentID:       agentA,
+		BillingUserID: &userID,
+		EventTS:       ts.Add(time.Minute),
+		Calls:         3,
+		TokenStatus:   telemetrycontract.TokenStatusNotReported,
+		QuotaGroupIDs: []string{groupID},
+	}
+	_, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID:                  agentA,
+		Events:                   []*store.UsageEvent{ev1, ev2},
+		OperationalQuotasEnabled: true,
+	})
+	require.NoError(t, err)
+
+	wStart, wEnd := store.UTCWeekWindow(ts)
+	keys := []store.QuotaUsageWindowKey{
+		{ScopeKind: store.UsageScopeKindAgent, ScopeID: agentA, ProjectScopeID: "", StartUTC: wStart, EndUTC: wEnd},
+		{ScopeKind: store.UsageScopeKindUser, ScopeID: userID, ProjectScopeID: "", StartUTC: wStart, EndUTC: wEnd},
+		{ScopeKind: store.UsageScopeKindUserProject, ScopeID: userID, ProjectScopeID: projA, StartUTC: wStart, EndUTC: wEnd},
+		{ScopeKind: store.UsageScopeKindUserProject, ScopeID: userID, ProjectScopeID: projB, StartUTC: wStart, EndUTC: wEnd},
+		{ScopeKind: store.UsageScopeKindProject, ScopeID: projA, ProjectScopeID: "", StartUTC: wStart, EndUTC: wEnd},
+		{ScopeKind: store.UsageScopeKindGroup, ScopeID: groupID, ProjectScopeID: "", StartUTC: wStart, EndUTC: wEnd},
+		{ScopeKind: store.UsageScopeKindGroup, ScopeID: groupID, ProjectScopeID: projA, StartUTC: wStart, EndUTC: wEnd},
+	}
+	batch, err := cs.SumQuotaUsageWindowBatch(ctx, keys)
+	require.NoError(t, err)
+	require.Len(t, batch, len(keys))
+
+	for _, k := range keys {
+		single, sErr := cs.SumQuotaUsageWindow(ctx, k.ScopeKind, k.ScopeID, k.ProjectScopeID, k.StartUTC, k.EndUTC)
+		require.NoError(t, sErr)
+		got := batch[k]
+		require.NotNil(t, got)
+		assert.Equal(t, single.TotalWeightedMillis, got.TotalWeightedMillis, "key %+v", k)
+		assert.Equal(t, single.UnmeteredCalls, got.UnmeteredCalls, "key %+v", k)
+		assert.Equal(t, single.Revisions, got.Revisions, "key %+v", k)
+	}
+
+	userSum := batch[keys[1]]
+	assert.Equal(t, int64(340_000), userSum.TotalWeightedMillis)
+	assert.Equal(t, int64(3), userSum.UnmeteredCalls)
+	require.Len(t, userSum.Revisions, 1)
+	assert.Equal(t, int64(3), userSum.Revisions[0].UnmeteredCalls)
+}
+
+func TestOpenUsageGroupChargingEpisode_WeeklyAcrossMonthBoundary(t *testing.T) {
+	ctx := context.Background()
+	cs := NewCompositeStore(enttest.NewClient(t))
+	t.Cleanup(func() { _ = cs.Close() })
+
+	groupID := uuid.New().String()
+	// Wednesday 2026-04-01 12:00:00 UTC:
+	//   UTC month start = 2026-04-01 00:00:00 UTC
+	//   UTC week start  = 2026-03-30 00:00:00 UTC (Monday in prior month)
+	actAt := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	ep, opened, err := cs.OpenUsageGroupChargingEpisode(ctx, groupID, actAt)
+	require.NoError(t, err)
+	require.True(t, opened)
+	assert.Equal(t, time.Date(2026, 3, 30, 0, 0, 0, 0, time.UTC), ep.SeedFromUTC,
+		"seed_from_utc must extend to earlier of UTC week start and UTC month start")
+}

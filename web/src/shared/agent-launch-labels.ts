@@ -27,6 +27,8 @@
  * label (a step or code newer than this file) is shown with "_" as a space.
  */
 
+import { formatInstantWithZone, formatUtcInstant } from '../utils/time.js';
+
 /** Labels for launch steps (api.LaunchStep*). */
 export const LAUNCH_STEP_LABELS: Readonly<Record<string, string>> = {
   claim: 'claiming the launch',
@@ -176,4 +178,279 @@ export function launchFailedTitle(
     default:
       return 'Agent create did not complete';
   }
+}
+
+// ---------------------------------------------------------------------------
+// Typed budget/quota refusal parsing & formatting (429 budget_exhausted vs
+// 403 budget_unmeasured vs provider rate limits / stale measurement)
+// ---------------------------------------------------------------------------
+
+export interface BudgetExhaustedBlocker {
+  limit: string;
+  action?: string | undefined;
+  unit?: string | undefined;
+  scopeKind?: string | undefined;
+  scopeId?: string | undefined;
+  projectScopeId?: string | undefined;
+  consumed?: number | undefined;
+  consumed_exact?: string | undefined;
+  max?: number | undefined;
+  cap_exact?: string | undefined;
+  windowEnd?: string | undefined;
+  overrideUntil?: string | undefined;
+}
+
+export type LaunchRefusalKind =
+  | 'budget_exhausted'
+  | 'budget_unmeasured'
+  | 'provider_rate_limit'
+  | 'other';
+
+export interface ParsedLaunchRefusal {
+  kind: LaunchRefusalKind;
+  summary: string;
+  visibleBlockers: BudgetExhaustedBlocker[];
+  hasHiddenBlockers: boolean;
+  remedy: string;
+  fullMessage: string;
+}
+
+function asString(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() !== '' ? v : undefined;
+}
+
+function asNumber(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function parseBlockerObject(raw: unknown): BudgetExhaustedBlocker | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const limit = asString(o.limit);
+  if (!limit || limit === 'hidden') return null;
+  if (asString(o.scopeKind) === 'hidden') return null;
+  return {
+    limit,
+    action: asString(o.action),
+    unit: asString(o.unit),
+    scopeKind: asString(o.scopeKind),
+    scopeId: asString(o.scopeId),
+    projectScopeId: asString(o.projectScopeId),
+    consumed: asNumber(o.consumed),
+    consumed_exact: asString(o.consumed_exact),
+    max: asNumber(o.max),
+    cap_exact: asString(o.cap_exact),
+    windowEnd: asString(o.windowEnd),
+    overrideUntil: asString(o.overrideUntil),
+  };
+}
+
+function formatRefusalLimitName(limit: string): string {
+  const m =
+    /^(llm_(?:units|tokens|cost_usd))_per_(agent|user_project|user|project|group)_(day|week|month)$/.exec(
+      limit
+    );
+  if (!m) return limit;
+  const [, family, scope, period] = m;
+  const periodLabel = period === 'day' ? 'Daily' : period === 'week' ? 'Weekly' : 'Monthly';
+  const scopeLabel =
+    scope === 'agent'
+      ? 'Agent'
+      : scope === 'user'
+        ? family === 'llm_units'
+          ? 'Personal'
+          : 'User'
+        : scope === 'user_project'
+          ? family === 'llm_units'
+            ? 'Per-Project Personal'
+            : 'Per-Project User'
+          : scope === 'project'
+            ? family === 'llm_units'
+              ? 'Shared Project'
+              : 'Project'
+            : family === 'llm_units'
+              ? 'Shared Team'
+              : 'Group Pool';
+  const kindLabel =
+    family === 'llm_units' ? 'Quota' : family === 'llm_cost_usd' ? 'Cost Budget (Est.)' : 'Budget';
+  return `${scopeLabel} ${periodLabel} ${kindLabel}`;
+}
+
+function formatRefusalAction(action: string): string {
+  switch (action) {
+    case 'pause_new':
+      return 'Pause new launches';
+    case 'suspend_and_pause':
+      return 'Suspend & pause';
+    case 'notify_only':
+      return 'Notify only';
+    default:
+      return action;
+  }
+}
+
+function formatRefusalAmount(value: number, unit?: string, exact?: string): string {
+  const bi =
+    exact !== undefined && /^-?\d+$/.test(exact.trim())
+      ? BigInt(exact.trim())
+      : BigInt(Math.trunc(Number.isFinite(value) ? value : 0));
+  if (unit === 'quota_millis') {
+    const abs = bi < 0n ? -bi : bi;
+    const whole = (abs / 1000n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const frac = abs % 1000n;
+    const fracStr = frac === 0n ? '' : `.${frac.toString().padStart(3, '0').replace(/0+$/, '')}`;
+    return `${bi < 0n ? '-' : ''}${whole}${fracStr} units`;
+  }
+  if (unit === 'usd_micros') {
+    const abs = bi < 0n ? -bi : bi;
+    const whole = (abs / 1_000_000n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const frac = (abs % 1_000_000n).toString().padStart(6, '0').slice(0, 2);
+    return `${bi < 0n ? '-' : ''}$${whole}.${frac}`;
+  }
+  return bi.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+function formatSingleBlocker(b: BudgetExhaustedBlocker): string {
+  const parts: string[] = [formatRefusalLimitName(b.limit)];
+  if (b.action) {
+    parts.push(`action: ${formatRefusalAction(b.action)}`);
+  }
+  if (b.consumed !== undefined || b.consumed_exact !== undefined) {
+    const consumedStr = formatRefusalAmount(b.consumed ?? 0, b.unit, b.consumed_exact);
+    const capStr =
+      b.max !== undefined || b.cap_exact !== undefined
+        ? formatRefusalAmount(b.max ?? 0, b.unit, b.cap_exact)
+        : null;
+    parts.push(capStr ? `${consumedStr} / ${capStr}` : consumedStr);
+  }
+  if (b.windowEnd) {
+    const localReset = formatInstantWithZone(b.windowEnd);
+    const utcReset = formatUtcInstant(b.windowEnd);
+    parts.push(localReset ? `resets ${localReset} (${utcReset})` : `resets ${utcReset}`);
+  }
+  if (b.overrideUntil) {
+    const localOverride = formatInstantWithZone(b.overrideUntil);
+    const utcOverride = formatUtcInstant(b.overrideUntil);
+    parts.push(
+      localOverride
+        ? `override until ${localOverride} (${utcOverride})`
+        : `override until ${utcOverride}`
+    );
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * Parse and format typed Hub quota/budget launch refusals (`429 budget_exhausted`,
+ * `403 budget_unmeasured`) and distinguish them from provider rate limits.
+ * Never leaks hidden blocker names, IDs, or member identities.
+ */
+export function parseBudgetLaunchRefusal(
+  status: number,
+  code: string | null | undefined,
+  details: Record<string, unknown> | undefined,
+  fallbackMessage: string
+): ParsedLaunchRefusal {
+  const normalizedCode = (code || '').trim();
+
+  if (status === 429 && normalizedCode === 'budget_exhausted') {
+    const visibleBlockers: BudgetExhaustedBlocker[] = [];
+    if (Array.isArray(details?.blockers)) {
+      for (const item of details.blockers) {
+        const parsed = parseBlockerObject(item);
+        if (parsed) visibleBlockers.push(parsed);
+      }
+    }
+    // Backward-compatible fallback to top-level primary fields when `blockers` is absent.
+    if (visibleBlockers.length === 0 && details) {
+      const primary = parseBlockerObject(details);
+      if (primary) visibleBlockers.push(primary);
+    }
+
+    const hiddenCount = asNumber(details?.hiddenBlockerCount) ?? 0;
+    const hasHiddenBlockers =
+      details?.hasHiddenBlockers === true ||
+      hiddenCount > 0 ||
+      asString(details?.limit) === 'hidden' ||
+      asString(details?.scopeKind) === 'hidden';
+
+    const lines: string[] = [];
+    if (visibleBlockers.length > 0) {
+      lines.push(
+        `Launch blocked by Hub quota: ${visibleBlockers.map(formatSingleBlocker).join('; ')}.`
+      );
+    }
+    if (hasHiddenBlockers) {
+      lines.push('Additional applicable quota restriction applies.');
+    }
+    if (lines.length === 0) {
+      lines.push(fallbackMessage || 'Launch blocked: usage quota has been exhausted.');
+    }
+
+    const remedy =
+      'Wait for the window reset, or ask an administrator for a cap increase or temporary override.';
+    return {
+      kind: 'budget_exhausted',
+      summary: lines.join(' '),
+      visibleBlockers,
+      hasHiddenBlockers,
+      remedy,
+      fullMessage: `${lines.join(' ')} ${remedy}`,
+    };
+  }
+
+  if (status === 403 && normalizedCode === 'budget_unmeasured') {
+    const coverageStatus = asString(details?.coverageStatus);
+    const reason =
+      coverageStatus === 'unpriced' || /unpriced|pricing/i.test(fallbackMessage)
+        ? 'Launch blocked by project unmeasured policy (deny): metered usage is missing model pricing for an active USD cost budget.'
+        : 'Launch blocked by project unmeasured policy (deny): usage measurement is unavailable or stale for this harness under an active blocking budget.';
+    const remedy =
+      'Configure missing model pricing under Admin → Pricing, switch to a measured harness, or set the project unmeasured policy to Allow.';
+    return {
+      kind: 'budget_unmeasured',
+      summary: reason,
+      visibleBlockers: [],
+      hasHiddenBlockers: false,
+      remedy,
+      fullMessage: `${reason} ${remedy}`,
+    };
+  }
+
+  if (status === 429 && normalizedCode !== 'budget_exhausted') {
+    const summary =
+      fallbackMessage || 'Rate limited (not a Hub quota cap); retry after a short delay.';
+    return {
+      kind: 'provider_rate_limit',
+      summary,
+      visibleBlockers: [],
+      hasHiddenBlockers: false,
+      remedy: 'Retry after a short delay.',
+      fullMessage: summary,
+    };
+  }
+
+  return {
+    kind: 'other',
+    summary: fallbackMessage,
+    visibleBlockers: [],
+    hasHiddenBlockers: false,
+    remedy: '',
+    fullMessage: fallbackMessage,
+  };
+}
+
+/**
+ * Convenience wrapper returning a single user-facing refusal string for
+ * `429 budget_exhausted` and `403 budget_unmeasured` responses, or `fallbackMessage`
+ * for other errors.
+ */
+export function formatBudgetRefusalMessage(
+  status: number,
+  code: string | null | undefined,
+  details: Record<string, unknown> | undefined,
+  fallbackMessage: string
+): string {
+  const parsed = parseBudgetLaunchRefusal(status, code, details, fallbackMessage);
+  return parsed.fullMessage;
 }

@@ -317,3 +317,119 @@ func TestUsageService_CostSummaryDecodeAndOmit(t *testing.T) {
 	require.NotNil(t, ag.ByModel[0].CostUSDMicros)
 	assert.Equal(t, int64(12500), *ag.ByModel[0].CostUSDMicros)
 }
+
+func TestUsageService_P3BudgetsOptionsAndAgentBudgets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/agents/ag-1/usage/budgets":
+			assert.Equal(t, "llm_units_per_agent_week", r.URL.Query().Get("explain_limit"))
+			_, _ = w.Write([]byte(`{
+				"scope":{"kind":"agent","id":"ag-1"},
+				"as_of":"2026-12-29T18:00:00Z",
+				"budgets":[{
+					"limit_definition_id":"def-1",
+					"limit_name":"llm_units_per_agent_week",
+					"unit":"quota_millis",
+					"scope_kind":"agent",
+					"scope_id":"ag-1",
+					"project_scope_id":"proj-1",
+					"window_start_utc":"2026-12-28T00:00:00Z",
+					"window_end_utc":"2027-01-04T00:00:00Z",
+					"cap":50000,
+					"cap_exact":"50000",
+					"token_action":"pause_new",
+					"consumed":30000,
+					"consumed_exact":"30000",
+					"unmetered_calls":2,
+					"can_block":true,
+					"coverage":"partial",
+					"contributions":[{
+						"revision":1,
+						"effective_from":"2026-12-28T00:00:00Z",
+						"weights":{"input":"1.000","output":"5.000","cache_read":"0.050","cache_write":"1.250"},
+						"raw":{"input":30,"output":0,"cache_read":null,"cache_write":0},
+						"weighted_millis":{"input":30000,"output":0,"cache_read":0,"cache_write":0},
+						"weighted_millis_exact":{"input":"30000","output":"0","cache_read":"0","cache_write":"0"},
+						"subtotal_millis":30000,
+						"subtotal_exact":"30000",
+						"event_count":2,
+						"unmetered_calls":2
+					}],
+					"state":"warn",
+					"thresholds_notified":1,
+					"override_until":null,
+					"state_version":1,
+					"as_of":"2026-12-29T18:00:00Z"
+				}]
+			}`))
+		case "/api/v1/me/usage/budgets":
+			assert.Equal(t, "proj-atlas", r.URL.Query().Get("context_project_id"))
+			_, _ = w.Write([]byte(`{
+				"scope":{"kind":"user","id":"u-sam"},
+				"as_of":"2026-12-29T18:00:00Z",
+				"budgets":[{
+					"limit_definition_id":"def-grp",
+					"limit_name":"llm_units_per_group_week",
+					"unit":"quota_millis",
+					"scope_kind":"group",
+					"scope_id":"grp-research",
+					"group_name":"Research",
+					"window_start_utc":"2026-12-28T00:00:00Z",
+					"window_end_utc":"2027-01-04T00:00:00Z",
+					"cap":100000,
+					"cap_exact":"100000",
+					"token_action":"pause_new",
+					"consumed":30000,
+					"consumed_exact":"30000",
+					"observation_started_at":"2026-12-29T00:00:00Z",
+					"collection_complete":false,
+					"had_gap":true,
+					"can_block":true,
+					"state":"ok",
+					"thresholds_notified":0,
+					"override_until":null,
+					"state_version":1,
+					"as_of":"2026-12-29T18:00:00Z"
+				}]
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	agResp, err := c.Usage().GetAgentBudgets(context.Background(), "ag-1", &BudgetQueryOptions{
+		ExplainLimit: "llm_units_per_agent_week",
+	})
+	require.NoError(t, err)
+	require.Len(t, agResp.Budgets, 1)
+	b := agResp.Budgets[0]
+	assert.Equal(t, int64(2), b.UnmeteredCalls)
+	require.NotNil(t, b.CanBlock)
+	assert.True(t, *b.CanBlock)
+	require.Len(t, b.Contributions, 1)
+	assert.Equal(t, "30000", b.Contributions[0].SubtotalExact)
+	require.NotNil(t, b.Contributions[0].WeightedMillisExact)
+	assert.Equal(t, "30000", b.Contributions[0].WeightedMillisExact.Input)
+	assert.Equal(t, int64(2), b.Contributions[0].EventCount)
+	assert.Equal(t, int64(2), b.Contributions[0].UnmeteredCalls)
+	assert.Nil(t, b.Contributions[0].Raw.CacheRead)
+
+	meResp, err := c.Usage().GetMeBudgetsWithOptions(context.Background(), &BudgetQueryOptions{
+		ContextProjectID: "proj-atlas",
+	})
+	require.NoError(t, err)
+	require.Len(t, meResp.Budgets, 1)
+	gb := meResp.Budgets[0]
+	assert.Equal(t, "Research", gb.GroupName)
+	require.NotNil(t, gb.ObservationStartedAt)
+	require.NotNil(t, gb.CollectionComplete)
+	assert.False(t, *gb.CollectionComplete)
+	assert.True(t, gb.HadGap)
+	require.NotNil(t, gb.CanBlock)
+	assert.True(t, *gb.CanBlock)
+}

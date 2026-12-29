@@ -642,7 +642,7 @@ describe('scion-page-admin-quotas — llm_tokens limits & entitlement edit (pton
     setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
     setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
 
-    const postBodies: Array<Record<string, unknown>> = [];
+    const putBodies: Array<Record<string, unknown>> = [];
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -651,9 +651,9 @@ describe('scion-page-admin-quotas — llm_tokens limits & entitlement edit (pton
         if (path.endsWith('/api/v1/admin/limits') && method === 'GET') {
           return Promise.resolve(jsonResponse({ items: [COST_LIMIT] }));
         }
-        if (path.endsWith('/api/v1/admin/limits') && method === 'POST') {
-          postBodies.push(JSON.parse(typeof init?.body === 'string' ? init.body : '{}'));
-          return Promise.resolve(jsonResponse(COST_LIMIT, 201));
+        if (path.endsWith(`/api/v1/admin/limits/${COST_LIMIT.id}`) && method === 'PUT') {
+          putBodies.push(JSON.parse(typeof init?.body === 'string' ? init.body : '{}'));
+          return Promise.resolve(jsonResponse(COST_LIMIT, 200));
         }
         if (path.endsWith('/api/v1/admin/usage')) {
           return Promise.resolve(jsonResponse({ items: [] }));
@@ -671,25 +671,11 @@ describe('scion-page-admin-quotas — llm_tokens limits & entitlement edit (pton
       expect(element?.shadowRoot?.textContent).toContain('llm_cost_usd_per_project_day');
     });
 
-    // Open Create Limit dialog
-    const createBtn = Array.from(element.shadowRoot?.querySelectorAll('sl-button') ?? []).find(
-      (b) => b.textContent?.includes('Create Limit')
+    // Open Edit Limit dialog on the seeded llm_cost limit
+    const editBtn = element.shadowRoot?.querySelector(
+      'sl-icon-button[name="pencil"]'
     ) as HTMLElement;
-    createBtn.click();
-    await element.updateComplete;
-
-    // Fill name & select llm_cost
-    const nameInput = element.shadowRoot?.querySelector(
-      '[data-testid="limit-name-input"]'
-    ) as HTMLInputElement;
-    nameInput.value = 'llm_cost_custom_cap';
-    nameInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
-
-    const rtSelect = element.shadowRoot?.querySelector(
-      '[data-testid="limit-resource-type-select"]'
-    ) as HTMLSelectElement;
-    rtSelect.value = 'llm_cost';
-    rtSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    editBtn.click();
     await element.updateComplete;
 
     // Unit input must be fixed to usd_micros, readonly, disabled, and ignore edits
@@ -704,7 +690,7 @@ describe('scion-page-admin-quotas — llm_tokens limits & entitlement edit (pton
     await element.updateComplete;
     expect(unitInput.getAttribute('value')).toBe('usd_micros');
 
-    // Enter >6 decimals -> rejected, no POST sent
+    // Enter >6 decimals -> rejected, no PUT sent
     const usdInput = element.shadowRoot?.querySelector(
       '[data-testid="limit-default-value-usd-input"]'
     ) as HTMLInputElement;
@@ -718,25 +704,25 @@ describe('scion-page-admin-quotas — llm_tokens limits & entitlement edit (pton
     submitBtn.click();
     await element.updateComplete;
 
-    expect(postBodies.length).toBe(0);
+    expect(putBodies.length).toBe(0);
     expect(
       element.shadowRoot?.querySelector('[data-testid="limit-dialog-error"]')?.textContent
     ).toMatch(/6 decimal/i);
 
-    // Enter valid 6-decimal USD string -> exact integer micros POSTed with unit = usd_micros
+    // Enter valid 6-decimal USD string -> exact integer micros PUT with unit = usd_micros
     usdInput.value = '25.123456';
     usdInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
     await element.updateComplete;
     submitBtn.click();
 
     await vi.waitFor(() => {
-      expect(postBodies.length).toBe(1);
+      expect(putBodies.length).toBe(1);
     });
-    expect(postBodies[0]).toEqual({
-      name: 'llm_cost_custom_cap',
+    expect(putBodies[0]).toEqual({
+      name: COST_LIMIT.name,
       resourceType: 'llm_cost',
       unit: 'usd_micros',
-      description: '',
+      description: COST_LIMIT.description,
       defaultValue: 25_123_456,
     });
   });
@@ -909,9 +895,9 @@ describe('scion-page-admin-quotas — llm_tokens limits & entitlement edit (pton
         if (path.endsWith('/api/v1/admin/limits') && method === 'GET') {
           return Promise.resolve(jsonResponse({ items: [COST_LIMIT] }));
         }
-        if (path.endsWith('/api/v1/admin/limits') && method === 'POST') {
+        if (path.endsWith(`/api/v1/admin/limits/${COST_LIMIT.id}`) && method === 'PUT') {
           rawBodies.push(typeof init?.body === 'string' ? init.body : '');
-          return Promise.resolve(jsonResponse(COST_LIMIT, 201));
+          return Promise.resolve(jsonResponse(COST_LIMIT, 200));
         }
         if (path.endsWith('/api/v1/admin/usage')) {
           return Promise.resolve(jsonResponse({ items: [] }));
@@ -929,23 +915,10 @@ describe('scion-page-admin-quotas — llm_tokens limits & entitlement edit (pton
       expect(element?.shadowRoot?.textContent).toContain('llm_cost_usd_per_project_day');
     });
 
-    const createBtn = Array.from(element.shadowRoot?.querySelectorAll('sl-button') ?? []).find(
-      (b) => b.textContent?.includes('Create Limit')
+    const editBtn = element.shadowRoot?.querySelector(
+      'sl-icon-button[name="pencil"]'
     ) as HTMLElement;
-    createBtn.click();
-    await element.updateComplete;
-
-    const nameInput = element.shadowRoot?.querySelector(
-      '[data-testid="limit-name-input"]'
-    ) as HTMLInputElement;
-    nameInput.value = 'llm_cost_max_int64';
-    nameInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
-
-    const rtSelect = element.shadowRoot?.querySelector(
-      '[data-testid="limit-resource-type-select"]'
-    ) as HTMLSelectElement;
-    rtSelect.value = 'llm_cost';
-    rtSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    editBtn.click();
     await element.updateComplete;
 
     const usdInput = element.shadowRoot?.querySelector(
@@ -1085,5 +1058,291 @@ describe('scion-page-admin-quotas — llm_tokens limits & entitlement edit (pton
     });
     expect(postBodies[0].value).toBe(500_500);
     expect(postBodies[0].tokenAction).toBe('pause_new');
+  });
+
+  it('does not expose custom metered resource types in Create Limit dialog', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request): Promise<Response> => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (path.endsWith('/api/v1/admin/limits')) {
+          return Promise.resolve(jsonResponse({ items: [LIMIT_DEFINITION] }));
+        }
+        if (path.endsWith('/api/v1/admin/usage')) {
+          return Promise.resolve(jsonResponse({ items: [] }));
+        }
+        if (path.endsWith('/api/v1/admin/quota-weights')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                revision: 1,
+                effective_from: '2026-12-28T00:00:00Z',
+                input: '1.000',
+                output: '5.000',
+                cache_read: '0.050',
+                cache_write: '1.250',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"1"' } }
+            )
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    element = document.createElement('scion-page-admin-quotas') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.textContent).toContain('max_agents_per_broker');
+    });
+
+    const createBtn = Array.from(element.shadowRoot?.querySelectorAll('sl-button') ?? []).find(
+      (b) => b.textContent?.includes('Create Limit')
+    ) as HTMLElement;
+    createBtn.click();
+    await element.updateComplete;
+
+    const rtSelect = element.shadowRoot?.querySelector(
+      '[data-testid="limit-resource-type-select"]'
+    );
+    const optionValues = Array.from(rtSelect?.querySelectorAll('sl-option') ?? []).map((o) =>
+      o.getAttribute('value')
+    );
+    expect(optionValues).not.toContain('llm_tokens');
+    expect(optionValues).not.toContain('llm_cost');
+    expect(optionValues).not.toContain('llm_units');
+  });
+
+  it('renders Hub Quota Weights Editor with live 340-unit worked example, If-Match PUT, and 412 conflict reload', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+
+    const putRequests: Array<{ ifMatch: string | null; body: Record<string, unknown> }> = [];
+    let currentRev = 1;
+    let failNextWith412 = false;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        const method = (init?.method || 'GET').toUpperCase();
+        if (path.endsWith('/api/v1/admin/limits')) {
+          return Promise.resolve(jsonResponse({ items: [LIMIT_DEFINITION] }));
+        }
+        if (path.endsWith('/api/v1/admin/usage')) {
+          return Promise.resolve(jsonResponse({ items: [] }));
+        }
+        if (path.endsWith('/api/v1/admin/quota-weights') && method === 'GET') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                revision: currentRev,
+                effective_from: '2026-12-28T00:00:00Z',
+                input: '1.000',
+                output: '5.000',
+                cache_read: '0.050',
+                cache_write: '1.250',
+              }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json', ETag: `"${currentRev}"` },
+              }
+            )
+          );
+        }
+        if (path.endsWith('/api/v1/admin/quota-weights') && method === 'PUT') {
+          const headers = new Headers(init?.headers);
+          putRequests.push({
+            ifMatch: headers.get('If-Match'),
+            body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}'),
+          });
+          if (failNextWith412) {
+            failNextWith412 = false;
+            currentRev = 3;
+            return Promise.resolve(jsonResponse({ error: { message: 'stale' } }, 412));
+          }
+          currentRev = 2;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                revision: currentRev,
+                effective_from: '2026-12-29T00:00:00Z',
+                ...putRequests[putRequests.length - 1].body,
+              }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json', ETag: `"${currentRev}"` },
+              }
+            )
+          );
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    element = document.createElement('scion-page-admin-quotas') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="quota-weights-example-total"]')
+          ?.textContent
+      ).toContain('340 units');
+    });
+
+    // Live-updates worked example when editing output weight (5 -> 10 => +100 units => 440 units)
+    const outInput = element.shadowRoot?.querySelector(
+      '[data-testid="quota-weight-output"]'
+    ) as HTMLInputElement;
+    outInput.value = '10';
+    outInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await element.updateComplete;
+
+    expect(
+      element.shadowRoot?.querySelector('[data-testid="quota-weights-example-total"]')?.textContent
+    ).toContain('440 units');
+
+    // Save sends PUT with If-Match: "1"
+    (
+      element.shadowRoot?.querySelector('[data-testid="quota-weights-save-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(putRequests.length).toBe(1);
+    });
+    expect(putRequests[0].ifMatch).toBe('"1"');
+    expect(putRequests[0].body).toEqual({
+      input: '1.000',
+      output: '10.000',
+      cache_read: '0.050',
+      cache_write: '1.250',
+    });
+
+    // Trigger 412 conflict -> shows conflict alert and reloads rev 3
+    failNextWith412 = true;
+    (
+      element.shadowRoot?.querySelector('[data-testid="quota-weights-save-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="quota-weights-meta"]')?.textContent
+      ).toContain('rev 3');
+    });
+  });
+
+  it('guides entitlement authoring: Each direct member vs Shared by effective members, explicit project choice, and plain-language preview', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+
+    const USER_PROJ_QUOTA = {
+      id: 'limit-user-proj-week',
+      name: 'llm_units_per_user_project_week',
+      resourceType: 'llm_units',
+      unit: 'quota_millis',
+      description: 'Weekly per-project individual quota',
+      defaultValue: 0,
+      system: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const GROUP_POOL_QUOTA = {
+      id: 'limit-group-pool-week',
+      name: 'llm_units_per_group_week',
+      resourceType: 'llm_units',
+      unit: 'quota_millis',
+      description: 'Weekly shared team pool quota',
+      defaultValue: 0,
+      system: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request): Promise<Response> => {
+        const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (path.endsWith('/api/v1/admin/limits')) {
+          return Promise.resolve(jsonResponse({ items: [USER_PROJ_QUOTA, GROUP_POOL_QUOTA] }));
+        }
+        if (path.endsWith('/api/v1/admin/usage')) {
+          return Promise.resolve(jsonResponse({ items: [] }));
+        }
+        if (path.endsWith('/api/v1/admin/quota-weights')) {
+          return Promise.resolve(jsonResponse({}, 404));
+        }
+        if (path.includes('/entitlements')) {
+          return Promise.resolve(jsonResponse({ items: [] }));
+        }
+        if (path.includes('/api/v1/admin/usage/')) {
+          return Promise.resolve(jsonResponse({ reservations: [], totalActive: 0 }));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      })
+    );
+
+    element = document.createElement('scion-page-admin-quotas') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+    await vi.waitFor(() => {
+      expect(element?.shadowRoot?.textContent).toContain('llm_units_per_user_project_week');
+    });
+
+    // Expand individual user_project rule -> defaults to project scope (not silent system), group option labeled "Each direct member"
+    const rows = element.shadowRoot?.querySelectorAll('tr.clickable') ?? [];
+    (rows[0] as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="add-entitlement-btn"]')
+      ).not.toBeNull();
+    });
+    (
+      element.shadowRoot?.querySelector('[data-testid="add-entitlement-btn"]') as HTMLElement
+    ).click();
+    await element.updateComplete;
+
+    const scopeSelect = element.shadowRoot?.querySelector(
+      '[data-testid="entitlement-scope-type"]'
+    ) as HTMLElement;
+    expect(scopeSelect.getAttribute('value')).toBe('project');
+    expect(scopeSelect.textContent).toContain('All projects (every project)');
+
+    const subjSelect = element.shadowRoot?.querySelector(
+      '[data-testid="entitlement-subject-type"]'
+    ) as HTMLElement;
+    expect(subjSelect.textContent).toContain('Each direct member');
+    expect(
+      element.shadowRoot?.querySelector('[data-testid="entitlement-preview"]')?.textContent
+    ).toContain('in project');
+
+    // Close dialog & expand shared team pool -> locked to group ("Shared by effective members")
+    (rows[1] as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="add-entitlement-btn"]')
+      ).not.toBeNull();
+    });
+    (
+      element.shadowRoot?.querySelector('[data-testid="add-entitlement-btn"]') as HTMLElement
+    ).click();
+    await element.updateComplete;
+
+    const poolNotice = element.shadowRoot?.querySelector(
+      '[data-testid="pooled-group-binding-notice"]'
+    );
+    expect(poolNotice?.textContent).toContain('Shared by effective members');
+    expect(
+      element.shadowRoot?.querySelector('[data-testid="entitlement-preview"]')?.textContent
+    ).toContain('Shared by effective members');
   });
 });

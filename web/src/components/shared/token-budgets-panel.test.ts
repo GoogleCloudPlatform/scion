@@ -759,4 +759,103 @@ describe('scion-token-budgets-panel', () => {
       revisions[1].querySelector('[data-testid="quota-breakdown-subtotal"]')?.textContent
     ).toContain('400+ units');
   });
+
+  it('displays collection completeness and gaps separately from enforcement state, floors 496/1000 to 49%, and labels unmetered_calls as calls', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+
+    el = document.createElement('scion-token-budgets-panel') as ScionTokenBudgetsPanel;
+    el.budgets = [
+      makeBudget({
+        id: 'b-pool-collecting',
+        limit_name: 'llm_units_per_group_week',
+        unit: 'quota_millis',
+        scope_kind: 'group',
+        scope_id: 'grp-research',
+        group_name: 'Research',
+        window_start_utc: '2026-12-28T00:00:00Z',
+        window_end_utc: '2027-01-04T00:00:00Z',
+        as_of: '2026-12-29T18:00:00Z',
+        consumed: 496_000,
+        consumed_exact: '496000',
+        cap: 1_000_000,
+        cap_exact: '1000000',
+        token_action: 'pause_new',
+        can_block: true,
+        observation_started_at: '2026-12-29T00:00:00Z',
+        collection_complete: false,
+        had_gap: true,
+        coverage: 'partial',
+        unmetered_calls: 2,
+        contributions: [
+          {
+            revision: 1,
+            effective_from: '2026-12-28T00:00:00Z',
+            weights: { input: '1.000', output: '5.000', cache_read: '0.050', cache_write: '1.250' },
+            raw: { input: 100, output: 0, cache_read: null, cache_write: 0 },
+            weighted_millis: { input: 100_000, output: 0, cache_read: 0, cache_write: 0 },
+            subtotal_millis: 100_000,
+            event_count: 3,
+            unmetered_calls: 2,
+            excluded_anomalies: 1,
+            saturated: false,
+          },
+        ],
+      }),
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // Floor-below-threshold: 496/1000 displays 49%, not 50%
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-pct"]')?.textContent).toContain(
+      '49%'
+    );
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="quota-pacing-summary"]')?.textContent
+    ).toContain('49% used');
+
+    // Collection completeness & gap shown separately from enforcement (can_block = true)
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-collecting-badge"]')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-gap-badge"]')).not.toBeNull();
+    const enforcementBadge = el.shadowRoot?.querySelector(
+      '[data-testid="budget-enforcement-badge"]'
+    );
+    expect(enforcementBadge?.getAttribute('data-can-block')).toBe('true');
+    expect(enforcementBadge?.textContent).toContain('Blocks launches at cap');
+
+    const collectionNoticeText =
+      el.shadowRoot
+        ?.querySelector('[data-testid="budget-collection-notice"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim() ?? '';
+    expect(collectionNoticeText).toContain('Collecting usage since');
+    expect(collectionNoticeText).toContain('observation gap');
+    expect(collectionNoticeText).toContain('can block launches at cap');
+
+    // Call-count label: unmetered_calls labeled as calls, never events
+    const coverageNotice = el.shadowRoot?.querySelector('[data-testid="budget-coverage-notice"]');
+    expect(coverageNotice?.textContent).toContain('2 unmetered calls');
+    expect(coverageNotice?.textContent).not.toContain('unmetered events');
+
+    // Expand breakdown -> shows unmetered calls and excluded anomalies
+    const toggle = el.shadowRoot?.querySelector(
+      '[data-testid="quota-breakdown-toggle"]'
+    ) as HTMLButtonElement;
+    toggle.click();
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot
+        ?.querySelector('[data-testid="quota-breakdown-unmetered-calls"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim()
+    ).toContain('2 unmetered calls');
+    expect(
+      el.shadowRoot
+        ?.querySelector('[data-testid="quota-breakdown-excluded-anomalies"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim()
+    ).toContain('1 excluded anomaly');
+  });
 });

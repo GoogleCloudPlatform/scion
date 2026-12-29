@@ -342,6 +342,7 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"usage_retention.go:registerDefaultTargets:SweepUsageGroupMemberRollupsDailyBatch":       "retention: sweeps expired usage_group_member_rollups_daily rows; never decides authority",
 	"handlers_group_usage_budgets.go:authorizeGroupUsageBudgets:GetGroupMembership":          "decision: group owner/admin membership for pooled-group budget breakdown; enforces scoped-UAT quota.read ceiling/boundary and testAdminPrincipalLive clamp",
 	"handlers_group_usage_budgets.go:authorizeGroupUsageBudgets:GetEffectiveGroups":          "decision: effective group membership for pooled-group budget pool totals; enforces scoped-UAT quota.read ceiling/boundary and testAdminPrincipalLive clamp",
+	"token_budget_admission.go:filterVisibleBudgetBlockers:GetEffectiveGroups":               "decision: effective group membership for filtering visible group blockers in 429 refusal details; enforces scoped-UAT quota.read ceiling/boundary and testAdminPrincipalLive clamp",
 
 	// SCIM 2.0 provisioning (AuthTypeSCIM bearer token, never decides caller authorization).
 	"scimserver/groups.go:HandleDeleteGroup:GetGroupMembers":                      "mutation: SCIM group delete removes human members before deleting group; never decides authority",

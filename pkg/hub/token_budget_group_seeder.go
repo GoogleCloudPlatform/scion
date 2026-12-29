@@ -324,6 +324,15 @@ func (gs *GroupBudgetSeeder) ReconcileMissingSeeds(ctx context.Context) (int, er
 	//    OnGroupBindingActivated records the exact activation timestamp at the
 	//    admin API.
 	monthStart, monthEnd := utcMonthWindow(now)
+	weekStart, weekEnd := store.UTCWeekWindow(now)
+	windowFloor := monthStart
+	if weekStart.Before(windowFloor) {
+		windowFloor = weekStart
+	}
+	windowCeiling := monthEnd
+	if weekEnd.After(windowCeiling) {
+		windowCeiling = weekEnd
+	}
 	earliestCreatedByGroup := make(map[string]time.Time)
 	for _, limitName := range store.PooledGroupBudgetLimitNames() {
 		def, err := gs.store.GetLimitDefinitionByName(ctx, limitName)
@@ -345,15 +354,14 @@ func (gs *GroupBudgetSeeder) ReconcileMissingSeeds(ctx context.Context) (int, er
 				continue
 			}
 			actAt := b.CreatedAt.UTC().Truncate(time.Microsecond)
-			if !actAt.Before(monthEnd) {
+			if !actAt.Before(windowCeiling) {
 				continue
 			}
-			if actAt.Before(monthStart) {
-				// Active binding created in an earlier UTC month (e.g. created
-				// inactive and activated later, reactivated, or pre-existing
-				// when token budgets were enabled). Anchor recovery at now so
+			if actAt.Before(windowFloor) {
+				// Active binding created before the earliest open window
+				// (earlier UTC month/week). Anchor recovery at now so
 				// [seed_from_utc, cutoff_at) covers uncharged spend in the
-				// current UTC month through now + TTL cover delay.
+				// open week/month through now + TTL cover delay.
 				actAt = now
 			}
 			if prev, ok := earliestCreatedByGroup[b.SubjectID]; !ok || actAt.Before(prev) {

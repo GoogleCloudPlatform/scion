@@ -2412,11 +2412,19 @@ func seedCostBudgetLimitDefinitions(ctx context.Context, s store.Store) {
 }
 
 // seedOperationalQuotaLimitDefinitions idempotently seeds operational weighted
-// quota limit definitions (ptone/scion#13114) from the canonical spec table.
-// All default to 0 (unlimited). Invoked when tokenomics.token_budgets and
-// tokenomics.operational_quotas are both enabled.
-func seedOperationalQuotaLimitDefinitions(ctx context.Context, s store.Store) {
-	for _, spec := range store.UsageBudgetLimitSpecsByResourceType(store.LimitResourceTypeLLMUnits) {
+// quota limit definitions and operational-quota-gated weekly raw/USD siblings
+// (ptone/scion#13114, #13116) from the canonical spec table. All default to 0
+// (unlimited). Invoked when tokenomics.token_budgets and
+// tokenomics.operational_quotas are both enabled; pricing-gated weekly USD
+// siblings are seeded only when includePricing is true.
+func seedOperationalQuotaLimitDefinitions(ctx context.Context, s store.Store, includePricing bool) {
+	for _, spec := range store.AllUsageBudgetLimitSpecs() {
+		if !spec.RequiresOperationalQuotas {
+			continue
+		}
+		if spec.RequiresPricing && !includePricing {
+			continue
+		}
 		seedLimitDefinition(ctx, s, spec.Name, spec.ResourceType, spec.Unit, spec.Description, 0)
 	}
 }

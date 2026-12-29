@@ -53,9 +53,14 @@ export const USAGE_BUDGET_THRESHOLD_BIT_100 = 1 << 2;
 
 export const POOLED_GROUP_LIMIT_NAMES = new Set([
   'llm_tokens_per_group_day',
+  'llm_tokens_per_group_week',
   'llm_tokens_per_group_month',
   'llm_cost_usd_per_group_day',
+  'llm_cost_usd_per_group_week',
   'llm_cost_usd_per_group_month',
+  'llm_units_per_group_day',
+  'llm_units_per_group_week',
+  'llm_units_per_group_month',
 ]);
 
 export function isPooledGroupLimit(limitName: string): boolean {
@@ -111,6 +116,11 @@ export interface QuotaWeightRates {
   cache_write: string;
 }
 
+export interface QuotaWeightSchedule extends QuotaWeightRates {
+  revision: number;
+  effective_from: string;
+}
+
 export interface QuotaRawCounts {
   input: number | null;
   output: number | null;
@@ -125,13 +135,25 @@ export interface QuotaWeightedMillis {
   cache_write: number;
 }
 
+export interface QuotaWeightedMillisExact {
+  input: string;
+  output: string;
+  cache_read: string;
+  cache_write: string;
+}
+
 export interface QuotaContributionRevision {
   revision: number;
   effective_from: string;
   weights: QuotaWeightRates;
   raw: QuotaRawCounts;
   weighted_millis: QuotaWeightedMillis;
+  weighted_millis_exact?: QuotaWeightedMillisExact;
   subtotal_millis: number;
+  subtotal_exact?: string;
+  event_count?: number;
+  excluded_anomalies?: number;
+  unmetered_calls?: number;
   saturated?: boolean;
 }
 
@@ -147,6 +169,7 @@ export interface UsageBudgetEntry {
   unit?: string;
   scope_kind: string;
   scope_id: string;
+  group_name?: string;
   project_scope_id?: string;
   window_start_utc: string;
   window_end_utc: string;
@@ -160,7 +183,12 @@ export interface UsageBudgetEntry {
   unpriced_events?: number;
   unpriced_tokens?: number;
   unmetered_events?: number;
+  unmetered_calls?: number;
   saturated?: boolean;
+  observation_started_at?: string | null;
+  collection_complete?: boolean;
+  had_gap?: boolean;
+  can_block?: boolean;
   contributions?: QuotaContributionRevision[];
   state: string;
   thresholds_notified: number;
@@ -251,42 +279,95 @@ export function tokenActionBadgeVariant(
   }
 }
 
+export function getLimitPeriodLabel(limitName: string): 'day' | 'week' | 'month' {
+  if (limitName.endsWith('_day')) return 'day';
+  if (limitName.endsWith('_week')) return 'week';
+  return 'month';
+}
+
 export function formatLimitDisplayName(limitName: string): string {
   switch (limitName) {
+    // Raw-token budgets (day, week, month)
     case 'llm_tokens_per_project_day':
       return 'Project Daily Budget';
+    case 'llm_tokens_per_project_week':
+      return 'Project Weekly Budget';
     case 'llm_tokens_per_project_month':
       return 'Project Monthly Budget';
     case 'llm_tokens_per_user_day':
       return 'User Daily Budget';
+    case 'llm_tokens_per_user_week':
+      return 'User Weekly Budget';
     case 'llm_tokens_per_user_month':
       return 'User Monthly Budget';
     case 'llm_tokens_per_user_project_day':
       return 'Per-Project User Daily Budget';
+    case 'llm_tokens_per_user_project_week':
+      return 'Per-Project User Weekly Budget';
     case 'llm_tokens_per_user_project_month':
       return 'Per-Project User Monthly Budget';
     case 'llm_tokens_per_group_day':
       return 'Group Pool Daily Budget';
+    case 'llm_tokens_per_group_week':
+      return 'Group Pool Weekly Budget';
     case 'llm_tokens_per_group_month':
       return 'Group Pool Monthly Budget';
+    // Estimated USD cost budgets (day, week, month)
     case 'llm_cost_usd_per_project_day':
       return 'Project Daily Cost Budget (Est.)';
+    case 'llm_cost_usd_per_project_week':
+      return 'Project Weekly Cost Budget (Est.)';
     case 'llm_cost_usd_per_project_month':
       return 'Project Monthly Cost Budget (Est.)';
     case 'llm_cost_usd_per_user_day':
       return 'User Daily Cost Budget (Est.)';
+    case 'llm_cost_usd_per_user_week':
+      return 'User Weekly Cost Budget (Est.)';
     case 'llm_cost_usd_per_user_month':
       return 'User Monthly Cost Budget (Est.)';
     case 'llm_cost_usd_per_user_project_day':
       return 'Per-Project User Daily Cost Budget (Est.)';
+    case 'llm_cost_usd_per_user_project_week':
+      return 'Per-Project User Weekly Cost Budget (Est.)';
     case 'llm_cost_usd_per_user_project_month':
       return 'Per-Project User Monthly Cost Budget (Est.)';
     case 'llm_cost_usd_per_group_day':
       return 'Group Pool Daily Cost Budget (Est.)';
+    case 'llm_cost_usd_per_group_week':
+      return 'Group Pool Weekly Cost Budget (Est.)';
     case 'llm_cost_usd_per_group_month':
       return 'Group Pool Monthly Cost Budget (Est.)';
+    // Weighted operational quotas (day, week, month)
+    case 'llm_units_per_agent_day':
+      return 'Agent Daily Quota';
+    case 'llm_units_per_agent_week':
+      return 'Agent Weekly Quota';
+    case 'llm_units_per_agent_month':
+      return 'Agent Monthly Quota';
+    case 'llm_units_per_user_day':
+      return 'Personal Daily Quota';
     case 'llm_units_per_user_week':
       return 'Personal Weekly Quota';
+    case 'llm_units_per_user_month':
+      return 'Personal Monthly Quota';
+    case 'llm_units_per_user_project_day':
+      return 'Per-Project Personal Daily Quota';
+    case 'llm_units_per_user_project_week':
+      return 'Per-Project Personal Weekly Quota';
+    case 'llm_units_per_user_project_month':
+      return 'Per-Project Personal Monthly Quota';
+    case 'llm_units_per_project_day':
+      return 'Shared Project Daily Quota';
+    case 'llm_units_per_project_week':
+      return 'Shared Project Weekly Quota';
+    case 'llm_units_per_project_month':
+      return 'Shared Project Monthly Quota';
+    case 'llm_units_per_group_day':
+      return 'Shared Team Daily Quota';
+    case 'llm_units_per_group_week':
+      return 'Shared Team Weekly Quota';
+    case 'llm_units_per_group_month':
+      return 'Shared Team Monthly Quota';
     default:
       return limitName;
   }
@@ -539,13 +620,28 @@ export interface WeeklyQuotaPacing {
   percentElapsed: number;
   remainingMillis: bigint;
   overMillis: bigint;
+  periodLabel: 'day' | 'week' | 'month';
   nextThresholdPercent: 50 | 80 | 100 | null;
   nextThresholdConsequence: string;
 }
 
 /**
- * Compute weekly pacing context for a capped weighted quota row using the Hub's
+ * Floor-below-threshold integer percentage used: never rounds up across an
+ * unreached threshold (e.g. 496/1000 -> 49%, 799/1000 -> 79%, 999/1000 -> 99%;
+ * only consumed >= cap yields >= 100%).
+ */
+export function floorPercentUsed(consumed: bigint, cap: bigint): number {
+  if (cap <= 0n) return 0;
+  const clamped = consumed < 0n ? 0n : consumed;
+  const pctBi = (clamped * 100n) / cap;
+  return pctBi > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(pctBi);
+}
+
+/**
+ * Compute pacing context for a capped weighted quota row using the Hub's
  * `as_of` timestamp against `[window_start_utc, window_end_utc)`.
+ * Uses floor-below-threshold integer percent used so unreached thresholds
+ * (50%, 80%, 100%) never round up prematurely.
  * Never projects an exhaustion time from a brief burst.
  * Returns null when the quota is unlimited or has an invalid window.
  */
@@ -560,7 +656,7 @@ export function computeWeeklyQuotaPacing(
     | 'window_end_utc'
     | 'as_of'
     | 'token_action'
-  >
+  > & { limit_name?: string }
 ): WeeklyQuotaPacing | null {
   if (budget.cap === null || budget.cap <= 0) {
     if (!budget.cap_exact || !/^\d+$/.test(budget.cap_exact.trim())) return null;
@@ -579,18 +675,14 @@ export function computeWeeklyQuotaPacing(
   const consumedBi = parseExactInt64(budget.consumed_exact, budget.consumed);
   const clampedConsumed = consumedBi < 0n ? 0n : consumedBi;
 
-  // Rounded integer percent used (exact BigInt half-up rounding; may exceed 100 when over cap).
-  const percentUsedBi = (clampedConsumed * 100n + capBi / 2n) / capBi;
-  const percentUsed =
-    percentUsedBi > BigInt(Number.MAX_SAFE_INTEGER)
-      ? Number.MAX_SAFE_INTEGER
-      : Number(percentUsedBi);
+  const percentUsed = floorPercentUsed(clampedConsumed, capBi);
 
   const elapsedRatio = Math.min(1, Math.max(0, (asOfMs - startMs) / (endMs - startMs)));
   const percentElapsed = Math.round(elapsedRatio * 100);
 
   const remainingMillis = capBi > clampedConsumed ? capBi - clampedConsumed : 0n;
   const overMillis = clampedConsumed > capBi ? clampedConsumed - capBi : 0n;
+  const periodLabel = budget.limit_name ? getLimitPeriodLabel(budget.limit_name) : 'week';
 
   const actionText = tokenActionLabel(budget.token_action);
   let nextThresholdPercent: 50 | 80 | 100 | null;
@@ -615,8 +707,170 @@ export function computeWeeklyQuotaPacing(
     percentElapsed,
     remainingMillis,
     overMillis,
+    periodLabel,
     nextThresholdPercent,
     nextThresholdConsequence,
+  };
+}
+
+/**
+ * Return whether a budget row can currently block launches.
+ * Mirrors Hub `can_block` semantics independently of `collection_complete`.
+ */
+export function isBudgetCanBlock(
+  budget: Pick<
+    UsageBudgetEntry,
+    'can_block' | 'cap' | 'cap_exact' | 'token_action' | 'override_until' | 'as_of'
+  >
+): boolean {
+  if (typeof budget.can_block === 'boolean') {
+    return budget.can_block;
+  }
+  const capBi = parseExactInt64(budget.cap_exact, budget.cap ?? 0);
+  if (capBi <= 0n) return false;
+  if ((budget.token_action || DEFAULT_TOKEN_ACTION) === 'notify_only') return false;
+  if (isOverrideActive(budget)) return false;
+  return true;
+}
+
+export interface CollectionStatusInfo {
+  collecting: boolean;
+  observationStartedAt: string | null;
+  hadGap: boolean;
+}
+
+/**
+ * Extract collection-completeness metadata separately from enforcement state.
+ * Returns null when the row carries no collection-observation metadata.
+ */
+export function getCollectionStatus(
+  budget: Pick<UsageBudgetEntry, 'observation_started_at' | 'collection_complete' | 'had_gap'>
+): CollectionStatusInfo | null {
+  const collecting = budget.collection_complete === false;
+  const hadGap = Boolean(budget.had_gap);
+  if (!collecting && !hadGap) return null;
+  return {
+    collecting,
+    observationStartedAt: budget.observation_started_at ?? null,
+    hadGap,
+  };
+}
+
+export interface TightestBlockingQuota {
+  budget: UsageBudgetEntry;
+  remainingMillis: bigint;
+  overMillis: bigint;
+  contextLabel: string;
+}
+
+export interface ContextPacingSummary {
+  personalPacing: WeeklyQuotaPacing;
+  tightest: TightestBlockingQuota | null;
+  summaryLine: string;
+  tightestCaption: string | null;
+}
+
+function quotaRowContextLabel(budget: UsageBudgetEntry, contextProjectName?: string): string {
+  if (budget.scope_kind === 'project') {
+    return contextProjectName || budget.scope_id || 'this project';
+  }
+  if (budget.scope_kind === 'group') {
+    return budget.group_name || budget.scope_id || 'team pool';
+  }
+  if (budget.scope_kind === 'user_project') {
+    return contextProjectName ? `personal in ${contextProjectName}` : 'per-project personal';
+  }
+  if (budget.scope_kind === 'agent') {
+    return 'this agent';
+  }
+  return 'personal';
+}
+
+/**
+ * Compute the authorized context pacing summary (e.g. Tuesday worked example:
+ * "50% used · 25% of week elapsed · 50 left · 10 left in Atlas").
+ *
+ * - Only weighted (`quota_millis`) rows matching the personal row's period are
+ *   compared (never mixes USD and quota units, never sums non-additive pools).
+ * - Only active blocking rows (`isBudgetCanBlock(b) === true`) constrain the
+ *   tightest blocking quota; notify-only and overridden rows are excluded.
+ */
+export function computeContextPacingSummary(
+  personalBudget: UsageBudgetEntry,
+  contextBudgets: UsageBudgetEntry[],
+  options?: { contextProjectName?: string | undefined }
+): ContextPacingSummary | null {
+  if (!isQuotaBudget(personalBudget)) return null;
+  const personalPacing = computeWeeklyQuotaPacing(personalBudget);
+  if (!personalPacing) return null;
+
+  const period = getLimitPeriodLabel(personalBudget.limit_name);
+  const candidates = contextBudgets.filter(
+    (b) =>
+      isQuotaBudget(b) &&
+      getLimitPeriodLabel(b.limit_name) === period &&
+      isBudgetCanBlock(b) &&
+      parseExactInt64(b.cap_exact, b.cap ?? 0) > 0n
+  );
+
+  let tightest: TightestBlockingQuota | null = null;
+  for (const b of candidates) {
+    const capBi = parseExactInt64(b.cap_exact, b.cap ?? 0);
+    const consumedBi = parseExactInt64(b.consumed_exact, b.consumed);
+    const clampedConsumed = consumedBi < 0n ? 0n : consumedBi;
+    const remainingMillis = capBi > clampedConsumed ? capBi - clampedConsumed : 0n;
+    const overMillis = clampedConsumed > capBi ? clampedConsumed - capBi : 0n;
+
+    if (
+      tightest === null ||
+      remainingMillis < tightest.remainingMillis ||
+      (remainingMillis === 0n &&
+        tightest.remainingMillis === 0n &&
+        overMillis > tightest.overMillis)
+    ) {
+      tightest = {
+        budget: b,
+        remainingMillis,
+        overMillis,
+        contextLabel: quotaRowContextLabel(b, options?.contextProjectName),
+      };
+    }
+  }
+
+  const personalAmount =
+    personalPacing.overMillis > 0n
+      ? `${formatQuotaMillisToUnits(personalPacing.overMillis)} over`
+      : `${formatQuotaMillisToUnits(personalPacing.remainingMillis)} left`;
+
+  const baseLine = `${personalPacing.percentUsed}% used · ${personalPacing.percentElapsed}% of ${personalPacing.periodLabel} elapsed · ${personalAmount}`;
+
+  const isDifferentTightest =
+    tightest !== null &&
+    (tightest.budget.limit_name !== personalBudget.limit_name ||
+      tightest.budget.scope_kind !== personalBudget.scope_kind ||
+      tightest.budget.scope_id !== personalBudget.scope_id ||
+      (tightest.budget.project_scope_id || '') !== (personalBudget.project_scope_id || ''));
+
+  if (tightest && isDifferentTightest) {
+    const tightestAmount =
+      tightest.overMillis > 0n
+        ? `${formatQuotaMillisToUnits(tightest.overMillis)} over in ${tightest.contextLabel}`
+        : `${formatQuotaMillisToUnits(tightest.remainingMillis)} left in ${tightest.contextLabel}`;
+    return {
+      personalPacing,
+      tightest,
+      summaryLine: `${baseLine} · ${tightestAmount}`,
+      tightestCaption: `Tightest blocking quota for this context: ${tightest.contextLabel}`,
+    };
+  }
+
+  return {
+    personalPacing,
+    tightest,
+    summaryLine: baseLine,
+    tightestCaption: tightest
+      ? `Tightest blocking quota for this context: ${tightest.contextLabel}`
+      : null,
   };
 }
 
@@ -639,15 +893,15 @@ export function formatNotifiedThresholds(mask: number): string[] {
 export function formatBudgetCoverageDetail(
   budget: Pick<
     UsageBudgetEntry,
-    'coverage' | 'unpriced_events' | 'unpriced_tokens' | 'unmetered_events'
+    'coverage' | 'unpriced_events' | 'unpriced_tokens' | 'unmetered_events' | 'unmetered_calls'
   > & { unit?: string; limit_name?: string }
 ): string | null {
   if (budget.coverage !== 'partial') return null;
 
   if (isQuotaBudget({ unit: budget.unit, limit_name: budget.limit_name || '' })) {
-    const unmeteredEvents = budget.unmetered_events ?? 0;
-    if (unmeteredEvents > 0) {
-      return `Partial coverage: weighted usage is a lower bound — excludes ${formatNumber(unmeteredEvents)} unmetered event${unmeteredEvents === 1 ? '' : 's'} or events with missing token buckets.`;
+    const unmeteredCalls = budget.unmetered_calls ?? budget.unmetered_events ?? 0;
+    if (unmeteredCalls > 0) {
+      return `Partial coverage: weighted usage is a lower bound — excludes ${formatNumber(unmeteredCalls)} unmetered call${unmeteredCalls === 1 ? '' : 's'} or events with missing token buckets.`;
     }
     return 'Partial coverage: weighted usage is a lower bound — some events in this window had missing token bucket measurements.';
   }
@@ -708,9 +962,15 @@ export function isBudgetUnmeasuredDenyActive(
   return (budget.unpriced_events ?? 0) > 0;
 }
 
-export function budgetUsagePercent(consumed: number, cap: number | null): number | null {
-  if (cap === null || cap <= 0) return null;
-  return Math.min(100, Math.max(0, Math.round((consumed / cap) * 100)));
+export function budgetUsagePercent(
+  consumed: number,
+  cap: number | null,
+  exact?: { consumed_exact?: string | undefined; cap_exact?: string | undefined }
+): number | null {
+  const capBi = parseExactInt64(exact?.cap_exact, cap ?? 0);
+  if (capBi <= 0n) return null;
+  const consumedBi = parseExactInt64(exact?.consumed_exact, consumed);
+  return Math.min(100, Math.max(0, floorPercentUsed(consumedBi, capBi)));
 }
 
 export function isOverrideActive(
@@ -734,4 +994,472 @@ export function formatUtcTimestamp(iso: string | null | undefined): string {
   const hh = String(d.getUTCHours()).padStart(2, '0');
   const min = String(d.getUTCMinutes()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd} ${hh}:${min} UTC`;
+}
+
+// ---------------------------------------------------------------------------
+// Quota weight schedule validation & worked example
+// ---------------------------------------------------------------------------
+
+export type ParseQuotaWeightResult =
+  | { ok: true; millis: number; canonical: string }
+  | { ok: false; error: string };
+
+/**
+ * Parse a positive quota weight decimal string in range `0.001`–`1000.000`
+ * with at most 3 fractional digits (mirroring Hub PUT /api/v1/admin/quota-weights).
+ */
+export function parseQuotaWeightDecimal(raw: string): ParseQuotaWeightResult {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return { ok: false, error: 'Weight is required (0.001 to 1000.000).' };
+  }
+  if (trimmed.startsWith('-')) {
+    return { ok: false, error: 'Weight must be positive (0.001 to 1000.000).' };
+  }
+  if (!/^\d+(?:\.\d*)?$|^\.\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      error: 'Enter a positive decimal weight (0.001 to 1000.000, max 3 decimal places).',
+    };
+  }
+  const dotIdx = trimmed.indexOf('.');
+  const wholePart = dotIdx === -1 ? trimmed : trimmed.slice(0, dotIdx) || '0';
+  const fracPart = dotIdx === -1 ? '' : trimmed.slice(dotIdx + 1);
+  if (fracPart.length > 3) {
+    return {
+      ok: false,
+      error: 'At most 3 decimal places are supported (0.001 to 1000.000).',
+    };
+  }
+  const paddedFrac = fracPart.padEnd(3, '0');
+  const millisBi = BigInt(wholePart) * 1_000n + BigInt(paddedFrac);
+  if (millisBi < 1n || millisBi > 1_000_000n) {
+    return {
+      ok: false,
+      error: 'Weight must be between 0.001 and 1000.000.',
+    };
+  }
+  const millis = Number(millisBi);
+  const whole = Math.floor(millis / 1_000);
+  const frac = String(millis % 1_000).padStart(3, '0');
+  return { ok: true, millis, canonical: `${whole}.${frac}` };
+}
+
+export interface WorkedQuotaExampleCounts {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+}
+
+export const DEFAULT_WORKED_QUOTA_EXAMPLE: WorkedQuotaExampleCounts = {
+  input: 100,
+  output: 20,
+  cache_read: 800,
+  cache_write: 80,
+};
+
+export interface WorkedQuotaExampleResult {
+  valid: boolean;
+  inputMillis: bigint;
+  outputMillis: bigint;
+  cacheReadMillis: bigint;
+  cacheWriteMillis: bigint;
+  totalMillis: bigint;
+}
+
+/**
+ * Compute exact weighted contributions for the worked example in Admin → Quotas.
+ * At default weights (1 / 5 / 0.05 / 1.25) and default counts (100 / 20 / 800 / 80),
+ * returns 100_000 + 100_000 + 40_000 + 100_000 = 340_000 millis (340 units).
+ */
+export function computeWorkedQuotaExample(
+  weights: QuotaWeightRates,
+  counts: WorkedQuotaExampleCounts = DEFAULT_WORKED_QUOTA_EXAMPLE
+): WorkedQuotaExampleResult {
+  const wIn = parseQuotaWeightDecimal(weights.input);
+  const wOut = parseQuotaWeightDecimal(weights.output);
+  const wRead = parseQuotaWeightDecimal(weights.cache_read);
+  const wWrite = parseQuotaWeightDecimal(weights.cache_write);
+  if (!wIn.ok || !wOut.ok || !wRead.ok || !wWrite.ok) {
+    return {
+      valid: false,
+      inputMillis: 0n,
+      outputMillis: 0n,
+      cacheReadMillis: 0n,
+      cacheWriteMillis: 0n,
+      totalMillis: 0n,
+    };
+  }
+  const safeCount = (n: number): bigint =>
+    Number.isFinite(n) && n > 0 ? BigInt(Math.trunc(n)) : 0n;
+
+  const inputMillis = safeCount(counts.input) * BigInt(wIn.millis);
+  const outputMillis = safeCount(counts.output) * BigInt(wOut.millis);
+  const cacheReadMillis = safeCount(counts.cache_read) * BigInt(wRead.millis);
+  const cacheWriteMillis = safeCount(counts.cache_write) * BigInt(wWrite.millis);
+  return {
+    valid: true,
+    inputMillis,
+    outputMillis,
+    cacheReadMillis,
+    cacheWriteMillis,
+    totalMillis: inputMillis + outputMillis + cacheReadMillis + cacheWriteMillis,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Guided Grant Authoring rules (mirroring Hub ValidateOperationalQuotaBindingShape)
+// ---------------------------------------------------------------------------
+
+export type OperationalQuotaRuleFamily =
+  | 'agent_default'
+  | 'individual_global'
+  | 'individual_project'
+  | 'shared_project'
+  | 'shared_team';
+
+export interface OperationalQuotaRuleShape {
+  family: OperationalQuotaRuleFamily;
+  familyLabel: string;
+  category: 'individual' | 'shared_pool' | 'agent_default';
+  allowedSubjects: readonly ('user' | 'group' | 'system_default')[];
+  allowedScopes: readonly ('system' | 'project')[];
+  defaultSubject: 'user' | 'group' | 'system_default';
+  /**
+   * True when the rule accepts both project and system scopes and the form must
+   * require either a selected project or a deliberate "All projects (every project)"
+   * choice instead of silently defaulting to system scope.
+   */
+  requiresExplicitProjectChoice: boolean;
+  isPooled: boolean;
+  groupMembershipLabel?: 'Each direct member' | 'Shared by effective members';
+}
+
+export function getOperationalQuotaRuleShape(limitName: string): OperationalQuotaRuleShape | null {
+  if (limitName.startsWith('llm_units_per_agent_')) {
+    return {
+      family: 'agent_default',
+      familyLabel: 'Agent default quota',
+      category: 'agent_default',
+      allowedSubjects: ['system_default'],
+      allowedScopes: ['project', 'system'],
+      defaultSubject: 'system_default',
+      requiresExplicitProjectChoice: true,
+      isPooled: false,
+    };
+  }
+  if (limitName.startsWith('llm_units_per_user_project_')) {
+    return {
+      family: 'individual_project',
+      familyLabel: 'Individual grant (within a project)',
+      category: 'individual',
+      allowedSubjects: ['user', 'group', 'system_default'],
+      allowedScopes: ['project', 'system'],
+      defaultSubject: 'user',
+      requiresExplicitProjectChoice: true,
+      isPooled: false,
+      groupMembershipLabel: 'Each direct member',
+    };
+  }
+  if (limitName.startsWith('llm_units_per_user_')) {
+    return {
+      family: 'individual_global',
+      familyLabel: 'Individual grant (across all projects)',
+      category: 'individual',
+      allowedSubjects: ['user', 'group', 'system_default'],
+      allowedScopes: ['system'],
+      defaultSubject: 'user',
+      requiresExplicitProjectChoice: false,
+      isPooled: false,
+      groupMembershipLabel: 'Each direct member',
+    };
+  }
+  if (limitName.startsWith('llm_units_per_project_')) {
+    return {
+      family: 'shared_project',
+      familyLabel: 'Shared project pool',
+      category: 'shared_pool',
+      allowedSubjects: ['system_default'],
+      allowedScopes: ['project', 'system'],
+      defaultSubject: 'system_default',
+      requiresExplicitProjectChoice: true,
+      isPooled: true,
+    };
+  }
+  if (limitName.startsWith('llm_units_per_group_')) {
+    return {
+      family: 'shared_team',
+      familyLabel: 'Shared team pool',
+      category: 'shared_pool',
+      allowedSubjects: ['group'],
+      allowedScopes: ['project', 'system'],
+      defaultSubject: 'group',
+      requiresExplicitProjectChoice: true,
+      isPooled: true,
+      groupMembershipLabel: 'Shared by effective members',
+    };
+  }
+  // Legacy raw-token and USD pooled / individual rules share the same terminology
+  if (isPooledGroupLimit(limitName)) {
+    return {
+      family: 'shared_team',
+      familyLabel: 'Shared team pool',
+      category: 'shared_pool',
+      allowedSubjects: ['group'],
+      allowedScopes: ['project', 'system'],
+      defaultSubject: 'group',
+      requiresExplicitProjectChoice: true,
+      isPooled: true,
+      groupMembershipLabel: 'Shared by effective members',
+    };
+  }
+  if (
+    limitName.startsWith('llm_tokens_per_user_project_') ||
+    limitName.startsWith('llm_cost_usd_per_user_project_')
+  ) {
+    return {
+      family: 'individual_project',
+      familyLabel: 'Individual grant (within a project)',
+      category: 'individual',
+      allowedSubjects: ['user', 'group', 'system_default'],
+      allowedScopes: ['project', 'system'],
+      defaultSubject: 'user',
+      requiresExplicitProjectChoice: true,
+      isPooled: false,
+      groupMembershipLabel: 'Each direct member',
+    };
+  }
+  if (
+    limitName.startsWith('llm_tokens_per_user_') ||
+    limitName.startsWith('llm_cost_usd_per_user_')
+  ) {
+    return {
+      family: 'individual_global',
+      familyLabel: 'Individual grant (across all projects)',
+      category: 'individual',
+      allowedSubjects: ['user', 'group', 'system_default'],
+      allowedScopes: ['system'],
+      defaultSubject: 'user',
+      requiresExplicitProjectChoice: false,
+      isPooled: false,
+      groupMembershipLabel: 'Each direct member',
+    };
+  }
+  if (
+    limitName.startsWith('llm_tokens_per_project_') ||
+    limitName.startsWith('llm_cost_usd_per_project_')
+  ) {
+    return {
+      family: 'shared_project',
+      familyLabel: 'Shared project pool',
+      category: 'shared_pool',
+      allowedSubjects: ['system_default'],
+      allowedScopes: ['project', 'system'],
+      defaultSubject: 'system_default',
+      requiresExplicitProjectChoice: true,
+      isPooled: true,
+    };
+  }
+  return null;
+}
+
+/**
+ * Plain-language scope, action, and amount preview shown before saving a grant.
+ */
+export function formatEntitlementPreview(params: {
+  limitName: string;
+  resourceType: string;
+  subjectType: string;
+  subjectId: string;
+  scopeType: string;
+  scopeId: string;
+  amountLabel: string;
+  isUnlimited: boolean;
+  tokenAction?: string;
+}): string {
+  const shape = getOperationalQuotaRuleShape(params.limitName);
+  const period = getLimitPeriodLabel(params.limitName);
+  const action = tokenActionLabel(params.tokenAction);
+
+  let who: string;
+  if (shape?.family === 'agent_default') {
+    who = 'Each agent';
+  } else if (shape?.family === 'shared_project') {
+    who = 'Shared project pool';
+  } else if (shape?.family === 'shared_team') {
+    who = `Group ${params.subjectId || '<group ID>'} (Shared by effective members)`;
+  } else if (params.subjectType === 'group') {
+    who = `Each direct member of group ${params.subjectId || '<group ID>'}`;
+  } else if (params.subjectType === 'user') {
+    who = `User ${params.subjectId || '<user ID>'}`;
+  } else {
+    who = 'Default for every user';
+  }
+
+  let where: string;
+  if (params.scopeType === 'project') {
+    where = `in project ${params.scopeId || '<project ID>'}`;
+  } else if (shape?.family === 'individual_project' || shape?.family === 'shared_project') {
+    where = 'in every project separately (all projects)';
+  } else if (shape?.family === 'agent_default') {
+    where = 'across all projects (Hub default unless overridden per project)';
+  } else {
+    where = 'across all projects (system-wide)';
+  }
+
+  const amountPart = params.isUnlimited
+    ? shape?.family === 'agent_default'
+      ? 'explicitly unlimited (0; overrides lower-precedence defaults, distinct from inheriting)'
+      : 'explicitly unlimited (0)'
+    : `${params.amountLabel} per ${period}`;
+
+  if (isBudgetResourceType(params.resourceType)) {
+    return `${who} ${where}: ${amountPart}. On exhaustion: ${action}.`;
+  }
+  return `${who} ${where}: ${amountPart}.`;
+}
+
+// ---------------------------------------------------------------------------
+// Foreground polling helper (10s + jitter, focus, rollover, hidden suppression)
+// ---------------------------------------------------------------------------
+
+export interface BudgetPollerOptions {
+  intervalMs?: number;
+  jitterMs?: number;
+  onRefresh: () => void | Promise<void>;
+  getNextWindowEndMs?: () => number | null;
+}
+
+/**
+ * Refreshes foreground budget views every ~10 seconds with jitter, on window
+ * focus, on becoming visible, and at UTC window rollover; suppresses polling
+ * while `document.hidden` is true.
+ */
+export class BudgetForegroundPoller {
+  private readonly intervalMs: number;
+  private readonly jitterMs: number;
+  private readonly onRefresh: () => void | Promise<void>;
+  private readonly getNextWindowEndMs: (() => number | null) | undefined;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private rolloverTimer: ReturnType<typeof setTimeout> | null = null;
+  private started = false;
+
+  private readonly handleVisibilityChange = (): void => {
+    if (!this.started) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.clearTimers();
+    } else {
+      void this.triggerRefresh();
+    }
+  };
+
+  private readonly handleFocus = (): void => {
+    if (!this.started) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    void this.triggerRefresh();
+  };
+
+  constructor(options: BudgetPollerOptions) {
+    this.intervalMs = options.intervalMs ?? 10_000;
+    this.jitterMs = options.jitterMs ?? 2_000;
+    this.onRefresh = options.onRefresh;
+    this.getNextWindowEndMs = options.getNextWindowEndMs;
+  }
+
+  start(): void {
+    if (this.started) return;
+    this.started = true;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', this.handleFocus);
+    }
+    if (typeof document === 'undefined' || !document.hidden) {
+      this.scheduleNextPoll();
+      this.scheduleRollover();
+    }
+  }
+
+  stop(): void {
+    if (!this.started) return;
+    this.started = false;
+    this.clearTimers();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', this.handleFocus);
+    }
+  }
+
+  /** Reschedule rollover timer after new budget windows are loaded. */
+  updateWindows(): void {
+    if (!this.started) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    this.scheduleRollover();
+  }
+
+  /** Trigger an immediate refresh (e.g. after edits) and reset the poll timer. */
+  refreshNow(): void {
+    if (!this.started) return;
+    void this.triggerRefresh();
+  }
+
+  private clearTimers(): void {
+    if (this.pollTimer !== null) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.rolloverTimer !== null) {
+      clearTimeout(this.rolloverTimer);
+      this.rolloverTimer = null;
+    }
+  }
+
+  private scheduleNextPoll(): void {
+    if (this.pollTimer !== null) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (!this.started) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const jitter = this.jitterMs > 0 ? Math.floor(Math.random() * this.jitterMs) : 0;
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      void this.triggerRefresh();
+    }, this.intervalMs + jitter);
+  }
+
+  private scheduleRollover(): void {
+    if (this.rolloverTimer !== null) {
+      clearTimeout(this.rolloverTimer);
+      this.rolloverTimer = null;
+    }
+    if (!this.started || !this.getNextWindowEndMs) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const nextEnd = this.getNextWindowEndMs();
+    if (nextEnd === null || !Number.isFinite(nextEnd)) return;
+    const delayMs = nextEnd - Date.now() + 1_000;
+    // Cap at 24h to avoid 32-bit setTimeout overflow on distant monthly resets.
+    if (delayMs <= 0 || delayMs > 24 * 60 * 60 * 1000) return;
+    this.rolloverTimer = setTimeout(() => {
+      this.rolloverTimer = null;
+      void this.triggerRefresh();
+    }, delayMs);
+  }
+
+  private async triggerRefresh(): Promise<void> {
+    if (!this.started) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    try {
+      await this.onRefresh();
+    } finally {
+      if (this.started && (typeof document === 'undefined' || !document.hidden)) {
+        this.scheduleNextPoll();
+        this.scheduleRollover();
+      }
+    }
+  }
 }

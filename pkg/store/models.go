@@ -6886,12 +6886,16 @@ const (
 	LimitUnitTokens            = "tokens"
 
 	LimitLLMTokensPerProjectDay       = "llm_tokens_per_project_day"
+	LimitLLMTokensPerProjectWeek      = "llm_tokens_per_project_week"
 	LimitLLMTokensPerProjectMonth     = "llm_tokens_per_project_month"
 	LimitLLMTokensPerUserDay          = "llm_tokens_per_user_day"
+	LimitLLMTokensPerUserWeek         = "llm_tokens_per_user_week"
 	LimitLLMTokensPerUserMonth        = "llm_tokens_per_user_month"
 	LimitLLMTokensPerUserProjectDay   = "llm_tokens_per_user_project_day"
+	LimitLLMTokensPerUserProjectWeek  = "llm_tokens_per_user_project_week"
 	LimitLLMTokensPerUserProjectMonth = "llm_tokens_per_user_project_month"
 	LimitLLMTokensPerGroupDay         = "llm_tokens_per_group_day"
+	LimitLLMTokensPerGroupWeek        = "llm_tokens_per_group_week"
 	LimitLLMTokensPerGroupMonth       = "llm_tokens_per_group_month"
 
 	// Estimated USD cost budget limit definitions (Tokenomics P9.2b, contract C4).
@@ -6900,12 +6904,16 @@ const (
 	LimitUnitUSDMicros       = "usd_micros"
 
 	LimitLLMCostUSDPerProjectDay       = "llm_cost_usd_per_project_day"
+	LimitLLMCostUSDPerProjectWeek      = "llm_cost_usd_per_project_week"
 	LimitLLMCostUSDPerProjectMonth     = "llm_cost_usd_per_project_month"
 	LimitLLMCostUSDPerUserDay          = "llm_cost_usd_per_user_day"
+	LimitLLMCostUSDPerUserWeek         = "llm_cost_usd_per_user_week"
 	LimitLLMCostUSDPerUserMonth        = "llm_cost_usd_per_user_month"
 	LimitLLMCostUSDPerUserProjectDay   = "llm_cost_usd_per_user_project_day"
+	LimitLLMCostUSDPerUserProjectWeek  = "llm_cost_usd_per_user_project_week"
 	LimitLLMCostUSDPerUserProjectMonth = "llm_cost_usd_per_user_project_month"
 	LimitLLMCostUSDPerGroupDay         = "llm_cost_usd_per_group_day"
+	LimitLLMCostUSDPerGroupWeek        = "llm_cost_usd_per_group_week"
 	LimitLLMCostUSDPerGroupMonth       = "llm_cost_usd_per_group_month"
 
 	// Operational weighted quota limit definitions (Track 1 Quota UX Redesign).
@@ -6914,11 +6922,21 @@ const (
 	LimitResourceTypeLLMUnits = "llm_units"
 	LimitUnitQuotaMillis      = "quota_millis"
 
-	LimitLLMUnitsPerAgentWeek       = "llm_units_per_agent_week"
-	LimitLLMUnitsPerUserWeek        = "llm_units_per_user_week"
-	LimitLLMUnitsPerUserProjectWeek = "llm_units_per_user_project_week"
-	LimitLLMUnitsPerProjectWeek     = "llm_units_per_project_week"
-	LimitLLMUnitsPerGroupWeek       = "llm_units_per_group_week"
+	LimitLLMUnitsPerAgentDay         = "llm_units_per_agent_day"
+	LimitLLMUnitsPerAgentWeek        = "llm_units_per_agent_week"
+	LimitLLMUnitsPerAgentMonth       = "llm_units_per_agent_month"
+	LimitLLMUnitsPerUserDay          = "llm_units_per_user_day"
+	LimitLLMUnitsPerUserWeek         = "llm_units_per_user_week"
+	LimitLLMUnitsPerUserMonth        = "llm_units_per_user_month"
+	LimitLLMUnitsPerUserProjectDay   = "llm_units_per_user_project_day"
+	LimitLLMUnitsPerUserProjectWeek  = "llm_units_per_user_project_week"
+	LimitLLMUnitsPerUserProjectMonth = "llm_units_per_user_project_month"
+	LimitLLMUnitsPerProjectDay       = "llm_units_per_project_day"
+	LimitLLMUnitsPerProjectWeek      = "llm_units_per_project_week"
+	LimitLLMUnitsPerProjectMonth     = "llm_units_per_project_month"
+	LimitLLMUnitsPerGroupDay         = "llm_units_per_group_day"
+	LimitLLMUnitsPerGroupWeek        = "llm_units_per_group_week"
+	LimitLLMUnitsPerGroupMonth       = "llm_units_per_group_month"
 
 	// Broker budget ledger limit definitions (ptone/scion#12807). Desktops
 	// and agents on a mixed Runtime Broker are charged CPU millicores and

@@ -49,33 +49,39 @@ type GroupBudgetMemberView struct {
 // matching A2's budget item JSON shape plus group-specific non_additive and
 // optional members fields.
 type GroupBudgetItem struct {
-	ID                 string                  `json:"id,omitempty"`
-	LimitDefinitionID  string                  `json:"limit_definition_id"`
-	LimitName          string                  `json:"limit_name"`
-	Unit               string                  `json:"unit"`
-	ScopeKind          string                  `json:"scope_kind"`
-	ScopeID            string                  `json:"scope_id"`
-	ProjectScopeID     string                  `json:"project_scope_id,omitempty"`
-	WindowStartUTC     time.Time               `json:"window_start_utc"`
-	WindowEndUTC       time.Time               `json:"window_end_utc"`
-	Cap                *int64                  `json:"cap"`
-	CapExact           *string                 `json:"cap_exact,omitempty"`
-	TokenAction        string                  `json:"token_action"`
-	Consumed           int64                   `json:"consumed"`
-	ConsumedExact      *string                 `json:"consumed_exact,omitempty"`
-	LastReceiptAt      *time.Time              `json:"last_receipt_at,omitempty"`
-	Coverage           string                  `json:"coverage,omitempty"`
-	UnpricedEvents     int64                   `json:"unpriced_events,omitempty"`
-	UnpricedTokens     int64                   `json:"unpriced_tokens,omitempty"`
-	UnmeteredEvents    int64                   `json:"unmetered_events,omitempty"`
-	Saturated          bool                    `json:"saturated,omitempty"`
-	State              string                  `json:"state"`
-	ThresholdsNotified int64                   `json:"thresholds_notified"`
-	OverrideUntil      *time.Time              `json:"override_until"`
-	StateVersion       int64                   `json:"state_version"`
-	AsOf               time.Time               `json:"as_of"`
-	NonAdditive        bool                    `json:"non_additive"`
-	Members            []GroupBudgetMemberView `json:"members,omitempty"`
+	ID                   string                         `json:"id,omitempty"`
+	LimitDefinitionID    string                         `json:"limit_definition_id"`
+	LimitName            string                         `json:"limit_name"`
+	Unit                 string                         `json:"unit"`
+	ScopeKind            string                         `json:"scope_kind"`
+	ScopeID              string                         `json:"scope_id"`
+	ProjectScopeID       string                         `json:"project_scope_id,omitempty"`
+	WindowStartUTC       time.Time                      `json:"window_start_utc"`
+	WindowEndUTC         time.Time                      `json:"window_end_utc"`
+	Cap                  *int64                         `json:"cap"`
+	CapExact             *string                        `json:"cap_exact,omitempty"`
+	TokenAction          string                         `json:"token_action"`
+	Consumed             int64                          `json:"consumed"`
+	ConsumedExact        *string                        `json:"consumed_exact,omitempty"`
+	LastReceiptAt        *time.Time                     `json:"last_receipt_at,omitempty"`
+	Coverage             string                         `json:"coverage,omitempty"`
+	UnpricedEvents       int64                          `json:"unpriced_events,omitempty"`
+	UnpricedTokens       int64                          `json:"unpriced_tokens,omitempty"`
+	UnmeteredEvents      int64                          `json:"unmetered_events,omitempty"`
+	UnmeteredCalls       int64                          `json:"unmetered_calls,omitempty"`
+	Saturated            bool                           `json:"saturated,omitempty"`
+	ObservationStartedAt *time.Time                     `json:"observation_started_at,omitempty"`
+	CollectionComplete   *bool                          `json:"collection_complete,omitempty"`
+	HadGap               bool                           `json:"had_gap,omitempty"`
+	CanBlock             *bool                          `json:"can_block,omitempty"`
+	Contributions        []usagequota.QuotaContribution `json:"contributions,omitempty"`
+	State                string                         `json:"state"`
+	ThresholdsNotified   int64                          `json:"thresholds_notified"`
+	OverrideUntil        *time.Time                     `json:"override_until"`
+	StateVersion         int64                          `json:"state_version"`
+	AsOf                 time.Time                      `json:"as_of"`
+	NonAdditive          bool                           `json:"non_additive"`
+	Members              []GroupBudgetMemberView        `json:"members,omitempty"`
 }
 
 // GroupUsageBudgetsResponse is returned by GET /api/v1/groups/{id}/usage/budgets.
@@ -130,6 +136,12 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 	}
 	if !allowed {
 		Forbidden(w)
+		return
+	}
+
+	explainLimit, explainProjectID, errMsg := parseExplainSelectors(r)
+	if errMsg != "" {
+		BadRequest(w, errMsg)
 		return
 	}
 
@@ -231,6 +243,65 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 
 	items := make([]GroupBudgetItem, 0, len(poolOrder))
 	evalCache := newTokenLimitEvalCache(s.quotaService)
+
+	// Batch-load weighted quota window sums and pool observations for all
+	// weighted pools of this group in O(1) store queries.
+	var quotaKeys []store.QuotaUsageWindowKey
+	seenQuotaKeys := make(map[store.QuotaUsageWindowKey]struct{})
+	hasWeightedPool := false
+	for _, pk := range poolOrder {
+		info := defsByID[pk.limitDefID]
+		if info.spec.CounterColumn != store.UsageBudgetCounterQuotaMillis {
+			continue
+		}
+		hasWeightedPool = true
+		winStart, winEnd, ok := store.ResolveUsageBudgetWindow(info.spec.WindowKind, now)
+		if !ok {
+			continue
+		}
+		qk := store.QuotaUsageWindowKey{
+			ScopeKind:      store.UsageScopeKindGroup,
+			ScopeID:        group.ID,
+			ProjectScopeID: pk.projectScopeID,
+			StartUTC:       winStart,
+			EndUTC:         winEnd,
+		}
+		if _, dup := seenQuotaKeys[qk]; !dup {
+			seenQuotaKeys[qk] = struct{}{}
+			quotaKeys = append(quotaKeys, qk)
+		}
+	}
+	var batchQuotaSums map[store.QuotaUsageWindowKey]*store.QuotaUsageWindowSum
+	if len(quotaKeys) > 0 {
+		var qErr error
+		batchQuotaSums, qErr = s.store.SumQuotaUsageWindowBatch(ctx, quotaKeys)
+		if qErr != nil {
+			writeErrorFromErr(w, qErr, "")
+			return
+		}
+	}
+	type groupObsKey struct {
+		projectScopeID string
+		windowKind     string
+	}
+	obsByKey := make(map[groupObsKey]*store.QuotaPoolObservation)
+	if hasWeightedPool {
+		obsList, oErr := s.store.ListQuotaPoolObservations(ctx, []string{group.ID})
+		if oErr != nil {
+			writeErrorFromErr(w, oErr, "")
+			return
+		}
+		for _, obs := range obsList {
+			if obs == nil {
+				continue
+			}
+			obsByKey[groupObsKey{
+				projectScopeID: obs.ProjectScopeID,
+				windowKind:     obs.WindowKind,
+			}] = obs
+		}
+	}
+
 	for _, pk := range poolOrder {
 		info := defsByID[pk.limitDefID]
 		scopeType := store.QuotaScopeSystem
@@ -248,45 +319,6 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 			continue
 		}
 
-		var (
-			consumed      int64
-			consumedExact *string
-			capExact      *string
-			lastReceiptAt *time.Time
-			coverage      string
-			unpricedEv    int64
-			unpricedTok   int64
-			unmeteredEv   int64
-			saturated     bool
-		)
-		if info.spec.CounterColumn == store.UsageBudgetCounterQuotaMillis {
-			qSum, qErr := s.store.SumQuotaUsageWindow(ctx, store.UsageScopeKindGroup, group.ID, pk.projectScopeID, winStart, winEnd)
-			if qErr != nil {
-				writeErrorFromErr(w, qErr, "")
-				return
-			}
-			if qSum != nil {
-				consumed = qSum.TotalWeightedMillis
-				lastReceiptAt = qSum.LastReceiptAt
-				saturated = qSum.Saturated
-			}
-			ce := strconv.FormatInt(consumed, 10)
-			consumedExact = &ce
-			if capVal > 0 {
-				cape := strconv.FormatInt(capVal, 10)
-				capExact = &cape
-			}
-			coverage = usagequota.WeightedCoverage(qSum)
-		} else {
-			sum, err := s.store.SumUsageGroupRollupWindow(ctx, group.ID, pk.projectScopeID, winStart, winEnd)
-			if err != nil {
-				writeErrorFromErr(w, err, "")
-				return
-			}
-			consumed = budgetConsumedFromSum(info.spec.CounterColumn, sum)
-			coverage, unpricedEv, unpricedTok, unmeteredEv, saturated = applyBudgetCostCoverage(info.spec.Unit, sum)
-		}
-
 		stRow, stErr := s.store.GetUsageBudgetState(ctx, store.UsageBudgetStateKey{
 			LimitDefinitionID: info.def.ID,
 			ScopeKind:         store.UsageScopeKindGroup,
@@ -300,35 +332,112 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 		}
 
 		var capPtr *int64
-		stateStr := store.UsageBudgetStateOK
 		if capVal > 0 {
 			capCopy := capVal
 			capPtr = &capCopy
+		}
+		var overrideUntil *time.Time
+		if stRow != nil {
+			overrideUntil = stRow.OverrideUntil
+		}
+
+		var (
+			consumed       int64
+			consumedExact  *string
+			capExact       *string
+			lastReceiptAt  *time.Time
+			coverage       string
+			unpricedEv     int64
+			unpricedTok    int64
+			unmeteredEv    int64
+			unmeteredCalls int64
+			saturated      bool
+			obsStartedAt   *time.Time
+			collComplete   *bool
+			hadGap         bool
+			canBlock       *bool
+			contributions  []usagequota.QuotaContribution
+		)
+		if info.spec.CounterColumn == store.UsageBudgetCounterQuotaMillis {
+			qk := store.QuotaUsageWindowKey{
+				ScopeKind:      store.UsageScopeKindGroup,
+				ScopeID:        group.ID,
+				ProjectScopeID: pk.projectScopeID,
+				StartUTC:       winStart,
+				EndUTC:         winEnd,
+			}
+			qSum := batchQuotaSums[qk]
+			if qSum != nil {
+				consumed = qSum.TotalWeightedMillis
+				lastReceiptAt = qSum.LastReceiptAt
+				unmeteredCalls = qSum.UnmeteredCalls
+				saturated = qSum.Saturated
+			}
+			ce := strconv.FormatInt(consumed, 10)
+			consumedExact = &ce
+			if capVal > 0 {
+				cape := strconv.FormatInt(capVal, 10)
+				capExact = &cape
+			}
+			coverage = usagequota.WeightedCoverage(qSum)
+			cb := usagequota.RuleCanBlock(capPtr, action, overrideUntil, now)
+			canBlock = &cb
+
+			obs := obsByKey[groupObsKey{
+				projectScopeID: pk.projectScopeID,
+				windowKind:     string(info.spec.WindowKind),
+			}]
+			stAt, cc, hg := usagequota.EvaluatePoolObservation(obs, winStart)
+			obsStartedAt = stAt
+			collComplete = &cc
+			hadGap = hg
+
+			if explainLimit != "" && info.def.Name == explainLimit && pk.projectScopeID == explainProjectID {
+				contributions = usagequota.BuildContributions(qSum)
+			}
+		} else {
+			sum, err := s.store.SumUsageGroupRollupWindow(ctx, group.ID, pk.projectScopeID, winStart, winEnd)
+			if err != nil {
+				writeErrorFromErr(w, err, "")
+				return
+			}
+			consumed = budgetConsumedFromSum(info.spec.CounterColumn, sum)
+			coverage, unpricedEv, unpricedTok, unmeteredEv, saturated = applyBudgetCostCoverage(info.spec.Unit, sum)
+		}
+
+		stateStr := store.UsageBudgetStateOK
+		if capVal > 0 {
 			stateStr = computeBudgetState(consumed, capVal)
 		}
 		item := GroupBudgetItem{
-			LimitDefinitionID: info.def.ID,
-			LimitName:         info.def.Name,
-			Unit:              info.spec.Unit,
-			ScopeKind:         store.UsageScopeKindGroup,
-			ScopeID:           group.ID,
-			ProjectScopeID:    pk.projectScopeID,
-			WindowStartUTC:    winStart,
-			WindowEndUTC:      winEnd,
-			Cap:               capPtr,
-			CapExact:          capExact,
-			TokenAction:       action,
-			Consumed:          consumed,
-			ConsumedExact:     consumedExact,
-			LastReceiptAt:     lastReceiptAt,
-			Coverage:          coverage,
-			UnpricedEvents:    unpricedEv,
-			UnpricedTokens:    unpricedTok,
-			UnmeteredEvents:   unmeteredEv,
-			Saturated:         saturated,
-			State:             stateStr,
-			AsOf:              now,
-			NonAdditive:       true,
+			LimitDefinitionID:    info.def.ID,
+			LimitName:            info.def.Name,
+			Unit:                 info.spec.Unit,
+			ScopeKind:            store.UsageScopeKindGroup,
+			ScopeID:              group.ID,
+			ProjectScopeID:       pk.projectScopeID,
+			WindowStartUTC:       winStart,
+			WindowEndUTC:         winEnd,
+			Cap:                  capPtr,
+			CapExact:             capExact,
+			TokenAction:          action,
+			Consumed:             consumed,
+			ConsumedExact:        consumedExact,
+			LastReceiptAt:        lastReceiptAt,
+			Coverage:             coverage,
+			UnpricedEvents:       unpricedEv,
+			UnpricedTokens:       unpricedTok,
+			UnmeteredEvents:      unmeteredEv,
+			UnmeteredCalls:       unmeteredCalls,
+			Saturated:            saturated,
+			ObservationStartedAt: obsStartedAt,
+			CollectionComplete:   collComplete,
+			HadGap:               hadGap,
+			CanBlock:             canBlock,
+			Contributions:        contributions,
+			State:                stateStr,
+			AsOf:                 now,
+			NonAdditive:          true,
 		}
 		if stRow != nil {
 			item.ID = stRow.ID

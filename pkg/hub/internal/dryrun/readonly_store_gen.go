@@ -4348,6 +4348,13 @@ func (r *ReadOnlyStore) ListProjects(p0 context.Context, p1 store.ProjectFilter,
 	return r.inner.ListProjects(p0, p1, p2)
 }
 
+func (r *ReadOnlyStore) ListQuotaPoolObservations(p0 context.Context, p1 []string) ([]*store.QuotaPoolObservation, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListQuotaPoolObservations(p0, p1)
+}
+
 func (r *ReadOnlyStore) ListReadinessStreaks(p0 context.Context, p1 int, p2 int) ([]store.ReadinessStreak, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -5665,6 +5672,13 @@ func (r *ReadOnlyStore) SumQuotaUsageWindow(p0 context.Context, p1 string, p2 st
 		return nil, ErrReadOnly
 	}
 	return r.inner.SumQuotaUsageWindow(p0, p1, p2, p3, p4, p5)
+}
+
+func (r *ReadOnlyStore) SumQuotaUsageWindowBatch(p0 context.Context, p1 []store.QuotaUsageWindowKey) (map[store.QuotaUsageWindowKey]*store.QuotaUsageWindowSum, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.SumQuotaUsageWindowBatch(p0, p1)
 }
 
 func (r *ReadOnlyStore) SumTrajectoryRunRawBytes(p0 context.Context, p1 string, p2 string, p3 string) (int64, error) {

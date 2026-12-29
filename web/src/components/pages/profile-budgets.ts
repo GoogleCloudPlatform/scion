@@ -27,10 +27,13 @@ import { customElement, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import type { ScopedUsageResponse } from '../../shared/types.js';
-import type {
-  QuotaContributionRevision,
-  UsageBudgetEntry,
-  UsageBudgetsResponse,
+import {
+  BudgetForegroundPoller,
+  computeContextPacingSummary,
+  isQuotaBudget,
+  type QuotaContributionRevision,
+  type UsageBudgetEntry,
+  type UsageBudgetsResponse,
 } from '../../shared/usage-budgets.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
@@ -78,6 +81,17 @@ export class ScionPageProfileBudgets extends LitElement {
   @state()
   private myUsage: ScopedUsageResponse | null = null;
 
+  @state()
+  private projects: Array<{ id: string; name: string }> = [];
+
+  @state()
+  private contextProjectId = '';
+
+  private readonly poller = new BudgetForegroundPoller({
+    onRefresh: () => this.loadBudgets(true),
+    getNextWindowEndMs: () => this.getEarliestWindowEndMs(),
+  });
+
   private boundOnFeatureFlagsChanged = (): void => {
     const next = tokenBudgetsEnabled();
     const nextUsage = usageLedgerEnabled();
@@ -87,7 +101,9 @@ export class ScionPageProfileBudgets extends LitElement {
       this.enabled = next;
       if (next) {
         void this.loadBudgets();
+        this.poller.start();
       } else {
+        this.poller.stop();
         this.budgets = [];
         this.error = null;
       }
@@ -96,6 +112,9 @@ export class ScionPageProfileBudgets extends LitElement {
       this.operationalQuotasOn = nextQuotas;
       if (this.enabled) {
         void this.loadBudgets();
+        if (nextQuotas && this.projects.length === 0) {
+          void this.loadProjects();
+        }
       }
     }
     if (nextUsage !== this.usageLedgerOn || nextPricing !== this.pricingOn) {
@@ -192,6 +211,55 @@ export class ScionPageProfileBudgets extends LitElement {
       color: var(--scion-text-muted);
       line-height: 1.3;
     }
+
+    .context-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 0.75rem 1rem;
+      margin-bottom: 1rem;
+    }
+
+    .context-select {
+      min-width: 220px;
+      max-width: 340px;
+      flex: 1;
+    }
+
+    .pacing-banner {
+      background: var(--scion-surface);
+      border: 1px solid var(--sl-color-primary-200);
+      border-left: 4px solid var(--sl-color-primary-500);
+      border-radius: var(--scion-radius-lg);
+      padding: 0.875rem 1.125rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .pacing-banner-line {
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--scion-text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pacing-banner-caption {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+    }
+
+    @media (max-width: 480px) {
+      .context-toolbar {
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      .context-select {
+        max-width: none;
+      }
+    }
   `;
 
   override connectedCallback(): void {
@@ -203,6 +271,10 @@ export class ScionPageProfileBudgets extends LitElement {
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
     if (this.enabled) {
       void this.loadBudgets();
+      this.poller.start();
+    }
+    if (this.enabled && this.operationalQuotasOn) {
+      void this.loadProjects();
     }
     if (this.usageLedgerOn && this.pricingOn) {
       void this.loadMyUsage();
@@ -211,27 +283,63 @@ export class ScionPageProfileBudgets extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.poller.stop();
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
   }
 
-  private async loadBudgets(): Promise<void> {
+  private getEarliestWindowEndMs(): number | null {
+    let earliest: number | null = null;
+    for (const b of this.budgets) {
+      const ms = Date.parse(b.window_end_utc);
+      if (!Number.isNaN(ms) && (earliest === null || ms < earliest)) {
+        earliest = ms;
+      }
+    }
+    return earliest;
+  }
+
+  private async loadProjects(): Promise<void> {
+    try {
+      const res = await apiFetch('/api/v1/projects', { suppressAccessDeniedToast: true });
+      if (!this.isConnected || !res.ok) return;
+      const data = (await res.json()) as {
+        projects?: Array<{ id: string; name: string }>;
+        items?: Array<{ id: string; name: string }>;
+      };
+      this.projects = data.projects ?? data.items ?? [];
+    } catch {
+      // Optional context picker; ignore transient list errors.
+    }
+  }
+
+  private async loadBudgets(silent = false): Promise<void> {
     if (!this.enabled) return;
-    this.loading = true;
-    this.error = null;
+    if (!silent) {
+      this.loading = true;
+      this.error = null;
+    }
 
     try {
-      const res = await apiFetch('/api/v1/me/usage/budgets');
+      const params = new URLSearchParams();
+      if (this.contextProjectId) {
+        params.set('context_project_id', this.contextProjectId);
+      }
+      const query = params.toString();
+      const res = await apiFetch(`/api/v1/me/usage/budgets${query ? `?${query}` : ''}`);
       if (!this.isConnected || !this.enabled) return;
       if (!res.ok) {
         throw new Error(await extractApiError(res, `HTTP ${res.status}`));
       }
       const data = (await res.json()) as UsageBudgetsResponse;
       this.budgets = data.budgets ?? [];
+      this.poller.updateWindows();
     } catch (err) {
       if (!this.isConnected) return;
-      this.error = err instanceof Error ? err.message : 'Failed to load token budgets';
+      if (!silent) {
+        this.error = err instanceof Error ? err.message : 'Failed to load token budgets';
+      }
     } finally {
-      if (this.isConnected) {
+      if (this.isConnected && !silent) {
         this.loading = false;
       }
     }
@@ -241,6 +349,9 @@ export class ScionPageProfileBudgets extends LitElement {
     budget: UsageBudgetEntry
   ): Promise<QuotaContributionRevision[] | undefined> => {
     const params = new URLSearchParams({ explain_limit: budget.limit_name });
+    if (this.contextProjectId) {
+      params.set('context_project_id', this.contextProjectId);
+    }
     if (budget.project_scope_id) {
       params.set('explain_project_id', budget.project_scope_id);
     }
@@ -362,6 +473,30 @@ export class ScionPageProfileBudgets extends LitElement {
 
     const userBudgets = this.budgets.filter((b) => b.scope_kind === 'user');
     const userProjectBudgets = this.budgets.filter((b) => b.scope_kind === 'user_project');
+    const sharedProjectBudgets = this.budgets.filter((b) => b.scope_kind === 'project');
+    // Deduplicate applicable shared team pools by (limit_name, scope_id, project_scope_id).
+    const seenGroupKeys = new Set<string>();
+    const sharedTeamBudgets = this.budgets.filter((b) => {
+      if (b.scope_kind !== 'group') return false;
+      const key = `${b.limit_name}:${b.scope_id}:${b.project_scope_id || ''}`;
+      if (seenGroupKeys.has(key)) return false;
+      seenGroupKeys.add(key);
+      return true;
+    });
+
+    const selectedProjectName =
+      this.projects.find((p) => p.id === this.contextProjectId)?.name || undefined;
+
+    const personalWeeklyQuota = userBudgets.find(
+      (b) => isQuotaBudget(b) && b.limit_name === 'llm_units_per_user_week'
+    );
+    const pacingSummary =
+      this.operationalQuotasOn && personalWeeklyQuota
+        ? computeContextPacingSummary(personalWeeklyQuota, this.budgets, {
+            contextProjectName: selectedProjectName,
+          })
+        : null;
+
     const pageTitle =
       this.operationalQuotasOn || this.pricingOn ? 'My Quotas & Budgets' : 'My Token Budgets';
     const pageSubtitle =
@@ -379,7 +514,44 @@ export class ScionPageProfileBudgets extends LitElement {
         <p>${pageSubtitle}</p>
       </div>
 
+      ${this.operationalQuotasOn
+        ? html`
+            <div class="context-toolbar" data-testid="profile-context-toolbar">
+              <sl-select
+                class="context-select"
+                label="Project context"
+                value=${this.contextProjectId}
+                data-testid="profile-context-project-select"
+                @sl-change=${(e: Event) => {
+                  this.contextProjectId = (e.target as HTMLSelectElement).value;
+                  void this.loadBudgets();
+                }}
+              >
+                <sl-option value="">All projects (personal only)</sl-option>
+                ${this.projects.map((p) => html`<sl-option value=${p.id}>${p.name}</sl-option>`)}
+              </sl-select>
+            </div>
+          `
+        : nothing}
+
       <div class="sections">
+        ${pacingSummary
+          ? html`
+              <div class="pacing-banner" role="status" data-testid="profile-context-pacing-banner">
+                <span class="pacing-banner-line" data-testid="profile-pacing-summary-line">
+                  ${pacingSummary.summaryLine}
+                </span>
+                ${pacingSummary.tightestCaption
+                  ? html`<span
+                      class="pacing-banner-caption"
+                      data-testid="profile-pacing-tightest-caption"
+                    >
+                      ${pacingSummary.tightestCaption}
+                    </span>`
+                  : nothing}
+              </div>
+            `
+          : nothing}
         ${usageCard}
         <scion-token-budgets-panel
           heading=${this.operationalQuotasOn
@@ -402,6 +574,32 @@ export class ScionPageProfileBudgets extends LitElement {
                 emptyMessage="No per-project token budgets apply."
                 .budgets=${userProjectBudgets}
                 .explainBudget=${this.operationalQuotasOn ? this.handleExplainBudget : undefined}
+                showProjectScope
+                @budgets-refresh=${() => this.loadBudgets()}
+              ></scion-token-budgets-panel>
+            `
+          : nothing}
+        ${!this.loading && !this.error && sharedProjectBudgets.length > 0
+          ? html`
+              <scion-token-budgets-panel
+                heading=${selectedProjectName
+                  ? `Shared Project Pool — ${selectedProjectName}`
+                  : 'Shared Project Pool'}
+                emptyMessage="No shared project pool budgets apply."
+                .budgets=${sharedProjectBudgets}
+                .explainBudget=${this.operationalQuotasOn ? this.handleExplainBudget : undefined}
+                @budgets-refresh=${() => this.loadBudgets()}
+              ></scion-token-budgets-panel>
+            `
+          : nothing}
+        ${!this.loading && !this.error && sharedTeamBudgets.length > 0
+          ? html`
+              <scion-token-budgets-panel
+                heading="Applicable Shared Team Pools"
+                emptyMessage="No shared team pool budgets apply."
+                .budgets=${sharedTeamBudgets}
+                .explainBudget=${this.operationalQuotasOn ? this.handleExplainBudget : undefined}
+                nonAdditive
                 showProjectScope
                 @budgets-refresh=${() => this.loadBudgets()}
               ></scion-token-budgets-panel>

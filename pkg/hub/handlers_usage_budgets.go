@@ -41,6 +41,7 @@ type UsageBudgetEntry struct {
 	Unit              string     `json:"unit"`
 	ScopeKind         string     `json:"scope_kind"`
 	ScopeID           string     `json:"scope_id"`
+	GroupName         string     `json:"group_name,omitempty"`
 	ProjectScopeID    string     `json:"project_scope_id,omitempty"`
 	WindowStartUTC    time.Time  `json:"window_start_utc"`
 	WindowEndUTC      time.Time  `json:"window_end_utc"`
@@ -56,20 +57,29 @@ type UsageBudgetEntry struct {
 	// UnmeteredEvents is a lower-bound indicator of events in the window
 	// written without cost metering (exact for post-migration rows; a lower
 	// bound on merged pre-migration scope-counter buckets).
-	UnmeteredEvents    int64                          `json:"unmetered_events,omitempty"`
-	Saturated          bool                           `json:"saturated,omitempty"`
-	Contributions      []usagequota.QuotaContribution `json:"contributions,omitempty"`
-	State              string                         `json:"state"`
-	ThresholdsNotified int64                          `json:"thresholds_notified"`
-	OverrideUntil      *time.Time                     `json:"override_until"`
-	StateVersion       int64                          `json:"state_version"`
-	AsOf               time.Time                      `json:"as_of"`
+	UnmeteredEvents int64 `json:"unmetered_events,omitempty"`
+	// UnmeteredCalls counts LLM calls in the window whose weighted token counts
+	// were not reported (weighted operational quotas only; never relabeled as
+	// unmetered_events).
+	UnmeteredCalls       int64                          `json:"unmetered_calls,omitempty"`
+	Saturated            bool                           `json:"saturated,omitempty"`
+	ObservationStartedAt *time.Time                     `json:"observation_started_at,omitempty"`
+	CollectionComplete   *bool                          `json:"collection_complete,omitempty"`
+	HadGap               bool                           `json:"had_gap,omitempty"`
+	CanBlock             *bool                          `json:"can_block,omitempty"`
+	Contributions        []usagequota.QuotaContribution `json:"contributions,omitempty"`
+	State                string                         `json:"state"`
+	ThresholdsNotified   int64                          `json:"thresholds_notified"`
+	OverrideUntil        *time.Time                     `json:"override_until"`
+	StateVersion         int64                          `json:"state_version"`
+	AsOf                 time.Time                      `json:"as_of"`
 }
 
 // UsageBudgetsResponse is returned by:
 //   - GET /api/v1/projects/{id}/usage/budgets
 //   - GET /api/v1/users/{id}/usage/budgets
 //   - GET /api/v1/me/usage/budgets
+//   - GET /api/v1/agents/{id}/usage/budgets
 type UsageBudgetsResponse struct {
 	Scope   UsageScopeRef      `json:"scope"`
 	AsOf    time.Time          `json:"as_of"`
@@ -158,6 +168,12 @@ func (s *Server) handleProjectUsageBudgets(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	explainLimit, explainProjectID, errMsg := parseExplainSelectors(r)
+	if errMsg != "" {
+		BadRequest(w, errMsg)
+		return
+	}
+
 	asOf, err := s.store.DBNow(ctx)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
@@ -172,7 +188,7 @@ func (s *Server) handleProjectUsageBudgets(w http.ResponseWriter, r *http.Reques
 		s.operationalQuotasEnabled(),
 	)
 
-	entries, err := s.buildBudgetEntries(ctx, newTokenLimitEvalCache(s.quotaService), nil, nil, specs, asOf, true, "", "")
+	entries, err := s.buildBudgetEntries(ctx, newTokenLimitEvalCache(s.quotaService), nil, nil, specs, asOf, true, explainLimit, explainProjectID)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -180,6 +196,67 @@ func (s *Server) handleProjectUsageBudgets(w http.ResponseWriter, r *http.Reques
 
 	writeJSON(w, http.StatusOK, UsageBudgetsResponse{
 		Scope:   UsageScopeRef{Kind: store.UsageScopeKindProject, ID: project.ID},
+		AsOf:    asOf,
+		Budgets: entries,
+	})
+}
+
+// handleAgentUsageBudgets serves GET /api/v1/agents/{id}/usage/budgets.
+// Gated behind tokenomics.usage_ledger AND tokenomics.token_budgets (404 when
+// either is off). Uses the exact same credential and project checks as
+// handleAgentUsage (agent token may only see its own agent rows; human/UAT
+// must satisfy project visibility and boundary restrictions).
+func handleAgentUsageBudgets(s *Server, w http.ResponseWriter, r *http.Request, agentID string) {
+	if !s.tokenBudgetsEnabled() {
+		NotFound(w, "route")
+		return
+	}
+	if r.Method != http.MethodGet {
+		MethodNotAllowed(w, http.MethodGet)
+		return
+	}
+	if !checkAgentReadScope(w, r) {
+		return
+	}
+
+	explainLimit, explainProjectID, errMsg := parseExplainSelectors(r)
+	if errMsg != "" {
+		BadRequest(w, errMsg)
+		return
+	}
+
+	ctx := r.Context()
+	agent, err := s.store.GetAgent(ctx, agentID)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	if !s.authorizeAgentUsageRead(w, r, agent) {
+		return
+	}
+
+	asOf, err := s.store.DBNow(ctx)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	asOf = asOf.UTC()
+
+	specs := budgetSpecsForScope(
+		store.UsageScopeKindAgent, agent.ID, agent.ProjectID,
+		asOf,
+		s.experimentEnabled(experiments.TokenomicsPricing),
+		s.operationalQuotasEnabled(),
+	)
+
+	entries, err := s.buildBudgetEntries(ctx, newTokenLimitEvalCache(s.quotaService), nil, nil, specs, asOf, true, explainLimit, explainProjectID)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, UsageBudgetsResponse{
+		Scope:   UsageScopeRef{Kind: store.UsageScopeKindAgent, ID: agent.ID},
 		AsOf:    asOf,
 		Budgets: entries,
 	})
@@ -221,7 +298,38 @@ func (s *Server) handleMeUsageBudgets(w http.ResponseWriter, r *http.Request) {
 		boundaryProjectID = tokenBoundaryProject(token)
 	}
 
-	s.serveUserUsageBudgets(w, r, userIdent, userIdent.ID(), boundaryProjectID)
+	contextProjectID, errMsg := parseContextProjectID(r)
+	if errMsg != "" {
+		BadRequest(w, errMsg)
+		return
+	}
+	if contextProjectID != "" {
+		if boundaryProjectID != "" && contextProjectID != boundaryProjectID {
+			Forbidden(w)
+			return
+		}
+		proj, err := s.store.GetProject(ctx, contextProjectID)
+		if err != nil {
+			writeErrorFromErr(w, err, "")
+			return
+		}
+		if proj == nil {
+			NotFound(w, "Project")
+			return
+		}
+		decision := s.authzService.CheckAccess(ctx, userIdent, Resource{
+			Type:    "project",
+			ID:      proj.ID,
+			OwnerID: proj.OwnerID,
+		}, ActionRead)
+		if !decision.Allowed {
+			Forbidden(w)
+			return
+		}
+		contextProjectID = proj.ID
+	}
+
+	serveUserUsageBudgetsWithContext(s, w, r, userIdent, userIdent.ID(), boundaryProjectID, contextProjectID)
 }
 
 // handleUserUsageBudgets serves GET /api/v1/users/{id}/usage/budgets.
@@ -324,7 +432,27 @@ func parseExplainSelectors(r *http.Request) (explainLimit, explainProjectID stri
 	return explainLimit, explainProjectID, ""
 }
 
+func parseContextProjectID(r *http.Request) (string, string) {
+	q := r.URL.Query()
+	vals, ok := q["context_project_id"]
+	if !ok {
+		return "", ""
+	}
+	if len(vals) > 1 {
+		return "", "duplicate context_project_id query parameter"
+	}
+	v := strings.TrimSpace(vals[0])
+	if v == "" || len(v) > 128 || strings.ContainsAny(v, " \t\r\n/") {
+		return "", "invalid context_project_id query parameter"
+	}
+	return v, ""
+}
+
 func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, caller UserIdentity, targetUserID, boundaryProjectID string) {
+	serveUserUsageBudgetsWithContext(s, w, r, caller, targetUserID, boundaryProjectID, "")
+}
+
+func serveUserUsageBudgetsWithContext(s *Server, w http.ResponseWriter, r *http.Request, caller UserIdentity, targetUserID, boundaryProjectID, contextProjectID string) {
 	explainLimit, explainProjectID, errMsg := parseExplainSelectors(r)
 	if errMsg != "" {
 		BadRequest(w, errMsg)
@@ -339,14 +467,15 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 	}
 	asOf = asOf.UTC()
 	dayStart, dayEnd := utcDayWindow(asOf)
+	weekStart, weekEnd := store.UTCWeekWindow(asOf)
 	monthStart, monthEnd := utcMonthWindow(asOf)
 
 	evalCache := newTokenLimitEvalCache(s.quotaService)
 
 	// Load all open state rows for this user (both user and user_project scopes)
 	// in a single query, and load all user_project counter sums for the active
-	// day and month windows in two grouped prefix queries so store calls stay
-	// O(1) regardless of how many projects exist on the Hub (R2).
+	// day, week, and month windows in three grouped prefix queries so store
+	// calls stay O(1) regardless of how many projects exist on the Hub (R2).
 	openRows, err := s.store.ListOpenUsageBudgetStatesForUser(ctx, targetUserID, asOf)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
@@ -364,11 +493,22 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 		stateByKey[k] = row
 	}
 
+	includeCost := s.experimentEnabled(experiments.TokenomicsPricing)
+	includeOperationalQuotas := s.operationalQuotasEnabled()
+
 	userPrefix := targetUserID + ":"
 	monthUPSums, err := s.store.SumUsageScopeCounterWindowByPrefix(ctx, store.UsageScopeKindUserProject, userPrefix, monthStart, monthEnd)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
+	}
+	var weekUPSums map[string]store.UsageBudgetCounterSum
+	if includeOperationalQuotas {
+		weekUPSums, err = s.store.SumUsageScopeCounterWindowByPrefix(ctx, store.UsageScopeKindUserProject, userPrefix, weekStart, weekEnd)
+		if err != nil {
+			writeErrorFromErr(w, err, "")
+			return
+		}
 	}
 	dayUPSums, err := s.store.SumUsageScopeCounterWindowByPrefix(ctx, store.UsageScopeKindUserProject, userPrefix, dayStart, dayEnd)
 	if err != nil {
@@ -381,12 +521,19 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 		counterScopeID string
 		windowStartUTC time.Time
 	}
-	preloadedSums := make(map[consumedLookupKey]store.UsageBudgetCounterSum, len(monthUPSums)+len(dayUPSums))
+	preloadedSums := make(map[consumedLookupKey]store.UsageBudgetCounterSum, len(monthUPSums)+len(weekUPSums)+len(dayUPSums))
 	for counterID, sum := range monthUPSums {
 		preloadedSums[consumedLookupKey{
 			scopeKind:      store.UsageScopeKindUserProject,
 			counterScopeID: counterID,
 			windowStartUTC: monthStart,
+		}] = sum
+	}
+	for counterID, sum := range weekUPSums {
+		preloadedSums[consumedLookupKey{
+			scopeKind:      store.UsageScopeKindUserProject,
+			counterScopeID: counterID,
+			windowStartUTC: weekStart,
 		}] = sum
 	}
 	for counterID, sum := range dayUPSums {
@@ -397,13 +544,23 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 		}] = sum
 	}
 
-	includeCost := s.experimentEnabled(experiments.TokenomicsPricing)
-	includeOperationalQuotas := s.operationalQuotasEnabled()
-	entries := make([]UsageBudgetEntry, 0, 5)
+	// Merge month and week active counter keys for candidate project discovery
+	// so weeks crossing a month boundary still discover usage in the prior month.
+	activeUPSums := make(map[string]store.UsageBudgetCounterSum, len(monthUPSums)+len(weekUPSums))
+	for k, v := range monthUPSums {
+		activeUPSums[k] = v
+	}
+	for k, v := range weekUPSums {
+		if _, ok := activeUPSums[k]; !ok {
+			activeUPSums[k] = v
+		}
+	}
+
+	entries := make([]UsageBudgetEntry, 0, 8)
 
 	// Project-boundary UATs are clamped strictly to their boundary project
 	// (matching P2 D7): omit hub-wide user-scope aggregate rows and return only
-	// that boundary project's user_project rows.
+	// that boundary project's user_project rows (and context project rows when requested).
 	if boundaryProjectID == "" {
 		userSpecs := budgetSpecsForScope(
 			store.UsageScopeKindUser, targetUserID, "",
@@ -419,14 +576,27 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 		entries = append(entries, userEntries...)
 	}
 
-	visibleProjects, err := s.listCandidateUserProjectsForCaller(ctx, caller, targetUserID, boundaryProjectID, evalCache, openRows, monthUPSums, includeCost, includeOperationalQuotas)
+	visibleProjects, err := s.listCandidateUserProjectsForCaller(ctx, caller, targetUserID, boundaryProjectID, evalCache, openRows, activeUPSums, includeCost, includeOperationalQuotas)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
+	if contextProjectID != "" {
+		found := false
+		for _, pid := range visibleProjects {
+			if pid == contextProjectID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			visibleProjects = append(visibleProjects, contextProjectID)
+			sort.Strings(visibleProjects)
+		}
+	}
 
 	if len(visibleProjects) > 0 {
-		upSpecs := make([]budgetEvalSpec, 0, len(visibleProjects)*4)
+		upSpecs := make([]budgetEvalSpec, 0, len(visibleProjects)*6)
 		for _, pid := range visibleProjects {
 			upSpecs = append(upSpecs, budgetSpecsForScope(
 				store.UsageScopeKindUserProject, targetUserID, pid,
@@ -450,6 +620,125 @@ func (s *Server) serveUserUsageBudgets(w http.ResponseWriter, r *http.Request, c
 			return
 		}
 		entries = append(entries, upEntries...)
+	}
+
+	// Authorized personal summary context: when context_project_id is requested
+	// on /me/usage/budgets (after project visibility & UAT boundary verification),
+	// append the project shared pool rows for context_project_id and all
+	// deduplicated applicable shared team pools where the caller is an effective
+	// member (never leaking team member identities or foreign projects).
+	if contextProjectID != "" {
+		projSpecs := budgetSpecsForScope(
+			store.UsageScopeKindProject, contextProjectID, "",
+			asOf,
+			includeCost,
+			includeOperationalQuotas,
+		)
+		projEntries, err := s.buildBudgetEntries(ctx, evalCache, nil, nil, projSpecs, asOf, false, explainLimit, explainProjectID)
+		if err != nil {
+			writeErrorFromErr(w, err, "")
+			return
+		}
+		entries = append(entries, projEntries...)
+
+		var legacyGroupIDs []string
+		if pgr := s.PooledGroupResolver(); pgr != nil {
+			legacyGroupIDs, err = pgr.ResolveForUser(ctx, targetUserID)
+			if err != nil {
+				writeErrorFromErr(w, err, "")
+				return
+			}
+		}
+		var weightedGroupIDs []string
+		if includeOperationalQuotas {
+			if wgr := s.usageQuotaArea().WeightedGroups(); wgr != nil {
+				weightedGroupIDs, err = wgr.ResolveForUser(ctx, targetUserID)
+				if err != nil {
+					writeErrorFromErr(w, err, "")
+					return
+				}
+			}
+		}
+
+		type groupSpecDedupeKey struct {
+			limitName      string
+			groupID        string
+			projectScopeID string
+		}
+		seenGroupSpecs := make(map[groupSpecDedupeKey]struct{})
+		groupSpecs := make([]budgetEvalSpec, 0, (len(legacyGroupIDs)+len(weightedGroupIDs))*6)
+		allGroupIDSet := make(map[string]struct{}, len(legacyGroupIDs)+len(weightedGroupIDs))
+		appendGroupSpecs := func(specs []budgetEvalSpec) {
+			for _, sp := range specs {
+				dk := groupSpecDedupeKey{
+					limitName:      sp.limitName,
+					groupID:        sp.scopeID,
+					projectScopeID: sp.projectScopeID,
+				}
+				if _, dup := seenGroupSpecs[dk]; dup {
+					continue
+				}
+				seenGroupSpecs[dk] = struct{}{}
+				allGroupIDSet[sp.scopeID] = struct{}{}
+				groupSpecs = append(groupSpecs, sp)
+			}
+		}
+		for _, gid := range legacyGroupIDs {
+			if gid == "" {
+				continue
+			}
+			if boundaryProjectID == "" {
+				appendGroupSpecs(groupTokenBudgetSpecs(gid, "", asOf, includeCost, false))
+			}
+			appendGroupSpecs(groupTokenBudgetSpecs(gid, contextProjectID, asOf, includeCost, false))
+		}
+		if includeOperationalQuotas {
+			for _, gid := range weightedGroupIDs {
+				if gid == "" {
+					continue
+				}
+				if boundaryProjectID == "" {
+					appendGroupSpecs(weightedGroupTokenBudgetSpecs(gid, "", asOf))
+				}
+				appendGroupSpecs(weightedGroupTokenBudgetSpecs(gid, contextProjectID, asOf))
+			}
+		}
+
+		if len(groupSpecs) > 0 {
+			sort.Slice(groupSpecs, func(i, j int) bool {
+				if groupSpecs[i].scopeID != groupSpecs[j].scopeID {
+					return groupSpecs[i].scopeID < groupSpecs[j].scopeID
+				}
+				if groupSpecs[i].projectScopeID != groupSpecs[j].projectScopeID {
+					return groupSpecs[i].projectScopeID < groupSpecs[j].projectScopeID
+				}
+				return groupSpecs[i].limitName < groupSpecs[j].limitName
+			})
+			groupEntries, err := s.buildBudgetEntries(ctx, evalCache, nil, nil, groupSpecs, asOf, false, explainLimit, explainProjectID)
+			if err != nil {
+				writeErrorFromErr(w, err, "")
+				return
+			}
+			if len(groupEntries) > 0 {
+				allGroupIDs := make([]string, 0, len(allGroupIDSet))
+				for gid := range allGroupIDSet {
+					allGroupIDs = append(allGroupIDs, gid)
+				}
+				groups, gErr := s.store.GetGroupsByIDs(ctx, allGroupIDs)
+				if gErr == nil {
+					groupNames := make(map[string]string, len(groups))
+					for i := range groups {
+						groupNames[groups[i].ID] = groups[i].Name
+					}
+					for i := range groupEntries {
+						if name, ok := groupNames[groupEntries[i].ScopeID]; ok {
+							groupEntries[i].GroupName = name
+						}
+					}
+				}
+				entries = append(entries, groupEntries...)
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusOK, UsageBudgetsResponse{
@@ -639,6 +928,21 @@ func (s *Server) buildBudgetEntries(
 	}
 	entries := make([]UsageBudgetEntry, 0, len(specs))
 
+	// First pass: resolve limit definitions, caps, and existing state rows so we
+	// only batch-fetch quota_usage_daily and quota_pool_observations for rows
+	// that will actually be emitted (O(1) store queries regardless of project count).
+	type resolvedSpec struct {
+		spec   budgetEvalSpec
+		def    *store.LimitDefinition
+		capVal int64
+		action string
+		row    *store.UsageBudgetState
+	}
+	resolved := make([]resolvedSpec, 0, len(specs))
+	quotaKeys := make([]store.QuotaUsageWindowKey, 0, len(specs))
+	seenQuotaKeys := make(map[store.QuotaUsageWindowKey]struct{}, len(specs))
+	weightedGroupIDSet := make(map[string]struct{})
+
 	for _, spec := range specs {
 		def, err := evalCache.lookupLimitDef(ctx, spec.limitName)
 		if err != nil {
@@ -650,9 +954,12 @@ func (s *Server) buildBudgetEntries(
 
 		var capVal int64
 		var action string
-		if spec.scopeKind == store.UsageScopeKindAgent {
+		switch spec.scopeKind {
+		case store.UsageScopeKindAgent:
 			capVal, action, err = evalCache.resolveAgentDefaultForDef(ctx, def, spec.bindingScopeID)
-		} else {
+		case store.UsageScopeKindGroup:
+			capVal, action, err = evalCache.resolveGroupForDef(ctx, def, spec.scopeID, spec.bindingScope, spec.bindingScopeID)
+		default:
 			capVal, action, err = evalCache.resolveForDef(
 				ctx, def, spec.bindingSubject, spec.bindingScope, spec.bindingScopeID,
 			)
@@ -682,6 +989,74 @@ func (s *Server) buildBudgetEntries(
 			continue
 		}
 
+		resolved = append(resolved, resolvedSpec{
+			spec:   spec,
+			def:    def,
+			capVal: capVal,
+			action: action,
+			row:    row,
+		})
+		if spec.counterColumn == store.UsageBudgetCounterQuotaMillis {
+			qk := store.QuotaUsageWindowKey{
+				ScopeKind:      spec.scopeKind,
+				ScopeID:        spec.scopeID,
+				ProjectScopeID: quotaUsageProjectScopeID(spec),
+				StartUTC:       spec.windowStartUTC,
+				EndUTC:         spec.windowEndUTC,
+			}
+			if _, dup := seenQuotaKeys[qk]; !dup {
+				seenQuotaKeys[qk] = struct{}{}
+				quotaKeys = append(quotaKeys, qk)
+			}
+			if spec.scopeKind == store.UsageScopeKindGroup {
+				weightedGroupIDSet[spec.scopeID] = struct{}{}
+			}
+		}
+	}
+
+	var batchQuotaSums map[store.QuotaUsageWindowKey]*store.QuotaUsageWindowSum
+	if len(quotaKeys) > 0 {
+		var qErr error
+		batchQuotaSums, qErr = s.store.SumQuotaUsageWindowBatch(ctx, quotaKeys)
+		if qErr != nil {
+			return nil, qErr
+		}
+	}
+
+	type obsLookupKey struct {
+		groupID        string
+		projectScopeID string
+		windowKind     string
+	}
+	obsByKey := make(map[obsLookupKey]*store.QuotaPoolObservation)
+	if len(weightedGroupIDSet) > 0 {
+		gids := make([]string, 0, len(weightedGroupIDSet))
+		for gid := range weightedGroupIDSet {
+			gids = append(gids, gid)
+		}
+		obsList, oErr := s.store.ListQuotaPoolObservations(ctx, gids)
+		if oErr != nil {
+			return nil, oErr
+		}
+		for _, obs := range obsList {
+			if obs == nil {
+				continue
+			}
+			obsByKey[obsLookupKey{
+				groupID:        obs.GroupID,
+				projectScopeID: obs.ProjectScopeID,
+				windowKind:     obs.WindowKind,
+			}] = obs
+		}
+	}
+
+	for _, item := range resolved {
+		spec := item.spec
+		def := item.def
+		capVal := item.capVal
+		action := item.action
+		row := item.row
+
 		unit := spec.unit
 		if unit == "" {
 			unit = def.Unit
@@ -694,28 +1069,41 @@ func (s *Server) buildBudgetEntries(
 		}
 
 		var (
-			consumed      int64
-			consumedExact *string
-			capExact      *string
-			lastReceiptAt *time.Time
-			coverage      string
-			unpricedEv    int64
-			unpricedTok   int64
-			unmeteredEv   int64
-			saturated     bool
-			contributions []usagequota.QuotaContribution
+			consumed       int64
+			consumedExact  *string
+			capExact       *string
+			lastReceiptAt  *time.Time
+			coverage       string
+			unpricedEv     int64
+			unpricedTok    int64
+			unmeteredEv    int64
+			unmeteredCalls int64
+			saturated      bool
+			obsStartedAt   *time.Time
+			collComplete   *bool
+			hadGap         bool
+			canBlock       *bool
+			contributions  []usagequota.QuotaContribution
 		)
 
+		var overrideUntil *time.Time
+		if row != nil {
+			overrideUntil = row.OverrideUntil
+		}
+
 		if spec.counterColumn == store.UsageBudgetCounterQuotaMillis {
-			qSum, qErr := s.store.SumQuotaUsageWindow(
-				ctx, spec.scopeKind, spec.scopeID, quotaUsageProjectScopeID(spec), spec.windowStartUTC, spec.windowEndUTC,
-			)
-			if qErr != nil {
-				return nil, qErr
+			qk := store.QuotaUsageWindowKey{
+				ScopeKind:      spec.scopeKind,
+				ScopeID:        spec.scopeID,
+				ProjectScopeID: quotaUsageProjectScopeID(spec),
+				StartUTC:       spec.windowStartUTC,
+				EndUTC:         spec.windowEndUTC,
 			}
+			qSum := batchQuotaSums[qk]
 			if qSum != nil {
 				consumed = qSum.TotalWeightedMillis
 				lastReceiptAt = qSum.LastReceiptAt
+				unmeteredCalls = qSum.UnmeteredCalls
 				saturated = qSum.Saturated
 			}
 			ce := strconv.FormatInt(consumed, 10)
@@ -725,12 +1113,48 @@ func (s *Server) buildBudgetEntries(
 				capExact = &cape
 			}
 			coverage = usagequota.WeightedCoverage(qSum)
-			if explainLimit != "" && def.Name == explainLimit && spec.projectScopeID == explainProjectID {
-				contributions = usagequota.BuildContributions(qSum)
+			cb := usagequota.RuleCanBlock(capPtr, action, overrideUntil, asOf)
+			canBlock = &cb
+
+			if spec.scopeKind == store.UsageScopeKindGroup {
+				if ls, ok := store.UsageBudgetLimitSpecByName(def.Name); ok {
+					obs := obsByKey[obsLookupKey{
+						groupID:        spec.scopeID,
+						projectScopeID: spec.projectScopeID,
+						windowKind:     string(ls.WindowKind),
+					}]
+					stAt, cc, hg := usagequota.EvaluatePoolObservation(obs, spec.windowStartUTC)
+					obsStartedAt = stAt
+					collComplete = &cc
+					hadGap = hg
+				}
+			}
+
+			if explainLimit != "" && def.Name == explainLimit {
+				matchesProject := false
+				switch spec.scopeKind {
+				case store.UsageScopeKindProject:
+					matchesProject = explainProjectID == "" || explainProjectID == spec.scopeID
+				case store.UsageScopeKindAgent:
+					matchesProject = explainProjectID == "" || explainProjectID == spec.projectScopeID
+				default:
+					matchesProject = spec.projectScopeID == explainProjectID
+				}
+				if matchesProject {
+					contributions = usagequota.BuildContributions(qSum)
+				}
 			}
 		} else {
 			var sum store.UsageBudgetCounterSum
-			if preloadedSums != nil {
+			var err error
+			if spec.scopeKind == store.UsageScopeKindGroup {
+				sum, err = s.store.SumUsageGroupRollupWindow(
+					ctx, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+				)
+				if err != nil {
+					return nil, err
+				}
+			} else if preloadedSums != nil {
 				if sVal, ok := preloadedSums(spec); ok {
 					sum = sVal
 				} else {
@@ -754,27 +1178,32 @@ func (s *Server) buildBudgetEntries(
 		}
 
 		entry := UsageBudgetEntry{
-			LimitDefinitionID: def.ID,
-			LimitName:         def.Name,
-			Unit:              unit,
-			ScopeKind:         spec.scopeKind,
-			ScopeID:           spec.scopeID,
-			ProjectScopeID:    spec.projectScopeID,
-			WindowStartUTC:    spec.windowStartUTC,
-			WindowEndUTC:      spec.windowEndUTC,
-			Cap:               capPtr,
-			CapExact:          capExact,
-			TokenAction:       action,
-			Consumed:          consumed,
-			ConsumedExact:     consumedExact,
-			LastReceiptAt:     lastReceiptAt,
-			Coverage:          coverage,
-			UnpricedEvents:    unpricedEv,
-			UnpricedTokens:    unpricedTok,
-			UnmeteredEvents:   unmeteredEv,
-			Saturated:         saturated,
-			Contributions:     contributions,
-			AsOf:              asOf,
+			LimitDefinitionID:    def.ID,
+			LimitName:            def.Name,
+			Unit:                 unit,
+			ScopeKind:            spec.scopeKind,
+			ScopeID:              spec.scopeID,
+			ProjectScopeID:       spec.projectScopeID,
+			WindowStartUTC:       spec.windowStartUTC,
+			WindowEndUTC:         spec.windowEndUTC,
+			Cap:                  capPtr,
+			CapExact:             capExact,
+			TokenAction:          action,
+			Consumed:             consumed,
+			ConsumedExact:        consumedExact,
+			LastReceiptAt:        lastReceiptAt,
+			Coverage:             coverage,
+			UnpricedEvents:       unpricedEv,
+			UnpricedTokens:       unpricedTok,
+			UnmeteredEvents:      unmeteredEv,
+			UnmeteredCalls:       unmeteredCalls,
+			Saturated:            saturated,
+			ObservationStartedAt: obsStartedAt,
+			CollectionComplete:   collComplete,
+			HadGap:               hadGap,
+			CanBlock:             canBlock,
+			Contributions:        contributions,
+			AsOf:                 asOf,
 		}
 
 		if row != nil {

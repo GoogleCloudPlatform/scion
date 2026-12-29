@@ -395,6 +395,7 @@ ListProjectSummaries
 ListProjectSyncStates
 ListProjectVisitorRules
 ListProjects
+ListQuotaPoolObservations
 ListReadinessStreaks
 ListResolvedCommandRequests
 ListResolvedSecretRequests
@@ -448,6 +449,7 @@ ProjectsWithTriggersBySourceKind
 ProjectsWithUnsettledDecisions
 StoreClock
 SumQuotaUsageWindow
+SumQuotaUsageWindowBatch
 SumTrajectoryRunRawBytes
 SumTriggerEventOverflowBytes
 SumUsageGroupRollupWindow

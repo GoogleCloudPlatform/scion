@@ -241,3 +241,54 @@ func TestWeightedCoverageAndContributions(t *testing.T) {
 	unmeteredSum := &store.QuotaUsageWindowSum{UnmeteredCalls: 1}
 	assert.Equal(t, "partial", WeightedCoverage(unmeteredSum))
 }
+
+func TestRuleCanBlockAndEvaluatePoolObservation(t *testing.T) {
+	now := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	capVal := int64(100_000)
+	zero := int64(0)
+	future := now.Add(time.Hour)
+	past := now.Add(-time.Hour)
+
+	assert.False(t, RuleCanBlock(nil, store.TokenActionPauseNew, nil, now))
+	assert.False(t, RuleCanBlock(&zero, store.TokenActionPauseNew, nil, now))
+	assert.False(t, RuleCanBlock(&capVal, store.TokenActionNotifyOnly, nil, now))
+	assert.True(t, RuleCanBlock(&capVal, store.TokenActionPauseNew, nil, now))
+	assert.True(t, RuleCanBlock(&capVal, store.TokenActionSuspendAndPause, nil, now))
+	assert.False(t, RuleCanBlock(&capVal, store.TokenActionPauseNew, &future, now))
+	assert.True(t, RuleCanBlock(&capVal, store.TokenActionPauseNew, &past, now))
+
+	winStart := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	startedAt, complete, hadGap := EvaluatePoolObservation(nil, winStart)
+	assert.Nil(t, startedAt)
+	assert.False(t, complete)
+	assert.False(t, hadGap)
+
+	// Started mid-window -> collecting (complete=false).
+	midStart := winStart.Add(6 * time.Hour)
+	startedAt, complete, hadGap = EvaluatePoolObservation(&store.QuotaPoolObservation{
+		StartedAt: midStart,
+	}, winStart)
+	require.NotNil(t, startedAt)
+	assert.Equal(t, midStart, *startedAt)
+	assert.False(t, complete)
+	assert.False(t, hadGap)
+
+	// Started before windowStart -> complete=true.
+	earlyStart := winStart.Add(-24 * time.Hour)
+	startedAt, complete, hadGap = EvaluatePoolObservation(&store.QuotaPoolObservation{
+		StartedAt: earlyStart,
+		HadGap:    true,
+	}, winStart)
+	require.NotNil(t, startedAt)
+	assert.Equal(t, earlyStart, *startedAt)
+	assert.True(t, complete)
+	assert.True(t, hadGap)
+
+	// Ended observation -> complete=false.
+	ended := now.Add(-time.Minute)
+	_, complete, _ = EvaluatePoolObservation(&store.QuotaPoolObservation{
+		StartedAt: earlyStart,
+		EndedAt:   &ended,
+	}, winStart)
+	assert.False(t, complete)
+}

@@ -36,7 +36,7 @@ func ValidateOperationalQuotaBindingShape(
 	limitName, subjectType, subjectID, scopeType, scopeID string,
 ) error {
 	spec, ok := store.UsageBudgetLimitSpecByName(limitName)
-	if !ok || !spec.RequiresOperationalQuotas {
+	if !ok || spec.ResourceType != store.LimitResourceTypeLLMUnits {
 		return nil
 	}
 

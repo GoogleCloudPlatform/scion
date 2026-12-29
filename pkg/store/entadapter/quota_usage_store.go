@@ -354,6 +354,7 @@ func (s *UsageLedgerStore) SumQuotaUsageWindow(
 		sub.CacheReadKnownEvents = saturatingAddWithFlag(sub.CacheReadKnownEvents, r.CacheReadKnownEvents, &sub.Saturated)
 		sub.CacheWriteKnownEvents = saturatingAddWithFlag(sub.CacheWriteKnownEvents, r.CacheWriteKnownEvents, &sub.Saturated)
 		sub.ExcludedAnomalies = saturatingAddWithFlag(sub.ExcludedAnomalies, r.ExcludedAnomalies, &sub.Saturated)
+		sub.UnmeteredCalls = saturatingAddWithFlag(sub.UnmeteredCalls, r.UnmeteredCalls, &sub.Saturated)
 
 		rcpt := r.LastReceiptAt.UTC().Truncate(time.Microsecond)
 		if out.LastReceiptAt == nil || rcpt.After(*out.LastReceiptAt) {
@@ -395,6 +396,225 @@ func (s *UsageLedgerStore) SumQuotaUsageWindow(
 		out.Revisions = append(out.Revisions, *sub)
 	}
 	return out, nil
+}
+
+// aggregateQuotaUsageRows computes a QuotaUsageWindowSum from preloaded
+// quota_usage_daily rows and a revision metadata map using saturating int64
+// arithmetic.
+func aggregateQuotaUsageRows(rows []*ent.QuotaUsageDaily, revByID map[int64]*ent.QuotaWeightRevision) *store.QuotaUsageWindowSum {
+	if len(rows) == 0 {
+		return &store.QuotaUsageWindowSum{}
+	}
+	revIDSet := make(map[int64]struct{}, len(rows))
+	revIDs := make([]int64, 0, len(rows))
+	for _, r := range rows {
+		if _, ok := revIDSet[r.WeightRevision]; !ok {
+			revIDSet[r.WeightRevision] = struct{}{}
+			revIDs = append(revIDs, r.WeightRevision)
+		}
+	}
+	sort.Slice(revIDs, func(i, j int) bool { return revIDs[i] < revIDs[j] })
+
+	out := &store.QuotaUsageWindowSum{}
+	subByRev := make(map[int64]*store.QuotaUsageRevisionSubtotal, len(revIDs))
+	for _, revID := range revIDs {
+		sub := &store.QuotaUsageRevisionSubtotal{
+			WeightRevision: revID,
+		}
+		if rr, ok := revByID[revID]; ok {
+			sub.EffectiveFrom = rr.EffectiveFrom.UTC().Truncate(time.Microsecond)
+			sub.InputWeightMillis = rr.InputWeightMillis
+			sub.OutputWeightMillis = rr.OutputWeightMillis
+			sub.CacheReadWeightMillis = rr.CacheReadWeightMillis
+			sub.CacheWriteWeightMillis = rr.CacheWriteWeightMillis
+		}
+		subByRev[revID] = sub
+	}
+
+	for _, r := range rows {
+		sub := subByRev[r.WeightRevision]
+		if r.Saturated {
+			sub.Saturated = true
+			out.Saturated = true
+		}
+
+		out.EventCount = saturatingAddWithFlag(out.EventCount, r.EventCount, &out.Saturated)
+		out.InputKnownEvents = saturatingAddWithFlag(out.InputKnownEvents, r.InputKnownEvents, &out.Saturated)
+		out.OutputKnownEvents = saturatingAddWithFlag(out.OutputKnownEvents, r.OutputKnownEvents, &out.Saturated)
+		out.CacheReadKnownEvents = saturatingAddWithFlag(out.CacheReadKnownEvents, r.CacheReadKnownEvents, &out.Saturated)
+		out.CacheWriteKnownEvents = saturatingAddWithFlag(out.CacheWriteKnownEvents, r.CacheWriteKnownEvents, &out.Saturated)
+		out.ExcludedAnomalies = saturatingAddWithFlag(out.ExcludedAnomalies, r.ExcludedAnomalies, &out.Saturated)
+		out.UnmeteredCalls = saturatingAddWithFlag(out.UnmeteredCalls, r.UnmeteredCalls, &out.Saturated)
+
+		sub.EventCount = saturatingAddWithFlag(sub.EventCount, r.EventCount, &sub.Saturated)
+		sub.InputKnownEvents = saturatingAddWithFlag(sub.InputKnownEvents, r.InputKnownEvents, &sub.Saturated)
+		sub.OutputKnownEvents = saturatingAddWithFlag(sub.OutputKnownEvents, r.OutputKnownEvents, &sub.Saturated)
+		sub.CacheReadKnownEvents = saturatingAddWithFlag(sub.CacheReadKnownEvents, r.CacheReadKnownEvents, &sub.Saturated)
+		sub.CacheWriteKnownEvents = saturatingAddWithFlag(sub.CacheWriteKnownEvents, r.CacheWriteKnownEvents, &sub.Saturated)
+		sub.ExcludedAnomalies = saturatingAddWithFlag(sub.ExcludedAnomalies, r.ExcludedAnomalies, &sub.Saturated)
+		sub.UnmeteredCalls = saturatingAddWithFlag(sub.UnmeteredCalls, r.UnmeteredCalls, &sub.Saturated)
+
+		rcpt := r.LastReceiptAt.UTC().Truncate(time.Microsecond)
+		if out.LastReceiptAt == nil || rcpt.After(*out.LastReceiptAt) {
+			t := rcpt
+			out.LastReceiptAt = &t
+		}
+
+		sub.InputTokens = saturatingAddWithFlag(sub.InputTokens, r.InputTokens, &sub.Saturated)
+		sub.OutputTokens = saturatingAddWithFlag(sub.OutputTokens, r.OutputTokens, &sub.Saturated)
+		sub.CacheReadTokens = saturatingAddWithFlag(sub.CacheReadTokens, r.CacheReadTokens, &sub.Saturated)
+		sub.CacheWriteTokens = saturatingAddWithFlag(sub.CacheWriteTokens, r.CacheWriteTokens, &sub.Saturated)
+
+		if r.InputWeightedMillis == math.MaxInt64 ||
+			r.OutputWeightedMillis == math.MaxInt64 ||
+			r.CacheReadWeightedMillis == math.MaxInt64 ||
+			r.CacheWriteWeightedMillis == math.MaxInt64 {
+			sub.Saturated = true
+		}
+		sub.InputWeightedMillis = saturatingAddWithFlag(sub.InputWeightedMillis, r.InputWeightedMillis, &sub.Saturated)
+		sub.OutputWeightedMillis = saturatingAddWithFlag(sub.OutputWeightedMillis, r.OutputWeightedMillis, &sub.Saturated)
+		sub.CacheReadWeightedMillis = saturatingAddWithFlag(sub.CacheReadWeightedMillis, r.CacheReadWeightedMillis, &sub.Saturated)
+		sub.CacheWriteWeightedMillis = saturatingAddWithFlag(sub.CacheWriteWeightedMillis, r.CacheWriteWeightedMillis, &sub.Saturated)
+
+		var rowSubtotal int64
+		rowSubtotal = saturatingAddWithFlag(rowSubtotal, r.InputWeightedMillis, &sub.Saturated)
+		rowSubtotal = saturatingAddWithFlag(rowSubtotal, r.OutputWeightedMillis, &sub.Saturated)
+		rowSubtotal = saturatingAddWithFlag(rowSubtotal, r.CacheReadWeightedMillis, &sub.Saturated)
+		rowSubtotal = saturatingAddWithFlag(rowSubtotal, r.CacheWriteWeightedMillis, &sub.Saturated)
+		sub.SubtotalMillis = saturatingAddWithFlag(sub.SubtotalMillis, rowSubtotal, &sub.Saturated)
+	}
+
+	out.Revisions = make([]store.QuotaUsageRevisionSubtotal, 0, len(revIDs))
+	for _, revID := range revIDs {
+		sub := subByRev[revID]
+		if sub.Saturated {
+			out.Saturated = true
+		}
+		out.TotalWeightedMillis = saturatingAddWithFlag(out.TotalWeightedMillis, sub.SubtotalMillis, &out.Saturated)
+		out.Revisions = append(out.Revisions, *sub)
+	}
+	return out
+}
+
+// SumQuotaUsageWindowBatch implements store.UsageBudgetStore.SumQuotaUsageWindowBatch.
+func (s *UsageLedgerStore) SumQuotaUsageWindowBatch(
+	ctx context.Context,
+	keys []store.QuotaUsageWindowKey,
+) (map[store.QuotaUsageWindowKey]*store.QuotaUsageWindowSum, error) {
+	result := make(map[store.QuotaUsageWindowKey]*store.QuotaUsageWindowSum, len(keys))
+	if len(keys) == 0 {
+		return result, nil
+	}
+
+	var minFrom, maxTo time.Time
+	scopeKindsSet := make(map[string]struct{}, 4)
+	scopeIDsSet := make(map[string]struct{}, len(keys))
+	validKeys := make([]store.QuotaUsageWindowKey, 0, len(keys))
+	for _, k := range keys {
+		if k.ScopeKind == "" || k.ScopeID == "" {
+			return nil, fmt.Errorf("%w: scope_kind and scope_id are required", store.ErrInvalidInput)
+		}
+		fromDay := utcDayStart(k.StartUTC)
+		toDay := utcDayStart(k.EndUTC)
+		if !toDay.After(fromDay) {
+			result[k] = &store.QuotaUsageWindowSum{}
+			continue
+		}
+		validKeys = append(validKeys, k)
+		scopeKindsSet[k.ScopeKind] = struct{}{}
+		scopeIDsSet[k.ScopeID] = struct{}{}
+		if minFrom.IsZero() || fromDay.Before(minFrom) {
+			minFrom = fromDay
+		}
+		if maxTo.IsZero() || toDay.After(maxTo) {
+			maxTo = toDay
+		}
+	}
+	if len(validKeys) == 0 {
+		return result, nil
+	}
+
+	scopeKinds := make([]string, 0, len(scopeKindsSet))
+	for sk := range scopeKindsSet {
+		scopeKinds = append(scopeKinds, sk)
+	}
+	scopeIDs := make([]string, 0, len(scopeIDsSet))
+	for sid := range scopeIDsSet {
+		scopeIDs = append(scopeIDs, sid)
+	}
+
+	rows, err := s.client.QuotaUsageDaily.Query().
+		Where(
+			quotausagedaily.ScopeKindIn(scopeKinds...),
+			quotausagedaily.ScopeIDIn(scopeIDs...),
+			quotausagedaily.DayUtcGTE(minFrom),
+			quotausagedaily.DayUtcLT(maxTo),
+		).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
+	if len(rows) == 0 {
+		for _, k := range validKeys {
+			result[k] = &store.QuotaUsageWindowSum{}
+		}
+		return result, nil
+	}
+
+	revIDSet := make(map[int64]struct{}, len(rows))
+	revIDs := make([]int64, 0, len(rows))
+	type scopeTuple struct {
+		scopeKind      string
+		scopeID        string
+		projectScopeID string
+	}
+	rowsByTuple := make(map[scopeTuple][]*ent.QuotaUsageDaily, len(validKeys))
+	for _, r := range rows {
+		if _, ok := revIDSet[r.WeightRevision]; !ok {
+			revIDSet[r.WeightRevision] = struct{}{}
+			revIDs = append(revIDs, r.WeightRevision)
+		}
+		t := scopeTuple{
+			scopeKind:      r.ScopeKind,
+			scopeID:        r.ScopeID,
+			projectScopeID: r.ProjectScopeID,
+		}
+		rowsByTuple[t] = append(rowsByTuple[t], r)
+	}
+
+	revRows, err := s.client.QuotaWeightRevision.Query().
+		Where(quotaweightrevision.IDIn(revIDs...)).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	revByID := make(map[int64]*ent.QuotaWeightRevision, len(revRows))
+	for _, rr := range revRows {
+		revByID[rr.ID] = rr
+	}
+
+	for _, k := range validKeys {
+		if _, done := result[k]; done {
+			continue
+		}
+		fromDay := utcDayStart(k.StartUTC)
+		toDay := utcDayStart(k.EndUTC)
+		candidates := rowsByTuple[scopeTuple{
+			scopeKind:      k.ScopeKind,
+			scopeID:        k.ScopeID,
+			projectScopeID: k.ProjectScopeID,
+		}]
+		var matched []*ent.QuotaUsageDaily
+		for _, r := range candidates {
+			d := utcDayStart(r.DayUtc)
+			if !d.Before(fromDay) && d.Before(toDay) {
+				matched = append(matched, r)
+			}
+		}
+		result[k] = aggregateQuotaUsageRows(matched, revByID)
+	}
+	return result, nil
 }
 
 // SweepQuotaUsageDaily implements store.UsageBudgetStore.SweepQuotaUsageDaily.
@@ -561,6 +781,76 @@ func (s *UsageLedgerStore) GetQuotaPoolObservation(
 		return nil, mapError(err)
 	}
 	return entQuotaPoolObservationToStore(row), nil
+}
+
+// ListQuotaPoolObservations implements store.UsageBudgetStore.ListQuotaPoolObservations.
+func (s *UsageLedgerStore) ListQuotaPoolObservations(
+	ctx context.Context,
+	groupIDs []string,
+) ([]*store.QuotaPoolObservation, error) {
+	if len(groupIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.client.QuotaPoolObservation.Query().
+		Where(quotapoolobservation.GroupIDIn(groupIDs...)).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.QuotaPoolObservation, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, entQuotaPoolObservationToStore(r))
+	}
+	return out, nil
+}
+
+// endQuotaPoolObservationsForGroupTx atomically ends all open
+// quota_pool_observations rows for groupID inside the group deletion
+// transaction without touching quota_usage_daily.
+func endQuotaPoolObservationsForGroupTx(
+	ctx context.Context,
+	client *ent.Client,
+	groupID string,
+	now time.Time,
+) error {
+	if groupID == "" {
+		return nil
+	}
+	nowUTC := now.UTC().Truncate(time.Microsecond)
+	_, err := client.QuotaPoolObservation.Update().
+		Where(
+			quotapoolobservation.GroupIDEQ(groupID),
+			quotapoolobservation.EndedAtIsNil(),
+		).
+		SetEndedAt(nowUTC).
+		SetUpdatedAt(nowUTC).
+		Save(ctx)
+	return mapError(err)
+}
+
+// endQuotaPoolObservationsForProjectTx atomically ends all open
+// quota_pool_observations rows scoped to projectID inside the project deletion
+// transaction. Leaves global team pools (project_scope_id == "") and unrelated
+// projects intact, and never touches quota_usage_daily.
+func endQuotaPoolObservationsForProjectTx(
+	ctx context.Context,
+	client *ent.Client,
+	projectID string,
+	now time.Time,
+) error {
+	if projectID == "" {
+		return nil
+	}
+	nowUTC := now.UTC().Truncate(time.Microsecond)
+	_, err := client.QuotaPoolObservation.Update().
+		Where(
+			quotapoolobservation.ProjectScopeIDEQ(projectID),
+			quotapoolobservation.EndedAtIsNil(),
+		).
+		SetEndedAt(nowUTC).
+		SetUpdatedAt(nowUTC).
+		Save(ctx)
+	return mapError(err)
 }
 
 func checkedMulInt64Saturating(tokens, weightMillis int64, saturated *bool) int64 {

@@ -25,12 +25,14 @@ import { resolve } from 'path';
 import { describe, it, expect } from 'vitest';
 
 import {
+  formatBudgetRefusalMessage,
   LAUNCH_CODE_LABELS,
   LAUNCH_STEP_LABELS,
   launchCodeLabel,
   launchFailedTitle,
   launchKindTitle,
   launchStepLabel,
+  parseBudgetLaunchRefusal,
 } from './agent-launch-labels.js';
 
 const REPO_ROOT = resolve(__dirname, '../../..');
@@ -170,5 +172,121 @@ describe('launch labels', () => {
   ])('titles a %s launch (priorPhase=%s)', (kind, priorPhase, inFlight, failed) => {
     expect(launchKindTitle(kind, priorPhase)).toBe(inFlight);
     expect(launchFailedTitle(kind, priorPhase)).toBe(failed);
+  });
+});
+
+describe('typed budget refusal parsing & formatting (429 vs 403)', () => {
+  it('lists all visible blockers with action, consumed/cap, unit, local+UTC reset, override expiry, and hidden blocker notice', () => {
+    const parsed = parseBudgetLaunchRefusal(
+      429,
+      'budget_exhausted',
+      {
+        limit: 'llm_units_per_project_week',
+        unit: 'quota_millis',
+        scopeKind: 'project',
+        scopeId: 'proj-atlas',
+        consumed: 40_000,
+        consumed_exact: '40000',
+        max: 40_000,
+        cap_exact: '40000',
+        windowEnd: '2027-01-04T00:00:00Z',
+        blockers: [
+          {
+            limit: 'llm_units_per_project_week',
+            action: 'pause_new',
+            unit: 'quota_millis',
+            scopeKind: 'project',
+            scopeId: 'proj-atlas',
+            consumed: 40_000,
+            consumed_exact: '40000',
+            max: 40_000,
+            cap_exact: '40000',
+            windowEnd: '2027-01-04T00:00:00Z',
+            overrideUntil: '2026-12-30T12:00:00Z',
+          },
+          {
+            limit: 'llm_units_per_user_week',
+            action: 'suspend_and_pause',
+            unit: 'quota_millis',
+            scopeKind: 'user',
+            scopeId: 'sam',
+            consumed: 100_000,
+            consumed_exact: '100000',
+            max: 100_000,
+            cap_exact: '100000',
+            windowEnd: '2027-01-04T00:00:00Z',
+          },
+        ],
+        hasHiddenBlockers: true,
+        hiddenBlockerCount: 1,
+      },
+      'budget exhausted'
+    );
+
+    expect(parsed.kind).toBe('budget_exhausted');
+    expect(parsed.visibleBlockers.length).toBe(2);
+    expect(parsed.hasHiddenBlockers).toBe(true);
+    expect(parsed.fullMessage).toContain('Shared Project Weekly Quota');
+    expect(parsed.fullMessage).toContain('40 units / 40 units');
+    expect(parsed.fullMessage).toContain('Jan 4, 2027, 00:00 UTC');
+    expect(parsed.fullMessage).toContain('override until');
+    expect(parsed.fullMessage).toContain('Personal Weekly Quota');
+    expect(parsed.fullMessage).toContain('Suspend & pause');
+    expect(parsed.fullMessage).toContain('Additional applicable quota restriction applies.');
+    expect(parsed.fullMessage).toContain('Wait for the window reset');
+  });
+
+  it('shows only a generic notice without leaking names or IDs when all blockers are hidden', () => {
+    const parsed = parseBudgetLaunchRefusal(
+      429,
+      'budget_exhausted',
+      {
+        limit: 'hidden',
+        scopeKind: 'hidden',
+        scopeId: '',
+        blockers: [],
+        hasHiddenBlockers: true,
+        hiddenBlockerCount: 2,
+      },
+      'quota exhausted'
+    );
+
+    expect(parsed.kind).toBe('budget_exhausted');
+    expect(parsed.visibleBlockers).toEqual([]);
+    expect(parsed.hasHiddenBlockers).toBe(true);
+    expect(parsed.fullMessage).toContain('Additional applicable quota restriction applies.');
+    expect(parsed.fullMessage).not.toContain('hidden');
+  });
+
+  it('distinguishes 403 budget_unmeasured (unpriced cost vs unmeasured harness) and provider 429 rate limits', () => {
+    const unpriced = parseBudgetLaunchRefusal(
+      403,
+      'budget_unmeasured',
+      { coverageStatus: 'unpriced' },
+      'unpriced metered usage'
+    );
+    expect(unpriced.kind).toBe('budget_unmeasured');
+    expect(unpriced.fullMessage).toContain('missing model pricing');
+    expect(unpriced.fullMessage).toContain('Admin → Pricing');
+
+    const unmeasured = parseBudgetLaunchRefusal(
+      403,
+      'budget_unmeasured',
+      { coverageStatus: 'unmeasured' },
+      'harness not measured'
+    );
+    expect(unmeasured.kind).toBe('budget_unmeasured');
+    expect(unmeasured.fullMessage).toContain('usage measurement is unavailable or stale');
+
+    const provider429 = parseBudgetLaunchRefusal(
+      429,
+      'rate_limited',
+      undefined,
+      'Provider rate limit exceeded'
+    );
+    expect(provider429.kind).toBe('provider_rate_limit');
+    expect(formatBudgetRefusalMessage(429, 'rate_limited', undefined, 'Provider rate limit')).toBe(
+      'Provider rate limit'
+    );
   });
 });
