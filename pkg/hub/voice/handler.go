@@ -2237,9 +2237,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 
 			case voiceproto.SessionCancelMessage:
-				if err := rec.Session.HandleSessionCancel(m); err == nil {
-					if m.PlaybackID != "" && leaseCtrl != nil && leaseCtrl.Enabled() {
-						leaseCtrl.FinishAttemptForPlayback(connCtx, m.PlaybackID, m.Generation, store.VoicePlaybackAttemptInterrupted)
+				if scope, settled, err := rec.Session.HandleSessionCancelWithScope(m); err == nil && settled {
+					if leaseCtrl != nil && leaseCtrl.Enabled() {
+						leaseCtrl.FinishAttemptForPlayback(connCtx, scope.PlaybackID, scope.Generation, store.VoicePlaybackAttemptInterrupted)
 					}
 				}
 				if proactiveSched != nil {

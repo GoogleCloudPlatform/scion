@@ -224,6 +224,8 @@ func TestPlaybackWatchdog_LeaseAttemptMatchedSettlement(t *testing.T) {
 	msgA := uuid.NewString()
 	replyB := uuid.NewString()
 	msgB := uuid.NewString()
+	replyGlobal := uuid.NewString()
+	msgGlobal := uuid.NewString()
 
 	var clkMu sync.Mutex
 	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
@@ -256,6 +258,14 @@ func TestPlaybackWatchdog_LeaseAttemptMatchedSettlement(t *testing.T) {
 				Incoming: voiceproto.IncomingReply{
 					MessageID: msgB, Sender: "build-blue", Project: "blue",
 					Summary: "Update B", FrameCount: 4,
+				},
+			},
+			replyGlobal: {
+				ReplyID:       replyGlobal,
+				SenderAgentID: "build-green",
+				Incoming: voiceproto.IncomingReply{
+					MessageID: msgGlobal, Sender: "build-green", Project: "green",
+					Summary: "Update Global", FrameCount: 4,
 				},
 			},
 		},
@@ -421,6 +431,58 @@ func TestPlaybackWatchdog_LeaseAttemptMatchedSettlement(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return attemptState(replyB) == voiceplaybackattempt.StateInterrupted
 	}, 2*time.Second, 20*time.Millisecond, "matched interrupted ack for B must settle attempt B")
+
+	// 5b. Global session.cancel (empty PlaybackID): stale-generation global cancel
+	//     must leave the active lease attempt started; matching-generation global
+	//     cancel must atomically settle it to interrupted.
+	deps.wakes <- ReplyWake{ReplyID: replyGlobal, MessageID: msgGlobal, SenderAgentID: "build-green"}
+	pbG, genG := waitReplyStartAndGenerated(msgGlobal)
+	require.Equal(t, voiceplaybackattempt.StateStarted, attemptState(replyGlobal))
+
+	writeControl(t, conn, voiceproto.SessionCancelMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionCancel,
+		Epoch: ready.Epoch, PlaybackID: "", Generation: genG - 1,
+		Reason: "user_stop",
+	})
+	staleGlobalDeadline := time.After(2 * time.Second)
+	for gotErr := false; !gotErr; {
+		select {
+		case m := <-msgs:
+			if pe, ok := m.(voiceproto.PlaybackEndMessage); ok && pe.Reason == voiceproto.PlaybackEndCancelled && pe.PlaybackID == pbG {
+				t.Fatalf("stale-generation global cancel interrupted active playback: %+v", pe)
+			}
+			if se, ok := m.(voiceproto.SessionErrorMessage); ok && se.Code == voiceproto.ErrCodeStaleGeneration {
+				gotErr = true
+			}
+		case rerr := <-closeErr:
+			t.Fatalf("ws closed unexpectedly on stale global cancel: %v", rerr)
+		case <-staleGlobalDeadline:
+			t.Fatal("timed out waiting for stale_generation error on stale global cancel")
+		}
+	}
+	require.Equal(t, voiceplaybackattempt.StateStarted, attemptState(replyGlobal), "stale-generation global cancel must leave attempt started")
+
+	writeControl(t, conn, voiceproto.SessionCancelMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionCancel,
+		Epoch: ready.Epoch, PlaybackID: "", Generation: genG,
+		Reason: "user_stop",
+	})
+	validGlobalDeadline := time.After(2 * time.Second)
+	for gotCancel := false; !gotCancel; {
+		select {
+		case m := <-msgs:
+			if pe, ok := m.(voiceproto.PlaybackEndMessage); ok && pe.Reason == voiceproto.PlaybackEndCancelled && pe.PlaybackID == pbG {
+				gotCancel = true
+			}
+		case rerr := <-closeErr:
+			t.Fatalf("ws closed unexpectedly on valid global cancel: %v", rerr)
+		case <-validGlobalDeadline:
+			t.Fatal("timed out waiting for playback.end(cancelled) on valid global cancel")
+		}
+	}
+	require.Eventually(t, func() bool {
+		return attemptState(replyGlobal) == voiceplaybackattempt.StateInterrupted
+	}, 2*time.Second, 20*time.Millisecond, "matching global session.cancel must settle active lease attempt to interrupted")
 
 	// 6. Direct FinishAttemptForPlayback guard: empty playbackID, zero generation, and
 	//    mismatched playback/generation never act as wildcards.

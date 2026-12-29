@@ -736,12 +736,13 @@ func TestPlaybackWatchdog_ScopedCancelPreservesUnrelatedState(t *testing.T) {
 		})
 		sess.mu.Unlock()
 
-		// Global cancel (empty PlaybackID) with no active playback clears both.
-		if err := sess.HandleSessionCancel(SessionCancelMessage{
+		// Global cancel (empty PlaybackID) with no active playback clears both
+		// and reports settled=false.
+		if _, settled, err := sess.HandleSessionCancelWithScope(SessionCancelMessage{
 			V: ProtocolVersion, Type: TypeSessionCancel, Epoch: sess.Epoch(),
 			Generation: 1, PlaybackID: "", Reason: "user_stop",
-		}); err != nil {
-			t.Fatalf("global HandleSessionCancel: %v", err)
+		}); err != nil || settled {
+			t.Fatalf("global HandleSessionCancelWithScope(idle): settled=%v err=%v", settled, err)
 		}
 
 		sess.mu.Lock()
@@ -753,6 +754,25 @@ func TestPlaybackWatchdog_ScopedCancelPreservesUnrelatedState(t *testing.T) {
 		}
 		if !cueCancelled {
 			t.Fatalf("intentional global cancel must cancel pending cues")
+		}
+
+		// Global cancel with an active playback returns its exact settled scope atomically.
+		sess.mu.Lock()
+		if err := sess.beginPlaybackWithFramesWithAttemptLocked(PlaybackKindReceipt, nil, "global-active", makeWatchdogPCMFrames(fmtCfg, 3), captionCorrelation{}, "att_global"); err != nil {
+			sess.mu.Unlock()
+			t.Fatalf("beginPlayback: %v", err)
+		}
+		sess.mu.Unlock()
+		wantScope, ok := sess.ActivePlaybackWatchdogScope()
+		if !ok {
+			t.Fatalf("expected active watchdog scope")
+		}
+		gotScope, settled, err := sess.HandleSessionCancelWithScope(SessionCancelMessage{
+			V: ProtocolVersion, Type: TypeSessionCancel, Epoch: wantScope.Epoch,
+			Generation: wantScope.Generation, PlaybackID: "", Reason: "user_stop",
+		})
+		if err != nil || !settled || gotScope != wantScope {
+			t.Fatalf("global HandleSessionCancelWithScope(active): got (%+v, %v, %v), want (%+v, true, nil)", gotScope, settled, err, wantScope)
 		}
 	})
 }
