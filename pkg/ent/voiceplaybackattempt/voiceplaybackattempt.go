@@ -81,9 +81,10 @@ const DefaultItemKind = ItemKindReply
 
 // ItemKind values.
 const (
-	ItemKindReply           ItemKind = "reply"
-	ItemKindProactiveUpdate ItemKind = "proactive_update"
-	ItemKindProactiveDigest ItemKind = "proactive_digest"
+	ItemKindReply                 ItemKind = "reply"
+	ItemKindProactiveUpdate       ItemKind = "proactive_update"
+	ItemKindProactiveDigest       ItemKind = "proactive_digest"
+	ItemKindProactiveCatchupRecap ItemKind = "proactive_catchup_recap"
 )
 
 func (ik ItemKind) String() string {
@@ -93,7 +94,7 @@ func (ik ItemKind) String() string {
 // ItemKindValidator is a validator for the "item_kind" field enum values. It is called by the builders before save.
 func ItemKindValidator(ik ItemKind) error {
 	switch ik {
-	case ItemKindReply, ItemKindProactiveUpdate, ItemKindProactiveDigest:
+	case ItemKindReply, ItemKindProactiveUpdate, ItemKindProactiveDigest, ItemKindProactiveCatchupRecap:
 		return nil
 	default:
 		return fmt.Errorf("voiceplaybackattempt: invalid enum value for item_kind field: %q", ik)

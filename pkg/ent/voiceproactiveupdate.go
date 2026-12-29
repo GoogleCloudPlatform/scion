@@ -64,6 +64,20 @@ type VoiceProactiveUpdate struct {
 	ClaimedLeaseGen int64 `json:"claimed_lease_gen,omitempty"`
 	// AttemptState holds the value of the "attempt_state" field.
 	AttemptState voiceproactiveupdate.AttemptState `json:"attempt_state,omitempty"`
+	// RecapState holds the value of the "recap_state" field.
+	RecapState voiceproactiveupdate.RecapState `json:"recap_state,omitempty"`
+	// RecapClaimID holds the value of the "recap_claim_id" field.
+	RecapClaimID *uuid.UUID `json:"recap_claim_id,omitempty"`
+	// RecapAttemptID holds the value of the "recap_attempt_id" field.
+	RecapAttemptID *uuid.UUID `json:"recap_attempt_id,omitempty"`
+	// RecapLeaseGen holds the value of the "recap_lease_gen" field.
+	RecapLeaseGen int64 `json:"recap_lease_gen,omitempty"`
+	// RecapClaimedAt holds the value of the "recap_claimed_at" field.
+	RecapClaimedAt *time.Time `json:"recap_claimed_at,omitempty"`
+	// RecapSettledAt holds the value of the "recap_settled_at" field.
+	RecapSettledAt *time.Time `json:"recap_settled_at,omitempty"`
+	// RecapOutcome holds the value of the "recap_outcome" field.
+	RecapOutcome string `json:"recap_outcome,omitempty"`
 	// CursorSeq holds the value of the "cursor_seq" field.
 	CursorSeq int64 `json:"cursor_seq,omitempty"`
 	// Revision holds the value of the "revision" field.
@@ -82,15 +96,15 @@ func (*VoiceProactiveUpdate) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case voiceproactiveupdate.FieldDecisionID:
+		case voiceproactiveupdate.FieldDecisionID, voiceproactiveupdate.FieldRecapClaimID, voiceproactiveupdate.FieldRecapAttemptID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
 		case voiceproactiveupdate.FieldSnoozeNextSession:
 			values[i] = new(sql.NullBool)
-		case voiceproactiveupdate.FieldTopicRevision, voiceproactiveupdate.FieldClaimedLeaseGen, voiceproactiveupdate.FieldCursorSeq, voiceproactiveupdate.FieldRevision:
+		case voiceproactiveupdate.FieldTopicRevision, voiceproactiveupdate.FieldClaimedLeaseGen, voiceproactiveupdate.FieldRecapLeaseGen, voiceproactiveupdate.FieldCursorSeq, voiceproactiveupdate.FieldRevision:
 			values[i] = new(sql.NullInt64)
-		case voiceproactiveupdate.FieldSourceKey, voiceproactiveupdate.FieldSenderAgentSlug, voiceproactiveupdate.FieldProjectSlug, voiceproactiveupdate.FieldCategory, voiceproactiveupdate.FieldTopic, voiceproactiveupdate.FieldTopicState, voiceproactiveupdate.FieldSummary, voiceproactiveupdate.FieldIdempotencyKey, voiceproactiveupdate.FieldDeliveryStatus, voiceproactiveupdate.FieldAttemptState:
+		case voiceproactiveupdate.FieldSourceKey, voiceproactiveupdate.FieldSenderAgentSlug, voiceproactiveupdate.FieldProjectSlug, voiceproactiveupdate.FieldCategory, voiceproactiveupdate.FieldTopic, voiceproactiveupdate.FieldTopicState, voiceproactiveupdate.FieldSummary, voiceproactiveupdate.FieldIdempotencyKey, voiceproactiveupdate.FieldDeliveryStatus, voiceproactiveupdate.FieldAttemptState, voiceproactiveupdate.FieldRecapState, voiceproactiveupdate.FieldRecapOutcome:
 			values[i] = new(sql.NullString)
-		case voiceproactiveupdate.FieldSeenAt, voiceproactiveupdate.FieldSnoozeUntil, voiceproactiveupdate.FieldDismissedAt, voiceproactiveupdate.FieldActedOnAt, voiceproactiveupdate.FieldCreatedAt, voiceproactiveupdate.FieldUpdatedAt, voiceproactiveupdate.FieldExpiresAt:
+		case voiceproactiveupdate.FieldSeenAt, voiceproactiveupdate.FieldSnoozeUntil, voiceproactiveupdate.FieldDismissedAt, voiceproactiveupdate.FieldActedOnAt, voiceproactiveupdate.FieldRecapClaimedAt, voiceproactiveupdate.FieldRecapSettledAt, voiceproactiveupdate.FieldCreatedAt, voiceproactiveupdate.FieldUpdatedAt, voiceproactiveupdate.FieldExpiresAt:
 			values[i] = new(sql.NullTime)
 		case voiceproactiveupdate.FieldID, voiceproactiveupdate.FieldOwnerUserID, voiceproactiveupdate.FieldSourceMessageID, voiceproactiveupdate.FieldSourceConversationID, voiceproactiveupdate.FieldProjectID, voiceproactiveupdate.FieldSenderAgentID:
 			values[i] = new(uuid.UUID)
@@ -259,6 +273,52 @@ func (_m *VoiceProactiveUpdate) assignValues(columns []string, values []any) err
 			} else if value.Valid {
 				_m.AttemptState = voiceproactiveupdate.AttemptState(value.String)
 			}
+		case voiceproactiveupdate.FieldRecapState:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field recap_state", values[i])
+			} else if value.Valid {
+				_m.RecapState = voiceproactiveupdate.RecapState(value.String)
+			}
+		case voiceproactiveupdate.FieldRecapClaimID:
+			if value, ok := values[i].(*sql.NullScanner); !ok {
+				return fmt.Errorf("unexpected type %T for field recap_claim_id", values[i])
+			} else if value.Valid {
+				_m.RecapClaimID = new(uuid.UUID)
+				*_m.RecapClaimID = *value.S.(*uuid.UUID)
+			}
+		case voiceproactiveupdate.FieldRecapAttemptID:
+			if value, ok := values[i].(*sql.NullScanner); !ok {
+				return fmt.Errorf("unexpected type %T for field recap_attempt_id", values[i])
+			} else if value.Valid {
+				_m.RecapAttemptID = new(uuid.UUID)
+				*_m.RecapAttemptID = *value.S.(*uuid.UUID)
+			}
+		case voiceproactiveupdate.FieldRecapLeaseGen:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field recap_lease_gen", values[i])
+			} else if value.Valid {
+				_m.RecapLeaseGen = value.Int64
+			}
+		case voiceproactiveupdate.FieldRecapClaimedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field recap_claimed_at", values[i])
+			} else if value.Valid {
+				_m.RecapClaimedAt = new(time.Time)
+				*_m.RecapClaimedAt = value.Time
+			}
+		case voiceproactiveupdate.FieldRecapSettledAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field recap_settled_at", values[i])
+			} else if value.Valid {
+				_m.RecapSettledAt = new(time.Time)
+				*_m.RecapSettledAt = value.Time
+			}
+		case voiceproactiveupdate.FieldRecapOutcome:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field recap_outcome", values[i])
+			} else if value.Valid {
+				_m.RecapOutcome = value.String
+			}
 		case voiceproactiveupdate.FieldCursorSeq:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
 				return fmt.Errorf("unexpected type %T for field cursor_seq", values[i])
@@ -405,6 +465,35 @@ func (_m *VoiceProactiveUpdate) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("attempt_state=")
 	builder.WriteString(fmt.Sprintf("%v", _m.AttemptState))
+	builder.WriteString(", ")
+	builder.WriteString("recap_state=")
+	builder.WriteString(fmt.Sprintf("%v", _m.RecapState))
+	builder.WriteString(", ")
+	if v := _m.RecapClaimID; v != nil {
+		builder.WriteString("recap_claim_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.RecapAttemptID; v != nil {
+		builder.WriteString("recap_attempt_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	builder.WriteString("recap_lease_gen=")
+	builder.WriteString(fmt.Sprintf("%v", _m.RecapLeaseGen))
+	builder.WriteString(", ")
+	if v := _m.RecapClaimedAt; v != nil {
+		builder.WriteString("recap_claimed_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	if v := _m.RecapSettledAt; v != nil {
+		builder.WriteString("recap_settled_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	builder.WriteString("recap_outcome=")
+	builder.WriteString(_m.RecapOutcome)
 	builder.WriteString(", ")
 	builder.WriteString("cursor_seq=")
 	builder.WriteString(fmt.Sprintf("%v", _m.CursorSeq))

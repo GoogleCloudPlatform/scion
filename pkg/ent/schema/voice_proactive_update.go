@@ -112,6 +112,27 @@ func (VoiceProactiveUpdate) Fields() []ent.Field {
 		field.Enum("attempt_state").
 			Values("none", "started", "completed", "interrupted", "abandoned").
 			Default("none"),
+		field.Enum("recap_state").
+			Values("none", "claimed", "completed", "interrupted", "abandoned").
+			Default("none"),
+		field.UUID("recap_claim_id", uuid.UUID{}).
+			Optional().
+			Nillable(),
+		field.UUID("recap_attempt_id", uuid.UUID{}).
+			Optional().
+			Nillable(),
+		field.Int64("recap_lease_gen").
+			Default(0),
+		field.Time("recap_claimed_at").
+			Optional().
+			Nillable(),
+		field.Time("recap_settled_at").
+			Optional().
+			Nillable(),
+		field.String("recap_outcome").
+			Optional().
+			Default("").
+			MaxLen(32),
 		field.Int64("cursor_seq").
 			Default(0),
 		field.Int64("revision").
@@ -142,6 +163,10 @@ func (VoiceProactiveUpdate) Indexes() []ent.Index {
 		index.Fields("owner_user_id", "cursor_seq").
 			Unique(),
 		index.Fields("owner_user_id", "delivery_status", "created_at"),
+		index.Fields("owner_user_id", "recap_state", "delivery_status", "created_at").
+			StorageKey("voice_proactive_update_owner_recap_state_idx"),
+		index.Fields("owner_user_id", "recap_claim_id", "recap_attempt_id", "recap_lease_gen").
+			StorageKey("voice_proactive_update_owner_recap_claim_idx"),
 		index.Fields("owner_user_id", "decision_id"),
 		index.Fields("expires_at"),
 	}

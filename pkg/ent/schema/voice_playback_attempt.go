@@ -42,7 +42,7 @@ func (VoicePlaybackAttempt) Fields() []ent.Field {
 		field.UUID("owner_user_id", uuid.UUID{}).
 			Immutable(),
 		field.Enum("item_kind").
-			Values("reply", "proactive_update", "proactive_digest").
+			Values("reply", "proactive_update", "proactive_digest", "proactive_catchup_recap").
 			Default("reply").
 			Immutable(),
 		field.UUID("item_id", uuid.UUID{}).

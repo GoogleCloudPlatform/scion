@@ -150,6 +150,36 @@ func ClaimedLeaseGen(v int64) predicate.VoiceProactiveUpdate {
 	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldClaimedLeaseGen, v))
 }
 
+// RecapClaimID applies equality check predicate on the "recap_claim_id" field. It's identical to RecapClaimIDEQ.
+func RecapClaimID(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapClaimID, v))
+}
+
+// RecapAttemptID applies equality check predicate on the "recap_attempt_id" field. It's identical to RecapAttemptIDEQ.
+func RecapAttemptID(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapAttemptID, v))
+}
+
+// RecapLeaseGen applies equality check predicate on the "recap_lease_gen" field. It's identical to RecapLeaseGenEQ.
+func RecapLeaseGen(v int64) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapLeaseGen, v))
+}
+
+// RecapClaimedAt applies equality check predicate on the "recap_claimed_at" field. It's identical to RecapClaimedAtEQ.
+func RecapClaimedAt(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapClaimedAt, v))
+}
+
+// RecapSettledAt applies equality check predicate on the "recap_settled_at" field. It's identical to RecapSettledAtEQ.
+func RecapSettledAt(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapSettledAt, v))
+}
+
+// RecapOutcome applies equality check predicate on the "recap_outcome" field. It's identical to RecapOutcomeEQ.
+func RecapOutcome(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapOutcome, v))
+}
+
 // CursorSeq applies equality check predicate on the "cursor_seq" field. It's identical to CursorSeqEQ.
 func CursorSeq(v int64) predicate.VoiceProactiveUpdate {
 	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldCursorSeq, v))
@@ -1203,6 +1233,341 @@ func AttemptStateIn(vs ...AttemptState) predicate.VoiceProactiveUpdate {
 // AttemptStateNotIn applies the NotIn predicate on the "attempt_state" field.
 func AttemptStateNotIn(vs ...AttemptState) predicate.VoiceProactiveUpdate {
 	return predicate.VoiceProactiveUpdate(sql.FieldNotIn(FieldAttemptState, vs...))
+}
+
+// RecapStateEQ applies the EQ predicate on the "recap_state" field.
+func RecapStateEQ(v RecapState) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapState, v))
+}
+
+// RecapStateNEQ applies the NEQ predicate on the "recap_state" field.
+func RecapStateNEQ(v RecapState) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNEQ(FieldRecapState, v))
+}
+
+// RecapStateIn applies the In predicate on the "recap_state" field.
+func RecapStateIn(vs ...RecapState) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIn(FieldRecapState, vs...))
+}
+
+// RecapStateNotIn applies the NotIn predicate on the "recap_state" field.
+func RecapStateNotIn(vs ...RecapState) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotIn(FieldRecapState, vs...))
+}
+
+// RecapClaimIDEQ applies the EQ predicate on the "recap_claim_id" field.
+func RecapClaimIDEQ(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapClaimID, v))
+}
+
+// RecapClaimIDNEQ applies the NEQ predicate on the "recap_claim_id" field.
+func RecapClaimIDNEQ(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNEQ(FieldRecapClaimID, v))
+}
+
+// RecapClaimIDIn applies the In predicate on the "recap_claim_id" field.
+func RecapClaimIDIn(vs ...uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIn(FieldRecapClaimID, vs...))
+}
+
+// RecapClaimIDNotIn applies the NotIn predicate on the "recap_claim_id" field.
+func RecapClaimIDNotIn(vs ...uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotIn(FieldRecapClaimID, vs...))
+}
+
+// RecapClaimIDGT applies the GT predicate on the "recap_claim_id" field.
+func RecapClaimIDGT(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGT(FieldRecapClaimID, v))
+}
+
+// RecapClaimIDGTE applies the GTE predicate on the "recap_claim_id" field.
+func RecapClaimIDGTE(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGTE(FieldRecapClaimID, v))
+}
+
+// RecapClaimIDLT applies the LT predicate on the "recap_claim_id" field.
+func RecapClaimIDLT(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLT(FieldRecapClaimID, v))
+}
+
+// RecapClaimIDLTE applies the LTE predicate on the "recap_claim_id" field.
+func RecapClaimIDLTE(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLTE(FieldRecapClaimID, v))
+}
+
+// RecapClaimIDIsNil applies the IsNil predicate on the "recap_claim_id" field.
+func RecapClaimIDIsNil() predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIsNull(FieldRecapClaimID))
+}
+
+// RecapClaimIDNotNil applies the NotNil predicate on the "recap_claim_id" field.
+func RecapClaimIDNotNil() predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotNull(FieldRecapClaimID))
+}
+
+// RecapAttemptIDEQ applies the EQ predicate on the "recap_attempt_id" field.
+func RecapAttemptIDEQ(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapAttemptID, v))
+}
+
+// RecapAttemptIDNEQ applies the NEQ predicate on the "recap_attempt_id" field.
+func RecapAttemptIDNEQ(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNEQ(FieldRecapAttemptID, v))
+}
+
+// RecapAttemptIDIn applies the In predicate on the "recap_attempt_id" field.
+func RecapAttemptIDIn(vs ...uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIn(FieldRecapAttemptID, vs...))
+}
+
+// RecapAttemptIDNotIn applies the NotIn predicate on the "recap_attempt_id" field.
+func RecapAttemptIDNotIn(vs ...uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotIn(FieldRecapAttemptID, vs...))
+}
+
+// RecapAttemptIDGT applies the GT predicate on the "recap_attempt_id" field.
+func RecapAttemptIDGT(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGT(FieldRecapAttemptID, v))
+}
+
+// RecapAttemptIDGTE applies the GTE predicate on the "recap_attempt_id" field.
+func RecapAttemptIDGTE(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGTE(FieldRecapAttemptID, v))
+}
+
+// RecapAttemptIDLT applies the LT predicate on the "recap_attempt_id" field.
+func RecapAttemptIDLT(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLT(FieldRecapAttemptID, v))
+}
+
+// RecapAttemptIDLTE applies the LTE predicate on the "recap_attempt_id" field.
+func RecapAttemptIDLTE(v uuid.UUID) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLTE(FieldRecapAttemptID, v))
+}
+
+// RecapAttemptIDIsNil applies the IsNil predicate on the "recap_attempt_id" field.
+func RecapAttemptIDIsNil() predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIsNull(FieldRecapAttemptID))
+}
+
+// RecapAttemptIDNotNil applies the NotNil predicate on the "recap_attempt_id" field.
+func RecapAttemptIDNotNil() predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotNull(FieldRecapAttemptID))
+}
+
+// RecapLeaseGenEQ applies the EQ predicate on the "recap_lease_gen" field.
+func RecapLeaseGenEQ(v int64) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapLeaseGen, v))
+}
+
+// RecapLeaseGenNEQ applies the NEQ predicate on the "recap_lease_gen" field.
+func RecapLeaseGenNEQ(v int64) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNEQ(FieldRecapLeaseGen, v))
+}
+
+// RecapLeaseGenIn applies the In predicate on the "recap_lease_gen" field.
+func RecapLeaseGenIn(vs ...int64) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIn(FieldRecapLeaseGen, vs...))
+}
+
+// RecapLeaseGenNotIn applies the NotIn predicate on the "recap_lease_gen" field.
+func RecapLeaseGenNotIn(vs ...int64) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotIn(FieldRecapLeaseGen, vs...))
+}
+
+// RecapLeaseGenGT applies the GT predicate on the "recap_lease_gen" field.
+func RecapLeaseGenGT(v int64) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGT(FieldRecapLeaseGen, v))
+}
+
+// RecapLeaseGenGTE applies the GTE predicate on the "recap_lease_gen" field.
+func RecapLeaseGenGTE(v int64) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGTE(FieldRecapLeaseGen, v))
+}
+
+// RecapLeaseGenLT applies the LT predicate on the "recap_lease_gen" field.
+func RecapLeaseGenLT(v int64) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLT(FieldRecapLeaseGen, v))
+}
+
+// RecapLeaseGenLTE applies the LTE predicate on the "recap_lease_gen" field.
+func RecapLeaseGenLTE(v int64) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLTE(FieldRecapLeaseGen, v))
+}
+
+// RecapClaimedAtEQ applies the EQ predicate on the "recap_claimed_at" field.
+func RecapClaimedAtEQ(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapClaimedAt, v))
+}
+
+// RecapClaimedAtNEQ applies the NEQ predicate on the "recap_claimed_at" field.
+func RecapClaimedAtNEQ(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNEQ(FieldRecapClaimedAt, v))
+}
+
+// RecapClaimedAtIn applies the In predicate on the "recap_claimed_at" field.
+func RecapClaimedAtIn(vs ...time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIn(FieldRecapClaimedAt, vs...))
+}
+
+// RecapClaimedAtNotIn applies the NotIn predicate on the "recap_claimed_at" field.
+func RecapClaimedAtNotIn(vs ...time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotIn(FieldRecapClaimedAt, vs...))
+}
+
+// RecapClaimedAtGT applies the GT predicate on the "recap_claimed_at" field.
+func RecapClaimedAtGT(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGT(FieldRecapClaimedAt, v))
+}
+
+// RecapClaimedAtGTE applies the GTE predicate on the "recap_claimed_at" field.
+func RecapClaimedAtGTE(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGTE(FieldRecapClaimedAt, v))
+}
+
+// RecapClaimedAtLT applies the LT predicate on the "recap_claimed_at" field.
+func RecapClaimedAtLT(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLT(FieldRecapClaimedAt, v))
+}
+
+// RecapClaimedAtLTE applies the LTE predicate on the "recap_claimed_at" field.
+func RecapClaimedAtLTE(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLTE(FieldRecapClaimedAt, v))
+}
+
+// RecapClaimedAtIsNil applies the IsNil predicate on the "recap_claimed_at" field.
+func RecapClaimedAtIsNil() predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIsNull(FieldRecapClaimedAt))
+}
+
+// RecapClaimedAtNotNil applies the NotNil predicate on the "recap_claimed_at" field.
+func RecapClaimedAtNotNil() predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotNull(FieldRecapClaimedAt))
+}
+
+// RecapSettledAtEQ applies the EQ predicate on the "recap_settled_at" field.
+func RecapSettledAtEQ(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapSettledAt, v))
+}
+
+// RecapSettledAtNEQ applies the NEQ predicate on the "recap_settled_at" field.
+func RecapSettledAtNEQ(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNEQ(FieldRecapSettledAt, v))
+}
+
+// RecapSettledAtIn applies the In predicate on the "recap_settled_at" field.
+func RecapSettledAtIn(vs ...time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIn(FieldRecapSettledAt, vs...))
+}
+
+// RecapSettledAtNotIn applies the NotIn predicate on the "recap_settled_at" field.
+func RecapSettledAtNotIn(vs ...time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotIn(FieldRecapSettledAt, vs...))
+}
+
+// RecapSettledAtGT applies the GT predicate on the "recap_settled_at" field.
+func RecapSettledAtGT(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGT(FieldRecapSettledAt, v))
+}
+
+// RecapSettledAtGTE applies the GTE predicate on the "recap_settled_at" field.
+func RecapSettledAtGTE(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGTE(FieldRecapSettledAt, v))
+}
+
+// RecapSettledAtLT applies the LT predicate on the "recap_settled_at" field.
+func RecapSettledAtLT(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLT(FieldRecapSettledAt, v))
+}
+
+// RecapSettledAtLTE applies the LTE predicate on the "recap_settled_at" field.
+func RecapSettledAtLTE(v time.Time) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLTE(FieldRecapSettledAt, v))
+}
+
+// RecapSettledAtIsNil applies the IsNil predicate on the "recap_settled_at" field.
+func RecapSettledAtIsNil() predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIsNull(FieldRecapSettledAt))
+}
+
+// RecapSettledAtNotNil applies the NotNil predicate on the "recap_settled_at" field.
+func RecapSettledAtNotNil() predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotNull(FieldRecapSettledAt))
+}
+
+// RecapOutcomeEQ applies the EQ predicate on the "recap_outcome" field.
+func RecapOutcomeEQ(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEQ(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeNEQ applies the NEQ predicate on the "recap_outcome" field.
+func RecapOutcomeNEQ(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNEQ(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeIn applies the In predicate on the "recap_outcome" field.
+func RecapOutcomeIn(vs ...string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIn(FieldRecapOutcome, vs...))
+}
+
+// RecapOutcomeNotIn applies the NotIn predicate on the "recap_outcome" field.
+func RecapOutcomeNotIn(vs ...string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotIn(FieldRecapOutcome, vs...))
+}
+
+// RecapOutcomeGT applies the GT predicate on the "recap_outcome" field.
+func RecapOutcomeGT(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGT(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeGTE applies the GTE predicate on the "recap_outcome" field.
+func RecapOutcomeGTE(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldGTE(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeLT applies the LT predicate on the "recap_outcome" field.
+func RecapOutcomeLT(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLT(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeLTE applies the LTE predicate on the "recap_outcome" field.
+func RecapOutcomeLTE(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldLTE(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeContains applies the Contains predicate on the "recap_outcome" field.
+func RecapOutcomeContains(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldContains(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeHasPrefix applies the HasPrefix predicate on the "recap_outcome" field.
+func RecapOutcomeHasPrefix(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldHasPrefix(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeHasSuffix applies the HasSuffix predicate on the "recap_outcome" field.
+func RecapOutcomeHasSuffix(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldHasSuffix(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeIsNil applies the IsNil predicate on the "recap_outcome" field.
+func RecapOutcomeIsNil() predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldIsNull(FieldRecapOutcome))
+}
+
+// RecapOutcomeNotNil applies the NotNil predicate on the "recap_outcome" field.
+func RecapOutcomeNotNil() predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldNotNull(FieldRecapOutcome))
+}
+
+// RecapOutcomeEqualFold applies the EqualFold predicate on the "recap_outcome" field.
+func RecapOutcomeEqualFold(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldEqualFold(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeContainsFold applies the ContainsFold predicate on the "recap_outcome" field.
+func RecapOutcomeContainsFold(v string) predicate.VoiceProactiveUpdate {
+	return predicate.VoiceProactiveUpdate(sql.FieldContainsFold(FieldRecapOutcome, v))
 }
 
 // CursorSeqEQ applies the EQ predicate on the "cursor_seq" field.

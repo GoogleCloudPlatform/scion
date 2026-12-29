@@ -7090,7 +7090,7 @@ var (
 	VoicePlaybackAttemptsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
 		{Name: "owner_user_id", Type: field.TypeUUID},
-		{Name: "item_kind", Type: field.TypeEnum, Enums: []string{"reply", "proactive_update", "proactive_digest"}, Default: "reply"},
+		{Name: "item_kind", Type: field.TypeEnum, Enums: []string{"reply", "proactive_update", "proactive_digest", "proactive_catchup_recap"}, Default: "reply"},
 		{Name: "item_id", Type: field.TypeUUID},
 		{Name: "reply_id", Type: field.TypeUUID, Nullable: true},
 		{Name: "message_id", Type: field.TypeUUID, Nullable: true},
@@ -7225,6 +7225,13 @@ var (
 		{Name: "acted_on_at", Type: field.TypeTime, Nullable: true},
 		{Name: "claimed_lease_gen", Type: field.TypeInt64, Default: 0},
 		{Name: "attempt_state", Type: field.TypeEnum, Enums: []string{"none", "started", "completed", "interrupted", "abandoned"}, Default: "none"},
+		{Name: "recap_state", Type: field.TypeEnum, Enums: []string{"none", "claimed", "completed", "interrupted", "abandoned"}, Default: "none"},
+		{Name: "recap_claim_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "recap_attempt_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "recap_lease_gen", Type: field.TypeInt64, Default: 0},
+		{Name: "recap_claimed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "recap_settled_at", Type: field.TypeTime, Nullable: true},
+		{Name: "recap_outcome", Type: field.TypeString, Nullable: true, Size: 32, Default: ""},
 		{Name: "cursor_seq", Type: field.TypeInt64, Default: 0},
 		{Name: "revision", Type: field.TypeInt64, Default: 1},
 		{Name: "created_at", Type: field.TypeTime},
@@ -7261,12 +7268,22 @@ var (
 			{
 				Name:    "voiceproactiveupdate_owner_user_id_cursor_seq",
 				Unique:  true,
-				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[24]},
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[31]},
 			},
 			{
 				Name:    "voiceproactiveupdate_owner_user_id_delivery_status_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[16], VoiceProactiveUpdatesColumns[26]},
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[16], VoiceProactiveUpdatesColumns[33]},
+			},
+			{
+				Name:    "voice_proactive_update_owner_recap_state_idx",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[24], VoiceProactiveUpdatesColumns[16], VoiceProactiveUpdatesColumns[33]},
+			},
+			{
+				Name:    "voice_proactive_update_owner_recap_claim_idx",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[25], VoiceProactiveUpdatesColumns[26], VoiceProactiveUpdatesColumns[27]},
 			},
 			{
 				Name:    "voiceproactiveupdate_owner_user_id_decision_id",
@@ -7276,7 +7293,7 @@ var (
 			{
 				Name:    "voiceproactiveupdate_expires_at",
 				Unique:  false,
-				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[28]},
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[35]},
 			},
 		},
 	}
