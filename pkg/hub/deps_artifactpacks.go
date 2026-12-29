@@ -234,12 +234,14 @@ func (d artifactPacksDeps) RequireProjectConsumerRead(w http.ResponseWriter, r *
 			Forbidden(w)
 			return artifactpacks.CallerIdentity{}, artifactpacks.ResolvedProject{}, false
 		}
-		op := opArtifactBuildPackList
 		if isSource {
-			op = opArtifactBuildPackRead
-		}
-		if !admitDelegatedProjectHandler(w, r, op, proj) {
-			return artifactpacks.CallerIdentity{}, artifactpacks.ResolvedProject{}, false
+			if !admitDelegatedProjectHandler(w, r, opArtifactBuildPackRead, proj) {
+				return artifactpacks.CallerIdentity{}, artifactpacks.ResolvedProject{}, false
+			}
+		} else {
+			if !admitDelegatedProjectHandler(w, r, opArtifactBuildPackList, proj) {
+				return artifactpacks.CallerIdentity{}, artifactpacks.ResolvedProject{}, false
+			}
 		}
 		decision := d.s.authzService.CheckAccess(ctx, actor, projectResource(proj), ActionRead)
 		if !decision.Allowed {
