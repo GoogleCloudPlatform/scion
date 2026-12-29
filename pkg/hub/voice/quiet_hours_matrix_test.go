@@ -16,6 +16,8 @@ package voice
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -431,25 +433,64 @@ func TestQuietHoursMatrix_SavedZoneDecidesSameInstant(t *testing.T) {
 	require.False(t, IsInQuietHours(qhPrefs(true, "America/New_York", start, end), at))
 }
 
+// qhHostZoneEnv tells a re-executed test binary which host zone its parent
+// set in TZ, so the helper can confirm the runtime actually adopted it.
+const qhHostZoneEnv = "QH_PRECEDENCE_HOST_ZONE"
+
 func TestQuietHoursMatrix_PrecedenceSavedZoneOnly(t *testing.T) {
 	// IsInQuietHours takes only the saved preferences and an instant, so no
 	// browser-detected or negotiated conversational zone can reach it. These
 	// cases additionally pin that the host zone (time.Local) never substitutes.
-	orig := time.Local
-	t.Cleanup(func() { time.Local = orig })
+	// time.Local is process-global and read concurrently by the runtime (for
+	// example os.Stat in the package memory guard), so each host zone runs in
+	// its own test process with TZ set before the Go runtime starts.
+	for _, host := range []string{"UTC", "America/New_York", "Asia/Tokyo"} {
+		t.Run(host, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0],
+				"-test.run=^TestQuietHoursMatrix_PrecedenceHostZoneHelper$",
+				"-test.count=1", "-test.v", "-test.timeout=120s")
+			env := make([]string, 0, len(os.Environ())+2)
+			for _, kv := range os.Environ() {
+				if strings.HasPrefix(kv, "TZ=") || strings.HasPrefix(kv, qhHostZoneEnv+"=") {
+					continue
+				}
+				env = append(env, kv)
+			}
+			cmd.Env = append(env, "TZ="+host, qhHostZoneEnv+"="+host)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "host zone helper failed; output:\n%s", out)
+			require.Contains(t, string(out), "qh-observed-host-zone="+host+"\n",
+				"helper did not observe host zone %s; output:\n%s", host, out)
+			require.Contains(t, string(out), "--- PASS: TestQuietHoursMatrix_PrecedenceHostZoneHelper",
+				"helper did not run and pass; output:\n%s", out)
+		})
+	}
+}
 
-	start, end := qhInt(qhMin(22, 0)), qhInt(qhMin(7, 0))
+// TestQuietHoursMatrix_PrecedenceHostZoneHelper runs only when re-executed by
+// TestQuietHoursMatrix_PrecedenceSavedZoneOnly with TZ already set.
+func TestQuietHoursMatrix_PrecedenceHostZoneHelper(t *testing.T) {
+	host := os.Getenv(qhHostZoneEnv)
+	if host == "" {
+		t.Skip("helper process for TestQuietHoursMatrix_PrecedenceSavedZoneOnly")
+	}
 	at := time.Date(2027, 6, 16, 8, 0, 0, 0, time.UTC) // 04:00 EDT, 08:00 UTC, 17:00 Tokyo
 
-	for _, host := range []string{"UTC", "America/New_York", "Asia/Tokyo"} {
-		time.Local = qhMustLoad(t, host)
-		require.False(t, IsInQuietHours(qhPrefs(true, "UTC", start, end), at), "saved UTC wins; host=%s", host)
-		require.True(t, IsInQuietHours(qhPrefs(true, "America/New_York", start, end), at), "saved NY wins; host=%s", host)
-		require.False(t, IsInQuietHours(qhPrefs(true, "Asia/Tokyo", start, end), at), "saved Tokyo wins; host=%s", host)
-		// Unset stays unset: no fallback to the host zone, UTC or anywhere else.
-		require.True(t, IsInQuietHours(qhPrefs(true, "", start, end), at), "unset fails closed; host=%s", host)
-		require.True(t, IsInQuietHours(qhPrefs(true, "Local", start, end), at), "Local fails closed; host=%s", host)
-	}
+	// Fail loudly unless the runtime adopted the requested host zone, by name
+	// and by offset at the probe instant.
+	require.Equal(t, host, time.Local.String(), "TZ=%s was not adopted as time.Local", host)
+	_, wantOff := at.In(qhMustLoad(t, host)).Zone()
+	_, gotOff := at.In(time.Local).Zone()
+	require.Equal(t, wantOff, gotOff, "time.Local offset does not match %s", host)
+	fmt.Printf("qh-observed-host-zone=%s\n", time.Local.String())
+
+	start, end := qhInt(qhMin(22, 0)), qhInt(qhMin(7, 0))
+	require.False(t, IsInQuietHours(qhPrefs(true, "UTC", start, end), at), "saved UTC wins; host=%s", host)
+	require.True(t, IsInQuietHours(qhPrefs(true, "America/New_York", start, end), at), "saved NY wins; host=%s", host)
+	require.False(t, IsInQuietHours(qhPrefs(true, "Asia/Tokyo", start, end), at), "saved Tokyo wins; host=%s", host)
+	// Unset stays unset: no fallback to the host zone, UTC or anywhere else.
+	require.True(t, IsInQuietHours(qhPrefs(true, "", start, end), at), "unset fails closed; host=%s", host)
+	require.True(t, IsInQuietHours(qhPrefs(true, "Local", start, end), at), "Local fails closed; host=%s", host)
 }
 
 func TestQuietHoursMatrix_DifferentialOracle(t *testing.T) {
