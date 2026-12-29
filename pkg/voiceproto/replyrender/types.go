@@ -106,6 +106,10 @@ const (
 	// >= 2 eligible trusted pre-connect proactive items with named sections by
 	// sender and project (ptone/scion#12731).
 	ModeProactiveRecap Mode = "proactive_recap"
+	// ModeLinkedRecap renders one short grouped catch-up recap across >= 2
+	// eligible verified-parent linked replies via the shared text summarizer
+	// bucket (ptone/scion#12179, ptone/scion#12600).
+	ModeLinkedRecap Mode = "linked_recap"
 	// ModeFullRead requests the sanitized full reply and MUST bypass the text model.
 	ModeFullRead Mode = "full_read"
 )
