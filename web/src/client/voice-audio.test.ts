@@ -211,6 +211,7 @@ describe('BrowserVoiceAudioEngine PCM frame counter bridge', () => {
     });
 
     // Flush retains last non-cue attempt totals and ignores late rendered events from the flushed generation
+    const receivedBeforeFlush = received.length;
     engine.flushPlayback(2);
     emitWorkletRendered(node, {
       generation: 1,
@@ -220,6 +221,7 @@ describe('BrowserVoiceAudioEngine PCM frame counter bridge', () => {
       nonzero: true,
       isCue: false,
     });
+    expect(received).toHaveLength(receivedBeforeFlush);
     expect(engine.playbackFrameCountersSnapshot()).toEqual({
       renderedPcmFrames: 2,
       renderedNonzeroPcmFrames: 1,
