@@ -1949,6 +1949,390 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     hExhausted.ctrl.destroy();
   });
 
+  it('prevents duplicate terminal bridge messages when refreshActiveRequestStatus() races with /wait polling', async () => {
+    // 1. /wait settles completed first while an in-flight GET from refreshActiveRequestStatus() is pending.
+    let resolveWait1: ((res: Response) => void) | null = null;
+    let resolveGet1: ((res: Response) => void) | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Game Agent',
+              digest: 'digest-race-1',
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-race-1',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            })
+          );
+        }
+        if (url.endsWith('/app/requests') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                id: 'req-race-1',
+                seq: 1,
+                state: 'queued',
+                revision: 1,
+                deadline: new Date(Date.now() + 60_000).toISOString(),
+              },
+              202
+            )
+          );
+        }
+        if (url.includes('/app/requests/req-race-1/wait')) {
+          return new Promise<Response>((resolve, reject) => {
+            resolveWait1 = resolve;
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('aborted', 'AbortError'));
+            });
+          });
+        }
+        if (url.endsWith('/app/requests/req-race-1') && method === 'GET') {
+          return new Promise<Response>((resolve) => {
+            resolveGet1 = resolve;
+          });
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
+    const h1 = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    h1.propose('p-race-1');
+    await flush();
+    await h1.ctrl.confirmProposal();
+    await flush();
+
+    // Start manual refresh while /wait is still in flight so both capture 'p-race-1'.
+    const refresh1 = h1.ctrl.refreshActiveRequestStatus();
+    await flush();
+    expect(resolveGet1).not.toBeNull();
+
+    // /wait delivers completed first.
+    resolveWait1!(
+      makeJsonResponse({
+        id: 'req-race-1',
+        seq: 1,
+        action: EXPLAIN_ACTION.name,
+        state: 'completed',
+        revision: 2,
+        result: { explanation: 'Done from wait' },
+      })
+    );
+    await flush();
+    expect(
+      h1.frameMessages.filter((m) => m.type === 'completed' && m.correlationId === 'p-race-1')
+    ).toHaveLength(1);
+
+    // Deferred GET resolves with the same completed projection; must not emit a second completed.
+    resolveGet1!(
+      makeJsonResponse({
+        id: 'req-race-1',
+        seq: 1,
+        action: EXPLAIN_ACTION.name,
+        state: 'completed',
+        revision: 2,
+        result: { explanation: 'Done from get' },
+      })
+    );
+    await refresh1;
+    await flush();
+    expect(
+      h1.frameMessages.filter((m) => m.type === 'completed' && m.correlationId === 'p-race-1')
+    ).toHaveLength(1);
+    h1.ctrl.destroy();
+
+    // 2. Reverse order: refreshActiveRequestStatus() GET settles completed first while /wait is pending.
+    let waitAborted2 = false;
+    let resolveGet2: ((res: Response) => void) | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Game Agent',
+              digest: 'digest-race-2',
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-race-2',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            })
+          );
+        }
+        if (url.endsWith('/app/requests') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                id: 'req-race-2',
+                seq: 1,
+                state: 'queued',
+                revision: 1,
+                deadline: new Date(Date.now() + 60_000).toISOString(),
+              },
+              202
+            )
+          );
+        }
+        if (url.includes('/app/requests/req-race-2/wait')) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              waitAborted2 = true;
+              reject(new DOMException('aborted', 'AbortError'));
+            });
+          });
+        }
+        if (url.endsWith('/app/requests/req-race-2') && method === 'GET') {
+          return new Promise<Response>((resolve) => {
+            resolveGet2 = resolve;
+          });
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
+    const h2 = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    h2.propose('p-race-2');
+    await flush();
+    await h2.ctrl.confirmProposal();
+    await flush();
+
+    const refresh2 = h2.ctrl.refreshActiveRequestStatus();
+    await flush();
+    resolveGet2!(
+      makeJsonResponse({
+        id: 'req-race-2',
+        seq: 1,
+        action: EXPLAIN_ACTION.name,
+        state: 'completed',
+        revision: 2,
+        result: { explanation: 'Done from get first' },
+      })
+    );
+    await refresh2;
+    await flush();
+    expect(waitAborted2).toBe(true);
+    expect(
+      h2.frameMessages.filter((m) => m.type === 'completed' && m.correlationId === 'p-race-2')
+    ).toHaveLength(1);
+    h2.ctrl.destroy();
+
+    // 3. Failed variant: /wait settles failed first while refreshActiveRequestStatus() GET is in flight.
+    let resolveWait3: ((res: Response) => void) | null = null;
+    let resolveGet3: ((res: Response) => void) | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse({
+              seq: 1,
+              ownerDisplayName: 'Game Agent',
+              digest: 'digest-race-3',
+              actions: [EXPLAIN_ACTION],
+              enabled: true,
+              binding: 'binding-race-3',
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            })
+          );
+        }
+        if (url.endsWith('/app/requests') && method === 'POST') {
+          return Promise.resolve(
+            makeJsonResponse(
+              {
+                id: 'req-race-3',
+                seq: 1,
+                state: 'queued',
+                revision: 1,
+                deadline: new Date(Date.now() + 60_000).toISOString(),
+              },
+              202
+            )
+          );
+        }
+        if (url.includes('/app/requests/req-race-3/wait')) {
+          return new Promise<Response>((resolve, reject) => {
+            resolveWait3 = resolve;
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('aborted', 'AbortError'));
+            });
+          });
+        }
+        if (url.endsWith('/app/requests/req-race-3') && method === 'GET') {
+          return new Promise<Response>((resolve) => {
+            resolveGet3 = resolve;
+          });
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
+    const h3 = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    h3.propose('p-race-3');
+    await flush();
+    await h3.ctrl.confirmProposal();
+    await flush();
+
+    const refresh3 = h3.ctrl.refreshActiveRequestStatus();
+    await flush();
+    resolveWait3!(
+      makeJsonResponse({
+        id: 'req-race-3',
+        seq: 1,
+        action: EXPLAIN_ACTION.name,
+        state: 'failed',
+        revision: 2,
+        error: 'cannot_answer',
+      })
+    );
+    await flush();
+    expect(
+      h3.frameMessages.filter(
+        (m) =>
+          m.type === 'failed' &&
+          m.correlationId === 'p-race-3' &&
+          (m.payload as Record<string, unknown>).reason === 'cannot_answer'
+      )
+    ).toHaveLength(1);
+
+    resolveGet3!(
+      makeJsonResponse({
+        id: 'req-race-3',
+        seq: 1,
+        action: EXPLAIN_ACTION.name,
+        state: 'failed',
+        revision: 2,
+        error: 'cannot_answer',
+      })
+    );
+    await refresh3;
+    await flush();
+    expect(
+      h3.frameMessages.filter(
+        (m) =>
+          m.type === 'failed' &&
+          m.correlationId === 'p-race-3' &&
+          (m.payload as Record<string, unknown>).reason === 'cannot_answer'
+      )
+    ).toHaveLength(1);
+    h3.ctrl.destroy();
+  });
+
+  it('does not retry refreshStateFromLoad() on 401/403/404 and applies auth/permission resets', async () => {
+    const cases: Array<{ status: number; code: string; disablesApp: boolean }> = [
+      { status: 401, code: 'unauthorized', disablesApp: false },
+      { status: 403, code: 'forbidden', disablesApp: true },
+      { status: 404, code: 'app_disabled', disablesApp: true },
+    ];
+    for (const tc of cases) {
+      window.sessionStorage.clear();
+      let loadCalls = 0;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = reqUrl(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.endsWith('/app/load') && method === 'POST') {
+            loadCalls += 1;
+            if (loadCalls > 1) {
+              return Promise.resolve(
+                makeJsonResponse({ error: { code: tc.code, message: tc.code } }, tc.status)
+              );
+            }
+            return Promise.resolve(
+              makeJsonResponse({
+                seq: 1,
+                ownerDisplayName: 'Game Agent',
+                digest: `digest-perm-${tc.status}`,
+                actions: [EXPLAIN_ACTION],
+                enabled: true,
+                binding: `binding-perm-${tc.status}`,
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                stateScope: 'shared',
+                state: { turn: 1 },
+                stateRevision: 1,
+              })
+            );
+          }
+          if (url.endsWith('/app/requests') && method === 'POST') {
+            return Promise.resolve(
+              makeJsonResponse(
+                {
+                  id: `req-perm-${tc.status}`,
+                  seq: 1,
+                  state: 'queued',
+                  revision: 1,
+                  deadline: new Date(Date.now() + 60_000).toISOString(),
+                },
+                202
+              )
+            );
+          }
+          if (url.includes(`/app/requests/req-perm-${tc.status}/wait`)) {
+            return Promise.resolve(
+              makeJsonResponse({
+                id: `req-perm-${tc.status}`,
+                seq: 1,
+                action: EXPLAIN_ACTION.name,
+                state: 'completed',
+                revision: 2,
+                result: { explanation: 'OK' },
+              })
+            );
+          }
+          return Promise.resolve(makeJsonResponse({}, 404));
+        })
+      );
+
+      const h = await mountReadyController({
+        viewerId: 'user-ada',
+        artifactId: 'art-1',
+        seq: 1,
+      });
+      h.ctrl.openPanel();
+      h.ctrl.setAutoConfirm(true);
+      expect(h.getSnap().autoConfirm).toBe(true);
+      const storageKey = `scion:app:autoconfirm:v1:user-ada:art-1:1:digest-perm-${tc.status}`;
+      expect(window.sessionStorage.getItem(storageKey)).toBe('1');
+
+      h.propose(`p-perm-${tc.status}`);
+      await flush();
+      await flush();
+
+      // 1 initial load + exactly 1 post-completion refresh attempt (no retry on 401/403/404).
+      expect(loadCalls).toBe(2);
+      expect(h.getSnap().statusError).toBe(safeAppErrorMessage(tc.code));
+      expect(h.getSnap().autoConfirm).toBe(false);
+      expect(window.sessionStorage.getItem(storageKey)).toBeNull();
+      expect(h.getSnap().appEnabled).toBe(!tc.disablesApp);
+
+      if (tc.disablesApp) {
+        h.propose(`p-after-${tc.status}`);
+        await flush();
+        expect(
+          h.frameMessages.some(
+            (m) =>
+              m.type === 'failed' &&
+              m.correlationId === `p-after-${tc.status}` &&
+              (m.payload as Record<string, unknown>).reason === 'app_disabled'
+          )
+        ).toBe(true);
+      }
+
+      h.ctrl.destroy();
+    }
+  });
+
   it('enforces foreground visibility gate and preserves review-mode blocking precedence', async () => {
     const { getPostCount } = setupLoadAndRequestFetch({ requestState: 'completed' });
     const h = await mountReadyController();
