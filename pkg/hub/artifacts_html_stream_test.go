@@ -40,16 +40,7 @@ import (
 func TestHTMLDiscussionChangesStream_ScopedUATRecheck(t *testing.T) {
 	srv, s := testServer(t)
 	enableArtifactsForTest(t, srv)
-	var active []experiments.Experiment
-	for _, e := range srv.experimentRegistry().All() {
-		if e.Name == experiments.ArtifactsHTMLReviews {
-			e.Default = true
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	srv.experiments = reg
+	setServerExperimentDefault(t, srv, experiments.ArtifactsHTMLReviews, true)
 	require.True(t, srv.experimentEnabled(experiments.ArtifactsHTMLReviews))
 
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "html-stream.db")+"?_pragma=busy_timeout(5000)")
@@ -197,16 +188,7 @@ func TestHTMLDiscussionChangesStream_ScopedUATRecheck(t *testing.T) {
 func TestHTMLDiscussionRoutes_ScopedUATAuthorization(t *testing.T) {
 	srv, s := testServer(t)
 	enableArtifactsForTest(t, srv)
-	var active []experiments.Experiment
-	for _, e := range srv.experimentRegistry().All() {
-		if e.Name == experiments.ArtifactsHTMLReviews {
-			e.Default = true
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	srv.experiments = reg
+	setServerExperimentDefault(t, srv, experiments.ArtifactsHTMLReviews, true)
 
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "html-uat-routes.db")+"?_pragma=busy_timeout(5000)")
 	require.NoError(t, err)
@@ -362,16 +344,7 @@ func TestHTMLDiscussionChangesStream_SSEMaxConnectionAgeConfigWiring(t *testing.
 	enableArtifactsForTest(t, srv)
 	srv.config.SSEMaxConnectionAge = 80 * time.Millisecond
 
-	var active []experiments.Experiment
-	for _, e := range srv.experimentRegistry().All() {
-		if e.Name == experiments.ArtifactsHTMLReviews {
-			e.Default = true
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	srv.experiments = reg
+	setServerExperimentDefault(t, srv, experiments.ArtifactsHTMLReviews, true)
 
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "html-maxage.db")+"?_pragma=busy_timeout(5000)")
 	require.NoError(t, err)
@@ -436,16 +409,7 @@ func TestHTMLDiscussion_FeatureDisablementAndRollback(t *testing.T) {
 	enableArtifactsForTest(t, srv)
 
 	setHTMLFlag := func(enabled bool) {
-		var active []experiments.Experiment
-		for _, e := range srv.experimentRegistry().All() {
-			if e.Name == experiments.ArtifactsHTMLReviews {
-				e.Default = enabled
-			}
-			active = append(active, e)
-		}
-		reg, rerr := experiments.NewRegistry(active, nil)
-		require.NoError(t, rerr)
-		srv.experiments = reg
+		setServerExperimentDefault(t, srv, experiments.ArtifactsHTMLReviews, enabled)
 	}
 	setHTMLFlag(true)
 
@@ -549,16 +513,7 @@ func TestHTMLDiscussionSubmitMention_SingleConnSQLiteNoDeadlock(t *testing.T) {
 	srv, s := testServer(t)
 	enableArtifactsForTest(t, srv)
 
-	var active []experiments.Experiment
-	for _, e := range srv.experimentRegistry().All() {
-		if e.Name == experiments.ArtifactsHTMLReviews {
-			e.Default = true
-		}
-		active = append(active, e)
-	}
-	reg, err := experiments.NewRegistry(active, nil)
-	require.NoError(t, err)
-	srv.experiments = reg
+	setServerExperimentDefault(t, srv, experiments.ArtifactsHTMLReviews, true)
 
 	// Share the exact same single-connection SQLite *sql.DB between Ent and
 	// artifacts.Store, matching production single-node SQLite Hubs.
