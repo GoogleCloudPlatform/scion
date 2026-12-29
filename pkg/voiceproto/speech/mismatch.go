@@ -117,12 +117,13 @@ func ClassifyMismatch(approved, transcript string) MismatchSubreason {
 	if VerifyTranscript(approved, transcript) != VerifyMismatch {
 		return MismatchNone
 	}
-	want, got := tokenize(approved), tokenize(transcript)
+	wantText, gotText := tokenizeWithKeys(approved), tokenizeWithKeys(transcript)
+	want, got := wantText.tokens, gotText.tokens
 	if len(want) == 0 {
 		return MismatchApprovedEmpty
 	}
 	exactWant, exactGot := exactTokens(approved), exactTokens(transcript)
-	if !numbersEqual(want, got) || !slices.Equal(numericSignsOf(approved), numericSignsOf(transcript)) || !slices.Equal(valueUnitsOf(exactWant), valueUnitsOf(exactGot)) || !slices.Equal(magnitudeOf(want), magnitudeOf(got)) {
+	if !numbersEqual(want, got) || !numericSignsMatch(want, got, wantText.signKeys, gotText.signKeys) || !slices.Equal(valueUnitsOf(exactWant), valueUnitsOf(exactGot)) || !slices.Equal(magnitudeOf(want), magnitudeOf(got)) {
 		// Spoken symbols such as "percent" never add numbers, so a number,
 		// unit, or magnitude difference is its own class.
 		return MismatchNumbers
