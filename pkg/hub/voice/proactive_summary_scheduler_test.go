@@ -483,6 +483,40 @@ func TestProactiveScheduler_SummaryFirst_BothAdapters(t *testing.T) {
 					require.False(t, isStart, "no playback.start may be emitted when sensitivity flips before claim")
 				}
 			})
+
+			t.Run("preview_path_sensitivity_flip_before_claim_blocks_playback", func(t *testing.T) {
+				h := newParityHarness(t, provider, false, "")
+				sr := newScriptedReplyRendererHTTP(t, provider, proactiveSafeSummary)
+				h.sched.replyRenderer = sr.renderer
+				h.sched.replyRendererEnabled = func() bool { return true }
+				h.accessResult = SourceAccessResult{
+					Allowed:            true,
+					SenderAgentSlug:    "scout",
+					ProjectSlug:        "atlas",
+					Sensitive:          false,
+					FullBodyAuthorized: false,
+					SourceMessageBody:  proactiveLongFullBody,
+				}
+				h.onVerifyAccess = func(callNum int, _ *store.VoiceProactiveUpdate) {
+					if callNum == 1 {
+						// Flip Sensitive=true before claim recheck while on the preview path (usedSummary==false).
+						h.mu.Lock()
+						h.accessResult.Sensitive = true
+						h.mu.Unlock()
+					}
+				}
+
+				_ = h.seedUpdate(proactiveShortPreview, h.clock())
+				h.advance(2 * time.Second)
+				require.False(t, h.sched.EvaluateAndSpeak(ctx), "preview-path sensitivity flip at claim recheck must abort playback")
+				require.Equal(t, int64(0), sr.hits.Load(), "preview path must make 0 renderer calls")
+				for _, it := range h.rec.Session.DrainOutboundOrdered() {
+					_, isStart := it.Message.(voiceproto.PlaybackStartMessage)
+					require.False(t, isStart, "no playback.start may be emitted when preview-path sensitivity flips before claim")
+				}
+				_, hasActive := h.rec.Session.ActiveUpdateRef()
+				require.False(t, hasActive, "aborted playback must not record spoken update in session history")
+			})
 		})
 	}
 }
