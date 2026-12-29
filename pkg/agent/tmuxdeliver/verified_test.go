@@ -1699,6 +1699,185 @@ func TestDeliverVerified_PerAttemptConfirmDeadlineClamp(t *testing.T) {
 	}
 }
 
+func TestDeliverVerified_StrictHookReadiness_NoBlindPaste(t *testing.T) {
+	const nonce = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	base := time.Unix(1700000000, 0)
+
+	t.Run("experiment_on_missing_marker_returns_not_ready_timeout", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		markerPath := filepath.Join(dir, "ready-marker")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		_ = os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   time.Second,
+			Timeout:  2 * time.Second,
+		})), 0o644)
+
+		clk := newFakeClock(base)
+		runner := &fakeVerifiedRunner{hasSession: true, createdAt: base.Unix()}
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:       state.ReadyStrategyHook,
+			ReadySettle:         time.Second,
+			ReadyTimeout:        2 * time.Second,
+			SubmitKeys:          []string{"Enter"},
+			Verify:              state.DeliveryVerifyNone,
+			StrictHookReadiness: true,
+		}, "hello", VerifiedOptions{
+			Runner:            runner,
+			InitRunPath:       initPath,
+			ReadyMarkerPath:   markerPath,
+			ReadyTimedOutPath: filepath.Join(dir, "ready-timedout"),
+			LockPath:          lockPath,
+			ReadyPollInterval: 500 * time.Millisecond,
+			IsBusy:            func() bool { return false },
+			Now:               clk.Now,
+			Sleep:             clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeNotReadyTimeout || res.Stage != StageReady {
+			t.Fatalf("got outcome=%q stage=%q, want not_ready_timeout/ready", res.Outcome, res.Stage)
+		}
+		if runner.pasteCount != 0 {
+			t.Fatalf("pasteCount = %d, want 0 (must not blind-paste)", runner.pasteCount)
+		}
+		if res.ReadyDiag == nil || res.ReadyDiag.Reason != ReadyReasonMarkerMissing {
+			t.Fatalf("ReadyDiag = %+v, want reason=%q", res.ReadyDiag, ReadyReasonMarkerMissing)
+		}
+	})
+
+	t.Run("experiment_on_no_session_returns_not_ready_timeout", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		markerPath := filepath.Join(dir, "ready-marker")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		_ = os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   time.Second,
+			Timeout:  2 * time.Second,
+		})), 0o644)
+
+		clk := newFakeClock(base)
+		runner := &fakeVerifiedRunner{hasSession: false}
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:       state.ReadyStrategyHook,
+			ReadySettle:         time.Second,
+			ReadyTimeout:        2 * time.Second,
+			SubmitKeys:          []string{"Enter"},
+			Verify:              state.DeliveryVerifyNone,
+			StrictHookReadiness: true,
+		}, "hello", VerifiedOptions{
+			Runner:            runner,
+			InitRunPath:       initPath,
+			ReadyMarkerPath:   markerPath,
+			ReadyTimedOutPath: filepath.Join(dir, "ready-timedout"),
+			LockPath:          lockPath,
+			ReadyPollInterval: 500 * time.Millisecond,
+			IsBusy:            func() bool { return false },
+			Now:               clk.Now,
+			Sleep:             clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeNotReadyTimeout || res.Stage != StageReady {
+			t.Fatalf("got outcome=%q stage=%q, want not_ready_timeout/ready", res.Outcome, res.Stage)
+		}
+		if runner.pasteCount != 0 {
+			t.Fatalf("pasteCount = %d, want 0 (must not blind-paste)", runner.pasteCount)
+		}
+		if res.ReadyDiag == nil || res.ReadyDiag.Reason != ReadyReasonNoSession {
+			t.Fatalf("ReadyDiag = %+v, want reason=%q", res.ReadyDiag, ReadyReasonNoSession)
+		}
+	})
+
+	t.Run("experiment_off_preserves_legacy_blind_paste", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		markerPath := filepath.Join(dir, "ready-marker")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		_ = os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   time.Second,
+			Timeout:  2 * time.Second,
+		})), 0o644)
+
+		clk := newFakeClock(base)
+		runner := &fakeVerifiedRunner{hasSession: true, createdAt: base.Unix()}
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:       state.ReadyStrategyHook,
+			ReadySettle:         time.Second,
+			ReadyTimeout:        2 * time.Second,
+			SubmitKeys:          []string{"Enter"},
+			Verify:              state.DeliveryVerifyNone,
+			StrictHookReadiness: false,
+		}, "hello", VerifiedOptions{
+			Runner:            runner,
+			InitRunPath:       initPath,
+			ReadyMarkerPath:   markerPath,
+			ReadyTimedOutPath: filepath.Join(dir, "ready-timedout"),
+			LockPath:          lockPath,
+			ReadyPollInterval: 500 * time.Millisecond,
+			IsBusy:            func() bool { return false },
+			Now:               clk.Now,
+			Sleep:             clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeDelivered || runner.pasteCount != 1 {
+			t.Fatalf("got %+v pastes=%d, want legacy delivered with 1 paste when experiment OFF", res, runner.pasteCount)
+		}
+	})
+
+	t.Run("delay_strategy_unaffected_when_experiment_on", func(t *testing.T) {
+		dir := t.TempDir()
+		lockPath := filepath.Join(dir, "deliver.lock")
+		clk := newFakeClock(base)
+		runner := &fakeVerifiedRunner{hasSession: false}
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:       state.ReadyStrategyDelay,
+			ReadySettle:         time.Second,
+			ReadyTimeout:        2 * time.Second,
+			SubmitKeys:          []string{"Enter"},
+			Verify:              state.DeliveryVerifyNone,
+			StrictHookReadiness: true,
+		}, "hello", VerifiedOptions{
+			Runner:            runner,
+			LockPath:          lockPath,
+			ReadyDeadline:     base.Add(2 * time.Second),
+			ReadyPollInterval: 500 * time.Millisecond,
+			IsBusy:            func() bool { return false },
+			Now:               clk.Now,
+			Sleep:             clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeDelivered || runner.pasteCount != 1 {
+			t.Fatalf("got %+v pastes=%d, want delay strategy unaffected (delivered, 1 paste)", res, runner.pasteCount)
+		}
+	})
+
+	t.Run("resolve_verified_spec_reads_SCION_HUB_EXPERIMENTS", func(t *testing.T) {
+		envOn := func(k string) string {
+			if k == "SCION_HUB_EXPERIMENTS" {
+				return "hub.conduit, lifecycle.session_start_stall_detection ,hub.conduit_deliver"
+			}
+			return ""
+		}
+		specOn, err := ResolveVerifiedSpec(ResolveSpecOptions{Getenv: envOn})
+		if err != nil || !specOn.StrictHookReadiness {
+			t.Fatalf("expected StrictHookReadiness=true, got %+v err=%v", specOn, err)
+		}
+
+		envOff := func(k string) string {
+			if k == "SCION_HUB_EXPERIMENTS" {
+				return "hub.conduit,hub.conduit_deliver"
+			}
+			return ""
+		}
+		specOff, err := ResolveVerifiedSpec(ResolveSpecOptions{Getenv: envOff})
+		if err != nil || specOff.StrictHookReadiness {
+			t.Fatalf("expected StrictHookReadiness=false, got %+v err=%v", specOff, err)
+		}
+	})
+}
+
 func TestAcquireDeliverLock_AllPlatforms(t *testing.T) {
 	dir := t.TempDir()
 	lockA := filepath.Join(dir, "deliver-a.lock")

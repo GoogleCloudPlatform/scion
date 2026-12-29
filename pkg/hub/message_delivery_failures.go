@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -823,6 +824,99 @@ func (s *Server) notifyStoredMessageSenderFailed(ctx context.Context, agent *sto
 		cp.DispatchState = store.MessageDispatchFailed
 		cp.DispatchFailureReason = &reason
 		s.events.PublishUserMessage(ctx, &cp, nil, nil, s.decisionResponseEventOption(ctx, &cp))
+	}
+
+	// Scheduled message creator failure notification (ptone/scion#13099):
+	// scheduled messages preserve Sender="scheduler" / SenderID="SCHEDULER" on
+	// the wire; update the linked scheduled event and notify the schedule's
+	// creator (rate-limited per (schedule_id, target_agent_id)).
+	if msg.Sender == "scheduler" && msg.SenderID == "SCHEDULER" && msg.ScheduledEventID != "" {
+		notifyScheduledMessageCreatorFailed(ctx, s, agent, msg, reason)
+	}
+}
+
+func notifyScheduledMessageCreatorFailed(ctx context.Context, s *Server, agent *store.Agent, msg *store.Message, reason string) {
+	if s == nil || s.store == nil || msg == nil || msg.ScheduledEventID == "" {
+		return
+	}
+	evt, err := s.store.GetScheduledEvent(ctx, msg.ScheduledEventID)
+	if err != nil || evt == nil {
+		return
+	}
+	if msg.ProjectID != "" && evt.ProjectID != "" && evt.ProjectID != msg.ProjectID {
+		return
+	}
+
+	sanitizedReason := sanitizeFailureReason(reason)
+	if evt.Status == store.ScheduledEventFired {
+		if uerr := s.store.UpdateScheduledEventStatus(ctx, evt.ID, store.ScheduledEventFailed, evt.FiredAt, sanitizedReason); uerr != nil {
+			slog.WarnContext(ctx, "scheduler delivery failure: failed to update linked scheduled event status",
+				"event_id", evt.ID, "message_id", msg.ID, "error", uerr)
+		}
+	}
+
+	creatorID := evt.CreatedBy
+	if creatorID == "" {
+		return
+	}
+	scheduleKey := evt.ScheduleID
+	if scheduleKey == "" {
+		scheduleKey = evt.ID
+	}
+	targetAgentID := msg.RecipientID
+	if targetAgentID == "" && agent != nil {
+		targetAgentID = agent.ID
+	}
+	if !s.holdRuntime().schedDeliveryFailCooldown.Allow(scheduleKey, targetAgentID, s.fireNotifyNow(), DefaultFireNotifyCooldown) {
+		return
+	}
+
+	projectID := evt.ProjectID
+	if projectID == "" {
+		projectID = msg.ProjectID
+	}
+	var agentSlug string
+	if agent != nil && agent.Slug != "" {
+		agentSlug = agent.Slug
+	} else {
+		agentSlug = strings.TrimPrefix(msg.Recipient, "agent:")
+	}
+
+	if evt.InitiatorPrincipalKind == "agent" || evt.InitiatorPrincipalKind == "" {
+		if creatorAgent, aerr := s.store.GetAgent(ctx, creatorID); aerr == nil && creatorAgent != nil {
+			if projectID != "" && creatorAgent.ProjectID != projectID {
+				return
+			}
+			if proxy := s.GetMessageBrokerProxy(); proxy != nil {
+				proxy.publishDeliveryFailed(ctx, projectID, agentSlug, &messages.StructuredMessage{
+					Sender:   "agent:" + creatorAgent.Slug,
+					SenderID: creatorAgent.ID,
+				}, errors.New(reason))
+			}
+			return
+		}
+		if evt.InitiatorPrincipalKind == "agent" {
+			return
+		}
+	}
+
+	creatorUser, uerr := s.store.GetUser(ctx, creatorID)
+	if uerr != nil || creatorUser == nil {
+		return
+	}
+	noticeMsg := fmt.Sprintf("Scheduled message delivery failed to agent %q: %s", agentSlug, sanitizedReason)
+	if werr := s.writeUserNotification(ctx, userNotice{
+		Kind:             store.NotificationKindScheduleWakeFailed,
+		ResourceType:     store.NotificationResourceScheduledEvent,
+		ResourceID:       evt.ID,
+		Status:           "DELIVERY_FAILED",
+		ProjectID:        projectID,
+		SubscriberUserID: creatorUser.ID,
+		AgentID:          targetAgentID,
+		Message:          noticeMsg,
+	}); werr != nil {
+		slog.WarnContext(ctx, "scheduler delivery failure: failed to write creator user notification",
+			"event_id", evt.ID, "creator_id", creatorUser.ID, "error", werr)
 	}
 }
 

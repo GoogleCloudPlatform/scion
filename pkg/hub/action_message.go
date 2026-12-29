@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sessionstall"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -662,6 +663,15 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 			if scheduledFireAborted(ctx) {
 				return hubfire.FireOutcome{}, errScheduledWakeShutdown
 			}
+			if errors.Is(wakeErr, errAgentSessionStalled) {
+				slog.Warn("Scheduler: woken message target stalled during initialization before SessionStart",
+					"eventID", fireID, "scheduleID", scheduleID, "agent_id", agent.ID, "agentName", agent.Name)
+				return hubfire.FireOutcome{
+					Status:        hubfire.FireStatusFailed,
+					Error:         sessionstall.ErrTargetSessionStalledMessage,
+					TargetAgentID: agent.ID,
+				}, nil
+			}
 			if isOfflineQueue {
 				if out, ok := s.offlineQueueOutcomeForAgent(ctx, agent, true); ok {
 					return out, nil
@@ -682,6 +692,17 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 			}
 			return hubfire.FireOutcome{}, wakeErr
 		}
+	} else if sessionstall.IsSessionStalled(agent) {
+		slog.Warn("Scheduler: scheduled message target is stalled during initialization before SessionStart",
+			"eventID", fireID,
+			"scheduleID", scheduleID,
+			"agent_id", agent.ID,
+			"agentName", agent.Name)
+		return hubfire.FireOutcome{
+			Status:        hubfire.FireStatusFailed,
+			Error:         sessionstall.ErrTargetSessionStalledMessage,
+			TargetAgentID: agent.ID,
+		}, nil
 	} else if phaseErr := s.validateAgentDeliverable(agent); phaseErr != nil {
 		if isOfflineQueue {
 			if out, ok := s.offlineQueueOutcomeForAgent(ctx, agent, false); ok {
@@ -836,7 +857,8 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		fireHeld, fireDispatchErr = s.holdMessageAwaitingReady(dispatchCtx, agent, holdMsgID, storeMsg)
 	}
 	if !fireHeld && fireDispatchErr == nil {
-		_, fireDispatchErr = s.holdOrDispatch(dispatchCtx, agent, holdMsgID, storeMsg, func() error {
+		var heldByDispatch bool
+		heldByDispatch, fireDispatchErr = s.holdOrDispatch(dispatchCtx, agent, holdMsgID, storeMsg, func() error {
 			return dispatchWithBrokerRetry(
 				dispatchCtx,
 				s.deliveryMarker(),
@@ -933,6 +955,9 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 				}),
 			)
 		})
+		if heldByDispatch {
+			fireHeld = true
+		}
 	}
 	if err := fireDispatchErr; err != nil {
 		if errors.Is(err, errDispatchedEventDuplicateRow) {
@@ -964,6 +989,13 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		}
 		if storeMsg != nil {
 			_ = s.markFailed(retryCtx, storeMsg.ID, err.Error())
+		}
+		if errors.Is(err, errAgentSessionStalled) {
+			return hubfire.FireOutcome{
+				Status:        hubfire.FireStatusFailed,
+				Error:         sessionstall.ErrTargetSessionStalledMessage,
+				TargetAgentID: agent.ID,
+			}, nil
 		}
 		var capErr *scheduler.WakeCapacityError
 		if isScheduledFire && errors.As(err, &capErr) {
@@ -1023,7 +1055,11 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	// context set by the caller so a deferred message is distinguishable in
 	// logs from a live send.
 	executor, _ := ExecutorContextFromContext(ctx)
-	slog.Info("Scheduler: message delivered to agent",
+	logMsg := "Scheduler: message dispatched to agent"
+	if fireHeld {
+		logMsg = "Scheduler: message held awaiting harness readiness"
+	}
+	slog.Info(logMsg,
 		"eventID", fireID, "agent_id", agent.ID, "agentName", agent.Name,
 		"initiator_principal_kind", auth.PrincipalKind,
 		"initiator_credential_kind", auth.CredentialKind,

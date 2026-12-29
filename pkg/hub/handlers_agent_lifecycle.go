@@ -132,6 +132,7 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 	status.ReportSource = store.StatusReportSourceAgent
 	status.ReportRunID = presentedAgentTokenRunID(ctx)
 	_, status.ReportAgentToken = identity.(AgentIdentity)
+	var sessionStalled bool
 	if statusUpdateTouchesGuardedFields(status) {
 		agent, err := s.store.GetAgent(ctx, id)
 		if err != nil {
@@ -247,6 +248,7 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 		// ignore late-arrival races once SessionConfirmedAt is set, and mark
 		// session confirmation on SessionStart / Harness ready / turn hooks.
 		if stalled, ignored := sessionstall.ApplyStatusUpdate(agent, &status, s.experimentEnabled(experiments.SessionStartStallDetection)); stalled {
+			sessionStalled = true
 			reason := ""
 			if status.StallReason != nil {
 				reason = *status.StallReason
@@ -323,6 +325,9 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 				s.events.PublishAgentStatus(publishCtx, agent)
 			}
 			s.logAgentErrorPhaseEntry(before, agent, errorPhaseSourceAgentStatus)
+			if sessionStalled && sessionstall.IsSessionStalled(agent) {
+				s.expireHeldMessagesForAgent(ctx, id, sessionstall.ReasonSessionStartTimeout, store.MessageHoldKindReady)
+			}
 			if agentShouldRedriveOnStatusChange(before, agent) {
 				s.clearNotReadyBackoff(agent.ID)
 				s.scheduleHeldMessageRedrive(agent.ID)
