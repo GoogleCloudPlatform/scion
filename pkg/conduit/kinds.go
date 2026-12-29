@@ -69,14 +69,18 @@ const (
 	StreamSSH    StreamKind = grant.StreamKindSSH
 	StreamLogs   StreamKind = grant.StreamKindLogs
 	StreamEvents StreamKind = grant.StreamKindEvents
+	// StreamDesktopWatch is the watch-only desktop capture view; only a
+	// desktop target accepts it.
+	StreamDesktopWatch StreamKind = grant.StreamKindDesktopWatch
 )
 
 var streamToProto = map[StreamKind]conduitv1.StreamKind{
-	StreamTCP:    conduitv1.StreamKind_STREAM_KIND_TCP,
-	StreamPTY:    conduitv1.StreamKind_STREAM_KIND_PTY,
-	StreamSSH:    conduitv1.StreamKind_STREAM_KIND_SSH,
-	StreamLogs:   conduitv1.StreamKind_STREAM_KIND_LOGS,
-	StreamEvents: conduitv1.StreamKind_STREAM_KIND_EVENTS,
+	StreamTCP:          conduitv1.StreamKind_STREAM_KIND_TCP,
+	StreamPTY:          conduitv1.StreamKind_STREAM_KIND_PTY,
+	StreamSSH:          conduitv1.StreamKind_STREAM_KIND_SSH,
+	StreamLogs:         conduitv1.StreamKind_STREAM_KIND_LOGS,
+	StreamEvents:       conduitv1.StreamKind_STREAM_KIND_EVENTS,
+	StreamDesktopWatch: conduitv1.StreamKind_STREAM_KIND_DESKTOP_WATCH,
 }
 
 // Proto converts k to its wire enum (UNSPECIFIED for unknown kinds).

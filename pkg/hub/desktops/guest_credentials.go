@@ -91,6 +91,12 @@ type GuestCredentials struct {
 	Now          func() time.Time
 	BootstrapTTL time.Duration
 	TokenTTL     time.Duration
+	// CurrentEpoch, when set, returns the relay registry's authoritative
+	// connection epoch for a desktop allocation (the durable per-principal
+	// counter). BindEpoch then binds only exactly that epoch, so a direct
+	// Bind with a lower (or any other) epoch is refused even when it
+	// bypasses the relay's admission path.
+	CurrentEpoch func(ctx context.Context, allocationID string) (int64, error)
 }
 
 // NewGuestCredentials returns a service over st with default lifetimes.
@@ -319,6 +325,15 @@ func (g *GuestCredentials) BindEpoch(ctx context.Context, bindingID, sessionID s
 	b, err := g.binding(ctx, bindingID)
 	if err != nil {
 		return err
+	}
+	if g.CurrentEpoch != nil {
+		cur, err := g.CurrentEpoch(ctx, b.AllocationID)
+		if err != nil {
+			return err
+		}
+		if epoch <= 0 || epoch != cur {
+			return denied(store.DesktopGuestStaleEpoch)
+		}
 	}
 	_, err = g.Store.BindDesktopGuestEpoch(ctx, bindingID, sessionID, epoch, LaunchOfBinding(b))
 	return mapGuestErr(err)

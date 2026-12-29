@@ -97,8 +97,8 @@ func (PrincipalKind) EnumDescriptor() ([]byte, []int) {
 }
 
 // StreamKind defines the target-side semantics of a stream. Canonical
-// strings: tcp, pty, ssh, logs, events. The zero value is rejected so that
-// an unset kind never means tcp.
+// strings: tcp, pty, ssh, logs, events, desktop-watch. The zero value is
+// rejected so that an unset kind never means tcp.
 type StreamKind int32
 
 const (
@@ -108,6 +108,9 @@ const (
 	StreamKind_STREAM_KIND_SSH         StreamKind = 3
 	StreamKind_STREAM_KIND_LOGS        StreamKind = 4
 	StreamKind_STREAM_KIND_EVENTS      StreamKind = 5
+	// A watch-only view of a managed desktop guest's local capture source.
+	// Only a desktop target accepts it, and it carries no input or control.
+	StreamKind_STREAM_KIND_DESKTOP_WATCH StreamKind = 6
 )
 
 // Enum value maps for StreamKind.
@@ -119,14 +122,16 @@ var (
 		3: "STREAM_KIND_SSH",
 		4: "STREAM_KIND_LOGS",
 		5: "STREAM_KIND_EVENTS",
+		6: "STREAM_KIND_DESKTOP_WATCH",
 	}
 	StreamKind_value = map[string]int32{
-		"STREAM_KIND_UNSPECIFIED": 0,
-		"STREAM_KIND_TCP":         1,
-		"STREAM_KIND_PTY":         2,
-		"STREAM_KIND_SSH":         3,
-		"STREAM_KIND_LOGS":        4,
-		"STREAM_KIND_EVENTS":      5,
+		"STREAM_KIND_UNSPECIFIED":   0,
+		"STREAM_KIND_TCP":           1,
+		"STREAM_KIND_PTY":           2,
+		"STREAM_KIND_SSH":           3,
+		"STREAM_KIND_LOGS":          4,
+		"STREAM_KIND_EVENTS":        5,
+		"STREAM_KIND_DESKTOP_WATCH": 6,
 	}
 )
 
@@ -1856,7 +1861,7 @@ const file_conduit_v1_conduit_proto_rawDesc = "" +
 	"\x14PRINCIPAL_KIND_AGENT\x10\x02\x12\x17\n" +
 	"\x13PRINCIPAL_KIND_USER\x10\x03\x12\x1d\n" +
 	"\x19PRINCIPAL_KIND_RELAY_PEER\x10\x04\x12\x1a\n" +
-	"\x16PRINCIPAL_KIND_DESKTOP\x10\x05*\x96\x01\n" +
+	"\x16PRINCIPAL_KIND_DESKTOP\x10\x05*\xb5\x01\n" +
 	"\n" +
 	"StreamKind\x12\x1b\n" +
 	"\x17STREAM_KIND_UNSPECIFIED\x10\x00\x12\x13\n" +
@@ -1864,7 +1869,8 @@ const file_conduit_v1_conduit_proto_rawDesc = "" +
 	"\x0fSTREAM_KIND_PTY\x10\x02\x12\x13\n" +
 	"\x0fSTREAM_KIND_SSH\x10\x03\x12\x14\n" +
 	"\x10STREAM_KIND_LOGS\x10\x04\x12\x16\n" +
-	"\x12STREAM_KIND_EVENTS\x10\x05BAZ?github.com/GoogleCloudPlatform/scion/proto/conduit/v1;conduitv1b\x06proto3"
+	"\x12STREAM_KIND_EVENTS\x10\x05\x12\x1d\n" +
+	"\x19STREAM_KIND_DESKTOP_WATCH\x10\x06BAZ?github.com/GoogleCloudPlatform/scion/proto/conduit/v1;conduitv1b\x06proto3"
 
 var (
 	file_conduit_v1_conduit_proto_rawDescOnce sync.Once

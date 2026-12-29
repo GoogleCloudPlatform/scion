@@ -36,6 +36,7 @@ func TestStreamKindsMatchGrant(t *testing.T) {
 		{StreamSSH, "ssh", grant.StreamKindSSH, conduitv1.StreamKind_STREAM_KIND_SSH},
 		{StreamLogs, "logs", grant.StreamKindLogs, conduitv1.StreamKind_STREAM_KIND_LOGS},
 		{StreamEvents, "events", grant.StreamKindEvents, conduitv1.StreamKind_STREAM_KIND_EVENTS},
+		{StreamDesktopWatch, "desktop-watch", grant.StreamKindDesktopWatch, conduitv1.StreamKind_STREAM_KIND_DESKTOP_WATCH},
 	}
 	for _, tt := range tests {
 		t.Run(tt.wire, func(t *testing.T) {

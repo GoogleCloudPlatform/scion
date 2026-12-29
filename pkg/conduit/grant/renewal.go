@@ -111,7 +111,7 @@ func (c *RenewalClaims) validate() error {
 	case !c.AuthzUntil.After(c.NotBefore):
 		return fmt.Errorf("%w: authz_until must be after nbf", ErrInvalidClaims)
 	}
-	return nil
+	return DesktopWatchPairing(c.Target, c.Stream, c.Via, true)
 }
 
 // MintRenewal signs a renewal grant with signer. Like Mint it fills
