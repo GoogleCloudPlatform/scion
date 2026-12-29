@@ -390,6 +390,8 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/agent/command-requests":                                       "agent-token:agent-command-requests",
 	"/api/v1/agent/command-requests/":                                      "agent-token:agent-command-requests",
 	"/api/v1/conduit":                                                      "agent-token:conduit",
+	"/api/v1/desktop-guest/redeem":                                         "public:desktop-guest",
+	"/api/v1/desktop-guest/refresh":                                        "public:desktop-guest",
 	"/api/v1/system/fs/list":                                               "workstation:filesystem",
 	"/api/v1/system/fs/mkdir":                                              "workstation:filesystem",
 	"/api/v1/system/fs/validate-path":                                      "workstation:filesystem",
