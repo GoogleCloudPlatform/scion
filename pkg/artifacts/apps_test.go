@@ -194,6 +194,266 @@ func TestAppManifestV1_PreferredPlacement(t *testing.T) {
 	}
 }
 
+func TestAppManifestV1_ActionConfirmation(t *testing.T) {
+	// 1. Omitted confirmation produces byte-identical contract_json and manifest_digest.
+	omittedRaw := `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"type":"boolean"}}}]}`
+	omittedContract, omittedDigest, omittedJSON, err := ParseAndValidateAppManifest([]byte(omittedRaw), "index.html")
+	if err != nil {
+		t.Fatalf("omitted confirmation: %v", err)
+	}
+	wantSum := sha256.Sum256([]byte(omittedRaw))
+	if omittedDigest != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("omitted manifest_digest = %q, want %q", omittedDigest, hex.EncodeToString(wantSum[:]))
+	}
+	wantOmittedJSON := `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"kind":"boolean","type":"boolean"}}}]}`
+	if omittedJSON != wantOmittedJSON {
+		t.Fatalf("omitted contract_json = %s, want %s", omittedJSON, wantOmittedJSON)
+	}
+	if omittedContract.Actions[0].Confirmation != "" {
+		t.Fatalf("expected empty Confirmation when omitted, got %q", omittedContract.Actions[0].Confirmation)
+	}
+	if got := omittedContract.Actions[0].EffectiveConfirmation(); got != AppActionConfirmationDefault {
+		t.Fatalf("EffectiveConfirmation() = %q, want %q", got, AppActionConfirmationDefault)
+	}
+
+	// 2. Each allowlisted confirmation value parses, serializes, and round-trips cleanly.
+	for _, want := range []string{
+		AppActionConfirmationDefault,
+		AppActionConfirmationNone,
+		AppActionConfirmationAlways,
+	} {
+		t.Run("valid/"+want, func(t *testing.T) {
+			raw := `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"ping","label":"Ping","mode":"typed","confirmation":"` + want + `","input":{},"output":{"ok":{"type":"boolean"}}}]}`
+			contract, digest, contractJSON, err := ParseAndValidateAppManifest([]byte(raw), "index.html")
+			if err != nil {
+				t.Fatalf("ParseAndValidateAppManifest(%q): %v", want, err)
+			}
+			if digest == omittedDigest {
+				t.Fatalf("expected distinct manifest_digest when confirmation=%q is added", want)
+			}
+			if contract.Actions[0].Confirmation != want {
+				t.Fatalf("Confirmation = %q, want %q", contract.Actions[0].Confirmation, want)
+			}
+			if got := contract.Actions[0].EffectiveConfirmation(); got != want {
+				t.Fatalf("EffectiveConfirmation() = %q, want %q", got, want)
+			}
+			v := &AppVersion{ContractJSON: contractJSON}
+			rt, err := v.ParseContract()
+			if err != nil {
+				t.Fatalf("ParseContract: %v", err)
+			}
+			if rt.Actions[0].Confirmation != want || rt.Actions[0].EffectiveConfirmation() != want {
+				t.Fatalf("round-trip Confirmation = %q (effective %q), want %q", rt.Actions[0].Confirmation, rt.Actions[0].EffectiveConfirmation(), want)
+			}
+		})
+	}
+
+	// 3. EffectiveConfirmation fails closed to "always" on any unrecognized non-empty value.
+	for _, unexpected := range []string{"never", "NONE", "prompt", "optional"} {
+		a := AppActionContract{Name: "ping", Confirmation: unexpected}
+		if got := a.EffectiveConfirmation(); got != AppActionConfirmationAlways {
+			t.Fatalf("EffectiveConfirmation(%q) = %q, want %q", unexpected, got, AppActionConfirmationAlways)
+		}
+	}
+
+	// 4. ModifyAppActionContract explicitly declares "always".
+	mod := ModifyAppActionContract()
+	if mod.Confirmation != AppActionConfirmationAlways || mod.EffectiveConfirmation() != AppActionConfirmationAlways {
+		t.Fatalf("ModifyAppActionContract().Confirmation = %q (effective %q), want %q",
+			mod.Confirmation, mod.EffectiveConfirmation(), AppActionConfirmationAlways)
+	}
+
+	// 5. Invalid values and unknown action members fail publish with ErrInvalidAppManifest.
+	invalidCases := []struct {
+		name    string
+		raw     string
+		wantSub string
+	}{
+		{"empty", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":"","input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"never", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":"never","input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"prompt", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":"prompt","input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"optional", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":"optional","input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"uppercase", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":"NONE","input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"whitespace", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":" none ","input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"null", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":null,"input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"bool_true", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":true,"input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"bool_false", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":false,"input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"number", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":123,"input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"object", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":{},"input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"array", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":["none"],"input":{},"output":{"ok":{"type":"boolean"}}}]}`, `actions[0].confirmation must be "default", "none", or "always"`},
+		{"duplicate", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirmation":"none","confirmation":"always","input":{},"output":{"ok":{"type":"boolean"}}}]}`, `duplicate`},
+		{"unknown_action_key", `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"a","label":"A","mode":"typed","confirm":"none","input":{},"output":{"ok":{"type":"boolean"}}}]}`, `unknown member`},
+	}
+	for _, tc := range invalidCases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			_, _, _, err := ParseAndValidateAppManifest([]byte(tc.raw), "index.html")
+			if !errors.Is(err, ErrInvalidAppManifest) {
+				t.Fatalf("expected ErrInvalidAppManifest for %s, got %v", tc.name, err)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("error %q does not contain %q", err.Error(), tc.wantSub)
+			}
+		})
+	}
+}
+
+func TestAppHTTP_LoadProjectsActionConfirmation(t *testing.T) {
+	ctx := context.Background()
+	db, _ := testBackends()[0].open(t)
+	st := NewStore(db, testBackends()[0].driver)
+	if err := st.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	artID := uuid.NewString()
+	verID := uuid.NewString()
+	v := &Version{
+		ID:            verID,
+		ArtifactID:    artID,
+		Seq:           1,
+		Kind:          VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: PrincipalKindAgent,
+		CreatedByRef:  "agent-1",
+		CreatedAt:     now,
+		State:         VersionStatePending,
+	}
+	if err := st.CreatePending(ctx, &Artifact{
+		ID:        artID,
+		ScopeKind: ScopeKindProject,
+		ScopeRef:  "proj-1",
+		OwnerKind: PrincipalKindAgent,
+		OwnerRef:  "agent-1",
+		Title:     "Tic-Tac-Toe",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, v, []File{{
+		VersionID: verID,
+		Path:      "index.html",
+		Size:      10,
+		SHA256:    strings.Repeat("a", 64),
+		MediaType: "text/html",
+		Origin:    FileOriginUpload,
+	}}, nil); err != nil {
+		t.Fatalf("CreatePending: %v", err)
+	}
+	claim, err := st.ClaimFinalize(ctx, artID, v.Seq, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("ClaimFinalize: %v", err)
+	}
+	manifestRaw := `{
+		"schemaVersion": 1,
+		"entry": "index.html",
+		"actions": [
+			{"name":"make_move","label":"Play cell","mode":"typed","confirmation":"none","input":{},"output":{"ok":{"type":"boolean"}}},
+			{"name":"new_game","label":"New game","mode":"typed","input":{},"output":{"ok":{"type":"boolean"}}},
+			{"name":"rematch","label":"Rematch","mode":"typed","confirmation":"default","input":{},"output":{"ok":{"type":"boolean"}}},
+			{"name":"reset_scores","label":"Reset board & scores","mode":"typed","confirmation":"always","input":{},"output":{"ok":{"type":"boolean"}}}
+		]
+	}`
+	_, digest, contractJSON, err := ParseAndValidateAppManifest([]byte(manifestRaw), "index.html")
+	if err != nil {
+		t.Fatalf("ParseAndValidateAppManifest: %v", err)
+	}
+	if _, _, err := st.FinalizeVersionWithApp(ctx, artID, v.Seq, claim, nil, 0, &AppVersionDecl{
+		ProjectID:      "proj-1",
+		OwnerAgentID:   "agent-1",
+		ManifestDigest: digest,
+		ContractJSON:   contractJSON,
+	}); err != nil {
+		t.Fatalf("FinalizeVersionWithApp: %v", err)
+	}
+
+	appPurpose := keyring.NewPurpose("artifact_app_binding_signing_key", func(s []byte) []byte {
+		sum := sha256.Sum256(append([]byte("app:"), s...))
+		return sum[:]
+	})
+	keys := AppBindingKeys{
+		Ring:    keyring.Legacy("super-secret-ring-material-32bytes").Signing(),
+		Purpose: appPurpose,
+	}
+	local, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "b", LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("storage.NewLocal: %v", err)
+	}
+	host := &appTestHost{
+		kind: PrincipalKindUser,
+		ref:  "user-ada",
+		perms: map[string]bool{
+			PermissionRead:      true,
+			PermissionAppInvoke: true,
+		},
+	}
+	svc := NewService(host)
+	svc.SetStore(st)
+	svc.SetBlobStorage(local, "hub-1")
+	svc.SetAppHost(&stubAppHost{enabled: true, keys: keys, ownerAvailability: AppOwnerAvailabilityAvailable})
+
+	// 1. Unaware client (omitting capabilities) loading a policy-bearing version
+	// must NOT receive an actionable binding.
+	unawareReq := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/load", bytes.NewBufferString(`{"seq":1,"mountId":"m1","surface":"web"}`))
+	unawareRec := httptest.NewRecorder()
+	svc.Handler().ServeHTTP(unawareRec, unawareReq)
+	if unawareRec.Code != http.StatusOK {
+		t.Fatalf("unaware POST /app/load status = %d %s, want 200", unawareRec.Code, unawareRec.Body.String())
+	}
+	var unawareResp appLoadResponse
+	if err := json.Unmarshal(unawareRec.Body.Bytes(), &unawareResp); err != nil {
+		t.Fatalf("decode unaware load response: %v", err)
+	}
+	if unawareResp.Enabled || unawareResp.Binding != "" || len(unawareResp.Actions) != 0 {
+		t.Fatalf("expected unaware client to get enabled=false with no binding/actions, got enabled=%v binding=%q actions=%d",
+			unawareResp.Enabled, unawareResp.Binding, len(unawareResp.Actions))
+	}
+
+	// 2. Invalid capabilities payload is rejected with 400 bad_request.
+	for _, badBody := range []string{
+		`{"seq":1,"mountId":"m1","surface":"web","capabilities":"action_confirmation_v1"}`,
+		`{"seq":1,"mountId":"m1","surface":"web","capabilities":[123]}`,
+		`{"seq":1,"mountId":"m1","surface":"web","capabilities":[""]}`,
+	} {
+		badReq := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/load", bytes.NewBufferString(badBody))
+		badRec := httptest.NewRecorder()
+		svc.Handler().ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("bad capabilities %s: status = %d, want 400", badBody, badRec.Code)
+		}
+	}
+
+	// 3. Aware client advertising action_confirmation_v1 receives binding and projected policies.
+	req := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/load", bytes.NewBufferString(`{"seq":1,"mountId":"m1","surface":"web","capabilities":["action_confirmation_v1"]}`))
+	rec := httptest.NewRecorder()
+	svc.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /app/load status = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	var resp appLoadResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode load response: %v", err)
+	}
+	if !resp.Enabled || resp.Binding == "" {
+		t.Fatalf("expected aware client to get enabled=true with binding, got enabled=%v binding=%q", resp.Enabled, resp.Binding)
+	}
+	wantPolicies := map[string]string{
+		"make_move":    AppActionConfirmationNone,
+		"new_game":     "",
+		"rematch":      AppActionConfirmationDefault,
+		"reset_scores": AppActionConfirmationAlways,
+	}
+	if len(resp.Actions) != len(wantPolicies) {
+		t.Fatalf("got %d actions, want %d", len(resp.Actions), len(wantPolicies))
+	}
+	for _, a := range resp.Actions {
+		want, ok := wantPolicies[a.Name]
+		if !ok {
+			t.Fatalf("unexpected action %q", a.Name)
+		}
+		if a.Confirmation != want {
+			t.Fatalf("action %q confirmation = %q, want %q", a.Name, a.Confirmation, want)
+		}
+	}
+}
+
 func TestAppManifestV1_ZeroInputAction(t *testing.T) {
 	raw := `{
 		"schemaVersion": 1,
