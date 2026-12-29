@@ -1677,6 +1677,8 @@ func (s *Server) persistExistingAgentAfterStart(
 	existingAgent.ToolName = ""
 	existingAgent.Message = ""
 	existingAgent.StalledFromActivity = ""
+	existingAgent.StallReason = nil
+	existingAgent.SessionConfirmedAt = nil
 
 	if err := s.persistDispatchedStatus(ctx, existingAgent, false); err != nil {
 		s.agentLifecycleLog.Warn("Failed to update agent status after "+op, "agent_id", existingAgent.ID, "error", err)

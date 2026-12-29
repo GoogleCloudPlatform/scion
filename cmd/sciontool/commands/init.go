@@ -1830,16 +1830,20 @@ func RunInit(args []string, opts InitRunOptions) int {
 		// watcher the hook may have reported before it (see
 		// watchHarnessReady). It never blocks init.
 		readyCfg := readyWatchConfig{
-			Nonce:          readyNonce,
-			Mode:           readyMode,
-			Strategy:       readySpec.Strategy,
-			HasInitialTask: os.Getenv(envInitialTask) == "1",
-			Start:          harnessLaunchedAt,
-			Settle:         readySpec.Settle,
-			Deadline:       readySpec.Timeout,
-			MarkerTime:     harnessReadyMarkerTime,
-			LocalActivity:  statusHandler.CurrentActivity,
-			ReplaceLocal:   statusHandler.ReplaceActivityIf,
+			Nonce:                      readyNonce,
+			Mode:                       readyMode,
+			Strategy:                   readySpec.Strategy,
+			HasInitialTask:             os.Getenv(envInitialTask) == "1",
+			SessionStartStallDetection: hubExperimentEnabled(os.Getenv, experimentSessionStartStallDetection),
+			Start:                      harnessLaunchedAt,
+			Settle:                     readySpec.Settle,
+			Deadline:                   readySpec.Timeout,
+			MarkerTime:                 harnessReadyMarkerTime,
+			LocalActivity:              statusHandler.CurrentActivity,
+			ReplaceLocal:               statusHandler.ReplaceActivityIf,
+			CapturePaneTail: func(ctx context.Context) string {
+				return harnessPaneTail(ctx, captureHarnessPane, targetUID, targetGID)
+			},
 		}
 		if hubClient != nil && hubClient.IsConfigured() {
 			readyCfg.Report = func(ctx context.Context, activity state.Activity, message string) error {
@@ -1849,6 +1853,17 @@ func RunInit(args []string, opts InitRunOptions) int {
 					Activity: activity,
 					Status:   as.DisplayStatus(),
 					Message:  message,
+				})
+			}
+			readyCfg.ReportReadinessFailed = func(ctx context.Context, reason, message string) error {
+				as := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityInitializing}
+				return hubClient.UpdateStatus(ctx, hub.StatusUpdate{
+					Phase:           state.PhaseRunning,
+					Activity:        state.ActivityInitializing,
+					Status:          as.DisplayStatus(),
+					ReadinessFailed: true,
+					ReadinessReason: reason,
+					Message:         message,
 				})
 			}
 		}

@@ -150,6 +150,8 @@ func entAgentToStore(a *ent.Agent) *store.Agent {
 		ExitReason:          a.ExitReason,
 		RuntimeState:        a.RuntimeState,
 		StalledFromActivity: a.StalledFromActivity,
+		StallReason:         copyStringPtr(a.StallReason),
+		SessionConfirmedAt:  copyTimePtr(a.SessionConfirmedAt),
 		SuspendReason:       derefString(a.SuspendReason),
 		SuspendPolicy:       string(a.SuspendPolicy),
 		CurrentTurns:        a.CurrentTurns,
@@ -2617,6 +2619,12 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			} else if clearSuspendReasonForHold {
 				upd.ClearSuspendReason()
 			}
+		} else if strings.EqualFold(su.Phase, string(state.PhaseStarting)) {
+			upd.SetStalledFromActivity("")
+			upd.ClearStallReason()
+			if current.Phase != string(state.PhaseSuspended) {
+				upd.ClearSessionConfirmedAt()
+			}
 		}
 	}
 
@@ -2631,10 +2639,26 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		if !sticky {
 			upd.SetActivity(su.Activity)
 		}
-		// A fresh activity report clears any stalled marker and refreshes the
-		// activity timestamp; tool_name tracks the new activity verbatim. A
-		// failed-start rollback restoring priorActivity keeps LastActivityEvent.
-		upd.SetStalledFromActivity("")
+		// A Hub-authored Activity=stalled update (e.g. session_start_timeout)
+		// writes its StalledFromActivity and StallReason directly; any other
+		// activity report clears both stalled markers. A failed-start rollback
+		// restoring priorActivity keeps LastActivityEvent.
+		if su.Activity == string(state.ActivityStalled) {
+			if su.StalledFromActivity != "" {
+				upd.SetStalledFromActivity(su.StalledFromActivity)
+			}
+			if su.StallReason != nil && *su.StallReason != "" {
+				upd.SetStallReason(*su.StallReason)
+			} else {
+				upd.ClearStallReason()
+			}
+		} else {
+			upd.SetStalledFromActivity("")
+			upd.ClearStallReason()
+		}
+		if su.Activity == string(state.ActivityInitializing) && !su.Restore {
+			upd.ClearSessionConfirmedAt()
+		}
 		if !su.Restore {
 			upd.SetLastActivityEvent(now)
 		}
@@ -2642,6 +2666,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	} else if su.ClearActivity {
 		upd.SetActivity("")
 		upd.SetStalledFromActivity("")
+		upd.ClearStallReason()
 		upd.SetToolName("")
 	} else if strings.EqualFold(su.Phase, string(state.PhaseSuspended)) {
 		// Transitioning to suspended: preserve retained activities (completed,
@@ -2664,6 +2689,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		}
 		upd.SetActivity(retained)
 		upd.SetStalledFromActivity("")
+		upd.ClearStallReason()
 		upd.SetToolName("")
 	} else if store.IsTerminalPhase(su.Phase) {
 		// Transitioning to a terminal phase without an explicit activity: clear
@@ -2678,29 +2704,42 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 				state.Activity(current.Activity),
 				state.Activity(current.StalledFromActivity),
 			))
-			if retained != current.Activity || current.StalledFromActivity != "" || current.ToolName != "" {
+			if retained != current.Activity || current.StalledFromActivity != "" || current.StallReason != nil || current.ToolName != "" {
 				upd.SetActivity(retained)
 				upd.SetStalledFromActivity("")
+				upd.ClearStallReason()
 				upd.SetToolName("")
 			}
 		} else if current.Activity != "" && !isTerminalActivity(current.Activity) {
 			upd.SetActivity("")
 			upd.SetStalledFromActivity("")
+			upd.ClearStallReason()
 			upd.SetToolName("")
 		}
+	}
+	if su.ClearSessionConfirmed {
+		upd.ClearSessionConfirmedAt()
+	} else if su.ConfirmSession {
+		upd.SetSessionConfirmedAt(now.UTC().Truncate(time.Microsecond))
 	}
 	// Un-stall on live work (ptone/scion#7855): a stalled running agent
 	// whose container reports stall-suppressing live work is demonstrably
 	// active, so its activity before the stall comes back and the activity
 	// timestamp is refreshed. This only restores stalled_from_activity; it
 	// never writes any other activity (no idle or blocked; ptone/scion#7826).
+	// Exception (ptone/scion#13099): do not un-stall an agent stalled during
+	// initialization whose session was never confirmed — a stuck harness
+	// process (e.g. auth screen) can still be alive in tmux without having
+	// started a session.
 	unstalled := false
 	if su.LiveWork != nil && su.LiveWork.SuppressStall && su.LiveWork.Kind != store.LiveWorkKindBackground &&
 		statusOwned && !activityProvided && !halting &&
 		current.Activity == string(state.ActivityStalled) && current.Phase == string(state.PhaseRunning) &&
-		(su.Phase == "" || su.Phase == string(state.PhaseRunning)) {
+		(su.Phase == "" || su.Phase == string(state.PhaseRunning)) &&
+		!(current.StalledFromActivity == string(state.ActivityInitializing) && current.SessionConfirmedAt == nil) {
 		upd.SetActivity(current.StalledFromActivity)
 		upd.SetStalledFromActivity("")
+		upd.ClearStallReason()
 		upd.SetLastActivityEvent(now)
 		unstalled = true
 	}
@@ -2715,6 +2754,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		))
 		upd.SetActivity(retained)
 		upd.SetStalledFromActivity("")
+		upd.ClearStallReason()
 		upd.SetToolName("")
 	}
 
@@ -2731,6 +2771,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			upd.SetMessage("")
 		}
 		upd.SetStalledFromActivity("")
+		upd.ClearStallReason()
 		if su.ExitCode == nil {
 			upd.ClearExitCode()
 		}
@@ -2751,6 +2792,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			upd.SetToolName("")
 		}
 		upd.SetStalledFromActivity("")
+		upd.ClearStallReason()
 	}
 
 	// ClearExit covers the case the phase-transition clear above does not:
@@ -2807,6 +2849,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 				upd.SetMessage("")
 			}
 			upd.SetStalledFromActivity("")
+			upd.ClearStallReason()
 		}
 	}
 	// A direct suspended -> running write also starts a new run; clear any
@@ -3778,6 +3821,7 @@ func (s *AgentStore) markAgentContainerMissing(ctx context.Context, id, brokerID
 			SetPhase(string(phase)).
 			SetActivity("").
 			SetStalledFromActivity("").
+			ClearStallReason().
 			SetToolName("").
 			SetContainerStatus(containerMissingStatus)
 	}

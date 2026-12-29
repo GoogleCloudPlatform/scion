@@ -146,6 +146,16 @@ func StalledFromActivity(v string) predicate.Agent {
 	return predicate.Agent(sql.FieldEQ(FieldStalledFromActivity, v))
 }
 
+// StallReason applies equality check predicate on the "stall_reason" field. It's identical to StallReasonEQ.
+func StallReason(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldStallReason, v))
+}
+
+// SessionConfirmedAt applies equality check predicate on the "session_confirmed_at" field. It's identical to SessionConfirmedAtEQ.
+func SessionConfirmedAt(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldSessionConfirmedAt, v))
+}
+
 // SuspendReason applies equality check predicate on the "suspend_reason" field. It's identical to SuspendReasonEQ.
 func SuspendReason(v string) predicate.Agent {
 	return predicate.Agent(sql.FieldEQ(FieldSuspendReason, v))
@@ -1694,6 +1704,131 @@ func StalledFromActivityEqualFold(v string) predicate.Agent {
 // StalledFromActivityContainsFold applies the ContainsFold predicate on the "stalled_from_activity" field.
 func StalledFromActivityContainsFold(v string) predicate.Agent {
 	return predicate.Agent(sql.FieldContainsFold(FieldStalledFromActivity, v))
+}
+
+// StallReasonEQ applies the EQ predicate on the "stall_reason" field.
+func StallReasonEQ(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldStallReason, v))
+}
+
+// StallReasonNEQ applies the NEQ predicate on the "stall_reason" field.
+func StallReasonNEQ(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldNEQ(FieldStallReason, v))
+}
+
+// StallReasonIn applies the In predicate on the "stall_reason" field.
+func StallReasonIn(vs ...string) predicate.Agent {
+	return predicate.Agent(sql.FieldIn(FieldStallReason, vs...))
+}
+
+// StallReasonNotIn applies the NotIn predicate on the "stall_reason" field.
+func StallReasonNotIn(vs ...string) predicate.Agent {
+	return predicate.Agent(sql.FieldNotIn(FieldStallReason, vs...))
+}
+
+// StallReasonGT applies the GT predicate on the "stall_reason" field.
+func StallReasonGT(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldGT(FieldStallReason, v))
+}
+
+// StallReasonGTE applies the GTE predicate on the "stall_reason" field.
+func StallReasonGTE(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldGTE(FieldStallReason, v))
+}
+
+// StallReasonLT applies the LT predicate on the "stall_reason" field.
+func StallReasonLT(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldLT(FieldStallReason, v))
+}
+
+// StallReasonLTE applies the LTE predicate on the "stall_reason" field.
+func StallReasonLTE(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldLTE(FieldStallReason, v))
+}
+
+// StallReasonContains applies the Contains predicate on the "stall_reason" field.
+func StallReasonContains(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldContains(FieldStallReason, v))
+}
+
+// StallReasonHasPrefix applies the HasPrefix predicate on the "stall_reason" field.
+func StallReasonHasPrefix(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldHasPrefix(FieldStallReason, v))
+}
+
+// StallReasonHasSuffix applies the HasSuffix predicate on the "stall_reason" field.
+func StallReasonHasSuffix(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldHasSuffix(FieldStallReason, v))
+}
+
+// StallReasonIsNil applies the IsNil predicate on the "stall_reason" field.
+func StallReasonIsNil() predicate.Agent {
+	return predicate.Agent(sql.FieldIsNull(FieldStallReason))
+}
+
+// StallReasonNotNil applies the NotNil predicate on the "stall_reason" field.
+func StallReasonNotNil() predicate.Agent {
+	return predicate.Agent(sql.FieldNotNull(FieldStallReason))
+}
+
+// StallReasonEqualFold applies the EqualFold predicate on the "stall_reason" field.
+func StallReasonEqualFold(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldEqualFold(FieldStallReason, v))
+}
+
+// StallReasonContainsFold applies the ContainsFold predicate on the "stall_reason" field.
+func StallReasonContainsFold(v string) predicate.Agent {
+	return predicate.Agent(sql.FieldContainsFold(FieldStallReason, v))
+}
+
+// SessionConfirmedAtEQ applies the EQ predicate on the "session_confirmed_at" field.
+func SessionConfirmedAtEQ(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldEQ(FieldSessionConfirmedAt, v))
+}
+
+// SessionConfirmedAtNEQ applies the NEQ predicate on the "session_confirmed_at" field.
+func SessionConfirmedAtNEQ(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldNEQ(FieldSessionConfirmedAt, v))
+}
+
+// SessionConfirmedAtIn applies the In predicate on the "session_confirmed_at" field.
+func SessionConfirmedAtIn(vs ...time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldIn(FieldSessionConfirmedAt, vs...))
+}
+
+// SessionConfirmedAtNotIn applies the NotIn predicate on the "session_confirmed_at" field.
+func SessionConfirmedAtNotIn(vs ...time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldNotIn(FieldSessionConfirmedAt, vs...))
+}
+
+// SessionConfirmedAtGT applies the GT predicate on the "session_confirmed_at" field.
+func SessionConfirmedAtGT(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldGT(FieldSessionConfirmedAt, v))
+}
+
+// SessionConfirmedAtGTE applies the GTE predicate on the "session_confirmed_at" field.
+func SessionConfirmedAtGTE(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldGTE(FieldSessionConfirmedAt, v))
+}
+
+// SessionConfirmedAtLT applies the LT predicate on the "session_confirmed_at" field.
+func SessionConfirmedAtLT(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldLT(FieldSessionConfirmedAt, v))
+}
+
+// SessionConfirmedAtLTE applies the LTE predicate on the "session_confirmed_at" field.
+func SessionConfirmedAtLTE(v time.Time) predicate.Agent {
+	return predicate.Agent(sql.FieldLTE(FieldSessionConfirmedAt, v))
+}
+
+// SessionConfirmedAtIsNil applies the IsNil predicate on the "session_confirmed_at" field.
+func SessionConfirmedAtIsNil() predicate.Agent {
+	return predicate.Agent(sql.FieldIsNull(FieldSessionConfirmedAt))
+}
+
+// SessionConfirmedAtNotNil applies the NotNil predicate on the "session_confirmed_at" field.
+func SessionConfirmedAtNotNil() predicate.Agent {
+	return predicate.Agent(sql.FieldNotNull(FieldSessionConfirmedAt))
 }
 
 // SuspendReasonEQ applies the EQ predicate on the "suspend_reason" field.

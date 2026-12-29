@@ -200,6 +200,12 @@ type StatusUpdate struct {
 	// agent stopped after a termination signal (see state.ExitReason).
 	ExitReason string `json:"exitReason,omitempty"`
 
+	// ReadinessFailed / ReadinessReason are sent by watchHarnessReady when a
+	// hook-mode harness does not reach SessionStart by ReadyDeadline while the
+	// lifecycle.session_start_stall_detection experiment is enabled.
+	ReadinessFailed bool   `json:"readinessFailed,omitempty"`
+	ReadinessReason string `json:"readinessReason,omitempty"`
+
 	// SSHHostKey is the public key (authorized_keys line) of the agent's
 	// conduit SSH server host key. The hub records it with the conduit
 	// experiment on; the reported host key is bound to the reporting

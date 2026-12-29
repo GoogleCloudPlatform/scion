@@ -36,6 +36,8 @@ func TestUpdateAgent_NeverWritesRuntimeStatusColumns(t *testing.T) {
 		"SetContainerStatus", "ClearContainerStatus",
 		"SetRuntimeState", "ClearRuntimeState",
 		"SetStalledFromActivity", "ClearStalledFromActivity",
+		"SetStallReason", "ClearStallReason",
+		"SetSessionConfirmedAt", "ClearSessionConfirmedAt",
 		"SetExitCode", "ClearExitCode",
 		"SetExitReason", "ClearExitReason",
 		"SetMessage", "ClearMessage",

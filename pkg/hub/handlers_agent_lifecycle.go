@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sessionstall"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -192,6 +193,13 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 			// applied=false below without an unnecessary write.
 			restartWindowGuarded = guardRestartWindowReport(agent, &status, status)
 		}
+		// If any guard blanked Activity/Phase on a readiness-failure report,
+		// also drop the readiness-failure qualifiers so guarded no-op checks
+		// treat the report as empty.
+		if status.Activity == "" && (status.ReadinessFailed || status.ReadinessReason != "") {
+			status.ReadinessFailed = false
+			status.ReadinessReason = ""
+		}
 		// Guarded no-op: when a guard that owns the agent's status (Guard 0c,
 		// a delete in progress or a soft-deleted row; Guard 0b, an in-flight
 		// `scion reincarnate` migration) has blanked the report and nothing
@@ -231,6 +239,22 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 		// with nothing else to persist, is answered as not applied.
 		if restartWindowGuarded && statusUpdateIsEmpty(status) {
 			writeJSON(w, http.StatusOK, statusUpdateResult{Applied: false, Reason: statusUpdateReasonRestartWindow})
+			return
+		}
+
+		// Session-start stall detection (ptone/scion#13099): translate a
+		// hook-mode readiness-timeout report into Hub-set ActivityStalled,
+		// ignore late-arrival races once SessionConfirmedAt is set, and mark
+		// session confirmation on SessionStart / Harness ready / turn hooks.
+		if stalled, ignored := sessionstall.ApplyStatusUpdate(agent, &status, s.experimentEnabled(experiments.SessionStartStallDetection)); stalled {
+			reason := ""
+			if status.StallReason != nil {
+				reason = *status.StallReason
+			}
+			s.agentLifecycleLog.Info("harness session-start timeout: transitioning agent to stalled",
+				"agent_id", id, "stall_reason", reason)
+		} else if ignored && statusUpdateIsEmpty(status) {
+			writeJSON(w, http.StatusOK, statusUpdateResult{Applied: false, Reason: "session_already_confirmed"})
 			return
 		}
 	}
@@ -363,7 +387,8 @@ type statusUpdateResult struct {
 // still counts them.
 func statusUpdateTouchesGuardedFields(su store.AgentStatusUpdate) bool {
 	return su.Phase != "" || su.Activity != "" || su.Message != "" ||
-		su.ExitCode != nil || su.ExitReason != ""
+		su.ExitCode != nil || su.ExitReason != "" ||
+		su.ReadinessFailed || su.ReadinessReason != ""
 }
 
 // statusUpdateIsEmpty reports whether the update carries nothing for the
@@ -388,7 +413,9 @@ func statusUpdateIsEmpty(su store.AgentStatusUpdate) bool {
 		len(su.Metadata) == 0 && su.CurrentTurns == nil && su.CurrentModelCalls == nil &&
 		su.StartedAt == "" && !su.ClearExit && !su.ClearActivity && su.ClearMessageIf == "" &&
 		!su.ClearTerminalRemnants && su.LiveWork == nil && su.BackgroundWork == nil &&
-		su.ReportedRuntime == nil && su.StartupWarnings == nil
+		su.ReportedRuntime == nil && su.StartupWarnings == nil &&
+		su.StalledFromActivity == "" && su.StallReason == nil &&
+		!su.ConfirmSession && !su.ClearSessionConfirmed
 }
 
 // statusUpdateIsHeartbeatOnly reports whether su carries the heartbeat flag

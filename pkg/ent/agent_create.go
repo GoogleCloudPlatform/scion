@@ -300,6 +300,34 @@ func (_c *AgentCreate) SetNillableStalledFromActivity(v *string) *AgentCreate {
 	return _c
 }
 
+// SetStallReason sets the "stall_reason" field.
+func (_c *AgentCreate) SetStallReason(v string) *AgentCreate {
+	_c.mutation.SetStallReason(v)
+	return _c
+}
+
+// SetNillableStallReason sets the "stall_reason" field if the given value is not nil.
+func (_c *AgentCreate) SetNillableStallReason(v *string) *AgentCreate {
+	if v != nil {
+		_c.SetStallReason(*v)
+	}
+	return _c
+}
+
+// SetSessionConfirmedAt sets the "session_confirmed_at" field.
+func (_c *AgentCreate) SetSessionConfirmedAt(v time.Time) *AgentCreate {
+	_c.mutation.SetSessionConfirmedAt(v)
+	return _c
+}
+
+// SetNillableSessionConfirmedAt sets the "session_confirmed_at" field if the given value is not nil.
+func (_c *AgentCreate) SetNillableSessionConfirmedAt(v *time.Time) *AgentCreate {
+	if v != nil {
+		_c.SetSessionConfirmedAt(*v)
+	}
+	return _c
+}
+
 // SetSuspendReason sets the "suspend_reason" field.
 func (_c *AgentCreate) SetSuspendReason(v string) *AgentCreate {
 	_c.mutation.SetSuspendReason(v)
@@ -1995,6 +2023,14 @@ func (_c *AgentCreate) createSpec() (*Agent, *sqlgraph.CreateSpec) {
 		_spec.SetField(agent.FieldStalledFromActivity, field.TypeString, value)
 		_node.StalledFromActivity = value
 	}
+	if value, ok := _c.mutation.StallReason(); ok {
+		_spec.SetField(agent.FieldStallReason, field.TypeString, value)
+		_node.StallReason = &value
+	}
+	if value, ok := _c.mutation.SessionConfirmedAt(); ok {
+		_spec.SetField(agent.FieldSessionConfirmedAt, field.TypeTime, value)
+		_node.SessionConfirmedAt = &value
+	}
 	if value, ok := _c.mutation.SuspendReason(); ok {
 		_spec.SetField(agent.FieldSuspendReason, field.TypeString, value)
 		_node.SuspendReason = &value
@@ -2801,6 +2837,42 @@ func (u *AgentUpsert) UpdateStalledFromActivity() *AgentUpsert {
 // ClearStalledFromActivity clears the value of the "stalled_from_activity" field.
 func (u *AgentUpsert) ClearStalledFromActivity() *AgentUpsert {
 	u.SetNull(agent.FieldStalledFromActivity)
+	return u
+}
+
+// SetStallReason sets the "stall_reason" field.
+func (u *AgentUpsert) SetStallReason(v string) *AgentUpsert {
+	u.Set(agent.FieldStallReason, v)
+	return u
+}
+
+// UpdateStallReason sets the "stall_reason" field to the value that was provided on create.
+func (u *AgentUpsert) UpdateStallReason() *AgentUpsert {
+	u.SetExcluded(agent.FieldStallReason)
+	return u
+}
+
+// ClearStallReason clears the value of the "stall_reason" field.
+func (u *AgentUpsert) ClearStallReason() *AgentUpsert {
+	u.SetNull(agent.FieldStallReason)
+	return u
+}
+
+// SetSessionConfirmedAt sets the "session_confirmed_at" field.
+func (u *AgentUpsert) SetSessionConfirmedAt(v time.Time) *AgentUpsert {
+	u.Set(agent.FieldSessionConfirmedAt, v)
+	return u
+}
+
+// UpdateSessionConfirmedAt sets the "session_confirmed_at" field to the value that was provided on create.
+func (u *AgentUpsert) UpdateSessionConfirmedAt() *AgentUpsert {
+	u.SetExcluded(agent.FieldSessionConfirmedAt)
+	return u
+}
+
+// ClearSessionConfirmedAt clears the value of the "session_confirmed_at" field.
+func (u *AgentUpsert) ClearSessionConfirmedAt() *AgentUpsert {
+	u.SetNull(agent.FieldSessionConfirmedAt)
 	return u
 }
 
@@ -4722,6 +4794,48 @@ func (u *AgentUpsertOne) UpdateStalledFromActivity() *AgentUpsertOne {
 func (u *AgentUpsertOne) ClearStalledFromActivity() *AgentUpsertOne {
 	return u.Update(func(s *AgentUpsert) {
 		s.ClearStalledFromActivity()
+	})
+}
+
+// SetStallReason sets the "stall_reason" field.
+func (u *AgentUpsertOne) SetStallReason(v string) *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetStallReason(v)
+	})
+}
+
+// UpdateStallReason sets the "stall_reason" field to the value that was provided on create.
+func (u *AgentUpsertOne) UpdateStallReason() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateStallReason()
+	})
+}
+
+// ClearStallReason clears the value of the "stall_reason" field.
+func (u *AgentUpsertOne) ClearStallReason() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearStallReason()
+	})
+}
+
+// SetSessionConfirmedAt sets the "session_confirmed_at" field.
+func (u *AgentUpsertOne) SetSessionConfirmedAt(v time.Time) *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetSessionConfirmedAt(v)
+	})
+}
+
+// UpdateSessionConfirmedAt sets the "session_confirmed_at" field to the value that was provided on create.
+func (u *AgentUpsertOne) UpdateSessionConfirmedAt() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateSessionConfirmedAt()
+	})
+}
+
+// ClearSessionConfirmedAt clears the value of the "session_confirmed_at" field.
+func (u *AgentUpsertOne) ClearSessionConfirmedAt() *AgentUpsertOne {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearSessionConfirmedAt()
 	})
 }
 
@@ -7059,6 +7173,48 @@ func (u *AgentUpsertBulk) UpdateStalledFromActivity() *AgentUpsertBulk {
 func (u *AgentUpsertBulk) ClearStalledFromActivity() *AgentUpsertBulk {
 	return u.Update(func(s *AgentUpsert) {
 		s.ClearStalledFromActivity()
+	})
+}
+
+// SetStallReason sets the "stall_reason" field.
+func (u *AgentUpsertBulk) SetStallReason(v string) *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetStallReason(v)
+	})
+}
+
+// UpdateStallReason sets the "stall_reason" field to the value that was provided on create.
+func (u *AgentUpsertBulk) UpdateStallReason() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateStallReason()
+	})
+}
+
+// ClearStallReason clears the value of the "stall_reason" field.
+func (u *AgentUpsertBulk) ClearStallReason() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearStallReason()
+	})
+}
+
+// SetSessionConfirmedAt sets the "session_confirmed_at" field.
+func (u *AgentUpsertBulk) SetSessionConfirmedAt(v time.Time) *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.SetSessionConfirmedAt(v)
+	})
+}
+
+// UpdateSessionConfirmedAt sets the "session_confirmed_at" field to the value that was provided on create.
+func (u *AgentUpsertBulk) UpdateSessionConfirmedAt() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.UpdateSessionConfirmedAt()
+	})
+}
+
+// ClearSessionConfirmedAt clears the value of the "session_confirmed_at" field.
+func (u *AgentUpsertBulk) ClearSessionConfirmedAt() *AgentUpsertBulk {
+	return u.Update(func(s *AgentUpsert) {
+		s.ClearSessionConfirmedAt()
 	})
 }
 
