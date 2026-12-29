@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -105,8 +106,8 @@ func (s *artifactService) DownloadBuildPackSource(ctx context.Context, projectID
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if err := apiclient.CheckResponse(resp); err != nil {
-		return nil, "", err
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", apiclient.ParseErrorResponse(resp)
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, artifactpacks.MaxCompressedBytes+1))
