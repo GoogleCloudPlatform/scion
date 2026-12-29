@@ -1235,8 +1235,8 @@ export class ScionPageArtifactDetail extends LitElement {
       }
       .live-toggle[aria-pressed='true'] {
         border-color: var(--scion-status-success);
-        background: var(--scion-success-50);
-        color: var(--scion-text);
+        background: var(--scion-success-bg);
+        color: var(--scion-success-text);
       }
       .live-toggle:focus-visible,
       .live-available-btn:focus-visible {

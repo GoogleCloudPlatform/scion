@@ -316,8 +316,8 @@ export class ScionArtifactStandaloneView extends LitElement {
 
       .live-toggle[aria-pressed='true'] {
         border-color: var(--scion-status-success);
-        color: var(--scion-text);
-        background: var(--scion-success-50);
+        color: var(--scion-success-text);
+        background: var(--scion-success-bg);
       }
 
       .live-toggle:focus-visible,
