@@ -17,6 +17,8 @@ package voice
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -318,25 +320,36 @@ func (t *HubProactiveTriager) applyAction(ctx context.Context, updateID string, 
 // CountUnreadUpdates performs a live, read-only, cursor-paginated count of
 // authorized unread proactive updates for the session owner using the exact
 // same unread definition as the Updates badge (GET /api/v1/voice/updates):
-// unexpired, open-topic, unseen (SeenAt == nil), and in an unread delivery
-// status (pending, card_only, or catch_up), filtered by live VerifyAccess on
-// the current AuthSnapshot (never cached across calls, so unlock/revocation
-// changes take effect immediately), and deduplicated strictly by UpdateID and
-// SourceMessageID (never by sender, so two distinct updates from the same
-// sender count twice).
+// strictly future expiry, open-topic, unseen (SeenAt == nil), and in an unread
+// delivery status (pending, card_only, or catch_up), filtered by live
+// VerifyAccess on the current AuthSnapshot (never cached across calls, and
+// failing closed if VerifyAccess is nil, the snapshot owner does not match, or
+// the live AuthSnapshot changes mid-verification), and reconciled across pages
+// by UpdateID / SourceMessageID so the newest (Revision, CursorSeq) wins while
+// two distinct updates from the same sender count twice.
 //
 // Callers may state an exact count only when complete == true && err == nil.
-// When paging hits the bounded page cap while rows may remain, CountUnreadUpdates
-// returns (count, false, nil). On store/access lookup errors or unavailable
-// store, it returns (0, false, err) so callers never infer 0 on failure.
+// When paging hits the bounded page cap while rows may remain, or when live
+// authorization changes mid-verification, CountUnreadUpdates returns
+// complete == false (and count == 0 on auth uncertainty). On store/access
+// lookup errors, missing verifier, or owner mismatch, it returns (0, false, err)
+// so callers never infer 0 on failure.
 func (t *HubProactiveTriager) CountUnreadUpdates(ctx context.Context) (int, bool, error) {
-	if t == nil || t.store == nil || strings.TrimSpace(t.userID) == "" {
+	if t == nil || t.store == nil {
 		return 0, false, errors.New("proactive store unavailable")
+	}
+	if t.verifyAccess == nil {
+		return 0, false, errors.New("proactive access verifier unavailable")
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, false, err
 	}
-	snap := t.currentSnap()
+
+	startSnap := t.currentSnap()
+	ownerID := strings.TrimSpace(startSnap.UserID)
+	if ownerID == "" || (strings.TrimSpace(t.userID) != "" && ownerID != strings.TrimSpace(t.userID)) {
+		return 0, false, errors.New("proactive auth snapshot owner unavailable")
+	}
 	now := t.now()
 
 	pageLimit := t.countPageLimit
@@ -348,16 +361,19 @@ func (t *HubProactiveTriager) CountUnreadUpdates(ctx context.Context) (int, bool
 		maxPages = defaultUnreadCountMaxPages
 	}
 
-	seenUpdateIDs := make(map[string]struct{})
-	seenMessageIDs := make(map[string]struct{})
+	// Phase 1: page and reconcile rows by UpdateID so a newer revision/cursor
+	// appearing on a later page supersedes an earlier page's stale snapshot.
+	byID := make(map[string]*store.VoiceProactiveUpdate)
+	var idOrder []string
 	var cursor int64
-	count := 0
+	pageComplete := false
+	anonIdx := 0
 
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return 0, false, err
 		}
-		rows, err := t.store.ListUpdates(ctx, t.userID, store.VoiceProactiveUpdateListOptions{
+		rows, err := t.store.ListUpdates(ctx, ownerID, store.VoiceProactiveUpdateListOptions{
 			Cursor:          cursor,
 			Limit:           pageLimit,
 			IncludeArchived: false,
@@ -366,7 +382,8 @@ func (t *HubProactiveTriager) CountUnreadUpdates(ctx context.Context) (int, bool
 			return 0, false, err
 		}
 		if len(rows) == 0 {
-			return count, true, nil
+			pageComplete = true
+			break
 		}
 
 		nextCursor := cursor
@@ -377,43 +394,30 @@ func (t *HubProactiveTriager) CountUnreadUpdates(ctx context.Context) (int, bool
 			if row.CursorSeq > nextCursor {
 				nextCursor = row.CursorSeq
 			}
-			if row.OwnerUserID != "" && row.OwnerUserID != t.userID {
+			if row.OwnerUserID != "" && row.OwnerUserID != ownerID {
 				continue
 			}
-			if !isUnreadProactiveBadgeRow(row, now) {
-				continue
-			}
-			updateID := strings.TrimSpace(row.ID)
-			msgID := strings.TrimSpace(row.SourceMessageID)
-			if updateID != "" {
-				if _, dup := seenUpdateIDs[updateID]; dup {
-					continue
+			key := strings.TrimSpace(row.ID)
+			if key == "" {
+				if msgID := strings.TrimSpace(row.SourceMessageID); msgID != "" {
+					key = "msg:" + msgID
+				} else {
+					anonIdx++
+					key = "anon:" + strconv.Itoa(anonIdx)
 				}
 			}
-			if msgID != "" {
-				if _, dup := seenMessageIDs[msgID]; dup {
-					continue
-				}
+			prev, exists := byID[key]
+			if !exists {
+				idOrder = append(idOrder, key)
+				byID[key] = row
+			} else if isNewerProactiveRow(row, prev) {
+				byID[key] = row
 			}
-
-			acc, err := t.checkAccess(ctx, snap, row)
-			if err != nil {
-				return 0, false, err
-			}
-			if !acc.Allowed {
-				continue
-			}
-			if updateID != "" {
-				seenUpdateIDs[updateID] = struct{}{}
-			}
-			if msgID != "" {
-				seenMessageIDs[msgID] = struct{}{}
-			}
-			count++
 		}
 
 		if len(rows) < pageLimit {
-			return count, true, nil
+			pageComplete = true
+			break
 		}
 		if nextCursor <= cursor {
 			return 0, false, errors.New("proactive update cursor did not advance")
@@ -421,5 +425,75 @@ func (t *HubProactiveTriager) CountUnreadUpdates(ctx context.Context) (int, bool
 		cursor = nextCursor
 	}
 
-	return count, false, nil
+	// Reconcile any distinct UpdateIDs sharing a non-empty SourceMessageID so
+	// the newest (Revision, CursorSeq) wins per SourceMessageID as well.
+	latestByMsgID := make(map[string]string)
+	for _, key := range idOrder {
+		row := byID[key]
+		msgID := strings.TrimSpace(row.SourceMessageID)
+		if msgID == "" {
+			continue
+		}
+		prevKey, exists := latestByMsgID[msgID]
+		if !exists || isNewerProactiveRow(row, byID[prevKey]) {
+			latestByMsgID[msgID] = key
+		}
+	}
+
+	// Phase 2: apply the badge predicate and live authorization to reconciled
+	// rows, checking snapshot stability before and after verification so auth
+	// transitions (e.g. mid-verification lock) never expose a stale count.
+	count := 0
+	for _, key := range idOrder {
+		row := byID[key]
+		if msgID := strings.TrimSpace(row.SourceMessageID); msgID != "" && latestByMsgID[msgID] != key {
+			continue
+		}
+		if !isUnreadProactiveBadgeRow(row, now) {
+			continue
+		}
+		liveSnap := t.currentSnap()
+		if !authSnapshotsEqual(startSnap, liveSnap) {
+			return 0, false, nil
+		}
+		acc, err := t.verifyAccess(ctx, liveSnap, row)
+		if err != nil {
+			return 0, false, err
+		}
+		if !acc.Allowed {
+			continue
+		}
+		count++
+	}
+
+	if !authSnapshotsEqual(startSnap, t.currentSnap()) {
+		return 0, false, nil
+	}
+	if !pageComplete {
+		return count, false, nil
+	}
+	return count, true, nil
+}
+
+func isNewerProactiveRow(cand, prev *store.VoiceProactiveUpdate) bool {
+	if prev == nil {
+		return true
+	}
+	if cand.Revision != prev.Revision {
+		return cand.Revision > prev.Revision
+	}
+	return cand.CursorSeq >= prev.CursorSeq
+}
+
+func authSnapshotsEqual(a, b AuthSnapshot) bool {
+	if a.UserID != b.UserID ||
+		a.CredentialKind != b.CredentialKind ||
+		a.IsDevUser != b.IsDevUser ||
+		a.HasSessionGeneration != b.HasSessionGeneration ||
+		a.SessionGeneration != b.SessionGeneration ||
+		a.HasTokenExpiry != b.HasTokenExpiry ||
+		!a.TokenExpiry.Equal(b.TokenExpiry) {
+		return false
+	}
+	return reflect.DeepEqual(a.Identity, b.Identity)
 }

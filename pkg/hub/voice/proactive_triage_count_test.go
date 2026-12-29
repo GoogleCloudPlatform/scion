@@ -373,7 +373,10 @@ func TestHubProactiveTriager_CountUnreadUpdates_LookupFailuresNeverInferZero(t *
 		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
 			Store:  ps,
 			UserID: ownerID,
-			Clock:  func() time.Time { return now },
+			VerifyAccess: func(_ context.Context, _ AuthSnapshot, _ *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				return SourceAccessResult{Allowed: true}, nil
+			},
+			Clock: func() time.Time { return now },
 		})
 		count, complete, err := triager.CountUnreadUpdates(ctx)
 		require.ErrorIs(t, err, sentinelErr)
@@ -462,7 +465,10 @@ func TestHubProactiveTriager_CountUnreadUpdates_LookupFailuresNeverInferZero(t *
 		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
 			Store:  ps,
 			UserID: ownerID,
-			Clock:  func() time.Time { return now },
+			VerifyAccess: func(_ context.Context, _ AuthSnapshot, _ *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				return SourceAccessResult{Allowed: true}, nil
+			},
+			Clock: func() time.Time { return now },
 		})
 		count, complete, err := triager.CountUnreadUpdates(cctx)
 		require.ErrorIs(t, err, context.Canceled)
@@ -542,10 +548,172 @@ func TestHubProactiveTriager_CountUnreadUpdates_RevalidatesAfterUnlock(t *testin
 				}
 				c, ok, rErr := triager.CountUnreadUpdates(ctx)
 				require.NoError(t, rErr)
-				require.True(t, ok)
-				require.Contains(t, []int{1, 2}, c)
+				if ok {
+					require.Contains(t, []int{1, 2}, c)
+				} else {
+					require.Zero(t, c, "mid-verification snapshot transition must expose no count")
+				}
 			}
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestHubProactiveTriager_CountUnreadUpdates_CrossPageReconciliationAndAuthHardening(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 29, 0, 35, 0, 0, time.UTC)
+	ownerID := "owner-1"
+
+	t.Run("cross-page higher revision marked seen supersedes page 1 unread row", func(t *testing.T) {
+		row := makeCountTestUpdate(ownerID, "upd-1", "msg-1", "agent-1", "Build", store.VoiceProactiveStatusCardOnly, 1, now)
+		ps := &fakeCountProactiveStore{
+			listFn: func(_ context.Context, _ string, opts store.VoiceProactiveUpdateListOptions) ([]*store.VoiceProactiveUpdate, error) {
+				if opts.Cursor == 0 {
+					return []*store.VoiceProactiveUpdate{row}, nil
+				}
+				if opts.Cursor == 1 {
+					newer := *row
+					newer.Revision++
+					newer.CursorSeq++
+					newer.SeenAt = &now
+					return []*store.VoiceProactiveUpdate{&newer}, nil
+				}
+				return nil, nil
+			},
+		}
+		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
+			Store:          ps,
+			UserID:         ownerID,
+			CountPageLimit: 1,
+			Snapshot:       func() AuthSnapshot { return AuthSnapshot{UserID: ownerID, Identity: "allowed"} },
+			VerifyAccess: func(_ context.Context, _ AuthSnapshot, _ *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				return SourceAccessResult{Allowed: true}, nil
+			},
+			Clock: func() time.Time { return now },
+		})
+
+		count, complete, err := triager.CountUnreadUpdates(ctx)
+		require.NoError(t, err)
+		require.True(t, complete)
+		require.Equal(t, 0, count)
+	})
+
+	t.Run("cross-page higher revision denied by VerifyAccess supersedes page 1 row", func(t *testing.T) {
+		row := makeCountTestUpdate(ownerID, "upd-1", "msg-1", "agent-1", "Build", store.VoiceProactiveStatusCardOnly, 1, now)
+		ps := &fakeCountProactiveStore{
+			listFn: func(_ context.Context, _ string, opts store.VoiceProactiveUpdateListOptions) ([]*store.VoiceProactiveUpdate, error) {
+				if opts.Cursor == 0 {
+					return []*store.VoiceProactiveUpdate{row}, nil
+				}
+				if opts.Cursor == 1 {
+					newer := *row
+					newer.Revision++
+					newer.CursorSeq++
+					return []*store.VoiceProactiveUpdate{&newer}, nil
+				}
+				return nil, nil
+			},
+		}
+		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
+			Store:          ps,
+			UserID:         ownerID,
+			CountPageLimit: 1,
+			Snapshot:       func() AuthSnapshot { return AuthSnapshot{UserID: ownerID, Identity: "allowed"} },
+			VerifyAccess: func(_ context.Context, snap AuthSnapshot, r *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				return SourceAccessResult{Allowed: r.Revision == 1 && snap.Identity == "allowed"}, nil
+			},
+			Clock: func() time.Time { return now },
+		})
+
+		count, complete, err := triager.CountUnreadUpdates(ctx)
+		require.NoError(t, err)
+		require.True(t, complete)
+		require.Equal(t, 0, count)
+	})
+
+	t.Run("mid-verification snapshot lock exposes no count and marks incomplete", func(t *testing.T) {
+		row := makeCountTestUpdate(ownerID, "upd-1", "msg-1", "agent-1", "Build", store.VoiceProactiveStatusCardOnly, 1, now)
+		ps := &fakeCountProactiveStore{rows: []*store.VoiceProactiveUpdate{row}}
+		locked := false
+		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
+			Store:          ps,
+			UserID:         ownerID,
+			CountPageLimit: 1,
+			Snapshot: func() AuthSnapshot {
+				if locked {
+					return AuthSnapshot{UserID: ownerID, Identity: "locked"}
+				}
+				return AuthSnapshot{UserID: ownerID, Identity: "allowed"}
+			},
+			VerifyAccess: func(_ context.Context, snap AuthSnapshot, _ *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				locked = true
+				return SourceAccessResult{Allowed: snap.Identity == "allowed"}, nil
+			},
+			Clock: func() time.Time { return now },
+		})
+
+		count, complete, err := triager.CountUnreadUpdates(ctx)
+		require.NoError(t, err)
+		require.False(t, complete, "mid-verification lock must not return complete")
+		require.Zero(t, count, "mid-verification lock must expose no count")
+	})
+
+	t.Run("nil VerifyAccess fails closed", func(t *testing.T) {
+		row := makeCountTestUpdate(ownerID, "upd-1", "msg-1", "agent-1", "Build", store.VoiceProactiveStatusCardOnly, 1, now)
+		ps := &fakeCountProactiveStore{rows: []*store.VoiceProactiveUpdate{row}}
+		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
+			Store:        ps,
+			UserID:       ownerID,
+			Snapshot:     func() AuthSnapshot { return AuthSnapshot{UserID: ownerID, Identity: "allowed"} },
+			VerifyAccess: nil,
+			Clock:        func() time.Time { return now },
+		})
+
+		count, complete, err := triager.CountUnreadUpdates(ctx)
+		require.Error(t, err)
+		require.False(t, complete)
+		require.Zero(t, count)
+	})
+
+	t.Run("snapshot owner mismatch fails closed", func(t *testing.T) {
+		row := makeCountTestUpdate(ownerID, "upd-1", "msg-1", "agent-1", "Build", store.VoiceProactiveStatusCardOnly, 1, now)
+		ps := &fakeCountProactiveStore{rows: []*store.VoiceProactiveUpdate{row}}
+		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
+			Store:    ps,
+			UserID:   ownerID,
+			Snapshot: func() AuthSnapshot { return AuthSnapshot{UserID: "different-user", Identity: "allowed"} },
+			VerifyAccess: func(_ context.Context, _ AuthSnapshot, _ *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				return SourceAccessResult{Allowed: true}, nil
+			},
+			Clock: func() time.Time { return now },
+		})
+
+		count, complete, err := triager.CountUnreadUpdates(ctx)
+		require.Error(t, err)
+		require.False(t, complete)
+		require.Zero(t, count)
+	})
+
+	t.Run("strict future expiry excludes equality and zero ExpiresAt", func(t *testing.T) {
+		rowAtBoundary := makeCountTestUpdate(ownerID, "upd-eq", "msg-eq", "agent-1", "Build", store.VoiceProactiveStatusCardOnly, 1, now)
+		rowAtBoundary.ExpiresAt = now
+		rowZero := makeCountTestUpdate(ownerID, "upd-zero", "msg-zero", "agent-1", "Build", store.VoiceProactiveStatusCardOnly, 2, now)
+		rowZero.ExpiresAt = time.Time{}
+
+		ps := &fakeCountProactiveStore{rows: []*store.VoiceProactiveUpdate{rowAtBoundary, rowZero}}
+		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
+			Store:    ps,
+			UserID:   ownerID,
+			Snapshot: func() AuthSnapshot { return AuthSnapshot{UserID: ownerID, Identity: "allowed"} },
+			VerifyAccess: func(_ context.Context, _ AuthSnapshot, _ *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				return SourceAccessResult{Allowed: true}, nil
+			},
+			Clock: func() time.Time { return now },
+		})
+
+		count, complete, err := triager.CountUnreadUpdates(ctx)
+		require.NoError(t, err)
+		require.True(t, complete)
+		require.Equal(t, 0, count)
+	})
 }

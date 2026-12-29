@@ -496,7 +496,7 @@ func (h *ProactiveHTTPHandler) HandleListUpdates(w http.ResponseWriter, r *http.
 		if row.CursorSeq > nextCursor {
 			nextCursor = row.CursorSeq
 		}
-		if now.After(row.ExpiresAt) {
+		if !row.ExpiresAt.After(now) {
 			continue
 		}
 		access, err := h.deps.VerifyUpdateSourceAccess(r.Context(), snap, row)
@@ -529,14 +529,15 @@ func (h *ProactiveHTTPHandler) HandleListUpdates(w http.ResponseWriter, r *http.
 // isUnreadProactiveBadgeRow reports whether row satisfies the non-access
 // portion of the Updates badge unread definition shared by
 // GET /api/v1/voice/updates and HubProactiveTriager.CountUnreadUpdates:
-// unexpired, open topic, unseen, and in an unread delivery status (pending,
-// card_only, or catch_up). Snoozed, spoken, interrupted, claiming, dismissed,
-// resolved, superseded, and expired rows are excluded.
+// strictly future expiry (matching HTTP, manual Play, and digest), open topic,
+// unseen, and in an unread delivery status (pending, card_only, or catch_up).
+// Snoozed, spoken, interrupted, claiming, dismissed, resolved, superseded, and
+// expired rows are excluded.
 func isUnreadProactiveBadgeRow(row *store.VoiceProactiveUpdate, now time.Time) bool {
 	if row == nil {
 		return false
 	}
-	if !row.ExpiresAt.IsZero() && now.After(row.ExpiresAt) {
+	if !row.ExpiresAt.After(now) {
 		return false
 	}
 	if row.TopicState != "" && row.TopicState != store.VoiceProactiveTopicOpen {
