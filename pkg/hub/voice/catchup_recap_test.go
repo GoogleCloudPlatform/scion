@@ -16,6 +16,9 @@ package voice
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -25,6 +28,9 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/gorilla/websocket"
 )
 
@@ -42,10 +48,12 @@ type recapHubFakeDeps struct {
 }
 
 func newRecapHubFakeDeps(initial []ResolvedReply) *recapHubFakeDeps {
-	return &recapHubFakeDeps{
+	d := &recapHubFakeDeps{
 		catchupFakeDeps: newCatchupFakeDeps(initial),
 		recappedByID:    make(map[string]string),
 	}
+	d.replyRenderer = true
+	return d
 }
 
 func (d *recapHubFakeDeps) ListPendingReplies(ctx context.Context, snap AuthSnapshot) ([]ResolvedReply, error) {
@@ -113,10 +121,11 @@ func (d *recapHubFakeDeps) recappedOutcome(replyID string) (string, bool) {
 type recapMockProvider struct {
 	*catchupMockProvider
 
-	recapMu    sync.Mutex
-	recapCalls int
-	transcript string
-	frames     int
+	recapMu            sync.Mutex
+	recapCalls         int
+	realtimeRecapCalls int
+	transcript         string
+	frames             int
 }
 
 func newRecapMockProvider(transcript string) *recapMockProvider {
@@ -127,30 +136,49 @@ func newRecapMockProvider(transcript string) *recapMockProvider {
 	}
 }
 
-func (p *recapMockProvider) SynthesizeCatchupRecap(_ context.Context, _ voiceproto.CatchupRecapRequest, format voiceproto.AudioFormat) ([][]byte, string, error) {
+func (p *recapMockProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, string, error) {
+	if voiceproto.SynthesisPurposeFromContext(ctx) == voiceproto.SynthesisPurposeCatchupRecap {
+		p.recapMu.Lock()
+		p.recapCalls++
+		tr := p.transcript
+		if tr == "" {
+			tr = text
+		}
+		n := p.frames
+		p.recapMu.Unlock()
+		if n <= 0 {
+			n = 3
+		}
+		bpf := format.BytesPerFrame()
+		if bpf <= 0 {
+			bpf = voiceproto.DefaultAudioFormat().BytesPerFrame()
+		}
+		out := make([][]byte, n)
+		for i := range n {
+			out[i] = make([]byte, bpf)
+		}
+		return out, tr, nil
+	}
+	return p.catchupMockProvider.SynthesizeSpeechWithTranscript(ctx, refID, text, format, frameCount)
+}
+
+func (p *recapMockProvider) SynthesizeCatchupRecap(_ context.Context, _ voiceproto.CatchupRecapRequest, _ voiceproto.AudioFormat) ([][]byte, string, error) {
 	p.recapMu.Lock()
-	p.recapCalls++
-	tr := p.transcript
-	n := p.frames
+	p.realtimeRecapCalls++
 	p.recapMu.Unlock()
-	if n <= 0 {
-		n = 3
-	}
-	bpf := format.BytesPerFrame()
-	if bpf <= 0 {
-		bpf = voiceproto.DefaultAudioFormat().BytesPerFrame()
-	}
-	out := make([][]byte, n)
-	for i := range n {
-		out[i] = make([]byte, bpf)
-	}
-	return out, tr, nil
+	return nil, "", errors.New("FORBIDDEN: Realtime SynthesizeCatchupRecap must never be called")
 }
 
 func (p *recapMockProvider) totalRecapCalls() int {
 	p.recapMu.Lock()
 	defer p.recapMu.Unlock()
 	return p.recapCalls
+}
+
+func (p *recapMockProvider) totalRealtimeRecapCalls() int {
+	p.recapMu.Lock()
+	defer p.recapMu.Unlock()
+	return p.realtimeRecapCalls
 }
 
 func dialCatchupRecapWS(t *testing.T, srvURL string) (*websocket.Conn, *wsReader, voiceproto.SessionReadyMessage) {
@@ -209,32 +237,36 @@ func TestHandler_ReconnectCutoff_FrozenClockEqualityAndOrderings(t *testing.T) {
 				ReplyID:       "rep_b1",
 				SenderAgentID: "ag_gp",
 				Incoming: voiceproto.IncomingReply{
-					MessageID:        "msg_b1",
-					ReplyToMessageID: "req_1",
-					Sender:           "garden-planner",
-					SenderAgentID:    "ag_gp",
-					Project:          "yard",
-					ProjectID:        "pr_yard",
-					Summary:          "Basil for the window.",
-					ParentVerified:   true,
-					ParentLabel:      "window",
-					CreatedAt:        frozenNow.Add(-2 * time.Minute),
+					MessageID:          "msg_b1",
+					SourceKey:          "message:msg_b1",
+					ReplyToMessageID:   "req_1",
+					Sender:             "garden-planner",
+					SenderAgentID:      "ag_gp",
+					Project:            "yard",
+					ProjectID:          "pr_yard",
+					Summary:            "Basil for the window.",
+					ParentVerified:     true,
+					ParentLabel:        "window",
+					SensitivityChecked: true,
+					CreatedAt:          frozenNow.Add(-2 * time.Minute),
 				},
 			},
 			{
 				ReplyID:       "rep_b2",
 				SenderAgentID: "ag_gp",
 				Incoming: voiceproto.IncomingReply{
-					MessageID:        "msg_b2",
-					ReplyToMessageID: "req_2",
-					Sender:           "garden-planner",
-					SenderAgentID:    "ag_gp",
-					Project:          "yard",
-					ProjectID:        "pr_yard",
-					Summary:          "Mint for the patio.",
-					ParentVerified:   true,
-					ParentLabel:      "patio",
-					CreatedAt:        frozenNow.Add(-1 * time.Minute),
+					MessageID:          "msg_b2",
+					SourceKey:          "message:msg_b2",
+					ReplyToMessageID:   "req_2",
+					Sender:             "garden-planner",
+					SenderAgentID:      "ag_gp",
+					Project:            "yard",
+					ProjectID:          "pr_yard",
+					Summary:            "Mint for the patio.",
+					ParentVerified:     true,
+					ParentLabel:        "patio",
+					SensitivityChecked: true,
+					CreatedAt:          frozenNow.Add(-1 * time.Minute),
 				},
 			},
 		}
@@ -350,25 +382,25 @@ func TestHandler_SimultaneousTabs_OverlappingSetsAndDelayedWrite(t *testing.T) {
 	r1 := ResolvedReply{
 		ReplyID: "rep_1", SenderAgentID: "ag_gp",
 		Incoming: voiceproto.IncomingReply{
-			MessageID: "msg_1", ReplyToMessageID: "q1", Sender: "garden-planner", SenderAgentID: "ag_gp",
+			MessageID: "msg_1", SourceKey: "message:msg_1", ReplyToMessageID: "q1", Sender: "garden-planner", SenderAgentID: "ag_gp",
 			Project: "yard", ProjectID: "pr_yard", Summary: "Basil for the window.",
-			ParentVerified: true, ParentLabel: "window", CreatedAt: now.Add(-3 * time.Minute),
+			ParentVerified: true, ParentLabel: "window", SensitivityChecked: true, CreatedAt: now.Add(-3 * time.Minute),
 		},
 	}
 	r2 := ResolvedReply{
 		ReplyID: "rep_2", SenderAgentID: "ag_gp",
 		Incoming: voiceproto.IncomingReply{
-			MessageID: "msg_2", ReplyToMessageID: "q2", Sender: "garden-planner", SenderAgentID: "ag_gp",
+			MessageID: "msg_2", SourceKey: "message:msg_2", ReplyToMessageID: "q2", Sender: "garden-planner", SenderAgentID: "ag_gp",
 			Project: "yard", ProjectID: "pr_yard", Summary: "Mint for the patio.",
-			ParentVerified: true, ParentLabel: "patio", CreatedAt: now.Add(-2 * time.Minute),
+			ParentVerified: true, ParentLabel: "patio", SensitivityChecked: true, CreatedAt: now.Add(-2 * time.Minute),
 		},
 	}
 	r3 := ResolvedReply{
 		ReplyID: "rep_3", SenderAgentID: "ag_gp",
 		Incoming: voiceproto.IncomingReply{
-			MessageID: "msg_3", ReplyToMessageID: "q3", Sender: "garden-planner", SenderAgentID: "ag_gp",
+			MessageID: "msg_3", SourceKey: "message:msg_3", ReplyToMessageID: "q3", Sender: "garden-planner", SenderAgentID: "ag_gp",
 			Project: "yard", ProjectID: "pr_yard", Summary: "Thyme for the border.",
-			ParentVerified: true, ParentLabel: "border", CreatedAt: now.Add(-1 * time.Minute),
+			ParentVerified: true, ParentLabel: "border", SensitivityChecked: true, CreatedAt: now.Add(-1 * time.Minute),
 		},
 	}
 
@@ -393,6 +425,9 @@ func TestHandler_SimultaneousTabs_OverlappingSetsAndDelayedWrite(t *testing.T) {
 	}
 
 	h := NewHandler(deps, cfg)
+	h.replyRenderer = replyrender.NewRenderer(replyrender.Config{
+		Generator: &replyrender.FakeGenerator{Response: "The garden planner picked basil for the window and mint for the patio."},
+	})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 
@@ -480,40 +515,335 @@ func TestHandler_SimultaneousTabs_OverlappingSetsAndDelayedWrite(t *testing.T) {
 	if prov.totalRecapCalls() != 1 {
 		t.Fatalf("expected exactly 1 recap synthesis across simultaneous tabs, got %d", prov.totalRecapCalls())
 	}
+	if prov.totalRealtimeRecapCalls() != 0 {
+		t.Fatalf("FORBIDDEN: expected 0 Realtime SynthesizeCatchupRecap calls, got %d", prov.totalRealtimeRecapCalls())
+	}
 }
 
-func TestRateLimitedProvider_SynthesizeCatchupRecapConsumesSingleTurn(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.MaxProviderTurnsBurst = 1
-	cfg.MaxProviderTurnsPerMinute = 1
-	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
-	cfg.Clock = func() time.Time { return now }
+type recapAdapterMock struct {
+	provider voiceproto.Provider
+	mu       sync.Mutex
+	calls    int
+	prompts  []string
+}
 
-	reg := NewSessionRegistry(cfg)
-	inner := newRecapMockProvider("The garden planner picked basil for the window and mint for the patio.")
-	wrapped := &rateLimitedProvider{
-		inner:    inner,
-		registry: reg,
-		userID:   "user_1",
-	}
+func (m *recapAdapterMock) snapshot() (int, []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls, slices.Clone(m.prompts)
+}
 
-	req := voiceproto.CatchupRecapRequest{
-		Groups: []voiceproto.CatchupRecapGroup{{
-			Sender:  "garden planner",
-			Project: "yard",
-			Items: []voiceproto.CatchupRecapItem{
-				{MessageID: "m1", Body: "Basil for the window."},
-				{MessageID: "m2", Body: "Mint for the patio."},
+func newRecapGeminiScriptedMock(t *testing.T) *recapAdapterMock {
+	t.Helper()
+	m := &recapAdapterMock{}
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var setup map[string]any
+		if err := conn.ReadJSON(&setup); err != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+		var turn struct {
+			ClientContent struct {
+				Turns []struct {
+					Parts []struct {
+						Text string `json:"text"`
+					} `json:"parts"`
+				} `json:"turns"`
+			} `json:"clientContent"`
+		}
+		if err := conn.ReadJSON(&turn); err != nil || len(turn.ClientContent.Turns) == 0 || len(turn.ClientContent.Turns[0].Parts) == 0 {
+			return
+		}
+		text := turn.ClientContent.Turns[0].Parts[0].Text
+		m.mu.Lock()
+		m.calls++
+		m.prompts = append(m.prompts, text)
+		m.mu.Unlock()
+		tr := text
+		if idx := strings.IndexByte(tr, '\n'); idx >= 0 {
+			var decoded string
+			if err := json.Unmarshal([]byte(tr[idx+1:]), &decoded); err == nil {
+				tr = decoded
+			}
+		}
+		pcm := make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()*3)
+		for i := range pcm {
+			pcm[i] = byte(i%250 + 1)
+		}
+		_ = conn.WriteJSON(map[string]any{
+			"serverContent": map[string]any{
+				"modelTurn": map[string]any{
+					"parts": []map[string]any{
+						{"inlineData": map[string]any{"mimeType": "audio/pcm;rate=24000", "data": base64.StdEncoding.EncodeToString(pcm)}},
+					},
+				},
+				"outputTranscription": map[string]any{"text": tr},
 			},
-		}},
+		})
+		_ = conn.WriteJSON(map[string]any{"serverContent": map[string]any{"turnComplete": true}})
+		_, _, _ = conn.ReadMessage()
+	}))
+	adapter, err := gemini.NewAdapter(gemini.Config{
+		EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+		CredentialLookup: gemini.StaticCredentialLookup("test-gemini-key"),
+		TurnTimeout:      5 * time.Second,
+	})
+	if err != nil {
+		srv.Close()
+		t.Fatalf("gemini.NewAdapter: %v", err)
 	}
-	frames, tr, err := wrapped.SynthesizeCatchupRecap(context.Background(), req, voiceproto.DefaultAudioFormat())
-	if err != nil || len(frames) == 0 || tr == "" {
-		t.Fatalf("first SynthesizeCatchupRecap failed: frames=%d tr=%q err=%v", len(frames), tr, err)
+	t.Cleanup(func() {
+		_ = adapter.Close()
+		srv.Close()
+	})
+	m.provider = adapter
+	return m
+}
+
+func newRecapOpenAIScriptedMock(t *testing.T) *recapAdapterMock {
+	t.Helper()
+	m := &recapAdapterMock{}
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{"id": "sess_oa_recap"}})
+		var text string
+		for {
+			var ev map[string]any
+			if err := conn.ReadJSON(&ev); err != nil {
+				return
+			}
+			evType, _ := ev["type"].(string)
+			switch evType {
+			case "session.update":
+				_ = conn.WriteJSON(map[string]any{"type": "session.updated", "session": map[string]any{"id": "sess_oa_recap"}})
+			case "conversation.item.create":
+				if item, ok := ev["item"].(map[string]any); ok {
+					if content, ok := item["content"].([]any); ok && len(content) > 0 {
+						if part, ok := content[0].(map[string]any); ok {
+							text, _ = part["text"].(string)
+						}
+					}
+				}
+			case "response.create":
+				m.mu.Lock()
+				m.calls++
+				m.prompts = append(m.prompts, text)
+				m.mu.Unlock()
+				tr := text
+				if idx := strings.IndexByte(tr, '\n'); idx >= 0 {
+					var decoded string
+					if err := json.Unmarshal([]byte(tr[idx+1:]), &decoded); err == nil {
+						tr = decoded
+					}
+				}
+				pcm := make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()*3)
+				for i := range pcm {
+					pcm[i] = byte(i%250 + 1)
+				}
+				_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_oa_recap"}})
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio.delta",
+					"response_id": "resp_oa_recap",
+					"delta":       base64.StdEncoding.EncodeToString(pcm),
+				})
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio_transcript.done",
+					"response_id": "resp_oa_recap",
+					"transcript":  tr,
+				})
+				_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "resp_oa_recap", "status": "completed"}})
+				return
+			}
+		}
+	}))
+	adapter, err := openai.NewAdapter(openai.Config{
+		EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+		CredentialLookup: openai.StaticCredentialLookup("test-openai-key"),
+		TurnTimeout:      5 * time.Second,
+	})
+	if err != nil {
+		srv.Close()
+		t.Fatalf("openai.NewAdapter: %v", err)
 	}
-	// Second immediate call must hit per-user turn limit (proving 1 turn consumed).
-	if _, _, err := wrapped.SynthesizeCatchupRecap(context.Background(), req, voiceproto.DefaultAudioFormat()); err != errProviderTurnRateLimited {
-		t.Fatalf("expected errProviderTurnRateLimited on second immediate call, got %v", err)
+	t.Cleanup(func() {
+		_ = adapter.Close()
+		srv.Close()
+	})
+	m.provider = adapter
+	return m
+}
+
+func TestRateLimitedProvider_GroupedLinkedRecap_BothScriptedAdaptersZeroRealtimeFallback(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	const approved = "The garden planner picked basil for the window and mint for the patio."
+
+	backlog := []voiceproto.IncomingReply{
+		{
+			MessageID: "lim_1", SourceKey: "message:lim_1", ReplyToMessageID: "req_1",
+			Sender: "garden-planner", SenderAgentID: "ag_gp",
+			Project: "yard", ProjectID: "pr_yard",
+			Summary: "Basil for the window.", ParentVerified: true, ParentLabel: "window",
+			SensitivityChecked: true, CreatedAt: now.Add(-2 * time.Minute),
+		},
+		{
+			MessageID: "lim_2", SourceKey: "message:lim_2", ReplyToMessageID: "req_2",
+			Sender: "garden-planner", SenderAgentID: "ag_gp",
+			Project: "yard", ProjectID: "pr_yard",
+			Summary: "Mint for the patio.", ParentVerified: true, ParentLabel: "patio",
+			SensitivityChecked: true, CreatedAt: now.Add(-1 * time.Minute),
+		},
+	}
+
+	for _, providerName := range []string{"gemini", "openai"} {
+		t.Run(providerName+"/shared_renderer_and_hub_limiter_verified_tts", func(t *testing.T) {
+			var mock *recapAdapterMock
+			if providerName == "gemini" {
+				mock = newRecapGeminiScriptedMock(t)
+			} else {
+				mock = newRecapOpenAIScriptedMock(t)
+			}
+
+			cfg := DefaultConfig()
+			cfg.MaxProviderTurnsBurst = 1
+			cfg.MaxProviderTurnsPerMinute = 1
+			cfg.Clock = func() time.Time { return now }
+			reg := NewSessionRegistry(cfg)
+			wrapped := &rateLimitedProvider{
+				inner:    mock.provider,
+				registry: reg,
+				userID:   "user_" + providerName,
+			}
+
+			gen := &replyrender.FakeGenerator{Provider: providerName, Model: "test-model", Response: approved}
+			renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen, BudgetTokens: 10000})
+
+			sess := voiceproto.NewSession(wrapped, voiceproto.NewSimDispatcher(nil), voiceproto.SessionConfig{
+				SessionID:       "vs_lim_" + providerName,
+				Clock:           func() time.Time { return now },
+				FeedCorrelation: true,
+			})
+			sess.SetReplyRenderer(renderer, "user_"+providerName, true)
+			sess.BeginTransportConnect()
+			if _, err := sess.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
+				V:            voiceproto.ProtocolVersion,
+				Type:         voiceproto.TypeSessionHello,
+				ClientKind:   voiceproto.ClientKindWeb,
+				Audio:        voiceproto.DefaultAudioFormat(),
+				Capabilities: []string{voiceproto.CapabilityOfferStatusV1, voiceproto.CapabilityCatchupRecapV1},
+			}); err != nil {
+				t.Fatalf("HandleHello: %v", err)
+			}
+			_ = sess.DrainOutboundOrdered()
+
+			if err := sess.DeliverInitialBacklog(context.Background(), backlog); err != nil {
+				t.Fatalf("DeliverInitialBacklog: %v", err)
+			}
+
+			if gen.Calls() != 1 {
+				t.Fatalf("expected 1 shared renderer call, got %d", gen.Calls())
+			}
+
+			calls, prompts := mock.snapshot()
+			if calls != 1 || len(prompts) != 1 {
+				t.Fatalf("expected 1 verified TTS call on %s, got calls=%d prompts=%d", providerName, calls, len(prompts))
+			}
+			if strings.Contains(prompts[0], `"groups"`) {
+				t.Fatalf("FORBIDDEN: %s Realtime received JSON groups recap prompt instead of verified summary TTS: %q", providerName, prompts[0])
+			}
+			if !strings.Contains(prompts[0], approved) {
+				t.Fatalf("expected %s TTS prompt to contain approved summary %q, got %q", providerName, approved, prompts[0])
+			}
+
+			var recapStarted bool
+			var audioCount int
+			for _, it := range sess.DrainOutboundOrdered() {
+				if it.Frame != nil {
+					audioCount++
+					continue
+				}
+				if pb, ok := it.Message.(voiceproto.PlaybackStartMessage); ok && pb.Kind == voiceproto.PlaybackKindCatchupRecap {
+					recapStarted = true
+				}
+			}
+			if !recapStarted || audioCount == 0 {
+				t.Fatalf("expected PlaybackKindCatchupRecap with audio frames on %s, got started=%v frames=%d", providerName, recapStarted, audioCount)
+			}
+
+			// Verify Hub limiter charged exactly 1 turn (burst=1 is now exhausted).
+			recapCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeCatchupRecap)
+			if _, _, err := wrapped.SynthesizeSpeechWithTranscript(recapCtx, "recap_2", approved, voiceproto.DefaultAudioFormat(), 1); !errors.Is(err, errProviderTurnRateLimited) {
+				t.Fatalf("expected errProviderTurnRateLimited on second immediate %s TTS call, got %v", providerName, err)
+			}
+		})
+
+		t.Run(providerName+"/unconfigured_renderer_zero_realtime_calls_and_zero_limiter_turns", func(t *testing.T) {
+			var mock *recapAdapterMock
+			if providerName == "gemini" {
+				mock = newRecapGeminiScriptedMock(t)
+			} else {
+				mock = newRecapOpenAIScriptedMock(t)
+			}
+
+			cfg := DefaultConfig()
+			cfg.MaxProviderTurnsBurst = 1
+			cfg.MaxProviderTurnsPerMinute = 1
+			cfg.Clock = func() time.Time { return now }
+			reg := NewSessionRegistry(cfg)
+			wrapped := &rateLimitedProvider{
+				inner:    mock.provider,
+				registry: reg,
+				userID:   "user_unconf_" + providerName,
+			}
+
+			sess := voiceproto.NewSession(wrapped, voiceproto.NewSimDispatcher(nil), voiceproto.SessionConfig{
+				SessionID:       "vs_lim_unconf_" + providerName,
+				Clock:           func() time.Time { return now },
+				FeedCorrelation: true,
+			})
+			sess.BeginTransportConnect()
+			if _, err := sess.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
+				V:            voiceproto.ProtocolVersion,
+				Type:         voiceproto.TypeSessionHello,
+				ClientKind:   voiceproto.ClientKindWeb,
+				Audio:        voiceproto.DefaultAudioFormat(),
+				Capabilities: []string{voiceproto.CapabilityOfferStatusV1, voiceproto.CapabilityCatchupRecapV1},
+			}); err != nil {
+				t.Fatalf("HandleHello: %v", err)
+			}
+			_ = sess.DrainOutboundOrdered()
+
+			if err := sess.DeliverInitialBacklog(context.Background(), backlog); err != nil {
+				t.Fatalf("DeliverInitialBacklog: %v", err)
+			}
+
+			calls, _ := mock.snapshot()
+			if calls != 0 {
+				t.Fatalf("expected 0 %s provider calls when renderer unconfigured, got %d", providerName, calls)
+			}
+			var sawCountOnly bool
+			for _, it := range sess.DrainOutboundOrdered() {
+				if it.Frame != nil {
+					t.Fatalf("expected 0 audio frames when renderer unconfigured")
+				}
+				if c, ok := it.Message.(voiceproto.CaptionUpdateMessage); ok && c.RecapStatus == voiceproto.RecapStatusCountOnly {
+					sawCountOnly = true
+				}
+			}
+			if !sawCountOnly {
+				t.Fatalf("expected deterministic RecapStatusCountOnly when renderer unconfigured")
+			}
+		})
 	}
 }
 
@@ -524,17 +854,17 @@ func TestHandler_MidPlaybackAccessRevocation_StopsRecapAndReleasesClaim(t *testi
 		{
 			ReplyID: "rep_rev_1", SenderAgentID: "ag_gp",
 			Incoming: voiceproto.IncomingReply{
-				MessageID: "msg_rev_1", ReplyToMessageID: "q1", Sender: "garden-planner", SenderAgentID: "ag_gp",
+				MessageID: "msg_rev_1", SourceKey: "message:msg_rev_1", ReplyToMessageID: "q1", Sender: "garden-planner", SenderAgentID: "ag_gp",
 				Project: "yard", ProjectID: "pr_yard", Summary: "Basil for the window.",
-				ParentVerified: true, ParentLabel: "window", CreatedAt: now.Add(-2 * time.Minute),
+				ParentVerified: true, ParentLabel: "window", SensitivityChecked: true, CreatedAt: now.Add(-2 * time.Minute),
 			},
 		},
 		{
 			ReplyID: "rep_rev_2", SenderAgentID: "ag_gp",
 			Incoming: voiceproto.IncomingReply{
-				MessageID: "msg_rev_2", ReplyToMessageID: "q2", Sender: "garden-planner", SenderAgentID: "ag_gp",
+				MessageID: "msg_rev_2", SourceKey: "message:msg_rev_2", ReplyToMessageID: "q2", Sender: "garden-planner", SenderAgentID: "ag_gp",
 				Project: "yard", ProjectID: "pr_yard", Summary: "Mint for the patio.",
-				ParentVerified: true, ParentLabel: "patio", CreatedAt: now.Add(-1 * time.Minute),
+				ParentVerified: true, ParentLabel: "patio", SensitivityChecked: true, CreatedAt: now.Add(-1 * time.Minute),
 			},
 		},
 	}
@@ -567,6 +897,9 @@ func TestHandler_MidPlaybackAccessRevocation_StopsRecapAndReleasesClaim(t *testi
 	}
 
 	h := NewHandler(deps, cfg)
+	h.replyRenderer = replyrender.NewRenderer(replyrender.Config{
+		Generator: &replyrender.FakeGenerator{Response: "The garden planner picked basil for the window and mint for the patio."},
+	})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 
@@ -658,5 +991,8 @@ func TestHandler_MidPlaybackAccessRevocation_StopsRecapAndReleasesClaim(t *testi
 	}
 	if _, recapped := deps.recappedOutcome("rep_rev_2"); recapped {
 		t.Fatalf("recapped_at must remain NULL after mid-playback access revocation")
+	}
+	if prov.totalRealtimeRecapCalls() != 0 {
+		t.Fatalf("FORBIDDEN: expected 0 Realtime SynthesizeCatchupRecap calls, got %d", prov.totalRealtimeRecapCalls())
 	}
 }

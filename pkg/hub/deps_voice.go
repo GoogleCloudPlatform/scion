@@ -912,26 +912,39 @@ func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.
 	if projectID == "" {
 		projectID = senderAgent.ProjectID
 	}
+	sourceKey := ""
+	if msg.ID != "" {
+		sourceKey = hubvoice.ProactiveSourceKeyMessagePrefix + msg.ID
+	}
+	// Production has no persisted per-message sensitivity classification on
+	// store.Message yet (producer dependency: ptone/scion#12725). Linkage and
+	// identity alone do not establish a sensitivity decision, so leave
+	// SensitivityChecked false until a trusted sensitivity source or approved
+	// linked-reply policy provides one — keeping unknown-sensitivity replies
+	// ineligible for external grouped rendering while preserving original cards.
 	return &hubvoice.ResolvedReply{
 		ReplyID:       rep.ID,
 		DelegateID:    rep.DelegateID,
 		SenderAgentID: rep.SenderAgentID,
 		Incoming: voiceproto.IncomingReply{
-			MessageID:        rep.MessageID,
-			ReplyToMessageID: replyToMessageID,
-			ParentQuestion:   parentQuestion,
-			Sender:           senderLabel,
-			Project:          projectLabel,
-			Summary:          msg.Msg,
-			SenderAgentID:    rep.SenderAgentID,
-			ProjectID:        projectID,
-			ParentVerified:   parentVerified,
-			ParentLabel:      parentLabel,
-			CreatedAt:        rep.CreatedAt,
-			Recapped:         rep.RecappedAt != nil,
-			RecapOutcome:     rep.RecapOutcome,
-			Revision:         del.ReplyStateRevision,
-			CreatedRevision:  rep.CreatedRevision,
+			MessageID:          rep.MessageID,
+			SourceKey:          sourceKey,
+			ReplyToMessageID:   replyToMessageID,
+			ParentQuestion:     parentQuestion,
+			Sender:             senderLabel,
+			Project:            projectLabel,
+			Summary:            msg.Msg,
+			SenderAgentID:      rep.SenderAgentID,
+			ProjectID:          projectID,
+			ParentVerified:     parentVerified,
+			ParentLabel:        parentLabel,
+			Sensitive:          false,
+			SensitivityChecked: false,
+			CreatedAt:          rep.CreatedAt,
+			Recapped:           rep.RecappedAt != nil,
+			RecapOutcome:       rep.RecapOutcome,
+			Revision:           del.ReplyStateRevision,
+			CreatedRevision:    rep.CreatedRevision,
 		},
 	}, true
 }

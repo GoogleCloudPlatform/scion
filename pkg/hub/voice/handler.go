@@ -1099,7 +1099,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		live := make([]string, 0, len(messageIDs))
 		for _, mid := range messageIDs {
 			r, exists := persistedByMsg[mid]
-			if !exists || r.Incoming.Recapped || !r.Incoming.ParentVerified {
+			if !exists || r.Incoming.Recapped || !r.Incoming.ParentVerified ||
+				strings.TrimSpace(r.Incoming.SourceKey) == "" ||
+				!r.Incoming.SensitivityChecked || r.Incoming.Sensitive {
 				continue
 			}
 			if r.SenderAgentID == "" || !h.deps.CheckReplyAccess(ctx, curSnap, r.SenderAgentID) {

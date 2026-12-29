@@ -16,22 +16,28 @@ package voiceproto
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 )
 
 type fakeRecapProvider struct {
 	*SimProvider
 
-	mu              sync.Mutex
-	recapCalls      int
-	lastRecapReq    CatchupRecapRequest
-	recapTranscript string
-	recapErr        error
-	recapFrames     int
-	recapHook       func(ctx context.Context, req CatchupRecapRequest)
+	mu                 sync.Mutex
+	realtimeRecapCalls int
+	recapCalls         int
+	renderCalls        int
+	lastRecapReq       CatchupRecapRequest
+	recapTranscript    string
+	recapErr           error
+	recapFrames        int
+	recapHook          func(ctx context.Context, req CatchupRecapRequest)
+	renderHook         func(ctx context.Context, req CatchupRecapRequest)
 }
 
 func newFakeRecapProvider(transcript string) *fakeRecapProvider {
@@ -42,7 +48,66 @@ func newFakeRecapProvider(transcript string) *fakeRecapProvider {
 	}
 }
 
+type fakeRecapProviderGen struct {
+	p *fakeRecapProvider
+}
+
+func (g *fakeRecapProviderGen) ProviderName() string { return "fake" }
+func (g *fakeRecapProviderGen) ModelName() string    { return "fake-recap" }
+
+func (g *fakeRecapProviderGen) Generate(ctx context.Context, _ string, userContent string, _ int) (string, replyrender.Usage, error) {
+	var parsed CatchupRecapRequest
+	_ = json.Unmarshal([]byte(userContent), &parsed)
+
+	g.p.mu.Lock()
+	g.p.renderCalls++
+	g.p.lastRecapReq = parsed
+	tr := g.p.recapTranscript
+	err := g.p.recapErr
+	hook := g.p.renderHook
+	g.p.mu.Unlock()
+
+	if hook != nil {
+		hook(ctx, parsed)
+	}
+	if err != nil {
+		return "", replyrender.Usage{Provider: "fake", Model: "fake-recap"}, err
+	}
+	return tr, replyrender.Usage{Provider: "fake", Model: "fake-recap", PromptTokens: 60, OutputTokens: 20, TotalTokens: 80}, nil
+}
+
+func (p *fakeRecapProvider) renderer() *replyrender.Renderer {
+	return replyrender.NewRenderer(replyrender.Config{
+		Generator:    &fakeRecapProviderGen{p: p},
+		BudgetTokens: 100000,
+	})
+}
+
 func (p *fakeRecapProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID, text string, format AudioFormat, frameCount int) ([][]byte, string, error) {
+	if SynthesisPurposeFromContext(ctx) == SynthesisPurposeCatchupRecap {
+		p.mu.Lock()
+		p.recapCalls++
+		n := p.recapFrames
+		hook := p.recapHook
+		req := p.lastRecapReq
+		p.mu.Unlock()
+
+		if hook != nil {
+			hook(ctx, req)
+		}
+		if n <= 0 {
+			n = 4
+		}
+		bpf := format.BytesPerFrame()
+		if bpf <= 0 {
+			bpf = DefaultAudioFormat().BytesPerFrame()
+		}
+		frames := make([][]byte, n)
+		for i := range n {
+			frames[i] = make([]byte, bpf)
+		}
+		return frames, text, nil
+	}
 	frames, err := p.SynthesizeSpeech(ctx, refID, text, format, frameCount)
 	if err != nil {
 		return nil, "", err
@@ -50,34 +115,11 @@ func (p *fakeRecapProvider) SynthesizeSpeechWithTranscript(ctx context.Context, 
 	return frames, text, nil
 }
 
-func (p *fakeRecapProvider) SynthesizeCatchupRecap(ctx context.Context, req CatchupRecapRequest, format AudioFormat) ([][]byte, string, error) {
+func (p *fakeRecapProvider) SynthesizeCatchupRecap(_ context.Context, _ CatchupRecapRequest, _ AudioFormat) ([][]byte, string, error) {
 	p.mu.Lock()
-	p.recapCalls++
-	p.lastRecapReq = req
-	tr := p.recapTranscript
-	err := p.recapErr
-	n := p.recapFrames
-	hook := p.recapHook
+	p.realtimeRecapCalls++
 	p.mu.Unlock()
-
-	if hook != nil {
-		hook(ctx, req)
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	if n <= 0 {
-		n = 4
-	}
-	bpf := format.BytesPerFrame()
-	if bpf <= 0 {
-		bpf = DefaultAudioFormat().BytesPerFrame()
-	}
-	frames := make([][]byte, n)
-	for i := range n {
-		frames[i] = make([]byte, bpf)
-	}
-	return frames, tr, nil
+	return nil, "", errors.New("FORBIDDEN: Realtime SynthesizeCatchupRecap must never be called")
 }
 
 func newRecapTestSession(t *testing.T, prov Provider) *Session {
@@ -89,6 +131,9 @@ func newRecapTestSession(t *testing.T, prov Provider) *Session {
 		Clock:           func() time.Time { return now },
 		FeedCorrelation: true,
 	})
+	if fp, ok := prov.(*fakeRecapProvider); ok {
+		s.SetReplyRenderer(fp.renderer(), "recap-test-user", true)
+	}
 	s.BeginTransportConnect()
 	ready, err := s.HandleHello(context.Background(), SessionHelloMessage{
 		V:            ProtocolVersion,
@@ -110,40 +155,46 @@ func newRecapTestSession(t *testing.T, prov Provider) *Session {
 func gardenBacklogReplies(base time.Time) []IncomingReply {
 	return []IncomingReply{
 		{
-			MessageID:        "msg_window",
-			ReplyToMessageID: "req_window",
-			Sender:           "garden-planner",
-			SenderAgentID:    "agent_gp",
-			Project:          "yard",
-			ProjectID:        "proj_yard",
-			Summary:          "Basil for the window.",
-			ParentVerified:   true,
-			ParentLabel:      "window",
-			CreatedAt:        base.Add(-3 * time.Minute),
+			MessageID:          "msg_window",
+			SourceKey:          "message:msg_window",
+			ReplyToMessageID:   "req_window",
+			Sender:             "garden-planner",
+			SenderAgentID:      "agent_gp",
+			Project:            "yard",
+			ProjectID:          "proj_yard",
+			Summary:            "Basil for the window.",
+			ParentVerified:     true,
+			ParentLabel:        "window",
+			SensitivityChecked: true,
+			CreatedAt:          base.Add(-3 * time.Minute),
 		},
 		{
-			MessageID:        "msg_patio",
-			ReplyToMessageID: "req_patio",
-			Sender:           "garden-planner",
-			SenderAgentID:    "agent_gp",
-			Project:          "yard",
-			ProjectID:        "proj_yard",
-			Summary:          "Mint for the patio.",
-			ParentVerified:   true,
-			ParentLabel:      "patio",
-			CreatedAt:        base.Add(-2 * time.Minute),
+			MessageID:          "msg_patio",
+			SourceKey:          "message:msg_patio",
+			ReplyToMessageID:   "req_patio",
+			Sender:             "garden-planner",
+			SenderAgentID:      "agent_gp",
+			Project:            "yard",
+			ProjectID:          "proj_yard",
+			Summary:            "Mint for the patio.",
+			ParentVerified:     true,
+			ParentLabel:        "patio",
+			SensitivityChecked: true,
+			CreatedAt:          base.Add(-2 * time.Minute),
 		},
 		{
-			MessageID:        "msg_border",
-			ReplyToMessageID: "req_border",
-			Sender:           "garden-planner",
-			SenderAgentID:    "agent_gp",
-			Project:          "yard",
-			ProjectID:        "proj_yard",
-			Summary:          "Thyme for the border.",
-			ParentVerified:   true,
-			ParentLabel:      "border",
-			CreatedAt:        base.Add(-1 * time.Minute),
+			MessageID:          "msg_border",
+			SourceKey:          "message:msg_border",
+			ReplyToMessageID:   "req_border",
+			Sender:             "garden-planner",
+			SenderAgentID:      "agent_gp",
+			Project:            "yard",
+			ProjectID:          "proj_yard",
+			Summary:            "Thyme for the border.",
+			ParentVerified:     true,
+			ParentLabel:        "border",
+			SensitivityChecked: true,
+			CreatedAt:          base.Add(-1 * time.Minute),
 		},
 	}
 }
@@ -629,8 +680,8 @@ func TestGroupedCatchup_UnlinkedExcludedAndSameNameCollision(t *testing.T) {
 		prov := newFakeRecapProvider(tr)
 		s := newRecapTestSession(t, prov)
 		collided := []IncomingReply{
-			{MessageID: "c1", ReplyToMessageID: "r1", Sender: "planner", SenderAgentID: "ag1", Project: "garden", ProjectID: "p1", Summary: "Basil for the window.", ParentVerified: true, ParentLabel: "window", CreatedAt: now.Add(-2 * time.Minute)},
-			{MessageID: "c2", ReplyToMessageID: "r2", Sender: "planner", SenderAgentID: "ag2", Project: "kitchen", ProjectID: "p2", Summary: "Oregano for the shelf.", ParentVerified: true, ParentLabel: "shelf", CreatedAt: now.Add(-1 * time.Minute)},
+			{MessageID: "c1", SourceKey: "message:c1", ReplyToMessageID: "r1", Sender: "planner", SenderAgentID: "ag1", Project: "garden", ProjectID: "p1", Summary: "Basil for the window.", ParentVerified: true, ParentLabel: "window", SensitivityChecked: true, CreatedAt: now.Add(-2 * time.Minute)},
+			{MessageID: "c2", SourceKey: "message:c2", ReplyToMessageID: "r2", Sender: "planner", SenderAgentID: "ag2", Project: "kitchen", ProjectID: "p2", Summary: "Oregano for the shelf.", ParentVerified: true, ParentLabel: "shelf", SensitivityChecked: true, CreatedAt: now.Add(-1 * time.Minute)},
 		}
 		if err := s.DeliverInitialBacklog(context.Background(), collided); err != nil {
 			t.Fatalf("DeliverInitialBacklog: %v", err)
@@ -667,8 +718,8 @@ func TestGroupedCatchup_UnlinkedExcludedAndSameNameCollision(t *testing.T) {
 		s := newRecapTestSession(t, prov)
 		s.SetAccessChecker(func(_ context.Context, _ string) bool { return true })
 		replies := []IncomingReply{
-			{MessageID: "e1", ReplyToMessageID: "r1", Sender: "garden-planner", SenderAgentID: "", Project: "yard", ProjectID: "p1", Summary: "Basil for the window.", ParentVerified: true, ParentLabel: "window", CreatedAt: now.Add(-2 * time.Minute)},
-			{MessageID: "e2", ReplyToMessageID: "r2", Sender: "garden-planner", SenderAgentID: "", Project: "yard", ProjectID: "p1", Summary: "Mint for the patio.", ParentVerified: true, ParentLabel: "patio", CreatedAt: now.Add(-1 * time.Minute)},
+			{MessageID: "e1", SourceKey: "message:e1", ReplyToMessageID: "r1", Sender: "garden-planner", SenderAgentID: "", Project: "yard", ProjectID: "p1", Summary: "Basil for the window.", ParentVerified: true, ParentLabel: "window", SensitivityChecked: true, CreatedAt: now.Add(-2 * time.Minute)},
+			{MessageID: "e2", SourceKey: "message:e2", ReplyToMessageID: "r2", Sender: "garden-planner", SenderAgentID: "", Project: "yard", ProjectID: "p1", Summary: "Mint for the patio.", ParentVerified: true, ParentLabel: "patio", SensitivityChecked: true, CreatedAt: now.Add(-1 * time.Minute)},
 		}
 		if err := s.DeliverInitialBacklog(context.Background(), replies); err != nil {
 			t.Fatalf("DeliverInitialBacklog: %v", err)

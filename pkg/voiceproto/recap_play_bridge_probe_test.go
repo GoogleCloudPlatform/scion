@@ -64,8 +64,8 @@ type probeEnv struct {
 
 func probeIncoming(id, sender, agent, body string, minsAgo int) IncomingReply {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
-	return IncomingReply{MessageID: id, ReplyToMessageID: "req_" + id, Sender: sender, SenderAgentID: agent, Project: "yard",
-		ProjectID: "proj_yard", Summary: body, ParentVerified: true, ParentLabel: map[string]string{"A1": "window", "B1": "patio", "A2": "border", "D": "deck"}[id], CreatedAt: now.Add(-time.Duration(minsAgo) * time.Minute)}
+	return IncomingReply{MessageID: id, SourceKey: "message:" + id, ReplyToMessageID: "req_" + id, Sender: sender, SenderAgentID: agent, Project: "yard",
+		ProjectID: "proj_yard", Summary: body, ParentVerified: true, ParentLabel: map[string]string{"A1": "window", "B1": "patio", "A2": "border", "D": "deck"}[id], SensitivityChecked: true, CreatedAt: now.Add(-time.Duration(minsAgo) * time.Minute)}
 }
 
 func newProbeEnv(t *testing.T) *probeEnv {
@@ -83,6 +83,7 @@ func newProbeEnv(t *testing.T) *probeEnv {
 	}
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	s := NewSession(prov, disp, SessionConfig{SessionID: "vs_probe", IdleTimeout: time.Minute, Clock: func() time.Time { return now }, FeedCorrelation: true})
+	s.SetReplyRenderer(prov.renderer(), "probe-user", true)
 	s.SetRecall(rec, true)
 	s.SetRecallTuning(time.Second, time.Minute, 20)
 	s.SetSpokenPlayAllowed(true)
