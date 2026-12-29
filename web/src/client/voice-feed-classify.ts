@@ -45,8 +45,13 @@ import type {
 export type FeedPresentation = 'caption' | 'card' | 'history';
 
 export interface VoiceFeedHistoryEntry {
-  /** Stable identity: the receipt request id. */
-  readonly requestId: string;
+  /**
+   * Stable identity: live `requestId` when present, or `parent:<messageId>`
+   * for hydrated accepted dispatches.
+   */
+  readonly key: string;
+  /** Live receipt request id when present (omitted for hydrated dispatches). */
+  readonly requestId?: string;
   readonly item: VoiceDispatchGroupItem;
 }
 
@@ -83,15 +88,136 @@ export function classifyStandaloneTurn(item: VoiceStandaloneTurnItem): 'caption'
   return 'caption';
 }
 
+const CLEARED_HISTORY_STORAGE_PREFIX = 'scion:voice:cleared-history:v1';
+const MAX_CLEARED_HISTORY_TOKENS = 500;
+const RECEIPT_TOKEN_RE = /^(?:req|msg):[^\s]{1,256}$/;
+
 /**
- * A dispatch is routine only when it is an accepted receipt with a request
- * identity, no warning, and nothing awaiting the user.
+ * Returns the stable History entry key for a dispatch item, or `''` when the
+ * item lacks the structured identity needed to prove it is a routine receipt.
+ */
+export function historyEntryKey(item: VoiceDispatchGroupItem): string {
+  if (item.source === 'live' && item.requestId) return item.requestId;
+  if (item.source === 'hydrated' && item.messageId) return `parent:${item.messageId}`;
+  return '';
+}
+
+/**
+ * Returns the opaque receipt tokens (`req:<requestId>`, `msg:<messageId>`)
+ * associated with a dispatch item. Never includes message text, recipients, or
+ * other user content.
+ */
+export function historyReceiptTokens(item: VoiceDispatchGroupItem): string[] {
+  const tokens: string[] = [];
+  if (item.requestId && RECEIPT_TOKEN_RE.test(`req:${item.requestId}`)) {
+    tokens.push(`req:${item.requestId}`);
+  }
+  if (item.messageId && RECEIPT_TOKEN_RE.test(`msg:${item.messageId}`)) {
+    tokens.push(`msg:${item.messageId}`);
+  }
+  return tokens;
+}
+
+export function isHistoryEntryCleared(
+  item: VoiceDispatchGroupItem,
+  clearedReceipts?: ReadonlySet<string>
+): boolean {
+  if (!clearedReceipts || clearedReceipts.size === 0) return false;
+  return historyReceiptTokens(item).some((token) => clearedReceipts.has(token));
+}
+
+/**
+ * Builds the `localStorage` key for device-local cleared History receipts,
+ * scoped strictly by Hub origin and signed-in user id. Returns `null` when
+ * either scope component is missing so cleared state never leaks across
+ * accounts or unauthenticated sessions.
+ */
+export function clearedHistoryStorageKey(
+  hubOrigin: string,
+  userId: string | null | undefined
+): string | null {
+  const origin = hubOrigin.trim();
+  const uid = userId?.trim() ?? '';
+  if (!origin || !uid) return null;
+  return `${CLEARED_HISTORY_STORAGE_PREFIX}:${encodeURIComponent(origin)}:${encodeURIComponent(uid)}`;
+}
+
+function resolveStorage(storage?: Storage | null): Storage | null {
+  if (storage !== undefined) return storage;
+  try {
+    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadClearedHistoryReceipts(
+  hubOrigin: string,
+  userId: string | null | undefined,
+  storage?: Storage | null
+): Set<string> {
+  const storageKey = clearedHistoryStorageKey(hubOrigin, userId);
+  const store = resolveStorage(storage);
+  if (!storageKey || !store) return new Set();
+  try {
+    const raw = store.getItem(storageKey);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as { v?: unknown; keys?: unknown };
+    if (!parsed || typeof parsed !== 'object' || parsed.v !== 1 || !Array.isArray(parsed.keys)) {
+      return new Set();
+    }
+    const result = new Set<string>();
+    for (const token of parsed.keys) {
+      if (typeof token === 'string' && RECEIPT_TOKEN_RE.test(token)) {
+        result.add(token);
+        if (result.size >= MAX_CLEARED_HISTORY_TOKENS) break;
+      }
+    }
+    return result;
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveClearedHistoryReceipts(
+  hubOrigin: string,
+  userId: string | null | undefined,
+  receipts: ReadonlySet<string>,
+  storage?: Storage | null
+): void {
+  const storageKey = clearedHistoryStorageKey(hubOrigin, userId);
+  const store = resolveStorage(storage);
+  if (!storageKey || !store) return;
+  const valid: string[] = [];
+  for (const token of receipts) {
+    if (RECEIPT_TOKEN_RE.test(token)) {
+      valid.push(token);
+    }
+  }
+  const bounded =
+    valid.length > MAX_CLEARED_HISTORY_TOKENS
+      ? valid.slice(valid.length - MAX_CLEARED_HISTORY_TOKENS)
+      : valid;
+  try {
+    if (bounded.length === 0) {
+      store.removeItem(storageKey);
+    } else {
+      store.setItem(storageKey, JSON.stringify({ v: 1, keys: bounded }));
+    }
+  } catch {
+    // Ignore storage quota or security errors.
+  }
+}
+
+/**
+ * A dispatch is routine only when it is an accepted receipt with a stable
+ * identity (live `requestId` or hydrated `messageId`), no warning, and nothing
+ * awaiting the user.
  */
 export function isRoutineDispatch(item: VoiceDispatchGroupItem): boolean {
   return (
     item.outcome === 'accepted' &&
-    item.source === 'live' &&
-    !!item.requestId &&
+    historyEntryKey(item) !== '' &&
     !item.warning &&
     item.replies.length === 0
   );
@@ -108,25 +234,38 @@ export function classifyFeedItem(item: VoiceFeedItem): FeedPresentation {
   }
 }
 
-/** Splits activity items into caption turns, cards, and per-request history. */
+/** Splits activity items into caption turns, cards, and per-receipt history. */
 export function projectFeedPresentation(
-  items: readonly VoiceFeedItem[]
+  items: readonly VoiceFeedItem[],
+  clearedHistoryReceipts?: ReadonlySet<string>
 ): VoiceFeedPresentationProjection {
   const captionTurns: VoiceStandaloneTurnItem[] = [];
   const cardItems: VoiceFeedItem[] = [];
-  const historyByRequest = new Map<string, VoiceFeedHistoryEntry>();
+  const historyByKey = new Map<string, VoiceFeedHistoryEntry>();
   for (const item of items) {
     const presentation = classifyFeedItem(item);
     if (presentation === 'caption' && item.kind === 'standalone_turn') {
       captionTurns.push(item);
-    } else if (presentation === 'history' && item.kind === 'dispatch' && item.requestId) {
-      // One entry per request identity; an unrelated request is never merged.
-      if (!historyByRequest.has(item.requestId)) {
-        historyByRequest.set(item.requestId, { requestId: item.requestId, item });
+    } else if (presentation === 'history' && item.kind === 'dispatch') {
+      const key = historyEntryKey(item);
+      if (!key) {
+        cardItems.push(item);
+        continue;
+      }
+      if (isHistoryEntryCleared(item, clearedHistoryReceipts)) {
+        continue;
+      }
+      // One entry per receipt identity; unrelated receipts are never merged.
+      if (!historyByKey.has(key)) {
+        historyByKey.set(key, {
+          key,
+          ...(item.requestId ? { requestId: item.requestId } : {}),
+          item,
+        });
       }
     } else {
       cardItems.push(item);
     }
   }
-  return { captionTurns, cardItems, historyEntries: [...historyByRequest.values()] };
+  return { captionTurns, cardItems, historyEntries: [...historyByKey.values()] };
 }

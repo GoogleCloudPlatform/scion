@@ -20,7 +20,14 @@ import type {
   VoiceFeedItem,
   VoiceStandaloneTurnItem,
 } from './voice-feed.js';
-import { classifyFeedItem, projectFeedPresentation } from './voice-feed-classify.js';
+import {
+  classifyFeedItem,
+  clearedHistoryStorageKey,
+  historyReceiptTokens,
+  loadClearedHistoryReceipts,
+  projectFeedPresentation,
+  saveClearedHistoryReceipts,
+} from './voice-feed-classify.js';
 import type { AnswerSourceMessage } from './voice-protocol.js';
 
 function turn(extra: Partial<VoiceStandaloneTurnItem> = {}): VoiceStandaloneTurnItem {
@@ -46,6 +53,22 @@ function dispatch(extra: Partial<VoiceDispatchGroupItem> = {}): VoiceDispatchGro
     replies: [],
     sortTimestampMs: 1,
     sortOrderSeq: 1,
+    ...extra,
+  };
+}
+
+function hydratedDispatch(extra: Partial<VoiceDispatchGroupItem> = {}): VoiceDispatchGroupItem {
+  return {
+    kind: 'dispatch',
+    id: 'parent:msg_1',
+    source: 'hydrated',
+    outcome: 'accepted',
+    messageId: 'msg_1',
+    recipient: 'alpha',
+    captions: [],
+    replies: [],
+    sortTimestampMs: 1,
+    sortOrderSeq: -1,
     ...extra,
   };
 }
@@ -92,13 +115,18 @@ describe('classifyFeedItem', () => {
     expect(classifyFeedItem(turn({ outcomeKind: 'unverifiable' }))).toBe('card');
   });
 
-  it('routes only routine accepted live receipts to history', () => {
+  it('routes clean live and hydrated accepted receipts to history, keeping uncertain items as cards', () => {
     expect(classifyFeedItem(dispatch())).toBe('history');
+    expect(classifyFeedItem(hydratedDispatch())).toBe('history');
     expect(classifyFeedItem(dispatch({ outcome: 'unknown' }))).toBe('card');
     expect(classifyFeedItem(dispatch({ outcome: 'ambiguous' }))).toBe('card');
-    expect(classifyFeedItem(dispatch({ source: 'hydrated' }))).toBe('card');
+    // Hydrated without messageId lacks identity to prove it is routine.
+    const { messageId: _omitMsg, ...hydratedNoMsg } = hydratedDispatch({ id: 'parent:missing' });
+    expect(classifyFeedItem(hydratedNoMsg)).toBe('card');
+    // Live without requestId stays a card.
     const { requestId: _omit, ...noRequest } = dispatch();
     expect(classifyFeedItem(noRequest)).toBe('card');
+    // Hydrated or live with warning or replies stays a card.
     expect(
       classifyFeedItem(
         dispatch({
@@ -106,20 +134,131 @@ describe('classifyFeedItem', () => {
         })
       )
     ).toBe('card');
+    expect(
+      classifyFeedItem(
+        hydratedDispatch({
+          id: 'parent:msg_2',
+          messageId: 'msg_2',
+          warning: { requestId: 'req_2', stage: 'speech_synthesis', message: 'x', committed: true },
+        })
+      )
+    ).toBe('card');
   });
 });
 
 describe('projectFeedPresentation', () => {
-  it('splits items and never merges distinct request ids', () => {
+  it('splits items and never merges distinct receipt ids', () => {
     const items: VoiceFeedItem[] = [
       turn({ id: 'turn:a' }),
-      dispatch({ id: 'req_2', requestId: 'req_2' }),
-      dispatch({ id: 'req_1', requestId: 'req_1' }),
+      dispatch({ id: 'req_2', requestId: 'req_2', messageId: 'msg_2' }),
+      dispatch({ id: 'req_1', requestId: 'req_1', messageId: 'msg_1' }),
+      hydratedDispatch({ id: 'parent:msg_old', messageId: 'msg_old' }),
       dispatch({ id: 'req_3', requestId: 'req_3', outcome: 'ambiguous' }),
     ];
     const p = projectFeedPresentation(items);
     expect(p.captionTurns.map((t) => t.id)).toEqual(['turn:a']);
-    expect(p.historyEntries.map((e) => e.requestId)).toEqual(['req_2', 'req_1']);
+    expect(p.historyEntries.map((e) => e.key)).toEqual(['req_2', 'req_1', 'parent:msg_old']);
+    expect(p.historyEntries.map((e) => e.requestId)).toEqual(['req_2', 'req_1', undefined]);
     expect(p.cardItems.map((i) => i.id)).toEqual(['req_3']);
+  });
+
+  it('filters cleared history receipts without hiding warnings, cards, or future receipts', () => {
+    const liveCleared = dispatch({ id: 'req_1', requestId: 'req_1', messageId: 'msg_1' });
+    const cleared = new Set(historyReceiptTokens(liveCleared));
+    const items: VoiceFeedItem[] = [
+      liveCleared,
+      // Same dispatch returning as hydrated after reload stays hidden via msg:msg_1.
+      hydratedDispatch({ id: 'parent:msg_1', messageId: 'msg_1' }),
+      // Future receipt is not hidden.
+      dispatch({ id: 'req_future', requestId: 'req_future', messageId: 'msg_future' }),
+      // Warning on a previously cleared receipt still surfaces as a card.
+      dispatch({
+        id: 'req_1',
+        requestId: 'req_1',
+        messageId: 'msg_1',
+        warning: {
+          requestId: 'req_1',
+          stage: 'speech_synthesis',
+          message: 'fail',
+          committed: true,
+        },
+      }),
+      // Ambiguous card is never hidden.
+      dispatch({ id: 'req_ambig', requestId: 'req_ambig', outcome: 'ambiguous' }),
+    ];
+    const p = projectFeedPresentation(items, cleared);
+    expect(p.historyEntries.map((e) => e.key)).toEqual(['req_future']);
+    expect(p.cardItems.map((i) => i.id)).toEqual(['req_1', 'req_ambig']);
+  });
+});
+
+describe('cleared history localStorage persistence', () => {
+  class MemoryStorage implements Storage {
+    private data = new Map<string, string>();
+    get length(): number {
+      return this.data.size;
+    }
+    clear(): void {
+      this.data.clear();
+    }
+    getItem(key: string): string | null {
+      return this.data.get(key) ?? null;
+    }
+    key(index: number): string | null {
+      return [...this.data.keys()][index] ?? null;
+    }
+    removeItem(key: string): void {
+      this.data.delete(key);
+    }
+    setItem(key: string, value: string): void {
+      this.data.set(key, value);
+    }
+  }
+
+  it('scopes storage strictly by Hub origin and signed-in user id', () => {
+    const store = new MemoryStorage();
+    expect(clearedHistoryStorageKey('https://hub-a.example', null)).toBeNull();
+    expect(clearedHistoryStorageKey('', 'user-a')).toBeNull();
+
+    saveClearedHistoryReceipts(
+      'https://hub-a.example',
+      'user-a',
+      new Set(['msg:1', 'req:1']),
+      store
+    );
+    saveClearedHistoryReceipts('https://hub-a.example', 'user-b', new Set(['msg:2']), store);
+    saveClearedHistoryReceipts('https://hub-b.example', 'user-a', new Set(['msg:3']), store);
+
+    expect([...loadClearedHistoryReceipts('https://hub-a.example', 'user-a', store)]).toEqual([
+      'msg:1',
+      'req:1',
+    ]);
+    expect([...loadClearedHistoryReceipts('https://hub-a.example', 'user-b', store)]).toEqual([
+      'msg:2',
+    ]);
+    expect([...loadClearedHistoryReceipts('https://hub-b.example', 'user-a', store)]).toEqual([
+      'msg:3',
+    ]);
+  });
+
+  it('persists opaque receipt tokens only and ignores invalid or corrupt payloads', () => {
+    const store = new MemoryStorage();
+    saveClearedHistoryReceipts(
+      'https://hub-a.example',
+      'user-a',
+      new Set(['msg:valid_1', 'req:valid_2', 'body:sensitive prompt text', 'msg:has space']),
+      store
+    );
+    const key = clearedHistoryStorageKey('https://hub-a.example', 'user-a')!;
+    const raw = store.getItem(key)!;
+    expect(raw).not.toContain('sensitive');
+    expect(raw).not.toContain('has space');
+    expect([...loadClearedHistoryReceipts('https://hub-a.example', 'user-a', store)]).toEqual([
+      'msg:valid_1',
+      'req:valid_2',
+    ]);
+
+    store.setItem(key, '{bad json');
+    expect(loadClearedHistoryReceipts('https://hub-a.example', 'user-a', store).size).toBe(0);
   });
 });
