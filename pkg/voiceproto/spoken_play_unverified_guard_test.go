@@ -205,3 +205,175 @@ func TestSpokenPlay_UnverifiedSession_HonestHintAndTrustedTextPreserved(t *testi
 		t.Fatalf("dispatched %d messages, want 0", len(disp.SentDMs()))
 	}
 }
+
+// TestSpokenPlay_UnverifiedGuard_ContradictoryFinalEvidenceRejected pins that
+// when catalog ProviderHasVerifiedSpeechInput is false, even a contradictory
+// final InputEvidence attached to an audio-only ProviderPlan is never trusted
+// to admit play_pending, play_it, play_ordinal, or play_sender, while
+// navigate_updates, list, trusted text, and verified-provider positives remain
+// preserved. All contradictory provider plans here are offline harness
+// simulations (not observed live provider behavior).
+func TestSpokenPlay_UnverifiedGuard_ContradictoryFinalEvidenceRejected(t *testing.T) {
+	const secretBody = "orchid lantern completed three green artifacts"
+
+	playCases := []struct {
+		name   string
+		text   string
+		intent SpokenPlayIntent
+	}{
+		{name: "play_pending", text: "read my pending reply", intent: SpokenPlayIntent{Kind: SpokenPlayPending}},
+		{name: "play_it", text: "play it", intent: SpokenPlayIntent{Kind: SpokenPlayIt}},
+		{name: "play_ordinal", text: "play the first one", intent: SpokenPlayIntent{Kind: SpokenPlayOrdinal, Ordinal: 1}},
+		{name: "play_sender", text: "play the one from Scout", intent: SpokenPlayIntent{Kind: SpokenPlaySender, Sender: "scout"}},
+	}
+
+	for _, tc := range playCases {
+		t.Run("unverified_catalog_rejects_"+tc.name, func(t *testing.T) {
+			h := newUpdatesRoutingHarness(t, true, func(context.Context) (UnreadUpdatesCount, error) {
+				return UnreadUpdatesCount{Count: 0, Complete: true}, nil
+			})
+			h.sess.mu.Lock()
+			h.sess.hasCatalog = true
+			h.sess.catalogFacts.ProviderHasVerifiedSpeechInput = false
+			h.sess.mu.Unlock()
+
+			h.deliverReply("rep1", "Scout", secretBody, false)
+			h.present()
+
+			// Populate spokenPresented via unverified list first.
+			h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+				return ProviderPlan{
+					PendingReplyCall: &PendingReplyCall{
+						ProviderToolCallID: "c_list",
+						Intent:             SpokenPlayIntent{Kind: SpokenPlayList},
+					},
+				}, nil
+			}
+			listCap, _ := h.sayAudio()
+			wantList := "You have one reply from Scout. " + UnverifiedSelectionHint
+			if listCap != wantList {
+				t.Fatalf("list caption = %q, want %q", listCap, wantList)
+			}
+
+			// Forced contradictory final InputEvidence despite ProviderHasVerifiedSpeechInput=false.
+			h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+				return ProviderPlan{
+					Evidence: &InputEvidence{
+						Source: "gemini_input_transcription",
+						Final:  true,
+						Text:   tc.text,
+					},
+					PendingReplyCall: &PendingReplyCall{
+						ProviderToolCallID: "c_contradictory",
+						Intent:             tc.intent,
+					},
+				}, nil
+			}
+			gotCap, _ := h.sayAudio()
+			if gotCap != "" {
+				t.Fatalf("%s with contradictory final evidence spoke %q, want empty", tc.name, gotCap)
+			}
+			if played := h.drainReplyPlay(); played != "" {
+				t.Fatalf("%s with contradictory final evidence played %q, want none", tc.name, played)
+			}
+			h.assertSafeInvariants(gotCap, secretBody, "rep1")
+		})
+
+		t.Run("verified_catalog_admits_"+tc.name, func(t *testing.T) {
+			h := newUpdatesRoutingHarness(t, true, func(context.Context) (UnreadUpdatesCount, error) {
+				return UnreadUpdatesCount{Count: 0, Complete: true}, nil
+			})
+			h.sess.mu.Lock()
+			h.sess.hasCatalog = true
+			h.sess.catalogFacts.ProviderHasVerifiedSpeechInput = true
+			h.sess.mu.Unlock()
+
+			h.deliverReply("rep1", "Scout", secretBody, false)
+			h.present()
+
+			h.sayText("Any replies?")
+			h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+				return ProviderPlan{
+					Evidence: &InputEvidence{
+						Source: "openai_input_transcription",
+						Final:  true,
+						Text:   tc.text,
+					},
+					PendingReplyCall: &PendingReplyCall{
+						ProviderToolCallID: "c_verified",
+						Intent:             tc.intent,
+					},
+				}, nil
+			}
+			h.sayAudio()
+			if played := h.drainReplyPlay(); played != "rep1" {
+				t.Fatalf("verified %s played %q, want rep1", tc.name, played)
+			}
+			if n := len(h.disp.SentDMs()); n != 0 {
+				t.Fatalf("dispatched %d messages, want 0", n)
+			}
+		})
+	}
+
+	t.Run("unverified_catalog_preserves_nav_list_and_trusted_text", func(t *testing.T) {
+		h := newUpdatesRoutingHarness(t, true, func(context.Context) (UnreadUpdatesCount, error) {
+			return UnreadUpdatesCount{Count: 0, Complete: true}, nil
+		})
+		h.sess.mu.Lock()
+		h.sess.hasCatalog = true
+		h.sess.catalogFacts.ProviderHasVerifiedSpeechInput = false
+		h.sess.mu.Unlock()
+
+		h.deliverReply("rep1", "Scout", secretBody, false)
+		h.present()
+
+		// Contradictory final evidence on navigate_updates still uses safe copy
+		// (never stating an exact count).
+		h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+			return ProviderPlan{
+				Evidence: &InputEvidence{
+					Source: "gemini_input_transcription",
+					Final:  true,
+					Text:   "read pending updates",
+				},
+				PendingReplyCall: &PendingReplyCall{
+					ProviderToolCallID: "c_nav",
+					Intent:             SpokenPlayIntent{Kind: SpokenPlayUpdatesNav},
+				},
+			}, nil
+		}
+		navCap, _ := h.sayAudio()
+		if navCap != "Open Updates to choose a card." {
+			t.Fatalf("navigate_updates caption = %q, want safe copy", navCap)
+		}
+
+		// List still works with honest tap hint.
+		h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+			return ProviderPlan{
+				Evidence: &InputEvidence{
+					Source: "gemini_input_transcription",
+					Final:  true,
+					Text:   "any replies?",
+				},
+				PendingReplyCall: &PendingReplyCall{
+					ProviderToolCallID: "c_list",
+					Intent:             SpokenPlayIntent{Kind: SpokenPlayList},
+				},
+			}, nil
+		}
+		listCap, _ := h.sayAudio()
+		wantList := "You have one reply from Scout. " + UnverifiedSelectionHint
+		if listCap != wantList {
+			t.Fatalf("list caption = %q, want %q", listCap, wantList)
+		}
+
+		// Trusted text input remains preserved independently of provider capability.
+		h.sayText("Read my pending reply")
+		if played := h.drainReplyPlay(); played != "rep1" {
+			t.Fatalf("trusted text played %q, want rep1", played)
+		}
+		if n := len(h.disp.SentDMs()); n != 0 {
+			t.Fatalf("dispatched %d messages, want 0", n)
+		}
+	})
+}

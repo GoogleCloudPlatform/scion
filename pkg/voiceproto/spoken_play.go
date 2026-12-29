@@ -587,7 +587,7 @@ func (s *Session) handlePendingReplyCallLocked(turnCtx context.Context, provider
 		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeUnavailable, "I can't play replies from here.")
 	}
 	trusted := strings.TrimSpace(in.Transcript)
-	if trusted == "" && ev != nil && ev.Final && !ev.Unavailable && !ev.Conflicting && !ev.Canceled {
+	if trusted == "" && s.providerCanVerifySpokenAnswerLocked() && ev != nil && ev.Final && !ev.Unavailable && !ev.Conflicting && !ev.Canceled {
 		trusted = strings.TrimSpace(ev.Text)
 	}
 	intent := call.Intent
