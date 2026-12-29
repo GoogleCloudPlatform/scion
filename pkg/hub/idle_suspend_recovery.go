@@ -241,14 +241,15 @@ func (s *Server) recoverIdleSuspendClaim(ctx context.Context, agent *store.Agent
 	claimReason := agent.EffectiveAutoSuspendClaimReason()
 	var stopResult store.AgentStatusResult
 	upd := store.AgentStatusUpdate{
-		Phase:                string(state.PhaseSuspended),
-		ContainerStatus:      "stopped",
-		Activity:             "",
-		RetainedActivity:     string(state.RetainedSuspendActivity(state.Activity(agent.Activity), state.Activity(agent.StalledFromActivity))),
-		SuspendReason:        string(claimReason),
-		IfRunID:              agent.RunID,
-		IfIdleSuspendRecover: &stamp,
-		Result:               &stopResult,
+		Phase:                 string(state.PhaseSuspended),
+		ContainerStatus:       "stopped",
+		Activity:              "",
+		RetainedActivity:      string(state.RetainedSuspendActivity(state.Activity(agent.Activity), state.Activity(agent.StalledFromActivity))),
+		SuspendReason:         string(claimReason),
+		ClearSessionConfirmed: true,
+		IfRunID:               agent.RunID,
+		IfIdleSuspendRecover:  &stamp,
+		Result:                &stopResult,
 	}
 	recorded, err := s.recordStopStatus(rctx, agent.ID, agent.RunID, "auto-suspend recovery", upd)
 	if err != nil {

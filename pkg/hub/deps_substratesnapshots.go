@@ -177,6 +177,7 @@ func (d substrateSnapshotsDeps) FinalizeSuspendedAfterSnapshotOp(ctx context.Con
 		RetainedMessage:       preStopMessage,
 		SuspendReason:         suspendReason,
 		ClearTerminalRemnants: clearRemnants,
+		ClearSessionConfirmed: true,
 	})
 	if err != nil {
 		if d.s.stopRunStillCurrent(ctx, agent.ID, stopRunID, opName+" (credential revoke)") {

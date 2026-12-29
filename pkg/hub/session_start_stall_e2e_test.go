@@ -286,26 +286,123 @@ func TestSessionStartStall_ClaudeHookEndToEnd(t *testing.T) {
 	assert.Nil(t, stored.StallReason)
 	require.NotNil(t, stored.SessionConfirmedAt)
 
-	// 8. Native Suspender restore (suspended -> starting) preserves
-	// SessionConfirmedAt; fresh start (stopped -> starting) clears it.
+	// 8. Native Suspender restore vs stop-mode suspend/resume:
+	// (a) Native memory-restore suspend preserves SessionConfirmedAt across
+	// suspend -> starting so a stale ReadinessFailed cannot cause a false stall.
 	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
-		Phase:         string(state.PhaseSuspended),
-		SuspendReason: string(state.SuspendReasonUser),
+		Phase:                 string(state.PhaseSuspended),
+		SuspendReason:         string(state.SuspendReasonUser),
+		ClearSessionConfirmed: false,
 	}))
 	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
 		Phase: string(state.PhaseStarting),
 	}))
 	stored, err = s.GetAgent(ctx, watched.ID)
 	require.NoError(t, err)
-	assert.NotNil(t, stored.SessionConfirmedAt, "suspended -> starting must preserve SessionConfirmedAt for native Suspender restore")
+	assert.NotNil(t, stored.SessionConfirmedAt, "native suspend/restore must preserve SessionConfirmedAt")
 
+	// (b) Stop-mode suspend (default when hub.native_suspend is off) clears
+	// SessionConfirmedAt so a resumed container that fails to reach
+	// SessionStart transitions to stalled (session_start_timeout).
 	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
-		Phase: string(state.PhaseStopped),
-	}))
-	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
-		Phase: string(state.PhaseStarting),
+		Phase:                 string(state.PhaseSuspended),
+		SuspendReason:         string(state.SuspendReasonIdle),
+		ClearSessionConfirmed: true,
 	}))
 	stored, err = s.GetAgent(ctx, watched.ID)
 	require.NoError(t, err)
-	assert.Nil(t, stored.SessionConfirmedAt, "stopped -> starting must clear SessionConfirmedAt")
+	assert.Nil(t, stored.SessionConfirmedAt, "stop-mode suspend must clear SessionConfirmedAt")
+
+	// Resume into a new container run that starts in initializing and hits ReadyDeadline.
+	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
+		Phase: string(state.PhaseStarting),
+	}))
+	require.NoError(t, scClient.UpdateStatus(ctx, sciontoolhub.StatusUpdate{
+		Phase:    state.PhaseRunning,
+		Activity: state.ActivityInitializing,
+		Status:   "initializing",
+		Message:  "Agent started",
+	}))
+	require.NoError(t, scClient.UpdateStatus(ctx, sciontoolhub.StatusUpdate{
+		Phase:           state.PhaseRunning,
+		Activity:        state.ActivityInitializing,
+		Status:          "initializing",
+		ReadinessFailed: true,
+		ReadinessReason: sessionstall.ReasonSessionStartTimeout,
+		Message:         "Auth required on resume",
+	}))
+	stored, err = s.GetAgent(ctx, watched.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.ActivityStalled), stored.Activity, "stop-mode suspend -> resume must stall when SessionStart never arrives")
+	assert.Equal(t, string(state.ActivityInitializing), stored.StalledFromActivity)
+	require.NotNil(t, stored.StallReason)
+	assert.Equal(t, sessionstall.ReasonSessionStartTimeout, *stored.StallReason)
+	assert.Nil(t, stored.SessionConfirmedAt)
+}
+
+// TestSessionStartStall_StopModeVsNativeSuspendDispatch exercises the Hub's
+// suspendAgent path with both a stop-mode dispatcher (stopOutcome) and a
+// native suspend dispatcher (suspendModeNative) to verify SessionConfirmedAt
+// is cleared on stop-mode suspend and preserved only on native suspend.
+func TestSessionStartStall_StopModeVsNativeSuspendDispatch(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.SessionStartStallDetection: true,
+		experiments.NativeSuspend:              true,
+	})
+
+	project := &store.Project{ID: api.NewUUID(), Name: "Suspend Mode Proj", Slug: "suspend-mode-proj"}
+	require.NoError(t, s.CreateProject(ctx, project))
+	broker := &store.RuntimeBroker{ID: api.NewUUID(), Name: "SM Broker", Slug: "sm-broker", Status: store.BrokerStatusOnline}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+
+	mkConfirmedAgent := func(slug string) *store.Agent {
+		a := &store.Agent{
+			ID: api.NewUUID(), Slug: slug, Name: slug, ProjectID: project.ID,
+			Phase: string(state.PhaseRunning), Activity: string(state.ActivityWorking),
+			LastActivityEvent: time.Now().UTC(), LastSeen: time.Now().UTC(),
+			RuntimeBrokerID: broker.ID,
+		}
+		require.NoError(t, s.CreateAgent(ctx, a))
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:          string(state.PhaseRunning),
+			Activity:       string(state.ActivityWorking),
+			Message:        "Session started",
+			ConfirmSession: true,
+		}))
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		require.NotNil(t, got.SessionConfirmedAt)
+		return got
+	}
+
+	// 1. Stop-mode suspend (stopOutcome) clears SessionConfirmedAt.
+	stopDisp := &mockSuspendDispatcher{outcome: stopOutcome()}
+	srv.SetDispatcher(stopDisp)
+	stopAgent := mkConfirmedAgent("stop-mode-agent")
+	require.NoError(t, srv.suspendAgent(ctx, stopAgent))
+	gotStop, err := s.GetAgent(ctx, stopAgent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseSuspended), gotStop.Phase)
+	assert.Nil(t, gotStop.SessionConfirmedAt, "stop-mode suspend must clear SessionConfirmedAt")
+
+	// 2. Native suspend (suspendModeNative) preserves SessionConfirmedAt.
+	nativeDisp := &mockSuspendDispatcher{outcome: SuspendOutcome{Mode: suspendModeNative}}
+	srv.SetDispatcher(nativeDisp)
+	nativeAgent := mkConfirmedAgent("native-mode-agent")
+	require.NoError(t, srv.suspendAgent(ctx, nativeAgent))
+	gotNative, err := s.GetAgent(ctx, nativeAgent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseSuspended), gotNative.Phase)
+	assert.NotNil(t, gotNative.SessionConfirmedAt, "native suspend must preserve SessionConfirmedAt")
+}
+
+type mockSuspendDispatcher struct {
+	recordingDispatcher
+	outcome SuspendOutcome
+}
+
+func (m *mockSuspendDispatcher) DispatchAgentSuspend(_ context.Context, _ *store.Agent) (SuspendOutcome, error) {
+	return m.outcome, nil
 }

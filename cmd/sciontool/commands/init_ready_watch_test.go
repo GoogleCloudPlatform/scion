@@ -16,6 +16,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -768,5 +769,65 @@ func TestHubExperimentEnabled(t *testing.T) {
 	}
 	if !hubExperimentEnabled(getenv("hub.conduit, lifecycle.session_start_stall_detection ,hub.conduit_deliver"), experimentSessionStartStallDetection) {
 		t.Error("matching experiment should return true")
+	}
+}
+
+func TestWatchHarnessReady_SessionStartStallDetection_RetriesOnReportError(t *testing.T) {
+	f := newReadyWatchFixture(t)
+	nonce := "fedcba654321"
+	cfg := f.cfg(nonce, state.ReadyModeHook, time.Now())
+	cfg.HasInitialTask = false
+	cfg.SessionStartStallDetection = true
+	cfg.Deadline = 20 * time.Millisecond
+	cfg.Settle = 10 * time.Millisecond
+	cfg.LatePollInterval = 15 * time.Millisecond
+
+	var attempts atomic.Int32
+	succeededCh := make(chan struct{}, 1)
+	cfg.ReportReadinessFailed = func(_ context.Context, reason, _ string) error {
+		if reason != sessionStartTimeoutReason {
+			t.Errorf("reason = %q, want %q", reason, sessionStartTimeoutReason)
+		}
+		n := attempts.Add(1)
+		if n < 3 {
+			return errors.New("transient hub error")
+		}
+		select {
+		case succeededCh <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+
+	done := make(chan readyWatchOutcome, 1)
+	go func() {
+		done <- watchHarnessReady(context.Background(), cfg)
+	}()
+
+	select {
+	case <-succeededCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for readiness failure retry to succeed (attempts=%d)", attempts.Load())
+	}
+
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("attempts = %d, want 3", got)
+	}
+	if a := f.status.CurrentActivity(); a != state.ActivityInitializing {
+		t.Fatalf("local activity = %s, want initializing", a)
+	}
+
+	// Late marker still retracts after retries succeeded.
+	writeMarker(t, nonce)
+	select {
+	case outcome := <-done:
+		if outcome != readyOutcomeHookMarker {
+			t.Fatalf("outcome = %s, want %s", outcome, readyOutcomeHookMarker)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for late marker retraction")
+	}
+	if a := f.status.CurrentActivity(); a != state.ActivityIdle {
+		t.Errorf("local activity after late marker = %s, want idle", a)
 	}
 }

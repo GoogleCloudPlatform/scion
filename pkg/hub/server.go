@@ -7873,6 +7873,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		}
 	}()
 	stopRunID := agent.RunID
+	suspendOutcome := stopOutcome()
 	if agent.RuntimeBrokerID != "" {
 		// As for stop and suspend, the dispatch is bounded by
 		// syncDispatch (ptone/scion#4247).
@@ -7887,6 +7888,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 				outcome, derr = stopOutcome(), dispatcher.DispatchAgentStop(dctx, agent)
 			}
 			if derr == nil {
+				suspendOutcome = outcome
 				slog.Info("Scheduler: auto-suspend dispatched", "agent_id", agent.ID, "suspend_mode", outcome.Mode)
 			}
 			return derr
@@ -7941,12 +7943,13 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 	}
 
 	statusUpdate := store.AgentStatusUpdate{
-		Phase:            string(state.PhaseSuspended),
-		ContainerStatus:  "stopped",
-		Activity:         "",
-		RetainedActivity: preStopRetained,
-		RetainedMessage:  preStopMessage,
-		SuspendReason:    string(reason),
+		Phase:                 string(state.PhaseSuspended),
+		ContainerStatus:       "stopped",
+		Activity:              "",
+		RetainedActivity:      preStopRetained,
+		RetainedMessage:       preStopMessage,
+		SuspendReason:         string(reason),
+		ClearSessionConfirmed: suspendOutcome.Mode != suspendModeNative,
 	}
 	if claimedAutoSuspend {
 		statusUpdate.IfIdleSuspendCommit = &claimUntil

@@ -784,7 +784,10 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 		state.Activity(agent.StalledFromActivity),
 	))
 	preStopMessage := agent.Message
-	var captured *capturedScreen
+	var (
+		captured       *capturedScreen
+		suspendOutcome = stopOutcome()
+	)
 	if dispatcher != nil && agent.RuntimeBrokerID != "" {
 		// Run the ephemeral workspace check (ptone/scion#3819) and pre-suspend
 		// terminal screen capture (ptone/scion#8530) concurrently before stop.
@@ -801,6 +804,7 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 				outcome, derr = stopOutcome(), dispatcher.DispatchAgentStop(dctx, agent)
 			}
 			if derr == nil {
+				suspendOutcome = outcome
 				slog.Info("Suspend dispatched", "agent_id", agent.ID, "suspend_mode", outcome.Mode)
 			}
 			return derr
@@ -822,12 +826,13 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 	newPhase := string(state.PhaseSuspended)
 	suspendReason := string(suspendReasonForCaller(ctx, agent.ID))
 	recorded, err := s.recordStopStatus(ctx, agent.ID, stopRunID, "suspend", store.AgentStatusUpdate{
-		Phase:            newPhase,
-		ContainerStatus:  "stopped",
-		Activity:         "",
-		RetainedActivity: preStopRetained,
-		RetainedMessage:  preStopMessage,
-		SuspendReason:    suspendReason,
+		Phase:                 newPhase,
+		ContainerStatus:       "stopped",
+		Activity:              "",
+		RetainedActivity:      preStopRetained,
+		RetainedMessage:       preStopMessage,
+		SuspendReason:         suspendReason,
+		ClearSessionConfirmed: suspendOutcome.Mode != suspendModeNative,
 	})
 	if err != nil {
 		// The container is stopped but the write failed. Revoke the

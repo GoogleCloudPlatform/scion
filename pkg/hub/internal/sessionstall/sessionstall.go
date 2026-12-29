@@ -94,8 +94,10 @@ func ApplyStatusUpdate(agent *store.Agent, status *store.AgentStatusUpdate, expe
 		if !experimentEnabled {
 			return false, true
 		}
-		// Late arrival race: session was already confirmed for this run.
-		if agent != nil && agent.SessionConfirmedAt != nil {
+		// Ignore late-arrival races when the session is already confirmed or
+		// the stored row is no longer initializing (e.g. pre-existing running
+		// rows or mid-run experiment toggles).
+		if agent != nil && (agent.SessionConfirmedAt != nil || agent.Activity != string(state.ActivityInitializing)) {
 			status.Phase = ""
 			status.Activity = ""
 			status.Message = ""
@@ -141,14 +143,10 @@ func PreserveHeartbeatMessage(agent *store.Agent, statusUpdate *store.AgentStatu
 }
 
 // NormalizeReason maps an untrusted readiness failure reason onto the known
-// reason allow-list, defaulting to ReasonSessionStartTimeout.
-func NormalizeReason(raw string) string {
-	switch strings.TrimSpace(raw) {
-	case ReasonSessionStartTimeout:
-		return ReasonSessionStartTimeout
-	default:
-		return ReasonSessionStartTimeout
-	}
+// reason allow-list. Currently only ReasonSessionStartTimeout is supported, so
+// empty or unrecognised values normalize to it.
+func NormalizeReason(_ string) string {
+	return ReasonSessionStartTimeout
 }
 
 // SanitizeDetail strips ANSI escape sequences, NUL bytes, and ASCII control

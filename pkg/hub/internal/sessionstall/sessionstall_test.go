@@ -116,6 +116,28 @@ func TestApplyStatusUpdate(t *testing.T) {
 		assert.Empty(t, su.Message)
 	})
 
+	t.Run("non-initializing stored activity ignored even when session_confirmed_at is nil", func(t *testing.T) {
+		ag := &store.Agent{
+			Phase:              string(state.PhaseRunning),
+			Activity:           string(state.ActivityWorking),
+			SessionConfirmedAt: nil,
+		}
+		su := store.AgentStatusUpdate{
+			Phase:           string(state.PhaseRunning),
+			Activity:        string(state.ActivityInitializing),
+			ReadinessFailed: true,
+			ReadinessReason: ReasonSessionStartTimeout,
+			Message:         "stale timeout",
+		}
+		stalled, ignored := ApplyStatusUpdate(ag, &su, true)
+		assert.False(t, stalled)
+		assert.True(t, ignored)
+		assert.Empty(t, su.Phase)
+		assert.Empty(t, su.Activity)
+		assert.Empty(t, su.Message)
+		assert.Nil(t, su.StallReason)
+	})
+
 	t.Run("late harness ready confirms session", func(t *testing.T) {
 		ag := &store.Agent{
 			Phase:               string(state.PhaseRunning),

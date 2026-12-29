@@ -1399,14 +1399,15 @@ func (s *Server) budgetSuspendAgent(ctx context.Context, agent *store.Agent, res
 
 	var stopResult store.AgentStatusResult
 	statusUpdate := store.AgentStatusUpdate{
-		Phase:               string(state.PhaseSuspended),
-		ContainerStatus:     "stopped",
-		Activity:            "",
-		RetainedActivity:    preStopRetained,
-		RetainedMessage:     preStopMessage,
-		SuspendReason:       string(reason),
-		IfNoActiveIdleClaim: true,
-		Result:              &stopResult,
+		Phase:                 string(state.PhaseSuspended),
+		ContainerStatus:       "stopped",
+		Activity:              "",
+		RetainedActivity:      preStopRetained,
+		RetainedMessage:       preStopMessage,
+		SuspendReason:         string(reason),
+		ClearSessionConfirmed: true,
+		IfNoActiveIdleClaim:   true,
+		Result:                &stopResult,
 	}
 	recorded, err := s.recordStopStatus(ctx, agent.ID, stopRunID, "budget-suspend", statusUpdate)
 	endLifecycleOp()

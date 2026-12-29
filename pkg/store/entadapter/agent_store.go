@@ -2628,6 +2628,19 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		}
 	}
 
+	// Guard against TOCTOU races on the locked row: if a concurrent
+	// SessionStart or Harness ready already confirmed the session, drop a
+	// Hub-authored session-start stall transition so it cannot overwrite the
+	// live session.
+	if su.Activity == string(state.ActivityStalled) &&
+		su.StalledFromActivity == string(state.ActivityInitializing) &&
+		current.SessionConfirmedAt != nil {
+		su.Activity = ""
+		su.StalledFromActivity = ""
+		su.StallReason = nil
+		su.Message = ""
+	}
+
 	activityProvided := su.Activity != ""
 	if activityProvided {
 		// Preserve a terminal/sticky activity: once an agent is stopped with a
@@ -2716,6 +2729,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			upd.ClearStallReason()
 			upd.SetToolName("")
 		}
+		upd.ClearSessionConfirmedAt()
 	}
 	if su.ClearSessionConfirmed {
 		upd.ClearSessionConfirmedAt()
@@ -2755,6 +2769,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		upd.SetActivity(retained)
 		upd.SetStalledFromActivity("")
 		upd.ClearStallReason()
+		upd.ClearSessionConfirmedAt()
 		upd.SetToolName("")
 	}
 
@@ -2848,8 +2863,10 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			if su.Message == "" {
 				upd.SetMessage("")
 			}
-			upd.SetStalledFromActivity("")
-			upd.ClearStallReason()
+			if su.Activity != string(state.ActivityStalled) {
+				upd.SetStalledFromActivity("")
+				upd.ClearStallReason()
+			}
 		}
 	}
 	// A direct suspended -> running write also starts a new run; clear any
@@ -3822,6 +3839,7 @@ func (s *AgentStore) markAgentContainerMissing(ctx context.Context, id, brokerID
 			SetActivity("").
 			SetStalledFromActivity("").
 			ClearStallReason().
+			ClearSessionConfirmedAt().
 			SetToolName("").
 			SetContainerStatus(containerMissingStatus)
 	}

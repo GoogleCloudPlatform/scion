@@ -198,6 +198,7 @@ func watchHarnessReady(ctx context.Context, cfg readyWatchConfig) readyWatchOutc
 	first := true
 	markerAtStart := false
 	markerSeen := false
+	latePollStarted := false
 	readinessFailedReported := false
 	var firstSeenAt time.Time
 	for {
@@ -241,14 +242,20 @@ func watchHarnessReady(ctx context.Context, cfg readyWatchConfig) readyWatchOutc
 				}
 				return readyOutcomeDeadline
 			}
-			if !readinessFailedReported {
-				readinessFailedReported = true
+			if !latePollStarted {
+				latePollStarted = true
 				ticker.Reset(latePoll)
+			}
+			if !readinessFailedReported {
 				// Only report readiness failure if local activity is still initializing.
-				if cfg.LocalActivity == nil || cfg.LocalActivity() == state.ActivityInitializing {
+				if cfg.LocalActivity != nil && cfg.LocalActivity() != state.ActivityInitializing {
+					readinessFailedReported = true
+				} else {
 					msg := buildReadinessTimeoutMessage(ctx, cfg)
 					log.Info("Harness readiness: no ready hook event within %s; reporting readiness failure (%s)", deadline, sessionStartTimeoutReason)
-					reportReadinessFailed(ctx, cfg, sessionStartTimeoutReason, msg)
+					if reportReadinessFailed(ctx, cfg, sessionStartTimeoutReason, msg) {
+						readinessFailedReported = true
+					}
 				}
 			}
 		}
@@ -272,15 +279,17 @@ func buildReadinessTimeoutMessage(ctx context.Context, cfg readyWatchConfig) str
 	return handlers.FormatHarnessErrorReason(sessionStartTimeoutReason, tail)
 }
 
-func reportReadinessFailed(ctx context.Context, cfg readyWatchConfig, reason, message string) {
+func reportReadinessFailed(ctx context.Context, cfg readyWatchConfig, reason, message string) bool {
 	if cfg.ReportReadinessFailed == nil || ctx.Err() != nil {
-		return
+		return true
 	}
 	rctx, cancel := context.WithTimeout(ctx, readyWatchReportTimeout)
 	defer cancel()
 	if err := cfg.ReportReadinessFailed(rctx, reason, message); err != nil {
 		log.Error("Harness readiness: reporting readiness failure (%s) to Hub: %v", reason, err)
+		return false
 	}
+	return true
 }
 
 // readyTargetActivity returns the activity markReady transitions initializing
