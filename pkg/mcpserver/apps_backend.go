@@ -44,9 +44,10 @@ type ArtifactSummary struct {
 
 // AppLoadRequest is the request body sent to POST /api/v1/artifacts/{id}/app/load.
 type AppLoadRequest struct {
-	Seq     int    `json:"seq,omitempty"`
-	MountID string `json:"mountId"`
-	Surface string `json:"surface"`
+	Seq          int      `json:"seq,omitempty"`
+	MountID      string   `json:"mountId"`
+	Surface      string   `json:"surface"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // ArtifactVersionFile describes one file in a ready artifact version.

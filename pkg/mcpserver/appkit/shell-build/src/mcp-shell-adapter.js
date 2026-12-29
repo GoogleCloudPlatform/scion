@@ -77,6 +77,12 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   var appliedAuthoredThemeOverrides = Object.create(null);
 
   var AUTHORED_READY_TIMEOUT_MS = 5000;
+  var PROMPT_FREE_BURST_LIMIT = 10;
+  var PROMPT_FREE_BURST_WINDOW_MS = 60000;
+  var ACTION_CONFIRMATION_CAPABILITY = 'action_confirmation_v1';
+  // Keep wire advertisement gated until Hub POST /api/v1/artifacts/{id}/app/load
+  // accepts the optional "capabilities" field (GoogleCloudPlatform/scion#8182).
+  var ADVERTISE_ACTION_CONFIRMATION_CAPABILITY = false;
   var ALLOWED_SCION_THEME_TOKENS = [
     '--scion-surface',
     '--scion-surface-subtle',
@@ -123,6 +129,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       typedActionsByName: Object.create(null),
       pendingReview: null,
       skipConfirmationByAction: Object.create(null),
+      promptFreeDispatchTimestamps: [],
       stateStatus: 'unknown', // 'unknown' | 'empty_declared' | 'ready'
       stateScope: '',
       stateSnapshot: null,
@@ -151,6 +158,61 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
     var proto = Object.getPrototypeOf(v);
     return proto === null || Object.getPrototypeOf(proto) === null;
+  }
+
+  function resolveActionConfirmationPolicy(action) {
+    var raw = action && action.confirmation;
+    if (typedKit && typeof typedKit.resolveActionConfirmation === 'function') {
+      return typedKit.resolveActionConfirmation(raw);
+    }
+    if (raw === undefined || raw === '' || raw === 'default') return 'default';
+    if (raw === 'none') return 'none';
+    return 'always';
+  }
+
+  function buildAppLoadArgs(baseArgs) {
+    var args = Object.assign({}, baseArgs);
+    if (ADVERTISE_ACTION_CONFIRMATION_CAPABILITY) {
+      args.capabilities = [ACTION_CONFIRMATION_CAPABILITY];
+    }
+    return args;
+  }
+
+  function prunePromptFreeDispatches(nowMs) {
+    var now = typeof nowMs === 'number' ? nowMs : Date.now();
+    var cutoff = now - PROMPT_FREE_BURST_WINDOW_MS;
+    var kept = [];
+    for (var i = 0; i < state.promptFreeDispatchTimestamps.length; i++) {
+      if (state.promptFreeDispatchTimestamps[i] > cutoff) {
+        kept.push(state.promptFreeDispatchTimestamps[i]);
+      }
+    }
+    state.promptFreeDispatchTimestamps = kept;
+    return kept;
+  }
+
+  function isPromptFreeBurstLimited(nowMs) {
+    return prunePromptFreeDispatches(nowMs).length >= PROMPT_FREE_BURST_LIMIT;
+  }
+
+  function recordPromptFreeDispatch(nowMs) {
+    var now = typeof nowMs === 'number' ? nowMs : Date.now();
+    prunePromptFreeDispatches(now);
+    state.promptFreeDispatchTimestamps.push(now);
+  }
+
+  function resetPromptFreeBurstWindow() {
+    state.promptFreeDispatchTimestamps = [];
+  }
+
+  function tripPromptFreeBurstCircuitBreaker() {
+    state.skipConfirmationByAction = Object.create(null);
+    state.skipConfirmationActive = false;
+    state.statusMessage =
+      'Paused automatic dispatch after ' +
+      PROMPT_FREE_BURST_LIMIT +
+      ' rapid actions in 60 seconds. Confirm this action to continue.';
+    state.liveAnnouncement = state.statusMessage;
   }
 
   function generateUUID() {
@@ -1247,6 +1309,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     state.boundSeq = 0;
     state.skipConfirmationActive = false;
     state.skipConfirmationByAction = Object.create(null);
+    state.promptFreeDispatchTimestamps = [];
     state.pendingReview = null;
     state.reviewOpen = false;
     state.submitting = false;
@@ -1433,10 +1496,18 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
         return;
       }
 
-      // Explicit per-action confirmation is ON by default; never inherit Web autoConfirm.
-      if (state.skipConfirmationByAction[action.name] === true) {
-        submitActionInternal(action.name, checked.value, true, true, corrId);
-        return;
+      // Policy is pinned strictly from server-loaded manifest actions; never read from iframe propose.
+      var policy = resolveActionConfirmationPolicy(action);
+      var shouldDispatchPromptFree =
+        policy === 'none' ||
+        (policy === 'default' && state.skipConfirmationByAction[action.name] === true);
+      if (shouldDispatchPromptFree) {
+        if (!isPromptFreeBurstLimited()) {
+          recordPromptFreeDispatch();
+          submitActionInternal(action.name, checked.value, policy === 'default', true, corrId);
+          return;
+        }
+        tripPromptFreeBurstCircuitBreaker();
       }
 
       state.pendingReview = {
@@ -1528,7 +1599,11 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       return;
     }
 
-    submitActionInternal(action.name, checked.value, wantSkip, true, pr.correlationId);
+    var policy = resolveActionConfirmationPolicy(action);
+    var effectiveWantSkip =
+      policy === 'default' && Boolean(skipEl && !skipEl.disabled && wantSkip);
+    resetPromptFreeBurstWindow();
+    submitActionInternal(action.name, checked.value, effectiveWantSkip, true, pr.correlationId);
   }
 
   function mountAuthoredApp(gen) {
@@ -1715,7 +1790,10 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       var skippedLabels = [];
       for (var sIdx = 0; sIdx < state.typedActions.length; sIdx++) {
         var act = state.typedActions[sIdx];
-        if (state.skipConfirmationByAction[act.name] === true) {
+        if (
+          resolveActionConfirmationPolicy(act) === 'default' &&
+          state.skipConfirmationByAction[act.name] === true
+        ) {
           skippedLabels.push(act.label || act.name);
         }
       }
@@ -1764,8 +1842,18 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
             state.seq +
             ownerPart;
         }
+        var prAction = state.typedActionsByName[state.pendingReview.actionName];
+        var prPolicy = resolveActionConfirmationPolicy(prAction);
+        var allowSkip = prPolicy === 'default';
         var skipEl = document.getElementById('authored-review-skip-input');
-        if (skipEl) skipEl.checked = false;
+        if (skipEl) {
+          skipEl.checked = false;
+          skipEl.disabled = !allowSkip;
+          skipEl.hidden = !allowSkip;
+          if (skipEl.parentNode) {
+            skipEl.parentNode.hidden = !allowSkip;
+          }
+        }
         var confirmBtn = document.getElementById('authored-review-confirm-btn');
         if (confirmBtn) confirmBtn.disabled = state.submitting || !canRunNow();
         reviewBar.hidden = false;
@@ -1827,6 +1915,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     }
 
     if (!cardEl) return;
+    var matchedPolicy = resolveActionConfirmationPolicy(state.matchedAction);
     cardEl.model = {
       title: state.title,
       version: state.seq,
@@ -1836,7 +1925,8 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       phase: state.phase,
       canRun: canRunNow(),
       canRecover: !state.accessDenied && Boolean(state.matchedAction),
-      skipConfirmationActive: state.skipConfirmationActive,
+      allowSkipConfirmation: matchedPolicy !== 'always',
+      skipConfirmationActive: matchedPolicy === 'default' && state.skipConfirmationActive,
       reviewOpen: state.reviewOpen,
       reviewInputSummary: '{}',
       recentChecks: state.recentChecks,
@@ -1869,6 +1959,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       state.boundSeq = 0;
       state.skipConfirmationActive = false;
       state.skipConfirmationByAction = Object.create(null);
+      state.promptFreeDispatchTimestamps = [];
       if (state.pendingReview && state.pendingReview.correlationId) {
         postAuthoredPortMessage('declined', state.pendingReview.correlationId, {
           reason: 'unavailable',
@@ -2035,11 +2126,14 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     state.syncMessage = 'Refreshing shared state…';
     renderCard();
 
-    callTool('app_load', {
-      artifact_id: pinnedArtifactId,
-      seq: pinnedSeq,
-      mount_id: pinnedMountId,
-    }).then(
+    callTool(
+      'app_load',
+      buildAppLoadArgs({
+        artifact_id: pinnedArtifactId,
+        seq: pinnedSeq,
+        mount_id: pinnedMountId,
+      })
+    ).then(
       function (res) {
         if (gen !== generation || myLoadSeq !== loadSeq) return;
 
@@ -2078,6 +2172,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
           state.pendingReview = null;
           state.reviewOpen = false;
           state.skipConfirmationByAction = Object.create(null);
+          state.promptFreeDispatchTimestamps = [];
           state.syncState = 'error';
           state.syncMessage =
             'App version or manifest digest changed. Reopen this app to continue.';
@@ -2107,10 +2202,17 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   // --- Status-check card handlers (preserved internal diagnostic path) ---
 
   function onRunIntent() {
-    if (state.submitting || !canRunNow()) return;
-    if (state.skipConfirmationActive) {
-      submitStatusCheckAction(true);
-      return;
+    if (state.submitting || state.reviewOpen || !canRunNow()) return;
+    var policy = resolveActionConfirmationPolicy(state.matchedAction);
+    var shouldDispatchPromptFree =
+      policy === 'none' || (policy === 'default' && state.skipConfirmationActive);
+    if (shouldDispatchPromptFree) {
+      if (!isPromptFreeBurstLimited()) {
+        recordPromptFreeDispatch();
+        submitStatusCheckAction(policy === 'default');
+        return;
+      }
+      tripPromptFreeBurstCircuitBreaker();
     }
     state.reviewOpen = true;
     state.phase = 'review';
@@ -2126,8 +2228,10 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
   function onConfirmIntent(ev) {
     if (state.submitting || !canRunNow()) return;
-    var wantSkip = Boolean(ev && ev.detail && ev.detail.skipConfirmation);
+    var policy = resolveActionConfirmationPolicy(state.matchedAction);
+    var wantSkip = policy === 'default' && Boolean(ev && ev.detail && ev.detail.skipConfirmation);
     state.reviewOpen = false;
+    resetPromptFreeBurstWindow();
     submitStatusCheckAction(wantSkip);
   }
 
@@ -2157,7 +2261,9 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   }
 
   function onTypedRunIntent(ev) {
-    if (state.submitting || !canRunNow() || !typedKit) return;
+    if (state.submitting || state.reviewOpen || state.pendingReview || !canRunNow() || !typedKit) {
+      return;
+    }
     var detail = ev && ev.detail ? ev.detail : null;
     if (!detail || typeof detail.action !== 'string') return;
     var action = state.typedActionsByName[detail.action];
@@ -2171,9 +2277,17 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       return;
     }
 
-    if (state.skipConfirmationByAction[action.name] === true) {
-      submitActionInternal(action.name, checked.value, true, true);
-      return;
+    var policy = resolveActionConfirmationPolicy(action);
+    var shouldDispatchPromptFree =
+      policy === 'none' ||
+      (policy === 'default' && state.skipConfirmationByAction[action.name] === true);
+    if (shouldDispatchPromptFree) {
+      if (!isPromptFreeBurstLimited()) {
+        recordPromptFreeDispatch();
+        submitActionInternal(action.name, checked.value, policy === 'default', true);
+        return;
+      }
+      tripPromptFreeBurstCircuitBreaker();
     }
 
     state.pendingReview = {
@@ -2241,7 +2355,9 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       return;
     }
 
-    var wantSkip = Boolean(ev && ev.detail && ev.detail.skipConfirmation);
+    var policy = resolveActionConfirmationPolicy(action);
+    var wantSkip = policy === 'default' && Boolean(ev && ev.detail && ev.detail.skipConfirmation);
+    resetPromptFreeBurstWindow();
     submitActionInternal(action.name, checked.value, wantSkip, true);
   }
 
@@ -2287,6 +2403,8 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     var submittedSeq = state.seq;
     var submittedCardMode = state.cardMode;
     var submittedFrameGen = state.authoredFrameGen;
+    var submittedActionPolicy = resolveActionConfirmationPolicy(resolveActionDescriptor(actionName));
+    var effectiveWantSkip = submittedActionPolicy === 'default' && Boolean(wantSkip);
     retireActiveProposal();
     var proposal = null;
     if (proposalCorrelationId && state.cardMode === 'authored-app') {
@@ -2410,7 +2528,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
             activeProposal = null;
           }
         }
-        if (wantSkip && stillOriginatingFrame) {
+        if (effectiveWantSkip && stillOriginatingFrame) {
           if (isTypedMode) {
             state.skipConfirmationByAction[actionName] = true;
           } else {
@@ -3094,12 +3212,15 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     notifySizeChanged();
 
     var myLoadSeq = ++loadSeq;
-    callTool('app_load', {
-      artifact_id: state.artifactId,
-      seq: state.seq,
-      mount_id: state.mountId,
-      include_bundle: true,
-    }).then(
+    callTool(
+      'app_load',
+      buildAppLoadArgs({
+        artifact_id: state.artifactId,
+        seq: state.seq,
+        mount_id: state.mountId,
+        include_bundle: true,
+      })
+    ).then(
       function (res) {
         if (gen !== generation || myLoadSeq !== loadSeq) return;
         if (!res || res.isError) {
@@ -3126,7 +3247,9 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
         if (isSingleDiagnostic) {
           state.cardMode = 'status-check';
-          state.matchedAction = isSingleDiagnostic;
+          state.matchedAction = Object.assign({}, isSingleDiagnostic, {
+            confirmation: resolveActionConfirmationPolicy(loaded.actions[0]),
+          });
           state.ownerDisplayName =
             typeof loaded.ownerDisplayName === 'string' ? loaded.ownerDisplayName : '';
           state.ownerAvailability =
