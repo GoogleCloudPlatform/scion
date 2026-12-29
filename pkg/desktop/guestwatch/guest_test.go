@@ -644,7 +644,7 @@ func TestWatchReplacementSessionFencesOldEpoch(t *testing.T) {
 	x := newWorld(t)
 	g := x.guest()
 	welA, _ := x.connect(g)
-	_, idsA, openA := x.openRunning(welA, time.Minute)
+	_, _, openA := x.openRunning(welA, time.Minute)
 
 	welB, rsB := x.connect(g)
 	if welB.GetConnectionEpoch() <= welA.GetConnectionEpoch() {
@@ -660,7 +660,7 @@ func TestWatchReplacementSessionFencesOldEpoch(t *testing.T) {
 		t.Fatal("a refused grant dialed the capture source")
 	}
 	// B with its own fresh grant works.
-	vB, idsB, openB := x.openRunning(welB, time.Minute)
+	vB, idsB, _ := x.openRunning(welB, time.Minute)
 	// A delayed renewal for A's stream (old epoch) delivered on B for B's stream.
 	stale := x.renewal(openA, idsB.StreamID, x.clk.Now().Add(2*time.Minute))
 	if err := rsB.RefreshAuth(stale, idsB.StreamID); err != nil {
@@ -669,8 +669,6 @@ func TestWatchReplacementSessionFencesOldEpoch(t *testing.T) {
 	if r := x.waitRenewal(); r.err == nil {
 		t.Fatal("a renewal for the old epoch moved the new stream's deadline")
 	}
-	_ = idsA
-	_ = openB
 	x.expireAndCheck(vB, 59*time.Second, 60*time.Second)
 }
 
