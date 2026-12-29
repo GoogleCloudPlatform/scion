@@ -274,6 +274,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   @state() private deliveryMode: VoiceProactiveDeliveryMode | null = null;
   @state() private storeState: VoiceProactiveChromeState | null = null;
   private markingSeenIds = new Set<string>();
+  private markSeenConflictRevisions = new Map<string, number>();
   private refreshInFlight = false;
   private refreshQueued = false;
 
@@ -769,6 +770,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     this.latestManualPlayAttemptId.clear();
     this.earlyRefusedAttemptIdByUpdate.clear();
     this.seenAudioUnavailableCaptions.clear();
+    this.markSeenConflictRevisions.clear();
     this.controllerSeeded = false;
     super.disconnectedCallback();
   }
@@ -876,13 +878,21 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       return;
     }
+    const itemsById = new Map(items.map((u) => [u.id, u]));
+    for (const [id, conflictedRev] of this.markSeenConflictRevisions) {
+      const current = itemsById.get(id);
+      if (!current || Boolean(current.seen_at) || current.revision !== conflictedRev) {
+        this.markSeenConflictRevisions.delete(id);
+      }
+    }
     const candidates = items.filter(
       (u) =>
         !u.seen_at &&
         (u.delivery_status === 'pending' ||
           u.delivery_status === 'card_only' ||
           u.delivery_status === 'catch_up') &&
-        !this.markingSeenIds.has(u.id)
+        !this.markingSeenIds.has(u.id) &&
+        this.markSeenConflictRevisions.get(u.id) !== u.revision
     );
     if (candidates.length === 0) return;
 
@@ -895,9 +905,11 @@ export class ScionVoiceUpdatesPanel extends LitElement {
             action: 'mark_seen',
             expected_revision: item.revision,
           });
+          this.markSeenConflictRevisions.delete(item.id);
           return res.update;
         } catch (err) {
           if (err instanceof VoiceProactiveApiError && err.isConflict) {
+            this.markSeenConflictRevisions.set(item.id, item.revision);
             needsRefetch = true;
           }
           return null;
@@ -912,7 +924,6 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     const successfulUpdates = results.filter((u): u is VoiceProactiveUpdate => u !== null);
     if (successfulUpdates.length > 0) {
       this.updates = reconcileProactiveUpdates(this.updates, successfulUpdates);
-      this.cursor = successfulUpdates.reduce((max, u) => Math.max(max, u.cursor_seq), this.cursor);
       this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
     }
 
@@ -1035,7 +1046,6 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         expected_revision: update.revision,
       });
       this.updates = reconcileProactiveUpdates(this.updates, [res.update]);
-      this.cursor = Math.max(this.cursor, res.update.cursor_seq);
       this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
 
       if (action === 'dismiss') {
@@ -1079,7 +1089,6 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         expected_revision: rec.revision,
       });
       this.updates = reconcileProactiveUpdates(this.updates, [res.update]);
-      this.cursor = Math.max(this.cursor, res.update.cursor_seq);
       this.dismissedUndo = null;
       this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
     } catch (err) {
