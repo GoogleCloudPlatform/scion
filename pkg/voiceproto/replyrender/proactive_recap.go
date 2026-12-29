@@ -583,9 +583,9 @@ func extractSignedNumbers(s string) []signedNumber {
 		r := rs[i]
 		if r == '\u2212' || ((r == '-' || r == '+') && (i == 0 || !isWordChar(rs[i-1]))) {
 			hasSpaceAfter := i+1 < n && isHorizSpace(rs[i+1])
-			// Preserve spaced numeric ranges like "5 - 10" as unsigned numbers
-			// rather than treating "- 10" as a negative value.
-			if !hasSpaceAfter || !precededByStandaloneNumberAcrossHorizSpace(i) {
+			// Preserve spaced ASCII hyphen ranges like "5 - 10" as unsigned
+			// numbers, while keeping '+' and Unicode minus '\u2212' as signs.
+			if r != '-' || !hasSpaceAfter || !precededByStandaloneNumberAcrossHorizSpace(i) {
 				k := skipHorizAndCurrency(i + 1)
 				if isNumStart(k) {
 					sign := "+"

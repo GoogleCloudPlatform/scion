@@ -1011,6 +1011,48 @@ func TestRenderer_ProactiveRecap_SignPreservation(t *testing.T) {
 			modelOut: "Scout in the atlas project says staging deploy Q1 -12% today. Planner in the beacon project says budget approval is still pending from finance.",
 			wantOK:   true,
 		},
+		{
+			name:     "standalone_number_before_spaced_plus_dropped_fails_closed",
+			item0:    "Staging deploy week 1 + 12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy week 1 12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "standalone_number_before_spaced_unicode_minus_dropped_fails_closed",
+			item0:    "Staging deploy week 1 \u2212 12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy week 1 12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "standalone_number_before_spaced_unicode_minus_flipped_to_plus_fails_closed",
+			item0:    "Staging deploy week 1 \u2212 12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy week 1 + 12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "standalone_number_before_spaced_plus_flipped_to_unicode_minus_fails_closed",
+			item0:    "Staging deploy week 1 + 12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy week 1 \u2212 12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "standalone_number_before_spaced_unicode_minus_faithful_control",
+			item0:    "Staging deploy week 1 \u2212 12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy week 1 -12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "standalone_number_before_spaced_plus_faithful_control",
+			item0:    "Staging deploy week 1 + 12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy week 1 +12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
 	}
 
 	for _, tc := range cases {
