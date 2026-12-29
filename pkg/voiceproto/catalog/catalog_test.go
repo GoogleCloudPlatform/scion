@@ -553,3 +553,46 @@ func TestClassifySourceMismatch_SendShapedInbox(t *testing.T) {
 		t.Errorf("replies proposal: got %q, want none", act)
 	}
 }
+
+func TestResolve_VoicePendingUnverifiedHelpSaysTapPlay(t *testing.T) {
+	unverified := Resolve(SessionFacts{
+		Revision:                       1,
+		Provider:                       "gemini",
+		VoiceQueueReadAvailable:        true,
+		ProviderHasVerifiedSpeechInput: false,
+	})
+	pos := RenderSpokenHelp(unverified, false)
+	if !strings.Contains(pos, UnverifiedVoicePlayHint) {
+		t.Fatalf("unverified positive help missing %q: %q", UnverifiedVoicePlayHint, pos)
+	}
+	neg := RenderSpokenHelp(unverified, true)
+	if !strings.Contains(neg, UnverifiedVoicePlayHint) {
+		t.Fatalf("unverified negative help missing %q: %q", UnverifiedVoicePlayHint, neg)
+	}
+	inst := ProviderInstruction(unverified)
+	if !strings.Contains(inst, UnverifiedVoicePlayHint) {
+		t.Fatalf("unverified provider instruction missing %q: %q", UnverifiedVoicePlayHint, inst)
+	}
+	var foundPending bool
+	for _, rt := range unverified.Tasks {
+		if rt.Def.ID == TaskVoicePending {
+			foundPending = true
+			if rt.Def.BoundaryPhrase != UnverifiedVoicePlayHint {
+				t.Fatalf("TaskVoicePending BoundaryPhrase = %q, want %q", rt.Def.BoundaryPhrase, UnverifiedVoicePlayHint)
+			}
+		}
+	}
+	if !foundPending {
+		t.Fatal("TaskVoicePending not found in snapshot")
+	}
+
+	verified := Resolve(SessionFacts{
+		Revision:                       1,
+		Provider:                       "openai",
+		VoiceQueueReadAvailable:        true,
+		ProviderHasVerifiedSpeechInput: true,
+	})
+	if strings.Contains(ProviderInstruction(verified), "cannot be played by voice") {
+		t.Fatalf("verified provider instruction must not forbid voice playback: %q", ProviderInstruction(verified))
+	}
+}

@@ -330,6 +330,64 @@ type wsTurnCapture struct {
 	allMessages    []voiceproto.Message
 }
 
+func (h *hubUpdatesWiringHarness) runInertTurn(plan voiceproto.ProviderPlan) wsTurnCapture {
+	h.t.Helper()
+	h.turnSeq++
+	uid := fmt.Sprintf("u_wiring_%d", h.turnSeq)
+	streamID := uint32(h.turnSeq)
+
+	h.prov.setPlan(func(voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
+		return plan, nil
+	})
+
+	writeControl(h.t, h.conn, voiceproto.InputStartMessage{
+		V:           voiceproto.ProtocolVersion,
+		Type:        voiceproto.TypeInputStart,
+		Epoch:       h.epoch,
+		UtteranceID: uid,
+		StreamID:    streamID,
+		Trigger:     voiceproto.TriggerPTT,
+		Audio:       voiceproto.DefaultAudioFormat(),
+	})
+	writeControl(h.t, h.conn, voiceproto.InputEndMessage{
+		V:           voiceproto.ProtocolVersion,
+		Type:        voiceproto.TypeInputEnd,
+		Epoch:       h.epoch,
+		UtteranceID: uid,
+		StreamID:    streamID,
+		Disposition: voiceproto.InputDispositionCommit,
+		Reason:      voiceproto.InputEndRelease,
+	})
+
+	var cap wsTurnCapture
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		_ = h.conn.SetReadDeadline(deadline)
+		mt, data, err := h.conn.ReadMessage()
+		if err != nil {
+			break
+		}
+		if mt == websocket.BinaryMessage {
+			cap.binaryFrames++
+			continue
+		}
+		m, uerr := voiceproto.UnmarshalMessage(data)
+		if uerr != nil {
+			continue
+		}
+		cap.allMessages = append(cap.allMessages, m)
+		switch msg := m.(type) {
+		case voiceproto.CaptionUpdateMessage:
+			if msg.Speaker == voiceproto.CaptionSpeakerAssistant {
+				cap.captions = append(cap.captions, msg)
+			}
+		case voiceproto.PlaybackStartMessage:
+			cap.playbackStarts = append(cap.playbackStarts, msg)
+		}
+	}
+	return cap
+}
+
 func (h *hubUpdatesWiringHarness) runTurn(plan voiceproto.ProviderPlan, expectBinaryAudio bool) wsTurnCapture {
 	h.t.Helper()
 	h.turnSeq++
@@ -578,21 +636,29 @@ func TestHandler_UpdatesRouting_MixedSource_BuildAAndBuildBUpdatesPlusRestoredBu
 	require.Equal(t, voiceproto.DirectOutcomeLimitation, cap2.captions[0].OutcomeKind)
 	h.assertZeroSideEffects(cap2, []string{replySecret}, "rep-builda-1")
 
-	// Turn 3 & 4: uncorroborated audio-only play_pending and list must clarify
-	// instead of naming or playing BuildA's restored reply.
-	for _, kind := range []voiceproto.SpokenPlayIntentKind{voiceproto.SpokenPlayPending, voiceproto.SpokenPlayList} {
-		capC := h.runTurn(voiceproto.ProviderPlan{
-			PendingReplyCall: &voiceproto.PendingReplyCall{
-				ProviderToolCallID: fmt.Sprintf("call_ambig_%d", kind),
-				Intent:             voiceproto.SpokenPlayIntent{Kind: kind},
-			},
-		}, true)
-		require.Len(t, capC.captions, 1)
-		require.Equal(t, "Do you mean Updates or replies in Requests?", capC.captions[0].Text)
-		require.Equal(t, voiceproto.DirectOutcomeClarification, capC.captions[0].OutcomeKind)
-		require.NotContains(t, capC.captions[0].Text, "BuildA")
-		h.assertZeroSideEffects(capC, []string{replySecret}, "rep-builda-1")
-	}
+	// Turn 3: uncorroborated audio-only list must clarify instead of naming
+	// BuildA's restored reply; forged unverified play_pending fails closed.
+	capList := h.runTurn(voiceproto.ProviderPlan{
+		PendingReplyCall: &voiceproto.PendingReplyCall{
+			ProviderToolCallID: "call_ambig_list",
+			Intent:             voiceproto.SpokenPlayIntent{Kind: voiceproto.SpokenPlayList},
+		},
+	}, true)
+	require.Len(t, capList.captions, 1)
+	require.Equal(t, "Do you mean Updates or replies in Requests?", capList.captions[0].Text)
+	require.Equal(t, voiceproto.DirectOutcomeClarification, capList.captions[0].OutcomeKind)
+	require.NotContains(t, capList.captions[0].Text, "BuildA")
+	h.assertZeroSideEffects(capList, []string{replySecret}, "rep-builda-1")
+
+	capPlay := h.runInertTurn(voiceproto.ProviderPlan{
+		PendingReplyCall: &voiceproto.PendingReplyCall{
+			ProviderToolCallID: "call_ambig_play_pending",
+			Intent:             voiceproto.SpokenPlayIntent{Kind: voiceproto.SpokenPlayPending},
+		},
+	})
+	require.Empty(t, capPlay.captions)
+	require.Zero(t, capPlay.binaryFrames)
+	h.assertZeroSideEffects(capPlay, []string{replySecret}, "rep-builda-1")
 }
 
 func TestHandler_UpdatesRouting_MixedSource_TwoBuildBUpdatesPlusRestoredBuildAReply(t *testing.T) {
@@ -628,17 +694,27 @@ func TestHandler_UpdatesRouting_MixedSource_TwoBuildBUpdatesPlusRestoredBuildARe
 		h.assertZeroSideEffects(capN, []string{replySecret}, "rep-builda-2")
 	}
 
-	// Uncorroborated play_pending must clarify and never play BuildA's reply.
+	// Uncorroborated list clarifies without naming BuildA; forged play_pending fails closed.
 	capC := h.runTurn(voiceproto.ProviderPlan{
 		PendingReplyCall: &voiceproto.PendingReplyCall{
-			ProviderToolCallID: "call_same_sender_play",
-			Intent:             voiceproto.SpokenPlayIntent{Kind: voiceproto.SpokenPlayPending},
+			ProviderToolCallID: "call_same_sender_list",
+			Intent:             voiceproto.SpokenPlayIntent{Kind: voiceproto.SpokenPlayList},
 		},
 	}, true)
 	require.Len(t, capC.captions, 1)
 	require.Equal(t, "Do you mean Updates or replies in Requests?", capC.captions[0].Text)
 	require.Equal(t, voiceproto.DirectOutcomeClarification, capC.captions[0].OutcomeKind)
 	h.assertZeroSideEffects(capC, []string{replySecret}, "rep-builda-2")
+
+	capForged := h.runInertTurn(voiceproto.ProviderPlan{
+		PendingReplyCall: &voiceproto.PendingReplyCall{
+			ProviderToolCallID: "call_same_sender_play",
+			Intent:             voiceproto.SpokenPlayIntent{Kind: voiceproto.SpokenPlayPending},
+		},
+	})
+	require.Empty(t, capForged.captions)
+	require.Zero(t, capForged.binaryFrames)
+	h.assertZeroSideEffects(capForged, []string{replySecret}, "rep-builda-2")
 }
 
 func TestHandler_UpdatesRouting_IncompleteAndErrorNeverInferZeroThroughHub(t *testing.T) {
@@ -681,7 +757,7 @@ func TestHandler_UpdatesRouting_IncompleteAndErrorNeverInferZeroThroughHub(t *te
 		capAmb := h.runTurn(voiceproto.ProviderPlan{
 			PendingReplyCall: &voiceproto.PendingReplyCall{
 				ProviderToolCallID: "call_err_amb",
-				Intent:             voiceproto.SpokenPlayIntent{Kind: voiceproto.SpokenPlayPending},
+				Intent:             voiceproto.SpokenPlayIntent{Kind: voiceproto.SpokenPlayList},
 			},
 		}, true)
 		require.Len(t, capAmb.captions, 1)
@@ -728,7 +804,7 @@ func TestHandler_UpdatesRouting_IncompleteAndErrorNeverInferZeroThroughHub(t *te
 		capAmb := h.runTurn(voiceproto.ProviderPlan{
 			PendingReplyCall: &voiceproto.PendingReplyCall{
 				ProviderToolCallID: "call_inc_amb",
-				Intent:             voiceproto.SpokenPlayIntent{Kind: voiceproto.SpokenPlayPending},
+				Intent:             voiceproto.SpokenPlayIntent{Kind: voiceproto.SpokenPlayList},
 			},
 		}, true)
 		require.Len(t, capAmb.captions, 1)
@@ -814,15 +890,23 @@ func TestHandler_UpdatesRouting_AccessReverifiedAfterUnlockedLookup(t *testing.T
 			}
 			h.ps.mu.Unlock()
 
-			capRes := h.runTurn(voiceproto.ProviderPlan{
+			plan := voiceproto.ProviderPlan{
 				PendingReplyCall: &voiceproto.PendingReplyCall{
 					ProviderToolCallID: "call_revoked_" + name,
 					Intent:             voiceproto.SpokenPlayIntent{Kind: kind},
 				},
-			}, true)
-			require.Len(t, capRes.captions, 1)
-			require.Equal(t, "You have no pending replies.", capRes.captions[0].Text)
-			require.NotContains(t, capRes.captions[0].Text, "BuildA")
+			}
+			var capRes wsTurnCapture
+			if kind == voiceproto.SpokenPlayPending {
+				capRes = h.runInertTurn(plan)
+				require.Empty(t, capRes.captions)
+				require.Zero(t, capRes.binaryFrames)
+			} else {
+				capRes = h.runTurn(plan, true)
+				require.Len(t, capRes.captions, 1)
+				require.Equal(t, "You have no pending replies.", capRes.captions[0].Text)
+				require.NotContains(t, capRes.captions[0].Text, "BuildA")
+			}
 			h.assertZeroSideEffects(capRes, []string{replySecret}, "rep-revoked-1")
 		})
 	}
@@ -928,7 +1012,7 @@ func TestHandler_UpdatesRouting_SubjectChangeFencesPriorReplySelection(t *testin
 				return voiceproto.ProviderPlan{
 					PendingReplyCall: &voiceproto.PendingReplyCall{
 						ProviderToolCallID: "call_fence_competing",
-						Intent:             voiceproto.SpokenPlayIntent{Kind: voiceproto.SpokenPlayPending},
+						Intent:             voiceproto.SpokenPlayIntent{Kind: voiceproto.SpokenPlayList},
 					},
 				}
 			},

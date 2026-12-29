@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 )
 
 func TestSpokenPlayTool_DeclaredOnlyWhenEnabled(t *testing.T) {
@@ -30,5 +31,25 @@ func TestSpokenPlayTool_DeclaredOnlyWhenEnabled(t *testing.T) {
 	}
 	if strings.Contains(string(off), voiceproto.PendingReplyToolName) {
 		t.Fatal("play_pending_reply must not be declared when disabled")
+	}
+	for _, want := range []string{`"navigate_updates"`, `"list"`, `"play_pending"`, `"play_it"`, `"play_ordinal"`, `"play_sender"`} {
+		if !strings.Contains(string(on), want) {
+			t.Errorf("verified OpenAI play_pending_reply missing action %s", want)
+		}
+	}
+	unverifiedSnap := catalog.Resolve(catalog.SessionFacts{
+		Provider:                       "openai",
+		ProviderHasVerifiedSpeechInput: false,
+	})
+	unverifiedJSON, _ := json.Marshal(planningTools(Config{SpokenPlayTool: true, Catalog: &unverifiedSnap}))
+	for _, want := range []string{`"navigate_updates"`, `"list"`} {
+		if !strings.Contains(string(unverifiedJSON), want) {
+			t.Errorf("unverified play_pending_reply missing action %s", want)
+		}
+	}
+	for _, forbid := range []string{`"play_pending"`, `"play_it"`, `"play_ordinal"`, `"play_sender"`} {
+		if strings.Contains(string(unverifiedJSON), forbid) {
+			t.Errorf("unverified play_pending_reply must not declare %s: %s", forbid, string(unverifiedJSON))
+		}
 	}
 }

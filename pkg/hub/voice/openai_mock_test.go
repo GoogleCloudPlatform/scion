@@ -45,6 +45,9 @@ type mockOpenAIRoute struct {
 	lateFinalDelay time.Duration
 	// lateFinalWrongItem delivers the late final under an unrelated item id.
 	lateFinalWrongItem bool
+	// transcriptionFailed emits conversation.item.input_audio_transcription.failed
+	// so the OpenAI adapter seals Unavailable per-turn evidence.
+	transcriptionFailed bool
 	// toolName/toolArgs, when set, replace the default send_agent_message call.
 	toolName string
 	toolArgs map[string]any
@@ -335,12 +338,32 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 					route = mockOpenAIRoute{targetHint: "unknown-target", body: "unmatched"}
 				}
 
-				if route.evidenceMode == providertest.EvidenceBeforeTool && route.inputTranscript != "" && committedItemID != "" {
-					_ = conn.WriteJSON(map[string]any{
-						"type":       "conversation.item.input_audio_transcription.completed",
-						"item_id":    committedItemID,
-						"transcript": route.inputTranscript,
-					})
+				if committedItemID != "" {
+					switch {
+					case route.transcriptionFailed:
+						_ = conn.WriteJSON(map[string]any{
+							"type":    "conversation.item.input_audio_transcription.failed",
+							"item_id": committedItemID,
+							"error":   map[string]any{"message": "synthetic transcription failure"},
+						})
+					case route.evidenceMode == providertest.EvidenceConflicting:
+						_ = conn.WriteJSON(map[string]any{
+							"type":       "conversation.item.input_audio_transcription.completed",
+							"item_id":    committedItemID,
+							"transcript": "play it",
+						})
+						_ = conn.WriteJSON(map[string]any{
+							"type":       "conversation.item.input_audio_transcription.completed",
+							"item_id":    committedItemID,
+							"transcript": "never mind cancel that",
+						})
+					case route.evidenceMode == providertest.EvidenceBeforeTool && route.inputTranscript != "":
+						_ = conn.WriteJSON(map[string]any{
+							"type":       "conversation.item.input_audio_transcription.completed",
+							"item_id":    committedItemID,
+							"transcript": route.inputTranscript,
+						})
+					}
 				}
 
 				_ = conn.WriteJSON(map[string]any{

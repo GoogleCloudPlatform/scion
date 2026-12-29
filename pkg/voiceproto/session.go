@@ -2012,7 +2012,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 
 	// Explicit Updates requests on verified provider input route to
 	// navigation-only guidance before reply selection or other planned calls.
-	if s.spokenPlayAllowed && sealedEv != nil && sealedEv.Final && !sealedEv.Unavailable && !sealedEv.Conflicting {
+	if s.spokenPlayAllowed && s.providerCanVerifySpokenAnswerLocked() && sealedEv != nil && sealedEv.Final && !sealedEv.Unavailable && !sealedEv.Conflicting && !sealedEv.Canceled {
 		if intent, ok := MatchSpokenPlayIntent(sealedEv.Text); ok && intent.Kind == SpokenPlayUpdatesNav {
 			return s.handleSpokenPlayLocked(turnCtx, provider, in, turnEpoch, turnID, intent, true)
 		}

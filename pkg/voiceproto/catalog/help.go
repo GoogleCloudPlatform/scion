@@ -16,6 +16,7 @@ package catalog
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -169,6 +170,9 @@ func renderPositiveHelp(snap Snapshot) string {
 	if boundary := positiveBoundary(snap, top); boundary != "" {
 		parts = append(parts, boundary)
 	}
+	if snap.AllowsTask(TaskVoicePending) && !snap.ProviderHasVerifiedSpeechInput && !slices.Contains(parts, UnverifiedVoicePlayHint) {
+		parts = append(parts, UnverifiedVoicePlayHint)
+	}
 
 	return strings.Join(parts, " ")
 }
@@ -206,6 +210,9 @@ func renderNegativeHelp(snap Snapshot) string {
 	}
 	if snap.SendMode == SendModeUnavailable && len(avail) > 0 && !strings.Contains(parts[0], "contact agents") {
 		parts = append(parts, "No agents are available to message in this session.")
+	}
+	if snap.AllowsTask(TaskVoicePending) && !snap.ProviderHasVerifiedSpeechInput && !slices.Contains(parts, UnverifiedVoicePlayHint) {
+		parts = append(parts, UnverifiedVoicePlayHint)
 	}
 	return strings.Join(parts, " ")
 }
@@ -289,6 +296,9 @@ func ProviderInstruction(snap Snapshot) string {
 		} else {
 			b.WriteString("- Scion Inbox cannot be checked by voice in this session; never claim you can read the Inbox by voice.\n")
 		}
+	}
+	if !snap.ProviderHasVerifiedSpeechInput {
+		b.WriteString("- Pending replies cannot be played by voice in this session; never offer spoken playback commands. Direct the user: " + UnverifiedVoicePlayHint + "\n")
 	}
 	return b.String()
 }

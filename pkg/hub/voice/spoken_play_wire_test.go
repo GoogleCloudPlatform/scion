@@ -39,7 +39,13 @@ import (
 
 // spokenPlayRoute describes one scripted provider turn: the transcription the
 // provider reports for the user's audio and the play_pending_reply call the
-// model makes for it.
+// mock provider emits for it.
+//
+// Note on epistemic framing: any play_* tool call (play_pending, play_it,
+// play_ordinal, play_sender) scripted on the unverified Gemini mock adapter —
+// as well as quoted/echo tool calls on either mock adapter — is an offline
+// harness simulation of erroneous/forged tool selection, not observed live
+// provider behavior (unverified Gemini declares navigation/list actions only).
 type spokenPlayRoute struct {
 	pcm        []byte
 	transcript string
@@ -328,6 +334,38 @@ func (w *spokenPlayWireHarness) turn(utt string, stream uint32, pcm []byte) []vo
 	return w.feed.window(1500 * time.Millisecond)
 }
 
+func (w *spokenPlayWireHarness) tapPlay(msgID string) []voiceproto.Message {
+	w.t.Helper()
+	sendWSControl(w.t, w.conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction,
+		Epoch: w.ready.Epoch, MessageID: msgID, Action: voiceproto.CardActionSelected,
+	})
+	return w.feed.window(1500 * time.Millisecond)
+}
+
+func (w *spokenPlayWireHarness) textTurn(utt string, stream uint32, text string) []voiceproto.Message {
+	w.t.Helper()
+	sess := w.session()
+	require.NoError(w.t, sess.HandleInputStart(voiceproto.InputStartMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart,
+		Epoch: w.ready.Epoch, UtteranceID: utt, StreamID: stream,
+		Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+	}, "req_"+utt, text))
+	require.NoError(w.t, sess.HandleInputEnd(w.ctx, voiceproto.InputEndMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd,
+		Epoch: w.ready.Epoch, UtteranceID: utt, StreamID: stream,
+		Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+	}))
+	var out []voiceproto.Message
+	for _, it := range sess.DrainOutboundOrdered() {
+		if it.Message != nil {
+			out = append(out, it.Message)
+		}
+	}
+	out = append(out, w.feed.window(1500*time.Millisecond)...)
+	return out
+}
+
 func (w *spokenPlayWireHarness) session() *voiceproto.Session {
 	w.t.Helper()
 	return singleUserSession(w.t, w.handler, w.aliceID)
@@ -399,6 +437,13 @@ func (w *spokenPlayWireHarness) completePlaybackAndAssertPlayed(msgs []voiceprot
 // clarification, dismissal and revoked access before play, subject-change
 // fencing, barge-in and stop interruption, quoted/echo inertness, matched
 // Pending -> Played completion, no leftover active input, and zero dispatches.
+//
+// On the unverified Gemini mock adapter (verifiedInput=false), scripted play_*
+// tool calls are offline harness simulations of erroneous/forged tool selection
+// (not observed live provider behavior, since unverified Gemini declares
+// navigation/list only) used to verify the Hub-side fail-closed guard; positive
+// settlement, stop, barge-in, dismissal, and fencing paths are verified via
+// explicit card taps or trusted text.
 func TestHubWS_SpokenPlayPendingReplies(t *testing.T) {
 	for _, tc := range spokenPlayProviders() {
 		t.Run(tc.name+"/multi_reply_and_guards", func(t *testing.T) {
@@ -430,37 +475,46 @@ func TestHubWS_SpokenPlayPendingReplies(t *testing.T) {
 			assert.Empty(t, replyPlaybackStarts(msgs))
 
 			// 2. A new arrival between list and selection must not move the target.
+			// On unverified audio-only adapters (Gemini), spoken playback fails closed.
 			w.deliver(projC, agZed)
 			msgs = w.turn("u_second", 2, pcmSecond)
 			starts := replyPlaybackStarts(msgs)
-			require.Len(t, starts, 1, "msgs=%+v", msgs)
-			assert.Equal(t, []string{idAda}, starts[0].MessageIDs)
+			if tc.verifiedInput {
+				require.Len(t, starts, 1, "msgs=%+v", msgs)
+				assert.Equal(t, []string{idAda}, starts[0].MessageIDs)
+			} else {
+				assert.Empty(t, starts, "unverified audio-only play_ordinal must fail closed")
+				assert.Empty(t, assistantCaption(msgs))
+			}
 
 			// 3. Sender selection against the same list.
 			msgs = w.turn("u_scout", 3, pcmFromScout)
 			starts = replyPlaybackStarts(msgs)
-			require.Len(t, starts, 1, "msgs=%+v", msgs)
-			assert.Equal(t, []string{idScout}, starts[0].MessageIDs)
-
-			// 4. Quoted data and an assistant echo are inert even though the
-			// model called the tool: no caption, no playback.
-			// The Gemini adapter reports no input transcription, so the
-			// corroboration guard applies to adapters with verified input.
-			inertPCMs := [][]byte{pcmQuoted, pcmEcho}
-			if !tc.verifiedInput {
-				inertPCMs = nil
+			if tc.verifiedInput {
+				require.Len(t, starts, 1, "msgs=%+v", msgs)
+				assert.Equal(t, []string{idScout}, starts[0].MessageIDs)
+			} else {
+				assert.Empty(t, starts, "unverified audio-only play_sender must fail closed")
+				assert.Empty(t, assistantCaption(msgs))
 			}
-			for i, pcm := range inertPCMs {
+
+			// 4. Quoted data and an assistant echo are inert on both adapters:
+			// no caption, no playback.
+			for i, pcm := range [][]byte{pcmQuoted, pcmEcho} {
 				msgs = w.turn("u_inert"+string(rune('a'+i)), uint32(10+i), pcm)
 				assert.Empty(t, replyPlaybackStarts(msgs), "inert turn %d played", i)
 				assert.Empty(t, assistantCaption(msgs), "inert turn %d spoke", i)
 			}
 
-			// 5. Revoked access before play is spoken, never silently retargeted.
+			// 5. Revoked access before play is spoken on verified input, never silently retargeted.
 			w.hub.setAllowed(w.aliceID, agAda.ID, false)
 			msgs = w.turn("u_ada", 20, pcmAda)
 			assert.Empty(t, replyPlaybackStarts(msgs))
-			assert.Equal(t, "I can't play that reply because access to its sender has changed.", assistantCaption(msgs))
+			if tc.verifiedInput {
+				assert.Equal(t, "I can't play that reply because access to its sender has changed.", assistantCaption(msgs))
+			} else {
+				assert.Empty(t, assistantCaption(msgs))
+			}
 
 			assert.False(t, w.session().HasActiveInput(), "mic must not remain active")
 			assert.Empty(t, w.hub.dispatched, "spoken playback must never dispatch a message")
@@ -481,11 +535,22 @@ func TestHubWS_SpokenPlayPendingReplies(t *testing.T) {
 			msgs := w.turn("u_single_list", 1, pcmList)
 			capt := assistantCaption(msgs)
 			assert.Contains(t, capt, "scout", "caption = %q", capt)
+			if !tc.verifiedInput {
+				assert.Contains(t, capt, "Tap Play on the reply card.", "caption = %q", capt)
+			}
 			assert.Empty(t, replyPlaybackStarts(msgs))
 			w.assertPendingUnplayed(idScout)
 
 			msgs = w.turn("u_single_play_it", 2, pcmPlayIt)
-			w.completePlaybackAndAssertPlayed(msgs, idScout)
+			if tc.verifiedInput {
+				w.completePlaybackAndAssertPlayed(msgs, idScout)
+			} else {
+				assert.Empty(t, replyPlaybackStarts(msgs), "unverified audio-only play_it must fail closed")
+				assert.Empty(t, assistantCaption(msgs))
+				w.assertPendingUnplayed(idScout)
+				// Explicit card tap preserves Pending -> Played settlement.
+				w.completePlaybackAndAssertPlayed(w.tapPlay(idScout), idScout)
+			}
 		})
 
 		t.Run(tc.name+"/single_reply_direct_play_pending", func(t *testing.T) {
@@ -500,7 +565,15 @@ func TestHubWS_SpokenPlayPendingReplies(t *testing.T) {
 			w.setActive()
 
 			msgs := w.turn("u_direct_play", 1, pcmDirect)
-			w.completePlaybackAndAssertPlayed(msgs, idScout)
+			if tc.verifiedInput {
+				w.completePlaybackAndAssertPlayed(msgs, idScout)
+			} else {
+				assert.Empty(t, replyPlaybackStarts(msgs), "unverified audio-only play_pending must fail closed")
+				assert.Empty(t, assistantCaption(msgs))
+				w.assertPendingUnplayed(idScout)
+				// Trusted text input preserves Pending -> Played settlement.
+				w.completePlaybackAndAssertPlayed(w.textTurn("u_direct_text", 2, "Read my pending reply"), idScout)
+			}
 		})
 
 		t.Run(tc.name+"/ambiguous_choice", func(t *testing.T) {
@@ -522,10 +595,14 @@ func TestHubWS_SpokenPlayPendingReplies(t *testing.T) {
 
 			msgs = w.turn("u_ambig_play_it", 2, pcmPlayIt)
 			assert.Empty(t, replyPlaybackStarts(msgs), "ambiguous play_it must not silently play")
-			capt, ok := assistantCaptionMsg(msgs)
-			require.True(t, ok, "expected clarifying caption, msgs=%+v", msgs)
-			assert.True(t, strings.HasPrefix(capt.Text, "Which reply? "), "caption = %q", capt.Text)
-			assert.Equal(t, voiceproto.DirectOutcomeClarification, capt.OutcomeKind)
+			if tc.verifiedInput {
+				capt, ok := assistantCaptionMsg(msgs)
+				require.True(t, ok, "expected clarifying caption, msgs=%+v", msgs)
+				assert.True(t, strings.HasPrefix(capt.Text, "Which reply? "), "caption = %q", capt.Text)
+				assert.Equal(t, voiceproto.DirectOutcomeClarification, capt.OutcomeKind)
+			} else {
+				assert.Empty(t, assistantCaption(msgs))
+			}
 
 			w.assertPendingUnplayed(idScout)
 			w.assertPendingUnplayed(idAda)
@@ -562,10 +639,21 @@ func TestHubWS_SpokenPlayPendingReplies(t *testing.T) {
 
 			msgs = w.turn("u_dismiss_play_scout", 2, pcmFromScout)
 			assert.Empty(t, replyPlaybackStarts(msgs), "dismissed reply must not play or retarget")
-			capt, ok := assistantCaptionMsg(msgs)
-			require.True(t, ok, "expected unavailable caption, msgs=%+v", msgs)
-			assert.Equal(t, "That reply is no longer available.", capt.Text)
-			assert.Equal(t, voiceproto.DirectOutcomeUnavailable, capt.OutcomeKind)
+			if tc.verifiedInput {
+				capt, ok := assistantCaptionMsg(msgs)
+				require.True(t, ok, "expected unavailable caption, msgs=%+v", msgs)
+				assert.Equal(t, "That reply is no longer available.", capt.Text)
+				assert.Equal(t, voiceproto.DirectOutcomeUnavailable, capt.OutcomeKind)
+			} else {
+				assert.Empty(t, assistantCaption(msgs))
+				// Verified trusted-text selection still reports unavailable without retargeting.
+				textMsgs := w.textTurn("u_dismiss_text_scout", 3, "Play the one from Scout")
+				assert.Empty(t, replyPlaybackStarts(textMsgs))
+				capt, ok := assistantCaptionMsg(textMsgs)
+				require.True(t, ok, "expected unavailable caption on trusted text, msgs=%+v", textMsgs)
+				assert.Equal(t, "That reply is no longer available.", capt.Text)
+				assert.Equal(t, voiceproto.DirectOutcomeUnavailable, capt.OutcomeKind)
+			}
 
 			// Remaining pending reply must stay untouched.
 			w.assertPendingUnplayed(idAda)
@@ -598,18 +686,29 @@ func TestHubWS_SpokenPlayPendingReplies(t *testing.T) {
 			assert.Equal(t, voiceproto.DirectOutcomeLimitation, navCapt.OutcomeKind)
 
 			for i, step := range []struct {
-				utt string
-				pcm []byte
+				utt  string
+				text string
+				pcm  []byte
 			}{
-				{utt: "u_fence_play_it", pcm: pcmPlayIt},
-				{utt: "u_fence_play_first", pcm: pcmFirst},
+				{utt: "u_fence_play_it", text: "Play it", pcm: pcmPlayIt},
+				{utt: "u_fence_play_first", text: "Play the first one", pcm: pcmFirst},
 			} {
 				msgs = w.turn(step.utt, uint32(3+i), step.pcm)
 				assert.Empty(t, replyPlaybackStarts(msgs), "fenced turn %s must not play", step.utt)
-				capt, ok := assistantCaptionMsg(msgs)
-				require.True(t, ok, "expected fenced clarification for %s, msgs=%+v", step.utt, msgs)
-				assert.Equal(t, "Do you mean Updates or replies in Requests?", capt.Text)
-				assert.Equal(t, voiceproto.DirectOutcomeClarification, capt.OutcomeKind)
+				if tc.verifiedInput {
+					capt, ok := assistantCaptionMsg(msgs)
+					require.True(t, ok, "expected fenced clarification for %s, msgs=%+v", step.utt, msgs)
+					assert.Equal(t, "Do you mean Updates or replies in Requests?", capt.Text)
+					assert.Equal(t, voiceproto.DirectOutcomeClarification, capt.OutcomeKind)
+				} else {
+					assert.Empty(t, assistantCaption(msgs))
+					textMsgs := w.textTurn(step.utt+"_text", uint32(20+i), step.text)
+					assert.Empty(t, replyPlaybackStarts(textMsgs))
+					capt, ok := assistantCaptionMsg(textMsgs)
+					require.True(t, ok, "expected fenced clarification on trusted text %s, msgs=%+v", step.utt, textMsgs)
+					assert.Equal(t, "Do you mean Updates or replies in Requests?", capt.Text)
+					assert.Equal(t, voiceproto.DirectOutcomeClarification, capt.OutcomeKind)
+				}
 			}
 
 			w.assertPendingUnplayed(idScout)
@@ -628,8 +727,23 @@ func TestHubWS_SpokenPlayPendingReplies(t *testing.T) {
 			idScout := w.deliver(projA, agScout)
 			w.setActive()
 
+			startPlayback := func(utt string, stream uint32) []voiceproto.Message {
+				if tc.verifiedInput {
+					return w.turn(utt, stream, pcmDirect)
+				}
+				return w.tapPlay(idScout)
+			}
+
+			if !tc.verifiedInput {
+				// Independent negative probe: unverified audio-only play_pending fails closed.
+				rejMsgs := w.turn("u_unverified_reject", 50, pcmDirect)
+				assert.Empty(t, replyPlaybackStarts(rejMsgs))
+				assert.Empty(t, assistantCaption(rejMsgs))
+				w.assertPendingUnplayed(idScout)
+			}
+
 			// 1. Explicit stop (session.cancel) interrupts active reply playback cleanly.
-			msgs := w.turn("u_stop_play", 1, pcmDirect)
+			msgs := startPlayback("u_stop_play", 1)
 			starts := replyPlaybackStarts(msgs)
 			require.Len(t, starts, 1, "msgs=%+v", msgs)
 			pbStop := starts[0]
@@ -648,7 +762,7 @@ func TestHubWS_SpokenPlayPendingReplies(t *testing.T) {
 			assert.False(t, w.session().HasActiveInput())
 
 			// 2. Barge-in (input.start) interrupts active reply playback cleanly.
-			msgs = w.turn("u_barge_play", 2, pcmDirect)
+			msgs = startPlayback("u_barge_play", 2)
 			starts = replyPlaybackStarts(msgs)
 			require.Len(t, starts, 1, "msgs=%+v", msgs)
 			pbBarge := starts[0]
