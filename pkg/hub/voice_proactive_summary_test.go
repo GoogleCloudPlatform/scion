@@ -242,6 +242,60 @@ func TestVoiceProactive_VerifyUpdateSourceAccess_FullBodyAndProvenanceGuards(t *
 	require.True(t, ok)
 	require.False(t, resolved.Incoming.Proactive, "ordinary unlinked delegate reply must never be marked proactive")
 	require.Empty(t, resolved.Incoming.ReplyToMessageID)
+	require.Equal(t, hubvoice.ProactiveSourceKeyMessagePrefix+delMsgID, resolved.Incoming.SourceKey, "Hub loader must supply canonical SourceKey")
+	require.False(t, resolved.Incoming.SensitivityChecked, "unlinked delegate reply must not claim linked-recap SensitivityChecked")
+
+	// 5b. Verified-parent linked delegate reply receives trusted SourceKey + positive SensitivityChecked.
+	parentMsgID := uuid.NewString()
+	require.NoError(t, s.CreateMessage(ctx, &store.Message{
+		ID:             parentMsgID,
+		ProjectID:      proj.ID,
+		Sender:         "delegate:" + del.ID,
+		SenderID:       del.ID,
+		Recipient:      "agent:scout",
+		RecipientID:    scout.ID,
+		Msg:            "What herbs for the window?",
+		Type:           "instruction",
+		AgentID:        scout.ID,
+		ConversationID: delConvID,
+		DispatchState:  store.MessageDispatchDispatched,
+		CreatedAt:      time.Now().UTC().Add(-2 * time.Minute),
+	}))
+	linkedMsgID := uuid.NewString()
+	require.NoError(t, s.CreateMessage(ctx, &store.Message{
+		ID:               linkedMsgID,
+		ProjectID:        proj.ID,
+		Sender:           "agent:scout",
+		SenderID:         scout.ID,
+		Recipient:        "delegate:" + del.ID,
+		RecipientID:      del.ID,
+		Msg:              "Basil for the window.",
+		Type:             "instruction",
+		AgentID:          scout.ID,
+		ConversationID:   delConvID,
+		ReplyToMessageID: parentMsgID,
+		DispatchState:    store.MessageDispatchDispatched,
+		CreatedAt:        time.Now().UTC().Add(-1 * time.Minute),
+	}))
+	linkedRep := store.DelegatePendingReply{
+		ID:              uuid.NewString(),
+		DelegateID:      del.ID,
+		OwnerUserID:     alice.ID,
+		ConversationID:  delConvID,
+		MessageID:       linkedMsgID,
+		SenderAgentID:   scout.ID,
+		SenderAgentSlug: scout.Slug,
+		ProjectID:       proj.ID,
+		State:           store.DelegateReplyStatePending,
+		CreatedAt:       time.Now().UTC().Add(-1 * time.Minute),
+	}
+	linkedResolved, linkedOK := voiceDeps{srv}.resolveSinglePendingReply(ctx, aliceSnap, del, linkedRep)
+	require.True(t, linkedOK)
+	require.True(t, linkedResolved.Incoming.ParentVerified)
+	require.Equal(t, parentMsgID, linkedResolved.Incoming.ReplyToMessageID)
+	require.Equal(t, hubvoice.ProactiveSourceKeyMessagePrefix+linkedMsgID, linkedResolved.Incoming.SourceKey)
+	require.True(t, linkedResolved.Incoming.SensitivityChecked)
+	require.False(t, linkedResolved.Incoming.Sensitive)
 
 	// 6. Revoking Alice's project access denies both VerifyUpdateSourceAccess and exact follow-up.
 	require.NoError(t, s.DeleteRoleBinding(ctx, aliceBindingID))

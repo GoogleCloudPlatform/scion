@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 )
 
 // TestHandler_RecapFocusLedgerAndClaimLostLimitation drives the real Handler
@@ -36,9 +37,9 @@ func TestHandler_RecapFocusLedgerAndClaimLostLimitation(t *testing.T) {
 		return ResolvedReply{
 			ReplyID: "rep_" + id, SenderAgentID: "ag_gp",
 			Incoming: voiceproto.IncomingReply{
-				MessageID: "msg_" + id, ReplyToMessageID: "q" + id, Sender: "garden-planner", SenderAgentID: "ag_gp",
+				MessageID: "msg_" + id, SourceKey: "message:msg_" + id, ReplyToMessageID: "q" + id, Sender: "garden-planner", SenderAgentID: "ag_gp",
 				Project: "yard", ProjectID: "pr_yard", Summary: body, ParentVerified: true, ParentLabel: label,
-				CreatedAt: now.Add(-time.Duration(n) * time.Minute),
+				SensitivityChecked: true, CreatedAt: now.Add(-time.Duration(n) * time.Minute),
 			},
 		}
 	}
@@ -65,7 +66,11 @@ func TestHandler_RecapFocusLedgerAndClaimLostLimitation(t *testing.T) {
 		mu.Unlock()
 		return s
 	}
-	srv := httptest.NewServer(NewHandler(deps, cfg))
+	h := NewHandler(deps, cfg)
+	h.replyRenderer = replyrender.NewRenderer(replyrender.Config{
+		Generator: &replyrender.FakeGenerator{Response: "The garden planner picked basil for the window, mint for the patio, and thyme for the border."},
+	})
+	srv := httptest.NewServer(h)
 	defer srv.Close()
 
 	conn1, reader1, ready1 := dialCatchupRecapWS(t, srv.URL)

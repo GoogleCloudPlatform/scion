@@ -53,6 +53,7 @@ func newPendingRouteRig(t *testing.T, queue bool) (*inboxRig, *fakeRecapProvider
 	}
 	disp := NewSimDispatcher([]DirectoryAgent{{AgentID: "agent_gp", Project: "yard", Allowed: true}})
 	sess := NewSession(prov, disp, SessionConfig{SessionID: "vs_pending_route", FeedCorrelation: true})
+	sess.SetReplyRenderer(prov.renderer(), "pr-user", true)
 	sess.SetExtSubprotocol(true)
 	rec := &inboxRecaller{facts: clearInbox(), allow: true}
 	sess.SetRecall(rec, true)

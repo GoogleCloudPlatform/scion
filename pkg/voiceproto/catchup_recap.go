@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
@@ -99,21 +100,40 @@ func (s *Session) DrainReplyRecapAcks() []ReplyRecapAckEvent {
 	return out
 }
 
+// isGroupedCatchupEligible reports whether rec carries trusted linked
+// provenance and positive non-sensitive authorization required for grouped
+// catch-up summarization: verified parent, non-empty SourceKey (never
+// defaulted from MessageID), explicit SensitivityChecked == true, and
+// Sensitive == false.
+func (rec *ReplyRecord) isGroupedCatchupEligible() bool {
+	if rec == nil || rec.Completed || rec.Dismissed || rec.Recapped {
+		return false
+	}
+	return rec.IsBacklog &&
+		rec.ParentVerified &&
+		strings.TrimSpace(rec.SourceKey) != "" &&
+		rec.SensitivityChecked &&
+		!rec.Sensitive
+}
+
 // DeliverInitialBacklog registers a reconnect backlog batch (rows with
 // CreatedAt < reconnectCutoffAt) under s.mu without emitting per-card cues,
 // deduplicating against any fresh live replies already delivered.
 //
 // Eligibility rules (ptone/scion#12600):
-//   - Only verified-parent linked replies (ParentVerified == true) that have
-//     not yet been recapped (!Recapped) are eligible for grouped catch-up.
+//   - Only verified-parent linked replies (ParentVerified == true) with trusted
+//     non-empty SourceKey and explicit non-sensitive authorization
+//     (SensitivityChecked == true && !Sensitive) that have not yet been recapped
+//     (!Recapped) are eligible for grouped catch-up.
 //   - >= 2 eligible items (when present/quiet, no fresh reply is waiting, and
 //     catchup_recap_v1 is negotiated) trigger one grouped catch-up recap with
 //     zero per-card cues.
-//   - Exactly 1 eligible item clears AwaitExplicitSelection so the existing
-//     single-reply path plays it normally (when no fresh reply is waiting).
-//   - Already-recapped items ("completed" or "stopped") and unlinked items
-//     (!ParentVerified) remain visible as source cards with AwaitExplicitSelection
-//     set (zero recap, zero cues).
+//   - Exactly 1 non-sensitive verified-parent item clears AwaitExplicitSelection
+//     so the existing single-reply path plays it normally (when no fresh reply
+//     is waiting).
+//   - Already-recapped items ("completed" or "stopped"), sensitive items, and
+//     unlinked items (!ParentVerified) remain visible as source cards with
+//     AwaitExplicitSelection set (zero recap, zero cues).
 func (s *Session) DeliverInitialBacklog(ctx context.Context, replies []IncomingReply) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -123,7 +143,8 @@ func (s *Session) DeliverInitialBacklog(ctx context.Context, replies []IncomingR
 	}
 
 	var singleEligible *ReplyRecord
-	eligibleCount := 0
+	singleEligibleCount := 0
+	groupedEligibleCount := 0
 
 	for _, reply := range replies {
 		if reply.MessageID == "" || reply.Sender == "" || reply.Project == "" || reply.Summary == "" {
@@ -152,14 +173,17 @@ func (s *Session) DeliverInitialBacklog(ctx context.Context, replies []IncomingR
 			s.emitReplyCardLocked(rec)
 		}
 
-		if rec.ParentVerified && !rec.Recapped {
-			eligibleCount++
+		if rec.ParentVerified && !rec.Recapped && !rec.Sensitive {
+			singleEligibleCount++
 			singleEligible = rec
+		}
+		if rec.isGroupedCatchupEligible() {
+			groupedEligibleCount++
 		}
 	}
 
 	if !s.canEmitAudioLocked() {
-		if eligibleCount > 0 {
+		if groupedEligibleCount > 0 || singleEligibleCount > 0 {
 			s.returnedWithPending = true
 		}
 		return nil
@@ -173,11 +197,11 @@ func (s *Session) DeliverInitialBacklog(ctx context.Context, replies []IncomingR
 		return nil
 	}
 
-	if eligibleCount >= 2 && s.catchupRecapV1 {
+	if groupedEligibleCount >= replyrender.MinLinkedRecapItems && s.catchupRecapV1 {
 		s.startGroupedCatchupLocked(ctx)
 		return nil
 	}
-	if eligibleCount == 1 && singleEligible != nil {
+	if singleEligibleCount == 1 && singleEligible != nil {
 		singleEligible.AwaitExplicitSelection = false
 		if s.accessAllowedWithUnlockLocked(ctx, singleEligible.SenderAgentID) {
 			if !singleEligible.Completed && !singleEligible.Dismissed && s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 {
@@ -196,10 +220,7 @@ func (s *Session) eligibleCatchupRecapRecordsLocked() []*ReplyRecord {
 	var out []*ReplyRecord
 	for _, id := range s.pendingOrder {
 		rec, ok := s.replies[id]
-		if !ok || rec.Completed || rec.Dismissed || rec.Recapped || rec.RecapAttempted {
-			continue
-		}
-		if !rec.IsBacklog || !rec.ParentVerified {
+		if !ok || rec.RecapAttempted || !rec.isGroupedCatchupEligible() {
 			continue
 		}
 		out = append(out, rec)
@@ -331,12 +352,138 @@ func truncateRunes(s string, maxRunes int) string {
 	return strings.TrimSpace(string(rs[:maxRunes]))
 }
 
+// LastLinkedRecapProvenance returns a defensive copy of the linked provenance
+// records (MessageID, SourceKey, ReplyToMessageID, Sender, Project, CreatedAt)
+// preserved for the most recently started grouped catch-up recap.
+func (s *Session) LastLinkedRecapProvenance() []replyrender.LinkedRecapProvenance {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.lastLinkedRecapProvenance) == 0 {
+		return nil
+	}
+	return slices.Clone(s.lastLinkedRecapProvenance)
+}
+
+func (s *Session) buildLinkedRecapRequestLocked(records []*ReplyRecord) (replyrender.LinkedRecapRequest, CatchupRecapRequest, []string, []string) {
+	req, msgIDs, senderAgentIDs := s.buildCatchupRecapRequestLocked(records)
+	items := make([]replyrender.LinkedRecapItem, 0, len(records))
+	for _, rec := range records {
+		parentLabel := ""
+		if rec.ParentVerified {
+			if rec.ParentLabel != "" {
+				parentLabel = requestLabel(rec.ParentLabel)
+			} else if rec.ReplyToMessageID != "" {
+				for _, sr := range s.sentRequests {
+					if sr.MessageID == rec.ReplyToMessageID && strings.EqualFold(sr.Recipient, rec.Sender) {
+						parentLabel = sr.Label
+						break
+					}
+				}
+			}
+		}
+		items = append(items, replyrender.LinkedRecapItem{
+			MessageID:        rec.MessageID,
+			SourceKey:        strings.TrimSpace(rec.SourceKey),
+			ReplyToMessageID: strings.TrimSpace(rec.ReplyToMessageID),
+			SenderAgentID:    strings.TrimSpace(rec.SenderAgentID),
+			Sender:           spokenName(rec.Sender),
+			ProjectID:        strings.TrimSpace(rec.ProjectID),
+			Project:          spokenName(rec.Project),
+			ProjectRequired:  s.senderCollidesAcrossProjectsLocked(rec),
+			ParentVerified:   rec.ParentVerified,
+			ParentLabel:      parentLabel,
+			Body:             rec.Summary,
+			Sensitive:        rec.Sensitive || !rec.SensitivityChecked,
+			AlreadyRecapped:  rec.Recapped,
+			CreatedAt:        rec.CreatedAt,
+		})
+	}
+	return replyrender.LinkedRecapRequest{Items: items}, req, msgIDs, senderAgentIDs
+}
+
+// bindLinkedRecapOutputLocked verifies that renderRes.IncludedIDs and
+// renderRes.Provenance are strictly bound to the authorized input batch,
+// contain at least replyrender.MinLinkedRecapItems (2) distinct currently-live
+// eligible replies, and have zero invented, duplicate, mismatched, or
+// unauthorized IDs or provenance entries. Caller holds s.mu.
+func (s *Session) bindLinkedRecapOutputLocked(
+	authorizedIDs []string,
+	renderRes replyrender.LinkedRecapResult,
+	requireSenderAgentID bool,
+) (boundIDs []string, boundProvenance []replyrender.LinkedRecapProvenance, boundSenders []string, ok bool) {
+	if len(renderRes.IncludedIDs) < replyrender.MinLinkedRecapItems ||
+		len(renderRes.Provenance) != len(renderRes.IncludedIDs) {
+		return nil, nil, nil, false
+	}
+
+	authorizedSet := make(map[string]struct{}, len(authorizedIDs))
+	for _, id := range authorizedIDs {
+		authorizedSet[id] = struct{}{}
+	}
+
+	seenID := make(map[string]struct{}, len(renderRes.IncludedIDs))
+	seenSource := make(map[string]struct{}, len(renderRes.IncludedIDs))
+	seenSender := make(map[string]struct{}, len(renderRes.IncludedIDs))
+
+	boundIDs = make([]string, 0, len(renderRes.IncludedIDs))
+	boundProvenance = make([]replyrender.LinkedRecapProvenance, 0, len(renderRes.Provenance))
+	boundSenders = make([]string, 0, len(renderRes.IncludedIDs))
+
+	for i, id := range renderRes.IncludedIDs {
+		if _, allowed := authorizedSet[id]; !allowed {
+			return nil, nil, nil, false
+		}
+		if _, dup := seenID[id]; dup {
+			return nil, nil, nil, false
+		}
+		rec, exists := s.replies[id]
+		if !exists || !rec.isGroupedCatchupEligible() {
+			return nil, nil, nil, false
+		}
+		wantSourceKey := strings.TrimSpace(rec.SourceKey)
+		if wantSourceKey == "" {
+			return nil, nil, nil, false
+		}
+		prov := renderRes.Provenance[i]
+		if prov.MessageID != id ||
+			prov.SourceKey != wantSourceKey ||
+			prov.ReplyToMessageID != strings.TrimSpace(rec.ReplyToMessageID) ||
+			prov.SenderAgentID != strings.TrimSpace(rec.SenderAgentID) {
+			return nil, nil, nil, false
+		}
+		if _, dup := seenSource[prov.SourceKey]; dup {
+			return nil, nil, nil, false
+		}
+		senderID := strings.TrimSpace(rec.SenderAgentID)
+		if requireSenderAgentID && senderID == "" {
+			return nil, nil, nil, false
+		}
+
+		seenID[id] = struct{}{}
+		seenSource[prov.SourceKey] = struct{}{}
+		boundIDs = append(boundIDs, id)
+		boundProvenance = append(boundProvenance, prov)
+		if senderID != "" {
+			if _, dup := seenSender[senderID]; !dup {
+				seenSender[senderID] = struct{}{}
+				boundSenders = append(boundSenders, senderID)
+			}
+		}
+	}
+
+	if len(boundIDs) < replyrender.MinLinkedRecapItems {
+		return nil, nil, nil, false
+	}
+	return boundIDs, boundProvenance, boundSenders, true
+}
+
 // filterLiveRecapIDsLocked returns only recap message IDs that are still
-// pending, undismissed, uncompleted, and un-recapped. Caller holds s.mu.
+// pending, undismissed, uncompleted, non-sensitive, sensitivity-checked,
+// source-keyed, and un-recapped. Caller holds s.mu.
 func (s *Session) filterLiveRecapIDsLocked(messageIDs []string) []string {
 	live := make([]string, 0, len(messageIDs))
 	for _, id := range messageIDs {
-		if rec, ok := s.replies[id]; ok && !rec.Completed && !rec.Dismissed && !rec.Recapped {
+		if rec, ok := s.replies[id]; ok && rec.isGroupedCatchupEligible() {
 			live = append(live, id)
 		}
 	}
@@ -347,6 +494,19 @@ func (s *Session) releaseRecapClaimLocked() {
 	if s.activeRecapRelease != nil {
 		rel := s.activeRecapRelease
 		s.activeRecapRelease = nil
+		s.activeRecapClaimSynthID = 0
+		rel()
+	}
+}
+
+// releaseOwnRecapClaimLocked releases the active recap claim only if it still
+// belongs to synthID, so a stale goroutine waking up after an epoch change or
+// cancellation can never release a newer recap's claim. Caller holds s.mu.
+func (s *Session) releaseOwnRecapClaimLocked(synthID uint64) {
+	if s.activeRecapRelease != nil && s.activeRecapClaimSynthID == synthID {
+		rel := s.activeRecapRelease
+		s.activeRecapRelease = nil
+		s.activeRecapClaimSynthID = 0
 		rel()
 	}
 }
@@ -354,6 +514,7 @@ func (s *Session) releaseRecapClaimLocked() {
 func (s *Session) takeRecapClaimLocked() func() {
 	rel := s.activeRecapRelease
 	s.activeRecapRelease = nil
+	s.activeRecapClaimSynthID = 0
 	return rel
 }
 
@@ -447,7 +608,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 	// Re-acquire s.mu to build the sanitized request from still-live records
 	// after claim acquisition.
 	s.mu.Lock()
-	if !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
+	if s.activeSynthID != mySynthID || !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
 		cancelSynth()
 		if s.activeSynthID == mySynthID {
 			s.activeSynthID = 0
@@ -460,6 +621,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		return
 	}
 	s.activeRecapRelease = releaseClaim
+	s.activeRecapClaimSynthID = mySynthID
 
 	allowedSet := make(map[string]bool, len(liveIDsAfterClaim))
 	for _, id := range liveIDsAfterClaim {
@@ -474,7 +636,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 			continue
 		}
 		rec, ok := s.replies[id]
-		if !ok || rec.Completed || rec.Dismissed || rec.Recapped || !rec.IsBacklog || !rec.ParentVerified {
+		if !ok || !rec.isGroupedCatchupEligible() {
 			continue
 		}
 		liveRecords = append(liveRecords, rec)
@@ -497,14 +659,14 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 				allowedSenders[sid] = checker(synthCtx, sid)
 			}
 			s.mu.Lock()
-			if !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
+			if s.activeSynthID != mySynthID || !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
 				cancelSynth()
 				if s.activeSynthID == mySynthID {
 					s.activeSynthID = 0
 					s.inFlightSynthCancel = nil
 					s.activeRecapSynthIDs = nil
 				}
-				s.releaseRecapClaimLocked()
+				s.releaseOwnRecapClaimLocked(mySynthID)
 				return
 			}
 		}
@@ -517,19 +679,19 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		liveRecords = filtered
 	}
 
-	if len(liveRecords) < 2 {
+	if len(liveRecords) < replyrender.MinLinkedRecapItems {
 		cancelSynth()
 		if s.activeSynthID == mySynthID {
 			s.activeSynthID = 0
 			s.inFlightSynthCancel = nil
 			s.activeRecapSynthIDs = nil
 		}
-		s.releaseRecapClaimLocked()
+		s.releaseOwnRecapClaimLocked(mySynthID)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
 	}
 
-	req, includedIDs, includedSenders := s.buildCatchupRecapRequestLocked(liveRecords)
+	linkedReq, req, includedIDs, _ := s.buildLinkedRecapRequestLocked(liveRecords)
 	s.activeRecapSynthIDs = slices.Clone(includedIDs)
 	s.nextCaptionSeq++
 	recapID := fmt.Sprintf("recap_%04d", s.nextCaptionSeq)
@@ -542,31 +704,117 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		}
 	}
 
-	synth, hasSynth := provider.(CatchupRecapSynthesizer)
-	if !hasSynth {
+	// Slice C (#12179/#12600): route grouped linked-reply catch-up exclusively
+	// through the shared *replyrender.Renderer + verified TranscriptSynthesizer
+	// TTS playback. Zero fallback to Realtime CatchupRecapSynthesizer.
+	var linkedRenderer replyrender.LinkedRecapRenderer
+	if s.replyRendererAllowed && s.replyRenderer != nil {
+		linkedRenderer, _ = s.replyRenderer.(replyrender.LinkedRecapRenderer)
+	}
+	ts, hasVerifiedTTS := provider.(TranscriptSynthesizer)
+	if linkedRenderer == nil || !hasVerifiedTTS {
 		cancelSynth()
 		if s.activeSynthID == mySynthID {
 			s.activeSynthID = 0
 			s.inFlightSynthCancel = nil
 			s.activeRecapSynthIDs = nil
 		}
-		s.releaseRecapClaimLocked()
-		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", "recap_synthesizer_unavailable")
+		s.releaseOwnRecapClaimLocked(mySynthID)
+		reason := "recap_renderer_unavailable"
+		if linkedRenderer != nil && !hasVerifiedTTS {
+			reason = "recap_verified_tts_unavailable"
+		}
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", reason)
 		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, includedIDs, formatCountOnlyOverview(req.Groups, len(includedIDs)), false)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
 	}
 
-	// Unlock s.mu during remote isolated synthesis and post-synthesis access
-	// recheck.
+	// Stage 1: Summarize via shared *replyrender.Renderer outside s.mu.
+	rendererUserID := s.replyRendererUserID
+	s.mu.Unlock()
+
+	renderRes := linkedRenderer.RenderLinkedRecap(synthCtx, rendererUserID, linkedReq)
+
+	s.mu.Lock()
+	// Recheck epoch, output fence, and synth ownership before emitting any
+	// caption (including renderer-error fallback) or releasing any claim.
+	if s.activeSynthID != mySynthID || !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
+		cancelSynth()
+		if s.activeSynthID == mySynthID {
+			s.activeSynthID = 0
+			s.inFlightSynthCancel = nil
+			s.activeRecapSynthIDs = nil
+		}
+		s.releaseOwnRecapClaimLocked(mySynthID)
+		return
+	}
+
+	// Fail closed on renderer error, timeout, budget/rate limit, unconfigured,
+	// or unsafe/unverified output — zero Realtime summarization fallback.
+	if !renderRes.IsSummary || renderRes.Outcome != replyrender.OutcomeSummarized || strings.TrimSpace(renderRes.Spoken) == "" {
+		cancelSynth()
+		if s.activeSynthID == mySynthID {
+			s.activeSynthID = 0
+			s.inFlightSynthCancel = nil
+			s.activeRecapSynthIDs = nil
+		}
+		s.releaseOwnRecapClaimLocked(mySynthID)
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", "recap_render_"+string(renderRes.Outcome))
+		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, includedIDs, formatCountOnlyOverview(req.Groups, len(includedIDs)), false)
+		s.maybeStartNextPendingReplyLocked(ctx)
+		return
+	}
+
+	// Bind returned IncludedIDs and Provenance strictly to the authorized
+	// input batch and recheck local item liveness before spending a TTS call.
+	boundIDs, boundProvenance, boundSenders, bindOK := s.bindLinkedRecapOutputLocked(includedIDs, renderRes, checker != nil)
+	if !bindOK {
+		cancelSynth()
+		if s.activeSynthID == mySynthID {
+			s.activeSynthID = 0
+			s.inFlightSynthCancel = nil
+			s.activeRecapSynthIDs = nil
+		}
+		s.releaseOwnRecapClaimLocked(mySynthID)
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", "recap_item_stale")
+		s.maybeStartNextPendingReplyLocked(ctx)
+		return
+	}
+	s.activeRecapSynthIDs = slices.Clone(boundIDs)
+
+	// Stage 2: Recheck sender access before TTS, then synthesize the validated
+	// summary via verified TranscriptSynthesizer outside s.mu, followed by a
+	// post-synthesis per-agent access recheck.
 	recapCtx := WithSynthesisPurpose(synthCtx, SynthesisPurposeCatchupRecap)
 	s.mu.Unlock()
 
-	frames, transcript, synthErr := synth.SynthesizeCatchupRecap(recapCtx, req, format)
+	if checker != nil {
+		for _, sid := range boundSenders {
+			if !checker(synthCtx, sid) {
+				s.mu.Lock()
+				cancelSynth()
+				stale := s.activeSynthID != mySynthID
+				if !stale {
+					s.activeSynthID = 0
+					s.inFlightSynthCancel = nil
+					s.activeRecapSynthIDs = nil
+				}
+				s.releaseOwnRecapClaimLocked(mySynthID)
+				if !stale && s.canEmitAudioLocked() && s.epoch == startEpoch && s.outputFence == startFence && s.activePlayback == nil {
+					s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(boundIDs), "", "recap_access_revoked")
+					s.maybeStartNextPendingReplyLocked(ctx)
+				}
+				return
+			}
+		}
+	}
+
+	frames, transcript, synthErr := ts.SynthesizeSpeechWithTranscript(recapCtx, recapID, renderRes.Spoken, format, 4)
 
 	postAccessOK := true
 	if synthErr == nil && checker != nil {
-		for _, sid := range includedSenders {
+		for _, sid := range boundSenders {
 			if !checker(synthCtx, sid) {
 				postAccessOK = false
 				break
@@ -576,59 +824,71 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 
 	s.mu.Lock()
 	cancelSynth()
-	if s.activeSynthID == mySynthID {
+	stale := s.activeSynthID != mySynthID
+	if !stale {
 		s.activeSynthID = 0
 		s.inFlightSynthCancel = nil
 		s.activeRecapSynthIDs = nil
 	}
 
-	if !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
-		s.releaseRecapClaimLocked()
+	if stale || !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
+		s.releaseOwnRecapClaimLocked(mySynthID)
 		return
 	}
 
 	// Post-synthesis access loss or mid-synthesis dismissal/completion/recap:
 	// fail closed with 0 provider frames and no stale combined text or retry.
-	liveAfterSynth := s.filterLiveRecapIDsLocked(includedIDs)
-	if !postAccessOK || len(liveAfterSynth) != len(includedIDs) {
-		s.releaseRecapClaimLocked()
+	liveAfterSynth := s.filterLiveRecapIDsLocked(boundIDs)
+	if !postAccessOK || len(liveAfterSynth) != len(boundIDs) {
+		s.releaseOwnRecapClaimLocked(mySynthID)
 		reason := "recap_item_stale"
 		if !postAccessOK {
 			reason = "recap_access_revoked"
 		}
-		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", reason)
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(boundIDs), "", reason)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
 	}
 
 	if synthErr != nil {
-		s.releaseRecapClaimLocked()
-		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", "recap_synthesis_failed")
-		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, includedIDs, formatCountOnlyOverview(req.Groups, len(includedIDs)), false)
+		s.releaseOwnRecapClaimLocked(mySynthID)
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(boundIDs), "", "recap_synthesis_failed")
+		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, boundIDs, formatCountOnlyOverview(renderRes.VerifyReq.Groups, len(boundIDs)), false)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
 	}
 	if err := validateSynthesizedFrames(frames); err != nil {
-		s.releaseRecapClaimLocked()
-		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", "recap_frames_invalid")
-		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, includedIDs, formatCountOnlyOverview(req.Groups, len(includedIDs)), false)
+		s.releaseOwnRecapClaimLocked(mySynthID)
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(boundIDs), "", "recap_frames_invalid")
+		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, boundIDs, formatCountOnlyOverview(renderRes.VerifyReq.Groups, len(boundIDs)), false)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
 	}
 
-	if reason := speech.VerifyCatchupRecapTranscript(req, transcript); reason != speech.VerifyOK {
-		s.releaseRecapClaimLocked()
-		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", "recap_"+string(reason))
-		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, includedIDs, formatCountOnlyOverview(req.Groups, len(includedIDs)), false)
+	// Fail-closed double verification on the TTS transcript:
+	// 1. Exact grouped recap faithfulness against renderRes.VerifyReq.
+	// 2. Exact spoken-transcript fidelity against the approved summary.
+	if reason := speech.VerifyCatchupRecapTranscript(renderRes.VerifyReq, transcript); reason != speech.VerifyOK {
+		s.releaseOwnRecapClaimLocked(mySynthID)
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(boundIDs), "", "recap_"+string(reason))
+		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, boundIDs, formatCountOnlyOverview(renderRes.VerifyReq.Groups, len(boundIDs)), false)
+		s.maybeStartNextPendingReplyLocked(ctx)
+		return
+	}
+	if reason := speech.VerifyTranscript(renderRes.Spoken, transcript); reason != speech.VerifyOK {
+		s.releaseOwnRecapClaimLocked(mySynthID)
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(boundIDs), "", "recap_tts_"+string(reason))
+		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, boundIDs, formatCountOnlyOverview(renderRes.VerifyReq.Groups, len(boundIDs)), false)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
 	}
 
-	cleanTranscript := strings.TrimSpace(speech.StripPrivate(transcript))
-	if err := s.beginRecapPlaybackWithFramesLocked(recapID, includedIDs, cleanTranscript, frames); err != nil {
-		s.releaseRecapClaimLocked()
-		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", "recap_playback_start_failed")
-		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, includedIDs, formatCountOnlyOverview(req.Groups, len(includedIDs)), false)
+	s.lastLinkedRecapProvenance = slices.Clone(boundProvenance)
+	cleanTranscript := strings.TrimSpace(speech.StripPrivate(renderRes.Caption))
+	if err := s.beginRecapPlaybackWithFramesLocked(recapID, boundIDs, cleanTranscript, frames); err != nil {
+		s.releaseOwnRecapClaimLocked(mySynthID)
+		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(boundIDs), "", "recap_playback_start_failed")
+		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, boundIDs, formatCountOnlyOverview(renderRes.VerifyReq.Groups, len(boundIDs)), false)
 		s.maybeStartNextPendingReplyLocked(ctx)
 		return
 	}

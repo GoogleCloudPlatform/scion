@@ -72,6 +72,7 @@ type TimelineEvent struct {
 // voice session.
 type IncomingReply struct {
 	MessageID        string
+	SourceKey        string
 	ReplyToMessageID string
 	// ParentQuestion carries an authorized, bounded, ID-scrubbed snippet of
 	// the originating user question in-memory from Hub to Session only.
@@ -86,6 +87,14 @@ type IncomingReply struct {
 	ProjectID      string
 	ParentVerified bool
 	ParentLabel    string
+	// Sensitive marks a reply whose content must never be summarized by a text
+	// model in grouped catch-up recaps.
+	Sensitive bool
+	// SensitivityChecked is an explicit positive signal from the Hub loader
+	// confirming sensitivity was evaluated for this reply. A zero-value
+	// (SensitivityChecked == false, Sensitive == false) fails closed for
+	// grouped catch-up summarization.
+	SensitivityChecked bool
 	// Proactive marks a message with trusted proactive provenance (e.g. a
 	// confirmed unsolicited agent update, never inferred from a missing or
 	// unauthorized parent link alone).
@@ -479,6 +488,7 @@ type Session struct {
 	replyRendererUserID       string
 	replyRendererAllowed      bool
 	replyRendererV1           bool
+	lastLinkedRecapProvenance []replyrender.LinkedRecapProvenance
 	memoryAllowed             bool
 	memoryNegotiated          bool
 	memoryVersion             int64
@@ -592,10 +602,11 @@ type Session struct {
 	playbackGate         func(ctx context.Context) bool
 
 	// Grouped catch-up recap hooks and active claim ownership.
-	accessChecker       func(ctx context.Context, senderAgentID string) bool
-	recapClaimer        func(ctx context.Context, messageIDs []string) ([]string, func(), bool)
-	activeRecapRelease  func()
-	activeRecapSynthIDs []string
+	accessChecker           func(ctx context.Context, senderAgentID string) bool
+	recapClaimer            func(ctx context.Context, messageIDs []string) ([]string, func(), bool)
+	activeRecapRelease      func()
+	activeRecapClaimSynthID uint64
+	activeRecapSynthIDs     []string
 
 	proactiveAllowed    bool
 	proactiveNegotiated bool

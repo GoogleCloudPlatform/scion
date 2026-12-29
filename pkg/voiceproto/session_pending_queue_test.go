@@ -39,9 +39,9 @@ var pendingQueueBase = time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 
 func pendingReply(id, sender, agentID, project string, linked bool) IncomingReply {
 	return IncomingReply{
-		MessageID: id, ReplyToMessageID: "req_" + id, Sender: sender, SenderAgentID: agentID,
+		MessageID: id, SourceKey: "message:" + id, ReplyToMessageID: "req_" + id, Sender: sender, SenderAgentID: agentID,
 		Project: project, ProjectID: "proj_" + project, Summary: "Synthetic body for " + id + ".",
-		ParentVerified: linked, ParentLabel: id, CreatedAt: pendingQueueBase.Add(-time.Minute),
+		ParentVerified: linked, ParentLabel: id, SensitivityChecked: linked, CreatedAt: pendingQueueBase.Add(-time.Minute),
 	}
 }
 
@@ -64,6 +64,7 @@ func newPendingQueueRig(t *testing.T, tool pendingQueueTool, replies []IncomingR
 	}
 	disp := NewSimDispatcher([]DirectoryAgent{{AgentID: "agent_gp", Project: "yard", Allowed: true}})
 	sess := NewSession(prov, disp, SessionConfig{SessionID: "vs_pending_queue", FeedCorrelation: true})
+	sess.SetReplyRenderer(prov.renderer(), "pq-user", true)
 	sess.SetExtSubprotocol(true)
 	rec := &inboxRecaller{facts: clearInbox(), allow: true}
 	sess.SetRecall(rec, true)
