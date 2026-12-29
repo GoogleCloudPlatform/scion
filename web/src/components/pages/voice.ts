@@ -977,6 +977,8 @@ export class ScionPageVoice extends LitElement {
       color: var(--scion-text);
       font-size: 0.875rem;
       font-weight: 500;
+      text-decoration: none;
+      box-sizing: border-box;
       cursor: pointer;
     }
 
@@ -1738,6 +1740,13 @@ export class ScionPageVoice extends LitElement {
     .answer-block li {
       margin: 0;
       overflow-wrap: anywhere;
+    }
+
+    .answer-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
     }
 
     .source-list {
@@ -3732,6 +3741,9 @@ export class ScionPageVoice extends LitElement {
     const hasSourceRead = msg.state === 'verified' || msg.state === 'unverified_fallback';
     // The card owns the single checked time; it stays (as unavailable) after figures are withdrawn.
     const isInboxCard = msg.answer_kind === 'inbox' && hasSourceRead;
+    // Render an explicit user-gesture link only for the authorized structured Inbox signal.
+    // Never match English captions, never treat generic ambiguous recall as Inbox, and never auto-open.
+    const showOpenInboxAction = msg.state === 'ambiguous' && msg.answer_kind === 'inbox';
     const showCheckedAsOf = Boolean(msg.as_of) && !isInboxCard && hasSourceRead;
     // A visible Hub caption already carries the reason; do not repeat it as a generic line.
     const inboxReasonSpoken =
@@ -3741,6 +3753,7 @@ export class ScionPageVoice extends LitElement {
     const copy = inboxReasonSpoken ? '' : this.stateCopy(msg);
     const hasBody =
       isInboxCard ||
+      showOpenInboxAction ||
       sources.length > 0 ||
       msg.state === 'verified' ||
       msg.state === 'unverified_fallback' ||
@@ -3773,6 +3786,13 @@ export class ScionPageVoice extends LitElement {
               : copy
                 ? html`<p data-answer-copy>${copy}</p>`
                 : nothing}
+        ${showOpenInboxAction
+          ? html`<div class="answer-actions">
+              <a class="secondary-button" href="/profile/inbox" data-open-inbox-link
+                >Open Scion Inbox</a
+              >
+            </div>`
+          : nothing}
         ${showCheckedAsOf && msg.as_of
           ? html`<p class="muted" data-answer-as-of>
               Checked <time datetime=${msg.as_of}>${formatSourceTime(msg.as_of)}</time>

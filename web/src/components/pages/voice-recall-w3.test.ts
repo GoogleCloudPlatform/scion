@@ -1960,4 +1960,231 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       );
     });
   });
+
+  describe('Authorized Open Scion Inbox link on ambiguous inbox answer', () => {
+    it('renders explicit Open Scion Inbox link for state=ambiguous + answer_kind=inbox without auto-opening', async () => {
+      const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+      const pushStateSpy = vi.spyOn(window.history, 'pushState');
+      const replaceStateSpy = vi.spyOn(window.history, 'replaceState');
+      const initialPath = window.location.pathname;
+      cleanups.push(() => {
+        openSpy.mockRestore();
+        pushStateSpy.mockRestore();
+        replaceStateSpy.mockRestore();
+      });
+
+      const { el, sock } = await mount(undefined, ['recall', 'inbox_read_v1']);
+
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'user',
+        span_id: 'sp_u_open_inbox',
+        seq: 1,
+        text: 'What needs my attention?',
+        final: true,
+        utterance_id: 'utt_open_inbox',
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_open_inbox',
+        state: 'ambiguous',
+        answer_kind: 'inbox',
+        as_of: '2026-12-28T22:20:00Z',
+      });
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_open_inbox',
+        seq: 2,
+        text: 'I can’t check your Scion Inbox by voice here. Open Scion Inbox to review it.',
+        final: true,
+        utterance_id: 'utt_open_inbox',
+      });
+      await el.updateComplete;
+
+      const root = el.shadowRoot!;
+      const block = root.querySelector('[data-answer-state="ambiguous"]');
+      expect(block).not.toBeNull();
+      const links = Array.from(
+        block!.querySelectorAll<HTMLAnchorElement>('[data-open-inbox-link]')
+      );
+      expect(links).toHaveLength(1);
+      expect(links[0]!.getAttribute('href')).toBe('/profile/inbox');
+      expect(links[0]!.textContent?.trim()).toBe('Open Scion Inbox');
+      expect(root.querySelector('scion-voice-inbox-card')).toBeNull();
+
+      // Must never auto-open or auto-navigate on receipt of answer.source.
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(pushStateSpy).not.toHaveBeenCalled();
+      expect(replaceStateSpy).not.toHaveBeenCalled();
+      expect(window.location.pathname).toBe(initialPath);
+
+      // Coexistence with #8129: ambiguous answers perform zero source reads, so Checked stays hidden.
+      expect(root.querySelectorAll('[data-answer-as-of]')).toHaveLength(0);
+      expect(root.textContent ?? '').not.toContain('Checked');
+    });
+
+    it('does not render Open Scion Inbox link for generic ambiguous recall or unset answer_kind', async () => {
+      const { el, sock } = await mount(undefined, ['recall', 'inbox_read_v1']);
+
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_gen_recall',
+        state: 'ambiguous',
+        answer_kind: 'recall',
+        as_of: '2026-12-28T22:21:00Z',
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_gen_unset',
+        state: 'ambiguous',
+        as_of: '2026-12-28T22:22:00Z',
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_unavail_inbox',
+        state: 'unavailable',
+        answer_kind: 'inbox',
+        reason: 'unavailable_here',
+        as_of: '2026-12-28T22:23:00Z',
+      });
+      await el.updateComplete;
+
+      const root = el.shadowRoot!;
+      expect(root.querySelectorAll('[data-open-inbox-link]')).toHaveLength(0);
+      expect(root.querySelectorAll('a[href="/profile/inbox"]')).toHaveLength(0);
+      expect(root.querySelectorAll('[data-answer-state="ambiguous"]')).toHaveLength(0);
+      expect(root.querySelectorAll('[data-answer-as-of]')).toHaveLength(0);
+    });
+
+    it('does not render Open Scion Inbox link from matching caption text without structured answer_kind=inbox', async () => {
+      const { el, sock } = await mount(undefined, ['recall', 'inbox_read_v1']);
+
+      // Turn 1: ambiguous recall with caption explicitly saying "Open Scion Inbox".
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_cap_recall',
+        state: 'ambiguous',
+        answer_kind: 'recall',
+        as_of: '2026-12-28T22:24:00Z',
+      });
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_cap_recall',
+        seq: 1,
+        text: 'I can’t check your Scion Inbox by voice here. Open Scion Inbox to review it.',
+        final: true,
+        utterance_id: 'utt_cap_recall',
+      });
+
+      // Turn 2: ambiguous with unset answer_kind and matching caption text.
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_cap_unset',
+        state: 'ambiguous',
+        as_of: '2026-12-28T22:25:00Z',
+      });
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_cap_unset',
+        seq: 2,
+        text: 'Open Scion Inbox to review it.',
+        final: true,
+        utterance_id: 'utt_cap_unset',
+      });
+
+      // Turn 3: caption-only turn mentioning "Open Scion Inbox" without any answer.source.
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_cap_only',
+        seq: 3,
+        text: 'Open Scion Inbox',
+        final: true,
+        utterance_id: 'utt_cap_only',
+      });
+      await el.updateComplete;
+
+      const root = el.shadowRoot!;
+      expect(root.querySelectorAll('[data-open-inbox-link]')).toHaveLength(0);
+      expect(root.querySelectorAll('a[href="/profile/inbox"]')).toHaveLength(0);
+      expect(root.querySelectorAll('[data-answer-as-of]')).toHaveLength(0);
+    });
+
+    it('coexists cleanly with hidden Checked as_of on unopened turns and truthful Checked on verified reads', async () => {
+      const { el, sock } = await mount(undefined, ['recall', 'inbox_read_v1']);
+
+      // Turn 1: authorized ambiguous inbox -> renders Open Scion Inbox link, hides Checked as_of.
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_coex_1',
+        state: 'ambiguous',
+        answer_kind: 'inbox',
+        as_of: '2026-12-28T22:30:00Z',
+      });
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_coex_1',
+        seq: 1,
+        text: 'I can’t check your Scion Inbox by voice here. Open Scion Inbox to review it.',
+        final: true,
+        utterance_id: 'utt_coex_1',
+      });
+
+      // Turn 2: generic ambiguous recall -> no link, no answer block, hides Checked as_of.
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_coex_2',
+        state: 'ambiguous',
+        answer_kind: 'recall',
+        as_of: '2026-12-28T22:31:00Z',
+      });
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_coex_2',
+        seq: 2,
+        text: 'Which agent did you mean?',
+        final: true,
+        utterance_id: 'utt_coex_2',
+      });
+
+      // Turn 3: verified recall read -> truthful Checked as_of preserved, no Inbox link.
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_coex_3',
+        state: 'verified',
+        answer_kind: 'recall',
+        as_of: '2026-12-28T22:32:00Z',
+        sources: [
+          {
+            ref: 's1',
+            kind: 'reply',
+            label: 'Designer · Alpha',
+            recorded_at: '2026-12-28T22:29:00Z',
+          },
+        ],
+      });
+      await el.updateComplete;
+
+      const root = el.shadowRoot!;
+      const inboxLinks = root.querySelectorAll<HTMLAnchorElement>('[data-open-inbox-link]');
+      expect(inboxLinks).toHaveLength(1);
+      expect(inboxLinks[0]!.getAttribute('href')).toBe('/profile/inbox');
+
+      const ambiguousBlocks = root.querySelectorAll('[data-answer-state="ambiguous"]');
+      expect(ambiguousBlocks).toHaveLength(1);
+      expect(ambiguousBlocks[0]!.querySelector('[data-answer-as-of]')).toBeNull();
+
+      const asOfNodes = Array.from(root.querySelectorAll('[data-answer-as-of]'));
+      expect(asOfNodes).toHaveLength(1);
+      expect(asOfNodes[0]!.querySelector('time')?.getAttribute('datetime')).toBe(
+        '2026-12-28T22:32:00Z'
+      );
+      expect(asOfNodes[0]!.textContent).toContain('Checked');
+    });
+  });
 });
