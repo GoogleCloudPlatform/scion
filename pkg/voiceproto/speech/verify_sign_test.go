@@ -195,6 +195,31 @@ func TestVerifyTranscript_NumericSignGuards(t *testing.T) {
 			a:    "The two deltas were - 5 and 5 across the staging nodes.",
 			b:    "The two deltas were 5 and - 5 across the staging nodes.",
 		},
+		{
+			name: "whitespace after currency prefix (-$ 5 vs $ 5)",
+			a:    "The change is -$ 5 today.",
+			b:    "The change is $ 5 today.",
+		},
+		{
+			name: "whitespace on both sides of currency prefix (- $ 5 vs + $ 5)",
+			a:    "The change is - $ 5 today.",
+			b:    "The change is + $ 5 today.",
+		},
+		{
+			name: "NBSP on both sides of currency prefix with unicode minus",
+			a:    "The change is \u2212\u00a0$\u00a05 today.",
+			b:    "The change is $\u00a05 today.",
+		},
+		{
+			name: "narrow NBSP on both sides of euro prefix with unicode minus",
+			a:    "The change is \u2212\u202f\u20ac\u202f5 today.",
+			b:    "The change is \u20ac\u202f5 today.",
+		},
+		{
+			name: "alphanumeric label before spaced minus (Q1 - 5% vs Q1 5%)",
+			a:    "The change is Q1 - 5% today.",
+			b:    "The change is Q1 5% today.",
+		},
 	}
 
 	for _, tc := range bidirectionalRejects {
@@ -330,6 +355,31 @@ func TestVerifyTranscript_NumericSignGuards(t *testing.T) {
 			b:    "Expect 5\u201310 minutes for the staging rollout.",
 		},
 		{
+			name: "spaced ASCII decimal range vs en-dash (5.5 - 10.5 vs 5.5\u201310.5)",
+			a:    "Expect 5.5 - 10.5 minutes for the staging rollout.",
+			b:    "Expect 5.5\u201310.5 minutes for the staging rollout.",
+		},
+		{
+			name: "matching currency sign across horizontal whitespace (-$ 5 vs -$5)",
+			a:    "The change is -$ 5 today.",
+			b:    "The change is -$5 today.",
+		},
+		{
+			name: "matching NBSP currency unicode minus vs adjacent ASCII minus",
+			a:    "The change is \u2212\u00a0$\u00a05 today.",
+			b:    "The change is -$5 today.",
+		},
+		{
+			name: "sign separated from currency prefix by LF does not bind across lines",
+			a:    "The change is -\n\u20ac 5 today.",
+			b:    "The change is \u20ac 5 today.",
+		},
+		{
+			name: "currency prefix separated from digit by LF does not bind across lines",
+			a:    "The change is - \u20ac\n5 today.",
+			b:    "The change is \u20ac 5 today.",
+		},
+		{
 			name: "sign separated by LF line break does not bind across lines",
 			a:    "The measured change is -\n5 today.",
 			b:    "The measured change is 5 today.",
@@ -373,6 +423,19 @@ func TestOwnerRepoTokenKeysAlignedWithSignInputs(t *testing.T) {
 		spanKeys, _ := ownerRepoTokenKeys(s)
 		if len(spanKeys) != len(toks) {
 			t.Errorf("ownerRepoTokenKeys(%q) len = %d, want %d", s, len(spanKeys), len(toks))
+		}
+	}
+}
+
+func TestNumericSigns_CurrencyLineBreakBoundaries(t *testing.T) {
+	for _, s := range []string{
+		"The change is -\n$ 5 today.",
+		"The change is - $\n5 today.",
+		"The change is -\r\n$ 5 today.",
+	} {
+		signs := numericSignsOf(s)
+		if len(signs) != 1 || signs[0] != "" {
+			t.Errorf("numericSignsOf(%q) = %v, want [\"\"]", s, signs)
 		}
 	}
 }

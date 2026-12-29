@@ -238,24 +238,28 @@ func isHorizontalSpace(r rune) bool {
 // unarySignBefore inspects raw runes immediately preceding a numeric token at
 // rs[start] and returns its canonical unary sign ("-", "+", or ""). Unicode
 // minus (U+2212) is normalized to "-". Horizontal whitespace (including NBSP
-// U+00A0 and narrow NBSP U+202F) between the sign and the number (or its
-// leading decimal point / currency prefix) is tolerated without crossing line
-// breaks. Infix signs preceded by a letter or digit (ranges like 5-10, ISO
-// dates like 2026-12-29, hyphenated IDs like build-team-1/pr-1234/owner/repo-2,
-// UTC/GMT offsets guarded by signedZoneAt) and spaced ASCII hyphen ranges
-// (5 - 10) return "".
+// U+00A0 and narrow NBSP U+202F) between the sign, any supported currency
+// prefix, and the number (or its leading decimal point) is tolerated without
+// crossing line breaks. Infix signs preceded by a letter or digit (ranges like
+// 5-10, ISO dates like 2026-12-29, hyphenated IDs like
+// build-team-1/pr-1234/owner/repo-2, UTC/GMT offsets guarded by signedZoneAt)
+// and spaced ASCII hyphen ranges between standalone numbers (5 - 10) return "".
 func unarySignBefore(rs []rune, start int) string {
 	k := start - 1
 	if k >= 0 && rs[k] == '.' {
-		k--
-	}
-	if k >= 0 && isSignPrefixCurrency(rs[k]) {
 		k--
 	}
 	hadSpace := false
 	for k >= 0 && isHorizontalSpace(rs[k]) {
 		hadSpace = true
 		k--
+	}
+	if k >= 0 && isSignPrefixCurrency(rs[k]) {
+		k--
+		for k >= 0 && isHorizontalSpace(rs[k]) {
+			hadSpace = true
+			k--
+		}
 	}
 	if k < 0 {
 		return ""
@@ -278,7 +282,16 @@ func unarySignBefore(rs []rune, start int) string {
 			p--
 		}
 		if p >= 0 && unicode.IsDigit(rs[p]) {
-			return ""
+			// Only treat "N - M" as a spaced range when the left operand is a
+			// standalone number rather than an alphanumeric label like "Q1".
+			q := p
+			for q >= 0 && (unicode.IsDigit(rs[q]) ||
+				((rs[q] == '.' || rs[q] == ',') && q > 0 && unicode.IsDigit(rs[q-1]))) {
+				q--
+			}
+			if q < 0 || !unicode.IsLetter(rs[q]) {
+				return ""
+			}
 		}
 	}
 	return sign
