@@ -536,10 +536,6 @@
       clearTimeout(selectionTimer);
       selectionTimer = null;
     }
-    if (layoutTimer) {
-      clearTimeout(layoutTimer);
-      layoutTimer = null;
-    }
     if (immediate) {
       evaluateTextSelection();
     } else {
