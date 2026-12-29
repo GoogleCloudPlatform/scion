@@ -66,13 +66,14 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 		Description:   "Maximum LLM tokens per project per UTC day (0 = unlimited)",
 	},
 	{
-		Name:          LimitLLMTokensPerProjectWeek,
-		ResourceType:  LimitResourceTypeLLMTokens,
-		Unit:          LimitUnitTokens,
-		ScopeKind:     UsageScopeKindProject,
-		WindowKind:    UsageBudgetWindowWeek,
-		CounterColumn: UsageBudgetCounterTokens,
-		Description:   "Maximum LLM tokens per project per UTC week (0 = unlimited)",
+		Name:                      LimitLLMTokensPerProjectWeek,
+		ResourceType:              LimitResourceTypeLLMTokens,
+		Unit:                      LimitUnitTokens,
+		ScopeKind:                 UsageScopeKindProject,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterTokens,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum LLM tokens per project per UTC week (0 = unlimited)",
 	},
 	{
 		Name:          LimitLLMTokensPerProjectMonth,
@@ -93,13 +94,14 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 		Description:   "Maximum LLM tokens per user per UTC day across all projects (0 = unlimited)",
 	},
 	{
-		Name:          LimitLLMTokensPerUserWeek,
-		ResourceType:  LimitResourceTypeLLMTokens,
-		Unit:          LimitUnitTokens,
-		ScopeKind:     UsageScopeKindUser,
-		WindowKind:    UsageBudgetWindowWeek,
-		CounterColumn: UsageBudgetCounterTokens,
-		Description:   "Maximum LLM tokens per user per UTC week across all projects (0 = unlimited)",
+		Name:                      LimitLLMTokensPerUserWeek,
+		ResourceType:              LimitResourceTypeLLMTokens,
+		Unit:                      LimitUnitTokens,
+		ScopeKind:                 UsageScopeKindUser,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterTokens,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum LLM tokens per user per UTC week across all projects (0 = unlimited)",
 	},
 	{
 		Name:          LimitLLMTokensPerUserMonth,
@@ -120,13 +122,14 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 		Description:   "Maximum LLM tokens per user within a project per UTC day (0 = unlimited)",
 	},
 	{
-		Name:          LimitLLMTokensPerUserProjectWeek,
-		ResourceType:  LimitResourceTypeLLMTokens,
-		Unit:          LimitUnitTokens,
-		ScopeKind:     UsageScopeKindUserProject,
-		WindowKind:    UsageBudgetWindowWeek,
-		CounterColumn: UsageBudgetCounterTokens,
-		Description:   "Maximum LLM tokens per user within a project per UTC week (0 = unlimited)",
+		Name:                      LimitLLMTokensPerUserProjectWeek,
+		ResourceType:              LimitResourceTypeLLMTokens,
+		Unit:                      LimitUnitTokens,
+		ScopeKind:                 UsageScopeKindUserProject,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterTokens,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum LLM tokens per user within a project per UTC week (0 = unlimited)",
 	},
 	{
 		Name:          LimitLLMTokensPerUserProjectMonth,
@@ -148,14 +151,15 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 		Description:   "Maximum pooled LLM tokens across all effective members of a group per UTC day (0 = unlimited)",
 	},
 	{
-		Name:          LimitLLMTokensPerGroupWeek,
-		ResourceType:  LimitResourceTypeLLMTokens,
-		Unit:          LimitUnitTokens,
-		ScopeKind:     UsageScopeKindGroup,
-		WindowKind:    UsageBudgetWindowWeek,
-		CounterColumn: UsageBudgetCounterTokens,
-		PooledGroup:   true,
-		Description:   "Maximum pooled LLM tokens across all effective members of a group per UTC week (0 = unlimited)",
+		Name:                      LimitLLMTokensPerGroupWeek,
+		ResourceType:              LimitResourceTypeLLMTokens,
+		Unit:                      LimitUnitTokens,
+		ScopeKind:                 UsageScopeKindGroup,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterTokens,
+		PooledGroup:               true,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum pooled LLM tokens across all effective members of a group per UTC week (0 = unlimited)",
 	},
 	{
 		Name:          LimitLLMTokensPerGroupMonth,
@@ -180,14 +184,15 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 		Description:     "Maximum estimated LLM cost (in micro-USD) per project per UTC day (0 = unlimited)",
 	},
 	{
-		Name:            LimitLLMCostUSDPerProjectWeek,
-		ResourceType:    LimitResourceTypeLLMCost,
-		Unit:            LimitUnitUSDMicros,
-		ScopeKind:       UsageScopeKindProject,
-		WindowKind:      UsageBudgetWindowWeek,
-		CounterColumn:   UsageBudgetCounterCost,
-		RequiresPricing: true,
-		Description:     "Maximum estimated LLM cost (in micro-USD) per project per UTC week (0 = unlimited)",
+		Name:                      LimitLLMCostUSDPerProjectWeek,
+		ResourceType:              LimitResourceTypeLLMCost,
+		Unit:                      LimitUnitUSDMicros,
+		ScopeKind:                 UsageScopeKindProject,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterCost,
+		RequiresPricing:           true,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum estimated LLM cost (in micro-USD) per project per UTC week (0 = unlimited)",
 	},
 	{
 		Name:            LimitLLMCostUSDPerProjectMonth,
@@ -210,14 +215,15 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 		Description:     "Maximum estimated LLM cost (in micro-USD) per user per UTC day across all projects (0 = unlimited)",
 	},
 	{
-		Name:            LimitLLMCostUSDPerUserWeek,
-		ResourceType:    LimitResourceTypeLLMCost,
-		Unit:            LimitUnitUSDMicros,
-		ScopeKind:       UsageScopeKindUser,
-		WindowKind:      UsageBudgetWindowWeek,
-		CounterColumn:   UsageBudgetCounterCost,
-		RequiresPricing: true,
-		Description:     "Maximum estimated LLM cost (in micro-USD) per user per UTC week across all projects (0 = unlimited)",
+		Name:                      LimitLLMCostUSDPerUserWeek,
+		ResourceType:              LimitResourceTypeLLMCost,
+		Unit:                      LimitUnitUSDMicros,
+		ScopeKind:                 UsageScopeKindUser,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterCost,
+		RequiresPricing:           true,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum estimated LLM cost (in micro-USD) per user per UTC week across all projects (0 = unlimited)",
 	},
 	{
 		Name:            LimitLLMCostUSDPerUserMonth,
@@ -240,14 +246,15 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 		Description:     "Maximum estimated LLM cost (in micro-USD) per user within a project per UTC day (0 = unlimited)",
 	},
 	{
-		Name:            LimitLLMCostUSDPerUserProjectWeek,
-		ResourceType:    LimitResourceTypeLLMCost,
-		Unit:            LimitUnitUSDMicros,
-		ScopeKind:       UsageScopeKindUserProject,
-		WindowKind:      UsageBudgetWindowWeek,
-		CounterColumn:   UsageBudgetCounterCost,
-		RequiresPricing: true,
-		Description:     "Maximum estimated LLM cost (in micro-USD) per user within a project per UTC week (0 = unlimited)",
+		Name:                      LimitLLMCostUSDPerUserProjectWeek,
+		ResourceType:              LimitResourceTypeLLMCost,
+		Unit:                      LimitUnitUSDMicros,
+		ScopeKind:                 UsageScopeKindUserProject,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterCost,
+		RequiresPricing:           true,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum estimated LLM cost (in micro-USD) per user within a project per UTC week (0 = unlimited)",
 	},
 	{
 		Name:            LimitLLMCostUSDPerUserProjectMonth,
@@ -271,15 +278,16 @@ var usageBudgetLimitSpecs = []UsageBudgetLimitSpec{
 		Description:     "Maximum pooled estimated LLM cost (in micro-USD) across all effective members of a group per UTC day (0 = unlimited)",
 	},
 	{
-		Name:            LimitLLMCostUSDPerGroupWeek,
-		ResourceType:    LimitResourceTypeLLMCost,
-		Unit:            LimitUnitUSDMicros,
-		ScopeKind:       UsageScopeKindGroup,
-		WindowKind:      UsageBudgetWindowWeek,
-		CounterColumn:   UsageBudgetCounterCost,
-		PooledGroup:     true,
-		RequiresPricing: true,
-		Description:     "Maximum pooled estimated LLM cost (in micro-USD) across all effective members of a group per UTC week (0 = unlimited)",
+		Name:                      LimitLLMCostUSDPerGroupWeek,
+		ResourceType:              LimitResourceTypeLLMCost,
+		Unit:                      LimitUnitUSDMicros,
+		ScopeKind:                 UsageScopeKindGroup,
+		WindowKind:                UsageBudgetWindowWeek,
+		CounterColumn:             UsageBudgetCounterCost,
+		PooledGroup:               true,
+		RequiresPricing:           true,
+		RequiresOperationalQuotas: true,
+		Description:               "Maximum pooled estimated LLM cost (in micro-USD) across all effective members of a group per UTC week (0 = unlimited)",
 	},
 	{
 		Name:            LimitLLMCostUSDPerGroupMonth,
@@ -494,34 +502,32 @@ func UsageBudgetResourceRequiresPricing(resourceType string) bool {
 	return false
 }
 
-// UsageBudgetResourceRequiresOperationalQuotas reports whether a usage budget
-// resource type requires the tokenomics.operational_quotas experiment to be enabled.
+// UsageBudgetResourceRequiresOperationalQuotas reports whether an entire usage
+// budget resource type requires the tokenomics.operational_quotas experiment
+// (true only for llm_units; individual weekly raw-token and USD specs carry
+// spec.RequiresOperationalQuotas independently).
 func UsageBudgetResourceRequiresOperationalQuotas(resourceType string) bool {
-	for _, spec := range usageBudgetLimitSpecs {
-		if spec.ResourceType == resourceType {
-			return spec.RequiresOperationalQuotas
-		}
-	}
-	return false
+	return resourceType == LimitResourceTypeLLMUnits
 }
 
 // IsPooledGroupBudgetLimit reports whether name is a legacy pooled user-group
-// usage budget limit (raw-token or USD cost). Weighted operational quota pools
-// are intentionally excluded; use IsWeightedPooledGroupBudgetLimit for them.
+// usage budget limit (raw-token or USD cost, including weekly siblings).
+// Weighted operational quota pools (llm_units) are intentionally excluded; use
+// IsWeightedPooledGroupBudgetLimit for them.
 func IsPooledGroupBudgetLimit(name string) bool {
 	spec, ok := usageBudgetLimitSpecByName[name]
-	return ok && spec.PooledGroup && !spec.RequiresOperationalQuotas
+	return ok && spec.PooledGroup && spec.ResourceType != LimitResourceTypeLLMUnits
 }
 
 // PooledGroupBudgetLimitNames returns all legacy raw-token and USD pooled
 // user-group usage budget limit names from the spec table in deterministic
-// order. Weighted operational quota pools are intentionally excluded so they
-// never leak into legacy raw/USD seeding; use
+// order. Weighted operational quota pools (llm_units) are intentionally
+// excluded so they never leak into legacy raw/USD seeding; use
 // WeightedPooledGroupBudgetLimitNames for weighted team pools.
 func PooledGroupBudgetLimitNames() []string {
-	out := make([]string, 0, 4)
+	out := make([]string, 0, 6)
 	for _, spec := range usageBudgetLimitSpecs {
-		if spec.PooledGroup && !spec.RequiresOperationalQuotas {
+		if spec.PooledGroup && spec.ResourceType != LimitResourceTypeLLMUnits {
 			out = append(out, spec.Name)
 		}
 	}
@@ -532,7 +538,7 @@ func PooledGroupBudgetLimitNames() []string {
 // operational quota pooled user-group limit (e.g. llm_units_per_group_week).
 func IsWeightedPooledGroupBudgetLimit(name string) bool {
 	spec, ok := usageBudgetLimitSpecByName[name]
-	return ok && spec.ScopeKind == UsageScopeKindGroup && spec.RequiresOperationalQuotas
+	return ok && spec.ScopeKind == UsageScopeKindGroup && spec.ResourceType == LimitResourceTypeLLMUnits
 }
 
 // WeightedPooledGroupBudgetLimitNames returns all weighted operational quota
@@ -540,20 +546,34 @@ func IsWeightedPooledGroupBudgetLimit(name string) bool {
 func WeightedPooledGroupBudgetLimitNames() []string {
 	out := make([]string, 0, 3)
 	for _, spec := range usageBudgetLimitSpecs {
-		if spec.ScopeKind == UsageScopeKindGroup && spec.RequiresOperationalQuotas {
+		if spec.ScopeKind == UsageScopeKindGroup && spec.ResourceType == LimitResourceTypeLLMUnits {
 			out = append(out, spec.Name)
 		}
 	}
 	return out
 }
 
-// UsageBudgetLimitSpecsByResourceType returns all specs matching resourceType.
+// UsageBudgetLimitSpecsByResourceType returns all baseline specs matching
+// resourceType. For non-llm_units resource types (llm_tokens, llm_cost),
+// operational-quota-gated specs (weekly siblings) are excluded so callers
+// running with tokenomics.operational_quotas off remain unaffected; use
+// UsageBudgetLimitSpecsByResourceTypeFiltered when operational quotas are active.
 func UsageBudgetLimitSpecsByResourceType(resourceType string) []UsageBudgetLimitSpec {
-	out := make([]UsageBudgetLimitSpec, 0, 8)
+	return UsageBudgetLimitSpecsByResourceTypeFiltered(resourceType, resourceType == LimitResourceTypeLLMUnits)
+}
+
+// UsageBudgetLimitSpecsByResourceTypeFiltered returns all specs matching
+// resourceType, optionally including RequiresOperationalQuotas specs.
+func UsageBudgetLimitSpecsByResourceTypeFiltered(resourceType string, includeOperationalQuotas bool) []UsageBudgetLimitSpec {
+	out := make([]UsageBudgetLimitSpec, 0, 12)
 	for _, spec := range usageBudgetLimitSpecs {
-		if spec.ResourceType == resourceType {
-			out = append(out, spec)
+		if spec.ResourceType != resourceType {
+			continue
 		}
+		if spec.RequiresOperationalQuotas && !includeOperationalQuotas {
+			continue
+		}
+		out = append(out, spec)
 	}
 	return out
 }

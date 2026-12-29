@@ -414,7 +414,7 @@ func (s *Server) listLimitDefinitions(w http.ResponseWriter, r *http.Request) {
 		!s.operationalQuotasEnabled() {
 		filtered := make([]*store.LimitDefinition, 0, len(defs))
 		for _, def := range defs {
-			if !s.usageBudgetResourceVisible(def.ResourceType) {
+			if !s.usageBudgetResourceVisible(def) {
 				continue
 			}
 			filtered = append(filtered, def)
@@ -484,6 +484,10 @@ func (s *Server) updateLimitDefinition(w http.ResponseWriter, r *http.Request, i
 		existing.Name = req.Name
 		existing.ResourceType = req.ResourceType
 		existing.Unit = req.Unit
+	}
+	if !s.usageBudgetResourceVisible(existing) {
+		NotFound(w, "Limit Definition")
+		return
 	}
 	if existing.ResourceType == store.LimitResourceTypeLLMUnits {
 		if err := usagequota.ValidateQuotaCapSafeInt(req.DefaultValue); err != nil {
@@ -587,6 +591,10 @@ func (s *Server) createEntitlement(w http.ResponseWriter, r *http.Request, limit
 		return
 	}
 
+	if !s.usageBudgetResourceVisible(limitDef) {
+		NotFound(w, "Limit Definition")
+		return
+	}
 	tokenAction, err := normalizeAndValidateTokenAction(req.TokenAction, limitDef.ResourceType)
 	if err != nil {
 		BadRequest(w, err.Error())
@@ -838,6 +846,10 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 
+	if !s.usageBudgetResourceVisible(limitDef) {
+		NotFound(w, "Limit Definition")
+		return
+	}
 	tokenAction, err := normalizeAndValidateTokenAction(req.TokenAction, limitDef.ResourceType)
 	if err != nil {
 		BadRequest(w, err.Error())
@@ -1046,7 +1058,7 @@ func (s *Server) getUsageSummary(w http.ResponseWriter, r *http.Request) {
 
 	entries := make([]usageSummaryEntry, 0, len(defs))
 	for _, def := range defs {
-		if !s.usageBudgetResourceVisible(def.ResourceType) {
+		if !s.usageBudgetResourceVisible(def) {
 			continue
 		}
 		// max_agents_per_broker reservations are stored at
@@ -1450,21 +1462,24 @@ func (s *Server) requireWritePermissionForQuota(w http.ResponseWriter, r *http.R
 	return user, true
 }
 
-// usageBudgetResourceVisible reports whether a LimitDefinition with
-// resourceType should be exposed in admin limit lists and usage summaries.
-// Non-budget resource types are always visible; usage budget resource types
-// follow the spec table's experiment requirements.
-func (s *Server) usageBudgetResourceVisible(resourceType string) bool {
-	if !store.IsUsageBudgetResourceType(resourceType) {
+// usageBudgetResourceVisible reports whether a LimitDefinition should be
+// exposed in admin limit lists, writes, and usage summaries. Non-budget
+// resource types are always visible; usage budget definitions follow both the
+// resource type's and the individual spec's experiment requirements.
+func (s *Server) usageBudgetResourceVisible(def *store.LimitDefinition) bool {
+	if def == nil || !store.IsUsageBudgetResourceType(def.ResourceType) {
 		return true
 	}
 	if !s.experimentEnabled(experiments.TokenomicsTokenBudgets) {
 		return false
 	}
-	if store.UsageBudgetResourceRequiresPricing(resourceType) && !s.experimentEnabled(experiments.TokenomicsPricing) {
+	if store.UsageBudgetResourceRequiresPricing(def.ResourceType) && !s.experimentEnabled(experiments.TokenomicsPricing) {
 		return false
 	}
-	if store.UsageBudgetResourceRequiresOperationalQuotas(resourceType) && !s.operationalQuotasEnabled() {
+	if store.UsageBudgetResourceRequiresOperationalQuotas(def.ResourceType) && !s.operationalQuotasEnabled() {
+		return false
+	}
+	if spec, ok := store.UsageBudgetLimitSpecByName(def.Name); ok && spec.RequiresOperationalQuotas && !s.operationalQuotasEnabled() {
 		return false
 	}
 	return true

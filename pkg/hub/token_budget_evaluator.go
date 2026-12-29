@@ -774,7 +774,7 @@ func weightedGroupTokenBudgetSpecs(groupID, projectScopeID string, ts time.Time)
 	limitSpecs := store.UsageBudgetLimitSpecsByScopeFiltered(store.UsageScopeKindGroup, false, true)
 	out := make([]budgetEvalSpec, 0, len(limitSpecs))
 	for _, ls := range limitSpecs {
-		if !ls.RequiresOperationalQuotas {
+		if ls.ResourceType != store.LimitResourceTypeLLMUnits {
 			continue
 		}
 		winStart, winEnd, ok := store.ResolveUsageBudgetWindow(ls.WindowKind, ts)
@@ -1303,7 +1303,7 @@ func (s *Server) reconcileTokenBudgets(ctx context.Context) {
 		seedCostBudgetLimitDefinitions(ctx, s.store)
 	}
 	if s.experimentEnabled(experiments.TokenomicsOperationalQuotas) {
-		seedOperationalQuotaLimitDefinitions(ctx, s.store)
+		seedOperationalQuotaLimitDefinitions(ctx, s.store, s.experimentEnabled(experiments.TokenomicsPricing))
 	}
 	s.startGroupBudgetSeedDrainer(ctx)
 }

@@ -149,14 +149,17 @@ func (e *TokenBudgetEvaluator) WaitReevalContext(ctx context.Context) error {
 	}
 }
 
-func (e *TokenBudgetEvaluator) budgetResourceEnabled(resourceType string) bool {
-	if !e.enabled() || !store.IsUsageBudgetResourceType(resourceType) {
+func (e *TokenBudgetEvaluator) budgetResourceEnabled(def *store.LimitDefinition) bool {
+	if def == nil || !e.enabled() || !store.IsUsageBudgetResourceType(def.ResourceType) {
 		return false
 	}
-	if store.UsageBudgetResourceRequiresPricing(resourceType) && !e.pricingEnabled() {
+	if store.UsageBudgetResourceRequiresPricing(def.ResourceType) && !e.pricingEnabled() {
 		return false
 	}
-	if store.UsageBudgetResourceRequiresOperationalQuotas(resourceType) && !e.operationalQuotasEnabled() {
+	if store.UsageBudgetResourceRequiresOperationalQuotas(def.ResourceType) && !e.operationalQuotasEnabled() {
+		return false
+	}
+	if spec, ok := store.UsageBudgetLimitSpecByName(def.Name); ok && spec.RequiresOperationalQuotas && !e.operationalQuotasEnabled() {
 		return false
 	}
 	return true
@@ -170,7 +173,7 @@ func (e *TokenBudgetEvaluator) ScheduleReevaluateAfterEntitlementChange(
 	def *store.LimitDefinition,
 	binding *store.EntitlementBinding,
 ) {
-	if def == nil || binding == nil || !e.budgetResourceEnabled(def.ResourceType) {
+	if def == nil || binding == nil || !e.budgetResourceEnabled(def) {
 		return
 	}
 	defCopy := *def
@@ -198,7 +201,7 @@ func (e *TokenBudgetEvaluator) ScheduleReevaluateAfterLimitDefaultChange(
 	ctx context.Context,
 	def *store.LimitDefinition,
 ) {
-	if def == nil || !e.budgetResourceEnabled(def.ResourceType) {
+	if def == nil || !e.budgetResourceEnabled(def) {
 		return
 	}
 	defCopy := *def
@@ -523,7 +526,7 @@ func (e *TokenBudgetEvaluator) ReevaluateAfterEntitlementChange(
 	def *store.LimitDefinition,
 	binding *store.EntitlementBinding,
 ) {
-	if def == nil || binding == nil || !e.budgetResourceEnabled(def.ResourceType) {
+	if def == nil || binding == nil || !e.budgetResourceEnabled(def) {
 		return
 	}
 	reevalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.getReevalTimeout())
@@ -662,7 +665,7 @@ func (e *TokenBudgetEvaluator) ReevaluateAfterEntitlementChange(
 // bounded timeout and keyset-paginates over every open row for the limit.
 // Scopes with no state row yet are evaluated on their next ingest or admission.
 func (e *TokenBudgetEvaluator) ReevaluateAfterLimitDefaultChange(ctx context.Context, def *store.LimitDefinition) {
-	if def == nil || !e.budgetResourceEnabled(def.ResourceType) {
+	if def == nil || !e.budgetResourceEnabled(def) {
 		return
 	}
 	reevalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.getReevalTimeout())

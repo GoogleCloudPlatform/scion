@@ -493,16 +493,22 @@ func serveUserUsageBudgetsWithContext(s *Server, w http.ResponseWriter, r *http.
 		stateByKey[k] = row
 	}
 
+	includeCost := s.experimentEnabled(experiments.TokenomicsPricing)
+	includeOperationalQuotas := s.operationalQuotasEnabled()
+
 	userPrefix := targetUserID + ":"
 	monthUPSums, err := s.store.SumUsageScopeCounterWindowByPrefix(ctx, store.UsageScopeKindUserProject, userPrefix, monthStart, monthEnd)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
-	weekUPSums, err := s.store.SumUsageScopeCounterWindowByPrefix(ctx, store.UsageScopeKindUserProject, userPrefix, weekStart, weekEnd)
-	if err != nil {
-		writeErrorFromErr(w, err, "")
-		return
+	var weekUPSums map[string]store.UsageBudgetCounterSum
+	if includeOperationalQuotas {
+		weekUPSums, err = s.store.SumUsageScopeCounterWindowByPrefix(ctx, store.UsageScopeKindUserProject, userPrefix, weekStart, weekEnd)
+		if err != nil {
+			writeErrorFromErr(w, err, "")
+			return
+		}
 	}
 	dayUPSums, err := s.store.SumUsageScopeCounterWindowByPrefix(ctx, store.UsageScopeKindUserProject, userPrefix, dayStart, dayEnd)
 	if err != nil {
@@ -550,8 +556,6 @@ func serveUserUsageBudgetsWithContext(s *Server, w http.ResponseWriter, r *http.
 		}
 	}
 
-	includeCost := s.experimentEnabled(experiments.TokenomicsPricing)
-	includeOperationalQuotas := s.operationalQuotasEnabled()
 	entries := make([]UsageBudgetEntry, 0, 8)
 
 	// Project-boundary UATs are clamped strictly to their boundary project

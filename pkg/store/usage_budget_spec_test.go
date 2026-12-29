@@ -46,12 +46,12 @@ func TestUsageBudgetLimitSpecTable(t *testing.T) {
 			tokenCount++
 			assert.Equal(t, LimitUnitTokens, spec.Unit)
 			assert.Equal(t, UsageBudgetCounterTokens, spec.CounterColumn)
-			assert.False(t, spec.RequiresOperationalQuotas)
+			assert.Equal(t, spec.WindowKind == UsageBudgetWindowWeek, spec.RequiresOperationalQuotas)
 		case LimitResourceTypeLLMCost:
 			costCount++
 			assert.Equal(t, LimitUnitUSDMicros, spec.Unit)
 			assert.Equal(t, UsageBudgetCounterCost, spec.CounterColumn)
-			assert.False(t, spec.RequiresOperationalQuotas)
+			assert.Equal(t, spec.WindowKind == UsageBudgetWindowWeek, spec.RequiresOperationalQuotas)
 		case LimitResourceTypeLLMUnits:
 			unitCount++
 			assert.Equal(t, LimitUnitQuotaMillis, spec.Unit)
@@ -60,12 +60,12 @@ func TestUsageBudgetLimitSpecTable(t *testing.T) {
 			assert.False(t, spec.RequiresPricing)
 		}
 
-		if spec.ScopeKind == UsageScopeKindGroup && !spec.RequiresOperationalQuotas {
+		if spec.ScopeKind == UsageScopeKindGroup && spec.ResourceType != LimitResourceTypeLLMUnits {
 			assert.True(t, spec.PooledGroup)
 			assert.True(t, IsPooledGroupBudgetLimit(spec.Name))
 			assert.False(t, IsWeightedPooledGroupBudgetLimit(spec.Name))
 			pooledCount++
-		} else if spec.ScopeKind == UsageScopeKindGroup && spec.RequiresOperationalQuotas {
+		} else if spec.ScopeKind == UsageScopeKindGroup && spec.ResourceType == LimitResourceTypeLLMUnits {
 			assert.False(t, spec.PooledGroup, "weighted group spec %q must not leak into legacy raw/USD seeding", spec.Name)
 			assert.False(t, IsPooledGroupBudgetLimit(spec.Name))
 			assert.True(t, IsWeightedPooledGroupBudgetLimit(spec.Name))
@@ -85,18 +85,20 @@ func TestUsageBudgetLimitSpecTable(t *testing.T) {
 	assert.NotContains(t, PooledGroupBudgetLimitNames(), LimitLLMUnitsPerGroupWeek)
 	assert.NotContains(t, PooledGroupBudgetLimitNames(), LimitLLMUnitsPerGroupMonth)
 	assert.Equal(t, []string{LimitLLMUnitsPerGroupDay, LimitLLMUnitsPerGroupWeek, LimitLLMUnitsPerGroupMonth}, WeightedPooledGroupBudgetLimitNames())
-	assert.Len(t, UsageBudgetLimitSpecsByResourceType(LimitResourceTypeLLMTokens), 12)
-	assert.Len(t, UsageBudgetLimitSpecsByResourceType(LimitResourceTypeLLMCost), 12)
+	assert.Len(t, UsageBudgetLimitSpecsByResourceType(LimitResourceTypeLLMTokens), 8)
+	assert.Len(t, UsageBudgetLimitSpecsByResourceType(LimitResourceTypeLLMCost), 8)
 	assert.Len(t, UsageBudgetLimitSpecsByResourceType(LimitResourceTypeLLMUnits), 15)
+	assert.Len(t, UsageBudgetLimitSpecsByResourceTypeFiltered(LimitResourceTypeLLMTokens, true), 12)
+	assert.Len(t, UsageBudgetLimitSpecsByResourceTypeFiltered(LimitResourceTypeLLMCost, true), 12)
 
-	// Existing UsageBudgetLimitSpecsByScope keeps operational quotas excluded.
+	// Existing UsageBudgetLimitSpecsByScope keeps operational quotas (including weekly raw/USD siblings) excluded.
 	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindAgent, false), 0)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindProject, false), 3)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindProject, true), 6)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUser, false), 3)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUser, true), 6)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUserProject, true), 6)
-	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindGroup, true), 6)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindProject, false), 2)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindProject, true), 4)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUser, false), 2)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUser, true), 4)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindUserProject, true), 4)
+	assert.Len(t, UsageBudgetLimitSpecsByScope(UsageScopeKindGroup, true), 4)
 
 	// Filtered helper independently gates pricing and operational quotas across all 5 scopes.
 	assert.Len(t, UsageBudgetLimitSpecsByScopeFiltered(UsageScopeKindAgent, false, true), 3)
