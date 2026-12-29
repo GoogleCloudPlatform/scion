@@ -216,6 +216,7 @@ func storeBrokerCapabilities(c *hubclient.BrokerCapabilities) *store.BrokerCapab
 		StartEnvGather:               c.StartEnvGather,
 		WITargetsV1:                  c.WITargetsV1,
 		NodeImageRegistry:            c.NodeImageRegistry,
+		ResourceCeiling:              c.ResourceCeiling,
 		SupportedWorkloads:           cloneStringSlicePreserveEmpty(c.SupportedWorkloads),
 		EnabledWorkloads:             cloneStringSlicePreserveEmpty(c.EnabledWorkloads),
 	}
