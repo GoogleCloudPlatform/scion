@@ -4328,7 +4328,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		ctxCancel:       srvCancel,
 		portTunnels:     NewPortTunnelManager(),
 		typingThrottler: webchat.NewTypingThrottler(),
-		avatarService: avatars.NewService(s, nil),
+		avatarService:   avatars.NewService(s, nil),
 		artifactPackService: func() *artifactpacks.Service {
 			if ps, ok := s.(store.ArtifactBuildPackStore); ok {
 				return artifactpacks.NewService(ps)

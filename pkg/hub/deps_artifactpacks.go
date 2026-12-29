@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactpacks"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
@@ -176,7 +175,7 @@ func requireArtifactPackProjectAdmin(s *Server, w http.ResponseWriter, r *http.R
 // + project.read) and project-bound agents (project:read scope + live project
 // boundary + delegated route admission when delegated + project.read).
 // UAT, MCP OAuth, scoped bearer, and broker credentials are explicitly rejected.
-func (d artifactPacksDeps) RequireProjectConsumerRead(w http.ResponseWriter, r *http.Request, rawProjectID string) (artifactpacks.CallerIdentity, artifactpacks.ResolvedProject, bool) {
+func (d artifactPacksDeps) RequireProjectConsumerRead(w http.ResponseWriter, r *http.Request, rawProjectID string, isSource bool) (artifactpacks.CallerIdentity, artifactpacks.ResolvedProject, bool) {
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
 	if identity == nil {
@@ -236,7 +235,7 @@ func (d artifactPacksDeps) RequireProjectConsumerRead(w http.ResponseWriter, r *
 			return artifactpacks.CallerIdentity{}, artifactpacks.ResolvedProject{}, false
 		}
 		op := opArtifactBuildPackList
-		if strings.HasSuffix(r.URL.Path, "/source") {
+		if isSource {
 			op = opArtifactBuildPackRead
 		}
 		if !admitDelegatedProjectHandler(w, r, op, proj) {

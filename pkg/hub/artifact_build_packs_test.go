@@ -144,7 +144,7 @@ func TestArtifactBuildPacks_AuthzAndDualScopeRoundTrip(t *testing.T) {
 		Status:      "active",
 	}
 	require.NoError(t, st.CreateUser(ctx, hubAdminUser))
-	hubAdminRole, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin)
+	hubAdminRole, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
 	require.NoError(t, err)
 	require.NoError(t, st.CreateRoleBinding(ctx, &store.RoleBinding{
 		ID:               uuid.NewString(),
@@ -177,9 +177,9 @@ func TestArtifactBuildPacks_AuthzAndDualScopeRoundTrip(t *testing.T) {
 	require.NoError(t, st.CreateProject(ctx, projAlpha))
 	require.NoError(t, st.CreateProject(ctx, projBeta))
 
-	ownerRole, err := st.GetRoleDefinitionByName(ctx, "project-owner")
+	ownerRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
 	require.NoError(t, err)
-	memberRole, err := st.GetRoleDefinitionByName(ctx, "project-member")
+	memberRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
 	require.NoError(t, err)
 	require.NoError(t, st.CreateRoleBinding(ctx, &store.RoleBinding{
 		ID: uuid.NewString(), PrincipalType: "user", PrincipalID: projOwner.ID,
@@ -418,4 +418,102 @@ func TestArtifactBuildPacks_TwoHubReviewReportRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, aBytes, bBytes, "materialized file %s must match byte-for-byte across Hubs", rel)
 	}
+}
+
+func TestArtifactBuildPacks_ProjectDeletionAndFixturePurgeCascade(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	enableArtifactBuildPacksForTest(t, srv)
+
+	admin := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "del-admin@example.com",
+		DisplayName: "Del Admin",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+	}
+	require.NoError(t, st.CreateUser(ctx, admin))
+
+	projNormal := &store.Project{ID: uuid.NewString(), Name: "NormalDel", Slug: "ndel-" + uuid.NewString()[:8], OwnerID: admin.ID}
+	require.NoError(t, st.CreateProject(ctx, projNormal))
+
+	fixtureRootID := uuid.NewString()
+	projFixture := &store.Project{
+		ID:      uuid.NewString(),
+		Name:    "FixtureDel",
+		Slug:    "fdel-" + uuid.NewString()[:8],
+		OwnerID: fixtureRootID,
+		Fixture: store.FixtureProvenance{RootID: fixtureRootID, IssuerID: admin.ID},
+	}
+	require.NoError(t, st.CreateProject(ctx, projFixture))
+
+	ownerRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	require.NoError(t, st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID: uuid.NewString(), PrincipalType: "user", PrincipalID: admin.ID,
+		RoleDefinitionID: ownerRole.ID, ScopeType: store.RoleScopeProject, ScopeID: projNormal.ID,
+	}))
+
+	packStore, ok := st.(store.ArtifactBuildPackStore)
+	require.True(t, ok, "test store must implement store.ArtifactBuildPackStore")
+
+	hubArchive, hubParsed := buildTestReviewPackArchive(t, "review-report", "1.0.0", "Hub Shared", "HUB-SHARED")
+	p1Archive, p1Parsed := buildTestReviewPackArchive(t, "review-report", "1.0.0", "Normal Private", "P1-PRIV")
+	p2Archive, p2Parsed := buildTestReviewPackArchive(t, "review-report", "1.0.0", "Fixture Private", "P2-PRIV")
+
+	// Install same pack ID+version in Hub, projNormal, and projFixture.
+	_, _, err = packStore.InstallArtifactBuildPack(ctx, &store.ArtifactBuildPackVersion{
+		ScopeKey: store.ArtifactBuildPackScopeHub, PackID: "review-report", Version: "1.0.0",
+		Title: hubParsed.Manifest.Title, Kind: string(hubParsed.Manifest.Kind), Entry: hubParsed.Manifest.Entry,
+		Digest: hubParsed.Digest, CanonicalDescriptor: string(hubParsed.CanonicalManifest), ArchiveBytes: hubArchive,
+	})
+	require.NoError(t, err)
+
+	p1Scope, err := store.ArtifactBuildPackScopeKey(projNormal.ID)
+	require.NoError(t, err)
+	_, _, err = packStore.InstallArtifactBuildPack(ctx, &store.ArtifactBuildPackVersion{
+		ScopeKey: p1Scope, ProjectID: projNormal.ID, PackID: "review-report", Version: "1.0.0",
+		Title: p1Parsed.Manifest.Title, Kind: string(p1Parsed.Manifest.Kind), Entry: p1Parsed.Manifest.Entry,
+		Digest: p1Parsed.Digest, CanonicalDescriptor: string(p1Parsed.CanonicalManifest), ArchiveBytes: p1Archive,
+	})
+	require.NoError(t, err)
+
+	p2Scope, err := store.ArtifactBuildPackScopeKey(projFixture.ID)
+	require.NoError(t, err)
+	_, _, err = packStore.InstallArtifactBuildPack(ctx, &store.ArtifactBuildPackVersion{
+		ScopeKey: p2Scope, ProjectID: projFixture.ID, PackID: "review-report", Version: "1.0.0",
+		Title: p2Parsed.Manifest.Title, Kind: string(p2Parsed.Manifest.Kind), Entry: p2Parsed.Manifest.Entry,
+		Digest: p2Parsed.Digest, CanonicalDescriptor: string(p2Parsed.CanonicalManifest), ArchiveBytes: p2Archive,
+	})
+	require.NoError(t, err)
+
+	// 1. Delete projNormal via ProjectDeletionService.Delete.
+	delCtx := withInteractiveSession(admin)(ctx)
+	delActor := NewAuthenticatedUser(admin.ID, admin.Email, admin.DisplayName, admin.Role, string(ClientTypeWeb))
+	res, dec := srv.projectDeletionService.Delete(delCtx, ProjectDeleteRequest{
+		ProjectID: projNormal.ID,
+		Actor:     delActor,
+		Force:     true,
+	})
+	require.Nil(t, dec, "unexpected deletion denial: %+v", dec)
+	require.NotNil(t, res)
+
+	_, err = packStore.GetArtifactBuildPackMeta(ctx, p1Scope, "review-report", "1.0.0")
+	require.ErrorIs(t, err, store.ErrNotFound, "ProjectDeletionService.Delete must cascade project-private packs")
+
+	// 2. Purge projFixture via purgeFixtureProject.
+	outcome, err := srv.projectDeletionService.purgeFixtureProject(ctx, projFixture.ID, fixturePurgeBasis{
+		RootID: fixtureRootID,
+	})
+	require.NoError(t, err)
+	require.True(t, outcome.Deleted, "expected fixture project to be purged")
+
+	_, err = packStore.GetArtifactBuildPackMeta(ctx, p2Scope, "review-report", "1.0.0")
+	require.ErrorIs(t, err, store.ErrNotFound, "purgeFixtureProject must cascade project-private packs")
+
+	// 3. Same-ID Hub-wide pack MUST survive both deletions!
+	hubRow, err := packStore.GetArtifactBuildPackDownload(ctx, store.ArtifactBuildPackScopeHub, "review-report", "1.0.0", true)
+	require.NoError(t, err)
+	require.Equal(t, hubParsed.Digest, hubRow.Digest)
+	require.Equal(t, hubArchive, hubRow.ArchiveBytes)
 }

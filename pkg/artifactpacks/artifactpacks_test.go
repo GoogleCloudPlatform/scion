@@ -383,7 +383,7 @@ func TestValidateReviewKind_OfficialHelperAndTargets(t *testing.T) {
 			<a href="./index.html">Back</a>
 			<script src="./scion-review-helper.js"></script>
 		</body></html>`),
-		"source/kits/report.css":       []byte(`body { margin: 0; }`),
+		"source/kits/report.css":        []byte(`body { margin: 0; }`),
 		"source/scion-review-helper.js": helperBytes,
 		"source/scion-review.json": []byte(`{
 			"schemaVersion": 1,

@@ -126,10 +126,7 @@ func resolveBuildPackProjectID(settings interface{ GetHubProjectID() string }) s
 			return id
 		}
 	}
-	if id := strings.TrimSpace(os.Getenv("SCION_PROJECT_ID")); id != "" {
-		return id
-	}
-	return strings.TrimSpace(os.Getenv("SCION_GROVE_ID"))
+	return strings.TrimSpace(os.Getenv("SCION_PROJECT_ID"))
 }
 
 func parsePackPin(arg string) (string, string, error) {

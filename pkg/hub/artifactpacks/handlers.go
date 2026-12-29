@@ -47,7 +47,7 @@ type Deps interface {
 	RequireHubAdminRead(w http.ResponseWriter, r *http.Request) (CallerIdentity, bool)
 	RequireHubAdminWrite(w http.ResponseWriter, r *http.Request) (CallerIdentity, bool)
 	RequireProjectAdmin(w http.ResponseWriter, r *http.Request, rawProjectID string) (CallerIdentity, ResolvedProject, bool)
-	RequireProjectConsumerRead(w http.ResponseWriter, r *http.Request, rawProjectID string) (CallerIdentity, ResolvedProject, bool)
+	RequireProjectConsumerRead(w http.ResponseWriter, r *http.Request, rawProjectID string, isSource bool) (CallerIdentity, ResolvedProject, bool)
 }
 
 // Handlers exposes HTTP endpoints for Hub-wide and project-private artifact
@@ -212,12 +212,13 @@ func (h *Handlers) HandleProjectConsumer(w http.ResponseWriter, r *http.Request,
 		apierr.MethodNotAllowed(w, r.Method, http.MethodGet, http.MethodHead)
 		return
 	}
-	caller, proj, ok := h.deps.RequireProjectConsumerRead(w, r, rawProjectID)
+	rest := strings.TrimPrefix(subPath, "/")
+	isSource := rest != ""
+	caller, proj, ok := h.deps.RequireProjectConsumerRead(w, r, rawProjectID, isSource)
 	if !ok {
 		return
 	}
 
-	rest := strings.TrimPrefix(subPath, "/")
 	if rest == "" {
 		scopeFilter := strings.TrimSpace(r.URL.Query().Get("scope"))
 		kindFilter := strings.TrimSpace(r.URL.Query().Get("kind"))
