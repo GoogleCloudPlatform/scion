@@ -451,7 +451,7 @@ func TestExactRecallAudio_RevocationKeepsQuoteOutOfDebugCapture(t *testing.T) {
 				if r.state != AnswerSourceVerified || r.frames == 0 {
 					t.Fatalf("authorized control: state=%s frames=%d", r.state, r.frames)
 				}
-				if tx := ev.ProviderOutputTranscript.TaggedText.Text; tx == nil || *tx != approved {
+				if tx := ev.ProviderOutputTranscript.Text; tx == nil || *tx != approved {
 					t.Fatalf("authorized control provider transcript = %v, want %q", tx, approved)
 				}
 				return
@@ -462,7 +462,7 @@ func TestExactRecallAudio_RevocationKeepsQuoteOutOfDebugCapture(t *testing.T) {
 			if tx := ev.IntendedSpeech.Text; tx == nil || *tx != RecallAccessChangedText {
 				t.Fatalf("intended speech = %v, want %q", tx, RecallAccessChangedText)
 			}
-			if st := ev.ProviderOutputTranscript.TaggedText.Status; st != TaggedStatusSkipped || ev.ProviderOutputTranscript.TaggedText.Text != nil {
+			if st := ev.ProviderOutputTranscript.Status; st != TaggedStatusSkipped || ev.ProviderOutputTranscript.Text != nil {
 				t.Fatalf("provider transcript field = %+v, want skipped with no text", ev.ProviderOutputTranscript.TaggedText)
 			}
 			for _, e := range events {
