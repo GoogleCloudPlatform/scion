@@ -273,6 +273,9 @@ var agentAllowed = map[string]bool{
 	"artifact.app.state":         true,
 	"artifact.app.state.get":     true,
 	"artifact.app.state.set":     true,
+	"artifact.build-pack":        true,
+	"artifact.build-pack.list":   true,
+	"artifact.build-pack.get":    true,
 	"artifact.transfer":          true, // owning agent to own direct child only; Hub enforces (ptone/scion#12576)
 	// artifact share, artifact grants and artifact delete are human-only and
 	// deliberately absent (ptone/scion#4529, ptone/scion#4579): agents may not
