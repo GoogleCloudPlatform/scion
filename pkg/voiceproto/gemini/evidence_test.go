@@ -109,7 +109,11 @@ func startEvidenceMockServer(t *testing.T, script providertest.EvidenceScript, t
 								ms.promptCapture.RecordUserPart(p.Text)
 								// Isolated synthesis: speak (and report) the text asked for.
 								if ms.synthTag == 0 {
-									_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0002, voiceproto.DefaultAudioFormat(), 2), p.Text, true))
+									spoken := p.Text
+									if payload, ok := extractOfferJSONPayload(spoken); ok {
+										spoken = payload
+									}
+									_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0002, voiceproto.DefaultAudioFormat(), 2), spoken, true))
 								}
 							}
 						}
@@ -117,6 +121,9 @@ func startEvidenceMockServer(t *testing.T, script providertest.EvidenceScript, t
 				}
 				if ms.synthTag != 0 {
 					text := clientContentText(map[string]any{"clientContent": decodeAny(ccRaw)})
+					if payload, ok := extractOfferJSONPayload(text); ok {
+						text = payload
+					}
 					transcript := text
 					if ms.synthSilent {
 						transcript = ""
