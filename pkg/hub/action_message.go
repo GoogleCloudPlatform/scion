@@ -663,7 +663,7 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 			if scheduledFireAborted(ctx) {
 				return hubfire.FireOutcome{}, errScheduledWakeShutdown
 			}
-			if errors.Is(wakeErr, errAgentSessionStalled) {
+			if s.experimentEnabled(experiments.SessionStartStallDetection) && errors.Is(wakeErr, errAgentSessionStalled) {
 				slog.Warn("Scheduler: woken message target stalled during initialization before SessionStart",
 					"eventID", fireID, "scheduleID", scheduleID, "agent_id", agent.ID, "agentName", agent.Name)
 				return hubfire.FireOutcome{
@@ -692,7 +692,7 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 			}
 			return hubfire.FireOutcome{}, wakeErr
 		}
-	} else if sessionstall.IsSessionStalled(agent) {
+	} else if s.experimentEnabled(experiments.SessionStartStallDetection) && sessionstall.IsSessionStalled(agent) {
 		slog.Warn("Scheduler: scheduled message target is stalled during initialization before SessionStart",
 			"eventID", fireID,
 			"scheduleID", scheduleID,
@@ -990,7 +990,7 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		if storeMsg != nil {
 			_ = s.markFailed(retryCtx, storeMsg.ID, err.Error())
 		}
-		if errors.Is(err, errAgentSessionStalled) {
+		if s.experimentEnabled(experiments.SessionStartStallDetection) && errors.Is(err, errAgentSessionStalled) {
 			return hubfire.FireOutcome{
 				Status:        hubfire.FireStatusFailed,
 				Error:         sessionstall.ErrTargetSessionStalledMessage,

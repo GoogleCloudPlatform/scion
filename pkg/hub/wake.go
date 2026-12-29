@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sessionstall"
 )
 
@@ -93,7 +94,7 @@ func (s *Server) waitForAgentReady(ctx context.Context, agentID string, timeout 
 
 			activity := state.Activity(agent.Activity)
 			last = activity
-			if sessionstall.IsSessionStalled(agent) {
+			if s.experimentEnabled(experiments.SessionStartStallDetection) && sessionstall.IsSessionStalled(agent) {
 				return activity, errAgentSessionStalled
 			}
 			if (state.AgentState{Phase: phase, Activity: activity}).AcceptsInput() {

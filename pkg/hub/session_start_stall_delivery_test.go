@@ -76,6 +76,9 @@ func captureStallSlogOutput(t *testing.T) *stallTestLogBuffer {
 func TestWaitForAgentReady_RejectsSessionStalled(t *testing.T) {
 	ctx := context.Background()
 	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.SessionStartStallDetection: true,
+	})
 
 	project := &store.Project{ID: api.NewUUID(), Name: "Wake Stall", Slug: "wake-stall"}
 	require.NoError(t, s.CreateProject(ctx, project))
@@ -96,6 +99,15 @@ func TestWaitForAgentReady_RejectsSessionStalled(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errAgentSessionStalled)
 	assert.Equal(t, state.ActivityStalled, act)
+
+	// Experiment OFF preserves the legacy waitForAgentReady path for a
+	// legacy-stalled initializing agent.
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.SessionStartStallDetection: false,
+	})
+	actOff, errOff := srv.waitForAgentReady(ctx, agent.ID, 2*time.Second)
+	require.NoError(t, errOff)
+	assert.Equal(t, state.ActivityStalled, actOff)
 }
 
 func TestDeliverMessageAction_SessionStalledTargetFailsFast(t *testing.T) {
@@ -171,6 +183,95 @@ func TestDeliverMessageAction_SessionStalledTargetFailsFast(t *testing.T) {
 	assert.Equal(t, agent.ID, out.TargetAgentID)
 	assert.Empty(t, recorder.calls, "must not dispatch to Runtime Broker for session-stalled target")
 	assert.NotContains(t, logBuf.String(), "Scheduler: message delivered to agent")
+
+	// Experiment OFF preserves legacy dispatch behavior for a legacy-stalled
+	// initializing agent instead of failing fast with FireStatusFailed.
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.SessionStartStallDetection: false,
+	})
+	outOff, errOff := srv.deliverMessageAction(ctx, req, ma)
+	require.NoError(t, errOff)
+	assert.Equal(t, hubfire.FireStatusFired, outOff.Status)
+	assert.Len(t, recorder.calls, 1, "experiment OFF must preserve legacy broker dispatch")
+}
+
+func TestAgentStalledDetectionHandler_ReadyHoldExpiryExperimentGated(t *testing.T) {
+	runCase := func(t *testing.T, enabled bool) *store.Message {
+		t.Helper()
+		ctx := context.Background()
+		srv, s := testServer(t)
+		setExperimentOverrides(t, srv, map[string]bool{
+			experiments.SessionStartStallDetection: enabled,
+		})
+
+		project := &store.Project{ID: api.NewUUID(), Name: "Backstop Stall", Slug: "backstop-stall-" + api.NewUUID()[:8]}
+		require.NoError(t, s.CreateProject(ctx, project))
+		broker := &store.RuntimeBroker{
+			ID: api.NewUUID(), Name: "BS Broker", Slug: "bs-broker-" + api.NewUUID()[:8],
+			Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+
+		now := time.Now().UTC()
+		agent := &store.Agent{
+			ID:                api.NewUUID(),
+			Slug:              "backstop-init-agent",
+			Name:              "backstop-init-agent",
+			ProjectID:         project.ID,
+			Phase:             string(state.PhaseRunning),
+			Activity:          string(state.ActivityInitializing),
+			Message:           "Agent started",
+			LastActivityEvent: now.Add(-30 * time.Minute),
+			LastSeen:          now,
+			RuntimeBrokerID:   broker.ID,
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent))
+
+		msgID := api.NewUUID()
+		require.NoError(t, s.CreateMessage(ctx, &store.Message{
+			ID:            msgID,
+			ProjectID:     project.ID,
+			Sender:        "user:owner@example.com",
+			SenderID:      api.NewUUID(),
+			Recipient:     "agent:" + agent.Slug,
+			RecipientID:   agent.ID,
+			Msg:           "held message",
+			Type:          messages.TypeInstruction,
+			AgentID:       agent.ID,
+			CreatedAt:     now,
+			DispatchState: store.MessageDispatchDispatched,
+		}))
+		held, err := srv.holdMessageAwaitingReady(ctx, agent, msgID, nil)
+		require.NoError(t, err)
+		require.True(t, held)
+
+		// Run the backstop stalled detection sweep.
+		srv.agentStalledDetectionHandler()(ctx)
+
+		gotAgent, err := s.GetAgent(ctx, agent.ID)
+		require.NoError(t, err)
+		assert.Equal(t, string(state.ActivityStalled), gotAgent.Activity)
+		assert.Equal(t, string(state.ActivityInitializing), gotAgent.StalledFromActivity)
+
+		gotMsg, err := s.GetMessage(ctx, msgID)
+		require.NoError(t, err)
+		return gotMsg
+	}
+
+	t.Run("experiment_off_preserves_ready_hold", func(t *testing.T) {
+		msg := runCase(t, false)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, msg.DispatchState,
+			"experiment OFF must not expire HoldKind=ready messages on MarkStalledAgents backstop")
+		assert.Equal(t, store.MessageHoldKindReady, msg.HoldKind)
+	})
+
+	t.Run("experiment_on_expires_ready_hold", func(t *testing.T) {
+		msg := runCase(t, true)
+		assert.Equal(t, store.MessageDispatchFailed, msg.DispatchState,
+			"experiment ON must expire HoldKind=ready messages on MarkStalledAgents backstop")
+		require.NotNil(t, msg.DispatchFailureReason)
+		assert.Equal(t, sessionstall.ReasonSessionStartTimeout, *msg.DispatchFailureReason)
+	})
 }
 
 func TestDeliverMessageAction_HeldAwaitingReadiness_FailsFastOnSessionStallAndNotifiesCreator(t *testing.T) {

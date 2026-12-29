@@ -7464,9 +7464,10 @@ func (s *Server) agentStalledDetectionHandler() func(ctx context.Context) {
 			return
 		}
 
+		stallDetectionOn := s.experimentEnabled(experiments.SessionStartStallDetection)
 		for i := range agents {
 			s.events.PublishAgentStatus(withPriorAgentActivity(tickCtx, agents[i].StalledFromActivity), &agents[i])
-			if sessionstall.IsSessionStalled(&agents[i]) {
+			if stallDetectionOn && sessionstall.IsSessionStalled(&agents[i]) {
 				s.expireHeldMessagesForAgent(tickCtx, agents[i].ID, sessionstall.ReasonSessionStartTimeout, store.MessageHoldKindReady)
 			}
 		}
