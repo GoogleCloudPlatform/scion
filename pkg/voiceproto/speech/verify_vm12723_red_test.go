@@ -130,6 +130,18 @@ func TestVerifyTranscript_OptionA_PositiveControls(t *testing.T) {
 			transcript: "Please review acme router 4102 before the evening release window closes on Friday.",
 			want:       VerifyOK,
 		},
+		{
+			name:       "PC-R5 faithful mixed structured and spoken owner/repo spans",
+			approved:   "The primary project is build-team/core and the secondary project is acme/router#4102 for this release.",
+			transcript: "The primary project is build-team/core and the secondary project is acme router 4102 for this release.",
+			want:       VerifyOK,
+		},
+		{
+			name:       "PC-R6 faithful mixed same-token spans with matching primary boundary",
+			approved:   "The primary project is build-team/core and the secondary project is build/team-core for this release.",
+			transcript: "The primary project is build-team/core and the secondary project is build team core for this release.",
+			want:       VerifyOK,
+		},
 	})
 }
 
@@ -520,6 +532,30 @@ func TestVerifyTranscript_OptionA_OwnerRepoBinding(t *testing.T) {
 			name:       "OR-18 slash boundary shift with issue number build-team/core#42 to build/team-core#42",
 			approved:   "The detailed release report from the engineering team this morning says the primary issue is build-team/core#42 and the team will discuss the results in the next scheduled meeting.",
 			transcript: "The detailed release report from the engineering team this morning says the primary issue is build/team-core#42 and the team will discuss the results in the next scheduled meeting.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "OR-19 mixed spans primary boundary shifted while secondary slash dropped",
+			approved:   "The primary project is build-team/core and the secondary project is build/team-core for this release.",
+			transcript: "The primary project is build/team-core and the secondary project is build team core for this release.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "OR-20 mixed spans primary slash dropped while secondary boundary shifted",
+			approved:   "The primary project is build-team/core and the secondary project is build/team-core for this release.",
+			transcript: "The primary project is build team core and the secondary project is build-team/core for this release.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "OR-21 mixed spans reverse direction primary boundary shifted",
+			approved:   "The primary project is build/team-core and the secondary project is build team core for this release.",
+			transcript: "The primary project is build-team/core and the secondary project is build/team-core for this release.",
+			want:       VerifyMismatch,
+		},
+		{
+			name:       "OR-22 filler splitting owner/repo span rejected",
+			approved:   "Please review acme/api before the evening release window closes on Friday.",
+			transcript: "Please review acme um api before the evening release window closes on Friday.",
 			want:       VerifyMismatch,
 		},
 	})

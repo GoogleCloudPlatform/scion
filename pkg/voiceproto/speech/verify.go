@@ -108,7 +108,9 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 	if endsDiffer {
 		return VerifyPartial
 	}
-	if !ownerRepoBindingsMatch(approved, transcript, want, got) || !editsAllowed(want, got) {
+	wantSpanKeys, wantSpans := ownerRepoTokenKeys(approved)
+	gotSpanKeys, gotSpans := ownerRepoTokenKeys(transcript)
+	if !ownerRepoBindingsMatch(wantSpans, gotSpans, want, got) || !editsAllowed(want, got, wantSpanKeys, gotSpanKeys) {
 		return VerifyMismatch
 	}
 	return VerifyOK
@@ -130,7 +132,10 @@ var (
 // tokenize lowercases text, drops punctuation, splits clock times and
 // numbers apart from words, and folds spoken number words into digits.
 func tokenize(s string) []string {
-	s = strings.ToLower(stripPrivate(s))
+	return foldNumbers(rawTokensOf(strings.ToLower(stripPrivate(s))))
+}
+
+func rawTokensOf(s string) []string {
 	var raw []string
 	var cur []rune
 	flush := func() {
@@ -156,7 +161,7 @@ func tokenize(s string) []string {
 		}
 	}
 	flush()
-	return foldNumbers(raw)
+	return raw
 }
 
 // foldNumbers turns runs of number words into digit tokens: tens followed by
@@ -691,12 +696,18 @@ func isApprovedSubstitution(want []string, wi int, got []string, gi int) bool {
 	return false
 }
 
+func spanKeysCompatible(wantKey, gotKey string) bool {
+	return wantKey == "" || gotKey == "" || wantKey == gotKey
+}
+
 // editsAllowed reports whether want can align to got using only exact token
 // matches and approved harmless edits (bounded fillers, ordinary articles with
 // choice labels guarded on both sides, bounded complementizer "that",
-// non-meridiem "I am", and same-class outcome inflections). It uses two rolling
-// rows of O(len(got)) memory, matching lcsLen.
-func editsAllowed(want, got []string) bool {
+// non-meridiem "I am", and same-class outcome inflections). When both aligned
+// tokens carry an explicit owner/repo span key, their canonical slash-delimited
+// keys must also match at that occurrence. It uses two rolling rows of
+// O(len(got)) memory, matching lcsLen.
+func editsAllowed(want, got, wantSpanKeys, gotSpanKeys []string) bool {
 	n, m := len(want), len(got)
 	prev := make([]bool, m+1)
 	cur := make([]bool, m+1)
@@ -708,7 +719,8 @@ func editsAllowed(want, got []string) bool {
 		cur[0] = prev[0] && isApprovedSingleTokenEdit(want, i-1)
 		for j := 1; j <= m; j++ {
 			ok := false
-			if prev[j-1] && (want[i-1] == got[j-1] || isApprovedSubstitution(want, i-1, got, j-1)) {
+			if prev[j-1] && spanKeysCompatible(wantSpanKeys[i-1], gotSpanKeys[j-1]) &&
+				(want[i-1] == got[j-1] || isApprovedSubstitution(want, i-1, got, j-1)) {
 				ok = true
 			} else if prev[j] && isApprovedSingleTokenEdit(want, i-1) {
 				ok = true
@@ -729,37 +741,93 @@ type ownerRepoSpan struct {
 
 // ownerRepoBindingsMatch verifies that every owner/repo or owner/repo#N span
 // present in approved appears contiguously and in order in got, and vice versa.
-// When both sides contain explicit structured owner/repo spans, the slash
-// boundary between owner and repo (and any #N issue number) must also agree.
-func ownerRepoBindingsMatch(approved, transcript string, want, got []string) bool {
-	wantSpans := ownerRepoSpans(approved)
+func ownerRepoBindingsMatch(wantSpans, gotSpans []ownerRepoSpan, want, got []string) bool {
 	if len(wantSpans) > 0 && !spansAppearInOrder(wantSpans, got) {
 		return false
 	}
-	gotSpans := ownerRepoSpans(transcript)
 	if len(gotSpans) > 0 && !spansAppearInOrder(gotSpans, want) {
 		return false
-	}
-	if len(wantSpans) > 0 && len(gotSpans) > 0 {
-		if len(wantSpans) >= len(gotSpans) {
-			if !spanKeysSubsequence(gotSpans, wantSpans) {
-				return false
-			}
-		} else if !spanKeysSubsequence(wantSpans, gotSpans) {
-			return false
-		}
 	}
 	return true
 }
 
-func spanKeysSubsequence(sub, seq []ownerRepoSpan) bool {
-	i := 0
-	for _, s := range seq {
-		if i < len(sub) && s.key == sub[i].key {
-			i++
+func parseOwnerRepoField(field string) (string, bool) {
+	tok := strings.Trim(field, ".,;:!?\"'()[]{}\u201c\u201d\u2018\u2019`")
+	if strings.Count(tok, "#") > 1 {
+		return "", false
+	}
+	repoPart, issuePart, hasHash := strings.Cut(tok, "#")
+	if hasHash && !isASCIIAllDigits(issuePart) {
+		return "", false
+	}
+	if strings.Count(repoPart, "/") != 1 {
+		return "", false
+	}
+	owner, repo, _ := strings.Cut(repoPart, "/")
+	ownerOK, ownerHasLetter := isRepoSegment(owner)
+	repoOK, repoHasLetter := isRepoSegment(repo)
+	if !ownerOK || !repoOK || (!ownerHasLetter && !repoHasLetter) {
+		return "", false
+	}
+	key := strings.ToLower(owner) + "/" + strings.ToLower(repo)
+	if hasHash {
+		key += "#" + normalizeNumberToken(issuePart)
+	}
+	return key, true
+}
+
+// ownerRepoTokenKeys extracts per-token canonical owner/repo keys (aligned 1:1
+// with tokenize(s)) and ordered ownerRepoSpan entries from raw text.
+func ownerRepoTokenKeys(s string) ([]string, []ownerRepoSpan) {
+	var allRaw []string
+	var allRawKeys []string
+	var spans []ownerRepoSpan
+	for _, field := range strings.Fields(stripPrivate(s)) {
+		fieldRaw := rawTokensOf(strings.ToLower(field))
+		key, ok := parseOwnerRepoField(field)
+		for _, tok := range fieldRaw {
+			allRaw = append(allRaw, tok)
+			if ok {
+				allRawKeys = append(allRawKeys, key)
+			} else {
+				allRawKeys = append(allRawKeys, "")
+			}
+		}
+		if ok {
+			if seq := foldNumbers(fieldRaw); len(seq) > 0 {
+				spans = append(spans, ownerRepoSpan{key: key, tokens: seq})
+			}
 		}
 	}
-	return i == len(sub)
+	outKeys := make([]string, 0, len(allRaw))
+	for i := 0; i < len(allRaw); i++ {
+		w := allRaw[i]
+		key := allRawKeys[i]
+		if _, ok := tensWords[w]; ok {
+			if i+1 < len(allRaw) {
+				if u, ok := onesWords[allRaw[i+1]]; ok && u >= 1 && u <= 9 {
+					if key == "" {
+						key = allRawKeys[i+1]
+					}
+					i++
+				}
+			}
+			outKeys = append(outKeys, key)
+			continue
+		}
+		if _, ok := onesWords[w]; ok {
+			if i+1 < len(allRaw) && allRaw[i+1] == "hundred" {
+				if key == "" {
+					key = allRawKeys[i+1]
+				}
+				i++
+			}
+			outKeys = append(outKeys, key)
+			continue
+		}
+		outKeys = append(outKeys, key)
+	}
+	return outKeys, spans
 }
 
 func isRepoSegment(s string) (valid, hasLetter bool) {
@@ -789,40 +857,6 @@ func isASCIIAllDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-// ownerRepoSpans extracts owner/repo and owner/repo#N spans from raw text and
-// returns each span with both its slash-delimited canonical key and its
-// normalized tokenize sequence.
-func ownerRepoSpans(s string) []ownerRepoSpan {
-	var spans []ownerRepoSpan
-	for _, field := range strings.Fields(stripPrivate(s)) {
-		tok := strings.Trim(field, ".,;:!?\"'()[]{}\u201c\u201d\u2018\u2019`")
-		if strings.Count(tok, "#") > 1 {
-			continue
-		}
-		repoPart, issuePart, hasHash := strings.Cut(tok, "#")
-		if hasHash && !isASCIIAllDigits(issuePart) {
-			continue
-		}
-		if strings.Count(repoPart, "/") != 1 {
-			continue
-		}
-		owner, repo, _ := strings.Cut(repoPart, "/")
-		ownerOK, ownerHasLetter := isRepoSegment(owner)
-		repoOK, repoHasLetter := isRepoSegment(repo)
-		if !ownerOK || !repoOK || (!ownerHasLetter && !repoHasLetter) {
-			continue
-		}
-		if seq := tokenize(tok); len(seq) > 0 {
-			key := strings.ToLower(owner) + "/" + strings.ToLower(repo)
-			if hasHash {
-				key += "#" + normalizeNumberToken(issuePart)
-			}
-			spans = append(spans, ownerRepoSpan{key: key, tokens: seq})
-		}
-	}
-	return spans
 }
 
 func spansAppearInOrder(spans []ownerRepoSpan, tokens []string) bool {
