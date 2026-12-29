@@ -584,7 +584,7 @@
         var sk = skKeys[sIdx];
         if (!FORBIDDEN_KEYS[sk] && src.skipConfirmationByAction[sk] === true) {
           var skAction = actionsByName[sk];
-          if (!skAction || skAction.confirmation === 'default') {
+          if (skAction && skAction.confirmation === 'default') {
             skipMap[sk] = true;
           }
         }

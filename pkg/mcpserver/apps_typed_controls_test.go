@@ -1330,8 +1330,9 @@ function baseModel(overrides) {
 }
 
 // 2a. confirmation: "none" -> "Run <label>", no skip badge, direct run intent on click without opening review.
-card.setModel(baseModel({ skipConfirmationByAction: { play_cell: true } }));
+card.setModel(baseModel({ skipConfirmationByAction: { play_cell: true, undeclared_action: true } }));
 assert.strictEqual(card.model.skipConfirmationByAction.play_cell, undefined, "none action must not retain skip opt-out flag");
+assert.strictEqual(card.model.skipConfirmationByAction.undeclared_action, undefined, "undeclared action must not retain skip opt-out flag");
 card.find((n) => n.getAttribute("data-kit-select-action") === "play_cell").dispatchEvent({ type: "click" });
 
 let runBtn = card.find((n) => n.getAttribute("data-kit-action") === "run");
