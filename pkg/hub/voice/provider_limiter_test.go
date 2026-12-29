@@ -220,6 +220,88 @@ func TestProviderLimiter_LocalCacheHitConsumesZeroBudgetAndZeroUpstreamCalls(t *
 	}
 }
 
+// A cached take requested with a transcript returns the provider's output
+// transcript stored with the audio, still with 0 budget and 0 upstream
+// synthesis, so exact transcript checks on cached audio see the provider's own
+// transcript rather than an empty one.
+func TestProviderLimiter_LocalCacheHitWithTranscriptForwardsProviderTranscript(t *testing.T) {
+	mock := newMockOpenAIServer(t)
+	mock.defaultRoute = &mockOpenAIRoute{
+		targetHint:  "Reporter",
+		projectHint: "beta",
+		body:        "check status",
+	}
+	adapter := newTestOpenAIAdapterForLimiter(t, mock, nil)
+
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	reg := NewSessionRegistry(Config{
+		MaxProviderTurnsPerMinute: 60,
+		MaxProviderTurnsBurst:     2,
+		Clock:                     func() time.Time { return now },
+	})
+	rl := &rateLimitedProvider{inner: adapter, registry: reg, userID: "user-1"}
+
+	ctx := context.Background()
+	plan, err := rl.PlanUtterance(ctx, voiceproto.UtteranceRequest{
+		SessionID:   "vs_1",
+		UtteranceID: "u_1",
+		RequestID:   "req_1",
+		Transcript:  "ask reporter in beta",
+	})
+	if err != nil || plan.ToolCall == nil {
+		t.Fatalf("PlanUtterance = (%#v, %v), want tool call", plan, err)
+	}
+	spoken, err := rl.RespondToReceipt(ctx, plan.ToolCall.ProviderToolCallID, makeAcceptedReceipt("req_1"))
+	if err != nil {
+		t.Fatalf("RespondToReceipt: %v", err)
+	}
+	if strings.TrimSpace(spoken.Text) == "" {
+		t.Fatal("precondition: provider reported no output transcript")
+	}
+
+	// The requested text differs from the provider transcript: the returned
+	// transcript must come from the cache, never from the requested text.
+	receiptCtx := voiceproto.WithSynthesisPurpose(ctx, voiceproto.SynthesisPurposeReceipt)
+	frames, transcript, err := rl.SynthesizeSpeechWithTranscript(receiptCtx, "req_1", "requested wording", voiceproto.DefaultAudioFormat(), spoken.FrameCount)
+	if err != nil || len(frames) == 0 {
+		t.Fatalf("SynthesizeSpeechWithTranscript(cached) = (%d frames, %v), want frames with 0 budget", len(frames), err)
+	}
+	if transcript != spoken.Text {
+		t.Fatalf("transcript = %q, want cached provider transcript %q", transcript, spoken.Text)
+	}
+	if plans, receipts, synths := mock.counts(); plans != 1 || receipts != 1 || synths != 0 {
+		t.Fatalf("upstream counts = (plans=%d, receipts=%d, synths=%d), want (1, 1, 0)", plans, receipts, synths)
+	}
+}
+
+// Exact recall that no local take serves is unavailable at the limiter: it
+// never becomes a fresh provider turn or a budget charge, whether or not a
+// transcript was requested.
+func TestProviderLimiter_ExactRecallMissNeverReachesFreshSynthesis(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	reg := NewSessionRegistry(Config{
+		MaxProviderTurnsPerMinute: 60,
+		MaxProviderTurnsBurst:     1,
+		Clock:                     func() time.Time { return now },
+	})
+	inner := &countingProvider{}
+	rl := &rateLimitedProvider{inner: inner, registry: reg, userID: "user-exact-miss"}
+	ctx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurpose("exact_recall"))
+	if frames, tr, err := rl.SynthesizeSpeechWithTranscript(ctx, "call_1", "The build-red agent said hi.", voiceproto.DefaultAudioFormat(), 2); !errors.Is(err, voiceproto.ErrSpeechUnavailable) || len(frames) != 0 || tr != "" {
+		t.Fatalf("SynthesizeSpeechWithTranscript(exact miss) = (%d frames, %q, %v), want ErrSpeechUnavailable", len(frames), tr, err)
+	}
+	if frames, err := rl.SynthesizeSpeech(ctx, "call_2", "The build-red agent said hi.", voiceproto.DefaultAudioFormat(), 2); !errors.Is(err, voiceproto.ErrSpeechUnavailable) || len(frames) != 0 {
+		t.Fatalf("SynthesizeSpeech(exact miss) = (%d frames, %v), want ErrSpeechUnavailable", len(frames), err)
+	}
+	if inner.synths != 0 {
+		t.Fatalf("inner synthesis calls = %d, want 0", inner.synths)
+	}
+	// The single budget token is still available for an ordinary turn.
+	if _, err := rl.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{SessionID: "vs_1", UtteranceID: "u_1", RequestID: "r_1", Transcript: "hi"}); err != nil {
+		t.Fatalf("PlanUtterance after exact misses = %v, want the unspent token", err)
+	}
+}
+
 // Eviction, concurrent consumption, cancellation, and skipped synthesis never
 // turn a stale receipt into a fresh remote synthesis:
 // (1) First ID after 129 receipts stays local with 0 budget & 0 remote synthesis;

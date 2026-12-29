@@ -32,6 +32,11 @@ const (
 	SynthesisPurposeOffer           SynthesisPurpose = "offer"
 	SynthesisPurposeCatchupRecap    SynthesisPurpose = "catchup_recap"
 	SynthesisPurposeProactiveUpdate SynthesisPurpose = "proactive_update"
+	// SynthesisPurposeExactRecall marks exact quote readback. It is served only
+	// from the provider audio cached for the read answer, together with its
+	// output transcript: a cache miss, missing-audio marker or replay is
+	// unavailable and never reaches canonical or isolated synthesis.
+	SynthesisPurposeExactRecall SynthesisPurpose = "exact_recall"
 )
 
 // IsFreshRemoteWork reports whether p positively identifies fresh remote speech

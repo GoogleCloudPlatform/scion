@@ -692,6 +692,14 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 	return frames, handled, err
 }
 
+// TryTakeLocalSpeechWithTranscript is TryTakeLocalSpeech that also returns the
+// provider's output transcript stored with cached audio. The transcript is
+// empty when the provider reported none for this audio; it is never derived
+// from text.
+func (a *Adapter) TryTakeLocalSpeechWithTranscript(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, string, bool, error) {
+	return a.tryTakeLocalSpeechWithTranscript(ctx, refID, text, format)
+}
+
 func (a *Adapter) tryTakeLocalSpeechWithTranscript(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, string, bool, error) {
 	if err := format.Validate(); err != nil {
 		return nil, "", true, fmt.Errorf("gemini live: invalid audio format: %w", err)
@@ -739,9 +747,10 @@ func (a *Adapter) tryTakeLocalSpeechWithTranscript(ctx context.Context, refID, t
 			return frames, transcript, true, err
 		}
 
-		// 4. Missing-audio marker (overridden or text-only turn).
+		// 4. Missing-audio marker (overridden or text-only turn). Exact
+		//    recall never falls back to canonical synthesis.
 		if reason, ok := a.missingAudio[refID]; ok {
-			if a.cfg.CanonicalSynthesizer != nil {
+			if a.cfg.CanonicalSynthesizer != nil && purpose != voiceproto.SynthesisPurposeExactRecall {
 				// Keep network-capable CanonicalSynthesizer outside the
 				// local-only path so it remains subject to rate-limiter budget.
 				a.stateMu.Unlock()
@@ -764,8 +773,9 @@ func (a *Adapter) tryTakeLocalSpeechWithTranscript(ctx context.Context, refID, t
 	}
 	a.stateMu.Unlock()
 
-	// 6. Receipt playback ALWAYS stays local even after history eviction.
-	if purpose == voiceproto.SynthesisPurposeReceipt {
+	// 6. Receipt playback and exact recall ALWAYS stay local even after
+	//    history eviction.
+	if purpose == voiceproto.SynthesisPurposeReceipt || purpose == voiceproto.SynthesisPurposeExactRecall {
 		return nil, "", true, ErrSpeechUnavailable
 	}
 
@@ -812,7 +822,7 @@ func (a *Adapter) synthesizeSpeech(ctx context.Context, refID string, text strin
 		if reason == nil {
 			reason = ErrSpeechUnavailable
 		}
-		if a.cfg.CanonicalSynthesizer != nil {
+		if a.cfg.CanonicalSynthesizer != nil && voiceproto.SynthesisPurposeFromContext(ctx) != voiceproto.SynthesisPurposeExactRecall {
 			frames, err := a.cfg.CanonicalSynthesizer(ctx, text, format)
 			if err != nil {
 				return nil, "", fmt.Errorf("%w: canonical synthesizer: %v", reason, err)
@@ -828,7 +838,7 @@ func (a *Adapter) synthesizeSpeech(ctx context.Context, refID string, text strin
 	// Receipt playback must never open an isolated synthesis connection even if
 	// a missing-audio marker was discarded between TryTakeLocalSpeech and
 	// takeMissingAudio.
-	if voiceproto.SynthesisPurposeFromContext(ctx) == voiceproto.SynthesisPurposeReceipt {
+	if purpose := voiceproto.SynthesisPurposeFromContext(ctx); purpose == voiceproto.SynthesisPurposeReceipt || purpose == voiceproto.SynthesisPurposeExactRecall {
 		return nil, "", ErrSpeechUnavailable
 	}
 

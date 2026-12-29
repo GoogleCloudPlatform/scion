@@ -47,6 +47,13 @@ type localSpeechTaker interface {
 	TryTakeLocalSpeech(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, bool, error)
 }
 
+// localSpeechTranscriptTaker is localSpeechTaker that also returns the
+// provider's output transcript stored with cached audio, so transcript checks
+// on cached audio see the provider's own transcript.
+type localSpeechTranscriptTaker interface {
+	TryTakeLocalSpeechWithTranscript(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, string, bool, error)
+}
+
 // rateLimitedProvider wraps a per-session voiceproto.Provider with per-user
 // turn rate limiting and a Hub-wide concurrent provider-turn semaphore.
 type rateLimitedProvider struct {
@@ -154,10 +161,19 @@ func (p *rateLimitedProvider) synthesizeSpeech(ctx context.Context, refID string
 		return frames, "", err
 	}
 	// Cached local speech or local-only outcomes do not consume remote turn budget.
-	if lt, ok := p.inner.(localSpeechTaker); ok {
+	if lt, ok := p.inner.(localSpeechTranscriptTaker); ok && withTranscript {
+		if frames, transcript, handled, err := lt.TryTakeLocalSpeechWithTranscript(ctx, refID, text, format); handled {
+			return frames, transcript, err
+		}
+	} else if lt, ok := p.inner.(localSpeechTaker); ok {
 		if frames, handled, err := lt.TryTakeLocalSpeech(ctx, refID, text, format); handled {
 			return frames, "", err
 		}
+	}
+	// Exact recall is served only from cached provider audio: a miss never
+	// becomes a fresh provider turn or a budget charge.
+	if voiceproto.SynthesisPurposeFromContext(ctx) == voiceproto.SynthesisPurposeExactRecall {
+		return nil, "", voiceproto.ErrSpeechUnavailable
 	}
 	release, err := p.acquireTurn(ctx)
 	if err != nil {
