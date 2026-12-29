@@ -444,7 +444,7 @@ func TestSpokenPlay_AudioOnlyGemini_CompetingSources_FirstAndRepeatedMixedTurns(
 
 	// M1: distinct senders with overlap (2 unread Updates from BuildA & BuildB + 1 reply from BuildA).
 	// M2: 2 unread Updates from same sender BuildB + 1 reply from BuildA.
-	// Counter error / incomplete: cannot infer 0 Updates, so still clarify.
+	// Nil counter / counter error / incomplete: Updates state is unknown, never zero, so clarify.
 	fixtures := []struct {
 		name    string
 		counter UnreadUpdatesCounter
@@ -463,6 +463,10 @@ func TestSpokenPlay_AudioOnlyGemini_CompetingSources_FirstAndRepeatedMixedTurns(
 			},
 		},
 		{
+			name:    "missing_counter_nil",
+			counter: nil,
+		},
+		{
 			name: "counter_error_with_pending_reply",
 			counter: func(context.Context) (UnreadUpdatesCount, error) {
 				return UnreadUpdatesCount{}, errors.New("proactive store error")
@@ -476,36 +480,51 @@ func TestSpokenPlay_AudioOnlyGemini_CompetingSources_FirstAndRepeatedMixedTurns(
 		},
 	}
 
-	for _, fx := range fixtures {
-		t.Run(fx.name, func(t *testing.T) {
-			h := newUpdatesRoutingHarness(t, true, fx.counter)
-			h.deliverReply("repA", "BuildA", secretBody, true)
-			h.present()
+	// Exercise both independent first actions (list and play_pending) and repeats.
+	sequences := []struct {
+		name    string
+		actions []SpokenPlayIntentKind
+	}{
+		{
+			name:    "start_list_then_repeats",
+			actions: []SpokenPlayIntentKind{SpokenPlayList, SpokenPlayPending, SpokenPlayPending},
+		},
+		{
+			name:    "start_play_pending_then_repeats",
+			actions: []SpokenPlayIntentKind{SpokenPlayPending, SpokenPlayList, SpokenPlayPending},
+		},
+	}
 
-			// First and repeated mixed turns: list -> play_pending -> play_pending.
-			actions := []SpokenPlayIntentKind{SpokenPlayList, SpokenPlayPending, SpokenPlayPending}
-			for i, kind := range actions {
-				h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
-					return ProviderPlan{
-						PendingReplyCall: &PendingReplyCall{
-							ProviderToolCallID: "c_mixed",
-							Intent:             SpokenPlayIntent{Kind: kind},
-						},
-					}, nil
+	for _, fx := range fixtures {
+		for _, seq := range sequences {
+			t.Run(fx.name+"/"+seq.name, func(t *testing.T) {
+				h := newUpdatesRoutingHarness(t, true, fx.counter)
+				h.deliverReply("repA", "BuildA", secretBody, true)
+				h.present()
+
+				for i, kind := range seq.actions {
+					h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+						return ProviderPlan{
+							PendingReplyCall: &PendingReplyCall{
+								ProviderToolCallID: "c_mixed",
+								Intent:             SpokenPlayIntent{Kind: kind},
+							},
+						}, nil
+					}
+					got, _ := h.sayAudio()
+					if got != "Do you mean Updates or replies in Requests?" {
+						t.Fatalf("turn %d (kind=%d): caption = %q, want clarification", i+1, kind, got)
+					}
+					if strings.Contains(got, "BuildA") || strings.Contains(got, "BuildB") {
+						t.Fatalf("turn %d: clarification must not name any sender: %q", i+1, got)
+					}
+					if played := h.drainReplyPlay(); played != "" {
+						t.Fatalf("turn %d: competing-sources clarification played reply %q", i+1, played)
+					}
+					h.assertSafeInvariants(got, secretBody, "repA")
 				}
-				got, _ := h.sayAudio()
-				if got != "Do you mean Updates or replies in Requests?" {
-					t.Fatalf("turn %d (kind=%d): caption = %q, want clarification", i+1, kind, got)
-				}
-				if strings.Contains(got, "BuildA") || strings.Contains(got, "BuildB") {
-					t.Fatalf("turn %d: clarification must not name any sender: %q", i+1, got)
-				}
-				if played := h.drainReplyPlay(); played != "" {
-					t.Fatalf("turn %d: competing-sources clarification played reply %q", i+1, played)
-				}
-				h.assertSafeInvariants(got, secretBody, "repA")
-			}
-		})
+			})
+		}
 	}
 }
 
@@ -532,6 +551,27 @@ func TestSpokenPlay_AudioOnlyGemini_UpdatesOnlyAndNeither(t *testing.T) {
 			t.Fatalf("unverified audio-only turn must not state exact Updates count: %q", got)
 		}
 		h.assertSafeInvariants(got, "")
+	})
+
+	t.Run("missing_counter_nil_with_zero_replies_offers_safe_navigation", func(t *testing.T) {
+		h := newUpdatesRoutingHarness(t, true, nil)
+		h.present()
+		for _, kind := range []SpokenPlayIntentKind{SpokenPlayList, SpokenPlayPending} {
+			h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+				return ProviderPlan{
+					PendingReplyCall: &PendingReplyCall{
+						ProviderToolCallID: "c_nil_empty",
+						Intent:             SpokenPlayIntent{Kind: kind},
+					},
+				}, nil
+			}
+			got, _ := h.sayAudio()
+			want := "You have no pending replies. Open Updates to choose a card."
+			if got != want {
+				t.Fatalf("kind=%d: caption = %q, want %q", kind, got, want)
+			}
+			h.assertSafeInvariants(got, "")
+		}
 	})
 
 	t.Run("neither_replies_nor_updates", func(t *testing.T) {
@@ -653,4 +693,132 @@ func TestSpokenPlay_PositiveReplyControls_PreservedWithCompetingUpdates(t *testi
 			t.Fatalf("dispatched %d messages, want 0", n)
 		}
 	})
+}
+
+type alteredNumberSynthProvider struct {
+	catalogStubProvider
+	spokenTranscript string
+	synthCalls       int
+}
+
+func (p *alteredNumberSynthProvider) SynthesizeSpeechWithTranscript(_ context.Context, _, _ string, format AudioFormat, frameCount int) ([][]byte, string, error) {
+	p.synthCalls++
+	if frameCount <= 0 {
+		frameCount = 2
+	}
+	frames := make([][]byte, frameCount)
+	for i := range frames {
+		frames[i] = make([]byte, format.BytesPerFrame())
+	}
+	return frames, p.spokenTranscript, nil
+}
+
+// TestSpokenPlay_UpdatesNav_ExactVerificationBlocksAlteredSpokenNumber proves
+// that verified Updates count outcomes run through exact transcript
+// verification so an altered spoken number is never released as audio.
+func TestSpokenPlay_UpdatesNav_ExactVerificationBlocksAlteredSpokenNumber(t *testing.T) {
+	prov := &alteredNumberSynthProvider{
+		spokenTranscript: "You have five unread updates. Open Updates to choose a card.",
+	}
+	disp := NewSimDispatcher(defaultTestAgents())
+	sess := NewSession(prov, disp, SessionConfig{
+		SessionID:          "vs_updates_exact_verify",
+		CreditWindowFrames: DefaultCreditWindowFrames,
+		IdleTimeout:        30 * time.Second,
+		Clock:              newFakeClock().Now,
+	})
+	sess.SetSpokenPlayAllowed(true)
+	sess.SetProactiveAllowed(true)
+	ready := helloForCatalogTest(sess, []string{CapabilityPlayRetryV1, CapabilityProactive}, true)
+	sess.SetUnreadUpdatesCounter(func(context.Context) (UnreadUpdatesCount, error) {
+		return UnreadUpdatesCount{Count: 2, Complete: true}, nil
+	})
+	if err := sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{
+		V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: ready.Epoch, Presence: PresenceActive, MicState: MicStateOnDevice,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sess.DrainOutboundOrdered()
+
+	if err := sess.HandleInputStart(InputStartMessage{
+		V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch, UtteranceID: "u_num", StreamID: 1,
+		Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+	}, "req_u_num", "read pending updates"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.HandleInputEnd(context.Background(), InputEndMessage{
+		V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch, UtteranceID: "u_num", StreamID: 1,
+		Disposition: InputDispositionCommit, Reason: InputEndRelease,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	items := sess.DrainOutboundOrdered()
+	if prov.synthCalls == 0 {
+		t.Fatal("SynthesizeSpeechWithTranscript was not invoked; exact verification bypassed")
+	}
+	var captions []string
+	for _, it := range items {
+		if it.Frame != nil {
+			t.Fatal("altered-number audio frame was released")
+		}
+		switch m := it.Message.(type) {
+		case PlaybackStartMessage:
+			t.Fatalf("altered-number playback started: %+v", m)
+		case CaptionUpdateMessage:
+			if m.Speaker == CaptionSpeakerAssistant {
+				captions = append(captions, m.Text)
+			}
+		}
+	}
+	want := "You have two unread updates. Open Updates to choose a card."
+	if len(captions) != 2 || captions[0] != want || captions[1] != AudioUnavailableText {
+		t.Fatalf("captions = %q, want [%q %q]", captions, want, AudioUnavailableText)
+	}
+	if n := len(disp.SentDMs()); n != 0 {
+		t.Fatalf("dispatched %d messages, want 0", n)
+	}
+}
+
+// TestSpokenPlay_AudioOnlyGemini_AccessRevokedDuringCounterLookup verifies that
+// reply sender access is checked after the unlocked Updates counter lookup so a
+// sender revoked while the counter runs is never named or played.
+func TestSpokenPlay_AudioOnlyGemini_AccessRevokedDuringCounterLookup(t *testing.T) {
+	const secretBody = "REVOKED_MID_LOOKUP_SECRET"
+	for _, kind := range []SpokenPlayIntentKind{SpokenPlayList, SpokenPlayPending} {
+		t.Run(map[SpokenPlayIntentKind]string{SpokenPlayList: "list", SpokenPlayPending: "play_pending"}[kind], func(t *testing.T) {
+			allowed := true
+			h := newUpdatesRoutingHarness(t, true, func(context.Context) (UnreadUpdatesCount, error) {
+				// Simulate revocation occurring while s.mu is released during
+				// the Updates counter lookup.
+				allowed = false
+				return UnreadUpdatesCount{Count: 0, Complete: true}, nil
+			})
+			h.sess.SetAccessChecker(func(_ context.Context, senderAgentID string) bool {
+				return senderAgentID == "agent-builda" && allowed
+			})
+			h.deliverReply("repA", "BuildA", secretBody, true)
+			h.present()
+
+			h.provider.planFn = func(UtteranceRequest) (ProviderPlan, error) {
+				return ProviderPlan{
+					PendingReplyCall: &PendingReplyCall{
+						ProviderToolCallID: "c_revoked",
+						Intent:             SpokenPlayIntent{Kind: kind},
+					},
+				}, nil
+			}
+			got, _ := h.sayAudio()
+			if got != "You have no pending replies." {
+				t.Fatalf("caption = %q, want %q", got, "You have no pending replies.")
+			}
+			if strings.Contains(got, "BuildA") {
+				t.Fatalf("revoked sender BuildA was named after unlocked lookup: %q", got)
+			}
+			if played := h.drainReplyPlay(); played != "" {
+				t.Fatalf("revoked reply %q was played after unlocked lookup", played)
+			}
+			h.assertSafeInvariants(got, secretBody, "repA")
+		})
+	}
 }
