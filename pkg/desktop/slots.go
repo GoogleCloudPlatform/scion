@@ -98,12 +98,6 @@ func (m *BrokerDesktopManager) releaseSlotLocked(allocationID string) bool {
 	return true
 }
 
-// holdsSlotLocked reports whether allocationID currently holds a slot.
-func (m *BrokerDesktopManager) holdsSlotLocked(allocationID string) bool {
-	_, ok := m.slots[allocationID]
-	return ok
-}
-
 // ensureSlotLocked makes sure a physical workload that exists holds exactly
 // one slot, whatever else already references it: an existing claim is kept
 // (and re-labelled), never charged twice. Capacity is not checked because the
