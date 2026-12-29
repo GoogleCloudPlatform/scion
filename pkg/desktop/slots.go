@@ -57,6 +57,8 @@ type slotClaim struct {
 	projectID    string
 	desktopID    string
 	incarnation  int64
+	operationID  string
+	instanceID   string
 	owner        uint64
 	kind         slotKind
 }

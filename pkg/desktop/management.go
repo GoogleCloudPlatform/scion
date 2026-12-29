@@ -51,6 +51,10 @@ var (
 	ErrNotStopped = errors.New("desktop allocation is not stopped")
 	// ErrNotRunning: the verb requires a running allocation.
 	ErrNotRunning = errors.New("desktop allocation is not running")
+	// ErrCreateRefusedBeforeStart: the management provider definitively refused
+	// Create before dispatching or starting any workload. Only this error
+	// permits releasing the pending capacity claim immediately.
+	ErrCreateRefusedBeforeStart = errors.New("desktop management provider refused create before start")
 )
 
 // ManagementVerb is one Hub-to-broker lifecycle command.
@@ -119,6 +123,7 @@ type ExpectedAllocation struct {
 	ProjectID    string `json:"project_id"`
 	Incarnation  int64  `json:"incarnation"`
 	Revision     int64  `json:"revision"`
+	OperationID  string `json:"operation_id,omitempty"`
 	Name         string `json:"name,omitempty"`
 	SessionGen   int64  `json:"session_generation,omitempty"`
 	ControlGen   int64  `json:"control_generation,omitempty"`
@@ -135,10 +140,18 @@ type ManagementCommand struct {
 	AllocationID string               `json:"allocation_id,omitempty"`
 	Incarnation  int64                `json:"incarnation,omitempty"`
 	Revision     int64                `json:"revision,omitempty"`
+	OperationID  string               `json:"operation_id,omitempty"`
 	Launch       *CreateSpec          `json:"launch,omitempty"`
 	Expected     []ExpectedAllocation `json:"expected,omitempty"`
 	IssuedAt     time.Time            `json:"issued_at"`
 	MAC          []byte               `json:"mac,omitempty"`
+}
+
+func (c ManagementCommand) effectiveOperationID() string {
+	if c.Verb == VerbCreate && c.Launch != nil {
+		return c.Launch.OperationID
+	}
+	return c.OperationID
 }
 
 func (c ManagementCommand) macInput() []byte {
@@ -203,8 +216,10 @@ type ManagementResult struct {
 }
 
 type quarantinedAllocation struct {
-	entry  ProviderEntry
-	reason string
+	entry       ProviderEntry
+	operationID string
+	instanceID  string
+	reason      string
 }
 
 // cmdFence is the last accepted mutating command for one allocation.
@@ -212,6 +227,7 @@ type cmdFence struct {
 	incarnation int64
 	revision    int64
 	verb        ManagementVerb
+	operationID string
 	result      *ManagementResult
 	terminal    bool
 }
@@ -291,11 +307,37 @@ func (m *BrokerDesktopManager) Quarantined() []string {
 // pair is refused, an exact repeat returns the first answer without a second
 // effect.
 func (m *BrokerDesktopManager) Execute(ctx context.Context, c ManagementCommand) (ManagementResult, error) {
+	if m.configErr != nil {
+		return ManagementResult{}, m.configErr
+	}
 	if c.Verb == VerbInventory {
+		if c.OperationID != "" {
+			return ManagementResult{}, fmt.Errorf("%w: inventory command must not carry top-level operation_id", ErrOperationMismatch)
+		}
 		return m.reconcile(ctx, c.Expected)
 	}
 	if c.AllocationID == "" {
 		return ManagementResult{}, fmt.Errorf("%w: allocation ID is required", ErrCommandScope)
+	}
+	if c.Verb == VerbCreate {
+		if c.OperationID != "" {
+			return ManagementResult{}, fmt.Errorf("%w: create command must carry operation_id only in launch", ErrOperationMismatch)
+		}
+		if c.Launch == nil || !c.Launch.valid() ||
+			c.Launch.AllocationID != c.AllocationID || c.Launch.ProjectID != c.ProjectID ||
+			c.Launch.DesktopID != c.DesktopID || c.Launch.Incarnation != c.Incarnation {
+			return ManagementResult{}, fmt.Errorf("%w: create launch does not match the command", ErrOperationMismatch)
+		}
+	}
+	if m.managementOnly() {
+		switch c.Verb {
+		case VerbStop, VerbStart, VerbRestart:
+			return ManagementResult{}, fmt.Errorf("%w: %s is not supported in management-only mode", ErrManagementOnlyUnsupported, c.Verb)
+		case VerbInspect, VerbHealth, VerbDelete:
+			if c.OperationID == "" {
+				return ManagementResult{}, fmt.Errorf("%w: %s requires operation_id in management-only mode", ErrOperationMismatch, c.Verb)
+			}
+		}
 	}
 	lock := m.allocLock(c.AllocationID)
 	lock.Lock()
@@ -321,9 +363,17 @@ func (m *BrokerDesktopManager) Execute(ctx context.Context, c ManagementCommand)
 	case VerbCreate:
 		res, err = m.execCreate(ctx, c)
 	case VerbInspect:
-		res, err = m.execInspect(ctx, c)
+		if m.managementOnly() {
+			res, err = m.execInspectManagement(ctx, c)
+		} else {
+			res, err = m.execInspect(ctx, c)
+		}
 	case VerbHealth:
-		res, err = m.execHealth(c)
+		if m.managementOnly() {
+			res, err = m.execHealthManagement(ctx, c)
+		} else {
+			res, err = m.execHealth(c)
+		}
 	case VerbStop:
 		res, err = m.execStop(ctx, c)
 	case VerbStart:
@@ -331,7 +381,11 @@ func (m *BrokerDesktopManager) Execute(ctx context.Context, c ManagementCommand)
 	case VerbRestart:
 		res, err = m.execRestart(ctx, c)
 	case VerbDelete:
-		res, err = m.execDelete(ctx, c)
+		if m.managementOnly() {
+			res, err = m.execDeleteManagement(ctx, c)
+		} else {
+			res, err = m.execDelete(ctx, c)
+		}
 	}
 	if err != nil {
 		return ManagementResult{}, err
@@ -343,14 +397,18 @@ func (m *BrokerDesktopManager) Execute(ctx context.Context, c ManagementCommand)
 	return res, nil
 }
 
-// checkScope refuses a command whose project or desktop differs from the
-// record this broker holds for the allocation.
+// checkScope refuses a command whose project, desktop or operation differs
+// from the record this broker holds for the allocation.
 func (m *BrokerDesktopManager) checkScope(c ManagementCommand) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	opID := c.effectiveOperationID()
 	if a, ok := m.allocations[c.AllocationID]; ok {
 		if a.ProjectID != c.ProjectID || a.DesktopID != c.DesktopID {
 			return fmt.Errorf("%w: allocation %s is bound to another project or desktop", ErrCommandScope, c.AllocationID)
+		}
+		if (m.managementOnly() || (a.OperationID != "" && opID != "")) && a.OperationID != opID {
+			return fmt.Errorf("%w: allocation %s is bound to another operation", ErrOperationMismatch, c.AllocationID)
 		}
 	}
 	if _, ok := m.ambiguous[c.AllocationID]; ok {
@@ -359,6 +417,9 @@ func (m *BrokerDesktopManager) checkScope(c ManagementCommand) error {
 	if q, ok := m.quarantined[c.AllocationID]; ok {
 		if q.entry.ProjectID != c.ProjectID || q.entry.DesktopID != c.DesktopID {
 			return fmt.Errorf("%w: allocation %s is quarantined under another identity", ErrCommandScope, c.AllocationID)
+		}
+		if m.managementOnly() && q.operationID != "" && opID != "" && q.operationID != opID {
+			return fmt.Errorf("%w: allocation %s is quarantined under another operation", ErrOperationMismatch, c.AllocationID)
 		}
 	}
 	return nil
@@ -374,8 +435,12 @@ func (m *BrokerDesktopManager) checkFence(c ManagementCommand) (*ManagementResul
 	if !ok {
 		return nil, nil
 	}
+	opID := c.effectiveOperationID()
 	if f.terminal {
 		if c.Verb == VerbDelete && f.result != nil {
+			if (f.operationID != "" || opID != "") && f.operationID != opID {
+				return nil, fmt.Errorf("%w: terminal delete carried operation %q, got %q", ErrOperationMismatch, f.operationID, opID)
+			}
 			r := *f.result
 			r.Released = false
 			return &r, nil
@@ -393,6 +458,14 @@ func (m *BrokerDesktopManager) checkFence(c ManagementCommand) (*ManagementResul
 		if f.verb != c.Verb {
 			return nil, fmt.Errorf("%w: revision %d already carried %s", ErrStaleCommand, c.Revision, f.verb)
 		}
+		if (f.operationID != "" || opID != "") && f.operationID != opID {
+			return nil, fmt.Errorf("%w: revision %d already carried operation %q", ErrOperationMismatch, c.Revision, f.operationID)
+		}
+		if m.managementOnly() && c.Verb == VerbCreate {
+			// Management-only mode never returns historical Create success as
+			// current liveness: fall through to exact-instance Inspect.
+			return nil, nil
+		}
 		r := *f.result
 		return &r, nil
 	}
@@ -402,7 +475,14 @@ func (m *BrokerDesktopManager) checkFence(c ManagementCommand) (*ManagementResul
 func (m *BrokerDesktopManager) advanceFence(c ManagementCommand, res ManagementResult) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	f := &cmdFence{incarnation: c.Incarnation, revision: c.Revision, verb: c.Verb, result: &res, terminal: c.Verb == VerbDelete}
+	f := &cmdFence{
+		incarnation: c.Incarnation,
+		revision:    c.Revision,
+		verb:        c.Verb,
+		operationID: c.effectiveOperationID(),
+		result:      &res,
+		terminal:    c.Verb == VerbDelete,
+	}
 	if old, ok := m.fences[c.AllocationID]; ok && old.incarnation > f.incarnation {
 		f.incarnation = old.incarnation
 	}
@@ -419,7 +499,12 @@ func (m *BrokerDesktopManager) execCreate(ctx context.Context, c ManagementComma
 	if err != nil {
 		return ManagementResult{}, err
 	}
-	return ManagementResult{Incarnation: alloc.Incarnation, Revision: c.Revision, State: StateLive}, nil
+	return ManagementResult{
+		Incarnation:       alloc.Incarnation,
+		Revision:          c.Revision,
+		State:             StateLive,
+		ProviderConfirmed: m.managementOnly(),
+	}, nil
 }
 
 // providerEntry finds allocationID in the provider's own inventory.
@@ -799,6 +884,12 @@ func (m *BrokerDesktopManager) finishDelete(id string, kind tombstone) (released
 // provider does not list is reported absent, which is only possible because
 // the provider answered. Admission opens only after this succeeds.
 func (m *BrokerDesktopManager) reconcile(ctx context.Context, expected []ExpectedAllocation) (ManagementResult, error) {
+	if m.configErr != nil {
+		return ManagementResult{}, m.configErr
+	}
+	if m.managementOnly() {
+		return m.reconcileManagement(ctx, expected)
+	}
 	m.reconcileMu.Lock()
 	defer m.reconcileMu.Unlock()
 	res := ManagementResult{Verb: VerbInventory}
