@@ -774,8 +774,18 @@ export class VoiceController {
     {
       readonly kind: 'proactive_update' | 'proactive_digest';
       readonly targetId: string;
+      readonly epoch: number;
+      readonly generation: number;
       readonly rendition?: RenditionKind;
       readonly suppressed?: boolean;
+    }
+  > = {};
+  private currentProactivePlaybackByTarget: Record<
+    string,
+    {
+      readonly playbackId: string;
+      readonly epoch: number;
+      readonly generation: number;
     }
   > = {};
   private proactiveUpdateCaptions: Record<string, VoiceCaptionEntry> = {};
@@ -1982,9 +1992,49 @@ export class VoiceController {
   prepareChatHandoff(): void {
     this.disconnect();
     this.captions = [];
+    this.playbackProactiveMeta = {};
+    this.currentProactivePlaybackByTarget = {};
     this.proactiveUpdateCaptions = {};
     this.proactiveDigestCaptions = {};
     this.notify();
+  }
+
+  /**
+   * Clears cached spoken captions for redacted, revoked, or removed proactive
+   * Update cards and suppresses any still-in-flight captions for those cards so
+   * sensitive text cannot redisplay or fall through to Requests.
+   */
+  clearProactiveUpdateCaptions(updateIds: readonly string[]): void {
+    const idSet = new Set(updateIds.map((id) => id.trim()).filter((id) => id.length > 0));
+    if (idSet.size === 0) return;
+
+    let captionsChanged = false;
+    const nextCaptions: Record<string, VoiceCaptionEntry> = { ...this.proactiveUpdateCaptions };
+    for (const id of idSet) {
+      if (id in nextCaptions) {
+        delete nextCaptions[id];
+        captionsChanged = true;
+      }
+    }
+    if (captionsChanged) {
+      this.proactiveUpdateCaptions = nextCaptions;
+    }
+
+    let metaChanged = false;
+    const nextMeta = { ...this.playbackProactiveMeta };
+    for (const [playbackId, meta] of Object.entries(nextMeta)) {
+      if (meta.kind === 'proactive_update' && idSet.has(meta.targetId) && !meta.suppressed) {
+        nextMeta[playbackId] = { ...meta, suppressed: true };
+        metaChanged = true;
+      }
+    }
+    if (metaChanged) {
+      this.playbackProactiveMeta = nextMeta;
+    }
+
+    if (captionsChanged) {
+      this.notify();
+    }
   }
 
   /**
@@ -5263,6 +5313,7 @@ export class VoiceController {
       this.playbackRenditions = {};
       this.playbackAttemptIds = {};
       this.playbackProactiveMeta = {};
+      this.currentProactivePlaybackByTarget = {};
       this.proactiveUpdateCaptions = {};
       this.proactiveDigestCaptions = {};
       this.supersededAttemptIds.clear();
@@ -5730,6 +5781,14 @@ export class VoiceController {
           ...this.proactiveCards.filter((c) => c.update_id !== msg.update_id),
           msg,
         ];
+        if (
+          !msg.summary?.trim() ||
+          msg.delivery_status === 'dismissed' ||
+          msg.delivery_status === 'superseded' ||
+          msg.delivery_status === 'expired'
+        ) {
+          this.clearProactiveUpdateCaptions([msg.update_id]);
+        }
         getVoiceProactiveStore().notifyLiveUpdateWake(msg.update_id);
         this.notify();
         break;
@@ -6497,7 +6556,23 @@ export class VoiceController {
   }
 
   private handlePlaybackStart(msg: PlaybackStartMessage): void {
-    if (msg.generation < this.activePlaybackGeneration) return;
+    if (msg.generation < this.activePlaybackGeneration) {
+      if (
+        (msg.kind === 'proactive_update' || msg.kind === 'proactive_digest') &&
+        Array.isArray(msg.message_ids) &&
+        typeof msg.message_ids[0] === 'string' &&
+        msg.message_ids[0].trim().length > 0
+      ) {
+        this.recordPlaybackProactiveMeta(msg.playback_id, {
+          kind: msg.kind,
+          targetId: msg.message_ids[0].trim(),
+          epoch: msg.epoch,
+          generation: msg.generation,
+          suppressed: true,
+        });
+      }
+      return;
+    }
     if (msg.kind === 'reply' && msg.attempt_id) {
       if (
         this.supersededAttemptIds.has(msg.attempt_id) ||
@@ -6535,6 +6610,8 @@ export class VoiceController {
         this.recordPlaybackProactiveMeta(msg.playback_id, {
           kind: msg.kind,
           targetId: mutedTargetId,
+          epoch: msg.epoch,
+          generation: msg.generation,
           suppressed: true,
         });
       }
@@ -6627,11 +6704,35 @@ export class VoiceController {
       typeof msg.message_ids[0] === 'string' &&
       msg.message_ids[0].trim().length > 0
     ) {
-      this.recordPlaybackProactiveMeta(msg.playback_id, {
-        kind: msg.kind,
-        targetId: msg.message_ids[0].trim(),
-        ...(msg.rendition !== undefined ? { rendition: msg.rendition } : {}),
-      });
+      const targetId = msg.message_ids[0].trim();
+      const targetKey = `${msg.kind}:${targetId}`;
+      const prevFence = this.currentProactivePlaybackByTarget[targetKey];
+      const isStaleStart =
+        prevFence !== undefined &&
+        (msg.epoch < prevFence.epoch ||
+          (msg.epoch === prevFence.epoch && msg.generation < prevFence.generation));
+      if (isStaleStart) {
+        this.recordPlaybackProactiveMeta(msg.playback_id, {
+          kind: msg.kind,
+          targetId,
+          epoch: msg.epoch,
+          generation: msg.generation,
+          suppressed: true,
+        });
+      } else {
+        this.recordCurrentProactiveTargetPlayback(targetKey, {
+          playbackId: msg.playback_id,
+          epoch: msg.epoch,
+          generation: msg.generation,
+        });
+        this.recordPlaybackProactiveMeta(msg.playback_id, {
+          kind: msg.kind,
+          targetId,
+          epoch: msg.epoch,
+          generation: msg.generation,
+          ...(msg.rendition !== undefined ? { rendition: msg.rendition } : {}),
+        });
+      }
     }
     // Never clear transient playback errors on a cue alone; for replies, wait until
     // the first reply audio frame is actually accepted/rendered.
@@ -7285,6 +7386,8 @@ export class VoiceController {
     meta: {
       readonly kind: 'proactive_update' | 'proactive_digest';
       readonly targetId: string;
+      readonly epoch: number;
+      readonly generation: number;
       readonly rendition?: RenditionKind;
       readonly suppressed?: boolean;
     }
@@ -7298,6 +7401,26 @@ export class VoiceController {
       delete nextMeta[keys[0]];
     }
     this.playbackProactiveMeta = nextMeta;
+  }
+
+  private recordCurrentProactiveTargetPlayback(
+    targetKey: string,
+    fence: {
+      readonly playbackId: string;
+      readonly epoch: number;
+      readonly generation: number;
+    }
+  ): void {
+    const nextFences = { ...this.currentProactivePlaybackByTarget };
+    if (targetKey in nextFences) {
+      delete nextFences[targetKey];
+    }
+    nextFences[targetKey] = fence;
+    const keys = Object.keys(nextFences);
+    if (keys.length > MAX_PLAYBACK_MESSAGE_IDS) {
+      delete nextFences[keys[0]];
+    }
+    this.currentProactivePlaybackByTarget = nextFences;
   }
 
   private setBoundedProactiveCaption(
@@ -7327,6 +7450,10 @@ export class VoiceController {
   private markProactiveCaptionCompleted(playbackId: string): void {
     const meta = this.playbackProactiveMeta[playbackId];
     if (!meta || meta.suppressed || !meta.targetId) return;
+    const fence = this.currentProactivePlaybackByTarget[`${meta.kind}:${meta.targetId}`];
+    if (fence && fence.playbackId !== playbackId) {
+      return;
+    }
     const map =
       meta.kind === 'proactive_update'
         ? this.proactiveUpdateCaptions
@@ -7360,10 +7487,51 @@ export class VoiceController {
       if (proactiveMeta.suppressed || !proactiveMeta.targetId) {
         return;
       }
+      const targetKey = `${proactiveMeta.kind}:${proactiveMeta.targetId}`;
+      const fence = this.currentProactivePlaybackByTarget[targetKey];
+      const msgGeneration = msg.generation ?? proactiveMeta.generation;
+      if (fence) {
+        if (msg.playback_id !== fence.playbackId) {
+          return;
+        }
+        if (
+          msg.epoch < fence.epoch ||
+          (msg.epoch === fence.epoch && msgGeneration < fence.generation)
+        ) {
+          return;
+        }
+      }
+      const currentMap =
+        proactiveMeta.kind === 'proactive_update'
+          ? this.proactiveUpdateCaptions
+          : this.proactiveDigestCaptions;
+      const existing = currentMap[proactiveMeta.targetId];
+      if (existing) {
+        if (msg.epoch < existing.epoch) {
+          return;
+        }
+        if (
+          msg.epoch === existing.epoch &&
+          existing.generation !== undefined &&
+          msgGeneration < existing.generation
+        ) {
+          return;
+        }
+        if (existing.playbackId === msg.playback_id) {
+          if (msg.seq < existing.seq) {
+            return;
+          }
+          if (existing.final && !msg.final) {
+            return;
+          }
+        }
+      }
       const resolvedProactiveRendition = msg.rendition ?? proactiveMeta.rendition;
       const playbackCompleted =
-        Boolean(msg.playback_id && this.completedPlaybackIds.includes(msg.playback_id)) &&
-        !msg.interrupted;
+        Boolean(
+          (msg.playback_id && this.completedPlaybackIds.includes(msg.playback_id)) ||
+          (existing?.playbackId === msg.playback_id && existing.playbackCompleted)
+        ) && !msg.interrupted;
       const entry: VoiceCaptionEntry = {
         epoch: msg.epoch,
         spanId: msg.span_id,
@@ -7373,7 +7541,7 @@ export class VoiceController {
         interrupted: Boolean(msg.interrupted),
         seq: msg.seq,
         ...(msg.playback_id !== undefined ? { playbackId: msg.playback_id } : {}),
-        ...(msg.generation !== undefined ? { generation: msg.generation } : {}),
+        generation: msgGeneration,
         ...(resolvedProactiveRendition !== undefined
           ? { rendition: resolvedProactiveRendition }
           : {}),

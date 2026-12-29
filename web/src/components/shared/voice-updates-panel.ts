@@ -268,10 +268,20 @@ function isActionableStatus(update: VoiceProactiveUpdate): boolean {
   }
 }
 
+function isUpdateCaptionWithheld(update: VoiceProactiveUpdate): boolean {
+  return (
+    !update.summary?.trim() ||
+    update.delivery_status === 'dismissed' ||
+    update.delivery_status === 'superseded' ||
+    update.delivery_status === 'expired'
+  );
+}
+
 export interface VoiceManualPlayControllerSeam {
   getManualPlayBinding(): VoiceManualPlayBinding;
   subscribe(listener: (state: VoiceControllerState) => void): () => void;
   stopPlayback?(reason?: string): void;
+  clearProactiveUpdateCaptions?(updateIds: readonly string[]): void;
   needsManualPlayOutputUnlock?(): boolean;
   prepareManualPlayOutput?(options?: {
     timeoutMs?: number;
@@ -1153,7 +1163,9 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         );
       }
 
+      const prevUpdates = this.updates;
       this.updates = merged;
+      this.pruneRevokedOrRedactedCaptions(prevUpdates, merged, isCompleteFullSnapshot);
       this.cursor = useCursor > 0 ? Math.max(this.cursor, res.next_cursor) : res.next_cursor;
       this.staleError = null;
       this.hasInitialLoad = true;
@@ -1418,7 +1430,9 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         this.earlyRefusedAttemptIdByUpdate.delete(update.id);
       }
 
+      const prevUpdates = this.updates;
       this.updates = reconcileProactiveUpdates(this.updates, [res.update]);
+      this.pruneRevokedOrRedactedCaptions(prevUpdates, this.updates, false);
       this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
       if (!accepted.accepted) return;
       this.manualPlayRevision++;
@@ -1476,7 +1490,14 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         ...(laterMode ? { later_mode: laterMode } : {}),
         expected_revision: update.revision,
       });
+      const prevUpdates = this.updates;
       this.updates = reconcileProactiveUpdates(this.updates, [res.update]);
+      this.pruneRevokedOrRedactedCaptions(
+        prevUpdates,
+        this.updates,
+        false,
+        action === 'dismiss' ? [update.id] : []
+      );
       this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
 
       if (action === 'dismiss') {
@@ -1535,6 +1556,50 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     }
   }
 
+  private pruneRevokedOrRedactedCaptions(
+    prevUpdates: readonly VoiceProactiveUpdate[],
+    nextUpdates: readonly VoiceProactiveUpdate[],
+    isCompleteFullSnapshot: boolean,
+    explicitClearIds: readonly string[] = []
+  ): void {
+    const idsToClear = new Set<string>(explicitClearIds);
+    const nextIds = new Set<string>();
+    for (const item of nextUpdates) {
+      nextIds.add(item.id);
+      if (isUpdateCaptionWithheld(item)) {
+        idsToClear.add(item.id);
+      }
+    }
+    if (isCompleteFullSnapshot) {
+      for (const prev of prevUpdates) {
+        if (!nextIds.has(prev.id)) {
+          idsToClear.add(prev.id);
+        }
+      }
+      for (const id of Object.keys(this.proactiveUpdateCaptions)) {
+        if (!nextIds.has(id)) {
+          idsToClear.add(id);
+        }
+      }
+    }
+    if (idsToClear.size === 0) return;
+
+    const clearList = Array.from(idsToClear);
+    this.activeManualPlayController()?.clearProactiveUpdateCaptions?.(clearList);
+
+    let localChanged = false;
+    const nextLocal = { ...this.proactiveUpdateCaptions };
+    for (const id of clearList) {
+      if (id in nextLocal) {
+        delete nextLocal[id];
+        localChanged = true;
+      }
+    }
+    if (localChanged) {
+      this.proactiveUpdateCaptions = nextLocal;
+    }
+  }
+
   private async handleConflictRefetch(
     updateId: string,
     canApply: () => boolean = () => this.connected
@@ -1546,6 +1611,8 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         includeArchived: true,
       });
       if (!canApply()) return;
+      const prevUpdates = this.updates;
+      const isCompleteFullSnapshot = !res.truncated;
       this.updates = res.truncated
         ? reconcileProactiveUpdates(this.updates, res.updates)
         : reconcileFullProactiveSnapshot(this.updates, res.updates);
@@ -1553,6 +1620,12 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       this.staleError = null;
       this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
       const refreshed = res.updates.find((u) => u.id === updateId);
+      this.pruneRevokedOrRedactedCaptions(
+        prevUpdates,
+        this.updates,
+        isCompleteFullSnapshot,
+        refreshed ? [] : [updateId]
+      );
       if (refreshed) {
         const badge = getUpdateStatusBadge(refreshed.delivery_status);
         this.conflictNotice = `Update state changed: ${badge.label}.`;
@@ -1603,7 +1676,9 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     const decisionHref = update.category === 'decision' ? buildUpdateDecisionHref(update) : null;
     const muteCopy = formatMuteSourceCopy(update.sender_agent_slug, update.project_slug);
     const scopeHintId = `card-action-scope-${update.id}`;
-    const rawSpokenCaption = this.proactiveUpdateCaptions[update.id];
+    const rawSpokenCaption = isUpdateCaptionWithheld(update)
+      ? undefined
+      : this.proactiveUpdateCaptions[update.id];
     const spokenCaption =
       rawSpokenCaption && rawSpokenCaption.text.trim().length > 0 ? rawSpokenCaption : null;
     const spokenCaptionMeta = spokenCaption

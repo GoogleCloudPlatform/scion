@@ -2821,4 +2821,129 @@ describe('live WS wake, full paginated Refresh, cursor semantics, and concurrenc
       el.shadowRoot!.querySelector('[data-update-spoken-caption-label="upd-cap-2"]')?.textContent
     ).toBe('Spoken caption');
   });
+
+  it('clears and withholds cached spoken captions when a card summary is redacted or a card is revoked/removed', async () => {
+    const store = new VoiceProactiveStore();
+    let currentRows: VoiceProactiveUpdate[] = [
+      makeUpdate({
+        id: 'upd-sec-1',
+        delivery_status: 'spoken',
+        summary: 'Initial non-redacted summary.',
+        cursor_seq: 10,
+        revision: 1,
+      }),
+      makeUpdate({
+        id: 'upd-sec-2',
+        delivery_status: 'spoken',
+        summary: 'Card that will be revoked.',
+        cursor_seq: 11,
+        revision: 1,
+      }),
+    ];
+
+    fetchMock.mockImplementation((input: string) => {
+      const url = new URL(input, 'http://localhost');
+      if (url.pathname === '/api/v1/voice/updates') {
+        return Promise.resolve(
+          jsonRes({
+            updates: currentRows,
+            next_cursor: 12,
+            server_time: '2026-12-28T20:02:00Z',
+            unread_pending_count: 0,
+          })
+        );
+      }
+      return Promise.resolve(jsonRes({ error: { message: `unexpected: ${input}` } }, 500));
+    });
+
+    let listener: ((state: VoiceControllerState) => void) | null = null;
+    const clearedIds: string[][] = [];
+    const emitState = (partial: Partial<VoiceControllerState>): void => {
+      listener?.({
+        playbackActive: false,
+        activePlaybackId: null,
+        activeProactivePlaybackUpdateIds: [],
+        captions: [],
+        proactiveUpdateCaptions: {},
+        ...partial,
+      } as VoiceControllerState);
+    };
+
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    el.manualPlayController = {
+      getManualPlayBinding: () => ({
+        connected: true,
+        playbackOwner: true,
+        installationId: store.getState().installationId,
+        deviceId: 'vd_sec',
+        sessionId: 'vs_sec',
+        sessionEpoch: 1,
+        leaseGeneration: 1,
+      }),
+      clearProactiveUpdateCaptions: (ids) => {
+        clearedIds.push([...ids]);
+      },
+      subscribe: (cb) => {
+        listener = cb;
+        return () => {
+          listener = null;
+        };
+      },
+    };
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-sec-1"]')).toBeTruthy();
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-sec-2"]')).toBeTruthy();
+    });
+
+    emitState({
+      proactiveUpdateCaptions: {
+        'upd-sec-1': {
+          epoch: 1,
+          spanId: 'cap_sec_1',
+          speaker: 'assistant',
+          text: 'Sensitive caption text 1',
+          final: true,
+          interrupted: false,
+          seq: 1,
+          playbackId: 'pb_sec_1',
+          playbackCompleted: true,
+        },
+        'upd-sec-2': {
+          epoch: 1,
+          spanId: 'cap_sec_2',
+          speaker: 'assistant',
+          text: 'Sensitive caption text 2',
+          final: true,
+          interrupted: false,
+          seq: 2,
+          playbackId: 'pb_sec_2',
+          playbackCompleted: true,
+        },
+      },
+    });
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-update-spoken-caption="upd-sec-1"]')).toBeTruthy();
+    expect(el.shadowRoot!.querySelector('[data-update-spoken-caption="upd-sec-2"]')).toBeTruthy();
+
+    // Full snapshot refresh: upd-sec-1 summary is cleared/redacted, upd-sec-2 is revoked/removed.
+    currentRows = [
+      makeUpdate({
+        id: 'upd-sec-1',
+        delivery_status: 'spoken',
+        summary: '',
+        cursor_seq: 12,
+        revision: 2,
+      }),
+    ];
+    await el.loadUpdates(false);
+    await el.updateComplete;
+
+    expect(clearedIds.flat()).toEqual(expect.arrayContaining(['upd-sec-1', 'upd-sec-2']));
+    expect(el.shadowRoot!.querySelector('[data-update-card="upd-sec-2"]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-update-spoken-caption="upd-sec-1"]')).toBeNull();
+    expect(el.shadowRoot!.textContent).not.toContain('Sensitive caption text 1');
+    expect(el.shadowRoot!.textContent).not.toContain('Sensitive caption text 2');
+  });
 });

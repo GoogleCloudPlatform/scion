@@ -6778,8 +6778,8 @@ describe('VoiceController', () => {
             speaker: 'assistant',
             span_id: 'cap_upd_2',
             seq: 3,
-            text: 'Build agent finished on Atlas.',
-            final: true,
+            text: 'Build agent finished',
+            final: false,
             playback_id: 'pb_upd_2',
             generation: 2,
           })
@@ -6788,8 +6788,95 @@ describe('VoiceController', () => {
         expect(controller.getState().proactiveUpdateCaptions?.['upd-1']).toMatchObject({
           spanId: 'cap_upd_2',
           playbackId: 'pb_upd_2',
+          text: 'Build agent finished',
+          final: false,
+        });
+
+        // Stale late interrupted and late final captions for generation 1 (pb_upd_1) after
+        // generation 2 replay must be suppressed rather than overwriting pb_upd_2 or leaking to Requests.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_upd_1',
+            seq: 4,
+            text: 'Earlier interrupted playback',
+            final: true,
+            interrupted: true,
+            playback_id: 'pb_upd_1',
+            generation: 1,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_upd_1',
+            seq: 5,
+            text: 'Earlier late final playback',
+            final: true,
+            playback_id: 'pb_upd_1',
+            generation: 1,
+          })
+        );
+        expect(controller.getState().proactiveUpdateCaptions?.['upd-1']).toMatchObject({
+          spanId: 'cap_upd_2',
+          playbackId: 'pb_upd_2',
+          text: 'Build agent finished',
+          final: false,
+        });
+        expect(controller.getState().captions).toEqual([]);
+        expect(controller.getState().feedItems).toEqual([]);
+
+        // Valid late final for the CURRENT playback (pb_upd_2) after completion is retained.
+        sockets[0].receive(
+          encodeAudioFrame({
+            version: 1,
+            kind: FrameKind.Playback,
+            flags: 0,
+            streamId: 2,
+            epoch: 1,
+            generation: 2,
+            sequence: 0,
+            payload: new Uint8Array(960).fill(2),
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.end',
+            epoch: 1,
+            playback_id: 'pb_upd_2',
+            generation: 2,
+            reason: 'generated',
+            last_sent_seq: 0,
+          })
+        );
+        audio.renderedCallback?.(2, 0);
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_upd_2',
+            seq: 6,
+            text: 'Build agent finished on Atlas.',
+            final: true,
+            playback_id: 'pb_upd_2',
+            generation: 2,
+          })
+        );
+        expect(controller.getState().proactiveUpdateCaptions?.['upd-1']).toMatchObject({
+          spanId: 'cap_upd_2',
+          playbackId: 'pb_upd_2',
           text: 'Build agent finished on Atlas.',
           final: true,
+          playbackCompleted: true,
         });
         expect(controller.getState().captions).toEqual([]);
         expect(controller.getState().feedItems).toEqual([]);
@@ -6866,7 +6953,7 @@ describe('VoiceController', () => {
           })
         );
 
-        // proactive_digest routes to proactiveDigestCaptions and never leaks into Requests.
+        // proactive_digest routes to proactiveDigestCaptions, fences stale replays, and retains valid current late finals.
         sockets[0].receive(
           JSON.stringify({
             v: 1,
@@ -6902,6 +6989,151 @@ describe('VoiceController', () => {
           playbackId: 'pb_dig_1',
           text: 'You have 2 updates from 1 project.',
         });
+
+        // Replay digest with pb_dig_2 (gen 2), then deliver late interrupted for pb_dig_1 (gen 1)
+        // and valid late final for pb_dig_2 (gen 2).
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 1,
+            playback_id: 'pb_dig_2',
+            stream_id: 10,
+            generation: 2,
+            message_ids: ['dig-1'],
+            kind: 'proactive_digest',
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_dig_2',
+            seq: 1,
+            text: 'You have 2 updates',
+            final: false,
+            playback_id: 'pb_dig_2',
+            generation: 2,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_dig_1',
+            seq: 2,
+            text: 'Stale interrupted digest caption',
+            final: true,
+            interrupted: true,
+            playback_id: 'pb_dig_1',
+            generation: 1,
+          })
+        );
+        expect(controller.getState().proactiveDigestCaptions?.['dig-1']).toMatchObject({
+          spanId: 'cap_dig_2',
+          playbackId: 'pb_dig_2',
+          text: 'You have 2 updates',
+          final: false,
+        });
+        expect(controller.getState().captions).toEqual([]);
+
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_dig_2',
+            seq: 2,
+            text: 'You have 2 updates from 1 project.',
+            final: true,
+            playback_id: 'pb_dig_2',
+            generation: 2,
+          })
+        );
+        expect(controller.getState().proactiveDigestCaptions?.['dig-1']).toMatchObject({
+          spanId: 'cap_dig_2',
+          playbackId: 'pb_dig_2',
+          text: 'You have 2 updates from 1 project.',
+          final: true,
+        });
+        expect(controller.getState().captions).toEqual([]);
+
+        // Redacted or revoked proactive.card clears cached spoken caption and suppresses in-flight captions for that card.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 1,
+            playback_id: 'pb_redact_1',
+            stream_id: 11,
+            generation: 3,
+            message_ids: ['upd-redact'],
+            kind: 'proactive_update',
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_redact_1',
+            seq: 1,
+            text: 'Sensitive update details.',
+            final: false,
+            playback_id: 'pb_redact_1',
+            generation: 3,
+          })
+        );
+        expect(controller.getState().proactiveUpdateCaptions?.['upd-redact']?.text).toBe(
+          'Sensitive update details.'
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'proactive.card',
+            epoch: 1,
+            update_id: 'upd-redact',
+            cursor_seq: 50,
+            revision: 2,
+            sender: 'Build',
+            project: 'Atlas',
+            category: 'blocker',
+            topic_state: 'open',
+            delivery_status: 'card_only',
+            summary: '',
+            created_at: '2026-12-28T20:02:00Z',
+          })
+        );
+        expect(controller.getState().proactiveUpdateCaptions?.['upd-redact']).toBeUndefined();
+        // Late final caption for the redacted card is suppressed and never leaks to Requests.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_redact_1',
+            seq: 2,
+            text: 'Sensitive update details final.',
+            final: true,
+            playback_id: 'pb_redact_1',
+            generation: 3,
+          })
+        );
+        expect(controller.getState().proactiveUpdateCaptions?.['upd-redact']).toBeUndefined();
+        expect(controller.getState().captions).toEqual([]);
 
         // Voice-initiated triage (proactive_update with empty message_ids and populated utterance_id) stays in Requests.
         sockets[0].receive(
