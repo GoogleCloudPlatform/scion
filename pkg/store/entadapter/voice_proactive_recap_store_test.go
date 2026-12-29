@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -136,13 +137,18 @@ func TestVoiceProactiveStore_CatchupRecap_PriorRowMigrationAndDefaults(t *testin
 	msgID1, msgID2 := uuid.New(), uuid.New()
 	convID, projID, agentID := uuid.New(), uuid.New(), uuid.New()
 
+	isPG := drv.Dialect() == dialect.Postgres
+	valuesClause := "VALUES (?, ?, ?, ?, ?, ?, ?, 'scout', 'atlas', 'blocker', '', 1, 'open', ?, 'pending', false, 0, 'none', ?, 1, ?, ?, ?)"
+	if isPG {
+		valuesClause = "VALUES ($1, $2, $3, $4, $5, $6, $7, 'scout', 'atlas', 'blocker', '', 1, 'open', $8, 'pending', false, 0, 'none', $9, 1, $10, $11, $12)"
+	}
 	insertLegacy := `INSERT INTO voice_proactive_updates (
 		id, owner_user_id, source_key, source_message_id, source_conversation_id,
 		project_id, sender_agent_id, sender_agent_slug, project_slug, category,
 		topic, topic_revision, topic_state, summary, delivery_status,
 		snooze_next_session, claimed_lease_gen, attempt_state, cursor_seq,
 		revision, created_at, updated_at, expires_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, 'scout', 'atlas', 'blocker', '', 1, 'open', ?, 'pending', false, 0, 'none', ?, 1, ?, ?, ?)`
+	) ` + valuesClause
 
 	_, err := db.ExecContext(ctx, insertLegacy, legacyID1, ownerID, "message:"+msgID1.String(), msgID1, convID, projID, agentID, "Legacy blocker 1.", 1, created1, created1, expires)
 	require.NoError(t, err)
@@ -154,14 +160,26 @@ func TestVoiceProactiveStore_CatchupRecap_PriorRowMigrationAndDefaults(t *testin
 
 	// Verify both new indexes were created by AutoMigrate.
 	var idxCount int
-	err = db.QueryRowContext(ctx, `
+	idxQuery := `
 		SELECT COUNT(*) FROM sqlite_master
 		WHERE type = 'index' AND tbl_name = 'voice_proactive_updates'
 		  AND name IN (
 			'voice_proactive_update_owner_recap_state_idx',
 			'voice_proactive_update_owner_recap_claim_idx'
 		  )
-	`).Scan(&idxCount)
+	`
+	if isPG {
+		idxQuery = `
+			SELECT COUNT(*) FROM pg_indexes
+			WHERE schemaname = current_schema()
+			  AND tablename = 'voice_proactive_updates'
+			  AND indexname IN (
+				'voice_proactive_update_owner_recap_state_idx',
+				'voice_proactive_update_owner_recap_claim_idx'
+			  )
+		`
+	}
+	err = db.QueryRowContext(ctx, idxQuery).Scan(&idxCount)
 	require.NoError(t, err)
 	require.Equal(t, 2, idxCount, "AutoMigrate must create both recap indexes")
 
