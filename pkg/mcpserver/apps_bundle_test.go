@@ -15,6 +15,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -94,30 +96,46 @@ func TestInlineAuthoredBundle_UnchangedTicTacToe(t *testing.T) {
 		t.Fatalf("expected strict CSP meta tag in srcdoc HTML")
 	}
 
-	// Verify all 6 data-review-id attributes match scion-review.json sidecar verbatim.
+	// Verify all 6 data-review-id attributes match scion-review.json sidecar verbatim
+	// using the canonical targets[{tag,file,label}] schema from pkg/artifacts.
 	var sidecar struct {
-		Files map[string]struct {
-			Targets []struct {
-				ID string `json:"id"`
-			} `json:"targets"`
-		} `json:"files"`
+		SchemaVersion int                          `json:"schemaVersion"`
+		Targets       []artifacts.HTMLReviewTarget `json:"targets"`
 	}
-	if err := json.Unmarshal(files["scion-review.json"], &sidecar); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(files["scion-review.json"]))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&sidecar); err != nil {
 		t.Fatalf("unmarshal scion-review.json: %v", err)
 	}
-	var wantIDs []string
-	for _, tgt := range sidecar.Files["index.html"].Targets {
-		wantIDs = append(wantIDs, tgt.ID)
+	if sidecar.SchemaVersion != artifacts.HTMLReviewIndexSchemaVersion {
+		t.Fatalf("schemaVersion = %d, want %d", sidecar.SchemaVersion, artifacts.HTMLReviewIndexSchemaVersion)
 	}
-	if len(wantIDs) != 6 {
-		t.Fatalf("expected 6 review targets in sidecar, got %d", len(wantIDs))
+	if len(sidecar.Targets) != 6 {
+		t.Fatalf("expected 6 review targets in sidecar, got %d", len(sidecar.Targets))
 	}
-	for _, id := range wantIDs {
-		if !slices.Contains(payload.ReviewIDs, id) {
-			t.Errorf("missing review ID %q in payload.ReviewIDs=%v", id, payload.ReviewIDs)
+	if len(payload.ReviewIDs) != len(sidecar.Targets) {
+		t.Fatalf("len(payload.ReviewIDs) = %d, want %d (%v)", len(payload.ReviewIDs), len(sidecar.Targets), payload.ReviewIDs)
+	}
+	seen := make(map[string]bool, len(sidecar.Targets))
+	for _, tgt := range sidecar.Targets {
+		if !artifacts.ValidHTMLReviewTag(tgt.Tag) {
+			t.Errorf("invalid review target tag %q", tgt.Tag)
 		}
-		if !strings.Contains(payload.SrcdocHTML, `data-review-id="`+id+`"`) {
-			t.Errorf("srcdoc HTML missing preserved data-review-id=%q", id)
+		if seen[tgt.Tag] {
+			t.Errorf("duplicate review target tag %q", tgt.Tag)
+		}
+		seen[tgt.Tag] = true
+		if tgt.File != "index.html" {
+			t.Errorf("target %q file = %q, want index.html", tgt.Tag, tgt.File)
+		}
+		if strings.TrimSpace(tgt.Label) == "" {
+			t.Errorf("target %q has empty label", tgt.Tag)
+		}
+		if !slices.Contains(payload.ReviewIDs, tgt.Tag) {
+			t.Errorf("missing review ID %q in payload.ReviewIDs=%v", tgt.Tag, payload.ReviewIDs)
+		}
+		if !strings.Contains(payload.SrcdocHTML, `data-review-id="`+tgt.Tag+`"`) {
+			t.Errorf("srcdoc HTML missing preserved data-review-id=%q", tgt.Tag)
 		}
 	}
 }
