@@ -178,6 +178,10 @@ func TestOpenAIPendingQueue_SpokenMatrix(t *testing.T) {
 		{"plural_many_mixed", "What are my pending agent messages?", 3, openaiManyOverview, voiceproto.PlaybackKindReceipt},
 		{"bare_zero_clarifies", "pending", 0, catalog.CanonicalPendingClarifyText, voiceproto.PlaybackKindClarification},
 		{"bare_many_mixed", "pending", 3, openaiManyOverview, voiceproto.PlaybackKindReceipt},
+		{"literal_messages_zero_clarifies", "Do I have messages?", 0, catalog.CanonicalPendingClarifyText, voiceproto.PlaybackKindClarification},
+		{"literal_any_messages_zero_clarifies", "Do I have any messages?", 0, catalog.CanonicalPendingClarifyText, voiceproto.PlaybackKindClarification},
+		{"literal_messages_one", "Do I have messages?", 1, openaiOneOverview, voiceproto.PlaybackKindReceipt},
+		{"literal_any_messages_many_mixed", "Do I have any messages?", 3, openaiManyOverview, voiceproto.PlaybackKindReceipt},
 	}
 	for toolName, script := range tools {
 		for _, tc := range cases {

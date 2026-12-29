@@ -338,3 +338,98 @@ func TestPendingQueue_PartialRecapEligibilitySpeaksCompleteOverview(t *testing.T
 		}
 	}
 }
+
+func TestPendingQueue_LiteralMessagesQuery(t *testing.T) {
+	registerTool := func(r *inboxRig, tool pendingQueueTool) {
+		if tool == toolNone {
+			return
+		}
+		script := InboxReadScript()
+		if tool == toolReplies {
+			script = ReadScript{Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "garden-planner"}}}}
+		}
+		for _, q := range []string{"do i have messages", "do i have any messages"} {
+			r.sim.RegisterReadRoute(q, script)
+		}
+	}
+
+	for _, tool := range []pendingQueueTool{toolInbox, toolReplies, toolNone} {
+		for _, q := range []string{"Do I have messages?", "Do I have any messages?"} {
+			t.Run(string(tool)+"/zero_clarifies/"+q, func(t *testing.T) {
+				r, prov := newPendingQueueRig(t, tool, nil, true)
+				registerTool(r, tool)
+				msgs, frames := r.ask(t, q)
+				assertNoWrites(t, r, msgs)
+				if r.rec.reads != 0 || prov.recapCalls != 0 || len(r.disp.SentDMs()) != 0 {
+					t.Fatalf("reads=%d recaps=%d sends=%d", r.rec.reads, prov.recapCalls, len(r.disp.SentDMs()))
+				}
+				if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != catalog.CanonicalPendingClarifyText {
+					t.Fatalf("captions = %q, want [%q]", caps, catalog.CanonicalPendingClarifyText)
+				}
+				starts := playbackStarts(msgs)
+				if len(starts) != 1 || starts[0].Kind != PlaybackKindClarification || len(frames) == 0 {
+					t.Fatalf("starts=%+v frames=%d", starts, len(frames))
+				}
+				if tool != toolNone {
+					if a := answerSources(msgs); len(a) != 1 || a[0].State != AnswerSourceAmbiguous {
+						t.Fatalf("answer.source = %+v", a)
+					}
+				}
+				completePlayback(t, r.sess, r.epoch, starts[0])
+			})
+		}
+
+		t.Run(string(tool)+"/one_pending_speaks_overview", func(t *testing.T) {
+			one := []IncomingReply{pendingReply("m1", "garden-planner", "agent_gp", "yard", false)}
+			r, prov := newPendingQueueRig(t, tool, one, true)
+			registerTool(r, tool)
+			msgs, frames := r.ask(t, "Do I have messages?")
+			assertNoWrites(t, r, msgs)
+			want := "You have 1 reply waiting from garden planner in the yard project."
+			if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != want {
+				t.Fatalf("captions = %q, want [%q]", caps, want)
+			}
+			if r.rec.reads != 0 || prov.recapCalls != 0 || len(frames) == 0 || len(r.disp.SentDMs()) != 0 {
+				t.Fatalf("reads=%d recaps=%d frames=%d sends=%d", r.rec.reads, prov.recapCalls, len(frames), len(r.disp.SentDMs()))
+			}
+			if n := len(r.sess.PendingReplyIDs()); n != 1 {
+				t.Fatalf("pending = %d, want 1", n)
+			}
+		})
+
+		t.Run(string(tool)+"/many_linked_speaks_grouped_recap", func(t *testing.T) {
+			many := []IncomingReply{
+				pendingReply("m1", "garden-planner", "agent_gp", "yard", true),
+				pendingReply("m2", "deploy-bot", "agent_db", "ops", true),
+			}
+			many[0].Summary, many[0].ParentLabel = "Basil for the window.", ""
+			many[1].Summary, many[1].ParentLabel = "Staging is green.", ""
+			r, prov := newPendingQueueRig(t, tool, many, true)
+			prov.recapTranscript = "Garden planner said basil for the window. Deploy bot said staging is green."
+			registerTool(r, tool)
+			msgs, frames := r.ask(t, "Do I have any messages?")
+			assertNoWrites(t, r, msgs)
+			if !recapStarted(msgs) || prov.recapCalls != 1 || len(frames) == 0 || r.rec.reads != 0 || len(r.disp.SentDMs()) != 0 {
+				t.Fatalf("recap=%v calls=%d frames=%d reads=%d sends=%d", recapStarted(msgs), prov.recapCalls, len(frames), r.rec.reads, len(r.disp.SentDMs()))
+			}
+			if n := len(r.sess.PendingReplyIDs()); n != 2 {
+				t.Fatalf("pending = %d, want 2", n)
+			}
+		})
+
+		t.Run(string(tool)+"/all_pending_revoked_clarifies", func(t *testing.T) {
+			one := []IncomingReply{pendingReply("m1", "deploy-bot", "agent_db", "ops", false)}
+			r, prov := newPendingQueueRig(t, tool, one, true)
+			registerTool(r, tool)
+			r.sess.SetAccessChecker(func(_ context.Context, _ string) bool { return false })
+			msgs, frames := r.ask(t, "Do I have messages?")
+			assertNoWrites(t, r, msgs)
+			if r.rec.reads != 0 || prov.recapCalls != 0 || len(frames) == 0 || len(r.disp.SentDMs()) != 0 {
+				t.Fatalf("reads=%d recaps=%d frames=%d sends=%d", r.rec.reads, prov.recapCalls, len(frames), len(r.disp.SentDMs()))
+			}
+			if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != catalog.CanonicalPendingClarifyText || strings.Contains(caps[0], "deploy") {
+				t.Fatalf("captions = %q, want [%q]", caps, catalog.CanonicalPendingClarifyText)
+			}
+		})
+	}
+}

@@ -61,10 +61,11 @@ const (
 	// named sender) while the model proposed a read or no tool at all; discard
 	// the read and speak a queue recap for 0, 1 or many pending replies.
 	SourceMismatchPendingQueueRecap SourceMismatchAction = "pending_queue_recap"
-	// SourceMismatchPendingQueueBare means the trusted transcript was only the
-	// bare word "pending"; speak the queue recap when replies are pending and
-	// otherwise ask whether agent replies or the Scion Inbox is meant. A single
-	// sender is never chosen implicitly.
+	// SourceMismatchPendingQueueBare means the trusted transcript was a bare
+	// "pending" or unqualified "Do I have [any] messages?" ask; answer from the
+	// Live pending queue when replies are pending and otherwise ask whether
+	// agent replies or the Scion Inbox is meant before any read or playback. A
+	// single sender is never chosen implicitly.
 	SourceMismatchPendingQueueBare SourceMismatchAction = "pending_queue_bare"
 )
 
@@ -77,7 +78,8 @@ const (
 	PendingQueueNone PendingQueueAsk = iota
 	// PendingQueuePlural is a plural pending agent messages or replies ask.
 	PendingQueuePlural
-	// PendingQueueBare is the bare word "pending" (optionally as "what's pending").
+	// PendingQueueBare is a bare "pending" (optionally as "what's pending") or
+	// an unqualified "Do I have [any] messages?" ask.
 	PendingQueueBare
 )
 
@@ -153,6 +155,14 @@ var (
 		`^(?:please |hey |ok |okay )*(?:(?:what(?:'s| is)|anything|is anything|any|show me|tell me|check) )?pending(?: please)?$`,
 	)
 
+	// Unqualified "Do I have [any] messages?" without an explicit Inbox,
+	// Updates, Requests, or named-sender qualifier. Routed through
+	// PendingQueueBare so clear pending Live context answers from the Live
+	// queue and absent Live context clarifies before any read or playback.
+	bareMessagesAskRe = regexp.MustCompile(
+		`^(?:(?:please|hey|ok|okay),? )*do i have(?: any)? messages(?:,? please)?$`,
+	)
+
 	// Send-shaped utterances: an optional polite lead-in, a messaging verb and
 	// a following object. isSendShaped excludes "tell me/us", "send me/us" and
 	// "ask me/us", which address the assistant rather than an agent.
@@ -184,7 +194,7 @@ func ClassifyPendingQueueAsk(transcript string) PendingQueueAsk {
 		return PendingQueueNone
 	}
 	switch {
-	case pendingQueueBareRe.MatchString(u):
+	case pendingQueueBareRe.MatchString(u) || bareMessagesAskRe.MatchString(u):
 		return PendingQueueBare
 	case pendingQueuePluralRe.MatchString(u):
 		return PendingQueuePlural

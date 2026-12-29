@@ -255,6 +255,10 @@ func TestGeminiPendingQueue_SpokenMatrix(t *testing.T) {
 		{"plural_many_mixed", "What are my pending agent messages?", 3, geminiManyOverview, voiceproto.PlaybackKindReceipt},
 		{"bare_zero_clarifies", "pending", 0, catalog.CanonicalPendingClarifyText, voiceproto.PlaybackKindClarification},
 		{"bare_many_mixed", "pending", 3, geminiManyOverview, voiceproto.PlaybackKindReceipt},
+		{"literal_messages_zero_clarifies", "Do I have messages?", 0, catalog.CanonicalPendingClarifyText, voiceproto.PlaybackKindClarification},
+		{"literal_any_messages_zero_clarifies", "Do I have any messages?", 0, catalog.CanonicalPendingClarifyText, voiceproto.PlaybackKindClarification},
+		{"literal_messages_one", "Do I have messages?", 1, geminiOneOverview, voiceproto.PlaybackKindReceipt},
+		{"literal_any_messages_many_mixed", "Do I have any messages?", 3, geminiManyOverview, voiceproto.PlaybackKindReceipt},
 	}
 	for _, tool := range []struct{ name, action string }{
 		{"wrong_inbox_tool", "inbox"}, {"wrong_replies_tool", "replies"}, {"no_tool", "none"},
