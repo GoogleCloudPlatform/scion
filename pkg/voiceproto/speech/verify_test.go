@@ -94,7 +94,7 @@ func TestVerifyTranscript(t *testing.T) {
 		{"punctuation", "Yes, the build passed!", "Yes the build passed", VerifyOK},
 		{"whitespace", "The build   passed.", "The\n build passed. ", VerifyOK},
 		{"apostrophe", "Here's what they said.", "Heres what they said", VerifyOK},
-		{"one word swap in long text", long, "Here's what build red said. The nightly run finished and all of the checks passed, but the upload step timed out again before it gave up.", VerifyOK},
+		{"one word swap in long text", long, "Here's what build red said. The nightly run finished and all of the checks passed, but the upload step timed out again before it gave up.", VerifyMismatch},
 
 		// Meaningful numbers survive.
 		{"47 of 48", "47 of 48 tests passed.", "47 of 48 tests passed.", VerifyOK},

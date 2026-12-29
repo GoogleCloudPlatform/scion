@@ -108,6 +108,11 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 	if endsDiffer {
 		return VerifyPartial
 	}
+	wantSpanKeys, wantSpans := ownerRepoTokenKeys(approved)
+	gotSpanKeys, gotSpans := ownerRepoTokenKeys(transcript)
+	if !ownerRepoBindingsMatch(wantSpans, gotSpans, want, got) || !editsAllowed(want, got, wantSpanKeys, gotSpanKeys) {
+		return VerifyMismatch
+	}
 	return VerifyOK
 }
 
@@ -127,7 +132,10 @@ var (
 // tokenize lowercases text, drops punctuation, splits clock times and
 // numbers apart from words, and folds spoken number words into digits.
 func tokenize(s string) []string {
-	s = strings.ToLower(stripPrivate(s))
+	return foldNumbers(rawTokensOf(strings.ToLower(stripPrivate(s))))
+}
+
+func rawTokensOf(s string) []string {
 	var raw []string
 	var cur []rune
 	flush := func() {
@@ -153,7 +161,7 @@ func tokenize(s string) []string {
 		}
 	}
 	flush()
-	return foldNumbers(raw)
+	return raw
 }
 
 // foldNumbers turns runs of number words into digit tokens: tens followed by
@@ -519,4 +527,352 @@ func meridiemOf(ts []string) []string {
 		}
 	}
 	return out
+}
+
+// articleWords are ordinary articles that may be inserted, deleted, or
+// substituted for one another, except when "a" serves as a choice label
+// immediately following a choice introducer.
+var articleWords = map[string]bool{
+	"a": true, "an": true, "the": true,
+}
+
+// choiceIntroducers are words after which "a" functions as a choice label
+// (e.g. "Option A", "Plan A", "Tier A", "queue A", "project A") rather than an
+// ignorable article.
+var choiceIntroducers = map[string]bool{
+	"option": true, "choice": true, "plan": true, "tier": true,
+	"track": true, "step": true, "phase": true, "group": true,
+	"grade": true, "type": true, "class": true, "part": true,
+	"section": true, "variant": true, "candidate": true, "alternative": true,
+	"level": true, "stage": true, "item": true, "case": true,
+	"model": true, "mode": true, "version": true, "path": true, "route": true,
+	"queue": true, "project": true, "code": true, "select": true,
+	"pick": true, "choose": true, "cluster": true, "zone": true,
+	"region": true, "pool": true, "bucket": true, "node": true,
+	"slot": true, "branch": true, "service": true, "server": true,
+	"host": true, "channel": true, "lane": true, "shard": true,
+	"partition": true, "replica": true, "target": true, "profile": true,
+}
+
+// nonArticleFollowers are words that cannot start an English noun phrase
+// immediately after the indefinite article "a"; when "a" appears before one of
+// these (or at the end of the utterance), it is a standalone choice/identifier
+// label rather than an ignorable article.
+var nonArticleFollowers = map[string]bool{
+	"from": true, "to": true, "for": true, "in": true, "on": true, "at": true,
+	"by": true, "of": true, "with": true, "without": true, "into": true,
+	"onto": true, "about": true, "over": true, "under": true, "through": true,
+	"between": true, "against": true, "before": true, "after": true,
+	"during": true, "until": true, "as": true, "than": true,
+	"or": true, "and": true, "but": true, "nor": true, "if": true,
+	"when": true, "while": true, "where": true, "because": true,
+	"since": true, "unless": true, "that": true, "which": true,
+	"who": true, "whom": true, "whose": true,
+	"is": true, "are": true, "was": true, "were": true,
+	"be": true, "been": true, "being": true,
+	"has": true, "have": true, "had": true,
+	"will": true, "would": true, "shall": true, "should": true,
+	"can": true, "could": true, "may": true, "might": true, "must": true,
+	"do": true, "does": true, "did": true, "not": true, "then": true,
+	"today": true, "tomorrow": true, "yesterday": true,
+}
+
+// harmlessFillerWords are pure hesitation and politeness fillers that do not
+// alter scope, assent, certainty, target, or choice labels. Words such as
+// "just", "ok", "okay", "basically", "that", and "a" are deliberately excluded
+// from this global set.
+var harmlessFillerWords = map[string]bool{
+	"um": true, "uh": true, "ah": true, "er": true, "erm": true, "hmm": true,
+	"please": true, "actually": true,
+}
+
+// complementizerIntroducers are reporting and epistemic words after which
+// "that" may be omitted or inserted as an optional clause complementizer.
+var complementizerIntroducers = map[string]bool{
+	"said": true, "say": true, "says": true,
+	"confirmed": true, "confirm": true, "confirms": true,
+	"noted": true, "note": true, "notes": true,
+	"reported": true, "report": true, "reports": true,
+	"mentioned": true, "mention": true, "mentions": true,
+	"stated": true, "state": true, "states": true,
+	"explained": true, "explain": true, "explains": true,
+	"indicated": true, "indicate": true, "indicates": true,
+	"showed": true, "show": true, "shows": true,
+	"found": true, "find": true, "finds": true,
+	"thought": true, "think": true, "thinks": true,
+	"believed": true, "believe": true, "believes": true,
+	"heard": true, "hear": true, "hears": true,
+	"knew": true, "know": true, "knows": true,
+	"noticed": true, "notice": true, "notices": true,
+	"realized": true, "realize": true, "realizes": true,
+	"remembered": true, "remember": true, "remembers": true,
+	"assumed": true, "assume": true, "assumes": true,
+	"suggested": true, "suggest": true, "suggests": true,
+	"assured": true, "assure": true, "assures": true,
+	"warned": true, "warn": true, "warns": true,
+	"promised": true, "promise": true, "promises": true,
+	"agreed": true, "agree": true, "agrees": true,
+	"verified": true, "verify": true, "verifies": true,
+	"announced": true, "announce": true, "announces": true,
+	"added": true, "add": true, "adds": true,
+	"replied": true, "reply": true, "replies": true,
+	"told": true, "tell": true, "tells": true,
+	"asked": true, "ask": true, "asks": true,
+	"sure": true, "glad": true, "confident": true, "aware": true, "clear": true,
+}
+
+// nonClauseFollowers are words after "that" indicating a demonstrative pronoun
+// object (e.g. "confirmed that before Friday") rather than a clause subject.
+var nonClauseFollowers = map[string]bool{
+	"before": true, "after": true, "during": true, "until": true,
+	"when": true, "while": true, "because": true, "since": true,
+	"if": true, "unless": true, "and": true, "or": true, "but": true,
+	"for": true, "with": true, "without": true, "on": true, "in": true,
+	"at": true, "to": true, "from": true, "by": true, "of": true,
+	"as": true, "into": true, "onto": true, "about": true, "over": true,
+	"under": true, "through": true, "between": true, "against": true,
+	"today": true, "tomorrow": true, "yesterday": true,
+}
+
+func isSingleLetterToken(t string) bool {
+	if len(t) != 1 {
+		return false
+	}
+	return t[0] >= 'a' && t[0] <= 'z'
+}
+
+func isChoiceLabelA(ts []string, idx int) bool {
+	if ts[idx] != "a" {
+		return false
+	}
+	if idx > 0 && (choiceIntroducers[ts[idx-1]] || isSingleLetterToken(ts[idx-1])) {
+		return true
+	}
+	if idx+1 >= len(ts) {
+		return true
+	}
+	return nonArticleFollowers[ts[idx+1]] || isSingleLetterToken(ts[idx+1])
+}
+
+func isBoundedComplementizerThat(ts []string, idx int) bool {
+	if ts[idx] != "that" || idx == 0 || idx+1 >= len(ts) {
+		return false
+	}
+	return complementizerIntroducers[ts[idx-1]] && !nonClauseFollowers[ts[idx+1]]
+}
+
+// isApprovedSingleTokenEdit reports whether ts[idx] may be omitted or inserted
+// without altering meaning.
+func isApprovedSingleTokenEdit(ts []string, idx int) bool {
+	t := ts[idx]
+	if harmlessFillerWords[t] {
+		return true
+	}
+	if articleWords[t] {
+		return !isChoiceLabelA(ts, idx)
+	}
+	if t == "that" {
+		return isBoundedComplementizerThat(ts, idx)
+	}
+	// Preserve non-meridiem "I am" -> "I" control.
+	if t == "am" && idx > 0 && ts[idx-1] == "i" {
+		return true
+	}
+	return false
+}
+
+// isApprovedSubstitution reports whether want[wi] and got[gi] may align as a
+// harmless 1-to-1 token substitution.
+func isApprovedSubstitution(want []string, wi int, got []string, gi int) bool {
+	wt, gt := want[wi], got[gi]
+	if articleWords[wt] && articleWords[gt] {
+		return !isChoiceLabelA(want, wi) && !isChoiceLabelA(got, gi)
+	}
+	if wc, okW := outcomeWords[wt]; okW {
+		if gc, okG := outcomeWords[gt]; okG && wc == gc {
+			return true
+		}
+	}
+	return false
+}
+
+func spanKeysCompatible(wantKey, gotKey string) bool {
+	return wantKey == "" || gotKey == "" || wantKey == gotKey
+}
+
+// editsAllowed reports whether want can align to got using only exact token
+// matches and approved harmless edits (bounded fillers, ordinary articles with
+// choice labels guarded on both sides, bounded complementizer "that",
+// non-meridiem "I am", and same-class outcome inflections). When both aligned
+// tokens carry an explicit owner/repo span key, their canonical slash-delimited
+// keys must also match at that occurrence. It uses two rolling rows of
+// O(len(got)) memory, matching lcsLen.
+func editsAllowed(want, got, wantSpanKeys, gotSpanKeys []string) bool {
+	n, m := len(want), len(got)
+	prev := make([]bool, m+1)
+	cur := make([]bool, m+1)
+	prev[0] = true
+	for j := 1; j <= m; j++ {
+		prev[j] = prev[j-1] && isApprovedSingleTokenEdit(got, j-1)
+	}
+	for i := 1; i <= n; i++ {
+		cur[0] = prev[0] && isApprovedSingleTokenEdit(want, i-1)
+		for j := 1; j <= m; j++ {
+			ok := false
+			if prev[j-1] && spanKeysCompatible(wantSpanKeys[i-1], gotSpanKeys[j-1]) &&
+				(want[i-1] == got[j-1] || isApprovedSubstitution(want, i-1, got, j-1)) {
+				ok = true
+			} else if prev[j] && isApprovedSingleTokenEdit(want, i-1) {
+				ok = true
+			} else if cur[j-1] && isApprovedSingleTokenEdit(got, j-1) {
+				ok = true
+			}
+			cur[j] = ok
+		}
+		prev, cur = cur, prev
+	}
+	return prev[m]
+}
+
+type ownerRepoSpan struct {
+	key    string   // canonical "owner/repo" or "owner/repo#N" preserving the '/' boundary
+	tokens []string // normalized tokenize(span) sequence for unstructured transcripts
+}
+
+// ownerRepoBindingsMatch verifies that every owner/repo or owner/repo#N span
+// present in approved appears contiguously and in order in got, and vice versa.
+func ownerRepoBindingsMatch(wantSpans, gotSpans []ownerRepoSpan, want, got []string) bool {
+	if len(wantSpans) > 0 && !spansAppearInOrder(wantSpans, got) {
+		return false
+	}
+	if len(gotSpans) > 0 && !spansAppearInOrder(gotSpans, want) {
+		return false
+	}
+	return true
+}
+
+func parseOwnerRepoField(field string) (string, bool) {
+	tok := strings.Trim(field, ".,;:!?\"'()[]{}\u201c\u201d\u2018\u2019`")
+	if strings.Count(tok, "#") > 1 {
+		return "", false
+	}
+	repoPart, issuePart, hasHash := strings.Cut(tok, "#")
+	if hasHash && !isASCIIAllDigits(issuePart) {
+		return "", false
+	}
+	if strings.Count(repoPart, "/") != 1 {
+		return "", false
+	}
+	owner, repo, _ := strings.Cut(repoPart, "/")
+	ownerOK, ownerHasLetter := isRepoSegment(owner)
+	repoOK, repoHasLetter := isRepoSegment(repo)
+	if !ownerOK || !repoOK || (!ownerHasLetter && !repoHasLetter) {
+		return "", false
+	}
+	key := strings.ToLower(owner) + "/" + strings.ToLower(repo)
+	if hasHash {
+		key += "#" + normalizeNumberToken(issuePart)
+	}
+	return key, true
+}
+
+// ownerRepoTokenKeys extracts per-token canonical owner/repo keys (aligned 1:1
+// with tokenize(s)) and ordered ownerRepoSpan entries from raw text.
+func ownerRepoTokenKeys(s string) ([]string, []ownerRepoSpan) {
+	var allRaw []string
+	var allRawKeys []string
+	var spans []ownerRepoSpan
+	for _, field := range strings.Fields(stripPrivate(s)) {
+		fieldRaw := rawTokensOf(strings.ToLower(field))
+		key, ok := parseOwnerRepoField(field)
+		for _, tok := range fieldRaw {
+			allRaw = append(allRaw, tok)
+			if ok {
+				allRawKeys = append(allRawKeys, key)
+			} else {
+				allRawKeys = append(allRawKeys, "")
+			}
+		}
+		if ok {
+			if seq := foldNumbers(fieldRaw); len(seq) > 0 {
+				spans = append(spans, ownerRepoSpan{key: key, tokens: seq})
+			}
+		}
+	}
+	outKeys := make([]string, 0, len(allRaw))
+	for i := 0; i < len(allRaw); i++ {
+		w := allRaw[i]
+		key := allRawKeys[i]
+		if _, ok := tensWords[w]; ok {
+			if i+1 < len(allRaw) {
+				if u, ok := onesWords[allRaw[i+1]]; ok && u >= 1 && u <= 9 {
+					if key == "" {
+						key = allRawKeys[i+1]
+					}
+					i++
+				}
+			}
+			outKeys = append(outKeys, key)
+			continue
+		}
+		if _, ok := onesWords[w]; ok {
+			if i+1 < len(allRaw) && allRaw[i+1] == "hundred" {
+				if key == "" {
+					key = allRawKeys[i+1]
+				}
+				i++
+			}
+			outKeys = append(outKeys, key)
+			continue
+		}
+		outKeys = append(outKeys, key)
+	}
+	return outKeys, spans
+}
+
+func isRepoSegment(s string) (valid, hasLetter bool) {
+	if s == "" {
+		return false, false
+	}
+	for i, r := range s {
+		switch {
+		case unicode.IsLetter(r):
+			hasLetter = true
+		case unicode.IsDigit(r):
+		case i > 0 && (r == '.' || r == '_' || r == '-'):
+		default:
+			return false, false
+		}
+	}
+	return true, hasLetter
+}
+
+func isASCIIAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func spansAppearInOrder(spans []ownerRepoSpan, tokens []string) bool {
+	pos := 0
+	for _, span := range spans {
+		found := -1
+		for i := pos; i+len(span.tokens) <= len(tokens); i++ {
+			if slices.Equal(tokens[i:i+len(span.tokens)], span.tokens) {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			return false
+		}
+		pos = found + len(span.tokens)
+	}
+	return true
 }
