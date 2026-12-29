@@ -102,6 +102,10 @@ const (
 	// ModeProactiveSummary renders a spoken summary for a single confirmed proactive
 	// message that has no parent question.
 	ModeProactiveSummary Mode = "proactive_summary"
+	// ModeProactiveRecap renders one short grouped proactive catch-up recap across
+	// >= 2 eligible trusted pre-connect proactive items with named sections by
+	// sender and project (ptone/scion#12731).
+	ModeProactiveRecap Mode = "proactive_recap"
 	// ModeFullRead requests the sanitized full reply and MUST bypass the text model.
 	ModeFullRead Mode = "full_read"
 )
@@ -147,18 +151,19 @@ type Usage struct {
 type Outcome string
 
 const (
-	OutcomeSummarized           Outcome = "summarized"
-	OutcomeBypassedMissingLink  Outcome = "bypassed_missing_link"
-	OutcomeBypassedFullRead     Outcome = "bypassed_full_read"
-	OutcomeBypassedVerbatimAsk  Outcome = "bypassed_verbatim_ask"
-	OutcomeBypassedShortReply   Outcome = "bypassed_short_reply"
-	OutcomeFallbackUnconfigured Outcome = "fallback_unconfigured"
-	OutcomeFallbackTimeout      Outcome = "fallback_timeout"
-	OutcomeFallbackRateLimited  Outcome = "fallback_rate_limited"
-	OutcomeFallbackBudgetCap    Outcome = "fallback_budget_cap"
-	OutcomeFallbackProviderErr  Outcome = "fallback_provider_err"
-	OutcomeFallbackUnsafeOutput Outcome = "fallback_unsafe_output"
-	OutcomeFallbackExactTooLong Outcome = "fallback_exact_too_long"
+	OutcomeSummarized             Outcome = "summarized"
+	OutcomeBypassedMissingLink    Outcome = "bypassed_missing_link"
+	OutcomeBypassedFullRead       Outcome = "bypassed_full_read"
+	OutcomeBypassedVerbatimAsk    Outcome = "bypassed_verbatim_ask"
+	OutcomeBypassedShortReply     Outcome = "bypassed_short_reply"
+	OutcomeBypassedBelowThreshold Outcome = "bypassed_below_threshold"
+	OutcomeFallbackUnconfigured   Outcome = "fallback_unconfigured"
+	OutcomeFallbackTimeout        Outcome = "fallback_timeout"
+	OutcomeFallbackRateLimited    Outcome = "fallback_rate_limited"
+	OutcomeFallbackBudgetCap      Outcome = "fallback_budget_cap"
+	OutcomeFallbackProviderErr    Outcome = "fallback_provider_err"
+	OutcomeFallbackUnsafeOutput   Outcome = "fallback_unsafe_output"
+	OutcomeFallbackExactTooLong   Outcome = "fallback_exact_too_long"
 )
 
 // Result is the validated spoken rendition returned to Session.

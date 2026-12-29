@@ -183,6 +183,13 @@ func (r *Renderer) Render(ctx context.Context, userID string, req Request) Resul
 	var parentQ string
 	sysInst := systemInstruction
 	switch req.Mode {
+	case ModeProactiveRecap:
+		// Single-reply Render carries only one item, which is always below the
+		// >= 2 threshold for grouped proactive catch-up recaps: no recap, no
+		// single-item spoken offer, and zero model calls (ptone/scion#12731).
+		return Result{
+			Outcome: OutcomeBypassedBelowThreshold,
+		}
 	case ModeProactiveSummary:
 		// Confirmed proactive messages have no parent question; never invent one.
 		parentQ = ""
