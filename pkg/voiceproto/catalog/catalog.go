@@ -88,9 +88,9 @@ const (
 type InboxMode string
 
 const (
-	InboxModeUnavailable InboxMode = "unavailable" // Inbox read not available in session
-	InboxModeSpoken      InboxMode = "spoken"      // verified speech input available (spoken or typed requests)
-	InboxModeTypedOnly   InboxMode = "typed_only"  // unbound speech input (typed request required; voice-only fails closed)
+	InboxModeUnavailable     InboxMode = "unavailable"      // Inbox read not available in session
+	InboxModeSpoken          InboxMode = "spoken"           // verified speech input available
+	InboxModeUnverifiedVoice InboxMode = "unverified_voice" // audio-only turns cannot verify Inbox requests
 )
 
 // MaxWebHelpItems caps the number of items projected to /voice "What can I ask?".
@@ -176,15 +176,15 @@ const BlankComposerSpokenPhrase = "I can open a blank message. You choose the re
 // DraftConfirmSpokenPhrase is the spoken phrase for verified-speech draft confirmation.
 const DraftConfirmSpokenPhrase = "I can prepare a draft for you to review."
 
-// TypedInboxSpokenPhrase is the spoken help guidance when Inbox reads are
-// enabled but the provider cannot verify audio-only speech input and the caller
-// cannot open the Inbox page directly.
-const TypedInboxSpokenPhrase = "To check your Scion Inbox, type your request."
+// UnverifiedVoiceInboxLimitationPhrase is the spoken help limitation when
+// audio-only turns cannot verify an Inbox request and the caller cannot open
+// the Scion Inbox page.
+const UnverifiedVoiceInboxLimitationPhrase = "I can’t check your Scion Inbox by voice here."
 
-// TypedOrOpenInboxSpokenPhrase is the spoken help guidance when Inbox reads are
-// enabled, the provider cannot verify audio-only speech input, and the caller is
-// authorized to open the Scion Inbox page.
-const TypedOrOpenInboxSpokenPhrase = "To check your Scion Inbox, type your request or open your Inbox."
+// UnverifiedVoiceInboxOpenPhrase is the spoken help guidance when audio-only
+// turns cannot verify an Inbox request and the caller is authorized to open
+// the Scion Inbox page.
+const UnverifiedVoiceInboxOpenPhrase = "I can’t check your Scion Inbox by voice here. Open Scion Inbox to review it."
 
 var registry = []TaskDef{
 	{
@@ -345,12 +345,16 @@ func Resolve(facts SessionFacts) Snapshot {
 			switch inboxMode {
 			case InboxModeSpoken:
 				avail = AvailabilityAvailable
-			case InboxModeTypedOnly:
+			case InboxModeUnverifiedVoice:
 				avail = AvailabilityAvailable
-				d.Label = "Check your Scion Inbox (by typing)"
-				d.SpokenPhrase = "check your Scion Inbox when you type your request"
-				d.ExampleAsk = "Type: What needs my attention?"
-				d.BoundaryPhrase = "I can’t check your Scion Inbox from voice alone."
+				d.Label = "Scion Inbox"
+				d.SpokenPhrase = ""
+				d.ExampleAsk = ""
+				d.BoundaryPhrase = UnverifiedVoiceInboxLimitationPhrase
+				if facts.CallerCanOpenInbox {
+					d.Label = "Open Scion Inbox"
+					d.BoundaryPhrase = UnverifiedVoiceInboxOpenPhrase
+				}
 			default:
 				avail = AvailabilityUnavailable
 			}
@@ -455,7 +459,7 @@ func resolveInboxMode(facts SessionFacts) InboxMode {
 	if facts.ProviderHasVerifiedSpeechInput {
 		return InboxModeSpoken
 	}
-	return InboxModeTypedOnly
+	return InboxModeUnverifiedVoice
 }
 
 func resolveSendMode(facts SessionFacts) SendMode {
@@ -547,24 +551,28 @@ func (s Snapshot) AvailableTasks(includeHelp bool) []ResolvedTask {
 // WebHelpItems returns the sanitized, text-only items for /voice "What can I ask?".
 func (s Snapshot) WebHelpItems() []WebHelpItem {
 	avail := s.AvailableTasks(false)
-	limit := len(avail)
-	if limit > MaxWebHelpItems {
-		limit = MaxWebHelpItems
-	}
-	items := make([]WebHelpItem, 0, limit)
-	for _, t := range avail[:limit] {
+	items := make([]WebHelpItem, 0, min(len(avail), MaxWebHelpItems))
+	for _, t := range avail {
+		if t.Def.ID == TaskInboxSummary && s.InboxMode == InboxModeUnverifiedVoice {
+			// Inbox cannot be queried by voice here; surface the limitation
+			// once in WebHelpBoundary rather than as a quoted voice example.
+			continue
+		}
 		items = append(items, WebHelpItem{
 			TaskID:     string(t.Def.ID),
 			Label:      t.Def.Label,
 			ExampleAsk: t.Def.ExampleAsk,
 		})
+		if len(items) == MaxWebHelpItems {
+			break
+		}
 	}
 	return items
 }
 
 // WebHelpStatus returns "ready" if at least one user task is available, else "limited".
 func (s Snapshot) WebHelpStatus() string {
-	if len(s.AvailableTasks(false)) > 0 {
+	if len(s.WebHelpItems()) > 0 {
 		return "ready"
 	}
 	return "limited"
@@ -572,8 +580,11 @@ func (s Snapshot) WebHelpStatus() string {
 
 // WebHelpBoundary returns a single plain boundary sentence for /voice.
 func (s Snapshot) WebHelpBoundary() string {
-	if s.InboxMode == InboxModeTypedOnly {
-		return "I can’t check your Scion Inbox from voice alone, and I can’t approve a decision for you."
+	if s.InboxMode == InboxModeUnverifiedVoice {
+		if s.CallerCanOpenBox {
+			return UnverifiedVoiceInboxOpenPhrase + " I can’t approve a decision for you."
+		}
+		return UnverifiedVoiceInboxLimitationPhrase + " I can’t approve a decision for you."
 	}
 	if s.AllowsTask(TaskInboxSummary) {
 		return "I can’t approve a decision for you."

@@ -111,16 +111,16 @@ func renderPositiveHelp(snap Snapshot) string {
 	}
 
 	// Special-case exact phrasing when contact_agent or inbox_summary requires
-	// mode-specific copy (draft_confirm / blank_composer / typed_only).
+	// mode-specific copy (draft_confirm / blank_composer / unverified_voice).
 	phrases := make([]string, 0, len(top))
 	var sendSentence string
 	var inboxSentence string
 	for _, t := range top {
-		if t.Def.ID == TaskInboxSummary && snap.InboxMode == InboxModeTypedOnly {
+		if t.Def.ID == TaskInboxSummary && snap.InboxMode == InboxModeUnverifiedVoice {
 			if snap.CallerCanOpenBox {
-				inboxSentence = TypedOrOpenInboxSpokenPhrase
+				inboxSentence = UnverifiedVoiceInboxOpenPhrase
 			} else {
-				inboxSentence = TypedInboxSpokenPhrase
+				inboxSentence = UnverifiedVoiceInboxLimitationPhrase
 			}
 			continue
 		}
@@ -149,13 +149,14 @@ func renderPositiveHelp(snap Snapshot) string {
 	}
 
 	// Add 1 concrete example ask from the top available task that has one
-	// (skipping blank composer and typed-only Inbox since neither works from
-	// an unverified voice-only turn and their verbatim sentences already explain them).
+	// (skipping blank composer and unverified-voice Inbox since neither works
+	// from an unverified voice-only turn and their verbatim sentences already
+	// explain them).
 	for _, t := range top {
 		if t.Def.ID == TaskContactAgent && snap.SendMode == SendModeBlankComposer {
 			continue
 		}
-		if t.Def.ID == TaskInboxSummary && snap.InboxMode == InboxModeTypedOnly {
+		if t.Def.ID == TaskInboxSummary && snap.InboxMode == InboxModeUnverifiedVoice {
 			continue
 		}
 		if ex := strings.TrimSpace(t.Def.ExampleAsk); ex != "" {
@@ -179,11 +180,11 @@ func renderNegativeHelp(snap Snapshot) string {
 	switch {
 	case snap.InboxMode == InboxModeSpoken:
 		parts = append(parts, "I can tell you what’s waiting in your Inbox. I can’t approve a decision for you.")
-	case snap.InboxMode == InboxModeTypedOnly:
+	case snap.InboxMode == InboxModeUnverifiedVoice:
 		if snap.CallerCanOpenBox {
-			parts = append(parts, "I can’t check your Scion Inbox from voice alone; type your request or open your Inbox. I can’t approve a decision for you.")
+			parts = append(parts, UnverifiedVoiceInboxOpenPhrase+" I can’t approve a decision for you.")
 		} else {
-			parts = append(parts, "I can’t check your Scion Inbox from voice alone; type your request to check it. I can’t approve a decision for you.")
+			parts = append(parts, UnverifiedVoiceInboxLimitationPhrase+" I can’t approve a decision for you.")
 		}
 	case snap.AllowsTask(TaskAgentReply):
 		if snap.SendMode == SendModeImmediate || snap.SendMode == SendModeDraftConfirm {
@@ -282,8 +283,12 @@ func ProviderInstruction(snap Snapshot) string {
 	}
 	if !snap.InboxReadAvailable() {
 		b.WriteString("- Consolidated Scion Inbox reads are not available in this session; never substitute agent replies for an Inbox question.\n")
-	} else if snap.InboxMode == InboxModeTypedOnly {
-		b.WriteString("- Consolidated Scion Inbox summaries require a typed request in this session; never claim you can read the Inbox from voice alone.\n")
+	} else if snap.InboxMode == InboxModeUnverifiedVoice {
+		if snap.CallerCanOpenBox {
+			b.WriteString("- Scion Inbox cannot be checked by voice in this session; never claim you can read the Inbox by voice. Direct the user to open Scion Inbox to review it.\n")
+		} else {
+			b.WriteString("- Scion Inbox cannot be checked by voice in this session; never claim you can read the Inbox by voice.\n")
+		}
 	}
 	return b.String()
 }

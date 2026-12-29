@@ -307,18 +307,21 @@ func TestInboxWire_UnverifiedSpeechEmitsGatedAnswerKindInboxAndHonestHelp(t *tes
 		callerCanOpenInbox bool
 		wantKind           voiceproto.AnswerKind
 		wantHelpPhrase     string
+		wantBoundary       string
 	}{
 		{
 			name:               "authorized_caller_gets_AnswerKindInbox_and_open_guidance",
 			callerCanOpenInbox: true,
 			wantKind:           voiceproto.AnswerKindInbox,
-			wantHelpPhrase:     catalog.TypedOrOpenInboxSpokenPhrase,
+			wantHelpPhrase:     catalog.UnverifiedVoiceInboxOpenPhrase,
+			wantBoundary:       catalog.UnverifiedVoiceInboxOpenPhrase + " I can’t approve a decision for you.",
 		},
 		{
 			name:               "unauthorized_caller_gets_AnswerKindRecall_without_open_guidance",
 			callerCanOpenInbox: false,
 			wantKind:           voiceproto.AnswerKindRecall,
-			wantHelpPhrase:     catalog.TypedInboxSpokenPhrase,
+			wantHelpPhrase:     catalog.UnverifiedVoiceInboxLimitationPhrase,
+			wantBoundary:       catalog.UnverifiedVoiceInboxLimitationPhrase + " I can’t approve a decision for you.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -381,24 +384,29 @@ func TestInboxWire_UnverifiedSpeechEmitsGatedAnswerKindInboxAndHonestHelp(t *tes
 			if ready.Help == nil {
 				t.Fatal("expected session.ready.help populated")
 			}
-			var inboxHelpItem *voiceproto.SessionHelpItem
 			for _, it := range ready.Help.Items {
 				if it.TaskID == string(catalog.TaskInboxSummary) {
-					cp := it
-					inboxHelpItem = &cp
-					break
+					t.Fatalf("session.ready.help must omit inbox_summary when voice cannot verify Inbox: %+v", it)
 				}
 			}
-			if inboxHelpItem == nil || inboxHelpItem.Label != "Check your Scion Inbox (by typing)" || inboxHelpItem.ExampleAsk != "Type: What needs my attention?" {
-				t.Fatalf("session.ready.help inbox item = %+v", inboxHelpItem)
+			if ready.Help.Boundary != tc.wantBoundary {
+				t.Fatalf("session.ready.help.boundary = %q, want %q", ready.Help.Boundary, tc.wantBoundary)
 			}
 
-			helpText := catalog.RenderSpokenHelp(catalog.Resolve(facts), false)
-			if !strings.Contains(helpText, tc.wantHelpPhrase) {
-				t.Fatalf("spoken help %q missing %q", helpText, tc.wantHelpPhrase)
+			snap := catalog.Resolve(facts)
+			helpPos := catalog.RenderSpokenHelp(snap, false)
+			if !strings.Contains(helpPos, tc.wantHelpPhrase) {
+				t.Fatalf("positive spoken help %q missing %q", helpPos, tc.wantHelpPhrase)
 			}
-			if strings.Contains(helpText, "Try asking: What needs my attention?") {
-				t.Fatalf("spoken help %q must not suggest voice Inbox prompt", helpText)
+			if strings.Contains(helpPos, "Try asking: What needs my attention?") {
+				t.Fatalf("positive spoken help %q must not suggest voice Inbox prompt", helpPos)
+			}
+			if strings.Contains(strings.ToLower(helpPos), "type") {
+				t.Fatalf("positive spoken help %q must not suggest typing", helpPos)
+			}
+			helpNeg := catalog.RenderSpokenHelp(snap, true)
+			if helpNeg != tc.wantBoundary {
+				t.Fatalf("negative spoken help = %q, want %q", helpNeg, tc.wantBoundary)
 			}
 
 			writeControl(t, conn, voiceproto.InputStartMessage{
