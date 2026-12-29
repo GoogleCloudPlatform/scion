@@ -1296,7 +1296,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		linkedTurnRef := rec.LinkedTurnRefForReply(resolved.Incoming.MessageID)
 		diag.SetReplyTrigger(resolved.Incoming.MessageID, trigger)
 		diag.LogReplyStage("voice.handler", DiagStageReplyResolved, DiagOutcomeOK, trigger, replyRef, linkedTurnRef, "")
-		if err := rec.Session.DeliverDelayedReply(connCtx, resolved.Incoming); err != nil {
+		if _, err := rec.Session.AdmitDelayedReply(resolved.Incoming); err != nil {
 			return
 		}
 		_ = flushOutbound(rec)
@@ -1524,6 +1524,64 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				return
 			case <-cardReady:
 				rec.Session.RunPendingCardPlay(connCtx, execGate, onResult)
+			}
+		}
+	}()
+
+	// Step 2e: Bounded single-slot worker for automatic delayed-reply synthesis
+	// and playback so stalled synthesis never blocks the monitor goroutine or
+	// delays subsequent visible reply.cards.
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		execGate := func(ctx context.Context, p *voiceproto.PendingReplyPlay) error {
+			if rec.Session.Epoch() != p.Epoch {
+				return errTurnEpochChanged
+			}
+			curSnap := rec.CurrentAuthSnapshot()
+			if res := h.recheckStanding(ctx, curSnap); res != StandingAllowed {
+				if rec.Session.Epoch() != p.Epoch {
+					return errTurnEpochChanged
+				}
+				closeForStanding(p.Epoch, DiagStageWSClosed, res)
+				return errTurnStandingDenied
+			}
+			if rec.Session.Epoch() != p.Epoch {
+				return errTurnEpochChanged
+			}
+			if _, senderAgentID, ok := rec.ReplyMeta(p.MessageID); ok && senderAgentID != "" {
+				if !h.deps.CheckReplyAccess(ctx, curSnap, senderAgentID) {
+					return errCardPlayForbidden
+				}
+			}
+			return nil
+		}
+		onResult := func(p *voiceproto.PendingReplyPlay, _ error) {
+			if p != nil && rec.Session.Epoch() != p.Epoch {
+				return
+			}
+			select {
+			case <-handle.supersedeCh:
+				return
+			case <-connCtx.Done():
+				return
+			default:
+			}
+			flushReplyAcks(rec)
+			if flushErr := flushOutbound(rec); flushErr != nil && !closedByServer.Load() {
+				wsCode, reason, side := classifyReadClose(flushErr)
+				diag.RecordClose(DiagStageWSClosed, wsCode, reason, side, false, false)
+			}
+		}
+		replyReady := rec.Session.ReplyPlayReady()
+		for {
+			select {
+			case <-connCtx.Done():
+				return
+			case <-handle.supersedeCh:
+				return
+			case <-replyReady:
+				rec.Session.RunPendingReplyPlay(connCtx, execGate, onResult)
 			}
 		}
 	}()

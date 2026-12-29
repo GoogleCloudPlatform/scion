@@ -182,13 +182,29 @@ func (s *Session) DeliverInitialBacklog(ctx context.Context, replies []IncomingR
 		}
 	}
 
+	// Flush all backlog reply.cards to the transport before any synthesis or
+	// linked-recap rendering starts so a slow or stalled render/TTS never
+	// delays visible cards.
+	startEpoch := s.epoch
+	startCancelSeq := s.cancelSeq
+	if notify := s.onOutboundReady; notify != nil {
+		s.mu.Unlock()
+		notify()
+		s.mu.Lock()
+		if !s.connected || !s.reconciled || s.epoch != startEpoch || s.cancelSeq != startCancelSeq {
+			return nil
+		}
+	}
+
 	if !s.canEmitAudioLocked() {
 		if groupedEligibleCount > 0 || singleEligibleCount > 0 {
 			s.returnedWithPending = true
 		}
 		return nil
 	}
-	if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 {
+	if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 ||
+		s.pendingCardPlay != nil || s.activeCardPlay != nil ||
+		s.pendingReplyPlay != nil || s.activeReplyPlay != nil {
 		return nil
 	}
 	// Fresh live arrivals always win over backlog catch-up.
@@ -202,9 +218,28 @@ func (s *Session) DeliverInitialBacklog(ctx context.Context, replies []IncomingR
 		return nil
 	}
 	if singleEligibleCount == 1 && singleEligible != nil {
-		singleEligible.AwaitExplicitSelection = false
-		if s.accessAllowedWithUnlockLocked(ctx, singleEligible.SenderAgentID) {
-			if !singleEligible.Completed && !singleEligible.Dismissed && s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 {
+		if singleEligible.Completed || singleEligible.Dismissed {
+			return nil
+		}
+		accessEpoch := s.epoch
+		accessCancelSeq := s.cancelSeq
+		allowed := s.accessAllowedWithUnlockLocked(ctx, singleEligible.SenderAgentID)
+		if s.epoch != accessEpoch {
+			return nil
+		}
+		if s.cancelSeq != accessCancelSeq {
+			if !singleEligible.Completed && !singleEligible.Dismissed {
+				singleEligible.AwaitExplicitSelection = true
+			}
+			return nil
+		}
+		if allowed {
+			if !singleEligible.Completed && !singleEligible.Dismissed &&
+				s.canEmitAudioLocked() &&
+				s.activePlayback == nil && s.activeSynthID == 0 &&
+				s.pendingCardPlay == nil && s.activeCardPlay == nil &&
+				s.pendingReplyPlay == nil && s.activeReplyPlay == nil {
+				singleEligible.AwaitExplicitSelection = false
 				s.playReplyWithCueLocked(ctx, singleEligible, "arrival_cue_"+singleEligible.MessageID, "", false)
 			}
 		} else {
