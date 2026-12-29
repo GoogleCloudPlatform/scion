@@ -1653,6 +1653,15 @@ async function bootstrapLab(): Promise<void> {
   ]);
 
   if (inPageMock.isTransportBound) {
+    // Register a lazy detector factory so clicking "Enable hotword on this device"
+    // works directly after a clean page load without eager WASM/engine loading.
+    controller.setHotwordDetectorFactory(() => {
+      const mod = getLoadedVoiceHotwordEngineModule();
+      if (!mod) {
+        throw new Error('Local hotword detector module was not loaded before arming.');
+      }
+      return new mod.SherpaWorkerHotwordDetector({ workerUrl: '/hotword-worker.js' });
+    });
     setVoiceCapabilities({ hotwordAvailable: true, toggleTalkAvailable: true });
     if (promiseEl) {
       promiseEl.textContent =
@@ -1660,6 +1669,7 @@ async function bootstrapLab(): Promise<void> {
     }
   } else {
     // Fail closed if transport binding could not be verified.
+    controller.setHotwordDetectorFactory(null);
     setVoiceCapabilities({ hotwordAvailable: false, toggleTalkAvailable: true });
     if (promiseEl) {
       promiseEl.textContent =
