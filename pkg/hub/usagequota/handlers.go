@@ -33,14 +33,26 @@ const (
 )
 
 // Handlers serves the Hub operational-quota admin endpoints under
-// /api/v1/admin/quota-weights.
+// /api/v1/admin/quota-weights and owns the replica's WeightedGroupResolver.
 type Handlers struct {
-	d Deps
+	d              Deps
+	weightedGroups *WeightedGroupResolver
 }
 
 // NewHandlers constructs the Hub operational-quota handlers over d.
 func NewHandlers(d Deps) *Handlers {
-	return &Handlers{d: d}
+	return &Handlers{
+		d:              d,
+		weightedGroups: NewWeightedGroupResolverFunc(d.Store),
+	}
+}
+
+// WeightedGroups returns this replica's independent WeightedGroupResolver.
+func (h *Handlers) WeightedGroups() *WeightedGroupResolver {
+	if h == nil {
+		return nil
+	}
+	return h.weightedGroups
 }
 
 // QuotaWeightsResponse is returned by GET and PUT /api/v1/admin/quota-weights.

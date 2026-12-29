@@ -18,7 +18,10 @@ package entadapter
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -411,13 +414,17 @@ func TestQuotaUsage_RetentionSweep(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), n1)
 
-	// Second sweep deletes the remaining closed row, keeping the open-week row.
+	// Second sweep deletes the remaining closed rows (4 scopes * 2 closed days - 1 = 7),
+	// keeping the open-week rows.
 	n2, err := cs.SweepQuotaUsageDaily(ctx, cutoff, 10)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), n2)
+	assert.Equal(t, int64(7), n2)
 
 	remaining, err := client.QuotaUsageDaily.Query().
-		Where(quotausagedaily.ScopeIDEQ(userID)).
+		Where(
+			quotausagedaily.ScopeKindEQ(store.UsageScopeKindUser),
+			quotausagedaily.ScopeIDEQ(userID),
+		).
 		All(ctx)
 	require.NoError(t, err)
 	require.Len(t, remaining, 1)
@@ -459,4 +466,641 @@ func TestQuotaUsage_ExportExclusion(t *testing.T) {
 	assert.Equal(t, "evt-export-1", exported[0].EventID)
 	assert.Nil(t, exported[0].QuotaWeightRevision)
 	assert.Nil(t, exported[0].QuotaGroupIDs)
+}
+
+func TestQuotaUsage_MultiScopeFanOutAndDeduplication(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "quota-atlas")
+	agentID := uuid.NewString()
+	runID := "run-quota-multiscope-1"
+	userID := "user-sam-multiscope"
+	seedRunForIngestTest(t, cs, projectID, agentID, runID, &userID)
+
+	tue := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	ev := makeStoreUsageEvent("hub-1", "evt-multi-1", runID, projectID, agentID, &userID, 1, tue, 100, 20, 800, 80)
+	// Duplicate group (Research both direct and nested) + Design + empty string.
+	ev.QuotaGroupIDs = []string{"grp-research", "grp-research", "grp-design", ""}
+
+	res, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID:                  agentID,
+		Events:                   []*store.UsageEvent{ev},
+		OperationalQuotasEnabled: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Accepted)
+	assert.Equal(t, 0, res.Duplicates)
+
+	// usage_events.quota_group_ids must be deduplicated and sorted.
+	row, err := client.UsageEvent.Query().Where(usageevent.EventIDEQ("evt-multi-1")).Only(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"grp-design", "grp-research"}, row.QuotaGroupIds)
+
+	wStart, wEnd := store.UTCWeekWindow(tue)
+	expectedScopes := []struct {
+		name           string
+		scopeKind      string
+		scopeID        string
+		projectScopeID string
+	}{
+		{"agent", store.UsageScopeKindAgent, agentID, ""},
+		{"project", store.UsageScopeKindProject, projectID, ""},
+		{"user", store.UsageScopeKindUser, userID, ""},
+		{"user_project", store.UsageScopeKindUserProject, userID, projectID},
+		{"group_research_global", store.UsageScopeKindGroup, "grp-research", ""},
+		{"group_research_project", store.UsageScopeKindGroup, "grp-research", projectID},
+		{"group_design_global", store.UsageScopeKindGroup, "grp-design", ""},
+		{"group_design_project", store.UsageScopeKindGroup, "grp-design", projectID},
+	}
+
+	for _, sc := range expectedScopes {
+		sum, err := cs.SumQuotaUsageWindow(ctx, sc.scopeKind, sc.scopeID, sc.projectScopeID, wStart, wEnd)
+		require.NoError(t, err, sc.name)
+		assert.Equal(t, int64(340_000), sum.TotalWeightedMillis, sc.name)
+		assert.Equal(t, int64(1), sum.EventCount, sc.name)
+	}
+
+	// Duplicate retry must add 0 across all 8 scopes.
+	evRetry := makeStoreUsageEvent("hub-1", "evt-multi-1", runID, projectID, agentID, &userID, 1, tue, 100, 20, 800, 80)
+	evRetry.QuotaGroupIDs = []string{"grp-research", "grp-design"}
+	res2, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID:                  agentID,
+		Events:                   []*store.UsageEvent{evRetry},
+		OperationalQuotasEnabled: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, res2.Accepted)
+	assert.Equal(t, 1, res2.Duplicates)
+
+	for _, sc := range expectedScopes {
+		sum, err := cs.SumQuotaUsageWindow(ctx, sc.scopeKind, sc.scopeID, sc.projectScopeID, wStart, wEnd)
+		require.NoError(t, err, sc.name)
+		assert.Equal(t, int64(340_000), sum.TotalWeightedMillis, sc.name)
+		assert.Equal(t, int64(1), sum.EventCount, sc.name)
+	}
+}
+
+func TestQuotaUsage_NullBillingUserChargesAgentAndProject(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "quota-null-user")
+	agentID := uuid.NewString()
+	runID := "run-quota-null-user-1"
+	seedRunForIngestTest(t, cs, projectID, agentID, runID, nil)
+
+	ts := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
+	ev := makeStoreUsageEvent("hub-1", "evt-null-1", runID, projectID, agentID, nil, 1, ts, 100, 20, 800, 80)
+	ev.QuotaGroupIDs = []string{"grp-should-not-charge"}
+
+	res, err := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID:                  agentID,
+		Events:                   []*store.UsageEvent{ev},
+		OperationalQuotasEnabled: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Accepted)
+
+	row, err := client.UsageEvent.Query().Where(usageevent.EventIDEQ("evt-null-1")).Only(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, row.QuotaGroupIds)
+	assert.Empty(t, row.QuotaGroupIds)
+
+	wStart, wEnd := store.UTCWeekWindow(ts)
+	agentSum, err := cs.SumQuotaUsageWindow(ctx, store.UsageScopeKindAgent, agentID, "", wStart, wEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(340_000), agentSum.TotalWeightedMillis)
+	assert.Equal(t, int64(1), agentSum.EventCount)
+
+	projSum, err := cs.SumQuotaUsageWindow(ctx, store.UsageScopeKindProject, projectID, "", wStart, wEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(340_000), projSum.TotalWeightedMillis)
+	assert.Equal(t, int64(1), projSum.EventCount)
+
+	grpSum, err := cs.SumQuotaUsageWindow(ctx, store.UsageScopeKindGroup, "grp-should-not-charge", "", wStart, wEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), grpSum.TotalWeightedMillis)
+	assert.Equal(t, int64(0), grpSum.EventCount)
+}
+
+func TestQuotaOrigin_CreateInheritAndLifecycle(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+	cs.SetRunAttributionConfig(&store.RunAttributionConfig{HubID: "hub-origin-test"})
+
+	projectID := createTestProject(t, cs, "quota-origin-proj")
+	userSamID := uuid.NewString()
+	userOtherID := uuid.NewString()
+	require.NoError(t, cs.CreateUser(ctx, &store.User{
+		ID:          userSamID,
+		Email:       "sam-origin@example.com",
+		DisplayName: "Sam",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}))
+	require.NoError(t, cs.CreateUser(ctx, &store.User{
+		ID:          userOtherID,
+		Email:       "other-origin@example.com",
+		DisplayName: "Other",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}))
+
+	// Create root parent agent owned by Sam and start run-parent-1.
+	parentID := uuid.NewString()
+	parent := &store.Agent{
+		ID:        parentID,
+		Slug:      "parent-agent",
+		Name:      "parent-agent",
+		ProjectID: projectID,
+		OwnerID:   userSamID,
+		CreatedBy: userSamID,
+	}
+	require.NoError(t, cs.CreateAgent(ctx, parent))
+
+	// Root agent has no quota_agent_origins row.
+	_, err := cs.GetAgentQuotaOrigin(ctx, parentID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	_, err = cs.SetAgentRunID(ctx, parentID, "run-parent-1", nil)
+	require.NoError(t, err)
+	parentAttr, err := cs.GetRunAttribution(ctx, "run-parent-1")
+	require.NoError(t, err)
+	require.NotNil(t, parentAttr.BillingUserID)
+	assert.Equal(t, userSamID, *parentAttr.BillingUserID)
+
+	// Reject mismatched/stale PresentedRunID.
+	err = cs.CreateAgentWithQuotaOrigin(ctx, &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "child-stale",
+		Name:      "child-stale",
+		ProjectID: projectID,
+		OwnerID:   userOtherID,
+		CreatedBy: parentID,
+	}, &store.AgentQuotaOriginRequest{
+		ParentAgentID:  parentID,
+		PresentedRunID: "run-parent-wrong",
+	})
+	require.ErrorIs(t, err, store.ErrStaleParentRun)
+
+	// Reject credential lacking both run claim and credential binding.
+	err = cs.CreateAgentWithQuotaOrigin(ctx, &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "child-nocred",
+		Name:      "child-nocred",
+		ProjectID: projectID,
+		CreatedBy: parentID,
+	}, &store.AgentQuotaOriginRequest{
+		ParentAgentID: parentID,
+	})
+	require.ErrorIs(t, err, store.ErrStaleParentRun)
+
+	// Reject credential lacking run claim when credential row is unbound (run_id == "").
+	unboundCred := &store.AgentCredential{
+		ID:           uuid.NewString(),
+		AgentID:      parentID,
+		ProjectID:    projectID,
+		TokenJTIHash: "hash-unbound-1",
+		RunID:        "",
+		IssuedAt:     time.Now().UTC().Add(-time.Minute),
+		ExpiresAt:    time.Now().UTC().Add(time.Hour),
+	}
+	require.NoError(t, cs.CreateAgentCredential(ctx, unboundCred))
+	err = cs.CreateAgentWithQuotaOrigin(ctx, &store.Agent{
+		ID:        uuid.NewString(),
+		Slug:      "child-unbound-cred",
+		Name:      "child-unbound-cred",
+		ProjectID: projectID,
+		CreatedBy: parentID,
+	}, &store.AgentQuotaOriginRequest{
+		ParentAgentID:         parentID,
+		PresentedCredentialID: unboundCred.TokenJTIHash,
+	})
+	require.ErrorIs(t, err, store.ErrStaleParentRun)
+
+	// Succeed when PresentedRunID == "" and PresentedCredentialID is bound to parent's active run.
+	boundCred := &store.AgentCredential{
+		ID:           uuid.NewString(),
+		AgentID:      parentID,
+		ProjectID:    projectID,
+		TokenJTIHash: "hash-bound-1",
+		RunID:        "run-parent-1",
+		IssuedAt:     time.Now().UTC().Add(-time.Minute),
+		ExpiresAt:    time.Now().UTC().Add(time.Hour),
+	}
+	require.NoError(t, cs.CreateAgentCredential(ctx, boundCred))
+	credChildID := uuid.NewString()
+	require.NoError(t, cs.CreateAgentWithQuotaOrigin(ctx, &store.Agent{
+		ID:        credChildID,
+		Slug:      "child-bound-cred",
+		Name:      "child-bound-cred",
+		ProjectID: projectID,
+		CreatedBy: parentID,
+	}, &store.AgentQuotaOriginRequest{
+		ParentAgentID:         parentID,
+		PresentedCredentialID: boundCred.TokenJTIHash,
+	}))
+	credOrigin, err := cs.GetAgentQuotaOrigin(ctx, credChildID)
+	require.NoError(t, err)
+	assert.Equal(t, parentID, credOrigin.ParentAgentID)
+	assert.Equal(t, "run-parent-1", credOrigin.ParentRunID)
+	require.NotNil(t, credOrigin.InheritedUserID)
+	assert.Equal(t, userSamID, *credOrigin.InheritedUserID)
+
+	// Create primary child with matching PresentedRunID.
+	childID := uuid.NewString()
+	child := &store.Agent{
+		ID:        childID,
+		Slug:      "child-agent",
+		Name:      "child-agent",
+		ProjectID: projectID,
+		OwnerID:   userOtherID, // Different owner must NOT override inherited billing user.
+		CreatedBy: parentID,
+	}
+	require.NoError(t, cs.CreateAgentWithQuotaOrigin(ctx, child, &store.AgentQuotaOriginRequest{
+		ParentAgentID:  parentID,
+		PresentedRunID: "run-parent-1",
+	}))
+
+	origin, err := cs.GetAgentQuotaOrigin(ctx, childID)
+	require.NoError(t, err)
+	assert.Equal(t, childID, origin.ChildAgentID)
+	assert.Equal(t, parentID, origin.ParentAgentID)
+	assert.Equal(t, "run-parent-1", origin.ParentRunID)
+	require.NotNil(t, origin.InheritedUserID)
+	assert.Equal(t, userSamID, *origin.InheritedUserID)
+
+	// Restart parent, then hard-delete parent: child's origin must remain intact.
+	_, err = cs.SetAgentRunID(ctx, parentID, "run-parent-2", nil)
+	require.NoError(t, err)
+	require.NoError(t, cs.DeleteAgent(ctx, parentID))
+
+	originAfterParentDelete, err := cs.GetAgentQuotaOrigin(ctx, childID)
+	require.NoError(t, err)
+	require.NotNil(t, originAfterParentDelete.InheritedUserID)
+	assert.Equal(t, userSamID, *originAfterParentDelete.InheritedUserID)
+
+	// Update child's owner again and start runs via SetAgentRunID and EnsureRunAttributionForAgent:
+	// both must still inherit Sam's billing_user_id.
+	child.OwnerID = userOtherID
+	require.NoError(t, cs.UpdateAgent(ctx, child))
+	_, err = cs.SetAgentRunID(ctx, childID, "run-child-1", nil)
+	require.NoError(t, err)
+	childAttr1, err := cs.GetRunAttribution(ctx, "run-child-1")
+	require.NoError(t, err)
+	require.NotNil(t, childAttr1.BillingUserID)
+	assert.Equal(t, userSamID, *childAttr1.BillingUserID)
+
+	// Simulate a run started without eager attribution, then lazily materialized
+	// via EnsureRunAttributionForAgent: must still inherit Sam's billing_user_id.
+	cs.SetRunAttributionConfig(nil)
+	_, err = cs.SetAgentRunID(ctx, childID, "run-child-2", nil)
+	require.NoError(t, err)
+	cs.SetRunAttributionConfig(&store.RunAttributionConfig{HubID: "hub-origin-test"})
+
+	childAttr2, err := cs.EnsureRunAttributionForAgent(ctx, childID, "run-child-2", "hub-origin-test")
+	require.NoError(t, err)
+	require.NotNil(t, childAttr2.BillingUserID)
+	assert.Equal(t, userSamID, *childAttr2.BillingUserID)
+
+	// Principal-less parent binds explicit NULL inherited_user_id (distinct from absent origin row).
+	anonParentID := uuid.NewString()
+	require.NoError(t, cs.CreateAgent(ctx, &store.Agent{
+		ID:        anonParentID,
+		Slug:      "anon-parent",
+		Name:      "anon-parent",
+		ProjectID: projectID,
+	}))
+	_, err = cs.SetAgentRunID(ctx, anonParentID, "run-anon-parent-1", nil)
+	require.NoError(t, err)
+	anonParentAttr, err := cs.GetRunAttribution(ctx, "run-anon-parent-1")
+	require.NoError(t, err)
+	assert.Nil(t, anonParentAttr.BillingUserID)
+
+	anonChildID := uuid.NewString()
+	require.NoError(t, cs.CreateAgentWithQuotaOrigin(ctx, &store.Agent{
+		ID:        anonChildID,
+		Slug:      "anon-child",
+		Name:      "anon-child",
+		ProjectID: projectID,
+		OwnerID:   userOtherID, // Must NOT override explicit NULL inherited_user_id!
+		CreatedBy: anonParentID,
+	}, &store.AgentQuotaOriginRequest{
+		ParentAgentID:  anonParentID,
+		PresentedRunID: "run-anon-parent-1",
+	}))
+
+	anonOrigin, err := cs.GetAgentQuotaOrigin(ctx, anonChildID)
+	require.NoError(t, err)
+	assert.Nil(t, anonOrigin.InheritedUserID)
+
+	_, err = cs.SetAgentRunID(ctx, anonChildID, "run-anon-child-1", nil)
+	require.NoError(t, err)
+	anonChildAttr, err := cs.GetRunAttribution(ctx, "run-anon-child-1")
+	require.NoError(t, err)
+	assert.Nil(t, anonChildAttr.BillingUserID)
+
+	// Hard-deleting the child cleans up its quota_agent_origins row.
+	require.NoError(t, cs.DeleteAgent(ctx, childID))
+	_, err = cs.GetAgentQuotaOrigin(ctx, childID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestQuotaPoolObservation_LifecycleAndGap(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "quota-obs-proj")
+	groupID := "grp-obs-research"
+	windowKind := string(store.UsageBudgetWindowWeek)
+
+	// Never observed -> ErrNotFound.
+	_, err := cs.GetQuotaPoolObservation(ctx, groupID, projectID, windowKind)
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	// First binding creates active episode with had_gap=false.
+	t1 := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	obs1, err := cs.RecordQuotaPoolObservationStart(ctx, groupID, projectID, windowKind, t1)
+	require.NoError(t, err)
+	assert.Equal(t, t1, obs1.StartedAt)
+	assert.Nil(t, obs1.EndedAt)
+	assert.False(t, obs1.HadGap)
+	assert.Equal(t, t1, obs1.UpdatedAt)
+
+	// Cap edit preserves started_at and had_gap=false.
+	t2 := t1.Add(2 * time.Hour)
+	obs2, err := cs.RecordQuotaPoolObservationStart(ctx, groupID, projectID, windowKind, t2)
+	require.NoError(t, err)
+	assert.Equal(t, t1, obs2.StartedAt)
+	assert.Nil(t, obs2.EndedAt)
+	assert.False(t, obs2.HadGap)
+	assert.Equal(t, t2, obs2.UpdatedAt)
+
+	// Record weighted usage for this pool, then end the episode: quota_usage_daily must be untouched.
+	agentID := uuid.NewString()
+	runID := "run-obs-1"
+	userID := "user-obs-1"
+	seedRunForIngestTest(t, cs, projectID, agentID, runID, &userID)
+	ev := makeStoreUsageEvent("hub-1", "evt-obs-1", runID, projectID, agentID, &userID, 1, t2, 100, 20, 800, 80)
+	ev.QuotaGroupIDs = []string{groupID}
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID:                  agentID,
+		Events:                   []*store.UsageEvent{ev},
+		OperationalQuotasEnabled: true,
+	})
+	require.NoError(t, err)
+
+	t3 := t2.Add(3 * time.Hour)
+	require.NoError(t, cs.EndQuotaPoolObservation(ctx, groupID, projectID, windowKind, t3))
+	obs3, err := cs.GetQuotaPoolObservation(ctx, groupID, projectID, windowKind)
+	require.NoError(t, err)
+	assert.Equal(t, t1, obs3.StartedAt)
+	require.NotNil(t, obs3.EndedAt)
+	assert.Equal(t, t3, *obs3.EndedAt)
+	assert.False(t, obs3.HadGap)
+
+	wStart, wEnd := store.UTCWeekWindow(t2)
+	grpSum, err := cs.SumQuotaUsageWindow(ctx, store.UsageScopeKindGroup, groupID, projectID, wStart, wEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(340_000), grpSum.TotalWeightedMillis)
+
+	// Reactivating after a gap starts a fresh episode with had_gap=true.
+	t4 := t3.Add(24 * time.Hour)
+	obs4, err := cs.RecordQuotaPoolObservationStart(ctx, groupID, projectID, windowKind, t4)
+	require.NoError(t, err)
+	assert.Equal(t, t4, obs4.StartedAt)
+	assert.Nil(t, obs4.EndedAt)
+	assert.True(t, obs4.HadGap)
+
+	// Further cap edit preserves new started_at and had_gap=true.
+	t5 := t4.Add(time.Hour)
+	obs5, err := cs.RecordQuotaPoolObservationStart(ctx, groupID, projectID, windowKind, t5)
+	require.NoError(t, err)
+	assert.Equal(t, t4, obs5.StartedAt)
+	assert.Nil(t, obs5.EndedAt)
+	assert.True(t, obs5.HadGap)
+	assert.Equal(t, t5, obs5.UpdatedAt)
+}
+
+func TestQuotaUsage_ConcurrentMultiScopeUpserts(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	projectID := createTestProject(t, cs, "quota-concurrent")
+	agentID := uuid.NewString()
+	runID := "run-quota-conc-1"
+	userID := "user-conc"
+	seedRunForIngestTest(t, cs, projectID, agentID, runID, &userID)
+
+	// Pre-seed weight revision 1 before parallel batches so workers contend
+	// directly on quota_usage_daily multi-scope row locks.
+	_, err := cs.GetCurrentQuotaWeights(ctx)
+	require.NoError(t, err)
+
+	ts := time.Date(2026, 12, 29, 16, 0, 0, 0, time.UTC)
+	const workers = 4
+	const batchesPerWorker = 5
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*batchesPerWorker)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for b := 0; b < batchesPerWorker; b++ {
+				seq := int64(worker*batchesPerWorker + b + 1)
+				ev := makeStoreUsageEvent(
+					"hub-1",
+					fmt.Sprintf("evt-conc-%d-%d", worker, b),
+					runID,
+					projectID,
+					agentID,
+					&userID,
+					seq,
+					ts,
+					100, 20, 800, 80,
+				)
+				// Deliberately vary group order across workers to test canonical key sorting.
+				if worker%2 == 0 {
+					ev.QuotaGroupIDs = []string{"grp-a", "grp-b"}
+				} else {
+					ev.QuotaGroupIDs = []string{"grp-b", "grp-a"}
+				}
+				_, ierr := cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+					AgentID:                  agentID,
+					Events:                   []*store.UsageEvent{ev},
+					OperationalQuotasEnabled: true,
+				})
+				if ierr != nil {
+					errCh <- ierr
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+	for ierr := range errCh {
+		require.NoError(t, ierr)
+	}
+
+	const totalEvents = int64(workers * batchesPerWorker)
+	const expectedMillis = totalEvents * 340_000
+	wStart, wEnd := store.UTCWeekWindow(ts)
+
+	for _, sc := range []struct {
+		kind, id, proj string
+	}{
+		{store.UsageScopeKindAgent, agentID, ""},
+		{store.UsageScopeKindProject, projectID, ""},
+		{store.UsageScopeKindUser, userID, ""},
+		{store.UsageScopeKindUserProject, userID, projectID},
+		{store.UsageScopeKindGroup, "grp-a", ""},
+		{store.UsageScopeKindGroup, "grp-a", projectID},
+		{store.UsageScopeKindGroup, "grp-b", ""},
+		{store.UsageScopeKindGroup, "grp-b", projectID},
+	} {
+		sum, err := cs.SumQuotaUsageWindow(ctx, sc.kind, sc.id, sc.proj, wStart, wEnd)
+		require.NoError(t, err)
+		assert.Equal(t, expectedMillis, sum.TotalWeightedMillis, "scope %s/%s/%s", sc.kind, sc.id, sc.proj)
+		assert.Equal(t, totalEvents, sum.EventCount, "scope %s/%s/%s", sc.kind, sc.id, sc.proj)
+	}
+}
+
+func TestQuotaPoolObservations_AtomicWithEntitlementBindingCRUD(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	def, err := cs.CreateLimitDefinition(ctx, &store.LimitDefinition{
+		Name:         store.LimitLLMUnitsPerGroupWeek,
+		ResourceType: store.LimitResourceTypeLLMUnits,
+		Unit:         store.LimitUnitQuotaMillis,
+		System:       true,
+	})
+	require.NoError(t, err)
+
+	groupID := uuid.NewString()
+	projectID := createTestProject(t, cs, "quota-obs-atomic")
+	agentID := uuid.NewString()
+	runID := "run-obs-atomic-1"
+	userID := uuid.NewString()
+	seedRunForIngestTest(t, cs, projectID, agentID, runID, &userID)
+
+	// 1. Atomic rollback on Create: if the observation write fails inside the tx,
+	// neither the entitlement binding nor any observation row may persist.
+	injectedErr := errors.New("injected observation write failure")
+	cs.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
+	_, err = cs.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: def.ID,
+		SubjectType:       store.EntitlementSubjectGroup,
+		SubjectID:         groupID,
+		ScopeType:         store.QuotaScopeSystem,
+		Value:             100_000,
+	})
+	require.ErrorIs(t, err, injectedErr)
+	cs.beforeObservationWrite = nil
+
+	bindingsAfterFail, err := cs.ListEntitlementBindings(ctx, def.ID)
+	require.NoError(t, err)
+	assert.Empty(t, bindingsAfterFail, "failed observation write must roll back binding creation")
+	_, err = cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// 2. Successful Create starts observation atomically (had_gap=false).
+	created, err := cs.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		LimitDefinitionID: def.ID,
+		SubjectType:       store.EntitlementSubjectGroup,
+		SubjectID:         groupID,
+		ScopeType:         store.QuotaScopeSystem,
+		Value:             100_000,
+	})
+	require.NoError(t, err)
+
+	obs1, err := cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	require.NoError(t, err)
+	assert.False(t, obs1.StartedAt.IsZero())
+	assert.Nil(t, obs1.EndedAt)
+	assert.False(t, obs1.HadGap)
+
+	// Charge quota_usage_daily so we can verify delete never erases usage history.
+	ts := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	ev := makeStoreUsageEvent("hub-1", "evt-obs-atomic-1", runID, projectID, agentID, &userID, 1, ts, 30, 0, 0, 0)
+	ev.QuotaGroupIDs = []string{groupID}
+	_, err = cs.IngestUsageBatch(ctx, &store.UsageIngestBatchInput{
+		AgentID:                  agentID,
+		Events:                   []*store.UsageEvent{ev},
+		OperationalQuotasEnabled: true,
+	})
+	require.NoError(t, err)
+
+	// 3. Cap edit preserves started_at (both unconditional Update and IfMatch).
+	created.Value = 150_000
+	updated, err := cs.UpdateEntitlementBinding(ctx, created)
+	require.NoError(t, err)
+	obs2, err := cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	require.NoError(t, err)
+	assert.Equal(t, obs1.StartedAt, obs2.StartedAt)
+	assert.Nil(t, obs2.EndedAt)
+	assert.False(t, obs2.HadGap)
+
+	// 4. Atomic rollback on Update: if observation step fails, old value remains.
+	cs.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
+	updated.Value = 0
+	_, err = cs.UpdateEntitlementBindingIfMatch(ctx, updated, updated.UpdatedAt)
+	require.ErrorIs(t, err, injectedErr)
+	cs.beforeObservationWrite = nil
+
+	reloaded, err := cs.GetEntitlementBinding(ctx, updated.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(150_000), reloaded.Value, "failed observation write must roll back binding update")
+
+	// 5. Updating Value -> 0 ends observation in the same transaction.
+	reloaded.Value = 0
+	zeroed, err := cs.UpdateEntitlementBindingIfMatch(ctx, reloaded, reloaded.UpdatedAt)
+	require.NoError(t, err)
+	obs3, err := cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	require.NoError(t, err)
+	require.NotNil(t, obs3.EndedAt)
+
+	// 6. Re-enabling Value > 0 starts a fresh episode with had_gap=true.
+	zeroed.Value = 200_000
+	reenabled, err := cs.UpdateEntitlementBinding(ctx, zeroed)
+	require.NoError(t, err)
+	obs4, err := cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	require.NoError(t, err)
+	assert.Nil(t, obs4.EndedAt)
+	assert.True(t, obs4.HadGap)
+
+	// 7. Atomic rollback on Delete: if observation step fails, binding survives.
+	cs.beforeObservationWrite = func(_ context.Context) error { return injectedErr }
+	err = cs.DeleteEntitlementBinding(ctx, reenabled.ID)
+	require.ErrorIs(t, err, injectedErr)
+	cs.beforeObservationWrite = nil
+
+	stillThere, err := cs.GetEntitlementBinding(ctx, reenabled.ID)
+	require.NoError(t, err)
+	assert.Equal(t, reenabled.ID, stillThere.ID, "failed observation write must roll back binding delete")
+
+	// 8. Successful Delete ends observation in the same tx without erasing quota_usage_daily.
+	require.NoError(t, cs.DeleteEntitlementBinding(ctx, reenabled.ID))
+	obs5, err := cs.GetQuotaPoolObservation(ctx, groupID, "", string(store.UsageBudgetWindowWeek))
+	require.NoError(t, err)
+	require.NotNil(t, obs5.EndedAt)
+
+	wStart, wEnd := store.UTCWeekWindow(ts)
+	qSum, err := cs.SumQuotaUsageWindow(ctx, store.UsageScopeKindGroup, groupID, "", wStart, wEnd)
+	require.NoError(t, err)
+	assert.Equal(t, int64(30_000), qSum.TotalWeightedMillis, "ending observation on delete must never erase quota_usage_daily")
 }

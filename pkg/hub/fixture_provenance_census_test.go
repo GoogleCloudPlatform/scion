@@ -167,6 +167,10 @@ var fixtureCreateSites = []fixtureCreateSite{
 	// ── Stamped hub create paths ──────────────────────────────────────
 	{"pkg/hub/agent_create_tx.go", "tx.CreateAgent(ctx, agent)", true,
 		"commitAgentCreate: every agent row (both HTTP create routes and the scheduled dispatch_agent fire); stampAgent from the edge delegator, in the create transaction"},
+	{"pkg/hub/agent_create_tx.go", "tx.CreateAgent(ctx, agent)", true,
+		"commitAgentCreate: default-off operational-quotas branch calling tx.CreateAgent after stampAgent in the create transaction"},
+	{"pkg/store/entadapter/agent_store.go", "txStore.CreateAgent(ctx, a)", false,
+		"CreateAgentWithQuotaOrigin: store wrapper delegating to txStore.CreateAgent inside the origin-binding transaction; every non-test caller is classified in fixtureCreateSites and stamps a"},
 	{"pkg/hub/handlers_projects_core.go", "tx.CreateProject(ctx, project)", true,
 		"createProjectWithOwner: project create, register and clone; stampProject from the request principal, in the create transaction"},
 	{"pkg/hub/handlers_projects_core.go", "s.store.CreateGroup(ctx, projectGroup)", true,

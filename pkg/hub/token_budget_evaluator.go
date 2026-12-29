@@ -39,6 +39,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/usagequota"
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -135,6 +136,7 @@ type TokenBudgetEvaluator struct {
 	store                      store.Store
 	quota                      *QuotaService
 	pooledGroups               *PooledGroupResolver
+	weightedGroups             *usagequota.WeightedGroupResolver
 	logger                     *slog.Logger
 	enabledFn                  func() bool
 	pricingEnabledFn           func() bool
@@ -174,6 +176,25 @@ func (e *TokenBudgetEvaluator) SetPooledGroupResolver(r *PooledGroupResolver) {
 	if e != nil && r != nil {
 		e.pooledGroups = r
 	}
+}
+
+// SetWeightedGroupResolver wires the independent WeightedGroupResolver into
+// the evaluator for operational weighted team pools.
+func (e *TokenBudgetEvaluator) SetWeightedGroupResolver(r *usagequota.WeightedGroupResolver) {
+	if e != nil && r != nil {
+		e.weightedGroups = r
+	}
+}
+
+// quotaUsageProjectScopeID returns the project_scope_id key stored in
+// quota_usage_daily for spec. Agent counters are keyed by (agent, agentID, "")
+// in quota_usage_daily while carrying projectID on usage_budget_state for
+// project-scoped default resolution and re-evaluation.
+func quotaUsageProjectScopeID(spec budgetEvalSpec) string {
+	if spec.scopeKind == store.UsageScopeKindAgent {
+		return ""
+	}
+	return spec.projectScopeID
 }
 
 // SetThresholdHook installs (or clears when nil) the post-CAS threshold
@@ -480,7 +501,7 @@ func (e *TokenBudgetEvaluator) EvaluateIngestedEventsWithNotice(ctx context.Cont
 		if ev.BillingUserID != nil {
 			billingUserID = *ev.BillingUserID
 		}
-		for _, spec := range applicableTokenBudgetSpecs(ev.ProjectID, billingUserID, ev.ChargedGroupIDs, ev.EventTS, includeCost, includeOperationalQuotas) {
+		for _, spec := range applicableTokenBudgetSpecs(ev.AgentID, ev.ProjectID, billingUserID, ev.ChargedGroupIDs, ev.QuotaGroupIDs, ev.EventTS, includeCost, includeOperationalQuotas) {
 			addIfOpen(spec)
 		}
 	}
@@ -564,7 +585,16 @@ func (e *TokenBudgetEvaluator) HighestActiveBudgetNotice(ctx context.Context, pr
 				"billing_user_id", billingUserID, "error", err)
 		}
 	}
-	specs := applicableTokenBudgetSpecs(projectID, billingUserID, groupIDs, now, e.pricingEnabled(), e.operationalQuotasEnabled())
+	var weightedGroupIDs []string
+	if e.operationalQuotasEnabled() && billingUserID != "" && e.weightedGroups != nil {
+		var err error
+		weightedGroupIDs, err = e.weightedGroups.ResolveForUser(ctx, billingUserID)
+		if err != nil {
+			e.logger.Warn("token budget notice: failed to resolve weighted groups",
+				"billing_user_id", billingUserID, "error", err)
+		}
+	}
+	specs := applicableTokenBudgetSpecs("", projectID, billingUserID, groupIDs, weightedGroupIDs, now, e.pricingEnabled(), e.operationalQuotasEnabled())
 
 	type scopeQuery struct {
 		scopeKind      string
@@ -648,6 +678,10 @@ func (e *TokenBudgetEvaluator) HighestActiveBudgetNotice(ctx context.Context, pr
 			_, action, rerr = e.quota.ResolveEffectiveGroupTokenLimit(
 				ctx, def.ID, bestQuery.scopeID, bestQuery.bindingScope, bestQuery.bindingScopeID,
 			)
+		} else if bestQuery.scopeKind == store.UsageScopeKindAgent {
+			_, action, rerr = e.quota.ResolveEffectiveAgentTokenLimit(
+				ctx, def.ID, bestQuery.bindingScopeID,
+			)
 		} else {
 			_, action, rerr = e.quota.ResolveEffectiveTokenLimit(
 				ctx, def.ID, bestQuery.bindingSubject, bestQuery.bindingScope, bestQuery.bindingScopeID,
@@ -687,6 +721,9 @@ func budgetSpecsForScope(
 			windowEndUTC:   winEnd,
 		}
 		switch scopeKind {
+		case store.UsageScopeKindAgent:
+			spec.bindingScope = store.QuotaScopeProject
+			spec.bindingScopeID = projectScopeID
 		case store.UsageScopeKindProject:
 			spec.counterScopeID = scopeID
 			spec.bindingScope = store.QuotaScopeProject
@@ -715,20 +752,67 @@ func budgetSpecsForScope(
 	return out
 }
 
-func applicableTokenBudgetSpecs(projectID, billingUserID string, groupIDs []string, ts time.Time, includeCost, includeOperationalQuotas bool) []budgetEvalSpec {
-	specs := budgetSpecsForScope(store.UsageScopeKindProject, projectID, "", ts, includeCost, includeOperationalQuotas)
+func weightedGroupTokenBudgetSpecs(groupID, projectScopeID string, ts time.Time) []budgetEvalSpec {
+	limitSpecs := store.UsageBudgetLimitSpecsByScopeFiltered(store.UsageScopeKindGroup, false, true)
+	out := make([]budgetEvalSpec, 0, len(limitSpecs))
+	for _, ls := range limitSpecs {
+		if !ls.RequiresOperationalQuotas {
+			continue
+		}
+		winStart, winEnd, ok := store.ResolveUsageBudgetWindow(ls.WindowKind, ts)
+		if !ok {
+			continue
+		}
+		bindingScope := store.QuotaScopeSystem
+		bindingScopeID := ""
+		if projectScopeID != "" {
+			bindingScope = store.QuotaScopeProject
+			bindingScopeID = projectScopeID
+		}
+		out = append(out, budgetEvalSpec{
+			limitName:      ls.Name,
+			resourceType:   ls.ResourceType,
+			unit:           ls.Unit,
+			counterColumn:  ls.CounterColumn,
+			scopeKind:      store.UsageScopeKindGroup,
+			scopeID:        groupID,
+			projectScopeID: projectScopeID,
+			bindingScope:   bindingScope,
+			bindingScopeID: bindingScopeID,
+			windowStartUTC: winStart,
+			windowEndUTC:   winEnd,
+		})
+	}
+	return out
+}
+
+func applicableTokenBudgetSpecs(agentID, projectID, billingUserID string, legacyGroupIDs, weightedGroupIDs []string, ts time.Time, includeCost, includeOperationalQuotas bool) []budgetEvalSpec {
+	specs := make([]budgetEvalSpec, 0, 12)
+	if agentID != "" && includeOperationalQuotas {
+		specs = append(specs, budgetSpecsForScope(store.UsageScopeKindAgent, agentID, projectID, ts, includeCost, includeOperationalQuotas)...)
+	}
+	specs = append(specs, budgetSpecsForScope(store.UsageScopeKindProject, projectID, "", ts, includeCost, includeOperationalQuotas)...)
 	if billingUserID != "" {
 		specs = append(specs, budgetSpecsForScope(store.UsageScopeKindUser, billingUserID, "", ts, includeCost, includeOperationalQuotas)...)
 		specs = append(specs, budgetSpecsForScope(store.UsageScopeKindUserProject, billingUserID, projectID, ts, includeCost, includeOperationalQuotas)...)
 	}
-	// Pooled user-group scopes (Tokenomics P3.3, P9.2b, §4.4): system-wide and
-	// project-scoped pools for each charged/effective group.
-	for _, gid := range groupIDs {
+	// Legacy pooled user-group scopes (raw tokens and USD cost only).
+	for _, gid := range legacyGroupIDs {
 		if gid == "" {
 			continue
 		}
-		specs = append(specs, groupTokenBudgetSpecs(gid, "", ts, includeCost, includeOperationalQuotas)...)
-		specs = append(specs, groupTokenBudgetSpecs(gid, projectID, ts, includeCost, includeOperationalQuotas)...)
+		specs = append(specs, groupTokenBudgetSpecs(gid, "", ts, includeCost, false)...)
+		specs = append(specs, groupTokenBudgetSpecs(gid, projectID, ts, includeCost, false)...)
+	}
+	// Independent weighted operational-quota team pools (global and project-scoped).
+	if includeOperationalQuotas {
+		for _, gid := range weightedGroupIDs {
+			if gid == "" {
+				continue
+			}
+			specs = append(specs, weightedGroupTokenBudgetSpecs(gid, "", ts)...)
+			specs = append(specs, weightedGroupTokenBudgetSpecs(gid, projectID, ts)...)
+		}
 	}
 	return specs
 }
@@ -777,6 +861,20 @@ func (e *TokenBudgetEvaluator) IsScopeExhaustedForAction(
 	now time.Time,
 	actions ...string,
 ) (*BudgetExhaustionStatus, error) {
+	return e.IsAgentScopeExhaustedForAction(ctx, "", projectID, billingUserID, now, actions...)
+}
+
+// IsAgentScopeExhaustedForAction checks all applicable independent budget
+// scopes — including the per-agent scope (when agentID != "") and independent
+// weighted team pools — for exhaustion with an action matching actions.
+func (e *TokenBudgetEvaluator) IsAgentScopeExhaustedForAction(
+	ctx context.Context,
+	agentID string,
+	projectID string,
+	billingUserID string,
+	now time.Time,
+	actions ...string,
+) (*BudgetExhaustionStatus, error) {
 	if !e.enabled() || projectID == "" {
 		return &BudgetExhaustionStatus{Exhausted: false}, nil
 	}
@@ -809,7 +907,15 @@ func (e *TokenBudgetEvaluator) IsScopeExhaustedForAction(
 			return nil, fmt.Errorf("resolve pooled groups for admission check: %w", err)
 		}
 	}
-	specs := applicableTokenBudgetSpecs(projectID, billingUserID, groupIDs, now, e.pricingEnabled(), e.operationalQuotasEnabled())
+	var weightedGroupIDs []string
+	if e.operationalQuotasEnabled() && billingUserID != "" && e.weightedGroups != nil {
+		var err error
+		weightedGroupIDs, err = e.weightedGroups.ResolveForUser(ctx, billingUserID)
+		if err != nil {
+			return nil, fmt.Errorf("resolve weighted groups for admission check: %w", err)
+		}
+	}
+	specs := applicableTokenBudgetSpecs(agentID, projectID, billingUserID, groupIDs, weightedGroupIDs, now, e.pricingEnabled(), e.operationalQuotasEnabled())
 
 	evalCache := newTokenLimitEvalCache(e.quota)
 	out := &BudgetExhaustionStatus{Exhausted: false}
@@ -900,6 +1006,10 @@ func (e *TokenBudgetEvaluator) evaluateSpecWithSum(
 			cachedCap, cachedAction, err = evalCache.resolveGroupForDef(
 				ctx, def, spec.scopeID, spec.bindingScope, spec.bindingScopeID,
 			)
+		} else if spec.scopeKind == store.UsageScopeKindAgent {
+			cachedCap, cachedAction, err = evalCache.resolveAgentDefaultForDef(
+				ctx, def, spec.bindingScopeID,
+			)
 		} else {
 			cachedCap, cachedAction, err = evalCache.resolveForDef(
 				ctx, def, spec.bindingSubject, spec.bindingScope, spec.bindingScopeID,
@@ -937,6 +1047,10 @@ func (e *TokenBudgetEvaluator) evaluateSpecWithSum(
 			capVal, action, err = freshCache.resolveGroupByID(
 				ctx, def.ID, spec.scopeID, spec.bindingScope, spec.bindingScopeID,
 			)
+		} else if spec.scopeKind == store.UsageScopeKindAgent {
+			capVal, action, err = freshCache.resolveAgentDefaultByID(
+				ctx, def.ID, spec.bindingScopeID,
+			)
 		} else {
 			capVal, action, err = freshCache.resolveByID(
 				ctx, def.ID, spec.bindingSubject, spec.bindingScope, spec.bindingScopeID,
@@ -954,7 +1068,7 @@ func (e *TokenBudgetEvaluator) evaluateSpecWithSum(
 		var consumed int64
 		if spec.counterColumn == store.UsageBudgetCounterQuotaMillis {
 			qSum, qErr := e.store.SumQuotaUsageWindow(
-				ctx, spec.scopeKind, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+				ctx, spec.scopeKind, spec.scopeID, quotaUsageProjectScopeID(spec), spec.windowStartUTC, spec.windowEndUTC,
 			)
 			if qErr != nil {
 				return nil, "", store.UsageBudgetCounterSum{}, fmt.Errorf("sum quota usage window: %w", qErr)
@@ -1119,6 +1233,7 @@ func (s *Server) TokenBudgetEvaluator() *TokenBudgetEvaluator {
 		})
 		eval.SetOperationalQuotasEnabledFunc(s.operationalQuotasEnabled)
 		eval.SetPooledGroupResolver(s.pooledGroupResolver)
+		eval.SetWeightedGroupResolver(s.usageQuotaArea().WeightedGroups())
 		if s.budgetBreachHandler == nil {
 			var q durablequeue.Queue
 			if s.durableQueue != nil {

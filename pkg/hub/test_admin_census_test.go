@@ -140,6 +140,7 @@ var testAdminAuthorityReadCensus = map[string]string{
 	// through guardScanSubdirs; testsupport only, never imported by production).
 	"internal/hubstorefakes/hook_store.go:GetEffectiveGroups:GetEffectiveGroups":                       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetEffectiveGroupsForAgent:GetEffectiveGroupsForAgent":       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+	"internal/hubstorefakes/hook_store.go:GetEffectiveGroupsForUsers:GetEffectiveGroupsForUsers":       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetGroupMembers:GetGroupMembers":                             "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetGroupMembership:GetGroupMembership":                       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
 	"internal/hubstorefakes/hook_store.go:GetParentGroups:GetParentGroups":                             "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",

@@ -774,6 +774,10 @@ func (r *ReadOnlyStore) CreateAgentSessionMetrics(_ context.Context, _ *store.Ag
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) CreateAgentWithQuotaOrigin(_ context.Context, _ *store.Agent, _ *store.AgentQuotaOriginRequest) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) CreateAndApproveMarkdownCommandRequest(_ context.Context, _ *store.CreateMarkdownCommandRequestInput) (*store.ApproveCommandRequestResult, error) {
 	return nil, ErrReadOnly
 }
@@ -1582,6 +1586,10 @@ func (r *ReadOnlyStore) EndLaunchWithCode(_ context.Context, _ string, _ string,
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) EndQuotaPoolObservation(_ context.Context, _ string, _ string, _ string, _ time.Time) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) EnqueueDelegateReply(_ context.Context, _ *store.DelegatePendingReply, _ int) error {
 	return ErrReadOnly
 }
@@ -1868,6 +1876,13 @@ func (r *ReadOnlyStore) GetAgentDelegationGrant(p0 context.Context, p1 string) (
 		return nil, ErrReadOnly
 	}
 	return r.inner.GetAgentDelegationGrant(p0, p1)
+}
+
+func (r *ReadOnlyStore) GetAgentQuotaOrigin(p0 context.Context, p1 string) (*store.AgentQuotaOrigin, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetAgentQuotaOrigin(p0, p1)
 }
 
 func (r *ReadOnlyStore) GetAgentReincarnation(p0 context.Context, p1 string) (*store.AgentReincarnation, error) {
@@ -2779,6 +2794,13 @@ func (r *ReadOnlyStore) GetProjectsByGitRemote(p0 context.Context, p1 string) ([
 		return nil, ErrReadOnly
 	}
 	return r.inner.GetProjectsByGitRemote(p0, p1)
+}
+
+func (r *ReadOnlyStore) GetQuotaPoolObservation(p0 context.Context, p1 string, p2 string, p3 string) (*store.QuotaPoolObservation, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetQuotaPoolObservation(p0, p1, p2, p3)
 }
 
 func (r *ReadOnlyStore) GetReadinessStreak(p0 context.Context, p1 string) (*store.ReadinessStreak, error) {
@@ -5141,6 +5163,10 @@ func (r *ReadOnlyStore) RecordNotificationDispatchAttempt(_ context.Context, _ s
 
 func (r *ReadOnlyStore) RecordPendingSecretHeldRef(_ context.Context, _ *store.PendingSecretHeldRef) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) RecordQuotaPoolObservationStart(_ context.Context, _ string, _ string, _ string, _ time.Time) (*store.QuotaPoolObservation, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) RecordRecoveryObservations(_ context.Context, _ string, _ []string, _ []store.RecoveryObservation) (time.Time, error) {

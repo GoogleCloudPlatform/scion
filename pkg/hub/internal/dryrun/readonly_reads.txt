@@ -63,6 +63,7 @@ GetAgent
 GetAgentBySlug
 GetAgentDecisionVersions
 GetAgentDelegationGrant
+GetAgentQuotaOrigin
 GetAgentReincarnation
 GetAgentRunState
 GetAgentSessionMetrics
@@ -181,6 +182,7 @@ GetProjectSystemOneInstances
 GetProjectVisitorRule
 GetProjectWorkspaceMigration
 GetProjectsByGitRemote
+GetQuotaPoolObservation
 GetReadinessStreak
 GetRecoveryObservations
 GetRoleBinding

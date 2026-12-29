@@ -3680,6 +3680,15 @@ func (s *Server) createAgentInProject(
 			writeQuotaReserveError(w, store.LimitMaxNeverSuspendAgentsPerProject, err)
 			return
 		}
+		if errors.Is(err, store.ErrStaleParentRun) {
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				"cannot create child agent: parent run credentials are stale or mismatched", nil)
+			return
+		}
+		if errors.Is(err, store.ErrInvalidParentOrigin) {
+			BadRequest(w, "cannot create child agent: invalid parent quota origin")
+			return
+		}
 		if errors.Is(err, errInvalidDisplayName) {
 			writeError(w, http.StatusBadRequest, "invalid_name", err.Error(), nil)
 			return

@@ -518,12 +518,10 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 
-	// Populate usage_events.charged_group_ids from the Hub-frozen
-	// run_attribution.BillingUserID (never from the request payload) when
-	// tokenomics.token_budgets is enabled (Tokenomics P3.3, §4.4). Batched:
-	// one cache lookup per distinct billing user, active pooled bindings
-	// loaded once per call.
-	if len(validEvents) > 0 && s.experimentEnabled(experiments.TokenomicsTokenBudgets) {
+	// Populate usage_events.charged_group_ids (legacy raw/USD pooled budgets)
+	// and usage_events.quota_group_ids (weighted operational quotas) from the
+	// Hub-frozen run_attribution.BillingUserID (never from the request payload).
+	if len(validEvents) > 0 && (s.experimentEnabled(experiments.TokenomicsTokenBudgets) || s.operationalQuotasEnabled()) {
 		distinctUsers := make([]string, 0, len(validEvents))
 		seenUsers := make(map[string]struct{}, len(validEvents))
 		for _, ev := range validEvents {
@@ -535,7 +533,7 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 				}
 			}
 		}
-		if len(distinctUsers) > 0 {
+		if s.experimentEnabled(experiments.TokenomicsTokenBudgets) && len(distinctUsers) > 0 {
 			if resolver := s.PooledGroupResolver(); resolver != nil {
 				groupsByUser, resolveErr := resolver.ResolveForUsers(ctx, distinctUsers)
 				if resolveErr != nil {
@@ -551,6 +549,35 @@ func (s *Server) ingestUsageEvents(w http.ResponseWriter, r *http.Request, agent
 						}
 					}
 				}
+			}
+		}
+
+		// Weighted operational quota pools: resolve BEFORE commit and fail
+		// closed with 503 Service Unavailable on lookup failure so weighted
+		// team ceilings never silently fail open as empty membership.
+		if s.operationalQuotasEnabled() {
+			var wGroupsByUser map[string][]string
+			if len(distinctUsers) > 0 {
+				wResolver := s.usageQuotaArea().WeightedGroups()
+				var wResolveErr error
+				wGroupsByUser, wResolveErr = wResolver.ResolveForUsers(ctx, distinctUsers)
+				if wResolveErr != nil {
+					wResolver.RecordResolveError(ctx)
+					slog.Warn("usage ingest: failed to resolve weighted quota groups",
+						"agent_id", agentID, "error", wResolveErr)
+					writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
+						"weighted quota group resolution unavailable; retry", nil)
+					return
+				}
+			}
+			for _, ev := range validEvents {
+				if ev.BillingUserID != nil && *ev.BillingUserID != "" {
+					if gids := wGroupsByUser[*ev.BillingUserID]; len(gids) > 0 {
+						ev.QuotaGroupIDs = append([]string(nil), gids...)
+						continue
+					}
+				}
+				ev.QuotaGroupIDs = []string{}
 			}
 		}
 	}

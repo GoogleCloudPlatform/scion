@@ -323,7 +323,7 @@ func (s *UsageLedgerStore) ListOpenUsageBudgetStatesByLimit(ctx context.Context,
 				usagebudgetstate.ScopeIDEQ(projectID),
 			),
 			usagebudgetstate.And(
-				usagebudgetstate.ScopeKindIn(store.UsageScopeKindUserProject, store.UsageScopeKindGroup),
+				usagebudgetstate.ScopeKindIn(store.UsageScopeKindUserProject, store.UsageScopeKindGroup, store.UsageScopeKindAgent),
 				usagebudgetstate.ProjectScopeIDEQ(projectID),
 			),
 		))

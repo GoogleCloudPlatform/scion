@@ -954,6 +954,86 @@ func (qs *QuotaService) ResolveEffectiveGroupTokenLimit(ctx context.Context, lim
 	return cache.resolveGroupByID(ctx, limitDefID, groupID, scopeType, scopeID)
 }
 
+// ResolveEffectiveAgentTokenLimit resolves the effective per-agent default cap
+// and breach action for (limitDefID, projectID) with strict precedence:
+// exact project system_default binding -> system system_default binding ->
+// LimitDefinition.DefaultValue (0 = unlimited). An explicit project binding
+// with Value == 0 means explicit unlimited and does NOT fall through to a
+// tighter system binding or definition default.
+func (qs *QuotaService) ResolveEffectiveAgentTokenLimit(ctx context.Context, limitDefID, projectID string) (cap int64, action string, err error) {
+	cache := newTokenLimitEvalCache(qs)
+	return cache.resolveAgentDefaultByID(ctx, limitDefID, projectID)
+}
+
+func (c *tokenLimitEvalCache) resolveAgentDefaultForDef(ctx context.Context, def *store.LimitDefinition, projectID string) (int64, string, error) {
+	return c.resolveAgentDefault(ctx, def.ID, def, projectID)
+}
+
+func (c *tokenLimitEvalCache) resolveAgentDefaultByID(ctx context.Context, limitDefID, projectID string) (int64, string, error) {
+	return c.resolveAgentDefault(ctx, limitDefID, nil, projectID)
+}
+
+func (c *tokenLimitEvalCache) resolveAgentDefault(ctx context.Context, limitDefID string, def *store.LimitDefinition, projectID string) (int64, string, error) {
+	sysBindings, err := c.loadSystemBindings(ctx)
+	if err != nil {
+		return 0, store.TokenActionPauseNew, err
+	}
+
+	var projectMatches []*store.EntitlementBinding
+	var systemMatches []*store.EntitlementBinding
+	for _, b := range sysBindings {
+		if b == nil || b.LimitDefinitionID != limitDefID {
+			continue
+		}
+		if projectID != "" && b.ScopeType == store.QuotaScopeProject && b.ScopeID == projectID {
+			projectMatches = append(projectMatches, b)
+		} else if b.ScopeType == store.QuotaScopeSystem && b.ScopeID == "" {
+			systemMatches = append(systemMatches, b)
+		}
+	}
+
+	// Project binding takes precedence over system binding; an explicit
+	// project binding with Value == 0 is explicit unlimited and does NOT fall
+	// through to a tighter system cap.
+	chosen := projectMatches
+	if len(chosen) == 0 {
+		chosen = systemMatches
+	}
+	if len(chosen) == 0 {
+		if def == nil {
+			def, err = c.qs.store.GetLimitDefinition(ctx, limitDefID)
+			if err != nil {
+				return 0, store.TokenActionPauseNew, fmt.Errorf("get limit definition: %w", err)
+			}
+		}
+		if def.DefaultValue <= 0 {
+			return 0, store.TokenActionPauseNew, nil
+		}
+		return def.DefaultValue, store.TokenActionPauseNew, nil
+	}
+
+	var maxValue int64
+	bestAction := ""
+	for _, b := range chosen {
+		if b.Value <= 0 {
+			return 0, store.TokenActionPauseNew, nil
+		}
+		act := store.EffectiveTokenAction(b.TokenAction)
+		if b.Value > maxValue {
+			maxValue = b.Value
+			bestAction = act
+		} else if b.Value == maxValue {
+			if tokenActionPermissivenessRank(act) > tokenActionPermissivenessRank(bestAction) {
+				bestAction = act
+			}
+		}
+	}
+	if bestAction == "" {
+		bestAction = store.TokenActionPauseNew
+	}
+	return maxValue, bestAction, nil
+}
+
 func (c *tokenLimitEvalCache) loadGroupBindings(ctx context.Context, groupID string) ([]*store.EntitlementBinding, error) {
 	if groupID == "" {
 		return nil, nil

@@ -127,6 +127,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaagentorigin"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotapoolobservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweightrevision"
@@ -421,6 +423,10 @@ type Client struct {
 	ProjectVisitorRule *ProjectVisitorRuleClient
 	// ProjectWorkspaceMigration is the client for interacting with the ProjectWorkspaceMigration builders.
 	ProjectWorkspaceMigration *ProjectWorkspaceMigrationClient
+	// QuotaAgentOrigin is the client for interacting with the QuotaAgentOrigin builders.
+	QuotaAgentOrigin *QuotaAgentOriginClient
+	// QuotaPoolObservation is the client for interacting with the QuotaPoolObservation builders.
+	QuotaPoolObservation *QuotaPoolObservationClient
 	// QuotaUsageDaily is the client for interacting with the QuotaUsageDaily builders.
 	QuotaUsageDaily *QuotaUsageDailyClient
 	// QuotaWeightHead is the client for interacting with the QuotaWeightHead builders.
@@ -673,6 +679,8 @@ func (c *Client) init() {
 	c.ProjectVisitorExclusion = NewProjectVisitorExclusionClient(c.config)
 	c.ProjectVisitorRule = NewProjectVisitorRuleClient(c.config)
 	c.ProjectWorkspaceMigration = NewProjectWorkspaceMigrationClient(c.config)
+	c.QuotaAgentOrigin = NewQuotaAgentOriginClient(c.config)
+	c.QuotaPoolObservation = NewQuotaPoolObservationClient(c.config)
 	c.QuotaUsageDaily = NewQuotaUsageDailyClient(c.config)
 	c.QuotaWeightHead = NewQuotaWeightHeadClient(c.config)
 	c.QuotaWeightRevision = NewQuotaWeightRevisionClient(c.config)
@@ -941,6 +949,8 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		ProjectVisitorExclusion:       NewProjectVisitorExclusionClient(cfg),
 		ProjectVisitorRule:            NewProjectVisitorRuleClient(cfg),
 		ProjectWorkspaceMigration:     NewProjectWorkspaceMigrationClient(cfg),
+		QuotaAgentOrigin:              NewQuotaAgentOriginClient(cfg),
+		QuotaPoolObservation:          NewQuotaPoolObservationClient(cfg),
 		QuotaUsageDaily:               NewQuotaUsageDailyClient(cfg),
 		QuotaWeightHead:               NewQuotaWeightHeadClient(cfg),
 		QuotaWeightRevision:           NewQuotaWeightRevisionClient(cfg),
@@ -1136,6 +1146,8 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		ProjectVisitorExclusion:       NewProjectVisitorExclusionClient(cfg),
 		ProjectVisitorRule:            NewProjectVisitorRuleClient(cfg),
 		ProjectWorkspaceMigration:     NewProjectWorkspaceMigrationClient(cfg),
+		QuotaAgentOrigin:              NewQuotaAgentOriginClient(cfg),
+		QuotaPoolObservation:          NewQuotaPoolObservationClient(cfg),
 		QuotaUsageDaily:               NewQuotaUsageDailyClient(cfg),
 		QuotaWeightHead:               NewQuotaWeightHeadClient(cfg),
 		QuotaWeightRevision:           NewQuotaWeightRevisionClient(cfg),
@@ -1262,9 +1274,10 @@ func (c *Client) Use(hooks ...Hook) {
 		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
 		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
 		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.ProjectWorkspaceMigration,
-		c.QuotaUsageDaily, c.QuotaWeightHead, c.QuotaWeightRevision, c.RelayInstance,
-		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
-		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
+		c.QuotaAgentOrigin, c.QuotaPoolObservation, c.QuotaUsageDaily,
+		c.QuotaWeightHead, c.QuotaWeightRevision, c.RelayInstance, c.RoleBinding,
+		c.RoleDefinition, c.RuleProposal, c.RunAttribution, c.RuntimeBroker,
+		c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
 		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
 		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
 		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
@@ -1321,9 +1334,10 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
 		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
 		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.ProjectWorkspaceMigration,
-		c.QuotaUsageDaily, c.QuotaWeightHead, c.QuotaWeightRevision, c.RelayInstance,
-		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
-		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
+		c.QuotaAgentOrigin, c.QuotaPoolObservation, c.QuotaUsageDaily,
+		c.QuotaWeightHead, c.QuotaWeightRevision, c.RelayInstance, c.RoleBinding,
+		c.RoleDefinition, c.RuleProposal, c.RunAttribution, c.RuntimeBroker,
+		c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
 		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
 		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
 		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
@@ -1569,6 +1583,10 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ProjectVisitorRule.mutate(ctx, m)
 	case *ProjectWorkspaceMigrationMutation:
 		return c.ProjectWorkspaceMigration.mutate(ctx, m)
+	case *QuotaAgentOriginMutation:
+		return c.QuotaAgentOrigin.mutate(ctx, m)
+	case *QuotaPoolObservationMutation:
+		return c.QuotaPoolObservation.mutate(ctx, m)
 	case *QuotaUsageDailyMutation:
 		return c.QuotaUsageDaily.mutate(ctx, m)
 	case *QuotaWeightHeadMutation:
@@ -17123,6 +17141,272 @@ func (c *ProjectWorkspaceMigrationClient) mutate(ctx context.Context, m *Project
 	}
 }
 
+// QuotaAgentOriginClient is a client for the QuotaAgentOrigin schema.
+type QuotaAgentOriginClient struct {
+	config
+}
+
+// NewQuotaAgentOriginClient returns a client for the QuotaAgentOrigin from the given config.
+func NewQuotaAgentOriginClient(c config) *QuotaAgentOriginClient {
+	return &QuotaAgentOriginClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `quotaagentorigin.Hooks(f(g(h())))`.
+func (c *QuotaAgentOriginClient) Use(hooks ...Hook) {
+	c.hooks.QuotaAgentOrigin = append(c.hooks.QuotaAgentOrigin, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `quotaagentorigin.Intercept(f(g(h())))`.
+func (c *QuotaAgentOriginClient) Intercept(interceptors ...Interceptor) {
+	c.inters.QuotaAgentOrigin = append(c.inters.QuotaAgentOrigin, interceptors...)
+}
+
+// Create returns a builder for creating a QuotaAgentOrigin entity.
+func (c *QuotaAgentOriginClient) Create() *QuotaAgentOriginCreate {
+	mutation := newQuotaAgentOriginMutation(c.config, OpCreate)
+	return &QuotaAgentOriginCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of QuotaAgentOrigin entities.
+func (c *QuotaAgentOriginClient) CreateBulk(builders ...*QuotaAgentOriginCreate) *QuotaAgentOriginCreateBulk {
+	return &QuotaAgentOriginCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *QuotaAgentOriginClient) MapCreateBulk(slice any, setFunc func(*QuotaAgentOriginCreate, int)) *QuotaAgentOriginCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &QuotaAgentOriginCreateBulk{err: fmt.Errorf("calling to QuotaAgentOriginClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*QuotaAgentOriginCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &QuotaAgentOriginCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for QuotaAgentOrigin.
+func (c *QuotaAgentOriginClient) Update() *QuotaAgentOriginUpdate {
+	mutation := newQuotaAgentOriginMutation(c.config, OpUpdate)
+	return &QuotaAgentOriginUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *QuotaAgentOriginClient) UpdateOne(_m *QuotaAgentOrigin) *QuotaAgentOriginUpdateOne {
+	mutation := newQuotaAgentOriginMutation(c.config, OpUpdateOne, withQuotaAgentOrigin(_m))
+	return &QuotaAgentOriginUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *QuotaAgentOriginClient) UpdateOneID(id uuid.UUID) *QuotaAgentOriginUpdateOne {
+	mutation := newQuotaAgentOriginMutation(c.config, OpUpdateOne, withQuotaAgentOriginID(id))
+	return &QuotaAgentOriginUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for QuotaAgentOrigin.
+func (c *QuotaAgentOriginClient) Delete() *QuotaAgentOriginDelete {
+	mutation := newQuotaAgentOriginMutation(c.config, OpDelete)
+	return &QuotaAgentOriginDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *QuotaAgentOriginClient) DeleteOne(_m *QuotaAgentOrigin) *QuotaAgentOriginDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *QuotaAgentOriginClient) DeleteOneID(id uuid.UUID) *QuotaAgentOriginDeleteOne {
+	builder := c.Delete().Where(quotaagentorigin.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &QuotaAgentOriginDeleteOne{builder}
+}
+
+// Query returns a query builder for QuotaAgentOrigin.
+func (c *QuotaAgentOriginClient) Query() *QuotaAgentOriginQuery {
+	return &QuotaAgentOriginQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeQuotaAgentOrigin},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a QuotaAgentOrigin entity by its id.
+func (c *QuotaAgentOriginClient) Get(ctx context.Context, id uuid.UUID) (*QuotaAgentOrigin, error) {
+	return c.Query().Where(quotaagentorigin.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *QuotaAgentOriginClient) GetX(ctx context.Context, id uuid.UUID) *QuotaAgentOrigin {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *QuotaAgentOriginClient) Hooks() []Hook {
+	return c.hooks.QuotaAgentOrigin
+}
+
+// Interceptors returns the client interceptors.
+func (c *QuotaAgentOriginClient) Interceptors() []Interceptor {
+	return c.inters.QuotaAgentOrigin
+}
+
+func (c *QuotaAgentOriginClient) mutate(ctx context.Context, m *QuotaAgentOriginMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&QuotaAgentOriginCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&QuotaAgentOriginUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&QuotaAgentOriginUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&QuotaAgentOriginDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown QuotaAgentOrigin mutation op: %q", m.Op())
+	}
+}
+
+// QuotaPoolObservationClient is a client for the QuotaPoolObservation schema.
+type QuotaPoolObservationClient struct {
+	config
+}
+
+// NewQuotaPoolObservationClient returns a client for the QuotaPoolObservation from the given config.
+func NewQuotaPoolObservationClient(c config) *QuotaPoolObservationClient {
+	return &QuotaPoolObservationClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `quotapoolobservation.Hooks(f(g(h())))`.
+func (c *QuotaPoolObservationClient) Use(hooks ...Hook) {
+	c.hooks.QuotaPoolObservation = append(c.hooks.QuotaPoolObservation, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `quotapoolobservation.Intercept(f(g(h())))`.
+func (c *QuotaPoolObservationClient) Intercept(interceptors ...Interceptor) {
+	c.inters.QuotaPoolObservation = append(c.inters.QuotaPoolObservation, interceptors...)
+}
+
+// Create returns a builder for creating a QuotaPoolObservation entity.
+func (c *QuotaPoolObservationClient) Create() *QuotaPoolObservationCreate {
+	mutation := newQuotaPoolObservationMutation(c.config, OpCreate)
+	return &QuotaPoolObservationCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of QuotaPoolObservation entities.
+func (c *QuotaPoolObservationClient) CreateBulk(builders ...*QuotaPoolObservationCreate) *QuotaPoolObservationCreateBulk {
+	return &QuotaPoolObservationCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *QuotaPoolObservationClient) MapCreateBulk(slice any, setFunc func(*QuotaPoolObservationCreate, int)) *QuotaPoolObservationCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &QuotaPoolObservationCreateBulk{err: fmt.Errorf("calling to QuotaPoolObservationClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*QuotaPoolObservationCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &QuotaPoolObservationCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for QuotaPoolObservation.
+func (c *QuotaPoolObservationClient) Update() *QuotaPoolObservationUpdate {
+	mutation := newQuotaPoolObservationMutation(c.config, OpUpdate)
+	return &QuotaPoolObservationUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *QuotaPoolObservationClient) UpdateOne(_m *QuotaPoolObservation) *QuotaPoolObservationUpdateOne {
+	mutation := newQuotaPoolObservationMutation(c.config, OpUpdateOne, withQuotaPoolObservation(_m))
+	return &QuotaPoolObservationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *QuotaPoolObservationClient) UpdateOneID(id uuid.UUID) *QuotaPoolObservationUpdateOne {
+	mutation := newQuotaPoolObservationMutation(c.config, OpUpdateOne, withQuotaPoolObservationID(id))
+	return &QuotaPoolObservationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for QuotaPoolObservation.
+func (c *QuotaPoolObservationClient) Delete() *QuotaPoolObservationDelete {
+	mutation := newQuotaPoolObservationMutation(c.config, OpDelete)
+	return &QuotaPoolObservationDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *QuotaPoolObservationClient) DeleteOne(_m *QuotaPoolObservation) *QuotaPoolObservationDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *QuotaPoolObservationClient) DeleteOneID(id uuid.UUID) *QuotaPoolObservationDeleteOne {
+	builder := c.Delete().Where(quotapoolobservation.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &QuotaPoolObservationDeleteOne{builder}
+}
+
+// Query returns a query builder for QuotaPoolObservation.
+func (c *QuotaPoolObservationClient) Query() *QuotaPoolObservationQuery {
+	return &QuotaPoolObservationQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeQuotaPoolObservation},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a QuotaPoolObservation entity by its id.
+func (c *QuotaPoolObservationClient) Get(ctx context.Context, id uuid.UUID) (*QuotaPoolObservation, error) {
+	return c.Query().Where(quotapoolobservation.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *QuotaPoolObservationClient) GetX(ctx context.Context, id uuid.UUID) *QuotaPoolObservation {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *QuotaPoolObservationClient) Hooks() []Hook {
+	return c.hooks.QuotaPoolObservation
+}
+
+// Interceptors returns the client interceptors.
+func (c *QuotaPoolObservationClient) Interceptors() []Interceptor {
+	return c.inters.QuotaPoolObservation
+}
+
+func (c *QuotaPoolObservationClient) mutate(ctx context.Context, m *QuotaPoolObservationMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&QuotaPoolObservationCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&QuotaPoolObservationUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&QuotaPoolObservationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&QuotaPoolObservationDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown QuotaPoolObservation mutation op: %q", m.Op())
+	}
+}
+
 // QuotaUsageDailyClient is a client for the QuotaUsageDaily schema.
 type QuotaUsageDailyClient struct {
 	config
@@ -26231,14 +26515,15 @@ type (
 		PricingOverride, Project, ProjectAppBinding, ProjectContributor,
 		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
 		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
-		QuotaUsageDaily, QuotaWeightHead, QuotaWeightRevision, RelayInstance,
-		RoleBinding, RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker,
-		RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor,
-		ScheduledExecRun, Secret, SecretRequest, Skill, SkillInjection, SkillRegistry,
-		SkillVersion, SubscriptionTemplate, SystemOneInstance, Template,
-		TestIdentityDelegation, TestIdentityLoginCode, TestInfraMarker, ThreadGroup,
-		ThreadGroupMember, TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent,
-		TriggerFire, TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
+		QuotaAgentOrigin, QuotaPoolObservation, QuotaUsageDaily, QuotaWeightHead,
+		QuotaWeightRevision, RelayInstance, RoleBinding, RoleDefinition, RuleProposal,
+		RunAttribution, RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule,
+		ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
+		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
+		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
+		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
+		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
+		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
 		UsageGroupBudgetSeed, UsageGroupMemberRollupDaily, UsageGroupRollupDaily,
 		UsageReservation, UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily,
 		User, UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
@@ -26277,14 +26562,15 @@ type (
 		PricingOverride, Project, ProjectAppBinding, ProjectContributor,
 		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
 		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
-		QuotaUsageDaily, QuotaWeightHead, QuotaWeightRevision, RelayInstance,
-		RoleBinding, RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker,
-		RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor,
-		ScheduledExecRun, Secret, SecretRequest, Skill, SkillInjection, SkillRegistry,
-		SkillVersion, SubscriptionTemplate, SystemOneInstance, Template,
-		TestIdentityDelegation, TestIdentityLoginCode, TestInfraMarker, ThreadGroup,
-		ThreadGroupMember, TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent,
-		TriggerFire, TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
+		QuotaAgentOrigin, QuotaPoolObservation, QuotaUsageDaily, QuotaWeightHead,
+		QuotaWeightRevision, RelayInstance, RoleBinding, RoleDefinition, RuleProposal,
+		RunAttribution, RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule,
+		ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
+		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
+		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
+		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
+		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
+		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
 		UsageGroupBudgetSeed, UsageGroupMemberRollupDaily, UsageGroupRollupDaily,
 		UsageReservation, UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily,
 		User, UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,

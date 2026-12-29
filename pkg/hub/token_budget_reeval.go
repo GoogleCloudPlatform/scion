@@ -299,6 +299,9 @@ func budgetEvalSpecFromRow(def *store.LimitDefinition, row *store.UsageBudgetSta
 		windowEndUTC:   row.WindowEndUTC,
 	}
 	switch row.ScopeKind {
+	case store.UsageScopeKindAgent:
+		spec.bindingScope = store.QuotaScopeProject
+		spec.bindingScopeID = row.ProjectScopeID
 	case store.UsageScopeKindProject:
 		spec.counterScopeID = row.ScopeID
 		spec.bindingScope = store.QuotaScopeProject
@@ -403,6 +406,10 @@ func (e *TokenBudgetEvaluator) OverrideBudgetState(
 		capVal, action, err = freshCache.resolveGroupByID(
 			ctx, def.ID, spec.scopeID, spec.bindingScope, spec.bindingScopeID,
 		)
+	} else if spec.scopeKind == store.UsageScopeKindAgent {
+		capVal, action, err = freshCache.resolveAgentDefaultByID(
+			ctx, def.ID, spec.bindingScopeID,
+		)
 	} else {
 		capVal, action, err = freshCache.resolveByID(
 			ctx, def.ID, spec.bindingSubject, spec.bindingScope, spec.bindingScopeID,
@@ -416,7 +423,7 @@ func (e *TokenBudgetEvaluator) OverrideBudgetState(
 	var consumed int64
 	if spec.counterColumn == store.UsageBudgetCounterQuotaMillis {
 		qSum, qErr := e.store.SumQuotaUsageWindow(
-			ctx, spec.scopeKind, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+			ctx, spec.scopeKind, spec.scopeID, quotaUsageProjectScopeID(spec), spec.windowStartUTC, spec.windowEndUTC,
 		)
 		if qErr != nil {
 			return nil, fmt.Errorf("sum quota usage window: %w", qErr)
@@ -610,7 +617,7 @@ func (e *TokenBudgetEvaluator) ReevaluateAfterEntitlementChange(
 
 	case binding.SubjectType == store.EntitlementSubjectGroup &&
 		binding.SubjectID != "" &&
-		limitSpec.PooledGroup:
+		(limitSpec.PooledGroup || store.IsWeightedPooledGroupBudgetLimit(def.Name)):
 		projectScopeID := ""
 		bindingScope := store.QuotaScopeSystem
 		bindingScopeID := ""
@@ -787,6 +794,10 @@ func (e *TokenBudgetEvaluator) reevaluateSpec(
 			capVal, action, err = freshCache.resolveGroupByID(
 				ctx, def.ID, spec.scopeID, spec.bindingScope, spec.bindingScopeID,
 			)
+		} else if spec.scopeKind == store.UsageScopeKindAgent {
+			capVal, action, err = freshCache.resolveAgentDefaultByID(
+				ctx, def.ID, spec.bindingScopeID,
+			)
 		} else {
 			capVal, action, err = freshCache.resolveByID(
 				ctx, def.ID, spec.bindingSubject, spec.bindingScope, spec.bindingScopeID,
@@ -799,7 +810,7 @@ func (e *TokenBudgetEvaluator) reevaluateSpec(
 		var consumed int64
 		if spec.counterColumn == store.UsageBudgetCounterQuotaMillis {
 			qSum, qErr := e.store.SumQuotaUsageWindow(
-				ctx, spec.scopeKind, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC,
+				ctx, spec.scopeKind, spec.scopeID, quotaUsageProjectScopeID(spec), spec.windowStartUTC, spec.windowEndUTC,
 			)
 			if qErr != nil {
 				return fmt.Errorf("sum quota usage window: %w", qErr)

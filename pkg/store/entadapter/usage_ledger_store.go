@@ -545,9 +545,24 @@ func buildRunAttributionFromAgentRow(ctx context.Context, client *ent.Client, ro
 		createdByPtr = &createdByStr
 	}
 
-	billingUserID, err := resolveBillingUserIDTx(ctx, client, ownerIDStr, createdByStr, row.Ancestry)
-	if err != nil {
-		return nil, err
+	var billingUserID *string
+	originRow, originErr := client.QuotaAgentOrigin.Get(ctx, row.ID)
+	if originErr == nil {
+		// Immutable child origin takes precedence over mutable owner_id or
+		// parent state; an explicit nil InheritedUserID (principal-less parent)
+		// is preserved rather than falling back to owner/ancestry/createdBy.
+		if originRow.InheritedUserID != nil {
+			uidStr := originRow.InheritedUserID.String()
+			billingUserID = &uidStr
+		}
+	} else if ent.IsNotFound(originErr) {
+		var err error
+		billingUserID, err = resolveBillingUserIDTx(ctx, client, ownerIDStr, createdByStr, row.Ancestry)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		return nil, mapError(originErr)
 	}
 
 	harnessConfig := row.HarnessConfig

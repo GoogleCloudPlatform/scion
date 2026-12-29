@@ -125,6 +125,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaagentorigin"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotapoolobservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweightrevision"
@@ -316,6 +318,8 @@ const (
 	TypeProjectVisitorExclusion       = "ProjectVisitorExclusion"
 	TypeProjectVisitorRule            = "ProjectVisitorRule"
 	TypeProjectWorkspaceMigration     = "ProjectWorkspaceMigration"
+	TypeQuotaAgentOrigin              = "QuotaAgentOrigin"
+	TypeQuotaPoolObservation          = "QuotaPoolObservation"
 	TypeQuotaUsageDaily               = "QuotaUsageDaily"
 	TypeQuotaWeightHead               = "QuotaWeightHead"
 	TypeQuotaWeightRevision           = "QuotaWeightRevision"
@@ -128512,6 +128516,1200 @@ func (m *ProjectWorkspaceMigrationMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *ProjectWorkspaceMigrationMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown ProjectWorkspaceMigration edge %s", name)
+}
+
+// QuotaAgentOriginMutation represents an operation that mutates the QuotaAgentOrigin nodes in the graph.
+type QuotaAgentOriginMutation struct {
+	config
+	op                Op
+	typ               string
+	id                *uuid.UUID
+	parent_agent_id   *uuid.UUID
+	parent_run_id     *string
+	inherited_user_id *uuid.UUID
+	created_at        *time.Time
+	clearedFields     map[string]struct{}
+	done              bool
+	oldValue          func(context.Context) (*QuotaAgentOrigin, error)
+	predicates        []predicate.QuotaAgentOrigin
+}
+
+var _ ent.Mutation = (*QuotaAgentOriginMutation)(nil)
+
+// quotaagentoriginOption allows management of the mutation configuration using functional options.
+type quotaagentoriginOption func(*QuotaAgentOriginMutation)
+
+// newQuotaAgentOriginMutation creates new mutation for the QuotaAgentOrigin entity.
+func newQuotaAgentOriginMutation(c config, op Op, opts ...quotaagentoriginOption) *QuotaAgentOriginMutation {
+	m := &QuotaAgentOriginMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeQuotaAgentOrigin,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withQuotaAgentOriginID sets the ID field of the mutation.
+func withQuotaAgentOriginID(id uuid.UUID) quotaagentoriginOption {
+	return func(m *QuotaAgentOriginMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *QuotaAgentOrigin
+		)
+		m.oldValue = func(ctx context.Context) (*QuotaAgentOrigin, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().QuotaAgentOrigin.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withQuotaAgentOrigin sets the old QuotaAgentOrigin of the mutation.
+func withQuotaAgentOrigin(node *QuotaAgentOrigin) quotaagentoriginOption {
+	return func(m *QuotaAgentOriginMutation) {
+		m.oldValue = func(context.Context) (*QuotaAgentOrigin, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m QuotaAgentOriginMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m QuotaAgentOriginMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of QuotaAgentOrigin entities.
+func (m *QuotaAgentOriginMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *QuotaAgentOriginMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *QuotaAgentOriginMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().QuotaAgentOrigin.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetParentAgentID sets the "parent_agent_id" field.
+func (m *QuotaAgentOriginMutation) SetParentAgentID(u uuid.UUID) {
+	m.parent_agent_id = &u
+}
+
+// ParentAgentID returns the value of the "parent_agent_id" field in the mutation.
+func (m *QuotaAgentOriginMutation) ParentAgentID() (r uuid.UUID, exists bool) {
+	v := m.parent_agent_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldParentAgentID returns the old "parent_agent_id" field's value of the QuotaAgentOrigin entity.
+// If the QuotaAgentOrigin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaAgentOriginMutation) OldParentAgentID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldParentAgentID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldParentAgentID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldParentAgentID: %w", err)
+	}
+	return oldValue.ParentAgentID, nil
+}
+
+// ResetParentAgentID resets all changes to the "parent_agent_id" field.
+func (m *QuotaAgentOriginMutation) ResetParentAgentID() {
+	m.parent_agent_id = nil
+}
+
+// SetParentRunID sets the "parent_run_id" field.
+func (m *QuotaAgentOriginMutation) SetParentRunID(s string) {
+	m.parent_run_id = &s
+}
+
+// ParentRunID returns the value of the "parent_run_id" field in the mutation.
+func (m *QuotaAgentOriginMutation) ParentRunID() (r string, exists bool) {
+	v := m.parent_run_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldParentRunID returns the old "parent_run_id" field's value of the QuotaAgentOrigin entity.
+// If the QuotaAgentOrigin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaAgentOriginMutation) OldParentRunID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldParentRunID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldParentRunID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldParentRunID: %w", err)
+	}
+	return oldValue.ParentRunID, nil
+}
+
+// ResetParentRunID resets all changes to the "parent_run_id" field.
+func (m *QuotaAgentOriginMutation) ResetParentRunID() {
+	m.parent_run_id = nil
+}
+
+// SetInheritedUserID sets the "inherited_user_id" field.
+func (m *QuotaAgentOriginMutation) SetInheritedUserID(u uuid.UUID) {
+	m.inherited_user_id = &u
+}
+
+// InheritedUserID returns the value of the "inherited_user_id" field in the mutation.
+func (m *QuotaAgentOriginMutation) InheritedUserID() (r uuid.UUID, exists bool) {
+	v := m.inherited_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInheritedUserID returns the old "inherited_user_id" field's value of the QuotaAgentOrigin entity.
+// If the QuotaAgentOrigin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaAgentOriginMutation) OldInheritedUserID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInheritedUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInheritedUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInheritedUserID: %w", err)
+	}
+	return oldValue.InheritedUserID, nil
+}
+
+// ClearInheritedUserID clears the value of the "inherited_user_id" field.
+func (m *QuotaAgentOriginMutation) ClearInheritedUserID() {
+	m.inherited_user_id = nil
+	m.clearedFields[quotaagentorigin.FieldInheritedUserID] = struct{}{}
+}
+
+// InheritedUserIDCleared returns if the "inherited_user_id" field was cleared in this mutation.
+func (m *QuotaAgentOriginMutation) InheritedUserIDCleared() bool {
+	_, ok := m.clearedFields[quotaagentorigin.FieldInheritedUserID]
+	return ok
+}
+
+// ResetInheritedUserID resets all changes to the "inherited_user_id" field.
+func (m *QuotaAgentOriginMutation) ResetInheritedUserID() {
+	m.inherited_user_id = nil
+	delete(m.clearedFields, quotaagentorigin.FieldInheritedUserID)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *QuotaAgentOriginMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *QuotaAgentOriginMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the QuotaAgentOrigin entity.
+// If the QuotaAgentOrigin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaAgentOriginMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *QuotaAgentOriginMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the QuotaAgentOriginMutation builder.
+func (m *QuotaAgentOriginMutation) Where(ps ...predicate.QuotaAgentOrigin) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the QuotaAgentOriginMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *QuotaAgentOriginMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.QuotaAgentOrigin, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *QuotaAgentOriginMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *QuotaAgentOriginMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (QuotaAgentOrigin).
+func (m *QuotaAgentOriginMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *QuotaAgentOriginMutation) Fields() []string {
+	fields := make([]string, 0, 4)
+	if m.parent_agent_id != nil {
+		fields = append(fields, quotaagentorigin.FieldParentAgentID)
+	}
+	if m.parent_run_id != nil {
+		fields = append(fields, quotaagentorigin.FieldParentRunID)
+	}
+	if m.inherited_user_id != nil {
+		fields = append(fields, quotaagentorigin.FieldInheritedUserID)
+	}
+	if m.created_at != nil {
+		fields = append(fields, quotaagentorigin.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *QuotaAgentOriginMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case quotaagentorigin.FieldParentAgentID:
+		return m.ParentAgentID()
+	case quotaagentorigin.FieldParentRunID:
+		return m.ParentRunID()
+	case quotaagentorigin.FieldInheritedUserID:
+		return m.InheritedUserID()
+	case quotaagentorigin.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *QuotaAgentOriginMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case quotaagentorigin.FieldParentAgentID:
+		return m.OldParentAgentID(ctx)
+	case quotaagentorigin.FieldParentRunID:
+		return m.OldParentRunID(ctx)
+	case quotaagentorigin.FieldInheritedUserID:
+		return m.OldInheritedUserID(ctx)
+	case quotaagentorigin.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown QuotaAgentOrigin field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaAgentOriginMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case quotaagentorigin.FieldParentAgentID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetParentAgentID(v)
+		return nil
+	case quotaagentorigin.FieldParentRunID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetParentRunID(v)
+		return nil
+	case quotaagentorigin.FieldInheritedUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInheritedUserID(v)
+		return nil
+	case quotaagentorigin.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaAgentOrigin field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *QuotaAgentOriginMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *QuotaAgentOriginMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaAgentOriginMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown QuotaAgentOrigin numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *QuotaAgentOriginMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(quotaagentorigin.FieldInheritedUserID) {
+		fields = append(fields, quotaagentorigin.FieldInheritedUserID)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *QuotaAgentOriginMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *QuotaAgentOriginMutation) ClearField(name string) error {
+	switch name {
+	case quotaagentorigin.FieldInheritedUserID:
+		m.ClearInheritedUserID()
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaAgentOrigin nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *QuotaAgentOriginMutation) ResetField(name string) error {
+	switch name {
+	case quotaagentorigin.FieldParentAgentID:
+		m.ResetParentAgentID()
+		return nil
+	case quotaagentorigin.FieldParentRunID:
+		m.ResetParentRunID()
+		return nil
+	case quotaagentorigin.FieldInheritedUserID:
+		m.ResetInheritedUserID()
+		return nil
+	case quotaagentorigin.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaAgentOrigin field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *QuotaAgentOriginMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *QuotaAgentOriginMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *QuotaAgentOriginMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *QuotaAgentOriginMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *QuotaAgentOriginMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *QuotaAgentOriginMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *QuotaAgentOriginMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown QuotaAgentOrigin unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *QuotaAgentOriginMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown QuotaAgentOrigin edge %s", name)
+}
+
+// QuotaPoolObservationMutation represents an operation that mutates the QuotaPoolObservation nodes in the graph.
+type QuotaPoolObservationMutation struct {
+	config
+	op               Op
+	typ              string
+	id               *uuid.UUID
+	group_id         *string
+	project_scope_id *string
+	window_kind      *string
+	started_at       *time.Time
+	ended_at         *time.Time
+	had_gap          *bool
+	updated_at       *time.Time
+	clearedFields    map[string]struct{}
+	done             bool
+	oldValue         func(context.Context) (*QuotaPoolObservation, error)
+	predicates       []predicate.QuotaPoolObservation
+}
+
+var _ ent.Mutation = (*QuotaPoolObservationMutation)(nil)
+
+// quotapoolobservationOption allows management of the mutation configuration using functional options.
+type quotapoolobservationOption func(*QuotaPoolObservationMutation)
+
+// newQuotaPoolObservationMutation creates new mutation for the QuotaPoolObservation entity.
+func newQuotaPoolObservationMutation(c config, op Op, opts ...quotapoolobservationOption) *QuotaPoolObservationMutation {
+	m := &QuotaPoolObservationMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeQuotaPoolObservation,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withQuotaPoolObservationID sets the ID field of the mutation.
+func withQuotaPoolObservationID(id uuid.UUID) quotapoolobservationOption {
+	return func(m *QuotaPoolObservationMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *QuotaPoolObservation
+		)
+		m.oldValue = func(ctx context.Context) (*QuotaPoolObservation, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().QuotaPoolObservation.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withQuotaPoolObservation sets the old QuotaPoolObservation of the mutation.
+func withQuotaPoolObservation(node *QuotaPoolObservation) quotapoolobservationOption {
+	return func(m *QuotaPoolObservationMutation) {
+		m.oldValue = func(context.Context) (*QuotaPoolObservation, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m QuotaPoolObservationMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m QuotaPoolObservationMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of QuotaPoolObservation entities.
+func (m *QuotaPoolObservationMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *QuotaPoolObservationMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *QuotaPoolObservationMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().QuotaPoolObservation.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetGroupID sets the "group_id" field.
+func (m *QuotaPoolObservationMutation) SetGroupID(s string) {
+	m.group_id = &s
+}
+
+// GroupID returns the value of the "group_id" field in the mutation.
+func (m *QuotaPoolObservationMutation) GroupID() (r string, exists bool) {
+	v := m.group_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGroupID returns the old "group_id" field's value of the QuotaPoolObservation entity.
+// If the QuotaPoolObservation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaPoolObservationMutation) OldGroupID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGroupID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGroupID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGroupID: %w", err)
+	}
+	return oldValue.GroupID, nil
+}
+
+// ResetGroupID resets all changes to the "group_id" field.
+func (m *QuotaPoolObservationMutation) ResetGroupID() {
+	m.group_id = nil
+}
+
+// SetProjectScopeID sets the "project_scope_id" field.
+func (m *QuotaPoolObservationMutation) SetProjectScopeID(s string) {
+	m.project_scope_id = &s
+}
+
+// ProjectScopeID returns the value of the "project_scope_id" field in the mutation.
+func (m *QuotaPoolObservationMutation) ProjectScopeID() (r string, exists bool) {
+	v := m.project_scope_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectScopeID returns the old "project_scope_id" field's value of the QuotaPoolObservation entity.
+// If the QuotaPoolObservation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaPoolObservationMutation) OldProjectScopeID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectScopeID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectScopeID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectScopeID: %w", err)
+	}
+	return oldValue.ProjectScopeID, nil
+}
+
+// ResetProjectScopeID resets all changes to the "project_scope_id" field.
+func (m *QuotaPoolObservationMutation) ResetProjectScopeID() {
+	m.project_scope_id = nil
+}
+
+// SetWindowKind sets the "window_kind" field.
+func (m *QuotaPoolObservationMutation) SetWindowKind(s string) {
+	m.window_kind = &s
+}
+
+// WindowKind returns the value of the "window_kind" field in the mutation.
+func (m *QuotaPoolObservationMutation) WindowKind() (r string, exists bool) {
+	v := m.window_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldWindowKind returns the old "window_kind" field's value of the QuotaPoolObservation entity.
+// If the QuotaPoolObservation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaPoolObservationMutation) OldWindowKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldWindowKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldWindowKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldWindowKind: %w", err)
+	}
+	return oldValue.WindowKind, nil
+}
+
+// ResetWindowKind resets all changes to the "window_kind" field.
+func (m *QuotaPoolObservationMutation) ResetWindowKind() {
+	m.window_kind = nil
+}
+
+// SetStartedAt sets the "started_at" field.
+func (m *QuotaPoolObservationMutation) SetStartedAt(t time.Time) {
+	m.started_at = &t
+}
+
+// StartedAt returns the value of the "started_at" field in the mutation.
+func (m *QuotaPoolObservationMutation) StartedAt() (r time.Time, exists bool) {
+	v := m.started_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStartedAt returns the old "started_at" field's value of the QuotaPoolObservation entity.
+// If the QuotaPoolObservation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaPoolObservationMutation) OldStartedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStartedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStartedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStartedAt: %w", err)
+	}
+	return oldValue.StartedAt, nil
+}
+
+// ResetStartedAt resets all changes to the "started_at" field.
+func (m *QuotaPoolObservationMutation) ResetStartedAt() {
+	m.started_at = nil
+}
+
+// SetEndedAt sets the "ended_at" field.
+func (m *QuotaPoolObservationMutation) SetEndedAt(t time.Time) {
+	m.ended_at = &t
+}
+
+// EndedAt returns the value of the "ended_at" field in the mutation.
+func (m *QuotaPoolObservationMutation) EndedAt() (r time.Time, exists bool) {
+	v := m.ended_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEndedAt returns the old "ended_at" field's value of the QuotaPoolObservation entity.
+// If the QuotaPoolObservation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaPoolObservationMutation) OldEndedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEndedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEndedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEndedAt: %w", err)
+	}
+	return oldValue.EndedAt, nil
+}
+
+// ClearEndedAt clears the value of the "ended_at" field.
+func (m *QuotaPoolObservationMutation) ClearEndedAt() {
+	m.ended_at = nil
+	m.clearedFields[quotapoolobservation.FieldEndedAt] = struct{}{}
+}
+
+// EndedAtCleared returns if the "ended_at" field was cleared in this mutation.
+func (m *QuotaPoolObservationMutation) EndedAtCleared() bool {
+	_, ok := m.clearedFields[quotapoolobservation.FieldEndedAt]
+	return ok
+}
+
+// ResetEndedAt resets all changes to the "ended_at" field.
+func (m *QuotaPoolObservationMutation) ResetEndedAt() {
+	m.ended_at = nil
+	delete(m.clearedFields, quotapoolobservation.FieldEndedAt)
+}
+
+// SetHadGap sets the "had_gap" field.
+func (m *QuotaPoolObservationMutation) SetHadGap(b bool) {
+	m.had_gap = &b
+}
+
+// HadGap returns the value of the "had_gap" field in the mutation.
+func (m *QuotaPoolObservationMutation) HadGap() (r bool, exists bool) {
+	v := m.had_gap
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHadGap returns the old "had_gap" field's value of the QuotaPoolObservation entity.
+// If the QuotaPoolObservation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaPoolObservationMutation) OldHadGap(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHadGap is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHadGap requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHadGap: %w", err)
+	}
+	return oldValue.HadGap, nil
+}
+
+// ResetHadGap resets all changes to the "had_gap" field.
+func (m *QuotaPoolObservationMutation) ResetHadGap() {
+	m.had_gap = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *QuotaPoolObservationMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *QuotaPoolObservationMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the QuotaPoolObservation entity.
+// If the QuotaPoolObservation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaPoolObservationMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *QuotaPoolObservationMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the QuotaPoolObservationMutation builder.
+func (m *QuotaPoolObservationMutation) Where(ps ...predicate.QuotaPoolObservation) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the QuotaPoolObservationMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *QuotaPoolObservationMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.QuotaPoolObservation, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *QuotaPoolObservationMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *QuotaPoolObservationMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (QuotaPoolObservation).
+func (m *QuotaPoolObservationMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *QuotaPoolObservationMutation) Fields() []string {
+	fields := make([]string, 0, 7)
+	if m.group_id != nil {
+		fields = append(fields, quotapoolobservation.FieldGroupID)
+	}
+	if m.project_scope_id != nil {
+		fields = append(fields, quotapoolobservation.FieldProjectScopeID)
+	}
+	if m.window_kind != nil {
+		fields = append(fields, quotapoolobservation.FieldWindowKind)
+	}
+	if m.started_at != nil {
+		fields = append(fields, quotapoolobservation.FieldStartedAt)
+	}
+	if m.ended_at != nil {
+		fields = append(fields, quotapoolobservation.FieldEndedAt)
+	}
+	if m.had_gap != nil {
+		fields = append(fields, quotapoolobservation.FieldHadGap)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, quotapoolobservation.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *QuotaPoolObservationMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case quotapoolobservation.FieldGroupID:
+		return m.GroupID()
+	case quotapoolobservation.FieldProjectScopeID:
+		return m.ProjectScopeID()
+	case quotapoolobservation.FieldWindowKind:
+		return m.WindowKind()
+	case quotapoolobservation.FieldStartedAt:
+		return m.StartedAt()
+	case quotapoolobservation.FieldEndedAt:
+		return m.EndedAt()
+	case quotapoolobservation.FieldHadGap:
+		return m.HadGap()
+	case quotapoolobservation.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *QuotaPoolObservationMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case quotapoolobservation.FieldGroupID:
+		return m.OldGroupID(ctx)
+	case quotapoolobservation.FieldProjectScopeID:
+		return m.OldProjectScopeID(ctx)
+	case quotapoolobservation.FieldWindowKind:
+		return m.OldWindowKind(ctx)
+	case quotapoolobservation.FieldStartedAt:
+		return m.OldStartedAt(ctx)
+	case quotapoolobservation.FieldEndedAt:
+		return m.OldEndedAt(ctx)
+	case quotapoolobservation.FieldHadGap:
+		return m.OldHadGap(ctx)
+	case quotapoolobservation.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown QuotaPoolObservation field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaPoolObservationMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case quotapoolobservation.FieldGroupID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGroupID(v)
+		return nil
+	case quotapoolobservation.FieldProjectScopeID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectScopeID(v)
+		return nil
+	case quotapoolobservation.FieldWindowKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetWindowKind(v)
+		return nil
+	case quotapoolobservation.FieldStartedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStartedAt(v)
+		return nil
+	case quotapoolobservation.FieldEndedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEndedAt(v)
+		return nil
+	case quotapoolobservation.FieldHadGap:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHadGap(v)
+		return nil
+	case quotapoolobservation.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaPoolObservation field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *QuotaPoolObservationMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *QuotaPoolObservationMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaPoolObservationMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown QuotaPoolObservation numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *QuotaPoolObservationMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(quotapoolobservation.FieldEndedAt) {
+		fields = append(fields, quotapoolobservation.FieldEndedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *QuotaPoolObservationMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *QuotaPoolObservationMutation) ClearField(name string) error {
+	switch name {
+	case quotapoolobservation.FieldEndedAt:
+		m.ClearEndedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaPoolObservation nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *QuotaPoolObservationMutation) ResetField(name string) error {
+	switch name {
+	case quotapoolobservation.FieldGroupID:
+		m.ResetGroupID()
+		return nil
+	case quotapoolobservation.FieldProjectScopeID:
+		m.ResetProjectScopeID()
+		return nil
+	case quotapoolobservation.FieldWindowKind:
+		m.ResetWindowKind()
+		return nil
+	case quotapoolobservation.FieldStartedAt:
+		m.ResetStartedAt()
+		return nil
+	case quotapoolobservation.FieldEndedAt:
+		m.ResetEndedAt()
+		return nil
+	case quotapoolobservation.FieldHadGap:
+		m.ResetHadGap()
+		return nil
+	case quotapoolobservation.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaPoolObservation field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *QuotaPoolObservationMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *QuotaPoolObservationMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *QuotaPoolObservationMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *QuotaPoolObservationMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *QuotaPoolObservationMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *QuotaPoolObservationMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *QuotaPoolObservationMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown QuotaPoolObservation unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *QuotaPoolObservationMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown QuotaPoolObservation edge %s", name)
 }
 
 // QuotaUsageDailyMutation represents an operation that mutates the QuotaUsageDaily nodes in the graph.

@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotapoolobservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweightrevision"
@@ -409,6 +410,159 @@ WHERE id IN (
 	return s.execUsageRetentionDeleteBatch(ctx, query, []any{utcDayStart(cutoffDayUTC), limit}, limit)
 }
 
+func entQuotaPoolObservationToStore(row *ent.QuotaPoolObservation) *store.QuotaPoolObservation {
+	if row == nil {
+		return nil
+	}
+	var endedAt *time.Time
+	if row.EndedAt != nil {
+		t := row.EndedAt.UTC().Truncate(time.Microsecond)
+		endedAt = &t
+	}
+	return &store.QuotaPoolObservation{
+		GroupID:        row.GroupID,
+		ProjectScopeID: row.ProjectScopeID,
+		WindowKind:     row.WindowKind,
+		StartedAt:      row.StartedAt.UTC().Truncate(time.Microsecond),
+		EndedAt:        endedAt,
+		HadGap:         row.HadGap,
+		UpdatedAt:      row.UpdatedAt.UTC().Truncate(time.Microsecond),
+	}
+}
+
+func recordQuotaPoolObservationStartTx(
+	ctx context.Context,
+	client *ent.Client,
+	groupID, projectScopeID, windowKind string,
+	now time.Time,
+) (*store.QuotaPoolObservation, error) {
+	if groupID == "" || windowKind == "" {
+		return nil, fmt.Errorf("%w: group_id and window_kind are required", store.ErrInvalidInput)
+	}
+	nowUTC := now.UTC().Truncate(time.Microsecond)
+	drv := client.Driver()
+	dialectName := drv.Dialect()
+	upsertSQL := usageRebindSQL(dialectName, `
+INSERT INTO quota_pool_observations (
+	id, group_id, project_scope_id, window_kind,
+	started_at, ended_at, had_gap, updated_at
+) VALUES (?, ?, ?, ?, ?, NULL, FALSE, ?)
+ON CONFLICT (group_id, project_scope_id, window_kind)
+DO UPDATE SET
+	started_at = CASE
+		WHEN quota_pool_observations.ended_at IS NOT NULL THEN EXCLUDED.started_at
+		ELSE quota_pool_observations.started_at
+	END,
+	had_gap = CASE
+		WHEN quota_pool_observations.ended_at IS NOT NULL THEN TRUE
+		ELSE quota_pool_observations.had_gap
+	END,
+	ended_at = NULL,
+	updated_at = EXCLUDED.updated_at`)
+	var res sql.Result
+	if err := drv.Exec(ctx, upsertSQL, []any{
+		uuid.New(),
+		groupID,
+		projectScopeID,
+		windowKind,
+		nowUTC,
+		nowUTC,
+	}, &res); err != nil {
+		return nil, mapError(err)
+	}
+	row, err := client.QuotaPoolObservation.Query().
+		Where(
+			quotapoolobservation.GroupIDEQ(groupID),
+			quotapoolobservation.ProjectScopeIDEQ(projectScopeID),
+			quotapoolobservation.WindowKindEQ(windowKind),
+		).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entQuotaPoolObservationToStore(row), nil
+}
+
+// RecordQuotaPoolObservationStart implements store.UsageBudgetStore.RecordQuotaPoolObservationStart.
+func (s *UsageLedgerStore) RecordQuotaPoolObservationStart(
+	ctx context.Context,
+	groupID, projectScopeID, windowKind string,
+	now time.Time,
+) (*store.QuotaPoolObservation, error) {
+	if groupID == "" || windowKind == "" {
+		return nil, fmt.Errorf("%w: group_id and window_kind are required", store.ErrInvalidInput)
+	}
+	if s.inTx {
+		return recordQuotaPoolObservationStartTx(ctx, s.client, groupID, projectScopeID, windowKind, now)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	obs, err := recordQuotaPoolObservationStartTx(ctx, tx.Client(), groupID, projectScopeID, windowKind, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, mapError(err)
+	}
+	return obs, nil
+}
+
+func endQuotaPoolObservationTx(
+	ctx context.Context,
+	client *ent.Client,
+	groupID, projectScopeID, windowKind string,
+	now time.Time,
+) error {
+	if groupID == "" || windowKind == "" {
+		return fmt.Errorf("%w: group_id and window_kind are required", store.ErrInvalidInput)
+	}
+	nowUTC := now.UTC().Truncate(time.Microsecond)
+	_, err := client.QuotaPoolObservation.Update().
+		Where(
+			quotapoolobservation.GroupIDEQ(groupID),
+			quotapoolobservation.ProjectScopeIDEQ(projectScopeID),
+			quotapoolobservation.WindowKindEQ(windowKind),
+			quotapoolobservation.EndedAtIsNil(),
+		).
+		SetEndedAt(nowUTC).
+		SetUpdatedAt(nowUTC).
+		Save(ctx)
+	return mapError(err)
+}
+
+// EndQuotaPoolObservation implements store.UsageBudgetStore.EndQuotaPoolObservation.
+func (s *UsageLedgerStore) EndQuotaPoolObservation(
+	ctx context.Context,
+	groupID, projectScopeID, windowKind string,
+	now time.Time,
+) error {
+	return endQuotaPoolObservationTx(ctx, s.client, groupID, projectScopeID, windowKind, now)
+}
+
+// GetQuotaPoolObservation implements store.UsageBudgetStore.GetQuotaPoolObservation.
+func (s *UsageLedgerStore) GetQuotaPoolObservation(
+	ctx context.Context,
+	groupID, projectScopeID, windowKind string,
+) (*store.QuotaPoolObservation, error) {
+	if groupID == "" || windowKind == "" {
+		return nil, fmt.Errorf("%w: group_id and window_kind are required", store.ErrInvalidInput)
+	}
+	row, err := s.client.QuotaPoolObservation.Query().
+		Where(
+			quotapoolobservation.GroupIDEQ(groupID),
+			quotapoolobservation.ProjectScopeIDEQ(projectScopeID),
+			quotapoolobservation.WindowKindEQ(windowKind),
+		).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entQuotaPoolObservationToStore(row), nil
+}
+
 func checkedMulInt64Saturating(tokens, weightMillis int64, saturated *bool) int64 {
 	if tokens <= 0 || weightMillis <= 0 {
 		return 0
@@ -451,10 +605,92 @@ type quotaUsageDailyAgg struct {
 	lastReceiptAt         time.Time
 }
 
+// deduplicateQuotaGroupIDs returns a sorted, deduplicated non-nil slice of
+// non-empty group IDs.
+func deduplicateQuotaGroupIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// quotaUsageKeysForEvent returns the deduplicated set of quota_usage_daily
+// scope keys applicable to ev at weightRevision:
+//  1. agent: (agent, ev.AgentID, "") when ev.AgentID != ""
+//  2. project: (project, ev.ProjectID, "") when ev.ProjectID != ""
+//  3. user: (user, *ev.BillingUserID, "") when billing user is non-empty
+//  4. user_project: (user_project, *ev.BillingUserID, ev.ProjectID) when both non-empty
+//  5. group: for each unique non-empty groupID in ev.QuotaGroupIDs (only when
+//     billing user is non-empty): (group, groupID, "") and (when ev.ProjectID != "")
+//     (group, groupID, ev.ProjectID).
+func quotaUsageKeysForEvent(ev *store.UsageEvent, weightRevision int64) []quotaUsageDailyKey {
+	if ev == nil {
+		return nil
+	}
+	dayUTC := utcDayStart(ev.EventTS)
+	keys := make([]quotaUsageDailyKey, 0, 4+2*len(ev.QuotaGroupIDs))
+	seen := make(map[quotaUsageDailyKey]struct{}, 4+2*len(ev.QuotaGroupIDs))
+	addKey := func(scopeKind, scopeID, projectScopeID string) {
+		if scopeID == "" {
+			return
+		}
+		k := quotaUsageDailyKey{
+			scopeKind:      scopeKind,
+			scopeID:        scopeID,
+			projectScopeID: projectScopeID,
+			dayUTC:         dayUTC,
+			weightRevision: weightRevision,
+		}
+		if _, dup := seen[k]; dup {
+			return
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+
+	if ev.AgentID != "" {
+		addKey(store.UsageScopeKindAgent, ev.AgentID, "")
+	}
+	if ev.ProjectID != "" {
+		addKey(store.UsageScopeKindProject, ev.ProjectID, "")
+	}
+	if ev.BillingUserID != nil && *ev.BillingUserID != "" {
+		uid := *ev.BillingUserID
+		addKey(store.UsageScopeKindUser, uid, "")
+		if ev.ProjectID != "" {
+			addKey(store.UsageScopeKindUserProject, uid, ev.ProjectID)
+		}
+		for _, gid := range ev.QuotaGroupIDs {
+			if gid == "" {
+				continue
+			}
+			addKey(store.UsageScopeKindGroup, gid, "")
+			if ev.ProjectID != "" {
+				addKey(store.UsageScopeKindGroup, gid, ev.ProjectID)
+			}
+		}
+	}
+	return keys
+}
+
 // upsertQuotaUsageDailyTx atomically increments quota_usage_daily for newly
-// inserted events when OperationalQuotasEnabled is true. In Phase 1, charges
-// the user scope key (scope_kind="user", scope_id=billing_user_id,
-// project_scope_id="", day_utc=UTCDayWindow(ev.EventTS), weight_revision=rev).
+// inserted events when OperationalQuotasEnabled is true, fanning each event
+// out to all applicable distinct scope keys (agent, project, user,
+// user_project, and global + project-scoped group rows) in deterministic
+// key-sorted order so concurrent Postgres replicas never deadlock on row locks.
 func upsertQuotaUsageDailyTx(
 	ctx context.Context,
 	drv dialect.Driver,
@@ -468,69 +704,70 @@ func upsertQuotaUsageDailyTx(
 		return nil
 	}
 	receiptUTC := receiptAt.UTC().Truncate(time.Microsecond)
-	aggs := make(map[quotaUsageDailyKey]*quotaUsageDailyAgg, len(events))
+	aggs := make(map[quotaUsageDailyKey]*quotaUsageDailyAgg, len(events)*4)
 
 	for _, ev := range events {
-		if ev == nil || ev.BillingUserID == nil || *ev.BillingUserID == "" {
+		if ev == nil {
 			continue
 		}
-		dayUTC := utcDayStart(ev.EventTS)
-		k := quotaUsageDailyKey{
-			scopeKind:      store.UsageScopeKindUser,
-			scopeID:        *ev.BillingUserID,
-			projectScopeID: "",
-			dayUTC:         dayUTC,
-			weightRevision: weights.Revision,
+		keys := quotaUsageKeysForEvent(ev, weights.Revision)
+		if len(keys) == 0 {
+			continue
 		}
-		agg, ok := aggs[k]
-		if !ok {
-			agg = &quotaUsageDailyAgg{
-				key:           k,
-				lastReceiptAt: receiptUTC,
+
+		isUnmetered := !ev.Anomalous && ev.Calls > 0 &&
+			(ev.TokenStatus == telemetrycontract.TokenStatusNotReported ||
+				(ev.Input == nil && ev.Output == nil && ev.CacheRead == nil && ev.CacheWrite == nil)) &&
+			(companionTokenMetered == nil || !companionTokenMetered(ev))
+
+		for _, k := range keys {
+			agg, ok := aggs[k]
+			if !ok {
+				agg = &quotaUsageDailyAgg{
+					key:           k,
+					lastReceiptAt: receiptUTC,
+				}
+				aggs[k] = agg
 			}
-			aggs[k] = agg
-		}
 
-		agg.eventCount = saturatingAddWithFlag(agg.eventCount, 1, &agg.saturated)
-		if receiptUTC.After(agg.lastReceiptAt) {
-			agg.lastReceiptAt = receiptUTC
-		}
+			agg.eventCount = saturatingAddWithFlag(agg.eventCount, 1, &agg.saturated)
+			if receiptUTC.After(agg.lastReceiptAt) {
+				agg.lastReceiptAt = receiptUTC
+			}
 
-		if ev.Anomalous {
-			agg.excludedAnomalies = saturatingAddWithFlag(agg.excludedAnomalies, 1, &agg.saturated)
-			continue
-		}
+			if ev.Anomalous {
+				agg.excludedAnomalies = saturatingAddWithFlag(agg.excludedAnomalies, 1, &agg.saturated)
+				continue
+			}
 
-		if ev.Calls > 0 && (ev.TokenStatus == telemetrycontract.TokenStatusNotReported ||
-			(ev.Input == nil && ev.Output == nil && ev.CacheRead == nil && ev.CacheWrite == nil)) {
-			if companionTokenMetered == nil || !companionTokenMetered(ev) {
+			if isUnmetered {
 				agg.unmeteredCalls = saturatingAddWithFlag(agg.unmeteredCalls, ev.Calls, &agg.saturated)
 			}
-		}
 
-		if ev.Input != nil && *ev.Input >= 0 {
-			agg.inputKnownEvents = saturatingAddWithFlag(agg.inputKnownEvents, 1, &agg.saturated)
-			agg.inputTokens = saturatingAddWithFlag(agg.inputTokens, *ev.Input, &agg.saturated)
-			w := checkedMulInt64Saturating(*ev.Input, weights.InputWeightMillis, &agg.saturated)
-			agg.inputWeightedMillis = saturatingAddWithFlag(agg.inputWeightedMillis, w, &agg.saturated)
-		}
-		if ev.Output != nil && *ev.Output >= 0 {
-			agg.outputKnownEvents = saturatingAddWithFlag(agg.outputKnownEvents, 1, &agg.saturated)
-			agg.outputTokens = saturatingAddWithFlag(agg.outputTokens, *ev.Output, &agg.saturated)
-			w := checkedMulInt64Saturating(*ev.Output, weights.OutputWeightMillis, &agg.saturated)
-			agg.outputWeightedMillis = saturatingAddWithFlag(agg.outputWeightedMillis, w, &agg.saturated)
-		}
-		if ev.CacheRead != nil && *ev.CacheRead >= 0 {
-			agg.cacheReadKnownEvents = saturatingAddWithFlag(agg.cacheReadKnownEvents, 1, &agg.saturated)
-			agg.cacheReadTokens = saturatingAddWithFlag(agg.cacheReadTokens, *ev.CacheRead, &agg.saturated)
-			w := checkedMulInt64Saturating(*ev.CacheRead, weights.CacheReadWeightMillis, &agg.saturated)
-			agg.cacheReadWeighted = saturatingAddWithFlag(agg.cacheReadWeighted, w, &agg.saturated)
-		}
-		if ev.CacheWrite != nil && *ev.CacheWrite >= 0 {
-			agg.cacheWriteKnownEvents = saturatingAddWithFlag(agg.cacheWriteKnownEvents, 1, &agg.saturated)
-			agg.cacheWriteTokens = saturatingAddWithFlag(agg.cacheWriteTokens, *ev.CacheWrite, &agg.saturated)
-			w := checkedMulInt64Saturating(*ev.CacheWrite, weights.CacheWriteWeightMillis, &agg.saturated)
-			agg.cacheWriteWeighted = saturatingAddWithFlag(agg.cacheWriteWeighted, w, &agg.saturated)
+			if ev.Input != nil && *ev.Input >= 0 {
+				agg.inputKnownEvents = saturatingAddWithFlag(agg.inputKnownEvents, 1, &agg.saturated)
+				agg.inputTokens = saturatingAddWithFlag(agg.inputTokens, *ev.Input, &agg.saturated)
+				w := checkedMulInt64Saturating(*ev.Input, weights.InputWeightMillis, &agg.saturated)
+				agg.inputWeightedMillis = saturatingAddWithFlag(agg.inputWeightedMillis, w, &agg.saturated)
+			}
+			if ev.Output != nil && *ev.Output >= 0 {
+				agg.outputKnownEvents = saturatingAddWithFlag(agg.outputKnownEvents, 1, &agg.saturated)
+				agg.outputTokens = saturatingAddWithFlag(agg.outputTokens, *ev.Output, &agg.saturated)
+				w := checkedMulInt64Saturating(*ev.Output, weights.OutputWeightMillis, &agg.saturated)
+				agg.outputWeightedMillis = saturatingAddWithFlag(agg.outputWeightedMillis, w, &agg.saturated)
+			}
+			if ev.CacheRead != nil && *ev.CacheRead >= 0 {
+				agg.cacheReadKnownEvents = saturatingAddWithFlag(agg.cacheReadKnownEvents, 1, &agg.saturated)
+				agg.cacheReadTokens = saturatingAddWithFlag(agg.cacheReadTokens, *ev.CacheRead, &agg.saturated)
+				w := checkedMulInt64Saturating(*ev.CacheRead, weights.CacheReadWeightMillis, &agg.saturated)
+				agg.cacheReadWeighted = saturatingAddWithFlag(agg.cacheReadWeighted, w, &agg.saturated)
+			}
+			if ev.CacheWrite != nil && *ev.CacheWrite >= 0 {
+				agg.cacheWriteKnownEvents = saturatingAddWithFlag(agg.cacheWriteKnownEvents, 1, &agg.saturated)
+				agg.cacheWriteTokens = saturatingAddWithFlag(agg.cacheWriteTokens, *ev.CacheWrite, &agg.saturated)
+				w := checkedMulInt64Saturating(*ev.CacheWrite, weights.CacheWriteWeightMillis, &agg.saturated)
+				agg.cacheWriteWeighted = saturatingAddWithFlag(agg.cacheWriteWeighted, w, &agg.saturated)
+			}
 		}
 	}
 

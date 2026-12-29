@@ -2227,6 +2227,27 @@ func Spec() []TableFixture {
 				"last_receipt_at":             baseTime.Add(time.Second),
 			},
 		}},
+		{Table: "quota_agent_origins", Rows: []row{
+			{
+				"child_agent_id":    agentID,
+				"parent_agent_id":   "cf000000-0000-0000-0000-000000000002",
+				"parent_run_id":     "run-fixture-parent-1",
+				"inherited_user_id": userID,
+				"created_at":        baseTime,
+			},
+		}},
+		{Table: "quota_pool_observations", Rows: []row{
+			{
+				"id":               "cf000000-0000-0000-0000-000000000003",
+				"group_id":         groupID,
+				"project_scope_id": "",
+				"window_kind":      "week",
+				"started_at":       baseTime,
+				"ended_at":         nil,
+				"had_gap":          false,
+				"updated_at":       baseTime,
+			},
+		}},
 		{Table: "personal_delegates", Rows: []row{
 			{
 				"id":            "c8000000-0000-0000-0000-000000000001",

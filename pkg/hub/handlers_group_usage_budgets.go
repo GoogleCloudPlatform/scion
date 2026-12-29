@@ -19,10 +19,12 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/usagequota"
 	"github.com/GoogleCloudPlatform/scion/pkg/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -57,8 +59,11 @@ type GroupBudgetItem struct {
 	WindowStartUTC     time.Time               `json:"window_start_utc"`
 	WindowEndUTC       time.Time               `json:"window_end_utc"`
 	Cap                *int64                  `json:"cap"`
+	CapExact           *string                 `json:"cap_exact,omitempty"`
 	TokenAction        string                  `json:"token_action"`
 	Consumed           int64                   `json:"consumed"`
+	ConsumedExact      *string                 `json:"consumed_exact,omitempty"`
+	LastReceiptAt      *time.Time              `json:"last_receipt_at,omitempty"`
 	Coverage           string                  `json:"coverage,omitempty"`
 	UnpricedEvents     int64                   `json:"unpriced_events,omitempty"`
 	UnpricedTokens     int64                   `json:"unpriced_tokens,omitempty"`
@@ -135,10 +140,12 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 		now = eval.now()
 	}
 
-	// Collect active pooled bindings for this group across day and month limits
-	// from the single spec table (tokens, plus usd_micros when pricing is on).
+	// Collect active pooled bindings for this group across day, week, and month
+	// limits from the single spec table (tokens, usd_micros when pricing is on,
+	// and weighted llm_units when operational_quotas is on).
 	includeCost := s.experimentEnabled(experiments.TokenomicsPricing)
-	groupLimitSpecs := store.UsageBudgetLimitSpecsByScope(store.UsageScopeKindGroup, includeCost)
+	includeOperationalQuotas := s.operationalQuotasEnabled()
+	groupLimitSpecs := store.UsageBudgetLimitSpecsByScopeFiltered(store.UsageScopeKindGroup, includeCost, includeOperationalQuotas)
 
 	defsByID := make(map[string]struct {
 		def  *store.LimitDefinition
@@ -241,13 +248,44 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 			continue
 		}
 
-		sum, err := s.store.SumUsageGroupRollupWindow(ctx, group.ID, pk.projectScopeID, winStart, winEnd)
-		if err != nil {
-			writeErrorFromErr(w, err, "")
-			return
+		var (
+			consumed      int64
+			consumedExact *string
+			capExact      *string
+			lastReceiptAt *time.Time
+			coverage      string
+			unpricedEv    int64
+			unpricedTok   int64
+			unmeteredEv   int64
+			saturated     bool
+		)
+		if info.spec.CounterColumn == store.UsageBudgetCounterQuotaMillis {
+			qSum, qErr := s.store.SumQuotaUsageWindow(ctx, store.UsageScopeKindGroup, group.ID, pk.projectScopeID, winStart, winEnd)
+			if qErr != nil {
+				writeErrorFromErr(w, qErr, "")
+				return
+			}
+			if qSum != nil {
+				consumed = qSum.TotalWeightedMillis
+				lastReceiptAt = qSum.LastReceiptAt
+				saturated = qSum.Saturated
+			}
+			ce := strconv.FormatInt(consumed, 10)
+			consumedExact = &ce
+			if capVal > 0 {
+				cape := strconv.FormatInt(capVal, 10)
+				capExact = &cape
+			}
+			coverage = usagequota.WeightedCoverage(qSum)
+		} else {
+			sum, err := s.store.SumUsageGroupRollupWindow(ctx, group.ID, pk.projectScopeID, winStart, winEnd)
+			if err != nil {
+				writeErrorFromErr(w, err, "")
+				return
+			}
+			consumed = budgetConsumedFromSum(info.spec.CounterColumn, sum)
+			coverage, unpricedEv, unpricedTok, unmeteredEv, saturated = applyBudgetCostCoverage(info.spec.Unit, sum)
 		}
-		consumed := budgetConsumedFromSum(info.spec.CounterColumn, sum)
-		coverage, unpricedEv, unpricedTok, unmeteredEv, saturated := applyBudgetCostCoverage(info.spec.Unit, sum)
 
 		stRow, stErr := s.store.GetUsageBudgetState(ctx, store.UsageBudgetStateKey{
 			LimitDefinitionID: info.def.ID,
@@ -278,8 +316,11 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 			WindowStartUTC:    winStart,
 			WindowEndUTC:      winEnd,
 			Cap:               capPtr,
+			CapExact:          capExact,
 			TokenAction:       action,
 			Consumed:          consumed,
+			ConsumedExact:     consumedExact,
+			LastReceiptAt:     lastReceiptAt,
 			Coverage:          coverage,
 			UnpricedEvents:    unpricedEv,
 			UnpricedTokens:    unpricedTok,
@@ -303,7 +344,7 @@ func (s *Server) handleGroupUsageBudgets(w http.ResponseWriter, r *http.Request,
 			item.StateVersion = stRow.StateVersion
 		}
 
-		if includeBreakdown {
+		if includeBreakdown && info.spec.CounterColumn != store.UsageBudgetCounterQuotaMillis {
 			episodes, epErr := s.store.ListUsageGroupSeedEpisodesOverlapping(ctx, group.ID, winStart, winEnd)
 			if epErr != nil {
 				writeErrorFromErr(w, epErr, "")

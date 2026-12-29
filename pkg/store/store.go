@@ -746,6 +746,20 @@ type AgentStore interface {
 	// Returns ErrAlreadyExists if an agent with the same ID exists.
 	CreateAgent(ctx context.Context, agent *Agent) error
 
+	// CreateAgentWithQuotaOrigin atomically validates the locked parent creator
+	// row and its run attribution, creates the child agent record, and inserts
+	// the immutable quota_agent_origins row in a single transaction.
+	// Returns ErrInvalidParentOrigin for malformed input and ErrStaleParentRun
+	// when the parent row, active run, credential binding, or run attribution
+	// does not match.
+	CreateAgentWithQuotaOrigin(ctx context.Context, agent *Agent, originReq *AgentQuotaOriginRequest) error
+
+	// GetAgentQuotaOrigin returns the immutable quota_agent_origins row for
+	// childAgentID, or ErrNotFound when no origin row exists (distinguishing a
+	// user-created root agent from an agent-spawned child whose principal-less
+	// parent bound an explicit NULL InheritedUserID).
+	GetAgentQuotaOrigin(ctx context.Context, childAgentID string) (*AgentQuotaOrigin, error)
+
 	// GetAgent retrieves an agent by ID.
 	// Returns ErrNotFound if the agent doesn't exist.
 	GetAgent(ctx context.Context, id string) (*Agent, error)

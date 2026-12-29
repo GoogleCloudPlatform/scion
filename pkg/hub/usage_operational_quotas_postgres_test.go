@@ -1,0 +1,465 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build integration
+
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+)
+
+func setOpQuotaPGExperiments(t *testing.T, srv *Server, ledgerOn, budgetsOn, pricingOn, opQuotasOn bool) {
+	t.Helper()
+	var defs []experiments.Experiment
+	for _, e := range srv.experimentRegistry().All() {
+		switch e.Name {
+		case experiments.TokenomicsUsageLedger:
+			e.Default = ledgerOn
+		case experiments.TokenomicsTokenBudgets:
+			e.Default = budgetsOn
+		case experiments.TokenomicsPricing:
+			e.Default = pricingOn
+		case experiments.TokenomicsOperationalQuotas:
+			e.Default = opQuotasOn
+		}
+		defs = append(defs, e)
+	}
+	reg, err := experiments.NewRegistry(defs, nil)
+	require.NoError(t, err)
+	srv.experiments = reg
+	if budgetsOn {
+		srv.reconcileTokenBudgets(context.Background())
+	}
+}
+
+func pgInt64Ptr(v int64) *int64 { return &v }
+
+func pgDoAgentHTTP(t *testing.T, srv *Server, method, path, token string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var bodyBytes []byte
+	if body != nil {
+		var err error
+		bodyBytes, err = json.Marshal(body)
+		require.NoError(t, err)
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(bodyBytes))
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("X-Scion-Agent-Token", token)
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func pgMakeEvent(hubID, projectID, agentID, runID, eventID string, seq int64, ts time.Time, in, out, cr, cw int64) telemetrycontract.UsageEvent {
+	env := telemetrycontract.NewEnvelope(
+		telemetrycontract.EventTypeUsage,
+		eventID,
+		"sciontool/agent/"+agentID,
+		ts,
+		ts,
+	)
+	env.HubID = hubID
+	env.ProjectID = projectID
+	env.AgentID = agentID
+	return telemetrycontract.UsageEvent{
+		Envelope:            env,
+		UsageSource:         telemetrycontract.UsageSourceNative,
+		SourceKind:          "claude.api_request",
+		SourceSchemaVersion: "1",
+		SourceEventID:       "rid:" + eventID,
+		SourceIdentity:      telemetrycontract.SourceIdentityRequestID,
+		SourceOccurrence:    1,
+		ProducerEpoch:       "ep-pg",
+		ProducerSeq:         seq,
+		RunID:               runID,
+		Harness:             "claude",
+		Model:               "claude-sonnet-4-6",
+		ModelSource:         telemetrycontract.ModelSourceEvent,
+		Status:              telemetrycontract.StatusSuccess,
+		Calls:               1,
+		Input:               pgInt64Ptr(in),
+		Output:              pgInt64Ptr(out),
+		CacheRead:           pgInt64Ptr(cr),
+		CacheWrite:          pgInt64Ptr(cw),
+		InputDerivation:     telemetrycontract.InputDerivationReported,
+		TokenStatus:         telemetrycontract.TokenStatusReported,
+		MalformedFields:     []string{},
+	}
+}
+
+func pgCreateBinding(t *testing.T, st store.Store, limitName, subjectType, subjectID, scopeType, scopeID string, val int64, action string, ts time.Time) *store.EntitlementBinding {
+	t.Helper()
+	def, err := st.GetLimitDefinitionByName(context.Background(), limitName)
+	require.NoError(t, err)
+	var actPtr *string
+	if action != "" {
+		a := action
+		actPtr = &a
+	}
+	b, err := st.CreateEntitlementBinding(context.Background(), &store.EntitlementBinding{
+		ID:                uuid.New().String(),
+		LimitDefinitionID: def.ID,
+		SubjectType:       subjectType,
+		SubjectID:         subjectID,
+		ScopeType:         scopeType,
+		ScopeID:           scopeID,
+		Value:             val,
+		TokenAction:       actPtr,
+		CreatedAt:         ts,
+		UpdatedAt:         ts,
+	})
+	require.NoError(t, err)
+	return b
+}
+
+// TestOperationalQuotas_P1PricingOffHTTPFlow_Postgres carries forward P1's
+// full HTTP ingest -> threshold crossings -> 429 admission refusal -> personal
+// read & explain_limit flow with tokenomics.pricing OFF on real PostgreSQL 17.
+func TestOperationalQuotas_P1PricingOffHTTPFlow_Postgres(t *testing.T) {
+	requirePG(t)
+	ctx := context.Background()
+	dsn := enttest.NewSchemaURL(t)
+	client, err := entc.OpenPostgres(dsn, entc.PoolConfig{MaxOpenConns: 10, MaxIdleConns: 5})
+	require.NoError(t, err)
+	st := entadapter.NewCompositeStore(client)
+
+	srv, _ := testServerWithStore(t, st)
+	srv.SetHubID("hub-pg-p1")
+	fixedNow := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store:   inner,
+			Fault:   f,
+			OnDBNow: func(_ context.Context) (time.Time, error) { return fixedNow, nil },
+		}
+	})
+	fault.Arm()
+	srv.usageIngestNowFn = func() time.Time { return fixedNow }
+	setOpQuotaPGExperiments(t, srv, true, true, false, true)
+	eval := srv.TokenBudgetEvaluator()
+	eval.nowFn = func() time.Time { return fixedNow }
+
+	var mu sync.Mutex
+	var crossings []BudgetThresholdCrossing
+	eval.SetThresholdHook(func(_ context.Context, c BudgetThresholdCrossing) {
+		mu.Lock()
+		defer mu.Unlock()
+		crossings = append(crossings, c)
+	})
+
+	userID := tid("pg-p1-sam")
+	createTestUserWithRole(t, st, userID, "pg-p1-sam@example.com", store.UserRoleMember, store.SystemRoleHubMember)
+	user, err := st.GetUser(ctx, userID)
+	require.NoError(t, err)
+
+	proj := &store.Project{ID: tid("pg-p1-atlas"), Name: "AtlasPG", Slug: "atlas-pg-" + uuid.New().String()[:8], OwnerID: user.ID, CreatedBy: user.ID}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	ag := &store.Agent{ID: tid("pg-p1-agent"), Slug: "pg-p1-ag", Name: "PG P1 Ag", ProjectID: proj.ID, OwnerID: user.ID, CreatedBy: user.ID, HarnessConfig: "claude", Phase: string(state.PhaseRunning), RunID: "run-pg-p1"}
+	require.NoError(t, st.CreateAgent(ctx, ag))
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID: "run-pg-p1", Generation: 1, HubID: "hub-pg-p1", ProjectID: proj.ID, AgentID: ag.ID,
+		AgentSlug: ag.Slug, BrokerID: "broker-pg", BillingUserID: &user.ID, Harness: "claude", HarnessConfig: "claude", Template: "default", CreatedAt: fixedNow,
+	})
+	require.NoError(t, err)
+
+	tok, cred, err := srv.SignAgentToken(AgentTokenGrant{AgentID: ag.ID, ProjectID: proj.ID, AgentName: ag.Slug, Scopes: []AgentTokenScope{ScopeAgentStatusUpdate}}, "run-pg-p1")
+	require.NoError(t, err)
+	require.NoError(t, st.CreateAgentCredential(ctx, cred))
+
+	// Cap = 500 units (500,000 millis), pause_new.
+	pgCreateBinding(t, st, store.LimitLLMUnitsPerUserWeek, store.EntitlementSubjectUser, user.ID, store.QuotaScopeSystem, "", 500_000, store.TokenActionPauseNew, fixedNow)
+
+	// 1. Worked example: (100 in, 20 out, 800 cache_read, 80 cache_write) = 340,000 millis (68% -> 50% crossing).
+	rec1 := pgDoAgentHTTP(t, srv, http.MethodPost, telemetrycontract.UsageIngestAgentPath(ag.ID), tok, telemetrycontract.UsageIngestRequest{
+		RunID: "run-pg-p1", ProducerEpoch: "ep-pg", ProducerSeq: 1,
+		Events: []telemetrycontract.UsageEvent{
+			pgMakeEvent("hub-pg-p1", proj.ID, ag.ID, "run-pg-p1", "ev-pg-p1-1", 1, fixedNow.Add(-5*time.Minute), 100, 20, 800, 80),
+		},
+	})
+	require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
+
+	// 2. GET /api/v1/me/usage/budgets?explain_limit=llm_units_per_user_week.
+	recMe := doRequestAsUser(t, srv, user, http.MethodGet, "/api/v1/me/usage/budgets?explain_limit=llm_units_per_user_week", nil)
+	require.Equal(t, http.StatusOK, recMe.Code, recMe.Body.String())
+	var resp UsageBudgetsResponse
+	require.NoError(t, json.Unmarshal(recMe.Body.Bytes(), &resp))
+
+	var entry *UsageBudgetEntry
+	for i := range resp.Budgets {
+		if resp.Budgets[i].LimitName == store.LimitLLMUnitsPerUserWeek {
+			entry = &resp.Budgets[i]
+			break
+		}
+	}
+	require.NotNil(t, entry)
+	assert.Equal(t, int64(340_000), entry.Consumed)
+	require.NotNil(t, entry.ConsumedExact)
+	assert.Equal(t, "340000", *entry.ConsumedExact)
+	assert.Equal(t, "complete", entry.Coverage)
+	assert.Equal(t, store.UsageBudgetStateWarn, entry.State)
+	require.Len(t, entry.Contributions, 1)
+	assert.Equal(t, int64(340_000), entry.Contributions[0].SubtotalMillis)
+
+	// 3. Push past 80% (+80 units -> 420/500) then past 100% (+80 units -> 500/500).
+	rec2 := pgDoAgentHTTP(t, srv, http.MethodPost, telemetrycontract.UsageIngestAgentPath(ag.ID), tok, telemetrycontract.UsageIngestRequest{
+		RunID: "run-pg-p1", ProducerEpoch: "ep-pg", ProducerSeq: 2,
+		Events: []telemetrycontract.UsageEvent{
+			pgMakeEvent("hub-pg-p1", proj.ID, ag.ID, "run-pg-p1", "ev-pg-p1-2", 2, fixedNow.Add(-4*time.Minute), 80, 0, 0, 0),
+		},
+	})
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+	rec3 := pgDoAgentHTTP(t, srv, http.MethodPost, telemetrycontract.UsageIngestAgentPath(ag.ID), tok, telemetrycontract.UsageIngestRequest{
+		RunID: "run-pg-p1", ProducerEpoch: "ep-pg", ProducerSeq: 3,
+		Events: []telemetrycontract.UsageEvent{
+			pgMakeEvent("hub-pg-p1", proj.ID, ag.ID, "run-pg-p1", "ev-pg-p1-3", 3, fixedNow.Add(-3*time.Minute), 80, 0, 0, 0),
+		},
+	})
+	require.Equal(t, http.StatusOK, rec3.Code, rec3.Body.String())
+
+	mu.Lock()
+	var gotBits int64
+	for _, c := range crossings {
+		if c.LimitName == store.LimitLLMUnitsPerUserWeek {
+			gotBits |= c.CrossedBits
+		}
+	}
+	mu.Unlock()
+	assert.Equal(t, store.UsageBudgetThresholdBit50|store.UsageBudgetThresholdBit80|store.UsageBudgetThresholdBit100, gotBits)
+
+	// 4. Admission refuses with 429 budget_exhausted.
+	var admErr *TokenBudgetAdmissionError
+	require.ErrorAs(t, srv.checkTokenBudgetAdmission(ctx, &store.Agent{ID: uuid.New().String(), ProjectID: proj.ID, OwnerID: user.ID, CreatedBy: user.ID, HarnessConfig: "claude"}, proj), &admErr)
+	assert.Equal(t, http.StatusTooManyRequests, admErr.HTTPStatus)
+	assert.Equal(t, api.LaunchCodeBudgetExhausted, admErr.Code)
+	assert.Equal(t, store.LimitLLMUnitsPerUserWeek, admErr.Details["limit"])
+}
+
+// TestOperationalQuotas_P2TuesdayOverlapAndReplicas_Postgres exercises two Hub
+// replicas (srvA & srvB) sharing one real PostgreSQL 17 DB with concurrent
+// HTTP ingests, duplicate retries across replicas, direct+nested vs nested-only
+// membership, Tuesday overlap, project isolation, and child origin persistence.
+func TestOperationalQuotas_P2TuesdayOverlapAndReplicas_Postgres(t *testing.T) {
+	requirePG(t)
+	ctx := context.Background()
+	dsn := enttest.NewSchemaURL(t)
+	open := func() *entadapter.CompositeStore {
+		client, err := entc.OpenPostgres(dsn, entc.PoolConfig{MaxOpenConns: 10, MaxIdleConns: 5})
+		require.NoError(t, err)
+		return entadapter.NewCompositeStore(client)
+	}
+
+	stA := open()
+	stB := open()
+	srvA, _ := testServerWithStore(t, stA)
+	srvB, _ := testServerWithStore(t, stB)
+	srvA.SetHubID("hub-pg-p2")
+	srvB.SetHubID("hub-pg-p2")
+	// Share the agent token signing key across both replicas.
+	srvB.agentTokenService = srvA.agentTokenService
+
+	fixedNow := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	srvA.usageIngestNowFn = func() time.Time { return fixedNow }
+	srvB.usageIngestNowFn = func() time.Time { return fixedNow }
+	setOpQuotaPGExperiments(t, srvA, true, true, false, true)
+	setOpQuotaPGExperiments(t, srvB, true, true, false, true)
+	srvA.TokenBudgetEvaluator().nowFn = func() time.Time { return fixedNow }
+	srvB.TokenBudgetEvaluator().nowFn = func() time.Time { return fixedNow }
+
+	// Users & nested groups.
+	sam := &store.User{ID: tid("pg-p2-sam"), Email: "pg-p2-sam@example.com", DisplayName: "Sam", Role: store.UserRoleMember, Status: "active"}
+	nestedUser := &store.User{ID: tid("pg-p2-nested"), Email: "pg-p2-nested@example.com", DisplayName: "Nested", Role: store.UserRoleMember, Status: "active"}
+	require.NoError(t, stA.CreateUser(ctx, sam))
+	require.NoError(t, stA.CreateUser(ctx, nestedUser))
+
+	research := &store.Group{ID: tid("pg-p2-res"), Name: "Research", Slug: "pg-res-" + uuid.New().String()[:8], GroupType: store.GroupTypeExplicit}
+	researchSub := &store.Group{ID: tid("pg-p2-ressub"), Name: "ResearchSub", Slug: "pg-ressub-" + uuid.New().String()[:8], GroupType: store.GroupTypeExplicit}
+	design := &store.Group{ID: tid("pg-p2-des"), Name: "Design", Slug: "pg-des-" + uuid.New().String()[:8], GroupType: store.GroupTypeExplicit}
+	require.NoError(t, stA.CreateGroup(ctx, research))
+	require.NoError(t, stA.CreateGroup(ctx, researchSub))
+	require.NoError(t, stA.CreateGroup(ctx, design))
+
+	require.NoError(t, stA.AddGroupMember(ctx, &store.GroupMember{GroupID: research.ID, MemberType: store.GroupMemberTypeGroup, MemberID: researchSub.ID, Role: store.GroupMemberRoleMember}))
+	require.NoError(t, stA.AddGroupMember(ctx, &store.GroupMember{GroupID: research.ID, MemberType: store.GroupMemberTypeUser, MemberID: sam.ID, Role: store.GroupMemberRoleMember}))
+	require.NoError(t, stA.AddGroupMember(ctx, &store.GroupMember{GroupID: researchSub.ID, MemberType: store.GroupMemberTypeUser, MemberID: sam.ID, Role: store.GroupMemberRoleMember}))
+	require.NoError(t, stA.AddGroupMember(ctx, &store.GroupMember{GroupID: design.ID, MemberType: store.GroupMemberTypeUser, MemberID: sam.ID, Role: store.GroupMemberRoleMember}))
+	require.NoError(t, stA.AddGroupMember(ctx, &store.GroupMember{GroupID: researchSub.ID, MemberType: store.GroupMemberTypeUser, MemberID: nestedUser.ID, Role: store.GroupMemberRoleMember}))
+
+	atlas := &store.Project{ID: tid("pg-p2-atlas"), Name: "Atlas", Slug: "pg-atlas-" + uuid.New().String()[:8], OwnerID: sam.ID, CreatedBy: sam.ID}
+	beta := &store.Project{ID: tid("pg-p2-beta"), Name: "Beta", Slug: "pg-beta-" + uuid.New().String()[:8], OwnerID: sam.ID, CreatedBy: sam.ID}
+	require.NoError(t, stA.CreateProject(ctx, atlas))
+	require.NoError(t, stA.CreateProject(ctx, beta))
+
+	// Direct-plus-nested vs nested-only #9272 check on Postgres.
+	pgCreateBinding(t, stA, store.LimitLLMUnitsPerUserWeek, store.EntitlementSubjectSystemDefault, "", store.QuotaScopeSystem, "", 100_000, store.TokenActionPauseNew, fixedNow)
+	researchIndiv := pgCreateBinding(t, stA, store.LimitLLMUnitsPerUserWeek, store.EntitlementSubjectGroup, research.ID, store.QuotaScopeSystem, "", 250_000, store.TokenActionPauseNew, fixedNow)
+	userDef, err := stA.GetLimitDefinitionByName(ctx, store.LimitLLMUnitsPerUserWeek)
+	require.NoError(t, err)
+	samIndivCap, _, err := srvA.quotaService.ResolveEffectiveTokenLimit(ctx, userDef.ID, sam.ID, store.QuotaScopeSystem, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(250_000), samIndivCap)
+	nestedIndivCap, _, err := srvA.quotaService.ResolveEffectiveTokenLimit(ctx, userDef.ID, nestedUser.ID, store.QuotaScopeSystem, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(100_000), nestedIndivCap)
+	require.NoError(t, stA.DeleteEntitlementBinding(ctx, researchIndiv.ID))
+
+	// Configure shared ceilings across both replicas.
+	pgCreateBinding(t, stA, store.LimitLLMUnitsPerAgentWeek, store.EntitlementSubjectSystemDefault, "", store.QuotaScopeSystem, "", 50_000, store.TokenActionPauseNew, fixedNow)
+	pgCreateBinding(t, stA, store.LimitLLMUnitsPerGroupWeek, store.EntitlementSubjectGroup, research.ID, store.QuotaScopeSystem, "", 100_000, store.TokenActionPauseNew, fixedNow)
+	pgCreateBinding(t, stA, store.LimitLLMUnitsPerGroupWeek, store.EntitlementSubjectGroup, design.ID, store.QuotaScopeSystem, "", 80_000, store.TokenActionPauseNew, fixedNow)
+	pgCreateBinding(t, stA, store.LimitLLMUnitsPerProjectWeek, store.EntitlementSubjectSystemDefault, "", store.QuotaScopeProject, atlas.ID, 40_000, store.TokenActionPauseNew, fixedNow)
+	srvA.InvalidatePooledGroupCacheAll()
+	srvB.InvalidatePooledGroupCacheAll()
+
+	// Create parent + child with trusted quota origin on replica A, then delete parent.
+	parent := &store.Agent{ID: tid("pg-p2-parent"), Slug: "pg-parent", Name: "PG Parent", ProjectID: atlas.ID, OwnerID: sam.ID, CreatedBy: sam.ID, HarnessConfig: "claude", Phase: string(state.PhaseRunning)}
+	require.NoError(t, stA.CreateAgent(ctx, parent))
+	_, err = stA.SetAgentRunID(ctx, parent.ID, "run-pg-parent-1", nil)
+	require.NoError(t, err)
+	_, err = stA.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID: "run-pg-parent-1", Generation: 1, HubID: "hub-pg-p2", ProjectID: atlas.ID, AgentID: parent.ID,
+		AgentSlug: parent.Slug, BrokerID: "broker-pg", BillingUserID: &sam.ID, Harness: "claude", HarnessConfig: "claude", Template: "default", CreatedAt: fixedNow,
+	})
+	require.NoError(t, err)
+
+	parentCtx := context.WithValue(ctx, agentContextKey{}, &AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: parent.ID},
+		ProjectID: atlas.ID,
+		RunID:     "run-pg-parent-1",
+		Scopes:    []AgentTokenScope{ScopeAgentCreate},
+	})
+	child := &store.Agent{ID: tid("pg-p2-child"), Slug: "pg-child", Name: "pg-child", ProjectID: atlas.ID, OwnerID: nestedUser.ID, CreatedBy: parent.ID, HarnessConfig: "claude", Phase: string(state.PhaseRunning)}
+	require.NoError(t, srvA.commitAgentCreate(parentCtx, agentCreateWrite{
+		Ceiling:    store.EffectCeiling{Version: 1},
+		Provenance: store.AuthorityProvenance{ProvenanceVersion: 1, SourcePrincipalKind: "user", SourcePrincipalID: sam.ID},
+		Agent:      child,
+		Slug:       child.Slug,
+		Edge: &store.DelegationEdge{
+			DelegatorType: store.DelegationPrincipalAgent,
+			DelegatorID:   parent.ID,
+			DelegateType:  store.DelegationPrincipalAgent,
+			ScopeType:     store.RoleScopeProject,
+			ScopeID:       atlas.ID,
+			Role:          "worker",
+			Active:        true,
+		},
+		Audit: &store.MutationAuditRecord{MutationType: mutationTypeAgentDelegation, Timestamp: fixedNow},
+	}))
+	require.NoError(t, stA.DeleteAgent(ctx, parent.ID))
+
+	// Replica B resolves child's inherited billing user as Sam even after parent deletion and child OwnerID != Sam!
+	resolvedB, err := srvB.resolveAdmissionBillingUserID(ctx, child)
+	require.NoError(t, err)
+	assert.Equal(t, sam.ID, resolvedB)
+
+	// Set child's active run & mint token valid on both replicas.
+	_, err = stA.SetAgentRunID(ctx, child.ID, "run-pg-child-1", nil)
+	require.NoError(t, err)
+	_, err = stA.EnsureRunAttributionForAgent(ctx, child.ID, "run-pg-child-1", "hub-pg-p2")
+	require.NoError(t, err)
+	childTok, childCred, err := srvA.SignAgentToken(AgentTokenGrant{AgentID: child.ID, ProjectID: atlas.ID, AgentName: child.Slug, Scopes: []AgentTokenScope{ScopeAgentStatusUpdate}}, "run-pg-child-1")
+	require.NoError(t, err)
+	require.NoError(t, stA.CreateAgentCredential(ctx, childCred))
+
+	// Concurrent HTTP ingests across BOTH srvA and srvB:
+	// 10 unique events (each 3 units = 3,000 millis -> total 30,000 millis) sent concurrently
+	// to BOTH replicas (20 total HTTP requests, 10 duplicates across replicas) — must succeed
+	// with zero Postgres deadlocks and exact deduplication (30,000 millis total)!
+	const numEvents = 10
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errCh := make(chan error, numEvents*2)
+	for i := 0; i < numEvents; i++ {
+		evID := fmt.Sprintf("ev-pg-conc-%02d", i)
+		seq := int64(i + 1)
+		for replicaIdx, srv := range []*Server{srvA, srvB} {
+			wg.Add(1)
+			go func(s *Server, rIdx int, id string, sq int64) {
+				defer wg.Done()
+				<-start
+				rec := pgDoAgentHTTP(t, s, http.MethodPost, telemetrycontract.UsageIngestAgentPath(child.ID), childTok, telemetrycontract.UsageIngestRequest{
+					RunID: "run-pg-child-1", ProducerEpoch: "ep-pg", ProducerSeq: sq,
+					Events: []telemetrycontract.UsageEvent{
+						pgMakeEvent("hub-pg-p2", atlas.ID, child.ID, "run-pg-child-1", id, sq, fixedNow.Add(-5*time.Minute), 3, 0, 0, 0),
+					},
+				})
+				if rec.Code != http.StatusOK {
+					errCh <- fmt.Errorf("replica %d event %s returned %d: %s", rIdx, id, rec.Code, rec.Body.String())
+				}
+			}(srv, replicaIdx, evID, seq)
+		}
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		require.NoError(t, e)
+	}
+
+	// Verify exact sums on Postgres (no double-counting across replicas, Research charged once!).
+	winStart, winEnd := store.UTCWeekWindow(fixedNow)
+	checkPG := func(scopeKind, scopeID, projScope string, want int64, label string) {
+		t.Helper()
+		qSum, qErr := stB.SumQuotaUsageWindow(ctx, scopeKind, scopeID, projScope, winStart, winEnd)
+		require.NoError(t, qErr)
+		assert.Equal(t, want, qSum.TotalWeightedMillis, label)
+	}
+	checkPG(store.UsageScopeKindAgent, child.ID, "", 30_000, "child agent: 30/50")
+	checkPG(store.UsageScopeKindUser, sam.ID, "", 30_000, "Sam: 30/100")
+	checkPG(store.UsageScopeKindGroup, research.ID, "", 30_000, "Research: 30/100 (once per event across replicas)")
+	checkPG(store.UsageScopeKindGroup, design.ID, "", 30_000, "Design: 30/80")
+	checkPG(store.UsageScopeKindProject, atlas.ID, "", 30_000, "Atlas: 30/40")
+
+	// +10 units on replica B exhausts Atlas (40/40); replica A refuses Atlas (429) while Beta remains usable.
+	rec10 := pgDoAgentHTTP(t, srvB, http.MethodPost, telemetrycontract.UsageIngestAgentPath(child.ID), childTok, telemetrycontract.UsageIngestRequest{
+		RunID: "run-pg-child-1", ProducerEpoch: "ep-pg", ProducerSeq: 11,
+		Events: []telemetrycontract.UsageEvent{
+			pgMakeEvent("hub-pg-p2", atlas.ID, child.ID, "run-pg-child-1", "ev-pg-atlas-10", 11, fixedNow.Add(-2*time.Minute), 10, 0, 0, 0),
+		},
+	})
+	require.Equal(t, http.StatusOK, rec10.Code, rec10.Body.String())
+
+	var admErr *TokenBudgetAdmissionError
+	require.ErrorAs(t, srvA.checkTokenBudgetAdmission(ctx, &store.Agent{ID: uuid.New().String(), ProjectID: atlas.ID, OwnerID: sam.ID, CreatedBy: sam.ID, HarnessConfig: "claude"}, atlas), &admErr)
+	assert.Equal(t, http.StatusTooManyRequests, admErr.HTTPStatus)
+	assert.Equal(t, store.LimitLLMUnitsPerProjectWeek, admErr.Details["limit"])
+	require.NoError(t, srvA.checkTokenBudgetAdmission(ctx, &store.Agent{ID: uuid.New().String(), ProjectID: beta.ID, OwnerID: sam.ID, CreatedBy: sam.ID, HarnessConfig: "claude"}, beta))
+}

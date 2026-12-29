@@ -6908,7 +6908,11 @@ const (
 	LimitResourceTypeLLMUnits = "llm_units"
 	LimitUnitQuotaMillis      = "quota_millis"
 
-	LimitLLMUnitsPerUserWeek = "llm_units_per_user_week"
+	LimitLLMUnitsPerAgentWeek       = "llm_units_per_agent_week"
+	LimitLLMUnitsPerUserWeek        = "llm_units_per_user_week"
+	LimitLLMUnitsPerUserProjectWeek = "llm_units_per_user_project_week"
+	LimitLLMUnitsPerProjectWeek     = "llm_units_per_project_week"
+	LimitLLMUnitsPerGroupWeek       = "llm_units_per_group_week"
 
 	// Broker budget ledger limit definitions (ptone/scion#12807). Desktops
 	// and agents on a mixed Runtime Broker are charged CPU millicores and

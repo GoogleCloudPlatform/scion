@@ -34,10 +34,13 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentcredential"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agenthold"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentreincarnation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaagentorigin"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/lifecycleevents"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -530,6 +533,183 @@ func (s *AgentStore) CreateAgent(ctx context.Context, a *store.Agent) (err error
 	a.Created = created.Created
 	a.Updated = created.Updated
 	return nil
+}
+
+// CreateAgentWithQuotaOrigin atomically validates the locked parent creator
+// row and its run attribution, creates the child agent record, and inserts
+// the immutable quota_agent_origins row in a single database transaction.
+func (s *AgentStore) CreateAgentWithQuotaOrigin(ctx context.Context, a *store.Agent, originReq *store.AgentQuotaOriginRequest) (err error) {
+	if a == nil || originReq == nil || originReq.ParentAgentID == "" {
+		return store.ErrInvalidParentOrigin
+	}
+	parentUID, err := parseUUID(originReq.ParentAgentID)
+	if err != nil {
+		return fmt.Errorf("%w: invalid parent_agent_id: %v", store.ErrInvalidParentOrigin, err)
+	}
+	childUID, err := parseUUID(a.ID)
+	if err != nil {
+		return fmt.Errorf("%w: invalid child agent id: %v", store.ErrInvalidParentOrigin, err)
+	}
+	if childUID == parentUID {
+		return fmt.Errorf("%w: child agent cannot be its own parent", store.ErrInvalidParentOrigin)
+	}
+
+	ambient := s.entTx
+	var client *ent.Client
+	var tx *ent.Tx
+	if s.inTx {
+		client = s.client
+		tx = s.entTx
+	} else {
+		tx, err = s.client.Tx(ctx)
+		if err != nil {
+			return markTransient(fmt.Errorf("begin transaction: %w", err))
+		}
+		defer func() { _ = tx.Rollback() }()
+		defer markOwnTxErr(&err, tx, ambient)
+		client = tx.Client()
+	}
+
+	// Lock the parent creator row so a concurrent restart/delete cannot race
+	// the presented run or credential binding.
+	parentQ := client.Agent.Query().
+		Where(agent.IDEQ(parentUID))
+	if s.usesRowLocks() {
+		parentQ = parentQ.ForUpdate()
+	}
+	parentRow, err := parentQ.
+		Select(agent.FieldID, agent.FieldRunID, agent.FieldDeletedAt).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return fmt.Errorf("%w: parent agent not found", store.ErrStaleParentRun)
+		}
+		return mapError(err)
+	}
+	if parentRow.DeletedAt != nil {
+		return fmt.Errorf("%w: parent agent is deleted", store.ErrStaleParentRun)
+	}
+
+	var verifiedRunID string
+	if originReq.PresentedRunID != "" {
+		if parentRow.RunID == "" || parentRow.RunID != originReq.PresentedRunID {
+			return fmt.Errorf("%w: presented run %q does not match parent active run", store.ErrStaleParentRun, originReq.PresentedRunID)
+		}
+		verifiedRunID = originReq.PresentedRunID
+	} else {
+		if originReq.PresentedCredentialID == "" || parentRow.RunID == "" {
+			return fmt.Errorf("%w: credential lacks run claim and authoritative current-run binding", store.ErrStaleParentRun)
+		}
+		credQ := client.AgentCredential.Query().
+			Where(agentcredential.AgentIDEQ(parentUID.String()))
+		if credUID, parseErr := uuid.Parse(originReq.PresentedCredentialID); parseErr == nil {
+			credQ = credQ.Where(agentcredential.Or(
+				agentcredential.IDEQ(credUID),
+				agentcredential.TokenJtiHashEQ(originReq.PresentedCredentialID),
+			))
+		} else {
+			credQ = credQ.Where(agentcredential.TokenJtiHashEQ(originReq.PresentedCredentialID))
+		}
+		credRow, credErr := credQ.Only(ctx)
+		if credErr != nil {
+			if ent.IsNotFound(credErr) {
+				return fmt.Errorf("%w: presented credential not found for parent agent", store.ErrStaleParentRun)
+			}
+			return mapError(credErr)
+		}
+		nowUTC, nowErr := dbNowFromDriver(ctx, client.Driver(), client.Driver().Dialect())
+		if nowErr != nil {
+			return nowErr
+		}
+		if credRow.RevokedAt != nil || !credRow.ExpiresAt.After(nowUTC) {
+			return fmt.Errorf("%w: presented credential is revoked or expired", store.ErrStaleParentRun)
+		}
+		if credRow.RunID == "" || credRow.RunID != parentRow.RunID {
+			return fmt.Errorf("%w: presented credential is not bound to parent active run", store.ErrStaleParentRun)
+		}
+		verifiedRunID = parentRow.RunID
+	}
+
+	// Authoritatively resolve inherited billing_user_id from the parent run's
+	// immutable run_attribution row inside the same transaction. A missing or
+	// failed lookup is always an error, never an implicit null.
+	runAttrRow, err := client.RunAttribution.Query().
+		Where(runattribution.IDEQ(verifiedRunID)).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return fmt.Errorf("%w: parent run attribution missing for run %q", store.ErrStaleParentRun, verifiedRunID)
+		}
+		return mapError(err)
+	}
+	if runAttrRow.AgentID != parentUID.String() {
+		return fmt.Errorf("%w: parent run attribution belongs to a different agent", store.ErrStaleParentRun)
+	}
+
+	var inheritedUID *uuid.UUID
+	if runAttrRow.BillingUserID != nil && *runAttrRow.BillingUserID != "" {
+		uid, parseErr := uuid.Parse(*runAttrRow.BillingUserID)
+		if parseErr != nil {
+			return fmt.Errorf("%w: invalid parent billing_user_id %q: %v", store.ErrInvalidParentOrigin, *runAttrRow.BillingUserID, parseErr)
+		}
+		inheritedUID = &uid
+	}
+
+	txStore := &AgentStore{
+		client:            client,
+		inTx:              true,
+		afterRunIDRead:    s.afterRunIDRead,
+		lifecycle:         s.lifecycle,
+		runAttribution:    s.runAttribution,
+		trajectoryCapture: s.trajectoryCapture,
+		entTx:             tx,
+	}
+	if err := txStore.CreateAgent(ctx, a); err != nil {
+		return err
+	}
+
+	originNow := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := client.QuotaAgentOrigin.Create().
+		SetID(childUID).
+		SetParentAgentID(parentUID).
+		SetParentRunID(verifiedRunID).
+		SetNillableInheritedUserID(inheritedUID).
+		SetCreatedAt(originNow).
+		Save(ctx); err != nil {
+		return mapError(err)
+	}
+
+	if tx != ambient {
+		if err := tx.Commit(); err != nil {
+			return markTransient(fmt.Errorf("commit transaction: %w", err))
+		}
+	}
+	return nil
+}
+
+// GetAgentQuotaOrigin returns the immutable quota_agent_origins record for
+// childAgentID, or store.ErrNotFound when no origin row exists.
+func (s *AgentStore) GetAgentQuotaOrigin(ctx context.Context, childAgentID string) (*store.AgentQuotaOrigin, error) {
+	uid, err := parseGetID(childAgentID)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.client.QuotaAgentOrigin.Get(ctx, uid)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	var inherited *string
+	if row.InheritedUserID != nil {
+		str := row.InheritedUserID.String()
+		inherited = &str
+	}
+	return &store.AgentQuotaOrigin{
+		ChildAgentID:    row.ID.String(),
+		ParentAgentID:   row.ParentAgentID.String(),
+		ParentRunID:     row.ParentRunID,
+		InheritedUserID: inherited,
+		CreatedAt:       row.CreatedAt.UTC().Truncate(time.Microsecond),
+	}, nil
 }
 
 // GetAgent retrieves an agent by ID.
@@ -1126,25 +1306,46 @@ func (s *AgentStore) RestoreAgent(ctx context.Context, id string, expectedVersio
 	return newVersion, nil
 }
 
-// DeleteAgent permanently removes an agent by ID (hard delete).
+// DeleteAgent permanently removes an agent by ID (hard delete), also removing
+// its own quota_agent_origins row (where child_agent_id == id) in the same
+// transaction while leaving any child agents' origin rows (where
+// parent_agent_id == id) intact.
 func (s *AgentStore) DeleteAgent(ctx context.Context, id string) (err error) {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return err
 	}
 	obs := s.lifecycle.load()
-	client, tx, done, err := s.lifecycleWriteTx(ctx, obs)
-	if err != nil {
-		return err
+	ambient := s.entTx
+	var client *ent.Client
+	var tx *ent.Tx
+	if s.inTx {
+		client = s.client
+		tx = s.entTx
+	} else {
+		tx, err = s.client.Tx(ctx)
+		if errors.Is(err, ent.ErrTxStarted) {
+			client = s.client
+			tx = s.entTx
+		} else if err != nil {
+			return markTransient(fmt.Errorf("begin transaction: %w", err))
+		} else {
+			defer func() { _ = tx.Rollback() }()
+			defer markOwnTxErr(&err, tx, ambient)
+			client = tx.Client()
+		}
 	}
-	defer done()
-	defer markOwnTxErr(&err, tx, s.entTx)
 	before, err := lifecycleBeforeRow(ctx, client, obs, uid)
 	if err != nil {
 		return err
 	}
 	err = client.Agent.DeleteOneID(uid).Exec(ctx)
 	if err != nil {
+		return mapError(err)
+	}
+	if _, err := client.QuotaAgentOrigin.Delete().
+		Where(quotaagentorigin.IDEQ(uid)).
+		Exec(ctx); err != nil {
 		return mapError(err)
 	}
 	if before != nil {
@@ -1154,7 +1355,7 @@ func (s *AgentStore) DeleteAgent(ctx context.Context, id string) (err error) {
 			return err
 		}
 	}
-	return commitLifecycleWriteTx(tx, s.entTx)
+	return commitLifecycleWriteTx(tx, ambient)
 }
 
 // lockAgentRowsBatch bounds the IDs locked by one statement. Batches are
