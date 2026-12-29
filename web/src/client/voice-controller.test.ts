@@ -7243,5 +7243,343 @@ describe('VoiceController', () => {
         resetVoiceProactiveStoreForTests();
       }
     });
+
+    it('fails closed via eviction watermark after playback ends, respects epoch boundaries, and passes valid reply/triage/user/above-watermark captions', async () => {
+      resetVoiceProactiveStoreForTests();
+      const { controller, sockets } = createHarness();
+      try {
+        void controller.connect();
+        await vi.waitFor(() => expect(sockets.length).toBe(1));
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'session.ready',
+            session_id: 'vs_evict_1',
+            epoch: 1,
+            audio: defaultAudioFormat(),
+            credit_window_frames: 12,
+            idle_timeout_ms: 60000,
+            pending_count: 0,
+            reconciled: true,
+            capabilities: ['spoken_confirm_v1', 'continuity', 'proactive'],
+            continuation_id: 'vc_evict_1',
+            playback_owner: true,
+            playback_lease_generation: 1,
+          })
+        );
+
+        // Redact a proactive update and evict it from playbackProactiveMeta with 101 later starts.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 1,
+            playback_id: 'pb_redact_evict',
+            stream_id: 1,
+            generation: 1,
+            message_ids: ['upd-redact-evict'],
+            kind: 'proactive_update',
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'proactive.card',
+            epoch: 1,
+            update_id: 'upd-redact-evict',
+            cursor_seq: 10,
+            revision: 2,
+            sender: 'Build',
+            project: 'Atlas',
+            category: 'blocker',
+            topic_state: 'open',
+            delivery_status: 'card_only',
+            summary: '',
+            created_at: '2026-12-28T20:02:00Z',
+          })
+        );
+        for (let i = 0; i < 101; i++) {
+          sockets[0].receive(
+            JSON.stringify({
+              v: 1,
+              type: 'playback.start',
+              epoch: 1,
+              playback_id: `pb_fill_${i}`,
+              stream_id: 2 + i,
+              generation: 2 + i,
+              message_ids: [`upd-fill-${i}`],
+              kind: 'proactive_update',
+              audio: defaultAudioFormat(),
+              total_frames: 1,
+              start_seq: 0,
+            })
+          );
+        }
+
+        // Reconnect with a new session_id on the same epoch so resetPlaybackTracking() clears
+        // activePlaybackGeneration (0) and activePlaybackId (null); only the eviction watermark remains.
+        sockets[0].drop(1006, 'network_drop');
+        void controller.connect();
+        await vi.waitFor(() => expect(sockets.length).toBe(2));
+        sockets[1].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'session.ready',
+            session_id: 'vs_evict_2',
+            epoch: 1,
+            audio: defaultAudioFormat(),
+            credit_window_frames: 12,
+            idle_timeout_ms: 60000,
+            pending_count: 0,
+            reconciled: true,
+            capabilities: ['spoken_confirm_v1', 'continuity', 'proactive'],
+            continuation_id: 'vc_evict_2',
+            playback_owner: true,
+            playback_lease_generation: 2,
+          })
+        );
+        expect(controller.getState().playbackActive).toBe(false);
+        expect(controller.getState().activePlaybackId).toBeNull();
+
+        // Late final for the evicted redacted playback_id must fail closed via watermark alone.
+        sockets[1].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_redact_evict_late',
+            seq: 2,
+            text: 'Redacted canary after playback ended.',
+            final: true,
+            playback_id: 'pb_redact_evict',
+            generation: 1,
+          })
+        );
+        expect(controller.getState().captions).toEqual([]);
+
+        // Valid captions after eviction pass through unaffected:
+        // 1. Same-epoch caption with generation above the eviction watermark.
+        sockets[1].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_above_wm',
+            seq: 1,
+            text: 'Same-epoch caption above watermark.',
+            final: true,
+            playback_id: 'pb_above_wm',
+            generation: 200,
+          })
+        );
+        // 2. Epoch boundary: advance socket to epoch 2; reset generation 1 is not suppressed by epoch-1 watermark.
+        sockets[1].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'session.ready',
+            session_id: 'vs_evict_2',
+            epoch: 2,
+            audio: defaultAudioFormat(),
+            credit_window_frames: 12,
+            idle_timeout_ms: 60000,
+            pending_count: 0,
+            reconciled: true,
+            capabilities: ['spoken_confirm_v1', 'continuity', 'proactive'],
+            continuation_id: 'vc_evict_2',
+            playback_owner: true,
+            playback_lease_generation: 3,
+          })
+        );
+        sockets[1].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 2,
+            speaker: 'assistant',
+            span_id: 'cap_epoch2_reset',
+            seq: 1,
+            text: 'New epoch caption with reset generation.',
+            final: true,
+            playback_id: 'pb_epoch2_gen1',
+            generation: 1,
+          })
+        );
+        // 3. Ordinary reply caption bound via playbackMessageIds.
+        sockets[1].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 2,
+            playback_id: 'pb_reply_after',
+            stream_id: 201,
+            generation: 1,
+            message_ids: ['msg_reply_after'],
+            kind: 'reply',
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          })
+        );
+        sockets[1].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 2,
+            speaker: 'assistant',
+            span_id: 'cap_reply_after',
+            seq: 1,
+            text: 'Ordinary reply caption.',
+            final: true,
+            playback_id: 'pb_reply_after',
+            generation: 1,
+          })
+        );
+        // 4. Voice-initiated triage caption with utterance_id.
+        sockets[1].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 2,
+            speaker: 'assistant',
+            span_id: 'cap_triage_after',
+            seq: 1,
+            text: 'Voice-initiated triage answer.',
+            final: true,
+            playback_id: 'pb_triage_after',
+            generation: 1,
+            utterance_id: 'utt_triage_after',
+          })
+        );
+        // 5. Receipt caption with request_id.
+        sockets[1].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 2,
+            speaker: 'assistant',
+            span_id: 'cap_receipt_after',
+            seq: 1,
+            text: 'Sent to Build.',
+            final: true,
+            playback_id: 'pb_receipt_after',
+            generation: 1,
+            request_id: 'req_after',
+          })
+        );
+        // 6. User caption.
+        sockets[1].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 2,
+            speaker: 'user',
+            span_id: 'cap_user_after',
+            seq: 1,
+            text: 'What are my updates?',
+            final: true,
+            playback_id: 'pb_user_after',
+            generation: 1,
+          })
+        );
+
+        expect(controller.getState().captions.map((c) => c.spanId)).toEqual([
+          'cap_above_wm',
+          'cap_epoch2_reset',
+          'cap_reply_after',
+          'cap_triage_after',
+          'cap_receipt_after',
+          'cap_user_after',
+        ]);
+      } finally {
+        controller.disconnect();
+        controller.destroyForTests();
+        resetVoiceProactiveStoreForTests();
+      }
+    });
+
+    it('suppresses stale unrecognized playback-bound captions via activePlaybackGeneration alone when no eviction occurred while keeping active playback captions', async () => {
+      resetVoiceProactiveStoreForTests();
+      const { controller, sockets } = createHarness();
+      try {
+        void controller.connect();
+        await vi.waitFor(() => expect(sockets.length).toBe(1));
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'session.ready',
+            session_id: 'vs_actgen_1',
+            epoch: 1,
+            audio: defaultAudioFormat(),
+            credit_window_frames: 12,
+            idle_timeout_ms: 60000,
+            pending_count: 0,
+            reconciled: true,
+            capabilities: ['spoken_confirm_v1', 'continuity', 'proactive'],
+            continuation_id: 'vc_actgen_1',
+            playback_owner: true,
+            playback_lease_generation: 1,
+          })
+        );
+
+        // Start a non-proactive playback at generation 5 (zero evictions, watermark remains null).
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 1,
+            playback_id: 'pb_active_5',
+            stream_id: 5,
+            generation: 5,
+            kind: 'receipt',
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          })
+        );
+
+        // Stale unrecognized playback_id with generation < activePlaybackGeneration (2 < 5) must be suppressed.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_stale_unrecognized',
+            seq: 1,
+            text: 'Stale unrecognized playback caption.',
+            final: true,
+            playback_id: 'pb_stale_unrecognized',
+            generation: 2,
+          })
+        );
+        expect(controller.getState().captions).toEqual([]);
+
+        // Current active playback caption (playback_id === activePlaybackId) passes through normally.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_active_5',
+            seq: 1,
+            text: 'Current active playback caption.',
+            final: true,
+            playback_id: 'pb_active_5',
+            generation: 5,
+          })
+        );
+        expect(controller.getState().captions.map((c) => c.spanId)).toEqual(['cap_active_5']);
+      } finally {
+        controller.disconnect();
+        controller.destroyForTests();
+        resetVoiceProactiveStoreForTests();
+      }
+    });
   });
 });
