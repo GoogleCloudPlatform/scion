@@ -721,6 +721,11 @@ func wrapHubError(err error) error {
 	if msg, ok := renderBrokerFailure(err); ok {
 		return &hubError{msg: msg, err: err}
 	}
+	// Typed budget/quota admission refusals (429 budget_exhausted with
+	// blockers[] and hidden-blocker notice, or 403 budget_unmeasured).
+	if msg, ok := renderBudgetRefusal(err); ok {
+		return &hubError{msg: msg, err: err}
+	}
 	var apiErr *apiclient.APIError
 	if errors.As(err, &apiErr) {
 		if apiErr.StatusCode == http.StatusForbidden && apiErr.Code == apiclient.ErrCodeMissingScope {

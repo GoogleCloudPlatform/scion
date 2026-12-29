@@ -57,12 +57,15 @@ type stubUsageService struct {
 
 	budgetsResp      *hubclient.UsageBudgetsResponse
 	budgetsQueue     []*hubclient.UsageBudgetsResponse
+	agentBudgetsResp *hubclient.UsageBudgetsResponse
+	agentBudgetsErr  error
 	groupBudgetsResp *hubclient.GroupUsageBudgetsResponse
 	overrideResp     *hubclient.UsageBudgetEntry
 	overrideErrQueue []error
 
 	budgetGetCalls int
 	overrideCalls  []stubOverrideCall
+	lastBudgetOpts *hubclient.BudgetQueryOptions
 	lastGroupOpts  *hubclient.GroupBudgetsQueryOptions
 }
 
@@ -123,7 +126,8 @@ func (s *stubUsageService) GetProjectBudgets(_ context.Context, projectID string
 	return s.nextBudgetsResp(), s.err
 }
 
-func (s *stubUsageService) GetProjectBudgetsWithOptions(ctx context.Context, projectID string, _ *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+func (s *stubUsageService) GetProjectBudgetsWithOptions(ctx context.Context, projectID string, opts *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+	s.lastBudgetOpts = opts
 	return s.GetProjectBudgets(ctx, projectID)
 }
 
@@ -134,7 +138,8 @@ func (s *stubUsageService) GetMeBudgets(_ context.Context) (*hubclient.UsageBudg
 	return s.nextBudgetsResp(), s.err
 }
 
-func (s *stubUsageService) GetMeBudgetsWithOptions(ctx context.Context, _ *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+func (s *stubUsageService) GetMeBudgetsWithOptions(ctx context.Context, opts *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+	s.lastBudgetOpts = opts
 	return s.GetMeBudgets(ctx)
 }
 
@@ -145,14 +150,26 @@ func (s *stubUsageService) GetUserBudgets(_ context.Context, userID string) (*hu
 	return s.nextBudgetsResp(), s.err
 }
 
-func (s *stubUsageService) GetUserBudgetsWithOptions(ctx context.Context, userID string, _ *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+func (s *stubUsageService) GetUserBudgetsWithOptions(ctx context.Context, userID string, opts *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+	s.lastBudgetOpts = opts
 	return s.GetUserBudgets(ctx, userID)
 }
 
-func (s *stubUsageService) GetAgentBudgets(_ context.Context, agentID string, _ *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+func (s *stubUsageService) GetAgentBudgets(_ context.Context, agentID string, opts *hubclient.BudgetQueryOptions) (*hubclient.UsageBudgetsResponse, error) {
+	s.lastBudgetOpts = opts
+	s.budgetGetCalls++
+	if s.agentBudgetsErr != nil {
+		return nil, s.agentBudgetsErr
+	}
+	if s.agentBudgetsResp != nil {
+		return s.agentBudgetsResp, nil
+	}
+	if s.lastMethod == "agent" {
+		// Called as secondary fetch from `scion usage --agent`; preserve lastMethod="agent".
+		return s.budgetsResp, nil
+	}
 	s.lastMethod = "agent_budgets"
 	s.lastID = agentID
-	s.budgetGetCalls++
 	return s.nextBudgetsResp(), s.err
 }
 
@@ -432,6 +449,11 @@ func TestUsageCLI_RealProjectResolver(t *testing.T) {
 				Window:            hubclient.UsageWindow{Since: now, Until: now},
 				MeasurementStatus: "measured",
 			})
+		case "/api/v1/agents/" + targetAgentUID + "/usage/budgets":
+			_ = json.NewEncoder(w).Encode(hubclient.UsageBudgetsResponse{
+				Scope: hubclient.UsageScopeRef{Kind: "agent", ID: targetAgentUID},
+				AsOf:  now,
+			})
 		default:
 			_ = json.NewEncoder(w).Encode(hubclient.UsageSummaryResponse{
 				Scope:             hubclient.UsageScopeRef{Kind: "project", ID: ctxProjID},
@@ -505,13 +527,16 @@ func TestUsageCLI_RealProjectResolver(t *testing.T) {
 		require.NoError(t, cmdUser.Execute())
 		assert.Equal(t, []string{"/api/v1/me/usage"}, seenPaths)
 
-		// `scion usage --agent <uuid>` -> /api/v1/agents/<uuid>/usage.
+		// `scion usage --agent <uuid>` -> /api/v1/agents/<uuid>/usage (+ /usage/budgets).
 		seenPaths = nil
 		cmdAgent := newUsageCmd()
 		cmdAgent.SetOut(&bytes.Buffer{})
 		cmdAgent.SetArgs([]string{"--agent", targetAgentUID})
 		require.NoError(t, cmdAgent.Execute())
-		assert.Equal(t, []string{"/api/v1/agents/" + targetAgentUID + "/usage"}, seenPaths)
+		assert.Equal(t, []string{
+			"/api/v1/agents/" + targetAgentUID + "/usage",
+			"/api/v1/agents/" + targetAgentUID + "/usage/budgets",
+		}, seenPaths)
 	})
 
 	t.Run("(b) inside an unlinked local project, never sends local project-id; falls back to /me with stderr note", func(t *testing.T) {
