@@ -60,6 +60,21 @@ func newPlayRef() string  { return newOpaqueRef("vp-") }
 
 // CloseReason is a closed-set, content-free reason enum for Voice Mode HTTP
 // rejections and WebSocket closes.
+//
+// For the consolidated Voice Mode content-free diagnostics vocabulary across
+// Hub, wire protocol, and browser — including lifecycle, observation points,
+// counting units, and accessibility — see docs-repo/agents/voice-diagnostics.md.
+// Related closed vocabularies that intentionally stay separate from
+// connDiagTracker slog emission:
+//   - ProactiveGateReason (proactive_gate.go): internal-only per-scheduler
+//     gate/post-gate counters (GateReasonCounts has no slog emission or UI
+//     projection; aggregate counts cannot explain a specific card).
+//   - ProactiveMetrics (proactive_metrics.go): internal-only downstream claim
+//     refusal, speech outcome, ack outcome, interruption, and hold-time
+//     counters (not emitted to slog or projected to UI).
+//   - pkg/voiceproto debug reasons (debug_transcript.go): DebugReason*,
+//     DebugPlaybackStatusReason, and DebugTranscriptStopReason for opt-in
+//     debug transcript capture.
 type CloseReason string
 
 const (
