@@ -262,45 +262,114 @@ func (r *Renderer) RenderLinkedRecap(ctx context.Context, userID string, req Lin
 	}
 }
 
-// buildLinkedRecapGroups filters items fail-closed on missing, invalid, or
-// ambiguous provenance (including empty SourceKey with zero fallback to
-// MessageID, conflicting MessageID<->SourceKey bindings, missing speakable
-// sender attribution, missing required project attribution, !ParentVerified,
-// or Sensitive=true), deduplicates distinct (MessageID, SourceKey) items,
-// partitions them into deterministic ordered groups, and scrubs raw IDs and
-// timestamps from the model payload while preserving exact provenance.
+// linkedRecapCanonical captures the normalized identity and binding fields of a
+// candidate item so Pass 1 can detect any contradiction across the entire input
+// batch before eligibility filtering or the MaxLinkedRecapItems cap.
+type linkedRecapCanonical struct {
+	msgID            string
+	sourceKey        string
+	replyToMessageID string
+	senderAgentID    string
+	sender           string
+	projectID        string
+	project          string
+	projectRequired  bool
+	parentVerified   bool
+	parentLabel      string
+	body             string
+	sensitive        bool
+	alreadyRecapped  bool
+	createdAt        time.Time
+}
+
+func canonicalizeLinkedRecapItem(it LinkedRecapItem) linkedRecapCanonical {
+	return linkedRecapCanonical{
+		msgID:            strings.TrimSpace(it.MessageID),
+		sourceKey:        strings.TrimSpace(it.SourceKey),
+		replyToMessageID: strings.TrimSpace(it.ReplyToMessageID),
+		senderAgentID:    strings.TrimSpace(it.SenderAgentID),
+		sender:           strings.TrimSpace(it.Sender),
+		projectID:        strings.TrimSpace(it.ProjectID),
+		project:          strings.TrimSpace(it.Project),
+		projectRequired:  it.ProjectRequired,
+		parentVerified:   it.ParentVerified,
+		parentLabel:      strings.TrimSpace(stripControl(it.ParentLabel)),
+		body:             strings.TrimSpace(stripControl(it.Body)),
+		sensitive:        it.Sensitive,
+		alreadyRecapped:  it.AlreadyRecapped,
+		createdAt:        it.CreatedAt,
+	}
+}
+
+func linkedRecapCanonicalEqual(a, b linkedRecapCanonical) bool {
+	return a.msgID == b.msgID &&
+		a.sourceKey == b.sourceKey &&
+		a.replyToMessageID == b.replyToMessageID &&
+		a.senderAgentID == b.senderAgentID &&
+		a.sender == b.sender &&
+		a.projectID == b.projectID &&
+		a.project == b.project &&
+		a.projectRequired == b.projectRequired &&
+		a.parentVerified == b.parentVerified &&
+		a.parentLabel == b.parentLabel &&
+		a.body == b.body &&
+		a.sensitive == b.sensitive &&
+		a.alreadyRecapped == b.alreadyRecapped &&
+		a.createdAt.Equal(b.createdAt)
+}
+
+// buildLinkedRecapGroups preflights all candidates before eligibility filtering
+// and the MaxLinkedRecapItems cap, suppresses any contradictory identity as a
+// unit (conflicting MessageID/SourceKey, Sensitive, AlreadyRecapped,
+// ParentVerified, ReplyToMessageID, sender, project, label, timestamp, or body
+// bindings), deduplicates identical (MessageID, SourceKey) copies, rejects
+// missing/invalid provenance (including empty SourceKey with zero fallback to
+// MessageID), partitions eligible items into deterministic ordered groups, and
+// scrubs raw IDs and timestamps from the model payload while preserving exact
+// provenance.
 func buildLinkedRecapGroups(items []LinkedRecapItem) (speech.CatchupRecapRequest, []string, []LinkedRecapProvenance, []string) {
 	type groupKey struct {
 		senderKey  string
 		projectKey string
 	}
 
-	// Pass 1: Detect ambiguous MessageID <-> SourceKey bindings across the
-	// batch fail-closed. Identical (MessageID, SourceKey) pairs are deduplicated
-	// in Pass 2; contradictory bindings exclude all conflicting entries.
-	msgToSource := make(map[string]string, len(items))
-	sourceToMsg := make(map[string]string, len(items))
+	// Pass 1: Preflight EVERY candidate in items before eligibility filtering
+	// and before MaxLinkedRecapItems. Identical duplicates match canonically and
+	// are deduplicated in Pass 2; any contradiction on the same MessageID or
+	// SourceKey suppresses the entire conflicted identity as a unit.
+	byMsg := make(map[string]linkedRecapCanonical, len(items))
+	bySource := make(map[string]linkedRecapCanonical, len(items))
 	ambiguousMsg := make(map[string]bool)
 	ambiguousSource := make(map[string]bool)
+	markConflict := func(c linkedRecapCanonical) {
+		if c.msgID != "" {
+			ambiguousMsg[c.msgID] = true
+		}
+		if c.sourceKey != "" {
+			ambiguousSource[c.sourceKey] = true
+		}
+	}
 	for _, it := range items {
-		msgID := strings.TrimSpace(it.MessageID)
-		sourceKey := strings.TrimSpace(it.SourceKey)
-		if msgID == "" || sourceKey == "" {
-			continue
+		cur := canonicalizeLinkedRecapItem(it)
+		if cur.msgID != "" {
+			if prev, ok := byMsg[cur.msgID]; ok {
+				if !linkedRecapCanonicalEqual(prev, cur) {
+					markConflict(prev)
+					markConflict(cur)
+				}
+			} else {
+				byMsg[cur.msgID] = cur
+			}
 		}
-		if prev, ok := msgToSource[msgID]; ok && prev != sourceKey {
-			ambiguousMsg[msgID] = true
-			ambiguousSource[prev] = true
-			ambiguousSource[sourceKey] = true
-		} else {
-			msgToSource[msgID] = sourceKey
-		}
-		if prev, ok := sourceToMsg[sourceKey]; ok && prev != msgID {
-			ambiguousSource[sourceKey] = true
-			ambiguousMsg[prev] = true
-			ambiguousMsg[msgID] = true
-		} else {
-			sourceToMsg[sourceKey] = msgID
+		if cur.sourceKey != "" {
+			if prev, ok := bySource[cur.sourceKey]; ok {
+				if !linkedRecapCanonicalEqual(prev, cur) {
+					markConflict(prev)
+					markConflict(cur)
+				}
+			} else {
+				bySource[cur.sourceKey] = cur
+			}
 		}
 	}
 

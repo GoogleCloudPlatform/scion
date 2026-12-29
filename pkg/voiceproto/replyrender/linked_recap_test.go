@@ -667,6 +667,194 @@ func TestRenderer_RenderLinkedRecap_ThresholdSensitiveAndProvenanceGuards(t *tes
 	})
 }
 
+func TestRenderer_RenderLinkedRecap_ConflictingIdentityPreflightSuppression(t *testing.T) {
+	t0 := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+
+	conflictMutations := []struct {
+		name   string
+		mutate func(*LinkedRecapItem)
+	}{
+		{"sensitive", func(it *LinkedRecapItem) { it.Sensitive = true }},
+		{"already_recapped", func(it *LinkedRecapItem) { it.AlreadyRecapped = true }},
+		{"unverified_parent", func(it *LinkedRecapItem) { it.ParentVerified = false }},
+		{"reply_to_message_id", func(it *LinkedRecapItem) { it.ReplyToMessageID = "req-uuid-different" }},
+		{"sender", func(it *LinkedRecapItem) { it.Sender = "other-sender" }},
+		{"sender_agent_id", func(it *LinkedRecapItem) { it.SenderAgentID = "agent-other" }},
+		{"project", func(it *LinkedRecapItem) { it.Project = "other-project" }},
+		{"project_id", func(it *LinkedRecapItem) { it.ProjectID = "proj-other" }},
+		{"body", func(it *LinkedRecapItem) { it.Body = "Different body text." }},
+		{"missing_source_key_on_copy", func(it *LinkedRecapItem) { it.SourceKey = "" }},
+	}
+
+	t.Run("both_orderings_suppress_conflicted_identity_leaving_below_threshold", func(t *testing.T) {
+		base := sampleLinkedRecapItems(t0)
+		for _, tc := range conflictMutations {
+			for _, reverse := range []bool{false, true} {
+				name := fmt.Sprintf("%s_reverse_%t", tc.name, reverse)
+				t.Run(name, func(t *testing.T) {
+					conflicted := base[0]
+					tc.mutate(&conflicted)
+					items := []LinkedRecapItem{base[0], conflicted, base[1]}
+					if reverse {
+						items[0], items[1] = items[1], items[0]
+					}
+					gen := &FakeGenerator{
+						Response: "Planner in the yard project picked basil for the window. Planner in the kitchen project said tile is ready for the counter.",
+					}
+					r := NewRenderer(Config{Generator: gen})
+					res := r.RenderLinkedRecap(context.Background(), "u1", LinkedRecapRequest{Items: items})
+					if res.Outcome != OutcomeBypassedBelowThreshold || res.IsSummary || res.Spoken != "" || res.Caption != "" {
+						t.Fatalf("expected OutcomeBypassedBelowThreshold fail-closed, got %+v", res)
+					}
+					if len(res.IncludedIDs) != 0 || len(res.Provenance) != 0 || len(res.VerifyReq.Groups) != 0 {
+						t.Fatalf("expected empty IncludedIDs/Provenance/VerifyReq, got ids=%v prov=%d groups=%d", res.IncludedIDs, len(res.Provenance), len(res.VerifyReq.Groups))
+					}
+					if gen.Calls() != 0 {
+						t.Fatalf("expected 0 generator calls, got %d", gen.Calls())
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("identical_duplicate_control_still_passes_both_orderings", func(t *testing.T) {
+		base := sampleLinkedRecapItems(t0)
+		wantSpoken := "Planner in the yard project picked basil for the window. Planner in the kitchen project said tile is ready for the counter."
+		for _, reverse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("reverse_%t", reverse), func(t *testing.T) {
+				dup := base[0]
+				items := []LinkedRecapItem{base[0], dup, base[1]}
+				if reverse {
+					items[0], items[1] = items[1], items[0]
+				}
+				gen := &FakeGenerator{Response: wantSpoken}
+				r := NewRenderer(Config{Generator: gen})
+				res := r.RenderLinkedRecap(context.Background(), "u1", LinkedRecapRequest{Items: items})
+				if res.Outcome != OutcomeSummarized || !res.IsSummary || res.Spoken != wantSpoken || res.Caption != wantSpoken {
+					t.Fatalf("expected identical duplicate control to summarize cleanly, got %+v", res)
+				}
+				if gen.Calls() != 1 {
+					t.Fatalf("expected 1 generator call, got %d", gen.Calls())
+				}
+				if len(res.IncludedIDs) != 2 || res.IncludedIDs[0] != base[0].MessageID || res.IncludedIDs[1] != base[1].MessageID {
+					t.Fatalf("expected IncludedIDs=[%s %s], got %v", base[0].MessageID, base[1].MessageID, res.IncludedIDs)
+				}
+			})
+		}
+	})
+
+	t.Run("two_surviving_clean_replies_exclude_conflicted_identity_everywhere", func(t *testing.T) {
+		base := sampleLinkedRecapItems(t0)
+		// base[0] and base[2] are clean surviving replies (yard: window + patio).
+		// base[1] (kitchen: counter / "Tile is ready.") is duplicated with a conflict.
+		wantSpoken := "Planner in the yard project picked basil for the window and mint for the patio."
+
+		for _, tc := range conflictMutations {
+			for _, reverse := range []bool{false, true} {
+				name := fmt.Sprintf("%s_reverse_%t", tc.name, reverse)
+				t.Run(name, func(t *testing.T) {
+					conflicted := base[1]
+					tc.mutate(&conflicted)
+					items := []LinkedRecapItem{base[0], base[1], conflicted, base[2]}
+					if reverse {
+						items[1], items[2] = items[2], items[1]
+					}
+					gen := &FakeGenerator{Response: wantSpoken}
+					r := NewRenderer(Config{Generator: gen})
+					res := r.RenderLinkedRecap(context.Background(), "u1", LinkedRecapRequest{Items: items})
+					if res.Outcome != OutcomeSummarized || !res.IsSummary || res.Spoken != wantSpoken || res.Caption != wantSpoken {
+						t.Fatalf("expected 2 clean replies summarized, got %+v", res)
+					}
+					if gen.Calls() != 1 {
+						t.Fatalf("expected 1 generator call, got %d", gen.Calls())
+					}
+
+					// Zero conflicted content or IDs in prompt.
+					_, payload, _ := gen.LastRequest()
+					for _, forbidden := range []string{"Tile is ready", "Different body text", "counter", "kitchen", "other-project", "other-sender", base[1].MessageID, base[1].SourceKey} {
+						if strings.Contains(payload, forbidden) {
+							t.Fatalf("conflicted token %q leaked into model payload: %s", forbidden, payload)
+						}
+					}
+
+					// Zero conflicted IDs in IncludedIDs and Provenance.
+					if len(res.IncludedIDs) != 2 || res.IncludedIDs[0] != base[0].MessageID || res.IncludedIDs[1] != base[2].MessageID {
+						t.Fatalf("expected IncludedIDs=[%s %s], got %v", base[0].MessageID, base[2].MessageID, res.IncludedIDs)
+					}
+					if len(res.Provenance) != 2 {
+						t.Fatalf("expected 2 provenance entries, got %d", len(res.Provenance))
+					}
+					for _, p := range res.Provenance {
+						if p.MessageID == base[1].MessageID || p.SourceKey == base[1].SourceKey {
+							t.Fatalf("conflicted provenance leaked into result: %+v", p)
+						}
+					}
+
+					// Zero conflicted items in VerifyReq.
+					if len(res.VerifyReq.Groups) != 1 || len(res.VerifyReq.Groups[0].Items) != 2 {
+						t.Fatalf("expected 1 clean group with 2 items in VerifyReq, got %+v", res.VerifyReq)
+					}
+					for _, vi := range res.VerifyReq.Groups[0].Items {
+						if strings.Contains(vi.Body, "Tile") || strings.Contains(vi.Body, "Different body") {
+							t.Fatalf("conflicted item leaked into VerifyReq: %+v", vi)
+						}
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("conflict_beyond_max_items_cap_still_suppresses_identity", func(t *testing.T) {
+		items := make([]LinkedRecapItem, 0, MaxLinkedRecapItems+2)
+		for i := 0; i < MaxLinkedRecapItems+1; i++ {
+			items = append(items, LinkedRecapItem{
+				MessageID:        fmt.Sprintf("m%d", i+1),
+				SourceKey:        fmt.Sprintf("message:m%d", i+1),
+				ReplyToMessageID: fmt.Sprintf("r%d", i+1),
+				SenderAgentID:    "a1",
+				Sender:           "build-bot",
+				ProjectID:        "p1",
+				Project:          "core",
+				Body:             fmt.Sprintf("Task %d passed.", i+1),
+				ParentVerified:   true,
+				CreatedAt:        t0.Add(time.Duration(i) * time.Minute),
+			})
+		}
+		// Place a Sensitive conflict for m1 BEYOND MaxLinkedRecapItems.
+		beyondCapConflict := items[0]
+		beyondCapConflict.Sensitive = true
+		items = append(items, beyondCapConflict)
+
+		// Nil generator lets us verify exact preflight-filtered IncludedIDs,
+		// Provenance, and VerifyReq without synthesizing a 12-item sentence.
+		r := NewRenderer(Config{Generator: nil})
+		res := r.RenderLinkedRecap(context.Background(), "u1", LinkedRecapRequest{Items: items})
+		if res.Outcome != OutcomeFallbackUnconfigured {
+			t.Fatalf("expected OutcomeFallbackUnconfigured, got %s", res.Outcome)
+		}
+		if len(res.IncludedIDs) != MaxLinkedRecapItems {
+			t.Fatalf("expected %d surviving items (m2..m%d), got %d (%v)", MaxLinkedRecapItems, MaxLinkedRecapItems+1, len(res.IncludedIDs), res.IncludedIDs)
+		}
+		for _, id := range res.IncludedIDs {
+			if id == "m1" {
+				t.Fatalf("m1 must be suppressed by conflict beyond cap, got IncludedIDs=%v", res.IncludedIDs)
+			}
+		}
+		for _, p := range res.Provenance {
+			if p.MessageID == "m1" || p.SourceKey == "message:m1" {
+				t.Fatalf("m1 provenance leaked despite beyond-cap conflict: %+v", p)
+			}
+		}
+		for _, g := range res.VerifyReq.Groups {
+			for _, vi := range g.Items {
+				if strings.Contains(vi.Body, "Task 1 passed") {
+					t.Fatalf("m1 body leaked into VerifyReq despite beyond-cap conflict: %+v", vi)
+				}
+			}
+		}
+	})
+}
+
 func TestRenderer_RenderLinkedRecap_ErrorTimeoutAndUnverifiedFailClosed(t *testing.T) {
 	items := []LinkedRecapItem{
 		{
