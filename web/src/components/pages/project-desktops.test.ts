@@ -302,14 +302,19 @@ describe('scion-page-project-desktops create request IDs', () => {
   async function mount(posts: Array<() => Response>): Promise<{
     el: CreateInternals;
     requestIds: string[];
+    bodies: Array<Record<string, unknown>>;
   }> {
     const requestIds: string[] = [];
+    const bodies: Array<Record<string, unknown>> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (init?.method === 'POST' && url.endsWith('/api/v1/projects/proj-1/desktops')) {
-        requestIds.push(
-          JSON.parse(typeof init.body === 'string' ? init.body : '{}').request_id as string
-        );
+        const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<
+          string,
+          unknown
+        >;
+        bodies.push(body);
+        requestIds.push(body.request_id as string);
         const next = posts.shift();
         if (!next) throw new Error('unexpected extra create POST');
         return Promise.resolve(next());
@@ -333,7 +338,7 @@ describe('scion-page-project-desktops create request IDs', () => {
     const el = page as unknown as CreateInternals;
     el.openCreateDialog();
     el.createName = 'QA Box';
-    return { el, requestIds };
+    return { el, requestIds, bodies };
   }
 
   const submit = (el: CreateInternals): Promise<void> => el.handleCreateSubmit(new Event('submit'));
@@ -491,15 +496,23 @@ describe('scion-page-project-desktops create request IDs', () => {
   });
 
   it('after an uncertain result, an edited name is ignored: the retry resends the original payload and request ID', async () => {
-    const { el, requestIds } = await mount([
+    const { el, requestIds, bodies } = await mount([
       () => truncated(201),
       () => new Response(createdBody('QA Box'), { status: 201 }),
     ]);
+    (el as unknown as { createBrokerId: string }).createBrokerId = 'broker-a';
 
     await submit(el);
     el.createName = 'Other';
+    (el as unknown as { createBrokerId: string }).createBrokerId = 'broker-b';
     await submit(el);
-    expect(requestIds[1]).toBe(requestIds[0]);
-    expect(el.createName).toBe('QA Box');
+
+    expect(requestIds).toHaveLength(2);
+    expect(bodies[0]).toEqual({ name: 'QA Box', broker_id: 'broker-a', request_id: requestIds[0] });
+    expect(bodies[1]).toEqual({ name: 'QA Box', broker_id: 'broker-a', request_id: requestIds[0] });
+    // The validated success still resets the form.
+    expect(el.createDialogOpen).toBe(false);
+    expect(el.createName).toBe('');
+    expect(el.createError).toBeNull();
   });
 });
