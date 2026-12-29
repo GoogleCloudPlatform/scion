@@ -470,3 +470,272 @@ func TestSlots_InventoryOverlappingDeleteCannotReinstallReleasedSlot(t *testing.
 	assert.Zero(t, e.used())
 	assert.Equal(t, 1, e.mgr.AllocationReleaseCount("a2"))
 }
+
+// The finite accounting oracle: every local state against every Hub
+// expectation and every provider observation. For each cell it asserts the
+// claim count, owner continuity for pending and starting claims, whether the
+// workload is quarantined, the admission that follows, and that a repeated
+// snapshot changes nothing.
+func TestSlots_AccountingMatrix(t *testing.T) {
+	locals := []string{"none", "pending", "starting", "live", "stopped", "quarantined"}
+	exps := []string{"match", "mismatch", "absent"}
+	provs := []string{"running", "stopped", "absent"}
+
+	wantUsed := func(local, prov string) int {
+		switch local {
+		case "none":
+			if prov == "running" {
+				return 1
+			}
+			return 0
+		case "pending", "starting", "live":
+			return 1
+		case "stopped":
+			if prov == "running" {
+				return 1
+			}
+			return 0
+		default: // quarantined
+			if prov == "stopped" {
+				return 0
+			}
+			return 1
+		}
+	}
+	wantQuarantined := func(local, exp, prov string) bool {
+		switch local {
+		case "none":
+			return prov != "absent" && exp != "match"
+		case "quarantined":
+			if prov == "absent" {
+				return true
+			}
+			return exp != "match"
+		default:
+			return false
+		}
+	}
+
+	for _, local := range locals {
+		for _, exp := range exps {
+			for _, prov := range provs {
+				local, exp, prov := local, exp, prov
+				t.Run(local+"/"+exp+"/"+prov, func(t *testing.T) {
+					e := newMgmtEnv(t, 1)
+					_, err := e.reconcile()
+					require.NoError(t, err)
+					g := newGateFactory()
+					e.gate(g)
+					ctx := context.Background()
+					var gate *factoryGate
+					var finished chan error
+					inc := int64(1)
+
+					switch local {
+					case "pending":
+						gate = g.hold("a1")
+						e.prov.put(e.running("a1"))
+						finished = make(chan error, 1)
+						go func() {
+							_, err := e.mgr.Create(ctx, *e.cmd(VerbCreate, "a1", 1, 2).Launch)
+							finished <- err
+						}()
+						gate.waitEntered(t)
+					case "live":
+						e.created("a1")
+					case "stopped", "starting":
+						e.created("a1")
+						_, err := e.do(e.cmd(VerbStop, "a1", 1, 3))
+						require.NoError(t, err)
+						if local == "starting" {
+							inc = 2
+							gate = g.hold("a1")
+							finished = make(chan error, 1)
+							go func() { _, err := e.mgr.startAllocation(ctx, e.cmd(VerbStart, "a1", 2, 4)); finished <- err }()
+							gate.waitEntered(t)
+						}
+					case "quarantined":
+						e.prov.put(e.running("a1"))
+						_, err := e.reconcile()
+						require.NoError(t, err)
+						require.Equal(t, []string{"a1"}, e.mgr.Quarantined())
+					}
+
+					// The provider's observation for this round.
+					switch prov {
+					case "absent":
+						e.prov.mu.Lock()
+						delete(e.prov.entries, "a1")
+						e.prov.mu.Unlock()
+					default:
+						entry := e.running("a1")
+						entry.Incarnation = inc
+						entry.Running = prov == "running"
+						e.prov.put(entry)
+					}
+
+					var expected []ExpectedAllocation
+					switch exp {
+					case "match":
+						expected = []ExpectedAllocation{{AllocationID: "a1", DesktopID: "d-a1", ProjectID: "p1", Incarnation: inc, Revision: 5, Name: "n"}}
+					case "mismatch":
+						expected = []ExpectedAllocation{{AllocationID: "a1", DesktopID: "d-a1", ProjectID: "p2", Incarnation: inc, Revision: 5, Name: "n"}}
+					}
+
+					var before *slotClaim
+					e.mgr.mu.Lock()
+					if s := e.mgr.slots["a1"]; s != nil {
+						c := *s
+						before = &c
+					}
+					e.mgr.mu.Unlock()
+
+					for round := 0; round < 2; round++ {
+						_, err := e.reconcile(expected...)
+						require.NoError(t, err, "round %d", round)
+						assert.Equal(t, wantUsed(local, prov), e.used(), "claim count, round %d", round)
+						assert.Equal(t, wantQuarantined(local, exp, prov), contains(e.mgr.Quarantined(), "a1"), "classification, round %d", round)
+						if local == "pending" || local == "starting" {
+							e.mgr.mu.Lock()
+							s := e.mgr.slots["a1"]
+							require.NotNil(t, s)
+							assert.Equal(t, before.owner, s.owner, "owner continuity, round %d", round)
+							assert.Equal(t, before.kind, s.kind, "kind is never relabelled, round %d", round)
+							e.mgr.mu.Unlock()
+						}
+					}
+
+					// Admission follows the derived occupancy.
+					_, err = e.do(e.cmd(VerbCreate, "other", 1, 2))
+					if wantUsed(local, prov) == 0 {
+						assert.NoError(t, err, "a free slot admits")
+					} else {
+						assert.ErrorIs(t, err, ErrDesktopCapacityExhausted)
+					}
+
+					if gate != nil {
+						close(gate.release)
+						require.NoError(t, <-finished)
+					}
+				})
+			}
+		}
+	}
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// A stopped allocation whose workload the provider reports running holds a
+// slot, repeated inventory does not charge again, and Stop or Delete gives it
+// back exactly once.
+func TestSlots_StoppedAllocationObservedRunningHoldsASlot(t *testing.T) {
+	for _, path := range []string{"stop", "delete"} {
+		t.Run(path, func(t *testing.T) {
+			e := newMgmtEnv(t, 2)
+			e.created("a1")
+			_, err := e.do(e.cmd(VerbStop, "a1", 1, 3))
+			require.NoError(t, err)
+			require.Zero(t, e.used())
+
+			// The provider reports the workload running again, unasked.
+			e.prov.put(e.running("a1"))
+			exp := ExpectedAllocation{AllocationID: "a1", DesktopID: "d-a1", ProjectID: "p1", Incarnation: 1, Revision: 3, Name: "n"}
+			for i := 0; i < 2; i++ {
+				res, err := e.reconcile(exp)
+				require.NoError(t, err)
+				assert.Equal(t, 1, e.used(), "round %d", i)
+				assert.Equal(t, StateLive, res.Inventory[0].State)
+				alloc, _ := e.mgr.GetByDesktopID("d-a1")
+				assert.Nil(t, alloc.Mux, "observing a run grants no media")
+			}
+			_, err = e.do(e.cmd(VerbCreate, "b1x", 1, 2))
+			require.NoError(t, err)
+			_, err = e.do(e.cmd(VerbCreate, "c1x", 1, 2))
+			assert.ErrorIs(t, err, ErrDesktopCapacityExhausted)
+
+			if path == "stop" {
+				_, err = e.do(e.cmd(VerbStop, "a1", 1, 4))
+				require.NoError(t, err)
+				assert.Equal(t, 1, e.used())
+				e.prov.mu.Lock()
+				assert.False(t, e.prov.entries["a1"].Running)
+				e.prov.mu.Unlock()
+			} else {
+				res, err := e.do(e.cmd(VerbDelete, "a1", 1, 4))
+				require.NoError(t, err)
+				assert.True(t, res.Released)
+				assert.Equal(t, 1, e.used())
+				assert.Equal(t, 1, e.mgr.AllocationReleaseCount("a1"))
+				res, err = e.do(e.cmd(VerbDelete, "a1", 1, 5))
+				require.NoError(t, err)
+				assert.False(t, res.Released, "a repeated delete adds nothing")
+			}
+			_, err = e.do(e.cmd(VerbCreate, "c1x", 1, 2))
+			require.NoError(t, err, "the freed slot is reusable")
+		})
+	}
+}
+
+// While one attachment is blocked, every other running workload in the same
+// inventory is already counted: there is no moment at which capacity looks free.
+func TestSlots_QueuedAdoptionIsCountedBehindABlockedAttachment(t *testing.T) {
+	e := newMgmtEnv(t, 2)
+	_, err := e.reconcile()
+	require.NoError(t, err)
+	g := newGateFactory()
+	e.gate(g)
+	a := g.hold("a1")
+	e.prov.put(e.running("a1"))
+	e.prov.put(e.running("a2"))
+	expected := []ExpectedAllocation{
+		{AllocationID: "a1", DesktopID: "d-a1", ProjectID: "p1", Incarnation: 1, Revision: 2, Name: "n"},
+		{AllocationID: "a2", DesktopID: "d-a2", ProjectID: "p1", Incarnation: 1, Revision: 2, Name: "n"},
+	}
+	done := make(chan error, 1)
+	go func() { _, err := e.reconcile(expected...); done <- err }()
+	a.waitEntered(t)
+	assert.Equal(t, 2, e.used(), "the queued second workload is already counted")
+	_, err = e.do(e.cmd(VerbCreate, "c1x", 1, 2))
+	assert.ErrorIs(t, err, ErrDesktopCapacityExhausted)
+	close(a.release)
+	require.NoError(t, <-done)
+	assert.Equal(t, 2, e.used())
+	assert.Empty(t, e.mgr.Quarantined())
+}
+
+// Running workloads beyond the limit are recorded as they are and admission
+// stays closed until occupancy is back under it; nothing is clamped.
+func TestSlots_ObservedOverCapacityIsRecordedAndRefusesAdmission(t *testing.T) {
+	e := newMgmtEnv(t, 2)
+	for _, id := range []string{"x1", "x2", "x3"} {
+		e.prov.put(e.running(id))
+	}
+	_, err := e.reconcile()
+	require.NoError(t, err)
+	assert.Equal(t, 3, e.used())
+	_, err = e.do(e.cmd(VerbCreate, "c1x", 1, 2))
+	assert.ErrorIs(t, err, ErrDesktopCapacityExhausted)
+}
+
+// Only the owner that took a slot can hand it back: a stale or duplicate
+// cleanup does not free a replacement.
+func TestSlots_OnlyTheCurrentOwnerReleases(t *testing.T) {
+	m := NewBrokerDesktopManager(BrokerDesktopConfig{BrokerID: "b", MaxDesktops: 1})
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	first := m.reserveSlotLocked("a1", "p", "d", 1, slotPending)
+	assert.True(t, m.relinquishSlotLocked("a1", first.owner))
+	assert.False(t, m.relinquishSlotLocked("a1", first.owner), "a duplicate callback frees nothing")
+	second := m.reserveSlotLocked("a1", "p", "d", 1, slotPending)
+	assert.False(t, m.relinquishSlotLocked("a1", first.owner), "a late cleanup cannot free the replacement")
+	assert.Equal(t, 1, m.usedLocked())
+	assert.True(t, m.relinquishSlotLocked("a1", second.owner))
+	assert.Zero(t, m.usedLocked())
+}

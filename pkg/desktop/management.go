@@ -942,6 +942,23 @@ const reconcileMaxAttempts = 3
 // claims and only then, if nothing local owns it, quarantined.
 func (m *BrokerDesktopManager) applyInventoryLocked(res *ManagementResult, expected []ExpectedAllocation, exp map[string]ExpectedAllocation,
 	entries []ProviderEntry, byAlloc map[string]ProviderEntry, queueAdopt func(ExpectedAllocation, ProviderEntry)) {
+	// Account first: every running workload the provider lists holds exactly
+	// one slot before anything is classified, skipped, queued for attachment
+	// or reported. An existing claim (pending, starting, live, quarantined) is
+	// kept with its owner and kind; a workload with no claim gets one taken
+	// from the observation, whatever the configured limit, so occupancy is the
+	// union of current reservations and physical running workloads and any
+	// further admission is refused until it falls back under the limit.
+	for _, entry := range entries {
+		if !entry.Running || m.slots[entry.AllocationID] != nil {
+			continue
+		}
+		kind := slotQuarantine
+		if _, local := m.allocations[entry.AllocationID]; local {
+			kind = slotObserved
+		}
+		m.reserveSlotLocked(entry.AllocationID, entry.ProjectID, entry.DesktopID, entry.Incarnation, kind)
+	}
 	for _, e := range expected {
 		// Late commands older than the Hub's record are refused from here on.
 		if f, ok := m.fences[e.AllocationID]; !ok || f.incarnation < e.Incarnation ||
@@ -957,6 +974,12 @@ func (m *BrokerDesktopManager) applyInventoryLocked(res *ManagementResult, expec
 			if e.Deleting {
 				m.tombstones[e.AllocationID] = tombstoneProviderAbsent
 			}
+		case (entry.DesktopID != e.DesktopID || entry.ProjectID != e.ProjectID || entry.Incarnation > e.Incarnation) && m.localOwnerMatchesLocked(entry):
+			// The Hub's record conflicts with the owner this broker holds for
+			// the observed workload. A conflicting expectation never supersedes
+			// local ownership: the claim is kept and nothing is confirmed.
+			ie.State = StateUnknown
+			ie.Reason = "Hub record conflicts with the broker's own claim"
 		case entry.DesktopID != e.DesktopID || entry.ProjectID != e.ProjectID || entry.Incarnation > e.Incarnation:
 			// The Hub commits a run's incarnation before asking the broker to
 			// start it, so a provider label that is older than the Hub's is an
@@ -973,6 +996,10 @@ func (m *BrokerDesktopManager) applyInventoryLocked(res *ManagementResult, expec
 			ie.Incarnation = entry.Incarnation
 			if !entry.Running {
 				ie.State = StateStopped
+				if s := m.slots[e.AllocationID]; s != nil && s.kind == slotObserved && known != nil {
+					delete(m.slots, e.AllocationID)
+					m.touchLocked(e.AllocationID)
+				}
 			}
 			if known == nil && m.pendingByAlloc[e.AllocationID] == nil {
 				if e.Deleting {
@@ -1002,6 +1029,16 @@ func (m *BrokerDesktopManager) applyInventoryLocked(res *ManagementResult, expec
 			Incarnation: entry.Incarnation, State: StateQuarantined, Reason: reason,
 		})
 	}
+}
+
+// localOwnerMatchesLocked reports whether entry carries the identity of the
+// claim this broker itself holds for the allocation: its live allocation or
+// its in-flight create. m.mu must be held.
+func (m *BrokerDesktopManager) localOwnerMatchesLocked(entry ProviderEntry) bool {
+	if a, ok := m.allocations[entry.AllocationID]; ok {
+		return a.ProjectID == entry.ProjectID && a.DesktopID == entry.DesktopID
+	}
+	return m.ownsInFlightLocked(entry)
 }
 
 // ownsInFlightLocked reports whether entry is the workload of a create this
@@ -1034,7 +1071,10 @@ func (m *BrokerDesktopManager) quarantineLocked(entry ProviderEntry, reason stri
 	switch {
 	case entry.Running && held == nil:
 		m.reserveSlotLocked(id, entry.ProjectID, entry.DesktopID, entry.Incarnation, slotQuarantine)
-	case !entry.Running && held != nil && held.kind == slotQuarantine:
+	case !entry.Running && held != nil && held.kind == slotQuarantine &&
+		held.projectID == entry.ProjectID && held.desktopID == entry.DesktopID:
+		// Only a proven stopped observation of the very workload the
+		// quarantine-only holder was taken for gives it back.
 		delete(m.slots, id)
 		m.touchLocked(id)
 	}

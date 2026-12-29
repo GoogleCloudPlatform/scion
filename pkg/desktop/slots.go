@@ -36,7 +36,18 @@ const (
 	slotStarting
 	// slotQuarantine: a running provider workload nobody attributed.
 	slotQuarantine
+	// slotObserved: the provider reports a workload running for an allocation
+	// this broker records as stopped. It consumes capacity but grants no
+	// media, control or session; a later stopped observation frees it.
+	slotObserved
 )
+
+// freedByStoppedObservation reports whether a slot exists only because a
+// running workload was observed, so a confirmed stopped observation of that
+// same workload gives it back. Pending, starting and live claims never are.
+func (k slotKind) freedByStoppedObservation() bool {
+	return k == slotQuarantine || k == slotObserved
+}
 
 // slotClaim is one held capacity slot. The identity is what the claim was
 // admitted under; owner is a unique token so only the holder that reserved a
@@ -104,7 +115,11 @@ func (m *BrokerDesktopManager) releaseSlotLocked(allocationID string) bool {
 // workload is already there. m.mu must be held.
 func (m *BrokerDesktopManager) ensureSlotLocked(allocationID, projectID, desktopID string, incarnation int64, kind slotKind) *slotClaim {
 	if s, ok := m.slots[allocationID]; ok {
-		s.kind = kind
+		// A pending or starting claim keeps its owner and kind; only a slot
+		// taken from an observation becomes the adopted live claim.
+		if s.kind.freedByStoppedObservation() {
+			s.kind = kind
+		}
 		return s
 	}
 	return m.reserveSlotLocked(allocationID, projectID, desktopID, incarnation, kind)
