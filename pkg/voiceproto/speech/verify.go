@@ -1726,12 +1726,14 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 	prevTimeMinIdx := -1
 	prevTimeEnd := -1
 	prevTimeSpanKey := ""
+	prevTimeMinStart := -1
 	resetTime := func() {
 		prevTimeKind = timeNone
 		prevTimeHourIdx = -1
 		prevTimeMinIdx = -1
 		prevTimeEnd = -1
 		prevTimeSpanKey = ""
+		prevTimeMinStart = -1
 	}
 	confirmPrevTime := func() string {
 		switch prevTimeKind {
@@ -1751,6 +1753,58 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 		default:
 			return ""
 		}
+	}
+	// dropZeroMinute turns a pending numeric "H:00" time into hour-only "H"
+	// just before a confirming standalone meridiem ("3:00 PM" -> "3 PM"), so
+	// it matches "3 PM", "3pm", and "three p.m.". It drops the "00" token and
+	// its keys and removes ":00" from the exact text. Nonzero minutes keep
+	// their hour+minute grouping.
+	dropZeroMinute := func() {
+		if prevTimeKind != timeHourMinNumeric || prevTimeMinIdx != len(tokens)-1 ||
+			prevTimeMinStart < 1 || prevTimeEnd != prevTimeMinStart+2 ||
+			rs[prevTimeMinStart-1] != ':' || rs[prevTimeMinStart] != '0' || rs[prevTimeMinStart+1] != '0' {
+			return
+		}
+		tokens = tokens[:prevTimeMinIdx]
+		if spanKeys != nil {
+			outSpanKeys = outSpanKeys[:prevTimeMinIdx]
+		}
+		if homKeys != nil {
+			outHomKeys = outHomKeys[:prevTimeMinIdx]
+		}
+		if signKeys != nil {
+			outSignKeys = outSignKeys[:prevTimeMinIdx]
+		}
+		if negKeys != nil {
+			outNegKeys = outNegKeys[:prevTimeMinIdx]
+		}
+		outMeridKeys = outMeridKeys[:prevTimeMinIdx]
+		outWholeKeys = outWholeKeys[:prevTimeMinIdx]
+		outDecKeys = outDecKeys[:prevTimeMinIdx]
+		exactEdits = append(exactEdits, exactRuneEdit{start: prevTimeMinStart - 1, end: prevTimeEnd})
+		prevTimeKind = timeHourNumeric
+		prevTimeMinIdx = -1
+		prevTimeMinStart = -1
+	}
+	// meridiemAhead reports whether raw[j] starts a standalone meridiem
+	// ("am", "pm", "a.m.", "p.m.", "a m", "p m") that the time-confirm paths
+	// below would accept, separated from rs[gapStart] by horizontal space only.
+	meridiemAhead := func(j, gapStart int) bool {
+		if j <= 0 || j >= len(raw) || !canFoldAcross(j-1) || !isHorizontalSpaceRange(rs, gapStart, tokStart[j]) {
+			return false
+		}
+		switch raw[j] {
+		case "am", "pm":
+			period, _, ok := parseStandaloneMeridiemSuffix(rs, tokStart[j], tokEnd[j])
+			return ok && period == raw[j]
+		case "a", "p":
+			if j+1 >= len(raw) || raw[j+1] != "m" || !canFoldAcross(j) {
+				return false
+			}
+			_, _, ok := parseSpacedMeridiemPair(rs, tokStart[j], tokEnd[j], tokStart[j+1], tokEnd[j+1], raw[j], raw[j+1])
+			return ok
+		}
+		return false
 	}
 	flushAmbiguous := func() {
 		if ambiguousOutStart < 0 {
@@ -1992,6 +2046,25 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 					(spanKeys == nil || kSpan == prevTimeSpanKey) &&
 					tokStart[i] == prevTimeEnd+1 && rs[prevTimeEnd] == ':' &&
 					isValidClockMinuteSpan(rs, tokStart[i], dEnd)
+				if joinedMinOK && digits == "00" {
+					// Joined "3:00pm" folds to hour-only "3 pm".
+					if prevTimeHourIdx >= 0 && prevTimeHourIdx < len(outMeridKeys) {
+						outMeridKeys[prevTimeHourIdx] = meridiemKeyHourOnly
+						outWholeKeys[prevTimeHourIdx] = wholeKeyStandalone
+					}
+					tokens = append(tokens, period)
+					appendKeys(kSpan, "", "", kNeg, meridiemKeyHourOnlyPeriod, "", "")
+					exactEdits = append(exactEdits, exactRuneEdit{
+						start:       prevTimeEnd,
+						end:         mEnd,
+						replacement: " " + period,
+					})
+					lastStandaloneNum = false
+					lastNumEnd = -1
+					lastSpanKey = kSpan
+					resetTime()
+					continue
+				}
 				if joinedHourOK || joinedMinOK {
 					digitKey := meridiemKeyHourOnly
 					periodKey := meridiemKeyHourOnlyPeriod
@@ -2019,10 +2092,62 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 					continue
 				}
 			}
+			// "<hour> o'clock" before a confirming meridiem ("three o'clock
+			// p.m.") drops "o'clock" and keeps the hour-only time pending.
+			// The raw spelling must be exactly "o'clock" or "o’clock".
+			if w == "oclock" &&
+				(prevTimeKind == timeHourNumeric || prevTimeKind == timeHourSpoken) &&
+				(spanKeys == nil || kSpan == prevTimeSpanKey) &&
+				isHorizontalSpaceRange(rs, prevTimeEnd, tokStart[i]) &&
+				tokEnd[i]-tokStart[i] == 7 && rs[tokStart[i]] == 'o' &&
+				(rs[tokStart[i]+1] == '\'' || rs[tokStart[i]+1] == '\u2019') &&
+				hasContiguousRawSpelling(rs, tokStart[i]+2, tokEnd[i], "clock") &&
+				meridiemAhead(i+1, tokEnd[i]) {
+				exactEdits = append(exactEdits, exactRuneEdit{start: prevTimeEnd, end: tokEnd[i]})
+				prevTimeEnd = tokEnd[i]
+				lastStandaloneNum = false
+				lastNumEnd = -1
+				lastSpanKey = kSpan
+				continue
+			}
+			// Spoken "<hour> oh <1..9>" before a confirming meridiem ("nine
+			// oh five a.m.") folds the minute to "0N", so it groups like the
+			// "05" of "9:05 AM".
+			if w == "oh" && prevTimeKind == timeHourSpoken &&
+				(spanKeys == nil || kSpan == prevTimeSpanKey) &&
+				i+1 < len(raw) && canFoldAcross(i) &&
+				hasContiguousRawSpelling(rs, tokStart[i], tokEnd[i], "oh") &&
+				isHorizontalSpaceRange(rs, prevTimeEnd, tokStart[i]) &&
+				isHorizontalSpaceRange(rs, tokEnd[i], tokStart[i+1]) {
+				if d, ok := onesWords[raw[i+1]]; ok && d >= 1 && d <= 9 &&
+					hasContiguousRawSpelling(rs, tokStart[i+1], tokEnd[i+1], raw[i+1]) &&
+					meridiemAhead(i+2, tokEnd[i+1]) {
+					if kNeg == "" {
+						kNeg = keyAt(negKeys, i+1)
+					}
+					minute := "0" + strconv.Itoa(d)
+					tokens = append(tokens, minute)
+					appendKeys(kSpan, "", keyAt(signKeys, i+1), kNeg, "", wholeKeyStandalone, "")
+					exactEdits = append(exactEdits, exactRuneEdit{
+						start:       tokStart[i],
+						end:         tokEnd[i+1],
+						replacement: minute,
+					})
+					prevTimeKind = timeHourMinSpoken
+					prevTimeMinIdx = len(tokens) - 1
+					prevTimeEnd = tokEnd[i+1]
+					i++
+					lastStandaloneNum = false
+					lastNumEnd = -1
+					lastSpanKey = kSpan
+					continue
+				}
+			}
 			if (w == "am" || w == "pm") && prevTimeKind != timeNone &&
 				(spanKeys == nil || kSpan == prevTimeSpanKey) &&
 				isHorizontalSpaceRange(rs, prevTimeEnd, tokStart[i]) {
 				if period, _, ok := parseStandaloneMeridiemSuffix(rs, tokStart[i], tokEnd[i]); ok && period == w {
+					dropZeroMinute()
 					periodKey := confirmPrevTime()
 					tokens = append(tokens, w)
 					appendKeys(kSpan, kHom, kSign, kNeg, periodKey, "", "")
@@ -2038,6 +2163,7 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 				(spanKeys == nil || kSpan == prevTimeSpanKey) &&
 				isHorizontalSpaceRange(rs, prevTimeEnd, tokStart[i]) {
 				if period, mEnd, ok := parseSpacedMeridiemPair(rs, tokStart[i], tokEnd[i], tokStart[i+1], tokEnd[i+1], w, raw[i+1]); ok {
+					dropZeroMinute()
 					periodKey := confirmPrevTime()
 					tokens = append(tokens, period)
 					appendKeys(kSpan, "", "", kNeg, periodKey, "", "")
@@ -2091,6 +2217,7 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 				isValidClockMinuteSpan(rs, tokStart[i], tokEnd[i]) {
 				prevTimeKind = timeHourMinNumeric
 				prevTimeMinIdx = len(tokens) - 1
+				prevTimeMinStart = tokStart[i]
 				prevTimeEnd = tokEnd[i]
 				prevTimeSpanKey = kSpan
 			} else if isValidClockHourSpan(rs, tokStart[i], tokEnd[i]) && hasStandaloneTimeLeftBoundary(rs, tokStart[i]) {

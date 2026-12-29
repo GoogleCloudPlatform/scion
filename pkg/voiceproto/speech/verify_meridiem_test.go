@@ -198,9 +198,15 @@ func TestVerifyTranscript_MeridiemSpacingAndJoining(t *testing.T) {
 			"The release cuts at three p m ET today.", false},
 
 		// Negative controls: changed hours, minutes, or dropped meridiem.
-		{"3:00pm vs 3pm (minutes dropped)",
+		{"3:00pm vs 3pm (standalone :00 with matching meridiem)",
 			"The meeting is at 3:00pm today.",
+			"The meeting is at 3pm today.", true},
+		{"3:15pm vs 3pm (nonzero minutes dropped)",
+			"The meeting is at 3:15pm today.",
 			"The meeting is at 3pm today.", false},
+		{"3:00pm vs 3am (mismatched period)",
+			"The meeting is at 3:00pm today.",
+			"The meeting is at 3am today.", false},
 		{"3:15pm vs 3:51pm (minutes swapped)",
 			"Review by 3:15pm today.",
 			"Review by 3:51pm today.", false},
