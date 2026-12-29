@@ -211,6 +211,7 @@ export interface HTMLReviewBridgeCallbacks {
   onGeometry?: (geom: HTMLGeometryEvent) => void;
   onBlockText?: (ev: HTMLBlockTextEvent) => void;
   onVisibleLayout?: (ev: HTMLVisibleLayoutEvent) => void;
+  onVisibleLayoutRejected?: (reason: 'budget' | 'invalid') => void;
   onCancelled?: () => void;
 }
 
