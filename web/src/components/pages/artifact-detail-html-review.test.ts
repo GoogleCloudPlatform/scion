@@ -631,4 +631,30 @@ describe('ScionPageArtifactDetail HTML review (#12091)', () => {
 
     helperPort?.close();
   });
+
+  it('layers hover tint over an opaque surface on .html-floating-add-btn:hover', () => {
+    const DetailCtor = customElements.get('scion-page-artifact-detail') as unknown as {
+      styles: { cssText?: string } | Array<{ cssText?: string }>;
+    };
+    const styles = Array.isArray(DetailCtor.styles) ? DetailCtor.styles : [DetailCtor.styles];
+    const cssText = styles.map((s) => s.cssText ?? '').join('\n');
+
+    const hoverMatch = cssText.match(/\.html-floating-add-btn:hover\s*\{([^}]*)\}/);
+    expect(hoverMatch).not.toBeNull();
+    const hoverBody = hoverMatch![1];
+
+    // Must not replace the opaque surface with a bare translucent --scion-primary-tint.
+    expect(hoverBody).not.toMatch(/\bbackground\s*:\s*var\(--scion-primary-tint\)/);
+    expect(hoverBody).not.toMatch(/\bbackground-color\s*:\s*var\(--scion-primary-tint\)/);
+    // Must keep an opaque surface and layer the tint over it.
+    expect(hoverBody).toMatch(/\bbackground-color\s*:\s*var\(--scion-surface\)/);
+    expect(hoverBody).toMatch(
+      /\bbackground-image\s*:\s*linear-gradient\(\s*var\(--scion-primary-tint\)\s*,\s*var\(--scion-primary-tint\)\s*\)/
+    );
+
+    // Focus ring remains intact.
+    expect(cssText).toMatch(
+      /\.html-floating-add-btn:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--scion-primary\)/
+    );
+  });
 });
