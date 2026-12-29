@@ -1060,13 +1060,18 @@ export class ScionPageArtifactDetail extends LitElement {
           grid-template-columns: minmax(0, 1fr);
         }
       }
-      /* Expanded in-place HTML review & interactive app layout (ptone/scion#12091, ptone/scion#12746) */
+      /* Expanded in-place HTML review & interactive app layout (ptone/scion#12091, ptone/scion#12746, ptone/scion#12913) */
       :host([html-review-expanded]),
       :host([app-expanded]) {
         display: flex;
         flex-direction: column;
-        height: 100dvh;
+        flex: 1;
+        height: 100%;
         width: 100%;
+        max-width: none;
+        padding: 0;
+        margin: 0;
+        box-sizing: border-box;
         min-height: 0;
         overflow: hidden;
       }
