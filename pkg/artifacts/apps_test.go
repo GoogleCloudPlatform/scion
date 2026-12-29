@@ -454,6 +454,205 @@ func TestAppHTTP_LoadProjectsActionConfirmation(t *testing.T) {
 	}
 }
 
+func TestAppManifestV1_RequiresActionConfirmationCapability(t *testing.T) {
+	var nilContract *AppManifestContract
+	if nilContract.RequiresActionConfirmationCapability() {
+		t.Fatalf("nil contract must not require capability")
+	}
+
+	cases := []struct {
+		name    string
+		actions []AppActionContract
+		want    bool
+	}{
+		{"empty", nil, false},
+		{"omitted_only", []AppActionContract{{Name: "a"}}, false},
+		{"default_only", []AppActionContract{{Name: "a", Confirmation: AppActionConfirmationDefault}}, false},
+		{"omitted_and_default", []AppActionContract{{Name: "a"}, {Name: "b", Confirmation: AppActionConfirmationDefault}}, false},
+		{"none_only", []AppActionContract{{Name: "a", Confirmation: AppActionConfirmationNone}}, true},
+		{"always_only", []AppActionContract{{Name: "a", Confirmation: AppActionConfirmationAlways}}, true},
+		{"unrecognized_fails_closed", []AppActionContract{{Name: "a", Confirmation: "unknown"}}, true},
+		{"default_plus_always", []AppActionContract{{Name: "a", Confirmation: AppActionConfirmationDefault}, {Name: "b", Confirmation: AppActionConfirmationAlways}}, true},
+		{"default_plus_none", []AppActionContract{{Name: "a", Confirmation: AppActionConfirmationDefault}, {Name: "b", Confirmation: AppActionConfirmationNone}}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &AppManifestContract{Actions: tc.actions}
+			if got := c.RequiresActionConfirmationCapability(); got != tc.want {
+				t.Fatalf("RequiresActionConfirmationCapability() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAppHTTP_LoadActionConfirmationCapabilityGate(t *testing.T) {
+	ctx := context.Background()
+	db, _ := testBackends()[0].open(t)
+	st := NewStore(db, testBackends()[0].driver)
+	if err := st.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	appPurpose := keyring.NewPurpose("artifact_app_binding_signing_key", func(s []byte) []byte {
+		sum := sha256.Sum256(append([]byte("app:"), s...))
+		return sum[:]
+	})
+	keys := AppBindingKeys{
+		Ring:    keyring.Legacy("super-secret-ring-material-32bytes").Signing(),
+		Purpose: appPurpose,
+	}
+	local, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "b", LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("storage.NewLocal: %v", err)
+	}
+	host := &appTestHost{
+		kind: PrincipalKindUser,
+		ref:  "user-ada",
+		perms: map[string]bool{
+			PermissionRead:      true,
+			PermissionAppInvoke: true,
+		},
+	}
+	svc := NewService(host)
+	svc.SetStore(st)
+	svc.SetBlobStorage(local, "hub-1")
+	svc.SetAppHost(&stubAppHost{enabled: true, keys: keys, ownerAvailability: AppOwnerAvailabilityAvailable})
+	handler := svc.Handler()
+
+	publishSingleAction := func(t *testing.T, manifestRaw string) string {
+		t.Helper()
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		artID := uuid.NewString()
+		verID := uuid.NewString()
+		v := &Version{
+			ID:            verID,
+			ArtifactID:    artID,
+			Seq:           1,
+			Kind:          VersionKindPublish,
+			EntryPath:     "index.html",
+			CreatedByKind: PrincipalKindAgent,
+			CreatedByRef:  "agent-1",
+			CreatedAt:     now,
+			State:         VersionStatePending,
+		}
+		if err := st.CreatePending(ctx, &Artifact{
+			ID:        artID,
+			ScopeKind: ScopeKindProject,
+			ScopeRef:  "proj-1",
+			OwnerKind: PrincipalKindAgent,
+			OwnerRef:  "agent-1",
+			Title:     "Capability Gate Test",
+			CreatedAt: now,
+			UpdatedAt: now,
+		}, v, []File{{
+			VersionID: verID,
+			Path:      "index.html",
+			Size:      10,
+			SHA256:    strings.Repeat("a", 64),
+			MediaType: "text/html",
+			Origin:    FileOriginUpload,
+		}}, nil); err != nil {
+			t.Fatalf("CreatePending: %v", err)
+		}
+		claim, err := st.ClaimFinalize(ctx, artID, v.Seq, now.Add(-time.Hour))
+		if err != nil {
+			t.Fatalf("ClaimFinalize: %v", err)
+		}
+		_, digest, contractJSON, err := ParseAndValidateAppManifest([]byte(manifestRaw), "index.html")
+		if err != nil {
+			t.Fatalf("ParseAndValidateAppManifest: %v", err)
+		}
+		if _, _, err := st.FinalizeVersionWithApp(ctx, artID, v.Seq, claim, nil, 0, &AppVersionDecl{
+			ProjectID:      "proj-1",
+			OwnerAgentID:   "agent-1",
+			ManifestDigest: digest,
+			ContractJSON:   contractJSON,
+		}); err != nil {
+			t.Fatalf("FinalizeVersionWithApp: %v", err)
+		}
+		return artID
+	}
+
+	manifests := []struct {
+		name          string
+		raw           string
+		requiresCap   bool
+		wantProjected string
+	}{
+		{
+			name:          "always_only",
+			raw:           `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"reset_scores","label":"Reset","mode":"typed","confirmation":"always","input":{},"output":{"ok":{"type":"boolean"}}}]}`,
+			requiresCap:   true,
+			wantProjected: AppActionConfirmationAlways,
+		},
+		{
+			name:          "none_only",
+			raw:           `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"make_move","label":"Move","mode":"typed","confirmation":"none","input":{},"output":{"ok":{"type":"boolean"}}}]}`,
+			requiresCap:   true,
+			wantProjected: AppActionConfirmationNone,
+		},
+		{
+			name:          "default_only",
+			raw:           `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"rematch","label":"Rematch","mode":"typed","confirmation":"default","input":{},"output":{"ok":{"type":"boolean"}}}]}`,
+			requiresCap:   false,
+			wantProjected: AppActionConfirmationDefault,
+		},
+		{
+			name:          "omitted_only",
+			raw:           `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"new_game","label":"New game","mode":"typed","input":{},"output":{"ok":{"type":"boolean"}}}]}`,
+			requiresCap:   false,
+			wantProjected: "",
+		},
+	}
+
+	capCases := []struct {
+		name   string
+		body   string
+		hasCap bool
+	}{
+		{"absent", `{"seq":1,"mountId":"m1","surface":"web"}`, false},
+		{"null", `{"seq":1,"mountId":"m1","surface":"web","capabilities":null}`, false},
+		{"empty", `{"seq":1,"mountId":"m1","surface":"web","capabilities":[]}`, false},
+		{"unknown", `{"seq":1,"mountId":"m1","surface":"web","capabilities":["other_cap"]}`, false},
+		{"valid", `{"seq":1,"mountId":"m1","surface":"web","capabilities":["action_confirmation_v1"]}`, true},
+		{"mixed_valid", `{"seq":1,"mountId":"m1","surface":"web","capabilities":["other_cap","action_confirmation_v1"]}`, true},
+	}
+
+	for _, mf := range manifests {
+		artID := publishSingleAction(t, mf.raw)
+		for _, cc := range capCases {
+			t.Run(mf.name+"/"+cc.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/load", bytes.NewBufferString(cc.body))
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("POST /app/load status = %d %s, want 200", rec.Code, rec.Body.String())
+				}
+				var resp appLoadResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+					t.Fatalf("decode load response: %v", err)
+				}
+				wantEnabled := !mf.requiresCap || cc.hasCap
+				if resp.Enabled != wantEnabled {
+					t.Fatalf("enabled = %v, want %v", resp.Enabled, wantEnabled)
+				}
+				if wantEnabled {
+					if resp.Binding == "" {
+						t.Fatalf("expected non-empty binding when enabled=true")
+					}
+					if len(resp.Actions) != 1 || resp.Actions[0].Confirmation != mf.wantProjected {
+						t.Fatalf("actions = %+v, want 1 action with confirmation=%q", resp.Actions, mf.wantProjected)
+					}
+				} else {
+					if resp.Binding != "" || len(resp.Actions) != 0 {
+						t.Fatalf("expected empty binding and 0 actions when enabled=false, got binding=%q actions=%d",
+							resp.Binding, len(resp.Actions))
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestAppManifestV1_ZeroInputAction(t *testing.T) {
 	raw := `{
 		"schemaVersion": 1,
