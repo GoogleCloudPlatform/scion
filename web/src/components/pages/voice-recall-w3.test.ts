@@ -1571,4 +1571,256 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       bodyText
     );
   });
+
+  describe('Checked as_of timestamp truthfulness (zero source reads vs verified reads)', () => {
+    const syntheticInboxGroups = (decisionsCount: number) => [
+      { id: 'decisions', state: 'ok', count: decisionsCount, capped: false },
+      { id: 'reviews_to_address', state: 'ok', count: 0, capped: false },
+      { id: 'reviews_requested', state: 'ok', count: 0, capped: false },
+      { id: 'agent_questions', state: 'ok', count: 0, capped: false },
+      { id: 'agent_secrets', state: 'ok', count: 0, capped: false },
+      { id: 'pending_secrets', state: 'ok', count: 0, capped: false },
+      { id: 'agent_commands', state: 'ok', count: 0, capped: false },
+      { id: 'unread_conversations', state: 'ok', count: 0, capped: false },
+    ];
+
+    it('hides Checked as_of across repeated refusals when zero source reads occur', async () => {
+      const { el, sock } = await mount(undefined, ['recall', 'inbox_read_v1']);
+
+      // First ambiguous / unopened-Inbox refusal (zero source reads).
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'user',
+        span_id: 'sp_u_ref1',
+        seq: 1,
+        text: 'check messages',
+        final: true,
+        utterance_id: 'utt_ref1',
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_ref1',
+        state: 'ambiguous',
+        answer_kind: 'recall',
+        as_of: '2026-12-28T22:01:00Z',
+      });
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_ref1',
+        seq: 2,
+        text: 'Do you want me to check your Scion Inbox?',
+        final: true,
+        utterance_id: 'utt_ref1',
+      });
+
+      // Repeated refusal on a follow-up turn (still zero source reads).
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'user',
+        span_id: 'sp_u_ref2',
+        seq: 3,
+        text: 'just check it',
+        final: true,
+        utterance_id: 'utt_ref2',
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_ref2',
+        state: 'ambiguous',
+        answer_kind: 'recall',
+        as_of: '2026-12-28T22:02:00Z',
+      });
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_ref2',
+        seq: 4,
+        text: 'Say "check my Scion Inbox" if you want me to open it.',
+        final: true,
+        utterance_id: 'utt_ref2',
+      });
+
+      // Unopened Inbox unavailable/ambiguous reason without spoken caption still hides Checked.
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_ref3',
+        state: 'unavailable',
+        answer_kind: 'inbox',
+        reason: 'ambiguous',
+        as_of: '2026-12-28T22:03:00Z',
+      });
+
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+
+      expect(root.querySelectorAll('[data-answer-as-of]')).toHaveLength(0);
+      expect(root.textContent ?? '').not.toContain('Checked');
+      expect(root.textContent ?? '').toContain('Do you want me to check your Scion Inbox?');
+      expect(root.textContent ?? '').toContain(
+        'Say "check my Scion Inbox" if you want me to open it.'
+      );
+      expect(root.querySelector('[data-answer-copy]')?.textContent?.trim()).toBe(
+        'Your Scion Inbox or unplayed Voice replies?'
+      );
+      expect(root.querySelectorAll('[data-answer-state="ambiguous"]')).toHaveLength(0);
+    });
+
+    it('recovers cleanly when the user confirms and opens Inbox on the next turn', async () => {
+      const { el, sock } = await mount(undefined, ['recall', 'inbox_read_v1']);
+
+      // Turn 1: ambiguous refusal, Inbox not opened.
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'user',
+        span_id: 'sp_u_rec1',
+        seq: 1,
+        text: 'anything waiting?',
+        final: true,
+        utterance_id: 'utt_rec1',
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_rec1',
+        state: 'ambiguous',
+        answer_kind: 'recall',
+        as_of: '2026-12-28T22:05:00Z',
+      });
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_rec1',
+        seq: 2,
+        text: 'Do you want me to check your Scion Inbox?',
+        final: true,
+        utterance_id: 'utt_rec1',
+      });
+      await el.updateComplete;
+
+      const root = el.shadowRoot!;
+      expect(root.querySelectorAll('[data-answer-as-of]')).toHaveLength(0);
+      expect(root.querySelector('scion-voice-inbox-card')).toBeNull();
+
+      // Turn 2: user explicitly confirms -> verified Inbox read.
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'user',
+        span_id: 'sp_u_rec2',
+        seq: 3,
+        text: 'Yes, check my Scion Inbox.',
+        final: true,
+        utterance_id: 'utt_rec2',
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_rec2',
+        state: 'verified',
+        answer_kind: 'inbox',
+        as_of: '2026-12-28T22:06:00Z',
+        sources: [
+          {
+            ref: 'i1',
+            kind: 'hub',
+            label: 'Scion Inbox',
+            recorded_at: '2026-12-28T22:06:00Z',
+          },
+        ],
+        inbox: {
+          generated_at: '2026-12-28T22:06:00Z',
+          partial: false,
+          complete: true,
+          total: 2,
+          total_capped: false,
+          href: '/profile/inbox',
+          groups: syntheticInboxGroups(2),
+        },
+      });
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_rec2',
+        seq: 4,
+        text: 'Two decisions need you.',
+        final: true,
+        utterance_id: 'utt_rec2',
+      });
+      await el.updateComplete;
+
+      // Turn 1 stays free of Checked as_of; Turn 2 renders the verified Inbox card without a duplicate footer.
+      expect(root.querySelectorAll('[data-answer-as-of]')).toHaveLength(0);
+      expect(root.querySelectorAll('[data-answer-state="ambiguous"]')).toHaveLength(0);
+      const verifiedBlock = root.querySelector('[data-answer-state="verified"]');
+      expect(verifiedBlock).not.toBeNull();
+      const inboxCard = verifiedBlock!.querySelector('scion-voice-inbox-card') as
+        | (HTMLElement & { inbox?: { generated_at: string; total: number } })
+        | null;
+      expect(inboxCard).not.toBeNull();
+      expect(inboxCard!.inbox?.generated_at).toBe('2026-12-28T22:06:00Z');
+      expect(inboxCard!.inbox?.total).toBe(2);
+    });
+
+    it('preserves truthful Checked as_of timestamps when a source read actually occurred', async () => {
+      const { el, sock } = await mount(undefined, ['recall', 'inbox_read_v1']);
+
+      // Verified recall read with cited source.
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_ok_1',
+        state: 'verified',
+        answer_kind: 'recall',
+        as_of: '2026-12-28T22:10:00Z',
+        sources: [
+          {
+            ref: 's1',
+            kind: 'reply',
+            label: 'Designer · Alpha',
+            recorded_at: '2026-12-28T22:08:00Z',
+          },
+        ],
+      });
+
+      // Verified recall read with empty result set (Hub was checked).
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_ok_2',
+        state: 'verified',
+        answer_kind: 'recall',
+        as_of: '2026-12-28T22:11:00Z',
+        sources: [],
+      });
+
+      // Unverified fallback after a real source read.
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_ok_3',
+        state: 'unverified_fallback',
+        answer_kind: 'recall',
+        as_of: '2026-12-28T22:12:00Z',
+        sources: [
+          {
+            ref: 's2',
+            kind: 'reply',
+            label: 'Builder · Beta',
+            recorded_at: '2026-12-28T22:09:00Z',
+          },
+        ],
+      });
+
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      const asOfNodes = Array.from(root.querySelectorAll('[data-answer-as-of]'));
+      expect(asOfNodes).toHaveLength(3);
+      for (const node of asOfNodes) {
+        expect(node.textContent).toContain('Checked');
+      }
+      const datetimes = asOfNodes.map((n) => n.querySelector('time')?.getAttribute('datetime'));
+      expect(datetimes).toEqual(
+        expect.arrayContaining([
+          '2026-12-28T22:10:00Z',
+          '2026-12-28T22:11:00Z',
+          '2026-12-28T22:12:00Z',
+        ])
+      );
+    });
+  });
 });
