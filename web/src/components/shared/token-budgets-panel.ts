@@ -1445,28 +1445,10 @@ export class ScionTokenBudgetsPanel extends LitElement {
               >
                 ${stateInfo.label}
               </sl-badge>
-              ${quota &&
-              (budget.token_action === 'stop_and_pause' ||
-                budget.token_action === 'suspend_and_pause')
-                ? html`
-                    <div class="action-consequence-note" data-testid="budget-action-consequence">
-                      ${tokenActionConsequence(budget.token_action)}
-                    </div>
-                  `
-                : nothing}
               ${collectionStatus?.collecting
                 ? html`<sl-badge variant="neutral" data-testid="budget-collecting-badge">
                     Collecting usage
                   </sl-badge>`
-                : nothing}
-              ${quota &&
-              (budget.token_action === 'stop_and_pause' ||
-                budget.token_action === 'suspend_and_pause')
-                ? html`
-                    <div class="action-consequence-note" data-testid="budget-action-consequence">
-                      ${tokenActionConsequence(budget.token_action)}
-                    </div>
-                  `
                 : nothing}
               ${collectionStatus?.hadGap
                 ? html`<sl-badge variant="warning" data-testid="budget-gap-badge">
@@ -1636,36 +1618,12 @@ export class ScionTokenBudgetsPanel extends LitElement {
               <div class="collection-banner" data-testid="budget-collection-notice">
                 <sl-icon name="info-circle"></sl-icon>
                 <span>
-                  ${quota &&
-                  (budget.token_action === 'stop_and_pause' ||
-                    budget.token_action === 'suspend_and_pause')
-                    ? html`
-                        <div
-                          class="action-consequence-note"
-                          data-testid="budget-action-consequence"
-                        >
-                          ${tokenActionConsequence(budget.token_action)}
-                        </div>
-                      `
-                    : nothing}
                   ${collectionStatus.collecting
                     ? html`Collecting
                       usage${collectionStatus.observationStartedAt
                         ? ` since ${formatInstantWithZone(collectionStatus.observationStartedAt)} (${formatUtcTimestamp(collectionStatus.observationStartedAt)})`
                         : ''}
                       — partial window observation.`
-                    : nothing}
-                  ${quota &&
-                  (budget.token_action === 'stop_and_pause' ||
-                    budget.token_action === 'suspend_and_pause')
-                    ? html`
-                        <div
-                          class="action-consequence-note"
-                          data-testid="budget-action-consequence"
-                        >
-                          ${tokenActionConsequence(budget.token_action)}
-                        </div>
-                      `
                     : nothing}
                   ${collectionStatus.hadGap
                     ? html` A prior observation gap occurred before reactivation.`

@@ -896,9 +896,16 @@ describe('scion-token-budgets-panel', () => {
     expect(
       el.shadowRoot?.querySelector('[data-testid="quota-pacing-next"]')?.textContent
     ).toContain('100% — Stop & pause');
+    const consequenceNodesWithCollection = el.shadowRoot?.querySelectorAll(
+      '[data-testid="budget-action-consequence"]'
+    );
+    expect(consequenceNodesWithCollection?.length).toBe(1);
+    expect(consequenceNodesWithCollection?.[0]?.textContent).toContain('loses in-memory state');
     expect(
-      el.shadowRoot?.querySelector('[data-testid="budget-action-consequence"]')?.textContent
-    ).toContain('loses in-memory state');
+      el.shadowRoot?.querySelector(
+        '[data-testid="budget-collection-notice"] [data-testid="budget-action-consequence"]'
+      )
+    ).toBeNull();
 
     // Collecting pool with can_block=true remains distinct without claiming exhaustion
     expect(el.shadowRoot?.querySelector('[data-testid="budget-collecting-badge"]')).not.toBeNull();
@@ -909,6 +916,35 @@ describe('scion-token-budgets-panel', () => {
     expect(
       el.shadowRoot?.querySelector('[data-testid="budget-state-badge"]')?.getAttribute('data-state')
     ).toBe('warn');
+
+    // Without collectionStatus, consequence note still renders exactly once
+    el.budgets = [
+      makeBudget({
+        id: 'b-stop-no-collection',
+        limit_name: 'llm_units_per_project_week',
+        unit: 'quota_millis',
+        scope_kind: 'project',
+        scope_id: 'proj-atlas',
+        window_start_utc: '2026-12-28T00:00:00Z',
+        window_end_utc: '2027-01-04T00:00:00Z',
+        as_of: '2026-12-29T18:00:00Z',
+        consumed: 35_000,
+        consumed_exact: '35000',
+        cap: 40_000,
+        cap_exact: '40000',
+        token_action: 'stop_and_pause',
+        can_block: true,
+        state: 'warn',
+      }),
+    ];
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-collection-notice"]')).toBeNull();
+    const consequenceNodesWithoutCollection = el.shadowRoot?.querySelectorAll(
+      '[data-testid="budget-action-consequence"]'
+    );
+    expect(consequenceNodesWithoutCollection?.length).toBe(1);
+    expect(consequenceNodesWithoutCollection?.[0]?.textContent).toContain('loses in-memory state');
   });
 
   it('renders agent interventions across all statuses with countdown, reasons, visible+redacted rules, and ARIA semantics', async () => {
