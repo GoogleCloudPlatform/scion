@@ -3558,6 +3558,99 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('cleans up transient success timer and foreground resume listeners on invalidate() and destroy()', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const flushPort = async (): Promise<void> => {
+      await new Promise<void>((r) => setImmediate(r));
+      await new Promise<void>((r) => setImmediate(r));
+    };
+    try {
+      let loadCount = 0;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = reqUrl(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.endsWith('/app/load') && method === 'POST') {
+            loadCount += 1;
+            return Promise.resolve(
+              makeJsonResponse({
+                seq: 1,
+                ownerDisplayName: 'Todo Agent',
+                ownerAvailability: 'available',
+                digest: 'digest-teardown',
+                actions: [EXPLAIN_ACTION],
+                enabled: true,
+                binding: `binding-teardown-${loadCount}`,
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                stateScope: 'shared',
+                state: { items: loadCount },
+                stateRevision: loadCount,
+              })
+            );
+          }
+          if (url.endsWith('/app/requests') && method === 'POST') {
+            return Promise.resolve(
+              makeJsonResponse(
+                {
+                  id: 'req-teardown-1',
+                  seq: 1,
+                  action: EXPLAIN_ACTION.name,
+                  state: 'completed',
+                  revision: 2,
+                  deadline: new Date(Date.now() + 60_000).toISOString(),
+                },
+                200
+              )
+            );
+          }
+          return Promise.resolve(makeJsonResponse({}, 404));
+        })
+      );
+
+      const docRemoveSpy = vi.spyOn(document, 'removeEventListener');
+      const winRemoveSpy = vi.spyOn(window, 'removeEventListener');
+
+      const mountP = mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+      await flushPort();
+      await vi.advanceTimersByTimeAsync(25);
+      const h = await mountP;
+      h.ctrl.openPanel();
+      h.ctrl.setAutoConfirm(true);
+      h.ctrl.closePanel();
+
+      // Complete an action so the 4s transient Done timer is active alongside bindingExpiryTimer.
+      h.propose('corr-teardown-1');
+      await flushPort();
+      expect(h.getSnap().completedFeedbackVisible).toBe(true);
+      expect(vi.getTimerCount()).toBeGreaterThanOrEqual(2);
+
+      // destroy() (via invalidate()) must clear both the transient Done timer and ResumeRefresh listeners.
+      h.ctrl.destroy();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(docRemoveSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+      expect(winRemoveSpy).toHaveBeenCalledWith('pageshow', expect.any(Function));
+
+      // Dispatching foreground return events after destroy() must not trigger /app/load.
+      const loadsAfterDestroy = loadCount;
+      const visSpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      visSpy.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      const pageShow = new Event('pageshow') as PageTransitionEvent;
+      Object.defineProperty(pageShow, 'persisted', { value: true });
+      window.dispatchEvent(pageShow);
+      await vi.advanceTimersByTimeAsync(TRANSIENT_SUCCESS_FEEDBACK_MS * 2);
+      expect(loadCount).toBe(loadsAfterDestroy);
+
+      visSpy.mockRestore();
+      docRemoveSpy.mockRestore();
+      winRemoveSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('Per-action confirmation policy (ptone/scion#13228)', () => {
