@@ -193,9 +193,10 @@ const (
 	// refused it or could not be reached), or the broker acknowledged a
 	// different launch. The launch ends not_launched with this code.
 	LaunchCodeDispatchFailed = "dispatch_failed"
-	// LaunchCodeBudgetExhausted: a usage budget (tokens or estimated USD cost)
-	// covering the agent's project, billing user, user-project, or group scope
-	// is exhausted with a blocking action (pause_new or suspend_and_pause).
+	// LaunchCodeBudgetExhausted: a usage budget (tokens, estimated USD cost,
+	// or weighted operational quota) covering the agent's project, billing
+	// user, user-project, group, or agent scope is exhausted with a blocking
+	// action (pause_new, suspend_and_pause, or stop_and_pause).
 	LaunchCodeBudgetExhausted = "budget_exhausted"
 	// LaunchCodeBudgetUnmeasured: the project sets usage.unmeasured_policy
 	// to deny while an active non-zero usage budget cap applies (tokens or

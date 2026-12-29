@@ -74,7 +74,7 @@ type BudgetThresholdCrossing struct {
 	CrossedBits    int64  // bitmask of newly crossed thresholds (UsageBudgetThresholdBit{50,80,100})
 	Consumed       int64
 	Cap            int64
-	TokenAction    string // resolved effective action: "pause_new" | "suspend_and_pause" | "notify_only"
+	TokenAction    string // resolved effective action: "pause_new" | "suspend_and_pause" | "stop_and_pause" | "notify_only"
 	StateVersion   int64
 }
 

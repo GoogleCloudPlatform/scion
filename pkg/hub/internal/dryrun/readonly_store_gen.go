@@ -5246,6 +5246,10 @@ func (r *ReadOnlyStore) RecordScheduleRun(_ context.Context, _ string, _ time.Ti
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) RecordSkippedQuotaIntervention(_ context.Context, _ store.QuotaInterventionUpsertRequest, _ string) (*store.QuotaIntervention, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) RecordTriggerFire(_ context.Context, _ string, _ time.Time, _ string, _ string) error {
 	return ErrReadOnly
 }

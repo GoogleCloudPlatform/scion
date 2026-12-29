@@ -444,6 +444,12 @@ type UsageBudgetStore interface {
 	// incoming crossing requests a stronger action (stop_and_pause > suspend_and_pause).
 	UpsertQuotaIntervention(ctx context.Context, req QuotaInterventionUpsertRequest) (*QuotaInterventionUpsertResult, error)
 
+	// RecordSkippedQuotaIntervention records a terminal skipped intervention
+	// directly for (agent_id, run_id, generation) without claiming or modifying
+	// unrelated pending rows. Preserves any existing terminal succeeded row or
+	// pending row with a stronger action.
+	RecordSkippedQuotaIntervention(ctx context.Context, req QuotaInterventionUpsertRequest, reason string) (*QuotaIntervention, error)
+
 	// GetQuotaIntervention returns one quota_interventions row by ID, or ErrNotFound.
 	GetQuotaIntervention(ctx context.Context, id string) (*QuotaIntervention, error)
 

@@ -351,6 +351,104 @@ func (s *UsageLedgerStore) UpsertQuotaIntervention(ctx context.Context, req stor
 	return nil, store.ErrVersionConflict
 }
 
+// RecordSkippedQuotaIntervention implements store.UsageBudgetStore.RecordSkippedQuotaIntervention.
+func (s *UsageLedgerStore) RecordSkippedQuotaIntervention(ctx context.Context, req store.QuotaInterventionUpsertRequest, reason string) (*store.QuotaIntervention, error) {
+	if req.AgentID == "" || req.RunID == "" {
+		return nil, fmt.Errorf("%w: agent_id and run_id are required", store.ErrInvalidInput)
+	}
+	if quotaInterventionActionRank(req.Action) == 0 {
+		return nil, fmt.Errorf("%w: unsupported intervention action %q", store.ErrInvalidInput, req.Action)
+	}
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+
+	for attempt := 0; attempt < maxQuotaInterventionCASRetries; attempt++ {
+		existing, err := s.client.QuotaIntervention.Query().
+			Where(
+				quotaintervention.AgentIDEQ(req.AgentID),
+				quotaintervention.RunIDEQ(req.RunID),
+				quotaintervention.GenerationEQ(req.Generation),
+			).
+			Only(ctx)
+		if err != nil {
+			if !ent.IsNotFound(err) {
+				return nil, mapError(err)
+			}
+			refs := mergeQuotaInterventionRuleRefs(nil, req.RuleRefs)
+			created, cErr := s.client.QuotaIntervention.Create().
+				SetID(uuid.New()).
+				SetAgentID(req.AgentID).
+				SetRunID(req.RunID).
+				SetGeneration(req.Generation).
+				SetRevision(1).
+				SetAction(req.Action).
+				SetStatus(store.QuotaInterventionStatusSkipped).
+				SetDueAt(now).
+				SetLeaseOwner("").
+				SetAttemptCount(0).
+				SetRuleRefs(refs).
+				SetNoticedAction("").
+				SetReason(reason).
+				SetLastError("").
+				SetTerminalAt(now).
+				SetCreatedAt(now).
+				SetUpdatedAt(now).
+				Save(ctx)
+			if cErr != nil {
+				if ent.IsConstraintError(cErr) {
+					continue
+				}
+				return nil, mapError(cErr)
+			}
+			return entQuotaInterventionToStore(created), nil
+		}
+
+		// Preserve terminal succeeded rows or any existing row with a stronger action.
+		if existing.Status == store.QuotaInterventionStatusSucceeded ||
+			quotaInterventionActionRank(existing.Action) > quotaInterventionActionRank(req.Action) {
+			return entQuotaInterventionToStore(existing), nil
+		}
+		if existing.Status == store.QuotaInterventionStatusSkipped && existing.Action == req.Action {
+			return entQuotaInterventionToStore(existing), nil
+		}
+
+		merged := mergeQuotaInterventionRuleRefs(existing.RuleRefs, req.RuleRefs)
+		n, uErr := s.client.QuotaIntervention.Update().
+			Where(
+				quotaintervention.IDEQ(existing.ID),
+				quotaintervention.RevisionEQ(existing.Revision),
+			).
+			SetAction(req.Action).
+			SetStatus(store.QuotaInterventionStatusSkipped).
+			SetDueAt(now).
+			SetLeaseOwner("").
+			ClearLeaseUntil().
+			SetRuleRefs(merged).
+			SetReason(reason).
+			SetLastError("").
+			SetTerminalAt(now).
+			SetRevision(existing.Revision + 1).
+			SetUpdatedAt(now).
+			Save(ctx)
+		if uErr != nil {
+			return nil, mapError(uErr)
+		}
+		if n == 0 {
+			continue
+		}
+		reloaded, rErr := s.client.QuotaIntervention.Get(ctx, existing.ID)
+		if rErr != nil {
+			return nil, mapError(rErr)
+		}
+		return entQuotaInterventionToStore(reloaded), nil
+	}
+
+	return nil, store.ErrVersionConflict
+}
+
 // GetQuotaIntervention implements store.UsageBudgetStore.GetQuotaIntervention.
 func (s *UsageLedgerStore) GetQuotaIntervention(ctx context.Context, id string) (*store.QuotaIntervention, error) {
 	uid, err := uuid.Parse(id)

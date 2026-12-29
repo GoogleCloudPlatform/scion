@@ -235,3 +235,114 @@ func TestInterventionCoordinator_NeverSuspendNeverEscalatesAndLostAckRecovery(t 
 	assert.Equal(t, store.QuotaInterventionStatusSucceeded, rows[0].Status)
 	assert.Equal(t, "already_stopped", rows[0].Reason)
 }
+
+func TestInterventionCoordinator_SkipSweepDoesNotTouchUnrelatedDueRows(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+
+	// Seed 3 unrelated due pending interventions for other agents.
+	otherAgentIDs := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	for _, aid := range otherAgentIDs {
+		_, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+			AgentID:    aid,
+			RunID:      "run-other-" + aid[:8],
+			Generation: 1,
+			Action:     store.TokenActionStopAndPause,
+			DueAt:      t0.Add(-5 * time.Second),
+			Now:        t0.Add(-35 * time.Second),
+			RuleRefs: []store.QuotaInterventionRuleRef{{
+				LimitDefID:     uuid.NewString(),
+				LimitName:      store.LimitLLMUnitsPerProjectWeek,
+				ScopeKind:      store.UsageScopeKindProject,
+				ScopeID:        "proj-other",
+				WindowStartUTC: t0.Add(-24 * time.Hour),
+				Action:         store.TokenActionStopAndPause,
+				CrossingID:     "c-other-" + aid[:8],
+			}},
+		})
+		require.NoError(t, err)
+	}
+
+	deps := &fakeInterventionDeps{
+		st:    cs,
+		hubID: "hub-a",
+		now:   t0,
+		canSuspFn: func(_ context.Context, a *store.Agent) (bool, string) {
+			if a.SuspendPolicy == store.SuspendPolicyNever {
+				return false, "never_suspend"
+			}
+			return true, ""
+		},
+	}
+	deps.enabled.Store(true)
+	coord := NewInterventionCoordinator(deps)
+
+	// Run a skip-heavy sweep across 5 never_suspend agents.
+	cands := make([]InterventionCandidate, 0, 5)
+	for i := 0; i < 5; i++ {
+		cands = append(cands, InterventionCandidate{
+			Agent: store.Agent{
+				ID:            uuid.NewString(),
+				Slug:          "skip-ag",
+				RunID:         "run-skip",
+				SuspendPolicy: store.SuspendPolicyNever,
+			},
+			Generation: 1,
+		})
+	}
+	sched := coord.ScheduleFromCrossing(ctx, InterventionCrossing{
+		CrossingID:     "c-skip-sweep",
+		LimitDefID:     uuid.NewString(),
+		LimitName:      store.LimitLLMUnitsPerProjectWeek,
+		Unit:           store.LimitUnitQuotaMillis,
+		ScopeKind:      store.UsageScopeKindProject,
+		ScopeID:        "proj-skip",
+		WindowStartUTC: t0.Add(-24 * time.Hour),
+		WindowEndUTC:   t0.Add(24 * time.Hour),
+		Consumed:       50_000,
+		Cap:            50_000,
+		Action:         store.TokenActionSuspendAndPause,
+	}, cands)
+	assert.Len(t, sched.SkippedNeverSuspend, 5)
+	assert.Empty(t, sched.ToNotice)
+
+	// Every unrelated due pending row must remain completely untouched.
+	for _, aid := range otherAgentIDs {
+		rows, err := cs.ListQuotaInterventionsByAgent(ctx, aid, 10)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, store.QuotaInterventionStatusPending, rows[0].Status)
+		assert.Equal(t, 0, rows[0].AttemptCount, "unrelated due row must not have attempt_count incremented")
+		assert.Empty(t, rows[0].LeaseOwner, "unrelated due row must not be leased by skip sweep")
+		assert.Nil(t, rows[0].LeaseUntil)
+	}
+}
+
+func TestFormatInterventionNotice_OmitsZeroPlaceholderWhenAmountsUnavailable(t *testing.T) {
+	msgWeighted := FormatInterventionNotice(InterventionCrossing{
+		LimitName: store.LimitLLMUnitsPerProjectWeek,
+		Unit:      store.LimitUnitQuotaMillis,
+	}, store.TokenActionStopAndPause, 30*time.Second)
+	assert.NotContains(t, msgWeighted, "0/0")
+	assert.Contains(t, msgWeighted, "Operational quota exhausted (llm_units_per_project_week)")
+	assert.Contains(t, msgWeighted, "gracefully stopped")
+
+	msgCost := FormatInterventionNotice(InterventionCrossing{
+		LimitName: store.LimitLLMCostUSDPerProjectMonth,
+		Unit:      store.LimitUnitUSDMicros,
+	}, store.TokenActionStopAndPause, 30*time.Second)
+	assert.NotContains(t, msgCost, "0/0")
+	assert.Contains(t, msgCost, "Estimated cost budget exhausted (llm_cost_usd_per_project_month)")
+
+	msgTok := FormatInterventionNotice(InterventionCrossing{
+		LimitName: store.LimitLLMTokensPerProjectDay,
+		Unit:      store.LimitUnitTokens,
+	}, store.TokenActionSuspendAndPause, 30*time.Second)
+	assert.NotContains(t, msgTok, "0/0")
+	assert.Contains(t, msgTok, "Token budget exhausted (llm_tokens_per_project_day)")
+	assert.Contains(t, msgTok, "gracefully suspended")
+}

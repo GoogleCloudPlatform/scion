@@ -259,20 +259,32 @@ func (c *InterventionCoordinator) Wake() {
 
 // FormatInterventionNotice builds an action-specific running-agent grace
 // notice that explicitly distinguishes a graceful stop (loss of in-memory
-// state) from a resumable suspend.
+// state) from a resumable suspend. When cap is unavailable (<= 0), the
+// consumed/cap parenthetical is omitted so notices never render "0/0".
 func FormatInterventionNotice(crossing InterventionCrossing, action string, gracePeriod time.Duration) string {
 	graceStr := gracePeriod.Truncate(time.Second).String()
 	var amountDesc string
-	switch crossing.Unit {
-	case store.LimitUnitUSDMicros:
-		amountDesc = fmt.Sprintf("Estimated cost budget exhausted (%s: %s/%s est.)",
-			crossing.LimitName, pricing.FormatUSDMicros(crossing.Consumed), pricing.FormatUSDMicros(crossing.Cap))
-	case store.LimitUnitQuotaMillis:
-		amountDesc = fmt.Sprintf("Operational quota exhausted (%s: %s/%s units)",
-			crossing.LimitName, FormatQuotaUnitsHuman(crossing.Consumed), FormatQuotaUnitsHuman(crossing.Cap))
-	default:
-		amountDesc = fmt.Sprintf("Token budget exhausted (%s: %d/%d tokens)",
-			crossing.LimitName, crossing.Consumed, crossing.Cap)
+	if crossing.Cap > 0 {
+		switch crossing.Unit {
+		case store.LimitUnitUSDMicros:
+			amountDesc = fmt.Sprintf("Estimated cost budget exhausted (%s: %s/%s est.)",
+				crossing.LimitName, pricing.FormatUSDMicros(crossing.Consumed), pricing.FormatUSDMicros(crossing.Cap))
+		case store.LimitUnitQuotaMillis:
+			amountDesc = fmt.Sprintf("Operational quota exhausted (%s: %s/%s units)",
+				crossing.LimitName, FormatQuotaUnitsHuman(crossing.Consumed), FormatQuotaUnitsHuman(crossing.Cap))
+		default:
+			amountDesc = fmt.Sprintf("Token budget exhausted (%s: %d/%d tokens)",
+				crossing.LimitName, crossing.Consumed, crossing.Cap)
+		}
+	} else {
+		switch crossing.Unit {
+		case store.LimitUnitUSDMicros:
+			amountDesc = fmt.Sprintf("Estimated cost budget exhausted (%s)", crossing.LimitName)
+		case store.LimitUnitQuotaMillis:
+			amountDesc = fmt.Sprintf("Operational quota exhausted (%s)", crossing.LimitName)
+		default:
+			amountDesc = fmt.Sprintf("Token budget exhausted (%s)", crossing.LimitName)
+		}
 	}
 	if action == store.TokenActionStopAndPause {
 		return fmt.Sprintf(
@@ -393,7 +405,7 @@ func (c *InterventionCoordinator) recordSkippedAtSchedule(
 	skipReason string,
 	now time.Time,
 ) {
-	upsertRes, err := st.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+	if _, err := st.RecordSkippedQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
 		AgentID:    agentID,
 		RunID:      runID,
 		Generation: generation,
@@ -401,24 +413,9 @@ func (c *InterventionCoordinator) recordSkippedAtSchedule(
 		DueAt:      now,
 		Now:        now,
 		RuleRefs:   []store.QuotaInterventionRuleRef{ruleRef},
-	})
-	if err != nil || upsertRes == nil || upsertRes.Suppressed || upsertRes.Intervention == nil {
-		return
-	}
-	// If an existing pending row already had a stronger action (stop_and_pause),
-	// do NOT overwrite it with a suspend skip!
-	if upsertRes.Intervention.Action != action {
-		return
-	}
-	owner := c.ownerID()
-	claimed, err := st.ClaimDueQuotaInterventions(ctx, now, owner, 10*time.Second, 20)
-	if err != nil {
-		return
-	}
-	for _, iv := range claimed {
-		if iv.ID == upsertRes.Intervention.ID && iv.Action == action {
-			_, _ = st.FinalizeQuotaIntervention(ctx, iv.ID, owner, iv.Revision, store.QuotaInterventionStatusSkipped, skipReason, "", now)
-		}
+	}, skipReason); err != nil {
+		c.logger().Warn("quota intervention skip record failed",
+			"agent_id", agentID, "run_id", runID, "action", action, "reason", skipReason, "error", err)
 	}
 }
 
@@ -611,8 +608,14 @@ func (c *InterventionCoordinator) processClaimed(ctx context.Context, iv *store.
 				Unit:      store.LimitUnitQuotaMillis,
 				Action:    strongestAction,
 			}
-			if len(ruleRefs) > 0 {
-				crossing.LimitName = ruleRefs[0].LimitName
+			for _, ref := range ruleRefs {
+				if ref.Action == strongestAction {
+					crossing.LimitName = ref.LimitName
+					if spec, ok := store.UsageBudgetLimitSpecByName(ref.LimitName); ok {
+						crossing.Unit = spec.Unit
+					}
+					break
+				}
 			}
 			c.DispatchNotices(ctx, crossing, []NoticeTarget{{Agent: *agent, Intervention: upsertRes.Intervention}})
 		}
