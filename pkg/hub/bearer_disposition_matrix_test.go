@@ -136,6 +136,54 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.cli_releases experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.cli_releases and drives DELETE with admin session, non-admin session, UAT, agent, Broker-OBO, and test-admin",
 		Pin:    "TestCLIReleases_AuthzMatrix",
 	},
+	{OperationID: "hub.artifactbuildpacks.read", Method: "GET", Pattern: "/api/v1/admin/artifact-build-packs"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives GET with admin session, custom hub.config role, UAT, broker, and test-admin",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
+	{OperationID: "hub.artifactbuildpacks.read", Method: "GET", Pattern: "/api/v1/admin/artifact-build-packs/{id}/{version}/export"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives GET with admin session, custom hub.config role, UAT, broker, and test-admin",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
+	{OperationID: "hub.artifactbuildpacks.manage", Method: "POST", Pattern: "/api/v1/admin/artifact-build-packs/validate"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives POST with admin session, custom hub.config role, UAT, broker, and test-admin",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
+	{OperationID: "hub.artifactbuildpacks.manage", Method: "POST", Pattern: "/api/v1/admin/artifact-build-packs/install"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives POST with admin session, custom hub.config role, UAT, broker, and test-admin",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
+	{OperationID: "hub.artifactbuildpacks.manage", Method: "POST", Pattern: "/api/v1/admin/artifact-build-packs/{id}/{version}/retire"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives POST with admin session, custom hub.config role, UAT, broker, and test-admin",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
+	{OperationID: "project.artifactbuildpacks.manage", Method: "GET", Pattern: "/api/v1/projects/{id}/admin/artifact-build-packs"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives GET with project-admin session, nonmember Hub admin, UAT, broker, and test-admin",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
+	{OperationID: "project.artifactbuildpacks.manage", Method: "POST", Pattern: "/api/v1/projects/{id}/admin/artifact-build-packs/validate"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives POST with project-admin session, nonmember Hub admin, UAT, broker, and test-admin",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
+	{OperationID: "project.artifactbuildpacks.manage", Method: "POST", Pattern: "/api/v1/projects/{id}/admin/artifact-build-packs/install"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives POST with project-admin session, nonmember Hub admin, UAT, broker, and test-admin",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
+	{OperationID: "project.artifactbuildpacks.manage", Method: "POST", Pattern: "/api/v1/projects/{id}/admin/artifact-build-packs/{packId}/{version}/retire"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives POST with project-admin session, nonmember Hub admin, UAT, broker, and test-admin",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
+	{OperationID: "project.artifactbuildpacks.manage", Method: "GET", Pattern: "/api/v1/projects/{id}/admin/artifact-build-packs/{packId}/{version}/export"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives GET with project-admin session, nonmember Hub admin, UAT, broker, and test-admin",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
+	{OperationID: "project.artifactbuildpacks.list", Method: "GET", Pattern: "/api/v1/projects/{id}/artifact-build-packs"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives GET with project-member session, project-bound agent JWT, UAT, and broker credentials",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
+	{OperationID: "project.artifactbuildpacks.read", Method: "GET", Pattern: "/api/v1/projects/{id}/artifact-build-packs/{scope}/{packId}/{version}/source"}: {
+		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives GET with project-member session, project-bound agent JWT, UAT, and broker credentials",
+		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
+	},
 	{OperationID: "agent.mcpauth.read", Method: "GET", Pattern: "/api/v1/agents/{id}/mcp-auth/servers"}: {
 		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission, bearer/agent refusal, and owner isolation",
 		Pin:    "TestMCPAuth_ListServers_DiscoveryAndAuthz",
@@ -1973,21 +2021,23 @@ var agentProjectReadRefusedForAllAgents = map[liveInventoryKey]agentProjectReadR
 // They are NOT counted as enforced and are staleness-checked so any route that
 // begins passing the positive control must be promoted out of this list.
 var agentProjectReadFixturePending = map[liveInventoryKey]string{
-	{"schedule.event.read", http.MethodGet, "/api/v1/projects/{projectId}/scheduled-events/{id}/output"}:       "requires an exec-type scheduled event with captured output and live agent:attach on the target agent",
-	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies"}:                   "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
-	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies/{policyId}"}:        "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
-	{"trigger.proposals.read", http.MethodGet, "/api/v1/projects/{projectId}/rule-proposals"}:                  "answers 404 while hub.rule_proposals experiment is off in the bearer-matrix fixture",
-	{"trigger.proposals.read", http.MethodGet, "/api/v1/projects/{projectId}/rule-proposals/{id}"}:             "answers 404 while hub.rule_proposals experiment is off in the bearer-matrix fixture",
-	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-key"}:                               "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
-	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-known-hosts"}:                       "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
-	{"project.triggersources.github.read", http.MethodGet, "/api/v1/projects/{id}/trigger-sources/github"}:     "answers 404 while hub.github_triggers experiment is off in the bearer-matrix fixture; with it on, TestProjectGitHubTriggerSettings_AgentJWT is the positive control (in-scope agent 200, redacted) and pins the end-to-end 403, while TestProjectGitHubTriggerSettings_AgentGetPreLookupGuards pins the handler-level ScopeProjectRead check",
-	{"chat.reaction.list.group", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}:  "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
-	{"chat.reaction.list.direct", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}: "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
-	{"project.presence.read", http.MethodGet, "/api/v1/projects/{id}/presence"}:                                "answers 404 while hub.user_presence experiment is off in the bearer-matrix fixture; TestUserPresence_EndToEndAndSecurityInvariants enables it and drives agent same-project and cross-project GET",
-	{"desktop.list", http.MethodGet, "/api/v1/projects/{id}/desktops"}:                                         "answers 404 while the hub.desktops experiment is off in the bearer-matrix fixture; TestComponent_ExperimentGating_AndSeparateProjectEligibility (pkg/hub/desktops) drives it with the experiment and project opt-in on",
-	{"desktop.read", http.MethodGet, "/api/v1/desktops/{id}"}:                                                  "answers 404 for the placeholder desktop id (no desktop fixture, hub.desktops off) in the bearer-matrix fixture; TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource (pkg/hub/desktops) drives it with a seeded desktop",
-	{"desktop.control.recipients", http.MethodGet, "/api/v1/desktops/{id}/control/recipients"}:                 "answers 404 for the placeholder desktop id (no desktop fixture, hub.desktops off) in the bearer-matrix fixture; TestComponent_PassRecipients_TabLabelsAndHandoffRevalidation (pkg/hub/desktops) drives it with a seeded desktop",
-	{"desktop.stream", http.MethodGet, "/api/v1/desktops/{id}/stream"}:                                         "answers 404 for the placeholder desktop id (no desktop fixture, hub.desktops off) and needs a WebSocket upgrade and a participant row in the bearer-matrix fixture; TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource (pkg/hub/desktops) drives the participant gate",
+	{"schedule.event.read", http.MethodGet, "/api/v1/projects/{projectId}/scheduled-events/{id}/output"}:                                "requires an exec-type scheduled event with captured output and live agent:attach on the target agent",
+	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies"}:                                            "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
+	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies/{policyId}"}:                                 "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
+	{"trigger.proposals.read", http.MethodGet, "/api/v1/projects/{projectId}/rule-proposals"}:                                           "answers 404 while hub.rule_proposals experiment is off in the bearer-matrix fixture",
+	{"trigger.proposals.read", http.MethodGet, "/api/v1/projects/{projectId}/rule-proposals/{id}"}:                                      "answers 404 while hub.rule_proposals experiment is off in the bearer-matrix fixture",
+	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-key"}:                                                        "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
+	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-known-hosts"}:                                                "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
+	{"project.triggersources.github.read", http.MethodGet, "/api/v1/projects/{id}/trigger-sources/github"}:                              "answers 404 while hub.github_triggers experiment is off in the bearer-matrix fixture; with it on, TestProjectGitHubTriggerSettings_AgentJWT is the positive control (in-scope agent 200, redacted) and pins the end-to-end 403, while TestProjectGitHubTriggerSettings_AgentGetPreLookupGuards pins the handler-level ScopeProjectRead check",
+	{"chat.reaction.list.group", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}:                           "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
+	{"chat.reaction.list.direct", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}/reactions"}:                          "answers 404 while web.chat_reactions experiment is off in the bearer-matrix fixture",
+	{"project.presence.read", http.MethodGet, "/api/v1/projects/{id}/presence"}:                                                         "answers 404 while hub.user_presence experiment is off in the bearer-matrix fixture; TestUserPresence_EndToEndAndSecurityInvariants enables it and drives agent same-project and cross-project GET",
+	{"desktop.list", http.MethodGet, "/api/v1/projects/{id}/desktops"}:                                                                  "answers 404 while the hub.desktops experiment is off in the bearer-matrix fixture; TestComponent_ExperimentGating_AndSeparateProjectEligibility (pkg/hub/desktops) drives it with the experiment and project opt-in on",
+	{"desktop.read", http.MethodGet, "/api/v1/desktops/{id}"}:                                                                           "answers 404 for the placeholder desktop id (no desktop fixture, hub.desktops off) in the bearer-matrix fixture; TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource (pkg/hub/desktops) drives it with a seeded desktop",
+	{"desktop.control.recipients", http.MethodGet, "/api/v1/desktops/{id}/control/recipients"}:                                          "answers 404 for the placeholder desktop id (no desktop fixture, hub.desktops off) in the bearer-matrix fixture; TestComponent_PassRecipients_TabLabelsAndHandoffRevalidation (pkg/hub/desktops) drives it with a seeded desktop",
+	{"desktop.stream", http.MethodGet, "/api/v1/desktops/{id}/stream"}:                                                                  "answers 404 for the placeholder desktop id (no desktop fixture, hub.desktops off) and needs a WebSocket upgrade and a participant row in the bearer-matrix fixture; TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource (pkg/hub/desktops) drives the participant gate",
+	{"project.artifactbuildpacks.list", http.MethodGet, "/api/v1/projects/{id}/artifact-build-packs"}:                                   "answers 404 while hub.artifact_build_packs experiment is off in the bearer-matrix fixture; TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings enables it and verifies agent project:read scope enforcement",
+	{"project.artifactbuildpacks.read", http.MethodGet, "/api/v1/projects/{id}/artifact-build-packs/{scope}/{packId}/{version}/source"}: "answers 404 while hub.artifact_build_packs experiment is off in the bearer-matrix fixture; TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings enables it and verifies agent project:read scope enforcement",
 }
 
 // agentProjectReadPositiveAdmitted reports whether rec represents a valid

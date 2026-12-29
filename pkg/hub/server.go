@@ -10097,11 +10097,11 @@ func (s *Server) registerRoutes() {
 
 	// HTML artifact build-pack catalogs (hub.artifact_build_packs; 404 while off).
 	s.artifactPackHandlers = artifactpacks.NewHandlers(artifactPacksDeps{s})
-	s.mux.HandleFunc("GET /api/v1/admin/artifact-build-packs", s.requireExperiment(experiments.ArtifactBuildPacks, s.guarded("GET /api/v1/admin/artifact-build-packs", s.artifactPackHandlers.HandleHubAdminRoot)))
-	s.mux.HandleFunc("POST /api/v1/admin/artifact-build-packs/validate", s.requireExperiment(experiments.ArtifactBuildPacks, s.guarded("POST /api/v1/admin/artifact-build-packs/validate", s.artifactPackHandlers.HandleHubAdminRoot)))
-	s.mux.HandleFunc("POST /api/v1/admin/artifact-build-packs/install", s.requireExperiment(experiments.ArtifactBuildPacks, s.guarded("POST /api/v1/admin/artifact-build-packs/install", s.artifactPackHandlers.HandleHubAdminRoot)))
-	s.mux.HandleFunc("POST /api/v1/admin/artifact-build-packs/{id}/{version}/retire", s.requireExperiment(experiments.ArtifactBuildPacks, s.guarded("POST /api/v1/admin/artifact-build-packs/{id}/{version}/retire", s.artifactPackHandlers.HandleHubAdminRoot)))
-	s.mux.HandleFunc("GET /api/v1/admin/artifact-build-packs/{id}/{version}/export", s.requireExperiment(experiments.ArtifactBuildPacks, s.guarded("GET /api/v1/admin/artifact-build-packs/{id}/{version}/export", s.artifactPackHandlers.HandleHubAdminRoot)))
+	s.mux.HandleFunc("GET /api/v1/admin/artifact-build-packs", s.guarded("GET /api/v1/admin/artifact-build-packs", s.requireExperiment(experiments.ArtifactBuildPacks, s.artifactPackHandlers.HandleHubAdminRoot)))
+	s.mux.HandleFunc("POST /api/v1/admin/artifact-build-packs/validate", s.guarded("POST /api/v1/admin/artifact-build-packs/validate", s.requireExperiment(experiments.ArtifactBuildPacks, s.artifactPackHandlers.HandleHubAdminRoot)))
+	s.mux.HandleFunc("POST /api/v1/admin/artifact-build-packs/install", s.guarded("POST /api/v1/admin/artifact-build-packs/install", s.requireExperiment(experiments.ArtifactBuildPacks, s.artifactPackHandlers.HandleHubAdminRoot)))
+	s.mux.HandleFunc("POST /api/v1/admin/artifact-build-packs/{id}/{version}/retire", s.guarded("POST /api/v1/admin/artifact-build-packs/{id}/{version}/retire", s.requireExperiment(experiments.ArtifactBuildPacks, s.artifactPackHandlers.HandleHubAdminRoot)))
+	s.mux.HandleFunc("GET /api/v1/admin/artifact-build-packs/{id}/{version}/export", s.guarded("GET /api/v1/admin/artifact-build-packs/{id}/{version}/export", s.requireExperiment(experiments.ArtifactBuildPacks, s.artifactPackHandlers.HandleHubAdminRoot)))
 	s.mux.HandleFunc("/api/v1/admin/project-defaults", s.guarded("/api/v1/admin/project-defaults", s.handleAdminProjectDefaults))
 	s.mux.HandleFunc("/api/v1/admin/messaging", s.guarded("/api/v1/admin/messaging", s.handleAdminMessaging))
 	s.mux.HandleFunc("/api/v1/admin/experiments", s.guarded("/api/v1/admin/experiments", s.handleAdminExperiments))
