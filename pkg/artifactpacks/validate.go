@@ -280,11 +280,11 @@ func validateHTMLReferences(relPath string, raw []byte, sourceRelFiles map[strin
 					Message: "<base> elements are not allowed in build packs",
 				})
 			}
-			if tag == "style" && tt == xhtml.StartTagToken {
+			if tag == "style" {
 				inStyle = true
 				styleBuf.Reset()
 			}
-			if tag == "script" && tt == xhtml.StartTagToken {
+			if tag == "script" {
 				inScript = true
 			}
 
