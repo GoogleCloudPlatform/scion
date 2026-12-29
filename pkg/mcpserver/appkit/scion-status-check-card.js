@@ -55,6 +55,12 @@
     return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0;
   }
 
+  function normalizeConfirmation(v) {
+    if (v === undefined || v === '' || v === 'default') return 'default';
+    if (v === 'none') return 'none';
+    return 'always';
+  }
+
   function validateFieldSchema(schema) {
     if (!isPlainObject(schema)) return false;
     if (typeof schema.kind !== 'string' || !VALID_FIELD_KINDS[schema.kind]) return false;
@@ -100,6 +106,7 @@
         name: act.name,
         label: safeString(act.label, act.name),
         mode: safeString(act.mode, 'request'),
+        confirmation: normalizeConfirmation(act.confirmation),
         input: {},
         output: outputCopy,
       };
@@ -200,6 +207,7 @@
       phase: safeString(src.phase, 'idle'),
       canRun: safeBool(src.canRun),
       canRecover: safeBool(src.canRecover),
+      allowSkipConfirmation: src.allowSkipConfirmation === false ? false : true,
       skipConfirmationActive: safeBool(src.skipConfirmationActive),
       reviewOpen: safeBool(src.reviewOpen),
       reviewInputSummary: safeString(src.reviewInputSummary, '{}'),
@@ -524,7 +532,7 @@
     });
     controls.appendChild(runBtn);
 
-    if (m.skipConfirmationActive) {
+    if (m.skipConfirmationActive && m.allowSkipConfirmation) {
       var skipBadge = this._el(doc, 'span', 'badge', 'Confirmation off');
       skipBadge.setAttribute('data-kit-skip-indicator', 'true');
       controls.appendChild(skipBadge);
@@ -558,19 +566,21 @@
       dl.appendChild(this._el(doc, 'dd', '', m.reviewInputSummary));
       review.appendChild(dl);
 
-      var cbLabel = this._el(doc, 'label', 'checkbox-label');
-      var cb = doc.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = this._reviewDraftSkip;
-      cb.setAttribute('data-kit-skip-checkbox', 'true');
-      cb.addEventListener('change', function () {
-        self._reviewDraftSkip = Boolean(cb.checked);
-      });
-      cbLabel.appendChild(cb);
-      cbLabel.appendChild(
-        doc.createTextNode('Skip confirmation for this action while this card is open')
-      );
-      review.appendChild(cbLabel);
+      if (m.allowSkipConfirmation) {
+        var cbLabel = this._el(doc, 'label', 'checkbox-label');
+        var cb = doc.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = this._reviewDraftSkip;
+        cb.setAttribute('data-kit-skip-checkbox', 'true');
+        cb.addEventListener('change', function () {
+          self._reviewDraftSkip = Boolean(cb.checked);
+        });
+        cbLabel.appendChild(cb);
+        cbLabel.appendChild(
+          doc.createTextNode('Skip confirmation for this action while this card is open')
+        );
+        review.appendChild(cbLabel);
+      }
 
       var reviewActions = this._el(doc, 'div', 'controls');
       var confirmBtn = this._el(
@@ -585,7 +595,7 @@
       confirmBtn.addEventListener('click', function () {
         confirmBtn.disabled = true;
         self._emit('scion-check-confirm', {
-          skipConfirmation: Boolean(self._reviewDraftSkip),
+          skipConfirmation: m.allowSkipConfirmation ? Boolean(self._reviewDraftSkip) : false,
         });
       });
       reviewActions.appendChild(confirmBtn);

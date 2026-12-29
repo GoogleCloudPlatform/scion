@@ -22,11 +22,19 @@ import {
   resetServerFlagStateForTests,
   setFeatureFlag,
 } from '../../utils/feature-flags.js';
-import { safeAppErrorMessage, validateAndNormalizeAppInput } from '../../client/artifacts-app.js';
+import {
+  APP_LOAD_CAPABILITY_ACTION_CONFIRMATION,
+  resolveActionConfirmation,
+  safeAppErrorMessage,
+  validateAndNormalizeAppInput,
+  type AppActionContract,
+} from '../../client/artifacts-app.js';
 import { APP_BRIDGE_PROTOCOL } from './app-bridge.js';
 import {
   AUTO_CONFIRM_BURST_LIMIT,
+  AUTO_CONFIRM_BURST_WINDOW_MS,
   AUTO_CONFIRM_PAUSED_BURST_REASON,
+  PROMPT_FREE_RATE_LIMIT_MESSAGE,
   ArtifactAppController,
   clearAllAutoConfirmStorage,
   type ArtifactAppStateSnapshot,
@@ -2814,5 +2822,516 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     expect(h.getSnap().reviewGestureBlocking).toBe(false);
 
     h.ctrl.destroy();
+  });
+});
+
+describe('Per-action confirmation policy (ptone/scion#13228)', () => {
+  const origFetch = globalThis.fetch;
+
+  const MAKE_MOVE_ACTION: AppActionContract = {
+    name: 'make_move',
+    label: 'Play cell',
+    mode: 'typed',
+    confirmation: 'none',
+    input: {
+      cell: { kind: 'integer', type: 'integer', minimum: 0, maximum: 8 },
+    },
+    output: {
+      ok: { kind: 'boolean', type: 'boolean' },
+    },
+  };
+
+  const NEW_GAME_ACTION: AppActionContract = {
+    name: 'new_game',
+    label: 'New game',
+    mode: 'typed',
+    input: {},
+    output: {
+      ok: { kind: 'boolean', type: 'boolean' },
+    },
+  };
+
+  const RESET_SCORES_ACTION: AppActionContract = {
+    name: 'reset_scores',
+    label: 'Reset board & scores',
+    mode: 'typed',
+    confirmation: 'always',
+    input: {},
+    output: {
+      ok: { kind: 'boolean', type: 'boolean' },
+    },
+  };
+
+  const TTT_ACTIONS: AppActionContract[] = [MAKE_MOVE_ACTION, NEW_GAME_ACTION, RESET_SCORES_ACTION];
+
+  beforeEach(() => {
+    clearAllAutoConfirmStorage();
+    window.__SCION_FEATURES__ = {};
+    resetServerFlagStateForTests();
+  });
+
+  afterEach(() => {
+    clearAllAutoConfirmStorage();
+    globalThis.fetch = origFetch;
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  it('normalizes confirmation fail-closed via resolveActionConfirmation', () => {
+    expect(resolveActionConfirmation(undefined)).toBe('default');
+    expect(resolveActionConfirmation(null)).toBe('default');
+    expect(resolveActionConfirmation({})).toBe('default');
+    expect(resolveActionConfirmation({ confirmation: undefined })).toBe('default');
+    expect(
+      resolveActionConfirmation({
+        confirmation: '' as unknown as AppActionContract['confirmation'],
+      })
+    ).toBe('default');
+    expect(resolveActionConfirmation({ confirmation: 'default' })).toBe('default');
+    expect(resolveActionConfirmation({ confirmation: 'none' })).toBe('none');
+    expect(resolveActionConfirmation({ confirmation: 'always' })).toBe('always');
+    // Unrecognized non-empty values fail closed to 'always'
+    for (const bad of ['never', 'NONE', 'prompt', 'optional', null, 123, false]) {
+      expect(
+        resolveActionConfirmation({
+          confirmation: bad as unknown as AppActionContract['confirmation'],
+        })
+      ).toBe('always');
+    }
+  });
+
+  async function mountStatefulTTT(opts?: {
+    actions?: AppActionContract[];
+    requestStatus?: number;
+    requestErrorCode?: string;
+    holdWait?: boolean;
+  }) {
+    let postCount = 0;
+    let stateRev = 1;
+    let boardState = '_________';
+    let releaseWait: (() => void) | null = null;
+    const postedActions: Array<{ action: string; input: Record<string, unknown> }> = [];
+    const loadCapabilities: string[][] = [];
+    const actions = opts?.actions ?? TTT_ACTIONS;
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = reqUrl(input);
+      if (url.endsWith('/app/load')) {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+          capabilities?: string[];
+        };
+        loadCapabilities.push(Array.isArray(body.capabilities) ? body.capabilities : []);
+        return Promise.resolve(
+          makeJsonResponse({
+            seq: 1,
+            ownerDisplayName: 'Game Agent',
+            ownerAvailability: 'available',
+            digest: 'sha256-ttt-v1',
+            actions,
+            enabled: true,
+            binding: 'ab1.ttt.binding',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            stateScope: 'shared',
+            state: { board: boardState },
+            stateRevision: stateRev,
+          })
+        );
+      }
+      if (url.endsWith('/app/requests') && init?.method === 'POST') {
+        postCount += 1;
+        const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as {
+          action: string;
+          input: Record<string, unknown>;
+        };
+        postedActions.push({ action: body.action, input: body.input });
+        if (opts?.requestStatus && opts.requestStatus >= 400) {
+          return Promise.resolve(
+            makeJsonResponse(
+              { error: { code: opts.requestErrorCode ?? 'request_failed', message: 'err' } },
+              opts.requestStatus
+            )
+          );
+        }
+        return Promise.resolve(
+          makeJsonResponse(
+            {
+              id: `ttt-req-${postCount}`,
+              seq: 1,
+              state: 'queued',
+              revision: 1,
+              deadline: new Date(Date.now() + 300_000).toISOString(),
+            },
+            202
+          )
+        );
+      }
+      if (url.includes('/wait')) {
+        const respondCompleted = () => {
+          stateRev += 1;
+          boardState = `____X____`;
+          return makeJsonResponse({
+            id: `ttt-req-${postCount}`,
+            seq: 1,
+            action: postedActions[postedActions.length - 1]?.action ?? 'make_move',
+            state: 'completed',
+            revision: 2,
+            createdAt: new Date().toISOString(),
+            deadline: new Date(Date.now() + 300_000).toISOString(),
+            completedAt: new Date().toISOString(),
+            result: { ok: true },
+          });
+        };
+        if (opts?.holdWait) {
+          return new Promise<Response>((resolve) => {
+            releaseWait = () => resolve(respondCompleted());
+          });
+        }
+        return Promise.resolve(respondCompleted());
+      }
+      return Promise.resolve(makeJsonResponse({ error: 'unexpected' }, 404));
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    let snap: ArtifactAppStateSnapshot | null = null;
+    const ctrl = new ArtifactAppController((s) => {
+      snap = s;
+    });
+    const mock = makeMockIframe();
+    await ctrl.mount(mock.iframe, {
+      artifactId: 'art-ttt',
+      seq: 1,
+      isCurrentVersion: true,
+      viewerId: 'user-ada',
+      allowedFiles: ['index.html'],
+    });
+    const framePort = mock.getPort();
+    const { mountId, generation } = mock.getBoot();
+    const frameMessages: Record<string, unknown>[] = [];
+    framePort.onmessage = (e: MessageEvent) => {
+      frameMessages.push(e.data as Record<string, unknown>);
+    };
+    framePort.start();
+    framePort.postMessage({
+      protocol: APP_BRIDGE_PROTOCOL,
+      mountId,
+      generation,
+      type: 'ready',
+      correlationId: 'frame:ready',
+      payload: { channels: ['app'], file: 'index.html' },
+    });
+    await flush();
+
+    const propose = (
+      correlationId: string,
+      action: string,
+      input: Record<string, unknown> = {}
+    ) => {
+      framePort.postMessage({
+        protocol: APP_BRIDGE_PROTOCOL,
+        mountId,
+        generation,
+        type: 'propose',
+        correlationId,
+        payload: { action, input },
+      });
+    };
+
+    return {
+      ctrl,
+      framePort,
+      mountId,
+      generation,
+      frameMessages,
+      propose,
+      getSnap: () => snap!,
+      getPostCount: () => postCount,
+      getPostedActions: () => postedActions,
+      getLoadCapabilities: () => loadCapabilities,
+      releaseWait: () => releaseWait?.(),
+    };
+  }
+
+  it('executes confirmation: "none" immediately on fresh open while keeping panel collapsed and pushing refreshed state', async () => {
+    const h = await mountStatefulTTT();
+    expect(h.getLoadCapabilities()[0]).toContain(APP_LOAD_CAPABILITY_ACTION_CONFIRMATION);
+    expect(h.getSnap().autoConfirm).toBe(false);
+    expect(h.getSnap().panelOpen).toBe(false);
+
+    // First click on make_move dispatches immediately with 0 dialogs.
+    h.propose('move-1', 'make_move', { cell: 4 });
+    await flush();
+
+    expect(h.getPostCount()).toBe(1);
+    expect(h.getPostedActions()[0]).toEqual({ action: 'make_move', input: { cell: 4 } });
+    expect(h.getSnap().pendingProposal).toBeNull();
+    expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().activeRequest?.state).toBe('completed');
+    expect(
+      h.frameMessages.some((m) => m.type === 'completed' && m.correlationId === 'move-1')
+    ).toBe(true);
+    // Refreshed state (revision 2) pushed to iframe.
+    expect(
+      h.frameMessages.some(
+        (m) => m.type === 'state' && (m.payload as Record<string, unknown>).revision === 2
+      )
+    ).toBe(true);
+
+    h.ctrl.destroy();
+  });
+
+  it('keeps polling confirmation: "none" when closePanel() is called while in-flight', async () => {
+    const h = await mountStatefulTTT({ holdWait: true });
+    h.ctrl.openPanel();
+    expect(h.getSnap().panelOpen).toBe(true);
+
+    h.propose('move-inflight', 'make_move', { cell: 4 });
+    await flush();
+    expect(h.getPostCount()).toBe(1);
+    expect(h.getSnap().polling).toBe(true);
+
+    // Closing the panel while the prompt-free request is in-flight keeps polling alive.
+    h.ctrl.closePanel();
+    expect(h.getSnap().panelOpen).toBe(false);
+    expect(h.getSnap().polling).toBe(true);
+
+    h.releaseWait();
+    await flush();
+    expect(h.getSnap().activeRequest?.state).toBe('completed');
+    expect(
+      h.frameMessages.some((m) => m.type === 'completed' && m.correlationId === 'move-inflight')
+    ).toBe(true);
+    expect(
+      h.frameMessages.some(
+        (m) => m.type === 'state' && (m.payload as Record<string, unknown>).revision === 2
+      )
+    ).toBe(true);
+
+    h.ctrl.destroy();
+  });
+
+  it('keeps armed Review pick isolated (1 selection, 0 proposals) and declines separately injected proposals with review_active (hr-arch regression)', async () => {
+    const h = await mountStatefulTTT();
+    expect(h.getSnap().autoConfirm).toBe(false);
+
+    // 1. Normal armed B2 pick: review bridge captures selection; 0 proposals, 0 POSTs, 0 pending mark.
+    const reviewSelections: unknown[] = [];
+    h.ctrl.setReviewBridge(
+      {
+        handleSharedMessage: (e: MessageEvent) => {
+          reviewSelections.push(e.data);
+        },
+        attachSharedPort: vi.fn(),
+        setTheme: vi.fn(),
+        detach: vi.fn(),
+      } as unknown as Parameters<ArtifactAppController['setReviewBridge']>[0],
+      true
+    );
+    h.ctrl.setReviewGestureBlocking(true, 'review_arm');
+    h.framePort.postMessage({
+      protocol: 'scion.review.v1',
+      type: 'pick',
+      payload: { selector: '[data-cell="4"]', label: 'B2' },
+    });
+    await flush();
+    expect(reviewSelections).toHaveLength(1);
+    expect(h.getPostCount()).toBe(0);
+    expect(h.getSnap().pendingProposal).toBeNull();
+    expect(h.frameMessages.filter((m) => m.type === 'accepted' || m.type === 'declined')).toEqual(
+      []
+    );
+
+    // 2. Separately injected propose while armed -> declined with review_active, 0 POSTs, 0 pending mark.
+    h.propose('review-move', 'make_move', { cell: 4 });
+    await flush();
+
+    expect(h.getPostCount()).toBe(0);
+    expect(h.getSnap().pendingProposal).toBeNull();
+    expect(
+      h.frameMessages.some(
+        (m) =>
+          m.type === 'declined' &&
+          m.correlationId === 'review-move' &&
+          (m.payload as Record<string, unknown>).reason === 'review_active'
+      )
+    ).toBe(true);
+
+    // 3. After dismissal -> 0 replayed requests, then 1 fresh prompt-free move succeeds.
+    h.ctrl.setReviewGestureBlocking(false);
+    await flush();
+    expect(h.getPostCount()).toBe(0);
+
+    h.propose('play-move', 'make_move', { cell: 4 });
+    await flush();
+    expect(h.getPostCount()).toBe(1);
+    expect(
+      h.frameMessages.some((m) => m.type === 'completed' && m.correlationId === 'play-move')
+    ).toBe(true);
+
+    h.ctrl.destroy();
+  });
+
+  it('forces confirmation dialog for confirmation: "always" even when Confirm: Off, without resetting autoConfirm for default actions', async () => {
+    const h = await mountStatefulTTT();
+    h.ctrl.openPanel();
+    h.ctrl.setAutoConfirm(true);
+    expect(h.getSnap().autoConfirm).toBe(true);
+
+    // Propose reset_scores (confirmation: "always") -> opens dialog, 0 POSTs.
+    h.propose('reset-1', 'reset_scores', {});
+    await flush();
+    expect(h.getPostCount()).toBe(0);
+    expect(h.getSnap().pendingProposal?.action.name).toBe('reset_scores');
+    expect(h.getSnap().autoConfirm).toBe(true);
+
+    // Cancel -> declined with user_declined, 0 POSTs.
+    h.ctrl.cancelPendingProposal('user_declined');
+    await flush();
+    expect(h.getPostCount()).toBe(0);
+    expect(
+      h.frameMessages.some(
+        (m) =>
+          m.type === 'declined' &&
+          m.correlationId === 'reset-1' &&
+          (m.payload as Record<string, unknown>).reason === 'user_declined'
+      )
+    ).toBe(true);
+
+    // Re-propose and confirm -> submits once.
+    h.propose('reset-2', 'reset_scores', {});
+    await flush();
+    await h.ctrl.confirmProposal();
+    await flush();
+    expect(h.getPostCount()).toBe(1);
+    expect(h.getPostedActions()[0].action).toBe('reset_scores');
+    expect(h.getSnap().autoConfirm).toBe(true);
+
+    // Default action (new_game) still executes prompt-free under Confirm: Off.
+    h.propose('new-game-1', 'new_game', {});
+    await flush();
+    expect(h.getPostCount()).toBe(2);
+    expect(h.getPostedActions()[1].action).toBe('new_game');
+
+    h.ctrl.destroy();
+  });
+
+  it('drops untrusted iframe propose payload attempting to spoof confirmation: "none"', async () => {
+    const h = await mountStatefulTTT();
+    h.framePort.postMessage({
+      protocol: APP_BRIDGE_PROTOCOL,
+      mountId: h.mountId,
+      generation: h.generation,
+      type: 'propose',
+      correlationId: 'spoof-1',
+      payload: { action: 'reset_scores', input: {}, confirmation: 'none' },
+    });
+    await flush();
+
+    expect(h.getPostCount()).toBe(0);
+    expect(h.getSnap().pendingProposal).toBeNull();
+    expect(h.frameMessages.some((m) => m.correlationId === 'spoof-1')).toBe(false);
+
+    h.ctrl.destroy();
+  });
+
+  it('rate-limits confirmation: "none" after 10/60s without prompting or auto-replaying, and resumes after cooldown', async () => {
+    let fakeNow = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+
+    const h = await mountStatefulTTT();
+    expect(h.getSnap().autoConfirm).toBe(false);
+
+    for (let i = 1; i <= AUTO_CONFIRM_BURST_LIMIT; i += 1) {
+      h.propose(`none-burst-${i}`, 'make_move', { cell: i % 9 });
+      await flush();
+    }
+    expect(h.getPostCount()).toBe(AUTO_CONFIRM_BURST_LIMIT);
+    expect(h.getSnap().pendingProposal).toBeNull();
+
+    // 11th rapid confirmation: "none" does NOT open a confirmation prompt;
+    // it declines with rate_limited and surfaces a visible cooldown error.
+    h.propose('none-burst-11', 'make_move', { cell: 0 });
+    await flush();
+    expect(h.getPostCount()).toBe(AUTO_CONFIRM_BURST_LIMIT);
+    expect(h.getSnap().pendingProposal).toBeNull();
+    expect(h.getSnap().statusError).toBe(PROMPT_FREE_RATE_LIMIT_MESSAGE);
+    expect(
+      h.frameMessages.some(
+        (m) =>
+          m.type === 'declined' &&
+          m.correlationId === 'none-burst-11' &&
+          (m.payload as Record<string, unknown>).reason === 'rate_limited'
+      )
+    ).toBe(true);
+
+    // Advancing past the 60s window does NOT auto-replay the declined 11th move.
+    fakeNow += AUTO_CONFIRM_BURST_WINDOW_MS + 1000;
+    await flush();
+    expect(h.getPostCount()).toBe(AUTO_CONFIRM_BURST_LIMIT);
+
+    // A fresh move after cooldown runs prompt-free again and clears statusError.
+    h.propose('none-burst-12', 'make_move', { cell: 1 });
+    await flush();
+    expect(h.getPostCount()).toBe(AUTO_CONFIRM_BURST_LIMIT + 1);
+    expect(h.getSnap().pendingProposal).toBeNull();
+    expect(h.getSnap().statusError).toBe('');
+
+    nowSpy.mockRestore();
+    h.ctrl.destroy();
+  });
+
+  it('falls back to confirmation dialog for confirmation: "none" when tab is backgrounded', async () => {
+    const h = await mountStatefulTTT();
+    const visSpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+
+    h.propose('hidden-move', 'make_move', { cell: 4 });
+    await flush();
+
+    expect(h.getPostCount()).toBe(0);
+    expect(h.getSnap().pendingProposal?.correlationId).toBe('hidden-move');
+
+    visSpy.mockRestore();
+    h.ctrl.destroy();
+  });
+
+  it('surfaces manual Retry dialog on 503 agent_temporarily_unavailable for confirmation: "none" without auto-retry', async () => {
+    const h = await mountStatefulTTT({
+      requestStatus: 503,
+      requestErrorCode: 'agent_temporarily_unavailable',
+    });
+
+    h.propose('retry-move', 'make_move', { cell: 4 });
+    await flush();
+
+    expect(h.getPostCount()).toBe(1);
+    expect(h.getSnap().pendingProposal?.correlationId).toBe('retry-move');
+    expect(h.getSnap().unavailableRetry).toBe(true);
+
+    h.ctrl.destroy();
+  });
+
+  it('updates Confirm: Off notice banner copy in <scion-app-panel> when any action declares confirmation: "always"', async () => {
+    const panel = document.createElement('scion-app-panel') as ScionAppPanel;
+    panel.artifactId = 'art-ttt';
+    panel.viewedSeq = 3;
+    panel.isCurrentVersion = true;
+    panel.appEnabled = true;
+    panel.autoConfirm = true;
+    panel.ownerDisplayName = 'Game Agent';
+    panel.actions = TTT_ACTIONS;
+    document.body.appendChild(panel);
+    await panel.updateComplete;
+
+    const notice = panel.shadowRoot?.querySelector('[data-app-autoconfirm-notice]');
+    expect(notice?.textContent).toContain('Standard actions are sent to Game Agent without asking');
+    expect(notice?.textContent).toContain('actions marked always-confirm still ask');
+
+    // Without any always-confirm action, preserves the original banner copy.
+    panel.actions = [MAKE_MOVE_ACTION, NEW_GAME_ACTION];
+    await panel.updateComplete;
+    const noticeDefault = panel.shadowRoot?.querySelector('[data-app-autoconfirm-notice]');
+    expect(noticeDefault?.textContent).toContain(
+      'Actions from this app are sent to Game Agent without asking.'
+    );
+    expect(noticeDefault?.textContent).not.toContain('always-confirm');
   });
 });

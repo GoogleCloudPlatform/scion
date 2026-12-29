@@ -337,4 +337,184 @@ describe('<scion-web-status-check-adapter> Web integration', () => {
     });
     expect(postCount).toBe(2);
   });
+
+  it('preserves normalized confirmation in matchZeroInputStatusAction and enforces none / always policies', async () => {
+    // 1. matchZeroInputStatusAction normalization (fail-closed on unknown values).
+    expect(matchZeroInputStatusAction([CHECK_OWNER_ACTION])?.confirmation).toBe('default');
+    expect(
+      matchZeroInputStatusAction([{ ...CHECK_OWNER_ACTION, confirmation: 'none' }])?.confirmation
+    ).toBe('none');
+    expect(
+      matchZeroInputStatusAction([{ ...CHECK_OWNER_ACTION, confirmation: 'always' }])?.confirmation
+    ).toBe('always');
+    expect(
+      matchZeroInputStatusAction([
+        {
+          ...CHECK_OWNER_ACTION,
+          confirmation: 'bogus' as unknown as AppActionContract['confirmation'],
+        },
+      ])?.confirmation
+    ).toBe('always');
+
+    // 2. Card hides skip checkbox and emits skipConfirmation: false when allowSkipConfirmation is false.
+    const el = document.createElement('scion-status-check-card') as ScionStatusCheckCardElement;
+    document.body.appendChild(el);
+    el.model = {
+      title: 'Always Confirm Status',
+      version: 1,
+      owner: 'Owner Agent',
+      actionLabel: 'Check owner status',
+      availability: 'available',
+      phase: 'review',
+      canRun: true,
+      canRecover: true,
+      allowSkipConfirmation: false,
+      skipConfirmationActive: true,
+      reviewOpen: true,
+      recentChecks: [],
+      recentChecksLoaded: false,
+      recentChecksLoading: false,
+      selectedResult: null,
+    };
+    expect(el.shadowRoot!.querySelector('[data-kit-skip-checkbox]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-kit-skip-indicator]')).toBeNull();
+    const confirmDetails: unknown[] = [];
+    el.addEventListener('scion-check-confirm', (ev) => {
+      confirmDetails.push((ev as CustomEvent).detail);
+    });
+    (el.shadowRoot!.querySelector('[data-kit-action="confirm"]') as HTMLButtonElement).click();
+    expect(confirmDetails).toEqual([{ skipConfirmation: false }]);
+    el.remove();
+
+    // 3. Web adapter enforces confirmation: 'none' (immediate run, no skip banner) and 'always' (no skip checkbox, rejects skipConfirmation: true).
+    let postCount = 0;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/app/load') && init?.method === 'POST') {
+        return Promise.resolve(
+          makeJsonResponse({
+            seq: 1,
+            enabled: true,
+            ownerDisplayName: 'Status Owner',
+            ownerAvailability: 'available',
+            digest: 'sha256:abc',
+            binding: 'ab1.webpayload.websig',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            actions: [CHECK_OWNER_ACTION],
+          })
+        );
+      }
+      if (url.endsWith('/app/requests') && init?.method === 'POST') {
+        postCount++;
+        return Promise.resolve(
+          makeJsonResponse(
+            {
+              id: `req-${postCount}`,
+              seq: 1,
+              state: 'queued',
+              revision: 1,
+              deadline: new Date(Date.now() + 60_000).toISOString(),
+            },
+            202
+          )
+        );
+      }
+      if (url.includes('/wait')) {
+        return Promise.resolve(
+          makeJsonResponse({
+            id: `req-${postCount}`,
+            seq: 1,
+            action: 'checkOwner',
+            state: 'completed',
+            revision: 2,
+            createdAt: '2026-12-25T20:01:00Z',
+            deadline: '2026-12-25T20:05:00Z',
+            result: { status: 'ok' },
+          })
+        );
+      }
+      return Promise.resolve(makeJsonResponse({}, 404));
+    });
+
+    const noneAdapter = document.createElement(
+      'scion-web-status-check-adapter'
+    ) as ScionWebStatusCheckAdapter;
+    noneAdapter.artifactId = 'art-none';
+    noneAdapter.artifactTitle = 'Prompt-free Status';
+    noneAdapter.viewedSeq = 1;
+    noneAdapter.isCurrentVersion = true;
+    noneAdapter.ownerDisplayName = 'Status Owner';
+    noneAdapter.ownerAvailability = 'available';
+    noneAdapter.actions = [{ ...CHECK_OWNER_ACTION, confirmation: 'none' }];
+    noneAdapter.appEnabled = true;
+    document.body.appendChild(noneAdapter);
+    await noneAdapter.updateComplete;
+
+    await vi.waitFor(() => {
+      const c = noneAdapter.shadowRoot!.querySelector(
+        'scion-status-check-card'
+      ) as ScionStatusCheckCardElement;
+      const btn = c.shadowRoot!.querySelector('[data-kit-action="run"]') as HTMLButtonElement;
+      expect(btn.disabled).toBe(false);
+    });
+    const noneCard = noneAdapter.shadowRoot!.querySelector(
+      'scion-status-check-card'
+    ) as ScionStatusCheckCardElement;
+    (noneCard.shadowRoot!.querySelector('[data-kit-action="run"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      expect(postCount).toBe(1);
+    });
+    expect(noneCard.shadowRoot!.querySelector('[data-kit-review]')).toBeNull();
+    expect(noneCard.shadowRoot!.querySelector('[data-kit-skip-indicator]')).toBeNull();
+    noneAdapter.remove();
+
+    const alwaysAdapter = document.createElement(
+      'scion-web-status-check-adapter'
+    ) as ScionWebStatusCheckAdapter;
+    alwaysAdapter.artifactId = 'art-always';
+    alwaysAdapter.artifactTitle = 'Always-confirm Status';
+    alwaysAdapter.viewedSeq = 1;
+    alwaysAdapter.isCurrentVersion = true;
+    alwaysAdapter.ownerDisplayName = 'Status Owner';
+    alwaysAdapter.ownerAvailability = 'available';
+    alwaysAdapter.actions = [{ ...CHECK_OWNER_ACTION, confirmation: 'always' }];
+    alwaysAdapter.appEnabled = true;
+    document.body.appendChild(alwaysAdapter);
+    await alwaysAdapter.updateComplete;
+
+    await vi.waitFor(() => {
+      const c = alwaysAdapter.shadowRoot!.querySelector(
+        'scion-status-check-card'
+      ) as ScionStatusCheckCardElement;
+      const btn = c.shadowRoot!.querySelector('[data-kit-action="run"]') as HTMLButtonElement;
+      expect(btn.disabled).toBe(false);
+    });
+    const alwaysCard = alwaysAdapter.shadowRoot!.querySelector(
+      'scion-status-check-card'
+    ) as ScionStatusCheckCardElement;
+    (alwaysCard.shadowRoot!.querySelector('[data-kit-action="run"]') as HTMLButtonElement).click();
+    expect(alwaysCard.shadowRoot!.querySelector('[data-kit-review]')).not.toBeNull();
+    expect(alwaysCard.shadowRoot!.querySelector('[data-kit-skip-checkbox]')).toBeNull();
+
+    // Even if a synthetic event sends skipConfirmation: true, adapter ignores it.
+    alwaysCard.dispatchEvent(
+      new CustomEvent('scion-check-confirm', {
+        detail: { skipConfirmation: true },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await vi.waitFor(() => {
+      expect(postCount).toBe(2);
+      const btn = alwaysCard.shadowRoot!.querySelector(
+        '[data-kit-action="run"]'
+      ) as HTMLButtonElement;
+      expect(btn.disabled).toBe(false);
+    });
+    expect(alwaysCard.shadowRoot!.querySelector('[data-kit-skip-indicator]')).toBeNull();
+
+    // Next Run still opens the review box.
+    (alwaysCard.shadowRoot!.querySelector('[data-kit-action="run"]') as HTMLButtonElement).click();
+    expect(alwaysCard.shadowRoot!.querySelector('[data-kit-review]')).not.toBeNull();
+  });
 });

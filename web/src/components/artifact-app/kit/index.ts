@@ -61,6 +61,7 @@ export interface StatusCheckCardModel {
     | 'unavailable';
   canRun: boolean;
   canRecover: boolean;
+  allowSkipConfirmation?: boolean | undefined;
   skipConfirmationActive: boolean;
   reviewOpen: boolean;
   reviewInputSummary?: string | undefined;
