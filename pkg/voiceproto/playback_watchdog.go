@@ -47,11 +47,7 @@ type PlaybackWatchdogScope struct {
 	AttemptID  string
 }
 
-// ActivePlaybackWatchdogScope returns the scope of the currently active
-// non-cue playback attempt, if one is live on a connected reconciled session.
-func (s *Session) ActivePlaybackWatchdogScope() (PlaybackWatchdogScope, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Session) activePlaybackWatchdogScopeLocked() (PlaybackWatchdogScope, bool) {
 	pb := s.activePlayback
 	if pb == nil || !s.connected || !s.reconciled || pb.Kind == PlaybackKindCue || pb.Epoch != s.epoch {
 		return PlaybackWatchdogScope{}, false
@@ -65,23 +61,24 @@ func (s *Session) ActivePlaybackWatchdogScope() (PlaybackWatchdogScope, bool) {
 	}, true
 }
 
+// ActivePlaybackWatchdogScope returns the scope of the currently active
+// non-cue playback attempt, if one is live on a connected reconciled session.
+func (s *Session) ActivePlaybackWatchdogScope() (PlaybackWatchdogScope, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activePlaybackWatchdogScopeLocked()
+}
+
 // SweepStalePlayback checks the currently active non-cue playback attempt
 // against the Phase 1 (pre-generated send window) or Phase 2 (post-generated
 // unacked drain) watchdog deadline. When past deadline, it settles the attempt
 // once idempotently as interrupted and returns (true, reason).
 func (s *Session) SweepStalePlayback() (settled bool, reason string) {
 	s.mu.Lock()
-	pb := s.activePlayback
-	if pb == nil || !s.connected || !s.reconciled || pb.Kind == PlaybackKindCue || pb.Epoch != s.epoch {
+	scope, ok := s.activePlaybackWatchdogScopeLocked()
+	if !ok {
 		s.mu.Unlock()
 		return false, ""
-	}
-	scope := PlaybackWatchdogScope{
-		SessionID:  s.sessionID,
-		Epoch:      pb.Epoch,
-		PlaybackID: pb.PlaybackID,
-		Generation: pb.Generation,
-		AttemptID:  pb.AttemptID,
 	}
 	settled, reason = s.sweepStalePlaybackLocked(scope)
 	notify := s.onOutboundReady
@@ -96,33 +93,38 @@ func (s *Session) SweepStalePlayback() (settled bool, reason string) {
 // still at epoch. A superseded WebSocket connection's periodic monitor uses it
 // so it cannot interrupt a successor connection's active playback.
 func (s *Session) SweepStalePlaybackIfEpoch(epoch uint64) (settled bool, reason string) {
+	_, reason, settled = s.SweepStalePlaybackIfEpochWithScope(epoch)
+	return settled, reason
+}
+
+// SweepStalePlaybackIfEpochWithScope runs SweepStalePlaybackIfEpoch and returns
+// the exact PlaybackWatchdogScope that was settled so callers can bind
+// downstream settlement side effects (such as playback lease attempts) strictly
+// to the interrupted playback.
+func (s *Session) SweepStalePlaybackIfEpochWithScope(epoch uint64) (scope PlaybackWatchdogScope, reason string, settled bool) {
 	if epoch == 0 {
-		return false, ""
+		return PlaybackWatchdogScope{}, "", false
 	}
 	s.mu.Lock()
 	if s.epoch != epoch {
 		s.mu.Unlock()
-		return false, ""
+		return PlaybackWatchdogScope{}, "", false
 	}
-	pb := s.activePlayback
-	if pb == nil || !s.connected || !s.reconciled || pb.Kind == PlaybackKindCue || pb.Epoch != epoch {
+	candidate, ok := s.activePlaybackWatchdogScopeLocked()
+	if !ok {
 		s.mu.Unlock()
-		return false, ""
+		return PlaybackWatchdogScope{}, "", false
 	}
-	scope := PlaybackWatchdogScope{
-		SessionID:  s.sessionID,
-		Epoch:      pb.Epoch,
-		PlaybackID: pb.PlaybackID,
-		Generation: pb.Generation,
-		AttemptID:  pb.AttemptID,
-	}
-	settled, reason = s.sweepStalePlaybackLocked(scope)
+	settled, reason = s.sweepStalePlaybackLocked(candidate)
 	notify := s.onOutboundReady
 	s.mu.Unlock()
-	if settled && notify != nil {
-		notify()
+	if settled {
+		if notify != nil {
+			notify()
+		}
+		return candidate, reason, true
 	}
-	return settled, reason
+	return PlaybackWatchdogScope{}, "", false
 }
 
 // SweepStalePlaybackScope settles the active playback only if its live

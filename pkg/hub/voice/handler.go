@@ -749,7 +749,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if pbStart.Kind == voiceproto.PlaybackKindReply && len(pbStart.MessageIDs) > 0 {
 					replyID, _, _ := rec.ReplyMeta(pbStart.MessageIDs[0])
 					if replyID != "" {
-						ok, lostNow, gen, reason := leaseCtrl.StartReplyAttempt(connCtx, replyID, pbStart.MessageIDs[0])
+						ok, lostNow, gen, reason := leaseCtrl.StartReplyAttempt(connCtx, replyID, pbStart.MessageIDs[0], pbStart.PlaybackID, pbStart.Generation)
 						if !ok {
 							leaseLostDrop = true
 							rec.Session.InterruptActivePlayback("playback_lease_lost")
@@ -1739,18 +1739,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if rec.Session.SweepExpiredDrafts() > 0 {
 					_ = flushOutbound(rec)
 				}
-				if settled, reason := rec.Session.SweepStalePlaybackIfEpoch(connEpoch.Load()); settled {
+				if scope, reason, settled := rec.Session.SweepStalePlaybackIfEpochWithScope(connEpoch.Load()); settled {
 					h.logger().Warn("voice session playback watchdog settled stale playback",
 						"session_id", rec.SessionID,
 						"user_id", snap.UserID,
 						"client_kind", string(helloMsg.ClientKind),
-						"epoch", connEpoch.Load(),
+						"epoch", scope.Epoch,
 						"reason", reason,
 					)
-					_ = flushOutbound(rec)
 					if leaseCtrl != nil && leaseCtrl.Enabled() {
-						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+						leaseCtrl.FinishAttemptForPlayback(connCtx, scope.PlaybackID, scope.Generation, store.VoicePlaybackAttemptInterrupted)
 					}
+					_ = flushOutbound(rec)
 					if proactiveSched != nil {
 						proactiveSched.FlushAcks(connCtx)
 					}
@@ -1971,9 +1971,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				utterance.Reset()
 
 			case voiceproto.PlaybackAckMessage:
-				_ = rec.Session.HandlePlaybackAck(connCtx, m)
-				if m.Status == voiceproto.PlaybackAckInterrupted && leaseCtrl != nil && leaseCtrl.Enabled() {
-					leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+				if err := rec.Session.HandlePlaybackAck(connCtx, m); err == nil {
+					if m.Status == voiceproto.PlaybackAckInterrupted && leaseCtrl != nil && leaseCtrl.Enabled() {
+						leaseCtrl.FinishAttemptForPlayback(connCtx, m.PlaybackID, m.Generation, store.VoicePlaybackAttemptInterrupted)
+					}
 				}
 				if proactiveSched != nil {
 					proactiveSched.FlushAcks(connCtx)
@@ -2236,7 +2237,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 
 			case voiceproto.SessionCancelMessage:
-				_ = rec.Session.HandleSessionCancel(m)
+				if err := rec.Session.HandleSessionCancel(m); err == nil {
+					if m.PlaybackID != "" && leaseCtrl != nil && leaseCtrl.Enabled() {
+						leaseCtrl.FinishAttemptForPlayback(connCtx, m.PlaybackID, m.Generation, store.VoicePlaybackAttemptInterrupted)
+					}
+				}
 				if proactiveSched != nil {
 					proactiveSched.FlushAcks(connCtx)
 				}

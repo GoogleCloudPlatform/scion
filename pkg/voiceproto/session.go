@@ -2737,15 +2737,28 @@ func (s *Session) HandleSessionCancel(msg SessionCancelMessage) error {
 	}
 	s.lastActivity = s.clock()
 
+	if msg.PlaybackID != "" {
+		if s.cancelPendingCueLocked(msg.PlaybackID, msg.Generation, "cancelled by client") {
+			return nil
+		}
+		if s.activePlayback == nil {
+			return nil
+		}
+		if msg.Generation != s.activePlayback.Generation || msg.PlaybackID != s.activePlayback.PlaybackID {
+			s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, "", msg.PlaybackID, "stale_generation_cancel")
+			s.emitErrorLocked(ErrCodeStaleGeneration, fmt.Sprintf("cancel generation %d / playback %q does not match active %d / %q", msg.Generation, msg.PlaybackID, s.activePlayback.Generation, s.activePlayback.PlaybackID), true, "")
+			return fmt.Errorf("stale generation %d", msg.Generation)
+		}
+	} else if s.activePlayback != nil && msg.Generation != s.activePlayback.Generation {
+		s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, "", msg.PlaybackID, "stale_generation_cancel")
+		s.emitErrorLocked(ErrCodeStaleGeneration, fmt.Sprintf("cancel generation %d / playback %q does not match active %d / %q", msg.Generation, msg.PlaybackID, s.activePlayback.Generation, s.activePlayback.PlaybackID), true, "")
+		return fmt.Errorf("stale generation %d", msg.Generation)
+	}
+
 	s.cancelPendingCuesLocked("cancelled by client")
 	s.clearPendingInboxConfirmLocked()
 	if s.activePlayback == nil {
 		return nil
-	}
-	if msg.Generation != s.activePlayback.Generation || (msg.PlaybackID != "" && msg.PlaybackID != s.activePlayback.PlaybackID) {
-		s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, "", msg.PlaybackID, "stale_generation_cancel")
-		s.emitErrorLocked(ErrCodeStaleGeneration, fmt.Sprintf("cancel generation %d / playback %q does not match active %d / %q", msg.Generation, msg.PlaybackID, s.activePlayback.Generation, s.activePlayback.PlaybackID), true, "")
-		return fmt.Errorf("stale generation %d", msg.Generation)
 	}
 
 	if s.activePlayback.Kind == PlaybackKindCatchupRecap {
@@ -3439,6 +3452,34 @@ func (s *Session) emitCueFramesLocked(refID string, frames [][]byte) error {
 // tail at once (barge-in, stop, a new reply or a newer cue). Single-frame cues
 // are left alone. The cue stays pending so the client's late ack is consumed
 // quietly.
+func (s *Session) cancelPendingCueLocked(playbackID string, generation uint64, message string) bool {
+	if !s.connected || !s.reconciled || playbackID == "" {
+		return false
+	}
+	for i := range s.pendingCues {
+		c := &s.pendingCues[i]
+		if c.LastSeq == 0 || c.Cancelled || c.Epoch != s.epoch {
+			continue
+		}
+		if c.PlaybackID != playbackID || c.Generation != generation {
+			continue
+		}
+		c.Cancelled = true
+		_ = s.emitMessageLocked(PlaybackEndMessage{
+			V:           ProtocolVersion,
+			Type:        TypePlaybackEnd,
+			Epoch:       s.epoch,
+			PlaybackID:  c.PlaybackID,
+			Generation:  c.Generation,
+			Reason:      PlaybackEndCancelled,
+			LastSentSeq: c.LastSeq,
+			Message:     message,
+		})
+		return true
+	}
+	return false
+}
+
 func (s *Session) cancelPendingCuesLocked(message string) {
 	if !s.connected || !s.reconciled {
 		return

@@ -41,14 +41,16 @@ type playbackLeaseController struct {
 	publish        func(ownerUserID string, hint ContinuityHint)
 	logger         *slog.Logger
 
-	owner              bool
-	generation         int64
-	expiresAtMs        int64
-	degraded           bool
-	hintDirty          bool
-	passiveEligible    bool
-	activeAttemptID    string
-	activeAttemptMsgID string
+	owner                   bool
+	generation              int64
+	expiresAtMs             int64
+	degraded                bool
+	hintDirty               bool
+	passiveEligible         bool
+	activeAttemptID         string
+	activeAttemptMsgID      string
+	activeAttemptPlaybackID string
+	activeAttemptGeneration uint64
 }
 
 func newPlaybackLeaseController(
@@ -461,7 +463,7 @@ func (c *playbackLeaseController) MarkHintReceived(hintGen int64) bool {
 
 // StartReplyAttempt atomically verifies the playback lease and records a
 // "started" voice_playback_attempts row before releasing reply audio frames.
-func (c *playbackLeaseController) StartReplyAttempt(ctx context.Context, replyID, messageID string) (ok bool, lostNow bool, generation int64, reason string) {
+func (c *playbackLeaseController) StartReplyAttempt(ctx context.Context, replyID, messageID, playbackID string, playbackGen uint64) (ok bool, lostNow bool, generation int64, reason string) {
 	if !c.Enabled() || replyID == "" {
 		return true, false, 0, ""
 	}
@@ -487,6 +489,8 @@ func (c *playbackLeaseController) StartReplyAttempt(ctx context.Context, replyID
 		c.mu.Lock()
 		c.activeAttemptID = att.ID
 		c.activeAttemptMsgID = messageID
+		c.activeAttemptPlaybackID = playbackID
+		c.activeAttemptGeneration = playbackGen
 		c.mu.Unlock()
 		return true, false, gen, ""
 	}
@@ -540,6 +544,37 @@ func (c *playbackLeaseController) FinishActiveAttempt(ctx context.Context, messa
 	}
 	c.activeAttemptID = ""
 	c.activeAttemptMsgID = ""
+	c.activeAttemptPlaybackID = ""
+	c.activeAttemptGeneration = 0
+	c.mu.Unlock()
+
+	if _, err := c.store.FinishPlaybackAttempt(ctx, c.userID, attID, state); err != nil {
+		c.logger.Warn("voice finish playback attempt failed",
+			"user_id", c.userID,
+			"attempt_id", attID,
+			"state", string(state),
+			"error", err,
+		)
+	}
+}
+
+// FinishAttemptForPlayback transitions the tracked playback attempt only when
+// its (playbackID, playbackGen) exactly matches the settled playback stream.
+// Empty playbackID or zero playbackGen never acts as a wildcard.
+func (c *playbackLeaseController) FinishAttemptForPlayback(ctx context.Context, playbackID string, playbackGen uint64, state store.VoicePlaybackAttemptState) {
+	if !c.Enabled() || playbackID == "" || playbackGen == 0 {
+		return
+	}
+	c.mu.Lock()
+	attID := c.activeAttemptID
+	if attID == "" || c.activeAttemptPlaybackID != playbackID || c.activeAttemptGeneration != playbackGen {
+		c.mu.Unlock()
+		return
+	}
+	c.activeAttemptID = ""
+	c.activeAttemptMsgID = ""
+	c.activeAttemptPlaybackID = ""
+	c.activeAttemptGeneration = 0
 	c.mu.Unlock()
 
 	if _, err := c.store.FinishPlaybackAttempt(ctx, c.userID, attID, state); err != nil {

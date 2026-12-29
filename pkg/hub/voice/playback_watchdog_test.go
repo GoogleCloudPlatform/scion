@@ -18,13 +18,19 @@ package voice
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
 
@@ -188,4 +194,255 @@ func TestPlaybackWatchdog_HubProactiveSettlementAndUnblock(t *testing.T) {
 		require.Empty(t, reason2)
 		require.Equal(t, 1, calls2)
 	})
+}
+
+type multiReplyWatchdogWSDeps struct {
+	*fakeDeps
+	wakes   chan ReplyWake
+	replies map[string]ResolvedReply
+}
+
+func (d *multiReplyWatchdogWSDeps) SubscribeReplyWakes(_ string) (<-chan ReplyWake, func()) {
+	return d.wakes, func() {}
+}
+
+func (d *multiReplyWatchdogWSDeps) ResolvePendingReply(_ context.Context, _ AuthSnapshot, replyID string) (*ResolvedReply, bool, error) {
+	r, ok := d.replies[replyID]
+	if !ok {
+		return nil, false, nil
+	}
+	cp := r
+	return &cp, true, nil
+}
+
+func TestPlaybackWatchdog_LeaseAttemptMatchedSettlement(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewVoiceContinuityStore(client)
+	userID := uuid.NewString()
+	replyA := uuid.NewString()
+	msgA := uuid.NewString()
+	replyB := uuid.NewString()
+	msgB := uuid.NewString()
+
+	var clkMu sync.Mutex
+	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		clkMu.Lock()
+		defer clkMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clkMu.Lock()
+		now = now.Add(d)
+		clkMu.Unlock()
+	}
+
+	deps := &multiReplyWatchdogWSDeps{
+		fakeDeps: newFakeDeps(),
+		wakes:    make(chan ReplyWake, 4),
+		replies: map[string]ResolvedReply{
+			replyA: {
+				ReplyID:       replyA,
+				SenderAgentID: "build-red",
+				Incoming: voiceproto.IncomingReply{
+					MessageID: msgA, Sender: "build-red", Project: "red",
+					Summary: "Update A", FrameCount: 4,
+				},
+			},
+			replyB: {
+				ReplyID:       replyB,
+				SenderAgentID: "build-blue",
+				Incoming: voiceproto.IncomingReply{
+					MessageID: msgB, Sender: "build-blue", Project: "blue",
+					Summary: "Update B", FrameCount: 4,
+				},
+			},
+		},
+	}
+
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeSimulator
+	cfg.ContinuityStore = cs
+	cfg.HubInstanceID = "hub-wd"
+	cfg.Clock = clock
+	cfg.IdleTimeout = 60 * time.Second
+	cfg.RecheckInterval = 5 * time.Second
+	ts, _ := startTestServer(t, deps, cfg)
+
+	dialer := websocket.Dialer{Subprotocols: []string{voiceproto.SubprotocolV1Ext}}
+	conn, _, err := dialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:" + userID}})
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	writeControl(t, conn, voiceproto.SessionHelloMessage{
+		V:            voiceproto.ProtocolVersion,
+		Type:         voiceproto.TypeSessionHello,
+		ClientKind:   voiceproto.ClientKindWeb,
+		Audio:        voiceproto.DefaultAudioFormat(),
+		Capabilities: []string{voiceproto.CapabilityContinuity},
+		DeviceID:     "vd_wd_1",
+		Visible:      true,
+		AudioReady:   true,
+	})
+	ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+	_ = conn.SetReadDeadline(time.Time{})
+
+	msgs := make(chan voiceproto.Message, 128)
+	closeErr := make(chan error, 1)
+	go func() {
+		for {
+			mt, data, rerr := conn.ReadMessage()
+			if rerr != nil {
+				closeErr <- rerr
+				return
+			}
+			if mt != websocket.TextMessage {
+				continue
+			}
+			if m, uerr := voiceproto.UnmarshalMessage(data); uerr == nil {
+				msgs <- m
+			}
+		}
+	}()
+
+	waitReplyStartAndGenerated := func(wantMsgID string) (pbID string, gen uint64) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		var gotStart, gotGen bool
+		for !gotStart || !gotGen {
+			select {
+			case m := <-msgs:
+				switch x := m.(type) {
+				case voiceproto.PlaybackStartMessage:
+					if x.Kind == voiceproto.PlaybackKindReply && len(x.MessageIDs) > 0 && x.MessageIDs[0] == wantMsgID {
+						pbID = x.PlaybackID
+						gen = x.Generation
+						gotStart = true
+					}
+				case voiceproto.PlaybackEndMessage:
+					if x.Reason == voiceproto.PlaybackEndGenerated && gotStart && x.PlaybackID == pbID {
+						gotGen = true
+					}
+				}
+			case rerr := <-closeErr:
+				t.Fatalf("ws closed while waiting for %s: %v", wantMsgID, rerr)
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s start+generated", wantMsgID)
+			}
+		}
+		return pbID, gen
+	}
+
+	attemptState := func(itemID string) voiceplaybackattempt.State {
+		t.Helper()
+		uid := uuid.MustParse(itemID)
+		rows, qerr := client.VoicePlaybackAttempt.Query().
+			Where(voiceplaybackattempt.ItemIDEQ(uid)).
+			All(ctx)
+		require.NoError(t, qerr)
+		require.Len(t, rows, 1)
+		return rows[0].State
+	}
+
+	// 1. Start reply A -> lease attempt A is started.
+	deps.wakes <- ReplyWake{ReplyID: replyA, MessageID: msgA, SenderAgentID: "build-red"}
+	pbA, genA := waitReplyStartAndGenerated(msgA)
+	require.Equal(t, voiceplaybackattempt.StateStarted, attemptState(replyA))
+
+	// 2. Timeout A via Hub watchdog -> A cancelled & attempt A settled interrupted.
+	advance(11 * time.Second)
+	waitCancelA := time.After(3 * time.Second)
+	for cancelled := false; !cancelled; {
+		select {
+		case m := <-msgs:
+			if pe, ok := m.(voiceproto.PlaybackEndMessage); ok && pe.Reason == voiceproto.PlaybackEndCancelled && pe.PlaybackID == pbA {
+				require.Equal(t, voiceproto.PlaybackWatchdogReasonAckTimeout, pe.Message)
+				cancelled = true
+			}
+		case rerr := <-closeErr:
+			t.Fatalf("ws closed waiting for A cancel: %v", rerr)
+		case <-waitCancelA:
+			t.Fatal("timed out waiting for A watchdog cancel")
+		}
+	}
+	require.Eventually(t, func() bool {
+		return attemptState(replyA) == voiceplaybackattempt.StateInterrupted
+	}, 2*time.Second, 20*time.Millisecond, "attempt A must settle as interrupted on watchdog timeout")
+
+	// 3. Start replacement reply B -> lease attempt B is started.
+	deps.wakes <- ReplyWake{ReplyID: replyB, MessageID: msgB, SenderAgentID: "build-blue"}
+	pbB, genB := waitReplyStartAndGenerated(msgB)
+	require.NotEqual(t, pbA, pbB)
+	require.Greater(t, genB, genA)
+	require.Equal(t, voiceplaybackattempt.StateStarted, attemptState(replyB))
+
+	// 4. Delayed A ack(interrupted), delayed A session.cancel, and another idleTicker
+	//    sweep below B's deadline must NOT interrupt B or settle attempt B.
+	writeControl(t, conn, voiceproto.PlaybackAckMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck,
+		Epoch: ready.Epoch, PlaybackID: pbA, Generation: genA,
+		Seq: 0, Status: voiceproto.PlaybackAckInterrupted,
+	})
+	writeControl(t, conn, voiceproto.SessionCancelMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionCancel,
+		Epoch: ready.Epoch, PlaybackID: pbA, Generation: genA,
+		Reason: "playback_stalled",
+	})
+	// Wait for both stale_generation error responses and an idleTicker tick (+1.2s).
+	advance(2 * time.Second)
+	staleErrs := 0
+	quietTimer := time.NewTimer(1300 * time.Millisecond)
+	defer quietTimer.Stop()
+	for done := false; !done; {
+		select {
+		case m := <-msgs:
+			if pe, ok := m.(voiceproto.PlaybackEndMessage); ok && pe.Reason == voiceproto.PlaybackEndCancelled && pe.PlaybackID == pbB {
+				t.Fatalf("delayed A ack/cancel or duplicate sweep interrupted replacement B: %+v", pe)
+			}
+			if se, ok := m.(voiceproto.SessionErrorMessage); ok && se.Code == voiceproto.ErrCodeStaleGeneration {
+				staleErrs++
+			}
+		case rerr := <-closeErr:
+			t.Fatalf("ws closed unexpectedly during B stability check: %v", rerr)
+		case <-quietTimer.C:
+			done = true
+		}
+	}
+	require.GreaterOrEqual(t, staleErrs, 2, "expected both delayed A ack and delayed A cancel to be rejected as stale_generation")
+	require.Equal(t, voiceplaybackattempt.StateStarted, attemptState(replyB), "replacement attempt B must remain started after delayed A ack/cancel and sweep")
+
+	// 5. Valid matched interruption control: matched ack(interrupted) for B settles B.
+	writeControl(t, conn, voiceproto.PlaybackAckMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck,
+		Epoch: ready.Epoch, PlaybackID: pbB, Generation: genB,
+		Seq: 0, Status: voiceproto.PlaybackAckInterrupted,
+	})
+	require.Eventually(t, func() bool {
+		return attemptState(replyB) == voiceplaybackattempt.StateInterrupted
+	}, 2*time.Second, 20*time.Millisecond, "matched interrupted ack for B must settle attempt B")
+
+	// 6. Direct FinishAttemptForPlayback guard: empty playbackID, zero generation, and
+	//    mismatched playback/generation never act as wildcards.
+	cont, err := cs.AttachOrCreateContinuation(ctx, userID, "", "vd_wd_unit", "hub-wd", time.Hour)
+	require.NoError(t, err)
+	ctrl := newPlaybackLeaseController(cs, userID, "vd_wd_unit", "vi_wd_unit", cont.Continuation.ID, "hub-wd", 15*time.Second, clock, nil, nil)
+	owner, _, degraded := ctrl.InitOnHello(ctx, true, true, true, true)
+	require.True(t, owner)
+	require.False(t, degraded)
+
+	replyC := uuid.NewString()
+	msgC := uuid.NewString()
+	ok, _, _, _ := ctrl.StartReplyAttempt(ctx, replyC, msgC, "pb_C", 7)
+	require.True(t, ok)
+	require.Equal(t, voiceplaybackattempt.StateStarted, attemptState(replyC))
+
+	ctrl.FinishAttemptForPlayback(ctx, "", 7, store.VoicePlaybackAttemptInterrupted)
+	ctrl.FinishAttemptForPlayback(ctx, "pb_C", 0, store.VoicePlaybackAttemptInterrupted)
+	ctrl.FinishAttemptForPlayback(ctx, "pb_other", 7, store.VoicePlaybackAttemptInterrupted)
+	ctrl.FinishAttemptForPlayback(ctx, "pb_C", 6, store.VoicePlaybackAttemptInterrupted)
+	require.Equal(t, voiceplaybackattempt.StateStarted, attemptState(replyC), "non-matching FinishAttemptForPlayback calls must not settle attempt C")
+
+	ctrl.FinishAttemptForPlayback(ctx, "pb_C", 7, store.VoicePlaybackAttemptInterrupted)
+	require.Equal(t, voiceplaybackattempt.StateInterrupted, attemptState(replyC), "exact-matching FinishAttemptForPlayback must settle attempt C")
 }

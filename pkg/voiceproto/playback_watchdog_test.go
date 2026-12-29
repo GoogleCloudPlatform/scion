@@ -399,6 +399,16 @@ func TestPlaybackWatchdog_ScopeFencingReconnectResumeAndAttempt(t *testing.T) {
 	if settled, _ := sess.SweepStalePlaybackScope(wrongAttempt); settled {
 		t.Fatalf("wrong attempt ID interrupted active playback")
 	}
+	wrongGen := newScope
+	wrongGen.Generation++
+	if settled, _ := sess.SweepStalePlaybackScope(wrongGen); settled {
+		t.Fatalf("wrong generation interrupted active playback")
+	}
+	wrongPB := newScope
+	wrongPB.PlaybackID = "pb_other"
+	if settled, _ := sess.SweepStalePlaybackScope(wrongPB); settled {
+		t.Fatalf("wrong playback ID interrupted active playback")
+	}
 
 	// Matching live scope settles cleanly.
 	settled, reason := sess.SweepStalePlaybackScope(newScope)
@@ -573,4 +583,176 @@ func TestPlaybackWatchdog_CueExcluded(t *testing.T) {
 	if settled, _ := sess.SweepStalePlayback(); settled {
 		t.Fatalf("cue stream must not be settled by active playback watchdog")
 	}
+}
+
+func TestPlaybackWatchdog_ScopedCancelPreservesUnrelatedState(t *testing.T) {
+	t.Run("rejected_scoped_cancel_preserves_inbox_confirm_and_cues_and_deadline", func(t *testing.T) {
+		now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+		fmtCfg := DefaultAudioFormat()
+		sess := newWatchdogTestSession(t, &now, fmtCfg, 64)
+
+		sess.mu.Lock()
+		if err := sess.beginPlaybackWithFramesLocked(PlaybackKindReceipt, nil, "test", makeWatchdogPCMFrames(fmtCfg, 3), captionCorrelation{}); err != nil {
+			sess.mu.Unlock()
+			t.Fatalf("beginPlayback: %v", err)
+		}
+		sess.pendingCues = append(sess.pendingCues, cueStreamState{
+			PlaybackID: "cue_unrelated",
+			Epoch:      sess.epoch,
+			Generation: 99,
+			LastSeq:    2,
+		})
+		sess.mu.Unlock()
+
+		sc, ok := sess.ActivePlaybackWatchdogScope()
+		if !ok {
+			t.Fatalf("expected active watchdog scope")
+		}
+		_ = drainWatchdogMsgs(sess)
+
+		now = now.Add(9 * time.Second)
+		if err := sess.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: sc.Epoch,
+			Generation: sc.Generation, PlaybackID: "other", Status: PlaybackAckInterrupted, Seq: 0,
+		}); err == nil {
+			t.Fatalf("expected wrong playback ID ack to be rejected")
+		}
+
+		sess.mu.Lock()
+		sess.recall.pendingInboxConfirm = &pendingInboxConfirm{Epoch: sc.Epoch, UtteranceID: "new", AskedAt: now}
+		sess.mu.Unlock()
+
+		if err := sess.HandleSessionCancel(SessionCancelMessage{
+			V: ProtocolVersion, Type: TypeSessionCancel, Epoch: sc.Epoch,
+			Generation: sc.Generation, PlaybackID: "other", Reason: "playback_stalled",
+		}); err == nil {
+			t.Fatalf("expected wrong playback ID cancel to be rejected")
+		}
+
+		sess.mu.Lock()
+		confirmIntact := sess.recall.pendingInboxConfirm != nil
+		cueCancelled := sess.pendingCues[len(sess.pendingCues)-1].Cancelled
+		sess.mu.Unlock()
+		if !confirmIntact {
+			t.Fatalf("rejected scoped cancellation cleared unrelated Inbox confirmation")
+		}
+		if cueCancelled {
+			t.Fatalf("rejected scoped cancellation cancelled unrelated pending cue")
+		}
+
+		// Original deadline (60ms + 10s = 10.06s) must remain intact.
+		now = now.Add(1060 * time.Millisecond)
+		if settled, _ := sess.SweepStalePlaybackIfEpoch(sc.Epoch + 1); settled {
+			t.Fatalf("wrong epoch settled active playback")
+		}
+		if settled, _ := sess.SweepStalePlaybackScope(sc); !settled {
+			t.Fatalf("expected original deadline to settle active playback")
+		}
+		if settled, _ := sess.SweepStalePlaybackScope(sc); settled {
+			t.Fatalf("duplicate sweep must be a no-op")
+		}
+		var activeGen, activeCan int
+		for _, m := range drainWatchdogMsgs(sess) {
+			if pe, ok := m.(PlaybackEndMessage); ok && pe.PlaybackID == sc.PlaybackID {
+				switch pe.Reason {
+				case PlaybackEndGenerated:
+					activeGen++
+				case PlaybackEndCancelled:
+					activeCan++
+				}
+			}
+		}
+		if activeGen != 0 || activeCan != 1 {
+			t.Fatalf("want 0 generated / 1 cancelled for active playback, got %d/%d", activeGen, activeCan)
+		}
+	})
+
+	t.Run("ack_first_then_late_scoped_cancel_preserves_unrelated_state", func(t *testing.T) {
+		now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+		fmtCfg := DefaultAudioFormat()
+		sess := newWatchdogTestSession(t, &now, fmtCfg, 64)
+
+		sess.mu.Lock()
+		if err := sess.beginPlaybackWithFramesLocked(PlaybackKindReceipt, nil, "ack-first", makeWatchdogPCMFrames(fmtCfg, 3), captionCorrelation{}); err != nil {
+			sess.mu.Unlock()
+			t.Fatalf("beginPlayback: %v", err)
+		}
+		sess.mu.Unlock()
+		sc, ok := sess.ActivePlaybackWatchdogScope()
+		if !ok {
+			t.Fatalf("expected active watchdog scope")
+		}
+
+		if err := sess.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: sc.Epoch,
+			PlaybackID: sc.PlaybackID, Generation: sc.Generation, Seq: -1, Status: PlaybackAckInterrupted,
+		}); err != nil {
+			t.Fatalf("HandlePlaybackAck(interrupted): %v", err)
+		}
+
+		// Install unrelated pending Inbox confirmation and cue after A settled.
+		sess.mu.Lock()
+		sess.recall.pendingInboxConfirm = &pendingInboxConfirm{Epoch: sc.Epoch, UtteranceID: "after_ack", AskedAt: now}
+		sess.pendingCues = append(sess.pendingCues, cueStreamState{
+			PlaybackID: "cue_after_ack",
+			Epoch:      sess.epoch,
+			Generation: 77,
+			LastSeq:    2,
+		})
+		sess.mu.Unlock()
+
+		// Late scoped cancel for A must be an idempotent no-op without side effects.
+		if err := sess.HandleSessionCancel(SessionCancelMessage{
+			V: ProtocolVersion, Type: TypeSessionCancel, Epoch: sc.Epoch,
+			Generation: sc.Generation, PlaybackID: sc.PlaybackID, Reason: "playback_stalled",
+		}); err != nil {
+			t.Fatalf("late scoped HandleSessionCancel: %v", err)
+		}
+
+		sess.mu.Lock()
+		confirmIntact := sess.recall.pendingInboxConfirm != nil
+		cueCancelled := sess.pendingCues[len(sess.pendingCues)-1].Cancelled
+		sess.mu.Unlock()
+		if !confirmIntact {
+			t.Fatalf("late scoped cancel cleared unrelated Inbox confirmation")
+		}
+		if cueCancelled {
+			t.Fatalf("late scoped cancel cancelled unrelated pending cue")
+		}
+	})
+
+	t.Run("intentional_global_cancel_clears_inbox_confirm_and_cues", func(t *testing.T) {
+		now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+		fmtCfg := DefaultAudioFormat()
+		sess := newWatchdogTestSession(t, &now, fmtCfg, 64)
+
+		sess.mu.Lock()
+		sess.recall.pendingInboxConfirm = &pendingInboxConfirm{Epoch: sess.epoch, UtteranceID: "global_u", AskedAt: now}
+		sess.pendingCues = append(sess.pendingCues, cueStreamState{
+			PlaybackID: "cue_global",
+			Epoch:      sess.epoch,
+			Generation: 12,
+			LastSeq:    2,
+		})
+		sess.mu.Unlock()
+
+		// Global cancel (empty PlaybackID) with no active playback clears both.
+		if err := sess.HandleSessionCancel(SessionCancelMessage{
+			V: ProtocolVersion, Type: TypeSessionCancel, Epoch: sess.Epoch(),
+			Generation: 1, PlaybackID: "", Reason: "user_stop",
+		}); err != nil {
+			t.Fatalf("global HandleSessionCancel: %v", err)
+		}
+
+		sess.mu.Lock()
+		confirmCleared := sess.recall.pendingInboxConfirm == nil
+		cueCancelled := sess.pendingCues[len(sess.pendingCues)-1].Cancelled
+		sess.mu.Unlock()
+		if !confirmCleared {
+			t.Fatalf("intentional global cancel must clear pending Inbox confirmation")
+		}
+		if !cueCancelled {
+			t.Fatalf("intentional global cancel must cancel pending cues")
+		}
+	})
 }
