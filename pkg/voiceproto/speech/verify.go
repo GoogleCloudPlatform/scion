@@ -122,6 +122,7 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 			wantText.signKeys, gotText.signKeys,
 			wantText.negKeys, gotText.negKeys,
 			wantText.meridiemKeys, gotText.meridiemKeys,
+			wantText.wholeKeys, gotText.wholeKeys,
 		) {
 		return VerifyMismatch
 	}
@@ -151,6 +152,7 @@ type tokenizedText struct {
 	signKeys      []string
 	negKeys       []string
 	meridiemKeys  []string
+	wholeKeys     []string
 	spans         []ownerRepoSpan
 	exactText     string
 }
@@ -217,7 +219,8 @@ func tokenizeWithKeys(s string) tokenizedText {
 	var signKeys []string
 	var negKeys []string
 	var meridiemKeys []string
-	var meridiemEdits []meridiemRuneEdit
+	var wholeKeys []string
+	var exactEdits []exactRuneEdit
 	var spans []ownerRepoSpan
 
 	var pendingRaw []string
@@ -231,14 +234,15 @@ func tokenizeWithKeys(s string) tokenizedText {
 			return
 		}
 		pendingSpan := make([]string, len(pendingRaw))
-		fToks, fSpan, fHom, fSign, fNeg, fMerid, fEdits := foldTokensWithKeysInternal(pendingRaw, pendingSpan, pendingHom, pendingSign, pendingNeg, rs, pendingStart, pendingEnd, true)
+		fToks, fSpan, fHom, fSign, fNeg, fMerid, fWhole, fEdits := foldTokensWithKeysInternal(pendingRaw, pendingSpan, pendingHom, pendingSign, pendingNeg, rs, pendingStart, pendingEnd, true)
 		toks = append(toks, fToks...)
 		spanKeys = append(spanKeys, fSpan...)
 		homKeys = append(homKeys, fHom...)
 		signKeys = append(signKeys, fSign...)
 		negKeys = append(negKeys, fNeg...)
 		meridiemKeys = append(meridiemKeys, fMerid...)
-		meridiemEdits = append(meridiemEdits, fEdits...)
+		wholeKeys = append(wholeKeys, fWhole...)
+		exactEdits = append(exactEdits, fEdits...)
 		pendingRaw = pendingRaw[:0]
 		pendingHom = pendingHom[:0]
 		pendingSign = pendingSign[:0]
@@ -266,6 +270,7 @@ func tokenizeWithKeys(s string) tokenizedText {
 			signKeys = append(signKeys, fSign...)
 			negKeys = append(negKeys, fNeg...)
 			meridiemKeys = append(meridiemKeys, make([]string, len(fToks))...)
+			wholeKeys = append(wholeKeys, make([]string, len(fToks))...)
 			if len(fToks) > 0 {
 				spans = append(spans, ownerRepoSpan{key: f.spanKey, tokens: fToks})
 			}
@@ -298,8 +303,8 @@ func tokenizeWithKeys(s string) tokenizedText {
 	flushPending()
 
 	exactText := ""
-	if len(meridiemEdits) > 0 {
-		exactText = applyMeridiemRuneEdits(rs, meridiemEdits)
+	if len(exactEdits) > 0 {
+		exactText = applyExactRuneEdits(rs, exactEdits)
 	}
 
 	return tokenizedText{
@@ -309,6 +314,7 @@ func tokenizeWithKeys(s string) tokenizedText {
 		signKeys:      signKeys,
 		negKeys:       negKeys,
 		meridiemKeys:  meridiemKeys,
+		wholeKeys:     wholeKeys,
 		spans:         spans,
 		exactText:     exactText,
 	}
@@ -963,7 +969,28 @@ const (
 	meridiemKeyHourMinHour   = "hm_h"
 	meridiemKeyHourMinMin    = "hm_m"
 	meridiemKeyHourMinPeriod = "hm_p"
+	// Standalone whole-number token keys with symmetric raw boundaries before
+	// punctuation loss: folded spoken compounds ("f") may match only another
+	// valid fold ("f") or standalone digits ("s"), never non-standalone
+	// identifier/malformed digits ("").
+	wholeKeyFolded     = "f"
+	wholeKeyStandalone = "s"
+	// wholeKeyAmbiguous marks every token of a spoken cross-scale "and" chain
+	// ("two hundred and three thousand", "one thousand and one hundred") that
+	// could be read either as one number or as separate numbers. Such tokens
+	// are left unfolded and match only another identically ambiguous token.
+	wholeKeyAmbiguous = "a"
 )
+
+// spokenScaleRank orders magnitude words for cross-scale "and" ambiguity
+// detection.
+var spokenScaleRank = map[string]int{
+	"hundred":  1,
+	"thousand": 2,
+	"million":  3,
+	"billion":  4,
+	"trillion": 5,
+}
 
 type standaloneTimeKind uint8
 
@@ -975,13 +1002,13 @@ const (
 	timeHourMinSpoken
 )
 
-type meridiemRuneEdit struct {
+type exactRuneEdit struct {
 	start       int
 	end         int
 	replacement string
 }
 
-func applyMeridiemRuneEdits(rs []rune, edits []meridiemRuneEdit) string {
+func applyExactRuneEdits(rs []rune, edits []exactRuneEdit) string {
 	var b strings.Builder
 	pos := 0
 	for _, e := range edits {
@@ -994,6 +1021,260 @@ func applyMeridiemRuneEdits(rs []rune, edits []meridiemRuneEdit) string {
 	}
 	b.WriteString(string(rs[pos:]))
 	return b.String()
+}
+
+func isPureIntToken(t string) bool {
+	if t == "" {
+		return false
+	}
+	for i := 0; i < len(t); i++ {
+		if t[i] < '0' || t[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// hasStandaloneWholeLeftBoundary reports whether a whole-number token starting
+// at rs[start] has a standalone left boundary (start of text, whitespace,
+// opening delimiter, optional unary sign, or a standalone prefix currency
+// symbol such as "$150" / "-$150").
+func hasStandaloneWholeLeftBoundary(rs []rune, start int) bool {
+	if hasStandaloneLeftBoundary(rs, start) {
+		return true
+	}
+	if start > 0 && isSignPrefixCurrency(rs[start-1]) && hasStandaloneLeftBoundary(rs, start-1) {
+		return true
+	}
+	return false
+}
+
+// hasStandaloneWholeRightBoundary reports whether the trailing suffix of the
+// whitespace-delimited field after a whole-number token consists exclusively
+// of ordinary sentence/closing punctuation or a standalone "%" suffix.
+func hasStandaloneWholeRightBoundary(rs []rune, end int) bool {
+	if hasStandalonePercentRightBoundary(rs, end) {
+		return true
+	}
+	return end < len(rs) && rs[end] == '%' && hasStandalonePercentRightBoundary(rs, end+1)
+}
+
+// isStandaloneClockColonPair reports whether rs[hStart:hEnd] ":" rs[mStart:mEnd]
+// is a standalone HH:MM clock pair (hour 0..23, 2-digit minute 00..59) with
+// standalone outer boundaries, distinguishing clock times ("3:15 PM", "14:30")
+// from identifier colons ("node:2000", "8080:2000").
+func isStandaloneClockColonPair(rs []rune, hStart, hEnd, mStart, mEnd int) bool {
+	if hEnd+1 != mStart || hEnd < 0 || hEnd >= len(rs) || rs[hEnd] != ':' {
+		return false
+	}
+	if _, ok := parseASCIIBoundedInt(rs, hStart, hEnd, 1, 2, 0, 23); !ok {
+		return false
+	}
+	if _, ok := parseASCIIBoundedInt(rs, mStart, mEnd, 2, 2, 0, 59); !ok {
+		return false
+	}
+	return hasStandaloneTimeLeftBoundary(rs, hStart) && hasStandaloneWholeRightBoundary(rs, mEnd)
+}
+
+// parseSpokenCompoundWhole parses a verified standalone spoken whole-number
+// compound involving "hundred" or "thousand" starting at raw[i] (for example
+// "three hundred", "twelve hundred", "one hundred [and] fifty", "two thousand",
+// "one thousand two hundred", "two thousand [and] twenty-six", and standalone
+// "<1..999> thousand" for "2 thousand" <-> "two thousand"). It enforces
+// contiguous raw spellings, horizontal-space-only gaps (allowing a single
+// hyphen only inside "<tens>-<ones>"), exact standalone left and right
+// boundaries, and no partial folds across mixed scales or malformed repeats.
+func parseSpokenCompoundWhole(raw, spanKeys, signKeys []string, rs []rune, tokStart, tokEnd []int, i int) (val int, endIdx int, ok bool) {
+	canCross := func(idx int) bool {
+		return spanKeys == nil || spanKeys[idx] == spanKeys[idx+1]
+	}
+	parseUnder100 := func(idx int) (int, int, bool) {
+		if idx >= len(raw) {
+			return 0, 0, false
+		}
+		w := raw[idx]
+		if n, isTens := tensWords[w]; isTens {
+			if !hasContiguousRawSpelling(rs, tokStart[idx], tokEnd[idx], w) {
+				return 0, 0, false
+			}
+			if idx+1 < len(raw) && canCross(idx) {
+				if u, isOnes := onesWords[raw[idx+1]]; isOnes && u >= 1 && u <= 9 &&
+					isValidCompoundNumberGap(rs, tokEnd[idx], tokStart[idx+1]) &&
+					hasContiguousRawSpelling(rs, tokStart[idx+1], tokEnd[idx+1], raw[idx+1]) {
+					return n + u, idx + 1, true
+				}
+			}
+			return n, idx, true
+		}
+		if n, isOnes := onesWords[w]; isOnes && n >= 1 && n <= 19 {
+			if !hasContiguousRawSpelling(rs, tokStart[idx], tokEnd[idx], w) {
+				return 0, 0, false
+			}
+			return n, idx, true
+		}
+		return 0, 0, false
+	}
+	parseHundredPart := func(idx int) (int, int, bool) {
+		if idx+1 >= len(raw) || !canCross(idx) {
+			return 0, 0, false
+		}
+		n, isOnes := onesWords[raw[idx]]
+		if !isOnes || n < 1 || n > 9 || !hasContiguousRawSpelling(rs, tokStart[idx], tokEnd[idx], raw[idx]) {
+			return 0, 0, false
+		}
+		if raw[idx+1] != "hundred" ||
+			!hasContiguousRawSpelling(rs, tokStart[idx+1], tokEnd[idx+1], "hundred") ||
+			!isHorizontalSpaceRange(rs, tokEnd[idx], tokStart[idx+1]) {
+			return 0, 0, false
+		}
+		curVal := n * 100
+		curEnd := idx + 1
+		next := curEnd + 1
+		if next < len(raw) && canCross(curEnd) && isHorizontalSpaceRange(rs, tokEnd[curEnd], tokStart[next]) {
+			if raw[next] == "and" && hasContiguousRawSpelling(rs, tokStart[next], tokEnd[next], "and") {
+				afterAnd := next + 1
+				if afterAnd < len(raw) && canCross(next) && isHorizontalSpaceRange(rs, tokEnd[next], tokStart[afterAnd]) {
+					if rem, rEnd, rok := parseUnder100(afterAnd); rok {
+						if rEnd+1 < len(raw) && canCross(rEnd) &&
+							isHorizontalSpaceRange(rs, tokEnd[rEnd], tokStart[rEnd+1]) &&
+							(raw[rEnd+1] == "hundred" || raw[rEnd+1] == "thousand") {
+							return curVal, curEnd, true
+						}
+						return curVal + rem, rEnd, true
+					}
+					if raw[afterAnd] == "zero" {
+						return 0, 0, false
+					}
+				}
+			} else if rem, rEnd, rok := parseUnder100(next); rok {
+				if rEnd+1 < len(raw) && canCross(rEnd) &&
+					isHorizontalSpaceRange(rs, tokEnd[rEnd], tokStart[rEnd+1]) &&
+					raw[rEnd+1] == "hundred" {
+					return 0, 0, false
+				}
+				return curVal + rem, rEnd, true
+			}
+		}
+		return curVal, curEnd, true
+	}
+	parseUnder1000 := func(idx int) (int, int, bool) {
+		if v, e, ok := parseHundredPart(idx); ok {
+			return v, e, true
+		}
+		return parseUnder100(idx)
+	}
+	hasBadTrailingScaleOrDigit := func(end int) bool {
+		if end+1 >= len(raw) || !canCross(end) || !isHorizontalSpaceRange(rs, tokEnd[end], tokStart[end+1]) {
+			return false
+		}
+		nxt := raw[end+1]
+		_, isMag := magnitudeWords[nxt]
+		return isMag || isNumberToken(nxt)
+	}
+	finalize := func(v, end int) (int, int, bool) {
+		if !hasStandaloneWholeLeftBoundary(rs, tokStart[i]) || !hasStandaloneWholeRightBoundary(rs, tokEnd[end]) {
+			return 0, 0, false
+		}
+		if signKeys != nil {
+			for k := i + 1; k <= end; k++ {
+				if signKeys[k] != "" {
+					return 0, 0, false
+				}
+			}
+		}
+		return v, end, true
+	}
+
+	// Branch 1: <under1000> thousand [ <hundred_part> | [and] <under100> ]
+	if mult, mEnd, mok := parseUnder1000(i); mok &&
+		mEnd+1 < len(raw) && canCross(mEnd) &&
+		raw[mEnd+1] == "thousand" &&
+		hasContiguousRawSpelling(rs, tokStart[mEnd+1], tokEnd[mEnd+1], "thousand") &&
+		isHorizontalSpaceRange(rs, tokEnd[mEnd], tokStart[mEnd+1]) {
+		curVal := mult * 1000
+		curEnd := mEnd + 1
+		next := curEnd + 1
+		if next < len(raw) && canCross(curEnd) && isHorizontalSpaceRange(rs, tokEnd[curEnd], tokStart[next]) {
+			if raw[next] == "and" && hasContiguousRawSpelling(rs, tokStart[next], tokEnd[next], "and") {
+				afterAnd := next + 1
+				if afterAnd < len(raw) && canCross(next) && isHorizontalSpaceRange(rs, tokEnd[next], tokStart[afterAnd]) {
+					if rem, rEnd, rok := parseUnder100(afterAnd); rok {
+						if rEnd+1 < len(raw) && canCross(rEnd) &&
+							isHorizontalSpaceRange(rs, tokEnd[rEnd], tokStart[rEnd+1]) &&
+							(raw[rEnd+1] == "thousand" || raw[rEnd+1] == "hundred") {
+							// "two thousand and two thousand" / "between two thousand and three hundred":
+							// leave "and <next compound>" as a separate number.
+						} else {
+							curVal += rem
+							curEnd = rEnd
+						}
+					} else if raw[afterAnd] == "zero" {
+						return 0, 0, false
+					}
+				}
+			} else if rem, rEnd, rok := parseHundredPart(next); rok {
+				curVal += rem
+				curEnd = rEnd
+			} else if rem, rEnd, rok := parseUnder100(next); rok {
+				curVal += rem
+				curEnd = rEnd
+			}
+		}
+		if hasBadTrailingScaleOrDigit(curEnd) {
+			return 0, 0, false
+		}
+		return finalize(curVal, curEnd)
+	}
+
+	// Branch 2: <ones1_9> hundred [ [and] <under100> ]
+	if hVal, hEnd, hok := parseHundredPart(i); hok {
+		if hasBadTrailingScaleOrDigit(hEnd) {
+			return 0, 0, false
+		}
+		return finalize(hVal, hEnd)
+	}
+
+	// Branch 3: <ones10_19> hundred (e.g. "twelve hundred" -> "1200")
+	if n, isOnes := onesWords[raw[i]]; isOnes && n >= 10 && n <= 19 &&
+		hasContiguousRawSpelling(rs, tokStart[i], tokEnd[i], raw[i]) &&
+		i+1 < len(raw) && canCross(i) &&
+		raw[i+1] == "hundred" &&
+		hasContiguousRawSpelling(rs, tokStart[i+1], tokEnd[i+1], "hundred") &&
+		isHorizontalSpaceRange(rs, tokEnd[i], tokStart[i+1]) {
+		if hasBadTrailingScaleOrDigit(i + 1) {
+			return 0, 0, false
+		}
+		return finalize(n*100, i+1)
+	}
+
+	// Branch 4: standalone canonical <1..999 ASCII int> thousand without zero
+	// padding (preserves SN-09 "2 thousand" <-> "two thousand" while rejecting
+	// "02 thousand" and mixed scales such as "1 thousand 200",
+	// "2 thousand 50", "2 thousand fifty").
+	if isPureIntToken(raw[i]) && hasValidRawNumericSpan(rs, tokStart[i], tokEnd[i]) {
+		if n, nok := parseASCIIBoundedInt(rs, tokStart[i], tokEnd[i], 1, 3, 1, 999); nok &&
+			rs[tokStart[i]] != '0' &&
+			i+1 < len(raw) && canCross(i) &&
+			raw[i+1] == "thousand" &&
+			hasContiguousRawSpelling(rs, tokStart[i+1], tokEnd[i+1], "thousand") &&
+			isHorizontalSpaceRange(rs, tokEnd[i], tokStart[i+1]) {
+			if i+2 < len(raw) && canCross(i+1) && isHorizontalSpaceRange(rs, tokEnd[i+1], tokStart[i+2]) {
+				nxt := raw[i+2]
+				_, isMag := magnitudeWords[nxt]
+				if isNumberToken(nxt) || isNumberWord(nxt) || isMag {
+					return 0, 0, false
+				}
+				if nxt == "and" && i+3 < len(raw) && canCross(i+2) &&
+					isHorizontalSpaceRange(rs, tokEnd[i+2], tokStart[i+3]) &&
+					(isNumberToken(raw[i+3]) || isNumberWord(raw[i+3])) {
+					return 0, 0, false
+				}
+			}
+			return finalize(n*1000, i+1)
+		}
+	}
+
+	return 0, 0, false
 }
 
 // hasStandaloneTimeLeftBoundary reports whether a clock time starting at
@@ -1144,36 +1425,37 @@ func parseSpacedMeridiemPair(rs []rune, startA, endA, startB, endB int, tokA, to
 // len(tokens) by construction. Any nil key slice is skipped; any non-nil key
 // slice whose length differs from len(raw) fails closed by returning nil.
 func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outSpanKeys, outHomKeys, outSignKeys []string) {
-	tokens, outSpanKeys, outHomKeys, outSignKeys, _, _, _ = foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, nil, nil, nil, nil, false)
+	tokens, outSpanKeys, outHomKeys, outSignKeys, _, _, _, _ = foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, nil, nil, nil, nil, false)
 	return tokens, outSpanKeys, outHomKeys, outSignKeys
 }
 
 func foldTokensWithNegKeys(raw, spanKeys, homKeys, signKeys, negKeys []string) (tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys []string) {
-	tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys, _, _ = foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys, nil, nil, nil, false)
+	tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys, _, _, _ = foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys, nil, nil, nil, false)
 	return tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys
 }
 
 // foldTokensWithKeysInternal implements foldTokensWithKeys/foldTokensWithNegKeys
 // and, when foldPercent is true (used only for non-span runs inside
 // tokenizeWithKeys), binds standalone percentage eligibility on BOTH symbol
-// ("%") and spoken ("percent") sides and standalone 12-hour meridiem spacing/
+// ("%") and spoken ("percent") sides, standalone 12-hour meridiem spacing/
 // joining ("3pm" <-> "3 PM" <-> "three p m", "9am" <-> "9 AM" <-> "nine a m",
-// "3:15pm" <-> "3:15 PM" <-> "three fifteen p m") against the raw rune slice
-// before punctuation loss while preserving 1:1 key-slice alignment across span,
-// homograph, sign, negative-form, and meridiem keys. Non-standalone symbol "%"
-// is emitted as "%raw" so it never collides with standalone "%" or spoken
-// "percent".
-func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []string, rs []rune, tokStart, tokEnd []int, foldPercent bool) (tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys, outMeridKeys []string, meridEdits []meridiemRuneEdit) {
+// "3:15pm" <-> "3:15 PM" <-> "three fifteen p m"), and symmetric whole-number
+// boundaries & spoken compounds ("hundred"/"thousand") against the raw rune
+// slice before punctuation loss while preserving 1:1 key-slice alignment across
+// span, homograph, sign, negative-form, meridiem, and whole-number keys.
+// Non-standalone symbol "%" is emitted as "%raw" so it never collides with
+// standalone "%" or spoken "percent".
+func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []string, rs []rune, tokStart, tokEnd []int, foldPercent bool) (tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys, outMeridKeys, outWholeKeys []string, exactEdits []exactRuneEdit) {
 	if (spanKeys != nil && len(spanKeys) != len(raw)) ||
 		(homKeys != nil && len(homKeys) != len(raw)) ||
 		(signKeys != nil && len(signKeys) != len(raw)) ||
 		(negKeys != nil && len(negKeys) != len(raw)) ||
 		(tokStart != nil && len(tokStart) != len(raw)) ||
 		(tokEnd != nil && len(tokEnd) != len(raw)) {
-		return nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	if foldPercent && (rs == nil || tokStart == nil || tokEnd == nil) {
-		return nil, nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil, nil
 	}
 	tokens = make([]string, 0, len(raw))
 	if spanKeys != nil {
@@ -1190,6 +1472,7 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 	}
 	if foldPercent {
 		outMeridKeys = make([]string, 0, len(raw))
+		outWholeKeys = make([]string, 0, len(raw))
 	}
 	keyAt := func(ks []string, i int) string {
 		if ks == nil {
@@ -1197,7 +1480,7 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 		}
 		return ks[i]
 	}
-	appendKeys := func(kSpan, kHom, kSign, kNeg, kMerid string) {
+	appendKeys := func(kSpan, kHom, kSign, kNeg, kMerid, kWhole string) {
 		if spanKeys != nil {
 			outSpanKeys = append(outSpanKeys, kSpan)
 		}
@@ -1212,11 +1495,81 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 		}
 		if foldPercent {
 			outMeridKeys = append(outMeridKeys, kMerid)
+			outWholeKeys = append(outWholeKeys, kWhole)
 		}
 	}
 	canFoldAcross := func(i int) bool {
 		return spanKeys == nil || spanKeys[i] == spanKeys[i+1]
 	}
+	// Cross-scale "and" ambiguity: a spoken compound joined by a single
+	// horizontal-space "and" to a number run of a different top scale
+	// ("two hundred and three thousand" = 203000 or 200 and 3000,
+	// "one thousand and one hundred" = 1100 or 1000 and 100) is never folded.
+	// Every raw token in the chain stays unfolded and keyed wholeKeyAmbiguous.
+	// Scale runs include spoken and written decimal parts ("three point five
+	// thousand", "3.5 thousand") so a decimal multiplier never hides a
+	// following scale word.
+	isScaleRunToken := func(k int) bool {
+		w := raw[k]
+		if _, ok := magnitudeWords[w]; ok {
+			return true
+		}
+		return w == "point" || isNumberWord(w) || isPureNumberToken(w)
+	}
+	isScaleRunGap := func(a int) bool {
+		return canFoldAcross(a) &&
+			(isHorizontalSpaceRange(rs, tokEnd[a], tokStart[a+1]) || isValidCompoundNumberGap(rs, tokEnd[a], tokStart[a+1]))
+	}
+	scaleRankOf := func(start, end int) int {
+		r := 0
+		for k := start; k <= end; k++ {
+			if m, ok := magnitudeWords[raw[k]]; ok && spokenScaleRank[m] > r {
+				r = spokenScaleRank[m]
+			}
+		}
+		return r
+	}
+	scaleRunForward := func(start int) int {
+		e := start
+		for e+1 < len(raw) && isScaleRunToken(e+1) && isScaleRunGap(e) {
+			e++
+		}
+		return e
+	}
+	scaleRunBackward := func(end int) int {
+		s := end
+		for s-1 >= 0 && isScaleRunToken(s-1) && isScaleRunGap(s-1) {
+			s--
+		}
+		return s
+	}
+	// isAndJoinAfter reports whether raw[left+1] is a contiguous "and" joined
+	// to raw[left] and raw[left+2] by horizontal space only.
+	isAndJoinAfter := func(left int) bool {
+		a := left + 1
+		return left >= 0 && a+1 < len(raw) && raw[a] == "and" &&
+			hasContiguousRawSpelling(rs, tokStart[a], tokEnd[a], "and") &&
+			canFoldAcross(left) && canFoldAcross(a) &&
+			isHorizontalSpaceRange(rs, tokEnd[left], tokStart[a]) &&
+			isHorizontalSpaceRange(rs, tokEnd[a], tokStart[a+1])
+	}
+	// crossScaleAndChainEnd extends from a run ending at end with top scale
+	// rank through every following "and"-joined number run whose top scale
+	// differs from its predecessor's.
+	crossScaleAndChainEnd := func(end, rank int) (int, bool) {
+		found := false
+		for isAndJoinAfter(end) && isScaleRunToken(end+2) {
+			rEnd := scaleRunForward(end + 2)
+			r := scaleRankOf(end+2, rEnd)
+			if r == 0 || r == rank {
+				break
+			}
+			end, rank, found = rEnd, r, true
+		}
+		return end, found
+	}
+	ambiguousUntil := -1
+	ambiguousOutStart := -1
 	lastStandaloneNum := false
 	lastNumEnd := -1
 	lastSpanKey := ""
@@ -1251,12 +1604,73 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 			return ""
 		}
 	}
+	flushAmbiguous := func() {
+		if ambiguousOutStart < 0 {
+			return
+		}
+		for k := ambiguousOutStart; k < len(outWholeKeys); k++ {
+			outWholeKeys[k] = wholeKeyAmbiguous
+		}
+		ambiguousOutStart = -1
+		resetTime()
+	}
 	for i := 0; i < len(raw); i++ {
+		if ambiguousOutStart >= 0 && i > ambiguousUntil {
+			flushAmbiguous()
+		}
 		w := raw[i]
 		kSpan := keyAt(spanKeys, i)
 		kHom := keyAt(homKeys, i)
 		kSign := keyAt(signKeys, i)
 		kNeg := keyAt(negKeys, i)
+		if foldPercent && i > ambiguousUntil {
+			cVal, cEnd, ok := parseSpokenCompoundWhole(raw, spanKeys, signKeys, rs, tokStart, tokEnd, i)
+			if ok {
+				cRank := scaleRankOf(i, cEnd)
+				ambiguous := false
+				if i >= 2 && isAndJoinAfter(i-2) && isScaleRunToken(i-2) {
+					if lr := scaleRankOf(scaleRunBackward(i-2), i-2); lr != 0 && lr != cRank {
+						ambiguous = true
+					}
+				}
+				chainEnd, chained := crossScaleAndChainEnd(cEnd, cRank)
+				if ambiguous || chained {
+					ambiguousUntil = chainEnd
+					if ambiguousOutStart < 0 {
+						ambiguousOutStart = len(tokens)
+					}
+					resetTime()
+					ok = false
+				}
+			}
+			if ok {
+				for k := i + 1; k <= cEnd; k++ {
+					if kSpan == "" {
+						kSpan = keyAt(spanKeys, k)
+					}
+					if kHom == "" {
+						kHom = keyAt(homKeys, k)
+					}
+					if kNeg == "" {
+						kNeg = keyAt(negKeys, k)
+					}
+				}
+				digits := strconv.Itoa(cVal)
+				tokens = append(tokens, digits)
+				appendKeys(kSpan, kHom, kSign, kNeg, "", wholeKeyFolded)
+				exactEdits = append(exactEdits, exactRuneEdit{
+					start:       tokStart[i],
+					end:         tokEnd[cEnd],
+					replacement: digits,
+				})
+				lastStandaloneNum = hasStandaloneLeftBoundary(rs, tokStart[i])
+				lastNumEnd = tokEnd[cEnd]
+				lastSpanKey = kSpan
+				resetTime()
+				i = cEnd
+				continue
+			}
+		}
 		if n, ok := tensWords[w]; ok {
 			numStart, numEnd := -1, -1
 			rawOK := true
@@ -1288,8 +1702,12 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 					i++
 				}
 			}
+			wKey := ""
+			if foldPercent && rawOK && hasStandaloneWholeLeftBoundary(rs, numStart) && hasStandaloneWholeRightBoundary(rs, numEnd) {
+				wKey = wholeKeyStandalone
+			}
 			tokens = append(tokens, strconv.Itoa(n))
-			appendKeys(kSpan, kHom, kSign, kNeg, "")
+			appendKeys(kSpan, kHom, kSign, kNeg, "", wKey)
 			lastStandaloneNum = foldPercent && rawOK && hasStandaloneLeftBoundary(rs, numStart)
 			lastNumEnd = numEnd
 			lastSpanKey = kSpan
@@ -1314,7 +1732,7 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 				numStart, numEnd = tokStart[i], tokEnd[i]
 				rawOK = hasContiguousRawSpelling(rs, tokStart[i], tokEnd[i], w)
 			}
-			if i+1 < len(raw) && canFoldAcross(i) && raw[i+1] == "hundred" {
+			if !foldPercent && i+1 < len(raw) && canFoldAcross(i) && raw[i+1] == "hundred" {
 				n *= 100
 				hadHundred = true
 				if kSpan == "" {
@@ -1337,8 +1755,12 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 				}
 				i++
 			}
+			wKey := ""
+			if foldPercent && rawOK && hasStandaloneWholeLeftBoundary(rs, numStart) && hasStandaloneWholeRightBoundary(rs, numEnd) {
+				wKey = wholeKeyStandalone
+			}
 			tokens = append(tokens, strconv.Itoa(n))
-			appendKeys(kSpan, kHom, kSign, kNeg, "")
+			appendKeys(kSpan, kHom, kSign, kNeg, "", wKey)
 			lastStandaloneNum = foldPercent && rawOK && hasStandaloneLeftBoundary(rs, numStart)
 			lastNumEnd = numEnd
 			lastSpanKey = kSpan
@@ -1374,7 +1796,7 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 			} else {
 				tokens = append(tokens, "%raw")
 			}
-			appendKeys(kSpan, kHom, kSign, kNeg, "")
+			appendKeys(kSpan, kHom, kSign, kNeg, "", "")
 			lastStandaloneNum = false
 			lastNumEnd = -1
 			lastSpanKey = kSpan
@@ -1391,7 +1813,7 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 			} else {
 				tokens = append(tokens, "percent")
 			}
-			appendKeys(kSpan, kHom, kSign, kNeg, "")
+			appendKeys(kSpan, kHom, kSign, kNeg, "", "")
 			lastStandaloneNum = false
 			lastNumEnd = -1
 			lastSpanKey = kSpan
@@ -1411,15 +1833,16 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 					if joinedMinOK {
 						if prevTimeHourIdx >= 0 && prevTimeHourIdx < len(outMeridKeys) {
 							outMeridKeys[prevTimeHourIdx] = meridiemKeyHourMinHour
+							outWholeKeys[prevTimeHourIdx] = wholeKeyStandalone
 						}
 						digitKey = meridiemKeyHourMinMin
 						periodKey = meridiemKeyHourMinPeriod
 					}
 					tokens = append(tokens, digits)
-					appendKeys(kSpan, "", "", kNeg, digitKey)
+					appendKeys(kSpan, "", "", kNeg, digitKey, wholeKeyStandalone)
 					tokens = append(tokens, period)
-					appendKeys(kSpan, "", "", kNeg, periodKey)
-					meridEdits = append(meridEdits, meridiemRuneEdit{
+					appendKeys(kSpan, "", "", kNeg, periodKey, "")
+					exactEdits = append(exactEdits, exactRuneEdit{
 						start:       tokStart[i],
 						end:         mEnd,
 						replacement: digits + " " + period,
@@ -1437,7 +1860,7 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 				if period, _, ok := parseStandaloneMeridiemSuffix(rs, tokStart[i], tokEnd[i]); ok && period == w {
 					periodKey := confirmPrevTime()
 					tokens = append(tokens, w)
-					appendKeys(kSpan, kHom, kSign, kNeg, periodKey)
+					appendKeys(kSpan, kHom, kSign, kNeg, periodKey, "")
 					lastStandaloneNum = false
 					lastNumEnd = -1
 					lastSpanKey = kSpan
@@ -1452,8 +1875,8 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 				if period, mEnd, ok := parseSpacedMeridiemPair(rs, tokStart[i], tokEnd[i], tokStart[i+1], tokEnd[i+1], w, raw[i+1]); ok {
 					periodKey := confirmPrevTime()
 					tokens = append(tokens, period)
-					appendKeys(kSpan, "", "", kNeg, periodKey)
-					meridEdits = append(meridEdits, meridiemRuneEdit{
+					appendKeys(kSpan, "", "", kNeg, periodKey, "")
+					exactEdits = append(exactEdits, exactRuneEdit{
 						start:       tokStart[i],
 						end:         mEnd,
 						replacement: period,
@@ -1467,8 +1890,21 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 				}
 			}
 		}
+		wKey := ""
+		if foldPercent && isPureIntToken(w) {
+			if hasValidRawNumericSpan(rs, tokStart[i], tokEnd[i]) &&
+				hasStandaloneWholeLeftBoundary(rs, tokStart[i]) &&
+				hasStandaloneWholeRightBoundary(rs, tokEnd[i]) {
+				wKey = wholeKeyStandalone
+			} else if i > 0 && len(outWholeKeys) > 0 && isPureIntToken(raw[i-1]) &&
+				(spanKeys == nil || kSpan == lastSpanKey) &&
+				isStandaloneClockColonPair(rs, tokStart[i-1], tokEnd[i-1], tokStart[i], tokEnd[i]) {
+				outWholeKeys[len(outWholeKeys)-1] = wholeKeyStandalone
+				wKey = wholeKeyStandalone
+			}
+		}
 		tokens = append(tokens, w)
-		appendKeys(kSpan, kHom, kSign, kNeg, "")
+		appendKeys(kSpan, kHom, kSign, kNeg, "", wKey)
 		if foldPercent && isPureNumberToken(w) && hasValidRawNumericSpan(rs, tokStart[i], tokEnd[i]) && hasStandaloneLeftBoundary(rs, tokStart[i]) {
 			lastStandaloneNum = true
 			lastNumEnd = tokEnd[i]
@@ -1499,7 +1935,8 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 		}
 		lastSpanKey = kSpan
 	}
-	return tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys, outMeridKeys, meridEdits
+	flushAmbiguous()
+	return tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys, outMeridKeys, outWholeKeys, exactEdits
 }
 
 func isNumberToken(t string) bool {
@@ -2068,15 +2505,30 @@ func editsAllowedWithNeg(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys
 		wantSignKeys, gotSignKeys,
 		wantNegKeys, gotNegKeys,
 		make([]string, len(want)), make([]string, len(got)),
+		make([]string, len(want)), make([]string, len(got)),
 	)
 }
 
-func editsAllowedWithKeys(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHomographKeys, wantSignKeys, gotSignKeys, wantNegKeys, gotNegKeys, wantMeridiemKeys, gotMeridiemKeys []string) bool {
+func wholeKeysCompatible(wantKey, gotKey string) bool {
+	if wantKey == wholeKeyAmbiguous || gotKey == wholeKeyAmbiguous {
+		return wantKey == gotKey
+	}
+	if wantKey == wholeKeyFolded {
+		return gotKey == wholeKeyFolded || gotKey == wholeKeyStandalone
+	}
+	if gotKey == wholeKeyFolded {
+		return wantKey == wholeKeyFolded || wantKey == wholeKeyStandalone
+	}
+	return true
+}
+
+func editsAllowedWithKeys(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHomographKeys, wantSignKeys, gotSignKeys, wantNegKeys, gotNegKeys, wantMeridiemKeys, gotMeridiemKeys, wantWholeKeys, gotWholeKeys []string) bool {
 	if len(wantSpanKeys) != len(want) || len(gotSpanKeys) != len(got) ||
 		len(wantHomographKeys) != len(want) || len(gotHomographKeys) != len(got) ||
 		len(wantSignKeys) != len(want) || len(gotSignKeys) != len(got) ||
 		len(wantNegKeys) != len(want) || len(gotNegKeys) != len(got) ||
-		len(wantMeridiemKeys) != len(want) || len(gotMeridiemKeys) != len(got) {
+		len(wantMeridiemKeys) != len(want) || len(gotMeridiemKeys) != len(got) ||
+		len(wantWholeKeys) != len(want) || len(gotWholeKeys) != len(got) {
 		return false
 	}
 	n, m := len(want), len(got)
@@ -2095,6 +2547,7 @@ func editsAllowedWithKeys(want, got, wantSpanKeys, gotSpanKeys, wantHomographKey
 				wantSignKeys[i-1] == gotSignKeys[j-1] &&
 				negKeysCompatible(wantNegKeys[i-1], gotNegKeys[j-1]) &&
 				wantMeridiemKeys[i-1] == gotMeridiemKeys[j-1] &&
+				wholeKeysCompatible(wantWholeKeys[i-1], gotWholeKeys[j-1]) &&
 				(want[i-1] == got[j-1] || isApprovedSubstitution(want, i-1, got, j-1)) {
 				ok = true
 			} else if prev[j] && isApprovedSingleTokenEdit(want, i-1) {
