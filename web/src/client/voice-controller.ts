@@ -6399,77 +6399,92 @@ export class VoiceController {
   }
 
   private handlePlaybackEnd(msg: PlaybackEndMessage): void {
-    if (msg.generation < this.activePlaybackGeneration) return;
+    if (
+      !this.playbackActive ||
+      !this.activePlaybackId ||
+      msg.playback_id !== this.activePlaybackId ||
+      msg.generation !== this.activePlaybackGeneration ||
+      msg.epoch !== this.activePlaybackEpoch
+    ) {
+      return;
+    }
     if (
       this.playbackAttemptToken > 0 &&
       this.settledPlaybackAttemptToken === this.playbackAttemptToken
     ) {
       return;
     }
+
+    if (msg.reason === 'generated') {
+      if (this.playbackEndReceived) {
+        return;
+      }
+      this.playbackEndReceived = true;
+      this.playbackLastSentSeq = msg.last_sent_seq;
+      this.cueDrainGeneration = this.activePlaybackKind === 'cue' ? msg.generation : 0;
+      const endReceivedAtMs = Date.now();
+      this.playbackEndReceivedAtMs = endReceivedAtMs;
+
+      // If all frames were already rendered (or 0 frames), emit completed ack now.
+      if (this.lastAckedSeq >= msg.last_sent_seq) {
+        this.completePlayback(msg.playback_id, msg.generation, msg.last_sent_seq);
+        return;
+      }
+      this.schedulePlaybackWatchdog(endReceivedAtMs);
+      return;
+    }
+
     this.playbackEndReceived = true;
     this.playbackLastSentSeq = msg.last_sent_seq;
-    this.cueDrainGeneration =
-      msg.reason === 'generated' && this.activePlaybackKind === 'cue' ? msg.generation : 0;
-
-    if (msg.reason !== 'generated') {
-      this.clearPlaybackWatchdog();
+    this.cueDrainGeneration = 0;
+    this.clearPlaybackWatchdog();
+    if (this.playbackAttemptToken > 0) {
       this.settledPlaybackAttemptToken = this.playbackAttemptToken;
-      this.flushPlaybackOutput(msg.generation + 1);
-      this.playbackActive = false;
-      const diagKind =
-        this.activePlaybackKind === 'cue' ||
-        this.activePlaybackKind === 'reply' ||
-        this.activePlaybackKind === 'receipt'
-          ? this.activePlaybackKind
-          : 'none';
-      this.diagnosticsStore.recordPlaybackEnded(
-        diagKind,
-        msg.reason === 'error' ? 'failed' : 'interrupted'
-      );
-      this.reportDebugPlayback(
-        diagKind,
-        msg.reason === 'error' ? 'failed' : 'interrupted',
-        msg.reason === 'cancelled' ? 'interrupted' : undefined
-      );
-      if (this.activePlaybackKind === 'reply') {
-        for (const msgId of this.activePlaybackMessageIds) {
-          const prev = this.cardPlayStates[msgId];
-          if (!prev || (prev.phase !== 'preparing' && prev.phase !== 'playing')) continue;
-          this.clearCardPlayTimer(msgId);
-          if (msg.reason === 'error') {
-            this.markAttemptFailed(prev.attemptId ?? this.activePlaybackAttemptId);
-            this.setCardPlayState(msgId, {
-              phase: 'failed',
-              attemptId: null,
-              failureCount: prev.failureCount + 1,
-              message: CARD_PLAY_FAILED_COPY,
-              canRetry: true,
-              announce: CARD_PLAY_FAILED_COPY,
-            });
-          } else {
-            this.setCardPlayState(msgId, {
-              phase: 'interrupted',
-              attemptId: null,
-              failureCount: prev.failureCount,
-              message: null,
-              canRetry: true,
-            });
-          }
+    }
+    this.flushPlaybackOutput(msg.generation + 1);
+    this.playbackActive = false;
+    const diagKind =
+      this.activePlaybackKind === 'cue' ||
+      this.activePlaybackKind === 'reply' ||
+      this.activePlaybackKind === 'receipt'
+        ? this.activePlaybackKind
+        : 'none';
+    this.diagnosticsStore.recordPlaybackEnded(
+      diagKind,
+      msg.reason === 'error' ? 'failed' : 'interrupted'
+    );
+    this.reportDebugPlayback(
+      diagKind,
+      msg.reason === 'error' ? 'failed' : 'interrupted',
+      msg.reason === 'cancelled' ? 'interrupted' : undefined
+    );
+    if (this.activePlaybackKind === 'reply') {
+      for (const msgId of this.activePlaybackMessageIds) {
+        const prev = this.cardPlayStates[msgId];
+        if (!prev || (prev.phase !== 'preparing' && prev.phase !== 'playing')) continue;
+        this.clearCardPlayTimer(msgId);
+        if (msg.reason === 'error') {
+          this.markAttemptFailed(prev.attemptId ?? this.activePlaybackAttemptId);
+          this.setCardPlayState(msgId, {
+            phase: 'failed',
+            attemptId: null,
+            failureCount: prev.failureCount + 1,
+            message: CARD_PLAY_FAILED_COPY,
+            canRetry: true,
+            announce: CARD_PLAY_FAILED_COPY,
+          });
+        } else {
+          this.setCardPlayState(msgId, {
+            phase: 'interrupted',
+            attemptId: null,
+            failureCount: prev.failureCount,
+            message: null,
+            canRetry: true,
+          });
         }
       }
-      this.notify();
-      return;
     }
-
-    const endReceivedAtMs = Date.now();
-    this.playbackEndReceivedAtMs = endReceivedAtMs;
-
-    // If all frames were already rendered (or 0 frames), emit completed ack now.
-    if (this.lastAckedSeq >= msg.last_sent_seq) {
-      this.completePlayback(msg.playback_id, msg.generation, msg.last_sent_seq);
-      return;
-    }
-    this.schedulePlaybackWatchdog(endReceivedAtMs);
+    this.notify();
   }
 
   private handleFrameRendered(

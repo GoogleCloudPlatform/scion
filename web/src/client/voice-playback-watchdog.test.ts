@@ -144,7 +144,7 @@ function sendPlaybackEnd(
     epoch?: number;
     playbackId: string;
     generation: number;
-    reason?: 'generated' | 'cancelled' | 'error';
+    reason?: 'generated' | 'cancelled' | 'interrupted' | 'error';
     lastSentSeq: number;
   }
 ): void {
@@ -465,6 +465,28 @@ describe('VoiceController client playback watchdog & idempotency guards', () => 
       reason: 'generated',
       lastSentSeq: 0,
     });
+    // Also invoke handlePlaybackEnd directly (bypassing wsClient generation fence) to pin controller guard.
+    (
+      harness.controller as unknown as {
+        handlePlaybackEnd: (msg: {
+          v: number;
+          type: 'playback.end';
+          epoch: number;
+          playback_id: string;
+          generation: number;
+          reason: 'cancelled' | 'generated';
+          last_sent_seq: number;
+        }) => void;
+      }
+    ).handlePlaybackEnd({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'playback.end',
+      epoch: 1,
+      playback_id: 'pb_reply_1',
+      generation: 1,
+      reason: 'cancelled',
+      last_sent_seq: 0,
+    });
     const diagAfter = harness.controller.diagnosticsSnapshot;
     expect(diagAfter).toEqual(diagBefore);
     expect(harness.audio.flushedMinGenerations).toHaveLength(flushCountBefore);
@@ -474,5 +496,252 @@ describe('VoiceController client playback watchdog & idempotency guards', () => 
       harness.controller.getState().replyCards.find((c) => c.message_id === 'msg_r1')
         ?.playback_state
     ).not.toBe('completed');
+  });
+
+  it('fences direct timeout callback on sessionId/epoch mismatch and clears watchdog timer on exit paths', async () => {
+    const sock = await connectWithFormat(harness, {
+      sessionId: 'vs_scope_1',
+      epoch: 1,
+      frameDurationMs: 20,
+      creditWindow: 64,
+    });
+    sendPlaybackStart(sock, {
+      epoch: 1,
+      playbackId: 'pb_scope',
+      generation: 1,
+      kind: 'receipt',
+    });
+    sendPlaybackFrame(sock, { epoch: 1, generation: 1, seq: 0 });
+
+    const internal = harness.controller as unknown as {
+      playbackAttemptToken: number;
+      playbackWatchdogTimer: ReturnType<typeof setTimeout> | null;
+      handlePlaybackWatchdogTimeout: (scope: {
+        sessionId: string | null;
+        epoch: number;
+        playbackId: string;
+        generation: number;
+        attemptToken: number;
+        attemptId: string | null;
+      }) => void;
+      resetPlaybackTracking: () => void;
+    };
+    expect(internal.playbackWatchdogTimer).not.toBeNull();
+    const token = internal.playbackAttemptToken;
+
+    // Mismatched sessionId with otherwise identical scope is fenced.
+    internal.handlePlaybackWatchdogTimeout({
+      sessionId: 'vs_other',
+      epoch: 1,
+      playbackId: 'pb_scope',
+      generation: 1,
+      attemptToken: token,
+      attemptId: null,
+    });
+    expect(harness.controller.getState().playbackActive).toBe(true);
+
+    // Mismatched epoch with otherwise identical scope is fenced.
+    internal.handlePlaybackWatchdogTimeout({
+      sessionId: 'vs_scope_1',
+      epoch: 2,
+      playbackId: 'pb_scope',
+      generation: 1,
+      attemptToken: token,
+      attemptId: null,
+    });
+    expect(harness.controller.getState().playbackActive).toBe(true);
+    expect(sock.controls('session.cancel')).toHaveLength(0);
+
+    // Exit paths clear the pending watchdog timer immediately (delta returns to baseline).
+    const baseBeforeMicOff = vi.getTimerCount();
+    sendPlaybackStart(sock, {
+      epoch: 1,
+      playbackId: 'pb_micoff_clear',
+      generation: 2,
+      kind: 'receipt',
+    });
+    expect(internal.playbackWatchdogTimer).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(baseBeforeMicOff + 1);
+    harness.controller.micOff();
+    expect(internal.playbackWatchdogTimer).toBeNull();
+    expect(vi.getTimerCount()).toBe(baseBeforeMicOff);
+
+    const baseBeforeReset = vi.getTimerCount();
+    sendPlaybackStart(sock, {
+      epoch: 1,
+      playbackId: 'pb_reset_clear',
+      generation: 3,
+      kind: 'receipt',
+    });
+    expect(internal.playbackWatchdogTimer).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(baseBeforeReset + 1);
+    internal.resetPlaybackTracking();
+    expect(internal.playbackWatchdogTimer).toBeNull();
+    expect(vi.getTimerCount()).toBe(baseBeforeReset);
+
+    const baseBeforeDrop = vi.getTimerCount();
+    sendPlaybackStart(sock, {
+      epoch: 1,
+      playbackId: 'pb_drop_clear',
+      generation: 4,
+      kind: 'receipt',
+    });
+    expect(internal.playbackWatchdogTimer).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(baseBeforeDrop + 1);
+    sock.drop(1006, 'network_drop');
+    expect(internal.playbackWatchdogTimer).toBeNull();
+
+    const sock2 = await connectWithFormat(harness, {
+      sessionId: 'vs_scope_2',
+      epoch: 2,
+      frameDurationMs: 20,
+      creditWindow: 64,
+    });
+    const baseBeforeTeardown = vi.getTimerCount();
+    sendPlaybackStart(sock2, {
+      epoch: 2,
+      playbackId: 'pb_teardown_clear',
+      generation: 1,
+      kind: 'receipt',
+    });
+    expect(internal.playbackWatchdogTimer).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(baseBeforeTeardown + 1);
+    harness.controller.teardown('account_teardown');
+    expect(internal.playbackWatchdogTimer).toBeNull();
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(baseBeforeTeardown);
+  });
+
+  it('anchors Phase 2 deadline to the first generated end and ignores duplicate generated ends while preserving later interruption and render progress', async () => {
+    const sock = await connectWithFormat(harness, { frameDurationMs: 20, creditWindow: 64 });
+    sendPlaybackStart(sock, { playbackId: 'pb_dup_end', generation: 1, kind: 'receipt' });
+    sendPlaybackFrame(sock, { generation: 1, seq: 0 });
+    sendPlaybackEnd(sock, { playbackId: 'pb_dup_end', generation: 1, lastSentSeq: 0 });
+
+    // Duplicate generated end at 4000ms (even with a larger lastSentSeq) must NOT extend the 5020ms deadline.
+    await vi.advanceTimersByTimeAsync(4_000);
+    sendPlaybackEnd(sock, { playbackId: 'pb_dup_end', generation: 1, lastSentSeq: 9 });
+    await vi.advanceTimersByTimeAsync(1_019);
+    expect(harness.controller.getState().playbackActive).toBe(true);
+    expect(sock.controls('session.cancel')).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.controller.getState().playbackActive).toBe(false);
+    expect(sock.controls('session.cancel')).toHaveLength(1);
+    expect(sock.controls('session.cancel')[0]).toMatchObject({
+      playback_id: 'pb_dup_end',
+      generation: 1,
+      reason: 'playback_stalled',
+    });
+
+    // Valid later interruption after generated end still settles the active playback.
+    sendPlaybackStart(sock, { playbackId: 'pb_late_cancel', generation: 2, kind: 'receipt' });
+    sendPlaybackFrame(sock, { generation: 2, seq: 0 });
+    sendPlaybackEnd(sock, { playbackId: 'pb_late_cancel', generation: 2, lastSentSeq: 0 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    sendPlaybackEnd(sock, {
+      playbackId: 'pb_late_cancel',
+      generation: 2,
+      reason: 'cancelled',
+      lastSentSeq: 0,
+    });
+    expect(harness.controller.getState().playbackActive).toBe(false);
+    // Watchdog cleared; advancing past original deadline emits no extra cancel.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sock.controls('session.cancel')).toHaveLength(1);
+
+    // Real render progress after a duplicate generated end still completes cleanly using the original lastSentSeq.
+    sendPlaybackStart(sock, { playbackId: 'pb_dup_render', generation: 3, kind: 'receipt' });
+    sendPlaybackFrame(sock, { generation: 3, seq: 0 });
+    sendPlaybackEnd(sock, { playbackId: 'pb_dup_render', generation: 3, lastSentSeq: 0 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    sendPlaybackEnd(sock, { playbackId: 'pb_dup_render', generation: 3, lastSentSeq: 5 });
+    harness.audio.renderedCallback?.(3, 0, 0);
+    expect(harness.controller.getState().playbackActive).toBe(false);
+    expect(
+      sock
+        .controls('playback.ack')
+        .some((a) => a.playback_id === 'pb_dup_render' && a.status === 'completed')
+    ).toBe(true);
+  });
+
+  it('ignores unrelated playback.end for mismatched playback_id, generation, or epoch without cancelling, crediting, or altering timers', async () => {
+    const sock = await connectWithFormat(harness, {
+      epoch: 1,
+      frameDurationMs: 20,
+      creditWindow: 64,
+    });
+    sendPlaybackStart(sock, {
+      epoch: 1,
+      playbackId: 'pb_current',
+      generation: 1,
+      kind: 'receipt',
+    });
+    sendPlaybackFrame(sock, { epoch: 1, generation: 1, seq: 0 });
+
+    // Mismatched playback_id (interrupted and generated) must be ignored.
+    sendPlaybackEnd(sock, {
+      epoch: 1,
+      playbackId: 'pb_other',
+      generation: 1,
+      reason: 'interrupted',
+      lastSentSeq: 0,
+    });
+    sendPlaybackEnd(sock, {
+      epoch: 1,
+      playbackId: 'pb_other',
+      generation: 1,
+      reason: 'generated',
+      lastSentSeq: 0,
+    });
+    // Mismatched generation (future gen=2) and mismatched epoch (epoch=2) must be ignored.
+    sendPlaybackEnd(sock, {
+      epoch: 1,
+      playbackId: 'pb_current',
+      generation: 2,
+      reason: 'cancelled',
+      lastSentSeq: 0,
+    });
+    sendPlaybackEnd(sock, {
+      epoch: 2,
+      playbackId: 'pb_current',
+      generation: 1,
+      reason: 'cancelled',
+      lastSentSeq: 0,
+    });
+
+    expect(harness.controller.getState().playbackActive).toBe(true);
+    expect(sock.controls('playback.ack')).toHaveLength(0);
+    expect(sock.controls('session.cancel')).toHaveLength(0);
+
+    // Original Phase 1a timer (5020ms) is unaltered and still fires on schedule if stalled,
+    // or a genuine matching terminal end still settles the active playback cleanly.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(harness.controller.getState().playbackActive).toBe(true);
+    sendPlaybackEnd(sock, {
+      epoch: 1,
+      playbackId: 'pb_current',
+      generation: 1,
+      reason: 'cancelled',
+      lastSentSeq: 0,
+    });
+    expect(harness.controller.getState().playbackActive).toBe(false);
+  });
+
+  it('gives a first late frame arriving near the end of Phase 1b its own Phase 1a drain window', async () => {
+    const sock = await connectWithFormat(harness, { frameDurationMs: 20, creditWindow: 64 });
+    sendPlaybackStart(sock, { playbackId: 'pb_late_first', generation: 1, kind: 'receipt' });
+    await vi.advanceTimersByTimeAsync(9_900);
+    sendPlaybackFrame(sock, { generation: 1, seq: 0 });
+    await vi.advanceTimersByTimeAsync(5_019);
+    expect(harness.controller.getState().playbackActive).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.controller.getState().playbackActive).toBe(false);
+    expect(sock.controls('session.cancel')).toEqual([
+      expect.objectContaining({
+        playback_id: 'pb_late_first',
+        generation: 1,
+        reason: 'playback_send_stalled',
+      }),
+    ]);
   });
 });
