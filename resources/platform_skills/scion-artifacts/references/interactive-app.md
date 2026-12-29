@@ -188,6 +188,34 @@ enabled:
 - When Review is disabled, the Shell ignores `scion.review.v1` messages while
   `scion.app.v1` remains active.
 
+## Per-action confirmation policy (`actions[].confirmation`)
+
+Each action in `scion-app.json` may declare an optional `confirmation` policy
+(`"default"`, `"none"`, or `"always"`):
+
+- **`"default"` (or omitted):** Follows the viewer's host confirmation mode —
+  prompts when Confirm is On, and runs prompt-free when the viewer has turned
+  Confirm Off (or enabled per-action skip in MCP). If a `"default"` action hits
+  the shared burst limit of **10 prompt-free dispatches in 60 seconds** (or the
+  Web tab is backgrounded), the host restores confirmation and falls back to
+  the explicit confirmation dialog.
+- **`"none"`:** Runs prompt-free under normal use (Web still prompts if the tab
+  is backgrounded). After the shared burst limit of **10 prompt-free dispatches
+  in 60 seconds**, the host **declines with `{ status: "declined", reason: "rate_limited" }`
+  and shows a visible cooldown** — **no prompt fallback, no dispatch, and no
+  automatic replay**.
+- **`"always"`:** Always opens an explicit confirmation prompt, even when
+  Confirm is Off or per-action skip is enabled.
+- **Armed Review:** Blocks all actions with
+  `{ status: "declined", reason: "review_active" }` regardless of confirmation
+  policy.
+- **Independent host authority:** Manifest `confirmation` is author guidance
+  enforced strictly by the host viewer. Hosts advertise the
+  `action_confirmation_v1` capability on `POST /app/load` (the Hub refuses to
+  issue an actionable binding for manifests with non-default policies to clients
+  that do not advertise `action_confirmation_v1`) and maintain approval state
+  independently — the app cannot bypass confirmation or self-approve.
+
 ## Overlapping `propose()` calls
 
 Scion chrome does **not** queue or replace overlapping `propose()` calls:
@@ -196,31 +224,36 @@ Scion chrome does **not** queue or replace overlapping `propose()` calls:
   a time. Any `propose()` sent while a confirmation dialog is already open is
   immediately rejected with `declined` and `reason: "busy"`
   (`{ status: "declined", reason: "busy" }`).
-- **Auto-confirm enabled:** Chrome serializes auto-confirmed actions to one
-  in-flight request at a time. While an auto-confirmed request is submitting or
-  still non-terminal, overlapping `propose()` calls are immediately rejected
-  with `{ status: "declined", reason: "busy" }`. (If the app panel is closed,
-  the tab is backgrounded, or the burst limit of 10 auto-confirmed requests in
-  60 seconds is reached, auto-confirm falls back to the explicit confirmation
-  dialog.)
+- **Prompt-free dispatch (`confirmation: "none"`, or `"default"` with Confirm Off / skipped):**
+  Chrome serializes prompt-free actions to one in-flight request at a time.
+  While a prompt-free request is submitting or still non-terminal, overlapping
+  `propose()` calls are immediately rejected with
+  `{ status: "declined", reason: "busy" }`. Burst behavior after 10 prompt-free
+  dispatches in 60 seconds depends on the action's `confirmation` policy above
+  (`rate_limited` cooldown with no prompt fallback for `"none"`; fallback to
+  explicit confirmation for `"default"`).
 - **Manual confirm with an active request:** Once a viewer confirms and closes
   the dialog, a subsequent `propose()` opens a new confirmation dialog even if
   the earlier request is still running. If confirmed, the Hub admits the new
   request and multiple confirmed invocations can execute concurrently on the
   owning agent (chrome tracks the newly accepted request in the panel).
 - **Review gestures:** Proposals sent while a Review selection/arm/draft gesture
-  is active are rejected with `{ status: "declined", reason: "review_active" }`.
+  is active are rejected with `{ status: "declined", reason: "review_active" }`,
+  regardless of confirmation policy.
 - **Helper `Promise` settlement:** `window.scionApp.propose()` assigns a fresh
   `correlationId` (`req-1`, `req-2`, ...) and resolves as soon as chrome replies
   with `accepted` (before handler completion and before any follow-up `state`
   push), `declined`, or `failed`.
 
-Handle `busy` declines gracefully rather than treating them as fatal errors:
+Handle `busy` and `rate_limited` declines gracefully rather than treating them
+as fatal errors:
 
 ```js
 const res = await window.scionApp.propose("toggle_task", { id: taskId });
 if (res.status === "declined" && res.reason === "busy") {
   setStatus("Finish or cancel the open confirmation first.");
+} else if (res.status === "declined" && res.reason === "rate_limited") {
+  setStatus("Too many rapid actions — wait briefly before trying again.");
 } else if (res.status === "failed") {
   setStatus("Action could not be sent: " + (res.reason || "unknown"));
 }
