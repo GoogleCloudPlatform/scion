@@ -48,11 +48,17 @@ type p4TestDispatcher struct {
 	messages    map[string][]string
 	stopErrFn   func(agent *store.Agent) error
 	stopCalls   atomic.Int32
+	startCalls  atomic.Int32
 	noticeCalls atomic.Int32
 }
 
 func newP4TestDispatcher() *p4TestDispatcher {
 	return &p4TestDispatcher{messages: make(map[string][]string)}
+}
+
+func (d *p4TestDispatcher) DispatchAgentStart(_ context.Context, _ *store.Agent, _ string, _ bool) error {
+	d.startCalls.Add(1)
+	return nil
 }
 
 func (d *p4TestDispatcher) DispatchAgentStop(_ context.Context, agent *store.Agent) error {
@@ -366,10 +372,16 @@ func TestOperationalQuotas_P4_StopAndPauseResolutionValidationAndTieBreak(t *tes
 	assert.True(t, *grpRespExp.Budgets[0].CanBlock, "expired override must restore can_block=true")
 }
 
-// TestOperationalQuotas_P4_AdmissionCallersAndManualActions verifies that an
-// active stop_and_pause ceiling refuses start, resume, restart, scheduled,
-// wake, and reincarnation admission callers while leaving manual stop, suspend,
-// delete, and messages to running agents unblocked.
+// TestOperationalQuotas_P4_AdmissionCallersAndManualActions verifies real Hub
+// entry points under an active exhausted stop_and_pause ceiling:
+//   - HTTP POST /api/v1/agents/{id}/start (stopped agent -> 429 budget_exhausted)
+//   - HTTP POST /api/v1/agents/{id}/start (suspended agent / resume -> 429 budget_exhausted)
+//   - HTTP POST /api/v1/agents/{id}/restart (running agent -> 429 budget_exhausted, untouched)
+//   - HTTP POST /api/v1/agents/{id}/reincarnate (-> 429 budget_exhausted)
+//   - Real startAgentCore(StartClaimWake) (wake/scheduled/recovery path -> 429 budget_exhausted)
+//   - Post-stop recovery/reconcile: agent stopped by stop_and_pause intervention
+//     (preserving run_intent=running) is refused restart and stays stopped
+//   - Manual stop, delete, and message delivery remain unblocked
 func TestOperationalQuotas_P4_AdmissionCallersAndManualActions(t *testing.T) {
 	ctx := context.Background()
 	srv, st := testServer(t)
@@ -377,12 +389,50 @@ func TestOperationalQuotas_P4_AdmissionCallersAndManualActions(t *testing.T) {
 	srv.SetDispatcher(disp)
 	p4SetExperiments(t, srv, true, true, false, true, false)
 
-	samID := tid("p4-adm-sam")
-	createTestUserWithRole(t, st, samID, "p4-adm-sam@example.com", store.UserRoleMember, store.SystemRoleHubMember)
-	proj := &store.Project{ID: uuid.NewString(), Name: "AtlasAdm", Slug: "atlas-adm-p4", OwnerID: samID}
-	require.NoError(t, st.CreateProject(ctx, proj))
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	curNow := t0
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	setNow := func(ts time.Time) {
+		clockMu.Lock()
+		curNow = ts
+		clockMu.Unlock()
+	}
+	srv.usageIngestNowFn = nowFn
+	srv.TokenBudgetEvaluator().nowFn = nowFn
+	srv.BudgetBreachHandler().nowFn = nowFn
+	srv.BudgetBreachHandler().Interventions().SetNowFunc(nowFn)
+	srv.BudgetBreachHandler().Interventions().SetGracePeriod(30 * time.Second)
 
-	broker := &store.RuntimeBroker{ID: uuid.NewString(), Slug: "broker-adm-p4", Name: "broker-adm-p4", Status: store.BrokerStatusOnline}
+	adminID := tid("p4-adm-admin")
+	createTestUserWithRole(t, st, adminID, "p4-adm-admin@example.com", store.UserRoleAdmin, store.SystemRoleHubAdmin)
+	admin, err := st.GetUser(ctx, adminID)
+	require.NoError(t, err)
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "AtlasAdm", Slug: "atlas-adm-p4", OwnerID: adminID}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	ownerRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: ownerRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      adminID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          proj.ID,
+	})
+	require.NoError(t, err)
+	broker := &store.RuntimeBroker{
+		ID:           uuid.NewString(),
+		Slug:         "broker-adm-p4",
+		Name:         "broker-adm-p4",
+		Status:       store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{Reprovision: true},
+	}
 	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
 
 	// Configure project weekly stop_and_pause cap = 10 units (10_000 millis).
@@ -397,39 +447,104 @@ func TestOperationalQuotas_P4_AdmissionCallersAndManualActions(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ag, tok := p4CreateRunningAgent(t, ctx, srv, st, proj.ID, samID, "ag-adm-1", "run-adm-1", broker.ID, "")
-	p4IngestWeightedUnits(t, srv, ag, tok, "run-adm-1", "ev-adm-1", 1, time.Now().UTC(), 15) // 15 units > 10
+	// Running agent with RunIntent=running (so post-stop recovery preserves run_intent=running).
+	agRun, tokRun := p4CreateRunningAgent(t, ctx, srv, st, proj.ID, adminID, "ag-adm-run", "run-adm-1", broker.ID, "")
+	_, err = srv.recordRunIntent(ctx, agRun, store.RunIntentRunning)
+	require.NoError(t, err)
 
-	// Every launch/recovery caller flows through checkTokenBudgetAdmission:
-	// verify start, resume, restart, scheduled, wake, and reincarnation are all refused with 429 budget_exhausted.
-	callers := []string{"start", "resume", "restart", "scheduled", "wake", "reincarnation"}
-	for _, caller := range callers {
-		t.Run("refuses_"+caller, func(t *testing.T) {
-			probe := &store.Agent{
-				ID:            uuid.NewString(),
-				ProjectID:     proj.ID,
-				OwnerID:       samID,
-				CreatedBy:     samID,
-				HarnessConfig: "claude",
-			}
-			err := srv.checkTokenBudgetAdmission(ctx, probe, proj)
-			var admErr *TokenBudgetAdmissionError
-			require.ErrorAs(t, err, &admErr, "%s must be refused under stop_and_pause ceiling", caller)
-			assert.Equal(t, http.StatusTooManyRequests, admErr.HTTPStatus)
-			assert.Equal(t, api.LaunchCodeBudgetExhausted, admErr.Code)
-			blockers, _ := admErr.Details["blockers"].([]map[string]interface{})
-			require.NotEmpty(t, blockers)
-			assert.Equal(t, store.TokenActionStopAndPause, blockers[0]["action"])
-		})
+	// Stopped agent (for POST /start) and suspended agent (for POST /start resume).
+	agStopped := &store.Agent{
+		ID: uuid.NewString(), Slug: "ag-adm-stopped", Name: "ag-adm-stopped",
+		ProjectID: proj.ID, OwnerID: adminID, CreatedBy: adminID,
+		RuntimeBrokerID: broker.ID, HarnessConfig: "claude",
+		Phase:         string(state.PhaseStopped),
+		AppliedConfig: &store.AgentAppliedConfig{HarnessConfig: "claude", Workspace: "/workspace/atlas-adm"},
+	}
+	require.NoError(t, st.CreateAgent(ctx, agStopped))
+
+	agSuspended := &store.Agent{
+		ID: uuid.NewString(), Slug: "ag-adm-susp", Name: "ag-adm-susp",
+		ProjectID: proj.ID, OwnerID: adminID, CreatedBy: adminID,
+		RuntimeBrokerID: broker.ID, HarnessConfig: "claude",
+		Phase:         string(state.PhaseSuspended),
+		AppliedConfig: &store.AgentAppliedConfig{HarnessConfig: "claude"},
+	}
+	require.NoError(t, st.CreateAgent(ctx, agSuspended))
+
+	// Exhaust the stop_and_pause ceiling (15 units > 10).
+	p4IngestWeightedUnits(t, srv, agRun, tokRun, "run-adm-1", "ev-adm-1", 1, t0, 15)
+	srv.BudgetBreachHandler().Wait()
+
+	assert429StopAndPause := func(t *testing.T, rec *httptest.ResponseRecorder, label string) {
+		t.Helper()
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, "%s must return 429: %s", label, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), api.LaunchCodeBudgetExhausted)
+		assert.Contains(t, rec.Body.String(), store.TokenActionStopAndPause)
 	}
 
-	// Manual message delivery to running agent remains unblocked!
-	require.NoError(t, disp.DispatchAgentMessage(ctx, ag, "manual operator message", false, nil))
-	assert.Contains(t, disp.getMessages(ag.ID), "manual operator message")
+	// 1. Real HTTP POST /api/v1/agents/{id}/start on stopped agent -> 429 budget_exhausted.
+	recStart := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+agStopped.ID+"/start", nil)
+	assert429StopAndPause(t, recStart, "HTTP POST /start")
 
-	// Manual stop remains unblocked!
-	res := stopCurrentRunTyped(srv, ctx, ag.ID, ag.RunID, "manual stop test")
-	assert.Equal(t, StopRunOutcomeDispatched, res.Outcome)
+	// 2. Real HTTP POST /api/v1/agents/{id}/start on suspended agent (resume) -> 429 budget_exhausted.
+	recResume := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+agSuspended.ID+"/start", nil)
+	assert429StopAndPause(t, recResume, "HTTP POST /start (resume)")
+
+	// 3. Real HTTP POST /api/v1/agents/{id}/restart on running agent -> 429 budget_exhausted, running agent untouched.
+	recRestart := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+agRun.ID+"/restart", nil)
+	assert429StopAndPause(t, recRestart, "HTTP POST /restart")
+	stillRun, err := st.GetAgent(ctx, agRun.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseRunning), stillRun.Phase)
+
+	// 4. Real HTTP POST /api/v1/agents/{id}/reincarnate -> 429 budget_exhausted.
+	recReinc := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+agStopped.ID+"/reincarnate", ReincarnateAgentRequest{})
+	assert429StopAndPause(t, recReinc, "HTTP POST /reincarnate")
+
+	// 5. Real startAgentCore(StartClaimWake) (wake / scheduled / command-run entry point) -> 429 budget_exhausted.
+	wakeErr := srv.startAgentCore(ctx, agSuspended, StartOpts{Kind: store.StartClaimWake, Resume: true})
+	var wakeAdmErr *TokenBudgetAdmissionError
+	require.ErrorAs(t, wakeErr, &wakeAdmErr, "startAgentCore(StartClaimWake) must refuse under stop_and_pause")
+	assert.Equal(t, http.StatusTooManyRequests, wakeAdmErr.HTTPStatus)
+	assert.Equal(t, api.LaunchCodeBudgetExhausted, wakeAdmErr.Code)
+
+	// 6. Post-stop recovery/reconcile: let the stop_and_pause intervention stop agRun
+	// (confirming phase=stopped and run_intent=running), then verify recovery/start refuses
+	// to auto-restart it while the ceiling remains exhausted.
+	setNow(t0.Add(31 * time.Second))
+	n, err := srv.BudgetBreachHandler().Interventions().ProcessDue(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+
+	stoppedByIv, err := st.GetAgent(ctx, agRun.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseStopped), stoppedByIv.Phase, "stop_and_pause intervention must stop agRun")
+	assert.Equal(t, store.RunIntentRunning, stoppedByIv.RunIntent, "system stop preserves run_intent=running")
+
+	// Recovery / wake start attempt on the stopped-with-RunIntentRunning agent must be refused and keep it stopped!
+	recovErr := srv.startAgentCore(ctx, stoppedByIv, StartOpts{Kind: store.StartClaimWake})
+	var recovAdmErr *TokenBudgetAdmissionError
+	require.ErrorAs(t, recovErr, &recovAdmErr, "recovery startAgentCore must refuse restarting stopped-by-quota agent")
+	assert.Equal(t, api.LaunchCodeBudgetExhausted, recovAdmErr.Code)
+
+	recStartAfterIv := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+agRun.ID+"/start", nil)
+	assert429StopAndPause(t, recStartAfterIv, "HTTP POST /start after stop_and_pause")
+
+	afterRecov, err := st.GetAgent(ctx, agRun.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseStopped), afterRecov.Phase, "agent must remain stopped while ceiling is exhausted")
+	assert.Equal(t, int32(0), disp.startCalls.Load(), "zero broker starts must be dispatched while ceiling is exhausted")
+
+	// 7. Manual actions (message delivery, manual stop, manual delete) remain unblocked!
+	agManual, _ := p4CreateRunningAgent(t, ctx, srv, st, proj.ID, adminID, "ag-adm-manual", "run-adm-manual", broker.ID, "")
+	require.NoError(t, disp.DispatchAgentMessage(ctx, agManual, "manual operator message", false, nil))
+	assert.Contains(t, disp.getMessages(agManual.ID), "manual operator message")
+
+	recManualStop := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/agents/"+agManual.ID+"/stop", nil)
+	assert.NotEqual(t, http.StatusTooManyRequests, recManualStop.Code, "manual stop must never be blocked by quota")
+
+	recManualDel := doRequestAsUser(t, srv, admin, http.MethodDelete, "/api/v1/agents/"+agStopped.ID, nil)
+	assert.NotEqual(t, http.StatusTooManyRequests, recManualDel.Code, "manual delete must never be blocked by quota")
 }
 
 // TestOperationalQuotas_P4_TwoReplicaCoalescingAndStrongerActionGrace verifies

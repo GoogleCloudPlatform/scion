@@ -458,8 +458,10 @@ type UsageBudgetStore interface {
 	ListQuotaInterventionsByAgent(ctx context.Context, agentID string, limit int) ([]*QuotaIntervention, error)
 
 	// MarkQuotaInterventionNoticed records that a running-agent notice was sent
-	// for a pending intervention at expectedRevision and action.
-	MarkQuotaInterventionNoticed(ctx context.Context, id string, expectedRevision int64, action string, sentAt time.Time) (*QuotaIntervention, error)
+	// for a pending intervention at expectedRevision and action, atomically
+	// advancing due_at to max(existing.due_at, dueAt) and releasing any active
+	// lease so dispatch waits the full grace period after notice delivery.
+	MarkQuotaInterventionNoticed(ctx context.Context, id string, expectedRevision int64, action string, sentAt, dueAt time.Time) (*QuotaIntervention, error)
 
 	// ClaimDueQuotaInterventions atomically claims up to limit pending rows
 	// whose due_at <= now and (lease_until IS NULL or lease_until <= now),

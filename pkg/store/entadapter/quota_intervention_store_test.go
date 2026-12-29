@@ -70,15 +70,16 @@ func TestQuotaInterventionStore_UpsertCoalesceUpgradeLeaseAndSweep(t *testing.T)
 	require.Equal(t, store.QuotaInterventionStatusPending, r1.Intervention.Status)
 	require.Len(t, r1.Intervention.RuleRefs, 1)
 
-	// Mark noticed at revision 1.
-	noticed, err := cs.MarkQuotaInterventionNoticed(ctx, r1.Intervention.ID, 1, store.TokenActionSuspendAndPause, t0.Add(1*time.Second))
+	// Mark noticed at revision 1; due_at advances to max(existing, sentAt+30s).
+	noticed, err := cs.MarkQuotaInterventionNoticed(ctx, r1.Intervention.ID, 1, store.TokenActionSuspendAndPause, t0.Add(1*time.Second), t0.Add(31*time.Second))
 	require.NoError(t, err)
 	require.Equal(t, store.TokenActionSuspendAndPause, noticed.NoticedAction)
 	require.NotNil(t, noticed.NoticeSentAt)
+	require.Equal(t, t0.Add(31*time.Second), noticed.DueAt)
 	require.Equal(t, int64(2), noticed.Revision)
 
 	// Stale revision fails with ErrVersionConflict.
-	_, err = cs.MarkQuotaInterventionNoticed(ctx, r1.Intervention.ID, 1, store.TokenActionSuspendAndPause, t0.Add(2*time.Second))
+	_, err = cs.MarkQuotaInterventionNoticed(ctx, r1.Intervention.ID, 1, store.TokenActionSuspendAndPause, t0.Add(2*time.Second), t0.Add(32*time.Second))
 	require.ErrorIs(t, err, store.ErrVersionConflict)
 
 	// 2. Simultaneous second suspend_and_pause crossing merges rule_refs without resetting notice or due_at.
@@ -105,7 +106,7 @@ func TestQuotaInterventionStore_UpsertCoalesceUpgradeLeaseAndSweep(t *testing.T)
 	require.False(t, r2.Upgraded)
 	require.False(t, r2.NeedsNotice, "already noticed for suspend_and_pause")
 	require.Len(t, r2.Intervention.RuleRefs, 2, "duplicate ref deduplicated, new ref merged")
-	require.Equal(t, t0.Add(30*time.Second), r2.Intervention.DueAt, "due_at preserved for same-strength crossing")
+	require.Equal(t, t0.Add(31*time.Second), r2.Intervention.DueAt, "due_at preserved for same-strength crossing")
 
 	// 3. Stronger action (stop_and_pause) upgrades action, clears notice, resets due_at to at least now+grace.
 	refStop := store.QuotaInterventionRuleRef{

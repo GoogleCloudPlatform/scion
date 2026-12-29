@@ -50,6 +50,10 @@ const (
 
 	// DefaultInterventionBatchSize is the max due interventions claimed per tick.
 	DefaultInterventionBatchSize = 10
+
+	// defaultInterventionNoticeConcurrency bounds concurrent best-effort
+	// running-agent notice dispatches so slow brokers do not starve later agents.
+	defaultInterventionNoticeConcurrency = 8
 )
 
 // InterventionExecOutcome classifies one broker execution attempt.
@@ -419,29 +423,50 @@ func (c *InterventionCoordinator) recordSkippedAtSchedule(
 	}
 }
 
-// DispatchNotices sends best-effort action-specific running-agent notices and
-// records noticed_action / notice_sent_at on each intervention row.
+// DispatchNotices sends best-effort action-specific running-agent notices with
+// bounded concurrency and records noticed_action / notice_sent_at while
+// advancing due_at to at least notice_sent_at + grace on each intervention row.
 func (c *InterventionCoordinator) DispatchNotices(ctx context.Context, crossing InterventionCrossing, targets []NoticeTarget) {
 	if c == nil || c.deps == nil || len(targets) == 0 {
 		return
 	}
 	st := c.deps.Store()
 	grace := c.grace()
-	for _, t := range targets {
+	sem := make(chan struct{}, defaultInterventionNoticeConcurrency)
+	var wg sync.WaitGroup
+
+	for i := range targets {
+		t := targets[i]
 		if t.Intervention == nil || t.Agent.RuntimeBrokerID == "" {
 			continue
 		}
-		action := t.Intervention.Action
-		msg := FormatInterventionNotice(crossing, action, grace)
-		if err := c.deps.SendAgentNotice(ctx, &t.Agent, msg); err != nil {
-			c.logger().Warn("quota intervention notice dispatch failed",
-				"intervention_id", t.Intervention.ID, "agent_id", t.Agent.ID, "action", action, "error", err)
-			continue
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return
 		}
-		if st != nil {
-			_, _ = st.MarkQuotaInterventionNoticed(ctx, t.Intervention.ID, t.Intervention.Revision, action, c.now())
-		}
+		wg.Add(1)
+		go func(target NoticeTarget) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			action := target.Intervention.Action
+			msg := FormatInterventionNotice(crossing, action, grace)
+			if err := c.deps.SendAgentNotice(ctx, &target.Agent, msg); err != nil {
+				c.logger().Warn("quota intervention notice dispatch failed",
+					"intervention_id", target.Intervention.ID, "agent_id", target.Agent.ID, "action", action, "error", err)
+				return
+			}
+			if st != nil {
+				sentAt := c.now()
+				if _, err := st.MarkQuotaInterventionNoticed(ctx, target.Intervention.ID, target.Intervention.Revision, action, sentAt, sentAt.Add(grace)); err != nil && !errors.Is(err, store.ErrVersionConflict) {
+					c.logger().Warn("quota intervention mark noticed failed",
+						"intervention_id", target.Intervention.ID, "agent_id", target.Agent.ID, "action", action, "error", err)
+				}
+			}
+		}(t)
 	}
+	wg.Wait()
 }
 
 // ProcessDue claims due pending interventions and executes strict pre-dispatch
@@ -602,21 +627,12 @@ func (c *InterventionCoordinator) processClaimed(ctx context.Context, iv *store.
 			Now:        now,
 			RuleRefs:   ruleRefs,
 		})
-		if uErr == nil && upsertRes != nil && upsertRes.NeedsNotice && upsertRes.Intervention != nil {
-			crossing := InterventionCrossing{
-				LimitName: "operational_quota",
-				Unit:      store.LimitUnitQuotaMillis,
-				Action:    strongestAction,
-			}
-			for _, ref := range ruleRefs {
-				if ref.Action == strongestAction {
-					crossing.LimitName = ref.LimitName
-					if spec, ok := store.UsageBudgetLimitSpecByName(ref.LimitName); ok {
-						crossing.Unit = spec.Unit
-					}
-					break
-				}
-			}
+		if uErr != nil {
+			rescheduleOrFail("upgrade_upsert_failed", uErr)
+			return
+		}
+		if upsertRes != nil && upsertRes.NeedsNotice && upsertRes.Intervention != nil {
+			crossing := buildNoticeCrossingFromRefs(ruleRefs, strongestAction)
 			c.DispatchNotices(ctx, crossing, []NoticeTarget{{Agent: *agent, Intervention: upsertRes.Intervention}})
 		}
 		return
@@ -626,6 +642,41 @@ func (c *InterventionCoordinator) processClaimed(ctx context.Context, iv *store.
 	effectiveAction := iv.Action
 	if ActionStrengthRank(strongestAction) < ActionStrengthRank(effectiveAction) {
 		effectiveAction = strongestAction
+	}
+
+	// Enforce notice delivery and full grace before dispatching any broker stop
+	// or suspend (protects against failed initial notice or Hub crash between
+	// upsert and notice dispatch).
+	grace := c.grace()
+	if iv.NoticedAction != effectiveAction || iv.NoticeSentAt == nil {
+		if effectiveAction == store.TokenActionSuspendAndPause {
+			if ok, skipReason := c.deps.CanSuspend(ctx, agent); !ok {
+				finalize(store.QuotaInterventionStatusSkipped, skipReason, "")
+				return
+			}
+		}
+		crossing := buildNoticeCrossingFromRefs(ruleRefs, effectiveAction)
+		if crossing.LimitName == "operational_quota" && len(iv.RuleRefs) > 0 {
+			crossing = buildNoticeCrossingFromRefs(iv.RuleRefs, effectiveAction)
+		}
+		msg := FormatInterventionNotice(crossing, effectiveAction, grace)
+		if nErr := c.deps.SendAgentNotice(ctx, agent, msg); nErr != nil {
+			rescheduleOrFail("notice_delivery_failed", nErr)
+			return
+		}
+		sentAt := c.now()
+		if _, mErr := st.MarkQuotaInterventionNoticed(ctx, iv.ID, iv.Revision, effectiveAction, sentAt, sentAt.Add(grace)); mErr != nil && !errors.Is(mErr, store.ErrVersionConflict) {
+			rescheduleOrFail("notice_record_failed", mErr)
+			return
+		}
+		return
+	}
+	if minDue := iv.NoticeSentAt.Add(grace); now.Before(minDue) {
+		if _, rErr := st.RescheduleQuotaIntervention(ctx, iv.ID, owner, iv.Revision, minDue, "", now); rErr != nil && !errors.Is(rErr, store.ErrVersionConflict) {
+			c.logger().Warn("quota intervention grace reschedule failed",
+				"intervention_id", iv.ID, "error", rErr)
+		}
+		return
 	}
 
 	// 4. Final gate recheck right before broker dispatch (no DB lock held).
@@ -667,6 +718,30 @@ func (c *InterventionCoordinator) processClaimed(ctx context.Context, iv *store.
 	default:
 		finalize(store.QuotaInterventionStatusCancelled, "unsupported_action", "")
 	}
+}
+
+func buildNoticeCrossingFromRefs(refs []store.QuotaInterventionRuleRef, action string) InterventionCrossing {
+	crossing := InterventionCrossing{
+		LimitName: "operational_quota",
+		Unit:      store.LimitUnitQuotaMillis,
+		Action:    action,
+	}
+	for _, ref := range refs {
+		if ref.Action == action {
+			crossing.LimitName = ref.LimitName
+			if spec, ok := store.UsageBudgetLimitSpecByName(ref.LimitName); ok {
+				crossing.Unit = spec.Unit
+			}
+			return crossing
+		}
+	}
+	if len(refs) > 0 {
+		crossing.LimitName = refs[0].LimitName
+		if spec, ok := store.UsageBudgetLimitSpecByName(refs[0].LimitName); ok {
+			crossing.Unit = spec.Unit
+		}
+	}
+	return crossing
 }
 
 // Run runs the background intervention worker loop until ctx is cancelled.

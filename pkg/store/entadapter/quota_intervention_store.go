@@ -489,7 +489,7 @@ func (s *UsageLedgerStore) ListQuotaInterventionsByAgent(ctx context.Context, ag
 }
 
 // MarkQuotaInterventionNoticed implements store.UsageBudgetStore.MarkQuotaInterventionNoticed.
-func (s *UsageLedgerStore) MarkQuotaInterventionNoticed(ctx context.Context, id string, expectedRevision int64, action string, sentAt time.Time) (*store.QuotaIntervention, error) {
+func (s *UsageLedgerStore) MarkQuotaInterventionNoticed(ctx context.Context, id string, expectedRevision int64, action string, sentAt, dueAt time.Time) (*store.QuotaIntervention, error) {
 	uid, err := uuid.Parse(id)
 	if err != nil {
 		return nil, store.ErrNotFound
@@ -498,15 +498,35 @@ func (s *UsageLedgerStore) MarkQuotaInterventionNoticed(ctx context.Context, id 
 		sentAt = time.Now()
 	}
 	sentAt = sentAt.UTC().Truncate(time.Microsecond)
+	if dueAt.IsZero() {
+		dueAt = sentAt
+	}
+	dueAt = dueAt.UTC().Truncate(time.Microsecond)
+
+	existing, err := s.client.QuotaIntervention.Get(ctx, uid)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if existing.Revision != expectedRevision || existing.Status != store.QuotaInterventionStatusPending {
+		return nil, store.ErrVersionConflict
+	}
+	nextDue := existing.DueAt.UTC().Truncate(time.Microsecond)
+	if dueAt.After(nextDue) {
+		nextDue = dueAt
+	}
+
 	n, err := s.client.QuotaIntervention.Update().
 		Where(
 			quotaintervention.IDEQ(uid),
 			quotaintervention.RevisionEQ(expectedRevision),
 			quotaintervention.StatusEQ(store.QuotaInterventionStatusPending),
-			quotaintervention.ActionEQ(action),
 		).
+		SetAction(action).
 		SetNoticedAction(action).
 		SetNoticeSentAt(sentAt).
+		SetDueAt(nextDue).
+		SetLeaseOwner("").
+		ClearLeaseUntil().
 		SetRevision(expectedRevision + 1).
 		SetUpdatedAt(sentAt).
 		Save(ctx)

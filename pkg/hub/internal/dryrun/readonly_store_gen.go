@@ -4894,7 +4894,7 @@ func (r *ReadOnlyStore) MarkProjectGitHubExtraReposRemoved(_ context.Context, _ 
 	return 0, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) MarkQuotaInterventionNoticed(_ context.Context, _ string, _ int64, _ string, _ time.Time) (*store.QuotaIntervention, error) {
+func (r *ReadOnlyStore) MarkQuotaInterventionNoticed(_ context.Context, _ string, _ int64, _ string, _ time.Time, _ time.Time) (*store.QuotaIntervention, error) {
 	return nil, ErrReadOnly
 }
 

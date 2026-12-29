@@ -46,6 +46,7 @@ type fakeInterventionDeps struct {
 	stopBlkFn func(agent *store.Agent) bool
 	noticeMu  sync.Mutex
 	notices   []string
+	noticeFn  func(ctx context.Context, agent *store.Agent, message string) error
 	suspFn    func(ctx context.Context, agent *store.Agent) (InterventionExecOutcome, string, error)
 	stopFn    func(ctx context.Context, agentID, runID string) (InterventionExecOutcome, string, error)
 }
@@ -82,7 +83,12 @@ func (f *fakeInterventionDeps) SystemStopBlocked(agent *store.Agent) bool {
 	}
 	return false
 }
-func (f *fakeInterventionDeps) SendAgentNotice(_ context.Context, _ *store.Agent, message string) error {
+func (f *fakeInterventionDeps) SendAgentNotice(ctx context.Context, agent *store.Agent, message string) error {
+	if f.noticeFn != nil {
+		if err := f.noticeFn(ctx, agent, message); err != nil {
+			return err
+		}
+	}
 	f.noticeMu.Lock()
 	f.notices = append(f.notices, message)
 	f.noticeMu.Unlock()
@@ -345,4 +351,275 @@ func TestFormatInterventionNotice_OmitsZeroPlaceholderWhenAmountsUnavailable(t *
 	assert.NotContains(t, msgTok, "0/0")
 	assert.Contains(t, msgTok, "Token budget exhausted (llm_tokens_per_project_day)")
 	assert.Contains(t, msgTok, "gracefully suspended")
+}
+
+func TestInterventionCoordinator_NoticeFailureRetriesAndNeverDispatchesWithoutNotice(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "NoticeFail", Slug: "notice-fail-iv"}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+
+	// Case A: persistent notice failure exhausts retries and marks failed with notice_delivery_failed (0 stops).
+	agFail := &store.Agent{
+		ID: uuid.NewString(), Slug: "ag-notice-fail", Name: "ag-notice-fail",
+		ProjectID: proj.ID, RuntimeBrokerID: "broker-1",
+		Phase: string(state.PhaseRunning), RunID: "run-nf-1",
+	}
+	require.NoError(t, cs.CreateAgent(ctx, agFail))
+	_, err := cs.SetAgentRunID(ctx, agFail.ID, agFail.RunID, nil)
+	require.NoError(t, err)
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	var stopCalls atomic.Int32
+	deps := &fakeInterventionDeps{
+		st:    cs,
+		hubID: "hub-a",
+		now:   t0,
+		evalFn: func(_ context.Context, _ *store.Agent, _ string, _ time.Time) (string, []store.QuotaInterventionRuleRef, error) {
+			return store.TokenActionStopAndPause, []store.QuotaInterventionRuleRef{{
+				LimitName: store.LimitLLMUnitsPerProjectWeek,
+				Action:    store.TokenActionStopAndPause,
+			}}, nil
+		},
+		noticeFn: func(_ context.Context, _ *store.Agent, _ string) error {
+			return errors.New("broker unreachable")
+		},
+		stopFn: func(_ context.Context, _, _ string) (InterventionExecOutcome, string, error) {
+			stopCalls.Add(1)
+			return InterventionExecDispatched, "stopped", nil
+		},
+	}
+	deps.enabled.Store(true)
+	coord := NewInterventionCoordinator(deps)
+	coord.SetGracePeriod(30 * time.Second)
+	coord.SetRetryBackoff(5 * time.Second)
+	coord.SetMaxAttempts(3)
+
+	cStop := InterventionCrossing{
+		CrossingID: "c-nf", LimitDefID: uuid.NewString(), LimitName: store.LimitLLMUnitsPerProjectWeek,
+		Unit: store.LimitUnitQuotaMillis, ScopeKind: store.UsageScopeKindProject, ScopeID: proj.ID,
+		WindowStartUTC: t0.Add(-time.Hour), WindowEndUTC: t0.Add(time.Hour),
+		Consumed: 50_000, Cap: 50_000, Action: store.TokenActionStopAndPause,
+	}
+	sched := coord.ScheduleFromCrossing(ctx, cStop, []InterventionCandidate{{Agent: *agFail, Generation: 1}})
+	coord.DispatchNotices(ctx, cStop, sched.ToNotice) // fails
+
+	// Process 3 retry attempts; stop must NEVER be called.
+	for i := 0; i < 3; i++ {
+		deps.SetNow(t0.Add(time.Duration(31+i*6) * time.Second))
+		n, pErr := coord.ProcessDue(ctx, 10)
+		require.NoError(t, pErr)
+		assert.Equal(t, 1, n)
+	}
+	assert.Equal(t, int32(0), stopCalls.Load(), "must NEVER dispatch stop without notice")
+	rows, err := cs.ListQuotaInterventionsByAgent(ctx, agFail.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, store.QuotaInterventionStatusFailed, rows[0].Status)
+	assert.Equal(t, "notice_delivery_failed", rows[0].Reason)
+
+	// Case B: transient notice failure succeeds on retry and enforces full 30s grace after notice_sent_at.
+	agRetry := &store.Agent{
+		ID: uuid.NewString(), Slug: "ag-notice-retry", Name: "ag-notice-retry",
+		ProjectID: proj.ID, RuntimeBrokerID: "broker-1",
+		Phase: string(state.PhaseRunning), RunID: "run-nr-1",
+	}
+	require.NoError(t, cs.CreateAgent(ctx, agRetry))
+	_, err = cs.SetAgentRunID(ctx, agRetry.ID, agRetry.RunID, nil)
+	require.NoError(t, err)
+
+	var noticeAttempts atomic.Int32
+	var dispatchTime time.Time
+	deps.SetNow(t0)
+	deps.noticeFn = func(_ context.Context, _ *store.Agent, _ string) error {
+		if noticeAttempts.Add(1) == 1 {
+			return errors.New("transient notice error")
+		}
+		return nil
+	}
+	deps.stopFn = func(_ context.Context, _, _ string) (InterventionExecOutcome, string, error) {
+		dispatchTime = deps.Now()
+		stopCalls.Add(1)
+		return InterventionExecDispatched, "stopped", nil
+	}
+
+	schedB := coord.ScheduleFromCrossing(ctx, cStop, []InterventionCandidate{{Agent: *agRetry, Generation: 1}})
+	coord.DispatchNotices(ctx, cStop, schedB.ToNotice) // attempt 1 fails
+
+	// Claim at t0+31s -> notice attempt 2 succeeds, arms due_at = t0+61s, does NOT dispatch yet!
+	noticeDeliveredAt := t0.Add(31 * time.Second)
+	deps.SetNow(noticeDeliveredAt)
+	n, err := coord.ProcessDue(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, int32(0), stopCalls.Load(), "must wait full 30s grace after delayed notice")
+
+	// At t0+60s (29s after notice): still not dispatched!
+	deps.SetNow(t0.Add(60 * time.Second))
+	n, err = coord.ProcessDue(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+	assert.Equal(t, int32(0), stopCalls.Load())
+
+	// At t0+61s (30s after notice): dispatches!
+	deps.SetNow(t0.Add(61 * time.Second))
+	n, err = coord.ProcessDue(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, int32(1), stopCalls.Load())
+	assert.GreaterOrEqual(t, dispatchTime.Sub(noticeDeliveredAt), 30*time.Second)
+}
+
+func TestInterventionCoordinator_SimulatedCrashBeforeNoticeArmsFullGrace(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "CrashProj", Slug: "crash-proj-iv"}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+	ag := &store.Agent{
+		ID: uuid.NewString(), Slug: "ag-crash-1", Name: "ag-crash-1",
+		ProjectID: proj.ID, RuntimeBrokerID: "broker-1",
+		Phase: string(state.PhaseRunning), RunID: "run-crash-1",
+	}
+	require.NoError(t, cs.CreateAgent(ctx, ag))
+	_, err := cs.SetAgentRunID(ctx, ag.ID, ag.RunID, nil)
+	require.NoError(t, err)
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	var stopCalls atomic.Int32
+	var dispatchTime time.Time
+	var deps *fakeInterventionDeps
+	deps = &fakeInterventionDeps{
+		st:    cs,
+		hubID: "hub-b",
+		now:   t0,
+		evalFn: func(_ context.Context, _ *store.Agent, _ string, _ time.Time) (string, []store.QuotaInterventionRuleRef, error) {
+			return store.TokenActionStopAndPause, []store.QuotaInterventionRuleRef{{
+				LimitName: store.LimitLLMUnitsPerProjectWeek,
+				Action:    store.TokenActionStopAndPause,
+			}}, nil
+		},
+		stopFn: func(_ context.Context, _, _ string) (InterventionExecOutcome, string, error) {
+			dispatchTime = deps.Now()
+			stopCalls.Add(1)
+			return InterventionExecDispatched, "stopped", nil
+		},
+	}
+	deps.enabled.Store(true)
+	coord := NewInterventionCoordinator(deps)
+	coord.SetGracePeriod(30 * time.Second)
+
+	// Upsert row and simulate Hub crash BEFORE DispatchNotices runs!
+	_, err = cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: ag.ID, RunID: ag.RunID, Generation: 1,
+		Action: store.TokenActionStopAndPause, DueAt: t0.Add(30 * time.Second), Now: t0,
+		RuleRefs: []store.QuotaInterventionRuleRef{{
+			LimitDefID: uuid.NewString(), LimitName: store.LimitLLMUnitsPerProjectWeek,
+			ScopeKind: store.UsageScopeKindProject, ScopeID: proj.ID,
+			WindowStartUTC: t0.Add(-time.Hour), Action: store.TokenActionStopAndPause, CrossingID: "c-crash",
+		}},
+	})
+	require.NoError(t, err)
+
+	// Replica B claims at t0+35s -> sees NoticedAction=="" -> sends notice, arms full 30s grace (due_at=t0+65s), does NOT stop!
+	noticeAt := t0.Add(35 * time.Second)
+	deps.SetNow(noticeAt)
+	n, err := coord.ProcessDue(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, int32(0), stopCalls.Load())
+	assert.Len(t, deps.notices, 1)
+
+	// At t0+65s (30s after noticeAt): dispatches!
+	deps.SetNow(t0.Add(65 * time.Second))
+	n, err = coord.ProcessDue(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, int32(1), stopCalls.Load())
+	assert.GreaterOrEqual(t, dispatchTime.Sub(noticeAt), 30*time.Second)
+}
+
+func TestInterventionCoordinator_BoundedConcurrencyNoticesDoNotStarveOrCutGrace(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "ConcProj", Slug: "conc-proj-iv"}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	var agents []InterventionCandidate
+	for i := 0; i < 10; i++ {
+		slug := "ag-conc-" + uuid.NewString()[:8]
+		ag := &store.Agent{
+			ID: uuid.NewString(), Slug: slug, Name: slug,
+			ProjectID: proj.ID, RuntimeBrokerID: "broker-1",
+			Phase: string(state.PhaseRunning), RunID: "run-conc-" + uuid.NewString()[:8],
+		}
+		require.NoError(t, cs.CreateAgent(ctx, ag))
+		_, err := cs.SetAgentRunID(ctx, ag.ID, ag.RunID, nil)
+		require.NoError(t, err)
+		agents = append(agents, InterventionCandidate{Agent: *ag, Generation: 1})
+	}
+
+	// First 2 agents have slow notices (150ms); remaining 8 are fast (1ms).
+	// With bounded concurrency (8), fast agents finish concurrently without waiting
+	// sequentially behind slow agents, and every noticed row gets due_at >= notice_sent_at + 30s.
+	slowIDs := map[string]bool{agents[0].Agent.ID: true, agents[1].Agent.ID: true}
+	var inFlight, maxInFlight atomic.Int32
+	deps := &fakeInterventionDeps{
+		st:    cs,
+		hubID: "hub-a",
+		now:   t0,
+		noticeFn: func(_ context.Context, a *store.Agent, _ string) error {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+			if slowIDs[a.ID] {
+				time.Sleep(150 * time.Millisecond)
+			} else {
+				time.Sleep(10 * time.Millisecond)
+			}
+			return nil
+		},
+	}
+	deps.enabled.Store(true)
+	coord := NewInterventionCoordinator(deps)
+	coord.SetGracePeriod(30 * time.Second)
+
+	cStop := InterventionCrossing{
+		CrossingID: "c-conc", LimitDefID: uuid.NewString(), LimitName: store.LimitLLMUnitsPerProjectWeek,
+		Unit: store.LimitUnitQuotaMillis, ScopeKind: store.UsageScopeKindProject, ScopeID: proj.ID,
+		WindowStartUTC: t0.Add(-time.Hour), WindowEndUTC: t0.Add(time.Hour),
+		Consumed: 50_000, Cap: 50_000, Action: store.TokenActionStopAndPause,
+	}
+	sched := coord.ScheduleFromCrossing(ctx, cStop, agents)
+	require.Len(t, sched.ToNotice, 10)
+
+	deps.SetNow(t0.Add(2 * time.Second))
+	coord.DispatchNotices(ctx, cStop, sched.ToNotice)
+
+	assert.GreaterOrEqual(t, maxInFlight.Load(), int32(2), "notices must run concurrently")
+	assert.LessOrEqual(t, maxInFlight.Load(), int32(defaultInterventionNoticeConcurrency), "notices must respect concurrency bound")
+
+	for _, cand := range agents {
+		rows, err := cs.ListQuotaInterventionsByAgent(ctx, cand.Agent.ID, 10)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.NotNil(t, rows[0].NoticeSentAt)
+		assert.Equal(t, store.TokenActionStopAndPause, rows[0].NoticedAction)
+		assert.False(t, rows[0].DueAt.Before(rows[0].NoticeSentAt.Add(30*time.Second)),
+			"due_at must be at least notice_sent_at + full grace")
+	}
 }
