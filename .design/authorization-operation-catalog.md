@@ -155,6 +155,9 @@
 - [artifact.review.request.dismiss](#artifactreviewrequestdismiss) — Dismiss the caller's own open review request on an artifact with an optional note (ptone/scion#9296, ptone/scion#9306); 404 while the hub.artifacts_review_requests experiment is off, when the caller's credential does not permit artifact.read in the artifact's home scope, or when no open request exists for the caller; session callers who lost read access via role or grant removal can still dismiss and receive only the request row; rate limited per user (LimitReviewRequestDismiss)
 - [artifact.review.mentions.check](#artifactreviewmentionscheck) — Pre-submit @mention access and same-project grant-at-submit eligibility check for artifact reviews (ptone/scion#5114, ptone/scion#11659); 404 while both hub.artifacts_review_mentions and hub.artifacts_html_reviews are off, requires review write access on the artifact, rate limited per principal (LimitMentionsCheck)
 - [artifact.app.find](#artifactappfind) — Discover readable current-version interactive HTML artifact apps by title/key, publisher agent name/slug, home project, optional latest ordering, or explicit browse=true (ptone/scion#12967); 404 while hub.artifacts_apps is off; each candidate passes artifact.read before matching or disclosure, so unauthorized apps are omitted without leaking existence, counts, or labels
+- [project.artifactbuildpacks.manage](#projectartifactbuildpacksmanage) — List, validate, install, retire, and export project-private HTML artifact build-pack versions (ptone/scion#13231); 404 while hub.artifact_build_packs is off; requires interactive human session with live ProjectMembershipEvidence and project.manage (never project.update)
+- [project.artifactbuildpacks.list](#projectartifactbuildpackslist) — List active Hub-wide and current-project HTML artifact build packs (ptone/scion#13231); 404 while hub.artifact_build_packs is off; accepts interactive human project members (ProjectMembershipEvidence + project.read) or project-bound agents (project:read + live delegation); refuses UAT, MCP OAuth, and broker credentials
+- [project.artifactbuildpacks.read](#projectartifactbuildpacksread) — Download an active Hub-wide or current-project HTML artifact build-pack source archive (ptone/scion#13231); 404 while hub.artifact_build_packs is off or pack is retired/out-of-scope; accepts interactive human project members (ProjectMembershipEvidence + project.read) or project-bound agents (project:read + live delegation); refuses UAT, MCP OAuth, and broker credentials
 - [artifact.app.load](#artifactappload) — Resolve an opted-in interactive HTML artifact app version and issue a short-lived signed adapter binding (ptone/scion#12159); 404 while hub.artifacts_apps is off or caller cannot read; requires authenticated local human project member with artifact.app.invoke and viewer-to-owner message permission
 - [artifact.app.invoke](#artifactappinvoke) — Admit a viewer-private typed interactive app action request against the current ready app publication (ptone/scion#12159); 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent (503 agent_temporarily_unavailable without wake)
 - [artifact.app.modify](#artifactappmodify) — Admit a trusted-chrome reserved in-app modification request ($scion_modify_app) against the current ready app publication; 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, write (or admin) artifact grant, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent
@@ -421,6 +424,8 @@
 - [hub.authreset.reissueall](#hubauthresetreissueall) — Re-issue every agent's role scopes from its delegator's current authority (dispatched from POST /api/v1/admin/agents/reset-auth-all when reissue_scopes is set; dry run by default; hub super-admin only)
 - [hub.config.read](#hubconfigread) — Read server configuration, schema, and pricing catalog/overrides/aliases
 - [hub.config.update](#hubconfigupdate) — Update server configuration sections. The route guard checks hub.config.read, so a token needs hub_config:read and hub_config:update, and writes configuration keys only
+- [hub.artifactbuildpacks.read](#hubartifactbuildpacksread) — List and export Hub-wide HTML artifact build-pack versions (ptone/scion#13231); 404 while hub.artifact_build_packs is off; requires interactive human session with effective Hub admin or super-admin role binding and hub.config.read
+- [hub.artifactbuildpacks.manage](#hubartifactbuildpacksmanage) — Validate, install, and retire Hub-wide HTML artifact build-pack versions (ptone/scion#13231); 404 while hub.artifact_build_packs is off; requires interactive human session with effective Hub admin or super-admin role binding and hub.config.update
 - [hub.avatars.catalog](#hubavatarscatalog) — Read installed portable avatar pack catalog metadata and export portable avatar pack manifests for rendering and reuse
 - [hub.federatedworkloads.list](#hubfederatedworkloadslist) — List registered federated workloads or read one by ID. Gated by federation.project_visitors. Requires hub.config.read on system scope with an interactive session, dev credential, or hub-bounded UAT carrying hub_config:read
 - [hub.federatedworkloads.register](#hubfederatedworkloadsregister) — Register a federated workload (trusted issuer, subject) as an active local federated workload account (no grants; project owners grant access separately). Gated by federation.project_visitors. The route guard checks hub.config.read and POST elevates to hub.config.update on system scope, so an interactive session, dev credential, or hub-bounded UAT carrying hub_config:read and hub_config:update is required
@@ -6676,6 +6681,106 @@
 
 - `pkg/hub:TestArtifactsFindAppRoute`
 - `pkg/artifacts:TestFindAppHTTP`
+
+---
+
+## project.artifactbuildpacks.manage
+
+**Domain:** project
+
+**Description:** List, validate, install, retire, and export project-private HTML artifact build-pack versions (ptone/scion#13231); 404 while hub.artifact_build_packs is off; requires interactive human session with live ProjectMembershipEvidence and project.manage (never project.update)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/admin/artifact-build-packs` |
+| http_route | POST | `/api/v1/projects/{id}/admin/artifact-build-packs/validate` |
+| http_route | POST | `/api/v1/projects/{id}/admin/artifact-build-packs/install` |
+| http_route | POST | `/api/v1/projects/{id}/admin/artifact-build-packs/{packId}/{version}/retire` |
+| http_route | GET | `/api/v1/projects/{id}/admin/artifact-build-packs/{packId}/{version}/export` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CATALOG_ADMINISTRATION`)
+
+**Base Permission:** `project.manage`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestArtifactBuildPacks_AuthzAndDualScopeRoundTrip`
+
+---
+
+## project.artifactbuildpacks.list
+
+**Domain:** project
+
+**Description:** List active Hub-wide and current-project HTML artifact build packs (ptone/scion#13231); 404 while hub.artifact_build_packs is off; accepts interactive human project members (ProjectMembershipEvidence + project.read) or project-bound agents (project:read + live delegation); refuses UAT, MCP OAuth, and broker credentials
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/artifact-build-packs` |
+
+**Principals:** `user`, `agent`, `agent_delegated`
+
+**Credentials:** `session_jwt`, `agent_jwt`, `delegated_agent`
+
+**Bearer:** `session_only` (reason `CATALOG_ADMINISTRATION`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`, `not_found`, `credential_not_admitted`
+
+### Tests
+
+- `pkg/hub:TestArtifactBuildPacks_AuthzAndDualScopeRoundTrip`
+
+---
+
+## project.artifactbuildpacks.read
+
+**Domain:** project
+
+**Description:** Download an active Hub-wide or current-project HTML artifact build-pack source archive (ptone/scion#13231); 404 while hub.artifact_build_packs is off or pack is retired/out-of-scope; accepts interactive human project members (ProjectMembershipEvidence + project.read) or project-bound agents (project:read + live delegation); refuses UAT, MCP OAuth, and broker credentials
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/projects/{id}/artifact-build-packs/{scope}/{packId}/{version}/source` |
+
+**Principals:** `user`, `agent`, `agent_delegated`
+
+**Credentials:** `session_jwt`, `agent_jwt`, `delegated_agent`
+
+**Bearer:** `session_only` (reason `CATALOG_ADMINISTRATION`)
+
+**Base Permission:** `project.read`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`, `credential_not_admitted`
+
+### Tests
+
+- `pkg/hub:TestArtifactBuildPacks_AuthzAndDualScopeRoundTrip`
 
 ---
 
@@ -16369,6 +16474,73 @@
 ### Tests
 
 - `pkg/hub:TestServerConfigUpdate_AuthorityKeysRefuseTokens`
+
+---
+
+## hub.artifactbuildpacks.read
+
+**Domain:** hub
+
+**Description:** List and export Hub-wide HTML artifact build-pack versions (ptone/scion#13231); 404 while hub.artifact_build_packs is off; requires interactive human session with effective Hub admin or super-admin role binding and hub.config.read
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/admin/artifact-build-packs` |
+| http_route | GET | `/api/v1/admin/artifact-build-packs/{id}/{version}/export` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CATALOG_ADMINISTRATION`)
+
+**Base Permission:** `hub.config.read`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestArtifactBuildPacks_AuthzAndDualScopeRoundTrip`
+
+---
+
+## hub.artifactbuildpacks.manage
+
+**Domain:** hub
+
+**Description:** Validate, install, and retire Hub-wide HTML artifact build-pack versions (ptone/scion#13231); 404 while hub.artifact_build_packs is off; requires interactive human session with effective Hub admin or super-admin role binding and hub.config.update
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/admin/artifact-build-packs/validate` |
+| http_route | POST | `/api/v1/admin/artifact-build-packs/install` |
+| http_route | POST | `/api/v1/admin/artifact-build-packs/{id}/{version}/retire` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `CATALOG_ADMINISTRATION`)
+
+**Base Permission:** `hub.config.update`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestArtifactBuildPacks_AuthzAndDualScopeRoundTrip`
 
 ---
 

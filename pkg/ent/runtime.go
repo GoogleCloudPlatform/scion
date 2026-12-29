@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/artifactbuildpackversion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
@@ -1123,6 +1124,164 @@ func init() {
 	appsnapshotDescID := appsnapshotFields[0].Descriptor()
 	// appsnapshot.IDValidator is a validator for the "id" field. It is called by the builders before save.
 	appsnapshot.IDValidator = appsnapshotDescID.Validators[0].(func(string) error)
+	artifactbuildpackversionFields := schema.ArtifactBuildPackVersion{}.Fields()
+	_ = artifactbuildpackversionFields
+	// artifactbuildpackversionDescScopeKey is the schema descriptor for scope_key field.
+	artifactbuildpackversionDescScopeKey := artifactbuildpackversionFields[1].Descriptor()
+	// artifactbuildpackversion.ScopeKeyValidator is a validator for the "scope_key" field. It is called by the builders before save.
+	artifactbuildpackversion.ScopeKeyValidator = func() func(string) error {
+		validators := artifactbuildpackversionDescScopeKey.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(scope_key string) error {
+			for _, fn := range fns {
+				if err := fn(scope_key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// artifactbuildpackversionDescPackID is the schema descriptor for pack_id field.
+	artifactbuildpackversionDescPackID := artifactbuildpackversionFields[3].Descriptor()
+	// artifactbuildpackversion.PackIDValidator is a validator for the "pack_id" field. It is called by the builders before save.
+	artifactbuildpackversion.PackIDValidator = func() func(string) error {
+		validators := artifactbuildpackversionDescPackID.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(pack_id string) error {
+			for _, fn := range fns {
+				if err := fn(pack_id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// artifactbuildpackversionDescVersion is the schema descriptor for version field.
+	artifactbuildpackversionDescVersion := artifactbuildpackversionFields[4].Descriptor()
+	// artifactbuildpackversion.VersionValidator is a validator for the "version" field. It is called by the builders before save.
+	artifactbuildpackversion.VersionValidator = func() func(string) error {
+		validators := artifactbuildpackversionDescVersion.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(version string) error {
+			for _, fn := range fns {
+				if err := fn(version); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// artifactbuildpackversionDescTitle is the schema descriptor for title field.
+	artifactbuildpackversionDescTitle := artifactbuildpackversionFields[5].Descriptor()
+	// artifactbuildpackversion.TitleValidator is a validator for the "title" field. It is called by the builders before save.
+	artifactbuildpackversion.TitleValidator = func() func(string) error {
+		validators := artifactbuildpackversionDescTitle.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(title string) error {
+			for _, fn := range fns {
+				if err := fn(title); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// artifactbuildpackversionDescKind is the schema descriptor for kind field.
+	artifactbuildpackversionDescKind := artifactbuildpackversionFields[6].Descriptor()
+	// artifactbuildpackversion.KindValidator is a validator for the "kind" field. It is called by the builders before save.
+	artifactbuildpackversion.KindValidator = func() func(string) error {
+		validators := artifactbuildpackversionDescKind.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(kind string) error {
+			for _, fn := range fns {
+				if err := fn(kind); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// artifactbuildpackversionDescEntry is the schema descriptor for entry field.
+	artifactbuildpackversionDescEntry := artifactbuildpackversionFields[7].Descriptor()
+	// artifactbuildpackversion.EntryValidator is a validator for the "entry" field. It is called by the builders before save.
+	artifactbuildpackversion.EntryValidator = func() func(string) error {
+		validators := artifactbuildpackversionDescEntry.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(entry string) error {
+			for _, fn := range fns {
+				if err := fn(entry); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// artifactbuildpackversionDescDigest is the schema descriptor for digest field.
+	artifactbuildpackversionDescDigest := artifactbuildpackversionFields[8].Descriptor()
+	// artifactbuildpackversion.DigestValidator is a validator for the "digest" field. It is called by the builders before save.
+	artifactbuildpackversion.DigestValidator = func() func(string) error {
+		validators := artifactbuildpackversionDescDigest.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(digest string) error {
+			for _, fn := range fns {
+				if err := fn(digest); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// artifactbuildpackversionDescCanonicalDescriptor is the schema descriptor for canonical_descriptor field.
+	artifactbuildpackversionDescCanonicalDescriptor := artifactbuildpackversionFields[9].Descriptor()
+	// artifactbuildpackversion.CanonicalDescriptorValidator is a validator for the "canonical_descriptor" field. It is called by the builders before save.
+	artifactbuildpackversion.CanonicalDescriptorValidator = artifactbuildpackversionDescCanonicalDescriptor.Validators[0].(func(string) error)
+	// artifactbuildpackversionDescArchiveBytes is the schema descriptor for archive_bytes field.
+	artifactbuildpackversionDescArchiveBytes := artifactbuildpackversionFields[10].Descriptor()
+	// artifactbuildpackversion.ArchiveBytesValidator is a validator for the "archive_bytes" field. It is called by the builders before save.
+	artifactbuildpackversion.ArchiveBytesValidator = func() func([]byte) error {
+		validators := artifactbuildpackversionDescArchiveBytes.Validators
+		fns := [...]func([]byte) error{
+			validators[0].(func([]byte) error),
+			validators[1].(func([]byte) error),
+		}
+		return func(archive_bytes []byte) error {
+			for _, fn := range fns {
+				if err := fn(archive_bytes); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// artifactbuildpackversionDescInstalledAt is the schema descriptor for installed_at field.
+	artifactbuildpackversionDescInstalledAt := artifactbuildpackversionFields[12].Descriptor()
+	// artifactbuildpackversion.DefaultInstalledAt holds the default value on creation for the installed_at field.
+	artifactbuildpackversion.DefaultInstalledAt = artifactbuildpackversionDescInstalledAt.Default.(func() time.Time)
+	// artifactbuildpackversionDescID is the schema descriptor for id field.
+	artifactbuildpackversionDescID := artifactbuildpackversionFields[0].Descriptor()
+	// artifactbuildpackversion.DefaultID holds the default value on creation for the id field.
+	artifactbuildpackversion.DefaultID = artifactbuildpackversionDescID.Default.(func() uuid.UUID)
 	avatarpackFields := schema.AvatarPack{}.Fields()
 	_ = avatarpackFields
 	// avatarpackDescPackID is the schema descriptor for pack_id field.

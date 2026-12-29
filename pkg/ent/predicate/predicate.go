@@ -72,6 +72,9 @@ type ApiKey func(*sql.Selector)
 // AppSnapshot is the predicate function for appsnapshot builders.
 type AppSnapshot func(*sql.Selector)
 
+// ArtifactBuildPackVersion is the predicate function for artifactbuildpackversion builders.
+type ArtifactBuildPackVersion func(*sql.Selector)
+
 // AvatarPack is the predicate function for avatarpack builders.
 type AvatarPack func(*sql.Selector)
 

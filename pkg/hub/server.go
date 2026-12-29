@@ -64,6 +64,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactpacks"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	hubbranding "github.com/GoogleCloudPlatform/scion/pkg/hub/branding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
@@ -2638,6 +2639,10 @@ type Server struct {
 	packageHarnessIcons map[string]packageHarnessIconDefault
 	// avatarService resolves and atomically assigns stable project-wide agent avatars.
 	avatarService *avatars.Service
+	// artifactPackService manages dual-scope (Hub-wide and project-private)
+	// HTML artifact build-pack catalogs (ptone/scion#13231).
+	artifactPackService  *artifactpacks.Service
+	artifactPackHandlers *artifactpacks.Handlers
 	// notificationApply serializes notification channel registry rebuilds
 	// (applyNotificationChannels) and guards the channels last applied.
 	notificationApply notificationChannelsApplyState
@@ -4323,7 +4328,13 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		ctxCancel:       srvCancel,
 		portTunnels:     NewPortTunnelManager(),
 		typingThrottler: webchat.NewTypingThrottler(),
-		avatarService:   avatars.NewService(s, nil),
+		avatarService: avatars.NewService(s, nil),
+		artifactPackService: func() *artifactpacks.Service {
+			if ps, ok := s.(store.ArtifactBuildPackStore); ok {
+				return artifactpacks.NewService(ps)
+			}
+			return artifactpacks.NewService(nil)
+		}(),
 		desktopBrokerAdapter: func() desktops.BrokerAdapter {
 			if cfg.DesktopBrokerAdapter != nil {
 				return cfg.DesktopBrokerAdapter
@@ -10083,6 +10094,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/admin/avatar-packs/stage", s.guarded("POST /api/v1/admin/avatar-packs/stage", avatarsHandler.HandleAdminStage))
 	s.mux.HandleFunc("POST /api/v1/admin/avatar-packs/install", s.guarded("POST /api/v1/admin/avatar-packs/install", avatarsHandler.HandleAdminInstall))
 	s.mux.HandleFunc("DELETE /api/v1/admin/avatar-packs/{id}", s.guarded("DELETE /api/v1/admin/avatar-packs/{id}", avatarsHandler.HandleAdminPackByID))
+
+	// HTML artifact build-pack catalogs (hub.artifact_build_packs; 404 while off).
+	s.artifactPackHandlers = artifactpacks.NewHandlers(artifactPacksDeps{s})
+	s.mux.HandleFunc("GET /api/v1/admin/artifact-build-packs", s.requireExperiment(experiments.ArtifactBuildPacks, s.guarded("GET /api/v1/admin/artifact-build-packs", s.artifactPackHandlers.HandleHubAdminRoot)))
+	s.mux.HandleFunc("POST /api/v1/admin/artifact-build-packs/validate", s.requireExperiment(experiments.ArtifactBuildPacks, s.guarded("POST /api/v1/admin/artifact-build-packs/validate", s.artifactPackHandlers.HandleHubAdminRoot)))
+	s.mux.HandleFunc("POST /api/v1/admin/artifact-build-packs/install", s.requireExperiment(experiments.ArtifactBuildPacks, s.guarded("POST /api/v1/admin/artifact-build-packs/install", s.artifactPackHandlers.HandleHubAdminRoot)))
+	s.mux.HandleFunc("POST /api/v1/admin/artifact-build-packs/{id}/{version}/retire", s.requireExperiment(experiments.ArtifactBuildPacks, s.guarded("POST /api/v1/admin/artifact-build-packs/{id}/{version}/retire", s.artifactPackHandlers.HandleHubAdminRoot)))
+	s.mux.HandleFunc("GET /api/v1/admin/artifact-build-packs/{id}/{version}/export", s.requireExperiment(experiments.ArtifactBuildPacks, s.guarded("GET /api/v1/admin/artifact-build-packs/{id}/{version}/export", s.artifactPackHandlers.HandleHubAdminRoot)))
 	s.mux.HandleFunc("/api/v1/admin/project-defaults", s.guarded("/api/v1/admin/project-defaults", s.handleAdminProjectDefaults))
 	s.mux.HandleFunc("/api/v1/admin/messaging", s.guarded("/api/v1/admin/messaging", s.handleAdminMessaging))
 	s.mux.HandleFunc("/api/v1/admin/experiments", s.guarded("/api/v1/admin/experiments", s.handleAdminExperiments))

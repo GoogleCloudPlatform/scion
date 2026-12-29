@@ -94,16 +94,22 @@ const (
 	// durable authority and open to tokens only with their governance
 	// batch.
 	ReasonGovernancePending SessionOnlyReason = "GOV_PENDING"
+
+	// ReasonCatalogAdministration covers Hub-wide and project-private
+	// artifact build-pack catalog management (list, validate, install,
+	// retire, export), which requires an interactive human session.
+	ReasonCatalogAdministration SessionOnlyReason = "CATALOG_ADMINISTRATION"
 )
 
 var validSessionOnlyReasons = map[SessionOnlyReason]bool{
-	ReasonCredentialManagement: true,
-	ReasonSessionRecovery:      true,
-	ReasonIdentityBinding:      true,
-	ReasonHostOperations:       true,
-	ReasonInteractiveState:     true,
-	ReasonIrreversibleCascade:  true,
-	ReasonGovernancePending:    true,
+	ReasonCredentialManagement:  true,
+	ReasonSessionRecovery:       true,
+	ReasonIdentityBinding:       true,
+	ReasonHostOperations:        true,
+	ReasonInteractiveState:      true,
+	ReasonIrreversibleCascade:   true,
+	ReasonGovernancePending:     true,
+	ReasonCatalogAdministration: true,
 }
 
 // Valid reports whether r is a catalog session-only reason.

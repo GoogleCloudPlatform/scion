@@ -13,6 +13,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/artifactbuildpackversion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
@@ -441,6 +442,21 @@ func (_u *ProjectUpdate) AddVoiceMemoryEntries(v ...*VoiceMemoryEntry) *ProjectU
 	return _u.AddVoiceMemoryEntryIDs(ids...)
 }
 
+// AddArtifactBuildPackVersionIDs adds the "artifact_build_pack_versions" edge to the ArtifactBuildPackVersion entity by IDs.
+func (_u *ProjectUpdate) AddArtifactBuildPackVersionIDs(ids ...uuid.UUID) *ProjectUpdate {
+	_u.mutation.AddArtifactBuildPackVersionIDs(ids...)
+	return _u
+}
+
+// AddArtifactBuildPackVersions adds the "artifact_build_pack_versions" edges to the ArtifactBuildPackVersion entity.
+func (_u *ProjectUpdate) AddArtifactBuildPackVersions(v ...*ArtifactBuildPackVersion) *ProjectUpdate {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddArtifactBuildPackVersionIDs(ids...)
+}
+
 // Mutation returns the ProjectMutation object of the builder.
 func (_u *ProjectUpdate) Mutation() *ProjectMutation {
 	return _u.mutation
@@ -504,6 +520,27 @@ func (_u *ProjectUpdate) RemoveVoiceMemoryEntries(v ...*VoiceMemoryEntry) *Proje
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveVoiceMemoryEntryIDs(ids...)
+}
+
+// ClearArtifactBuildPackVersions clears all "artifact_build_pack_versions" edges to the ArtifactBuildPackVersion entity.
+func (_u *ProjectUpdate) ClearArtifactBuildPackVersions() *ProjectUpdate {
+	_u.mutation.ClearArtifactBuildPackVersions()
+	return _u
+}
+
+// RemoveArtifactBuildPackVersionIDs removes the "artifact_build_pack_versions" edge to ArtifactBuildPackVersion entities by IDs.
+func (_u *ProjectUpdate) RemoveArtifactBuildPackVersionIDs(ids ...uuid.UUID) *ProjectUpdate {
+	_u.mutation.RemoveArtifactBuildPackVersionIDs(ids...)
+	return _u
+}
+
+// RemoveArtifactBuildPackVersions removes "artifact_build_pack_versions" edges to ArtifactBuildPackVersion entities.
+func (_u *ProjectUpdate) RemoveArtifactBuildPackVersions(v ...*ArtifactBuildPackVersion) *ProjectUpdate {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveArtifactBuildPackVersionIDs(ids...)
 }
 
 // Save executes the query and returns the number of nodes affected by the update operation.
@@ -857,6 +894,51 @@ func (_u *ProjectUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.ArtifactBuildPackVersionsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ArtifactBuildPackVersionsTable,
+			Columns: []string{project.ArtifactBuildPackVersionsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(artifactbuildpackversion.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedArtifactBuildPackVersionsIDs(); len(nodes) > 0 && !_u.mutation.ArtifactBuildPackVersionsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ArtifactBuildPackVersionsTable,
+			Columns: []string{project.ArtifactBuildPackVersionsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(artifactbuildpackversion.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ArtifactBuildPackVersionsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ArtifactBuildPackVersionsTable,
+			Columns: []string{project.ArtifactBuildPackVersionsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(artifactbuildpackversion.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {
@@ -1290,6 +1372,21 @@ func (_u *ProjectUpdateOne) AddVoiceMemoryEntries(v ...*VoiceMemoryEntry) *Proje
 	return _u.AddVoiceMemoryEntryIDs(ids...)
 }
 
+// AddArtifactBuildPackVersionIDs adds the "artifact_build_pack_versions" edge to the ArtifactBuildPackVersion entity by IDs.
+func (_u *ProjectUpdateOne) AddArtifactBuildPackVersionIDs(ids ...uuid.UUID) *ProjectUpdateOne {
+	_u.mutation.AddArtifactBuildPackVersionIDs(ids...)
+	return _u
+}
+
+// AddArtifactBuildPackVersions adds the "artifact_build_pack_versions" edges to the ArtifactBuildPackVersion entity.
+func (_u *ProjectUpdateOne) AddArtifactBuildPackVersions(v ...*ArtifactBuildPackVersion) *ProjectUpdateOne {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddArtifactBuildPackVersionIDs(ids...)
+}
+
 // Mutation returns the ProjectMutation object of the builder.
 func (_u *ProjectUpdateOne) Mutation() *ProjectMutation {
 	return _u.mutation
@@ -1353,6 +1450,27 @@ func (_u *ProjectUpdateOne) RemoveVoiceMemoryEntries(v ...*VoiceMemoryEntry) *Pr
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveVoiceMemoryEntryIDs(ids...)
+}
+
+// ClearArtifactBuildPackVersions clears all "artifact_build_pack_versions" edges to the ArtifactBuildPackVersion entity.
+func (_u *ProjectUpdateOne) ClearArtifactBuildPackVersions() *ProjectUpdateOne {
+	_u.mutation.ClearArtifactBuildPackVersions()
+	return _u
+}
+
+// RemoveArtifactBuildPackVersionIDs removes the "artifact_build_pack_versions" edge to ArtifactBuildPackVersion entities by IDs.
+func (_u *ProjectUpdateOne) RemoveArtifactBuildPackVersionIDs(ids ...uuid.UUID) *ProjectUpdateOne {
+	_u.mutation.RemoveArtifactBuildPackVersionIDs(ids...)
+	return _u
+}
+
+// RemoveArtifactBuildPackVersions removes "artifact_build_pack_versions" edges to ArtifactBuildPackVersion entities.
+func (_u *ProjectUpdateOne) RemoveArtifactBuildPackVersions(v ...*ArtifactBuildPackVersion) *ProjectUpdateOne {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveArtifactBuildPackVersionIDs(ids...)
 }
 
 // Where appends a list predicates to the ProjectUpdate builder.
@@ -1736,6 +1854,51 @@ func (_u *ProjectUpdateOne) sqlSave(ctx context.Context) (_node *Project, err er
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.ArtifactBuildPackVersionsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ArtifactBuildPackVersionsTable,
+			Columns: []string{project.ArtifactBuildPackVersionsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(artifactbuildpackversion.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedArtifactBuildPackVersionsIDs(); len(nodes) > 0 && !_u.mutation.ArtifactBuildPackVersionsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ArtifactBuildPackVersionsTable,
+			Columns: []string{project.ArtifactBuildPackVersionsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(artifactbuildpackversion.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ArtifactBuildPackVersionsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ArtifactBuildPackVersionsTable,
+			Columns: []string{project.ArtifactBuildPackVersionsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(artifactbuildpackversion.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {

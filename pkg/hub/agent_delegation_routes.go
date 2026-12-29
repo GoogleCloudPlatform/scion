@@ -33,6 +33,16 @@ const projectResourceRouteID DelegatedRouteID = "projects.byId.resource"
 // opProjectRead is the catalog operation of GET /api/v1/projects/{id}.
 const opProjectRead authzop.OperationID = "project.read"
 
+// Exact resolutions of the project-scoped HTML artifact build-pack consumer
+// routes on the "projects.byId" mux pattern (ptone/scion#13231).
+const (
+	projectArtifactBuildPacksListRouteID   DelegatedRouteID = "projects.artifactBuildPacks.list"
+	projectArtifactBuildPacksSourceRouteID DelegatedRouteID = "projects.artifactBuildPacks.source"
+
+	opArtifactBuildPackList authzop.OperationID = "project.artifactbuildpacks.list"
+	opArtifactBuildPackRead authzop.OperationID = "project.artifactbuildpacks.read"
+)
+
 // agentsCollectionRouteID is the exact resolution of the hub agent list path
 // /api/v1/agents (no sub-path, no trailing slash). The admission table
 // matches only this resolution of the "agents.list" mux pattern.
@@ -119,6 +129,8 @@ var agentDelegationAdmittedRoutes = []AgentDelegationAdmission{
 	{Method: http.MethodGet, RouteID: projectAgentsCollectionRouteID, Operation: opAgentList, ItemFilter: "agent.read"},
 	{Method: http.MethodGet, RouteID: skillsCollectionRouteID, Operation: opSkillList, ItemFilter: "skill.read"},
 	{Method: http.MethodGet, RouteID: templatesCollectionRouteID, Operation: opTemplateList, ItemFilter: "template.read"},
+	{Method: http.MethodGet, RouteID: projectArtifactBuildPacksListRouteID, Operation: opArtifactBuildPackList},
+	{Method: http.MethodGet, RouteID: projectArtifactBuildPacksSourceRouteID, Operation: opArtifactBuildPackRead},
 }
 
 // agentDelegationAdmissionFor returns the admission entry for method and
@@ -130,6 +142,70 @@ func agentDelegationAdmissionFor(method string, routeID DelegatedRouteID) (Agent
 		}
 	}
 	return AgentDelegationAdmission{}, false
+}
+
+// resolveProjectArtifactBuildPacksRoute resolves method and escapedPath to
+// the exact project-scoped HTML artifact build-pack consumer routes:
+//   - /api/v1/projects/{projectId}/artifact-build-packs
+//   - /api/v1/projects/{projectId}/artifact-build-packs/{scope}/{id}/{version}/source
+//
+// Only GET (and HEAD) have an operation. Management routes under
+// /api/v1/projects/{projectId}/admin/artifact-build-packs are never resolved
+// here and remain denied to delegated agents.
+func resolveProjectArtifactBuildPacksRoute(method, escapedPath string) (delegatedRoute, bool) {
+	if strings.HasSuffix(escapedPath, "/") {
+		return delegatedRoute{}, false
+	}
+	raw, ok := strings.CutPrefix(escapedPath, "/api/v1/projects/")
+	if !ok {
+		return delegatedRoute{}, false
+	}
+	projRaw, rest, ok := strings.Cut(raw, "/")
+	if !ok || projRaw == "" {
+		return delegatedRoute{}, false
+	}
+	projDecoded, ok := decodeAgentRouteSegment(projRaw)
+	if !ok || projDecoded == "register" || projDecoded == "import" {
+		return delegatedRoute{}, false
+	}
+	projectID := resolveProjectID(projDecoded)
+
+	if rest == "artifact-build-packs" {
+		route := delegatedRoute{
+			RouteID: projectArtifactBuildPacksListRouteID,
+			Target:  DelegatedRouteTarget{Type: "project", ID: projectID},
+		}
+		if method == http.MethodGet || method == http.MethodHead {
+			route.OperationID = opArtifactBuildPackList
+		}
+		return route, true
+	}
+
+	sub, ok := strings.CutPrefix(rest, "artifact-build-packs/")
+	if !ok {
+		return delegatedRoute{}, false
+	}
+	parts := strings.Split(sub, "/")
+	if len(parts) != 4 || parts[3] != "source" || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return delegatedRoute{}, false
+	}
+	if _, ok := decodeAgentRouteSegment(parts[0]); !ok {
+		return delegatedRoute{}, false
+	}
+	if _, ok := decodeAgentRouteSegment(parts[1]); !ok {
+		return delegatedRoute{}, false
+	}
+	if _, ok := decodeAgentRouteSegment(parts[2]); !ok {
+		return delegatedRoute{}, false
+	}
+	route := delegatedRoute{
+		RouteID: projectArtifactBuildPacksSourceRouteID,
+		Target:  DelegatedRouteTarget{Type: "project", ID: projectID},
+	}
+	if method == http.MethodGet || method == http.MethodHead {
+		route.OperationID = opArtifactBuildPackRead
+	}
+	return route, true
 }
 
 // resolveProjectResourceRoute resolves method and escapedPath (the request's
@@ -223,6 +299,9 @@ func resolveDelegatedRoute(meta RouteMetadata, method, escapedPath string) (dele
 	if meta.RouteID == "projects.byId" {
 		if route, sub, ok := resolveProjectAgentsCollectionRoute(method, escapedPath); ok {
 			return route, sub, true
+		}
+		if route, ok := resolveProjectArtifactBuildPacksRoute(method, escapedPath); ok {
+			return route, nil, true
 		}
 	}
 	if agentSubRouteGuardedRoutes[meta.RouteID] && isAgentSubRoutePath(escapedPath) {

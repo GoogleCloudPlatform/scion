@@ -13,6 +13,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/artifactbuildpackversion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
@@ -398,6 +399,21 @@ func (_c *ProjectCreate) AddVoiceMemoryEntries(v ...*VoiceMemoryEntry) *ProjectC
 	return _c.AddVoiceMemoryEntryIDs(ids...)
 }
 
+// AddArtifactBuildPackVersionIDs adds the "artifact_build_pack_versions" edge to the ArtifactBuildPackVersion entity by IDs.
+func (_c *ProjectCreate) AddArtifactBuildPackVersionIDs(ids ...uuid.UUID) *ProjectCreate {
+	_c.mutation.AddArtifactBuildPackVersionIDs(ids...)
+	return _c
+}
+
+// AddArtifactBuildPackVersions adds the "artifact_build_pack_versions" edges to the ArtifactBuildPackVersion entity.
+func (_c *ProjectCreate) AddArtifactBuildPackVersions(v ...*ArtifactBuildPackVersion) *ProjectCreate {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddArtifactBuildPackVersionIDs(ids...)
+}
+
 // Mutation returns the ProjectMutation object of the builder.
 func (_c *ProjectCreate) Mutation() *ProjectMutation {
 	return _c.mutation
@@ -694,6 +710,22 @@ func (_c *ProjectCreate) createSpec() (*Project, *sqlgraph.CreateSpec) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.ArtifactBuildPackVersionsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.ArtifactBuildPackVersionsTable,
+			Columns: []string{project.ArtifactBuildPackVersionsColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(artifactbuildpackversion.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {

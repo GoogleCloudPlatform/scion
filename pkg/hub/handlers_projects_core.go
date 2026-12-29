@@ -2984,6 +2984,24 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Project-private HTML artifact build-pack admin & consumer routes (ptone/scion#13231).
+	if rest, ok := strings.CutPrefix(subPath, "admin/artifact-build-packs"); ok && (rest == "" || strings.HasPrefix(rest, "/")) {
+		if !s.experimentEnabled(experiments.ArtifactBuildPacks) {
+			NotFound(w, "route")
+			return
+		}
+		s.artifactPackHandlers.HandleProjectAdmin(w, r, projectID, rest)
+		return
+	}
+	if rest, ok := strings.CutPrefix(subPath, "artifact-build-packs"); ok && (rest == "" || strings.HasPrefix(rest, "/")) {
+		if !s.experimentEnabled(experiments.ArtifactBuildPacks) {
+			NotFound(w, "route")
+			return
+		}
+		s.artifactPackHandlers.HandleProjectConsumer(w, r, projectID, rest)
+		return
+	}
+
 	// Project self-leave (ptone/scion#7494).
 	if subPath == "leave" {
 		s.handleProjectLeave(w, r, projectID)

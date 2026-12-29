@@ -237,6 +237,7 @@ var dispatchExperimentNames = []string{
 	experiments.ArtifactsHTMLReviews,
 	experiments.ArtifactsApps,
 	experiments.SessionStartStallDetection,
+	experiments.ArtifactBuildPacks,
 }
 
 // dispatchExperiments returns the dispatch experiments that are enabled

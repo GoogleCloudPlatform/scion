@@ -199,6 +199,7 @@ func TestResolvedExperiments_WebLayerOnlyFromOneSnapshot(t *testing.T) {
 		experiments.HubCLIReleases:            false,
 		experiments.UserPresence:              false,
 		experiments.MessagePolicies:           false,
+		experiments.ArtifactBuildPacks:        false,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("resolvedExperiments() = %v, want %v", got, want)

@@ -328,6 +328,11 @@ var routeAuthzManifest = map[string]string{
 	"POST /api/v1/admin/avatar-packs/stage":                                "admin",         // Admin stage & validate avatar pack
 	"POST /api/v1/admin/avatar-packs/install":                              "admin",         // Admin install staged avatar pack
 	"DELETE /api/v1/admin/avatar-packs/{id}":                               "admin",         // Admin remove custom avatar pack version
+	"GET /api/v1/admin/artifact-build-packs":                               "admin",         // Admin list Hub-wide HTML artifact build packs
+	"POST /api/v1/admin/artifact-build-packs/validate":                     "admin",         // Admin validate HTML artifact build pack archive
+	"POST /api/v1/admin/artifact-build-packs/install":                      "admin",         // Admin install HTML artifact build pack archive
+	"POST /api/v1/admin/artifact-build-packs/{id}/{version}/retire":        "admin",         // Admin retire HTML artifact build pack version
+	"GET /api/v1/admin/artifact-build-packs/{id}/{version}/export":         "admin",         // Admin export HTML artifact build pack version
 	"/api/v1/admin/usage":                                                  "admin",         // Admin usage
 	"/api/v1/admin/usage/":                                                 "admin",         // Admin usage by limit
 	"/api/v1/admin/roles":                                                  "admin",         // Admin roles

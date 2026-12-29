@@ -611,6 +611,14 @@ const ArtifactsHTMLReviews = "hub.artifacts_html_reviews"
 // expiry and retention sweeps continue running.
 const ArtifactsApps = "hub.artifacts_apps"
 
+// ArtifactBuildPacks gates dual-scope (Hub-wide and project-private) portable
+// HTML artifact build-pack catalogs (ptone/scion#13231): admin validate,
+// install, retire, and export routes, read-only project consumer list/source
+// routes, admin UI, and read-only agent CLI commands. Independent of
+// hub.artifacts_html_reviews and hub.artifacts_apps. While off, all build-pack
+// routes answer 404 and UI surfaces are hidden while stored rows remain intact.
+const ArtifactBuildPacks = "hub.artifact_build_packs"
+
 // ArtifactsLiveRefresh gates live version detection and safe in-place hot
 // reload for versioned artifacts (ptone/scion#12794): GET
 // /api/v1/artifacts/{id}/changes SSE stream and the web Live toggle. While it
@@ -1677,6 +1685,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#12159",
+		Owner:       "artifacts",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        ArtifactBuildPacks,
+		Title:       "HTML artifact build packs",
+		Description: "Enables versioned portable HTML artifact build-pack catalogs at Hub-wide and project-private scopes (validate, install, retire, export, read-only consumer list/download, admin UI, and agent CLI). While off, routes answer 404 and UI is hidden while stored catalog rows are preserved.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#13231",
 		Owner:       "artifacts",
 		ReviewBy:    "2027-06-30",
 	},

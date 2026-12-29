@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/artifactbuildpackversion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
@@ -230,6 +231,7 @@ const (
 	TypeAllowListEntry                = "AllowListEntry"
 	TypeApiKey                        = "ApiKey"
 	TypeAppSnapshot                   = "AppSnapshot"
+	TypeArtifactBuildPackVersion      = "ArtifactBuildPackVersion"
 	TypeAvatarPack                    = "AvatarPack"
 	TypeBrokerDispatch                = "BrokerDispatch"
 	TypeBrokerJoinToken               = "BrokerJoinToken"
@@ -32839,6 +32841,1100 @@ func (m *AppSnapshotMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *AppSnapshotMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown AppSnapshot edge %s", name)
+}
+
+// ArtifactBuildPackVersionMutation represents an operation that mutates the ArtifactBuildPackVersion nodes in the graph.
+type ArtifactBuildPackVersionMutation struct {
+	config
+	op                   Op
+	typ                  string
+	id                   *uuid.UUID
+	scope_key            *string
+	pack_id              *string
+	version              *string
+	title                *string
+	kind                 *string
+	entry                *string
+	digest               *string
+	canonical_descriptor *string
+	archive_bytes        *[]byte
+	installed_by         *string
+	installed_at         *time.Time
+	retired_at           *time.Time
+	clearedFields        map[string]struct{}
+	project              *uuid.UUID
+	clearedproject       bool
+	done                 bool
+	oldValue             func(context.Context) (*ArtifactBuildPackVersion, error)
+	predicates           []predicate.ArtifactBuildPackVersion
+}
+
+var _ ent.Mutation = (*ArtifactBuildPackVersionMutation)(nil)
+
+// artifactbuildpackversionOption allows management of the mutation configuration using functional options.
+type artifactbuildpackversionOption func(*ArtifactBuildPackVersionMutation)
+
+// newArtifactBuildPackVersionMutation creates new mutation for the ArtifactBuildPackVersion entity.
+func newArtifactBuildPackVersionMutation(c config, op Op, opts ...artifactbuildpackversionOption) *ArtifactBuildPackVersionMutation {
+	m := &ArtifactBuildPackVersionMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeArtifactBuildPackVersion,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withArtifactBuildPackVersionID sets the ID field of the mutation.
+func withArtifactBuildPackVersionID(id uuid.UUID) artifactbuildpackversionOption {
+	return func(m *ArtifactBuildPackVersionMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ArtifactBuildPackVersion
+		)
+		m.oldValue = func(ctx context.Context) (*ArtifactBuildPackVersion, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ArtifactBuildPackVersion.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withArtifactBuildPackVersion sets the old ArtifactBuildPackVersion of the mutation.
+func withArtifactBuildPackVersion(node *ArtifactBuildPackVersion) artifactbuildpackversionOption {
+	return func(m *ArtifactBuildPackVersionMutation) {
+		m.oldValue = func(context.Context) (*ArtifactBuildPackVersion, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ArtifactBuildPackVersionMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ArtifactBuildPackVersionMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of ArtifactBuildPackVersion entities.
+func (m *ArtifactBuildPackVersionMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ArtifactBuildPackVersionMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ArtifactBuildPackVersionMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ArtifactBuildPackVersion.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetScopeKey sets the "scope_key" field.
+func (m *ArtifactBuildPackVersionMutation) SetScopeKey(s string) {
+	m.scope_key = &s
+}
+
+// ScopeKey returns the value of the "scope_key" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) ScopeKey() (r string, exists bool) {
+	v := m.scope_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScopeKey returns the old "scope_key" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldScopeKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScopeKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScopeKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScopeKey: %w", err)
+	}
+	return oldValue.ScopeKey, nil
+}
+
+// ResetScopeKey resets all changes to the "scope_key" field.
+func (m *ArtifactBuildPackVersionMutation) ResetScopeKey() {
+	m.scope_key = nil
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *ArtifactBuildPackVersionMutation) SetProjectID(u uuid.UUID) {
+	m.project = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldProjectID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ClearProjectID clears the value of the "project_id" field.
+func (m *ArtifactBuildPackVersionMutation) ClearProjectID() {
+	m.project = nil
+	m.clearedFields[artifactbuildpackversion.FieldProjectID] = struct{}{}
+}
+
+// ProjectIDCleared returns if the "project_id" field was cleared in this mutation.
+func (m *ArtifactBuildPackVersionMutation) ProjectIDCleared() bool {
+	_, ok := m.clearedFields[artifactbuildpackversion.FieldProjectID]
+	return ok
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *ArtifactBuildPackVersionMutation) ResetProjectID() {
+	m.project = nil
+	delete(m.clearedFields, artifactbuildpackversion.FieldProjectID)
+}
+
+// SetPackID sets the "pack_id" field.
+func (m *ArtifactBuildPackVersionMutation) SetPackID(s string) {
+	m.pack_id = &s
+}
+
+// PackID returns the value of the "pack_id" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) PackID() (r string, exists bool) {
+	v := m.pack_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPackID returns the old "pack_id" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldPackID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPackID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPackID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPackID: %w", err)
+	}
+	return oldValue.PackID, nil
+}
+
+// ResetPackID resets all changes to the "pack_id" field.
+func (m *ArtifactBuildPackVersionMutation) ResetPackID() {
+	m.pack_id = nil
+}
+
+// SetVersion sets the "version" field.
+func (m *ArtifactBuildPackVersionMutation) SetVersion(s string) {
+	m.version = &s
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) Version() (r string, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *ArtifactBuildPackVersionMutation) ResetVersion() {
+	m.version = nil
+}
+
+// SetTitle sets the "title" field.
+func (m *ArtifactBuildPackVersionMutation) SetTitle(s string) {
+	m.title = &s
+}
+
+// Title returns the value of the "title" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) Title() (r string, exists bool) {
+	v := m.title
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTitle returns the old "title" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldTitle(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTitle is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTitle requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTitle: %w", err)
+	}
+	return oldValue.Title, nil
+}
+
+// ResetTitle resets all changes to the "title" field.
+func (m *ArtifactBuildPackVersionMutation) ResetTitle() {
+	m.title = nil
+}
+
+// SetKind sets the "kind" field.
+func (m *ArtifactBuildPackVersionMutation) SetKind(s string) {
+	m.kind = &s
+}
+
+// Kind returns the value of the "kind" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) Kind() (r string, exists bool) {
+	v := m.kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKind returns the old "kind" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKind: %w", err)
+	}
+	return oldValue.Kind, nil
+}
+
+// ResetKind resets all changes to the "kind" field.
+func (m *ArtifactBuildPackVersionMutation) ResetKind() {
+	m.kind = nil
+}
+
+// SetEntry sets the "entry" field.
+func (m *ArtifactBuildPackVersionMutation) SetEntry(s string) {
+	m.entry = &s
+}
+
+// Entry returns the value of the "entry" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) Entry() (r string, exists bool) {
+	v := m.entry
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEntry returns the old "entry" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldEntry(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEntry is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEntry requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEntry: %w", err)
+	}
+	return oldValue.Entry, nil
+}
+
+// ResetEntry resets all changes to the "entry" field.
+func (m *ArtifactBuildPackVersionMutation) ResetEntry() {
+	m.entry = nil
+}
+
+// SetDigest sets the "digest" field.
+func (m *ArtifactBuildPackVersionMutation) SetDigest(s string) {
+	m.digest = &s
+}
+
+// Digest returns the value of the "digest" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) Digest() (r string, exists bool) {
+	v := m.digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDigest returns the old "digest" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldDigest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDigest: %w", err)
+	}
+	return oldValue.Digest, nil
+}
+
+// ResetDigest resets all changes to the "digest" field.
+func (m *ArtifactBuildPackVersionMutation) ResetDigest() {
+	m.digest = nil
+}
+
+// SetCanonicalDescriptor sets the "canonical_descriptor" field.
+func (m *ArtifactBuildPackVersionMutation) SetCanonicalDescriptor(s string) {
+	m.canonical_descriptor = &s
+}
+
+// CanonicalDescriptor returns the value of the "canonical_descriptor" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) CanonicalDescriptor() (r string, exists bool) {
+	v := m.canonical_descriptor
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCanonicalDescriptor returns the old "canonical_descriptor" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldCanonicalDescriptor(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCanonicalDescriptor is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCanonicalDescriptor requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCanonicalDescriptor: %w", err)
+	}
+	return oldValue.CanonicalDescriptor, nil
+}
+
+// ResetCanonicalDescriptor resets all changes to the "canonical_descriptor" field.
+func (m *ArtifactBuildPackVersionMutation) ResetCanonicalDescriptor() {
+	m.canonical_descriptor = nil
+}
+
+// SetArchiveBytes sets the "archive_bytes" field.
+func (m *ArtifactBuildPackVersionMutation) SetArchiveBytes(b []byte) {
+	m.archive_bytes = &b
+}
+
+// ArchiveBytes returns the value of the "archive_bytes" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) ArchiveBytes() (r []byte, exists bool) {
+	v := m.archive_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldArchiveBytes returns the old "archive_bytes" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldArchiveBytes(ctx context.Context) (v []byte, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldArchiveBytes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldArchiveBytes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldArchiveBytes: %w", err)
+	}
+	return oldValue.ArchiveBytes, nil
+}
+
+// ResetArchiveBytes resets all changes to the "archive_bytes" field.
+func (m *ArtifactBuildPackVersionMutation) ResetArchiveBytes() {
+	m.archive_bytes = nil
+}
+
+// SetInstalledBy sets the "installed_by" field.
+func (m *ArtifactBuildPackVersionMutation) SetInstalledBy(s string) {
+	m.installed_by = &s
+}
+
+// InstalledBy returns the value of the "installed_by" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) InstalledBy() (r string, exists bool) {
+	v := m.installed_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInstalledBy returns the old "installed_by" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldInstalledBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInstalledBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInstalledBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInstalledBy: %w", err)
+	}
+	return oldValue.InstalledBy, nil
+}
+
+// ClearInstalledBy clears the value of the "installed_by" field.
+func (m *ArtifactBuildPackVersionMutation) ClearInstalledBy() {
+	m.installed_by = nil
+	m.clearedFields[artifactbuildpackversion.FieldInstalledBy] = struct{}{}
+}
+
+// InstalledByCleared returns if the "installed_by" field was cleared in this mutation.
+func (m *ArtifactBuildPackVersionMutation) InstalledByCleared() bool {
+	_, ok := m.clearedFields[artifactbuildpackversion.FieldInstalledBy]
+	return ok
+}
+
+// ResetInstalledBy resets all changes to the "installed_by" field.
+func (m *ArtifactBuildPackVersionMutation) ResetInstalledBy() {
+	m.installed_by = nil
+	delete(m.clearedFields, artifactbuildpackversion.FieldInstalledBy)
+}
+
+// SetInstalledAt sets the "installed_at" field.
+func (m *ArtifactBuildPackVersionMutation) SetInstalledAt(t time.Time) {
+	m.installed_at = &t
+}
+
+// InstalledAt returns the value of the "installed_at" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) InstalledAt() (r time.Time, exists bool) {
+	v := m.installed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInstalledAt returns the old "installed_at" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldInstalledAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInstalledAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInstalledAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInstalledAt: %w", err)
+	}
+	return oldValue.InstalledAt, nil
+}
+
+// ResetInstalledAt resets all changes to the "installed_at" field.
+func (m *ArtifactBuildPackVersionMutation) ResetInstalledAt() {
+	m.installed_at = nil
+}
+
+// SetRetiredAt sets the "retired_at" field.
+func (m *ArtifactBuildPackVersionMutation) SetRetiredAt(t time.Time) {
+	m.retired_at = &t
+}
+
+// RetiredAt returns the value of the "retired_at" field in the mutation.
+func (m *ArtifactBuildPackVersionMutation) RetiredAt() (r time.Time, exists bool) {
+	v := m.retired_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRetiredAt returns the old "retired_at" field's value of the ArtifactBuildPackVersion entity.
+// If the ArtifactBuildPackVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ArtifactBuildPackVersionMutation) OldRetiredAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRetiredAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRetiredAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRetiredAt: %w", err)
+	}
+	return oldValue.RetiredAt, nil
+}
+
+// ClearRetiredAt clears the value of the "retired_at" field.
+func (m *ArtifactBuildPackVersionMutation) ClearRetiredAt() {
+	m.retired_at = nil
+	m.clearedFields[artifactbuildpackversion.FieldRetiredAt] = struct{}{}
+}
+
+// RetiredAtCleared returns if the "retired_at" field was cleared in this mutation.
+func (m *ArtifactBuildPackVersionMutation) RetiredAtCleared() bool {
+	_, ok := m.clearedFields[artifactbuildpackversion.FieldRetiredAt]
+	return ok
+}
+
+// ResetRetiredAt resets all changes to the "retired_at" field.
+func (m *ArtifactBuildPackVersionMutation) ResetRetiredAt() {
+	m.retired_at = nil
+	delete(m.clearedFields, artifactbuildpackversion.FieldRetiredAt)
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (m *ArtifactBuildPackVersionMutation) ClearProject() {
+	m.clearedproject = true
+	m.clearedFields[artifactbuildpackversion.FieldProjectID] = struct{}{}
+}
+
+// ProjectCleared reports if the "project" edge to the Project entity was cleared.
+func (m *ArtifactBuildPackVersionMutation) ProjectCleared() bool {
+	return m.ProjectIDCleared() || m.clearedproject
+}
+
+// ProjectIDs returns the "project" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ProjectID instead. It exists only for internal usage by the builders.
+func (m *ArtifactBuildPackVersionMutation) ProjectIDs() (ids []uuid.UUID) {
+	if id := m.project; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetProject resets all changes to the "project" edge.
+func (m *ArtifactBuildPackVersionMutation) ResetProject() {
+	m.project = nil
+	m.clearedproject = false
+}
+
+// Where appends a list predicates to the ArtifactBuildPackVersionMutation builder.
+func (m *ArtifactBuildPackVersionMutation) Where(ps ...predicate.ArtifactBuildPackVersion) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ArtifactBuildPackVersionMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ArtifactBuildPackVersionMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ArtifactBuildPackVersion, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ArtifactBuildPackVersionMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ArtifactBuildPackVersionMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ArtifactBuildPackVersion).
+func (m *ArtifactBuildPackVersionMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ArtifactBuildPackVersionMutation) Fields() []string {
+	fields := make([]string, 0, 13)
+	if m.scope_key != nil {
+		fields = append(fields, artifactbuildpackversion.FieldScopeKey)
+	}
+	if m.project != nil {
+		fields = append(fields, artifactbuildpackversion.FieldProjectID)
+	}
+	if m.pack_id != nil {
+		fields = append(fields, artifactbuildpackversion.FieldPackID)
+	}
+	if m.version != nil {
+		fields = append(fields, artifactbuildpackversion.FieldVersion)
+	}
+	if m.title != nil {
+		fields = append(fields, artifactbuildpackversion.FieldTitle)
+	}
+	if m.kind != nil {
+		fields = append(fields, artifactbuildpackversion.FieldKind)
+	}
+	if m.entry != nil {
+		fields = append(fields, artifactbuildpackversion.FieldEntry)
+	}
+	if m.digest != nil {
+		fields = append(fields, artifactbuildpackversion.FieldDigest)
+	}
+	if m.canonical_descriptor != nil {
+		fields = append(fields, artifactbuildpackversion.FieldCanonicalDescriptor)
+	}
+	if m.archive_bytes != nil {
+		fields = append(fields, artifactbuildpackversion.FieldArchiveBytes)
+	}
+	if m.installed_by != nil {
+		fields = append(fields, artifactbuildpackversion.FieldInstalledBy)
+	}
+	if m.installed_at != nil {
+		fields = append(fields, artifactbuildpackversion.FieldInstalledAt)
+	}
+	if m.retired_at != nil {
+		fields = append(fields, artifactbuildpackversion.FieldRetiredAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ArtifactBuildPackVersionMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case artifactbuildpackversion.FieldScopeKey:
+		return m.ScopeKey()
+	case artifactbuildpackversion.FieldProjectID:
+		return m.ProjectID()
+	case artifactbuildpackversion.FieldPackID:
+		return m.PackID()
+	case artifactbuildpackversion.FieldVersion:
+		return m.Version()
+	case artifactbuildpackversion.FieldTitle:
+		return m.Title()
+	case artifactbuildpackversion.FieldKind:
+		return m.Kind()
+	case artifactbuildpackversion.FieldEntry:
+		return m.Entry()
+	case artifactbuildpackversion.FieldDigest:
+		return m.Digest()
+	case artifactbuildpackversion.FieldCanonicalDescriptor:
+		return m.CanonicalDescriptor()
+	case artifactbuildpackversion.FieldArchiveBytes:
+		return m.ArchiveBytes()
+	case artifactbuildpackversion.FieldInstalledBy:
+		return m.InstalledBy()
+	case artifactbuildpackversion.FieldInstalledAt:
+		return m.InstalledAt()
+	case artifactbuildpackversion.FieldRetiredAt:
+		return m.RetiredAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ArtifactBuildPackVersionMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case artifactbuildpackversion.FieldScopeKey:
+		return m.OldScopeKey(ctx)
+	case artifactbuildpackversion.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case artifactbuildpackversion.FieldPackID:
+		return m.OldPackID(ctx)
+	case artifactbuildpackversion.FieldVersion:
+		return m.OldVersion(ctx)
+	case artifactbuildpackversion.FieldTitle:
+		return m.OldTitle(ctx)
+	case artifactbuildpackversion.FieldKind:
+		return m.OldKind(ctx)
+	case artifactbuildpackversion.FieldEntry:
+		return m.OldEntry(ctx)
+	case artifactbuildpackversion.FieldDigest:
+		return m.OldDigest(ctx)
+	case artifactbuildpackversion.FieldCanonicalDescriptor:
+		return m.OldCanonicalDescriptor(ctx)
+	case artifactbuildpackversion.FieldArchiveBytes:
+		return m.OldArchiveBytes(ctx)
+	case artifactbuildpackversion.FieldInstalledBy:
+		return m.OldInstalledBy(ctx)
+	case artifactbuildpackversion.FieldInstalledAt:
+		return m.OldInstalledAt(ctx)
+	case artifactbuildpackversion.FieldRetiredAt:
+		return m.OldRetiredAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown ArtifactBuildPackVersion field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ArtifactBuildPackVersionMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case artifactbuildpackversion.FieldScopeKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScopeKey(v)
+		return nil
+	case artifactbuildpackversion.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case artifactbuildpackversion.FieldPackID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPackID(v)
+		return nil
+	case artifactbuildpackversion.FieldVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case artifactbuildpackversion.FieldTitle:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTitle(v)
+		return nil
+	case artifactbuildpackversion.FieldKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKind(v)
+		return nil
+	case artifactbuildpackversion.FieldEntry:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEntry(v)
+		return nil
+	case artifactbuildpackversion.FieldDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDigest(v)
+		return nil
+	case artifactbuildpackversion.FieldCanonicalDescriptor:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCanonicalDescriptor(v)
+		return nil
+	case artifactbuildpackversion.FieldArchiveBytes:
+		v, ok := value.([]byte)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetArchiveBytes(v)
+		return nil
+	case artifactbuildpackversion.FieldInstalledBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInstalledBy(v)
+		return nil
+	case artifactbuildpackversion.FieldInstalledAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInstalledAt(v)
+		return nil
+	case artifactbuildpackversion.FieldRetiredAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRetiredAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ArtifactBuildPackVersion field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ArtifactBuildPackVersionMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ArtifactBuildPackVersionMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ArtifactBuildPackVersionMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown ArtifactBuildPackVersion numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ArtifactBuildPackVersionMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(artifactbuildpackversion.FieldProjectID) {
+		fields = append(fields, artifactbuildpackversion.FieldProjectID)
+	}
+	if m.FieldCleared(artifactbuildpackversion.FieldInstalledBy) {
+		fields = append(fields, artifactbuildpackversion.FieldInstalledBy)
+	}
+	if m.FieldCleared(artifactbuildpackversion.FieldRetiredAt) {
+		fields = append(fields, artifactbuildpackversion.FieldRetiredAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ArtifactBuildPackVersionMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ArtifactBuildPackVersionMutation) ClearField(name string) error {
+	switch name {
+	case artifactbuildpackversion.FieldProjectID:
+		m.ClearProjectID()
+		return nil
+	case artifactbuildpackversion.FieldInstalledBy:
+		m.ClearInstalledBy()
+		return nil
+	case artifactbuildpackversion.FieldRetiredAt:
+		m.ClearRetiredAt()
+		return nil
+	}
+	return fmt.Errorf("unknown ArtifactBuildPackVersion nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ArtifactBuildPackVersionMutation) ResetField(name string) error {
+	switch name {
+	case artifactbuildpackversion.FieldScopeKey:
+		m.ResetScopeKey()
+		return nil
+	case artifactbuildpackversion.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case artifactbuildpackversion.FieldPackID:
+		m.ResetPackID()
+		return nil
+	case artifactbuildpackversion.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case artifactbuildpackversion.FieldTitle:
+		m.ResetTitle()
+		return nil
+	case artifactbuildpackversion.FieldKind:
+		m.ResetKind()
+		return nil
+	case artifactbuildpackversion.FieldEntry:
+		m.ResetEntry()
+		return nil
+	case artifactbuildpackversion.FieldDigest:
+		m.ResetDigest()
+		return nil
+	case artifactbuildpackversion.FieldCanonicalDescriptor:
+		m.ResetCanonicalDescriptor()
+		return nil
+	case artifactbuildpackversion.FieldArchiveBytes:
+		m.ResetArchiveBytes()
+		return nil
+	case artifactbuildpackversion.FieldInstalledBy:
+		m.ResetInstalledBy()
+		return nil
+	case artifactbuildpackversion.FieldInstalledAt:
+		m.ResetInstalledAt()
+		return nil
+	case artifactbuildpackversion.FieldRetiredAt:
+		m.ResetRetiredAt()
+		return nil
+	}
+	return fmt.Errorf("unknown ArtifactBuildPackVersion field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ArtifactBuildPackVersionMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.project != nil {
+		edges = append(edges, artifactbuildpackversion.EdgeProject)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ArtifactBuildPackVersionMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case artifactbuildpackversion.EdgeProject:
+		if id := m.project; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ArtifactBuildPackVersionMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ArtifactBuildPackVersionMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ArtifactBuildPackVersionMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedproject {
+		edges = append(edges, artifactbuildpackversion.EdgeProject)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ArtifactBuildPackVersionMutation) EdgeCleared(name string) bool {
+	switch name {
+	case artifactbuildpackversion.EdgeProject:
+		return m.clearedproject
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ArtifactBuildPackVersionMutation) ClearEdge(name string) error {
+	switch name {
+	case artifactbuildpackversion.EdgeProject:
+		m.ClearProject()
+		return nil
+	}
+	return fmt.Errorf("unknown ArtifactBuildPackVersion unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ArtifactBuildPackVersionMutation) ResetEdge(name string) error {
+	switch name {
+	case artifactbuildpackversion.EdgeProject:
+		m.ResetProject()
+		return nil
+	}
+	return fmt.Errorf("unknown ArtifactBuildPackVersion edge %s", name)
 }
 
 // AvatarPackMutation represents an operation that mutates the AvatarPack nodes in the graph.
@@ -120218,51 +121314,54 @@ func (m *PricingOverrideMutation) ResetEdge(name string) error {
 // ProjectMutation represents an operation that mutates the Project nodes in the graph.
 type ProjectMutation struct {
 	config
-	op                                 Op
-	typ                                string
-	id                                 *uuid.UUID
-	fixture_root_id                    *uuid.UUID
-	fixture_issuer_id                  *uuid.UUID
-	name                               *string
-	slug                               *string
-	git_remote                         *string
-	default_runtime_broker_id          *string
-	labels                             *map[string]string
-	annotations                        *map[string]string
-	shared_dirs                        *string
-	created                            *time.Time
-	updated                            *time.Time
-	created_by                         *string
-	owner_id                           *string
-	github_installation_id             *int64
-	addgithub_installation_id          *int64
-	github_permissions                 *string
-	github_app_status                  *string
-	github_extra_repos                 *string
-	git_identity                       *string
-	cross_project_inbound              *project.CrossProjectInbound
-	cross_project_inbound_revision     *int64
-	addcross_project_inbound_revision  *int64
-	settings_revision                  *int64
-	addsettings_revision               *int64
-	system_one_allowed_instances       *[]string
-	appendsystem_one_allowed_instances []string
-	clearedFields                      map[string]struct{}
-	agents                             map[uuid.UUID]struct{}
-	removedagents                      map[uuid.UUID]struct{}
-	clearedagents                      bool
-	git_ssh_key                        *uuid.UUID
-	clearedgit_ssh_key                 bool
-	app_binding                        *uuid.UUID
-	clearedapp_binding                 bool
-	jira_link                          *uuid.UUID
-	clearedjira_link                   bool
-	voice_memory_entries               map[uuid.UUID]struct{}
-	removedvoice_memory_entries        map[uuid.UUID]struct{}
-	clearedvoice_memory_entries        bool
-	done                               bool
-	oldValue                           func(context.Context) (*Project, error)
-	predicates                         []predicate.Project
+	op                                  Op
+	typ                                 string
+	id                                  *uuid.UUID
+	fixture_root_id                     *uuid.UUID
+	fixture_issuer_id                   *uuid.UUID
+	name                                *string
+	slug                                *string
+	git_remote                          *string
+	default_runtime_broker_id           *string
+	labels                              *map[string]string
+	annotations                         *map[string]string
+	shared_dirs                         *string
+	created                             *time.Time
+	updated                             *time.Time
+	created_by                          *string
+	owner_id                            *string
+	github_installation_id              *int64
+	addgithub_installation_id           *int64
+	github_permissions                  *string
+	github_app_status                   *string
+	github_extra_repos                  *string
+	git_identity                        *string
+	cross_project_inbound               *project.CrossProjectInbound
+	cross_project_inbound_revision      *int64
+	addcross_project_inbound_revision   *int64
+	settings_revision                   *int64
+	addsettings_revision                *int64
+	system_one_allowed_instances        *[]string
+	appendsystem_one_allowed_instances  []string
+	clearedFields                       map[string]struct{}
+	agents                              map[uuid.UUID]struct{}
+	removedagents                       map[uuid.UUID]struct{}
+	clearedagents                       bool
+	git_ssh_key                         *uuid.UUID
+	clearedgit_ssh_key                  bool
+	app_binding                         *uuid.UUID
+	clearedapp_binding                  bool
+	jira_link                           *uuid.UUID
+	clearedjira_link                    bool
+	voice_memory_entries                map[uuid.UUID]struct{}
+	removedvoice_memory_entries         map[uuid.UUID]struct{}
+	clearedvoice_memory_entries         bool
+	artifact_build_pack_versions        map[uuid.UUID]struct{}
+	removedartifact_build_pack_versions map[uuid.UUID]struct{}
+	clearedartifact_build_pack_versions bool
+	done                                bool
+	oldValue                            func(context.Context) (*Project, error)
+	predicates                          []predicate.Project
 }
 
 var _ ent.Mutation = (*ProjectMutation)(nil)
@@ -121658,6 +122757,60 @@ func (m *ProjectMutation) ResetVoiceMemoryEntries() {
 	m.removedvoice_memory_entries = nil
 }
 
+// AddArtifactBuildPackVersionIDs adds the "artifact_build_pack_versions" edge to the ArtifactBuildPackVersion entity by ids.
+func (m *ProjectMutation) AddArtifactBuildPackVersionIDs(ids ...uuid.UUID) {
+	if m.artifact_build_pack_versions == nil {
+		m.artifact_build_pack_versions = make(map[uuid.UUID]struct{})
+	}
+	for i := range ids {
+		m.artifact_build_pack_versions[ids[i]] = struct{}{}
+	}
+}
+
+// ClearArtifactBuildPackVersions clears the "artifact_build_pack_versions" edge to the ArtifactBuildPackVersion entity.
+func (m *ProjectMutation) ClearArtifactBuildPackVersions() {
+	m.clearedartifact_build_pack_versions = true
+}
+
+// ArtifactBuildPackVersionsCleared reports if the "artifact_build_pack_versions" edge to the ArtifactBuildPackVersion entity was cleared.
+func (m *ProjectMutation) ArtifactBuildPackVersionsCleared() bool {
+	return m.clearedartifact_build_pack_versions
+}
+
+// RemoveArtifactBuildPackVersionIDs removes the "artifact_build_pack_versions" edge to the ArtifactBuildPackVersion entity by IDs.
+func (m *ProjectMutation) RemoveArtifactBuildPackVersionIDs(ids ...uuid.UUID) {
+	if m.removedartifact_build_pack_versions == nil {
+		m.removedartifact_build_pack_versions = make(map[uuid.UUID]struct{})
+	}
+	for i := range ids {
+		delete(m.artifact_build_pack_versions, ids[i])
+		m.removedartifact_build_pack_versions[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedArtifactBuildPackVersions returns the removed IDs of the "artifact_build_pack_versions" edge to the ArtifactBuildPackVersion entity.
+func (m *ProjectMutation) RemovedArtifactBuildPackVersionsIDs() (ids []uuid.UUID) {
+	for id := range m.removedartifact_build_pack_versions {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ArtifactBuildPackVersionsIDs returns the "artifact_build_pack_versions" edge IDs in the mutation.
+func (m *ProjectMutation) ArtifactBuildPackVersionsIDs() (ids []uuid.UUID) {
+	for id := range m.artifact_build_pack_versions {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetArtifactBuildPackVersions resets all changes to the "artifact_build_pack_versions" edge.
+func (m *ProjectMutation) ResetArtifactBuildPackVersions() {
+	m.artifact_build_pack_versions = nil
+	m.clearedartifact_build_pack_versions = false
+	m.removedartifact_build_pack_versions = nil
+}
+
 // Where appends a list predicates to the ProjectMutation builder.
 func (m *ProjectMutation) Where(ps ...predicate.Project) {
 	m.predicates = append(m.predicates, ps...)
@@ -122280,7 +123433,7 @@ func (m *ProjectMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ProjectMutation) AddedEdges() []string {
-	edges := make([]string, 0, 5)
+	edges := make([]string, 0, 6)
 	if m.agents != nil {
 		edges = append(edges, project.EdgeAgents)
 	}
@@ -122295,6 +123448,9 @@ func (m *ProjectMutation) AddedEdges() []string {
 	}
 	if m.voice_memory_entries != nil {
 		edges = append(edges, project.EdgeVoiceMemoryEntries)
+	}
+	if m.artifact_build_pack_versions != nil {
+		edges = append(edges, project.EdgeArtifactBuildPackVersions)
 	}
 	return edges
 }
@@ -122327,18 +123483,27 @@ func (m *ProjectMutation) AddedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case project.EdgeArtifactBuildPackVersions:
+		ids := make([]ent.Value, 0, len(m.artifact_build_pack_versions))
+		for id := range m.artifact_build_pack_versions {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ProjectMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 5)
+	edges := make([]string, 0, 6)
 	if m.removedagents != nil {
 		edges = append(edges, project.EdgeAgents)
 	}
 	if m.removedvoice_memory_entries != nil {
 		edges = append(edges, project.EdgeVoiceMemoryEntries)
+	}
+	if m.removedartifact_build_pack_versions != nil {
+		edges = append(edges, project.EdgeArtifactBuildPackVersions)
 	}
 	return edges
 }
@@ -122359,13 +123524,19 @@ func (m *ProjectMutation) RemovedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case project.EdgeArtifactBuildPackVersions:
+		ids := make([]ent.Value, 0, len(m.removedartifact_build_pack_versions))
+		for id := range m.removedartifact_build_pack_versions {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ProjectMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 5)
+	edges := make([]string, 0, 6)
 	if m.clearedagents {
 		edges = append(edges, project.EdgeAgents)
 	}
@@ -122380,6 +123551,9 @@ func (m *ProjectMutation) ClearedEdges() []string {
 	}
 	if m.clearedvoice_memory_entries {
 		edges = append(edges, project.EdgeVoiceMemoryEntries)
+	}
+	if m.clearedartifact_build_pack_versions {
+		edges = append(edges, project.EdgeArtifactBuildPackVersions)
 	}
 	return edges
 }
@@ -122398,6 +123572,8 @@ func (m *ProjectMutation) EdgeCleared(name string) bool {
 		return m.clearedjira_link
 	case project.EdgeVoiceMemoryEntries:
 		return m.clearedvoice_memory_entries
+	case project.EdgeArtifactBuildPackVersions:
+		return m.clearedartifact_build_pack_versions
 	}
 	return false
 }
@@ -122437,6 +123613,9 @@ func (m *ProjectMutation) ResetEdge(name string) error {
 		return nil
 	case project.EdgeVoiceMemoryEntries:
 		m.ResetVoiceMemoryEntries()
+		return nil
+	case project.EdgeArtifactBuildPackVersions:
+		m.ResetArtifactBuildPackVersions()
 		return nil
 	}
 	return fmt.Errorf("unknown Project edge %s", name)
