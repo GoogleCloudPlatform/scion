@@ -19,8 +19,9 @@
  *
  * Gated on `hub.desktops`: renders `<scion-page-404>` and makes zero API
  * requests while the flag is off. Lists project desktops without thumbnails,
- * supports New Linux Desktop creation (surfacing 403 ineligible-project and
- * 422 agent-only-broker errors cleanly), Watch navigation, and Delete.
+ * supports New Linux Desktop creation (typed, actionable create errors and a
+ * same-action retry that survives closing the dialog), Watch navigation, and
+ * Delete (announced only on a validated terminal reply).
  */
 
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
@@ -39,6 +40,17 @@ import {
 } from '../../utils/feature-flags.js';
 import { isDesktopOwner, isHubAdmin } from '../desktop/delete-access.js';
 import { showToast } from '../../utils/toast.js';
+import { describeCreateError } from '../desktop/create-errors.js';
+import {
+  classifyDeleteResponse,
+  deleteOutcomeMessage,
+  isConfirmedDelete,
+  lostReplyOutcome,
+  masksDesktop,
+  offersDeleteRetry,
+  type DeleteOutcome,
+  type DeleteOutcomeKind,
+} from '../desktop/delete-outcome.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import '../shared/breadcrumb.js';
 import './not-found.js';
@@ -79,6 +91,19 @@ interface ParsedError {
   message: string;
 }
 
+interface CreateRequest {
+  id: string;
+  key: string;
+  name: string;
+  brokerId: string;
+  uncertain: boolean;
+}
+
+interface CreateError extends ParsedError {
+  /** True when the attempt may have committed and retrying the same request resumes it. */
+  uncertain: boolean;
+}
+
 async function parseDesktopApiError(res: Response, fallback: string): Promise<ParsedError> {
   try {
     const body = (await res.json()) as DesktopApiErrorBody;
@@ -111,14 +136,28 @@ export class ScionPageProjectDesktops extends LitElement {
   @state() private createName = '';
   @state() private createBrokerId = '';
   @state() private creating = false;
-  @state() private createError: ParsedError | null = null;
+  @state() private createError: CreateError | null = null;
   // Opaque client request ID of the current deliberate create. It is kept
   // across transport retries and uncertain results (network error, 502/503/504)
   // for the same payload so the Hub can deduplicate, and replaced for a changed
-  // payload, a definitive refusal or a fresh dialog.
-  private createRequest: { id: string; key: string; uncertain: boolean } | null = null;
+  // payload, a definitive outcome or a deliberate new desktop. Closing and
+  // reopening the dialog keeps it, so the same action stays retryable.
+  // While `uncertain` is set the create may have committed: the fields are
+  // locked and every submit (Retry button or Enter) resends the original
+  // normalized `name`/`brokerId` with the original ID. Only "Start a new
+  // desktop" discards it.
+  @state() private createRequest: CreateRequest | null = null;
+  // The signed-in actor and project the unresolved create belongs to. Create
+  // state lives in page memory only and is discarded when either changes, so
+  // a previous actor's request or result is never reused or shown.
+  private createScope: { actorId: string; projectId: string } | null = null;
+  // Bumped whenever create state is discarded; an in-flight answer for an
+  // older epoch is dropped.
+  private createEpoch = 0;
 
   @state() private deletingId: string | null = null;
+  /** Unresolved Delete outcome per desktop that still offers an explicit retry. */
+  @state() private deleteNotices: Record<string, DeleteOutcomeKind> = {};
   @state() private isAdmin = false;
   private adminCheckUserId = '';
 
@@ -330,11 +369,59 @@ export class ScionPageProjectDesktops extends LitElement {
         justify-content: flex-end;
         gap: 0.5rem;
       }
+
+      .retry-notice {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.75rem 1rem;
+        margin-bottom: 1.25rem;
+        background: var(--scion-warning-50);
+        border: 1px solid var(--scion-warning-200);
+        border-radius: var(--scion-radius);
+        color: var(--scion-warning-800);
+        font-size: 0.875rem;
+      }
+
+      .locked-note {
+        font-size: 0.8125rem;
+        color: var(--scion-text-muted);
+      }
+
+      .row-notice {
+        font-size: 0.8125rem;
+        color: var(--scion-warning-800);
+      }
     `,
   ];
 
   override willUpdate(changed: PropertyValues): void {
     if (changed.has('pageData')) void this.refreshAdminStatus();
+    if (changed.has('pageData') || changed.has('projectId')) this.enforceCreateScope();
+  }
+
+  private currentActorId(): string {
+    return this.pageData?.user?.id ?? '';
+  }
+
+  /** Discards create state that belongs to a different actor or project. */
+  private enforceCreateScope(): void {
+    const scope = this.createScope;
+    if (!scope) return;
+    if (scope.actorId === this.currentActorId() && scope.projectId === this.projectId) return;
+    this.resetCreateState();
+    this.createDialogOpen = false;
+  }
+
+  private resetCreateState(): void {
+    this.createEpoch += 1;
+    this.createName = '';
+    this.createBrokerId = '';
+    this.createError = null;
+    this.createRequest = null;
+    this.createScope = null;
   }
 
   private async refreshAdminStatus(): Promise<void> {
@@ -418,31 +505,54 @@ export class ScionPageProjectDesktops extends LitElement {
     }
   }
 
+  /**
+   * Opens the create dialog. After a create error in the same actor and
+   * project, it reopens on that same action (payload, request ID and error)
+   * as an explicit retry; nothing is submitted automatically.
+   */
   private openCreateDialog(): void {
-    this.createName = '';
-    this.createBrokerId = '';
-    this.createError = null;
-    this.createRequest = null;
+    this.enforceCreateScope();
+    if (!this.createError) this.resetCreateState();
     this.createDialogOpen = true;
+  }
+
+  /** A deliberate new desktop: drops the earlier action so the next submit gets a fresh request ID. */
+  private startNewCreate(): void {
+    if (this.creating) return;
+    this.resetCreateState();
   }
 
   private closeCreateDialog(): void {
     if (this.creating) return;
     this.createDialogOpen = false;
-    this.createError = null;
+    if (this.createError?.code === 'invalid_input') this.createError = null;
   }
 
   private async handleCreateSubmit(e: Event): Promise<void> {
     e.preventDefault();
-    const name = this.createName.trim();
+    if (this.creating) return;
+    this.enforceCreateScope();
+    // A create that may have committed is retried exactly as first sent;
+    // whatever the fields hold is ignored and restored to the original.
+    const locked = this.createRequest?.uncertain ? this.createRequest : null;
+    if (locked) {
+      this.createName = locked.name;
+      this.createBrokerId = locked.brokerId;
+    }
+    const name = locked ? locked.name : this.createName.trim();
+    const brokerId = locked ? locked.brokerId : this.createBrokerId.trim();
     if (!name) {
       this.createError = {
         status: 400,
         code: 'invalid_input',
         message: 'Desktop name is required.',
+        uncertain: false,
       };
       return;
     }
+    const epoch = this.createEpoch;
+    const projectId = this.projectId;
+    this.createScope = { actorId: this.currentActorId(), projectId };
     this.creating = true;
     this.createError = null;
     try {
@@ -450,45 +560,57 @@ export class ScionPageProjectDesktops extends LitElement {
         name,
         request_id: '',
       };
-      const brokerId = this.createBrokerId.trim();
       if (brokerId) {
         payload.broker_id = brokerId;
       }
       const key = JSON.stringify([name, brokerId]);
-      if (!this.createRequest || this.createRequest.key !== key) {
-        this.createRequest = { id: crypto.randomUUID(), key, uncertain: false };
+      if (!this.createRequest || (!locked && this.createRequest.key !== key)) {
+        this.createRequest = { id: crypto.randomUUID(), key, name, brokerId, uncertain: false };
       }
-      payload.request_id = this.createRequest.id;
-      const res = await apiFetch(
-        `/api/v1/projects/${encodeURIComponent(this.projectId)}/desktops`,
-        {
+      const request = this.createRequest;
+      payload.request_id = request.id;
+      // An answer that arrives after the actor or project changed belongs to
+      // discarded state and is never applied or shown.
+      const stale = (): boolean => epoch !== this.createEpoch;
+      let res: Response;
+      try {
+        res = await apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/desktops`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
           authErrors: 'caller',
-        }
-      );
+        });
+      } catch (err) {
+        if (stale()) return;
+        this.markCreateUncertain(request, {
+          status: 0,
+          code: 'network_error',
+          message: err instanceof Error ? err.message : 'Failed to create desktop',
+        });
+        return;
+      }
       if (!res.ok) {
         const parsed = await parseDesktopApiError(res, `Failed to create desktop (${res.status})`);
-        const request = this.createRequest;
+        if (stale()) return;
         const hubRefusal = TERMINAL_CREATE_REFUSAL_CODES.has(parsed.code);
         // A 5xx is ambiguous unless it carries a Hub refusal of the recorded
         // intent (broker_create_failed replays the same answer forever).
         if ((res.status >= 500 && !hubRefusal) || RETRYABLE_4XX.has(res.status)) {
           // Ambiguous: the create may have committed.
-          if (request) request.uncertain = true;
-        } else if (!request?.uncertain) {
-          // Nothing earlier may have committed, so this refusal happened
-          // before any side effect and the next deliberate attempt is fresh.
-          this.createRequest = null;
-        } else if (hubRefusal) {
-          // An earlier attempt may have committed. Only a structured Hub
-          // refusal of the recorded intent is terminal; 400/401/403/404 and
-          // proxy errors say nothing about it, so the ID is kept and a
-          // re-authenticated retry resumes the same create.
+          this.markCreateUncertain(request, parsed);
+          return;
+        }
+        if (!request.uncertain || hubRefusal) {
+          // Either nothing earlier may have committed, so this refusal
+          // happened before any side effect, or a structured Hub refusal of
+          // the recorded intent is terminal. The next deliberate attempt is
+          // fresh.
           this.createRequest = null;
         }
-        this.createError = parsed;
+        // Otherwise an earlier attempt may have committed: 400/401/403/404 and
+        // proxy errors say nothing about it, so the ID is kept and a
+        // re-authenticated retry resumes the same create.
+        this.createError = { ...parsed, uncertain: false };
         return;
       }
       // The request ID is kept until an authoritative desktop result has been
@@ -498,68 +620,86 @@ export class ScionPageProjectDesktops extends LitElement {
       try {
         created = (await res.json()) as DesktopSummary;
       } catch {
-        if (this.createRequest) this.createRequest.uncertain = true;
-        this.createError = {
+        if (stale()) return;
+        this.markCreateUncertain(request, {
           status: 0,
           code: 'response_unreadable',
-          message:
-            'The desktop may have been created but the response was incomplete. Retry to resume.',
-        };
+          message: 'The desktop may have been created but the response was incomplete.',
+        });
         return;
       }
+      if (stale()) return;
       if (
         !created ||
         typeof created.id !== 'string' ||
         created.id === '' ||
-        created.project_id !== this.projectId
+        created.project_id !== projectId
       ) {
-        if (this.createRequest) this.createRequest.uncertain = true;
-        this.createError = {
+        this.markCreateUncertain(request, {
           status: 0,
           code: 'response_invalid',
-          message:
-            'The desktop may have been created but the response was invalid. Retry to resume.',
-        };
+          message: 'The desktop may have been created but the response was invalid.',
+        });
         return;
       }
-      this.createRequest = null;
+      this.resetCreateState();
       this.createDialogOpen = false;
-      this.createName = '';
-      this.createBrokerId = '';
       this.desktops = [created, ...this.desktops.filter((d) => d.id !== created.id)];
       showToast(`Created Linux desktop "${created.name}"`, 'success');
-    } catch (err) {
-      if (this.createRequest) this.createRequest.uncertain = true;
-      this.createError = {
-        status: 0,
-        code: 'network_error',
-        message: err instanceof Error ? err.message : 'Failed to create desktop',
-      };
     } finally {
       this.creating = false;
     }
   }
 
+  private markCreateUncertain(request: CreateRequest, err: ParsedError): void {
+    request.uncertain = true;
+    this.createError = { ...err, uncertain: true };
+  }
+
   private async handleDeleteDesktop(desktop: DesktopSummary): Promise<void> {
     if (this.deletingId) return;
     this.deletingId = desktop.id;
+    let outcome: DeleteOutcome;
     try {
       const res = await apiFetch(`/api/v1/desktops/${encodeURIComponent(desktop.id)}`, {
         method: 'DELETE',
         authErrors: 'caller',
       });
-      if (!res.ok && res.status !== 404 && res.status !== 410) {
-        const parsed = await parseDesktopApiError(res, `Failed to delete desktop (${res.status})`);
-        showToast(parsed.message, 'danger');
-        return;
-      }
-      this.desktops = this.desktops.filter((d) => d.id !== desktop.id);
-      showToast(`Deleted desktop "${desktop.name}"`, 'neutral');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to delete desktop', 'danger');
+      outcome = await classifyDeleteResponse(res, desktop.id);
+    } catch {
+      outcome = lostReplyOutcome();
     } finally {
       this.deletingId = null;
     }
+    this.applyDeleteOutcome(desktop, outcome.kind);
+  }
+
+  /**
+   * Applies a Delete outcome to the list. Only a validated terminal reply
+   * removes the row as deleted; a masking outcome hides the row without
+   * naming it and lets a fresh list decide; anything else keeps the row with
+   * an explicit Retry Delete for callers who still hold authority.
+   */
+  private applyDeleteOutcome(desktop: DesktopSummary, kind: DeleteOutcomeKind): void {
+    const { [desktop.id]: _previous, ...rest } = this.deleteNotices;
+    const message = deleteOutcomeMessage(kind, desktop.name);
+    if (isConfirmedDelete(kind)) {
+      this.deleteNotices = rest;
+      this.desktops = this.desktops.filter((d) => d.id !== desktop.id);
+      showToast(message, 'neutral');
+      return;
+    }
+    if (masksDesktop(kind)) {
+      this.deleteNotices = rest;
+      this.desktops = this.desktops.filter((d) => d.id !== desktop.id);
+      showToast(message, 'warning');
+      void this.loadDesktops();
+      return;
+    }
+    if (offersDeleteRetry(kind)) {
+      this.deleteNotices = { ...rest, [desktop.id]: kind };
+    }
+    showToast(message, kind === 'pending_cleanup' ? 'warning' : 'danger');
   }
 
   private renderControlStateBadge(desktop: DesktopSummary): TemplateResult {
@@ -590,6 +730,24 @@ export class ScionPageProjectDesktops extends LitElement {
     return 'Unable to load Project Desktops';
   }
 
+  private renderCreateError(err: CreateError): TemplateResult {
+    const copy = describeCreateError(err);
+    // A denied or refused retry cannot disprove an earlier attempt that may
+    // have committed; say so while the same request is still kept.
+    const earlierMayHaveCommitted = !err.uncertain && this.createRequest?.uncertain === true;
+    return html`
+      <div class="dialog-error" role="alert" data-testid="create-desktop-error">
+        <strong>${copy.heading}.</strong> ${copy.detail}
+        ${earlierMayHaveCommitted
+          ? html`<div data-testid="create-desktop-earlier-uncertain">
+              An earlier attempt may already have created this desktop. Retrying this request never
+              creates a second one.
+            </div>`
+          : nothing}
+      </div>
+    `;
+  }
+
   override render(): TemplateResult {
     if (!this.enabled) {
       return html`<scion-page-404 data-gated-by=${DESKTOPS_FLAG}></scion-page-404>`;
@@ -607,6 +765,9 @@ export class ScionPageProjectDesktops extends LitElement {
 
     const projectCrumb: Named = { id: this.projectId, label: this.projectName || this.projectId };
     const crumbs = [...projectTrail(projectCrumb), current('Desktops')];
+    // A create that may have committed: fields are locked and only the same
+    // request can be retried until "Start a new desktop".
+    const locked = this.createRequest?.uncertain === true;
 
     return html`
       <scion-breadcrumb .items=${crumbs}></scion-breadcrumb>
@@ -640,6 +801,24 @@ export class ScionPageProjectDesktops extends LitElement {
         </div>
       </div>
 
+      ${this.createError && !this.createDialogOpen && this.createError.code !== 'invalid_input'
+        ? html`
+            <div class="retry-notice" role="status" data-testid="create-retry-notice">
+              <span
+                ><strong>Desktop not created yet:</strong> ${describeCreateError(this.createError)
+                  .heading}</span
+              >
+              <sl-button
+                size="small"
+                variant="default"
+                data-testid="create-retry-review"
+                @click=${(): void => this.openCreateDialog()}
+              >
+                ${locked ? 'Review and retry' : 'Review'}
+              </sl-button>
+            </div>
+          `
+        : nothing}
       ${this.listError
         ? html`
             <div class="error-banner" role="alert" data-testid="desktops-error-banner">
@@ -690,6 +869,15 @@ export class ScionPageProjectDesktops extends LitElement {
                             ? html`<sl-badge variant="warning">Capture unready</sl-badge>`
                             : nothing}
                         </div>
+                        ${this.deleteNotices[desktop.id]
+                          ? html`<div
+                              class="row-notice"
+                              role="status"
+                              data-testid="desktop-row-delete-notice"
+                            >
+                              ${deleteOutcomeMessage(this.deleteNotices[desktop.id], desktop.name)}
+                            </div>`
+                          : nothing}
                         <div class="desktop-meta">
                           <span class="meta-item">
                             <sl-icon name="person"></sl-icon>
@@ -724,7 +912,7 @@ export class ScionPageProjectDesktops extends LitElement {
                                 }}
                               >
                                 <sl-icon slot="prefix" name="trash"></sl-icon>
-                                Delete
+                                ${this.deleteNotices[desktop.id] ? 'Retry Delete' : 'Delete'}
                               </sl-button>
                             `
                           : nothing}
@@ -750,22 +938,17 @@ export class ScionPageProjectDesktops extends LitElement {
             void this.handleCreateSubmit(e);
           }}
         >
-          ${this.createError
-            ? html`
-                <div class="dialog-error" role="alert" data-testid="create-desktop-error">
-                  <strong>${this.renderErrorHeading(this.createError)}:</strong>
-                  ${this.createError.message}
-                </div>
-              `
-            : nothing}
+          ${this.createError ? this.renderCreateError(this.createError) : nothing}
 
           <sl-input
             label="Desktop name"
             placeholder="e.g. Linux QA Session"
             required
             data-testid="create-desktop-name"
+            ?readonly=${locked}
             .value=${this.createName}
             @sl-input=${(e: Event): void => {
+              if (this.createRequest?.uncertain) return;
               this.createName = (e.target as HTMLInputElement).value;
             }}
           ></sl-input>
@@ -775,13 +958,34 @@ export class ScionPageProjectDesktops extends LitElement {
             help-text="Leave blank for automatic placement on an eligible desktop-enabled broker."
             placeholder="Automatic"
             data-testid="create-desktop-broker"
+            ?readonly=${locked}
             .value=${this.createBrokerId}
             @sl-input=${(e: Event): void => {
+              if (this.createRequest?.uncertain) return;
               this.createBrokerId = (e.target as HTMLInputElement).value;
             }}
           ></sl-input>
+          ${locked
+            ? html`<div class="locked-note" data-testid="create-desktop-locked-note">
+                Retry sends this same request, so it cannot create a second desktop. To change the
+                name or broker, choose Start a new desktop; the earlier desktop may already exist.
+              </div>`
+            : nothing}
 
           <div class="dialog-footer">
+            ${locked
+              ? html`
+                  <sl-button
+                    variant="text"
+                    type="button"
+                    data-testid="create-desktop-new-intent"
+                    ?disabled=${this.creating}
+                    @click=${(): void => this.startNewCreate()}
+                  >
+                    Start a new desktop
+                  </sl-button>
+                `
+              : nothing}
             <sl-button
               variant="default"
               type="button"
@@ -796,7 +1000,7 @@ export class ScionPageProjectDesktops extends LitElement {
               data-testid="create-desktop-submit"
               ?loading=${this.creating}
             >
-              Create Desktop
+              ${locked ? 'Retry' : 'Create Desktop'}
             </sl-button>
           </div>
         </form>
