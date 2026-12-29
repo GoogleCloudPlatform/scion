@@ -232,7 +232,7 @@ func (s *Session) emitLocalDirectOutcomeLocked(
 			return nil
 		}
 		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
-		if verifyExact && (!errors.Is(synthErr, errPlaybackSuperseded) || errors.Is(synthErr, errPlaybackGateDenied)) && s.canEmitAudioLocked() && s.activePlayback == nil {
+		if (!errors.Is(synthErr, errPlaybackSuperseded) || errors.Is(synthErr, errPlaybackGateDenied)) && s.receiptSpeechEligibleLocked() {
 			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "local_direct_synthesis_failed")
 			s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
 		}
@@ -270,7 +270,7 @@ func (s *Session) emitLocalDirectOutcomeLocked(
 	if err := s.beginPlaybackWithFramesLocked(pbKind, nil, direct.Text, frames, directCorr); err != nil {
 		discardLocalSpeech(provider, in.UtteranceID)
 		s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
-		if verifyExact && s.canEmitAudioLocked() && s.activePlayback == nil {
+		if s.receiptSpeechEligibleLocked() {
 			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, "", "", "local_direct_playback_failed")
 			s.emitAudioUnavailableStatusLocked("", in.UtteranceID)
 		}
