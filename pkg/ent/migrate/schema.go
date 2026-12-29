@@ -1055,7 +1055,7 @@ var (
 		{Name: "scope_key", Type: field.TypeString, Size: 64},
 		{Name: "pack_id", Type: field.TypeString, Size: 64},
 		{Name: "version", Type: field.TypeString, Size: 32},
-		{Name: "title", Type: field.TypeString, Size: 256},
+		{Name: "title", Type: field.TypeString, Size: 480},
 		{Name: "kind", Type: field.TypeString, Size: 16},
 		{Name: "entry", Type: field.TypeString, Size: 240},
 		{Name: "digest", Type: field.TypeString, Size: 64},

@@ -244,19 +244,21 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
     }
 
     .alert-error {
-      border-color: var(--scion-danger);
-      background: var(--scion-bg-subtle);
-      color: var(--scion-danger);
+      border-color: var(--scion-error-border);
+      background: var(--scion-error-bg);
+      color: var(--scion-error-text);
     }
 
     .alert-warning {
-      border-color: var(--scion-warning);
-      background: var(--scion-bg-subtle);
+      border-color: var(--scion-warning-border);
+      background: var(--scion-warning-bg);
+      color: var(--scion-warning-text);
     }
 
     .alert-success {
-      border-color: var(--scion-success);
-      background: var(--scion-bg-subtle);
+      border-color: var(--scion-success-border);
+      background: var(--scion-success-bg);
+      color: var(--scion-success-text);
     }
 
     .install-confirm {
@@ -310,9 +312,10 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
     .retire-panel {
       margin-top: 0.75rem;
       padding: 0.875rem 1rem;
-      border: 1px solid var(--scion-warning);
+      border: 1px solid var(--scion-warning-border);
       border-radius: var(--scion-radius);
-      background: var(--scion-bg-subtle);
+      background: var(--scion-warning-bg);
+      color: var(--scion-warning-text);
       display: flex;
       flex-direction: column;
       gap: 0.625rem;

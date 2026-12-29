@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"entgo.io/ent/dialect"
@@ -148,7 +150,18 @@ func TestArtifactBuildPackStore_DualScopeLifecycleAndCascade(t *testing.T) {
 		t.Fatalf("admin export of retired pack = (%+v, %v)", dl, err)
 	}
 
-	// 7. Hard project deletion cascades project-private row while Hub row survives!
+	// 7. Install a valid 120-rune multi-byte Unicode title (>256 UTF-8 bytes).
+	unicodeTitle := strings.Repeat("日", 120) // 120 runes, 360 UTF-8 bytes
+	unicodePack := *hubPack
+	unicodePack.Version = "2.0.0"
+	unicodePack.Title = unicodeTitle
+	unicodePack.Digest = strings.Repeat("e", 64)
+	created, gotUnicode, err := s.InstallArtifactBuildPack(ctx, &unicodePack)
+	if err != nil || !created || gotUnicode.Title != unicodeTitle {
+		t.Fatalf("InstallArtifactBuildPack(120-rune unicode title) = (%v, %+v, %v)", created, gotUnicode, err)
+	}
+
+	// 8. Hard project deletion cascades project-private row while Hub row survives!
 	if err := ps.DeleteProject(ctx, proj.ID); err != nil {
 		t.Fatalf("DeleteProject: %v", err)
 	}
@@ -197,5 +210,90 @@ func TestArtifactBuildPackStore_NonBlobSelectProjection(t *testing.T) {
 		if strings.Contains(strings.ToLower(q), "archive_bytes") {
 			t.Fatalf("metadata/list query must NOT select archive_bytes: %s", q)
 		}
+	}
+}
+
+func TestArtifactBuildPackStore_ConcurrentInstall(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	s := NewArtifactBuildPackStore(client)
+
+	const workers = 6
+	sameDigest := strings.Repeat("a", 64)
+	var createdCount atomic.Int32
+	var idempotentCount atomic.Int32
+	var errCount atomic.Int32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			created, _, err := s.InstallArtifactBuildPack(ctx, &store.ArtifactBuildPackVersion{
+				ScopeKey:            store.ArtifactBuildPackScopeHub,
+				PackID:              "concurrent-pack",
+				Version:             "1.0.0",
+				Title:               "Concurrent Pack",
+				Kind:                "html",
+				Entry:               "index.html",
+				Digest:              sameDigest,
+				CanonicalDescriptor: `{"schemaVersion":1,"id":"concurrent-pack","version":"1.0.0","title":"Concurrent Pack","kind":"html","entry":"index.html"}`,
+				ArchiveBytes:        []byte("concurrent-bytes"),
+			})
+			if err != nil {
+				errCount.Add(1)
+				return
+			}
+			if created {
+				createdCount.Add(1)
+			} else {
+				idempotentCount.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if errCount.Load() != 0 || createdCount.Load() != 1 || idempotentCount.Load() != workers-1 {
+		t.Fatalf("same-digest race: created=%d idempotent=%d err=%d, want 1/%d/0",
+			createdCount.Load(), idempotentCount.Load(), errCount.Load(), workers-1)
+	}
+
+	// Conflicting-digest concurrent race: exactly 1 created, N-1 ErrArtifactBuildPackVersionConflict.
+	var conflictCreated atomic.Int32
+	var conflictRejected atomic.Int32
+	var conflictOtherErr atomic.Int32
+	start2 := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		dig := strings.Repeat(string(rune('a'+i)), 64)
+		go func(d string) {
+			defer wg.Done()
+			<-start2
+			created, _, err := s.InstallArtifactBuildPack(ctx, &store.ArtifactBuildPackVersion{
+				ScopeKey:            store.ArtifactBuildPackScopeHub,
+				PackID:              "conflict-race-pack",
+				Version:             "1.0.0",
+				Title:               "Conflict Race Pack",
+				Kind:                "html",
+				Entry:               "index.html",
+				Digest:              d,
+				CanonicalDescriptor: `{"schemaVersion":1,"id":"conflict-race-pack","version":"1.0.0","title":"Conflict Race Pack","kind":"html","entry":"index.html"}`,
+				ArchiveBytes:        []byte("bytes-" + d[:8]),
+			})
+			if err == nil && created {
+				conflictCreated.Add(1)
+			} else if errors.Is(err, store.ErrArtifactBuildPackVersionConflict) {
+				conflictRejected.Add(1)
+			} else {
+				conflictOtherErr.Add(1)
+			}
+		}(dig)
+	}
+	close(start2)
+	wg.Wait()
+	if conflictOtherErr.Load() != 0 || conflictCreated.Load() != 1 || conflictRejected.Load() != workers-1 {
+		t.Fatalf("conflict race: created=%d conflict=%d otherErr=%d, want 1/%d/0",
+			conflictCreated.Load(), conflictRejected.Load(), conflictOtherErr.Load(), workers-1)
 	}
 }

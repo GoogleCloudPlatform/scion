@@ -820,6 +820,7 @@ HUB_INTEGRATION_POSTGRES_TESTS := TestProjectDeletionService_LockOrderNoDeadlock
 	TestOperationalQuotas_P3EndToEnd_Postgres \
 	TestUpdateProject_ConcurrentLabelPatches_Postgres \
 	TestWelcome_StaleClaimTakeover_ConcurrentRace_Postgres \
+	TestArtifactBuildPacks_IsolationConcurrentAndCascade_Postgres \
 	TestConduitHA_DeliverCrossNode \
 	TestConduitHA_FaultHooks \
 	TestConduitHA_2801_C2_BrokerPathCrossNode \

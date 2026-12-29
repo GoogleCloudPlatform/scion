@@ -67,7 +67,7 @@ func (ArtifactBuildPackVersion) Fields() []ent.Field {
 			Immutable(),
 		field.String("title").
 			NotEmpty().
-			MaxLen(256).
+			MaxLen(480).
 			Immutable(),
 		field.String("kind").
 			NotEmpty().

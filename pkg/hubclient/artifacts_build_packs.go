@@ -78,7 +78,7 @@ func (s *artifactService) ListBuildPacks(ctx context.Context, projectID string, 
 	if err != nil {
 		return nil, err
 	}
-	return apiclient.DecodeResponse[ArtifactBuildPackListResponse](resp)
+	return apiclient.DecodeRequired[ArtifactBuildPackListResponse](resp)
 }
 
 // DownloadBuildPackSource implements ArtifactService.

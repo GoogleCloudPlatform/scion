@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -573,4 +574,238 @@ func TestArtifactBuildPacks_ProjectDeletionAndFixturePurgeCascade(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, hubParsed.Digest, hubRow.Digest)
 	require.Equal(t, hubArchive, hubRow.ArchiveBytes)
+}
+
+func TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	enableArtifactBuildPacksForTest(t, srv)
+
+	// Hub admin + project owner + project Alpha.
+	hubAdmin := &store.User{ID: uuid.NewString(), Email: "ha-neg@example.com", DisplayName: "HA", Role: store.UserRoleMember, Status: "active"}
+	projOwner := &store.User{ID: uuid.NewString(), Email: "po-neg@example.com", DisplayName: "PO", Role: store.UserRoleMember, Status: "active"}
+	customUser := &store.User{ID: uuid.NewString(), Email: "custom-cfg@example.com", DisplayName: "Custom Cfg", Role: store.UserRoleMember, Status: "active"}
+	testAdmin := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "ta-neg@" + store.TestSuperAdminEmailDomain,
+		DisplayName: "Test Hub Admin",
+		Role:        store.TestAdminRole(store.UserKindTestHubAdmin),
+		Kind:        store.UserKindTestHubAdmin,
+		Status:      "active",
+	}
+	for _, u := range []*store.User{hubAdmin, projOwner, customUser} {
+		require.NoError(t, st.CreateUser(ctx, u))
+	}
+	bindHubAdminRole(t, st, hubAdmin.ID)
+
+	hubAdminRole, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	taExpires := time.Now().UTC().Add(time.Hour)
+	taIssuer, taIssuance, taPurpose := hubAdmin.ID, uuid.NewString(), "build-pack negative authz test"
+	testAdmin.Email = "ta-neg@" + store.TestHubAdminEmailDomain
+	testAdmin.ExpiresAt = &taExpires
+	testAdmin.IssuedBy = &taIssuer
+	testAdmin.IssuanceID = &taIssuance
+	testAdmin.Purpose = &taPurpose
+	_, err = st.CreateTestAdminUser(ctx, testAdmin, hubAdminRole.ID)
+	require.NoError(t, err)
+
+	// Custom system role holding hub.config.read and hub.config.update WITHOUT
+	// built-in hub-admin / super-admin role binding.
+	customRole, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:          uuid.NewString(),
+		Name:        "custom-config-only-" + uuid.NewString()[:8],
+		ScopeType:   store.RoleScopeSystem,
+		Permissions: []string{"hub.config.read", "hub.config.update"},
+	})
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		PrincipalType:    "user",
+		PrincipalID:      customUser.ID,
+		RoleDefinitionID: customRole.ID,
+		ScopeType:        store.RoleScopeSystem,
+	})
+	require.NoError(t, err)
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "NegAlpha", Slug: "neg-" + uuid.NewString()[:8], OwnerID: projOwner.ID}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	ownerRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	for _, uid := range []string{projOwner.ID, testAdmin.ID} {
+		_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID: uuid.NewString(), PrincipalType: "user", PrincipalID: uid,
+			RoleDefinitionID: ownerRole.ID, ScopeType: store.RoleScopeProject, ScopeID: proj.ID,
+		})
+		require.NoError(t, err)
+	}
+
+	archive, parsed := buildTestReviewPackArchive(t, "review-report", "1.0.0", "Neg Test Pack", "NEG")
+	require.Equal(t, http.StatusCreated, doRawPackRequest(srv, http.MethodPost, "/api/v1/admin/artifact-build-packs/install", archive, map[string]string{
+		hubpacks.HeaderPackDigest:      parsed.Digest,
+		hubpacks.HeaderPackAcknowledge: "install",
+	}, withInteractiveSession(hubAdmin)).Code)
+	require.Equal(t, http.StatusCreated, doRawPackRequest(srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs/install", archive, map[string]string{
+		hubpacks.HeaderPackDigest:      parsed.Digest,
+		hubpacks.HeaderPackAcknowledge: "install",
+	}, withInteractiveSession(projOwner)).Code)
+
+	// 1. Custom permission without Hub admin / super-admin role -> 403 on Hub admin routes.
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, withInteractiveSession(customUser)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodPost, "/api/v1/admin/artifact-build-packs/validate", archive, nil, withInteractiveSession(customUser)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs/review-report/1.0.0/export", nil, nil, withInteractiveSession(customUser)).Code)
+
+	// 2. Test-identity denied on both Hub admin and project admin routes.
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, withInteractiveSession(testAdmin)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs", nil, nil, withInteractiveSession(testAdmin)).Code)
+
+	// 3. UAT / scoped bearer (including MCP OAuth-style bearer) denied on H, P (list/export/mutate), and consumer routes.
+	withUAT := func(u *store.User) func(context.Context) context.Context {
+		return func(ctx context.Context) context.Context {
+			ident := NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, string(ClientTypeWeb))
+			ctx = contextWithIdentity(ctx, ident)
+			ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindUAT, ID: "uat-" + u.ID})
+			return ctx
+		}
+	}
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, withUAT(hubAdmin)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs/review-report/1.0.0/export", nil, nil, withUAT(hubAdmin)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs", nil, nil, withUAT(projOwner)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs/review-report/1.0.0/export", nil, nil, withUAT(projOwner)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs/validate", archive, nil, withUAT(projOwner)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/artifact-build-packs", nil, nil, withUAT(projOwner)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/artifact-build-packs/project/review-report/1.0.0/source", nil, nil, withUAT(projOwner)).Code)
+
+	// 4. Broker identity denied on H, P, and consumer routes.
+	withBroker := func(ctx context.Context) context.Context {
+		broker := NewBrokerIdentity(uuid.NewString())
+		ctx = contextWithIdentity(ctx, broker)
+		ctx = contextWithBrokerIdentity(ctx, broker)
+		ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindBroker, ID: broker.ID()})
+		return ctx
+	}
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, withBroker).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs", nil, nil, withBroker).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/artifact-build-packs", nil, nil, withBroker).Code)
+
+	// 5. Agent lacking project:read scope denied on consumer routes.
+	agentID := createTestProjectAgent(t, st, proj.ID)
+	noScopeAgentCtx := func(ctx context.Context) context.Context {
+		claims := &AgentTokenClaims{ProjectID: proj.ID, Scopes: []AgentTokenScope{}}
+		claims.Subject = agentID
+		ctx = contextWithIdentity(ctx, &agentIdentityWrapper{claims})
+		ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindAgentJWT, ID: agentID})
+		return ctx
+	}
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/artifact-build-packs", nil, nil, noScopeAgentCtx).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/artifact-build-packs/hub/review-report/1.0.0/source", nil, nil, noScopeAgentCtx).Code)
+
+	// 6. Delegated agent without project.read ceiling (or on management route) -> 403.
+	revokedDelegatedCtx := func(ctx context.Context) context.Context {
+		delegated := NewDelegatedAgentIdentity(
+			&store.AgentDelegatedCredential{
+				ID:                        "deleg-cred-1",
+				ExchangeAgentCredentialID: "agent-cred-1",
+				CeilingPermissionIDs:      []string{"agent.read"}, // lacks project.read
+			},
+			&store.AgentDelegationGrant{
+				ID:             "deleg-grant-1",
+				AgentID:        agentID,
+				AgentProjectID: proj.ID,
+				IssuerUserID:   projOwner.ID,
+				BoundaryKind:   string(BoundaryKindProject),
+			},
+		)
+		ctx = contextWithIdentity(ctx, delegated)
+		ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindDelegatedAgent, ID: "deleg-cred-1"})
+		return ctx
+	}
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs", nil, nil, revokedDelegatedCtx).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/artifact-build-packs", nil, nil, revokedDelegatedCtx).Code)
+}
+
+func TestArtifactBuildPacks_ConsumerPaginationAndMembershipExpiry(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	enableArtifactBuildPacksForTest(t, srv)
+
+	hubAdmin := &store.User{ID: uuid.NewString(), Email: "ha-pag@example.com", DisplayName: "HA", Role: store.UserRoleMember, Status: "active"}
+	member := &store.User{ID: uuid.NewString(), Email: "mem-pag@example.com", DisplayName: "Mem", Role: store.UserRoleMember, Status: "active"}
+	require.NoError(t, st.CreateUser(ctx, hubAdmin))
+	require.NoError(t, st.CreateUser(ctx, member))
+	bindHubAdminRole(t, st, hubAdmin.ID)
+
+	projA := &store.Project{ID: uuid.NewString(), Name: "PagA", Slug: "paga-" + uuid.NewString()[:8], OwnerID: hubAdmin.ID}
+	projB := &store.Project{ID: uuid.NewString(), Name: "PagB", Slug: "pagb-" + uuid.NewString()[:8], OwnerID: hubAdmin.ID}
+	require.NoError(t, st.CreateProject(ctx, projA))
+	require.NoError(t, st.CreateProject(ctx, projB))
+
+	ownerRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	memberRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID: uuid.NewString(), PrincipalType: "user", PrincipalID: hubAdmin.ID,
+		RoleDefinitionID: ownerRole.ID, ScopeType: store.RoleScopeProject, ScopeID: projA.ID,
+	})
+	require.NoError(t, err)
+	future := time.Now().UTC().Add(time.Hour)
+	memBindingA, err := st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID: uuid.NewString(), PrincipalType: "user", PrincipalID: member.ID,
+		RoleDefinitionID: memberRole.ID, ScopeType: store.RoleScopeProject, ScopeID: projA.ID,
+		ExpiresAt: &future,
+	})
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID: uuid.NewString(), PrincipalType: "user", PrincipalID: member.ID,
+		RoleDefinitionID: memberRole.ID, ScopeType: store.RoleScopeProject, ScopeID: projB.ID,
+	})
+	require.NoError(t, err)
+
+	// Install Hub v1.0.0, Hub v2.0.0, and Project A v1.0.0.
+	for _, spec := range []struct {
+		url     string
+		version string
+		marker  string
+	}{
+		{"/api/v1/admin/artifact-build-packs/install", "1.0.0", "HUB-V1"},
+		{"/api/v1/admin/artifact-build-packs/install", "2.0.0", "HUB-V2"},
+		{"/api/v1/projects/" + projA.ID + "/admin/artifact-build-packs/install", "1.0.0", "PROJA-V1"},
+	} {
+		arch, parsed := buildTestReviewPackArchive(t, "review-report", spec.version, "Pag "+spec.marker, spec.marker)
+		require.Equal(t, http.StatusCreated, doRawPackRequest(srv, http.MethodPost, spec.url, arch, map[string]string{
+			hubpacks.HeaderPackDigest:      parsed.Digest,
+			hubpacks.HeaderPackAcknowledge: "install",
+		}, withInteractiveSession(hubAdmin)).Code)
+	}
+
+	// Page 1 (limit=1): Hub v2.0.0 (numeric version descending, Hub first).
+	recP1 := doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/artifact-build-packs?limit=1", nil, nil, withInteractiveSession(member))
+	require.Equal(t, http.StatusOK, recP1.Code)
+	var p1 hubpacks.ConsumerListResponse
+	require.NoError(t, json.Unmarshal(recP1.Body.Bytes(), &p1))
+	require.Len(t, p1.Packs, 1)
+	require.Equal(t, "hub", p1.Packs[0].Scope)
+	require.Equal(t, "2.0.0", p1.Packs[0].Version)
+	require.NotEmpty(t, p1.NextCursor)
+
+	// Replaying projA cursor on projB or with changed filter -> 400.
+	require.Equal(t, http.StatusBadRequest, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+projB.ID+"/artifact-build-packs?limit=1&cursor="+p1.NextCursor, nil, nil, withInteractiveSession(member)).Code)
+	require.Equal(t, http.StatusBadRequest, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/artifact-build-packs?limit=1&scope=hub&cursor="+p1.NextCursor, nil, nil, withInteractiveSession(member)).Code)
+
+	// Page 2 (limit=1): Hub v1.0.0.
+	recP2 := doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/artifact-build-packs?limit=1&cursor="+p1.NextCursor, nil, nil, withInteractiveSession(member))
+	require.Equal(t, http.StatusOK, recP2.Code)
+	var p2 hubpacks.ConsumerListResponse
+	require.NoError(t, json.Unmarshal(recP2.Body.Bytes(), &p2))
+	require.Len(t, p2.Packs, 1)
+	require.Equal(t, "hub", p2.Packs[0].Scope)
+	require.Equal(t, "1.0.0", p2.Packs[0].Version)
+	require.NotEmpty(t, p2.NextCursor)
+
+	// Revoke member's project A binding before page 3 and before download -> 403!
+	require.NoError(t, st.DeleteRoleBinding(ctx, memBindingA.ID))
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/artifact-build-packs?limit=1&cursor="+p2.NextCursor, nil, nil, withInteractiveSession(member)).Code)
+	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/artifact-build-packs/project/review-report/1.0.0/source", nil, nil, withInteractiveSession(member)).Code)
 }
