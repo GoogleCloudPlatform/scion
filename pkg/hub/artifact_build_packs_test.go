@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,16 +40,31 @@ import (
 
 func enableArtifactBuildPacksForTest(t testing.TB, srv *Server) {
 	t.Helper()
-	ctx := context.Background()
-	raw, err := json.Marshal(map[string]any{
-		"overrides": map[string]bool{
-			experiments.ArtifactBuildPacks: true,
-		},
-	})
+	var active []experiments.Experiment
+	for _, e := range experiments.Default().All() {
+		if e.Name == experiments.ArtifactBuildPacks {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
 	require.NoError(t, err)
-	require.NoError(t, srv.store.SetSetting(ctx, "experiments", string(raw)))
-	srv.invalidateExperimentsCache()
+	srv.experiments = reg
 	require.True(t, srv.experimentEnabled(experiments.ArtifactBuildPacks))
+}
+
+func withProjectAgent(agentID, projectID string) func(context.Context) context.Context {
+	return func(ctx context.Context) context.Context {
+		claims := &AgentTokenClaims{
+			ProjectID: projectID,
+			Scopes:    []AgentTokenScope{ScopeProjectRead},
+		}
+		claims.Subject = agentID
+		ag := &agentIdentityWrapper{claims}
+		ctx = contextWithIdentity(ctx, ag)
+		ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindAgentJWT, ID: agentID})
+		return ctx
+	}
 }
 
 func buildTestReviewPackArchive(t *testing.T, id, version, title, marker string) ([]byte, *packfmt.ParsedPack) {
@@ -146,13 +162,14 @@ func TestArtifactBuildPacks_AuthzAndDualScopeRoundTrip(t *testing.T) {
 	require.NoError(t, st.CreateUser(ctx, hubAdminUser))
 	hubAdminRole, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
 	require.NoError(t, err)
-	require.NoError(t, st.CreateRoleBinding(ctx, &store.RoleBinding{
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
 		ID:               uuid.NewString(),
 		PrincipalType:    "user",
 		PrincipalID:      hubAdminUser.ID,
 		RoleDefinitionID: hubAdminRole.ID,
 		ScopeType:        store.RoleScopeSystem,
-	}))
+	})
+	require.NoError(t, err)
 
 	projOwner := &store.User{
 		ID:          uuid.NewString(),
@@ -181,18 +198,21 @@ func TestArtifactBuildPacks_AuthzAndDualScopeRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	memberRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
 	require.NoError(t, err)
-	require.NoError(t, st.CreateRoleBinding(ctx, &store.RoleBinding{
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
 		ID: uuid.NewString(), PrincipalType: "user", PrincipalID: projOwner.ID,
 		RoleDefinitionID: ownerRole.ID, ScopeType: store.RoleScopeProject, ScopeID: projAlpha.ID,
-	}))
-	require.NoError(t, st.CreateRoleBinding(ctx, &store.RoleBinding{
+	})
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
 		ID: uuid.NewString(), PrincipalType: "user", PrincipalID: projMember.ID,
 		RoleDefinitionID: memberRole.ID, ScopeType: store.RoleScopeProject, ScopeID: projAlpha.ID,
-	}))
-	require.NoError(t, st.CreateRoleBinding(ctx, &store.RoleBinding{
+	})
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
 		ID: uuid.NewString(), PrincipalType: "user", PrincipalID: projMember.ID,
 		RoleDefinitionID: ownerRole.ID, ScopeType: store.RoleScopeProject, ScopeID: projBeta.ID,
-	}))
+	})
+	require.NoError(t, err)
 
 	// 1. Experiment disabled -> 404 on every route.
 	require.Equal(t, http.StatusNotFound, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, withInteractiveSession(hubAdminUser)).Code)
@@ -299,12 +319,7 @@ func TestArtifactBuildPacks_AuthzAndDualScopeRoundTrip(t *testing.T) {
 	require.Equal(t, projPack.Digest, recSrcProj.Header().Get(hubpacks.HeaderPackDigest))
 
 	// 5. Project-bound agent: denied on management, allowed on own project consumer, denied on Beta.
-	agentCtx := func(ctx context.Context) context.Context {
-		ag := NewAuthenticatedAgent("agent-alpha-1", projAlpha.ID, []AgentTokenScope{ScopeProjectRead}, nil)
-		ctx = contextWithIdentity(ctx, ag)
-		ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindAgent, ID: "agent-alpha-1"})
-		return ctx
-	}
+	agentCtx := withProjectAgent("agent-alpha-1", projAlpha.ID)
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, agentCtx).Code)
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+projAlpha.ID+"/admin/artifact-build-packs", nil, nil, agentCtx).Code)
 	require.Equal(t, http.StatusOK, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+projAlpha.ID+"/artifact-build-packs", nil, nil, agentCtx).Code)
@@ -356,12 +371,7 @@ func TestArtifactBuildPacks_TwoHubReviewReportRoundTrip(t *testing.T) {
 	require.Equal(t, http.StatusCreated, recInstA.Code, recInstA.Body.String())
 
 	// Agent fetches from Hub A and materializes into workspace.
-	agentACtx := func(ctx context.Context) context.Context {
-		ag := NewAuthenticatedAgent("agent-a", projA.ID, []AgentTokenScope{ScopeProjectRead}, nil)
-		ctx = contextWithIdentity(ctx, ag)
-		ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindAgent, ID: "agent-a"})
-		return ctx
-	}
+	agentACtx := withProjectAgent("agent-a", projA.ID)
 	recFetchA := doRawPackRequest(hubA, http.MethodGet, "/api/v1/projects/"+projA.ID+"/artifact-build-packs/hub/review-report/1.0.0/source", nil, nil, agentACtx)
 	require.Equal(t, http.StatusOK, recFetchA.Code)
 	fetchedPackA, err := packfmt.ReadArchive(recFetchA.Body.Bytes())
@@ -396,12 +406,7 @@ func TestArtifactBuildPacks_TwoHubReviewReportRoundTrip(t *testing.T) {
 	require.Equal(t, http.StatusCreated, recInstB.Code, recInstB.Body.String())
 
 	// Fetch from Hub B and materialize -> compare every file byte-for-byte against Hub A!
-	agentBCtx := func(ctx context.Context) context.Context {
-		ag := NewAuthenticatedAgent("agent-b", projB.ID, []AgentTokenScope{ScopeProjectRead}, nil)
-		ctx = contextWithIdentity(ctx, ag)
-		ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: CredentialKindAgent, ID: "agent-b"})
-		return ctx
-	}
+	agentBCtx := withProjectAgent("agent-b", projB.ID)
 	recFetchB := doRawPackRequest(hubB, http.MethodGet, "/api/v1/projects/"+projB.ID+"/artifact-build-packs/hub/review-report/1.0.0/source", nil, nil, agentBCtx)
 	require.Equal(t, http.StatusOK, recFetchB.Code)
 	fetchedPackB, err := packfmt.ReadArchive(recFetchB.Body.Bytes())
@@ -449,10 +454,11 @@ func TestArtifactBuildPacks_ProjectDeletionAndFixturePurgeCascade(t *testing.T) 
 
 	ownerRole, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
 	require.NoError(t, err)
-	require.NoError(t, st.CreateRoleBinding(ctx, &store.RoleBinding{
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
 		ID: uuid.NewString(), PrincipalType: "user", PrincipalID: admin.ID,
 		RoleDefinitionID: ownerRole.ID, ScopeType: store.RoleScopeProject, ScopeID: projNormal.ID,
-	}))
+	})
+	require.NoError(t, err)
 
 	packStore, ok := st.(store.ArtifactBuildPackStore)
 	require.True(t, ok, "test store must implement store.ArtifactBuildPackStore")
@@ -487,10 +493,12 @@ func TestArtifactBuildPacks_ProjectDeletionAndFixturePurgeCascade(t *testing.T) 
 	})
 	require.NoError(t, err)
 
+	delSvc := NewProjectDeletionService(st, srv.authzService, slog.Default())
+
 	// 1. Delete projNormal via ProjectDeletionService.Delete.
 	delCtx := withInteractiveSession(admin)(ctx)
 	delActor := NewAuthenticatedUser(admin.ID, admin.Email, admin.DisplayName, admin.Role, string(ClientTypeWeb))
-	res, dec := srv.projectDeletionService.Delete(delCtx, ProjectDeleteRequest{
+	res, dec := delSvc.Delete(delCtx, ProjectDeleteRequest{
 		ProjectID: projNormal.ID,
 		Actor:     delActor,
 		Force:     true,
@@ -502,8 +510,12 @@ func TestArtifactBuildPacks_ProjectDeletionAndFixturePurgeCascade(t *testing.T) 
 	require.ErrorIs(t, err, store.ErrNotFound, "ProjectDeletionService.Delete must cascade project-private packs")
 
 	// 2. Purge projFixture via purgeFixtureProject.
-	outcome, err := srv.projectDeletionService.purgeFixtureProject(ctx, projFixture.ID, fixturePurgeBasis{
-		RootID: fixtureRootID,
+	outcome, err := delSvc.purgeFixtureProject(ctx, projFixture.ID, fixturePurgeBasis{
+		RootID:   fixtureRootID,
+		IssuerID: admin.ID,
+		Basis:    "test_identity_purge",
+		RunID:    uuid.NewString(),
+		Trigger:  "test_identity_purge",
 	})
 	require.NoError(t, err)
 	require.True(t, outcome.Deleted, "expected fixture project to be purged")
