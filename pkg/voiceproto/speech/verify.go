@@ -199,31 +199,54 @@ func tokenizeWithKeys(s string) tokenizedText {
 		i = j
 	}
 
-	var allRaw []string
-	var allSpanKeys []string
-	var allHomKeys []string
-	var allSignKeys []string
+	var toks []string
+	var spanKeys []string
+	var homKeys []string
+	var signKeys []string
 	var spans []ownerRepoSpan
-	for _, f := range fields {
-		fieldRaw, fieldHom, fieldSign := rawTokensInRange(rs, f.start, f.end)
-		allRaw = append(allRaw, fieldRaw...)
-		allHomKeys = append(allHomKeys, fieldHom...)
-		allSignKeys = append(allSignKeys, fieldSign...)
-		for range fieldRaw {
-			if f.isSpan {
-				allSpanKeys = append(allSpanKeys, f.spanKey)
-			} else {
-				allSpanKeys = append(allSpanKeys, "")
-			}
+
+	var pendingRaw []string
+	var pendingHom []string
+	var pendingSign []string
+	flushPending := func() {
+		if len(pendingRaw) == 0 {
+			return
 		}
-		if f.isSpan {
-			if seq := foldNumbers(fieldRaw); len(seq) > 0 {
-				spans = append(spans, ownerRepoSpan{key: f.spanKey, tokens: seq})
-			}
-		}
+		pendingSpan := make([]string, len(pendingRaw))
+		fToks, fSpan, fHom, fSign := foldTokensWithKeys(pendingRaw, pendingSpan, pendingHom, pendingSign)
+		toks = append(toks, fToks...)
+		spanKeys = append(spanKeys, fSpan...)
+		homKeys = append(homKeys, fHom...)
+		signKeys = append(signKeys, fSign...)
+		pendingRaw = pendingRaw[:0]
+		pendingHom = pendingHom[:0]
+		pendingSign = pendingSign[:0]
 	}
 
-	toks, spanKeys, homKeys, signKeys := foldTokensWithKeys(allRaw, allSpanKeys, allHomKeys, allSignKeys)
+	for _, f := range fields {
+		fieldRaw, fieldHom, fieldSign := rawTokensInRange(rs, f.start, f.end)
+		if f.isSpan {
+			flushPending()
+			fieldSpan := make([]string, len(fieldRaw))
+			for i := range fieldSpan {
+				fieldSpan[i] = f.spanKey
+			}
+			fToks, fSpan, fHom, fSign := foldTokensWithKeys(fieldRaw, fieldSpan, fieldHom, fieldSign)
+			toks = append(toks, fToks...)
+			spanKeys = append(spanKeys, fSpan...)
+			homKeys = append(homKeys, fHom...)
+			signKeys = append(signKeys, fSign...)
+			if len(fToks) > 0 {
+				spans = append(spans, ownerRepoSpan{key: f.spanKey, tokens: fToks})
+			}
+			continue
+		}
+		pendingRaw = append(pendingRaw, fieldRaw...)
+		pendingHom = append(pendingHom, fieldHom...)
+		pendingSign = append(pendingSign, fieldSign...)
+	}
+	flushPending()
+
 	return tokenizedText{
 		tokens:        toks,
 		spanKeys:      spanKeys,
@@ -471,13 +494,16 @@ func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outS
 			outSignKeys = append(outSignKeys, kSign)
 		}
 	}
+	canFoldAcross := func(i int) bool {
+		return spanKeys == nil || spanKeys[i] == spanKeys[i+1]
+	}
 	for i := 0; i < len(raw); i++ {
 		w := raw[i]
 		kSpan := keyAt(spanKeys, i)
 		kHom := keyAt(homKeys, i)
 		kSign := keyAt(signKeys, i)
 		if n, ok := tensWords[w]; ok {
-			if i+1 < len(raw) {
+			if i+1 < len(raw) && canFoldAcross(i) {
 				if u, ok := onesWords[raw[i+1]]; ok && u >= 1 && u <= 9 {
 					n += u
 					if kSpan == "" {
@@ -497,7 +523,7 @@ func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outS
 			continue
 		}
 		if n, ok := onesWords[w]; ok {
-			if i+1 < len(raw) && raw[i+1] == "hundred" {
+			if i+1 < len(raw) && canFoldAcross(i) && raw[i+1] == "hundred" {
 				n *= 100
 				if kSpan == "" {
 					kSpan = keyAt(spanKeys, i+1)

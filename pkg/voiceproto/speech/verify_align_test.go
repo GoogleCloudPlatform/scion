@@ -204,24 +204,178 @@ func TestTokenizeWithKeys_LengthParity(t *testing.T) {
 	}
 }
 
-func TestVerifyTranscript_CrossFieldNumberFoldPinnedUnchanged(t *testing.T) {
-	// Step 3 is strictly behavior-preserving: the 4 pre-existing cross-field
-	// foldNumbers self-reject behaviors remain pinned unchanged so any
-	// behavioral change is reviewed separately.
-	cases := []struct {
-		id    string
-		input string
-	}{
-		{"XFD-01", "org/forty seven"},
-		{"XFD-02", "forty seven/org"},
-		{"XFD-03", "org/one hundred"},
-		{"XFD-04", "twenty one/repo"},
+func assertTokenizeKeyParity(t *testing.T, s string) {
+	t.Helper()
+	tt := tokenizeWithKeys(s)
+	n := len(tt.tokens)
+	if len(tt.spanKeys) != n || len(tt.homographKeys) != n || len(tt.signKeys) != n {
+		t.Fatalf("tokenizeWithKeys(%q) length mismatch: tokens=%d span=%d hom=%d sign=%d",
+			s, n, len(tt.spanKeys), len(tt.homographKeys), len(tt.signKeys))
 	}
+	if len(numericSignsOf(s)) != len(numbersOf(tt.tokens)) {
+		t.Fatalf("numericSignsOf(%q) len=%d != numbersOf len=%d",
+			s, len(numericSignsOf(s)), len(numbersOf(tt.tokens)))
+	}
+}
+
+func TestVerifyTranscript_CrossFieldNumberFoldBoundary(t *testing.T) {
+	cases := []struct {
+		id string
+		a  string
+		b  string
+	}{
+		// 4 core cross-field cases
+		{"XFD-01", "org/forty seven", "org/forty seven"},
+		{"XFD-02", "forty seven/org", "forty seven/org"},
+		{"XFD-03", "org/one hundred", "org/one hundred"},
+		{"XFD-04", "twenty one/repo", "twenty one/repo"},
+		// 7 extended faithful cases (sentence-wrapped + distinct and identical adjacent spans)
+		{"XFD-05", "Check org/forty seven today.", "check org/forty seven today"},
+		{"XFD-06", "Opened forty seven/org yesterday.", "opened forty seven/org yesterday"},
+		{"XFD-07", "Deploy org/one hundred now.", "deploy org/one hundred now"},
+		{"XFD-08", "Review twenty one/repo today.", "review twenty one/repo today"},
+		{"XFD-09", "org/forty seven/repo", "org/forty seven/repo"},
+		{"XFD-10", "seven/forty seven/forty", "seven/forty seven/forty"},
+		{"XFD-11", "hundred/one hundred/one", "hundred/one hundred/one"},
+		// Intra-span folding control
+		{"CTRL-INTRA-01", "org/forty-seven", "org/forty-seven"},
+	}
+
 	for _, tc := range cases {
-		t.Run(tc.id, func(t *testing.T) {
-			if got := VerifyTranscript(tc.input, tc.input); got != VerifyMismatch {
-				t.Fatalf("VerifyTranscript(%q, %q) = %q, want %q (pinned unchanged)", tc.input, tc.input, got, VerifyMismatch)
+		assertTokenizeKeyParity(t, tc.a)
+		assertTokenizeKeyParity(t, tc.b)
+		t.Run(tc.id+"/fwd", func(t *testing.T) {
+			if got := VerifyTranscript(tc.a, tc.b); got != VerifyOK {
+				t.Fatalf("VerifyTranscript(%q, %q) = %q, want %q", tc.a, tc.b, got, VerifyOK)
+			}
+		})
+		t.Run(tc.id+"/rev", func(t *testing.T) {
+			if got := VerifyTranscript(tc.b, tc.a); got != VerifyOK {
+				t.Fatalf("VerifyTranscript(%q, %q) = %q, want %q", tc.b, tc.a, got, VerifyOK)
 			}
 		})
 	}
+}
+
+func TestVerifyTranscript_CrossFieldNumberFoldNegativeControls(t *testing.T) {
+	cases := []struct {
+		id string
+		a  string
+		b  string
+	}{
+		// Category A: Changed repository boundaries (16 pairs / 32 directed)
+		{"BND-01", "org/forty seven", "org forty/seven"},
+		{"BND-02", "forty seven/org", "forty/seven org"},
+		{"BND-03", "org/one hundred", "org one/hundred"},
+		{"BND-04", "twenty one/repo", "twenty/one repo"},
+		{"BND-05", "a/b/c", "a/bc"},
+		{"BND-06", "org/forty/seven", "org/forty seven"},
+		{"BND-07", "org/forty seven", "other/forty seven"},
+		{"BND-08", "forty seven/org", "forty seven/other"},
+		{"BND-09", "org/one hundred", "acme/one hundred"},
+		{"BND-10", "twenty one/repo", "twenty one/api"},
+		{"BND-11", "org/forty seven", "org forty seven"},
+		{"BND-12", "forty seven/org", "forty seven org"},
+		{"BND-13", "org/one hundred", "org 100"},
+		{"BND-14", "twenty one/repo", "21 repo"},
+		{"BND-15", "org/forty seven", "forty/org seven"},
+		{"BND-16", "org/forty#7", "org/forty seven"},
+
+		// Category B: Unary signs (16 pairs / 32 directed)
+		{"SGN-01", "org/forty -7", "org/forty 7"},
+		{"SGN-02", "org/forty -7", "org/forty +7"},
+		{"SGN-03", "org/forty +7", "org/forty 7"},
+		{"SGN-04", "org/forty \u22127", "org/forty 7"},
+		{"SGN-05", "org/forty \u22127", "org/forty +7"},
+		{"SGN-06", "-40 seven/org", "40 seven/org"},
+		{"SGN-07", "-40 seven/org", "+40 seven/org"},
+		{"SGN-08", "\u221220 one/repo", "20 one/repo"},
+		{"SGN-09", "forty - 7/org", "forty 7/org"},
+		{"SGN-10", "forty - 7/org", "forty + 7/org"},
+		{"SGN-11", "forty \u2212 7/org", "forty 7/org"},
+		{"SGN-12", "-40 org/1 7", "40 org/1 -7"},
+		{"SGN-13", "+20 org/repo 1", "20 org/repo +1"},
+		{"SGN-14", "\u221210 org/one 5", "10 org/one \u22125"},
+		{"SGN-15", "org/forty -$7", "org/forty $7"},
+		{"SGN-16", "org/forty -$7", "org/forty +$7"},
+
+		// Category C: Moved numbers (18 pairs / 36 directed)
+		{"NUM-01", "org/forty seven", "org/40 seven"},
+		{"NUM-02", "forty seven/org", "forty 7/org"},
+		{"NUM-03", "org/one hundred", "org/1 hundred"},
+		{"NUM-04", "twenty one/repo", "twenty 1/repo"},
+		{"NUM-05", "org/forty seven", "org/47"},
+		{"NUM-06", "forty seven/org", "47/org"},
+		{"NUM-07", "org/one hundred", "org/100"},
+		{"NUM-08", "twenty one/repo", "21/repo"},
+		{"NUM-09", "org/forty 7", "7 org/forty"},
+		{"NUM-10", "40 seven/org", "seven/org 40"},
+		{"NUM-11", "org/40 7", "40/org 7"},
+		{"NUM-12", "10 org/repo 20", "20 org/repo 10"},
+		{"NUM-13", "org/forty seven org/forty seven", "org/forty seven org/forty eight"},
+		{"NUM-14", "seven/forty seven/forty", "seven/forty"},
+		{"NUM-15", "seven/forty seven/forty", "seven/47 forty"},
+		{"NUM-16", "org/repo#47", "org/repo 47"},
+		{"NUM-17", "org/forty-seven", "org/forty seven"},
+		{"NUM-18", "org/v40 seven", "org/v47"},
+	}
+
+	for _, tc := range cases {
+		assertTokenizeKeyParity(t, tc.a)
+		assertTokenizeKeyParity(t, tc.b)
+		t.Run(tc.id+"/fwd", func(t *testing.T) {
+			if got := VerifyTranscript(tc.a, tc.b); got == VerifyOK {
+				t.Fatalf("VerifyTranscript(%q, %q) = %q, want rejection", tc.a, tc.b, got)
+			}
+		})
+		t.Run(tc.id+"/rev", func(t *testing.T) {
+			if got := VerifyTranscript(tc.b, tc.a); got == VerifyOK {
+				t.Fatalf("VerifyTranscript(%q, %q) = %q, want rejection", tc.b, tc.a, got)
+			}
+		})
+	}
+}
+
+func TestFoldTokensWithKeys_CrossSpanBoundary(t *testing.T) {
+	t.Run("tens+ones across span boundary", func(t *testing.T) {
+		toks, sk, _, _ := foldTokensWithKeys(
+			[]string{"org", "forty", "seven"},
+			[]string{"org/forty", "org/forty", ""},
+			[]string{"", "", ""},
+			[]string{"", "", ""},
+		)
+		wantToks := []string{"org", "40", "7"}
+		wantSk := []string{"org/forty", "org/forty", ""}
+		if !slices.Equal(toks, wantToks) || !slices.Equal(sk, wantSk) {
+			t.Fatalf("foldTokensWithKeys() = (%v, %v), want (%v, %v)", toks, sk, wantToks, wantSk)
+		}
+	})
+
+	t.Run("ones+hundred across span boundary", func(t *testing.T) {
+		toks, sk, _, _ := foldTokensWithKeys(
+			[]string{"org", "one", "hundred"},
+			[]string{"org/one", "org/one", ""},
+			[]string{"", "", ""},
+			[]string{"", "", ""},
+		)
+		wantToks := []string{"org", "1", "hundred"}
+		wantSk := []string{"org/one", "org/one", ""}
+		if !slices.Equal(toks, wantToks) || !slices.Equal(sk, wantSk) {
+			t.Fatalf("foldTokensWithKeys() = (%v, %v), want (%v, %v)", toks, sk, wantToks, wantSk)
+		}
+	})
+
+	t.Run("same span key still folds", func(t *testing.T) {
+		toks, sk, _, _ := foldTokensWithKeys(
+			[]string{"org", "forty", "seven"},
+			[]string{"org/forty-seven", "org/forty-seven", "org/forty-seven"},
+			[]string{"", "", ""},
+			[]string{"", "", ""},
+		)
+		wantToks := []string{"org", "47"}
+		wantSk := []string{"org/forty-seven", "org/forty-seven"}
+		if !slices.Equal(toks, wantToks) || !slices.Equal(sk, wantSk) {
+			t.Fatalf("foldTokensWithKeys() = (%v, %v), want (%v, %v)", toks, sk, wantToks, wantSk)
+		}
+	})
 }
