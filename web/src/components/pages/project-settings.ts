@@ -43,6 +43,8 @@ import { brokerPolicyStyles, renderPolicyBlockedTag } from '../shared/broker-pol
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import { projectDisplayName, projectLabelNow } from '../../client/project-label.js';
 import '../shared/breadcrumb.js';
+import '../shared/artifact-build-pack-catalog.js';
+import { artifactBuildPacksEnabled } from '../../utils/feature-flags.js';
 import { readSettingsSaveError, type SettingsConflict } from '../../shared/settings-save-errors.js';
 import { projectVisitorsVisible } from '../../shared/project-visitors.js';
 import { isBrokerKubernetesOnly } from '../../shared/runtime-kind.js';
@@ -3946,6 +3948,14 @@ export class ScionPageProjectSettings extends LitElement {
           <sl-tab slot="nav" panel="brokers" ?active=${this.activeConfigTab === 'brokers'}
             >Runtime Brokers</sl-tab
           >
+          ${artifactBuildPacksEnabled() && can(this.project?._capabilities, 'manage')
+            ? html`<sl-tab
+                slot="nav"
+                panel="build-packs"
+                ?active=${this.activeConfigTab === 'build-packs'}
+                >Build Packs</sl-tab
+              >`
+            : nothing}
 
           <sl-tab-panel name="general">
             <div class="config-form">
@@ -4681,9 +4691,17 @@ export class ScionPageProjectSettings extends LitElement {
           </sl-tab-panel>
 
           <sl-tab-panel name="brokers"> ${this.renderBrokersContent()} </sl-tab-panel>
+          ${artifactBuildPacksEnabled() && can(this.project?._capabilities, 'manage')
+            ? html`<sl-tab-panel name="build-packs">
+                <scion-artifact-build-pack-catalog
+                  scope="project"
+                  project-id=${this.projectId}
+                ></scion-artifact-build-pack-catalog>
+              </sl-tab-panel>`
+            : nothing}
         </sl-tab-group>
 
-        ${canEdit && this.activeConfigTab !== 'brokers'
+        ${canEdit && this.activeConfigTab !== 'brokers' && this.activeConfigTab !== 'build-packs'
           ? html`
               ${this.renderSettingsConflictBanner()}
               <div class="config-actions">

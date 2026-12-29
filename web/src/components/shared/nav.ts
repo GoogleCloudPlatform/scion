@@ -61,6 +61,7 @@ import {
   MESSAGE_POLICIES_FLAG,
   projectSshKeyEnabled,
   scmMultiProviderEnabled,
+  ARTIFACT_BUILD_PACKS_FLAG,
   SYSTEM_ONE_FLAG,
   systemOneEnabled,
   TOKENOMICS_PRICING_FLAG,
@@ -192,6 +193,12 @@ const ADMIN_GROUPS: AdminGroup[] = [
     items: [
       { path: '/admin/server-config', label: 'Server Config', icon: 'sliders' },
       { path: '/admin/branding', label: 'Appearance', icon: 'palette' },
+      {
+        path: '/admin/artifact-build-packs',
+        label: 'Build Packs',
+        icon: 'archive',
+        flag: ARTIFACT_BUILD_PACKS_FLAG,
+      },
       { path: '/admin/voice', label: 'Voice', icon: 'mic' },
       { path: '/admin/integrations', label: 'Integrations', icon: 'plug' },
       {
