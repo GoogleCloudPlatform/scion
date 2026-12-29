@@ -6643,5 +6643,355 @@ describe('VoiceController', () => {
         vi.unstubAllGlobals();
       }
     });
+
+    it('routes proactive_update captions and replays strictly by updateId without leaking into Requests', async () => {
+      resetVoiceProactiveStoreForTests();
+      const { controller, sockets, audio } = createHarness();
+      try {
+        void controller.connect();
+        await vi.waitFor(() => expect(sockets.length).toBe(1));
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'session.ready',
+            session_id: 'vs_cap_1',
+            epoch: 1,
+            audio: defaultAudioFormat(),
+            credit_window_frames: 12,
+            idle_timeout_ms: 60000,
+            pending_count: 0,
+            reconciled: true,
+            capabilities: ['spoken_confirm_v1', 'continuity', 'proactive'],
+            continuation_id: 'vc_cap_1',
+            playback_owner: true,
+            playback_lease_generation: 1,
+          })
+        );
+
+        // Initial spoken proactive update: interim -> final -> completed.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 1,
+            playback_id: 'pb_upd_1',
+            stream_id: 1,
+            generation: 1,
+            message_ids: ['upd-1'],
+            kind: 'proactive_update',
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_upd_1',
+            seq: 1,
+            text: 'Build agent finished',
+            final: false,
+            playback_id: 'pb_upd_1',
+            generation: 1,
+          })
+        );
+        expect(controller.getState().captions).toEqual([]);
+        expect(controller.getState().feedItems).toEqual([]);
+        expect(controller.getState().proactiveUpdateCaptions?.['upd-1']).toMatchObject({
+          spanId: 'cap_upd_1',
+          playbackId: 'pb_upd_1',
+          text: 'Build agent finished',
+          final: false,
+        });
+
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_upd_1',
+            seq: 2,
+            text: 'Build agent finished on Atlas.',
+            final: true,
+            playback_id: 'pb_upd_1',
+            generation: 1,
+          })
+        );
+        sockets[0].receive(
+          encodeAudioFrame({
+            version: 1,
+            kind: FrameKind.Playback,
+            flags: 0,
+            streamId: 1,
+            epoch: 1,
+            generation: 1,
+            sequence: 0,
+            payload: new Uint8Array(960).fill(1),
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.end',
+            epoch: 1,
+            playback_id: 'pb_upd_1',
+            generation: 1,
+            reason: 'generated',
+            last_sent_seq: 0,
+          })
+        );
+        audio.renderedCallback?.(1, 0);
+        expect(controller.getState().proactiveUpdateCaptions?.['upd-1']).toMatchObject({
+          spanId: 'cap_upd_1',
+          playbackId: 'pb_upd_1',
+          text: 'Build agent finished on Atlas.',
+          final: true,
+          playbackCompleted: true,
+        });
+        expect(controller.getState().captions).toEqual([]);
+
+        // Replay of the same updateId replaces in place rather than duplicating rows or leaking to Requests.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 1,
+            playback_id: 'pb_upd_2',
+            stream_id: 2,
+            generation: 2,
+            message_ids: ['upd-1'],
+            kind: 'proactive_update',
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_upd_2',
+            seq: 3,
+            text: 'Build agent finished on Atlas.',
+            final: true,
+            playback_id: 'pb_upd_2',
+            generation: 2,
+          })
+        );
+        expect(Object.keys(controller.getState().proactiveUpdateCaptions ?? {})).toEqual(['upd-1']);
+        expect(controller.getState().proactiveUpdateCaptions?.['upd-1']).toMatchObject({
+          spanId: 'cap_upd_2',
+          playbackId: 'pb_upd_2',
+          text: 'Build agent finished on Atlas.',
+          final: true,
+        });
+        expect(controller.getState().captions).toEqual([]);
+        expect(controller.getState().feedItems).toEqual([]);
+
+        // Distinct updateId with identical text keeps its own entry (zero body-string deduplication).
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 1,
+            playback_id: 'pb_upd_3',
+            stream_id: 3,
+            generation: 3,
+            message_ids: ['upd-2'],
+            kind: 'proactive_update',
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_upd_3',
+            seq: 4,
+            text: 'Build agent finished on Atlas.',
+            final: true,
+            playback_id: 'pb_upd_3',
+            generation: 3,
+          })
+        );
+        expect(Object.keys(controller.getState().proactiveUpdateCaptions ?? {})).toEqual([
+          'upd-1',
+          'upd-2',
+        ]);
+        expect(controller.getState().proactiveUpdateCaptions?.['upd-2']?.spanId).toBe('cap_upd_3');
+        expect(controller.getState().captions).toEqual([]);
+
+        // Chat handoff clears proactive captions alongside Requests captions.
+        controller.prepareChatHandoff();
+        expect(controller.getState().proactiveUpdateCaptions).toEqual({});
+        expect(controller.getState().proactiveDigestCaptions).toEqual({});
+      } finally {
+        controller.disconnect();
+        controller.destroyForTests();
+        resetVoiceProactiveStoreForTests();
+      }
+    });
+
+    it('routes proactive_digest captions by digestId, suppresses muted proactive captions, and leaves voice-initiated triage untouched in Requests', async () => {
+      resetVoiceProactiveStoreForTests();
+      const { controller, sockets } = createHarness();
+      try {
+        void controller.connect();
+        await vi.waitFor(() => expect(sockets.length).toBe(1));
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'session.ready',
+            session_id: 'vs_cap_2',
+            epoch: 1,
+            audio: defaultAudioFormat(),
+            credit_window_frames: 12,
+            idle_timeout_ms: 60000,
+            pending_count: 0,
+            reconciled: true,
+            capabilities: ['spoken_confirm_v1', 'continuity', 'proactive'],
+            continuation_id: 'vc_cap_2',
+            playback_owner: true,
+            playback_lease_generation: 1,
+          })
+        );
+
+        // proactive_digest routes to proactiveDigestCaptions and never leaks into Requests.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 1,
+            playback_id: 'pb_dig_1',
+            stream_id: 1,
+            generation: 1,
+            message_ids: ['dig-1'],
+            kind: 'proactive_digest',
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_dig_1',
+            seq: 1,
+            text: 'You have 2 updates from 1 project.',
+            final: true,
+            playback_id: 'pb_dig_1',
+            generation: 1,
+          })
+        );
+        expect(controller.getState().captions).toEqual([]);
+        expect(controller.getState().proactiveDigestCaptions?.['dig-1']).toMatchObject({
+          spanId: 'cap_dig_1',
+          playbackId: 'pb_dig_1',
+          text: 'You have 2 updates from 1 project.',
+        });
+
+        // Voice-initiated triage (proactive_update with empty message_ids and populated utterance_id) stays in Requests.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 1,
+            playback_id: 'pb_triage_1',
+            stream_id: 2,
+            generation: 2,
+            kind: 'proactive_update',
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 1,
+            speaker: 'assistant',
+            span_id: 'cap_triage_1',
+            seq: 2,
+            text: 'You have one open blocker from Build.',
+            final: true,
+            playback_id: 'pb_triage_1',
+            generation: 2,
+            utterance_id: 'utt_triage_1',
+          })
+        );
+        expect(controller.getState().captions.map((c) => c.spanId)).toEqual(['cap_triage_1']);
+        expect(controller.getState().proactiveUpdateCaptions).toEqual({});
+
+        // Muted device cancels proactive_update and drops any synchronous in-flight caption.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'session.ready',
+            session_id: 'vs_cap_2',
+            epoch: 2,
+            audio: defaultAudioFormat(),
+            credit_window_frames: 12,
+            idle_timeout_ms: 60000,
+            pending_count: 0,
+            reconciled: true,
+            capabilities: ['spoken_confirm_v1', 'continuity', 'proactive'],
+            continuation_id: 'vc_cap_2',
+            playback_owner: true,
+            playback_lease_generation: 2,
+            device_muted: true,
+            device_announcements_allowed: true,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 2,
+            playback_id: 'pb_muted_1',
+            stream_id: 3,
+            generation: 3,
+            message_ids: ['upd-muted'],
+            kind: 'proactive_update',
+            audio: defaultAudioFormat(),
+            total_frames: 1,
+            start_seq: 0,
+          })
+        );
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'caption.update',
+            epoch: 2,
+            speaker: 'assistant',
+            span_id: 'cap_muted_1',
+            seq: 3,
+            text: 'Muted proactive caption should not appear.',
+            final: true,
+            playback_id: 'pb_muted_1',
+            generation: 3,
+          })
+        );
+        expect(controller.getState().captions.map((c) => c.spanId)).toEqual(['cap_triage_1']);
+        expect(controller.getState().proactiveUpdateCaptions?.['upd-muted']).toBeUndefined();
+      } finally {
+        controller.disconnect();
+        controller.destroyForTests();
+        resetVoiceProactiveStoreForTests();
+      }
+    });
   });
 });

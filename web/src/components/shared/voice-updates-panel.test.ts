@@ -22,9 +22,10 @@ import {
   type VoiceProactiveUpdate,
 } from '../../client/voice-proactive.js';
 import { stateManager } from '../../client/state.js';
-import { VoiceController } from '../../client/voice-controller.js';
+import { VoiceController, type VoiceControllerState } from '../../client/voice-controller.js';
 import './voice-updates-panel.js';
 import {
+  formatUpdateSpokenCaptionMeta,
   getUpdateStatusBadge,
   pendingReasonLabel,
   type PendingReasonEvidence,
@@ -2576,5 +2577,248 @@ describe('live WS wake, full paginated Refresh, cursor semantics, and concurrenc
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('[data-update-card="upd-delayed-b"]')).toBeTruthy();
     });
+  });
+
+  it('formatUpdateSpokenCaptionMeta labels "Spoken summary" strictly for completed summary renditions', () => {
+    const previewCompleted = formatUpdateSpokenCaptionMeta(
+      {
+        epoch: 1,
+        spanId: 'cap-1',
+        speaker: 'assistant',
+        text: 'Build has a new blocker on Atlas.',
+        final: true,
+        interrupted: false,
+        seq: 1,
+        playbackId: 'pb-1',
+        playbackCompleted: true,
+      },
+      false
+    );
+    expect(previewCompleted).toEqual({
+      label: 'Spoken caption',
+      statusLabel: 'Spoken',
+      isSpokenSummary: false,
+    });
+
+    const summaryPlaying = formatUpdateSpokenCaptionMeta(
+      {
+        epoch: 1,
+        spanId: 'cap-2',
+        speaker: 'assistant',
+        text: 'Release blocked on unit test failure.',
+        final: false,
+        interrupted: false,
+        seq: 2,
+        playbackId: 'pb-2',
+        rendition: 'summary',
+      },
+      true
+    );
+    expect(summaryPlaying).toEqual({
+      label: 'Summary caption',
+      statusLabel: 'Playing',
+      isSpokenSummary: false,
+    });
+
+    const summaryCompleted = formatUpdateSpokenCaptionMeta(
+      {
+        epoch: 1,
+        spanId: 'cap-2',
+        speaker: 'assistant',
+        text: 'Release blocked on unit test failure.',
+        final: true,
+        interrupted: false,
+        seq: 3,
+        playbackId: 'pb-2',
+        rendition: 'summary',
+        playbackCompleted: true,
+      },
+      false
+    );
+    expect(summaryCompleted).toEqual({
+      label: 'Spoken summary',
+      statusLabel: 'Spoken',
+      isSpokenSummary: true,
+    });
+
+    const summaryInterrupted = formatUpdateSpokenCaptionMeta(
+      {
+        epoch: 1,
+        spanId: 'cap-3',
+        speaker: 'assistant',
+        text: 'Release blocked...',
+        final: true,
+        interrupted: true,
+        seq: 4,
+        playbackId: 'pb-3',
+        rendition: 'summary',
+      },
+      false
+    );
+    expect(summaryInterrupted).toEqual({
+      label: 'Summary caption',
+      statusLabel: 'Interrupted',
+      isSpokenSummary: false,
+    });
+  });
+
+  it('renders spoken Update captions on their matching Update card with live a11y, replay replacement, and updateId isolation', async () => {
+    const store = new VoiceProactiveStore();
+    const upd1 = makeUpdate({
+      id: 'upd-cap-1',
+      delivery_status: 'spoken',
+      summary: 'First card summary.',
+      cursor_seq: 10,
+      revision: 1,
+    });
+    const upd2 = makeUpdate({
+      id: 'upd-cap-2',
+      delivery_status: 'spoken',
+      summary: 'Second card summary.',
+      cursor_seq: 11,
+      revision: 1,
+    });
+
+    fetchMock.mockImplementation((input: string) => {
+      const url = new URL(input, 'http://localhost');
+      if (url.pathname === '/api/v1/voice/updates') {
+        return Promise.resolve(
+          jsonRes({
+            updates: [upd1, upd2],
+            next_cursor: 11,
+            server_time: '2026-12-28T20:01:00Z',
+            unread_pending_count: 0,
+          })
+        );
+      }
+      return Promise.resolve(jsonRes({ error: { message: `unexpected: ${input}` } }, 500));
+    });
+
+    let listener: ((state: VoiceControllerState) => void) | null = null;
+    const emitState = (partial: Partial<VoiceControllerState>): void => {
+      listener?.({
+        playbackActive: false,
+        activePlaybackId: null,
+        activeProactivePlaybackUpdateIds: [],
+        captions: [],
+        proactiveUpdateCaptions: {},
+        ...partial,
+      } as VoiceControllerState);
+    };
+
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    el.manualPlayController = {
+      getManualPlayBinding: () => ({
+        connected: true,
+        playbackOwner: true,
+        installationId: store.getState().installationId,
+        deviceId: 'vd_cap',
+        sessionId: 'vs_cap',
+        sessionEpoch: 1,
+        leaseGeneration: 1,
+      }),
+      subscribe: (cb) => {
+        listener = cb;
+        return () => {
+          listener = null;
+        };
+      },
+    };
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-cap-1"]')).toBeTruthy();
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-cap-2"]')).toBeTruthy();
+    });
+
+    // Live interim non-summary caption on upd-cap-1: preserves aria-live/role and never mislabels as "Spoken summary".
+    emitState({
+      playbackActive: true,
+      activePlaybackId: 'pb_1',
+      activeProactivePlaybackUpdateIds: ['upd-cap-1'],
+      proactiveUpdateCaptions: {
+        'upd-cap-1': {
+          epoch: 1,
+          spanId: 'cap_1',
+          speaker: 'assistant',
+          text: 'Build has an update on Atlas.',
+          final: false,
+          interrupted: false,
+          seq: 1,
+          playbackId: 'pb_1',
+        },
+      },
+    });
+    await el.updateComplete;
+
+    const cap1 = el.shadowRoot!.querySelector('[data-update-spoken-caption="upd-cap-1"]');
+    expect(cap1).toBeTruthy();
+    expect(cap1?.getAttribute('role')).toBe('status');
+    expect(cap1?.getAttribute('aria-live')).toBe('polite');
+    expect(cap1?.getAttribute('aria-atomic')).toBe('true');
+    expect(cap1?.hasAttribute('data-spoken-summary')).toBe(false);
+    expect(
+      el.shadowRoot!.querySelector('[data-update-spoken-caption-label="upd-cap-1"]')?.textContent
+    ).toBe('Spoken caption');
+    expect(
+      el.shadowRoot!.querySelector('[data-update-spoken-caption-status="upd-cap-1"]')?.textContent
+    ).toBe('Playing');
+    expect(el.shadowRoot!.querySelector('[data-update-spoken-caption="upd-cap-2"]')).toBeNull();
+
+    // Replay of upd-cap-1 with actual completed summary rendition replaces in place (1 row, no duplicate),
+    // and identical text on upd-cap-2 renders independently on upd-cap-2.
+    emitState({
+      playbackActive: false,
+      activePlaybackId: null,
+      activeProactivePlaybackUpdateIds: [],
+      proactiveUpdateCaptions: {
+        'upd-cap-1': {
+          epoch: 1,
+          spanId: 'cap_2',
+          speaker: 'assistant',
+          text: 'Identical spoken text.',
+          final: true,
+          interrupted: false,
+          seq: 2,
+          playbackId: 'pb_2',
+          rendition: 'summary',
+          playbackCompleted: true,
+        },
+        'upd-cap-2': {
+          epoch: 1,
+          spanId: 'cap_3',
+          speaker: 'assistant',
+          text: 'Identical spoken text.',
+          final: true,
+          interrupted: false,
+          seq: 3,
+          playbackId: 'pb_3',
+          playbackCompleted: true,
+        },
+      },
+    });
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot!.querySelectorAll('[data-update-spoken-caption="upd-cap-1"]')
+    ).toHaveLength(1);
+    expect(
+      el.shadowRoot!.querySelectorAll('[data-update-spoken-caption="upd-cap-2"]')
+    ).toHaveLength(1);
+    const replayed1 = el.shadowRoot!.querySelector('[data-update-spoken-caption="upd-cap-1"]');
+    expect(replayed1?.getAttribute('data-caption-span')).toBe('cap_2');
+    expect(replayed1?.hasAttribute('data-spoken-summary')).toBe(true);
+    expect(
+      el.shadowRoot!.querySelector('[data-update-spoken-caption-label="upd-cap-1"]')?.textContent
+    ).toBe('Spoken summary');
+    expect(
+      el.shadowRoot!.querySelector('[data-update-spoken-caption-status="upd-cap-1"]')?.textContent
+    ).toBe('Spoken');
+
+    const card2Cap = el.shadowRoot!.querySelector('[data-update-spoken-caption="upd-cap-2"]');
+    expect(card2Cap?.hasAttribute('data-spoken-summary')).toBe(false);
+    expect(
+      el.shadowRoot!.querySelector('[data-update-spoken-caption-label="upd-cap-2"]')?.textContent
+    ).toBe('Spoken caption');
   });
 });

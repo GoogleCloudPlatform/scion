@@ -22,7 +22,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { buildAgentDMKey, chatConversationPath } from '../../client/chat-routes.js';
-import type { VoiceControllerState } from '../../client/voice-controller.js';
+import type { VoiceCaptionEntry, VoiceControllerState } from '../../client/voice-controller.js';
 import { getLoadedVoiceControllerModule } from '../../client/voice-controller-loader.js';
 import {
   AUDIO_UNAVAILABLE_COPY,
@@ -159,6 +159,48 @@ export function getUpdateStatusBadge(
   }
 }
 
+export interface UpdateSpokenCaptionMeta {
+  readonly label: 'Spoken summary' | 'Summary caption' | 'Spoken caption';
+  readonly statusLabel: 'Interrupted' | 'Playing' | 'Live' | 'Spoken' | 'Final';
+  readonly isSpokenSummary: boolean;
+}
+
+/**
+ * Labels a spoken caption bound to an Update card.
+ * Uses "Spoken summary" strictly when the caption is an actual summary rendition
+ * whose playback completed without interruption; never mislabels preview,
+ * neutral, or count-only utterances as "Spoken summary".
+ */
+export function formatUpdateSpokenCaptionMeta(
+  caption: VoiceCaptionEntry,
+  isActivePlaying: boolean
+): UpdateSpokenCaptionMeta {
+  const isCompletedSpoken =
+    Boolean(caption.playbackId) && caption.playbackCompleted === true && !caption.interrupted;
+  const isActualSummary = caption.rendition === 'summary';
+  const isSpokenSummary = isActualSummary && isCompletedSpoken;
+  const label = isActualSummary
+    ? isSpokenSummary
+      ? 'Spoken summary'
+      : 'Summary caption'
+    : 'Spoken caption';
+
+  let statusLabel: UpdateSpokenCaptionMeta['statusLabel'];
+  if (caption.interrupted) {
+    statusLabel = 'Interrupted';
+  } else if (!caption.final) {
+    statusLabel = isActivePlaying ? 'Playing' : 'Live';
+  } else if (isActivePlaying) {
+    statusLabel = 'Playing';
+  } else if (isCompletedSpoken) {
+    statusLabel = 'Spoken';
+  } else {
+    statusLabel = 'Final';
+  }
+
+  return { label, statusLabel, isSpokenSummary };
+}
+
 export function formatCategoryLabel(category: VoiceProactiveCategory): string {
   switch (category) {
     case 'blocker':
@@ -284,6 +326,8 @@ export class ScionVoiceUpdatesPanel extends LitElement {
   @state() private mutedNotice: string | null = null;
   @state() private conflictNotice: string | null = null;
   @state() private playNotices: Readonly<Record<string, CardPlayNotice>> = {};
+  @state() private proactiveUpdateCaptions: Readonly<Record<string, VoiceCaptionEntry>> = {};
+  @state() private activePlaybackId: string | null = null;
   @state() private manualPlayRevision = 0;
   @state() private liveAnnouncement = '';
   @state() private liveAnnouncementSeq = 0;
@@ -447,6 +491,41 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       font-size: 0.875rem;
       color: var(--scion-text);
       line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+
+    .card-spoken-caption {
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      border-left: 3px solid var(--scion-primary);
+      background: var(--scion-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      min-width: 0;
+    }
+
+    .card-spoken-caption-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .card-spoken-caption-meta strong {
+      color: var(--scion-text);
+      font-weight: 600;
+    }
+
+    .card-spoken-caption-text {
+      margin: 0;
+      font-size: 0.8125rem;
+      color: var(--scion-text);
+      line-height: 1.45;
       overflow-wrap: anywhere;
     }
 
@@ -833,6 +912,8 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     this.subscribedControllerRef = ctrl;
     this.lastVoiceState = null;
     this.lastBindingSessionKey = null;
+    this.proactiveUpdateCaptions = {};
+    this.activePlaybackId = null;
     this.controllerSeeded = false;
     this.seenAudioUnavailableCaptions.clear();
     if (!ctrl) return;
@@ -850,6 +931,10 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     this.lastVoiceState = voiceState;
     this.lastBindingSessionKey =
       binding.connected && binding.sessionId ? `${binding.sessionId}:${binding.sessionEpoch}` : '';
+    this.proactiveUpdateCaptions = voiceState.proactiveUpdateCaptions ?? {};
+    this.activePlaybackId = voiceState.playbackActive
+      ? (voiceState.activePlaybackId ?? null)
+      : null;
 
     this.pruneStaleBusyNotices(ctrl, voiceState, binding);
 
@@ -1518,6 +1603,15 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     const decisionHref = update.category === 'decision' ? buildUpdateDecisionHref(update) : null;
     const muteCopy = formatMuteSourceCopy(update.sender_agent_slug, update.project_slug);
     const scopeHintId = `card-action-scope-${update.id}`;
+    const rawSpokenCaption = this.proactiveUpdateCaptions[update.id];
+    const spokenCaption =
+      rawSpokenCaption && rawSpokenCaption.text.trim().length > 0 ? rawSpokenCaption : null;
+    const spokenCaptionMeta = spokenCaption
+      ? formatUpdateSpokenCaptionMeta(
+          spokenCaption,
+          Boolean(spokenCaption.playbackId && this.activePlaybackId === spokenCaption.playbackId)
+        )
+      : null;
 
     return html`
       <li
@@ -1540,6 +1634,33 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         </div>
 
         <p class="card-summary">${summaryText}</p>
+
+        ${spokenCaption && spokenCaptionMeta
+          ? html`
+              <div
+                class="card-spoken-caption"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                data-update-spoken-caption=${update.id}
+                data-caption-span=${spokenCaption.spanId}
+                data-caption-status=${spokenCaptionMeta.statusLabel.toLowerCase()}
+                ?data-spoken-summary=${spokenCaptionMeta.isSpokenSummary}
+              >
+                <div class="card-spoken-caption-meta">
+                  <strong data-update-spoken-caption-label=${update.id}
+                    >${spokenCaptionMeta.label}</strong
+                  >
+                  <span data-update-spoken-caption-status=${update.id}
+                    >${spokenCaptionMeta.statusLabel}</span
+                  >
+                </div>
+                <p class="card-spoken-caption-text" data-update-spoken-caption-text=${update.id}>
+                  ${spokenCaption.text}
+                </p>
+              </div>
+            `
+          : nothing}
 
         <div class="card-actions">
           <button
