@@ -267,6 +267,14 @@ func TestAgentDelegationAdmission_MatchesCatalog(t *testing.T) {
 			route, ok := resolveCatalogCollectionRoute(entry.Method, "/api/v1/templates", "/api/v1/templates", templatesCollectionRouteID, opTemplateList, hubTemplateCollectionTarget)
 			found = ok && route.OperationID == entry.Operation
 		}
+		if entry.RouteID == projectArtifactBuildPacksListRouteID {
+			route, ok := resolveProjectArtifactBuildPacksRoute(entry.Method, "/api/v1/projects/p-1/artifact-build-packs")
+			found = ok && route.OperationID == entry.Operation
+		}
+		if entry.RouteID == projectArtifactBuildPacksSourceRouteID {
+			route, ok := resolveProjectArtifactBuildPacksRoute(entry.Method, "/api/v1/projects/p-1/artifact-build-packs/hub/review-report/1.0.0/source")
+			found = ok && route.OperationID == entry.Operation
+		}
 		assert.True(t, found, "entry %s %s matches no exact route resolution with that operation", entry.Method, entry.RouteID)
 		assert.True(t, permissions.AgentDelegable(spec.BasePermission, permissions.BoundaryKindHub) ||
 			permissions.AgentDelegable(spec.BasePermission, permissions.BoundaryKindProject),
