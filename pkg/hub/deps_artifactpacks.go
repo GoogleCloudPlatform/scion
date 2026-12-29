@@ -191,7 +191,9 @@ func (d artifactPacksDeps) RequireProjectConsumerRead(w http.ResponseWriter, r *
 	case UserIdentity:
 		// Reject UAT, MCP OAuth, and scoped bearer credentials explicitly.
 		if !sessionCredentialAllowed(ctx) {
-			Forbidden(w)
+			writeSessionOnlyDenial(w, ErrCodeForbidden,
+				"build-pack catalog access requires an interactive session",
+				authzop.ReasonCatalogAdministration)
 			return artifactpacks.CallerIdentity{}, artifactpacks.ResolvedProject{}, false
 		}
 		proj, err := d.s.store.GetProject(ctx, rawProjectID)
@@ -232,6 +234,25 @@ func (d artifactPacksDeps) RequireProjectConsumerRead(w http.ResponseWriter, r *
 		}
 		if actor.ProjectID() == "" || actor.ProjectID() != proj.ID {
 			Forbidden(w)
+			return artifactpacks.CallerIdentity{}, artifactpacks.ResolvedProject{}, false
+		}
+		decision := d.s.authzService.CheckAccess(ctx, actor, projectResource(proj), ActionRead)
+		if !decision.Allowed {
+			Forbidden(w)
+			return artifactpacks.CallerIdentity{}, artifactpacks.ResolvedProject{}, false
+		}
+		return artifactpacks.CallerIdentity{ID: actor.ID()},
+			artifactpacks.ResolvedProject{ID: proj.ID, Slug: proj.Slug},
+			true
+
+	case *DelegatedAgentIdentity:
+		proj, err := d.s.store.GetProject(ctx, rawProjectID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				NotFound(w, "project")
+				return artifactpacks.CallerIdentity{}, artifactpacks.ResolvedProject{}, false
+			}
+			InternalError(w)
 			return artifactpacks.CallerIdentity{}, artifactpacks.ResolvedProject{}, false
 		}
 		if isSource {

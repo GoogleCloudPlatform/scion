@@ -136,26 +136,6 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.cli_releases experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.cli_releases and drives DELETE with admin session, non-admin session, UAT, agent, Broker-OBO, and test-admin",
 		Pin:    "TestCLIReleases_AuthzMatrix",
 	},
-	{OperationID: "hub.artifactbuildpacks.read", Method: "GET", Pattern: "/api/v1/admin/artifact-build-packs"}: {
-		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives GET with admin session, custom hub.config role, UAT, broker, and test-admin",
-		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
-	},
-	{OperationID: "hub.artifactbuildpacks.read", Method: "GET", Pattern: "/api/v1/admin/artifact-build-packs/{id}/{version}/export"}: {
-		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives GET with admin session, custom hub.config role, UAT, broker, and test-admin",
-		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
-	},
-	{OperationID: "hub.artifactbuildpacks.manage", Method: "POST", Pattern: "/api/v1/admin/artifact-build-packs/validate"}: {
-		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives POST with admin session, custom hub.config role, UAT, broker, and test-admin",
-		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
-	},
-	{OperationID: "hub.artifactbuildpacks.manage", Method: "POST", Pattern: "/api/v1/admin/artifact-build-packs/install"}: {
-		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives POST with admin session, custom hub.config role, UAT, broker, and test-admin",
-		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
-	},
-	{OperationID: "hub.artifactbuildpacks.manage", Method: "POST", Pattern: "/api/v1/admin/artifact-build-packs/{id}/{version}/retire"}: {
-		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives POST with admin session, custom hub.config role, UAT, broker, and test-admin",
-		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",
-	},
 	{OperationID: "project.artifactbuildpacks.manage", Method: "GET", Pattern: "/api/v1/projects/{id}/admin/artifact-build-packs"}: {
 		Reason: "the route answers 404 while the hub.artifact_build_packs experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.artifact_build_packs and drives GET with project-admin session, nonmember Hub admin, UAT, broker, and test-admin",
 		Pin:    "TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings",

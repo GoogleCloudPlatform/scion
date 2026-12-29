@@ -444,7 +444,7 @@ func TestAgentDelegation_OneRecordPerCheckAndNoReasonInResponses(t *testing.T) {
 	// and the project agent, skill and template lists in
 	// TestDelegatedListRoutes_OneRecordEachAndNoReason, and the project
 	// artifact build-pack consumer list/source routes in
-	// TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings.
+	// TestDelegatedArtifactBuildPacks_OneRecordEachAndNoReason.
 	require.Len(t, agentDelegationAdmittedRoutes, 11, "a new admitted route needs its own record and no-reason checks")
 	require.Len(t, allows, 1, "one record for the delegated agent.read check")
 	assert.Equal(t, "agent_delegation:"+grant.ID, allows[0].MatchedGrant)

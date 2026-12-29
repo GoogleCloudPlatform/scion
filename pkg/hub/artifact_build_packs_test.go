@@ -30,11 +30,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	packfmt "github.com/GoogleCloudPlatform/scion/pkg/artifactpacks"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	hubpacks "github.com/GoogleCloudPlatform/scion/pkg/hub/artifactpacks"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/resources"
 )
@@ -659,7 +661,8 @@ func TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, withInteractiveSession(testAdmin)).Code)
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs", nil, nil, withInteractiveSession(testAdmin)).Code)
 
-	// 3. UAT / scoped bearer (including MCP OAuth-style bearer) denied on H, P (list/export/mutate), and consumer routes.
+	// 3. UAT / scoped bearer (including MCP OAuth-style bearer) denied on H, P (list/export/mutate), and consumer routes,
+	// returning structured SessionOnly error details (details.reason + details.credential).
 	withUAT := func(u *store.User) func(context.Context) context.Context {
 		return func(ctx context.Context) context.Context {
 			ident := NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, string(ClientTypeWeb))
@@ -668,13 +671,26 @@ func TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings(t *testing.T) {
 			return ctx
 		}
 	}
-	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, nil, withUAT(hubAdmin)).Code)
-	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/admin/artifact-build-packs/review-report/1.0.0/export", nil, nil, withUAT(hubAdmin)).Code)
-	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs", nil, nil, withUAT(projOwner)).Code)
-	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs/review-report/1.0.0/export", nil, nil, withUAT(projOwner)).Code)
-	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs/validate", archive, nil, withUAT(projOwner)).Code)
-	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/artifact-build-packs", nil, nil, withUAT(projOwner)).Code)
-	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/artifact-build-packs/project/review-report/1.0.0/source", nil, nil, withUAT(projOwner)).Code)
+	assertSessionOnlyUATDenied := func(method, path string, body []byte, u *store.User) {
+		t.Helper()
+		rec := doRawPackRequest(srv, method, path, body, nil, withUAT(u))
+		require.Equal(t, http.StatusForbidden, rec.Code, "%s %s: %s", method, path, rec.Body.String())
+		reason, credential := sessionOnlyDetailsOf(rec)
+		require.Equal(t, string(authzop.ReasonCatalogAdministration), reason, "%s %s: %s", method, path, rec.Body.String())
+		require.Equal(t, sessionRequiredCredential, credential, "%s %s: %s", method, path, rec.Body.String())
+	}
+	assertSessionOnlyUATDenied(http.MethodGet, "/api/v1/admin/artifact-build-packs", nil, hubAdmin)
+	assertSessionOnlyUATDenied(http.MethodGet, "/api/v1/admin/artifact-build-packs/review-report/1.0.0/export", nil, hubAdmin)
+	assertSessionOnlyUATDenied(http.MethodPost, "/api/v1/admin/artifact-build-packs/validate", archive, hubAdmin)
+	assertSessionOnlyUATDenied(http.MethodPost, "/api/v1/admin/artifact-build-packs/install", archive, hubAdmin)
+	assertSessionOnlyUATDenied(http.MethodPost, "/api/v1/admin/artifact-build-packs/review-report/1.0.0/retire", nil, hubAdmin)
+	assertSessionOnlyUATDenied(http.MethodGet, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs", nil, projOwner)
+	assertSessionOnlyUATDenied(http.MethodGet, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs/review-report/1.0.0/export", nil, projOwner)
+	assertSessionOnlyUATDenied(http.MethodPost, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs/validate", archive, projOwner)
+	assertSessionOnlyUATDenied(http.MethodPost, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs/install", archive, projOwner)
+	assertSessionOnlyUATDenied(http.MethodPost, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs/review-report/1.0.0/retire", nil, projOwner)
+	assertSessionOnlyUATDenied(http.MethodGet, "/api/v1/projects/"+proj.ID+"/artifact-build-packs", nil, projOwner)
+	assertSessionOnlyUATDenied(http.MethodGet, "/api/v1/projects/"+proj.ID+"/artifact-build-packs/project/review-report/1.0.0/source", nil, projOwner)
 
 	// 4. Broker identity denied on H, P, and consumer routes.
 	withBroker := func(ctx context.Context) context.Context {
@@ -722,6 +738,92 @@ func TestArtifactBuildPacks_NegativeAuthzAndCredentialBindings(t *testing.T) {
 	}
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/admin/artifact-build-packs", nil, nil, revokedDelegatedCtx).Code)
 	require.Equal(t, http.StatusForbidden, doRawPackRequest(srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/artifact-build-packs", nil, nil, revokedDelegatedCtx).Code)
+}
+
+// TestDelegatedArtifactBuildPacks_OneRecordEachAndNoReason verifies that both
+// admitted artifact build-pack consumer routes emit exactly one allow
+// DecisionAuditRecord per check even when DecisionAuditSampleRate == 0,
+// attribute the decision to the grant and actor agent, and omit internal
+// delegation reasons/codes from both allowed and denied responses.
+func TestDelegatedArtifactBuildPacks_OneRecordEachAndNoReason(t *testing.T) {
+	f := newADTFixture(t, "adt-buildpacks")
+	enableArtifactBuildPacksForTest(t, f.srv)
+
+	// Install one Hub-wide pack directly via the store so both list and source
+	// endpoints return 200 for the delegated project-bound agent.
+	archive, parsed := buildTestReviewPackArchive(t, "deleg-pack", "1.0.0", "Delegated Pack", "deleg-marker")
+	packStore, ok := f.store.(store.ArtifactBuildPackStore)
+	require.True(t, ok)
+	_, _, err := packStore.InstallArtifactBuildPack(context.Background(), &store.ArtifactBuildPackVersion{
+		ID:                  uuid.NewString(),
+		ScopeKey:            store.ArtifactBuildPackScopeHub,
+		PackID:              parsed.Manifest.ID,
+		Version:             parsed.Manifest.Version,
+		Title:               parsed.Manifest.Title,
+		Kind:                string(parsed.Manifest.Kind),
+		Entry:               parsed.Manifest.Entry,
+		Digest:              parsed.Digest,
+		CanonicalDescriptor: string(parsed.CanonicalManifest),
+		ArchiveBytes:        archive,
+		InstalledBy:         f.alice.ID,
+	})
+	require.NoError(t, err)
+
+	decisions := f.captureDecisions(t)
+	f.srv.authzService.DecisionAuditSampleRate = 0
+	t.Cleanup(func() { f.srv.authzService.DecisionAuditSampleRate = 1.0 })
+
+	grant := f.adtIssueGrant(t, map[string]string{"kind": "hub"}, "project:read")
+	cred := f.delegated(t, grant.ID)
+
+	doDelegatedGet := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+cred.Token)
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Allowed list call -> 200, exactly 1 delegated allow record, no reason leak.
+	decisions.reset()
+	listPath := "/api/v1/projects/" + f.proj.ID + "/artifact-build-packs"
+	rec := doDelegatedGet(listPath)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var allows []*store.DecisionAuditRecord
+	for _, r := range decisions.delegated() {
+		if r.Result == "allow" {
+			allows = append(allows, r)
+		}
+	}
+	require.Len(t, allows, 1, "one record for delegated artifact build-pack list")
+	assert.Equal(t, "agent_delegation:"+grant.ID, allows[0].MatchedGrant)
+	assert.Equal(t, f.agentA.ID, allows[0].PrincipalID)
+	assert.NotContains(t, rec.Body.String(), "agent delegation")
+
+	// 2. Allowed source download call -> 200, exactly 1 delegated allow record, no reason leak.
+	decisions.reset()
+	sourcePath := "/api/v1/projects/" + f.proj.ID + "/artifact-build-packs/hub/deleg-pack/1.0.0/source"
+	rec = doDelegatedGet(sourcePath)
+	require.Equal(t, http.StatusOK, rec.Code)
+	allows = nil
+	for _, r := range decisions.delegated() {
+		if r.Result == "allow" {
+			allows = append(allows, r)
+		}
+	}
+	require.Len(t, allows, 1, "one record for delegated artifact build-pack source")
+	assert.Equal(t, "agent_delegation:"+grant.ID, allows[0].MatchedGrant)
+	assert.Equal(t, f.agentA.ID, allows[0].PrincipalID)
+	assert.NotContains(t, rec.Body.String(), "agent delegation")
+
+	// 3. Denied after revoking the underlying agent credential -> 403 on both, no reason/code leak.
+	require.NoError(t, f.store.RevokeAgentCredential(context.Background(), mustExchangeAgentCredential(t, f, cred.Token), "test", "test"))
+	for _, path := range []string{listPath, sourcePath} {
+		rec = doDelegatedGet(path)
+		require.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", path, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "agent delegation")
+		assert.NotContains(t, rec.Body.String(), agentDelegationCodeAgentCredentialInvalid)
+	}
 }
 
 func TestArtifactBuildPacks_ConsumerPaginationAndMembershipExpiry(t *testing.T) {
