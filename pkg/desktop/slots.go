@@ -53,14 +53,16 @@ func (k slotKind) freedByStoppedObservation() bool {
 // admitted under; owner is a unique token so only the holder that reserved a
 // slot (or the entity it was transferred to) can hand it back.
 type slotClaim struct {
-	allocationID string
-	projectID    string
-	desktopID    string
-	incarnation  int64
-	operationID  string
-	instanceID   string
-	owner        uint64
-	kind         slotKind
+	allocationID     string
+	projectID        string
+	desktopID        string
+	incarnation      int64
+	operationID      string
+	instanceID       string
+	instanceBound    bool
+	createUnresolved bool
+	owner            uint64
+	kind             slotKind
 }
 
 // usedLocked is the broker's local capacity use, derived from the one slot

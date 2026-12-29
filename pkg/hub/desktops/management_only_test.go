@@ -18,6 +18,7 @@ package desktops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -34,14 +35,18 @@ import (
 // hubMgmtProvider is a deterministic test-only ManagementProvider for Hub
 // integration tests.
 type hubMgmtProvider struct {
-	mu           sync.Mutex
-	instances    map[string]desktop.ManagementInstanceStatus
-	nextID       int
-	createCalls  int
-	inspectCalls int
-	destroyCalls int
-	destroyedIDs []string
-	onCreate     func(desktop.ManagementCreateRequest)
+	mu               sync.Mutex
+	instances        map[string]desktop.ManagementInstanceStatus
+	nextID           int
+	createCalls      int
+	inspectCalls     int
+	destroyCalls     int
+	destroyedIDs     []string
+	emptyInventory   bool
+	createErr        error
+	createAfterStore bool
+	inspectErr       error
+	onCreate         func(desktop.ManagementCreateRequest)
 }
 
 func newHubMgmtProvider() *hubMgmtProvider {
@@ -53,6 +58,9 @@ func newHubMgmtProvider() *hubMgmtProvider {
 func (p *hubMgmtProvider) Inventory(context.Context) ([]desktop.ManagementInventoryEntry, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.emptyInventory {
+		return nil, nil
+	}
 	out := make([]desktop.ManagementInventoryEntry, 0, len(p.instances))
 	for _, st := range p.instances {
 		out = append(out, desktop.ManagementInventoryEntry{
@@ -73,6 +81,9 @@ func (p *hubMgmtProvider) Inspect(_ context.Context, instanceID string) (desktop
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.inspectCalls++
+	if p.inspectErr != nil {
+		return desktop.ManagementInstanceStatus{}, p.inspectErr
+	}
 	st, ok := p.instances[instanceID]
 	if !ok {
 		return desktop.ManagementInstanceStatus{InstanceID: instanceID, Present: false}, nil
@@ -91,8 +102,14 @@ func (p *hubMgmtProvider) Create(_ context.Context, req desktop.ManagementCreate
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.createErr != nil && !p.createAfterStore {
+		return desktop.ManagementInstanceStatus{}, p.createErr
+	}
 	for _, existing := range p.instances {
 		if existing.AllocationID == req.AllocationID && existing.OperationID == req.OperationID && existing.Incarnation == req.Incarnation {
+			if p.createErr != nil {
+				return desktop.ManagementInstanceStatus{}, p.createErr
+			}
 			return existing, nil
 		}
 	}
@@ -113,6 +130,9 @@ func (p *hubMgmtProvider) Create(_ context.Context, req desktop.ManagementCreate
 		NonRootApp:            true,
 	}
 	p.instances[instID] = st
+	if p.createErr != nil {
+		return desktop.ManagementInstanceStatus{}, p.createErr
+	}
 	return st, nil
 }
 
@@ -572,5 +592,134 @@ func TestManagementOnly_ConcurrentHubCancellationWhileCreateBlocked(t *testing.T
 	charges, releases, held := ie.ledger.snapshot()
 	assert.Equal(t, 1, charges)
 	assert.Equal(t, 1, releases)
+	assert.Zero(t, held)
+}
+
+func TestManagementOnly_SignedHubAdapter_AmbiguousAbsenceRetainsDurableCharge(t *testing.T) {
+	ctx := context.Background()
+	ie := newIntentEnv(t, 2)
+
+	mgmtProv := newHubMgmtProvider()
+	mgmtMgr := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID: ie.broker.ID, TargetID: "linux:" + ie.broker.ID,
+		SupportedWorkloads: []string{"desktops"}, EnabledWorkloads: []string{"desktops"},
+		MaxDesktops:        2,
+		ManagementProvider: mgmtProv,
+	})
+	adapter := newControlledDualModeAdapter(ie.adapter)
+	adapter.RegisterBroker(ie.broker.ID, mgmtMgr)
+	adapter.setSelected(ie.broker.ID, true)
+	ie.deps.setAdapter(adapter)
+
+	_, err := ie.handler.ReconcileBroker(ctx, ie.broker.ID)
+	require.NoError(t, err)
+
+	// Part A: Unresolved Create (lost reply) followed by signed Hub Delete
+	// while provider inventory is empty -> MUST fail closed and retain both
+	// broker slot and Hub budget charge.
+	mgmtProv.mu.Lock()
+	mgmtProv.createAfterStore = true
+	mgmtProv.createErr = errors.New("lost create reply")
+	mgmtProv.emptyInventory = true
+	mgmtProv.mu.Unlock()
+
+	createResp := ie.create(t, "owner-1", CreateDesktopRequest{Name: "Uncertain-D1", RequestID: "req-ambig-1"})
+	defer func() { _ = createResp.Body.Close() }()
+	require.NotEqual(t, http.StatusCreated, createResp.StatusCode)
+
+	rows, err := ie.st.ListDesktopsByBroker(ctx, ie.broker.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	d1ID := rows[0].ID
+
+	// Signed Delete against empty inventory must return 503 and release NOTHING.
+	delStatus := ie.deleteDesktopHTTP(t, d1ID)
+	assert.Equal(t, http.StatusServiceUnavailable, delStatus, "ambiguous absence on Delete must fail closed")
+
+	d1Row, err := ie.st.GetDesktop(ctx, d1ID)
+	require.NoError(t, err)
+	assert.NotNil(t, d1Row.DeletedAt)
+	assert.False(t, d1Row.CapacityReleased, "ambiguous Delete must never mark durable capacity released")
+	used, _, rel := mgmtMgr.CapacitySnapshot()
+	assert.Equal(t, 1, used)
+	assert.Zero(t, rel)
+	charges, releases, held := ie.ledger.snapshot()
+	assert.Equal(t, 1, charges)
+	assert.Zero(t, releases)
+	assert.Equal(t, 1, held, "Hub budget charge must remain held on ambiguous Delete")
+
+	// Once provider inventory recovers, retry Delete confirms teardown and
+	// releases both broker slot and Hub charge strictly once.
+	mgmtProv.mu.Lock()
+	mgmtProv.createErr = nil
+	mgmtProv.createAfterStore = false
+	mgmtProv.emptyInventory = false
+	mgmtProv.mu.Unlock()
+
+	require.Equal(t, http.StatusOK, ie.deleteDesktopHTTP(t, d1ID))
+	d1Row, err = ie.st.GetDesktop(ctx, d1ID)
+	require.NoError(t, err)
+	assert.True(t, d1Row.CapacityReleased)
+	used, _, rel = mgmtMgr.CapacitySnapshot()
+	assert.Zero(t, used)
+	assert.Equal(t, 1, rel)
+	charges, releases, held = ie.ledger.snapshot()
+	assert.Equal(t, 1, charges)
+	assert.Equal(t, 1, releases)
+	assert.Zero(t, held)
+
+	// Part B: Signed Inventory with omitted bound instance A -> exact-instance
+	// Inspect(A) prevents premature Lost transition while A is present or
+	// Inspect errors, and allows Lost once Inspect(A) confirms absence.
+	resp2 := ie.create(t, "owner-1", CreateDesktopRequest{Name: "Live-D2", RequestID: "req-ambig-2"})
+	require.Equal(t, http.StatusCreated, resp2.StatusCode)
+	d2ID := stringID(t, decodeBody(t, resp2))
+
+	// Omitted from Inventory while hub-inst-2 is still present.
+	mgmtProv.mu.Lock()
+	mgmtProv.emptyInventory = true
+	mgmtProv.mu.Unlock()
+	rep, err := ie.handler.ReconcileBroker(ctx, ie.broker.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, rep.Outcomes)
+	d2Row, err := ie.st.GetDesktop(ctx, d2ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DesktopStatusRunning, d2Row.Status, "omitted but still-present bound instance must not mark desktop Lost")
+	assert.True(t, d2Row.Quarantined)
+	_, _, held = ie.ledger.snapshot()
+	assert.Equal(t, 1, held)
+
+	// Omitted from Inventory and Inspect errors -> still not Lost.
+	mgmtProv.mu.Lock()
+	mgmtProv.inspectErr = errors.New("inspect unavailable")
+	mgmtProv.mu.Unlock()
+	_, err = ie.handler.ReconcileBroker(ctx, ie.broker.ID)
+	require.NoError(t, err)
+	d2Row, err = ie.st.GetDesktop(ctx, d2ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DesktopStatusRunning, d2Row.Status, "errored exact Inspect must not mark desktop Lost")
+	_, _, held = ie.ledger.snapshot()
+	assert.Equal(t, 1, held)
+
+	// Omitted from Inventory AND Inspect confirms hub-inst-2 is absent ->
+	// Hub marks Lost while broker retains local slot until explicit Delete.
+	mgmtProv.mu.Lock()
+	mgmtProv.inspectErr = nil
+	clear(mgmtProv.instances)
+	mgmtProv.mu.Unlock()
+	_, err = ie.handler.ReconcileBroker(ctx, ie.broker.ID)
+	require.NoError(t, err)
+	d2Row, err = ie.st.GetDesktop(ctx, d2ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DesktopStatusLost, d2Row.Status)
+	used, _, _ = mgmtMgr.CapacitySnapshot()
+	assert.Equal(t, 1, used)
+
+	// Explicit signed Delete confirms absence and releases both slot and Hub charge.
+	require.Equal(t, http.StatusOK, ie.deleteDesktopHTTP(t, d2ID))
+	used, _, rel = mgmtMgr.CapacitySnapshot()
+	assert.Zero(t, used)
+	assert.Equal(t, 2, rel)
+	_, _, held = ie.ledger.snapshot()
 	assert.Zero(t, held)
 }

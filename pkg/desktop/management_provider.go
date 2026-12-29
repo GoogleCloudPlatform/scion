@@ -145,6 +145,59 @@ func verifyManagementStatus(st ManagementInstanceStatus, expectedInstanceID, pro
 	return "", true
 }
 
+// bindSlotInstanceLocked sets the write-once instance binding on s. Once bound,
+// a different instanceID is rejected without modifying s. m.mu must be held.
+func bindSlotInstanceLocked(s *slotClaim, instanceID string) error {
+	if s == nil || instanceID == "" {
+		return nil
+	}
+	if s.instanceBound {
+		if s.instanceID != instanceID {
+			return fmt.Errorf("%w: slot %s is already bound to instance %s, cannot bind %s", ErrOperationMismatch, s.allocationID, s.instanceID, instanceID)
+		}
+		return nil
+	}
+	s.instanceID = instanceID
+	s.instanceBound = true
+	return nil
+}
+
+// boundInstanceLocked compares all authoritative local instance bindings for
+// allocationID (live allocation and slot). Any disagreement reports
+// inconsistent=true so callers fail closed without overwriting either record.
+// m.mu must be held.
+func (m *BrokerDesktopManager) boundInstanceLocked(allocationID string) (instanceID string, bound bool, inconsistent bool) {
+	var allocInst, slotInst string
+	if a := m.allocations[allocationID]; a != nil && a.InstanceID != "" {
+		allocInst = a.InstanceID
+	}
+	if s := m.slots[allocationID]; s != nil && s.instanceBound && s.instanceID != "" {
+		slotInst = s.instanceID
+	}
+	if allocInst != "" && slotInst != "" && allocInst != slotInst {
+		return "", false, true
+	}
+	if allocInst != "" {
+		return allocInst, true, false
+	}
+	if slotInst != "" {
+		return slotInst, true, false
+	}
+	return "", false, false
+}
+
+// isTerminalLocked reports whether allocationID has been tombstoned or fenced
+// as terminal. m.mu must be held.
+func (m *BrokerDesktopManager) isTerminalLocked(allocationID string) bool {
+	if _, gone := m.tombstones[allocationID]; gone {
+		return true
+	}
+	if f := m.fences[allocationID]; f != nil && f.terminal {
+		return true
+	}
+	return false
+}
+
 func (m *BrokerDesktopManager) failUncertainManagementCreate(c *claim, instanceID, reason string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -161,10 +214,12 @@ func (m *BrokerDesktopManager) failUncertainManagementCreate(c *claim, instanceI
 	// second slot charge.
 	if s := m.slots[c.spec.AllocationID]; s != nil && s.owner == c.pend.owner {
 		s.kind = slotQuarantine
+		s.createUnresolved = true
 		s.operationID = c.spec.OperationID
-		if instanceID != "" {
-			s.instanceID = instanceID
-		}
+		// Write-once bind a partial result's instanceID if none is bound yet,
+		// constraining subsequent cleanup without conferring health. Never
+		// overwrite an existing bound instance.
+		_ = bindSlotInstanceLocked(s, instanceID)
 		m.touchLocked(c.spec.AllocationID)
 	}
 	if reason == "" {
@@ -212,6 +267,19 @@ func (m *BrokerDesktopManager) completeManagementCreate(ctx context.Context, mp 
 		return nil, wrapped
 	}
 
+	// Establish the write-once instance binding on our owned slot immediately
+	// after Create returns an InstanceID, so even a failed Inspect below
+	// constrains subsequent cleanup and reconciliation to this exact instance.
+	m.mu.Lock()
+	if s := m.slots[c.spec.AllocationID]; s != nil && s.owner == c.pend.owner {
+		if berr := bindSlotInstanceLocked(s, created.InstanceID); berr != nil {
+			m.mu.Unlock()
+			m.failUncertainManagementCreate(c, "", ReasonIdentityMismatch, berr)
+			return nil, berr
+		}
+	}
+	m.mu.Unlock()
+
 	// Exact-instance Inspect outside m.mu is mandatory before projecting
 	// StateLive from Create.
 	inspected, err := mp.Inspect(ctx, created.InstanceID)
@@ -226,6 +294,10 @@ func (m *BrokerDesktopManager) completeManagementCreate(ctx context.Context, mp 
 		return nil, wrapped
 	}
 
+	if m.beforePublishHook != nil {
+		m.beforePublishHook()
+	}
+
 	m.mu.Lock()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		m.mu.Unlock()
@@ -237,13 +309,14 @@ func (m *BrokerDesktopManager) completeManagementCreate(ctx context.Context, mp 
 		m.failUncertainManagementCreate(c, created.InstanceID, ReasonInspectUnconfirmed, ErrBrokerDesktopManagerClosed)
 		return nil, ErrBrokerDesktopManagerClosed
 	}
-	if _, cancelled := m.tombstones[c.spec.AllocationID]; cancelled {
+	if m.isTerminalLocked(c.spec.AllocationID) {
 		m.mu.Unlock()
 		m.failUncertainManagementCreate(c, created.InstanceID, ReasonInspectUnconfirmed, ErrAllocationReleased)
 		return nil, ErrAllocationReleased
 	}
-	if held := m.slots[c.spec.AllocationID]; m.pending[c.spec.DesktopID] != c.pend || held == nil || held.owner != c.pend.owner {
-		// Superseded: do not touch the newer claim's slot.
+	held := m.slots[c.spec.AllocationID]
+	if m.pending[c.spec.DesktopID] != c.pend || held == nil || held.owner != c.pend.owner || (held.instanceBound && held.instanceID != created.InstanceID) {
+		// Superseded or owner replaced: never mutate the newer slot.
 		if m.pending[c.spec.DesktopID] == c.pend {
 			delete(m.pending, c.spec.DesktopID)
 		}
@@ -267,10 +340,10 @@ func (m *BrokerDesktopManager) completeManagementCreate(ctx context.Context, mp 
 		InstanceID:   created.InstanceID,
 		Name:         c.spec.Name,
 	}
-	held := m.slots[c.spec.AllocationID]
 	held.kind = slotLive
+	held.createUnresolved = false
 	held.operationID = c.spec.OperationID
-	held.instanceID = created.InstanceID
+	_ = bindSlotInstanceLocked(held, created.InstanceID)
 	delete(m.quarantined, c.spec.AllocationID)
 	m.touchLocked(c.spec.AllocationID)
 	m.allocations[c.spec.AllocationID] = alloc
@@ -284,7 +357,14 @@ func (m *BrokerDesktopManager) completeManagementCreate(ctx context.Context, mp 
 }
 
 func (m *BrokerDesktopManager) verifyExistingManagementAllocation(ctx context.Context, mp ManagementProvider, alloc *BrokerAllocation, instanceID string, spec CreateSpec) (*BrokerAllocation, error) {
-	if instanceID == "" {
+	m.mu.Lock()
+	boundID, isBound, inconsistent := m.boundInstanceLocked(spec.AllocationID)
+	var origOwner uint64
+	if s := m.slots[spec.AllocationID]; s != nil {
+		origOwner = s.owner
+	}
+	m.mu.Unlock()
+	if inconsistent || instanceID == "" || (isBound && boundID != instanceID) {
 		return nil, fmt.Errorf("%w: %s", ErrProviderUnconfirmed, ReasonIdentityMismatch)
 	}
 	st, err := mp.Inspect(ctx, instanceID)
@@ -302,11 +382,17 @@ func (m *BrokerDesktopManager) verifyExistingManagementAllocation(ctx context.Co
 	if m.closed {
 		return nil, ErrBrokerDesktopManagerClosed
 	}
-	if _, gone := m.tombstones[spec.AllocationID]; gone {
+	if m.isTerminalLocked(spec.AllocationID) {
 		return nil, ErrAllocationReleased
 	}
 	if m.allocations[spec.AllocationID] != alloc {
 		return nil, ErrStaleCommand
+	}
+	if origOwner != 0 {
+		curSlot := m.slots[spec.AllocationID]
+		if curSlot == nil || curSlot.owner != origOwner || (curSlot.instanceBound && curSlot.instanceID != instanceID) {
+			return nil, ErrStaleCommand
+		}
 	}
 	return alloc, nil
 }
@@ -348,6 +434,11 @@ func (m *BrokerDesktopManager) inspectOrHealthManagement(ctx context.Context, c 
 		m.mu.Unlock()
 		return ManagementResult{}, ErrBrokerDesktopManagerClosed
 	}
+	boundID, isBound, inconsistent := m.boundInstanceLocked(c.AllocationID)
+	if inconsistent {
+		m.mu.Unlock()
+		return ManagementResult{}, fmt.Errorf("%w: allocation %s has conflicting local instance bindings", ErrOperationMismatch, c.AllocationID)
+	}
 	alloc := m.allocations[c.AllocationID]
 	var (
 		instanceID string
@@ -359,14 +450,17 @@ func (m *BrokerDesktopManager) inspectOrHealthManagement(ctx context.Context, c 
 			m.mu.Unlock()
 			return ManagementResult{}, fmt.Errorf("%w: allocation %s belongs to another run or operation", ErrOperationMismatch, c.AllocationID)
 		}
-		instanceID = alloc.InstanceID
 		hasLocal = true
 	}
 	if s := m.slots[c.AllocationID]; s != nil {
-		origOwner = s.owner
-		if instanceID == "" && s.operationID == c.OperationID && s.incarnation == c.Incarnation {
-			instanceID = s.instanceID
+		if s.operationID != "" && s.operationID != c.OperationID {
+			m.mu.Unlock()
+			return ManagementResult{}, fmt.Errorf("%w: slot %s belongs to another operation", ErrOperationMismatch, c.AllocationID)
 		}
+		origOwner = s.owner
+	}
+	if isBound {
+		instanceID = boundID
 	}
 	mp := m.cfg.ManagementProvider
 	m.mu.Unlock()
@@ -409,20 +503,21 @@ func (m *BrokerDesktopManager) inspectOrHealthManagement(ctx context.Context, c 
 	if m.closed {
 		return ManagementResult{}, ErrBrokerDesktopManagerClosed
 	}
-	if _, gone := m.tombstones[c.AllocationID]; gone {
+	if m.isTerminalLocked(c.AllocationID) {
 		return ManagementResult{}, ErrAllocationReleased
 	}
 	if hasLocal && m.allocations[c.AllocationID] != alloc {
 		return ManagementResult{}, ErrStaleCommand
 	}
 	if origOwner != 0 {
-		if curSlot := m.slots[c.AllocationID]; curSlot == nil || curSlot.owner != origOwner {
+		curSlot := m.slots[c.AllocationID]
+		if curSlot == nil || curSlot.owner != origOwner || (curSlot.instanceBound && curSlot.instanceID != instanceID) {
 			return ManagementResult{}, ErrStaleCommand
 		}
 	}
 
 	if !st.Present {
-		if m.pendingByAlloc[c.AllocationID] != nil {
+		if m.pendingByAlloc[c.AllocationID] != nil || m.hasUnresolvedCreateSlotLocked(c.AllocationID) {
 			res.State = StateUnknown
 			return res, nil
 		}
@@ -461,10 +556,17 @@ func (m *BrokerDesktopManager) execDeleteManagement(ctx context.Context, c Manag
 		<-pend.ready
 	}
 
+	// Capture original bound instance, owner, and unresolved-create state
+	// before calling Inventory.
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return ManagementResult{}, ErrBrokerDesktopManagerClosed
+	}
+	boundID, isBound, inconsistent := m.boundInstanceLocked(c.AllocationID)
+	if inconsistent {
+		m.mu.Unlock()
+		return ManagementResult{}, fmt.Errorf("%w: allocation %s has conflicting local instance bindings", ErrOperationMismatch, c.AllocationID)
 	}
 	alloc := m.allocations[c.AllocationID]
 	slot := m.slots[c.AllocationID]
@@ -495,6 +597,7 @@ func (m *BrokerDesktopManager) execDeleteManagement(ctx context.Context, c Manag
 		}
 		expectedOwner = slot.owner
 	}
+	unresolved := m.pendingByAlloc[c.AllocationID] != nil || m.hasUnresolvedCreateSlotLocked(c.AllocationID)
 	mp := m.cfg.ManagementProvider
 	m.mu.Unlock()
 
@@ -505,6 +608,13 @@ func (m *BrokerDesktopManager) execDeleteManagement(ctx context.Context, c Manag
 	if entry != nil {
 		if entry.InstanceID == "" || entry.OperationID == "" {
 			return ManagementResult{}, fmt.Errorf("%w: provider workload %s is missing immutable instance or operation identity", ErrOperationMismatch, c.AllocationID)
+		}
+		// Warm-manager instance continuity: if an instance A was already bound
+		// to this allocation/operation, ONLY exact A may receive conditional
+		// DestroyInstance. A conflicting B (even with identical labels) must
+		// never become the destroy target.
+		if isBound && entry.InstanceID != boundID {
+			return ManagementResult{}, fmt.Errorf("%w: provider instance %s does not match bound instance %s", ErrOperationMismatch, entry.InstanceID, boundID)
 		}
 		if entry.ProjectID != c.ProjectID || entry.DesktopID != c.DesktopID ||
 			entry.Incarnation > c.Incarnation || entry.OperationID != c.OperationID {
@@ -521,17 +631,40 @@ func (m *BrokerDesktopManager) execDeleteManagement(ctx context.Context, c Manag
 		if err := mp.DestroyInstance(ctx, entry.InstanceID, expected); err != nil {
 			return ManagementResult{}, fmt.Errorf("%w: destroy: %v", ErrProviderUnconfirmed, err)
 		}
+		// Require fresh authoritative absence of EVERY entry for this
+		// allocation after destroy; any residual entry (even with changed
+		// InstanceID and OperationID) prevents confirmation.
 		still, err := m.managementInventoryForAlloc(ctx, c.AllocationID)
 		if err != nil {
 			return ManagementResult{}, err
 		}
-		if still != nil && (still.InstanceID == entry.InstanceID || still.OperationID == c.OperationID) {
-			return ManagementResult{}, fmt.Errorf("%w: workload %s is still listed after destroy", ErrProviderUnconfirmed, c.AllocationID)
+		if still != nil {
+			return ManagementResult{}, fmt.Errorf("%w: workload %s is still listed after destroy (instance %s)", ErrProviderUnconfirmed, c.AllocationID, still.InstanceID)
+		}
+	} else {
+		// Empty inventory for c.AllocationID. Never infer absence from an
+		// empty snapshot while launch remains unresolved or when a bound
+		// instance A was omitted without exact-instance verification. Return
+		// an error on ambiguous absence so Hub teardown never releases charges.
+		if unresolved && !isBound {
+			return ManagementResult{}, fmt.Errorf("%w: empty inventory cannot confirm absence of unresolved create for %s", ErrProviderUnconfirmed, c.AllocationID)
+		}
+		if isBound {
+			st, err := mp.Inspect(ctx, boundID)
+			if err != nil {
+				return ManagementResult{}, fmt.Errorf("%w: %s: %v", ErrProviderUnconfirmed, ReasonInspectUnconfirmed, err)
+			}
+			if st.Present {
+				return ManagementResult{}, fmt.Errorf("%w: bound instance %s is still present despite omission from inventory", ErrProviderUnconfirmed, boundID)
+			}
 		}
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return ManagementResult{}, ErrBrokerDesktopManagerClosed
+	}
 	if m.pendingByAlloc[c.AllocationID] != nil {
 		return ManagementResult{}, fmt.Errorf("%w: allocation %s has a create in flight", ErrProviderUnconfirmed, c.AllocationID)
 	}
@@ -541,6 +674,9 @@ func (m *BrokerDesktopManager) execDeleteManagement(ctx context.Context, c Manag
 		}
 		if curSlot.operationID != "" && curSlot.operationID != c.OperationID {
 			return ManagementResult{}, fmt.Errorf("%w: allocation %s is held by another operation", ErrOperationMismatch, c.AllocationID)
+		}
+		if isBound && curSlot.instanceBound && curSlot.instanceID != boundID {
+			return ManagementResult{}, fmt.Errorf("%w: allocation %s bound instance changed before delete completed", ErrOperationMismatch, c.AllocationID)
 		}
 	}
 	if curAlloc := m.allocations[c.AllocationID]; curAlloc != nil && alloc != nil && curAlloc != alloc {
@@ -593,10 +729,19 @@ func (m *BrokerDesktopManager) reconcileManagement(ctx context.Context, expected
 		exp       ExpectedAllocation
 		entry     ManagementInventoryEntry
 		slotOwner uint64
+		boundID   string
+		wasBound  bool
+	}
+	type absentCheckItem struct {
+		invIndex  int
+		exp       ExpectedAllocation
+		boundID   string
+		slotOwner uint64
 	}
 	var (
-		toInspect []inspectItem
-		mp        ManagementProvider
+		toInspect     []inspectItem
+		toCheckAbsent []absentCheckItem
+		mp            ManagementProvider
 	)
 
 	for attempt := 0; ; attempt++ {
@@ -651,28 +796,26 @@ func (m *BrokerDesktopManager) reconcileManagement(ctx context.Context, expected
 
 		res.Inventory = nil
 		toInspect = nil
+		toCheckAbsent = nil
 
-		// Account first: every running provider entry holds one slot before
-		// classification, inspection or adoption.
+		// Account first: reserve unknown running occupancy before
+		// classification, without ever mutating an existing slot's bound
+		// instance or operation identity from labels alone.
 		for _, entry := range entries {
 			if !entry.Running {
 				continue
 			}
-			if s := m.slots[entry.AllocationID]; s == nil {
-				s = m.reserveSlotLocked(entry.AllocationID, entry.ProjectID, entry.DesktopID, entry.Incarnation, slotQuarantine)
+			if m.slots[entry.AllocationID] == nil {
+				s := m.reserveSlotLocked(entry.AllocationID, entry.ProjectID, entry.DesktopID, entry.Incarnation, slotQuarantine)
 				s.operationID = entry.OperationID
-				s.instanceID = entry.InstanceID
-			} else if s.instanceID == "" && s.projectID == entry.ProjectID && s.desktopID == entry.DesktopID && s.incarnation == entry.Incarnation {
-				s.instanceID = entry.InstanceID
-				if s.operationID == "" {
-					s.operationID = entry.OperationID
-				}
+				// Occupancy evidence only: instanceBound stays false.
 			}
 		}
 
 		for _, e := range expected {
-			if f, ok := m.fences[e.AllocationID]; !ok || f.incarnation < e.Incarnation ||
-				(f.incarnation == e.Incarnation && f.revision < e.Revision) {
+			// Never rewrite a terminal fence from a stale inventory expectation.
+			if f, ok := m.fences[e.AllocationID]; !ok || (!f.terminal && (f.incarnation < e.Incarnation ||
+				(f.incarnation == e.Incarnation && f.revision < e.Revision))) {
 				m.fences[e.AllocationID] = &cmdFence{incarnation: e.Incarnation, revision: e.Revision, operationID: e.OperationID}
 			}
 			ie := InventoryEntry{
@@ -681,27 +824,63 @@ func (m *BrokerDesktopManager) reconcileManagement(ctx context.Context, expected
 				ProjectID:    e.ProjectID,
 				Incarnation:  e.Incarnation,
 			}
+			boundID, isBound, inconsistent := m.boundInstanceLocked(e.AllocationID)
+			unresolved := m.pendingByAlloc[e.AllocationID] != nil || m.hasUnresolvedCreateSlotLocked(e.AllocationID)
 			entry, listed := byAlloc[e.AllocationID]
+
 			switch {
+			case inconsistent:
+				ie.State = StateQuarantined
+				ie.Reason = ReasonIdentityMismatch
+			case e.OperationID == "":
+				// Absent expected OperationID denies both adoption and
+				// confirmed absence while retaining uncertain occupancy; never
+				// copy observed operation_id into expected.
+				if listed {
+					ie.State = StateQuarantined
+					ie.Incarnation = entry.Incarnation
+					ie.Reason = ReasonMissingOperationID
+					m.quarantineMgmtLocked(entry, ie.Reason)
+				} else {
+					ie.State = StateUnknown
+					ie.Reason = ReasonMissingOperationID
+				}
 			case !listed:
-				// An empty snapshot during unresolved startup cannot release
-				// capacity or assert absence.
-				if m.pendingByAlloc[e.AllocationID] != nil || m.hasUnresolvedCreateSlotLocked(e.AllocationID, e.OperationID) {
+				// Check local unresolved-create uncertainty independently of
+				// the supplied OperationID before asserting absence.
+				if unresolved {
 					ie.State = StateUnknown
 					ie.Reason = ReasonInspectUnconfirmed
+				} else if isBound {
+					// Bound instance A was omitted from Inventory: withhold
+					// StateAbsent until exact-instance Inspect(A) confirms
+					// absence outside m.mu.
+					ie.State = StateUnknown
+					ie.Reason = ReasonInspectUnconfirmed
+					var owner uint64
+					if s := m.slots[e.AllocationID]; s != nil {
+						owner = s.owner
+					}
+					toCheckAbsent = append(toCheckAbsent, absentCheckItem{
+						invIndex:  len(res.Inventory),
+						exp:       e,
+						boundID:   boundID,
+						slotOwner: owner,
+					})
 				} else {
 					ie.State = StateAbsent
 					if e.Deleting {
 						m.tombstones[e.AllocationID] = tombstoneProviderAbsent
 					}
 				}
-			case e.OperationID == "":
-				// Absent expected OperationID denies adoption and destruction
-				// while retaining uncertain occupancy; never copy observed
-				// operation_id into expected.
+			case isBound && entry.InstanceID != boundID:
+				// Warm-manager instance continuity: a distinct instance B
+				// (even with identical logical labels and even if stopped)
+				// must never overwrite bound A, be published live, or drop the
+				// slot's uncertain occupancy.
 				ie.State = StateQuarantined
 				ie.Incarnation = entry.Incarnation
-				ie.Reason = ReasonMissingOperationID
+				ie.Reason = ReasonIdentityMismatch
 				m.quarantineMgmtLocked(entry, ie.Reason)
 			case entry.InstanceID == "" || entry.OperationID == "" ||
 				entry.DesktopID != e.DesktopID || entry.ProjectID != e.ProjectID ||
@@ -720,6 +899,13 @@ func (m *BrokerDesktopManager) reconcileManagement(ctx context.Context, expected
 					ie.Reason = reason
 					m.quarantineMgmtLocked(entry, ie.Reason)
 				}
+			case m.isTerminalLocked(e.AllocationID) && !e.Deleting:
+				// Zombie workload after terminal cleanup: never revive, never
+				// adopt, retain occupancy in quarantine.
+				ie.State = StateQuarantined
+				ie.Incarnation = entry.Incarnation
+				ie.Reason = ReasonIdentityMismatch
+				m.quarantineMgmtLocked(entry, ie.Reason)
 			case !entry.Running:
 				ie.State = StateStopped
 				ie.Incarnation = entry.Incarnation
@@ -727,9 +913,9 @@ func (m *BrokerDesktopManager) reconcileManagement(ctx context.Context, expected
 					m.tombstones[e.AllocationID] = tombstoneCancelled
 				}
 			default:
-				// Running and identity matches: withhold StateLive until
-				// exact-instance Inspect succeeds outside m.mu (both warm and
-				// cold paths).
+				// Running and identity matches (including bound instance if
+				// set): withhold StateLive until exact-instance Inspect
+				// succeeds outside m.mu (both warm and cold paths).
 				ie.State = StateUnknown
 				ie.Incarnation = entry.Incarnation
 				if e.Deleting {
@@ -744,6 +930,8 @@ func (m *BrokerDesktopManager) reconcileManagement(ctx context.Context, expected
 					exp:       e,
 					entry:     entry,
 					slotOwner: owner,
+					boundID:   boundID,
+					wasBound:  isBound,
 				})
 			}
 			res.Inventory = append(res.Inventory, ie)
@@ -775,6 +963,49 @@ func (m *BrokerDesktopManager) reconcileManagement(ctx context.Context, expected
 		break
 	}
 
+	// Exact-instance absence verification outside m.mu for any bound instance A
+	// omitted from Inventory. Present, errored, contradictory, or unsettled
+	// evidence cannot yield confirmed StateAbsent.
+	for _, item := range toCheckAbsent {
+		st, err := mp.Inspect(ctx, item.boundID)
+		m.mu.Lock()
+		if ctx.Err() != nil || m.closed {
+			m.mu.Unlock()
+			if ctx.Err() != nil {
+				return ManagementResult{}, ctx.Err()
+			}
+			return ManagementResult{}, ErrBrokerDesktopManagerClosed
+		}
+		id := item.exp.AllocationID
+		curSlot := m.slots[id]
+		curBoundID, curIsBound, curInconsistent := m.boundInstanceLocked(id)
+		if err != nil || curInconsistent ||
+			m.pendingByAlloc[id] != nil || m.hasUnresolvedCreateSlotLocked(id) ||
+			(item.slotOwner != 0 && (curSlot == nil || curSlot.owner != item.slotOwner)) ||
+			(curIsBound && curBoundID != item.boundID) {
+			res.Inventory[item.invIndex].State = StateUnknown
+			res.Inventory[item.invIndex].Reason = ReasonInspectUnconfirmed
+			m.mu.Unlock()
+			continue
+		}
+		if st.Present {
+			res.Inventory[item.invIndex].State = StateQuarantined
+			res.Inventory[item.invIndex].Reason = ReasonInspectUnconfirmed
+			m.mu.Unlock()
+			continue
+		}
+		// Exact bound instance A is confirmed absent. For a live non-deleting
+		// allocation, reporting StateAbsent lets the Hub mark the desktop Lost
+		// while this broker conservatively keeps its local slot held until an
+		// explicit authorized Delete confirms cleanup.
+		res.Inventory[item.invIndex].State = StateAbsent
+		res.Inventory[item.invIndex].Reason = ""
+		if item.exp.Deleting {
+			m.tombstones[id] = tombstoneProviderAbsent
+		}
+		m.mu.Unlock()
+	}
+
 	// Exact-instance Inspect outside m.mu for every running attributed entry.
 	for _, item := range toInspect {
 		st, err := mp.Inspect(ctx, item.entry.InstanceID)
@@ -787,11 +1018,27 @@ func (m *BrokerDesktopManager) reconcileManagement(ctx context.Context, expected
 			return ManagementResult{}, ErrBrokerDesktopManagerClosed
 		}
 		id := item.exp.AllocationID
-		// Recheck slot owner / cancellation before publishing or adopting.
 		curSlot := m.slots[id]
+		curBoundID, curIsBound, curInconsistent := m.boundInstanceLocked(id)
+		// Recheck slot owner, instance binding, and terminal state before
+		// adopting or publishing StateLive.
 		if item.slotOwner != 0 && (curSlot == nil || curSlot.owner != item.slotOwner) {
 			res.Inventory[item.invIndex].State = StateUnknown
 			res.Inventory[item.invIndex].Reason = ReasonInspectUnconfirmed
+			m.mu.Unlock()
+			continue
+		}
+		if curInconsistent || (curIsBound && curBoundID != item.entry.InstanceID) || (item.wasBound && item.boundID != item.entry.InstanceID) {
+			res.Inventory[item.invIndex].State = StateQuarantined
+			res.Inventory[item.invIndex].Reason = ReasonIdentityMismatch
+			m.quarantineMgmtLocked(item.entry, ReasonIdentityMismatch)
+			m.mu.Unlock()
+			continue
+		}
+		if !item.exp.Deleting && m.isTerminalLocked(id) {
+			res.Inventory[item.invIndex].State = StateQuarantined
+			res.Inventory[item.invIndex].Reason = ReasonIdentityMismatch
+			m.quarantineMgmtLocked(item.entry, ReasonIdentityMismatch)
 			m.mu.Unlock()
 			continue
 		}
@@ -821,8 +1068,15 @@ func (m *BrokerDesktopManager) reconcileManagement(ctx context.Context, expected
 		if !item.exp.Deleting && item.entry.Incarnation == item.exp.Incarnation {
 			if m.allocations[id] == nil && m.pendingByAlloc[id] == nil {
 				s := m.ensureSlotLocked(id, item.exp.ProjectID, item.exp.DesktopID, item.entry.Incarnation, slotLive)
+				if berr := bindSlotInstanceLocked(s, item.entry.InstanceID); berr != nil {
+					res.Inventory[item.invIndex].State = StateQuarantined
+					res.Inventory[item.invIndex].Reason = ReasonIdentityMismatch
+					m.quarantineMgmtLocked(item.entry, ReasonIdentityMismatch)
+					m.mu.Unlock()
+					continue
+				}
 				s.operationID = item.exp.OperationID
-				s.instanceID = item.entry.InstanceID
+				s.createUnresolved = false
 				alloc := &BrokerAllocation{
 					AllocationID: id,
 					DesktopID:    item.exp.DesktopID,
@@ -867,28 +1121,21 @@ func (m *BrokerDesktopManager) reconcileManagement(ctx context.Context, expected
 	return res, nil
 }
 
-func (m *BrokerDesktopManager) hasUnresolvedCreateSlotLocked(allocationID, operationID string) bool {
+// hasUnresolvedCreateSlotLocked reports whether allocationID holds an
+// unsettled Create slot (in-flight or uncertain), independently of any
+// caller-supplied OperationID. m.mu must be held.
+func (m *BrokerDesktopManager) hasUnresolvedCreateSlotLocked(allocationID string) bool {
 	s := m.slots[allocationID]
 	if s == nil {
 		return false
 	}
-	if s.kind == slotPending {
-		return true
-	}
-	// If this process started a create whose outcome was uncertain and no
-	// live allocation was published yet, do not treat an empty snapshot as
-	// definitive absence during unresolved startup.
-	if s.kind == slotQuarantine && operationID != "" && s.operationID == operationID && m.allocations[allocationID] == nil {
-		if _, hasOp := m.ops[operationID]; hasOp {
-			return true
-		}
-	}
-	return false
+	return s.kind == slotPending || s.createUnresolved
 }
 
 func (m *BrokerDesktopManager) localOwnerMatchesMgmtLocked(entry ManagementInventoryEntry) bool {
 	if a, ok := m.allocations[entry.AllocationID]; ok {
-		return a.ProjectID == entry.ProjectID && a.DesktopID == entry.DesktopID && a.OperationID == entry.OperationID
+		return a.ProjectID == entry.ProjectID && a.DesktopID == entry.DesktopID && a.OperationID == entry.OperationID &&
+			(a.InstanceID == "" || a.InstanceID == entry.InstanceID)
 	}
 	return m.ownsInFlightMgmtLocked(entry)
 }
@@ -904,6 +1151,10 @@ func (m *BrokerDesktopManager) ownsInFlightMgmtLocked(entry ManagementInventoryE
 		p.spec.OperationID == entry.OperationID
 }
 
+// quarantineMgmtLocked records occupancy evidence for an unattributed or
+// conflicting workload. It never sets or replaces launch authority on an
+// existing slot, and never drops an already-bound or unresolved slot even when
+// a conflicting replacement is observed stopped. m.mu must be held.
 func (m *BrokerDesktopManager) quarantineMgmtLocked(entry ManagementInventoryEntry, reason string) {
 	id := entry.AllocationID
 	q, ok := m.quarantined[id]
@@ -928,8 +1179,9 @@ func (m *BrokerDesktopManager) quarantineMgmtLocked(entry ManagementInventoryEnt
 	case entry.Running && held == nil:
 		s := m.reserveSlotLocked(id, entry.ProjectID, entry.DesktopID, entry.Incarnation, slotQuarantine)
 		s.operationID = entry.OperationID
-		s.instanceID = entry.InstanceID
+		// Occupancy evidence only: instanceBound stays false.
 	case !entry.Running && held != nil && held.kind == slotQuarantine &&
+		!held.instanceBound && !held.createUnresolved &&
 		held.projectID == entry.ProjectID && held.desktopID == entry.DesktopID &&
 		held.operationID == entry.OperationID:
 		delete(m.slots, id)

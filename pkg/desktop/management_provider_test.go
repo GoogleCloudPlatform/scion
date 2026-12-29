@@ -924,3 +924,811 @@ func TestManagementOnly_StaleInspectAndConditionalDestroyAfterReplacement(t *tes
 	close(releaseInspect)
 	require.ErrorIs(t, <-inspectErr, ErrAllocationReleased, "stale Inspect must fail closed when allocation is cancelled mid-flight")
 }
+
+func TestManagementOnly_WarmInstanceContinuity(t *testing.T) {
+	ctx := context.Background()
+	makeSpec := func(allocID, opID, deskID string) CreateSpec {
+		return CreateSpec{
+			OperationID: opID, AllocationID: allocID, Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: deskID, Name: "d-" + deskID, Revision: 1,
+		}
+	}
+
+	t.Run("replacement_before_delete_inventory", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := makeSpec("alloc-1", "op-1", "desk-1")
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.NoError(t, err)
+
+		mgr.mu.Lock()
+		origOwner := mgr.slots["alloc-1"].owner
+		origInst := mgr.slots["alloc-1"].instanceID
+		mgr.mu.Unlock()
+		require.Equal(t, "inst-1", origInst)
+
+		// Replace inst-1 with inst-B carrying identical logical labels.
+		mp.mu.Lock()
+		orig := mp.instances["inst-1"]
+		delete(mp.instances, "inst-1")
+		orig.InstanceID = "inst-B"
+		mp.instances["inst-B"] = orig
+		mp.mu.Unlock()
+
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.ErrorIs(t, err, ErrOperationMismatch)
+
+		mp.mu.Lock()
+		assert.Zero(t, mp.destroyCalls, "must never call DestroyInstance on replacement B")
+		_, hasB := mp.instances["inst-B"]
+		mp.mu.Unlock()
+		assert.True(t, hasB)
+
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+		assert.Zero(t, rel)
+		mgr.mu.Lock()
+		assert.Equal(t, origOwner, mgr.slots["alloc-1"].owner)
+		assert.Equal(t, "inst-1", mgr.slots["alloc-1"].instanceID)
+		_, tombstoned := mgr.tombstones["alloc-1"]
+		mgr.mu.Unlock()
+		assert.False(t, tombstoned)
+	})
+
+	t.Run("replacement_between_delete_inventory_and_destroy", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := makeSpec("alloc-1", "op-1", "desk-1")
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.NoError(t, err)
+
+		var swapped bool
+		mp.onDestroy = func(instanceID string, _ ManagementInstanceIdentity) {
+			mp.mu.Lock()
+			defer mp.mu.Unlock()
+			if !swapped {
+				swapped = true
+				orig := mp.instances["inst-1"]
+				delete(mp.instances, "inst-1")
+				orig.InstanceID = "inst-B"
+				mp.instances["inst-B"] = orig
+			}
+		}
+
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+
+		mp.mu.Lock()
+		assert.Equal(t, 1, mp.destroyCalls)
+		assert.Empty(t, mp.destroyedIDs, "conditional destroy of inst-1 must not delete inst-B")
+		_, hasB := mp.instances["inst-B"]
+		mp.mu.Unlock()
+		assert.True(t, hasB)
+
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+		assert.Zero(t, rel)
+	})
+
+	t.Run("replacement_during_warm_reconcile_live_slot", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := makeSpec("alloc-1", "op-1", "desk-1")
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.NoError(t, err)
+
+		mp.mu.Lock()
+		orig := mp.instances["inst-1"]
+		delete(mp.instances, "inst-1")
+		orig.InstanceID = "inst-B"
+		mp.instances["inst-B"] = orig
+		inspectsBefore := mp.inspectCalls
+		mp.mu.Unlock()
+
+		invRes, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbInventory,
+			Expected: []ExpectedAllocation{{
+				AllocationID: "alloc-1", DesktopID: "desk-1", ProjectID: "proj-1",
+				Incarnation: 1, Revision: 1, OperationID: "op-1",
+			}},
+		}))
+		require.NoError(t, err)
+		require.Len(t, invRes.Inventory, 1)
+		assert.Equal(t, StateQuarantined, invRes.Inventory[0].State)
+		assert.Equal(t, ReasonIdentityMismatch, invRes.Inventory[0].Reason)
+
+		mp.mu.Lock()
+		assert.Equal(t, inspectsBefore, mp.inspectCalls, "conflicting replacement B must not be inspected or published live")
+		mp.mu.Unlock()
+
+		// Subsequent Delete must still refuse to destroy B.
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.ErrorIs(t, err, ErrOperationMismatch)
+		mp.mu.Lock()
+		assert.Zero(t, mp.destroyCalls)
+		_, hasB := mp.instances["inst-B"]
+		mp.mu.Unlock()
+		assert.True(t, hasB)
+		used, _, _ := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+	})
+
+	t.Run("replacement_during_warm_reconcile_quarantined_bound_slot", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mp.inspectErr = errors.New("inspect transient failure")
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := makeSpec("alloc-1", "op-1", "desk-1")
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+
+		mgr.mu.Lock()
+		assert.Equal(t, "inst-1", mgr.slots["alloc-1"].instanceID)
+		assert.True(t, mgr.slots["alloc-1"].instanceBound)
+		mgr.mu.Unlock()
+
+		// Swap inst-1 -> inst-B and clear inspectErr.
+		mp.mu.Lock()
+		mp.inspectErr = nil
+		orig := mp.instances["inst-1"]
+		delete(mp.instances, "inst-1")
+		orig.InstanceID = "inst-B"
+		mp.instances["inst-B"] = orig
+		mp.mu.Unlock()
+
+		invRes, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbInventory,
+			Expected: []ExpectedAllocation{{
+				AllocationID: "alloc-1", DesktopID: "desk-1", ProjectID: "proj-1",
+				Incarnation: 1, Revision: 1, OperationID: "op-1",
+			}},
+		}))
+		require.NoError(t, err)
+		require.Len(t, invRes.Inventory, 1)
+		assert.Equal(t, StateQuarantined, invRes.Inventory[0].State)
+		assert.Equal(t, ReasonIdentityMismatch, invRes.Inventory[0].Reason)
+
+		mgr.mu.Lock()
+		assert.Equal(t, "inst-1", mgr.slots["alloc-1"].instanceID, "bound instance must never be overwritten to inst-B")
+		assert.Nil(t, mgr.allocations["alloc-1"], "conflicting B must never be adopted")
+		mgr.mu.Unlock()
+		used, _, _ := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+	})
+
+	t.Run("unresolved_create_no_instance_id_delete_empty_inventory", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mp.createAfterStore = true
+		mp.createErr = errors.New("transport timeout after dispatch")
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := makeSpec("alloc-1", "op-1", "desk-1")
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+
+		mp.mu.Lock()
+		mp.emptyInventory = true
+		mp.mu.Unlock()
+
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used, "empty inventory must not release unresolved create slot")
+		assert.Zero(t, rel)
+		assert.Equal(t, AllocationUnknown, mgr.Presence("alloc-1"))
+		mgr.mu.Lock()
+		_, tombstoned := mgr.tombstones["alloc-1"]
+		mgr.mu.Unlock()
+		assert.False(t, tombstoned)
+
+		// Exact retry of Create still succeeds once provider answers.
+		mp.mu.Lock()
+		mp.createErr = nil
+		mp.createAfterStore = false
+		mp.emptyInventory = false
+		mp.mu.Unlock()
+		res, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, StateLive, res.State)
+	})
+
+	t.Run("unresolved_create_inspect_failed_delete_empty_inventory_and_positive_control", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mp.inspectErr = errors.New("inspect unavailable")
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := makeSpec("alloc-1", "op-1", "desk-1")
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+
+		// Empty inventory while inst-1 is still present in provider -> refused.
+		mp.mu.Lock()
+		mp.emptyInventory = true
+		mp.inspectErr = nil
+		mp.mu.Unlock()
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+		assert.Zero(t, rel)
+
+		// Positive control: once inst-1 is genuinely absent (Inspect confirms !Present),
+		// Delete confirms absence and frees the last slot for reuse.
+		mp.mu.Lock()
+		delete(mp.instances, "inst-1")
+		mp.mu.Unlock()
+		dres, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, StateAbsent, dres.State)
+		assert.True(t, dres.ProviderConfirmed)
+		assert.True(t, dres.Released)
+		used, _, rel = mgr.CapacitySnapshot()
+		assert.Zero(t, used)
+		assert.Equal(t, 1, rel)
+
+		mp.mu.Lock()
+		mp.emptyInventory = false
+		mp.mu.Unlock()
+		spec2 := makeSpec("alloc-2", "op-2", "desk-2")
+		cres, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-2",
+			AllocationID: "alloc-2", Incarnation: 1, Revision: 1, Launch: &spec2,
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, StateLive, cres.State)
+		used, _, _ = mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+	})
+
+	t.Run("positive_control_matched_cleanup_and_last_slot_reuse", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec1 := makeSpec("alloc-1", "op-1", "desk-1")
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec1,
+		}))
+		require.NoError(t, err)
+
+		spec2 := makeSpec("alloc-2", "op-2", "desk-2")
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-2",
+			AllocationID: "alloc-2", Incarnation: 1, Revision: 1, Launch: &spec2,
+		}))
+		require.ErrorIs(t, err, ErrDesktopCapacityExhausted)
+
+		dres, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, StateAbsent, dres.State)
+		assert.True(t, dres.Released)
+		mp.mu.Lock()
+		assert.Equal(t, []string{"inst-1"}, mp.destroyedIDs)
+		require.Len(t, mp.destroyedIdents, 1)
+		assert.Equal(t, ManagementInstanceIdentity{
+			InstanceID: "inst-1", AllocationID: "alloc-1", DesktopID: "desk-1",
+			ProjectID: "proj-1", Incarnation: 1, OperationID: "op-1",
+		}, mp.destroyedIdents[0])
+		mp.mu.Unlock()
+
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-2",
+			AllocationID: "alloc-2", Incarnation: 1, Revision: 1, Launch: &spec2,
+		}))
+		require.NoError(t, err)
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+		assert.Equal(t, 1, rel)
+	})
+}
+
+func TestManagementOnly_OwnershipAndAbsenceInvariants(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("missing_or_wrong_operation_id_on_empty_inventory", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mp.createAfterStore = true
+		mp.createErr = errors.New("lost reply")
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+
+		mp.mu.Lock()
+		mp.emptyInventory = true
+		mp.mu.Unlock()
+
+		for _, tc := range []struct {
+			opID     string
+			deleting bool
+			wantCode string
+		}{
+			{"", false, ReasonMissingOperationID},
+			{"", true, ReasonMissingOperationID},
+			{"op-wrong", false, ReasonInspectUnconfirmed},
+			{"op-wrong", true, ReasonInspectUnconfirmed},
+		} {
+			res, rerr := ep.Execute(ctx, signCmd(key, ManagementCommand{
+				Verb: VerbInventory,
+				Expected: []ExpectedAllocation{{
+					AllocationID: "alloc-1", DesktopID: "desk-1", ProjectID: "proj-1",
+					Incarnation: 1, Revision: 1, OperationID: tc.opID, Deleting: tc.deleting,
+				}},
+			}))
+			require.NoError(t, rerr)
+			require.Len(t, res.Inventory, 1)
+			assert.Equal(t, StateUnknown, res.Inventory[0].State)
+			assert.Equal(t, tc.wantCode, res.Inventory[0].Reason)
+		}
+
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+		assert.Zero(t, rel)
+		mgr.mu.Lock()
+		_, tombstoned := mgr.tombstones["alloc-1"]
+		mgr.mu.Unlock()
+		assert.False(t, tombstoned)
+	})
+
+	t.Run("conflicting_operation_never_populates_unbound_slot_instance", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mp.createErr = errors.New("uncertain create")
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+
+		// Provider shows a workload for alloc-1 under a conflicting operation.
+		mp.mu.Lock()
+		mp.instances["inst-foreign"] = ManagementInstanceStatus{
+			InstanceID: "inst-foreign", AllocationID: "alloc-1", DesktopID: "desk-1",
+			ProjectID: "proj-1", Incarnation: 1, OperationID: "op-other", Running: true,
+			Present: true, InteractiveAppRunning: true, ProtectedDisplayReady: true, NonRootApp: true,
+		}
+		mp.mu.Unlock()
+
+		res, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbInventory,
+			Expected: []ExpectedAllocation{{
+				AllocationID: "alloc-1", DesktopID: "desk-1", ProjectID: "proj-1",
+				Incarnation: 1, Revision: 1, OperationID: "op-1",
+			}},
+		}))
+		require.NoError(t, err)
+		require.Len(t, res.Inventory, 1)
+		assert.Equal(t, StateQuarantined, res.Inventory[0].State)
+
+		mgr.mu.Lock()
+		assert.Empty(t, mgr.slots["alloc-1"].instanceID, "conflicting inventory entry must never populate slot.instanceID")
+		assert.False(t, mgr.slots["alloc-1"].instanceBound)
+		mgr.mu.Unlock()
+		used, _, _ := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+	})
+
+	t.Run("stopped_conflicting_replacement_retains_bound_slot", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mp.inspectErr = errors.New("inspect failed")
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+
+		// Replace inst-1 with a STOPPED inst-B carrying identical logical labels.
+		mp.mu.Lock()
+		mp.inspectErr = nil
+		orig := mp.instances["inst-1"]
+		delete(mp.instances, "inst-1")
+		orig.InstanceID = "inst-B"
+		orig.Running = false
+		mp.instances["inst-B"] = orig
+		mp.mu.Unlock()
+
+		res, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbInventory,
+			Expected: []ExpectedAllocation{{
+				AllocationID: "alloc-1", DesktopID: "desk-1", ProjectID: "proj-1",
+				Incarnation: 1, Revision: 1, OperationID: "op-1",
+			}},
+		}))
+		require.NoError(t, err)
+		require.Len(t, res.Inventory, 1)
+		assert.Equal(t, StateQuarantined, res.Inventory[0].State)
+		assert.Equal(t, ReasonIdentityMismatch, res.Inventory[0].Reason)
+
+		used, _, _ := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used, "stopped conflicting replacement must never drop bound slot")
+		mgr.mu.Lock()
+		assert.Equal(t, "inst-1", mgr.slots["alloc-1"].instanceID)
+		mgr.mu.Unlock()
+	})
+
+	t.Run("zombie_after_terminal_cleanup_cannot_revive", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mgr, ep, key := newTestMgmtManager(mp, 2)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.NoError(t, err)
+
+		dres, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.NoError(t, err)
+		assert.True(t, dres.Released)
+
+		// Resurrect a zombie workload in the provider with identical labels.
+		mp.mu.Lock()
+		mp.instances["inst-zombie"] = ManagementInstanceStatus{
+			InstanceID: "inst-zombie", AllocationID: "alloc-1", DesktopID: "desk-1",
+			ProjectID: "proj-1", Incarnation: 1, OperationID: "op-1", Running: true,
+			Present: true, InteractiveAppRunning: true, ProtectedDisplayReady: true, NonRootApp: true,
+		}
+		mp.mu.Unlock()
+
+		// Stale VerbInventory with Deleting: false must NOT adopt or revive it.
+		res, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbInventory,
+			Expected: []ExpectedAllocation{{
+				AllocationID: "alloc-1", DesktopID: "desk-1", ProjectID: "proj-1",
+				Incarnation: 1, Revision: 1, OperationID: "op-1", Deleting: false,
+			}},
+		}))
+		require.NoError(t, err)
+		require.Len(t, res.Inventory, 1)
+		assert.Equal(t, StateQuarantined, res.Inventory[0].State)
+		assert.Equal(t, ReasonIdentityMismatch, res.Inventory[0].Reason)
+
+		_, adopted := mgr.GetByDesktopID("desk-1")
+		assert.False(t, adopted, "zombie workload must never revive a terminal allocation")
+		mgr.mu.Lock()
+		assert.True(t, mgr.fences["alloc-1"].terminal, "terminal fence must never be rewritten by stale inventory")
+		mgr.mu.Unlock()
+		used, _, _ := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used, "running zombie must still be accounted for capacity")
+	})
+
+	t.Run("post_destroy_residual_with_changed_instance_and_operation_id", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.NoError(t, err)
+
+		// Inject a residual entry for alloc-1 with BOTH InstanceID and OperationID changed.
+		mp.onDestroy = func(string, ManagementInstanceIdentity) {
+			mp.mu.Lock()
+			mp.instances["inst-residual"] = ManagementInstanceStatus{
+				InstanceID: "inst-residual", AllocationID: "alloc-1", DesktopID: "desk-1",
+				ProjectID: "proj-1", Incarnation: 1, OperationID: "op-residual", Running: true,
+				Present: true, InteractiveAppRunning: true, ProtectedDisplayReady: true, NonRootApp: true,
+			}
+			mp.mu.Unlock()
+		}
+
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+		assert.Zero(t, rel)
+	})
+
+	t.Run("omitted_bound_instance_verified_by_exact_inspect_on_inventory", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		_, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+		}))
+		require.NoError(t, err)
+
+		// Omitted from Inventory while inst-1 is still present -> must NOT report StateAbsent.
+		mp.mu.Lock()
+		mp.emptyInventory = true
+		mp.mu.Unlock()
+		res, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbInventory,
+			Expected: []ExpectedAllocation{{
+				AllocationID: "alloc-1", DesktopID: "desk-1", ProjectID: "proj-1",
+				Incarnation: 1, Revision: 1, OperationID: "op-1",
+			}},
+		}))
+		require.NoError(t, err)
+		require.Len(t, res.Inventory, 1)
+		assert.Equal(t, StateQuarantined, res.Inventory[0].State)
+
+		// Omitted from Inventory and Inspect errors -> StateUnknown, never StateAbsent.
+		mp.mu.Lock()
+		mp.inspectErr = errors.New("inspect timeout")
+		mp.mu.Unlock()
+		res, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbInventory,
+			Expected: []ExpectedAllocation{{
+				AllocationID: "alloc-1", DesktopID: "desk-1", ProjectID: "proj-1",
+				Incarnation: 1, Revision: 1, OperationID: "op-1",
+			}},
+		}))
+		require.NoError(t, err)
+		require.Len(t, res.Inventory, 1)
+		assert.Equal(t, StateUnknown, res.Inventory[0].State)
+
+		// Omitted from Inventory AND Inspect confirms inst-1 absent -> StateAbsent,
+		// while broker conservatively keeps local slot until explicit Delete.
+		mp.mu.Lock()
+		mp.inspectErr = nil
+		delete(mp.instances, "inst-1")
+		mp.mu.Unlock()
+		res, err = ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbInventory,
+			Expected: []ExpectedAllocation{{
+				AllocationID: "alloc-1", DesktopID: "desk-1", ProjectID: "proj-1",
+				Incarnation: 1, Revision: 1, OperationID: "op-1",
+			}},
+		}))
+		require.NoError(t, err)
+		require.Len(t, res.Inventory, 1)
+		assert.Equal(t, StateAbsent, res.Inventory[0].State)
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used, "broker retains local slot until authorized Delete")
+		assert.Zero(t, rel)
+	})
+}
+
+func TestManagementOnly_PrePublishBarriers(t *testing.T) {
+	ctx := context.Background()
+
+	runBarrierCase := func(t *testing.T, name string, mutate func(mgr *BrokerDesktopManager), wantErr error) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			mp := newFakeManagementProvider()
+			mgr, ep, key := newTestMgmtManager(mp, 2)
+			_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+			require.NoError(t, err)
+
+			enteredPublish := make(chan struct{})
+			releasePublish := make(chan struct{})
+			joined := make(chan struct{})
+			var enterOnce, joinOnce sync.Once
+			mgr.beforePublishHook = func() {
+				enterOnce.Do(func() {
+					close(enteredPublish)
+					<-releasePublish
+				})
+			}
+			mgr.joinedPendingHook = func() {
+				joinOnce.Do(func() { close(joined) })
+			}
+
+			spec := CreateSpec{
+				OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+				ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+			}
+
+			type createOut struct {
+				alloc *BrokerAllocation
+				err   error
+			}
+			ch1 := make(chan createOut, 1)
+			go func() {
+				a, cerr := mgr.Create(ctx, spec)
+				ch1 <- createOut{a, cerr}
+			}()
+			<-enteredPublish
+
+			// Launch a second caller for the same operation so it joins c.pend.
+			ch2 := make(chan createOut, 1)
+			go func() {
+				a, cerr := mgr.Create(ctx, spec)
+				ch2 <- createOut{a, cerr}
+			}()
+			<-joined
+
+			if mutate != nil {
+				mutate(mgr)
+			}
+			close(releasePublish)
+
+			out1 := <-ch1
+			out2 := <-ch2
+			if wantErr == nil {
+				require.NoError(t, out1.err)
+				require.NoError(t, out2.err)
+				require.NotNil(t, out1.alloc)
+				assert.Equal(t, out1.alloc, out2.alloc)
+				assert.Equal(t, "inst-1", out1.alloc.InstanceID)
+				used, _, _ := mgr.CapacitySnapshot()
+				assert.Equal(t, 1, used)
+			} else {
+				require.ErrorIs(t, out1.err, wantErr)
+				require.ErrorIs(t, out2.err, wantErr)
+				assert.Nil(t, out1.alloc)
+				assert.Nil(t, out2.alloc)
+				_, ok := mgr.GetByDesktopID("desk-1")
+				assert.False(t, ok, "stale publication must not occur")
+			}
+		})
+	}
+
+	runBarrierCase(t, "healthy_control", nil, nil)
+	runBarrierCase(t, "closed_before_publish", func(mgr *BrokerDesktopManager) {
+		mgr.mu.Lock()
+		mgr.closed = true
+		mgr.mu.Unlock()
+	}, ErrBrokerDesktopManagerClosed)
+	runBarrierCase(t, "tombstoned_before_publish", func(mgr *BrokerDesktopManager) {
+		mgr.mu.Lock()
+		mgr.tombstones["alloc-1"] = tombstoneCancelled
+		mgr.mu.Unlock()
+	}, ErrAllocationReleased)
+	runBarrierCase(t, "owner_replaced_before_publish", func(mgr *BrokerDesktopManager) {
+		mgr.mu.Lock()
+		mgr.slots["alloc-1"] = &slotClaim{
+			allocationID:  "alloc-1",
+			projectID:     "proj-1",
+			desktopID:     "desk-1",
+			incarnation:   2,
+			operationID:   "op-newer",
+			instanceID:    "inst-newer",
+			instanceBound: true,
+			owner:         999999,
+			kind:          slotLive,
+		}
+		mgr.mu.Unlock()
+	}, ErrOperationMismatch)
+	t.Run("owner_replaced_preserves_newer_slot", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mgr, ep, key := newTestMgmtManager(mp, 2)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
+		mgr.beforePublishHook = func() {
+			once.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, cerr := mgr.Create(ctx, spec)
+			done <- cerr
+		}()
+		<-entered
+		mgr.mu.Lock()
+		mgr.slots["alloc-1"] = &slotClaim{
+			allocationID: "alloc-1", projectID: "proj-1", desktopID: "desk-1",
+			incarnation: 2, operationID: "op-newer", instanceID: "inst-newer",
+			instanceBound: true, owner: 999999, kind: slotLive,
+		}
+		mgr.mu.Unlock()
+		close(release)
+		require.ErrorIs(t, <-done, ErrOperationMismatch)
+		mgr.mu.Lock()
+		s := mgr.slots["alloc-1"]
+		mgr.mu.Unlock()
+		require.NotNil(t, s)
+		assert.Equal(t, uint64(999999), s.owner)
+		assert.Equal(t, "inst-newer", s.instanceID)
+		assert.Equal(t, slotLive, s.kind)
+	})
+}

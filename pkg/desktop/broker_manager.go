@@ -275,6 +275,10 @@ type BrokerDesktopManager struct {
 	// joinedPendingHook, when set (tests only), runs once a create has found
 	// an in-flight claim to share, just before it waits on that claim.
 	joinedPendingHook func()
+
+	// beforePublishHook, when set (tests only), runs in management-only Create
+	// after exact-instance Inspect succeeds and before taking m.mu to publish.
+	beforePublishHook func()
 }
 
 // NewBrokerDesktopManager creates a flat Runtime Broker desktop manager.
@@ -673,10 +677,14 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 	if reuseSlot != nil {
 		slot = reuseSlot
 		slot.kind = slotPending
+		slot.createUnresolved = true
 		m.touchLocked(spec.AllocationID)
 	} else {
 		slot = m.reserveSlotLocked(spec.AllocationID, spec.ProjectID, spec.DesktopID, spec.Incarnation, slotPending)
 		slot.operationID = spec.OperationID
+		if m.managementOnly() {
+			slot.createUnresolved = true
+		}
 	}
 	c := &claim{
 		spec: spec,
