@@ -49,26 +49,12 @@ export const BUSY_NEUTRAL_FEEDBACK = 'Voice is busy right now. Select Play to tr
 export const BUSY_LOCAL_PLAYBACK_FEEDBACK =
   'Audio is playing in this tab. Stop playback, then select Play to try again.';
 
-/** Busy copy used only when an actual, unexpired active draft is present. */
-export const BUSY_ACTIVE_DRAFT_FEEDBACK =
-  'A voice draft is open. Open draft to finish or cancel it, then select Play to try again.';
-
-/** Minimal, read-only reference to an actual active draft for non-cancelling navigation. */
-export interface VoiceActiveDraftRef {
-  readonly draftId: string;
-  readonly state: string;
-  readonly expiresAt?: string | number | null;
-  readonly href?: string | null;
-}
-
 /** Local tab evidence inspected when resolving recovery for a busy manual-Play refusal. */
 export interface ManualPlayBusyContext {
   readonly binding: VoiceManualPlayBinding | null | undefined;
   readonly playbackActive: boolean;
   readonly activePlaybackId: string | null | undefined;
   readonly canStopPlayback: boolean;
-  readonly activeDraft?: VoiceActiveDraftRef | null | undefined;
-  readonly nowMs?: number;
 }
 
 export type ManualPlayBusyRecovery =
@@ -76,12 +62,6 @@ export type ManualPlayBusyRecovery =
       readonly kind: 'stop_playback';
       readonly feedback: string;
       readonly playbackId: string;
-    }
-  | {
-      readonly kind: 'open_draft';
-      readonly feedback: string;
-      readonly draftId: string;
-      readonly draftHref: string;
     }
   | {
       readonly kind: 'neutral';
@@ -633,44 +613,11 @@ export function mapPlayRefusedReason(reason: string | undefined): ManualPlayRefu
 
 /**
  * Returns true iff `reason` is a busy manual-Play refusal (`foreground_busy` or
- * `skipped_busy`), which by itself cannot identify whether local playback, an
- * active draft, remote activity, or a scheduler slot is holding the session.
+ * `skipped_busy`), which by itself cannot identify whether local playback,
+ * remote activity, or a scheduler slot is holding the session.
  */
 export function isBusyRefusalReason(reason: ManualPlayRefusedReason | undefined): boolean {
   return reason === 'foreground_busy' || reason === 'skipped_busy';
-}
-
-function isSafeRelativeInAppHref(href: string): boolean {
-  return href.startsWith('/') && !href.startsWith('//') && !/[\r\n]/.test(href);
-}
-
-/**
- * Validates that `draft` represents an actual, currently active, unexpired
- * draft (`state === 'draft'`, non-empty `draftId`, and `expiresAt > nowMs`
- * when provided). Returns `null` fail-closed for missing, terminal, or expired
- * drafts so the UI never offers draft navigation when none is active.
- */
-export function resolveConfirmedActiveDraft(
-  draft: VoiceActiveDraftRef | null | undefined,
-  nowMs: number = Date.now()
-): { readonly draftId: string; readonly draftHref: string } | null {
-  if (!draft || typeof draft !== 'object') return null;
-  const draftId = typeof draft.draftId === 'string' ? draft.draftId.trim() : '';
-  if (!draftId) return null;
-  if (draft.state !== 'draft') return null;
-  if (draft.expiresAt !== undefined && draft.expiresAt !== null) {
-    const expiresMs =
-      typeof draft.expiresAt === 'number' ? draft.expiresAt : Date.parse(String(draft.expiresAt));
-    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
-      return null;
-    }
-  }
-  const rawHref = typeof draft.href === 'string' ? draft.href.trim() : '';
-  const draftHref =
-    rawHref && isSafeRelativeInAppHref(rawHref)
-      ? rawHref
-      : `/voice?draftId=${encodeURIComponent(draftId)}`;
-  return { draftId, draftHref };
 }
 
 /**
@@ -679,8 +626,6 @@ export function resolveConfirmedActiveDraft(
  * - Offers `stop_playback` ONLY for a confirmed current local playback attempt
  *   in this connected playback-owning tab (valid binding, `playbackActive`,
  *   non-empty `activePlaybackId`, and `canStopPlayback`).
- * - Offers `open_draft` ONLY for an actual, unexpired active draft (navigating
- *   without cancelling it).
  * - Falls back to `neutral` busy feedback + a way back to Play otherwise.
  */
 export function resolveManualPlayBusyRecovery(
@@ -698,16 +643,6 @@ export function resolveManualPlayBusyRecovery(
       kind: 'stop_playback',
       feedback: BUSY_LOCAL_PLAYBACK_FEEDBACK,
       playbackId,
-    };
-  }
-
-  const confirmedDraft = resolveConfirmedActiveDraft(context.activeDraft, context.nowMs);
-  if (confirmedDraft) {
-    return {
-      kind: 'open_draft',
-      feedback: BUSY_ACTIVE_DRAFT_FEEDBACK,
-      draftId: confirmedDraft.draftId,
-      draftHref: confirmedDraft.draftHref,
     };
   }
 

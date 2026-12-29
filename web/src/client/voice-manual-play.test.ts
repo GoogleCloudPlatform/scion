@@ -18,7 +18,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AUDIO_UNAVAILABLE_COPY,
   AUDIO_UNAVAILABLE_DEDUPE_TTL_MS,
-  BUSY_ACTIVE_DRAFT_FEEDBACK,
   BUSY_LOCAL_PLAYBACK_FEEDBACK,
   BUSY_NEUTRAL_FEEDBACK,
   buildManualPlayRequest,
@@ -32,7 +31,6 @@ import {
   mapPlayRefusedReason,
   matchesPlayRefusedWake,
   preflightManualPlay,
-  resolveConfirmedActiveDraft,
   resolveManualPlayBusyRecovery,
   VoiceManualPlayTracker,
   type ManualPlayCancelledEvent,
@@ -1069,15 +1067,12 @@ describe('VoiceManualPlayTracker', () => {
 });
 
 describe('context-aware busy manual-Play recovery resolution', () => {
-  const NOW_MS = Date.parse('2026-12-29T00:00:00Z');
-
-  it('offers stop_playback only for a confirmed current local playback attempt in this connected owner tab', () => {
+  it('offers stop_playback only for a confirmed current local playback attempt in this connected owner tab and falls back to neutral otherwise', () => {
     const confirmed = resolveManualPlayBusyRecovery({
       binding: makeBinding(),
       playbackActive: true,
       activePlaybackId: 'pb_local_1',
       canStopPlayback: true,
-      nowMs: NOW_MS,
     });
     expect(confirmed).toEqual({
       kind: 'stop_playback',
@@ -1098,7 +1093,6 @@ describe('context-aware busy manual-Play recovery resolution', () => {
         resolveManualPlayBusyRecovery({
           binding: makeBinding(),
           ...patch,
-          nowMs: NOW_MS,
         })
       ).toEqual({
         kind: 'neutral',
@@ -1112,7 +1106,6 @@ describe('context-aware busy manual-Play recovery resolution', () => {
         playbackActive: true,
         activePlaybackId: 'pb_local_1',
         canStopPlayback: true,
-        nowMs: NOW_MS,
       }).kind
     ).toBe('neutral');
 
@@ -1122,75 +1115,7 @@ describe('context-aware busy manual-Play recovery resolution', () => {
         playbackActive: true,
         activePlaybackId: 'pb_local_1',
         canStopPlayback: true,
-        nowMs: NOW_MS,
       }).kind
     ).toBe('neutral');
-  });
-
-  it('offers open_draft only for an actual unexpired active draft and sanitizes hrefs', () => {
-    const active = resolveManualPlayBusyRecovery({
-      binding: makeBinding(),
-      playbackActive: false,
-      activePlaybackId: null,
-      canStopPlayback: true,
-      activeDraft: {
-        draftId: 'draft_42',
-        state: 'draft',
-        expiresAt: '2026-12-29T00:05:00Z',
-      },
-      nowMs: NOW_MS,
-    });
-    expect(active).toEqual({
-      kind: 'open_draft',
-      feedback: BUSY_ACTIVE_DRAFT_FEEDBACK,
-      draftId: 'draft_42',
-      draftHref: '/voice?draftId=draft_42',
-    });
-
-    // Safe relative href is preserved; unsafe external/protocol href falls back to /voice?draftId=...
-    expect(
-      resolveConfirmedActiveDraft(
-        { draftId: 'draft_42', state: 'draft', href: '/voice?draftId=draft_42&focus=1' },
-        NOW_MS
-      )?.draftHref
-    ).toBe('/voice?draftId=draft_42&focus=1');
-    expect(
-      resolveConfirmedActiveDraft(
-        { draftId: 'draft_42', state: 'draft', href: 'https://evil.example/x' },
-        NOW_MS
-      )?.draftHref
-    ).toBe('/voice?draftId=draft_42');
-    expect(
-      resolveConfirmedActiveDraft(
-        { draftId: 'draft_42', state: 'draft', href: '//evil.example/x' },
-        NOW_MS
-      )?.draftHref
-    ).toBe('/voice?draftId=draft_42');
-
-    // Expired, terminal, or blank drafts must never offer Open draft.
-    const inactiveDrafts = [
-      { draftId: 'draft_exp', state: 'draft', expiresAt: '2026-12-29T00:00:00Z' },
-      { draftId: 'draft_past', state: 'draft', expiresAt: '2026-12-28T23:59:59Z' },
-      { draftId: 'draft_bad_ts', state: 'draft', expiresAt: 'not-a-date' },
-      { draftId: 'draft_sent', state: 'sent', expiresAt: '2026-12-29T00:05:00Z' },
-      { draftId: 'draft_cancelled', state: 'cancelled' },
-      { draftId: '   ', state: 'draft' },
-    ];
-    for (const draft of inactiveDrafts) {
-      expect(resolveConfirmedActiveDraft(draft, NOW_MS)).toBeNull();
-      expect(
-        resolveManualPlayBusyRecovery({
-          binding: makeBinding(),
-          playbackActive: false,
-          activePlaybackId: null,
-          canStopPlayback: true,
-          activeDraft: draft,
-          nowMs: NOW_MS,
-        })
-      ).toEqual({
-        kind: 'neutral',
-        feedback: BUSY_NEUTRAL_FEEDBACK,
-      });
-    }
   });
 });

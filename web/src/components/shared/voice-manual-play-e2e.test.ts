@@ -48,7 +48,6 @@ import type {
 import { VoiceContinuityStorage } from '../../client/voice-continuity-storage.js';
 import { VoiceController } from '../../client/voice-controller.js';
 import {
-  BUSY_ACTIVE_DRAFT_FEEDBACK,
   BUSY_LOCAL_PLAYBACK_FEEDBACK,
   BUSY_NEUTRAL_FEEDBACK,
 } from '../../client/voice-manual-play.js';
@@ -1421,6 +1420,11 @@ describe('Proactive Manual Play — Offline Synthetic End-to-End Integration', (
       expect(playNoticeText(tab.panel, itemRefusal.id)).toBe(BUSY_NEUTRAL_FEEDBACK);
     });
     expect(playNoticeText(tab.panel, itemRefusal.id)).not.toContain('Finish the active voice turn');
+    // Single live region (no role="alert" double-announcement) with identical visible text.
+    const noticeElEarly = tab.panel.renderRoot.querySelector(
+      `[data-play-notice="${itemRefusal.id}"]`
+    );
+    expect(noticeElEarly?.getAttribute('role')).toBeNull();
     const liveRegionEarly = tab.panel.renderRoot
       .querySelector('[data-updates-live-region]')
       ?.textContent?.trim();
@@ -1715,21 +1719,24 @@ describe('Proactive Manual Play — Offline Synthetic End-to-End Integration', (
       expect(playNoticeText(tab.panel, card1.id)).toBe(BUSY_NEUTRAL_FEEDBACK);
     });
     expect(playNoticeText(tab.panel, card1.id)).not.toContain('Finish the active voice turn');
-    const liveRegionNormal = tab.panel.renderRoot
-      .querySelector('[data-updates-live-region]')
-      ?.textContent?.trim();
-    expect(liveRegionNormal).toBe(BUSY_NEUTRAL_FEEDBACK);
-    expect(liveRegionNormal).not.toContain('Finish the active voice turn');
+    // Single live region (no role="alert" double-announcement) with identical visible text.
+    expect(
+      tab.panel.renderRoot.querySelector(`[data-play-notice="${card1.id}"]`)?.getAttribute('role')
+    ).toBeNull();
+    const liveEl1 = tab.panel.renderRoot.querySelector('[data-updates-live-region]')!;
+    const liveSpan1 = liveEl1.querySelector('span');
+    const liveSeq1 = Number(liveEl1.getAttribute('data-announcement-seq'));
+    expect(liveEl1.textContent?.trim()).toBe(BUSY_NEUTRAL_FEEDBACK);
+    expect(liveEl1.textContent?.trim()).not.toContain('Finish the active voice turn');
     expect(
       tab.panel.renderRoot.querySelector(`[data-busy-stop-playback="${card1.id}"]`)
     ).toBeNull();
-    expect(tab.panel.renderRoot.querySelector(`[data-busy-open-draft="${card1.id}"]`)).toBeNull();
     const backBtn1 = tab.panel.renderRoot.querySelector<HTMLButtonElement>(
       `[data-busy-back-to-play="${card1.id}"]`
     );
     expect(backBtn1).not.toBeNull();
 
-    // Click Play on card 2 -> Hub refuses with skipped_busy (also neutral, no false claims).
+    // Click Play on card 2 -> Hub refuses with skipped_busy (same neutral text repeated).
     playButton(tab.panel, card2.id).click();
     await vi.waitFor(() => expect(hub.pendingWakes).toHaveLength(1));
     const wake2 = hub.pendingWakes.shift()!;
@@ -1751,20 +1758,37 @@ describe('Proactive Manual Play — Offline Synthetic End-to-End Integration', (
       expect(playNoticeText(tab.panel, card2.id)).toBe(BUSY_NEUTRAL_FEEDBACK);
     });
     expect(playNoticeText(tab.panel, card2.id)).not.toContain('Finish the active voice turn');
+    // Repeated identical refusal replaces the keyed live-region child and increments seq so AT announces cleanly.
+    const liveSeq2 = Number(liveEl1.getAttribute('data-announcement-seq'));
+    const liveSpan2 = liveEl1.querySelector('span');
+    expect(liveEl1.textContent?.trim()).toBe(BUSY_NEUTRAL_FEEDBACK);
+    expect(liveSeq2).toBeGreaterThan(liveSeq1);
+    expect(liveSpan2).not.toBeNull();
+    expect(liveSpan2).not.toBe(liveSpan1);
     expect(
       tab.panel.renderRoot.querySelector(`[data-busy-stop-playback="${card2.id}"]`)
     ).toBeNull();
-    expect(tab.panel.renderRoot.querySelector(`[data-busy-open-draft="${card2.id}"]`)).toBeNull();
 
-    // Return to Play on card 1 clears its notice without auto-playing (zero extra POSTs).
+    // Return to Play on card 1 clears its notice and focuses Play without auto-playing (zero extra POSTs).
     const postsBeforeReturn = hub.actionPostRequests.length;
     backBtn1!.click();
     await tab.panel.updateComplete;
     expect(playNoticeText(tab.panel, card1.id)).toBeNull();
+    expect(tab.panel.shadowRoot?.activeElement).toBe(playButton(tab.panel, card1.id));
     expect(hub.actionPostRequests.length).toBe(postsBeforeReturn);
     expect(hub.playbackStarts).toHaveLength(0);
 
-    // Explicit separate Play taps on card 1 then card 2 both succeed and clear stale notices.
+    // Return to Play on card 2 clears the last obsolete busy notice AND clears the live region.
+    const backBtn2 = tab.panel.renderRoot.querySelector<HTMLButtonElement>(
+      `[data-busy-back-to-play="${card2.id}"]`
+    );
+    expect(backBtn2).not.toBeNull();
+    backBtn2!.click();
+    await tab.panel.updateComplete;
+    expect(playNoticeText(tab.panel, card2.id)).toBeNull();
+    expect(liveEl1.textContent?.trim()).toBe('');
+
+    // Explicit separate Play taps on card 1 then card 2 both succeed and leave no stale notices.
     hub.autoRunManualWake = true;
     playButton(tab.panel, card1.id).click();
     await vi.waitFor(() => {
@@ -1780,7 +1804,7 @@ describe('Proactive Manual Play — Offline Synthetic End-to-End Integration', (
     expect(hub.playbackStarts).toHaveLength(2);
   });
 
-  it('13. confirmed local playback shows Stop playback (stops only local playback, zero auto-play, clears stale warning, explicit Play succeeds)', async () => {
+  it('13. confirmed local playback shows Stop playback (stops only local playback, zero auto-play, focuses Play, clears stale warning, explicit Play succeeds)', async () => {
     const item = makeUpdate({
       id: 'upd-local-playback-busy',
       delivery_status: 'card_only',
@@ -1852,18 +1876,20 @@ describe('Proactive Manual Play — Offline Synthetic End-to-End Integration', (
       expect(playNoticeText(tab.panel, item.id)).toBe(BUSY_LOCAL_PLAYBACK_FEEDBACK);
     });
     expect(
+      tab.panel.renderRoot.querySelector(`[data-play-notice="${item.id}"]`)?.getAttribute('role')
+    ).toBeNull();
+    expect(
       tab.panel.renderRoot.querySelector('[data-updates-live-region]')?.textContent?.trim()
     ).toBe(BUSY_LOCAL_PLAYBACK_FEEDBACK);
     const stopBtn = tab.panel.renderRoot.querySelector<HTMLButtonElement>(
       `[data-busy-stop-playback="${item.id}"]`
     );
     expect(stopBtn).not.toBeNull();
-    expect(tab.panel.renderRoot.querySelector(`[data-busy-open-draft="${item.id}"]`)).toBeNull();
 
     // Negative control: refusal alone must NOT stop the active local playback.
     expect(tab.controller.getState().playbackActive).toBe(true);
 
-    // Click Stop playback: interrupts ONLY that local playback, clears stale warning, ZERO auto-play.
+    // Click Stop playback: interrupts ONLY that local playback, clears stale warning, focuses Play, ZERO auto-play.
     const postsBeforeStop = hub.actionPostRequests.length;
     stopBtn!.click();
     await vi.waitFor(() => {
@@ -1871,6 +1897,7 @@ describe('Proactive Manual Play — Offline Synthetic End-to-End Integration', (
     });
     await tab.panel.updateComplete;
     expect(playNoticeText(tab.panel, item.id)).toBeNull();
+    expect(tab.panel.shadowRoot?.activeElement).toBe(playButton(tab.panel, item.id));
     expect(hub.actionPostRequests.length).toBe(postsBeforeStop);
     expect(hub.playbackStarts).toHaveLength(0);
 
@@ -1895,76 +1922,7 @@ describe('Proactive Manual Play — Offline Synthetic End-to-End Integration', (
     expect(playNoticeText(tab.panel, item.id)).toBeNull();
   });
 
-  it('14. actual active draft navigates to draft without cancelling it and clears stale warning when draft closes', async () => {
-    const item = makeUpdate({
-      id: 'upd-draft-busy',
-      delivery_status: 'card_only',
-      revision: 1,
-    });
-    const hub = new SyntheticVoiceHub({ updates: [item] });
-    hub.autoRunManualWake = false;
-    vi.stubGlobal('fetch', hub.fetch);
-
-    const tab = await mountTab(hub, {
-      label: 'tabA',
-      sharedLocalStorage: new MemoryStorage(),
-    });
-    const tabSession = [...hub.tabs.values()][0];
-
-    // Present an actual, unexpired active draft on the panel.
-    tab.panel.activeDraft = {
-      draftId: 'draft_live_99',
-      state: 'draft',
-      expiresAt: '2027-01-01T00:00:00Z',
-    };
-    await tab.panel.updateComplete;
-
-    playButton(tab.panel, item.id).click();
-    await vi.waitFor(() => expect(hub.pendingWakes).toHaveLength(1));
-    const wake = hub.pendingWakes.shift()!;
-    hub.emitSseWake({
-      kind: 'update_changed',
-      action: 'play_refused',
-      update_id: wake.updateId,
-      revision: wake.committedRevision,
-      reason: 'foreground_busy',
-      installation_id: wake.request.installation_id,
-      device_id: wake.request.device_id,
-      session_id: wake.request.session_id,
-      session_epoch: wake.request.session_epoch,
-      lease_generation: wake.request.lease_generation,
-      cursor_seq: hub.cursorSeq,
-    });
-
-    await vi.waitFor(() => {
-      expect(playNoticeText(tab.panel, item.id)).toBe(BUSY_ACTIVE_DRAFT_FEEDBACK);
-    });
-    expect(
-      tab.panel.renderRoot.querySelector('[data-updates-live-region]')?.textContent?.trim()
-    ).toBe(BUSY_ACTIVE_DRAFT_FEEDBACK);
-    const draftLink = tab.panel.renderRoot.querySelector<HTMLAnchorElement>(
-      `[data-busy-open-draft="${item.id}"]`
-    );
-    expect(draftLink).not.toBeNull();
-    expect(draftLink!.getAttribute('href')).toBe('/voice?draftId=draft_live_99');
-    expect(tab.panel.renderRoot.querySelector(`[data-busy-stop-playback="${item.id}"]`)).toBeNull();
-
-    // Negative control: neither refusal nor draft link emits any draft.action cancel or session.cancel.
-    const sentTypes = (tabSession.socket?.sentJson ?? []).map((m) => m.type);
-    expect(sentTypes).not.toContain('draft.action');
-    expect(sentTypes).not.toContain('session.cancel');
-    expect(tab.panel.activeDraft?.state).toBe('draft');
-
-    // When the draft is finished/cleared, the stale per-card draft warning clears automatically (no auto-play).
-    const postsBeforeDraftClear = hub.actionPostRequests.length;
-    tab.panel.activeDraft = null;
-    await tab.panel.updateComplete;
-    expect(playNoticeText(tab.panel, item.id)).toBeNull();
-    expect(hub.actionPostRequests.length).toBe(postsBeforeDraftClear);
-    expect(hub.playbackStarts).toHaveLength(0);
-  });
-
-  it('15. unknown/remote busy (including expired draft) shows neutral busy copy + Return to Play without Stop or Draft claims', async () => {
+  it('14. unknown/remote busy (no confirmed local playback) uses neutral busy fallback and clears stale local-playback notice when playback ends naturally', async () => {
     const item = makeUpdate({
       id: 'upd-unknown-remote-busy',
       delivery_status: 'card_only',
@@ -1978,29 +1936,23 @@ describe('Proactive Manual Play — Offline Synthetic End-to-End Integration', (
       label: 'tabA',
       sharedLocalStorage: new MemoryStorage(),
     });
+    const tabSession = [...hub.tabs.values()][0];
 
-    // Supply an already-expired draft — must fail closed and NOT offer Open draft.
-    tab.panel.activeDraft = {
-      draftId: 'draft_expired_1',
-      state: 'draft',
-      expiresAt: '2020-01-01T00:00:00Z',
-    };
-    await tab.panel.updateComplete;
-
+    // Part A: foreground_busy with no confirmed local playback falls back to neutral copy + Return to Play.
     playButton(tab.panel, item.id).click();
     await vi.waitFor(() => expect(hub.pendingWakes).toHaveLength(1));
-    const wake = hub.pendingWakes.shift()!;
+    const wake1 = hub.pendingWakes.shift()!;
     hub.emitSseWake({
       kind: 'update_changed',
       action: 'play_refused',
-      update_id: wake.updateId,
-      revision: wake.committedRevision,
+      update_id: wake1.updateId,
+      revision: wake1.committedRevision,
       reason: 'foreground_busy',
-      installation_id: wake.request.installation_id,
-      device_id: wake.request.device_id,
-      session_id: wake.request.session_id,
-      session_epoch: wake.request.session_epoch,
-      lease_generation: wake.request.lease_generation,
+      installation_id: wake1.request.installation_id,
+      device_id: wake1.request.device_id,
+      session_id: wake1.request.session_id,
+      session_epoch: wake1.request.session_epoch,
+      lease_generation: wake1.request.lease_generation,
       cursor_seq: hub.cursorSeq,
     });
 
@@ -2009,9 +1961,84 @@ describe('Proactive Manual Play — Offline Synthetic End-to-End Integration', (
     });
     expect(playNoticeText(tab.panel, item.id)).not.toContain('Finish the active voice turn');
     expect(tab.panel.renderRoot.querySelector(`[data-busy-stop-playback="${item.id}"]`)).toBeNull();
-    expect(tab.panel.renderRoot.querySelector(`[data-busy-open-draft="${item.id}"]`)).toBeNull();
     expect(
       tab.panel.renderRoot.querySelector(`[data-busy-back-to-play="${item.id}"]`)
     ).not.toBeNull();
+
+    // Part B: If local playback starts, refuses with Stop playback, then finishes naturally,
+    // both the stale card notice and obsolete live-region text clear automatically without auto-play.
+    tab.audio.autoRender = false;
+    const gen = hub.playbackGenSeq++;
+    const pbId = 'pb_local_natural_end';
+    tabSession.socket?.receiveJson({
+      v: 1,
+      type: 'playback.start',
+      epoch: tabSession.epoch,
+      playback_id: pbId,
+      stream_id: 1,
+      generation: gen,
+      message_ids: ['msg-nat-1'],
+      kind: 'reply',
+      audio: defaultAudioFormat(),
+      total_frames: 1,
+      start_seq: 0,
+    });
+    tabSession.socket?.receiveBinary(
+      encodeAudioFrame({
+        version: VOICE_PROTOCOL_VERSION,
+        kind: FrameKind.Playback,
+        flags: FrameFlags.None,
+        streamId: 1,
+        epoch: tabSession.epoch,
+        generation: gen,
+        sequence: 0,
+        payload: makeNonzeroPcm(),
+      })
+    );
+    tabSession.socket?.receiveJson({
+      v: 1,
+      type: 'playback.end',
+      epoch: tabSession.epoch,
+      playback_id: pbId,
+      generation: gen,
+      reason: 'generated',
+      last_sent_seq: 0,
+    });
+    await vi.waitFor(() => {
+      expect(tab.controller.getState().playbackActive).toBe(true);
+    });
+
+    playButton(tab.panel, item.id).click();
+    await vi.waitFor(() => expect(hub.pendingWakes).toHaveLength(1));
+    const wake2 = hub.pendingWakes.shift()!;
+    hub.emitSseWake({
+      kind: 'update_changed',
+      action: 'play_refused',
+      update_id: wake2.updateId,
+      revision: wake2.committedRevision,
+      reason: 'foreground_busy',
+      installation_id: wake2.request.installation_id,
+      device_id: wake2.request.device_id,
+      session_id: wake2.request.session_id,
+      session_epoch: wake2.request.session_epoch,
+      lease_generation: wake2.request.lease_generation,
+      cursor_seq: hub.cursorSeq,
+    });
+    await vi.waitFor(() => {
+      expect(playNoticeText(tab.panel, item.id)).toBe(BUSY_LOCAL_PLAYBACK_FEEDBACK);
+    });
+
+    // Natural playback completion clears both the stale card warning and obsolete live-region text.
+    const postsBeforeFinish = hub.actionPostRequests.length;
+    tab.audio.flushPendingRenders();
+    await vi.waitFor(() => {
+      expect(tab.controller.getState().playbackActive).toBe(false);
+    });
+    await tab.panel.updateComplete;
+    expect(playNoticeText(tab.panel, item.id)).toBeNull();
+    expect(
+      tab.panel.renderRoot.querySelector('[data-updates-live-region]')?.textContent?.trim()
+    ).toBe('');
+    expect(hub.actionPostRequests.length).toBe(postsBeforeFinish);
   });
 });
