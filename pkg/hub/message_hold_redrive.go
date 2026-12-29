@@ -106,17 +106,18 @@ var (
 // messageHoldRuntime coordinates coalesced per-agent re-drive workers and the
 // 30s backstop sweep on a Server replica.
 type messageHoldRuntime struct {
-	mu                   sync.Mutex
-	stopped              bool
-	stopLoop             context.CancelFunc
-	abortCtx             context.Context
-	abort                context.CancelFunc
-	inFlight             map[string]bool
-	pending              map[string]bool
-	notReadyBackoffUntil map[string]time.Time
-	running              sync.WaitGroup
-	maxHeldOverride      int           // >0 overrides maxHeldMessagesPerAgent in tests
-	leaseTTLOverride     time.Duration // >0 overrides messageHoldRedriveLeaseTTL in tests
+	mu                        sync.Mutex
+	stopped                   bool
+	stopLoop                  context.CancelFunc
+	abortCtx                  context.Context
+	abort                     context.CancelFunc
+	inFlight                  map[string]bool
+	pending                   map[string]bool
+	notReadyBackoffUntil      map[string]time.Time
+	schedDeliveryFailCooldown sessionstall.DeliveryFailCooldown
+	running                   sync.WaitGroup
+	maxHeldOverride           int           // >0 overrides maxHeldMessagesPerAgent in tests
+	leaseTTLOverride          time.Duration // >0 overrides messageHoldRedriveLeaseTTL in tests
 }
 
 func (s *Server) holdRuntime() *messageHoldRuntime {

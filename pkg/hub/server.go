@@ -77,6 +77,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/imagecheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/keymaterial"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/portview"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sessionstall"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
@@ -7474,8 +7475,12 @@ func (s *Server) agentStalledDetectionHandler() func(ctx context.Context) {
 			return
 		}
 
+		stallDetectionOn := s.experimentEnabled(experiments.SessionStartStallDetection)
 		for i := range agents {
 			s.events.PublishAgentStatus(withPriorAgentActivity(tickCtx, agents[i].StalledFromActivity), &agents[i])
+			if stallDetectionOn && sessionstall.IsSessionStalled(&agents[i]) {
+				s.expireHeldMessagesForAgent(tickCtx, agents[i].ID, sessionstall.ReasonSessionStartTimeout, store.MessageHoldKindReady)
+			}
 		}
 
 		if len(agents) > 0 {

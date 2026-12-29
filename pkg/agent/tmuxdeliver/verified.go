@@ -90,6 +90,12 @@ type VerifiedSpec struct {
 	VerifyEvents  []string
 	VerifyTimeout time.Duration
 	Retries       int
+
+	// StrictHookReadiness disables the verify=none blind-paste fallback when
+	// ReadyStrategy == "hook" and readiness times out with missing marker or
+	// missing session (gated by lifecycle.session_start_stall_detection in
+	// SCION_HUB_EXPERIMENTS).
+	StrictHookReadiness bool
 }
 
 // VerifiedOptions configures DeliverVerified's I/O and clock dependencies.
@@ -144,7 +150,22 @@ const (
 	maxReadFileBytes           = 4096
 	maxClearBSpace             = 8
 	maxClearTailNonBlankLines  = 4
+
+	hubExperimentsEnv                    = "SCION_HUB_EXPERIMENTS"
+	experimentSessionStartStallDetection = "lifecycle.session_start_stall_detection"
 )
+
+func hubExperimentEnabled(getenv func(string) string, name string) bool {
+	if getenv == nil || name == "" {
+		return false
+	}
+	for _, entry := range strings.Split(getenv(hubExperimentsEnv), ",") {
+		if strings.TrimSpace(entry) == name {
+			return true
+		}
+	}
+	return false
+}
 
 type readyClearCtxKey struct{}
 
@@ -293,8 +314,9 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		} else {
 			readyStart := now()
 			var readyOK bool
+			var readyStrategy string
 			var diag ReadyDiag
-			readyOK, nonce, diag = waitReadyInContainer(ctx, opts.Runner, spec, verifyMode, opts.ReadyDeadline, initRunPath, readyMarkerPath, readyTimedOutPath, lockPath, opts.FileOwnerUID, opts.FileOwnerGID, readyPoll, now, sleep)
+			readyOK, nonce, readyStrategy, diag = waitReadyInContainer(ctx, opts.Runner, spec, verifyMode, opts.ReadyDeadline, initRunPath, readyMarkerPath, readyTimedOutPath, lockPath, opts.FileOwnerUID, opts.FileOwnerGID, readyPoll, now, sleep)
 			totalReady += now().Sub(readyStart)
 			res.ReadyMS = totalReady.Milliseconds()
 			if !readyOK {
@@ -322,6 +344,18 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 						d := diag
 						res.ReadyDiag = &d
 					}
+					return res
+				}
+				if spec.StrictHookReadiness &&
+					readyStrategy == state.ReadyStrategyHook &&
+					(diag.Reason == ReadyReasonMarkerMissing || diag.Reason == ReadyReasonNoSession) {
+					// Never paste blind into a hook-ready harness whose session
+					// has not reached SessionStart when session-start stall
+					// detection is enabled (ptone/scion#13099).
+					res.Outcome = OutcomeNotReadyTimeout
+					res.Stage = StageReady
+					d := diag
+					res.ReadyDiag = &d
 					return res
 				}
 				// verify == "none": preserve legacy blind-paste-on-timeout behavior.
@@ -520,7 +554,7 @@ func waitReadyInContainer(
 	pollInterval time.Duration,
 	now func() time.Time,
 	sleep func(context.Context, time.Duration) bool,
-) (bool, string, ReadyDiag) {
+) (bool, string, string, ReadyDiag) {
 	strategy := spec.ReadyStrategy
 	settle := spec.ReadySettle
 	timeout := spec.ReadyTimeout
@@ -530,7 +564,7 @@ func waitReadyInContainer(
 	if spec.ReadyPanePattern != "" {
 		re, err := regexp.Compile(spec.ReadyPanePattern)
 		if err != nil {
-			return false, "", ReadyDiag{Reason: ReadyReasonPanePatternInvalid}
+			return false, "", strategy, ReadyDiag{Reason: ReadyReasonPanePatternInvalid}
 		}
 		paneRE = re
 		for _, d := range spec.ReadyPaneDiagnostics {
@@ -592,7 +626,7 @@ func waitReadyInContainer(
 		if _, readyNow := readReadyMarkerTime(readyMarkerPath, nonce); !readyNow {
 			if rawTO, ok := ReadRegularFileBounded(readyTimedOutPath, maxReadFileBytes); ok {
 				if toNonce, parsed := state.ParseReadyMarker(rawTO); parsed && toNonce == nonce {
-					return false, nonce, ReadyDiag{Reason: ReadyReasonMarkerMissing}
+					return false, nonce, strategy, ReadyDiag{Reason: ReadyReasonMarkerMissing}
 				}
 			}
 		}
@@ -657,19 +691,19 @@ func waitReadyInContainer(
 					remSettle := settle - elapsed
 					remDeadline := deadline.Sub(now())
 					if remDeadline <= 0 {
-						return false, nonce, lastDiag
+						return false, nonce, strategy, lastDiag
 					}
 					if !sleep(ctx, min(remSettle, remDeadline)) {
-						return false, nonce, lastDiag
+						return false, nonce, strategy, lastDiag
 					}
 					continue
 				}
 				if paneRE == nil {
-					return true, nonce, ReadyDiag{}
+					return true, nonce, strategy, ReadyDiag{}
 				}
 				ready, diag := checkPane()
 				if ready {
-					return true, nonce, ReadyDiag{}
+					return true, nonce, strategy, ReadyDiag{}
 				}
 				lastDiag = diag
 			} else {
@@ -680,11 +714,11 @@ func waitReadyInContainer(
 			elapsed := now().Sub(time.Unix(sessionCreated, 0))
 			if elapsed >= settle {
 				if paneRE == nil {
-					return true, nonce, ReadyDiag{}
+					return true, nonce, strategy, ReadyDiag{}
 				}
 				ready, diag := checkPane()
 				if ready {
-					return true, nonce, ReadyDiag{}
+					return true, nonce, strategy, ReadyDiag{}
 				}
 				lastDiag = diag
 			} else {
@@ -692,10 +726,10 @@ func waitReadyInContainer(
 				remSettle := settle - elapsed
 				remDeadline := deadline.Sub(now())
 				if remDeadline <= 0 {
-					return false, nonce, lastDiag
+					return false, nonce, strategy, lastDiag
 				}
 				if !sleep(ctx, min(remSettle, remDeadline)) {
-					return false, nonce, lastDiag
+					return false, nonce, strategy, lastDiag
 				}
 				// Re-check on next iteration.
 				continue
@@ -705,7 +739,7 @@ func waitReadyInContainer(
 		}
 
 		if ctx.Err() != nil {
-			return false, nonce, ReadyDiag{}
+			return false, nonce, strategy, ReadyDiag{}
 		}
 		rem := deadline.Sub(now())
 		if rem <= 0 {
@@ -715,11 +749,11 @@ func waitReadyInContainer(
 				_ = writeFileNoFollow(readyTimedOutPath, []byte(state.FormatReadyMarker(nonce)), 0o644, fileOwnerUID, fileOwnerGID)
 			}
 			lastDiag.Cleared = cleared
-			return false, nonce, lastDiag
+			return false, nonce, strategy, lastDiag
 		}
 		if !sleep(ctx, min(pollInterval, rem)) {
 			lastDiag.Cleared = cleared
-			return false, nonce, lastDiag
+			return false, nonce, strategy, lastDiag
 		}
 	}
 }
@@ -1138,5 +1172,6 @@ func ResolveVerifiedSpec(opts ResolveSpecOptions) (VerifiedSpec, error) {
 		VerifyEvents:         verifyEvents,
 		VerifyTimeout:        verifyTimeout,
 		Retries:              retries,
+		StrictHookReadiness:  hubExperimentEnabled(getenv, experimentSessionStartStallDetection),
 	}, nil
 }

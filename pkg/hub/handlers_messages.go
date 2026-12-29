@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sessionstall"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -429,6 +430,31 @@ func (s *Server) canReadMessageDelivery(ctx context.Context, identity Identity, 
 			return ok
 		}
 		return true
+	}
+
+	// Schedule creator visibility (ptone/scion#13099): scheduled messages keep
+	// Sender="scheduler" / SenderID="SCHEDULER" on the wire and have no
+	// conversation, so allow the scheduled event's creator in the same project
+	// to read the body-free delivery projection.
+	if s.experimentEnabled(experiments.SessionStartStallDetection) &&
+		msg.Sender == "scheduler" && msg.SenderID == "SCHEDULER" &&
+		msg.ScheduledEventID != "" && msg.ProjectID != "" && callerID != "" {
+		evt, err := s.store.GetScheduledEvent(ctx, msg.ScheduledEventID)
+		if err == nil && evt != nil &&
+			evt.ProjectID != "" && evt.ProjectID == msg.ProjectID &&
+			sessionstall.IsScheduleEventCreator(evt, identity.Type(), callerID) {
+			if identity.Type() == "agent" {
+				agentIdent, ok := identity.(AgentIdentity)
+				if !ok || agentIdent.ProjectID() != msg.ProjectID {
+					return false
+				}
+			}
+			if token != nil {
+				ok, _ := s.newSelfScopeCheck(ctx, token, permInboxRead).Decide(msg.ProjectID)
+				return ok
+			}
+			return true
+		}
 	}
 
 	if msg.ConversationID == "" {

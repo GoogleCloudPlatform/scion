@@ -19,6 +19,8 @@ package sessionstall
 import (
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -32,6 +34,13 @@ const ReasonSessionStartTimeout = "session_start_timeout"
 // DefaultTimeoutMessage is persisted when a readiness-timeout report carries
 // no pane-tail detail.
 const DefaultTimeoutMessage = "Harness did not reach SessionStart within readiness deadline"
+
+// ErrTargetSessionStalledMessage is the fire error returned when a scheduled
+// message targets an agent that stalled during initialization before reaching
+// SessionStart.
+const ErrTargetSessionStalledMessage = "target agent harness did not reach SessionStart (stalled during initialization)"
+
+const maxDeliveryFailCooldownEntries = 4096
 
 const maxDetailBytes = 400
 
@@ -182,4 +191,83 @@ func SanitizeDetail(raw string) string {
 		cut--
 	}
 	return strings.TrimSpace(collapsed[:cut])
+}
+
+// IsScheduleEventCreator reports whether (callerType, callerID) is the exact
+// creator of evt. Callers must still enforce project-scope equality
+// (evt.ProjectID == msg.ProjectID) and any scoped-token / agent-project
+// checks at the authorization boundary.
+func IsScheduleEventCreator(evt *store.ScheduledEvent, callerType, callerID string) bool {
+	if evt == nil || callerID == "" || evt.CreatedBy == "" {
+		return false
+	}
+	normalizedKind := callerType
+	if normalizedKind == "dev" {
+		normalizedKind = "user"
+	}
+	if normalizedKind != "user" && normalizedKind != "agent" {
+		return false
+	}
+	if evt.CreatedBy != callerID {
+		return false
+	}
+	if evt.InitiatorPrincipalID != "" && evt.InitiatorPrincipalID != callerID {
+		return false
+	}
+	if evt.InitiatorPrincipalKind != "" && evt.InitiatorPrincipalKind != normalizedKind {
+		return false
+	}
+	return true
+}
+
+// DeliveryFailCooldown gates async DELIVERY_FAILED creator notifications per
+// (scheduleKey, targetAgentID) so recurring schedules hitting a stalled target
+// do not spam their creator.
+type DeliveryFailCooldown struct {
+	mu      sync.Mutex
+	entries map[string]time.Time
+}
+
+// Allow reports whether a DELIVERY_FAILED notice for (scheduleKey,
+// targetAgentID) may be sent at now under cooldown. When allowed, it records
+// the cooldown window until now+cooldown.
+func (c *DeliveryFailCooldown) Allow(scheduleKey, targetAgentID string, now time.Time, cooldown time.Duration) bool {
+	if c == nil || scheduleKey == "" || targetAgentID == "" {
+		return true
+	}
+	if cooldown <= 0 {
+		return true
+	}
+	key := scheduleKey + "\x00" + targetAgentID
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]time.Time)
+	}
+	if until, ok := c.entries[key]; ok && now.Before(until) {
+		return false
+	}
+	if len(c.entries) >= maxDeliveryFailCooldownEntries {
+		for k, until := range c.entries {
+			if !now.Before(until) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= maxDeliveryFailCooldownEntries {
+			// Evict oldest entry if all are still active.
+			var oldestKey string
+			var oldestUntil time.Time
+			for k, until := range c.entries {
+				if oldestKey == "" || until.Before(oldestUntil) {
+					oldestKey = k
+					oldestUntil = until
+				}
+			}
+			if oldestKey != "" {
+				delete(c.entries, oldestKey)
+			}
+		}
+	}
+	c.entries[key] = now.Add(cooldown)
+	return true
 }

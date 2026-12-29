@@ -190,3 +190,56 @@ func TestSanitizeDetail(t *testing.T) {
 	got := SanitizeDetail(long)
 	assert.LessOrEqual(t, len(got), maxDetailBytes)
 }
+
+func TestIsScheduleEventCreator(t *testing.T) {
+	evtUser := &store.ScheduledEvent{
+		ID:        "evt-1",
+		ProjectID: "proj-1",
+		CreatedBy: "user-1",
+		InitiatorAttribution: store.InitiatorAttribution{
+			InitiatorPrincipalKind: "user",
+			InitiatorPrincipalID:   "user-1",
+		},
+	}
+	assert.True(t, IsScheduleEventCreator(evtUser, "user", "user-1"))
+	assert.True(t, IsScheduleEventCreator(evtUser, "dev", "user-1"))
+	assert.False(t, IsScheduleEventCreator(evtUser, "agent", "user-1"), "principal kind mismatch must fail")
+	assert.False(t, IsScheduleEventCreator(evtUser, "user", "user-2"), "non-creator must fail")
+	assert.False(t, IsScheduleEventCreator(evtUser, "broker", "user-1"), "broker caller must fail")
+	assert.False(t, IsScheduleEventCreator(nil, "user", "user-1"))
+	assert.False(t, IsScheduleEventCreator(evtUser, "user", ""))
+
+	evtAgent := &store.ScheduledEvent{
+		ID:        "evt-2",
+		ProjectID: "proj-1",
+		CreatedBy: "agent-1",
+		InitiatorAttribution: store.InitiatorAttribution{
+			InitiatorPrincipalKind: "agent",
+			InitiatorPrincipalID:   "agent-1",
+		},
+	}
+	assert.True(t, IsScheduleEventCreator(evtAgent, "agent", "agent-1"))
+	assert.False(t, IsScheduleEventCreator(evtAgent, "user", "agent-1"))
+
+	evtMismatch := &store.ScheduledEvent{
+		ID:        "evt-3",
+		ProjectID: "proj-1",
+		CreatedBy: "user-1",
+		InitiatorAttribution: store.InitiatorAttribution{
+			InitiatorPrincipalKind: "user",
+			InitiatorPrincipalID:   "user-other",
+		},
+	}
+	assert.False(t, IsScheduleEventCreator(evtMismatch, "user", "user-1"))
+}
+
+func TestDeliveryFailCooldown(t *testing.T) {
+	var cd DeliveryFailCooldown
+	base := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+	assert.True(t, cd.Allow("sched-1", "agent-1", base, time.Hour))
+	assert.False(t, cd.Allow("sched-1", "agent-1", base.Add(30*time.Minute), time.Hour), "within 1h cooldown must suppress")
+	assert.True(t, cd.Allow("sched-1", "agent-2", base.Add(30*time.Minute), time.Hour), "different target must be allowed")
+	assert.True(t, cd.Allow("sched-2", "agent-1", base.Add(30*time.Minute), time.Hour), "different schedule must be allowed")
+	assert.True(t, cd.Allow("sched-1", "agent-1", base.Add(time.Hour), time.Hour), "at 1h expiry must be allowed again")
+}

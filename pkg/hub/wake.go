@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sessionstall"
 )
 
 // errStillInitializing is returned by waitForAgentReady when the readiness
@@ -29,6 +31,11 @@ import (
 // Callers persist the message and hold it in the Hub DB (hold_kind=ready)
 // instead of pushing it into broker memory (ptone/scion#10319).
 var errStillInitializing = errors.New("agent still initializing at readiness timeout")
+
+// errAgentSessionStalled is returned by waitForAgentReady when the target
+// agent transitioned to stalled during initialization before reaching
+// SessionStart (ptone/scion#13099).
+var errAgentSessionStalled = errors.New(sessionstall.ErrTargetSessionStalledMessage)
 
 // legacyResumedPhase is a non-standard phase value that a resuming agent's
 // broker may report instead of the canonical state.PhaseRunning; pkg/agent/run.go
@@ -87,6 +94,9 @@ func (s *Server) waitForAgentReady(ctx context.Context, agentID string, timeout 
 
 			activity := state.Activity(agent.Activity)
 			last = activity
+			if s.experimentEnabled(experiments.SessionStartStallDetection) && sessionstall.IsSessionStalled(agent) {
+				return activity, errAgentSessionStalled
+			}
 			if (state.AgentState{Phase: phase, Activity: activity}).AcceptsInput() {
 				return activity, nil
 			}
