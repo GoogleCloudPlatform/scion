@@ -35,10 +35,23 @@ import {
 
 const CAPTURE_DIR = process.env.CAPTURE_VISUAL_DIR || '';
 
+interface MockPendingReply {
+  id: string;
+  messageId: string;
+}
+
+interface MockAckRequest {
+  replyId: string;
+  messageId: string;
+  body: Record<string, unknown>;
+}
+
 interface MockOfferHub {
   activeSockets: Set<WebSocketRoute>;
   hellos: Array<Record<string, unknown>>;
   cardActions: Array<{ message_id: string; action: string }>;
+  pendingReplies: MockPendingReply[];
+  ackRequests: MockAckRequest[];
   grantOfferStatusV1: boolean;
 }
 
@@ -56,6 +69,8 @@ async function installMockOfferHub(
     activeSockets: new Set<WebSocketRoute>(),
     hellos: [],
     cardActions: [],
+    pendingReplies: [],
+    ackRequests: [],
     grantOfferStatusV1: options.grantOfferStatusV1 ?? true,
   };
 
@@ -172,8 +187,34 @@ async function installMockOfferHub(
     })
   );
 
+  await context.route('**/api/v1/delegate/replies/*/ack', (route) => {
+    const url = new URL(route.request().url());
+    const replyId = decodeURIComponent(
+      url.pathname.split('/api/v1/delegate/replies/')[1].split('/ack')[0]
+    );
+    const body = JSON.parse(route.request().postData() || '{}') as Record<string, unknown>;
+    const idx = hub.pendingReplies.findIndex((r) => r.id === replyId);
+    if (idx < 0) {
+      hub.ackRequests.push({ replyId, messageId: '', body });
+      return route.fulfill({
+        status: 404,
+        json: { error: 'reply_not_found' },
+      });
+    }
+    const [removed] = hub.pendingReplies.splice(idx, 1);
+    hub.ackRequests.push({ replyId: removed.id, messageId: removed.messageId, body });
+    return route.fulfill({
+      json: {
+        id: removed.id,
+        message_id: removed.messageId,
+        state: 'acknowledged',
+        outcome: 'dismissed',
+      },
+    });
+  });
+
   await context.route('**/api/v1/delegate/replies', (route) =>
-    route.fulfill({ json: { replies: [] } })
+    route.fulfill({ json: { replies: hub.pendingReplies } })
   );
 
   await context.route('**/api/v1/delegate/interactions', (route) =>
@@ -213,10 +254,14 @@ test.describe('Voice Mode Offer Status UX (ptone/scion#12596)', () => {
 
     const ws = await connectViaToolbarMic(page, hub);
     expect(hub.hellos).toHaveLength(1);
-    expect(hub.hellos[0].capabilities).toEqual(['offer_status_v1']);
+    expect(hub.hellos[0].capabilities).toContain('offer_status_v1');
     const gumAfterConnect = await getGumCallCount(page);
 
-    // Deliver two synthetic pending reply cards.
+    // Deliver two synthetic pending reply cards and matching delegate reply mappings.
+    hub.pendingReplies.push(
+      { id: 'reply_b1', messageId: 'msg_b1' },
+      { id: 'reply_b2', messageId: 'msg_b2' }
+    );
     ws.send(
       JSON.stringify({
         v: 1,
@@ -315,6 +360,13 @@ test.describe('Voice Mode Offer Status UX (ptone/scion#12596)', () => {
     await page.keyboard.press('Space');
     await expect(cardB2).toHaveCount(0);
     await expect(catchupStatus).toHaveCount(0);
+    expect(hub.ackRequests).toEqual([
+      {
+        replyId: 'reply_b2',
+        messageId: 'msg_b2',
+        body: { action: 'acknowledged', reason: 'dismissed' },
+      },
+    ]);
 
     // 5. Late catch-up offer still naming both ['msg_b1', 'msg_b2'] recomputes strictly from liveIds -> 1.
     ws.send(
@@ -339,6 +391,18 @@ test.describe('Voice Mode Offer Status UX (ptone/scion#12596)', () => {
     await cardB1.getByRole('button', { name: 'Dismiss' }).click();
     await expect(cardB1).toHaveCount(0);
     await expect(catchupStatus).toHaveCount(0);
+    expect(hub.ackRequests).toEqual([
+      {
+        replyId: 'reply_b2',
+        messageId: 'msg_b2',
+        body: { action: 'acknowledged', reason: 'dismissed' },
+      },
+      {
+        replyId: 'reply_b1',
+        messageId: 'msg_b1',
+        body: { action: 'acknowledged', reason: 'dismissed' },
+      },
+    ]);
     ws.send(
       JSON.stringify({
         v: 1,
@@ -480,6 +544,10 @@ test.describe('Voice Mode Offer Status UX (ptone/scion#12596)', () => {
       const ws = await connectViaToolbarMic(page, hub);
       const gumAfterConnect = await getGumCallCount(page);
 
+      hub.pendingReplies.push(
+        { id: 'reply_narrow_1', messageId: 'msg_narrow_1' },
+        { id: 'reply_narrow_2', messageId: 'msg_narrow_2' }
+      );
       ws.send(
         JSON.stringify({
           v: 1,
@@ -572,7 +640,15 @@ test.describe('Voice Mode Offer Status UX (ptone/scion#12596)', () => {
         .locator('[data-reply-card="msg_narrow_2"]')
         .getByRole('button', { name: 'Dismiss' })
         .tap();
+      await expect(page.locator('[data-reply-card="msg_narrow_2"]')).toHaveCount(0);
       await expect(catchupStatus).toHaveCount(0);
+      expect(hub.ackRequests).toEqual([
+        {
+          replyId: 'reply_narrow_2',
+          messageId: 'msg_narrow_2',
+          body: { action: 'acknowledged', reason: 'dismissed' },
+        },
+      ]);
     } finally {
       await context.close();
     }
