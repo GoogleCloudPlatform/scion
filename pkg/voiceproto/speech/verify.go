@@ -212,12 +212,14 @@ func tokenizeWithKeys(s string) tokenizedText {
 	var pendingHom []string
 	var pendingSign []string
 	var pendingNeg []string
+	var pendingStart []int
+	var pendingEnd []int
 	flushPending := func() {
 		if len(pendingRaw) == 0 {
 			return
 		}
 		pendingSpan := make([]string, len(pendingRaw))
-		fToks, fSpan, fHom, fSign, fNeg := foldTokensWithNegKeys(pendingRaw, pendingSpan, pendingHom, pendingSign, pendingNeg)
+		fToks, fSpan, fHom, fSign, fNeg := foldTokensWithKeysInternal(pendingRaw, pendingSpan, pendingHom, pendingSign, pendingNeg, rs, pendingStart, pendingEnd, true)
 		toks = append(toks, fToks...)
 		spanKeys = append(spanKeys, fSpan...)
 		homKeys = append(homKeys, fHom...)
@@ -227,12 +229,14 @@ func tokenizeWithKeys(s string) tokenizedText {
 		pendingHom = pendingHom[:0]
 		pendingSign = pendingSign[:0]
 		pendingNeg = pendingNeg[:0]
+		pendingStart = pendingStart[:0]
+		pendingEnd = pendingEnd[:0]
 	}
 
 	var prevMeta standaloneFieldMeta
 	prevPendingIdx := -1
 	for idx, f := range fields {
-		fieldRaw, fieldHom, fieldSign, fieldNeg, fieldMeta := rawTokensInRange(rs, f.start, f.end)
+		fieldRaw, fieldHom, fieldSign, fieldNeg, fieldMeta, fieldStart, fieldEnd := rawTokensInRange(rs, f.start, f.end)
 		if f.isSpan {
 			flushPending()
 			prevMeta = standaloneFieldMeta{}
@@ -266,6 +270,8 @@ func tokenizeWithKeys(s string) tokenizedText {
 		pendingHom = append(pendingHom, fieldHom...)
 		pendingSign = append(pendingSign, fieldSign...)
 		pendingNeg = append(pendingNeg, fieldNeg...)
+		pendingStart = append(pendingStart, fieldStart...)
+		pendingEnd = append(pendingEnd, fieldEnd...)
 		if len(fieldNeg) == 1 && fieldMeta.word != "" {
 			prevMeta = fieldMeta
 			prevPendingIdx = len(pendingNeg) - 1
@@ -429,17 +435,287 @@ func isStandaloneProseContraction(rs []rune, start, end, curStart, curEnd, aposL
 	return allLeadingProsePunct(rs, start, curStart) && allTrailingProsePunct(rs, curEnd, end)
 }
 
-func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string, []string, standaloneFieldMeta) {
+func isNumberWord(t string) bool {
+	if _, ok := onesWords[t]; ok {
+		return true
+	}
+	_, ok := tensWords[t]
+	return ok
+}
+
+func isOpeningDelimiter(r rune) bool {
+	switch r {
+	case '(', '[', '{', '"', '\'', '\u201c', '\u2018', '`':
+		return true
+	}
+	return false
+}
+
+func isSignRune(r rune) bool {
+	return r == '-' || r == '+' || r == '\u2212'
+}
+
+// hasOnlyOpeningDelimitersBefore reports whether the leading prefix of the
+// whitespace-delimited field before rs[pos] consists exclusively of opening
+// delimiters (rejecting identifier prefixes hidden behind delimiters such as
+// "#(5%)" or "foo(5%)").
+func hasOnlyOpeningDelimitersBefore(rs []rune, pos int) bool {
+	for i := pos - 1; i >= 0; i-- {
+		if unicode.IsSpace(rs[i]) {
+			return true
+		}
+		if !isOpeningDelimiter(rs[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasAmbiguousWrapperBefore reports whether looking backwards from rs[pos]
+// across any sequence of opening delimiters and horizontal whitespace (without
+// crossing line breaks) encounters at least one opening delimiter preceded by
+// a sign ('-', '+', U+2212) or by a non-delimiter prefix attached directly to
+// an opening delimiter (such as "#( 5%)" or "-( (5%) )").
+func hasAmbiguousWrapperBefore(rs []rune, pos int) bool {
+	k := pos - 1
+	sawDelim := false
+	for k >= 0 && (isOpeningDelimiter(rs[k]) || isHorizontalSpace(rs[k])) {
+		if isOpeningDelimiter(rs[k]) {
+			sawDelim = true
+		}
+		k--
+	}
+	if !sawDelim || k < 0 {
+		return false
+	}
+	if isSignRune(rs[k]) {
+		return true
+	}
+	return !unicode.IsSpace(rs[k]) && k+1 < pos && isOpeningDelimiter(rs[k+1])
+}
+
+// hasStandaloneLeftBoundary reports whether a numeric token starting at
+// rs[start] has a standalone left boundary (start of text, whitespace, or an
+// unsigned opening delimiter prefix), allowing an optional unary sign (-, +,
+// U+2212) with optional horizontal whitespace between the sign and the number.
+// Identifier prefixes (#5, @5, #(5), build-5, foo_5, org/75, item:5), signed
+// opening wrappers (- (five percent), + (5 percent), − ((5%)), -( (5%) )),
+// currency prefixes ($5), leading dots/commas (.5, ,100), and compact hyphen
+// ranges (5-10) return false.
+func hasStandaloneLeftBoundary(rs []rune, start int) bool {
+	if start <= 0 {
+		return true
+	}
+	prev := rs[start-1]
+	if unicode.IsSpace(prev) || isOpeningDelimiter(prev) {
+		if isOpeningDelimiter(prev) && !hasOnlyOpeningDelimitersBefore(rs, start) {
+			return false
+		}
+		if hasAmbiguousWrapperBefore(rs, start) {
+			return false
+		}
+		if isHorizontalSpace(prev) {
+			k := start - 1
+			for k >= 0 && isHorizontalSpace(rs[k]) {
+				k--
+			}
+			if k >= 0 && isSignRune(rs[k]) && hasAmbiguousWrapperBefore(rs, k) {
+				return false
+			}
+		}
+		return true
+	}
+	k := start - 1
+	for k >= 0 && isHorizontalSpace(rs[k]) {
+		k--
+	}
+	if k < 0 {
+		return false
+	}
+	switch rs[k] {
+	case '-', '+', '\u2212':
+		if unarySignBefore(rs, start) == "" {
+			return false
+		}
+		if !hasOnlyOpeningDelimitersBefore(rs, k) {
+			return false
+		}
+		return !hasAmbiguousWrapperBefore(rs, k)
+	default:
+		return false
+	}
+}
+
+// hasValidRawNumericSpan reports whether rs[start:end] is a valid raw numeric
+// literal for standalone percentage folding before comma stripping: either a
+// plain ASCII integer/decimal (^\d+(\.\d+)?$) or a properly thousands-grouped
+// ASCII integer/decimal without leading-zero groups (^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$).
+// Rejects comma fractions ("7,5", "0,5", "10,25"), leading-zero thousands
+// groups ("0,125", "00,125", "0,000", "0,125.5"), malformed groups ("1,00",
+// "12,34", "1234,567", "1,23.4"), mixed decimal/grouping errors ("1.000,5"),
+// and version/unit tokens.
+func hasValidRawNumericSpan(rs []rune, start, end int) bool {
+	if start < 0 || end <= start || end > len(rs) {
+		return false
+	}
+	span := rs[start:end]
+	dotIdx := -1
+	hasComma := false
+	for i, r := range span {
+		switch {
+		case r >= '0' && r <= '9':
+		case r == '.':
+			if dotIdx >= 0 {
+				return false
+			}
+			dotIdx = i
+		case r == ',':
+			if dotIdx >= 0 {
+				return false
+			}
+			hasComma = true
+		default:
+			return false
+		}
+	}
+	intPart := span
+	if dotIdx >= 0 {
+		intPart = span[:dotIdx]
+		fracPart := span[dotIdx+1:]
+		if len(intPart) == 0 || len(fracPart) == 0 {
+			return false
+		}
+	}
+	if !hasComma {
+		return len(intPart) > 0
+	}
+	if intPart[0] < '1' || intPart[0] > '9' {
+		return false
+	}
+	groupLen := 0
+	firstGroup := true
+	for _, r := range intPart {
+		if r == ',' {
+			if firstGroup {
+				if groupLen < 1 || groupLen > 3 {
+					return false
+				}
+				firstGroup = false
+			} else {
+				if groupLen != 3 {
+					return false
+				}
+			}
+			groupLen = 0
+		} else {
+			groupLen++
+		}
+	}
+	return !firstGroup && groupLen == 3
+}
+
+// hasContiguousRawSpelling reports whether rs[start:end] matches want rune-for-
+// rune with zero stripped internal punctuation (such as '.' or '\” inside
+// "fi.ve", "per.cent", "per'cent", "se.venty", or "hun.dred").
+func hasContiguousRawSpelling(rs []rune, start, end int, want string) bool {
+	if start < 0 || end < start || end > len(rs) {
+		return false
+	}
+	if end-start != len(want) {
+		return false
+	}
+	for i := 0; i < len(want); i++ {
+		if rs[start+i] != rune(want[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidCompoundNumberGap reports whether the raw runes between two folded
+// number words (e.g. "seventy-five", "seventy five", "one hundred") are a
+// single hyphen or one or more horizontal spaces (never newlines or other
+// punctuation).
+func isValidCompoundNumberGap(rs []rune, endA, startB int) bool {
+	if endA > startB || startB > len(rs) {
+		return false
+	}
+	gap := rs[endA:startB]
+	if len(gap) == 0 {
+		return false
+	}
+	if len(gap) == 1 && gap[0] == '-' {
+		return true
+	}
+	for _, r := range gap {
+		if !isHorizontalSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// isStandalonePercentGap reports whether the raw runes between the end of a
+// standalone numeric token and the start of "%" or "percent" consist solely of
+// horizontal whitespace (0+ for "%", 1+ for "percent"), blocking newlines and
+// any intervening punctuation.
+func isStandalonePercentGap(rs []rune, prevEnd, curStart int, requireSpace bool) bool {
+	if prevEnd < 0 || prevEnd > curStart || curStart > len(rs) {
+		return false
+	}
+	if requireSpace && curStart == prevEnd {
+		return false
+	}
+	for _, r := range rs[prevEnd:curStart] {
+		if !isHorizontalSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isTrailingPercentPunctuation(r rune) bool {
+	switch r {
+	case '.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '\u201d', '\u2019', '\u2014', '\u2013', '\u2026':
+		return true
+	}
+	return false
+}
+
+// hasStandalonePercentRightBoundary reports whether the entire trailing suffix
+// of the whitespace-delimited field after "%" or "percent" (rs[end:] up to the
+// next whitespace or end-of-text) consists exclusively of ordinary sentence or
+// closing punctuation. Rejects double "%%", direct identifier attachments
+// ("5%foo", "5%/sec", "5%_rate", "5%#", "5%@x"), and punctuation hiding
+// identifier attachment in the same field ("5 percent:#", "5 percent.com",
+// "5 percent.1", "5 percent,1", "5 percent:job", "5 percent./foo").
+func hasStandalonePercentRightBoundary(rs []rune, end int) bool {
+	for i := end; i < len(rs); i++ {
+		r := rs[i]
+		if unicode.IsSpace(r) {
+			return true
+		}
+		if !isTrailingPercentPunctuation(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string, []string, standaloneFieldMeta, []int, []int) {
 	var raw []string
 	var homographKeys []string
 	var signKeys []string
 	var negKeys []string
 	var meta standaloneFieldMeta
+	var tokStart []int
+	var tokEnd []int
 	tokenCount := 0
 	var cur []rune
 	var curApos []rune
 	curStart := -1
-	flush := func(curEnd int) {
+	curEnd := -1
+	flush := func() {
 		if len(cur) > 0 {
 			tok := string(cur)
 			aposTok := string(curApos)
@@ -447,6 +723,8 @@ func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string, 
 				isStandaloneProseContraction(rs, start, end, curStart, curEnd, len(curApos)) {
 				for _, et := range expanded {
 					raw = append(raw, et)
+					tokStart = append(tokStart, curStart)
+					tokEnd = append(tokEnd, curEnd)
 					if apostropheHomographWords[et] {
 						homographKeys = append(homographKeys, et)
 					} else {
@@ -458,12 +736,14 @@ func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string, 
 				meta = standaloneFieldMeta{}
 			} else {
 				raw = append(raw, tok)
+				tokStart = append(tokStart, curStart)
+				tokEnd = append(tokEnd, curEnd)
 				if apostropheHomographWords[tok] {
 					homographKeys = append(homographKeys, aposTok)
 				} else {
 					homographKeys = append(homographKeys, "")
 				}
-				if isNumberToken(tok) && curStart >= 0 {
+				if (isNumberToken(tok) || isNumberWord(tok)) && curStart >= 0 {
 					signKeys = append(signKeys, unarySignBefore(rs, curStart))
 				} else {
 					signKeys = append(signKeys, "")
@@ -485,6 +765,7 @@ func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string, 
 			cur = cur[:0]
 			curApos = curApos[:0]
 			curStart = -1
+			curEnd = -1
 		}
 	}
 	for i := start; i < end; i++ {
@@ -496,6 +777,7 @@ func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string, 
 			}
 			cur = append(cur, r)
 			curApos = append(curApos, r)
+			curEnd = i + 1
 		case (r == '\'' || r == '’') && i > start && i+1 < end &&
 			unicode.IsLetter(rs[i-1]) && unicode.IsLetter(rs[i+1]):
 			// Folded token strips the apostrophe ("it's" -> "its"), while
@@ -510,12 +792,23 @@ func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string, 
 		case r == '.' && i > start && i+1 < end && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
 			cur = append(cur, r) // decimals stay whole
 			curApos = append(curApos, r)
+			curEnd = i + 1
+		case r == '%':
+			flush()
+			raw = append(raw, "%")
+			homographKeys = append(homographKeys, "")
+			signKeys = append(signKeys, "")
+			negKeys = append(negKeys, "")
+			tokStart = append(tokStart, i)
+			tokEnd = append(tokEnd, i+1)
+			meta = standaloneFieldMeta{}
+			tokenCount++
 		default:
-			flush(i)
+			flush()
 		}
 	}
-	flush(end)
-	return raw, homographKeys, signKeys, negKeys, meta
+	flush()
+	return raw, homographKeys, signKeys, negKeys, meta, tokStart, tokEnd
 }
 
 func isSignPrefixCurrency(r rune) bool {
@@ -645,15 +938,31 @@ func foldNumbers(in []string) []string {
 // len(tokens) by construction. Any nil key slice is skipped; any non-nil key
 // slice whose length differs from len(raw) fails closed by returning nil.
 func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outSpanKeys, outHomKeys, outSignKeys []string) {
-	tokens, outSpanKeys, outHomKeys, outSignKeys, _ = foldTokensWithNegKeys(raw, spanKeys, homKeys, signKeys, nil)
+	tokens, outSpanKeys, outHomKeys, outSignKeys, _ = foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, nil, nil, nil, nil, false)
 	return tokens, outSpanKeys, outHomKeys, outSignKeys
 }
 
 func foldTokensWithNegKeys(raw, spanKeys, homKeys, signKeys, negKeys []string) (tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys []string) {
+	return foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys, nil, nil, nil, false)
+}
+
+// foldTokensWithKeysInternal implements foldTokensWithKeys/foldTokensWithNegKeys
+// and, when foldPercent is true (used only for non-span runs inside
+// tokenizeWithKeys), binds standalone percentage eligibility on BOTH symbol
+// ("%") and spoken ("percent") sides against the raw rune slice before
+// punctuation loss while preserving 1:1 key-slice alignment across span,
+// homograph, sign, and negative-form keys. Non-standalone symbol "%" is emitted
+// as "%raw" so it never collides with standalone "%" or spoken "percent".
+func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []string, rs []rune, tokStart, tokEnd []int, foldPercent bool) (tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys []string) {
 	if (spanKeys != nil && len(spanKeys) != len(raw)) ||
 		(homKeys != nil && len(homKeys) != len(raw)) ||
 		(signKeys != nil && len(signKeys) != len(raw)) ||
-		(negKeys != nil && len(negKeys) != len(raw)) {
+		(negKeys != nil && len(negKeys) != len(raw)) ||
+		(tokStart != nil && len(tokStart) != len(raw)) ||
+		(tokEnd != nil && len(tokEnd) != len(raw)) {
+		return nil, nil, nil, nil, nil
+	}
+	if foldPercent && (rs == nil || tokStart == nil || tokEnd == nil) {
 		return nil, nil, nil, nil, nil
 	}
 	tokens = make([]string, 0, len(raw))
@@ -692,6 +1001,9 @@ func foldTokensWithNegKeys(raw, spanKeys, homKeys, signKeys, negKeys []string) (
 	canFoldAcross := func(i int) bool {
 		return spanKeys == nil || spanKeys[i] == spanKeys[i+1]
 	}
+	lastStandaloneNum := false
+	lastNumEnd := -1
+	lastSpanKey := ""
 	for i := 0; i < len(raw); i++ {
 		w := raw[i]
 		kSpan := keyAt(spanKeys, i)
@@ -699,6 +1011,12 @@ func foldTokensWithNegKeys(raw, spanKeys, homKeys, signKeys, negKeys []string) (
 		kSign := keyAt(signKeys, i)
 		kNeg := keyAt(negKeys, i)
 		if n, ok := tensWords[w]; ok {
+			numStart, numEnd := -1, -1
+			rawOK := true
+			if tokStart != nil {
+				numStart, numEnd = tokStart[i], tokEnd[i]
+				rawOK = hasContiguousRawSpelling(rs, tokStart[i], tokEnd[i], w)
+			}
 			if i+1 < len(raw) && canFoldAcross(i) {
 				if u, ok := onesWords[raw[i+1]]; ok && u >= 1 && u <= 9 {
 					n += u
@@ -714,14 +1032,29 @@ func foldTokensWithNegKeys(raw, spanKeys, homKeys, signKeys, negKeys []string) (
 					if kNeg == "" {
 						kNeg = keyAt(negKeys, i+1)
 					}
+					if tokStart != nil {
+						rawOK = rawOK &&
+							isValidCompoundNumberGap(rs, tokEnd[i], tokStart[i+1]) &&
+							hasContiguousRawSpelling(rs, tokStart[i+1], tokEnd[i+1], raw[i+1])
+						numEnd = tokEnd[i+1]
+					}
 					i++
 				}
 			}
 			tokens = append(tokens, strconv.Itoa(n))
 			appendKeys(kSpan, kHom, kSign, kNeg)
+			lastStandaloneNum = foldPercent && rawOK && hasStandaloneLeftBoundary(rs, numStart)
+			lastNumEnd = numEnd
+			lastSpanKey = kSpan
 			continue
 		}
 		if n, ok := onesWords[w]; ok {
+			numStart, numEnd := -1, -1
+			rawOK := true
+			if tokStart != nil {
+				numStart, numEnd = tokStart[i], tokEnd[i]
+				rawOK = hasContiguousRawSpelling(rs, tokStart[i], tokEnd[i], w)
+			}
 			if i+1 < len(raw) && canFoldAcross(i) && raw[i+1] == "hundred" {
 				n *= 100
 				if kSpan == "" {
@@ -736,20 +1069,90 @@ func foldTokensWithNegKeys(raw, spanKeys, homKeys, signKeys, negKeys []string) (
 				if kNeg == "" {
 					kNeg = keyAt(negKeys, i+1)
 				}
+				if tokStart != nil {
+					rawOK = rawOK &&
+						isValidCompoundNumberGap(rs, tokEnd[i], tokStart[i+1]) &&
+						hasContiguousRawSpelling(rs, tokStart[i+1], tokEnd[i+1], raw[i+1])
+					numEnd = tokEnd[i+1]
+				}
 				i++
 			}
 			tokens = append(tokens, strconv.Itoa(n))
 			appendKeys(kSpan, kHom, kSign, kNeg)
+			lastStandaloneNum = foldPercent && rawOK && hasStandaloneLeftBoundary(rs, numStart)
+			lastNumEnd = numEnd
+			lastSpanKey = kSpan
+			continue
+		}
+		if foldPercent && w == "%" {
+			if lastStandaloneNum &&
+				(spanKeys == nil || kSpan == lastSpanKey) &&
+				isStandalonePercentGap(rs, lastNumEnd, tokStart[i], false) &&
+				hasStandalonePercentRightBoundary(rs, tokEnd[i]) {
+				tokens = append(tokens, "%")
+			} else {
+				tokens = append(tokens, "%raw")
+			}
+			appendKeys(kSpan, kHom, kSign, kNeg)
+			lastStandaloneNum = false
+			lastNumEnd = -1
+			lastSpanKey = kSpan
+			continue
+		}
+		if foldPercent && w == "percent" {
+			if lastStandaloneNum &&
+				(spanKeys == nil || kSpan == lastSpanKey) &&
+				hasContiguousRawSpelling(rs, tokStart[i], tokEnd[i], "percent") &&
+				isStandalonePercentGap(rs, lastNumEnd, tokStart[i], true) &&
+				hasStandalonePercentRightBoundary(rs, tokEnd[i]) {
+				tokens = append(tokens, "%")
+			} else {
+				tokens = append(tokens, "percent")
+			}
+			appendKeys(kSpan, kHom, kSign, kNeg)
+			lastStandaloneNum = false
+			lastNumEnd = -1
+			lastSpanKey = kSpan
 			continue
 		}
 		tokens = append(tokens, w)
 		appendKeys(kSpan, kHom, kSign, kNeg)
+		if foldPercent && isPureNumberToken(w) && hasValidRawNumericSpan(rs, tokStart[i], tokEnd[i]) && hasStandaloneLeftBoundary(rs, tokStart[i]) {
+			lastStandaloneNum = true
+			lastNumEnd = tokEnd[i]
+		} else {
+			lastStandaloneNum = false
+			lastNumEnd = -1
+		}
+		lastSpanKey = kSpan
 	}
 	return tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys
 }
 
 func isNumberToken(t string) bool {
 	return t != "" && unicode.IsDigit([]rune(t)[0])
+}
+
+// isPureNumberToken reports whether t is a plain ASCII integer or single-dot
+// decimal token, excluding version strings ("1.2.3") and unit-suffixed or
+// alphanumeric tokens ("5ms", "1st").
+func isPureNumberToken(t string) bool {
+	if t == "" {
+		return false
+	}
+	dotSeen := false
+	for i := 0; i < len(t); i++ {
+		c := t[i]
+		if c >= '0' && c <= '9' {
+			continue
+		}
+		if c == '.' && !dotSeen && i > 0 && i+1 < len(t) {
+			dotSeen = true
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // numbersEqual reports whether both token lists carry the same numbers in the

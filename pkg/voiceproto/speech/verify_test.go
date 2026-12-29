@@ -236,9 +236,9 @@ func TestVerifyTranscript_RejectionGuards(t *testing.T) {
 		transcript string
 		want       VerifyReason
 	}{
-		// Must not broaden acceptance of spoken percent on short lines.
-		{"short percent spoken still rejected", "Coverage reached 75% on main.", "Coverage reached 75 percent on main.", VerifyMismatch},
-		{"short spelled percent still rejected", "Coverage reached 75% on main.", "Coverage reached seventy-five percent on main.", VerifyMismatch},
+		// Narrow FP-05 accepts faithful integer percentages (% <-> percent).
+		{"short percent spoken accepted", "Coverage reached 75% on main.", "Coverage reached 75 percent on main.", VerifyOK},
+		{"short spelled percent accepted", "Coverage reached 75% on main.", "Coverage reached seventy-five percent on main.", VerifyOK},
 		// Existing folded hundred equivalents stay accepted.
 		{"twelve hundred matches 1200", "Processed 1,200 rows cleanly.", "Processed twelve hundred rows cleanly.", VerifyOK},
 		// Faithful controls for bound scales, bound zones, signed offsets, and repeated values.
