@@ -25,11 +25,25 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { admin, createProject, openArtifact, publish } from './fixtures.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const KIT_DIR = resolve(HERE, '../../../pkg/artifacts/testdata/html-review');
+
+async function scrollFrameTargetIntoView(page: Page, target: Locator): Promise<void> {
+  await target.scrollIntoViewIfNeeded();
+  // Let Chromium commit the parent scroll container's compositor frame so the
+  // sandboxed OOPIF hit-test rect matches the post-scroll coordinates before
+  // dispatching pointer input.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+  );
+}
 
 async function setHtmlReviewsExperiment(value: boolean | null): Promise<void> {
   const read = await admin('GET', '/api/v1/admin/experiments');
@@ -125,10 +139,9 @@ test.describe('HTML review visible feedback and expanded layout (#12091)', () =>
     // Helper becomes ready and discussion finishes loading.
     await expect(page.locator('.html-toolbar-add-comment')).toContainText('Add comment');
     await expect(page.locator('scion-html-review-panel .gutter')).toContainText('Open threads');
-    await frameLocator.locator('[data-review-id="pricing-annual"]').scrollIntoViewIfNeeded();
-    await frameLocator
-      .locator('[data-review-id="pricing-annual"]')
-      .click({ button: 'right', position: { x: 8, y: 8 } });
+    const annualTarget = frameLocator.locator('[data-review-id="pricing-annual"]');
+    await scrollFrameTargetIntoView(page, annualTarget);
+    await annualTarget.click({ button: 'right', position: { x: 8, y: 8 } });
 
     const noteDialog = page.locator('scion-review-note-dialog');
     const noteTextarea = noteDialog.locator('textarea, sl-textarea textarea').first();
@@ -256,9 +269,9 @@ test.describe('HTML review visible feedback and expanded layout (#12091)', () =>
     await expect(page.locator('scion-html-review-panel')).toBeVisible();
 
     // 8. Save a private draft, then open the Review-on new tab link -> expanded Review + draft loaded.
-    await frameLocator
-      .locator('[data-review-id="pricing-monthly"]')
-      .click({ button: 'right', position: { x: 8, y: 8 } });
+    const monthlyTarget = frameLocator.locator('[data-review-id="pricing-monthly"]');
+    await scrollFrameTargetIntoView(page, monthlyTarget);
+    await monthlyTarget.click({ button: 'right', position: { x: 8, y: 8 } });
     await expect(noteTextarea).toBeVisible();
     await noteTextarea.fill('Monthly draft persists across tabs');
     await noteDialog.locator('sl-button[variant="primary"]').click();
@@ -403,7 +416,7 @@ test.describe('HTML review visible feedback and expanded layout (#12091)', () =>
 
     const frameLocator = page.frameLocator('.untrusted iframe');
     const northCell = frameLocator.locator('[data-review-id="regional-units-north"]');
-    await northCell.scrollIntoViewIfNeeded();
+    await scrollFrameTargetIntoView(page, northCell);
     await expect(northCell).toBeVisible();
 
     // Add a private comment on the scrolled dense-table target.
@@ -569,6 +582,7 @@ test.describe('HTML review visible feedback and expanded layout (#12091)', () =>
     await expect(ridgeCell).toBeVisible();
 
     // Add a private comment on Ridge's ticket cell.
+    await scrollFrameTargetIntoView(page, ridgeCell);
     await ridgeCell.click({ button: 'right', position: { x: 8, y: 8 } });
     const noteDialog = page.locator('scion-review-note-dialog');
     const noteTextarea = noteDialog.locator('textarea, sl-textarea textarea').first();
