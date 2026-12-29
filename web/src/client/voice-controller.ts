@@ -1044,6 +1044,10 @@ export class VoiceController {
                 : {}),
             });
           }
+          // Wake mounted Updates panels on session.ready (even when badge count
+          // is unchanged) so updates missed while SSE was disconnected reconcile.
+          // Unmounted sessions already applied ready.proactive_pending_count above.
+          this.notifyProactiveUpdateWake(undefined, { hydrateWhenUnmounted: false });
           const savedSink = getVoiceProactiveStore().getState().selectedOutputSinkId;
           if (savedSink) {
             void this.setOutputSink(savedSink);
@@ -5760,6 +5764,16 @@ export class VoiceController {
     }
   }
 
+  private notifyProactiveUpdateWake(
+    updateId?: string,
+    options?: { hydrateWhenUnmounted?: boolean }
+  ): void {
+    if (this.wsClient.connectionState !== 'connected' || !this.wsClient.proactiveGranted) {
+      return;
+    }
+    getVoiceProactiveStore().notifyLiveUpdateWake(updateId, options);
+  }
+
   private handleControlMessage(msg: ServerVoiceMessage): void {
     switch (msg.type) {
       case 'session.help': {
@@ -5796,13 +5810,14 @@ export class VoiceController {
         ) {
           this.clearProactiveUpdateCaptions([msg.update_id]);
         }
-        getVoiceProactiveStore().notifyLiveUpdateWake(msg.update_id);
+        this.notifyProactiveUpdateWake(msg.update_id);
         this.notify();
         break;
       }
 
       case 'proactive.digest': {
         this.lastProactiveDigest = msg;
+        this.notifyProactiveUpdateWake();
         this.notify();
         break;
       }

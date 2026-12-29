@@ -1576,11 +1576,15 @@ describe('live WS wake, full paginated Refresh, cursor semantics, and concurrenc
       summary?: string;
     }
   ): void {
-    (
-      controller as unknown as {
-        handleControlMessage(msg: Record<string, unknown>): void;
-      }
-    ).handleControlMessage({
+    const internal = controller as unknown as {
+      wsClient: { state: string; grantedCapabilities: string[] };
+      handleControlMessage(msg: Record<string, unknown>): void;
+    };
+    internal.wsClient.state = 'connected';
+    if (!internal.wsClient.grantedCapabilities.includes('proactive')) {
+      internal.wsClient.grantedCapabilities.push('proactive');
+    }
+    internal.handleControlMessage({
       v: 1,
       type: 'proactive.card',
       epoch: 1,

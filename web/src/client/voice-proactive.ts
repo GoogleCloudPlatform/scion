@@ -755,19 +755,26 @@ export class VoiceProactiveStore {
   }
 
   /**
-   * Routes a live proactive update signal (such as a WS `proactive.card`
-   * notification) through the existing authorized wake path so mounted panels
-   * refresh authorized cards while unmounted sessions fall back to badge
-   * hydration. Never exposes raw WS payload fields.
+   * Routes a live proactive update signal (such as a WS `session.ready`,
+   * `proactive.card`, or `proactive.digest` notification) through the existing
+   * authorized wake path so mounted panels refresh authorized cards while
+   * unmounted sessions optionally fall back to badge hydration. Never exposes
+   * raw WS payload fields.
    */
-  notifyLiveUpdateWake(updateId?: string): void {
-    this.handleLiveWake({
-      kind: 'update_changed',
-      ...(updateId ? { update_id: updateId } : {}),
-    });
+  notifyLiveUpdateWake(updateId?: string, options?: { hydrateWhenUnmounted?: boolean }): void {
+    this.handleLiveWake(
+      {
+        kind: 'update_changed',
+        ...(updateId ? { update_id: updateId } : {}),
+      },
+      options
+    );
   }
 
-  private handleLiveWake(detail: VoiceProactiveWakeDetail): void {
+  private handleLiveWake(
+    detail: VoiceProactiveWakeDetail,
+    options?: { hydrateWhenUnmounted?: boolean }
+  ): void {
     if (detail.kind === 'device_changed' || detail.kind === 'visibility') {
       void this.hydrateDevicePermission();
     }
@@ -775,7 +782,7 @@ export class VoiceProactiveStore {
       for (const listener of this.wakeListeners) {
         listener(detail);
       }
-    } else if (detail.kind !== 'device_changed') {
+    } else if (detail.kind !== 'device_changed' && options?.hydrateWhenUnmounted !== false) {
       void this.hydrateUnreadCount();
     }
   }
