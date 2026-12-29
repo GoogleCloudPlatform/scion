@@ -3205,6 +3205,8 @@ export class ScionPageArtifactDetail extends LitElement {
           path: this.entry.path,
           url: view.url,
           owner,
+          artifactId: this.data.artifact.id,
+          ...(v ? { seq: v.seq } : {}),
           ...(app ? { app } : {}),
         };
       } else if (this.entry && this.wantsStandaloneFullscreen()) {
@@ -5244,6 +5246,8 @@ export class ScionPageArtifactDetail extends LitElement {
       ></scion-chat-file-preview>
       <scion-artifact-standalone-view
         .target=${this.standaloneView}
+        .reviewEnabled=${this.canReviewStandaloneHtml}
+        .reviewActive=${this.htmlReviewOpen}
         .liveRefreshEnabled=${this.canShowLiveToggle}
         .liveRefreshActive=${this.liveEnabled}
         .availableSeq=${this.liveAvailableSeq}
@@ -5258,6 +5262,7 @@ export class ScionPageArtifactDetail extends LitElement {
           this.closeStandaloneView();
           this.onArtifactOpenPreview(e.detail);
         }}
+        @standalone-view-review=${this.onStandaloneReview}
         @standalone-view-close=${this.closeStandaloneView}
       ></scion-artifact-standalone-view>
     `;
@@ -5709,8 +5714,20 @@ export class ScionPageArtifactDetail extends LitElement {
       path: f.path,
       url: this.view.url,
       owner,
+      artifactId: this.data.artifact.id,
+      ...(v ? { seq: v.seq } : {}),
       ...(app ? { app } : {}),
     });
+  }
+
+  private get canReviewStandaloneHtml(): boolean {
+    return (
+      this.standaloneView?.kind === 'html' &&
+      isFeatureEnabled(ARTIFACTS_HTML_REVIEWS_FLAG) &&
+      !this.viewExpired &&
+      Boolean(this.data?.version) &&
+      Boolean(this.entry && rendererFor(this.entry.mediaType) === 'html')
+    );
   }
 
   private closeStandaloneView = (): void => {
@@ -5725,6 +5742,34 @@ export class ScionPageArtifactDetail extends LitElement {
         replaceSearch(params);
       }
     }
+  };
+
+  private onStandaloneReview = (
+    e?: CustomEvent<{ artifactId?: string; seq?: number; path?: string }>
+  ): void => {
+    const target = this.standaloneView?.kind === 'html' ? this.standaloneView : null;
+    const expectedArtifactId = e?.detail?.artifactId ?? target?.artifactId;
+    const expectedSeq = e?.detail?.seq ?? target?.seq;
+    const expectedPath = e?.detail?.path ?? target?.path;
+    this.closeStandaloneView();
+    if (!isFeatureEnabled(ARTIFACTS_HTML_REVIEWS_FLAG) || this.viewExpired) return;
+    const art = this.data?.artifact;
+    const v = this.data?.version;
+    const entry = this.entry;
+    if (!art || !v || !entry || rendererFor(entry.mediaType) !== 'html') return;
+    if (
+      (expectedArtifactId !== undefined && art.id !== expectedArtifactId) ||
+      (expectedSeq !== undefined && v.seq !== expectedSeq) ||
+      (expectedPath !== undefined && entry.path !== expectedPath)
+    ) {
+      return;
+    }
+    this.tab = 'preview';
+    const tabGroup = this.shadowRoot?.querySelector('sl-tab-group') as
+      | (HTMLElement & { show?: (panel: string) => void })
+      | null;
+    tabGroup?.show?.('preview');
+    void this.openHtmlReview(v);
   };
 
   private entryAction(f: ArtifactFile, seq: number): TemplateResult {
@@ -6544,16 +6589,25 @@ export class ScionPageArtifactDetail extends LitElement {
                     <sl-icon name="chat-left-text"></sl-icon>
                     Discussion (${openCount + pendingCount})
                   </button>
-                  <sl-button
-                    size="small"
-                    class="html-open-new-tab"
-                    href=${this.htmlOpenInNewTabHref(v)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
-                    Open in new tab
-                  </sl-button>
+                  ${this.standaloneMode
+                    ? html`<sl-button
+                        size="small"
+                        class="standalone-open-view"
+                        @click=${(): void => this.openStandaloneHtml(f)}
+                      >
+                        <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                        Open in full view
+                      </sl-button>`
+                    : html`<sl-button
+                        size="small"
+                        class="html-open-new-tab"
+                        href=${this.htmlOpenInNewTabHref(v)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                        Open in new tab
+                      </sl-button>`}
                   <sl-button
                     size="small"
                     class="html-exit-expanded"
@@ -6619,7 +6673,7 @@ export class ScionPageArtifactDetail extends LitElement {
                     ? nothing
                     : html`<span class="buttons">
                         ${this.renderAppModeControl(v)}
-                        ${!this.standaloneMode && isFeatureEnabled(ARTIFACTS_HTML_REVIEWS_FLAG)
+                        ${isFeatureEnabled(ARTIFACTS_HTML_REVIEWS_FLAG)
                           ? html`<sl-button
                               size="small"
                               variant=${this.htmlReviewOpen ? 'primary' : 'default'}
@@ -7012,6 +7066,16 @@ export class ScionPageArtifactDetail extends LitElement {
         if (!allow) return;
       }
       this.teardownHtmlReview();
+      return;
+    }
+    await this.openHtmlReview(v, startExpanded);
+  }
+
+  private async openHtmlReview(v: ArtifactVersion, startExpanded = false): Promise<void> {
+    if (this.htmlReviewOpen) {
+      if (startExpanded && !this.htmlReviewExpanded) {
+        this.setHtmlReviewExpanded(true);
+      }
       return;
     }
     const gen = ++this.htmlReviewGen;

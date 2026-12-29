@@ -27,10 +27,85 @@
  *   full-screen artifact view with the fixed "Back to Scion" control.
  */
 
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 
-import { artifactPage, createProject, openArtifact, publish, setExperiments } from './fixtures.js';
+import { createSession } from '../harness/auth.js';
+import {
+  admin,
+  artifactPage,
+  createProject,
+  hub,
+  openArtifact,
+  publish,
+  setExperiments,
+} from './fixtures.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const KIT_DIR = resolve(HERE, '../../../pkg/artifacts/testdata/html-review');
+
+const REVIEWABLE_HTML_DOC = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Standalone Review Dashboard</title>
+  <link rel="stylesheet" href="./scion-review.css">
+</head>
+<body>
+  <main>
+    <h1 data-review-id="title">Operations Dashboard</h1>
+    <button
+      type="button"
+      id="metric-btn"
+      data-review-id="metric-latency"
+      data-clicks="0"
+      style="display:block;padding:16px;margin:16px 0;font-size:16px;"
+    >
+      P95 Latency: 142ms
+    </button>
+  </main>
+  <script>
+    (function () {
+      var btn = document.getElementById('metric-btn');
+      if (!btn) return;
+      btn.addEventListener('click', function () {
+        var n = Number(btn.getAttribute('data-clicks') || '0') + 1;
+        btn.setAttribute('data-clicks', String(n));
+      });
+    })();
+  </script>
+  <script src="./scion-review-helper.js"></script>
+</body>
+</html>`;
+
+const REVIEWABLE_MANIFEST = JSON.stringify({
+  schemaVersion: 1,
+  files: [
+    {
+      path: 'index.html',
+      targets: [
+        { id: 'title', label: 'Operations Dashboard' },
+        { id: 'metric-latency', label: 'P95 Latency metric' },
+      ],
+    },
+  ],
+});
+
+async function setHtmlReviewsExperiment(value: boolean | null): Promise<void> {
+  const read = await admin('GET', '/api/v1/admin/experiments');
+  expect(read.status).toBe(200);
+  const revision = (read.body as { revision: number }).revision;
+  const put = await admin('PUT', '/api/v1/admin/experiments', {
+    overrides: { 'hub.artifacts_html_reviews': value },
+    expected_revision: revision,
+  });
+  expect(put.status).toBe(200);
+}
 
 const HTML_DOC = '<!doctype html><html><body><h1>Standalone HTML Artifact</h1></body></html>';
 const LONG_RAW = [
@@ -385,5 +460,184 @@ test('desktop standalone HTML artifact view fills the standalone body height', a
     expect(iframeBox!.height).toBeGreaterThan(bodyBox!.height * 0.85);
   } finally {
     await context.close();
+  }
+});
+
+test('standalone HTML Review at 390x844: full-view handoff, one-tap selection without activation, repeat-entry draft preservation, read-only, and experiment-off', async ({
+  browser,
+}) => {
+  await setHtmlReviewsExperiment(true);
+  const helperJs = readFileSync(resolve(KIT_DIR, 'scion-review-helper.js'));
+  const reviewCss = readFileSync(resolve(KIT_DIR, 'scion-review.css'));
+  const reviewArt = await publish({
+    project,
+    title: 'Standalone Reviewable Dashboard',
+    entry: 'index.html',
+    files: {
+      'index.html': Buffer.from(REVIEWABLE_HTML_DOC),
+      'scion-review-helper.js': helperJs,
+      'scion-review.css': reviewCss,
+      'scion-review.json': Buffer.from(REVIEWABLE_MANIFEST),
+    },
+  });
+
+  const stamp = Date.now().toString(36);
+  const readOnlyEmail = `standalone-ro-${stamp}@e2e.test`;
+  const roSession = await createSession(hub().baseURL, {
+    email: readOnlyEmail,
+    role: 'member',
+    displayName: 'Read Only Viewer',
+  });
+  const grantRes = await admin('POST', `/api/v1/artifacts/${reviewArt.id}/grants`, {
+    subjectKind: 'principal',
+    subjectRef: `user:${roSession.user.id}`,
+    permission: 'read',
+  });
+  expect([200, 201]).toContain(grantRes.status);
+
+  const reviewerCtx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  await emulateDisplayModeStandalone(reviewerCtx);
+  const page = await reviewerCtx.newPage();
+
+  const roCtx = await browser.newContext({
+    baseURL: hub().baseURL,
+    storageState: roSession.storageStatePath,
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  await emulateDisplayModeStandalone(roCtx);
+
+  try {
+    // 1. Direct ?fullscreen=1 opens standalone full view with Review button.
+    await openArtifact(page, project, reviewArt.id);
+    await page.goto(
+      new URL(`${artifactPage(project, reviewArt.id)}?fullscreen=1`, page.url()).toString(),
+      { waitUntil: 'domcontentloaded' }
+    );
+
+    const shell = page.locator('scion-artifact-standalone-view .standalone-shell');
+    const standaloneReviewBtn = page.locator(
+      'scion-artifact-standalone-view [data-testid="standalone-review-btn"]'
+    );
+    await expect(shell).toBeVisible({ timeout: 30_000 });
+    await expect(standaloneReviewBtn).toBeVisible();
+
+    // Clicking Review in standalone bar closes standalone, strips ?fullscreen=1,
+    // and opens the Preview Review panel on the same version and entry.
+    await standaloneReviewBtn.click();
+    await expect(shell).toBeHidden();
+    expect(new URL(page.url()).searchParams.has('fullscreen')).toBe(false);
+    await expect(page.locator('scion-html-review-panel')).toHaveCount(1);
+    await expect(page.locator('.html-review-toggle')).toContainText('Review on');
+
+    // Check zero horizontal overflow at 390px.
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(1);
+
+    // 2. Arm Add comment -> one tap on clickable metric selects target without activating it.
+    const addCommentBtn = page.locator('.html-toolbar-add-comment');
+    await expect(addCommentBtn).toBeVisible();
+    await expect(addCommentBtn).toContainText('Add comment');
+    await addCommentBtn.click();
+    await expect(addCommentBtn).toContainText('Click an element');
+
+    const metricBtn = page.frameLocator('.untrusted iframe').locator('#metric-btn');
+    await expect(metricBtn).toBeVisible();
+    await metricBtn.click();
+    await expect(metricBtn).toHaveAttribute('data-clicks', '0');
+
+    // Composer opens with the selected target; type an unsaved draft and cancel to preserve it.
+    const noteDialog = page.locator('scion-review-note-dialog');
+    const noteTextarea = noteDialog.locator('textarea').first();
+    await expect(noteTextarea).toBeVisible();
+    await noteTextarea.fill('Latency threshold looks high');
+    await noteDialog.locator('sl-button', { hasText: 'Cancel' }).click();
+    await expect(noteTextarea).toBeHidden();
+
+    const unsavedCard = page.locator('scion-html-review-panel [data-unsaved-draft="true"]');
+    await expect(unsavedCard).toBeVisible();
+    await expect(unsavedCard).toContainText('Latency threshold looks high');
+
+    // Close discussion drawer, open full view, then repeat-enter Review from standalone bar.
+    await page
+      .locator('.html-rail-sheet-header button[aria-label="Close discussion sheet"]')
+      .click();
+    await expect(page.locator('.html-review-rail.sheet-open')).toHaveCount(0);
+
+    await page.locator('scion-page-artifact-detail .standalone-open-view').click();
+    await expect(shell).toBeVisible();
+    await expect(standaloneReviewBtn).toBeVisible();
+
+    // Repeat entry keeps Review open (never toggles it off) and preserves the draft.
+    await standaloneReviewBtn.click();
+    await expect(shell).toBeHidden();
+    await expect(page.locator('scion-html-review-panel')).toHaveCount(1);
+    await expect(page.locator('.html-review-toggle')).toContainText('Review on');
+
+    await page.locator('.html-rail-sheet-toggle').click();
+    await expect(page.locator('.html-review-rail.sheet-open')).toBeVisible();
+    await expect(unsavedCard).toBeVisible();
+    await expect(unsavedCard).toContainText('Latency threshold looks high');
+
+    // Complete saving and submitting the comment on the Review target.
+    await unsavedCard.locator('sl-button', { hasText: 'Resume editing' }).click();
+    await expect(noteTextarea).toHaveValue('Latency threshold looks high');
+    await noteDialog.locator('sl-button[variant="primary"]').click();
+    await expect(page.locator('scion-html-review-panel [data-pending-id]')).toHaveCount(1);
+
+    const submitBtn = page
+      .locator('scion-html-review-panel .toolbar')
+      .getByRole('button', { name: /^Submit 1$/ });
+    await submitBtn.click();
+    await page.locator('scion-review-submit-dialog sl-button[variant="primary"]').click();
+    await expect(page.locator('scion-html-review-panel [data-pending-id]')).toHaveCount(0);
+    await expect(page.locator('scion-html-review-panel')).toContainText(
+      'Latency threshold looks high'
+    );
+
+    // 3. Read-only viewer in standalone mode can view Review (from Preview and full view)
+    //    but cannot add or submit comments.
+    const roPage = await roCtx.newPage();
+    await roPage.goto(artifactPage(project, reviewArt.id), { waitUntil: 'domcontentloaded' });
+    await expect(roPage.locator('.html-review-toggle')).toBeVisible({ timeout: 30_000 });
+    await roPage.locator('scion-page-artifact-detail .standalone-open-view').click();
+    await expect(roPage.locator('scion-artifact-standalone-view .standalone-shell')).toBeVisible();
+    await roPage
+      .locator('scion-artifact-standalone-view [data-testid="standalone-review-btn"]')
+      .click();
+    await expect(roPage.locator('scion-artifact-standalone-view .standalone-shell')).toBeHidden();
+    await expect(roPage.locator('scion-html-review-panel')).toHaveCount(1);
+    await expect(roPage.locator('.html-toolbar-add-comment')).toHaveCount(0);
+    await roPage.locator('.html-rail-sheet-toggle').click();
+    await expect(roPage.locator('scion-html-review-panel')).toContainText(
+      'Latency threshold looks high'
+    );
+
+    // 4. Experiment-off hides Review on both installed Preview and standalone full view.
+    await setHtmlReviewsExperiment(false);
+    await page.goto(new URL(artifactPage(project, reviewArt.id), page.url()).toString(), {
+      waitUntil: 'domcontentloaded',
+    });
+    await expect(page.locator('scion-page-artifact-detail .standalone-open-view')).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.locator('.html-review-toggle')).toHaveCount(0);
+
+    await page.locator('scion-page-artifact-detail .standalone-open-view').click();
+    await expect(shell).toBeVisible();
+    await expect(standaloneReviewBtn).toHaveCount(0);
+    await page.locator('scion-artifact-standalone-view .back-to-scion-btn').click();
+    await expect(shell).toBeHidden();
+  } finally {
+    await setHtmlReviewsExperiment(null);
+    await roCtx.close();
+    await reviewerCtx.close();
   }
 });

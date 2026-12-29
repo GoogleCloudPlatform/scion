@@ -64,6 +64,9 @@ export type StandaloneArtifactViewTarget =
       path: string;
       url: string;
       owner: string;
+      /** Artifact ID and version seq for identity verification on Review handoff. */
+      artifactId?: string | undefined;
+      seq?: number | undefined;
       /** Interactive app context when viewing an app bundle with ARTIFACTS_APPS_FLAG enabled. */
       app?: StandaloneArtifactAppContext | undefined;
     }
@@ -82,6 +85,8 @@ export type StandaloneArtifactViewTarget =
 @customElement('scion-artifact-standalone-view')
 export class ScionArtifactStandaloneView extends LitElement {
   @property({ attribute: false }) target: StandaloneArtifactViewTarget | null = null;
+  @property({ type: Boolean }) reviewEnabled = false;
+  @property({ type: Boolean }) reviewActive = false;
   @property({ type: Boolean }) liveRefreshEnabled = false;
   @property({ type: Boolean }) liveRefreshActive = false;
   @property({ type: Number }) availableSeq = 0;
@@ -152,7 +157,8 @@ export class ScionArtifactStandaloneView extends LitElement {
         border-bottom: 1px solid var(--scion-border, var(--sl-color-neutral-200));
       }
 
-      .back-to-scion-btn {
+      .back-to-scion-btn,
+      .standalone-review-btn {
         flex-shrink: 0;
       }
 
@@ -721,6 +727,25 @@ export class ScionArtifactStandaloneView extends LitElement {
     this.dispatchEvent(new CustomEvent('standalone-view-close', { bubbles: true, composed: true }));
   };
 
+  private onReview = (): void => {
+    const t = this.target;
+    if (!t || t.kind !== 'html') return;
+    this.dispatchEvent(
+      new CustomEvent<{ artifactId?: string; seq?: number; path: string }>(
+        'standalone-view-review',
+        {
+          detail: {
+            ...(t.artifactId ? { artifactId: t.artifactId } : {}),
+            ...(t.seq !== undefined ? { seq: t.seq } : {}),
+            path: t.path,
+          },
+          bubbles: true,
+          composed: true,
+        }
+      )
+    );
+  };
+
   private renderBody(target: StandaloneArtifactViewTarget): TemplateResult {
     if (target.kind === 'html') {
       return renderUntrustedViewFrame({
@@ -781,6 +806,18 @@ export class ScionArtifactStandaloneView extends LitElement {
             Back to Scion
           </sl-button>
           <span class="standalone-title" title=${t.path}>${t.path}</span>
+          ${t.kind === 'html' && this.reviewEnabled
+            ? html`<sl-button
+                size="small"
+                variant=${this.reviewActive ? 'primary' : 'default'}
+                class="standalone-review-btn"
+                data-testid="standalone-review-btn"
+                @click=${this.onReview}
+              >
+                <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
+                Review
+              </sl-button>`
+            : nothing}
           ${this.renderLiveControls()}
           ${t.kind === 'html' && t.app ? this.renderAppModeControl(t.app.seq) : nothing}
           <sl-icon-button
