@@ -49,9 +49,24 @@ func TestClassifyPendingQueueAsk(t *testing.T) {
 		}
 	}
 	for _, u := range []string{
+		"Do I have messages?", "Do I have any messages?", "do i have messages", "DO I HAVE ANY MESSAGES?!",
+		"Do I have messages.", "  Do  I  have   any   messages?  ",
+		"Hey, do I have any messages?", "Please do I have messages?", "Do I have any messages, please?",
+	} {
+		if got := ClassifyPendingQueueAsk(u); got != PendingQueueMessages {
+			t.Errorf("%q: got %v, want messages", u, got)
+		}
+	}
+	for _, u := range []string{
 		"", "check my scion inbox", "what's pending in my inbox", "pending messages in my inbox",
 		"pending messages from Holly", "what did Holly say", `Holly said "pending"`, `she said "pending agent messages"`,
 		"the pending deploy is stuck", "send pending to Build", "catch me up",
+		"Do I have any messages in my inbox?", "Do I have messages in my Scion inbox?",
+		"Do I have messages from Holly?", "Do I have any messages from Build?",
+		"Do I have any messages about the deploy?", "Do I have any updates?",
+		"Do I have any requests?", "Do I have any replies?",
+		`Holly said "Do I have messages?"`, `She asked "Do I have any messages?"`,
+		"Do I have messages to send?",
 	} {
 		if got := ClassifyPendingQueueAsk(u); got != PendingQueueNone {
 			t.Errorf("%q: got %v, want none", u, got)
@@ -77,11 +92,16 @@ func TestClassifySourceMismatch_PendingQueueWrongTool(t *testing.T) {
 			if act, _ := ClassifySourceMismatchWithPending("pending", reqs, snap, pending); act != SourceMismatchPendingQueueBare {
 				t.Errorf("%s pending=%d bare: got %q", name, pending, act)
 			}
+			for _, u := range []string{"Do I have messages?", "Do I have any messages?"} {
+				if act, _ := ClassifySourceMismatchWithPending(u, reqs, snap, pending); act != SourceMismatchPendingQueueMessages {
+					t.Errorf("%s pending=%d %q: got %q, want %q", name, pending, u, act, SourceMismatchPendingQueueMessages)
+				}
+			}
 		}
 	}
 	// Explicit Inbox asks keep the Inbox read.
 	inbox := proposals["inbox"]
-	for _, u := range []string{"check my scion inbox", "what's pending in my inbox", "summarize my inbox"} {
+	for _, u := range []string{"check my scion inbox", "what's pending in my inbox", "summarize my inbox", "do I have any messages in my inbox?"} {
 		if act, _ := ClassifySourceMismatchWithPending(u, inbox, snap, 3); act != SourceMismatchNone {
 			t.Errorf("%q: got %q, want none", u, act)
 		}

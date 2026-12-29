@@ -15,6 +15,7 @@
 package gemini
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -129,7 +130,7 @@ func TestGeminiPendingQueue_SpokenMatrix(t *testing.T) {
 	pcm := makeDeterministicPCM(0x42420002, voiceproto.DefaultAudioFormat(), 2)
 	bpf := voiceproto.DefaultAudioFormat().BytesPerFrame()
 	phrases := []string{
-		catalog.CanonicalPendingClarifyText, voiceproto.NoPendingRepliesText, geminiOneOverview, geminiManyOverview,
+		catalog.CanonicalPendingClarifyText, catalog.CanonicalMessagesClarifyText, voiceproto.NoPendingRepliesText, geminiOneOverview, geminiManyOverview,
 		recall.InboxSpeech(seededGeminiInboxFacts().Inbox),
 	}
 
@@ -224,7 +225,7 @@ func TestGeminiPendingQueue_SpokenMatrix(t *testing.T) {
 		t.Helper()
 		var starts []voiceproto.PlaybackStartMessage
 		for _, m := range msgs {
-			if ps, ok := m.(voiceproto.PlaybackStartMessage); ok {
+			if ps, ok := m.(voiceproto.PlaybackStartMessage); ok && ps.Kind != voiceproto.PlaybackKindCue {
 				starts = append(starts, ps)
 			}
 		}
@@ -255,6 +256,10 @@ func TestGeminiPendingQueue_SpokenMatrix(t *testing.T) {
 		{"plural_many_mixed", "What are my pending agent messages?", 3, geminiManyOverview, voiceproto.PlaybackKindReceipt},
 		{"bare_zero_clarifies", "pending", 0, catalog.CanonicalPendingClarifyText, voiceproto.PlaybackKindClarification},
 		{"bare_many_mixed", "pending", 3, geminiManyOverview, voiceproto.PlaybackKindReceipt},
+		{"literal_messages_zero_clarifies", "Do I have messages?", 0, catalog.CanonicalMessagesClarifyText, voiceproto.PlaybackKindClarification},
+		{"literal_any_messages_zero_clarifies", "Do I have any messages?", 0, catalog.CanonicalMessagesClarifyText, voiceproto.PlaybackKindClarification},
+		{"literal_messages_one", "Do I have messages?", 1, geminiOneOverview, voiceproto.PlaybackKindReceipt},
+		{"literal_any_messages_many_mixed", "Do I have any messages?", 3, geminiManyOverview, voiceproto.PlaybackKindReceipt},
 	}
 	for _, tool := range []struct{ name, action string }{
 		{"wrong_inbox_tool", "inbox"}, {"wrong_replies_tool", "replies"}, {"no_tool", "none"},
@@ -298,4 +303,45 @@ func TestGeminiPendingQueue_SpokenMatrix(t *testing.T) {
 			t.Fatalf("pending = %d, want 3", got)
 		}
 	})
+
+	for _, tool := range []struct{ name, action string }{
+		{"wrong_inbox_tool", "inbox"}, {"wrong_replies_tool", "replies"}, {"no_tool", "none"},
+	} {
+		t.Run(tool.name+"/literal_messages_competing_updates_clarifies", func(t *testing.T) {
+			r := newRig(t, tool.action, 3)
+			r.sess.SetProactiveAllowed(true)
+			ready, err := r.sess.HandleHello(t.Context(), voiceproto.SessionHelloMessage{
+				V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello, ClientKind: voiceproto.ClientKindWeb,
+				Audio: voiceproto.DefaultAudioFormat(),
+				Capabilities: []string{
+					voiceproto.CapabilityRecall, voiceproto.CapabilityInboxReadV1,
+					voiceproto.CapabilityDirectAnswers, voiceproto.CapabilityProactive,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.epoch = ready.Epoch
+			r.sess.DrainOutbound()
+			r.sess.SetUnreadUpdatesCounter(func(context.Context) (voiceproto.UnreadUpdatesCount, error) {
+				return voiceproto.UnreadUpdatesCount{Count: 2, Complete: true}, nil
+			})
+			msgs, frames := ask(t, r, "Do I have messages?")
+			if r.rec.reads != 0 || r.rec.accessCalls != 0 || len(r.disp.SentDMs()) != 0 {
+				t.Fatalf("reads=%d access=%d sends=%d, want 0/0/0", r.rec.reads, r.rec.accessCalls, len(r.disp.SentDMs()))
+			}
+			if caps := captions(msgs); len(caps) != 1 || caps[0] != catalog.CanonicalMessagesClarifyText {
+				t.Fatalf("captions = %q, want [%q]", caps, catalog.CanonicalMessagesClarifyText)
+			}
+			if len(frames) == 0 {
+				t.Fatal("expected spoken audio frames")
+			}
+			if ps := complete(t, r, msgs); ps.Kind != voiceproto.PlaybackKindClarification {
+				t.Fatalf("playback kind = %q, want clarification", ps.Kind)
+			}
+			if got := len(r.sess.PendingReplyIDs()); got != 3 {
+				t.Fatalf("pending = %d, want 3", got)
+			}
+		})
+	}
 }

@@ -66,6 +66,11 @@ const (
 	// otherwise ask whether agent replies or the Scion Inbox is meant. A single
 	// sender is never chosen implicitly.
 	SourceMismatchPendingQueueBare SourceMismatchAction = "pending_queue_bare"
+	// SourceMismatchPendingQueueMessages means the trusted transcript was an
+	// unqualified literal "Do I have [any] messages?" ask while the model
+	// proposed a read; discard the read, clarify when sources compete or are
+	// unknown, and otherwise answer existence/count only without content recap.
+	SourceMismatchPendingQueueMessages SourceMismatchAction = "pending_queue_messages"
 )
 
 // PendingQueueAsk classifies a trusted transcript that asks about the pending
@@ -79,11 +84,19 @@ const (
 	PendingQueuePlural
 	// PendingQueueBare is the bare word "pending" (optionally as "what's pending").
 	PendingQueueBare
+	// PendingQueueMessages is an unqualified literal "Do I have [any] messages?" ask.
+	PendingQueueMessages
 )
 
 // CanonicalPendingClarifyText is the spoken clarification for a bare "pending"
 // when no agent reply is pending.
 const CanonicalPendingClarifyText = "Do you mean agent replies or your Scion Inbox?"
+
+// CanonicalMessagesClarifyText is the spoken clarification for an unqualified
+// "Do I have [any] messages?" ask when competing or unknown sources (Updates,
+// Requests, Scion Inbox) must be disambiguated before any disclosure, read, or
+// playback.
+const CanonicalMessagesClarifyText = "Do you mean Updates, replies in Requests, or your Scion Inbox?"
 
 // CanonicalInboxUnavailableText is the task-specific unavailable_here caption
 // for consolidated Scion Inbox reads.
@@ -153,6 +166,14 @@ var (
 		`^(?:please |hey |ok |okay )*(?:(?:what(?:'s| is)|anything|is anything|any|show me|tell me|check) )?pending(?: please)?$`,
 	)
 
+	// Unqualified "Do I have [any] messages?" without an explicit Inbox,
+	// Updates, Requests, or named-sender qualifier. Routed through
+	// PendingQueueMessages so competing or unknown sources clarify before
+	// disclosure and clear Live context answers existence/count only.
+	bareMessagesAskRe = regexp.MustCompile(
+		`^(?:(?:please|hey|ok|okay),? )*do i have(?: any)? messages(?:,? please)?$`,
+	)
+
 	// Send-shaped utterances: an optional polite lead-in, a messaging verb and
 	// a following object. isSendShaped excludes "tell me/us", "send me/us" and
 	// "ask me/us", which address the assistant rather than an agent.
@@ -186,6 +207,8 @@ func ClassifyPendingQueueAsk(transcript string) PendingQueueAsk {
 	switch {
 	case pendingQueueBareRe.MatchString(u):
 		return PendingQueueBare
+	case bareMessagesAskRe.MatchString(u):
+		return PendingQueueMessages
 	case pendingQueuePluralRe.MatchString(u):
 		return PendingQueuePlural
 	}
@@ -228,13 +251,15 @@ func ClassifySourceMismatchWithPending(transcript string, reqs []recall.FactRequ
 		}
 	}
 
-	// Plural or bare pending-queue asks never resolve to one sender or to the
-	// Inbox, whichever read the model proposed.
+	// Plural, bare, or unqualified messages asks never resolve to one sender
+	// or to the Inbox, whichever read the model proposed.
 	switch ClassifyPendingQueueAsk(transcript) {
 	case PendingQueuePlural:
 		return SourceMismatchPendingQueueRecap, ""
 	case PendingQueueBare:
 		return SourceMismatchPendingQueueBare, ""
+	case PendingQueueMessages:
+		return SourceMismatchPendingQueueMessages, ""
 	}
 
 	asksInbox := unambiguousInboxRe.MatchString(unquoted)
