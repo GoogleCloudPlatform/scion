@@ -1010,14 +1010,33 @@ export class ArtifactAppController {
   }
 
   /**
-   * Synchronizes owner availability and resume permission from an external
-   * `/app/load` response (e.g. Live readiness check) without discarding the
-   * current mount's bridge binding.
+   * Synchronizes owner readiness fields from an external `/app/load` response
+   * (e.g. a Live readiness probe minted for a separate mountId) without
+   * overwriting this mount's signed binding, expiry timer, digest, actions,
+   * permissions, or state.
    */
   syncLoadResponse(res: AppLoadResponse): void {
     if (!this.mountId) return;
     if (res.seq > 0 && this.seq > 0 && res.seq !== this.seq) return;
-    this.applyLoadResponse(res, this.mountId, this.generation);
+    if (res.ownerAgentId) {
+      this.ownerAgentId = res.ownerAgentId;
+    }
+    if (res.ownerDisplayName !== undefined) {
+      this.ownerDisplayName = res.ownerDisplayName;
+    }
+    this.ownerAvailability = res.ownerAvailability ?? '';
+    this.ownerWaking = Boolean(res.ownerWaking);
+    this.canResumeOwner = Boolean(res.canResumeOwner);
+    if (typeof res.currentSeq === 'number' && res.currentSeq > this.observedCurrentSeq) {
+      this.observedCurrentSeq = res.currentSeq;
+    }
+    const ownerUnavailable =
+      !this.ownerWaking &&
+      (this.ownerAvailability === 'suspended' || this.ownerAvailability === 'unavailable');
+    if (ownerUnavailable) {
+      this.panelOpen = true;
+    }
+    this.emit();
   }
 
   private applyLoadResponse(res: AppLoadResponse, mountId: string, gen: number): void {
