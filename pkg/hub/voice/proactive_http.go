@@ -100,6 +100,9 @@ type proactiveUpdateView struct {
 	DecisionStatus string `json:"decision_status,omitempty"`
 }
 
+// listProactiveUpdatesResponse is the JSON payload for GET /api/v1/voice/updates.
+// UnreadPendingCount is page-scoped: it counts only authorized unread rows
+// present in Updates on this response page, not across all unseen pages.
 type listProactiveUpdatesResponse struct {
 	Updates            []proactiveUpdateView `json:"updates"`
 	NextCursor         int64                 `json:"next_cursor"`
@@ -426,6 +429,14 @@ func (h *ProactiveHTTPHandler) HandleDevicePermission(w http.ResponseWriter, r *
 }
 
 // HandleListUpdates serves GET /api/v1/voice/updates.
+//
+// Contract for unread_pending_count: the field counts only authorized unread
+// rows included on the returned page (rows that pass VerifyUpdateSourceAccess
+// and isUnreadProactiveBadgeRow). This applies to both delta responses
+// (cursor > 0) and paginated initial responses (cursor == 0 when additional
+// rows exist beyond limit); the handler intentionally avoids a full scan across
+// unseen pages. Clients that paginate or merge deltas (such as the web client)
+// recompute their badge from accumulated/merged rows.
 func (h *ProactiveHTTPHandler) HandleListUpdates(w http.ResponseWriter, r *http.Request) {
 	snap, ok := h.admitHuman(w, r)
 	if !ok {
