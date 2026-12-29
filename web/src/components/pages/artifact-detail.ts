@@ -1645,7 +1645,8 @@ export class ScionPageArtifactDetail extends LitElement {
         cursor: pointer;
       }
       .html-floating-add-btn:hover {
-        background: var(--scion-primary-tint);
+        background-color: var(--scion-surface);
+        background-image: linear-gradient(var(--scion-primary-tint), var(--scion-primary-tint));
       }
       .html-floating-add-btn:focus-visible {
         outline: 2px solid var(--scion-primary);
