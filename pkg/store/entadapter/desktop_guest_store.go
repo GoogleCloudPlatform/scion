@@ -51,10 +51,21 @@ func guestHashEqual(stored, presented string) bool {
 	return subtle.ConstantTimeCompare([]byte(stored), []byte(presented)) == 1
 }
 
+// Values the lifecycle writer stores on the desktop row to record a stopped
+// run and a pending Start or Restart (ptone/scion#13140). They are only
+// matched here, never written.
+const (
+	guestStatusStopped          = "stopped"
+	guestQuarantineStartPending = "start outcome unresolved"
+)
+
 // guestLaunchTx verifies, with the desktop row locked in c, that l names the
-// authoritative live launch of its desktop: the row and the durable create
-// intent agree on every identifier, the row is not deleted or stopped and
-// the intent still wants it running. It returns the desktop row.
+// authoritative live launch of its desktop. The locked row is the authority
+// for the exact run (project, allocation, incarnation, operation, broker);
+// the durable create intent contributes lineage (stable identifiers, no
+// older run) and cancellation (it must still want the desktop running). A
+// stopped, deleting or otherwise non-launching row is refused. It returns the
+// desktop row.
 //
 // A structurally complete DesktopGuestLaunch is shape only; this is the
 // check that gives it meaning.
@@ -73,11 +84,6 @@ func (s *DesktopStore) guestLaunchTx(ctx context.Context, c *ent.Client, l store
 	if row.DeletedAt != nil {
 		return nil, guestRefused(store.DesktopGuestNoLaunch)
 	}
-	switch row.Status {
-	case store.DesktopStatusProvisioning, store.DesktopStatusRunning, store.DesktopStatusPaused:
-	default:
-		return nil, guestRefused(store.DesktopGuestNoLaunch)
-	}
 	if row.ProjectID != l.ProjectID || row.AllocationID != l.AllocationID || row.Incarnation != l.Incarnation ||
 		row.OperationID != l.OperationID || row.BrokerID != l.BrokerID {
 		return nil, guestRefused(store.DesktopGuestBindingMismatch)
@@ -89,12 +95,40 @@ func (s *DesktopStore) guestLaunchTx(ctx context.Context, c *ent.Client, l store
 		}
 		return nil, mapError(err)
 	}
+	// The create intent is lineage and cancellation evidence, never the run's
+	// identity: Start and Restart rotate the desktop row's incarnation and
+	// leave the original intent untouched. Only its stable identifiers must
+	// still match, and the run may never be older than the intent's.
 	if in.ID != l.OperationID || in.ProjectID != l.ProjectID || in.AllocationID != l.AllocationID ||
-		in.Incarnation != l.Incarnation || in.BrokerID != l.BrokerID {
+		in.BrokerID != l.BrokerID || row.Incarnation < in.Incarnation {
 		return nil, guestRefused(store.DesktopGuestBindingMismatch)
 	}
 	if in.DesiredState != store.DesktopIntentDesiredRunning {
 		return nil, guestRefused(store.DesktopGuestCancelled)
+	}
+	rotated := row.Incarnation > in.Incarnation
+	startPending := row.Quarantined && row.QuarantineReason == guestQuarantineStartPending
+	switch row.Status {
+	case store.DesktopStatusProvisioning:
+		// The initial pending Create: never rotated.
+		if rotated {
+			return nil, guestRefused(store.DesktopGuestNoLaunch)
+		}
+	case store.DesktopStatusRunning, store.DesktopStatusPaused:
+		// Steady, or an explicit Restart whose advanced run is durably
+		// pending. Any other quarantine (a pending Stop, an unrelated hold)
+		// is not a launch.
+		if row.Quarantined && !(startPending && rotated) {
+			return nil, guestRefused(store.DesktopGuestNoLaunch)
+		}
+	case guestStatusStopped:
+		// A stopped row is a launch only during the exact durable pending
+		// Start: the advanced run identity plus the pending-start marker.
+		if !(startPending && rotated) {
+			return nil, guestRefused(store.DesktopGuestNoLaunch)
+		}
+	default:
+		return nil, guestRefused(store.DesktopGuestNoLaunch)
 	}
 	return row, nil
 }

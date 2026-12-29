@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -33,13 +34,17 @@ import (
 
 type guestFixture struct {
 	t      *testing.T
+	client *ent.Client
 	st     store.Store
 	d      *store.Desktop
 	launch store.DesktopGuestLaunch
 	now    time.Time
 }
 
-func newGuestFixture(t *testing.T) *guestFixture {
+func newGuestFixture(t *testing.T) *guestFixture { return newGuestFixtureAt(t, 1) }
+
+// newGuestFixtureAt creates a desktop whose create intent names incarnation inc.
+func newGuestFixtureAt(t *testing.T, inc int64) *guestFixture {
 	t.Helper()
 	client := enttest.NewClient(t)
 	st := entadapter.NewCompositeStore(client)
@@ -47,10 +52,11 @@ func newGuestFixture(t *testing.T) *guestFixture {
 	proj := &store.Project{ID: uuid.NewString(), Name: "guest-" + uuid.NewString()[:8], Slug: "guest-" + uuid.NewString()[:8]}
 	require.NoError(t, st.CreateProject(ctx, proj))
 	in, d, owner := newIntentFixture(proj.ID, "req-"+uuid.NewString())
+	in.Incarnation = inc
 	_, created, err := st.BeginDesktopCreate(ctx, in, d, owner)
 	require.NoError(t, err)
 	require.True(t, created)
-	return &guestFixture{t: t, st: st, d: d, now: time.Now().UTC(), launch: store.DesktopGuestLaunch{
+	return &guestFixture{t: t, client: client, st: st, d: d, now: time.Now().UTC(), launch: store.DesktopGuestLaunch{
 		ProjectID: proj.ID, DesktopID: d.ID, AllocationID: d.AllocationID, Incarnation: in.Incarnation,
 		OperationID: in.ID, BrokerID: in.BrokerID, Scope: store.DesktopGuestScopeConduit,
 	}}

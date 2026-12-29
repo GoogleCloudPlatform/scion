@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -352,4 +353,107 @@ func TestGuestCredentials_HTTPRoutesAcceptOnlyGuestCredentials(t *testing.T) {
 	unknown := do(e.g.HandleRedeem, http.MethodPost, formatGuestCredential(GuestBootstrapPrefix, "nope", "nope"))
 	assert.Equal(t, http.StatusUnauthorized, replay.Code)
 	assert.Equal(t, unknown.Body.String(), replay.Body.String())
+}
+
+// rotateRow writes the desktop row as the lifecycle writer leaves it while a
+// Start or Restart is pending: the next incarnation plus the pending-start
+// marker. The create intent is not touched.
+func (e *guestEnv) rotateRow(t *testing.T, id, status string, inc int64) *store.Desktop {
+	t.Helper()
+	_, err := e.client.Desktop.UpdateOneID(id).SetStatus(status).SetIncarnation(inc).
+		SetQuarantined(true).SetQuarantineReason("start outcome unresolved").Save(context.Background())
+	require.NoError(t, err)
+	d, err := e.st.GetDesktop(context.Background(), id)
+	require.NoError(t, err)
+	return d
+}
+
+func (e *guestEnv) confirmRow(t *testing.T, id string) {
+	t.Helper()
+	_, err := e.client.Desktop.UpdateOneID(id).SetStatus(store.DesktopStatusRunning).SetQuarantined(false).
+		SetQuarantineReason("").SetDispatchState(store.DesktopDispatchConfirmed).Save(context.Background())
+	require.NoError(t, err)
+}
+
+func TestGuestCredentials_RotatedRunsKeepOneWorkloadOneChargeAndDenyPriorCredentials(t *testing.T) {
+	e := newGuestEnv(t)
+	ctx := context.Background()
+	d := e.createDesktop(t, "Rot", "req-rot")
+	baseline := e.effects(t)
+
+	tok1, boot1 := e.redeemFresh(t, d)
+	b1, err := e.g.AdmitConnection(ctx, tok1.Token, "s1")
+	require.NoError(t, err)
+	require.NoError(t, e.g.BindEpoch(ctx, b1.ID, "s1", 1))
+
+	for inc := int64(2); inc <= 3; inc++ {
+		prevTok := tok1
+		pending := e.rotateRow(t, d.ID, "stopped", inc)
+		boot, err := e.g.IssueBootstrap(ctx, pending)
+		require.NoError(t, err, "the pending advanced run may bootstrap")
+		tokN, err := e.g.Redeem(ctx, boot)
+		require.NoError(t, err)
+		_, err = e.g.Redeem(ctx, boot)
+		assert.Equal(t, store.DesktopGuestConsumed, GuestCause(err))
+
+		// The prior run's bootstrap and workload credentials grant nothing.
+		_, err = e.g.Redeem(ctx, boot1)
+		require.Error(t, err)
+		_, err = e.g.Refresh(ctx, prevTok.Token)
+		require.Error(t, err)
+		_, err = e.g.AdmitConnection(ctx, prevTok.Token, "stale")
+		require.Error(t, err)
+
+		sess := "s" + strconv.FormatInt(inc, 10)
+		bN, err := e.g.AdmitConnection(ctx, tokN.Token, sess)
+		require.NoError(t, err)
+		require.NoError(t, e.g.BindEpoch(ctx, bN.ID, sess, inc))
+		m, err := e.g.Media(ctx, bN.ID, sess, inc)
+		require.NoError(t, err)
+		assert.False(t, m.Eligible, "connected, but the provider has not confirmed the advanced run")
+		e.confirmRow(t, d.ID)
+		m, err = e.g.Media(ctx, bN.ID, sess, inc)
+		require.NoError(t, err)
+		assert.True(t, m.Eligible)
+		tok1 = tokN
+		_ = boot
+	}
+
+	// Same-ID Create replay finds the committed desktop: no second workload
+	// or charge.
+	assert.Equal(t, http.StatusOK, e.create(t, "owner-1", CreateDesktopRequest{Name: "Rot", RequestID: "req-rot"}).StatusCode)
+	assert.Equal(t, baseline, e.effects(t))
+	intent, err := e.st.GetDesktopCreateIntentByDesktop(ctx, d.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, intent.Incarnation, "the original create intent is not rewritten")
+}
+
+func TestGuestCredentials_LostRedemptionReplyKeepsSpentStateUntilExplicitRotation(t *testing.T) {
+	e := newGuestEnv(t)
+	ctx := context.Background()
+	d := e.createDesktop(t, "Lost", "req-lost-redeem")
+	baseline := e.effects(t)
+
+	boot, err := e.g.IssueBootstrap(ctx, d)
+	require.NoError(t, err)
+	_, err = e.g.Redeem(ctx, boot) // the reply is lost: the guest never sees the token
+	require.NoError(t, err)
+
+	// The spent state survives; nothing restarts or re-issues automatically.
+	_, err = e.g.Redeem(ctx, boot)
+	assert.Equal(t, store.DesktopGuestConsumed, GuestCause(err))
+	_, err = e.g.IssueBootstrap(ctx, d)
+	assert.Equal(t, store.DesktopGuestAlreadyIssued, GuestCause(err))
+	assert.Equal(t, baseline, e.effects(t))
+	cur, err := e.st.GetDesktop(ctx, d.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, d.Incarnation, cur.Incarnation)
+
+	// An explicitly authorized rotation recovers.
+	pending := e.rotateRow(t, d.ID, store.DesktopStatusRunning, d.Incarnation+1)
+	boot2, err := e.g.IssueBootstrap(ctx, pending)
+	require.NoError(t, err)
+	_, err = e.g.Redeem(ctx, boot2)
+	require.NoError(t, err)
+	assert.Equal(t, baseline, e.effects(t))
 }
