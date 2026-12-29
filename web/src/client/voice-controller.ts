@@ -788,6 +788,11 @@ export class VoiceController {
       readonly generation: number;
     }
   > = {};
+  /** Highest (epoch, generation) evicted from playbackProactiveMeta so late captions fail closed. */
+  private evictedProactiveHighWatermark: {
+    readonly epoch: number;
+    readonly generation: number;
+  } | null = null;
   private proactiveUpdateCaptions: Record<string, VoiceCaptionEntry> = {};
   private proactiveDigestCaptions: Record<string, VoiceCaptionEntry> = {};
   private catchupNotice: VoiceOfferNotice | null = null;
@@ -1994,6 +1999,7 @@ export class VoiceController {
     this.captions = [];
     this.playbackProactiveMeta = {};
     this.currentProactivePlaybackByTarget = {};
+    this.evictedProactiveHighWatermark = null;
     this.proactiveUpdateCaptions = {};
     this.proactiveDigestCaptions = {};
     this.notify();
@@ -5314,6 +5320,7 @@ export class VoiceController {
       this.playbackAttemptIds = {};
       this.playbackProactiveMeta = {};
       this.currentProactivePlaybackByTarget = {};
+      this.evictedProactiveHighWatermark = null;
       this.proactiveUpdateCaptions = {};
       this.proactiveDigestCaptions = {};
       this.supersededAttemptIds.clear();
@@ -7398,6 +7405,20 @@ export class VoiceController {
     };
     const keys = Object.keys(nextMeta);
     if (keys.length > MAX_PLAYBACK_MESSAGE_IDS) {
+      const evicted = nextMeta[keys[0]];
+      if (evicted) {
+        const prevWm = this.evictedProactiveHighWatermark;
+        if (
+          !prevWm ||
+          evicted.epoch > prevWm.epoch ||
+          (evicted.epoch === prevWm.epoch && evicted.generation > prevWm.generation)
+        ) {
+          this.evictedProactiveHighWatermark = {
+            epoch: evicted.epoch,
+            generation: evicted.generation,
+          };
+        }
+      }
       delete nextMeta[keys[0]];
     }
     this.playbackProactiveMeta = nextMeta;
@@ -7602,6 +7623,28 @@ export class VoiceController {
               return;
             }
           }
+        }
+      } else if (
+        msg.speaker === 'assistant' &&
+        !msg.utterance_id &&
+        !msg.request_id &&
+        msg.playback_id !== this.activePlaybackId
+      ) {
+        // Fail closed on stale unrecognized playback-bound assistant captions
+        // (for example a redacted or superseded proactive playback_id evicted
+        // from the bounded playbackProactiveMeta map).
+        const wm = this.evictedProactiveHighWatermark;
+        const staleByEviction =
+          wm !== null &&
+          (msg.epoch < wm.epoch ||
+            (msg.epoch === wm.epoch &&
+              (msg.generation === undefined || msg.generation <= wm.generation)));
+        const staleByActiveGeneration =
+          msg.generation !== undefined &&
+          this.activePlaybackGeneration > 0 &&
+          (msg.epoch < this.activePlaybackEpoch || msg.generation < this.activePlaybackGeneration);
+        if (staleByEviction || staleByActiveGeneration) {
+          return;
         }
       }
     }

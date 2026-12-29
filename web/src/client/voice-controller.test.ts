@@ -7117,7 +7117,25 @@ describe('VoiceController', () => {
           })
         );
         expect(controller.getState().proactiveUpdateCaptions?.['upd-redact']).toBeUndefined();
-        // Late final caption for the redacted card is suppressed and never leaks to Requests.
+        // Evict pb_redact_1 from the bounded playbackProactiveMeta map with >100 later proactive starts,
+        // then verify a late final caption for the evicted redacted playback_id fails closed and never leaks to Requests.
+        for (let i = 0; i < 101; i++) {
+          sockets[0].receive(
+            JSON.stringify({
+              v: 1,
+              type: 'playback.start',
+              epoch: 1,
+              playback_id: `pb_later_${i}`,
+              stream_id: 12 + i,
+              generation: 4 + i,
+              message_ids: [`upd-later-${i}`],
+              kind: 'proactive_update',
+              audio: defaultAudioFormat(),
+              total_frames: 1,
+              start_seq: 0,
+            })
+          );
+        }
         sockets[0].receive(
           JSON.stringify({
             v: 1,
@@ -7194,8 +7212,8 @@ describe('VoiceController', () => {
             type: 'playback.start',
             epoch: 2,
             playback_id: 'pb_muted_1',
-            stream_id: 3,
-            generation: 3,
+            stream_id: 113,
+            generation: 105,
             message_ids: ['upd-muted'],
             kind: 'proactive_update',
             audio: defaultAudioFormat(),
@@ -7214,7 +7232,7 @@ describe('VoiceController', () => {
             text: 'Muted proactive caption should not appear.',
             final: true,
             playback_id: 'pb_muted_1',
-            generation: 3,
+            generation: 105,
           })
         );
         expect(controller.getState().captions.map((c) => c.spanId)).toEqual(['cap_triage_1']);
