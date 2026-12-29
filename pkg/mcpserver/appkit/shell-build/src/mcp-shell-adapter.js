@@ -72,6 +72,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   var authoredPort = null;
   var authoredReadyTimer = null;
   var authoredFrameGenCounter = 0;
+  var activeProposal = null;
   var currentHostTheme = 'light';
   var appliedAuthoredThemeOverrides = Object.create(null);
 
@@ -510,6 +511,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     selectSeq++;
     pickerSeq++;
     displayModeSeq++;
+    retireActiveProposal();
     clearTimers();
     unmountCards();
     state = createEmptyState();
@@ -615,6 +617,60 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     } catch (_) {
       // ignore closed port
     }
+  }
+
+  function retireActiveProposal() {
+    if (activeProposal) {
+      activeProposal.retired = true;
+      activeProposal = null;
+    }
+  }
+
+  function isProposalLive(proposal, expectedRequestId) {
+    if (!proposal || proposal.retired || proposal.terminalSent) return false;
+    if (activeProposal !== proposal) return false;
+    if (state.cardMode !== 'authored-app' || !state.authoredReady) return false;
+    if (!authoredPort || authoredPort !== proposal.port) return false;
+    if (state.authoredBridgeMountId !== proposal.bridgeMountId) return false;
+    if (state.authoredFrameGen !== proposal.frameGen) return false;
+    if (state.mountId !== proposal.mountId) return false;
+    if (state.artifactId !== proposal.artifactId) return false;
+    if (state.seq !== proposal.seq) return false;
+    if (state.digest !== proposal.digest) return false;
+    if (expectedRequestId !== undefined && proposal.requestId !== expectedRequestId) return false;
+    return true;
+  }
+
+  function emitProposalAccepted(proposal) {
+    if (!isProposalLive(proposal) || proposal.acceptedSent) return false;
+    proposal.acceptedSent = true;
+    postAuthoredPortMessage('accepted', proposal.correlationId, {});
+    return true;
+  }
+
+  function emitProposalTerminal(proposal, type, payload, expectedRequestId) {
+    if (!isProposalLive(proposal, expectedRequestId)) return false;
+    proposal.terminalSent = true;
+    proposal.retired = true;
+    if (activeProposal === proposal) {
+      activeProposal = null;
+    }
+    postAuthoredPortMessage(type, proposal.correlationId, payload || {});
+    return true;
+  }
+
+  function emitProposalUncertain(proposal, reason, expectedRequestId) {
+    var safeReason =
+      reason === 'timeout' || reason === 'transport_error' || reason === 'unknown_outcome'
+        ? reason
+        : 'unknown_outcome';
+    return emitProposalTerminal(proposal, 'uncertain', { reason: safeReason }, expectedRequestId);
+  }
+
+  function boundedTerminalFailureReason(reqState) {
+    if (reqState === 'canceled') return 'canceled';
+    if (reqState === 'expired') return 'expired';
+    return 'failed';
   }
 
   function pushThemeToAuthoredFrame(theme, tokens) {
@@ -1180,6 +1236,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   }
 
   function clearPrivateStateForAccessLoss(message) {
+    retireActiveProposal();
     clearTimers();
     loadSeq++;
     listSeq++;
@@ -1224,6 +1281,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   }
 
   function teardownAuthoredFrame() {
+    retireActiveProposal();
     if (authoredReadyTimer !== null) {
       clearTimeout(authoredReadyTimer);
       authoredReadyTimer = null;
@@ -1288,6 +1346,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
   function fallbackAuthoredToTypedCard(reasonMessage) {
     if (state.cardMode !== 'authored-app') return;
+    retireActiveProposal();
     if (state.pendingReview && state.pendingReview.correlationId) {
       postAuthoredPortMessage('declined', state.pendingReview.correlationId, {
         reason: 'fallback',
@@ -1810,6 +1869,11 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       state.boundSeq = 0;
       state.skipConfirmationActive = false;
       state.skipConfirmationByAction = Object.create(null);
+      if (state.pendingReview && state.pendingReview.correlationId) {
+        postAuthoredPortMessage('declined', state.pendingReview.correlationId, {
+          reason: 'unavailable',
+        });
+      }
       state.pendingReview = null;
       state.reviewOpen = false;
       state.statusMessage =
@@ -1842,6 +1906,11 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       state.boundSeq = loaded.seq;
       scheduleBindingExpiry(gen, expMs);
       if (bindingChanged && state.reviewOpen) {
+        if (state.pendingReview && state.pendingReview.correlationId) {
+          postAuthoredPortMessage('declined', state.pendingReview.correlationId, {
+            reason: 'stale_state',
+          });
+        }
         state.pendingReview = null;
         state.reviewOpen = false;
         state.phase = 'idle';
@@ -1853,6 +1922,11 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     state.boundArtifactId = '';
     state.boundSeq = 0;
     if (state.reviewOpen) {
+      if (state.pendingReview && state.pendingReview.correlationId) {
+        postAuthoredPortMessage('declined', state.pendingReview.correlationId, {
+          reason: 'unavailable',
+        });
+      }
       state.pendingReview = null;
       state.reviewOpen = false;
       state.phase = 'idle';
@@ -1993,6 +2067,12 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
         // Within a mount, require matching pinned identity (seq) and manifest digest.
         if (loaded.seq !== pinnedSeq || loaded.digest !== pinnedDigest) {
+          retireActiveProposal();
+          if (state.pendingReview && state.pendingReview.correlationId) {
+            postAuthoredPortMessage('declined', state.pendingReview.correlationId, {
+              reason: 'stale_state',
+            });
+          }
           state.signedToken = '';
           state.expiresAtMs = 0;
           state.pendingReview = null;
@@ -2207,6 +2287,25 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     var submittedSeq = state.seq;
     var submittedCardMode = state.cardMode;
     var submittedFrameGen = state.authoredFrameGen;
+    retireActiveProposal();
+    var proposal = null;
+    if (proposalCorrelationId && state.cardMode === 'authored-app') {
+      proposal = {
+        correlationId: proposalCorrelationId,
+        port: authoredPort,
+        bridgeMountId: state.authoredBridgeMountId,
+        frameGen: state.authoredFrameGen,
+        mountId: state.mountId,
+        artifactId: state.artifactId,
+        seq: state.seq,
+        digest: state.digest,
+        requestId: '',
+        acceptedSent: false,
+        terminalSent: false,
+        retired: false,
+      };
+      activeProposal = proposal;
+    }
 
     state.submitting = true;
     state.phase = 'submitting';
@@ -2229,8 +2328,8 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
         if (!res || res.isError) {
           var errText = extractToolText(res);
-          if (proposalCorrelationId) {
-            postAuthoredPortMessage('failed', proposalCorrelationId, { reason: 'action_failed' });
+          if (proposal) {
+            emitProposalTerminal(proposal, 'failed', { reason: 'action_failed' });
           }
           if (isTypedMode) {
             delete state.skipConfirmationByAction[actionName];
@@ -2278,8 +2377,8 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
         state.recentChecksLoaded = false;
 
         if (!validAcceptance) {
-          if (proposalCorrelationId) {
-            postAuthoredPortMessage('failed', proposalCorrelationId, { reason: 'unknown_outcome' });
+          if (proposal) {
+            emitProposalTerminal(proposal, 'failed', { reason: 'unknown_outcome' });
           }
           if (isTypedMode) {
             delete state.skipConfirmationByAction[actionName];
@@ -2299,8 +2398,17 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
             ? state.cardMode === 'authored-app' && state.authoredFrameGen === submittedFrameGen
             : state.cardMode === submittedCardMode;
 
-        if (proposalCorrelationId && stillOriginatingFrame) {
-          postAuthoredPortMessage('accepted', proposalCorrelationId, {});
+        var observedProposal = null;
+        if (proposal && stillOriginatingFrame && isProposalLive(proposal)) {
+          proposal.requestId = meta.id;
+          if (emitProposalAccepted(proposal)) {
+            observedProposal = proposal;
+          }
+        } else if (proposal) {
+          proposal.retired = true;
+          if (activeProposal === proposal) {
+            activeProposal = null;
+          }
         }
         if (wantSkip && stillOriginatingFrame) {
           if (isTypedMode) {
@@ -2319,13 +2427,13 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
           deadlineMs = Date.now() + 60000;
         }
         renderCard();
-        startObserve(gen, meta.id, actionName, meta.revision, deadlineMs, true);
+        startObserve(gen, meta.id, actionName, meta.revision, deadlineMs, true, observedProposal);
       },
       function () {
         if (gen !== generation) return;
         state.submitting = false;
-        if (proposalCorrelationId) {
-          postAuthoredPortMessage('failed', proposalCorrelationId, { reason: 'transport_error' });
+        if (proposal) {
+          emitProposalTerminal(proposal, 'failed', { reason: 'transport_error' });
         }
         if (isTypedMode) {
           delete state.skipConfirmationByAction[actionName];
@@ -2449,8 +2557,8 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       canInspectAgain: false,
     };
     renderCard();
-    // Inspect starts at after=0.
-    startObserve(gen, row.id, row.action, 0, Date.now() + 60000, false);
+    // Inspect starts at after=0 and never emits proposal callbacks.
+    startObserve(gen, row.id, row.action, 0, Date.now() + 60000, false, null);
   }
 
   function validateOutputForAction(actDesc, rawResult) {
@@ -2461,7 +2569,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     return kit ? kit.validateResultOutput(rawResult, actDesc.output) : null;
   }
 
-  function startObserve(gen, requestId, actionName, initialAfter, deadlineMs, isActiveSubmit) {
+  function startObserve(gen, requestId, actionName, initialAfter, deadlineMs, isActiveSubmit, proposal) {
     if (waitTimer !== null) {
       clearTimeout(waitTimer);
       waitTimer = null;
@@ -2471,6 +2579,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     var cursor = initialAfter;
     var backoffMs = 250;
     var knownDeadlineMs = deadlineMs;
+    var liveProposal = isActiveSubmit && proposal ? proposal : null;
 
     function pollOnce() {
       if (gen !== generation || mySelectSeq !== selectSeq) return;
@@ -2502,8 +2611,18 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
               canInspectAgain: false,
             };
             if (isActiveSubmit) {
-              state.phase = 'failed';
-              state.statusMessage = state.selectedResult.errorMessage;
+              if (liveProposal) {
+                emitProposalUncertain(liveProposal, 'transport_error', requestId);
+                delete state.skipConfirmationByAction[actionName];
+              }
+              if (state.cardMode === 'authored-app') {
+                state.phase = 'unknown';
+                state.statusMessage =
+                  'Could not confirm request outcome. Use Reload state to recheck without resubmitting.';
+              } else {
+                state.phase = 'failed';
+                state.statusMessage = state.selectedResult.errorMessage;
+              }
               state.liveAnnouncement = state.statusMessage;
             }
             renderCard();
@@ -2524,9 +2643,15 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
                 canInspectAgain: Boolean(state.selectedCheckKey),
               };
               if (isActiveSubmit) {
+                if (liveProposal) {
+                  emitProposalUncertain(liveProposal, 'timeout', requestId);
+                  delete state.skipConfirmationByAction[actionName];
+                }
                 state.phase = 'timeout';
                 state.statusMessage =
-                  'Wait timed out. Refresh recent activity to inspect again.';
+                  state.cardMode === 'authored-app'
+                    ? 'Wait timed out. Use Reload state to recheck without resubmitting.'
+                    : 'Wait timed out. Refresh recent activity to inspect again.';
                 state.liveAnnouncement = state.statusMessage;
               }
               renderCard();
@@ -2556,6 +2681,18 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
               timedOut: false,
               canInspectAgain: Boolean(state.selectedCheckKey),
             };
+            if (isActiveSubmit) {
+              if (liveProposal) {
+                emitProposalUncertain(liveProposal, 'unknown_outcome', requestId);
+                delete state.skipConfirmationByAction[actionName];
+              }
+              if (state.cardMode === 'authored-app') {
+                state.phase = 'unknown';
+                state.statusMessage =
+                  'Received an unexpected wait response. Use Reload state to recheck without resubmitting.';
+                state.liveAnnouncement = state.statusMessage;
+              }
+            }
             renderCard();
             return;
           }
@@ -2611,6 +2748,9 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
               };
             }
             if (isActiveSubmit) {
+              if (liveProposal) {
+                emitProposalTerminal(liveProposal, 'completed', {}, requestId);
+              }
               state.phase = 'completed';
               state.statusMessage = fields
                 ? state.cardMode === 'typed-app' || state.cardMode === 'authored-app'
@@ -2642,6 +2782,14 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
             canInspectAgain: false,
           };
           if (isActiveSubmit) {
+            if (liveProposal) {
+              emitProposalTerminal(
+                liveProposal,
+                'failed',
+                { reason: boundedTerminalFailureReason(reqState) },
+                requestId
+              );
+            }
             state.phase = reqState;
             state.statusMessage = errMsg;
             state.liveAnnouncement = errMsg;
@@ -2659,6 +2807,18 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
             timedOut: true,
             canInspectAgain: Boolean(state.selectedCheckKey),
           };
+          if (isActiveSubmit) {
+            if (liveProposal) {
+              emitProposalUncertain(liveProposal, 'transport_error', requestId);
+              delete state.skipConfirmationByAction[actionName];
+            }
+            if (state.cardMode === 'authored-app') {
+              state.phase = 'unknown';
+              state.statusMessage =
+                'Connection interrupted while waiting. Use Reload state to recheck without resubmitting.';
+              state.liveAnnouncement = state.statusMessage;
+            }
+          }
           renderCard();
         }
       );
