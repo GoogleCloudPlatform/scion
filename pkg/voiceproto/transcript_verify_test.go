@@ -469,11 +469,12 @@ func TestTranscriptRejection_NoPriorArrivalCueAndEmitsSpeechFailedError(t *testi
 // mismatch rejection reports a fixed content-free subreason and the elapsed
 // time to card feedback, and that neither diagnostic carries any of the text.
 func TestTranscriptRejection_DiagCarriesSubreasonAndFeedbackElapsed(t *testing.T) {
-	const intended = "Coverage is 85% and builds are 12% faster."
+	const intended = "Check #85 and #12 on @main now."
 	// The provider speaks the full approved text (reply intro included) but
-	// reads each percent sign aloud.
+	// reads unsupported hash and at symbols aloud.
 	sess, _, _ := newTranscriptSessionWithCaps(t, func(text string) string {
-		return strings.ReplaceAll(text, "%", " percent")
+		s := strings.ReplaceAll(text, "#", "hash ")
+		return strings.ReplaceAll(s, "@", "at ")
 	})
 	var mu sync.Mutex
 	var evs []ReplyDiagEvent
@@ -507,7 +508,7 @@ func TestTranscriptRejection_DiagCarriesSubreasonAndFeedbackElapsed(t *testing.T
 		t.Fatalf("feedback event = %+v, want ok duration and subreason", feedback)
 	}
 	for _, ev := range evs {
-		if strings.Contains(fmt.Sprintf("%+v", ev), "percent") || strings.Contains(fmt.Sprintf("%+v", ev), "Coverage") {
+		if strings.Contains(fmt.Sprintf("%+v", ev), "hash") || strings.Contains(fmt.Sprintf("%+v", ev), "Check") {
 			t.Fatalf("diag event leaked content: %+v", ev)
 		}
 	}
