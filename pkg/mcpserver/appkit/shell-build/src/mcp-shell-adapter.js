@@ -45,6 +45,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   );
 
   var OPEN_LINK_TIMEOUT_MS = 5000;
+  var DISPLAY_MODE_TIMEOUT_MS = 5000;
 
   var generation = 0;
   var loadSeq = 0;
@@ -52,6 +53,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
   var selectSeq = 0;
   var openLinkSeq = 0;
   var pickerSeq = 0;
+  var displayModeSeq = 0;
   var waitTimer = null;
   var expiryTimer = null;
   var openLinkTimer = null;
@@ -507,6 +509,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
     listSeq++;
     selectSeq++;
     pickerSeq++;
+    displayModeSeq++;
     clearTimers();
     unmountCards();
     state = createEmptyState();
@@ -712,6 +715,7 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       return;
     }
     if (displayModeInFlight) return;
+    var myDisplayModeSeq = ++displayModeSeq;
     displayModeInFlight = true;
     var expandBtn = document.getElementById('expand-fullscreen-btn');
     if (expandBtn) expandBtn.disabled = true;
@@ -721,22 +725,23 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
       displayModeTimer = null;
     }
     displayModeTimer = setTimeout(function () {
+      if (gen !== generation || myDisplayModeSeq !== displayModeSeq || !displayModeInFlight) return;
       displayModeTimer = null;
-      if (gen !== generation || !displayModeInFlight) return;
+      displayModeSeq++;
       displayModeInFlight = false;
       showDisplayModeNotice(
         'Fullscreen request timed out in this host. Showing app in the current view.',
         hostOffersFullscreen()
       );
-    }, 5000);
+    }, DISPLAY_MODE_TIMEOUT_MS);
 
     app.requestDisplayMode({ mode: 'fullscreen' }).then(
       function (res) {
+        if (gen !== generation || myDisplayModeSeq !== displayModeSeq) return;
         if (displayModeTimer !== null) {
           clearTimeout(displayModeTimer);
           displayModeTimer = null;
         }
-        if (gen !== generation) return;
         displayModeInFlight = false;
         var returnedMode = res && typeof res.mode === 'string' ? res.mode : '';
         if (returnedMode === 'fullscreen') {
@@ -755,11 +760,11 @@ import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
         );
       },
       function () {
+        if (gen !== generation || myDisplayModeSeq !== displayModeSeq) return;
         if (displayModeTimer !== null) {
           clearTimeout(displayModeTimer);
           displayModeTimer = null;
         }
-        if (gen !== generation) return;
         displayModeInFlight = false;
         showDisplayModeNotice(
           'Fullscreen mode could not be enabled in this host. Showing app in the current view.',

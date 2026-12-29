@@ -828,6 +828,304 @@ func TestMCPAppsFullscreen_ShellAdapterNegotiation_Node(t *testing.T) {
 	runShellNodeTest(t, script)
 }
 
+func TestMCPAppsFullscreen_SameGenerationTimeoutRace_Node(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping shell adapter lifecycle test")
+	}
+
+	script := `
+const assert = require("assert");
+const fs = require("fs");
+const vm = require("vm");
+const crypto = require("crypto");
+
+const shellScript = fs.readFileSync(0, "utf8");
+const realSetTimeout = setTimeout;
+function flush() { return new Promise((r) => realSetTimeout(r, 0)); }
+
+class FakeNode {
+  constructor(tag) {
+    this.tagName = tag ? tag.toUpperCase() : "#TEXT";
+    this.children = [];
+    this.attrs = {};
+    this.listeners = {};
+    this.textContent = "";
+    this.value = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.style = {};
+    this.dataset = {};
+    this.ownerDocument = null;
+    this.parentNode = null;
+  }
+  get firstChild() { return this.children[0] || null; }
+  appendChild(ch) {
+    ch.parentNode = this;
+    if (!ch.ownerDocument) ch.ownerDocument = this.ownerDocument;
+    this.children.push(ch);
+    return ch;
+  }
+  removeChild(ch) {
+    const idx = this.children.indexOf(ch);
+    if (idx >= 0) this.children.splice(idx, 1);
+    return ch;
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(type, fn) {
+    this.listeners[type] = this.listeners[type] || [];
+    this.listeners[type].push(fn);
+  }
+  dispatchEvent(ev) {
+    const list = this.listeners[ev.type] || [];
+    for (const fn of list) fn(ev);
+    return true;
+  }
+}
+
+class FakeCustomEvent {
+  constructor(type, init = {}) {
+    this.type = type;
+    this.detail = init.detail !== undefined ? init.detail : null;
+    this.bubbles = Boolean(init.bubbles);
+    this.composed = Boolean(init.composed);
+  }
+}
+
+const registry = new Map();
+const customElements = {
+  define(name, ctor) { registry.set(name, ctor); },
+  get(name) { return registry.get(name); }
+};
+
+const winListeners = {};
+const posted = [];
+const parentObj = { postMessage(msg) { posted.push(msg); } };
+const winObj = {
+  parent: parentObj,
+  addEventListener(type, fn) {
+    winListeners[type] = winListeners[type] || [];
+    winListeners[type].push(fn);
+  }
+};
+
+const bodyEl = new FakeNode("body");
+bodyEl.scrollWidth = 480;
+bodyEl.scrollHeight = 280;
+bodyEl.getBoundingClientRect = () => ({ width: 480, height: 280 });
+
+const ids = {
+  "scion-app-shell": bodyEl,
+  "picker-back-bar": Object.assign(new FakeNode("div"), { hidden: true }),
+  "picker-back-btn": new FakeNode("button"),
+  "app-title": new FakeNode("h1"),
+  "web-fallback-link": Object.assign(new FakeNode("a"), { hidden: true }),
+  "display-mode-bar": Object.assign(new FakeNode("div"), { hidden: true }),
+  "display-mode-banner": new FakeNode("p"),
+  "expand-fullscreen-btn": Object.assign(new FakeNode("button"), { hidden: true }),
+  "app-status": new FakeNode("p"),
+  "preview-only-note": Object.assign(new FakeNode("p"), { hidden: true }),
+  "app-picker": Object.assign(new FakeNode("section"), { hidden: true }),
+  "picker-search-form": new FakeNode("form"),
+  "picker-search-input": new FakeNode("input"),
+  "picker-search-btn": new FakeNode("button"),
+  "picker-browse-btn": new FakeNode("button"),
+  "picker-status": new FakeNode("p"),
+  "picker-list": new FakeNode("div"),
+  "interactive-mount": Object.assign(new FakeNode("div"), { hidden: true }),
+};
+const docEl = new FakeNode("html");
+const docObj = {
+  documentElement: docEl,
+  body: bodyEl,
+  getElementById(id) { return ids[id] || null; },
+  createElement(tag) {
+    const Ctor = registry.get(tag.toLowerCase());
+    const el = Ctor ? new Ctor() : new FakeNode(tag);
+    el.ownerDocument = docObj;
+    return el;
+  },
+  createTextNode(t) {
+    const n = new FakeNode("#TEXT");
+    n.textContent = String(t);
+    return n;
+  }
+};
+
+let nowMs = 0;
+let nextTimerId = 1;
+const timers = new Map();
+function fakeSetTimeout(fn, delay) {
+  const id = nextTimerId++;
+  const ms = Number(delay) > 0 ? Number(delay) : 0;
+  timers.set(id, { fn, fireAt: nowMs + ms, delay: ms });
+  return id;
+}
+function fakeClearTimeout(id) {
+  timers.delete(id);
+}
+function advanceTimers(ms) {
+  const target = nowMs + ms;
+  while (true) {
+    let nextId = null;
+    let nextEntry = null;
+    for (const [id, entry] of timers.entries()) {
+      if (entry.fireAt <= target && (!nextEntry || entry.fireAt < nextEntry.fireAt)) {
+        nextId = id;
+        nextEntry = entry;
+      }
+    }
+    if (nextId === null) break;
+    timers.delete(nextId);
+    nowMs = nextEntry.fireAt;
+    nextEntry.fn();
+  }
+  nowMs = target;
+}
+
+const sandbox = {
+  window: winObj,
+  document: docObj,
+  HTMLElement: FakeNode,
+  CustomEvent: FakeCustomEvent,
+  customElements,
+  console: { debug() {}, log() {}, warn() {}, error() {} },
+  URL,
+  crypto: { randomUUID: () => crypto.randomUUID() },
+  setTimeout: fakeSetTimeout,
+  clearTimeout: fakeClearTimeout,
+  Map, Promise, Date, Math, Number, String, Boolean, Array, Object, JSON, RegExp, isFinite
+};
+sandbox.globalThis = sandbox;
+vm.runInNewContext(shellScript, sandbox);
+
+function sendFromParent(data) {
+  for (const fn of (winListeners.message || [])) fn({ source: parentObj, data });
+}
+function displayModeCalls() {
+  return posted.filter((m) => m.method === "ui/request-display-mode");
+}
+
+(async () => {
+  const artA = "11111111-1111-4111-8111-111111111111";
+
+  await flush();
+  const initReq = posted.find((m) => m.method === "ui/initialize");
+  assert.ok(initReq, "missing ui/initialize");
+  sendFromParent({
+    jsonrpc: "2.0",
+    id: initReq.id,
+    result: {
+      protocolVersion: "2026-01-26",
+      hostInfo: { name: "test-host", version: "1.0.0" },
+      hostCapabilities: {},
+      hostContext: { theme: "light", displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] }
+    }
+  });
+  await flush();
+
+  // Launch fullscreen-requested app -> Request 1 dispatched.
+  sendFromParent({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: { artifact_id: artA, seq: 1, title: "Dash A", web_url: "https://hub.example.com/artifacts/" + artA + "/v/1" },
+      _meta: { "scion/app": { interactiveEligible: true, requestedPlacement: "fullscreen" } }
+    }
+  });
+  await flush();
+  assert.strictEqual(displayModeCalls().length, 1);
+  const req1Id = displayModeCalls()[0].id;
+  assert.strictEqual(ids["expand-fullscreen-btn"].disabled, true);
+
+  // 1. Request 1 times out after 5000ms.
+  advanceTimers(5000);
+  await flush();
+  assert.strictEqual(ids["display-mode-bar"].hidden, false);
+  assert.ok(ids["display-mode-banner"].textContent.toLowerCase().includes("timed out"));
+  assert.strictEqual(ids["expand-fullscreen-btn"].hidden, false);
+  assert.strictEqual(ids["expand-fullscreen-btn"].disabled, false);
+  assert.strictEqual(docEl.dataset.displayMode, "inline");
+
+  // 2. Request 2 is dispatched in the SAME mount generation via deliberate Expand.
+  ids["expand-fullscreen-btn"].dispatchEvent({ type: "click" });
+  await flush();
+  assert.strictEqual(displayModeCalls().length, 2);
+  const req2Id = displayModeCalls()[1].id;
+  assert.strictEqual(ids["expand-fullscreen-btn"].disabled, true);
+
+  // 3. Late reply to Request 1 arrives while Request 2 is in flight -> must be ignored.
+  advanceTimers(1000);
+  sendFromParent({ jsonrpc: "2.0", id: req1Id, result: { mode: "fullscreen" } });
+  await flush();
+  assert.strictEqual(docEl.dataset.displayMode, "inline", "late Request 1 reply must not apply stale displayMode");
+  assert.strictEqual(ids["display-mode-bar"].hidden, false, "late Request 1 reply must not clear Request 2 notice bar");
+  assert.ok(ids["display-mode-banner"].textContent.toLowerCase().includes("timed out"), "late Request 1 reply must not alter banner");
+  assert.strictEqual(ids["expand-fullscreen-btn"].disabled, true, "Request 2 must remain in flight");
+
+  // Clicking Expand again while Request 2 is in flight must still be suppressed.
+  ids["expand-fullscreen-btn"].dispatchEvent({ type: "click" });
+  await flush();
+  assert.strictEqual(displayModeCalls().length, 2, "displayModeInFlight must remain true after ignored Request 1 reply");
+
+  // 4. Request 2 reply then settles Request 2 cleanly.
+  sendFromParent({ jsonrpc: "2.0", id: req2Id, result: { mode: "fullscreen" } });
+  await flush();
+  assert.strictEqual(docEl.dataset.displayMode, "fullscreen");
+  assert.strictEqual(ids["display-mode-bar"].hidden, true);
+  assert.strictEqual(ids["expand-fullscreen-btn"].disabled, false);
+
+  // 5. Late JSON-RPC error for a timed-out request must NOT clear Request 4's timer.
+  sendFromParent({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { displayMode: "inline" } });
+  await flush();
+  ids["expand-fullscreen-btn"].dispatchEvent({ type: "click" });
+  await flush();
+  assert.strictEqual(displayModeCalls().length, 3);
+  const req3Id = displayModeCalls()[2].id;
+  advanceTimers(5000);
+  await flush();
+  assert.strictEqual(ids["expand-fullscreen-btn"].disabled, false);
+
+  ids["expand-fullscreen-btn"].dispatchEvent({ type: "click" });
+  await flush();
+  assert.strictEqual(displayModeCalls().length, 4);
+  const req4Id = displayModeCalls()[3].id;
+  assert.strictEqual(ids["expand-fullscreen-btn"].disabled, true);
+
+  advanceTimers(1000);
+  sendFromParent({ jsonrpc: "2.0", id: req3Id, error: { code: -32000, message: "late failure" } });
+  await flush();
+  assert.strictEqual(ids["expand-fullscreen-btn"].disabled, true, "late Request 3 error must not clear Request 4 in-flight state");
+  assert.ok(ids["display-mode-banner"].textContent.toLowerCase().includes("timed out"), "late Request 3 error must not overwrite banner");
+
+  // Request 4's own 5000ms timer must still be intact and fire after remaining 4000ms.
+  advanceTimers(4000);
+  await flush();
+  assert.strictEqual(ids["expand-fullscreen-btn"].disabled, false, "Request 4 timer must still fire on schedule");
+  assert.ok(ids["display-mode-banner"].textContent.toLowerCase().includes("timed out"));
+
+  // Late reply for Request 4 with NO subsequent request must also be ignored.
+  advanceTimers(1000);
+  sendFromParent({ jsonrpc: "2.0", id: req4Id, result: { mode: "fullscreen" } });
+  await flush();
+  assert.strictEqual(docEl.dataset.displayMode, "inline", "late reply after timeout without retry must be ignored");
+  assert.strictEqual(ids["display-mode-bar"].hidden, false);
+
+  console.log("OK");
+  process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });
+`
+
+	cmd := exec.Command(nodeBin, "-e", script)
+	cmd.Stdin = strings.NewReader(embeddedStatusCheckCardKitJS + "\n" + embeddedTypedAppCardKitJS + "\n" + embeddedMCPShellAdapterJS)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node shell adapter timeout race test failed: %v\noutput:\n%s", err, string(out))
+	}
+}
+
 func TestMCPAppsGlobalPicker_ShellAdapterLifecycle_Node(t *testing.T) {
 	script := `
 (async () => {
