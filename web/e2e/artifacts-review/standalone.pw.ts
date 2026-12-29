@@ -108,6 +108,27 @@ async function setHtmlReviewsExperiment(value: boolean | null): Promise<void> {
 }
 
 const HTML_DOC = '<!doctype html><html><body><h1>Standalone HTML Artifact</h1></body></html>';
+const APP_HTML_DOC = `<!doctype html>
+<html>
+<body>
+<h1>Standalone Interactive App</h1>
+<script>
+window.addEventListener('message', (e) => {
+  if (!e.data || e.data.type !== 'scion.app.v1:bootstrap' || !e.ports || !e.ports[0]) return;
+  const port = e.ports[0];
+  port.start();
+  port.postMessage({
+    protocol: 'scion.app.v1',
+    mountId: e.data.mountId,
+    generation: e.data.generation,
+    type: 'ready',
+    correlationId: 'frame:ready',
+    payload: { file: 'index.html', channels: ['app'] },
+  });
+});
+</script>
+</body>
+</html>`;
 const LONG_RAW = [
   '# Standalone Raw File',
   '',
@@ -173,7 +194,7 @@ test.beforeAll(async () => {
     title: 'Standalone Interactive App',
     entry: 'index.html',
     files: {
-      'index.html': Buffer.from(HTML_DOC),
+      'index.html': Buffer.from(APP_HTML_DOC),
       'scion-app.json': Buffer.from(
         JSON.stringify({
           schemaVersion: 1,
@@ -748,7 +769,10 @@ test('interactive app standalone header shows one Back control, hides filename o
       await appToggle.click();
       const panel = page.locator('scion-artifact-standalone-view scion-app-panel');
       await expect(panel).toBeVisible();
-      await panel.locator('[data-app-autoconfirm-toggle]').click();
+      const autoConfirmToggle = panel.locator('[data-app-autoconfirm-toggle]');
+      await expect(autoConfirmToggle).toBeVisible();
+      await autoConfirmToggle.focus();
+      await page.keyboard.press('Enter');
       const confirmOffBtn = page.locator(
         'scion-artifact-standalone-view [data-app-toolbar-confirm-off]'
       );
