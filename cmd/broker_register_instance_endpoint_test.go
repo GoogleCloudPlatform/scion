@@ -97,6 +97,36 @@ func TestBrokerRegisterInstance_AdminManagedFlagForwarded(t *testing.T) {
 	assert.True(t, got.AdminManaged, "--admin-managed must be forwarded to flat instance registration options")
 }
 
+func TestBrokerRegisterInstance_ForwardsTransportSAAndIAPMethod(t *testing.T) {
+	setupRegisterInstanceTest(t, "https://hub.a.run.app")
+	brokerRegisterInstance = "remote-docker"
+	origMode, origAud := brokerTransportMode, brokerTransportAudience
+	origSA, origMethod := brokerTransportSA, brokerTransportIAPMethod
+	brokerTransportMode = "iap"
+	brokerTransportAudience = ""
+	brokerTransportSA = "broker@proj.iam.gserviceaccount.com"
+	brokerTransportIAPMethod = "signjwt"
+	t.Cleanup(func() {
+		brokerTransportMode, brokerTransportAudience = origMode, origAud
+		brokerTransportSA, brokerTransportIAPMethod = origSA, origMethod
+	})
+
+	orig := registerFlatInstance
+	t.Cleanup(func() { registerFlatInstance = orig })
+	var got *brokerregistration.Options
+	registerFlatInstance = func(_ context.Context, _ hubclient.Client, _ config.V1RuntimeBrokerInstanceConfig, id *brokeridentity.Identity,
+		_, _ string, o brokerregistration.Options) (*brokercredentials.BrokerCredentials, error) {
+		got = &o
+		return &brokercredentials.BrokerCredentials{BrokerID: id.RuntimeBrokerID, HubEndpoint: o.HubEndpoint}, nil
+	}
+
+	require.NoError(t, runBrokerRegister(brokerRegisterCmd, nil))
+	require.NotNil(t, got, "registration was not called")
+	assert.Equal(t, "iap", got.TransportMode)
+	assert.Equal(t, "broker@proj.iam.gserviceaccount.com", got.TransportSA)
+	assert.Equal(t, "signjwt", got.TransportIAPMethod)
+}
+
 // TestFlatInstanceRegistrationOptions_CloudRunPopulatesGCPHostPair verifies
 // that flatInstanceRegistrationOptions populates GCPHostServiceAccountEmail
 // and GCPHostProjectID from runtime_target.service_account for cloudrun

@@ -85,8 +85,10 @@ var (
 	brokerProvidePath string // --path flag: explicit local project path for provide
 
 	// broker register transport flags
-	brokerTransportMode     string
-	brokerTransportAudience string
+	brokerTransportMode      string
+	brokerTransportAudience  string
+	brokerTransportSA        string
+	brokerTransportIAPMethod string
 
 	// broker hubs flags
 
@@ -434,6 +436,8 @@ func init() {
 	brokerRegisterCmd.Flags().StringVar(&brokerRegisterName, "broker-name", "", "Name this broker registers under on the hub, saved in the global settings (server.broker.broker_nickname) for later commands and the broker server; when not set, the saved name, else the hostname")
 	brokerRegisterCmd.Flags().StringVar(&brokerTransportMode, "transport-mode", "", "Transport auth mode: 'iap' or 'cloudrun_invoker' (overrides SCION_TRANSPORT_MODE)")
 	brokerRegisterCmd.Flags().StringVar(&brokerTransportAudience, "transport-audience", "", "Transport auth OIDC audience (overrides SCION_TRANSPORT_AUDIENCE)")
+	brokerRegisterCmd.Flags().StringVar(&brokerTransportSA, "transport-sa", "", "Service account email for IAM Credentials transport auth (overrides SCION_TRANSPORT_SA)")
+	brokerRegisterCmd.Flags().StringVar(&brokerTransportIAPMethod, "transport-iap-method", "", "IAP token method: 'signjwt' or 'idtoken' (overrides SCION_TRANSPORT_IAP_METHOD)")
 	brokerRegisterCmd.Flags().StringVar(&brokerRegisterInstance, "instance", "", "Register the configured Runtime Broker instance with this key (server.broker.instances in the global settings.yaml)")
 
 	// Deregister flags
@@ -497,6 +501,15 @@ func runBrokerRegister(cmd *cobra.Command, args []string) error {
 		return errHubNotConfigured
 	}
 	if err := checkBrokerHubURL(endpoint); err != nil {
+		return err
+	}
+	if err := transportauth.ValidateBrokerTransportConfig(resolveBrokerTransportConfig(
+		brokerTransportMode,
+		brokerTransportAudience,
+		brokerTransportSA,
+		brokerTransportIAPMethod,
+		endpoint,
+	)); err != nil {
 		return err
 	}
 
@@ -923,15 +936,17 @@ func registerBrokerWithHub(ctx context.Context, client hubclient.Client, multiSt
 
 	// Phase 2: Complete broker join with join token
 	joined, err := completeJoinAndPersist(ctx, client, brokerJoinParams{
-		Settings:          reg.Settings,
-		Endpoint:          reg.Endpoint,
-		HubName:           reg.HubName,
-		BrokerID:          createResp.BrokerID,
-		JoinToken:         createResp.JoinToken,
-		Hostname:          name,
-		TransportMode:     brokerTransportMode,
-		TransportAudience: brokerTransportAudience,
-		CredStore:         multiStore,
+		Settings:           reg.Settings,
+		Endpoint:           reg.Endpoint,
+		HubName:            reg.HubName,
+		BrokerID:           createResp.BrokerID,
+		JoinToken:          createResp.JoinToken,
+		Hostname:           name,
+		TransportMode:      brokerTransportMode,
+		TransportAudience:  brokerTransportAudience,
+		TransportSA:        brokerTransportSA,
+		TransportIAPMethod: brokerTransportIAPMethod,
+		CredStore:          multiStore,
 	})
 	if err != nil {
 		return "", err
@@ -2770,7 +2785,13 @@ func getHubClientForConnection(name string) (hubclient.Client, error) {
 	}
 
 	// Transport auth for IAP-protected hubs
-	src, mode, err := transportauth.ResolveBrokerTransport(creds.TransportMode, creds.TransportAudience, adcsource.New)
+	src, mode, err := transportauth.ResolveBrokerTransportConfig(transportauth.BrokerTransportConfig{
+		Mode:           creds.TransportMode,
+		Audience:       creds.TransportAudience,
+		ServiceAccount: creds.TransportSA,
+		IAPMethod:      creds.TransportIAPMethod,
+		HubEndpoint:    creds.HubEndpoint,
+	}, adcsource.New)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve transport auth: %w", err)
 	}

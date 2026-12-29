@@ -215,11 +215,13 @@ func TestStore_TransportFieldsRoundTrip(t *testing.T) {
 	store := NewStore(credPath)
 
 	creds := &BrokerCredentials{
-		BrokerID:          "broker-iap",
-		SecretKey:         base64.StdEncoding.EncodeToString([]byte("secret")),
-		HubEndpoint:       "https://hub.example.com",
-		TransportMode:     "iap",
-		TransportAudience: "12345.apps.googleusercontent.com",
+		BrokerID:           "broker-iap",
+		SecretKey:          base64.StdEncoding.EncodeToString([]byte("secret")),
+		HubEndpoint:        "https://hub.example.com",
+		TransportMode:      "iap",
+		TransportAudience:  "12345.apps.googleusercontent.com",
+		TransportSA:        "broker@proj.iam.gserviceaccount.com",
+		TransportIAPMethod: "signjwt",
 	}
 
 	writeStoreFixture(t, store, creds)
@@ -234,6 +236,33 @@ func TestStore_TransportFieldsRoundTrip(t *testing.T) {
 	}
 	if loaded.TransportAudience != "12345.apps.googleusercontent.com" {
 		t.Errorf("TransportAudience: expected %q, got %q", "12345.apps.googleusercontent.com", loaded.TransportAudience)
+	}
+	if loaded.TransportSA != "broker@proj.iam.gserviceaccount.com" {
+		t.Errorf("TransportSA: expected %q, got %q", "broker@proj.iam.gserviceaccount.com", loaded.TransportSA)
+	}
+	if loaded.TransportIAPMethod != "signjwt" {
+		t.Errorf("TransportIAPMethod: expected %q, got %q", "signjwt", loaded.TransportIAPMethod)
+	}
+}
+
+func TestStore_TransportFieldsOmitEmpty(t *testing.T) {
+	creds := &BrokerCredentials{
+		BrokerID:    "broker-plain",
+		SecretKey:   base64.StdEncoding.EncodeToString([]byte("secret")),
+		HubEndpoint: "https://hub.example.com",
+	}
+	data, err := json.Marshal(creds)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+	for _, key := range []string{"transportMode", "transportAudience", "transportSA", "transportIAPMethod"} {
+		if _, exists := raw[key]; exists {
+			t.Errorf("expected %q to be omitted when empty, got JSON: %s", key, string(data))
+		}
 	}
 }
 
@@ -258,6 +287,12 @@ func TestStore_TransportFieldsBackwardCompatibility(t *testing.T) {
 	}
 	if loaded.TransportAudience != "" {
 		t.Errorf("Expected empty TransportAudience for old creds, got %q", loaded.TransportAudience)
+	}
+	if loaded.TransportSA != "" {
+		t.Errorf("Expected empty TransportSA for old creds, got %q", loaded.TransportSA)
+	}
+	if loaded.TransportIAPMethod != "" {
+		t.Errorf("Expected empty TransportIAPMethod for old creds, got %q", loaded.TransportIAPMethod)
 	}
 	if loaded.BrokerID != "old-broker" {
 		t.Errorf("BrokerID: expected %q, got %q", "old-broker", loaded.BrokerID)

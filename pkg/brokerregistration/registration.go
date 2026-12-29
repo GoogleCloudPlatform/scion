@@ -78,9 +78,12 @@ type Options struct {
 	// runtime_target.service_account when empty.
 	GCPHostServiceAccountEmail string
 	GCPHostProjectID           string
-	// TransportMode and TransportAudience are saved with the credentials.
-	TransportMode     string
-	TransportAudience string
+	// TransportMode, TransportAudience, TransportSA, and TransportIAPMethod
+	// are saved with the credentials.
+	TransportMode      string
+	TransportAudience  string
+	TransportSA        string
+	TransportIAPMethod string
 	// HubEndpoint is the Hub endpoint the client reached the Hub on. It is
 	// saved with the credentials, so the instance keeps using it, as the
 	// legacy join does. The Hub's own endpoint in the join response is used
@@ -225,14 +228,16 @@ func RegisterInstance(ctx context.Context, client hubclient.Client, inst config.
 
 	// Step 5: both acknowledgements passed; save.
 	creds := &brokercredentials.BrokerCredentials{
-		Name:              hubName,
-		BrokerID:          id.RuntimeBrokerID,
-		SecretKey:         joinResp.SecretKey,
-		HubEndpoint:       savedHubEndpoint(o.HubEndpoint, joinResp.HubEndpoint),
-		AuthMode:          brokercredentials.AuthModeHMAC,
-		RegisteredAt:      time.Now().UTC(),
-		TransportMode:     o.TransportMode,
-		TransportAudience: o.TransportAudience,
+		Name:               hubName,
+		BrokerID:           id.RuntimeBrokerID,
+		SecretKey:          joinResp.SecretKey,
+		HubEndpoint:        savedHubEndpoint(o.HubEndpoint, joinResp.HubEndpoint),
+		AuthMode:           brokercredentials.AuthModeHMAC,
+		RegisteredAt:       time.Now().UTC(),
+		TransportMode:      o.TransportMode,
+		TransportAudience:  o.TransportAudience,
+		TransportSA:        o.TransportSA,
+		TransportIAPMethod: o.TransportIAPMethod,
 	}
 	if err := saveCredentialsAtomic(credDir, creds); err != nil {
 		return nil, fmt.Errorf("flat Runtime Broker %s registered, but saving its credentials failed: %w", id.RuntimeBrokerID, err)

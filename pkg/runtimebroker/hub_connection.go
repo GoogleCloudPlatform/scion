@@ -620,7 +620,7 @@ func (hc *HubConnection) reinitialize(ctx context.Context, server *Server, creds
 
 	// Create new Hub client, resolving transport auth once for both REST and WebSocket
 	opts := buildHubClientOpts(creds, secretKey, creds.HubEndpoint)
-	src, mode, err := transportauth.ResolveBrokerTransport(creds.TransportMode, creds.TransportAudience, adcsource.New)
+	src, mode, err := transportauth.ResolveBrokerTransportConfig(brokerTransportConfig(creds, creds.HubEndpoint), adcsource.New)
 	if err != nil {
 		hc.setStatus(ConnectionStatusError)
 		return fmt.Errorf("failed to resolve transport auth: %w", err)
@@ -757,7 +757,7 @@ func HubClientForCredentials(creds *brokercredentials.BrokerCredentials) (hubcli
 		return nil, fmt.Errorf("failed to decode secret key: %w", err)
 	}
 	opts := []hubclient.Option{hubclient.WithHMACAuth(creds.BrokerID, secretKey)}
-	src, mode, err := transportauth.ResolveBrokerTransport(creds.TransportMode, creds.TransportAudience, adcsource.New)
+	src, mode, err := transportauth.ResolveBrokerTransportConfig(brokerTransportConfig(creds, creds.HubEndpoint), adcsource.New)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve transport auth: %w", err)
 	}
@@ -765,6 +765,16 @@ func HubClientForCredentials(creds *brokercredentials.BrokerCredentials) (hubcli
 		opts = append(opts, hubclient.WithTransportAuth(src, mode))
 	}
 	return hubclient.New(creds.HubEndpoint, opts...)
+}
+
+func brokerTransportConfig(creds *brokercredentials.BrokerCredentials, hubEndpoint string) transportauth.BrokerTransportConfig {
+	return transportauth.BrokerTransportConfig{
+		Mode:           creds.TransportMode,
+		Audience:       creds.TransportAudience,
+		ServiceAccount: creds.TransportSA,
+		IAPMethod:      creds.TransportIAPMethod,
+		HubEndpoint:    hubEndpoint,
+	}
 }
 
 // newHeartbeatService builds the heartbeat service for one hub connection.
