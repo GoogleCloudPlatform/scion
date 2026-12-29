@@ -48,8 +48,12 @@ const (
 	// DefaultHubReplyRendererBudgetTokens bounds Hub-wide rolling-window token
 	// usage for single-reply text summarization when no explicit cap is supplied.
 	DefaultHubReplyRendererBudgetTokens = 250_000
-	// DefaultHubReplyRendererBudgetMicroUSD bounds Hub-wide rolling-window
-	// modeled spend ($0.50/hr) for single-reply text summarization.
+	// DefaultHubReplyRendererBudgetMicroUSD is the target Hub-wide
+	// rolling-window modeled spend cap ($0.50/hr) for reply summarization.
+	// Currently inert / not enforced: BuildReplyRenderer does not yet wire
+	// ModelPricing, so EstimateCostMicroUSD returns 0 and only
+	// DefaultHubReplyRendererBudgetTokens is active until pricing is wired
+	// (tracked in ptone/scion#12726).
 	DefaultHubReplyRendererBudgetMicroUSD int64 = 500_000
 )
 
