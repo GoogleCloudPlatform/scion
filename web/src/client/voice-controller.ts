@@ -6211,9 +6211,13 @@ export class VoiceController {
    * the synchronous fast-path with zero extra microtask delay.
    */
   needsManualPlayOutputUnlock(): boolean {
-    if (this.reconnectNeedsPreflight || this.awayWhileHidden) return true;
+    if (this.reconnectNeedsPreflight || this.awayWhileHidden || !this.wsClient.proactiveGranted) {
+      return true;
+    }
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return true;
-    if (typeof this.audioEngine.isOutputRunning !== 'function') return false;
+    if (typeof this.audioEngine.isOutputRunning !== 'function') {
+      return typeof this.audioEngine.resumePlaybackOutput === 'function';
+    }
     return (
       this.audioEngine.isOutputRunning() !== true ||
       !this.audioReadyValue ||

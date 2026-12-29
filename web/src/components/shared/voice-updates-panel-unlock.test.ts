@@ -319,6 +319,7 @@ class SyntheticUnlockHub {
   audioReady = true;
   lastReadinessMs: number | null = null;
   delayNextReadinessFrames = false;
+  grantProactiveCapability = true;
   private delayedWsFrames: Array<Record<string, unknown>> = [];
   private activeUpdatePlayback = new Map<string, { updateId: string; generation: number }>();
 
@@ -433,7 +434,9 @@ class SyntheticUnlockHub {
           idle_timeout_ms: 300_000,
           pending_count: this.updates.length,
           reconciled: true,
-          capabilities: ['continuity', 'proactive', 'app_readiness_v1', 'play_retry_v1'],
+          capabilities: this.grantProactiveCapability
+            ? ['continuity', 'proactive', 'app_readiness_v1', 'play_retry_v1']
+            : ['continuity', 'app_readiness_v1', 'play_retry_v1'],
           play_retry_v1: true,
           continuation_id: 'vc_unlock_1',
           playback_owner: this.leaseOwner,
@@ -1305,5 +1308,264 @@ describe('ScionVoiceUpdatesPanel suspended audio output unlock (ptone/scion#1320
     expect(hub.lastReadinessMs).toBeNull();
     expect(hub.actionPostRequests).toHaveLength(0);
     expect(playNoticeText(panel, 'upd-mute')).toBe('Muted on this device. Unmute to play.');
+  });
+
+  it('refuses manual Play when proactive capability is not granted for both running output and minimal engines', async () => {
+    // (a) Running output with proactive omitted from session.ready
+    {
+      const hub = new SyntheticUnlockHub([makeUpdate({ id: 'upd-no-proactive-running' })]);
+      hub.grantProactiveCapability = false;
+      globalThis.fetch = vi.fn(hub.fetch) as unknown as typeof globalThis.fetch;
+
+      const audioEngine = new ControllableUnlockAudioEngine();
+      audioEngine.outputRunning = true;
+      const controller = new VoiceController({
+        audioEngine,
+        continuityStorage: new VoiceContinuityStorage({
+          localStorage: new MemoryStorage(),
+          sessionStorage: new MemoryStorage(),
+        }),
+        wsOptions: {
+          wsFactory: hub.createWsFactory(),
+          tokenProvider: () => 'tok_unlock_test',
+          urlProvider: () => 'ws://localhost:8080/api/v1/voice/ws',
+        },
+      });
+
+      await controller.connect({ claimPlayback: true });
+      await flushMicrotasks();
+
+      const store = new VoiceProactiveStore();
+      const panel = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+      panel.store = store;
+      panel.manualPlayController = controller as unknown as VoiceManualPlayControllerSeam;
+      document.body.appendChild(panel);
+      await flushMicrotasks(14);
+      await panel.updateComplete;
+
+      const framesBefore = hub.receivedWireFrames.length;
+      const claimsBefore = hub.socket!.controls('playback.claim').length;
+
+      playButton(panel, 'upd-no-proactive-running')!.click();
+      await flushMicrotasks(16);
+      await panel.updateComplete;
+
+      expect(hub.actionPostRequests).toHaveLength(0);
+      expect(audioEngine.resumeCalls).toBe(0);
+      expect(audioEngine.micAcquireCalls).toBe(0);
+      expect(hub.socket!.controls('playback.claim').length).toBe(claimsBefore);
+      expect(
+        hub.receivedWireFrames
+          .slice(framesBefore)
+          .filter((f) => f.type === 'activity.update' || f.type === 'app.readiness')
+      ).toHaveLength(0);
+      expect(playNoticeText(panel, 'upd-no-proactive-running')).toBe(
+        'Proactive voice playback is not enabled for this account.'
+      );
+      panel.remove();
+    }
+
+    // (b) Minimal engine lacking optional isOutputRunning / resumePlaybackOutput
+    {
+      const hub = new SyntheticUnlockHub([makeUpdate({ id: 'upd-no-proactive-minimal' })]);
+      hub.grantProactiveCapability = false;
+      globalThis.fetch = vi.fn(hub.fetch) as unknown as typeof globalThis.fetch;
+
+      let unlockCalls = 0;
+      const minimalEngine: VoiceAudioEngine = {
+        acquireMicrophone: () => Promise.reject(new Error('unused')),
+        stopMediaStream: () => {},
+        startCaptureWorklet: () => Promise.reject(new Error('unused')),
+        enqueuePlaybackFrame: () => Promise.resolve(),
+        flushPlayback: () => {},
+        dispose: () => {},
+        unlockPlayback: () => {
+          unlockCalls++;
+        },
+      };
+      const controller = new VoiceController({
+        audioEngine: minimalEngine,
+        continuityStorage: new VoiceContinuityStorage({
+          localStorage: new MemoryStorage(),
+          sessionStorage: new MemoryStorage(),
+        }),
+        wsOptions: {
+          wsFactory: hub.createWsFactory(),
+          tokenProvider: () => 'tok_unlock_test',
+          urlProvider: () => 'ws://localhost:8080/api/v1/voice/ws',
+        },
+      });
+
+      await controller.connect({ claimPlayback: true });
+      await flushMicrotasks();
+
+      const store = new VoiceProactiveStore();
+      const panel = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+      panel.store = store;
+      panel.manualPlayController = controller as unknown as VoiceManualPlayControllerSeam;
+      document.body.appendChild(panel);
+      await flushMicrotasks(14);
+      await panel.updateComplete;
+
+      const framesBefore = hub.receivedWireFrames.length;
+      const claimsBefore = hub.socket!.controls('playback.claim').length;
+
+      playButton(panel, 'upd-no-proactive-minimal')!.click();
+      await flushMicrotasks(16);
+      await panel.updateComplete;
+
+      expect(hub.actionPostRequests).toHaveLength(0);
+      expect(unlockCalls).toBe(1); // Only the initial connect({ claimPlayback: true }) unlock; 0 on refused Play
+      expect(hub.socket!.controls('playback.claim').length).toBe(claimsBefore);
+      expect(
+        hub.receivedWireFrames
+          .slice(framesBefore)
+          .filter((f) => f.type === 'activity.update' || f.type === 'app.readiness')
+      ).toHaveLength(0);
+      expect(playNoticeText(panel, 'upd-no-proactive-minimal')).toBe(
+        'Proactive voice playback is not enabled for this account.'
+      );
+      panel.remove();
+    }
+  });
+
+  it('minimal engine (no isOutputRunning/resumePlaybackOutput) invokes unlockPlayback without false readiness and dispatches Play', async () => {
+    const hub = new SyntheticUnlockHub([makeUpdate({ id: 'upd-minimal-ok' })]);
+    globalThis.fetch = vi.fn(hub.fetch) as unknown as typeof globalThis.fetch;
+
+    let unlockCalls = 0;
+    const minimalEngine: VoiceAudioEngine = {
+      acquireMicrophone: () => Promise.reject(new Error('unused')),
+      stopMediaStream: () => {},
+      startCaptureWorklet: () => Promise.reject(new Error('unused')),
+      enqueuePlaybackFrame: () => Promise.resolve(),
+      flushPlayback: () => {},
+      dispose: () => {},
+      unlockPlayback: () => {
+        unlockCalls++;
+      },
+    };
+    const controller = new VoiceController({
+      audioEngine: minimalEngine,
+      continuityStorage: new VoiceContinuityStorage({
+        localStorage: new MemoryStorage(),
+        sessionStorage: new MemoryStorage(),
+      }),
+      wsOptions: {
+        wsFactory: hub.createWsFactory(),
+        tokenProvider: () => 'tok_unlock_test',
+        urlProvider: () => 'ws://localhost:8080/api/v1/voice/ws',
+      },
+    });
+
+    await controller.connect({ claimPlayback: true });
+    await flushMicrotasks();
+
+    // Direct prepareManualPlayOutput on minimal engine: calls unlockPlayback once,
+    // returns { ok: true, unlocked: false }, and emits 0 app.readiness frames.
+    const unlocksBefore = unlockCalls;
+    const framesBefore = hub.receivedWireFrames.length;
+    const prep = await controller.prepareManualPlayOutput();
+    expect(prep.ok).toBe(true);
+    if (prep.ok) {
+      expect(prep.unlocked).toBe(false);
+    }
+    expect(unlockCalls).toBe(unlocksBefore + 1);
+    expect(
+      hub.receivedWireFrames
+        .slice(framesBefore)
+        .filter(
+          (f) =>
+            f.type === 'app.readiness' || (f.type === 'activity.update' && f.audio_ready === true)
+        )
+    ).toHaveLength(0);
+
+    // Panel Play on minimal engine with proactive granted takes synchronous fast-path and sends 1 POST.
+    expect(controller.needsManualPlayOutputUnlock()).toBe(false);
+    const store = new VoiceProactiveStore();
+    const panel = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    panel.store = store;
+    panel.manualPlayController = controller as unknown as VoiceManualPlayControllerSeam;
+    document.body.appendChild(panel);
+    await flushMicrotasks(14);
+    await panel.updateComplete;
+
+    playButton(panel, 'upd-minimal-ok')!.click();
+    expect(hub.actionPostRequests.filter((r) => r.body.action === 'play')).toHaveLength(1);
+    expect(
+      hub.receivedWireFrames.slice(framesBefore).filter((f) => f.type === 'app.readiness')
+    ).toHaveLength(0);
+    panel.remove();
+  });
+
+  it('healthy running owner takes synchronous fast-path without calling prepareManualPlayOutput', async () => {
+    const { hub, controller, panel } = await mountHarness([makeUpdate({ id: 'upd-fastpath' })]);
+    const prepSpy = vi.spyOn(controller, 'prepareManualPlayOutput');
+
+    expect(controller.needsManualPlayOutputUnlock()).toBe(false);
+    playButton(panel, 'upd-fastpath')!.click();
+
+    // POST is issued synchronously inside the click handler (before awaiting microtasks).
+    expect(hub.actionPostRequests.filter((r) => r.body.action === 'play')).toHaveLength(1);
+    expect(prepSpy).not.toHaveBeenCalled();
+
+    await flushMicrotasks(20);
+    await panel.updateComplete;
+    expect(statusBadgeText(panel, 'upd-fastpath')).toBe('Played');
+  });
+
+  it('needsManualPlayOutputUnlock returns true for every non-healthy gate condition', async () => {
+    const { hub, audioEngine, controller } = await mountHarness([makeUpdate({ id: 'upd-pred' })]);
+    expect(controller.needsManualPlayOutputUnlock()).toBe(false);
+
+    // 1. Suspended output
+    audioEngine.outputRunning = false;
+    expect(controller.needsManualPlayOutputUnlock()).toBe(true);
+    audioEngine.outputRunning = true;
+    expect(controller.needsManualPlayOutputUnlock()).toBe(false);
+
+    // 2. Hidden tab
+    setVisibility('hidden');
+    expect(controller.needsManualPlayOutputUnlock()).toBe(true);
+    setVisibility('visible');
+    expect(controller.needsManualPlayOutputUnlock()).toBe(false);
+
+    // 3. awayWhileHidden
+    (controller as unknown as { awayWhileHidden: boolean }).awayWhileHidden = true;
+    expect(controller.needsManualPlayOutputUnlock()).toBe(true);
+    (controller as unknown as { awayWhileHidden: boolean }).awayWhileHidden = false;
+    expect(controller.needsManualPlayOutputUnlock()).toBe(false);
+
+    // 4. hubAudioReadySyncNeeded (interruption cleared Hub audioReady even after local output recovers)
+    audioEngine.triggerOutputInterruption();
+    audioEngine.outputRunning = true;
+    vi.advanceTimersByTime(6_000);
+    expect(controller.needsManualPlayOutputUnlock()).toBe(true);
+    await controller.prepareManualPlayOutput();
+    expect(controller.needsManualPlayOutputUnlock()).toBe(false);
+
+    // 5. reconnectNeedsPreflight (4401)
+    hub.socket!.close(4401, 'unauthorized');
+    await flushMicrotasks(4);
+    expect(controller.needsManualPlayOutputUnlock()).toBe(true);
+
+    // 6. proactiveGranted = false
+    const hubNoProactive = new SyntheticUnlockHub([makeUpdate({ id: 'upd-pred-2' })]);
+    hubNoProactive.grantProactiveCapability = false;
+    const ctrlNoProactive = new VoiceController({
+      audioEngine: new ControllableUnlockAudioEngine(),
+      continuityStorage: new VoiceContinuityStorage({
+        localStorage: new MemoryStorage(),
+        sessionStorage: new MemoryStorage(),
+      }),
+      wsOptions: {
+        wsFactory: hubNoProactive.createWsFactory(),
+        tokenProvider: () => 'tok_unlock_test',
+        urlProvider: () => 'ws://localhost:8080/api/v1/voice/ws',
+      },
+    });
+    await ctrlNoProactive.connect({ claimPlayback: true });
+    await flushMicrotasks();
+    expect(ctrlNoProactive.needsManualPlayOutputUnlock()).toBe(true);
   });
 });
