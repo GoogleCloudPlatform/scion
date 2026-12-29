@@ -715,3 +715,394 @@ func TestRenderer_ProactiveRecap_ConcurrentMultiUserBudgetRace(t *testing.T) {
 			after.Outcome, after.IsSummary, after.Spoken)
 	}
 }
+
+func TestRenderer_ProactiveRecap_SignPreservation(t *testing.T) {
+	cases := []struct {
+		name     string
+		item0    string
+		item1    string
+		modelOut string
+		wantOK   bool
+	}{
+		{
+			name:     "faithful_ascii_minus",
+			item0:    "Staging deploy changed by -12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "faithful_unicode_minus_to_ascii_minus",
+			item0:    "Staging deploy changed by \u221212% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "faithful_ascii_minus_to_unicode_minus",
+			item0:    "Staging deploy changed by -12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by \u221212% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "faithful_spoken_minus",
+			item0:    "Staging deploy changed by minus 12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by minus 12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "dropped_spoken_minus_fails_closed",
+			item0:    "Staging deploy changed by minus 12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by 12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "faithful_plus_sign",
+			item0:    "Staging deploy changed by +12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by +12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "faithful_unsigned_control",
+			item0:    "Staging deploy finished with 12 checks passing.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy finished with 12 checks passing. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "reversed_sign_minus_to_plus_fails_closed",
+			item0:    "Staging deploy changed by -12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by +12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "reversed_unicode_minus_to_plus_fails_closed",
+			item0:    "Staging deploy changed by \u221212% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by +12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "reversed_sign_plus_to_minus_fails_closed",
+			item0:    "Staging deploy changed by +12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "dropped_minus_sign_fails_closed",
+			item0:    "Staging deploy changed by -12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by 12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "dropped_unicode_minus_sign_fails_closed",
+			item0:    "Staging deploy changed by \u221212% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by 12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "dropped_plus_sign_fails_closed",
+			item0:    "Staging deploy changed by +12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by 12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "invented_minus_sign_fails_closed",
+			item0:    "Staging deploy changed by 12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "moved_sign_between_numbers_fails_closed",
+			item0:    "Latency changed by -12% across 5 nodes.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says latency changed by 12% across -5 nodes. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "moved_sign_across_items_same_magnitude_fails_closed",
+			item0:    "Staging deploy changed by -12% today.",
+			item1:    "Budget variance stayed at 12% this week.",
+			modelOut: "Scout in the atlas project says staging deploy changed by 12% today. Planner in the beacon project says budget variance stayed at -12% this week.",
+			wantOK:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gen := &FakeGenerator{
+				Response: tc.modelOut,
+				Usage:    Usage{PromptTokens: 100, OutputTokens: 30, TotalTokens: 130},
+			}
+			r := NewRenderer(Config{Generator: gen})
+			res := r.RenderProactiveRecap(context.Background(), "user-1", ProactiveRecapRequest{
+				Items: []ProactiveRecapItem{
+					{
+						MessageID:        "m-1",
+						SenderAgentID:    "agent-scout",
+						Sender:           "scout",
+						ProjectID:        "proj-atlas",
+						Project:          "atlas",
+						Body:             tc.item0,
+						TrustedProactive: true,
+						PreConnect:       true,
+					},
+					{
+						MessageID:        "m-2",
+						SenderAgentID:    "agent-planner",
+						Sender:           "planner",
+						ProjectID:        "proj-beacon",
+						Project:          "beacon",
+						Body:             tc.item1,
+						TrustedProactive: true,
+						PreConnect:       true,
+					},
+				},
+			})
+
+			if tc.wantOK {
+				if res.Outcome != OutcomeSummarized || !res.IsSummary || res.Spoken == "" {
+					t.Fatalf("got outcome=%q isSummary=%v spoken=%q, want summarized/true/non-empty", res.Outcome, res.IsSummary, res.Spoken)
+				}
+			} else {
+				if res.Outcome != OutcomeFallbackUnsafeOutput || res.IsSummary || res.Spoken != "" || res.Caption != "" {
+					t.Fatalf("got outcome=%q isSummary=%v spoken=%q caption=%q, want fallback_unsafe_output/false/empty", res.Outcome, res.IsSummary, res.Spoken, res.Caption)
+				}
+			}
+		})
+	}
+}
+
+func TestRenderer_ProactiveRecap_OverLimitBodyWithheldBeforeEligibility(t *testing.T) {
+	overLimitWithCorrection := "Staging deploy finished with 12 checks passing. " +
+		strings.Repeat("Staging deploy finished with 12 checks passing. ", 9) +
+		"Correction: staging deploy failed with 9 checks failing."
+	if utf8.RuneCountInString(overLimitWithCorrection) <= MaxProactiveRecapItemBodyRunes {
+		t.Fatalf("test fixture must exceed %d runes, got %d", MaxProactiveRecapItemBodyRunes, utf8.RuneCountInString(overLimitWithCorrection))
+	}
+
+	t.Run("two_item_batch_with_one_over_limit_drops_below_threshold_and_leaves_pending", func(t *testing.T) {
+		gen := &FakeGenerator{Response: "Should never be called."}
+		r := NewRenderer(Config{Generator: gen})
+
+		res := r.RenderProactiveRecap(context.Background(), "user-1", ProactiveRecapRequest{
+			Items: []ProactiveRecapItem{
+				{
+					MessageID:        "m-over",
+					SenderAgentID:    "agent-scout",
+					Sender:           "scout",
+					ProjectID:        "proj-atlas",
+					Project:          "atlas",
+					Body:             overLimitWithCorrection,
+					TrustedProactive: true,
+					PreConnect:       true,
+				},
+				{
+					MessageID:        "m-ok",
+					SenderAgentID:    "agent-planner",
+					Sender:           "planner",
+					ProjectID:        "proj-beacon",
+					Project:          "beacon",
+					Body:             "Budget approval is still pending from finance.",
+					TrustedProactive: true,
+					PreConnect:       true,
+				},
+			},
+		})
+		if gen.Calls() != 0 {
+			t.Fatalf("model calls = %d, want 0", gen.Calls())
+		}
+		if res.Outcome != OutcomeBypassedBelowThreshold || res.IsSummary || res.Spoken != "" || res.Caption != "" {
+			t.Fatalf("outcome=%q isSummary=%v spoken=%q, want bypassed_below_threshold/false/empty", res.Outcome, res.IsSummary, res.Spoken)
+		}
+		if len(res.IncludedIDs) != 0 {
+			t.Fatalf("IncludedIDs = %v, want empty", res.IncludedIDs)
+		}
+	})
+
+	t.Run("three_item_batch_withholds_over_limit_item_and_recaps_remaining_eligible_only", func(t *testing.T) {
+		var capturedPayload string
+		gen := &FakeGenerator{
+			Handler: func(_ context.Context, _, payload string, _ int) (string, Usage, error) {
+				capturedPayload = payload
+				return "Planner in the beacon project says budget approval is still pending from finance. Scout in the atlas project says canary rollout is paused until Monday.", Usage{PromptTokens: 90, OutputTokens: 30, TotalTokens: 120}, nil
+			},
+		}
+		r := NewRenderer(Config{Generator: gen})
+
+		req := sampleMixedProactiveBatch()
+		req.Items[0].Body = overLimitWithCorrection
+
+		res := r.RenderProactiveRecap(context.Background(), "user-1", req)
+		if gen.Calls() != 1 {
+			t.Fatalf("model calls = %d, want 1", gen.Calls())
+		}
+		if res.Outcome != OutcomeSummarized || !res.IsSummary {
+			t.Fatalf("outcome=%q isSummary=%v, want summarized/true (spoken=%q)", res.Outcome, res.IsSummary, res.Spoken)
+		}
+		// Over-limit item MUST NOT appear in payload or IncludedIDs (left pending).
+		if strings.Contains(capturedPayload, "12 checks passing") || strings.Contains(capturedPayload, "Correction") {
+			t.Fatalf("over-limit item leaked into model payload: %s", capturedPayload)
+		}
+		wantIDs := []string{
+			"37a7a707-8a8a-48f6-9328-1596f072ef02",
+			"37a7a707-8a8a-48f6-9328-1596f072ef03",
+		}
+		if len(res.IncludedIDs) != len(wantIDs) || res.IncludedIDs[0] != wantIDs[0] || res.IncludedIDs[1] != wantIDs[1] {
+			t.Fatalf("IncludedIDs = %v, want %v (over-limit item withheld)", res.IncludedIDs, wantIDs)
+		}
+	})
+
+	t.Run("exact_400_rune_boundary_eligible_vs_401_rune_withheld", func(t *testing.T) {
+		body400 := strings.Repeat("a", MaxProactiveRecapItemBodyRunes-1) + "."
+		body401 := strings.Repeat("a", MaxProactiveRecapItemBodyRunes) + "."
+		if utf8.RuneCountInString(body400) != MaxProactiveRecapItemBodyRunes {
+			t.Fatalf("body400 runes = %d, want %d", utf8.RuneCountInString(body400), MaxProactiveRecapItemBodyRunes)
+		}
+		if utf8.RuneCountInString(body401) != MaxProactiveRecapItemBodyRunes+1 {
+			t.Fatalf("body401 runes = %d, want %d", utf8.RuneCountInString(body401), MaxProactiveRecapItemBodyRunes+1)
+		}
+
+		// 400-rune item + 1 normal item -> 2 eligible items (invokes model).
+		gen400 := &FakeGenerator{Err: errors.New("stop after eligibility check")}
+		res400 := NewRenderer(Config{Generator: gen400}).RenderProactiveRecap(context.Background(), "user-1", ProactiveRecapRequest{
+			Items: []ProactiveRecapItem{
+				{MessageID: "m-400", Sender: "scout", Project: "atlas", Body: body400, TrustedProactive: true, PreConnect: true},
+				{MessageID: "m-2", Sender: "planner", Project: "beacon", Body: "Budget pending.", TrustedProactive: true, PreConnect: true},
+			},
+		})
+		if gen400.Calls() != 1 || len(res400.IncludedIDs) != 2 {
+			t.Fatalf("400-rune boundary: calls=%d included=%v, want 1 call and 2 included", gen400.Calls(), res400.IncludedIDs)
+		}
+
+		// 401-rune item + 1 normal item -> 1 eligible item -> bypassed below threshold.
+		gen401 := &FakeGenerator{Response: "Should never be called."}
+		res401 := NewRenderer(Config{Generator: gen401}).RenderProactiveRecap(context.Background(), "user-1", ProactiveRecapRequest{
+			Items: []ProactiveRecapItem{
+				{MessageID: "m-401", Sender: "scout", Project: "atlas", Body: body401, TrustedProactive: true, PreConnect: true},
+				{MessageID: "m-2", Sender: "planner", Project: "beacon", Body: "Budget pending.", TrustedProactive: true, PreConnect: true},
+			},
+		})
+		if gen401.Calls() != 0 || res401.Outcome != OutcomeBypassedBelowThreshold {
+			t.Fatalf("401-rune boundary: calls=%d outcome=%q, want 0/bypassed_below_threshold", gen401.Calls(), res401.Outcome)
+		}
+	})
+}
+
+func TestRenderer_ProactiveRecap_SectionPartitionItemCapAndConcurrencySaturation(t *testing.T) {
+	t.Run("same_sender_agent_id_across_two_projects_creates_distinct_sections", func(t *testing.T) {
+		gen := &FakeGenerator{
+			Response: "Scout in the atlas project says staging is green. Scout in the beacon project says migrations are paused.",
+			Usage:    Usage{PromptTokens: 80, OutputTokens: 25, TotalTokens: 105},
+		}
+		r := NewRenderer(Config{Generator: gen})
+
+		res := r.RenderProactiveRecap(context.Background(), "user-1", ProactiveRecapRequest{
+			Items: []ProactiveRecapItem{
+				{
+					MessageID:        "m-a",
+					SenderAgentID:    "agent-scout-shared",
+					Sender:           "scout",
+					ProjectID:        "proj-atlas",
+					Project:          "atlas",
+					Body:             "Staging is green.",
+					TrustedProactive: true,
+					PreConnect:       true,
+				},
+				{
+					MessageID:        "m-b",
+					SenderAgentID:    "agent-scout-shared",
+					Sender:           "scout",
+					ProjectID:        "proj-beacon",
+					Project:          "beacon",
+					Body:             "Migrations are paused.",
+					TrustedProactive: true,
+					PreConnect:       true,
+				},
+			},
+		})
+		if res.Outcome != OutcomeSummarized || !res.IsSummary {
+			t.Fatalf("outcome=%q isSummary=%v, want summarized/true (spoken=%q)", res.Outcome, res.IsSummary, res.Spoken)
+		}
+		if len(res.Sections) != 2 {
+			t.Fatalf("sections = %d, want 2 (same SenderAgentID in two projects)", len(res.Sections))
+		}
+		if res.Sections[0].Project != "atlas" || res.Sections[1].Project != "beacon" {
+			t.Fatalf("sections = %+v, want atlas then beacon", res.Sections)
+		}
+	})
+
+	t.Run("batch_exceeding_max_items_caps_at_12", func(t *testing.T) {
+		items := make([]ProactiveRecapItem, 13)
+		for i := range items {
+			items[i] = ProactiveRecapItem{
+				MessageID:        "m-" + string(rune('a'+i)),
+				SenderAgentID:    "agent-scout",
+				Sender:           "scout",
+				ProjectID:        "proj-atlas",
+				Project:          "atlas",
+				Body:             "Update ready.",
+				TrustedProactive: true,
+				PreConnect:       true,
+			}
+		}
+		gen := &FakeGenerator{Err: errors.New("stop after grouping")}
+		res := NewRenderer(Config{Generator: gen}).RenderProactiveRecap(context.Background(), "user-1", ProactiveRecapRequest{Items: items})
+		if len(res.IncludedIDs) != MaxProactiveRecapItems {
+			t.Fatalf("len(IncludedIDs) = %d, want %d", len(res.IncludedIDs), MaxProactiveRecapItems)
+		}
+	})
+
+	t.Run("concurrency_semaphore_saturation_fails_closed_without_spending_budget", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		gen := &FakeGenerator{
+			Handler: func(_ context.Context, _, _ string, _ int) (string, Usage, error) {
+				close(started)
+				<-release
+				return sampleMixedProactiveRecapOut, Usage{PromptTokens: 100, OutputTokens: 30, TotalTokens: 130}, nil
+			},
+		}
+		r := NewRenderer(Config{
+			Generator:        gen,
+			MaxConcurrent:    1,
+			PerUserPerMinute: 60,
+			PerUserBurst:     10,
+			BudgetTokens:     1000,
+		})
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		var firstRes ProactiveRecapResult
+		go func() {
+			defer wg.Done()
+			firstRes = r.RenderProactiveRecap(context.Background(), "user-a", sampleMixedProactiveBatch())
+		}()
+
+		<-started
+		satRes := r.RenderProactiveRecap(context.Background(), "user-b", sampleMixedProactiveBatch())
+		close(release)
+		wg.Wait()
+
+		if firstRes.Outcome != OutcomeSummarized || !firstRes.IsSummary {
+			t.Fatalf("first call: outcome=%q isSummary=%v, want summarized/true", firstRes.Outcome, firstRes.IsSummary)
+		}
+		if satRes.Outcome != OutcomeFallbackRateLimited || satRes.IsSummary || satRes.Spoken != "" || satRes.Caption != "" {
+			t.Fatalf("saturated call: outcome=%q isSummary=%v spoken=%q, want fallback_rate_limited/false/empty",
+				satRes.Outcome, satRes.IsSummary, satRes.Spoken)
+		}
+		if gen.Calls() != 1 {
+			t.Fatalf("model calls = %d, want 1 (saturated call must not invoke model)", gen.Calls())
+		}
+	})
+}

@@ -19,7 +19,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
@@ -284,8 +287,10 @@ func buildProactiveRecapGroups(items []ProactiveRecapItem) (speech.CatchupRecapR
 			continue
 		}
 		spokenBody, _ := speech.Body(cleaned)
-		spokenBody = truncateRunes(strings.TrimSpace(spokenBody), MaxProactiveRecapItemBodyRunes)
-		if spokenBody == "" {
+		spokenBody = strings.TrimSpace(spokenBody)
+		// Withhold over-limit items before counting eligibility so trailing
+		// corrections are never truncated from the prompt or validation.
+		if spokenBody == "" || utf8.RuneCountInString(spokenBody) > MaxProactiveRecapItemBodyRunes {
 			continue
 		}
 
@@ -361,5 +366,168 @@ func validateProactiveRecap(raw string, verifyReq speech.CatchupRecapRequest) (s
 	if speech.VerifyCatchupRecapTranscript(verifyReq, out) != speech.VerifyOK {
 		return "", false
 	}
+	if !proactiveRecapSignsPreserved(verifyReq, out) {
+		return "", false
+	}
 	return out, true
+}
+
+type signedNumber struct {
+	sign string // "-", "+", or ""
+	num  string // canonical digits without thousands commas
+}
+
+// proactiveRecapSignsPreserved enforces fail-closed numeric sign preservation
+// on the proactive recap validation path. Every number that appears with a
+// sign in any source item or in the model output must appear with the exact
+// same ordered sequence of signs (rejecting dropped, reversed, invented, moved,
+// or cross-item swapped signs, including Unicode minus '\u2212').
+func proactiveRecapSignsPreserved(req speech.CatchupRecapRequest, out string) bool {
+	srcByNum := make(map[string][]string)
+	hasSigned := make(map[string]bool)
+
+	for _, g := range req.Groups {
+		for _, it := range g.Items {
+			for _, sn := range extractSignedNumbers(it.Body) {
+				srcByNum[sn.num] = append(srcByNum[sn.num], sn.sign)
+				if sn.sign != "" {
+					hasSigned[sn.num] = true
+				}
+			}
+		}
+	}
+
+	outByNum := make(map[string][]string)
+	for _, sn := range extractSignedNumbers(out) {
+		outByNum[sn.num] = append(outByNum[sn.num], sn.sign)
+		if sn.sign != "" {
+			hasSigned[sn.num] = true
+		}
+	}
+
+	for num := range hasSigned {
+		if !slices.Equal(srcByNum[num], outByNum[num]) {
+			return false
+		}
+	}
+	return true
+}
+
+// extractSignedNumbers extracts canonical numbers and their unary signs
+// ("-", "+", or "") from s, normalizing Unicode minus ('\u2212') and spoken
+// sign words ("minus", "negative", "plus") while ignoring hyphens inside
+// identifiers or ranges (e.g. "gpt-4", "10-12", "2026-12-29").
+func extractSignedNumbers(s string) []signedNumber {
+	rs := []rune(strings.ToLower(s))
+	n := len(rs)
+	var out []signedNumber
+
+	isWordChar := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r)
+	}
+	isCurrency := func(r rune) bool {
+		return r == '$' || r == '€' || r == '£'
+	}
+	parseNum := func(start int) (string, int) {
+		var b strings.Builder
+		i := start
+		for i < n {
+			r := rs[i]
+			if unicode.IsDigit(r) {
+				b.WriteRune(r)
+				i++
+				continue
+			}
+			if r == ',' && i+1 < n && unicode.IsDigit(rs[i+1]) {
+				i++
+				continue
+			}
+			if r == '.' && i+1 < n && unicode.IsDigit(rs[i+1]) {
+				b.WriteRune(r)
+				i++
+				continue
+			}
+			break
+		}
+		return b.String(), i
+	}
+	matchSignWord := func(start int) (string, int) {
+		if start > 0 && isWordChar(rs[start-1]) {
+			return "", start
+		}
+		for _, kw := range []struct {
+			word string
+			sign string
+		}{
+			{"negative", "-"},
+			{"minus", "-"},
+			{"plus", "+"},
+		} {
+			w := []rune(kw.word)
+			if start+len(w) >= n {
+				continue
+			}
+			matched := true
+			for j := range w {
+				if rs[start+j] != w[j] {
+					matched = false
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			k := start + len(w)
+			if !unicode.IsSpace(rs[k]) {
+				continue
+			}
+			for k < n && unicode.IsSpace(rs[k]) {
+				k++
+			}
+			if k < n && isCurrency(rs[k]) {
+				k++
+			}
+			if k < n && unicode.IsDigit(rs[k]) {
+				return kw.sign, k
+			}
+		}
+		return "", start
+	}
+
+	for i := 0; i < n; {
+		if sign, numStart := matchSignWord(i); sign != "" {
+			num, next := parseNum(numStart)
+			out = append(out, signedNumber{sign: sign, num: num})
+			i = next
+			continue
+		}
+
+		r := rs[i]
+		if r == '\u2212' || ((r == '-' || r == '+') && (i == 0 || !isWordChar(rs[i-1]))) {
+			k := i + 1
+			if k < n && isCurrency(rs[k]) {
+				k++
+			}
+			if k < n && unicode.IsDigit(rs[k]) {
+				sign := "+"
+				if r == '-' || r == '\u2212' {
+					sign = "-"
+				}
+				num, next := parseNum(k)
+				out = append(out, signedNumber{sign: sign, num: num})
+				i = next
+				continue
+			}
+		}
+
+		if unicode.IsDigit(r) && (i == 0 || !unicode.IsLetter(rs[i-1])) {
+			num, next := parseNum(i)
+			out = append(out, signedNumber{sign: "", num: num})
+			i = next
+			continue
+		}
+
+		i++
+	}
+	return out
 }
