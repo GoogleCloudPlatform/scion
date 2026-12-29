@@ -133,7 +133,7 @@ func doRawPackRequest(srv *Server, method, path string, body []byte, headers map
 		req.Header.Set(k, v)
 	}
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.mux.ServeHTTP(rec, req)
 	return rec
 }
 
