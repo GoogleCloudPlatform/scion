@@ -95,9 +95,12 @@ import {
 import {
   describeCompactAppFeedback,
   loadArtifactAppModule,
+  type AppLiveReadinessController,
+  type AppLiveReadinessState,
   type ArtifactAppController,
   type ArtifactAppStateSnapshot,
 } from '../artifact-app/app-loader.js';
+import type { AppLoadResponse } from '../../client/artifacts-app.js';
 import { formatInstant, formatRelative } from '../../utils/time.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import { touchMenuItemStyles } from '../shared/touch-styles.js';
@@ -752,6 +755,9 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private appState: ArtifactAppStateSnapshot | null = null;
   private appController: ArtifactAppController | null = null;
   private appMountGen = 0;
+  @state() private liveReadiness: AppLiveReadinessState | null = null;
+  private liveReadinessController: AppLiveReadinessController | null = null;
+  private liveReadinessGen = 0;
   private htmlClampFn:
     | ((
         anchorRect: HTMLHighlightRect,
@@ -2467,7 +2473,6 @@ export class ScionPageArtifactDetail extends LitElement {
     window.addEventListener(ACCOUNT_TEARDOWN_EVENT, this.onAccountTeardown);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
     this.removeLeaveGuard = addLeaveGuard(() => this.onLeaveGuard());
-    this.liveEnabled = readLiveRefreshPref(this.artifactId);
     this.versionsCheckedAt = Date.now();
     this.syncProjectLabel();
     void this.load();
@@ -2533,7 +2538,10 @@ export class ScionPageArtifactDetail extends LitElement {
     this.pendingAppVersionTransition = null;
     this.cancelLiveSettleTimer();
     this.closeLiveSubscription();
-    this.liveEnabled = readLiveRefreshPref(this.artifactId);
+    this.liveReadinessGen++;
+    this.liveReadinessController?.reset();
+    this.liveReadiness = null;
+    this.liveEnabled = false;
     this.crossProjectSharing = false;
     this.savedDraft = null;
     if (this.viewTimer) clearTimeout(this.viewTimer);
@@ -2552,9 +2560,14 @@ export class ScionPageArtifactDetail extends LitElement {
       if (gen !== this.loadGen) return;
       this.data = data;
       this.noteSeq(data.artifact.currentSeq);
+      const version = data.version;
+      if (!version || !this.isAppBundleCandidate(version)) {
+        this.liveEnabled = readLiveRefreshPref(this.artifactId);
+      } else if (readLiveRefreshPref(this.artifactId)) {
+        void this.restoreInteractiveAppLivePref(version, data.artifact, gen);
+      }
       this.syncLiveSubscription();
       dispatchPageTitle(this, data.artifact.title, 'Artifacts');
-      const version = data.version;
       this.entry = version?.files.find((f) => f.path === version.entryPath) ?? null;
       this.resolveNames();
       void this.loadVersions(0, gen);
@@ -3070,18 +3083,133 @@ export class ScionPageArtifactDetail extends LitElement {
     }
   }
 
-  private onToggleLive = (): void => {
-    if (!this.canShowLiveToggle) return;
-    this.liveEnabled = !this.liveEnabled;
-    writeLiveRefreshPref(this.artifactId, this.liveEnabled);
-    if (this.liveEnabled) {
-      const viewedSeq = this.data?.version?.seq ?? 0;
-      if (this.latestSeq > viewedSeq) {
-        this.onLiveSeqObserved(this.latestSeq);
-      }
-    } else {
+  private get isLiveReadinessBusy(): boolean {
+    const phase = this.liveReadiness?.phase;
+    return phase === 'checking' || phase === 'resuming' || phase === 'waking';
+  }
+
+  private async ensureLiveReadinessController(): Promise<AppLiveReadinessController> {
+    if (this.liveReadinessController) {
+      return this.liveReadinessController;
+    }
+    const loaded = await loadArtifactAppModule();
+    if (!this.liveReadinessController) {
+      this.liveReadinessController = loaded.createLiveReadinessController({
+        onStateChange: (state) => {
+          this.liveReadiness = state;
+        },
+        onLoadObserved: (res: AppLoadResponse) => {
+          this.appController?.syncLoadResponse(res);
+          const standalone = this.shadowRoot?.querySelector('scion-artifact-standalone-view') as
+            | (HTMLElement & { syncAppLoadResponse?: (r: AppLoadResponse) => void })
+            | null;
+          standalone?.syncAppLoadResponse?.(res);
+        },
+        onReadyLive: (target, persist) => {
+          if (
+            !this.isConnected ||
+            target.artifactId !== this.artifactId ||
+            target.seq !== (this.data?.version?.seq ?? 0)
+          ) {
+            return;
+          }
+          this.liveEnabled = true;
+          if (persist) {
+            writeLiveRefreshPref(this.artifactId, true);
+          }
+          const viewedSeq = this.data?.version?.seq ?? 0;
+          if (this.latestSeq > viewedSeq) {
+            this.onLiveSeqObserved(this.latestSeq);
+          }
+        },
+      });
+    }
+    return this.liveReadinessController;
+  }
+
+  private syncLiveFromAppSnapshot(snap: ArtifactAppStateSnapshot | null): void {
+    if (!this.liveEnabled || !snap || !snap.appVersionDetected) return;
+    if (!snap.appEnabled || snap.ownerAvailability !== 'available' || snap.ownerWaking) {
+      this.liveEnabled = false;
       this.pendingLiveReloadSeq = 0;
       this.cancelLiveSettleTimer();
+    }
+  }
+
+  private async restoreInteractiveAppLivePref(
+    v: ArtifactVersion,
+    artifact: Artifact,
+    loadGen: number
+  ): Promise<void> {
+    const rGen = ++this.liveReadinessGen;
+    try {
+      const ctrl = await this.ensureLiveReadinessController();
+      if (
+        !this.isConnected ||
+        loadGen !== this.loadGen ||
+        rGen !== this.liveReadinessGen ||
+        this.artifactId !== artifact.id
+      ) {
+        return;
+      }
+      await ctrl.restoreSavedPreference({
+        artifactId: artifact.id,
+        seq: v.seq,
+        ownerRef: artifact.ownerKind === 'agent' ? artifact.ownerRef : '',
+        ownerDisplayName:
+          this.appState?.ownerDisplayName || this.standaloneAppState?.ownerDisplayName || undefined,
+      });
+    } catch {
+      // Leave Live off if the interactive app module fails to load.
+    }
+  }
+
+  private async requestInteractiveAppLive(v: ArtifactVersion, artifact: Artifact): Promise<void> {
+    const rGen = ++this.liveReadinessGen;
+    try {
+      const ctrl = await this.ensureLiveReadinessController();
+      if (
+        !this.isConnected ||
+        rGen !== this.liveReadinessGen ||
+        this.artifactId !== artifact.id ||
+        (this.data?.version?.seq ?? 0) !== v.seq
+      ) {
+        return;
+      }
+      await ctrl.requestLive({
+        artifactId: artifact.id,
+        seq: v.seq,
+        ownerRef: artifact.ownerKind === 'agent' ? artifact.ownerRef : '',
+        ownerDisplayName:
+          this.appState?.ownerDisplayName || this.standaloneAppState?.ownerDisplayName || undefined,
+      });
+    } catch {
+      // Leave Live off if the interactive app module fails to load.
+    }
+  }
+
+  private onToggleLive = (): void => {
+    if (!this.canShowLiveToggle) return;
+    if (this.liveEnabled) {
+      this.liveReadinessController?.cancel();
+      this.liveEnabled = false;
+      writeLiveRefreshPref(this.artifactId, false);
+      this.pendingLiveReloadSeq = 0;
+      this.cancelLiveSettleTimer();
+      return;
+    }
+    const v = this.data?.version;
+    const artifact = this.data?.artifact;
+    if (v && artifact && this.isAppBundleCandidate(v)) {
+      if (this.isLiveReadinessBusy) return;
+      void this.requestInteractiveAppLive(v, artifact);
+      return;
+    }
+    this.liveEnabled = true;
+    writeLiveRefreshPref(this.artifactId, true);
+    const viewedSeq = v?.seq ?? 0;
+    if (this.latestSeq > viewedSeq) {
+      this.onLiveSeqObserved(this.latestSeq);
     }
   };
 
@@ -3099,6 +3227,7 @@ export class ScionPageArtifactDetail extends LitElement {
   ): void => {
     const snap = e.detail?.state ?? null;
     this.standaloneAppState = snap;
+    this.syncLiveFromAppSnapshot(snap);
     if (snap && snap.observedCurrentSeq > 0) {
       this.noteSeq(snap.observedCurrentSeq);
       this.onLiveSeqObserved(snap.observedCurrentSeq);
@@ -3118,6 +3247,7 @@ export class ScionPageArtifactDetail extends LitElement {
             type="button"
             class="live-toggle"
             aria-pressed=${this.liveEnabled ? 'true' : 'false'}
+            ?disabled=${this.isLiveReadinessBusy}
             data-testid="artifact-live-toggle"
             @click=${this.onToggleLive}
           >
@@ -3249,6 +3379,9 @@ export class ScionPageArtifactDetail extends LitElement {
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
     this.closeLiveSubscription();
     this.cancelLiveSettleTimer();
+    this.liveReadinessGen++;
+    this.liveReadinessController?.reset();
+    this.liveReadiness = null;
     this.standaloneAppState = null;
     this.removeLeaveGuard?.();
     this.removeLeaveGuard = null;
@@ -5250,6 +5383,8 @@ export class ScionPageArtifactDetail extends LitElement {
         .reviewActive=${this.htmlReviewOpen}
         .liveRefreshEnabled=${this.canShowLiveToggle}
         .liveRefreshActive=${this.liveEnabled}
+        .liveBusy=${this.isLiveReadinessBusy}
+        .liveReadinessPhase=${this.liveReadiness?.phase ?? 'idle'}
         .availableSeq=${this.liveAvailableSeq}
         .deferredReload=${this.liveEnabled &&
         this.seq === 0 &&
@@ -5265,6 +5400,15 @@ export class ScionPageArtifactDetail extends LitElement {
         @standalone-view-review=${this.onStandaloneReview}
         @standalone-view-close=${this.closeStandaloneView}
       ></scion-artifact-standalone-view>
+      ${this.liveReadiness?.dialogOpen
+        ? html`<scion-app-resume-dialog
+            ?open=${true}
+            .readiness=${this.liveReadiness}
+            @app-resume-confirm=${(): void => void this.liveReadinessController?.confirmResume()}
+            @app-resume-recheck=${(): void => void this.liveReadinessController?.recheck()}
+            @app-resume-cancel=${(): void => this.liveReadinessController?.cancel()}
+          ></scion-app-resume-dialog>`
+        : nothing}
     `;
   }
 
@@ -6862,6 +7006,9 @@ export class ScionPageArtifactDetail extends LitElement {
               .isCurrentVersion=${v.seq === this.data!.artifact.currentSeq}
               .ownerDisplayName=${this.appState.ownerDisplayName}
               .ownerAvailability=${this.appState.ownerAvailability}
+              .ownerWaking=${this.appState.ownerWaking || this.liveReadiness?.phase === 'waking'}
+              .liveChecking=${this.liveReadiness?.phase === 'checking'}
+              .ownerResuming=${this.liveReadiness?.phase === 'resuming'}
               .actions=${this.appState.actions}
               .appEnabled=${this.appState.appEnabled}
               .bridgeReady=${this.appState.bridgeReady}
@@ -7319,7 +7466,7 @@ export class ScionPageArtifactDetail extends LitElement {
       label = 'App panel';
     }
     const title = app.panelOpen ? 'Hide Scion app panel' : 'Show Scion app panel';
-    const compactFeedback = describeCompactAppFeedback(app);
+    const compactFeedback = describeCompactAppFeedback(app, this.liveReadiness?.phase);
 
     return html`<span class="app-toolbar-controls" data-app-toolbar-controls>
       <button
@@ -7419,6 +7566,7 @@ export class ScionPageArtifactDetail extends LitElement {
       this.appController = loaded.createController((snap) => {
         const prevTimedOut = this.appState?.bridgeTimedOut ?? false;
         this.appState = snap;
+        this.syncLiveFromAppSnapshot(snap);
         if (snap.observedCurrentSeq > 0) {
           this.noteSeq(snap.observedCurrentSeq);
           this.onLiveSeqObserved(snap.observedCurrentSeq);

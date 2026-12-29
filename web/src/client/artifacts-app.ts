@@ -64,8 +64,11 @@ export type AppStateScope = 'shared' | 'viewer';
 export interface AppLoadResponse {
   seq: number;
   currentSeq?: number | undefined;
+  ownerAgentId?: string | undefined;
   ownerDisplayName?: string | undefined;
   ownerAvailability?: AppOwnerAvailability | undefined;
+  ownerWaking?: boolean | undefined;
+  canResumeOwner?: boolean | undefined;
   digest?: string | undefined;
   actions: AppActionContract[];
   enabled: boolean;

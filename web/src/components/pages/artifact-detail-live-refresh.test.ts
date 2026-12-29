@@ -734,11 +734,14 @@ describe('artifact-detail live refresh (ptone/scion#12794)', () => {
     const v1Key = `scion:app:autoconfirm:v1:user-ada:${ID}:1:digest-v1`;
     expect(window.sessionStorage.getItem(v1Key)).toBe('1');
 
-    // Enable Live toggle, then emit v2 over SSE.
-    (
-      el.shadowRoot!.querySelector('[data-testid="artifact-live-toggle"]') as HTMLButtonElement
-    ).click();
-    await el.updateComplete;
+    // Enable Live toggle (waits for fresh /app/load readiness check), then emit v2 over SSE.
+    const liveToggle = el.shadowRoot!.querySelector(
+      '[data-testid="artifact-live-toggle"]'
+    ) as HTMLButtonElement;
+    liveToggle.click();
+    await vi.waitFor(() => {
+      expect(liveToggle.getAttribute('aria-pressed')).toBe('true');
+    });
 
     latestSeq = 2;
     FakeEventSource.instances[0].emit('version', { currentSeq: 2 });
@@ -753,10 +756,11 @@ describe('artifact-detail live refresh (ptone/scion#12794)', () => {
     wireIframe(iframe2);
 
     await vi.waitFor(() => {
-      expect(loadCalls).toHaveLength(2);
+      expect(loadCalls.some((c) => c.seq === 2)).toBe(true);
     });
-    expect(loadCalls[1].seq).toBe(2);
-    expect(loadCalls[1].mountId).not.toBe(loadCalls[0].mountId);
+    const v2Load = loadCalls.find((c) => c.seq === 2)!;
+    expect(v2Load.seq).toBe(2);
+    expect(v2Load.mountId).not.toBe(loadCalls[0].mountId);
     expect(internal.appState?.autoConfirm).toBe(false);
     expect(internal.appState?.autoConfirmPausedReason).toBe(
       'Confirmation turned back on after update to v2.'
@@ -824,5 +828,137 @@ describe('artifact-detail live refresh (ptone/scion#12794)', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(hub.getArtifactFetches()).toBe(fetchesBefore);
     expect(FakeEventSource.instances).toHaveLength(instancesBefore);
+  });
+
+  it('gates interactive-app Live on owner readiness, supports Cancel and authorized resumeOnly wake, and keeps saved pref silent when asleep', async () => {
+    setFeatureFlag(ARTIFACTS_APPS_FLAG, true);
+    let ownerAvailability: 'suspended' | 'available' = 'suspended';
+    let ownerWaking = false;
+    const startCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const requestCalls: string[] = [];
+
+    // Pre-seed saved Live preference: on load with a suspended owner it MUST
+    // stay off, never open the Resume dialog, and never call /start.
+    window.sessionStorage.setItem(`scion:artifact:live:v1:${ID}`, '1');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith(`/api/v1/artifacts/${ID}/versions`)) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ versions: [makeAppArtifact(1).version], nextCursor: '' }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith(`/api/v1/artifacts/${ID}/versions/1/view`)) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                url: '/api/v1/artifacts/view/cap-v1/index.html',
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith(`/api/v1/artifacts/${ID}/app/requests`) && method === 'POST') {
+          requestCalls.push(url);
+          return Promise.resolve(new Response(JSON.stringify({}), { status: 202 }));
+        }
+        if (url.endsWith(`/api/v1/artifacts/${ID}/app/load`) && method === 'POST') {
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          const body = JSON.parse(rawBody) as { seq: number; mountId: string };
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                enabled: true,
+                artifactId: ID,
+                seq: body.seq,
+                digest: 'digest-v1',
+                binding: 'binding-v1',
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                ownerAgentId: 'agent-app',
+                ownerDisplayName: 'Live App Agent',
+                ownerAvailability,
+                ownerWaking,
+                canResumeOwner: true,
+                actions: [],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith('/api/v1/agents/agent-app/start') && method === 'POST') {
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          startCalls.push({ url, body: JSON.parse(rawBody) as Record<string, unknown> });
+          ownerAvailability = 'available';
+          ownerWaking = false;
+          return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+        }
+        if (url.endsWith(`/api/v1/artifacts/${ID}`)) {
+          return Promise.resolve(new Response(JSON.stringify(makeAppArtifact(1)), { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      })
+    );
+
+    const el = await mountPage(`/projects/proj-1/artifacts/${ID}`);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="artifact-live-toggle"]')).not.toBeNull();
+    });
+
+    const toggle = el.shadowRoot!.querySelector(
+      '[data-testid="artifact-live-toggle"]'
+    ) as HTMLButtonElement;
+    // Saved Live pref must NOT claim Live, open dialog, or send /start while owner is asleep.
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(el.shadowRoot!.querySelector('scion-app-resume-dialog')).toBeNull();
+    expect(startCalls).toHaveLength(0);
+
+    // Explicit Live click opens the Resume agent dialog while keeping Live off.
+    toggle.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-app-resume-dialog')).not.toBeNull();
+    });
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+
+    // Cancel closes dialog, sends zero /start calls and zero app actions.
+    const dialog1 = el.shadowRoot!.querySelector('scion-app-resume-dialog')!;
+    (dialog1.shadowRoot!.querySelector('[data-testid="app-resume-cancel"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-app-resume-dialog')).toBeNull();
+    });
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(startCalls).toHaveLength(0);
+    expect(requestCalls).toHaveLength(0);
+
+    // Explicit Live click again -> click Resume agent -> sends resumeOnly + expectedAgentId -> Live turns ON.
+    toggle.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-app-resume-dialog')).not.toBeNull();
+    });
+    const dialog2 = el.shadowRoot!.querySelector('scion-app-resume-dialog')!;
+    (
+      dialog2.shadowRoot!.querySelector('[data-testid="app-resume-confirm"]') as HTMLElement
+    ).click();
+
+    await vi.waitFor(
+      () => {
+        expect(toggle.getAttribute('aria-pressed')).toBe('true');
+      },
+      { timeout: 5000 }
+    );
+    expect(startCalls).toHaveLength(1);
+    expect(startCalls[0].body).toEqual({
+      resumeOnly: true,
+      expectedAgentId: 'agent-app',
+    });
+    expect(requestCalls).toHaveLength(0);
+    expect(el.shadowRoot!.querySelector('scion-app-resume-dialog')).toBeNull();
   });
 });

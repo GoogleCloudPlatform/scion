@@ -21,6 +21,12 @@
  */
 
 import type { ArtifactAppController, ArtifactAppStateSnapshot } from './app-controller.js';
+import type {
+  AppLiveReadinessCallbacks,
+  AppLiveReadinessController,
+  AppLiveReadinessDeps,
+  AppLiveReadinessPhase,
+} from './app-live-readiness.js';
 
 export type {
   ArtifactAppController,
@@ -28,6 +34,14 @@ export type {
   ArtifactAppStateSnapshot,
 } from './app-controller.js';
 export type { AppPendingProposal } from './app-confirm-dialog.js';
+export type {
+  AppLiveReadinessCallbacks,
+  AppLiveReadinessController,
+  AppLiveReadinessDeps,
+  AppLiveReadinessPhase,
+  AppLiveReadinessState,
+  AppLiveReadinessTarget,
+} from './app-live-readiness.js';
 
 export type CompactAppFeedbackVariant = 'progress' | 'success' | 'error';
 
@@ -44,9 +58,36 @@ export interface CompactAppFeedback {
  * forcing the panel open.
  */
 export function describeCompactAppFeedback(
-  app: ArtifactAppStateSnapshot | null | undefined
+  app: ArtifactAppStateSnapshot | null | undefined,
+  readinessPhase?: AppLiveReadinessPhase
 ): CompactAppFeedback | null {
   if (!app || app.panelOpen) return null;
+  if (readinessPhase === 'resuming') {
+    const label = app.ownerDisplayName ? `Resuming ${app.ownerDisplayName}…` : 'Resuming agent…';
+    return {
+      variant: 'progress',
+      icon: 'arrow-repeat',
+      label,
+      detail: label,
+    };
+  }
+  if (readinessPhase === 'waking' || app.ownerWaking) {
+    const label = app.ownerDisplayName ? `Waking ${app.ownerDisplayName}…` : 'Waking agent…';
+    return {
+      variant: 'progress',
+      icon: 'arrow-repeat',
+      label,
+      detail: label,
+    };
+  }
+  if (readinessPhase === 'checking') {
+    return {
+      variant: 'progress',
+      icon: 'arrow-repeat',
+      label: 'Checking Live…',
+      detail: 'Checking owning agent readiness…',
+    };
+  }
   if (app.submitting) {
     return {
       variant: 'progress',
@@ -115,11 +156,17 @@ export function describeCompactAppFeedback(
 const controllerModule = import.meta.glob('./app-controller.ts');
 const dialogModule = import.meta.glob('./app-confirm-dialog.ts');
 const panelModule = import.meta.glob('./app-panel.ts');
+const readinessModule = import.meta.glob('./app-live-readiness.ts');
+const resumeDialogModule = import.meta.glob('./app-resume-dialog.ts');
 
 export interface LoadedArtifactApp {
   createController(
     onStateChange: (snapshot: ArtifactAppStateSnapshot) => void
   ): ArtifactAppController;
+  createLiveReadinessController(
+    callbacks: AppLiveReadinessCallbacks,
+    deps?: AppLiveReadinessDeps
+  ): AppLiveReadinessController;
 }
 
 let pending: Promise<LoadedArtifactApp> | null = null;
@@ -129,19 +176,39 @@ export function loadArtifactAppModule(): Promise<LoadedArtifactApp> {
     const loadCtrl = controllerModule['./app-controller.ts'];
     const loadDialog = dialogModule['./app-confirm-dialog.ts'];
     const loadPanel = panelModule['./app-panel.ts'];
+    const loadReadiness = readinessModule['./app-live-readiness.ts'];
+    const loadResumeDialog = resumeDialogModule['./app-resume-dialog.ts'];
     const p =
       typeof loadCtrl === 'function' &&
       typeof loadDialog === 'function' &&
-      typeof loadPanel === 'function'
-        ? Promise.all([loadCtrl(), loadDialog(), loadPanel()]).then(([ctrlMod]) => {
+      typeof loadPanel === 'function' &&
+      typeof loadReadiness === 'function' &&
+      typeof loadResumeDialog === 'function'
+        ? Promise.all([
+            loadCtrl(),
+            loadDialog(),
+            loadPanel(),
+            loadReadiness(),
+            loadResumeDialog(),
+          ]).then(([ctrlMod, , , readinessMod]) => {
             const m = ctrlMod as {
               ArtifactAppController: new (
                 onStateChange: (snapshot: ArtifactAppStateSnapshot) => void
               ) => ArtifactAppController;
             };
+            const rm = readinessMod as {
+              AppLiveReadinessController: new (
+                callbacks: AppLiveReadinessCallbacks,
+                deps?: AppLiveReadinessDeps
+              ) => AppLiveReadinessController;
+            };
             return {
               createController: (onStateChange: (snapshot: ArtifactAppStateSnapshot) => void) =>
                 new m.ArtifactAppController(onStateChange),
+              createLiveReadinessController: (
+                callbacks: AppLiveReadinessCallbacks,
+                deps?: AppLiveReadinessDeps
+              ) => new rm.AppLiveReadinessController(callbacks, deps),
             };
           })
         : Promise.reject(new Error('Interactive app module missing'));

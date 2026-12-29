@@ -114,9 +114,13 @@ func (h *artifactAppHost) CheckViewerCanInvoke(ctx context.Context, projectID, o
 		displayName = targetAgent.Slug
 	}
 	availability := classifyAppOwnerAvailability(ctx, h.server, targetAgent)
+	waking := isAppOwnerWaking(ctx, h.server, targetAgent)
+	canResume := h.server.agentLifecycleAllowed(ctx, GetIdentityFromContext(ctx), targetAgent)
 	res := artifacts.AppViewerCheckResult{
 		OwnerDisplayName:  displayName,
 		OwnerAvailability: availability,
+		OwnerWaking:       waking,
+		CanResumeOwner:    canResume,
 	}
 	if requireRunning {
 		if targetAgent.Phase != "running" {
@@ -184,6 +188,29 @@ func classifyAppOwnerAvailability(ctx context.Context, s *Server, targetAgent *s
 		return artifacts.AppOwnerAvailabilitySuspended
 	}
 	return artifacts.AppOwnerAvailabilityUnavailable
+}
+
+// isAppOwnerWaking reports whether targetAgent is already starting up on a
+// compatible broker so clients can recheck readiness without issuing a
+// duplicate start request.
+func isAppOwnerWaking(ctx context.Context, s *Server, targetAgent *store.Agent) bool {
+	if s == nil || targetAgent == nil || !targetAgent.DeletedAt.IsZero() || targetAgent.DeletionHoldsRow(time.Now()) {
+		return false
+	}
+	if isShellAgent(targetAgent) || reincarnationInFlight(targetAgent) {
+		return false
+	}
+	if state.Phase(targetAgent.Phase) != state.PhaseStarting {
+		return false
+	}
+	if targetAgent.RuntimeBrokerID != "" && s.store != nil {
+		if broker, err := s.store.GetRuntimeBroker(ctx, targetAgent.RuntimeBrokerID); err == nil && broker != nil {
+			if broker.Capabilities == nil || !broker.Capabilities.ArtifactAppReferenceV1 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func artifactAppAutoWakeItem(s *Server, targetAgentID string) autoWakeItem {

@@ -1031,6 +1031,8 @@ type stubAppHost struct {
 	snapshotErr       error
 	stoppedOwner      bool
 	ownerAvailability string
+	ownerWaking       bool
+	canResumeOwner    bool
 	policyErr         error
 	deferredAllowed   bool
 	deferredTempErr   error
@@ -1040,10 +1042,16 @@ type stubAppHost struct {
 func (h *stubAppHost) AppFeatureEnabled(context.Context) bool { return h.enabled }
 func (h *stubAppHost) AppBindingKeys() AppBindingKeys         { return h.keys }
 func (h *stubAppHost) CheckViewerCanInvoke(_ context.Context, _, _ string, requireRunning bool) (AppViewerCheckResult, error) {
-	if h.stoppedOwner && requireRunning {
-		return AppViewerCheckResult{OwnerDisplayName: "Analyst Agent", OwnerAvailability: h.ownerAvailability}, ErrAppAgentTemporarilyUnavailable
+	res := AppViewerCheckResult{
+		OwnerDisplayName:  "Analyst Agent",
+		OwnerAvailability: h.ownerAvailability,
+		OwnerWaking:       h.ownerWaking,
+		CanResumeOwner:    h.canResumeOwner,
 	}
-	return AppViewerCheckResult{OwnerDisplayName: "Analyst Agent", OwnerAvailability: h.ownerAvailability}, h.viewerErr
+	if h.stoppedOwner && requireRunning {
+		return res, ErrAppAgentTemporarilyUnavailable
+	}
+	return res, h.viewerErr
 }
 func (h *stubAppHost) EvaluateAppInputPolicy(context.Context, string, string, string, string) error {
 	return h.policyErr
@@ -1223,11 +1231,39 @@ func TestAppHTTP_LoadExposesOwnerAvailability(t *testing.T) {
 			if resp.OwnerAvailability != avail {
 				t.Fatalf("ownerAvailability = %q, want %q", resp.OwnerAvailability, avail)
 			}
+			if resp.OwnerAgentID != "agent-1" {
+				t.Fatalf("ownerAgentId = %q, want %q", resp.OwnerAgentID, "agent-1")
+			}
 			if !resp.Enabled || resp.Binding == "" {
 				t.Fatalf("expected enabled=true with binding, got enabled=%v binding=%q", resp.Enabled, resp.Binding)
 			}
 		})
 	}
+
+	t.Run("waking_and_canResumeOwner", func(t *testing.T) {
+		ah.ownerAvailability = AppOwnerAvailabilityAutoWake
+		ah.ownerWaking = true
+		ah.canResumeOwner = true
+		req := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/load", bytes.NewBufferString(`{"seq":1,"mountId":"m1","surface":"web"}`))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /app/load status = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		var resp appLoadResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode load response: %v", err)
+		}
+		if !resp.OwnerWaking {
+			t.Fatalf("expected ownerWaking=true")
+		}
+		if !resp.CanResumeOwner {
+			t.Fatalf("expected canResumeOwner=true")
+		}
+		if resp.OwnerAgentID != "agent-1" {
+			t.Fatalf("ownerAgentId = %q, want %q", resp.OwnerAgentID, "agent-1")
+		}
+	})
 }
 
 func TestAppHTTP_StoppedOwnerReplayBeyond50Requests(t *testing.T) {

@@ -47,6 +47,9 @@ export class ScionAppPanel extends LitElement {
   @property({ type: Boolean }) isCurrentVersion = true;
   @property({ type: String }) ownerDisplayName = '';
   @property({ type: String }) ownerAvailability: AppOwnerAvailability | '' = '';
+  @property({ type: Boolean }) ownerWaking = false;
+  @property({ type: Boolean }) liveChecking = false;
+  @property({ type: Boolean }) ownerResuming = false;
   @property({ attribute: false }) actions: AppActionContract[] = [];
   @property({ type: Boolean }) appEnabled = false;
   @property({ type: Boolean }) bridgeReady = false;
@@ -631,6 +634,12 @@ export class ScionAppPanel extends LitElement {
     if (!this.autoConfirm && this.autoConfirmPausedReason) {
       return this.autoConfirmPausedReason;
     }
+    if (this.ownerResuming) {
+      return `Resuming ${this.ownerDisplayName || 'the owning agent'}…`;
+    }
+    if (this.ownerWaking) {
+      return `Waking ${this.ownerDisplayName || 'the owning agent'}…`;
+    }
     if (this.ownerAvailability === 'suspended') {
       return `${this.ownerDisplayName || 'The owning agent'} is suspended. Actions cannot run until it is resumed.`;
     }
@@ -650,7 +659,11 @@ export class ScionAppPanel extends LitElement {
       !this.polling;
     const showOwnerUnavailable =
       this.isCurrentVersion &&
-      (this.ownerAvailability === 'suspended' || this.ownerAvailability === 'unavailable');
+      (this.ownerResuming ||
+        this.ownerWaking ||
+        this.ownerAvailability === 'suspended' ||
+        this.ownerAvailability === 'unavailable');
+    const liveBusy = this.liveChecking || this.ownerResuming || this.ownerWaking;
     const liveAnnouncement = this.computeLiveAnnouncement();
 
     return html`
@@ -760,10 +773,21 @@ export class ScionAppPanel extends LitElement {
                           type="button"
                           class="panel-btn"
                           aria-pressed=${this.liveRefreshActive ? 'true' : 'false'}
+                          ?disabled=${liveBusy}
                           data-testid="app-reload-mode-toggle"
                           @click=${this.onReloadModeToggle}
                         >
-                          <span>${this.liveRefreshActive ? 'Auto-reload on idle' : 'Manual'}</span>
+                          <span>
+                            ${this.ownerResuming
+                              ? 'Resuming…'
+                              : this.ownerWaking
+                                ? 'Waking…'
+                                : this.liveChecking
+                                  ? 'Checking…'
+                                  : this.liveRefreshActive
+                                    ? 'Auto-reload on idle'
+                                    : 'Manual'}
+                          </span>
                         </button>
                       `
                     : nothing}
@@ -939,11 +963,19 @@ export class ScionAppPanel extends LitElement {
                 data-owner-availability=${this.ownerAvailability}
               >
                 <span class="notice-bar-content">
-                  <sl-icon name="exclamation-triangle"></sl-icon>
+                  <sl-icon
+                    name=${this.ownerResuming || this.ownerWaking
+                      ? 'arrow-repeat'
+                      : 'exclamation-triangle'}
+                  ></sl-icon>
                   <span>
-                    ${this.ownerAvailability === 'suspended'
-                      ? `${this.ownerDisplayName || 'The owning agent'} is suspended. Actions cannot run until it is resumed.`
-                      : `${this.ownerDisplayName || 'The owning agent'} is currently unavailable. Actions cannot run until it is running.`}
+                    ${this.ownerResuming
+                      ? `Resuming ${this.ownerDisplayName || 'the owning agent'}…`
+                      : this.ownerWaking
+                        ? `Waking ${this.ownerDisplayName || 'the owning agent'}…`
+                        : this.ownerAvailability === 'suspended'
+                          ? `${this.ownerDisplayName || 'The owning agent'} is suspended. Actions cannot run until it is resumed.`
+                          : `${this.ownerDisplayName || 'The owning agent'} is currently unavailable. Actions cannot run until it is running.`}
                   </span>
                 </span>
               </div>

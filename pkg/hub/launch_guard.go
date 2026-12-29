@@ -300,9 +300,11 @@ func lifecycleStartHasInputs(r *http.Request) bool {
 	if err := json.Unmarshal(body, &req); err != nil {
 		return true
 	}
-	// The asynchronous-start opt-in is not an input the launch ignores:
-	// the start is answered with the launching agent either way.
+	// Asynchronous-start and resume-only preconditions are not start inputs
+	// the in-flight launch ignores.
 	req.AcceptAsyncLaunch = false
+	req.ResumeOnly = false
+	req.ExpectedAgentID = ""
 	return req != (AgentLifecycleStartRequest{})
 }
 

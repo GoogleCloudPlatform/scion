@@ -2823,6 +2823,104 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
 
     h.ctrl.destroy();
   });
+
+  it('syncLoadResponse updates owner readiness fields without overwriting the mounted binding, mountId, expiry, or actions', async () => {
+    const requestBodies: Array<{ binding: string; mountId: string; action: string }> = [];
+    let initialMountId = '';
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = reqUrl(input);
+      if (url.endsWith('/app/load')) {
+        const parsed = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+          mountId: string;
+        };
+        initialMountId = parsed.mountId;
+        return Promise.resolve(
+          makeJsonResponse({
+            seq: 1,
+            ownerAgentId: 'agent-1',
+            ownerDisplayName: 'Todo Agent',
+            ownerAvailability: 'suspended',
+            ownerWaking: false,
+            canResumeOwner: false,
+            digest: 'sha256-mount-digest',
+            actions: [EXPLAIN_ACTION],
+            enabled: true,
+            canModify: true,
+            binding: 'binding-mount-A',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          })
+        );
+      }
+      if (url.endsWith('/app/requests') && init?.method === 'POST') {
+        requestBodies.push(
+          JSON.parse(typeof init.body === 'string' ? init.body : '{}') as {
+            binding: string;
+            mountId: string;
+            action: string;
+          }
+        );
+        return Promise.resolve(
+          makeJsonResponse(
+            {
+              id: 'req-sync-1',
+              seq: 1,
+              state: 'completed',
+              revision: 2,
+              deadline: new Date(Date.now() + 300_000).toISOString(),
+            },
+            202
+          )
+        );
+      }
+      return Promise.resolve(makeJsonResponse({}, 404));
+    }) as unknown as typeof fetch;
+
+    const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-sync', seq: 1 });
+    expect(h.getSnap().ownerAvailability).toBe('suspended');
+    expect(h.getSnap().canResumeOwner).toBe(false);
+    expect(initialMountId).not.toBe('');
+
+    // Simulate a readiness probe response minted for a different mountId with a
+    // distinct binding, short expiry, different digest, and empty actions.
+    h.ctrl.syncLoadResponse({
+      seq: 1,
+      currentSeq: 1,
+      ownerAgentId: 'agent-1',
+      ownerDisplayName: 'Todo Agent',
+      ownerAvailability: 'available',
+      ownerWaking: false,
+      canResumeOwner: true,
+      digest: 'sha256-probe-digest',
+      actions: [],
+      enabled: true,
+      canModify: false,
+      binding: 'binding-readiness-probe-B',
+      expiresAt: new Date(Date.now() + 10).toISOString(),
+    });
+
+    // Owner fields update immediately, while mount actions and binding expiry stay intact.
+    expect(h.getSnap().ownerAvailability).toBe('available');
+    expect(h.getSnap().canResumeOwner).toBe(true);
+    expect(h.getSnap().actions).toHaveLength(1);
+    expect(h.getSnap().canModify).toBe(true);
+
+    // Wait past the probe's 10ms expiry to confirm the mount's expiry timer was not replaced.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(h.getSnap().bindingExpired).toBe(false);
+
+    // A subsequent propose + confirm still sends the original mounted binding and mountId.
+    h.propose('corr-sync-1', 'Q4');
+    await vi.waitFor(() => {
+      expect(h.getSnap().pendingProposal).not.toBeNull();
+    });
+    await h.ctrl.confirmProposal();
+
+    expect(requestBodies).toHaveLength(1);
+    expect(requestBodies[0].binding).toBe('binding-mount-A');
+    expect(requestBodies[0].mountId).toBe(initialMountId);
+
+    h.ctrl.destroy();
+  });
 });
 
 describe('Per-action confirmation policy (ptone/scion#13228)', () => {

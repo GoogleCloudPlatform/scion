@@ -2099,3 +2099,241 @@ func TestAuthorizeAppOwnerContact_OAuthMessageModeNoneAndBounds(t *testing.T) {
 	allowed, _ = authzSvc.AuthorizeAppOwnerContact(ctx, wrongProjOAuth, targetProject)
 	assert.False(t, allowed, "OAuth token bound to another project must be denied")
 }
+
+func TestArtifactAppLoad_CanResumeOwnerAndOwnerWaking(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.ArtifactsApps: true,
+		experiments.IdleSuspend:   true,
+	})
+
+	projectID := uuid.NewString()
+	brokerID := uuid.NewString()
+	creatorID := uuid.NewString()
+	viewerID := uuid.NewString()
+
+	require.NoError(t, st.CreateProject(ctx, &store.Project{
+		ID:   projectID,
+		Slug: "app-resume-perm-" + projectID[:8],
+		Name: "App Resume Perm Project",
+	}))
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:     brokerID,
+		Slug:   "app-resume-broker-" + brokerID[:8],
+		Name:   "App Resume Broker",
+		Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			ArtifactAppReferenceV1: true,
+		},
+	}))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  projectID,
+		BrokerID:   brokerID,
+		BrokerName: "App Resume Broker",
+		Status:     store.BrokerStatusOnline,
+	}))
+	for _, u := range []struct {
+		id, email, name string
+	}{
+		{creatorID, "creator-" + creatorID[:8] + "@example.com", "Creator"},
+		{viewerID, "viewer-" + viewerID[:8] + "@example.com", "Viewer"},
+	} {
+		require.NoError(t, st.CreateUser(ctx, &store.User{
+			ID:          u.id,
+			Email:       u.email,
+			DisplayName: u.name,
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+		}))
+	}
+
+	viewerRole, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "app-view-only-" + projectID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"artifact.read", "artifact.app.invoke", "agent.read", "agent.message"},
+	})
+	require.NoError(t, err)
+	for _, uid := range []string{creatorID, viewerID} {
+		_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: viewerRole.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      uid,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          projectID,
+			CreatedBy:        creatorID,
+		})
+		require.NoError(t, err)
+	}
+
+	creatorCtx := contextWithIdentity(ctx, NewAuthenticatedUser(creatorID, "creator@example.com", "Creator", store.UserRoleMember, "session"))
+	viewerCtx := contextWithIdentity(ctx, NewAuthenticatedUser(viewerID, "viewer@example.com", "Viewer", store.UserRoleMember, "session"))
+	appHost := newArtifactAppHost(srv)
+
+	makeOwner := func(slug, phase string, reason state.SuspendReason) *store.Agent {
+		ag := &store.Agent{
+			ID:              uuid.NewString(),
+			Slug:            slug,
+			Name:            slug,
+			ProjectID:       projectID,
+			RuntimeBrokerID: brokerID,
+			Phase:           phase,
+			SuspendReason:   string(reason),
+			OwnerID:         creatorID,
+			CreatedBy:       creatorID,
+			MessageMode:     store.MessageModeProject,
+		}
+		require.NoError(t, st.CreateAgent(ctx, ag))
+		return ag
+	}
+
+	// Resumable suspended owner: creator has agent.lifecycle (canResumeOwner=true),
+	// viewer without agent.lifecycle gets canResumeOwner=false; ownerWaking=false.
+	susp := makeOwner("susp-owner", string(state.PhaseSuspended), state.SuspendReasonUser)
+	creatorRes, err := appHost.CheckViewerCanInvoke(creatorCtx, projectID, susp.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.AppOwnerAvailabilitySuspended, creatorRes.OwnerAvailability)
+	assert.True(t, creatorRes.CanResumeOwner)
+	assert.False(t, creatorRes.OwnerWaking)
+
+	viewerRes, err := appHost.CheckViewerCanInvoke(viewerCtx, projectID, susp.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.AppOwnerAvailabilitySuspended, viewerRes.OwnerAvailability)
+	assert.False(t, viewerRes.CanResumeOwner)
+	assert.False(t, viewerRes.OwnerWaking)
+
+	// Idle-suspended owner already waking (PhaseStarting): auto_wake + ownerWaking=true.
+	idleWaking := makeOwner("idle-waking-owner", string(state.PhaseStarting), state.SuspendReasonIdle)
+	wakingRes, err := appHost.CheckViewerCanInvoke(creatorCtx, projectID, idleWaking.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.AppOwnerAvailabilityAutoWake, wakingRes.OwnerAvailability)
+	assert.True(t, wakingRes.OwnerWaking)
+
+	// User-suspended owner already waking (PhaseStarting): ownerWaking=true so
+	// clients recheck instead of dispatching a second start.
+	userWaking := makeOwner("user-waking-owner", string(state.PhaseStarting), state.SuspendReasonUser)
+	userWakingRes, err := appHost.CheckViewerCanInvoke(creatorCtx, projectID, userWaking.ID, false)
+	require.NoError(t, err)
+	assert.True(t, userWakingRes.OwnerWaking)
+
+	// Stopped owner: unavailable + ownerWaking=false.
+	stopped := makeOwner("stopped-owner", string(state.PhaseStopped), "")
+	stoppedRes, err := appHost.CheckViewerCanInvoke(creatorCtx, projectID, stopped.ID, false)
+	require.NoError(t, err)
+	assert.Equal(t, artifacts.AppOwnerAvailabilityUnavailable, stoppedRes.OwnerAvailability)
+	assert.False(t, stoppedRes.OwnerWaking)
+}
+
+func TestAgentLifecycleStart_ResumeOnlyGuard(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+
+	disp := &wakeTrackingDispatcher{}
+	srv.SetDispatcher(disp)
+
+	projectID := uuid.NewString()
+	brokerID := uuid.NewString()
+	creatorID := uuid.NewString()
+	viewerID := uuid.NewString()
+
+	require.NoError(t, st.CreateProject(ctx, &store.Project{
+		ID:   projectID,
+		Slug: "resume-only-" + projectID[:8],
+		Name: "Resume Only Project",
+	}))
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:     brokerID,
+		Slug:   "resume-only-broker-" + brokerID[:8],
+		Name:   "Resume Only Broker",
+		Status: store.BrokerStatusOnline,
+	}))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  projectID,
+		BrokerID:   brokerID,
+		BrokerName: "Resume Only Broker",
+		Status:     store.BrokerStatusOnline,
+	}))
+	for _, u := range []struct {
+		id, email, name string
+	}{
+		{creatorID, "creator-" + creatorID[:8] + "@example.com", "Creator"},
+		{viewerID, "viewer-" + viewerID[:8] + "@example.com", "Viewer"},
+	} {
+		require.NoError(t, st.CreateUser(ctx, &store.User{
+			ID:          u.id,
+			Email:       u.email,
+			DisplayName: u.name,
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+		}))
+	}
+
+	viewerRole, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "resume-viewer-" + projectID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"artifact.read", "artifact.app.invoke", "agent.read", "agent.message"},
+	})
+	require.NoError(t, err)
+	for _, uid := range []string{creatorID, viewerID} {
+		_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: viewerRole.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      uid,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          projectID,
+			CreatedBy:        creatorID,
+		})
+		require.NoError(t, err)
+	}
+
+	creatorIdent := NewAuthenticatedUser(creatorID, "creator@example.com", "Creator", store.UserRoleMember, "session")
+	viewerIdent := NewAuthenticatedUser(viewerID, "viewer@example.com", "Viewer", store.UserRoleMember, "session")
+
+	makeAgent := func(slug, phase string) *store.Agent {
+		ag := &store.Agent{
+			ID:              uuid.NewString(),
+			Slug:            slug,
+			Name:            slug,
+			ProjectID:       projectID,
+			RuntimeBrokerID: brokerID,
+			Phase:           phase,
+			OwnerID:         creatorID,
+			CreatedBy:       creatorID,
+		}
+		require.NoError(t, st.CreateAgent(ctx, ag))
+		return ag
+	}
+
+	postStart := func(ident UserIdentity, agentID string, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentID+"/start", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(contextWithIdentity(req.Context(), ident))
+		rec := httptest.NewRecorder()
+		srv.handleAgentAction(rec, req, agentID, "start")
+		return rec
+	}
+
+	// 1. suspended -> stopped race: resumeOnly=true MUST be rejected with 409 and zero dispatches.
+	stoppedAg := makeAgent("stopped-ag", string(state.PhaseStopped))
+	rec := postStart(creatorIdent, stoppedAg.ID, `{"resumeOnly":true,"expectedAgentId":"`+stoppedAg.ID+`"}`)
+	assert.Equal(t, http.StatusConflict, rec.Code, "stopped agent must reject resumeOnly start: %s", rec.Body.String())
+	assert.Empty(t, disp.getStartCalls(), "stopped agent must not be dispatched on resumeOnly")
+
+	// 2. expectedAgentId mismatch on suspended agent -> 409 and zero dispatches.
+	suspAg := makeAgent("susp-ag", string(state.PhaseSuspended))
+	rec = postStart(creatorIdent, suspAg.ID, `{"resumeOnly":true,"expectedAgentId":"different-agent-id"}`)
+	assert.Equal(t, http.StatusConflict, rec.Code, "mismatched expectedAgentId must return 409: %s", rec.Body.String())
+	assert.Empty(t, disp.getStartCalls(), "mismatched expectedAgentId must not dispatch")
+
+	// 3. Unauthorized viewer (no agent.lifecycle) -> 403 and zero dispatches.
+	rec = postStart(viewerIdent, suspAg.ID, `{"resumeOnly":true,"expectedAgentId":"`+suspAg.ID+`"}`)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "viewer without agent.lifecycle must get 403: %s", rec.Body.String())
+	assert.Empty(t, disp.getStartCalls(), "unauthorized viewer must not dispatch")
+
+	// 4. Authorized creator on suspended agent with matching expectedAgentId -> 200 and dispatches resume.
+	rec = postStart(creatorIdent, suspAg.ID, `{"resumeOnly":true,"expectedAgentId":"`+suspAg.ID+`"}`)
+	assert.Equal(t, http.StatusOK, rec.Code, "authorized resumeOnly on suspended agent should succeed: %s", rec.Body.String())
+	calls := disp.getStartCalls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, suspAg.ID, calls[0].AgentID)
+}
