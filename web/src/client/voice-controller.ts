@@ -1054,10 +1054,10 @@ export class VoiceController {
           }
           this.error = null;
           this.errorIsTransientPlayback = false;
-          if (!this.recallFocusNegotiated()) {
-            this.focusedMessageId = null;
-            this.focusNotice = null;
-          }
+          // Focus belongs to one connection epoch: the Hub does not carry it
+          // across session.ready, even when recall_focus_v1 is granted again.
+          this.focusedMessageId = null;
+          this.focusNotice = null;
           this.clearOfferNotices();
           this.clearDisconnectedCardPlayStates();
           this.applySpokenSupport();
