@@ -15,9 +15,9 @@
  */
 
 /**
- * The quick message dialog's "Open agent DM" button: from the agent detail
- * page and the agent graph it closes the dialog and lands on that agent's
- * DM in chat, with any unsent text carried into the DM composer.
+ * The quick message dialog's per-row popout button on the agent DM row: from
+ * the agent detail page and the agent graph it closes the dialog and lands on
+ * that agent's DM in chat, with any unsent text carried into the DM composer.
  */
 
 import { test, expect, type Page } from '@playwright/test';
@@ -42,10 +42,13 @@ async function openDMFromDialog(page: Page, draft: string): Promise<void> {
   const dialog = page.locator('scion-quick-message-dialog sl-dialog[open]');
   await expect(dialog).toBeVisible();
   await dialog.locator('sl-textarea textarea').fill(draft);
-  const button = dialog.locator('sl-button.open-dm');
-  await expect(button).toBeVisible();
-  await expect(button).toHaveText(/Open agent DM/);
-  await button.click();
+  const dmRow = dialog.locator(
+    `[data-testid="conversation-row"][data-conversation-key="${DM_KEY}"]`
+  );
+  await expect(dmRow).toBeVisible();
+  const popout = dmRow.locator('[data-testid="conversation-popout"]');
+  await expect(popout).toBeVisible();
+  await popout.click();
 }
 
 async function expectAgentDM(page: Page, draft: string): Promise<void> {
@@ -54,7 +57,7 @@ async function expectAgentDM(page: Page, draft: string): Promise<void> {
   await expect(page.locator('scion-chat-composer textarea').first()).toHaveValue(draft);
 }
 
-test('agent detail: Open agent DM lands on the agent DM with the draft', async ({ page }) => {
+test('agent detail: DM row popout lands on the agent DM with the draft', async ({ page }) => {
   await setupWithoutMetrics(page);
   await page.goto(`/agents/${agentA}`);
   await page.getByRole('button', { name: 'Message', exact: true }).click();
@@ -62,7 +65,7 @@ test('agent detail: Open agent DM lands on the agent DM with the draft', async (
   await expectAgentDM(page, 'from detail');
 });
 
-test('agent graph: Open agent DM lands on the agent DM with the draft', async ({ page }) => {
+test('agent graph: DM row popout lands on the agent DM with the draft', async ({ page }) => {
   await setup(page);
   await page.goto('/agents');
   await switchView(page, 'scion-view-agents', 'graph');
@@ -71,18 +74,24 @@ test('agent graph: Open agent DM lands on the agent DM with the draft', async ({
   await expectAgentDM(page, 'from graph');
 });
 
-test('narrow width: footer keeps Cancel and Send, DM button sits left', async ({ page }) => {
+test('narrow width: footer keeps Cancel and Send, DM row popout fits within 360px', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await setupWithoutMetrics(page);
   await page.goto(`/agents/${agentA}`);
   await page.getByRole('button', { name: 'Message', exact: true }).click();
   const dialog = page.locator('scion-quick-message-dialog sl-dialog[open]');
   await expect(dialog).toBeVisible();
-  const dm = await dialog.locator('sl-button.open-dm').boundingBox();
+  const dmPopout = await dialog
+    .locator(
+      `[data-testid="conversation-row"][data-conversation-key="${DM_KEY}"] [data-testid="conversation-popout"]`
+    )
+    .boundingBox();
   const cancel = await dialog.locator('sl-button', { hasText: 'Cancel' }).boundingBox();
   const send = await dialog.locator('sl-button', { hasText: 'Send' }).boundingBox();
-  expect(dm && cancel && send).toBeTruthy();
-  expect(dm!.x).toBeLessThan(cancel!.x);
+  expect(dmPopout && cancel && send).toBeTruthy();
+  expect(dmPopout!.x + dmPopout!.width).toBeLessThanOrEqual(360);
   expect(cancel!.x).toBeLessThan(send!.x);
   expect(send!.x + send!.width).toBeLessThanOrEqual(360);
 
