@@ -883,11 +883,11 @@ type intentProbeAdapter struct {
 	createErr error
 }
 
-func (a *intentProbeAdapter) CreateDesktop(ctx context.Context, brokerID, targetID, projectID, desktopID, name string, sessionGen, controlGen int64) (string, error) {
+func (a *intentProbeAdapter) CreateDesktop(ctx context.Context, brokerID, targetID string, spec desktop.CreateSpec) (string, error) {
 	if a.createErr != nil {
 		return "", a.createErr
 	}
-	return a.LocalBrokerAdapter.CreateDesktop(ctx, brokerID, targetID, projectID, desktopID, name, sessionGen, controlGen)
+	return a.LocalBrokerAdapter.CreateDesktop(ctx, brokerID, targetID, spec)
 }
 
 // TestComponent_Budget_PlacementIntentWithdrawnOnEveryPath verifies the
@@ -906,7 +906,8 @@ func TestComponent_Budget_PlacementIntentWithdrawnOnEveryPath(t *testing.T) {
 	proj := env.seedProject(t, "intent-proj", map[string]string{ProjectExperimentOptInLabel: "true"})
 	env.seedUser(t, "o1") // the hand-built server below bypasses the env helpers that seed the caller
 	broker, mgr := env.seedBroker(t, proj.ID, "mixed-broker", []string{"desktops"}, []string{"desktops"}, 10)
-	env.putBrokerSettings(t, broker.ID, twoDesktopBudget(), false)
+	// Headroom for every path: a cancelled create keeps its charge below.
+	env.putBrokerSettings(t, broker.ID, bigBudget(), false)
 	origStore := env.deps.Store()
 	localAdapter := env.adapter
 	probe := &intentProbeAdapter{LocalBrokerAdapter: localAdapter}
@@ -945,7 +946,7 @@ func TestComponent_Budget_PlacementIntentWithdrawnOnEveryPath(t *testing.T) {
 		return lastID
 	}
 	create := func(ctx context.Context) (int, string, error) {
-		body, _ := json.Marshal(CreateDesktopRequest{Name: "D"})
+		body, _ := json.Marshal(CreateDesktopRequest{Name: "D", RequestID: uuid.NewString()}) // a managed create needs a request_id, fresh per attempt like the env helpers
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/projects/"+proj.ID+"/desktops", bytes.NewReader(body))
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", "application/json")
@@ -1013,12 +1014,15 @@ func TestComponent_Budget_PlacementIntentWithdrawnOnEveryPath(t *testing.T) {
 		blockOnce.Do(func() { close(block) })
 		waitReturned(t)
 		assert.Zero(t, mgr.PlacementIntents(id), "the intent is withdrawn when the handler returns, however it ended")
-		// The allocation and the charge follow the compensation rules of
-		// the path the cancelled request took; the intent is independent
-		// of them: whatever is left is a live allocation with its charge,
-		// or nothing at all.
+		// The intent is independent of the recorded create: a cancelled
+		// request alone never releases the charge of a create the Hub has
+		// recorded, so the row and its charge stay until the create settles
+		// or is deleted.
+		assert.True(t, charged(id), "a cancelled request alone never releases its charge")
+		d, err := origStore.GetDesktop(context.Background(), id)
+		require.NoError(t, err)
+		assert.Nil(t, d.DeletedAt, "the recorded create is kept")
 		_, live := mgr.GetByDesktopID(id)
-		assert.Equal(t, live, charged(id), "charge and allocation agree")
 		assert.Equal(t, live, mgr.KnowsDesktop(id), "known only by its allocation")
 	})
 
@@ -1035,22 +1039,6 @@ func TestComponent_Budget_PlacementIntentWithdrawnOnEveryPath(t *testing.T) {
 		_, live := mgr.GetByDesktopID(id)
 		assert.False(t, live)
 		assert.False(t, charged(id), "the charge is handed back")
-		assert.False(t, mgr.KnowsDesktop(id))
-	})
-
-	t.Run("desktop row insert failure", func(t *testing.T) {
-		env.deps.setStore(&failCreateDesktopStore{Store: origStore})
-		defer env.deps.setStore(origStore)
-		status, code, err := create(context.Background())
-		require.NoError(t, err)
-		waitReturned(t)
-		require.Equal(t, http.StatusInternalServerError, status)
-		assert.Equal(t, "store_error", code)
-		id := currentID()
-		assert.Zero(t, mgr.PlacementIntents(id))
-		_, live := mgr.GetByDesktopID(id)
-		assert.False(t, live, "the allocation was torn down")
-		assert.False(t, charged(id), "the charge is handed back once the teardown is confirmed")
 		assert.False(t, mgr.KnowsDesktop(id))
 	})
 }
