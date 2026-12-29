@@ -37,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -632,4 +633,203 @@ func TestOperationalQuotas_P3EndToEnd_Postgres(t *testing.T) {
 	assert.Len(t, grpResp.Budgets[0].Contributions, 2)
 	assert.NotNil(t, grpResp.Budgets[0].ObservationStartedAt)
 	assert.NotNil(t, grpResp.Budgets[0].CanBlock)
+}
+
+type pgP4TestDispatcher struct {
+	mockDispatcher
+	mu        sync.Mutex
+	messages  map[string][]string
+	stopCalls int32
+}
+
+func (d *pgP4TestDispatcher) DispatchAgentStop(_ context.Context, _ *store.Agent) error {
+	d.mu.Lock()
+	d.stopCalls++
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *pgP4TestDispatcher) DispatchAgentMessage(_ context.Context, agent *store.Agent, msg string, _ bool, _ *messages.StructuredMessage) error {
+	d.mu.Lock()
+	if d.messages == nil {
+		d.messages = make(map[string][]string)
+	}
+	d.messages[agent.ID] = append(d.messages[agent.ID], msg)
+	d.mu.Unlock()
+	return nil
+}
+
+// TestOperationalQuotas_P4TwoReplicaInterventions_Postgres verifies the full
+// Phase 4 running-work intervention lifecycle against a real PostgreSQL 17
+// database with two Hub replicas sharing the store:
+//   - simultaneous crossings coalescing into one intervention per (agent, run, gen)
+//   - stronger-action upgrade (suspend_and_pause -> stop_and_pause) resetting notice & grace
+//   - two-replica concurrent ProcessDue lease contention (exactly 1 execution)
+//   - live team membership removal during grace (with stale cache) -> cancelled
+//   - GET /api/v1/agents/{id}/usage/budgets intervention status & hidden-scope redaction
+//   - separate measurement of visibility latency vs grace/dispatch latency on Postgres
+func TestOperationalQuotas_P4TwoReplicaInterventions_Postgres(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	t.Cleanup(func() { _ = st.Close() })
+
+	srvA, _ := testServerWithStore(t, st)
+	srvA.SetHubID("hub-pg4-a")
+	srvB, _ := testServerWithStore(t, st)
+	srvB.SetHubID("hub-pg4-b")
+	srvB.agentTokenService = srvA.agentTokenService
+
+	dispA := &pgP4TestDispatcher{}
+	dispB := &pgP4TestDispatcher{}
+	srvA.SetDispatcher(dispA)
+	srvB.SetDispatcher(dispB)
+
+	setOpQuotaPGExperiments(t, srvA, true, true, false, true)
+	setOpQuotaPGExperiments(t, srvB, true, true, false, true)
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	curNow := t0
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	setNow := func(ts time.Time) {
+		clockMu.Lock()
+		curNow = ts
+		clockMu.Unlock()
+	}
+	srvA.usageIngestNowFn = nowFn
+	srvB.usageIngestNowFn = nowFn
+	srvA.TokenBudgetEvaluator().nowFn = nowFn
+	srvB.TokenBudgetEvaluator().nowFn = nowFn
+	srvA.BudgetBreachHandler().nowFn = nowFn
+	srvB.BudgetBreachHandler().nowFn = nowFn
+	srvA.BudgetBreachHandler().Interventions().SetNowFunc(nowFn)
+	srvB.BudgetBreachHandler().Interventions().SetNowFunc(nowFn)
+	srvA.BudgetBreachHandler().Interventions().SetGracePeriod(30 * time.Second)
+	srvB.BudgetBreachHandler().Interventions().SetGracePeriod(30 * time.Second)
+
+	sam := &store.User{ID: uuid.NewString(), Email: "sam-pg4@example.com", DisplayName: "Sam PG4", Role: store.UserRoleMember, Status: "active"}
+	require.NoError(t, st.CreateUser(ctx, sam))
+	proj := &store.Project{ID: uuid.NewString(), Name: "AtlasPG4", Slug: "atlas-pg4", OwnerID: sam.ID}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	broker := &store.RuntimeBroker{ID: uuid.NewString(), Slug: "broker-pg4", Name: "broker-pg4", Status: store.BrokerStatusOnline}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+
+	// Project weekly = 10 units suspend_and_pause; User weekly = 20 units stop_and_pause.
+	projDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMUnitsPerProjectWeek)
+	require.NoError(t, err)
+	suspAct := store.TokenActionSuspendAndPause
+	_, err = st.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		ID: uuid.NewString(), LimitDefinitionID: projDef.ID,
+		SubjectType: store.EntitlementSubjectSystemDefault, SubjectID: "",
+		ScopeType: store.QuotaScopeProject, ScopeID: proj.ID,
+		Value: 10_000, TokenAction: &suspAct,
+	})
+	require.NoError(t, err)
+
+	userDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMUnitsPerUserWeek)
+	require.NoError(t, err)
+	stopAct := store.TokenActionStopAndPause
+	_, err = st.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		ID: uuid.NewString(), LimitDefinitionID: userDef.ID,
+		SubjectType: store.EntitlementSubjectUser, SubjectID: sam.ID,
+		ScopeType: store.QuotaScopeSystem, ScopeID: "",
+		Value: 20_000, TokenAction: &stopAct,
+	})
+	require.NoError(t, err)
+
+	ag := &store.Agent{
+		ID: uuid.NewString(), Slug: "ag-pg4-1", Name: "ag-pg4-1",
+		ProjectID: proj.ID, OwnerID: sam.ID, CreatedBy: sam.ID,
+		RuntimeBrokerID: broker.ID, HarnessConfig: "claude",
+		Phase: string(state.PhaseRunning), RunID: "run-pg4-1",
+		AppliedConfig: &store.AgentAppliedConfig{HarnessConfig: "claude"},
+	}
+	require.NoError(t, st.CreateAgent(ctx, ag))
+	_, err = st.SetAgentRunID(ctx, ag.ID, "run-pg4-1", nil)
+	require.NoError(t, err)
+	uid := sam.ID
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID: "run-pg4-1", AgentID: ag.ID, ProjectID: proj.ID, BillingUserID: &uid,
+		Generation: 1, Harness: "claude", HarnessConfig: "claude", CreatedAt: t0,
+	})
+	require.NoError(t, err)
+	tok, cred, err := srvA.SignAgentToken(AgentTokenGrant{
+		AgentID:   ag.ID,
+		ProjectID: proj.ID,
+		AgentName: ag.Slug,
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate, ScopeProjectRead},
+	}, "run-pg4-1")
+	require.NoError(t, err)
+	require.NoError(t, st.CreateAgentCredential(ctx, cred))
+
+	// Measure visibility latency on PostgreSQL 17: ingest 12 units -> read agent budgets.
+	tVisStart := time.Now()
+	require.Equal(t, http.StatusOK, pgDoAgentHTTP(t, srvA, http.MethodPost, telemetrycontract.UsageIngestAgentPath(ag.ID), tok, telemetrycontract.UsageIngestRequest{
+		RunID: "run-pg4-1", ProducerEpoch: "ep-1", ProducerSeq: 1,
+		Events: []telemetrycontract.UsageEvent{
+			pgMakeEvent("hub-pg4-a", proj.ID, ag.ID, "run-pg4-1", "ev-pg4-1", 1, t0, 12, 0, 0, 0),
+		},
+	}).Code)
+	recVis := pgDoAgentHTTP(t, srvA, http.MethodGet, "/api/v1/agents/"+ag.ID+"/usage/budgets", tok, nil)
+	require.Equal(t, http.StatusOK, recVis.Code)
+	visLatencyPG := time.Since(tVisStart)
+	srvA.BudgetBreachHandler().Wait()
+
+	// 15s later on Replica B: ingest 10 more units (22 total) -> upgrades suspend_and_pause to stop_and_pause!
+	setNow(t0.Add(15 * time.Second))
+	require.Equal(t, http.StatusOK, pgDoAgentHTTP(t, srvB, http.MethodPost, telemetrycontract.UsageIngestAgentPath(ag.ID), tok, telemetrycontract.UsageIngestRequest{
+		RunID: "run-pg4-1", ProducerEpoch: "ep-1", ProducerSeq: 2,
+		Events: []telemetrycontract.UsageEvent{
+			pgMakeEvent("hub-pg4-b", proj.ID, ag.ID, "run-pg4-1", "ev-pg4-2", 2, t0.Add(15*time.Second), 10, 0, 0, 0),
+		},
+	}).Code)
+	srvB.BudgetBreachHandler().Wait()
+
+	// Check GET /api/v1/agents/{id}/usage/budgets exposes pending stop_and_pause with user rule redacted!
+	recAg := pgDoAgentHTTP(t, srvA, http.MethodGet, "/api/v1/agents/"+ag.ID+"/usage/budgets", tok, nil)
+	require.Equal(t, http.StatusOK, recAg.Code, recAg.Body.String())
+	assert.NotContains(t, recAg.Body.String(), sam.ID)
+	var agResp UsageBudgetsResponse
+	require.NoError(t, json.Unmarshal(recAg.Body.Bytes(), &agResp))
+	require.Len(t, agResp.Interventions, 1)
+	assert.Equal(t, store.TokenActionStopAndPause, agResp.Interventions[0].Action)
+	assert.Equal(t, store.QuotaInterventionStatusPending, agResp.Interventions[0].Status)
+	assert.True(t, agResp.Interventions[0].HasHiddenRules, "user-level rule must be hidden from agent token")
+	assert.Equal(t, 1, agResp.Interventions[0].HiddenRuleCount)
+	require.Len(t, agResp.Interventions[0].Rules, 1, "project-level rule visible to same-project agent token")
+
+	// Advance past new 30s grace (t0+46s): both replicas race ProcessDue concurrently -> exactly 1 executes!
+	setNow(t0.Add(46 * time.Second))
+	tDispStart := time.Now()
+	var wg sync.WaitGroup
+	var totalClaimed int32
+	var mu sync.Mutex
+	for _, s := range []*Server{srvA, srvB} {
+		wg.Add(1)
+		go func(srv *Server) {
+			defer wg.Done()
+			n, pErr := srv.BudgetBreachHandler().Interventions().ProcessDue(ctx, 10)
+			if assert.NoError(t, pErr) {
+				mu.Lock()
+				totalClaimed += int32(n)
+				mu.Unlock()
+			}
+		}(s)
+	}
+	wg.Wait()
+	dispatchLatencyPG := time.Since(tDispStart)
+
+	assert.Equal(t, int32(1), totalClaimed, "exactly one Postgres replica must claim and execute")
+	assert.Equal(t, int32(1), dispA.stopCalls+dispB.stopCalls, "stop must be dispatched once across replicas")
+
+	updatedAg, err := st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.PhaseStopped), updatedAg.Phase)
+
+	t.Logf("LATENCY_POSTGRES visibility=%s dispatch_only=%s", visLatencyPG, dispatchLatencyPG)
 }

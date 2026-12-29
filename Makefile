@@ -818,6 +818,7 @@ HUB_INTEGRATION_POSTGRES_TESTS := TestProjectDeletionService_LockOrderNoDeadlock
 	TestOperationalQuotas_P1PricingOffHTTPFlow_Postgres \
 	TestOperationalQuotas_P2TuesdayOverlapAndReplicas_Postgres \
 	TestOperationalQuotas_P3EndToEnd_Postgres \
+	TestOperationalQuotas_P4TwoReplicaInterventions_Postgres \
 	TestUpdateProject_ConcurrentLabelPatches_Postgres \
 	TestWelcome_StaleClaimTakeover_ConcurrentRace_Postgres \
 	TestArtifactBuildPacks_IsolationConcurrentAndCascade_Postgres \

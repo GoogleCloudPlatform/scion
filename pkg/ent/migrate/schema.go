@@ -4573,6 +4573,56 @@ var (
 			},
 		},
 	}
+	// QuotaInterventionsColumns holds the columns for the "quota_interventions" table.
+	QuotaInterventionsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "agent_id", Type: field.TypeString},
+		{Name: "run_id", Type: field.TypeString},
+		{Name: "generation", Type: field.TypeInt, Default: 0},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
+		{Name: "action", Type: field.TypeString},
+		{Name: "status", Type: field.TypeString, Default: "pending"},
+		{Name: "due_at", Type: field.TypeTime},
+		{Name: "lease_owner", Type: field.TypeString, Default: ""},
+		{Name: "lease_until", Type: field.TypeTime, Nullable: true},
+		{Name: "attempt_count", Type: field.TypeInt, Default: 0},
+		{Name: "rule_refs", Type: field.TypeJSON},
+		{Name: "noticed_action", Type: field.TypeString, Default: ""},
+		{Name: "notice_sent_at", Type: field.TypeTime, Nullable: true},
+		{Name: "reason", Type: field.TypeString, Default: ""},
+		{Name: "last_error", Type: field.TypeString, Default: ""},
+		{Name: "terminal_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// QuotaInterventionsTable holds the schema information for the "quota_interventions" table.
+	QuotaInterventionsTable = &schema.Table{
+		Name:       "quota_interventions",
+		Columns:    QuotaInterventionsColumns,
+		PrimaryKey: []*schema.Column{QuotaInterventionsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "quota_interventions_run_key",
+				Unique:  true,
+				Columns: []*schema.Column{QuotaInterventionsColumns[1], QuotaInterventionsColumns[2], QuotaInterventionsColumns[3]},
+			},
+			{
+				Name:    "quota_interventions_due_idx",
+				Unique:  false,
+				Columns: []*schema.Column{QuotaInterventionsColumns[6], QuotaInterventionsColumns[7], QuotaInterventionsColumns[9]},
+			},
+			{
+				Name:    "quota_interventions_agent_idx",
+				Unique:  false,
+				Columns: []*schema.Column{QuotaInterventionsColumns[1], QuotaInterventionsColumns[18]},
+			},
+			{
+				Name:    "quota_interventions_terminal_idx",
+				Unique:  false,
+				Columns: []*schema.Column{QuotaInterventionsColumns[16]},
+			},
+		},
+	}
 	// QuotaPoolObservationsColumns holds the columns for the "quota_pool_observations" table.
 	QuotaPoolObservationsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -7644,6 +7694,7 @@ var (
 		ProjectVisitorRulesTable,
 		ProjectWorkspaceMigrationTable,
 		QuotaAgentOriginsTable,
+		QuotaInterventionsTable,
 		QuotaPoolObservationsTable,
 		QuotaUsageDailyTable,
 		QuotaWeightHeadTable,
@@ -8027,6 +8078,9 @@ func init() {
 	}
 	QuotaAgentOriginsTable.Annotation = &entsql.Annotation{
 		Table: "quota_agent_origins",
+	}
+	QuotaInterventionsTable.Annotation = &entsql.Annotation{
+		Table: "quota_interventions",
 	}
 	QuotaPoolObservationsTable.Annotation = &entsql.Annotation{
 		Table: "quota_pool_observations",

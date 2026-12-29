@@ -75,15 +75,47 @@ type UsageBudgetEntry struct {
 	AsOf                 time.Time                      `json:"as_of"`
 }
 
+// QuotaInterventionRuleView describes one caller-visible rule that triggered
+// or upgraded a running-work intervention on an agent.
+type QuotaInterventionRuleView struct {
+	LimitDefID     string    `json:"limit_def_id"`
+	LimitName      string    `json:"limit_name"`
+	ScopeKind      string    `json:"scope_kind"`
+	ScopeID        string    `json:"scope_id"`
+	ProjectScopeID string    `json:"project_scope_id,omitempty"`
+	WindowStartUTC time.Time `json:"window_start_utc"`
+	Action         string    `json:"action"`
+}
+
+// QuotaInterventionView describes one active or recent running-work quota
+// intervention surfaced on GET /api/v1/agents/{id}/usage/budgets.
+type QuotaInterventionView struct {
+	ID              string                      `json:"id"`
+	RunID           string                      `json:"run_id"`
+	Generation      int                         `json:"generation"`
+	Action          string                      `json:"action"`
+	Status          string                      `json:"status"`
+	DueAt           time.Time                   `json:"due_at"`
+	NoticedAction   string                      `json:"noticed_action,omitempty"`
+	NoticeSentAt    *time.Time                  `json:"notice_sent_at,omitempty"`
+	AttemptCount    int                         `json:"attempt_count"`
+	Reason          string                      `json:"reason,omitempty"`
+	UpdatedAt       time.Time                   `json:"updated_at"`
+	Rules           []QuotaInterventionRuleView `json:"rules,omitempty"`
+	HasHiddenRules  bool                        `json:"has_hidden_rules,omitempty"`
+	HiddenRuleCount int                         `json:"hidden_rule_count,omitempty"`
+}
+
 // UsageBudgetsResponse is returned by:
 //   - GET /api/v1/projects/{id}/usage/budgets
 //   - GET /api/v1/users/{id}/usage/budgets
 //   - GET /api/v1/me/usage/budgets
 //   - GET /api/v1/agents/{id}/usage/budgets
 type UsageBudgetsResponse struct {
-	Scope   UsageScopeRef      `json:"scope"`
-	AsOf    time.Time          `json:"as_of"`
-	Budgets []UsageBudgetEntry `json:"budgets"`
+	Scope         UsageScopeRef           `json:"scope"`
+	AsOf          time.Time               `json:"as_of"`
+	Budgets       []UsageBudgetEntry      `json:"budgets"`
+	Interventions []QuotaInterventionView `json:"interventions,omitempty"`
 }
 
 // overrideBudgetRequest is the payload for:
@@ -255,11 +287,96 @@ func handleAgentUsageBudgets(s *Server, w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	var interventions []QuotaInterventionView
+	if s.operationalQuotasEnabled() {
+		rawInterventions, ivErr := s.store.ListQuotaInterventionsByAgent(ctx, agent.ID, 20)
+		if ivErr != nil {
+			writeErrorFromErr(w, ivErr, "")
+			return
+		}
+		interventions = projectAgentInterventionsForCaller(ctx, s, agent, rawInterventions)
+	}
+
 	writeJSON(w, http.StatusOK, UsageBudgetsResponse{
-		Scope:   UsageScopeRef{Kind: store.UsageScopeKindAgent, ID: agent.ID},
-		AsOf:    asOf,
-		Budgets: entries,
+		Scope:         UsageScopeRef{Kind: store.UsageScopeKindAgent, ID: agent.ID},
+		AsOf:          asOf,
+		Budgets:       entries,
+		Interventions: interventions,
 	})
+}
+
+func projectAgentInterventionsForCaller(
+	ctx context.Context,
+	s *Server,
+	agent *store.Agent,
+	rows []*store.QuotaIntervention,
+) []QuotaInterventionView {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]QuotaInterventionView, 0, len(rows))
+	for _, iv := range rows {
+		if iv == nil {
+			continue
+		}
+		view := QuotaInterventionView{
+			ID:            iv.ID,
+			RunID:         iv.RunID,
+			Generation:    iv.Generation,
+			Action:        iv.Action,
+			Status:        iv.Status,
+			DueAt:         iv.DueAt.UTC(),
+			NoticedAction: iv.NoticedAction,
+			NoticeSentAt:  iv.NoticeSentAt,
+			AttemptCount:  iv.AttemptCount,
+			Reason:        iv.Reason,
+			UpdatedAt:     iv.UpdatedAt.UTC(),
+		}
+		if len(iv.RuleRefs) > 0 {
+			blockers := make([]BudgetBlocker, len(iv.RuleRefs))
+			defByIdx := make([]string, len(iv.RuleRefs))
+			for i, ref := range iv.RuleRefs {
+				blockers[i] = BudgetBlocker{
+					LimitName:      ref.LimitName,
+					ScopeKind:      ref.ScopeKind,
+					ScopeID:        ref.ScopeID,
+					ProjectScopeID: ref.ProjectScopeID,
+					WindowStartUTC: ref.WindowStartUTC,
+					TokenAction:    ref.Action,
+				}
+				defByIdx[i] = ref.LimitDefID
+			}
+			visible, hiddenCount := filterVisibleBudgetBlockers(ctx, s, agent, blockers)
+			if len(visible) > 0 {
+				// Map visible blockers back to their LimitDefIDs.
+				defLookup := make(map[string]string, len(iv.RuleRefs))
+				for i, ref := range iv.RuleRefs {
+					k := ref.LimitName + "|" + ref.ScopeKind + "|" + ref.ScopeID + "|" + ref.ProjectScopeID + "|" + ref.Action
+					defLookup[k] = defByIdx[i]
+				}
+				rules := make([]QuotaInterventionRuleView, 0, len(visible))
+				for _, vb := range visible {
+					k := vb.LimitName + "|" + vb.ScopeKind + "|" + vb.ScopeID + "|" + vb.ProjectScopeID + "|" + vb.TokenAction
+					rules = append(rules, QuotaInterventionRuleView{
+						LimitDefID:     defLookup[k],
+						LimitName:      vb.LimitName,
+						ScopeKind:      vb.ScopeKind,
+						ScopeID:        vb.ScopeID,
+						ProjectScopeID: vb.ProjectScopeID,
+						WindowStartUTC: vb.WindowStartUTC.UTC(),
+						Action:         vb.TokenAction,
+					})
+				}
+				view.Rules = rules
+			}
+			if hiddenCount > 0 {
+				view.HasHiddenRules = true
+				view.HiddenRuleCount = hiddenCount
+			}
+		}
+		out = append(out, view)
+	}
+	return out
 }
 
 // handleMeUsageBudgets serves GET /api/v1/me/usage/budgets.

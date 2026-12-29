@@ -361,6 +361,29 @@ func TestUsageService_P3BudgetsOptionsAndAgentBudgets(t *testing.T) {
 					"override_until":null,
 					"state_version":1,
 					"as_of":"2026-12-29T18:00:00Z"
+				}],
+				"interventions":[{
+					"id":"iv-1",
+					"run_id":"run-1",
+					"generation":1,
+					"action":"stop_and_pause",
+					"status":"pending",
+					"due_at":"2026-12-29T18:00:30Z",
+					"noticed_action":"stop_and_pause",
+					"notice_sent_at":"2026-12-29T18:00:00Z",
+					"attempt_count":0,
+					"updated_at":"2026-12-29T18:00:00Z",
+					"rules":[{
+						"limit_def_id":"def-1",
+						"limit_name":"llm_units_per_agent_week",
+						"scope_kind":"agent",
+						"scope_id":"ag-1",
+						"project_scope_id":"proj-1",
+						"window_start_utc":"2026-12-28T00:00:00Z",
+						"action":"stop_and_pause"
+					}],
+					"has_hidden_rules":true,
+					"hidden_rule_count":1
 				}]
 			}`))
 		case "/api/v1/me/usage/budgets":
@@ -418,6 +441,15 @@ func TestUsageService_P3BudgetsOptionsAndAgentBudgets(t *testing.T) {
 	assert.Equal(t, int64(2), b.Contributions[0].EventCount)
 	assert.Equal(t, int64(2), b.Contributions[0].UnmeteredCalls)
 	assert.Nil(t, b.Contributions[0].Raw.CacheRead)
+	require.Len(t, agResp.Interventions, 1)
+	iv := agResp.Interventions[0]
+	assert.Equal(t, "iv-1", iv.ID)
+	assert.Equal(t, "stop_and_pause", iv.Action)
+	assert.Equal(t, "pending", iv.Status)
+	assert.True(t, iv.HasHiddenRules)
+	assert.Equal(t, 1, iv.HiddenRuleCount)
+	require.Len(t, iv.Rules, 1)
+	assert.Equal(t, "llm_units_per_agent_week", iv.Rules[0].LimitName)
 
 	meResp, err := c.Usage().GetMeBudgetsWithOptions(context.Background(), &BudgetQueryOptions{
 		ContextProjectID: "proj-atlas",

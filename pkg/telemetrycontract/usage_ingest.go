@@ -86,6 +86,7 @@ const (
 	UsageEnforcementActionWarn            = "warn"
 	UsageEnforcementActionPauseNew        = "pause_new"
 	UsageEnforcementActionSuspendAndPause = "suspend_and_pause"
+	UsageEnforcementActionStopAndPause    = "stop_and_pause"
 )
 
 // UsageIngestAgentPath returns the agent-authenticated usage ingest path for

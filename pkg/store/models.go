@@ -6802,13 +6802,24 @@ type EntitlementBinding struct {
 const (
 	TokenActionPauseNew        = "pause_new"
 	TokenActionSuspendAndPause = "suspend_and_pause"
+	TokenActionStopAndPause    = "stop_and_pause"
 	TokenActionNotifyOnly      = "notify_only"
 )
 
 // ValidTokenAction reports whether action is a recognized token budget breach action.
 func ValidTokenAction(action string) bool {
 	switch action {
-	case TokenActionPauseNew, TokenActionSuspendAndPause, TokenActionNotifyOnly:
+	case TokenActionPauseNew, TokenActionSuspendAndPause, TokenActionStopAndPause, TokenActionNotifyOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsBlockingTokenAction reports whether action blocks new launches when exhausted.
+func IsBlockingTokenAction(action string) bool {
+	switch action {
+	case TokenActionPauseNew, TokenActionSuspendAndPause, TokenActionStopAndPause:
 		return true
 	default:
 		return false

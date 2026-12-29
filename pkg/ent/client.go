@@ -130,6 +130,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaagentorigin"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaintervention"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotapoolobservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
@@ -431,6 +432,8 @@ type Client struct {
 	ProjectWorkspaceMigration *ProjectWorkspaceMigrationClient
 	// QuotaAgentOrigin is the client for interacting with the QuotaAgentOrigin builders.
 	QuotaAgentOrigin *QuotaAgentOriginClient
+	// QuotaIntervention is the client for interacting with the QuotaIntervention builders.
+	QuotaIntervention *QuotaInterventionClient
 	// QuotaPoolObservation is the client for interacting with the QuotaPoolObservation builders.
 	QuotaPoolObservation *QuotaPoolObservationClient
 	// QuotaUsageDaily is the client for interacting with the QuotaUsageDaily builders.
@@ -688,6 +691,7 @@ func (c *Client) init() {
 	c.ProjectVisitorRule = NewProjectVisitorRuleClient(c.config)
 	c.ProjectWorkspaceMigration = NewProjectWorkspaceMigrationClient(c.config)
 	c.QuotaAgentOrigin = NewQuotaAgentOriginClient(c.config)
+	c.QuotaIntervention = NewQuotaInterventionClient(c.config)
 	c.QuotaPoolObservation = NewQuotaPoolObservationClient(c.config)
 	c.QuotaUsageDaily = NewQuotaUsageDailyClient(c.config)
 	c.QuotaWeightHead = NewQuotaWeightHeadClient(c.config)
@@ -960,6 +964,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		ProjectVisitorRule:            NewProjectVisitorRuleClient(cfg),
 		ProjectWorkspaceMigration:     NewProjectWorkspaceMigrationClient(cfg),
 		QuotaAgentOrigin:              NewQuotaAgentOriginClient(cfg),
+		QuotaIntervention:             NewQuotaInterventionClient(cfg),
 		QuotaPoolObservation:          NewQuotaPoolObservationClient(cfg),
 		QuotaUsageDaily:               NewQuotaUsageDailyClient(cfg),
 		QuotaWeightHead:               NewQuotaWeightHeadClient(cfg),
@@ -1159,6 +1164,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		ProjectVisitorRule:            NewProjectVisitorRuleClient(cfg),
 		ProjectWorkspaceMigration:     NewProjectWorkspaceMigrationClient(cfg),
 		QuotaAgentOrigin:              NewQuotaAgentOriginClient(cfg),
+		QuotaIntervention:             NewQuotaInterventionClient(cfg),
 		QuotaPoolObservation:          NewQuotaPoolObservationClient(cfg),
 		QuotaUsageDaily:               NewQuotaUsageDailyClient(cfg),
 		QuotaWeightHead:               NewQuotaWeightHeadClient(cfg),
@@ -1286,10 +1292,10 @@ func (c *Client) Use(hooks ...Hook) {
 		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
 		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
 		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.ProjectWorkspaceMigration,
-		c.QuotaAgentOrigin, c.QuotaPoolObservation, c.QuotaUsageDaily,
-		c.QuotaWeightHead, c.QuotaWeightRevision, c.RelayInstance, c.RoleBinding,
-		c.RoleDefinition, c.RuleProposal, c.RunAttribution, c.RuntimeBroker,
-		c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
+		c.QuotaAgentOrigin, c.QuotaIntervention, c.QuotaPoolObservation,
+		c.QuotaUsageDaily, c.QuotaWeightHead, c.QuotaWeightRevision, c.RelayInstance,
+		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
+		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
 		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
 		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
 		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
@@ -1346,10 +1352,10 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.PricingOverride, c.Project, c.ProjectAppBinding, c.ProjectContributor,
 		c.ProjectGitSSHKey, c.ProjectPreStartHook, c.ProjectSyncState,
 		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.ProjectWorkspaceMigration,
-		c.QuotaAgentOrigin, c.QuotaPoolObservation, c.QuotaUsageDaily,
-		c.QuotaWeightHead, c.QuotaWeightRevision, c.RelayInstance, c.RoleBinding,
-		c.RoleDefinition, c.RuleProposal, c.RunAttribution, c.RuntimeBroker,
-		c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
+		c.QuotaAgentOrigin, c.QuotaIntervention, c.QuotaPoolObservation,
+		c.QuotaUsageDaily, c.QuotaWeightHead, c.QuotaWeightRevision, c.RelayInstance,
+		c.RoleBinding, c.RoleDefinition, c.RuleProposal, c.RunAttribution,
+		c.RuntimeBroker, c.RuntimeOrphan, c.SCIMToken, c.Schedule, c.ScheduledEvent,
 		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
 		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
 		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
@@ -1601,6 +1607,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ProjectWorkspaceMigration.mutate(ctx, m)
 	case *QuotaAgentOriginMutation:
 		return c.QuotaAgentOrigin.mutate(ctx, m)
+	case *QuotaInterventionMutation:
+		return c.QuotaIntervention.mutate(ctx, m)
 	case *QuotaPoolObservationMutation:
 		return c.QuotaPoolObservation.mutate(ctx, m)
 	case *QuotaUsageDailyMutation:
@@ -17588,6 +17596,139 @@ func (c *QuotaAgentOriginClient) mutate(ctx context.Context, m *QuotaAgentOrigin
 	}
 }
 
+// QuotaInterventionClient is a client for the QuotaIntervention schema.
+type QuotaInterventionClient struct {
+	config
+}
+
+// NewQuotaInterventionClient returns a client for the QuotaIntervention from the given config.
+func NewQuotaInterventionClient(c config) *QuotaInterventionClient {
+	return &QuotaInterventionClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `quotaintervention.Hooks(f(g(h())))`.
+func (c *QuotaInterventionClient) Use(hooks ...Hook) {
+	c.hooks.QuotaIntervention = append(c.hooks.QuotaIntervention, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `quotaintervention.Intercept(f(g(h())))`.
+func (c *QuotaInterventionClient) Intercept(interceptors ...Interceptor) {
+	c.inters.QuotaIntervention = append(c.inters.QuotaIntervention, interceptors...)
+}
+
+// Create returns a builder for creating a QuotaIntervention entity.
+func (c *QuotaInterventionClient) Create() *QuotaInterventionCreate {
+	mutation := newQuotaInterventionMutation(c.config, OpCreate)
+	return &QuotaInterventionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of QuotaIntervention entities.
+func (c *QuotaInterventionClient) CreateBulk(builders ...*QuotaInterventionCreate) *QuotaInterventionCreateBulk {
+	return &QuotaInterventionCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *QuotaInterventionClient) MapCreateBulk(slice any, setFunc func(*QuotaInterventionCreate, int)) *QuotaInterventionCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &QuotaInterventionCreateBulk{err: fmt.Errorf("calling to QuotaInterventionClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*QuotaInterventionCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &QuotaInterventionCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for QuotaIntervention.
+func (c *QuotaInterventionClient) Update() *QuotaInterventionUpdate {
+	mutation := newQuotaInterventionMutation(c.config, OpUpdate)
+	return &QuotaInterventionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *QuotaInterventionClient) UpdateOne(_m *QuotaIntervention) *QuotaInterventionUpdateOne {
+	mutation := newQuotaInterventionMutation(c.config, OpUpdateOne, withQuotaIntervention(_m))
+	return &QuotaInterventionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *QuotaInterventionClient) UpdateOneID(id uuid.UUID) *QuotaInterventionUpdateOne {
+	mutation := newQuotaInterventionMutation(c.config, OpUpdateOne, withQuotaInterventionID(id))
+	return &QuotaInterventionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for QuotaIntervention.
+func (c *QuotaInterventionClient) Delete() *QuotaInterventionDelete {
+	mutation := newQuotaInterventionMutation(c.config, OpDelete)
+	return &QuotaInterventionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *QuotaInterventionClient) DeleteOne(_m *QuotaIntervention) *QuotaInterventionDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *QuotaInterventionClient) DeleteOneID(id uuid.UUID) *QuotaInterventionDeleteOne {
+	builder := c.Delete().Where(quotaintervention.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &QuotaInterventionDeleteOne{builder}
+}
+
+// Query returns a query builder for QuotaIntervention.
+func (c *QuotaInterventionClient) Query() *QuotaInterventionQuery {
+	return &QuotaInterventionQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeQuotaIntervention},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a QuotaIntervention entity by its id.
+func (c *QuotaInterventionClient) Get(ctx context.Context, id uuid.UUID) (*QuotaIntervention, error) {
+	return c.Query().Where(quotaintervention.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *QuotaInterventionClient) GetX(ctx context.Context, id uuid.UUID) *QuotaIntervention {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *QuotaInterventionClient) Hooks() []Hook {
+	return c.hooks.QuotaIntervention
+}
+
+// Interceptors returns the client interceptors.
+func (c *QuotaInterventionClient) Interceptors() []Interceptor {
+	return c.inters.QuotaIntervention
+}
+
+func (c *QuotaInterventionClient) mutate(ctx context.Context, m *QuotaInterventionMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&QuotaInterventionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&QuotaInterventionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&QuotaInterventionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&QuotaInterventionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown QuotaIntervention mutation op: %q", m.Op())
+	}
+}
+
 // QuotaPoolObservationClient is a client for the QuotaPoolObservation schema.
 type QuotaPoolObservationClient struct {
 	config
@@ -26829,20 +26970,21 @@ type (
 		PricingAlias, PricingConfigRevision, PricingOverride, Project,
 		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
 		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
-		ProjectWorkspaceMigration, QuotaAgentOrigin, QuotaPoolObservation,
-		QuotaUsageDaily, QuotaWeightHead, QuotaWeightRevision, RelayInstance,
-		RoleBinding, RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker,
-		RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor,
-		ScheduledExecRun, Secret, SecretRequest, Skill, SkillInjection, SkillRegistry,
-		SkillVersion, SubscriptionTemplate, SystemOneInstance, Template,
-		TestIdentityDelegation, TestIdentityLoginCode, TestInfraMarker, ThreadGroup,
-		ThreadGroupMember, TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent,
-		TriggerFire, TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
-		UsageGroupBudgetSeed, UsageGroupMemberRollupDaily, UsageGroupRollupDaily,
-		UsageReservation, UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily,
-		User, UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserMerge, UserPresenceLease, UserPresenceState, UserTerminalWorkspace,
-		VoiceContinuation, VoiceDevicePermission, VoiceMemoryEntry, VoiceMemoryState,
+		ProjectWorkspaceMigration, QuotaAgentOrigin, QuotaIntervention,
+		QuotaPoolObservation, QuotaUsageDaily, QuotaWeightHead, QuotaWeightRevision,
+		RelayInstance, RoleBinding, RoleDefinition, RuleProposal, RunAttribution,
+		RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent,
+		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
+		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
+		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
+		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
+		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
+		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
+		UsageGroupMemberRollupDaily, UsageGroupRollupDaily, UsageReservation,
+		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
+		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer, UserMerge,
+		UserPresenceLease, UserPresenceState, UserTerminalWorkspace, VoiceContinuation,
+		VoiceDevicePermission, VoiceMemoryEntry, VoiceMemoryState,
 		VoicePlaybackAttempt, VoicePlaybackLease, VoiceProactivePreference,
 		VoiceProactiveRateEvent, VoiceProactiveUpdate, VoiceSendIntent,
 		WebhookEndpoint []ent.Hook
@@ -26876,20 +27018,21 @@ type (
 		PricingAlias, PricingConfigRevision, PricingOverride, Project,
 		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
 		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
-		ProjectWorkspaceMigration, QuotaAgentOrigin, QuotaPoolObservation,
-		QuotaUsageDaily, QuotaWeightHead, QuotaWeightRevision, RelayInstance,
-		RoleBinding, RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker,
-		RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor,
-		ScheduledExecRun, Secret, SecretRequest, Skill, SkillInjection, SkillRegistry,
-		SkillVersion, SubscriptionTemplate, SystemOneInstance, Template,
-		TestIdentityDelegation, TestIdentityLoginCode, TestInfraMarker, ThreadGroup,
-		ThreadGroupMember, TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent,
-		TriggerFire, TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
-		UsageGroupBudgetSeed, UsageGroupMemberRollupDaily, UsageGroupRollupDaily,
-		UsageReservation, UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily,
-		User, UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserMerge, UserPresenceLease, UserPresenceState, UserTerminalWorkspace,
-		VoiceContinuation, VoiceDevicePermission, VoiceMemoryEntry, VoiceMemoryState,
+		ProjectWorkspaceMigration, QuotaAgentOrigin, QuotaIntervention,
+		QuotaPoolObservation, QuotaUsageDaily, QuotaWeightHead, QuotaWeightRevision,
+		RelayInstance, RoleBinding, RoleDefinition, RuleProposal, RunAttribution,
+		RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent,
+		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
+		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
+		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
+		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
+		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
+		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
+		UsageGroupMemberRollupDaily, UsageGroupRollupDaily, UsageReservation,
+		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
+		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer, UserMerge,
+		UserPresenceLease, UserPresenceState, UserTerminalWorkspace, VoiceContinuation,
+		VoiceDevicePermission, VoiceMemoryEntry, VoiceMemoryState,
 		VoicePlaybackAttempt, VoicePlaybackLease, VoiceProactivePreference,
 		VoiceProactiveRateEvent, VoiceProactiveUpdate, VoiceSendIntent,
 		WebhookEndpoint []ent.Interceptor

@@ -119,6 +119,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaagentorigin"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaintervention"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotapoolobservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
@@ -186,6 +187,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiveupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicesendintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
 
@@ -4671,6 +4673,70 @@ func init() {
 	quotaagentoriginDescID := quotaagentoriginFields[0].Descriptor()
 	// quotaagentorigin.DefaultID holds the default value on creation for the id field.
 	quotaagentorigin.DefaultID = quotaagentoriginDescID.Default.(func() uuid.UUID)
+	quotainterventionFields := schema.QuotaIntervention{}.Fields()
+	_ = quotainterventionFields
+	// quotainterventionDescAgentID is the schema descriptor for agent_id field.
+	quotainterventionDescAgentID := quotainterventionFields[1].Descriptor()
+	// quotaintervention.AgentIDValidator is a validator for the "agent_id" field. It is called by the builders before save.
+	quotaintervention.AgentIDValidator = quotainterventionDescAgentID.Validators[0].(func(string) error)
+	// quotainterventionDescRunID is the schema descriptor for run_id field.
+	quotainterventionDescRunID := quotainterventionFields[2].Descriptor()
+	// quotaintervention.RunIDValidator is a validator for the "run_id" field. It is called by the builders before save.
+	quotaintervention.RunIDValidator = quotainterventionDescRunID.Validators[0].(func(string) error)
+	// quotainterventionDescGeneration is the schema descriptor for generation field.
+	quotainterventionDescGeneration := quotainterventionFields[3].Descriptor()
+	// quotaintervention.DefaultGeneration holds the default value on creation for the generation field.
+	quotaintervention.DefaultGeneration = quotainterventionDescGeneration.Default.(int)
+	// quotainterventionDescRevision is the schema descriptor for revision field.
+	quotainterventionDescRevision := quotainterventionFields[4].Descriptor()
+	// quotaintervention.DefaultRevision holds the default value on creation for the revision field.
+	quotaintervention.DefaultRevision = quotainterventionDescRevision.Default.(int64)
+	// quotainterventionDescAction is the schema descriptor for action field.
+	quotainterventionDescAction := quotainterventionFields[5].Descriptor()
+	// quotaintervention.ActionValidator is a validator for the "action" field. It is called by the builders before save.
+	quotaintervention.ActionValidator = quotainterventionDescAction.Validators[0].(func(string) error)
+	// quotainterventionDescStatus is the schema descriptor for status field.
+	quotainterventionDescStatus := quotainterventionFields[6].Descriptor()
+	// quotaintervention.DefaultStatus holds the default value on creation for the status field.
+	quotaintervention.DefaultStatus = quotainterventionDescStatus.Default.(string)
+	// quotainterventionDescLeaseOwner is the schema descriptor for lease_owner field.
+	quotainterventionDescLeaseOwner := quotainterventionFields[8].Descriptor()
+	// quotaintervention.DefaultLeaseOwner holds the default value on creation for the lease_owner field.
+	quotaintervention.DefaultLeaseOwner = quotainterventionDescLeaseOwner.Default.(string)
+	// quotainterventionDescAttemptCount is the schema descriptor for attempt_count field.
+	quotainterventionDescAttemptCount := quotainterventionFields[10].Descriptor()
+	// quotaintervention.DefaultAttemptCount holds the default value on creation for the attempt_count field.
+	quotaintervention.DefaultAttemptCount = quotainterventionDescAttemptCount.Default.(int)
+	// quotainterventionDescRuleRefs is the schema descriptor for rule_refs field.
+	quotainterventionDescRuleRefs := quotainterventionFields[11].Descriptor()
+	// quotaintervention.DefaultRuleRefs holds the default value on creation for the rule_refs field.
+	quotaintervention.DefaultRuleRefs = quotainterventionDescRuleRefs.Default.([]store.QuotaInterventionRuleRef)
+	// quotainterventionDescNoticedAction is the schema descriptor for noticed_action field.
+	quotainterventionDescNoticedAction := quotainterventionFields[12].Descriptor()
+	// quotaintervention.DefaultNoticedAction holds the default value on creation for the noticed_action field.
+	quotaintervention.DefaultNoticedAction = quotainterventionDescNoticedAction.Default.(string)
+	// quotainterventionDescReason is the schema descriptor for reason field.
+	quotainterventionDescReason := quotainterventionFields[14].Descriptor()
+	// quotaintervention.DefaultReason holds the default value on creation for the reason field.
+	quotaintervention.DefaultReason = quotainterventionDescReason.Default.(string)
+	// quotainterventionDescLastError is the schema descriptor for last_error field.
+	quotainterventionDescLastError := quotainterventionFields[15].Descriptor()
+	// quotaintervention.DefaultLastError holds the default value on creation for the last_error field.
+	quotaintervention.DefaultLastError = quotainterventionDescLastError.Default.(string)
+	// quotainterventionDescCreatedAt is the schema descriptor for created_at field.
+	quotainterventionDescCreatedAt := quotainterventionFields[17].Descriptor()
+	// quotaintervention.DefaultCreatedAt holds the default value on creation for the created_at field.
+	quotaintervention.DefaultCreatedAt = quotainterventionDescCreatedAt.Default.(func() time.Time)
+	// quotainterventionDescUpdatedAt is the schema descriptor for updated_at field.
+	quotainterventionDescUpdatedAt := quotainterventionFields[18].Descriptor()
+	// quotaintervention.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	quotaintervention.DefaultUpdatedAt = quotainterventionDescUpdatedAt.Default.(func() time.Time)
+	// quotaintervention.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	quotaintervention.UpdateDefaultUpdatedAt = quotainterventionDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// quotainterventionDescID is the schema descriptor for id field.
+	quotainterventionDescID := quotainterventionFields[0].Descriptor()
+	// quotaintervention.DefaultID holds the default value on creation for the id field.
+	quotaintervention.DefaultID = quotainterventionDescID.Default.(func() uuid.UUID)
 	quotapoolobservationFields := schema.QuotaPoolObservation{}.Fields()
 	_ = quotapoolobservationFields
 	// quotapoolobservationDescGroupID is the schema descriptor for group_id field.

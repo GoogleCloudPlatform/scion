@@ -306,12 +306,29 @@ func RuleCanBlock(capVal *int64, tokenAction string, overrideUntil *time.Time, a
 	if overrideUntil != nil && overrideUntil.After(asOf) {
 		return false
 	}
-	switch tokenAction {
-	case store.TokenActionPauseNew, store.TokenActionSuspendAndPause:
-		return true
+	return store.IsBlockingTokenAction(tokenAction)
+}
+
+// ActionStrengthRank orders budget breach actions from weakest (0) to strongest (3)
+// for selecting the strongest currently authorized intervention across
+// independent exhausted rules: stop_and_pause > suspend_and_pause > pause_new > notify_only.
+func ActionStrengthRank(action string) int {
+	switch action {
+	case store.TokenActionStopAndPause:
+		return 3
+	case store.TokenActionSuspendAndPause:
+		return 2
+	case store.TokenActionPauseNew:
+		return 1
 	default:
-		return false
+		return 0
 	}
+}
+
+// IsRunningWorkAction reports whether action targets already-running agents
+// (suspend_and_pause or stop_and_pause).
+func IsRunningWorkAction(action string) bool {
+	return action == store.TokenActionSuspendAndPause || action == store.TokenActionStopAndPause
 }
 
 // EvaluatePoolObservation derives API observation fields for a weighted group

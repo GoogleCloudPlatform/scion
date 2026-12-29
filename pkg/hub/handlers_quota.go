@@ -595,7 +595,7 @@ func (s *Server) createEntitlement(w http.ResponseWriter, r *http.Request, limit
 		NotFound(w, "Limit Definition")
 		return
 	}
-	tokenAction, err := normalizeAndValidateTokenAction(req.TokenAction, limitDef.ResourceType)
+	tokenAction, err := normalizeAndValidateTokenAction(req.TokenAction, limitDef.ResourceType, s.operationalQuotasEnabled())
 	if err != nil {
 		BadRequest(w, err.Error())
 		return
@@ -850,7 +850,7 @@ func (s *Server) updateEntitlement(w http.ResponseWriter, r *http.Request, id st
 		NotFound(w, "Limit Definition")
 		return
 	}
-	tokenAction, err := normalizeAndValidateTokenAction(req.TokenAction, limitDef.ResourceType)
+	tokenAction, err := normalizeAndValidateTokenAction(req.TokenAction, limitDef.ResourceType, s.operationalQuotasEnabled())
 	if err != nil {
 		BadRequest(w, err.Error())
 		return
@@ -1490,8 +1490,9 @@ func (s *Server) usageBudgetResourceVisible(def *store.LimitDefinition) bool {
 // Empty or nil returns (nil, nil) which defaults to pause_new at evaluation time.
 // Non-empty values are accepted only for usage budget resource types
 // ("llm_tokens", "llm_cost", and "llm_units") and must be one of pause_new,
-// suspend_and_pause, or notify_only.
-func normalizeAndValidateTokenAction(raw *string, resourceType string) (*string, error) {
+// suspend_and_pause, stop_and_pause (when operational quotas are enabled), or
+// notify_only.
+func normalizeAndValidateTokenAction(raw *string, resourceType string, allowStopAndPause bool) (*string, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -1502,7 +1503,15 @@ func normalizeAndValidateTokenAction(raw *string, resourceType string) (*string,
 	if !store.IsUsageBudgetResourceType(resourceType) {
 		return nil, fmt.Errorf("token_action is only valid for %s, %s, or %s limits", store.LimitResourceTypeLLMTokens, store.LimitResourceTypeLLMCost, store.LimitResourceTypeLLMUnits)
 	}
+	if v == store.TokenActionStopAndPause && !allowStopAndPause {
+		return nil, fmt.Errorf("invalid token_action %q: must be %s, %s, or %s",
+			v, store.TokenActionPauseNew, store.TokenActionSuspendAndPause, store.TokenActionNotifyOnly)
+	}
 	if !store.ValidTokenAction(v) {
+		if allowStopAndPause {
+			return nil, fmt.Errorf("invalid token_action %q: must be %s, %s, %s, or %s",
+				v, store.TokenActionPauseNew, store.TokenActionSuspendAndPause, store.TokenActionStopAndPause, store.TokenActionNotifyOnly)
+		}
 		return nil, fmt.Errorf("invalid token_action %q: must be %s, %s, or %s",
 			v, store.TokenActionPauseNew, store.TokenActionSuspendAndPause, store.TokenActionNotifyOnly)
 	}

@@ -348,6 +348,9 @@ type ProjectWorkspaceMigration func(*sql.Selector)
 // QuotaAgentOrigin is the predicate function for quotaagentorigin builders.
 type QuotaAgentOrigin func(*sql.Selector)
 
+// QuotaIntervention is the predicate function for quotaintervention builders.
+type QuotaIntervention func(*sql.Selector)
+
 // QuotaPoolObservation is the predicate function for quotapoolobservation builders.
 type QuotaPoolObservation func(*sql.Selector)
 

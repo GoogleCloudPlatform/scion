@@ -746,7 +746,7 @@ func (qs *QuotaService) resolveEffectiveLimitWithSource(ctx context.Context, lim
 //   - Otherwise the maximum positive Value wins. A unique winning binding's
 //     token_action wins (NULL = pause_new). When multiple bindings tie for the
 //     same maximum positive Value, the most permissive token_action wins:
-//     notify_only > pause_new > suspend_and_pause.
+//     notify_only > pause_new > suspend_and_pause > stop_and_pause.
 func (qs *QuotaService) ResolveEffectiveTokenLimit(ctx context.Context, limitDefID, subjectID, scopeType, scopeID string) (cap int64, action string, err error) {
 	cache := newTokenLimitEvalCache(qs)
 	return cache.resolveByID(ctx, limitDefID, subjectID, scopeType, scopeID)
@@ -1096,18 +1096,21 @@ func (c *tokenLimitEvalCache) resolveGroupByID(ctx context.Context, limitDefID, 
 }
 
 // tokenActionPermissivenessRank orders breach actions from strictest (0) to
-// most permissive (2) for deterministic tie-breaking when multiple bindings
-// tie for the maximum positive cap: notify_only > pause_new > suspend_and_pause.
+// most permissive (3) for deterministic tie-breaking when multiple bindings
+// tie for the maximum positive cap:
+// notify_only > pause_new > suspend_and_pause > stop_and_pause.
 func tokenActionPermissivenessRank(action string) int {
 	switch action {
 	case store.TokenActionNotifyOnly:
-		return 2
+		return 3
 	case store.TokenActionPauseNew:
-		return 1
+		return 2
 	case store.TokenActionSuspendAndPause:
+		return 1
+	case store.TokenActionStopAndPause:
 		return 0
 	default:
-		return 1
+		return 2
 	}
 }
 

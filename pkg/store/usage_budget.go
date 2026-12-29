@@ -435,4 +435,112 @@ type UsageBudgetStore interface {
 	// ListQuotaPoolObservations returns all observation records for the given
 	// group IDs in a single query.
 	ListQuotaPoolObservations(ctx context.Context, groupIDs []string) ([]*QuotaPoolObservation, error)
+
+	// UpsertQuotaIntervention coalesces a running-work intervention for
+	// (agent_id, run_id, generation) using conditional revision CAS.
+	// Terminal succeeded rows suppress duplicates for that run. Cancelled rows
+	// reopen on a later qualifying crossing with fresh notice/grace. Active
+	// pending rows merge deduplicated rule_refs and upgrade action/grace if an
+	// incoming crossing requests a stronger action (stop_and_pause > suspend_and_pause).
+	UpsertQuotaIntervention(ctx context.Context, req QuotaInterventionUpsertRequest) (*QuotaInterventionUpsertResult, error)
+
+	// GetQuotaIntervention returns one quota_interventions row by ID, or ErrNotFound.
+	GetQuotaIntervention(ctx context.Context, id string) (*QuotaIntervention, error)
+
+	// ListQuotaInterventionsByAgent returns recent/active quota_interventions rows
+	// for agentID ordered by updated_at DESC, id DESC (up to limit; default 20 if <= 0).
+	ListQuotaInterventionsByAgent(ctx context.Context, agentID string, limit int) ([]*QuotaIntervention, error)
+
+	// MarkQuotaInterventionNoticed records that a running-agent notice was sent
+	// for a pending intervention at expectedRevision and action.
+	MarkQuotaInterventionNoticed(ctx context.Context, id string, expectedRevision int64, action string, sentAt time.Time) (*QuotaIntervention, error)
+
+	// ClaimDueQuotaInterventions atomically claims up to limit pending rows
+	// whose due_at <= now and (lease_until IS NULL or lease_until <= now),
+	// setting lease_owner, lease_until = now + leaseDuration, incrementing
+	// revision and attempt_count.
+	ClaimDueQuotaInterventions(ctx context.Context, now time.Time, leaseOwner string, leaseDuration time.Duration, limit int) ([]*QuotaIntervention, error)
+
+	// FinalizeQuotaIntervention transitions a leased pending intervention to a
+	// terminal status (succeeded, skipped, cancelled, failed) gated by
+	// (id, lease_owner, expectedRevision). Returns ErrVersionConflict if the
+	// lease or revision no longer matches.
+	FinalizeQuotaIntervention(ctx context.Context, id, leaseOwner string, expectedRevision int64, status, reason, lastError string, terminalAt time.Time) (*QuotaIntervention, error)
+
+	// RescheduleQuotaIntervention releases the current lease and updates due_at
+	// and last_error for a transient retryable failure, gated by
+	// (id, lease_owner, expectedRevision).
+	RescheduleQuotaIntervention(ctx context.Context, id, leaseOwner string, expectedRevision int64, nextDueAt time.Time, lastError string, now time.Time) (*QuotaIntervention, error)
+
+	// SweepQuotaInterventions deletes up to limit terminal quota_interventions
+	// rows with terminal_at < cutoffUTC.
+	SweepQuotaInterventions(ctx context.Context, cutoffUTC time.Time, limit int) (int64, error)
+}
+
+// QuotaInterventionStatus values persisted in quota_interventions.status.
+const (
+	QuotaInterventionStatusPending   = "pending"
+	QuotaInterventionStatusSucceeded = "succeeded"
+	QuotaInterventionStatusSkipped   = "skipped"
+	QuotaInterventionStatusCancelled = "cancelled"
+	QuotaInterventionStatusFailed    = "failed"
+)
+
+// QuotaInterventionRuleRef identifies one exhausted rule that contributed to
+// scheduling or upgrading a running-work quota intervention.
+type QuotaInterventionRuleRef struct {
+	LimitDefID     string    `json:"limit_def_id"`
+	LimitName      string    `json:"limit_name"`
+	ScopeKind      string    `json:"scope_kind"`
+	ScopeID        string    `json:"scope_id"`
+	ProjectScopeID string    `json:"project_scope_id,omitempty"`
+	WindowStartUTC time.Time `json:"window_start_utc"`
+	Action         string    `json:"action"`
+	CrossingID     string    `json:"crossing_id"`
+}
+
+// QuotaIntervention is a durable running-work intervention keyed uniquely by
+// (agent_id, run_id, generation) with CAS revision and worker leasing.
+type QuotaIntervention struct {
+	ID            string                     `json:"id"`
+	AgentID       string                     `json:"agent_id"`
+	RunID         string                     `json:"run_id"`
+	Generation    int                        `json:"generation"`
+	Revision      int64                      `json:"revision"`
+	Action        string                     `json:"action"`
+	Status        string                     `json:"status"`
+	DueAt         time.Time                  `json:"due_at"`
+	LeaseOwner    string                     `json:"lease_owner,omitempty"`
+	LeaseUntil    *time.Time                 `json:"lease_until,omitempty"`
+	AttemptCount  int                        `json:"attempt_count"`
+	RuleRefs      []QuotaInterventionRuleRef `json:"rule_refs"`
+	NoticedAction string                     `json:"noticed_action,omitempty"`
+	NoticeSentAt  *time.Time                 `json:"notice_sent_at,omitempty"`
+	Reason        string                     `json:"reason,omitempty"`
+	LastError     string                     `json:"last_error,omitempty"`
+	TerminalAt    *time.Time                 `json:"terminal_at,omitempty"`
+	CreatedAt     time.Time                  `json:"created_at"`
+	UpdatedAt     time.Time                  `json:"updated_at"`
+}
+
+// QuotaInterventionUpsertRequest describes a crossing-triggered intervention
+// request to coalesce into quota_interventions.
+type QuotaInterventionUpsertRequest struct {
+	AgentID    string
+	RunID      string
+	Generation int
+	Action     string
+	DueAt      time.Time
+	Now        time.Time
+	RuleRefs   []QuotaInterventionRuleRef
+}
+
+// QuotaInterventionUpsertResult reports the outcome of UpsertQuotaIntervention.
+type QuotaInterventionUpsertResult struct {
+	Intervention *QuotaIntervention
+	Created      bool
+	Reopened     bool
+	Upgraded     bool
+	Suppressed   bool
+	NeedsNotice  bool
 }

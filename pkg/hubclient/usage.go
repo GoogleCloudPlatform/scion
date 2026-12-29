@@ -448,11 +448,43 @@ type UsageBudgetEntry struct {
 	Raw json.RawMessage `json:"-"`
 }
 
-// UsageBudgetsResponse mirrors hub.UsageBudgetsResponse for project, user, and /me budget reads.
+// QuotaInterventionRuleView mirrors hub.QuotaInterventionRuleView for
+// caller-visible rules that triggered a running-work intervention.
+type QuotaInterventionRuleView struct {
+	LimitDefID     string    `json:"limit_def_id"`
+	LimitName      string    `json:"limit_name"`
+	ScopeKind      string    `json:"scope_kind"`
+	ScopeID        string    `json:"scope_id"`
+	ProjectScopeID string    `json:"project_scope_id,omitempty"`
+	WindowStartUTC time.Time `json:"window_start_utc"`
+	Action         string    `json:"action"`
+}
+
+// QuotaInterventionView mirrors hub.QuotaInterventionView for active or recent
+// running-work quota interventions on GET /api/v1/agents/{id}/usage/budgets.
+type QuotaInterventionView struct {
+	ID              string                      `json:"id"`
+	RunID           string                      `json:"run_id"`
+	Generation      int                         `json:"generation"`
+	Action          string                      `json:"action"`
+	Status          string                      `json:"status"`
+	DueAt           time.Time                   `json:"due_at"`
+	NoticedAction   string                      `json:"noticed_action,omitempty"`
+	NoticeSentAt    *time.Time                  `json:"notice_sent_at,omitempty"`
+	AttemptCount    int                         `json:"attempt_count"`
+	Reason          string                      `json:"reason,omitempty"`
+	UpdatedAt       time.Time                   `json:"updated_at"`
+	Rules           []QuotaInterventionRuleView `json:"rules,omitempty"`
+	HasHiddenRules  bool                        `json:"has_hidden_rules,omitempty"`
+	HiddenRuleCount int                         `json:"hidden_rule_count,omitempty"`
+}
+
+// UsageBudgetsResponse mirrors hub.UsageBudgetsResponse for project, user, agent, and /me budget reads.
 type UsageBudgetsResponse struct {
-	Scope   UsageScopeRef      `json:"scope"`
-	AsOf    time.Time          `json:"as_of"`
-	Budgets []UsageBudgetEntry `json:"budgets"`
+	Scope         UsageScopeRef           `json:"scope"`
+	AsOf          time.Time               `json:"as_of"`
+	Budgets       []UsageBudgetEntry      `json:"budgets"`
+	Interventions []QuotaInterventionView `json:"interventions,omitempty"`
 
 	// Raw is the exact JSON body returned by the Hub for verbatim --json passthrough.
 	Raw json.RawMessage `json:"-"`

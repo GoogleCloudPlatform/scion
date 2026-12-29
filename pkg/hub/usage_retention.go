@@ -394,6 +394,18 @@ func (sw *UsageRetentionSweeper) registerDefaultTargets(st store.UsageRetentionS
 			SweepBatch:    qbs.SweepQuotaUsageDaily,
 		})
 	}
+	if qis, ok := st.(interface {
+		SweepQuotaInterventions(ctx context.Context, cutoffUTC time.Time, limit int) (int64, error)
+	}); ok {
+		sw.RegisterTarget(UsageRetentionTarget{
+			Name: "quota_interventions",
+			RetentionDays: func(_ config.ResolvedTelemetryRetention) int {
+				return usagequota.MinQuotaUsageRetentionDays
+			},
+			ComputeCutoff: budgetStateRetentionCutoff,
+			SweepBatch:    qis.SweepQuotaInterventions,
+		})
+	}
 }
 
 // hourlyRollupsRetentionCutoff returns the UTC hour-aligned cutoff matching
