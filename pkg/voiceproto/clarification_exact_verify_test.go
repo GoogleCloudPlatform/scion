@@ -17,8 +17,10 @@ package voiceproto
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
@@ -600,4 +602,105 @@ func TestDirectOutcome_ExactVerification_GateDenialAndProviderFailure(t *testing
 			t.Fatalf("captions = %q, want [%q %q %q]", caps, BudgetSpeechRefusedText, wantCaption, AudioUnavailableText)
 		}
 	})
+}
+
+// TestDirectOutcome_ClarificationAnswered_PreservesPendingReplies verifies that
+// when a provider answers a DirectOutcomeClarification question instead of
+// reading it aloud, exact verification withholds all frames and leaves
+// pre-existing queued pendingReplies completely unchanged (count, IDs, unread).
+func TestDirectOutcome_ClarificationAnswered_PreservesPendingReplies(t *testing.T) {
+	candidates := []RecipientCandidate{
+		{AgentID: "a-alpha", Project: "alpha", DisplayName: "reporter"},
+		{AgentID: "a-beta", Project: "beta", DisplayName: "reporter"},
+	}
+	plan := ProviderPlan{
+		Direct: &DirectOutcome{
+			Kind:       DirectOutcomeClarification,
+			Text:       "Which one?",
+			Candidates: candidates,
+		},
+	}
+	const wantCaption = "Which reporter did you mean: alpha or beta?"
+
+	vp := &verifiedSpeechProvider{
+		Provider:   &fixedPlanProvider{plan: plan},
+		transcript: func(string) string { return "Yes, alpha." },
+	}
+	sess, disp, ready := newDirectAnswersTestSession(t, vp, true)
+
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	backlog := []IncomingReply{
+		{
+			MessageID:        "msg_pending_1",
+			ReplyToMessageID: "req_prev_1",
+			Sender:           "reporter",
+			SenderAgentID:    "a-alpha",
+			Project:          "alpha",
+			ProjectID:        "proj_alpha",
+			Summary:          "Alpha build is green.",
+			CreatedAt:        base.Add(-2 * time.Minute),
+		},
+		{
+			MessageID:        "msg_pending_2",
+			ReplyToMessageID: "req_prev_2",
+			Sender:           "reporter",
+			SenderAgentID:    "a-beta",
+			Project:          "beta",
+			ProjectID:        "proj_beta",
+			Summary:          "Beta deploy finished.",
+			CreatedAt:        base.Add(-time.Minute),
+		},
+	}
+	if err := sess.DeliverInitialBacklog(context.Background(), backlog); err != nil {
+		t.Fatalf("DeliverInitialBacklog: %v", err)
+	}
+	sess.DrainOutbound()
+	sess.DrainReplyAcks()
+
+	wantIDs := []string{"msg_pending_1", "msg_pending_2"}
+	if got := sess.PendingReplyIDs(); !slices.Equal(got, wantIDs) {
+		t.Fatalf("setup PendingReplyIDs = %q, want %q", got, wantIDs)
+	}
+
+	commitDirectTurn(t, sess, ready.Epoch, "utt_clar_pending", "req_clar_pending", "Ask the reporter")
+
+	msgs, frames := sess.DrainOutbound()
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("dms = %d, want 0", len(disp.SentDMs()))
+	}
+	if len(vp.asked) != 1 || vp.asked[0] != wantCaption {
+		t.Fatalf("synth asked = %q, want [%q] (no retry)", vp.asked, wantCaption)
+	}
+	if len(playbackStarts(msgs)) != 0 || len(frames) != 0 {
+		t.Fatalf("unverified clarification audio leaked: starts=%d frames=%d", len(playbackStarts(msgs)), len(frames))
+	}
+	for _, m := range msgs {
+		if _, ok := m.(SessionErrorMessage); ok {
+			t.Fatalf("unexpected session.error: %+v", m)
+		}
+		if c, ok := m.(CaptionUpdateMessage); ok && c.PlaybackID != "" {
+			t.Fatalf("unverified caption must have empty PlaybackID: %+v", c)
+		}
+	}
+	caps := assistantCaptions(msgs)
+	if len(caps) != 2 || caps[0] != wantCaption || caps[1] != AudioUnavailableText {
+		t.Fatalf("captions = %q, want [%q %q]", caps, wantCaption, AudioUnavailableText)
+	}
+
+	if got := sess.PendingReplyIDs(); !slices.Equal(got, wantIDs) {
+		t.Fatalf("PendingReplyIDs after failed clarification = %q, want unchanged %q", got, wantIDs)
+	}
+	for _, id := range wantIDs {
+		rec, ok := sess.Reply(id)
+		if !ok {
+			t.Fatalf("pending reply %q missing after failed clarification", id)
+		}
+		if rec.Completed || rec.Dismissed || rec.PlaybackState != CardPlaybackPending {
+			t.Fatalf("pending reply %q mutated: completed=%v dismissed=%v state=%q, want unread %q",
+				id, rec.Completed, rec.Dismissed, rec.PlaybackState, CardPlaybackPending)
+		}
+	}
+	if acks := sess.DrainReplyAcks(); len(acks) != 0 {
+		t.Fatalf("unexpected reply acks after failed clarification: %+v", acks)
+	}
 }

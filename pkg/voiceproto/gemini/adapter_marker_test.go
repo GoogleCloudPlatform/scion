@@ -17,9 +17,15 @@ package gemini
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -397,4 +403,271 @@ func TestGeminiAdapterMarker_RecipientUnverifiable_PositiveAndMismatch(t *testin
 			}
 		})
 	}
+}
+
+const (
+	geminiClarificationPlanTag  = 0xCAFE0044
+	geminiClarificationSynthTag = 0xCAFE0055
+)
+
+// TestGeminiAdapterMarker_ClarificationAnsweredInsteadOfRead drives a
+// DirectOutcomeClarification question through the real Gemini Live adapter
+// against a scripted server that answers the question ("Yes, alpha.") instead
+// of reading it aloud, plus positive controls for matching clarification and
+// ordinary DirectOutcomeAnswer.
+func TestGeminiAdapterMarker_ClarificationAnsweredInsteadOfRead(t *testing.T) {
+	const canonical = "Which reporter did you mean: alpha or beta?"
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "a-alpha", Project: "alpha", DisplayName: "reporter", Role: "reporter", Allowed: true},
+		{AgentID: "a-beta", Project: "beta", DisplayName: "reporter", Role: "reporter", Allowed: true},
+	}
+
+	runTurn := func(t *testing.T, utter, planReply string, synthTranscript func(asked string) string, seedPending bool) (
+		sess *voiceproto.Session, msgs []voiceproto.Message, frames []voiceproto.AudioFrame, dms int, synthCalls int32,
+	) {
+		t.Helper()
+		up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		var synthCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, uerr := up.Upgrade(w, r, nil)
+			if uerr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			toolFree := false
+			for {
+				var raw map[string]json.RawMessage
+				if rerr := conn.ReadJSON(&raw); rerr != nil {
+					return
+				}
+				if setupRaw, ok := raw["setup"]; ok {
+					var sp setupPayload
+					if json.Unmarshal(setupRaw, &sp) == nil {
+						toolFree = len(sp.Tools) == 0
+					}
+					_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+					continue
+				}
+				isTurn := false
+				if _, ok := raw["clientContent"]; ok {
+					isTurn = true
+				} else if rtRaw, ok := raw["realtimeInput"]; ok {
+					var rt realtimeInputPayload
+					if json.Unmarshal(rtRaw, &rt) == nil && rt.ActivityEnd != nil {
+						isTurn = true
+					}
+				}
+				if !isTurn {
+					continue
+				}
+				if toolFree {
+					synthCount.Add(1)
+					asked := ""
+					var env clientContentEnvelope
+					if rawBytes, merr := json.Marshal(raw); merr == nil && json.Unmarshal(rawBytes, &env) == nil &&
+						len(env.ClientContent.Turns) > 0 && len(env.ClientContent.Turns[0].Parts) > 0 {
+						asked = env.ClientContent.Turns[0].Parts[0].Text
+					}
+					pcm := makeDeterministicPCM(geminiClarificationSynthTag, voiceproto.DefaultAudioFormat(), 3)
+					_ = conn.WriteJSON(audioChunkMsg(pcm, synthTranscript(asked), true))
+					continue
+				}
+				pcm := makeDeterministicPCM(geminiClarificationPlanTag, voiceproto.DefaultAudioFormat(), 3)
+				_ = conn.WriteJSON(audioChunkMsg(pcm, planReply, true))
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		adapter, aerr := NewAdapter(Config{
+			EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if aerr != nil {
+			t.Fatalf("NewAdapter: %v", aerr)
+		}
+		t.Cleanup(func() { _ = adapter.Close() })
+
+		disp := voiceproto.NewSimDispatcher(dir)
+		sess = voiceproto.NewSession(adapter, disp, voiceproto.SessionConfig{
+			SessionID:       "vs_gemini_clar_marker",
+			Directory:       dir,
+			FeedCorrelation: true,
+		})
+		ready, herr := sess.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
+			V:            voiceproto.ProtocolVersion,
+			Type:         voiceproto.TypeSessionHello,
+			ClientKind:   voiceproto.ClientKindWeb,
+			Audio:        voiceproto.DefaultAudioFormat(),
+			Capabilities: []string{voiceproto.CapabilityDirectAnswers},
+		})
+		if herr != nil {
+			t.Fatalf("HandleHello: %v", herr)
+		}
+		sess.DrainOutbound()
+
+		if seedPending {
+			base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+			if err := sess.DeliverInitialBacklog(context.Background(), []voiceproto.IncomingReply{
+				{MessageID: "msg_gem_p1", ReplyToMessageID: "q1", Sender: "reporter", SenderAgentID: "a-alpha", Project: "alpha", ProjectID: "proj_alpha", Summary: "Alpha build green.", CreatedAt: base.Add(-2 * time.Minute)},
+				{MessageID: "msg_gem_p2", ReplyToMessageID: "q2", Sender: "reporter", SenderAgentID: "a-beta", Project: "beta", ProjectID: "proj_beta", Summary: "Beta deploy done.", CreatedAt: base.Add(-time.Minute)},
+			}); err != nil {
+				t.Fatalf("DeliverInitialBacklog: %v", err)
+			}
+			sess.DrainOutbound()
+			sess.DrainReplyAcks()
+		}
+
+		if serr := sess.HandleInputStart(voiceproto.InputStartMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: "u_gem_clar_1", StreamID: 1, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+		}, "req_gem_clar_1", utter); serr != nil {
+			t.Fatalf("HandleInputStart: %v", serr)
+		}
+		if eerr := sess.HandleInputEnd(context.Background(), voiceproto.InputEndMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: "u_gem_clar_1", StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+		}); eerr != nil {
+			t.Fatalf("HandleInputEnd: %v", eerr)
+		}
+		msgs, frames = sess.DrainOutbound()
+		return sess, msgs, frames, len(disp.SentDMs()), synthCount.Load()
+	}
+
+	t.Run("answered_clarification_withholds_frames_and_preserves_pending_replies", func(t *testing.T) {
+		// Rejected planning reply triggers AmbiguousTranscriptFallback, discarding
+		// planning audio so the canonical clarification goes through isolated synthesis.
+		sess, msgs, frames, dms, synthCalls := runTurn(
+			t,
+			"Ask the reporter for an update",
+			"I sent your message to reporter.",
+			func(string) string { return "Yes, alpha." },
+			true,
+		)
+		if dms != 0 || synthCalls != 1 || len(frames) != 0 {
+			t.Fatalf("dms=%d synthCalls=%d frames=%d, want 0/1/0", dms, synthCalls, len(frames))
+		}
+		var starts int
+		var captions []voiceproto.CaptionUpdateMessage
+		for _, m := range msgs {
+			switch v := m.(type) {
+			case voiceproto.PlaybackStartMessage:
+				starts++
+			case voiceproto.CaptionUpdateMessage:
+				if v.Speaker == voiceproto.CaptionSpeakerAssistant {
+					captions = append(captions, v)
+				}
+			case voiceproto.SessionErrorMessage:
+				t.Fatalf("unexpected session.error: %+v", v)
+			}
+		}
+		if starts != 0 {
+			t.Fatalf("starts = %d, want 0", starts)
+		}
+		if len(captions) != 2 || captions[0].Text != canonical || captions[1].Text != voiceproto.AudioUnavailableText || captions[0].PlaybackID != "" || captions[1].PlaybackID != "" {
+			t.Fatalf("captions = %+v, want [%q, %q] with empty PlaybackID", captions, canonical, voiceproto.AudioUnavailableText)
+		}
+		wantIDs := []string{"msg_gem_p1", "msg_gem_p2"}
+		if got := sess.PendingReplyIDs(); !slices.Equal(got, wantIDs) {
+			t.Fatalf("PendingReplyIDs = %q, want unchanged %q", got, wantIDs)
+		}
+		for _, id := range wantIDs {
+			rec, ok := sess.Reply(id)
+			if !ok || rec.Completed || rec.Dismissed || rec.PlaybackState != voiceproto.CardPlaybackPending {
+				t.Fatalf("pending reply %q mutated: ok=%v rec=%+v", id, ok, rec)
+			}
+		}
+		if acks := sess.DrainReplyAcks(); len(acks) != 0 {
+			t.Fatalf("unexpected reply acks: %+v", acks)
+		}
+	})
+
+	t.Run("matching_clarification_plays_once_with_marker", func(t *testing.T) {
+		_, msgs, frames, dms, synthCalls := runTurn(
+			t,
+			"Ask the reporter for an update",
+			"I sent your message to reporter.",
+			func(asked string) string { return asked },
+			false,
+		)
+		if dms != 0 || synthCalls != 1 {
+			t.Fatalf("dms=%d synthCalls=%d, want 0 and 1", dms, synthCalls)
+		}
+		var starts []voiceproto.PlaybackStartMessage
+		var captions []voiceproto.CaptionUpdateMessage
+		for _, m := range msgs {
+			switch v := m.(type) {
+			case voiceproto.PlaybackStartMessage:
+				starts = append(starts, v)
+			case voiceproto.CaptionUpdateMessage:
+				if v.Speaker == voiceproto.CaptionSpeakerAssistant {
+					captions = append(captions, v)
+				}
+			case voiceproto.SessionErrorMessage:
+				t.Fatalf("unexpected session.error: %+v", v)
+			}
+		}
+		if len(starts) != 1 || starts[0].Kind != voiceproto.PlaybackKindClarification {
+			t.Fatalf("starts = %+v, want 1 clarification playback", starts)
+		}
+		if len(captions) != 1 || captions[0].Text != canonical || captions[0].PlaybackID == "" {
+			t.Fatalf("captions = %+v, want [%q] with PlaybackID", captions, canonical)
+		}
+		if len(frames) != 3 {
+			t.Fatalf("frames = %d, want 3", len(frames))
+		}
+		for i, f := range frames {
+			if len(f.Payload) < 8 || binary.BigEndian.Uint32(f.Payload[:4]) != geminiClarificationSynthTag {
+				t.Fatalf("frame %d missing Gemini clarification synth marker", i)
+			}
+			if got := binary.BigEndian.Uint32(f.Payload[4:8]); got != uint32(i+1) {
+				t.Fatalf("frame %d out of order: %d", i, got)
+			}
+		}
+	})
+
+	t.Run("ordinary_direct_answer_plays_once_with_marker", func(t *testing.T) {
+		const answer = "An hour and a half."
+		_, msgs, frames, dms, synthCalls := runTurn(
+			t,
+			"How much time is there between two and three thirty?",
+			answer,
+			func(asked string) string { return asked },
+			false,
+		)
+		if dms != 0 || synthCalls != 0 {
+			t.Fatalf("dms=%d synthCalls=%d, want 0 and 0 (cached planning audio)", dms, synthCalls)
+		}
+		var starts []voiceproto.PlaybackStartMessage
+		var captions []voiceproto.CaptionUpdateMessage
+		for _, m := range msgs {
+			switch v := m.(type) {
+			case voiceproto.PlaybackStartMessage:
+				starts = append(starts, v)
+			case voiceproto.CaptionUpdateMessage:
+				if v.Speaker == voiceproto.CaptionSpeakerAssistant {
+					captions = append(captions, v)
+				}
+			case voiceproto.SessionErrorMessage:
+				t.Fatalf("unexpected session.error: %+v", v)
+			}
+		}
+		if len(starts) != 1 || starts[0].Kind != voiceproto.PlaybackKindReceipt {
+			t.Fatalf("starts = %+v, want 1 receipt playback", starts)
+		}
+		if len(captions) != 1 || captions[0].Text != answer || captions[0].PlaybackID == "" {
+			t.Fatalf("captions = %+v, want [%q] with PlaybackID", captions, answer)
+		}
+		if len(frames) != 3 {
+			t.Fatalf("frames = %d, want 3", len(frames))
+		}
+		for i, f := range frames {
+			if len(f.Payload) < 8 || binary.BigEndian.Uint32(f.Payload[:4]) != geminiClarificationPlanTag {
+				t.Fatalf("frame %d missing Gemini planning audio marker", i)
+			}
+			if got := binary.BigEndian.Uint32(f.Payload[4:8]); got != uint32(i+1) {
+				t.Fatalf("frame %d out of order: %d", i, got)
+			}
+		}
+	})
 }
