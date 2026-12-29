@@ -2736,7 +2736,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		statusOwned && !activityProvided && !halting &&
 		current.Activity == string(state.ActivityStalled) && current.Phase == string(state.PhaseRunning) &&
 		(su.Phase == "" || su.Phase == string(state.PhaseRunning)) &&
-		!(current.StalledFromActivity == string(state.ActivityInitializing) && current.SessionConfirmedAt == nil) {
+		(current.StalledFromActivity != string(state.ActivityInitializing) || current.SessionConfirmedAt != nil) {
 		upd.SetActivity(current.StalledFromActivity)
 		upd.SetStalledFromActivity("")
 		upd.ClearStallReason()
