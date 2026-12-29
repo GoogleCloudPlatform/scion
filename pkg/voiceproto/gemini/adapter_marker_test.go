@@ -468,6 +468,9 @@ func TestGeminiAdapterMarker_ClarificationAnsweredInsteadOfRead(t *testing.T) {
 						len(env.ClientContent.Turns) > 0 && len(env.ClientContent.Turns[0].Parts) > 0 {
 						asked = env.ClientContent.Turns[0].Parts[0].Text
 					}
+					if payload, ok := extractOfferJSONPayload(asked); ok {
+						asked = payload
+					}
 					pcm := makeDeterministicPCM(geminiClarificationSynthTag, voiceproto.DefaultAudioFormat(), 3)
 					_ = conn.WriteJSON(audioChunkMsg(pcm, synthTranscript(asked), true))
 					continue

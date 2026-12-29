@@ -884,7 +884,7 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	case voiceproto.SynthesisPurposeOffer:
 		setupEnvReq = buildOfferSynthesisSetupEnvelope(a.cfg)
 		turnText = speech.FormatOfferReadAloudPrompt(text)
-	case voiceproto.SynthesisPurposeDelayedReply:
+	case voiceproto.SynthesisPurposeDelayedReply, voiceproto.SynthesisPurposeClarification:
 		setupEnvReq = buildDelayedReplySynthesisSetupEnvelope(a.cfg)
 		turnText = speech.FormatOfferReadAloudPrompt(text)
 	case voiceproto.SynthesisPurposeCatchupRecap:
