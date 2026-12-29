@@ -597,9 +597,10 @@ type Session struct {
 	activeRecapRelease  func()
 	activeRecapSynthIDs []string
 
-	proactiveAllowed    bool
-	proactiveNegotiated bool
-	appReadinessV1      bool
+	proactiveAllowed        bool
+	proactiveNegotiated     bool
+	appReadinessV1          bool
+	proactiveCatchupRecapV1 bool
 	// lastReadiness is the Hub receipt time of the latest valid positive
 	// app.readiness for the current epoch. It is independent of lastActivity
 	// (the idle clock) and is written only by HandleAppReadiness.
@@ -1044,6 +1045,7 @@ func (s *Session) Close() {
 	s.talking = false
 	s.connected = false
 	s.reconciled = false
+	s.proactiveCatchupRecapV1 = false
 }
 
 // Timeline returns a snapshot of the session's structured timeline log.
@@ -1142,6 +1144,7 @@ func (s *Session) disconnectLocked() {
 	s.talking = false
 	s.connected = false
 	s.reconciled = false
+	s.proactiveCatchupRecapV1 = false
 }
 
 // HandleHello processes client session.hello, issues a new monotonic epoch,
@@ -1202,6 +1205,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.memoryNegotiated = s.extSubprotocol && s.memoryAllowed && hello.HasCapability(CapabilityMemory)
 	s.proactiveNegotiated = s.extSubprotocol && s.proactiveAllowed && hello.HasCapability(CapabilityProactive)
 	s.appReadinessV1 = s.proactiveNegotiated && hello.HasCapability(CapabilityAppReadinessV1)
+	s.proactiveCatchupRecapV1 = s.proactiveNegotiated && hello.HasCapability(CapabilityProactiveCatchupRecapV1)
 	s.lastReadiness = time.Time{}
 	s.micState = MicStateOff
 	s.debugTranscriptNegotiated = s.debugTranscriptAllowed && hello.HasCapability(CapabilityDebugTranscriptV1)
@@ -1404,6 +1408,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		}
 		if s.appReadinessV1 {
 			granted = append(granted, CapabilityAppReadinessV1)
+		}
+		if s.proactiveCatchupRecapV1 {
+			granted = append(granted, CapabilityProactiveCatchupRecapV1)
 		}
 		if s.recall.enabled || s.recallNegotiated {
 			granted = append(granted, CapabilityRecall)
@@ -3119,6 +3126,7 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 	s.talking = false
 	s.connected = false
 	s.reconciled = false
+	s.proactiveCatchupRecapV1 = false
 	s.returnedWithPending = s.pendingCountLocked() > 0
 	s.recordTimelineLocked(TimelineSessionClosed, s.generation, "", "", string(msg.Code))
 	return nil

@@ -37,17 +37,18 @@ type ProactiveAckEvent struct {
 // visibility, audio-readiness, and hesitation state used by the Hub proactive
 // speech scheduler to enforce the 1.5s post-foreground quiet gate.
 type ProactiveForegroundState struct {
-	Connected                  bool
-	ProactiveGranted           bool
-	Epoch                      uint64
-	Presence                   PresenceState
-	Visible                    bool
-	AudioReady                 bool
-	UserHesitating             bool
-	ForegroundBusy             bool
-	NonProactiveForegroundBusy bool
-	ForegroundClearAt          time.Time
-	LastActivity               time.Time
+	Connected                    bool
+	ProactiveGranted             bool
+	ProactiveCatchupRecapGranted bool
+	Epoch                        uint64
+	Presence                     PresenceState
+	Visible                      bool
+	AudioReady                   bool
+	UserHesitating               bool
+	ForegroundBusy               bool
+	NonProactiveForegroundBusy   bool
+	ForegroundClearAt            time.Time
+	LastActivity                 time.Time
 	// ReadinessRequired is true when app_readiness_v1 is negotiated and the
 	// client reports mic off: freshness then comes only from LastReadiness.
 	ReadinessRequired bool
@@ -93,6 +94,16 @@ func (s *Session) AppReadinessNegotiated() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.appReadinessV1
+}
+
+// ProactiveCatchupRecapNegotiated reports whether proactive_catchup_recap_v1
+// was granted for the current connected session epoch over SubprotocolV1Ext
+// with CapabilityProactive negotiated. It is cleared on disconnect and
+// renegotiated on every session.hello (no sticky grant across reconnect).
+func (s *Session) ProactiveCatchupRecapNegotiated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.connected && s.reconciled && s.proactiveCatchupRecapV1
 }
 
 // DrainProactiveAcks returns and clears pending proactive playback settlement
@@ -201,19 +212,20 @@ func (s *Session) ProactiveForegroundSnapshot() ProactiveForegroundState {
 	defer s.mu.Unlock()
 	s.refreshForegroundClearLocked()
 	return ProactiveForegroundState{
-		Connected:                  s.connected && s.reconciled,
-		ProactiveGranted:           s.proactiveNegotiated,
-		Epoch:                      s.epoch,
-		Presence:                   s.presenceStateLocked(),
-		Visible:                    s.visible,
-		AudioReady:                 s.audioReady,
-		UserHesitating:             s.userHesitating,
-		ForegroundBusy:             s.isForegroundBusyLocked(),
-		NonProactiveForegroundBusy: s.isNonProactiveForegroundBusyLocked(),
-		ForegroundClearAt:          s.foregroundClearAt,
-		LastActivity:               s.lastActivity,
-		ReadinessRequired:          s.appReadinessV1 && s.micState == MicStateOff,
-		LastReadiness:              s.lastReadiness,
+		Connected:                    s.connected && s.reconciled,
+		ProactiveGranted:             s.proactiveNegotiated,
+		ProactiveCatchupRecapGranted: s.connected && s.reconciled && s.proactiveCatchupRecapV1,
+		Epoch:                        s.epoch,
+		Presence:                     s.presenceStateLocked(),
+		Visible:                      s.visible,
+		AudioReady:                   s.audioReady,
+		UserHesitating:               s.userHesitating,
+		ForegroundBusy:               s.isForegroundBusyLocked(),
+		NonProactiveForegroundBusy:   s.isNonProactiveForegroundBusyLocked(),
+		ForegroundClearAt:            s.foregroundClearAt,
+		LastActivity:                 s.lastActivity,
+		ReadinessRequired:            s.appReadinessV1 && s.micState == MicStateOff,
+		LastReadiness:                s.lastReadiness,
 	}
 }
 
