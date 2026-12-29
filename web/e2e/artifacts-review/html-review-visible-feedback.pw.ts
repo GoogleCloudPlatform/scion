@@ -441,4 +441,219 @@ test.describe('HTML review visible feedback and expanded layout (#12091)', () =>
     // No over-budget visibleLayout drop warnings should occur for this dense table.
     expect(consoleWarnings.filter((w) => w.includes('Dropped visibleLayout'))).toHaveLength(0);
   });
+
+  test('updates persistent marks and bubbles after quick Enter, Space, click, and held Enter on sort, filter, and reset controls', async ({
+    page,
+  }) => {
+    const helperJs = readFileSync(resolve(KIT_DIR, 'scion-review-helper.js'));
+    const reviewCss = readFileSync(resolve(KIT_DIR, 'scion-review.css'));
+
+    const interactiveHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Interactive Queue Controls</title>
+  <link rel="stylesheet" href="scion-review.css" />
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; }
+    .controls { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+    button { padding: 6px 10px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border: 1px solid #cbd5e1; padding: 12px 10px; text-align: left; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="controls">
+      <button type="button" id="filter-harbor">Filter Harbor</button>
+      <button type="button" id="sort-desc">Sort Tickets Desc</button>
+      <button type="button" id="sort-asc">Sort Site Asc</button>
+      <button type="button" id="reset-filters">Reset Filters</button>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Site</th><th>Open Tickets</th></tr>
+      </thead>
+      <tbody id="site-tbody">
+        <tr data-site="harbor" data-tickets="112">
+          <td>Harbor</td>
+          <td data-review-id="site-tickets-harbor">112</td>
+        </tr>
+        <tr data-site="meadow" data-tickets="84">
+          <td>Meadow</td>
+          <td data-review-id="site-tickets-meadow">84</td>
+        </tr>
+        <tr data-site="ridge" data-tickets="148">
+          <td>Ridge</td>
+          <td data-review-id="site-tickets-ridge">148</td>
+        </tr>
+        <tr data-site="valley" data-tickets="96">
+          <td>Valley</td>
+          <td data-review-id="site-tickets-valley">96</td>
+        </tr>
+      </tbody>
+    </table>
+  </main>
+  <script>
+    (function () {
+      var tbody = document.getElementById('site-tbody');
+      var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr[data-site]'));
+      var state = { filter: 'all', sort: 'asc' };
+      function render() {
+        var visible = rows.filter(function (r) {
+          return state.filter === 'all' || r.getAttribute('data-site') === state.filter;
+        });
+        visible.sort(function (a, b) {
+          if (state.sort === 'desc') {
+            return Number(b.getAttribute('data-tickets')) - Number(a.getAttribute('data-tickets'));
+          }
+          return a.getAttribute('data-site').localeCompare(b.getAttribute('data-site'));
+        });
+        tbody.textContent = '';
+        for (var i = 0; i < visible.length; i++) {
+          tbody.appendChild(visible[i]);
+        }
+      }
+      document.getElementById('filter-harbor').addEventListener('click', function () {
+        state.filter = 'harbor';
+        render();
+      });
+      document.getElementById('sort-desc').addEventListener('click', function () {
+        state.sort = 'desc';
+        render();
+      });
+      document.getElementById('sort-asc').addEventListener('click', function () {
+        state.sort = 'asc';
+        render();
+      });
+      document.getElementById('reset-filters').addEventListener('click', function () {
+        state.filter = 'all';
+        state.sort = 'asc';
+        render();
+      });
+    })();
+  </script>
+  <script src="scion-review-helper.js"></script>
+</body>
+</html>`;
+
+    const interactiveReviewJson = JSON.stringify({
+      schemaVersion: 1,
+      targets: [
+        { tag: 'site-tickets-harbor', file: 'index.html', label: 'Harbor Tickets' },
+        { tag: 'site-tickets-meadow', file: 'index.html', label: 'Meadow Tickets' },
+        { tag: 'site-tickets-ridge', file: 'index.html', label: 'Ridge Tickets' },
+        { tag: 'site-tickets-valley', file: 'index.html', label: 'Valley Tickets' },
+      ],
+    });
+
+    const pub = await publish({
+      project: projectId,
+      title: 'Interactive Queue Controls 13278',
+      entry: 'index.html',
+      files: {
+        'index.html': Buffer.from(interactiveHtml, 'utf8'),
+        'scion-review-helper.js': helperJs,
+        'scion-review.css': reviewCss,
+        'scion-review.json': Buffer.from(interactiveReviewJson, 'utf8'),
+      },
+    });
+
+    await openArtifact(page, projectId, pub.id);
+    await page.locator('.html-review-toggle').click();
+    await expect(page.locator('scion-html-review-panel')).toBeVisible();
+    await expect(page.locator('.html-toolbar-add-comment')).toContainText('Add comment');
+
+    const frameLocator = page.frameLocator('.untrusted iframe');
+    const ridgeCell = frameLocator.locator('[data-review-id="site-tickets-ridge"]');
+    await expect(ridgeCell).toBeVisible();
+
+    // Add a private comment on Ridge's ticket cell.
+    await ridgeCell.click({ button: 'right', position: { x: 8, y: 8 } });
+    const noteDialog = page.locator('scion-review-note-dialog');
+    const noteTextarea = noteDialog.locator('textarea, sl-textarea textarea').first();
+    await expect(noteTextarea).toBeVisible();
+    await noteTextarea.fill('Ridge queue is above capacity cap');
+    await noteDialog.locator('sl-button[variant="primary"]').click();
+    await expect(noteTextarea).toBeHidden();
+
+    const ridgeBubble = page.locator(
+      '.html-comment-bubble[data-bubble-id="tag:site-tickets-ridge"]'
+    );
+    const ridgeMarks = page.locator('.html-mark-box');
+    await expect(ridgeBubble).toHaveCount(1);
+    await expect(ridgeBubble).toBeVisible();
+    await expect(ridgeMarks).toHaveCount(1);
+
+    async function assertAlignedToRidge(): Promise<void> {
+      await expect(ridgeCell).toBeVisible();
+      await expect(ridgeBubble).toHaveCount(1);
+      await expect(ridgeBubble).toBeVisible();
+      await expect(ridgeMarks).toHaveCount(1);
+      await expect
+        .poll(async () => {
+          const cellBox = await ridgeCell.boundingBox();
+          const markBox = await ridgeMarks.first().boundingBox();
+          if (!cellBox || !markBox) return 9999;
+          return Math.abs(cellBox.y - markBox.y);
+        })
+        .toBeLessThan(8);
+    }
+
+    async function assertHiddenWithNoStaleTargets(): Promise<void> {
+      await expect(ridgeCell).toHaveCount(0);
+      await expect(ridgeBubble).toHaveCount(0);
+      await expect(ridgeMarks).toHaveCount(0);
+    }
+
+    const filterBtn = frameLocator.locator('#filter-harbor');
+    const sortDescBtn = frameLocator.locator('#sort-desc');
+    const resetBtn = frameLocator.locator('#reset-filters');
+
+    const yBeforeSort = (await ridgeCell.boundingBox())!.y;
+
+    // 1. Quick Enter on Sort moves Ridge to top row and automatically repositions mark + bubble.
+    await sortDescBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect
+      .poll(async () => (await ridgeCell.boundingBox())?.y ?? 9999)
+      .toBeLessThan(yBeforeSort - 20);
+    await assertAlignedToRidge();
+
+    // 2. Quick Enter on Filter hides Ridge and removes all marks/bubbles (zero stale hit targets).
+    await filterBtn.focus();
+    await page.keyboard.press('Enter');
+    await assertHiddenWithNoStaleTargets();
+
+    // 3. Quick Enter on Reset restores Ridge and brings back exactly one mark + bubble automatically.
+    await resetBtn.focus();
+    await page.keyboard.press('Enter');
+    await assertAlignedToRidge();
+
+    // 4. Space on Filter then Reset.
+    await filterBtn.focus();
+    await page.keyboard.press('Space');
+    await assertHiddenWithNoStaleTargets();
+    await resetBtn.focus();
+    await page.keyboard.press('Space');
+    await assertAlignedToRidge();
+
+    // 5. Click on Filter then Reset.
+    await filterBtn.click();
+    await assertHiddenWithNoStaleTargets();
+    await resetBtn.click();
+    await assertAlignedToRidge();
+
+    // 6. Held Enter (180 ms) on Filter then Reset.
+    await filterBtn.focus();
+    await page.keyboard.down('Enter');
+    await page.waitForTimeout(180);
+    await page.keyboard.up('Enter');
+    await assertHiddenWithNoStaleTargets();
+    await resetBtn.focus();
+    await page.keyboard.down('Enter');
+    await page.waitForTimeout(180);
+    await page.keyboard.up('Enter');
+    await assertAlignedToRidge();
+  });
 });

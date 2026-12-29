@@ -853,4 +853,158 @@ describe('HTMLReviewBridge', () => {
     expect(fn(scalars, 999)).toBe('Hi 🚀 ok 🎉!'.length);
     expect(scalars._offsets).toBe(cachedRef);
   });
+
+  it('preserves pending visibleLayout timer across keyup and selectionchange in scion-review-helper.js', () => {
+    vi.useFakeTimers();
+    try {
+      const here = dirname(fileURLToPath(import.meta.url));
+      const helperSrc = readFileSync(
+        resolve(here, '../../../../pkg/artifacts/testdata/html-review/scion-review-helper.js'),
+        'utf8'
+      );
+
+      const windowListeners = new Map<string, Array<(e: unknown) => void>>();
+      const docListeners = new Map<string, Array<(e: unknown) => void>>();
+      const addTo =
+        (map: Map<string, Array<(e: unknown) => void>>) =>
+        (type: string, fn: (e: unknown) => void) => {
+          const list = map.get(type) ?? [];
+          list.push(fn);
+          map.set(type, list);
+        };
+      const removeFrom =
+        (map: Map<string, Array<(e: unknown) => void>>) =>
+        (type: string, fn: (e: unknown) => void) => {
+          const list = map.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        };
+
+      const fakeParent = {};
+      const fakeBody = {
+        nodeType: 1,
+        tagName: 'BODY',
+        children: [] as unknown[],
+        parentElement: null as unknown,
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        isContentEditable: false,
+      };
+      const fakeDocEl = {
+        nodeType: 1,
+        tagName: 'HTML',
+        clientWidth: 1200,
+        clientHeight: 844,
+        children: [fakeBody],
+        parentElement: null,
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        isContentEditable: false,
+        setAttribute: () => {},
+        removeAttribute: () => {},
+        style: { setProperty: () => {}, removeProperty: () => {} },
+      };
+      fakeBody.parentElement = fakeDocEl;
+
+      const fakeRow = {
+        nodeType: 1,
+        tagName: 'TR',
+        parentElement: fakeBody,
+        children: [],
+        hasAttribute: (k: string) => k === 'data-review-id',
+        getAttribute: (k: string) => (k === 'data-review-id' ? 'site-tickets-ridge' : null),
+        isContentEditable: false,
+        getBoundingClientRect: () => ({ left: 100, top: 665, width: 80, height: 24 }),
+      };
+      fakeBody.children = [fakeRow];
+
+      let mutationCb: (() => void) | null = null;
+      class FakeMutationObserver {
+        constructor(cb: () => void) {
+          mutationCb = cb;
+        }
+        observe() {}
+        disconnect() {
+          mutationCb = null;
+        }
+      }
+
+      const fakeDocument = {
+        documentElement: fakeDocEl,
+        body: fakeBody,
+        activeElement: fakeBody,
+        addEventListener: addTo(docListeners),
+        removeEventListener: removeFrom(docListeners),
+        querySelectorAll: (sel: string) => (sel === '[data-review-id]' ? [fakeRow] : []),
+        createTreeWalker: () => ({ nextNode: () => null }),
+      };
+      const fakeWindow = {
+        parent: fakeParent,
+        innerWidth: 1200,
+        innerHeight: 844,
+        location: { pathname: '/index.html' },
+        addEventListener: addTo(windowListeners),
+        removeEventListener: removeFrom(windowListeners),
+        getSelection: () => null,
+        getComputedStyle: () => ({ display: 'table-row', visibility: 'visible' }),
+      };
+
+      runInNewContext(helperSrc, {
+        window: fakeWindow,
+        document: fakeDocument,
+        MutationObserver: FakeMutationObserver,
+        NodeFilter: {
+          SHOW_ELEMENT: 1,
+          SHOW_TEXT: 4,
+          FILTER_ACCEPT: 1,
+          FILTER_REJECT: 2,
+          FILTER_SKIP: 3,
+        },
+        setTimeout,
+        clearTimeout,
+        Date,
+      });
+
+      const posted: Array<Record<string, unknown>> = [];
+      const fakePort = {
+        onmessage: null as ((e: unknown) => void) | null,
+        start: () => {},
+        close: () => {},
+        postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+      };
+
+      for (const fn of windowListeners.get('message') ?? []) {
+        fn({
+          source: fakeParent,
+          data: { type: `${HTML_REVIEW_PROTOCOL}:bootstrap`, mountId: 'm1', generation: 1 },
+          ports: [fakePort],
+        });
+      }
+
+      expect(posted.filter((m) => m.type === 'visibleLayout')).toHaveLength(1);
+      expect(mutationCb).not.toBeNull();
+
+      // Advance past throttle window, then simulate quick Enter: DOM mutation on keydown
+      // schedules layoutTimer, followed immediately by keyup before layoutTimer fires.
+      vi.advanceTimersByTime(100);
+      mutationCb!();
+      for (const fn of docListeners.get('keyup') ?? []) {
+        fn({ key: 'Enter' });
+      }
+      vi.advanceTimersByTime(200);
+      expect(posted.filter((m) => m.type === 'visibleLayout')).toHaveLength(2);
+
+      // Same check when selectionchange fires while layoutTimer is pending.
+      vi.advanceTimersByTime(100);
+      mutationCb!();
+      for (const fn of docListeners.get('selectionchange') ?? []) {
+        fn({});
+      }
+      vi.advanceTimersByTime(200);
+      expect(posted.filter((m) => m.type === 'visibleLayout')).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
