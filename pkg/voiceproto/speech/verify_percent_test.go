@@ -14,7 +14,10 @@
 
 package speech
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func assertTokenKeysAligned(t *testing.T, label, s string) {
 	t.Helper()
@@ -389,5 +392,59 @@ func TestVerifyTranscript_PercentExtra5All149Regressions(t *testing.T) {
 		if gotXY != want || gotYX != want {
 			t.Errorf("extra5[%03d] %q <> %q: got (%t, %t), want (%t, %t)", i, p[0], p[1], gotXY, gotYX, want, want)
 		}
+	}
+}
+
+func TestVerifyTranscript_Percent_NestedDelimiterWrappersAndLongPrefix(t *testing.T) {
+	// Attached non-delimiter prefixes before spaced nested opening delimiters
+	// must still be rejected in both directions.
+	rejected := [][2]string{
+		{"#( ( 5% ) )", "5 percent"},
+		{"#( ( 5 percent ) )", "5%"},
+		{"foo( ( 5% ) )", "foo 5 percent"},
+		{"foo( ( 5 percent ) )", "foo 5%"},
+		{"foo( ( 5% ) )", "5 percent"},
+	}
+	for _, p := range rejected {
+		x := "The update for " + p[0] + " was recorded on the release branch today"
+		y := "The update for " + p[1] + " was recorded on the release branch today"
+		if got := VerifyTranscript(x, y); got == VerifyOK {
+			t.Errorf("VerifyTranscript(%q, %q) = VerifyOK, want rejection", x, y)
+		}
+		if got := VerifyTranscript(y, x); got == VerifyOK {
+			t.Errorf("VerifyTranscript(%q, %q) = VerifyOK, want rejection", y, x)
+		}
+	}
+
+	// Space-separated prose before nested unsigned opening delimiters remains accepted.
+	accepted := [][2]string{
+		{"( ( 5% ) )", "( ( 5 percent ) )"},
+		{"foo ( ( 5% ) )", "foo ( ( 5 percent ) )"},
+	}
+	for _, p := range accepted {
+		x := "The update for " + p[0] + " was recorded on the release branch today"
+		y := "The update for " + p[1] + " was recorded on the release branch today"
+		if got := VerifyTranscript(x, y); got != VerifyOK {
+			t.Errorf("VerifyTranscript(%q, %q) = %q, want VerifyOK", x, y, got)
+		}
+		if got := VerifyTranscript(y, x); got != VerifyOK {
+			t.Errorf("VerifyTranscript(%q, %q) = %q, want VerifyOK", y, x, got)
+		}
+	}
+
+	// Long consecutive opening-delimiter prefixes must run in linear time and
+	// preserve exact wrapper classification.
+	const n = 50000
+	unsigned := []rune(strings.Repeat("(", n) + "5%")
+	if hasAmbiguousWrapperBefore(unsigned, n) {
+		t.Fatalf("hasAmbiguousWrapperBefore(unsigned %d parens) = true, want false", n)
+	}
+	prefixed := []rune("#" + strings.Repeat("(", n) + "5%")
+	if !hasAmbiguousWrapperBefore(prefixed, n+1) {
+		t.Fatalf("hasAmbiguousWrapperBefore(prefixed %d parens) = false, want true", n)
+	}
+	signed := []rune("- " + strings.Repeat("(", n) + "5%")
+	if !hasAmbiguousWrapperBefore(signed, n+2) {
+		t.Fatalf("hasAmbiguousWrapperBefore(signed %d parens) = false, want true", n)
 	}
 }

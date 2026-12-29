@@ -482,13 +482,16 @@ func hasAmbiguousWrapperBefore(rs []rune, pos int) bool {
 	for k >= 0 && (isOpeningDelimiter(rs[k]) || isHorizontalSpace(rs[k])) {
 		if isOpeningDelimiter(rs[k]) {
 			sawDelim = true
-			if !hasOnlyOpeningDelimitersBefore(rs, k+1) {
-				return true
-			}
 		}
 		k--
 	}
-	return sawDelim && k >= 0 && isSignRune(rs[k])
+	if !sawDelim || k < 0 {
+		return false
+	}
+	if isSignRune(rs[k]) {
+		return true
+	}
+	return !unicode.IsSpace(rs[k]) && k+1 < pos && isOpeningDelimiter(rs[k+1])
 }
 
 // hasStandaloneLeftBoundary reports whether a numeric token starting at
