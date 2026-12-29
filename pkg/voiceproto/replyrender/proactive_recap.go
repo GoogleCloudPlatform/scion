@@ -392,7 +392,8 @@ func validateProactiveRecap(raw string, verifyReq speech.CatchupRecapRequest, so
 	if speech.VerifyCatchupRecapTranscript(verifyReq, out) != speech.VerifyOK {
 		return "", false
 	}
-	if !proactiveRecapSignsPreserved(sourceLines, rawStripped) {
+	if !proactiveRecapSignsPreserved(sourceLines, rawStripped) ||
+		!proactiveRecapSignsPreserved(sourceLines, out) {
 		return "", false
 	}
 	return out, true
@@ -508,14 +509,30 @@ func extractSignedNumbers(s string) []signedNumber {
 		}
 		return k
 	}
-	// precededByDigitAcrossHorizSpace reports whether the last non-horizontal-
-	// whitespace rune before idx on the same line is a digit (e.g. "5 - 10").
-	precededByDigitAcrossHorizSpace := func(idx int) bool {
+	// precededByStandaloneNumberAcrossHorizSpace reports whether the token
+	// immediately before idx across horizontal whitespace on the same line is a
+	// standalone number (e.g. "5 - 10", "10.5 - 20.5") rather than an
+	// alphanumeric label ending in a digit (e.g. "Q1 - 12%", "v2 - 12%").
+	precededByStandaloneNumberAcrossHorizSpace := func(idx int) bool {
 		j := idx - 1
 		for j >= 0 && isHorizSpace(rs[j]) {
 			j--
 		}
-		return j >= 0 && unicode.IsDigit(rs[j])
+		if j < 0 || !unicode.IsDigit(rs[j]) {
+			return false
+		}
+		for j >= 0 {
+			if unicode.IsDigit(rs[j]) {
+				j--
+				continue
+			}
+			if (rs[j] == '.' || rs[j] == ',') && j > 0 && unicode.IsDigit(rs[j-1]) {
+				j--
+				continue
+			}
+			break
+		}
+		return j < 0 || !unicode.IsLetter(rs[j])
 	}
 	matchSignWord := func(start int) (string, int) {
 		if start > 0 && isWordChar(rs[start-1]) {
@@ -568,7 +585,7 @@ func extractSignedNumbers(s string) []signedNumber {
 			hasSpaceAfter := i+1 < n && isHorizSpace(rs[i+1])
 			// Preserve spaced numeric ranges like "5 - 10" as unsigned numbers
 			// rather than treating "- 10" as a negative value.
-			if !hasSpaceAfter || !precededByDigitAcrossHorizSpace(i) {
+			if !hasSpaceAfter || !precededByStandaloneNumberAcrossHorizSpace(i) {
 				k := skipHorizAndCurrency(i + 1)
 				if isNumStart(k) {
 					sign := "+"
