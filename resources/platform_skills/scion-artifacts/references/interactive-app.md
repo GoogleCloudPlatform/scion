@@ -28,6 +28,12 @@ build time following the
 
 ## Bundled helper script
 
+> **Maintained starter build packs:** Discover Hub- or project-installed
+> interactive starter packs with `scion artifact build-pack list` and fetch one
+> with `scion artifact build-pack get`. Their maintained sources, packager, and
+> portable owner-setup recipes live in the repository under
+> `resources/artifact-build-packs/`.
+
 Copy `interactive-app/scion-app-helper.js` from this skill directory into your
 bundle folder and load it as a classic local script:
 

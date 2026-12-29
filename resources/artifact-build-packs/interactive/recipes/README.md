@@ -1,6 +1,6 @@
 # Validation Receipt: Portable Interactive Owner Setup Recipes (`ptone/scion#13243`)
 
-> **Index ownership:** `artifacts-owner` is the single index writer for `ptone/scion#13243`. This directory contains only the two validated portable interactive owner setup recipes and this validation receipt — zero release-index writes, zero repository edits, and zero live Hub publications were performed.
+> **Scope:** This directory contains the two validated portable interactive owner setup recipes and their validation receipt; release distribution metadata is maintained centrally in `release-index.json`.
 
 ## Deliverables
 

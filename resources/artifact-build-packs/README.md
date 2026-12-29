@@ -2,7 +2,7 @@
 
 Clean maintained starter sources, shared deterministic packaging tooling, and normalized portable distribution metadata for the initial five Scion HTML and interactive artifact build packs.
 
-> **Integration status:** Final validator integration (`pkg/artifactpacks` / Hub catalog import & export CI gate) waits for upstream merge of `GoogleCloudPlatform/scion#8197` (alongside `#8203` for the review helper and `#8201` for interactive app helpers). This directory stages the clean maintained source layout and offline 5-pack reproducibility checks ahead of that merge.
+> **Integration status:** `GoogleCloudPlatform/scion#8197` merged upstream at `3f2e12cb3d59dad12b6f5731d3fe9066bcaa2a41`. This directory holds the maintained starter source layout, shared deterministic packager, portable distribution index, and offline 5-pack reproducibility checks (alongside `GoogleCloudPlatform/scion#8203` for the review helper and `GoogleCloudPlatform/scion#8201` for interactive app helpers).
 
 ## Directory Layout
 
@@ -12,7 +12,7 @@ Clean maintained starter sources, shared deterministic packaging tooling, and no
 │   ├── review-report/          # Reports (kind: review) — #8203 review helper (2a34d243...)
 │   ├── editorial-brief/        # Editorial pages (kind: html) — read-only, 0 scripts
 │   └── operations-dashboard/   # Dashboards (kind: review) — reusable dashboard.js + swappable dashboard-data.js + #8203 helper
-├── interactive/                # Maintained by interactive-apps-owner
+├── interactive/                # Interactive artifact app starter packs and recipes
 │   ├── packs/
 │   │   ├── task-list/          # Interactive lists (kind: app, 8 files)
 │   │   └── interactive-board/  # Interactive boards (kind: app, 10 files)
@@ -86,9 +86,9 @@ Executed `packaging/pack.py --all` across all five maintained roots (`html/{revi
 | `task-list` | `app` | 8 | `task-list-1.0.0.scion-build-pack.tgz` | 17,460 | `8595eaf44d3feecf9c3f08c178f675c1015aa0c9cd971a3f9c2880bdfbce327e` | `339edf3c65c623c079823683431cfe8894b0076fb81d5f1c520acc694a5c1192` | `task-list-1.0.0.scion-build-pack.tgz` (`17,460` B, `8595eaf4...`) | **BYTE-IDENTICAL** + recipe `sha256sum -c` **OK** |
 | `interactive-board` | `app` | 10 | `interactive-board-1.0.0.scion-build-pack.tgz` | 15,745 | `72b4e44724186936021251af1c028228afae5a2d95d80283110286564c8c857d` | `96e325889b8f268a28874f34fcd4f58e870be049507663f88b88943a1166f39e` | `interactive-board-1.0.0.scion-build-pack.tgz` (`15,745` B, `72b4e447...`) | **BYTE-IDENTICAL** + recipe `sha256sum -c` **OK** |
 
-## Next Step (Blocked on `GoogleCloudPlatform/scion#8197`)
+## Next Step (Catalog & CI Validator Wiring)
 
-Once `GoogleCloudPlatform/scion#8197` (and `#8203` / `#8201`) land on `main`:
+With `GoogleCloudPlatform/scion#8197` landed on `main` (`3f2e12cb3d59dad12b6f5731d3fe9066bcaa2a41`):
 
-1. Integrate `html/`, `interactive/`, `packaging/pack.py`, and `release-index.json` into the target maintained repository path.
-2. Wire the CI/offline validator gate to package via `packaging/pack.py --all --out <tmp> --verify-index release-index.json --strict-verify`, run `pkg/artifactpacks.ReadArchive` + validator checks across all 5 packs, and assert zero generated `.tgz`/`.tar.gz` files are tracked in Git.
+1. Wire the CI/offline validator gate to package via `packaging/pack.py --all --out <tmp> --verify-index release-index.json --strict-verify`, run `pkg/artifactpacks.ReadArchive` + validator checks across all 5 packs, and assert zero generated `.tgz`/`.tar.gz` files are tracked in Git.
+2. Complete helper parity alignment once `GoogleCloudPlatform/scion#8203` and `GoogleCloudPlatform/scion#8201` are landed.
