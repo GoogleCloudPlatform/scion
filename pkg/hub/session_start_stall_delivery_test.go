@@ -621,8 +621,25 @@ func TestMessageDeliveryStatus_ScheduleCreatorAuthzBoundary(t *testing.T) {
 		return callWithBearer(tok, msgID)
 	}
 
-	// Positive: user creator via session -> 200 (body-free).
+	// Experiment OFF: schedule creator branch is disabled, so non-participant
+	// schedule creators are denied (404) when lifecycle.session_start_stall_detection is OFF.
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.MessageDeliveryStatus:      true,
+		experiments.SessionStartStallDetection: false,
+	})
 	rr := doRequestAsUser(t, srv, creatorUser, http.MethodGet, "/api/v1/messages/"+msgUserSchedID+"/delivery", nil)
+	assert.Equal(t, http.StatusNotFound, rr.Code, "user schedule creator must be denied when session_start_stall_detection is OFF")
+	rr = callAsAgent(creatorAgent, msgAgentSchedID)
+	assert.Equal(t, http.StatusNotFound, rr.Code, "agent schedule creator must be denied when session_start_stall_detection is OFF")
+
+	// Enable lifecycle.session_start_stall_detection for ON-path checks.
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.MessageDeliveryStatus:      true,
+		experiments.SessionStartStallDetection: true,
+	})
+
+	// Positive: user creator via session -> 200 (body-free).
+	rr = doRequestAsUser(t, srv, creatorUser, http.MethodGet, "/api/v1/messages/"+msgUserSchedID+"/delivery", nil)
 	require.Equal(t, http.StatusOK, rr.Code, "user schedule creator must be authorized; body: %s", rr.Body.String())
 	assert.NotContains(t, rr.Body.String(), "secret-sched-body")
 
@@ -669,6 +686,9 @@ func TestMessageDeliveryStatus_ScheduleCreatorAuthzBoundary(t *testing.T) {
 func TestNotifyStoredMessageSenderFailed_AgentScheduleCreatorAndCooldown(t *testing.T) {
 	ctx := context.Background()
 	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.SessionStartStallDetection: true,
+	})
 
 	recorder := &recordingDispatcher{}
 	srv.SetDispatcher(recorder)
@@ -743,6 +763,123 @@ func TestNotifyStoredMessageSenderFailed_AgentScheduleCreatorAndCooldown(t *test
 	srv.triggers.notifyNow = func() time.Time { return fixedNow.Add(DefaultFireNotifyCooldown) }
 	srv.notifyStoredMessageSenderFailed(ctx, targetAgent, msg, sessionstall.ReasonSessionStartTimeout)
 	assert.Len(t, recorder.calls, 2, "failure after 1h cooldown must notify creator agent again")
+}
+
+func TestNotifyStoredMessageSenderFailed_ScheduleCreatorExperimentGated(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+
+	recorder := &recordingDispatcher{}
+	srv.SetDispatcher(recorder)
+	proxy := NewMessageBrokerProxy(nil, s, nil, func() AgentDispatcher { return recorder }, slog.Default())
+	srv.SetMessageBrokerProxy(proxy)
+
+	fixedNow := time.Date(2026, 12, 29, 17, 0, 0, 0, time.UTC)
+	srv.triggers.notifyNow = func() time.Time { return fixedNow }
+
+	project := &store.Project{ID: api.NewUUID(), Name: "Sched Gate", Slug: "sched-gate"}
+	require.NoError(t, s.CreateProject(ctx, project))
+	broker := &store.RuntimeBroker{
+		ID: api.NewUUID(), Name: "SG Broker", Slug: "sg-broker",
+		Status: store.BrokerStatusOnline,
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+
+	creatorUserID := api.NewUUID()
+	createTestUserWithProjectRole(t, s, creatorUserID, "gate-user@example.com", project.ID, store.ProjectRoleOwner)
+	ensureHubMembership(ctx, s, creatorUserID)
+	creatorAgent := setupBrokerTestAgent(t, s, project.ID, "gate-creator-agent", "running")
+	targetAgent := setupBrokerTestAgent(t, s, project.ID, "gate-target-agent", "running")
+
+	firedAt := fixedNow
+	schedUserID := api.NewUUID()
+	evtUser := withSessionRevision(store.ScheduledEvent{
+		ID: api.NewUUID(), ProjectID: project.ID, ScheduleID: schedUserID,
+		EventType: "message", FireAt: fixedNow, FiredAt: &firedAt,
+		Payload: `{}`, Status: store.ScheduledEventFired, CreatedBy: creatorUserID,
+	}, creatorUserID)
+	require.NoError(t, s.CreateScheduledEvent(ctx, &evtUser))
+
+	schedAgentID := api.NewUUID()
+	evtAgent := store.ScheduledEvent{
+		ID: api.NewUUID(), ProjectID: project.ID, ScheduleID: schedAgentID,
+		EventType: "message", FireAt: fixedNow, FiredAt: &firedAt,
+		Payload: `{}`, Status: store.ScheduledEventFired, CreatedBy: creatorAgent.ID,
+		InitiatorAttribution: store.InitiatorAttribution{
+			InitiatorPrincipalKind: "agent",
+			InitiatorPrincipalID:   creatorAgent.ID,
+		},
+	}
+	require.NoError(t, s.CreateScheduledEvent(ctx, &evtAgent))
+
+	// Event with missing creator on the same schedule as evtUser to verify
+	// failed creator lookup does not consume the 1h cooldown window.
+	evtMissingCreator := store.ScheduledEvent{
+		ID: api.NewUUID(), ProjectID: project.ID, ScheduleID: schedUserID,
+		EventType: "message", FireAt: fixedNow, FiredAt: &firedAt,
+		Payload: `{}`, Status: store.ScheduledEventFired, CreatedBy: api.NewUUID(),
+		InitiatorAttribution: store.InitiatorAttribution{
+			InitiatorPrincipalKind: "user",
+		},
+	}
+	require.NoError(t, s.CreateScheduledEvent(ctx, &evtMissingCreator))
+
+	mkMsg := func(evtID string) *store.Message {
+		return &store.Message{
+			ID:               api.NewUUID(),
+			ProjectID:        project.ID,
+			Sender:           "scheduler",
+			SenderID:         "SCHEDULER",
+			Recipient:        "agent:" + targetAgent.Slug,
+			RecipientID:      targetAgent.ID,
+			Msg:              "scheduled body",
+			Type:             messages.TypeInstruction,
+			AgentID:          targetAgent.ID,
+			ScheduledEventID: evtID,
+			DispatchState:    store.MessageDispatchFailed,
+		}
+	}
+
+	// 1. Experiment OFF: linked events remain fired, no user notification, no agent DELIVERY_FAILED.
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.SessionStartStallDetection: false,
+	})
+	srv.notifyStoredMessageSenderFailed(ctx, targetAgent, mkMsg(evtUser.ID), sessionstall.ReasonSessionStartTimeout)
+	srv.notifyStoredMessageSenderFailed(ctx, targetAgent, mkMsg(evtAgent.ID), sessionstall.ReasonSessionStartTimeout)
+
+	gotUserEvt, err := s.GetScheduledEvent(ctx, evtUser.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventFired, gotUserEvt.Status, "experiment OFF must leave scheduled_events row fired")
+	gotAgentEvt, err := s.GetScheduledEvent(ctx, evtAgent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventFired, gotAgentEvt.Status, "experiment OFF must leave scheduled_events row fired")
+	notifs, err := s.GetNotifications(ctx, store.SubscriberTypeUser, creatorUserID, false)
+	require.NoError(t, err)
+	assert.Empty(t, notifs, "experiment OFF must write no user notification")
+	assert.Empty(t, recorder.calls, "experiment OFF must publish no agent DELIVERY_FAILED")
+
+	// 2. Experiment ON: missing creator lookup must not consume the 1h cooldown
+	//    for schedUserID, and valid user + agent creators both get notified and
+	//    have their linked scheduled_events updated to failed.
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.SessionStartStallDetection: true,
+	})
+	srv.notifyStoredMessageSenderFailed(ctx, targetAgent, mkMsg(evtMissingCreator.ID), sessionstall.ReasonSessionStartTimeout)
+	srv.notifyStoredMessageSenderFailed(ctx, targetAgent, mkMsg(evtUser.ID), sessionstall.ReasonSessionStartTimeout)
+	srv.notifyStoredMessageSenderFailed(ctx, targetAgent, mkMsg(evtAgent.ID), sessionstall.ReasonSessionStartTimeout)
+
+	gotUserEvt, err = s.GetScheduledEvent(ctx, evtUser.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventFailed, gotUserEvt.Status)
+	gotAgentEvt, err = s.GetScheduledEvent(ctx, evtAgent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.ScheduledEventFailed, gotAgentEvt.Status)
+	notifs, err = s.GetNotifications(ctx, store.SubscriberTypeUser, creatorUserID, false)
+	require.NoError(t, err)
+	require.Len(t, notifs, 1, "missing creator must not burn 1h cooldown; valid user creator must receive DELIVERY_FAILED")
+	assert.Equal(t, "DELIVERY_FAILED", notifs[0].Status)
+	require.Len(t, recorder.calls, 1, "valid agent creator must receive DELIVERY_FAILED")
+	assert.Equal(t, creatorAgent.ID, recorder.calls[0].Agent.ID)
 }
 
 type stallResumeMockDispatcher struct {

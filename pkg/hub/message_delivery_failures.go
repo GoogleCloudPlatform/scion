@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -829,8 +830,10 @@ func (s *Server) notifyStoredMessageSenderFailed(ctx context.Context, agent *sto
 	// Scheduled message creator failure notification (ptone/scion#13099):
 	// scheduled messages preserve Sender="scheduler" / SenderID="SCHEDULER" on
 	// the wire; update the linked scheduled event and notify the schedule's
-	// creator (rate-limited per (schedule_id, target_agent_id)).
-	if msg.Sender == "scheduler" && msg.SenderID == "SCHEDULER" && msg.ScheduledEventID != "" {
+	// creator (rate-limited per (schedule_id, target_agent_id)) when
+	// lifecycle.session_start_stall_detection is enabled.
+	if s.experimentEnabled(experiments.SessionStartStallDetection) &&
+		msg.Sender == "scheduler" && msg.SenderID == "SCHEDULER" && msg.ScheduledEventID != "" {
 		notifyScheduledMessageCreatorFailed(ctx, s, agent, msg, reason)
 	}
 }
@@ -867,10 +870,6 @@ func notifyScheduledMessageCreatorFailed(ctx context.Context, s *Server, agent *
 	if targetAgentID == "" && agent != nil {
 		targetAgentID = agent.ID
 	}
-	if !s.holdRuntime().schedDeliveryFailCooldown.Allow(scheduleKey, targetAgentID, s.fireNotifyNow(), DefaultFireNotifyCooldown) {
-		return
-	}
-
 	projectID := evt.ProjectID
 	if projectID == "" {
 		projectID = msg.ProjectID
@@ -882,28 +881,42 @@ func notifyScheduledMessageCreatorFailed(ctx context.Context, s *Server, agent *
 		agentSlug = strings.TrimPrefix(msg.Recipient, "agent:")
 	}
 
+	// Resolve creator before consuming the cooldown window so a missing,
+	// deleted, or cross-project creator lookup does not burn the 1h bucket.
+	var creatorAgent *store.Agent
+	var creatorUser *store.User
 	if evt.InitiatorPrincipalKind == "agent" || evt.InitiatorPrincipalKind == "" {
-		if creatorAgent, aerr := s.store.GetAgent(ctx, creatorID); aerr == nil && creatorAgent != nil {
-			if projectID != "" && creatorAgent.ProjectID != projectID {
+		if a, aerr := s.store.GetAgent(ctx, creatorID); aerr == nil && a != nil {
+			if projectID != "" && a.ProjectID != projectID {
 				return
 			}
-			if proxy := s.GetMessageBrokerProxy(); proxy != nil {
-				proxy.publishDeliveryFailed(ctx, projectID, agentSlug, &messages.StructuredMessage{
-					Sender:   "agent:" + creatorAgent.Slug,
-					SenderID: creatorAgent.ID,
-				}, errors.New(reason))
-			}
+			creatorAgent = a
+		} else if evt.InitiatorPrincipalKind == "agent" {
 			return
 		}
-		if evt.InitiatorPrincipalKind == "agent" {
+	}
+	if creatorAgent == nil {
+		u, uerr := s.store.GetUser(ctx, creatorID)
+		if uerr != nil || u == nil {
 			return
 		}
+		creatorUser = u
 	}
 
-	creatorUser, uerr := s.store.GetUser(ctx, creatorID)
-	if uerr != nil || creatorUser == nil {
+	if !s.holdRuntime().schedDeliveryFailCooldown.Allow(scheduleKey, targetAgentID, s.fireNotifyNow(), DefaultFireNotifyCooldown) {
 		return
 	}
+
+	if creatorAgent != nil {
+		if proxy := s.GetMessageBrokerProxy(); proxy != nil {
+			proxy.publishDeliveryFailed(ctx, projectID, agentSlug, &messages.StructuredMessage{
+				Sender:   "agent:" + creatorAgent.Slug,
+				SenderID: creatorAgent.ID,
+			}, errors.New(reason))
+		}
+		return
+	}
+
 	noticeMsg := fmt.Sprintf("Scheduled message delivery failed to agent %q: %s", agentSlug, sanitizedReason)
 	if werr := s.writeUserNotification(ctx, userNotice{
 		Kind:             store.NotificationKindScheduleWakeFailed,

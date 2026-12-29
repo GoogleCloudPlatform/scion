@@ -436,7 +436,8 @@ func (s *Server) canReadMessageDelivery(ctx context.Context, identity Identity, 
 	// Sender="scheduler" / SenderID="SCHEDULER" on the wire and have no
 	// conversation, so allow the scheduled event's creator in the same project
 	// to read the body-free delivery projection.
-	if msg.Sender == "scheduler" && msg.SenderID == "SCHEDULER" &&
+	if s.experimentEnabled(experiments.SessionStartStallDetection) &&
+		msg.Sender == "scheduler" && msg.SenderID == "SCHEDULER" &&
 		msg.ScheduledEventID != "" && msg.ProjectID != "" && callerID != "" {
 		evt, err := s.store.GetScheduledEvent(ctx, msg.ScheduledEventID)
 		if err == nil && evt != nil &&
