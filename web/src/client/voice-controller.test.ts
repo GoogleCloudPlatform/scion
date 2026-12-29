@@ -31,6 +31,11 @@ import {
   type VoicePlaybackRenderedMeta,
 } from './voice-audio.js';
 import { VoiceController, getVoiceController } from './voice-controller.js';
+import {
+  getVoiceProactiveStore,
+  resetVoiceProactiveStoreForTests,
+  type VoiceProactiveWakeDetail,
+} from './voice-proactive.js';
 import { stateManager } from './state.js';
 import {
   loadVoiceController,
@@ -6495,6 +6500,148 @@ describe('VoiceController', () => {
       expect(controller.getState().activeProactivePlaybackUpdateIds).toEqual([]);
       expect(controller.getManualPlayBinding().connected).toBe(false);
       controller.destroyForTests();
+    });
+
+    it('proactive.card wakes mounted wake listeners without exposing raw WS payloads and falls back to badge hydration when unmounted', async () => {
+      resetVoiceProactiveStoreForTests();
+      const store = getVoiceProactiveStore();
+      const { controller, sockets } = createHarness();
+      const fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>();
+      vi.stubGlobal('fetch', fetchMock);
+
+      try {
+        void controller.connect();
+        await vi.waitFor(() => expect(sockets.length).toBe(1));
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'session.ready',
+            session_id: 'vs_pc_1',
+            epoch: 1,
+            audio: defaultAudioFormat(),
+            credit_window_frames: 12,
+            idle_timeout_ms: 60000,
+            pending_count: 0,
+            reconciled: true,
+            capabilities: ['spoken_confirm_v1', 'continuity', 'proactive'],
+            continuation_id: 'vc_pc_1',
+            playback_owner: true,
+            playback_lease_generation: 1,
+          })
+        );
+
+        // 1. Mounted panel listener present: routes through wake path with no raw WS payload fields.
+        const wakes: VoiceProactiveWakeDetail[] = [];
+        const unsubscribe = store.subscribeWake((detail) => {
+          wakes.push(detail);
+        });
+
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'proactive.card',
+            epoch: 1,
+            update_id: 'upd-beta',
+            cursor_seq: 12,
+            revision: 1,
+            sender: 'RawUntrustedSender',
+            project: 'RawProject',
+            category: 'blocker',
+            topic_state: 'open',
+            delivery_status: 'pending',
+            summary: 'RAW UNTRUSTED WS SUMMARY MUST NOT BE EXPOSED',
+            created_at: '2026-12-28T20:01:00Z',
+          })
+        );
+
+        expect(wakes).toHaveLength(1);
+        expect(wakes[0]).toEqual({ kind: 'update_changed', update_id: 'upd-beta' });
+        expect(Object.keys(wakes[0]!)).not.toContain('summary');
+        expect(Object.keys(wakes[0]!)).not.toContain('sender');
+        expect(Object.keys(wakes[0]!)).not.toContain('project');
+        // Mounted panel handles authorized fetch; store must not independently call hydrateUnreadCount().
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        // 2. No panel mounted: falls back to hydrateUnreadCount() to update badge count.
+        unsubscribe();
+        fetchMock
+          .mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({
+                updates: [
+                  {
+                    id: 'upd-gamma',
+                    owner_user_id: 'user-1',
+                    source_key: 'message:msg-g',
+                    source_message_id: 'msg-g',
+                    source_conversation_id: 'conv-g',
+                    project_id: 'proj-1',
+                    sender_agent_id: 'agent-g',
+                    sender_agent_slug: 'Gamma',
+                    project_slug: 'Atlas',
+                    category: 'blocker',
+                    topic_revision: 1,
+                    topic_state: 'open',
+                    summary: 'Authorized summary',
+                    delivery_status: 'pending',
+                    seen_at: null,
+                    snooze_next_session: false,
+                    claimed_lease_gen: 0,
+                    attempt_state: 'none',
+                    cursor_seq: 13,
+                    revision: 1,
+                    created_at: '2026-12-28T20:02:00Z',
+                    updated_at: '2026-12-28T20:02:00Z',
+                    expires_at: '2027-01-04T20:02:00Z',
+                  },
+                ],
+                next_cursor: 13,
+                server_time: '2026-12-28T20:02:01Z',
+                unread_pending_count: 1,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          )
+          .mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({
+                updates: [],
+                next_cursor: 13,
+                server_time: '2026-12-28T20:02:01Z',
+                unread_pending_count: 0,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'proactive.card',
+            epoch: 1,
+            update_id: 'upd-gamma',
+            cursor_seq: 13,
+            revision: 1,
+            sender: 'RawGamma',
+            project: 'RawProject',
+            category: 'blocker',
+            topic_state: 'open',
+            delivery_status: 'pending',
+            summary: 'Raw summary',
+            created_at: '2026-12-28T20:02:00Z',
+          })
+        );
+
+        await vi.waitFor(() => {
+          expect(store.getState().unreadPendingCount).toBe(1);
+        });
+        expect(fetchMock).toHaveBeenCalled();
+      } finally {
+        controller.disconnect();
+        controller.destroyForTests();
+        resetVoiceProactiveStoreForTests();
+        vi.unstubAllGlobals();
+      }
     });
   });
 });

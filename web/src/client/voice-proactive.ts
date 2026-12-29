@@ -451,14 +451,25 @@ export interface FetchAllProactiveUpdatesOptions extends FetchProactiveUpdatesOp
   maxPages?: number;
 }
 
+export interface FetchAllProactiveUpdatesResponse extends ListProactiveUpdatesResponse {
+  /**
+   * True when `maxPages` was reached while `next_cursor` was still strictly
+   * advancing, meaning the returned list is a capped partial snapshot rather
+   * than an exhaustive full snapshot.
+   */
+  truncated: boolean;
+}
+
 /**
  * Fetches all pages of proactive updates from `cursor` forward (following the
- * Hub's `cursor_seq ASC LIMIT N` contract) until exhausted or `maxPages` is
- * reached, merging pages and computing unread count across the full set.
+ * Hub's `cursor_seq ASC LIMIT N` contract) until `next_cursor` stops advancing
+ * or `maxPages` is reached, merging pages and computing unread count across
+ * the fetched set. Continues paging across empty pages whose `next_cursor`
+ * strictly advances (e.g. when access/expiry filtering empties a page).
  */
 export async function fetchAllProactiveUpdates(
   opts: FetchAllProactiveUpdatesOptions = {}
-): Promise<ListProactiveUpdatesResponse> {
+): Promise<FetchAllProactiveUpdatesResponse> {
   const startCursor = opts.cursor ?? 0;
   const limit = opts.limit ?? 50;
   const includeArchived =
@@ -468,6 +479,7 @@ export async function fetchAllProactiveUpdates(
   let currentCursor = startCursor;
   let accumulated: VoiceProactiveUpdate[] = [];
   let serverTime = '';
+  let exhausted = false;
 
   for (let page = 0; page < maxPages; page++) {
     const res = await fetchProactiveUpdates({
@@ -479,8 +491,9 @@ export async function fetchAllProactiveUpdates(
     if (res.updates.length > 0) {
       accumulated = reconcileProactiveUpdates(accumulated, res.updates);
     }
-    if (res.next_cursor <= currentCursor || res.updates.length === 0) {
+    if (res.next_cursor <= currentCursor) {
       currentCursor = Math.max(currentCursor, res.next_cursor);
+      exhausted = true;
       break;
     }
     currentCursor = res.next_cursor;
@@ -491,6 +504,7 @@ export async function fetchAllProactiveUpdates(
     next_cursor: currentCursor,
     server_time: serverTime,
     unread_pending_count: countUnreadPendingUpdates(accumulated),
+    truncated: !exhausted,
   };
 }
 
@@ -533,6 +547,39 @@ export function reconcileProactiveUpdates(
     }
   }
   return [...byId.values()].sort((a, b) => {
+    const timeDiff = Date.parse(b.created_at) - Date.parse(a.created_at);
+    if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff;
+    return b.cursor_seq - a.cursor_seq;
+  });
+}
+
+/**
+ * Reconciles a full `cursor=0` snapshot against the currently loaded list:
+ * items absent from the snapshot are dropped (so revoked/removed cards
+ * disappear), while items still present never regress below a newer local
+ * revision/cursor_seq (so newer Dismiss / mark_seen actions win over a
+ * delayed full read).
+ */
+export function reconcileFullProactiveSnapshot(
+  existing: readonly VoiceProactiveUpdate[],
+  snapshot: readonly VoiceProactiveUpdate[]
+): VoiceProactiveUpdate[] {
+  const existingById = new Map<string, VoiceProactiveUpdate>();
+  for (const item of existing) {
+    existingById.set(item.id, item);
+  }
+  const merged = snapshot.map((item) => {
+    const prev = existingById.get(item.id);
+    if (
+      prev &&
+      (prev.revision > item.revision ||
+        (prev.revision === item.revision && prev.cursor_seq > item.cursor_seq))
+    ) {
+      return prev;
+    }
+    return item;
+  });
+  return merged.sort((a, b) => {
     const timeDiff = Date.parse(b.created_at) - Date.parse(a.created_at);
     if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff;
     return b.cursor_seq - a.cursor_seq;
@@ -705,6 +752,19 @@ export class VoiceProactiveStore {
     return () => {
       this.wakeListeners.delete(listener);
     };
+  }
+
+  /**
+   * Routes a live proactive update signal (such as a WS `proactive.card`
+   * notification) through the existing authorized wake path so mounted panels
+   * refresh authorized cards while unmounted sessions fall back to badge
+   * hydration. Never exposes raw WS payload fields.
+   */
+  notifyLiveUpdateWake(updateId?: string): void {
+    this.handleLiveWake({
+      kind: 'update_changed',
+      ...(updateId ? { update_id: updateId } : {}),
+    });
   }
 
   private handleLiveWake(detail: VoiceProactiveWakeDetail): void {

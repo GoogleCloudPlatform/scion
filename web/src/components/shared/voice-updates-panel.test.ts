@@ -16,10 +16,13 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  getVoiceProactiveStore,
   resetVoiceProactiveStoreForTests,
   VoiceProactiveStore,
   type VoiceProactiveUpdate,
 } from '../../client/voice-proactive.js';
+import { stateManager } from '../../client/state.js';
+import { VoiceController } from '../../client/voice-controller.js';
 import './voice-updates-panel.js';
 import {
   getUpdateStatusBadge,
@@ -385,6 +388,14 @@ describe('scion-voice-updates-panel', () => {
     fetchMock
       .mockResolvedValueOnce(
         jsonRes({ error: { code: 'not_found', message: 'source no longer accessible' } }, 404)
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [],
+          next_cursor: 10,
+          server_time: '2026-12-23T09:47:00Z',
+          unread_pending_count: 0,
+        })
       )
       .mockResolvedValueOnce(
         jsonRes({
@@ -1534,5 +1545,1036 @@ describe('pendingReasonLabel / getUpdateStatusBadge', () => {
 
   it('exposes null when there is no reason', () => {
     expect(pendingReasonLabel()).toBeNull();
+  });
+});
+
+describe('live WS wake, full paginated Refresh, cursor semantics, and concurrency races', () => {
+  const ARCHIVED_STATUSES = new Set(['dismissed', 'resolved', 'superseded', 'expired']);
+  let el: ScionVoiceUpdatesPanel;
+  let fetchMock: ReturnType<typeof vi.fn<(input: string, init?: RequestInit) => Promise<Response>>>;
+
+  beforeEach(() => {
+    resetVoiceProactiveStoreForTests();
+    fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    el?.remove();
+    resetVoiceProactiveStoreForTests();
+    vi.unstubAllGlobals();
+  });
+
+  function deliverProactiveCardToController(
+    controller: VoiceController,
+    card: {
+      update_id: string;
+      cursor_seq: number;
+      revision?: number;
+      sender?: string;
+      summary?: string;
+    }
+  ): void {
+    (
+      controller as unknown as {
+        handleControlMessage(msg: Record<string, unknown>): void;
+      }
+    ).handleControlMessage({
+      v: 1,
+      type: 'proactive.card',
+      epoch: 1,
+      update_id: card.update_id,
+      cursor_seq: card.cursor_seq,
+      revision: card.revision ?? 1,
+      sender: card.sender ?? 'RawUntrustedSender',
+      project: 'RawProject',
+      category: 'blocker',
+      topic_state: 'open',
+      delivery_status: 'pending',
+      summary: card.summary ?? 'UNTRUSTED RAW WS SUMMARY',
+      created_at: '2026-12-28T20:01:00Z',
+    });
+  }
+
+  function createDeferred<T>(): {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+  } {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  it('P5: WS proactive.card wakes mounted panel so sender B is visible BEFORE auto mark_seen and badge updates afterward', async () => {
+    const store = getVoiceProactiveStore();
+    const controller = new VoiceController();
+    const rows: VoiceProactiveUpdate[] = [
+      makeUpdate({
+        id: 'upd-alpha',
+        sender_agent_slug: 'Alpha',
+        delivery_status: 'pending',
+        seen_at: '2026-12-28T20:00:00Z',
+        cursor_seq: 10,
+        revision: 2,
+        summary: 'Alpha authorized update',
+      }),
+    ];
+    const markSeenGate = createDeferred<void>();
+    const markSeenIds: string[] = [];
+
+    fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      const url = new URL(input, 'http://localhost');
+      if (url.pathname === '/api/v1/voice/proactive/preferences') {
+        return jsonRes({ delivery_mode: 'spoken_when_eligible' });
+      }
+      if (url.pathname === '/api/v1/voice/updates' && (!init?.method || init.method === 'GET')) {
+        const cursor = Number(url.searchParams.get('cursor') ?? '0');
+        const includeArchived = url.searchParams.get('include_archived') === 'true';
+        const matching = rows
+          .filter((u) => u.cursor_seq > cursor)
+          .filter((u) => includeArchived || !ARCHIVED_STATUSES.has(u.delivery_status))
+          .sort((a, b) => a.cursor_seq - b.cursor_seq);
+        const nextCursor = matching.reduce((m, u) => Math.max(m, u.cursor_seq), cursor);
+        return jsonRes({
+          updates: matching,
+          next_cursor: nextCursor,
+          server_time: '2026-12-28T20:01:00Z',
+          unread_pending_count: matching.filter((u) => !u.seen_at).length,
+        });
+      }
+      const actionMatch = /^\/api\/v1\/voice\/updates\/([^/]+)\/action$/.exec(url.pathname);
+      if (actionMatch && init?.method === 'POST') {
+        const id = decodeURIComponent(actionMatch[1]!);
+        const body = JSON.parse((init.body as string) || '{}') as { action?: string };
+        if (body.action === 'mark_seen') {
+          markSeenIds.push(id);
+          await markSeenGate.promise;
+          const idx = rows.findIndex((u) => u.id === id);
+          const updated = makeUpdate({
+            ...rows[idx]!,
+            seen_at: '2026-12-28T20:01:05Z',
+            revision: rows[idx]!.revision + 1,
+            cursor_seq: 13,
+          });
+          rows[idx] = updated;
+          return jsonRes({ update: updated });
+        }
+      }
+      return jsonRes({ error: { message: `unexpected: ${input}` } }, 500);
+    });
+
+    try {
+      el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+      el.store = store;
+      document.body.appendChild(el);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-alpha"]')).toBeTruthy();
+      });
+      expect(store.getState().unreadPendingCount).toBe(0);
+
+      // Sender B arrives on Hub; ONLY WS proactive.card fires (no SSE voice-proactive-wake).
+      rows.push(
+        makeUpdate({
+          id: 'upd-beta',
+          sender_agent_slug: 'BetaAuthorized',
+          delivery_status: 'pending',
+          seen_at: null,
+          cursor_seq: 12,
+          revision: 1,
+          summary: 'Beta authorized summary from HTTP',
+          created_at: '2026-12-28T20:01:00Z',
+        })
+      );
+
+      deliverProactiveCardToController(controller, {
+        update_id: 'upd-beta',
+        cursor_seq: 12,
+        sender: 'RawUntrustedSender',
+        summary: 'RAW UNTRUSTED WS SUMMARY',
+      });
+
+      // BEFORE auto mark_seen resolves: sender B card is visible with authorized HTTP content and badge is 1.
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-beta"]')).toBeTruthy();
+      });
+      const betaCard = el.shadowRoot!.querySelector('[data-update-card="upd-beta"]')!;
+      expect(betaCard.textContent).toContain('BetaAuthorized');
+      expect(betaCard.textContent).toContain('Beta authorized summary from HTTP');
+      expect(betaCard.textContent).not.toContain('RawUntrustedSender');
+      expect(betaCard.textContent).not.toContain('RAW UNTRUSTED WS SUMMARY');
+      expect(store.getState().unreadPendingCount).toBe(1);
+      expect(markSeenIds).toEqual(['upd-beta']);
+
+      // Release auto mark_seen -> card B remains visible and badge drops to 0.
+      markSeenGate.resolve();
+      await vi.waitFor(() => {
+        expect(store.getState().unreadPendingCount).toBe(0);
+      });
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-beta"]')).toBeTruthy();
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-alpha"]')).toBeTruthy();
+    } finally {
+      controller.destroyForTests();
+    }
+  });
+
+  it('duplicate WS proactive.card and SSE wake events produce no duplicate announcements or Play actions', async () => {
+    const store = getVoiceProactiveStore();
+    const controller = new VoiceController();
+    const rows: VoiceProactiveUpdate[] = [
+      makeUpdate({
+        id: 'upd-alpha',
+        sender_agent_slug: 'Alpha',
+        delivery_status: 'card_only',
+        seen_at: '2026-12-28T20:00:00Z',
+        cursor_seq: 10,
+        revision: 1,
+      }),
+    ];
+    const playActions: string[] = [];
+
+    fetchMock.mockImplementation((input: string, init?: RequestInit) => {
+      const url = new URL(input, 'http://localhost');
+      if (url.pathname === '/api/v1/voice/updates' && (!init?.method || init.method === 'GET')) {
+        const cursor = Number(url.searchParams.get('cursor') ?? '0');
+        const includeArchived = url.searchParams.get('include_archived') === 'true';
+        const matching = rows
+          .filter((u) => u.cursor_seq > cursor)
+          .filter((u) => includeArchived || !ARCHIVED_STATUSES.has(u.delivery_status))
+          .sort((a, b) => a.cursor_seq - b.cursor_seq);
+        const nextCursor = matching.reduce((m, u) => Math.max(m, u.cursor_seq), cursor);
+        return Promise.resolve(
+          jsonRes({
+            updates: matching,
+            next_cursor: nextCursor,
+            server_time: '2026-12-28T20:01:00Z',
+            unread_pending_count: matching.filter((u) => !u.seen_at).length,
+          })
+        );
+      }
+      const actionMatch = /^\/api\/v1\/voice\/updates\/([^/]+)\/action$/.exec(url.pathname);
+      if (actionMatch && init?.method === 'POST') {
+        const id = decodeURIComponent(actionMatch[1]!);
+        const body = JSON.parse((init.body as string) || '{}') as { action?: string };
+        if (body.action === 'play') {
+          playActions.push(id);
+        }
+        const idx = rows.findIndex((u) => u.id === id);
+        const updated = makeUpdate({
+          ...rows[idx]!,
+          seen_at: '2026-12-28T20:01:05Z',
+          revision: rows[idx]!.revision + 1,
+          cursor_seq: rows[idx]!.cursor_seq + 1,
+        });
+        rows[idx] = updated;
+        return Promise.resolve(jsonRes({ update: updated }));
+      }
+      return Promise.resolve(jsonRes({ error: { message: `unexpected: ${input}` } }, 500));
+    });
+
+    try {
+      el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+      el.store = store;
+      document.body.appendChild(el);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-alpha"]')).toBeTruthy();
+      });
+
+      rows.push(
+        makeUpdate({
+          id: 'upd-beta',
+          sender_agent_slug: 'Beta',
+          delivery_status: 'card_only',
+          seen_at: '2026-12-28T20:01:00Z',
+          cursor_seq: 12,
+          revision: 1,
+          created_at: '2026-12-28T20:01:00Z',
+        })
+      );
+
+      // Deliver duplicate WS proactive.card frames AND an SSE voice-proactive-wake for the same update.
+      deliverProactiveCardToController(controller, { update_id: 'upd-beta', cursor_seq: 12 });
+      deliverProactiveCardToController(controller, { update_id: 'upd-beta', cursor_seq: 12 });
+      stateManager.dispatchEvent(
+        new CustomEvent('voice-proactive-wake', {
+          detail: { data: { kind: 'update_changed', update_id: 'upd-beta', cursor_seq: 12 } },
+        })
+      );
+
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-beta"]')).toBeTruthy();
+      });
+      // Allow any queued refresh to drain.
+      await new Promise((r) => setTimeout(r, 20));
+      await el.updateComplete;
+
+      expect(el.shadowRoot!.querySelectorAll('[data-update-card="upd-beta"]')).toHaveLength(1);
+      const liveRegion = el.shadowRoot!.querySelector('[data-updates-live-region]')!;
+      expect(liveRegion.textContent?.trim()).toBe('1 new agent update');
+      expect(liveRegion.getAttribute('data-announcement-seq')).toBe('1');
+      expect(playActions).toEqual([]);
+    } finally {
+      controller.destroyForTests();
+    }
+  });
+
+  it('explicit Refresh button runs full cursor=0 paginated resync and recovers missed cards', async () => {
+    const store = getVoiceProactiveStore();
+    const listRequests: Array<{ cursor: number; includeArchived: boolean }> = [];
+    const allRows: VoiceProactiveUpdate[] = Array.from({ length: 55 }, (_, i) => {
+      const seq = i + 1;
+      return makeUpdate({
+        id: `upd-${seq}`,
+        delivery_status: 'card_only',
+        seen_at: '2026-12-28T20:00:00Z',
+        cursor_seq: seq,
+        revision: 1,
+        created_at: `2026-12-28T19:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z`,
+      });
+    });
+
+    // Initial mount sees only upd-55 at cursor 55 (simulating an earlier missed gap before 55).
+    let fullResyncMode = false;
+    fetchMock.mockImplementation((input: string) => {
+      const url = new URL(input, 'http://localhost');
+      const cursor = Number(url.searchParams.get('cursor') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '50');
+      const includeArchived = url.searchParams.get('include_archived') === 'true';
+      listRequests.push({ cursor, includeArchived });
+
+      if (!fullResyncMode) {
+        const initial = cursor === 0 ? [allRows[54]!] : [];
+        return Promise.resolve(
+          jsonRes({
+            updates: initial,
+            next_cursor: 55,
+            server_time: '2026-12-28T20:00:00Z',
+            unread_pending_count: 0,
+          })
+        );
+      }
+
+      const page = allRows.filter((u) => u.cursor_seq > cursor).slice(0, limit);
+      const nextCursor = page.reduce((m, u) => Math.max(m, u.cursor_seq), cursor);
+      return Promise.resolve(
+        jsonRes({
+          updates: page,
+          next_cursor: nextCursor,
+          server_time: '2026-12-28T20:01:00Z',
+          unread_pending_count: 0,
+        })
+      );
+    });
+
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-55"]')).toBeTruthy();
+    });
+    expect(el.shadowRoot?.querySelector('[data-update-card="upd-1"]')).toBeNull();
+
+    // Click explicit Refresh button -> must start at cursor=0 (include_archived=false) and paginate all 55 rows.
+    fullResyncMode = true;
+    const reqsBeforeClick = listRequests.length;
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-updates-refresh]')!.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-1"]')).toBeTruthy();
+    });
+    const refreshReqs = listRequests.slice(reqsBeforeClick);
+    expect(refreshReqs[0]).toEqual({ cursor: 0, includeArchived: false });
+    expect(refreshReqs[1]).toEqual({ cursor: 50, includeArchived: false });
+    expect(el.shadowRoot!.querySelectorAll('[data-update-card]')).toHaveLength(55);
+  });
+
+  it('preserves full-resync priority through refreshQueued when delta and full requests overlap in either order', async () => {
+    const store = getVoiceProactiveStore();
+    const listRequests: Array<{ cursor: number; includeArchived: boolean }> = [];
+    const gates: Array<ReturnType<typeof createDeferred<Response>>> = [];
+    let holdNext = false;
+
+    const initialRow = makeUpdate({
+      id: 'upd-1',
+      delivery_status: 'card_only',
+      seen_at: '2026-12-28T20:00:00Z',
+      cursor_seq: 10,
+      revision: 1,
+    });
+
+    fetchMock.mockImplementation(async (input: string) => {
+      const url = new URL(input, 'http://localhost');
+      const cursor = Number(url.searchParams.get('cursor') ?? '0');
+      const includeArchived = url.searchParams.get('include_archived') === 'true';
+      listRequests.push({ cursor, includeArchived });
+      if (holdNext) {
+        holdNext = false;
+        const gate = createDeferred<Response>();
+        gates.push(gate);
+        return gate.promise;
+      }
+      const matching = cursor < 10 ? [initialRow] : [];
+      return jsonRes({
+        updates: matching,
+        next_cursor: 10,
+        server_time: '2026-12-28T20:00:00Z',
+        unread_pending_count: 0,
+      });
+    });
+
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-1"]')).toBeTruthy();
+    });
+
+    // Direction 1: Delta in flight -> full resync queued -> another delta queued -> must drain as FULL (cursor=0).
+    const beforeDir1 = listRequests.length;
+    holdNext = true;
+    const deltaInFlight = el.loadUpdates(true);
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+
+    // Queue full resync, then a subsequent delta wake while the first delta is still in flight.
+    void el.loadUpdates(false);
+    void el.loadUpdates(true);
+
+    gates[0]!.resolve(
+      jsonRes({
+        updates: [],
+        next_cursor: 10,
+        server_time: '2026-12-28T20:01:00Z',
+        unread_pending_count: 0,
+      })
+    );
+    await deltaInFlight;
+    await vi.waitFor(() => {
+      expect(listRequests.length).toBeGreaterThanOrEqual(beforeDir1 + 2);
+    });
+    expect(listRequests[beforeDir1]).toEqual({ cursor: 10, includeArchived: true });
+    expect(listRequests[beforeDir1 + 1]).toEqual({ cursor: 0, includeArchived: false });
+
+    // Wait for full resync pagination to settle.
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Direction 2: Full in flight -> delta wake queued -> drains as delta from full snapshot's next_cursor.
+    const beforeDir2 = listRequests.length;
+    holdNext = true;
+    const fullInFlight = el.loadUpdates(false);
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+
+    void el.loadUpdates(true);
+
+    gates[1]!.resolve(
+      jsonRes({
+        updates: [initialRow],
+        next_cursor: 10,
+        server_time: '2026-12-28T20:02:00Z',
+        unread_pending_count: 0,
+      })
+    );
+    await fullInFlight;
+    await vi.waitFor(() => {
+      expect(listRequests.slice(beforeDir2)).toContainEqual({
+        cursor: 10,
+        includeArchived: true,
+      });
+    });
+    expect(listRequests[beforeDir2]).toEqual({ cursor: 0, includeArchived: false });
+  });
+
+  it('delayed full resync racing newer Dismiss or mark_seen lets the newer user action win', async () => {
+    const store = getVoiceProactiveStore();
+    const updA = makeUpdate({
+      id: 'upd-a',
+      delivery_status: 'card_only',
+      seen_at: '2026-12-28T20:00:00Z',
+      cursor_seq: 10,
+      revision: 1,
+    });
+    const updB = makeUpdate({
+      id: 'upd-b',
+      delivery_status: 'pending',
+      seen_at: null,
+      cursor_seq: 11,
+      revision: 1,
+    });
+
+    const delayedFullRead = createDeferred<Response>();
+    let holdFullRead = false;
+    let markSeenCount = 0;
+
+    fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      const url = new URL(input, 'http://localhost');
+      if (url.pathname === '/api/v1/voice/proactive/preferences') {
+        return jsonRes({ delivery_mode: 'spoken_when_eligible' });
+      }
+      if (url.pathname === '/api/v1/voice/updates' && (!init?.method || init.method === 'GET')) {
+        const cursor = Number(url.searchParams.get('cursor') ?? '0');
+        if (holdFullRead && cursor === 0) {
+          holdFullRead = false;
+          return delayedFullRead.promise;
+        }
+        return jsonRes({
+          updates: cursor === 0 ? [updA, updB] : [],
+          next_cursor: 11,
+          server_time: '2026-12-28T20:00:00Z',
+          unread_pending_count: cursor === 0 ? 1 : 0,
+        });
+      }
+      if (url.pathname === '/api/v1/voice/updates/upd-a/action' && init?.method === 'POST') {
+        return jsonRes({
+          update: makeUpdate({
+            ...updA,
+            delivery_status: 'dismissed',
+            revision: 2,
+            cursor_seq: 12,
+          }),
+        });
+      }
+      if (url.pathname === '/api/v1/voice/updates/upd-b/action' && init?.method === 'POST') {
+        markSeenCount++;
+        return jsonRes({
+          update: makeUpdate({
+            ...updB,
+            seen_at: '2026-12-28T20:00:05Z',
+            revision: 2,
+            cursor_seq: 13,
+          }),
+        });
+      }
+      return jsonRes({ error: { message: `unexpected: ${input}` } }, 500);
+    });
+
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-a"]')).toBeTruthy();
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-b"]')).toBeTruthy();
+    });
+    // Initial auto mark_seen for upd-b completes (rev 2).
+    await vi.waitFor(() => {
+      expect(markSeenCount).toBe(1);
+      expect(store.getState().unreadPendingCount).toBe(0);
+    });
+
+    // Start a full resync whose response is delayed and carries stale rev=1 for both upd-a and upd-b.
+    holdFullRead = true;
+    const staleFullPromise = el.loadUpdates(false);
+
+    // While the full resync is in flight, user clicks Dismiss on upd-a (rev 2).
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-a"]')!.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-a"]')).toBeNull();
+    });
+
+    // Now the delayed full resync resolves with stale rev=1 copies of upd-a (card_only) and upd-b (unseen).
+    delayedFullRead.resolve(
+      jsonRes({
+        updates: [updA, updB],
+        next_cursor: 11,
+        server_time: '2026-12-28T20:00:01Z',
+        unread_pending_count: 1,
+      })
+    );
+    await staleFullPromise;
+    await el.updateComplete;
+
+    // Newer Dismiss (rev 2) wins: upd-a stays dismissed and does NOT resurrect.
+    expect(el.shadowRoot?.querySelector('[data-update-card="upd-a"]')).toBeNull();
+    // Newer mark_seen (rev 2) wins: badge remains 0 and no duplicate mark_seen POST is sent.
+    expect(store.getState().unreadPendingCount).toBe(0);
+    expect(markSeenCount).toBe(1);
+  });
+
+  it('revoked or removed cards disappear on successful full resync via Refresh', async () => {
+    const store = getVoiceProactiveStore();
+    let rows: VoiceProactiveUpdate[] = [
+      makeUpdate({
+        id: 'upd-keep',
+        delivery_status: 'card_only',
+        seen_at: '2026-12-28T20:00:00Z',
+        cursor_seq: 10,
+      }),
+      makeUpdate({
+        id: 'upd-revoked',
+        delivery_status: 'card_only',
+        seen_at: '2026-12-28T20:00:00Z',
+        cursor_seq: 11,
+      }),
+    ];
+
+    fetchMock.mockImplementation((input: string) => {
+      const url = new URL(input, 'http://localhost');
+      const cursor = Number(url.searchParams.get('cursor') ?? '0');
+      const matching = rows.filter((u) => u.cursor_seq > cursor);
+      const nextCursor = matching.reduce((m, u) => Math.max(m, u.cursor_seq), cursor);
+      return Promise.resolve(
+        jsonRes({
+          updates: matching,
+          next_cursor: nextCursor,
+          server_time: '2026-12-28T20:00:00Z',
+          unread_pending_count: 0,
+        })
+      );
+    });
+
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-keep"]')).toBeTruthy();
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-revoked"]')).toBeTruthy();
+    });
+
+    // Server revokes/removes upd-revoked.
+    rows = [rows[0]!];
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-updates-refresh]')!.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-revoked"]')).toBeNull();
+    });
+    expect(el.shadowRoot?.querySelector('[data-update-card="upd-keep"]')).toBeTruthy();
+  });
+
+  it('resets cursor to full snapshot next_cursor so next delta wake after full resync does not skip intermediate rows', async () => {
+    const store = getVoiceProactiveStore();
+    const listRequests: Array<{ cursor: number; includeArchived: boolean }> = [];
+    const activeRow = makeUpdate({
+      id: 'upd-active',
+      delivery_status: 'card_only',
+      seen_at: '2026-12-28T20:00:00Z',
+      cursor_seq: 20,
+      revision: 1,
+    });
+    const rows: VoiceProactiveUpdate[] = [activeRow];
+    let phase: 'initial' | 'full' | 'delta_after_full' = 'initial';
+
+    fetchMock.mockImplementation((input: string) => {
+      const url = new URL(input, 'http://localhost');
+      const cursor = Number(url.searchParams.get('cursor') ?? '0');
+      const includeArchived = url.searchParams.get('include_archived') === 'true';
+      listRequests.push({ cursor, includeArchived });
+
+      if (phase === 'initial') {
+        // Prior state had cursor advanced to 50 (e.g. from an earlier archived/stale cursor).
+        return Promise.resolve(
+          jsonRes({
+            updates: cursor === 0 ? [activeRow] : [],
+            next_cursor: 50,
+            server_time: '2026-12-28T20:00:00Z',
+            unread_pending_count: 0,
+          })
+        );
+      }
+
+      if (phase === 'full') {
+        // Full resync (include_archived=false) returns active snapshot ending at next_cursor=20 (< 50).
+        return Promise.resolve(
+          jsonRes({
+            updates: cursor === 0 ? [activeRow] : [],
+            next_cursor: 20,
+            server_time: '2026-12-28T20:01:00Z',
+            unread_pending_count: 0,
+          })
+        );
+      }
+
+      const matching = rows
+        .filter((u) => u.cursor_seq > cursor)
+        .filter((u) => includeArchived || !ARCHIVED_STATUSES.has(u.delivery_status))
+        .sort((a, b) => a.cursor_seq - b.cursor_seq);
+      const nextCursor = matching.reduce((m, u) => Math.max(m, u.cursor_seq), cursor);
+      return Promise.resolve(
+        jsonRes({
+          updates: matching,
+          next_cursor: nextCursor,
+          server_time: '2026-12-28T20:02:00Z',
+          unread_pending_count: 0,
+        })
+      );
+    });
+
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-active"]')).toBeTruthy();
+    });
+
+    // Run explicit full Refresh -> next_cursor is 20 (lower than prior 50).
+    phase = 'full';
+    const beforeRefresh = listRequests.length;
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-updates-refresh]')!.click();
+    await vi.waitFor(() => {
+      expect(listRequests.length).toBeGreaterThan(beforeRefresh);
+    });
+    // Allow full refresh pagination to finish.
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Now an update with cursor_seq=35 (between 20 and stale 50) arrives on next delta wake.
+    phase = 'delta_after_full';
+    rows.push(
+      makeUpdate({
+        id: 'upd-after-full',
+        delivery_status: 'card_only',
+        seen_at: '2026-12-28T20:02:00Z',
+        cursor_seq: 35,
+        revision: 1,
+        created_at: '2026-12-28T20:02:00Z',
+      })
+    );
+    const beforeDelta = listRequests.length;
+    stateManager.dispatchEvent(
+      new CustomEvent('voice-proactive-wake', {
+        detail: { data: { kind: 'update_changed', update_id: 'upd-after-full', cursor_seq: 35 } },
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(listRequests.length).toBeGreaterThan(beforeDelta);
+    });
+    // Cursor MUST be 20 (from full snapshot), NOT stale 50 retained by Math.max.
+    expect(listRequests[beforeDelta]).toEqual({ cursor: 20, includeArchived: true });
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-after-full"]')).toBeTruthy();
+    });
+  });
+
+  it('preserves hidden-panel behavior: WS proactive.card renders card and increments badge without sending mark_seen until visible', async () => {
+    const store = getVoiceProactiveStore();
+    const controller = new VoiceController();
+    const rows: VoiceProactiveUpdate[] = [
+      makeUpdate({
+        id: 'upd-alpha',
+        delivery_status: 'card_only',
+        seen_at: '2026-12-28T20:00:00Z',
+        cursor_seq: 10,
+        revision: 1,
+      }),
+    ];
+    const markSeenCalls: string[] = [];
+
+    fetchMock.mockImplementation((input: string, init?: RequestInit) => {
+      const url = new URL(input, 'http://localhost');
+      if (url.pathname === '/api/v1/voice/proactive/preferences') {
+        return Promise.resolve(jsonRes({ delivery_mode: 'spoken_when_eligible' }));
+      }
+      if (url.pathname.startsWith('/api/v1/voice/proactive/devices/')) {
+        return Promise.resolve(
+          jsonRes({
+            owner_user_id: 'user-1',
+            installation_id: store.getState().installationId,
+            device_label: 'This device',
+            allow_announcements: true,
+            muted: false,
+            revision: 1,
+          })
+        );
+      }
+      if (url.pathname === '/api/v1/voice/updates' && (!init?.method || init.method === 'GET')) {
+        const cursor = Number(url.searchParams.get('cursor') ?? '0');
+        const includeArchived = url.searchParams.get('include_archived') === 'true';
+        const matching = rows
+          .filter((u) => u.cursor_seq > cursor)
+          .filter((u) => includeArchived || !ARCHIVED_STATUSES.has(u.delivery_status))
+          .sort((a, b) => a.cursor_seq - b.cursor_seq);
+        const nextCursor = matching.reduce((m, u) => Math.max(m, u.cursor_seq), cursor);
+        return Promise.resolve(
+          jsonRes({
+            updates: matching,
+            next_cursor: nextCursor,
+            server_time: '2026-12-28T20:01:00Z',
+            unread_pending_count: matching.filter((u) => !u.seen_at).length,
+          })
+        );
+      }
+      const actionMatch = /^\/api\/v1\/voice\/updates\/([^/]+)\/action$/.exec(url.pathname);
+      if (actionMatch && init?.method === 'POST') {
+        const id = decodeURIComponent(actionMatch[1]!);
+        markSeenCalls.push(id);
+        const idx = rows.findIndex((u) => u.id === id);
+        const updated = makeUpdate({
+          ...rows[idx]!,
+          seen_at: '2026-12-28T20:02:00Z',
+          revision: rows[idx]!.revision + 1,
+          cursor_seq: 13,
+        });
+        rows[idx] = updated;
+        return Promise.resolve(jsonRes({ update: updated }));
+      }
+      return Promise.resolve(jsonRes({ error: { message: `unexpected: ${input}` } }, 500));
+    });
+
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const setVisibility = (state: DocumentVisibilityState): void => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => state,
+      });
+    };
+
+    try {
+      el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+      el.store = store;
+      document.body.appendChild(el);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-alpha"]')).toBeTruthy();
+      });
+
+      // Tab becomes hidden before Sender B arrives.
+      setVisibility('hidden');
+      rows.push(
+        makeUpdate({
+          id: 'upd-beta-hidden',
+          sender_agent_slug: 'BetaHidden',
+          delivery_status: 'pending',
+          seen_at: null,
+          cursor_seq: 12,
+          revision: 1,
+          created_at: '2026-12-28T20:01:00Z',
+        })
+      );
+
+      deliverProactiveCardToController(controller, {
+        update_id: 'upd-beta-hidden',
+        cursor_seq: 12,
+      });
+
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('[data-update-card="upd-beta-hidden"]')).toBeTruthy();
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      // While hidden: card is rendered, badge is 1, and NO mark_seen POST was sent.
+      expect(store.getState().unreadPendingCount).toBe(1);
+      expect(markSeenCalls).toEqual([]);
+
+      // Returning to visible triggers mark_seen and drops badge to 0.
+      setVisibility('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      // Also wake via store visibility path if voiceModeEnabled() is false in test env.
+      stateManager.dispatchEvent(
+        new CustomEvent('voice-proactive-wake', { detail: { data: { kind: 'visibility' } } })
+      );
+
+      await vi.waitFor(() => {
+        expect(markSeenCalls).toEqual(['upd-beta-hidden']);
+        expect(store.getState().unreadPendingCount).toBe(0);
+      });
+    } finally {
+      if (originalVisibility) {
+        Object.defineProperty(document, 'visibilityState', originalVisibility);
+      } else {
+        delete (document as unknown as { visibilityState?: unknown }).visibilityState;
+      }
+      controller.destroyForTests();
+    }
+  });
+
+  it('Refresh traverses empty advancing filtered page to render authorized B and never drops existing cards on a capped partial resync', async () => {
+    const store = getVoiceProactiveStore();
+    const existingA = makeUpdate({
+      id: 'upd-existing-a',
+      sender_agent_slug: 'Alpha',
+      delivery_status: 'card_only',
+      seen_at: '2026-12-28T20:00:00Z',
+      cursor_seq: 10,
+      revision: 1,
+    });
+    const authorizedB = makeUpdate({
+      id: 'upd-authorized-b',
+      sender_agent_slug: 'Beta',
+      delivery_status: 'pending',
+      seen_at: '2026-12-28T20:01:00Z',
+      cursor_seq: 60,
+      revision: 1,
+      created_at: '2026-12-28T20:01:00Z',
+    });
+
+    let mode: 'initial' | 'empty_advancing' | 'capped_partial' = 'initial';
+    fetchMock.mockImplementation((input: string) => {
+      const url = new URL(input, 'http://localhost');
+      const cursor = Number(url.searchParams.get('cursor') ?? '0');
+
+      if (mode === 'initial') {
+        return Promise.resolve(
+          jsonRes({
+            updates: cursor === 0 ? [existingA] : [],
+            next_cursor: 10,
+            server_time: '2026-12-28T20:00:00Z',
+            unread_pending_count: 0,
+          })
+        );
+      }
+
+      if (mode === 'empty_advancing') {
+        if (cursor === 0) {
+          // Page 1: completely filtered by Hub access/expiry; cursor strictly advances to 50.
+          return Promise.resolve(
+            jsonRes({
+              updates: [],
+              next_cursor: 50,
+              server_time: '2026-12-28T20:01:00Z',
+              unread_pending_count: 0,
+            })
+          );
+        }
+        if (cursor === 50) {
+          return Promise.resolve(
+            jsonRes({
+              updates: [authorizedB],
+              next_cursor: 60,
+              server_time: '2026-12-28T20:01:01Z',
+              unread_pending_count: 0,
+            })
+          );
+        }
+        return Promise.resolve(
+          jsonRes({
+            updates: [],
+            next_cursor: 60,
+            server_time: '2026-12-28T20:01:02Z',
+            unread_pending_count: 0,
+          })
+        );
+      }
+
+      // capped_partial: 20+ advancing pages so maxPages=20 cap triggers without ever reaching authorizedB.
+      const next = cursor + 1;
+      return Promise.resolve(
+        jsonRes({
+          updates: [],
+          next_cursor: next,
+          server_time: '2026-12-28T20:02:00Z',
+          unread_pending_count: 0,
+        })
+      );
+    });
+
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-existing-a"]')).toBeTruthy();
+    });
+
+    // 1. Refresh crosses empty advancing page and renders authorized B (while dropping removed A).
+    mode = 'empty_advancing';
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-updates-refresh]')!.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-authorized-b"]')).toBeTruthy();
+    });
+    expect(el.shadowRoot?.querySelector('[data-update-card="upd-existing-a"]')).toBeNull();
+
+    // 2. Capped partial full resync (maxPages reached while cursor still advancing) must NOT drop authorized B.
+    mode = 'capped_partial';
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-updates-refresh]')!.click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-updates-refresh]')?.getAttribute('aria-disabled')
+      ).toBe('false');
+    });
+    expect(el.shadowRoot?.querySelector('[data-update-card="upd-authorized-b"]')).toBeTruthy();
+  });
+
+  it('action="play" returning higher cursor_seq does not advance panel cursor or skip delayed-wake unseen update B', async () => {
+    const store = getVoiceProactiveStore();
+    const listRequestCursors: number[] = [];
+    const updA = makeUpdate({
+      id: 'upd-play-a',
+      delivery_status: 'card_only',
+      seen_at: '2026-12-28T20:00:00Z',
+      cursor_seq: 10,
+      revision: 1,
+    });
+    const updB = makeUpdate({
+      id: 'upd-delayed-b',
+      delivery_status: 'card_only',
+      seen_at: '2026-12-28T20:01:00Z',
+      cursor_seq: 21,
+      revision: 1,
+      summary: 'Delayed unseen update B after play',
+      created_at: '2026-12-28T20:01:00Z',
+    });
+    const rows: VoiceProactiveUpdate[] = [updA];
+
+    fetchMock.mockImplementation((input: string, init?: RequestInit) => {
+      const url = new URL(input, 'http://localhost');
+      if (url.pathname === '/api/v1/voice/updates' && (!init?.method || init.method === 'GET')) {
+        const cursor = Number(url.searchParams.get('cursor') ?? '0');
+        listRequestCursors.push(cursor);
+        const matching = rows
+          .filter((u) => u.cursor_seq > cursor)
+          .sort((a, b) => a.cursor_seq - b.cursor_seq);
+        const nextCursor = matching.reduce((m, u) => Math.max(m, u.cursor_seq), cursor);
+        return Promise.resolve(
+          jsonRes({
+            updates: matching,
+            next_cursor: nextCursor,
+            server_time: '2026-12-28T20:01:00Z',
+            unread_pending_count: 0,
+          })
+        );
+      }
+      if (url.pathname === '/api/v1/voice/updates/upd-play-a/action' && init?.method === 'POST') {
+        const body = JSON.parse((init.body as string) || '{}') as { action?: string };
+        expect(body.action).toBe('play');
+        const updated = makeUpdate({
+          ...updA,
+          delivery_status: 'claiming',
+          revision: 2,
+          cursor_seq: 22,
+        });
+        rows[0] = updated;
+        return Promise.resolve(jsonRes({ update: updated }));
+      }
+      return Promise.resolve(jsonRes({ error: { message: `unexpected: ${input}` } }, 500));
+    });
+
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    el.manualPlayController = {
+      getManualPlayBinding: () => ({
+        connected: true,
+        playbackOwner: true,
+        installationId: store.getState().installationId,
+        deviceId: 'vd_test_play',
+        sessionId: 'vs_test_play',
+        sessionEpoch: 1,
+        leaseGeneration: 1,
+      }),
+      subscribe: () => () => {},
+    };
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-play-a"]')).toBeTruthy();
+    });
+
+    // B is inserted at cursor_seq 21 before Play on A bumps A to cursor_seq 22.
+    rows.push(updB);
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-play="upd-play-a"]')!.click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-update-card="upd-play-a"] [data-update-status-badge]')
+          ?.textContent
+      ).toContain('Playing');
+    });
+
+    const beforeWake = listRequestCursors.length;
+    stateManager.dispatchEvent(
+      new CustomEvent('voice-proactive-wake', {
+        detail: { data: { kind: 'update_changed', update_id: 'upd-delayed-b', cursor_seq: 21 } },
+      })
+    );
+    await vi.waitFor(() => {
+      expect(listRequestCursors.length).toBeGreaterThan(beforeWake);
+    });
+    // Panel cursor stayed at 10 (not jumped to 22 by action="play"), so B at 21 is fetched and rendered.
+    expect(listRequestCursors[beforeWake]).toBe(10);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-delayed-b"]')).toBeTruthy();
+    });
   });
 });
