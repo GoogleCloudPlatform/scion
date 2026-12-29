@@ -6213,6 +6213,7 @@ export class VoiceController {
    */
   async prepareManualPlayOutput(options?: {
     timeoutMs?: number;
+    isStillCurrent?: () => boolean;
   }): Promise<ManualPlayOutputReadyResult> {
     if (this.reconnectNeedsPreflight) {
       return {
@@ -6385,6 +6386,14 @@ export class VoiceController {
           feedback: AUDIO_UNLOCK_FAILED_COPY,
         };
       }
+    }
+
+    if (options?.isStillCurrent && !options.isStillCurrent()) {
+      return {
+        ok: false,
+        reason: 'aborted',
+        feedback: '',
+      };
     }
 
     const needsHubAudioReady =
@@ -7556,6 +7565,8 @@ export class VoiceController {
     if (this.awayWhileHidden) return;
     if (this.outputInterrupted && this.audioEngine.isOutputRunning?.() === true) {
       // Output recovered on its own after an interruption of an armed tab.
+      // `hubAudioReadySyncNeeded` intentionally remains true until an explicit
+      // `activity.update(audio_ready: true)` re-arms Hub `s.audioReady`.
       this.outputInterrupted = false;
       this.audioReadyValue = true;
     }

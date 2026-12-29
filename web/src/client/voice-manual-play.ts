@@ -103,7 +103,8 @@ export type ManualPlayOutputReadyFailureReason =
   | 'proactive_not_granted'
   | 'lease_changed_during_resume'
   | 'audio_unlock_failed'
-  | 'audio_unlock_timed_out';
+  | 'audio_unlock_timed_out'
+  | 'aborted';
 
 export type ManualPlayOutputReadyResult =
   | {

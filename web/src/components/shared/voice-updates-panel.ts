@@ -26,6 +26,7 @@ import type { VoiceControllerState } from '../../client/voice-controller.js';
 import { getLoadedVoiceControllerModule } from '../../client/voice-controller-loader.js';
 import {
   AUDIO_UNAVAILABLE_COPY,
+  AUDIO_UNLOCK_FAILED_COPY,
   isBusyRefusalReason,
   LEASE_CHANGED_STILL_OWNER_COPY,
   manualPlayBindingsMatch,
@@ -228,7 +229,10 @@ export interface VoiceManualPlayControllerSeam {
   getManualPlayBinding(): VoiceManualPlayBinding;
   subscribe(listener: (state: VoiceControllerState) => void): () => void;
   stopPlayback?(reason?: string): void;
-  prepareManualPlayOutput?(options?: { timeoutMs?: number }): Promise<ManualPlayOutputReadyResult>;
+  prepareManualPlayOutput?(options?: {
+    timeoutMs?: number;
+    isStillCurrent?: () => boolean;
+  }): Promise<ManualPlayOutputReadyResult>;
 }
 
 interface CardPlayNotice {
@@ -1197,13 +1201,31 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       this.unlockingPlayUpdateId = update.id;
       this.manualPlayRevision++;
 
+      const isUnlockStillCurrent = (): boolean => {
+        if (!this.connected || !this.isConnected || this.staleError) return false;
+        if (this.manualPlayTracker !== tracker) return false;
+        if (this.unlockingPlayToken !== unlockToken) return false;
+        if (this.storeState?.muted) return false;
+        if (tracker.isInFlight(update.id)) return false;
+        if (this.activeManualPlayController() !== ctrl) return false;
+        const latest = this.updates.find((u) => u.id === update.id);
+        return Boolean(latest && isActionableStatus(latest) && latest.revision === update.revision);
+      };
+
       let prep: ManualPlayOutputReadyResult;
       try {
-        prep = await ctrl.prepareManualPlayOutput(
-          this.manualPlayUnlockTimeoutMs !== undefined
+        prep = await ctrl.prepareManualPlayOutput({
+          ...(this.manualPlayUnlockTimeoutMs !== undefined
             ? { timeoutMs: this.manualPlayUnlockTimeoutMs }
-            : undefined
-        );
+            : {}),
+          isStillCurrent: isUnlockStillCurrent,
+        });
+      } catch {
+        prep = {
+          ok: false,
+          reason: 'audio_unlock_failed',
+          feedback: AUDIO_UNLOCK_FAILED_COPY,
+        };
       } finally {
         if (this.unlockingPlayToken === unlockToken) {
           this.unlockingPlayUpdateId = null;
@@ -1240,8 +1262,10 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       }
 
       if (!prep.ok) {
-        this.setPlayNotice(update.id, prep.feedback);
-        this.announceStatus(prep.feedback);
+        if (prep.feedback) {
+          this.setPlayNotice(update.id, prep.feedback);
+          this.announceStatus(prep.feedback);
+        }
         return;
       }
 

@@ -1174,11 +1174,20 @@ describe('ScionVoiceUpdatesPanel suspended audio output unlock (ptone/scion#1320
       hub.emitSseWake({ kind: 'update_changed', cursor_seq: hub.cursorSeq });
       await flushMicrotasks(12);
 
+      const framesBefore = hub.receivedWireFrames.length;
       audioEngine.outputRunning = true;
       deferred.resolve(true);
       await flushMicrotasks(16);
       await panel.updateComplete;
 
+      expect(
+        hub.receivedWireFrames
+          .slice(framesBefore)
+          .filter((f) => f.audio_ready === true)
+          .map((f) => f.type)
+      ).toEqual([]);
+      expect(hub.audioReady).toBe(false);
+      expect(hub.lastReadinessMs).toBeNull();
       expect(hub.actionPostRequests.filter((r) => r.body.action === 'play')).toHaveLength(0);
       panel.remove();
     }
@@ -1202,11 +1211,20 @@ describe('ScionVoiceUpdatesPanel suspended audio output unlock (ptone/scion#1320
       hub.emitSseWake({ kind: 'update_changed', cursor_seq: hub.cursorSeq });
       await flushMicrotasks(12);
 
+      const framesBefore = hub.receivedWireFrames.length;
       audioEngine.outputRunning = true;
       deferred.resolve(true);
       await flushMicrotasks(16);
       await panel.updateComplete;
 
+      expect(
+        hub.receivedWireFrames
+          .slice(framesBefore)
+          .filter((f) => f.audio_ready === true)
+          .map((f) => f.type)
+      ).toEqual([]);
+      expect(hub.audioReady).toBe(false);
+      expect(hub.lastReadinessMs).toBeNull();
       expect(hub.actionPostRequests.filter((r) => r.body.action === 'play')).toHaveLength(0);
       panel.remove();
     }
@@ -1222,10 +1240,19 @@ describe('ScionVoiceUpdatesPanel suspended audio output unlock (ptone/scion#1320
       await flushMicrotasks(4);
 
       panel.remove();
+      const framesBefore = hub.receivedWireFrames.length;
       audioEngine.outputRunning = true;
       deferred.resolve(true);
       await flushMicrotasks(16);
 
+      expect(
+        hub.receivedWireFrames
+          .slice(framesBefore)
+          .filter((f) => f.audio_ready === true)
+          .map((f) => f.type)
+      ).toEqual([]);
+      expect(hub.audioReady).toBe(false);
+      expect(hub.lastReadinessMs).toBeNull();
       expect(hub.actionPostRequests.filter((r) => r.body.action === 'play')).toHaveLength(0);
     }
   });
@@ -1262,11 +1289,20 @@ describe('ScionVoiceUpdatesPanel suspended audio output unlock (ptone/scion#1320
     await store.hydrateDevicePermission();
     await flushMicrotasks(8);
 
+    const framesBefore = hub.receivedWireFrames.length;
     audioEngine.outputRunning = true;
     deferred.resolve(true);
     await flushMicrotasks(16);
     await panel.updateComplete;
 
+    expect(
+      hub.receivedWireFrames
+        .slice(framesBefore)
+        .filter((f) => f.audio_ready === true)
+        .map((f) => f.type)
+    ).toEqual([]);
+    expect(hub.audioReady).toBe(false);
+    expect(hub.lastReadinessMs).toBeNull();
     expect(hub.actionPostRequests).toHaveLength(0);
     expect(playNoticeText(panel, 'upd-mute')).toBe('Muted on this device. Unmute to play.');
   });
