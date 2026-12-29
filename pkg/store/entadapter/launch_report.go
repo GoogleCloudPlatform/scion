@@ -467,8 +467,9 @@ func (s *AgentStore) applyLaunchReportPreRunning(ctx context.Context, ltx *launc
 		} else if current.Message != "" {
 			upd.SetMessage("")
 		}
-		if current.StalledFromActivity != "" {
+		if current.StalledFromActivity != "" || current.StallReason != nil {
 			upd.SetStalledFromActivity("")
+			upd.ClearStallReason()
 		}
 		withStartEndClearsMemory(upd, current)
 		if ownerToSet != "" {

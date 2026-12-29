@@ -16,9 +16,12 @@ package commands
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/conduit"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks/handlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 )
 
@@ -26,8 +29,35 @@ import (
 // marker. It matches the runtime buffer's probe interval.
 const readyWatchPollInterval = 500 * time.Millisecond
 
+// readyWatchLatePollInterval is the slower poll cadence used after a
+// hook-mode readiness timeout is reported while waiting for a late
+// SessionStart marker to retract the stall.
+const readyWatchLatePollInterval = 2 * time.Second
+
 // readyWatchReportTimeout bounds one hub status report from the watcher.
 const readyWatchReportTimeout = 10 * time.Second
+
+// sessionStartTimeoutReason is the readiness failure reason reported when a
+// hook-mode harness does not reach SessionStart within ReadyDeadline.
+const sessionStartTimeoutReason = "session_start_timeout"
+
+// experimentSessionStartStallDetection mirrors experiments.SessionStartStallDetection
+// without pulling pkg/experiments into the sciontool binary.
+const experimentSessionStartStallDetection = "lifecycle.session_start_stall_detection"
+
+// hubExperimentEnabled reports whether name appears in the comma-separated
+// SCION_HUB_EXPERIMENTS environment variable.
+func hubExperimentEnabled(getenv func(string) string, name string) bool {
+	if getenv == nil || name == "" {
+		return false
+	}
+	for _, entry := range strings.Split(getenv(conduit.EnvHubExperiments), ",") {
+		if strings.TrimSpace(entry) == name {
+			return true
+		}
+	}
+	return false
+}
 
 // readyWatchConfig drives watchHarnessReady. It uses the same readiness
 // decision as the runtime message buffer (pkg/agent/harness_ready.go): the
@@ -55,6 +85,15 @@ type readyWatchConfig struct {
 	Start time.Time
 
 	PollInterval time.Duration // zero uses readyWatchPollInterval
+	// LatePollInterval is the poll cadence after ReadinessFailed is reported
+	// while waiting for a late ready marker. Zero uses readyWatchLatePollInterval.
+	LatePollInterval time.Duration
+	// SessionStartStallDetection enables strict hook-mode readiness timeout
+	// reporting (lifecycle.session_start_stall_detection): at Deadline without
+	// a ready marker, keep local activity initializing, report ReadinessFailed
+	// to the Hub, and keep polling for a late marker instead of falling
+	// through with "assuming ready".
+	SessionStartStallDetection bool
 	// Settle is the wait after the signal: after Start in settle mode,
 	// after the ready marker's mtime in hook mode. Used as given; zero
 	// means ready at the signal.
@@ -75,6 +114,12 @@ type readyWatchConfig struct {
 	ReplaceLocal func(from, to state.Activity) (bool, error)
 	// Report sends running/<activity> to the hub. Nil without a hub.
 	Report func(ctx context.Context, activity state.Activity, message string) error
+	// CapturePaneTail returns a bounded raw snippet of the harness tmux pane
+	// for readiness-timeout diagnostics. Nil skips pane capture.
+	CapturePaneTail func(ctx context.Context) string
+	// ReportReadinessFailed sends a readiness-timeout status report to the
+	// hub while keeping local activity initializing. Nil without a hub.
+	ReportReadinessFailed func(ctx context.Context, reason, message string) error
 }
 
 // readyWatchOutcome says how a watch ended; used by tests and logs.
@@ -124,6 +169,10 @@ func watchHarnessReady(ctx context.Context, cfg readyWatchConfig) readyWatchOutc
 	if poll <= 0 {
 		poll = readyWatchPollInterval
 	}
+	latePoll := cfg.LatePollInterval
+	if latePoll <= 0 {
+		latePoll = readyWatchLatePollInterval
+	}
 	settle := cfg.Settle
 	if settle < 0 {
 		settle = 0
@@ -149,6 +198,8 @@ func watchHarnessReady(ctx context.Context, cfg readyWatchConfig) readyWatchOutc
 	first := true
 	markerAtStart := false
 	markerSeen := false
+	latePollStarted := false
+	readinessFailedReported := false
 	var firstSeenAt time.Time
 	for {
 		now := time.Now()
@@ -169,7 +220,7 @@ func watchHarnessReady(ctx context.Context, cfg readyWatchConfig) readyWatchOutc
 		}
 		switch {
 		case markerSeen && !now.Before(markerAt.Add(settle)):
-			if markerAtStart {
+			if markerAtStart || readinessFailedReported {
 				syncLocalActivity(ctx, cfg)
 			}
 			markReady(ctx, cfg, "Harness ready")
@@ -185,10 +236,28 @@ func watchHarnessReady(ctx context.Context, cfg readyWatchConfig) readyWatchOutc
 			log.Debug("Harness readiness: settle period elapsed")
 			return readyOutcomeSettled
 		case hookMode && !markerSeen && !now.Before(cfg.Start.Add(deadline)):
-			if markReady(ctx, cfg, "Harness readiness not confirmed by deadline; assuming ready") {
-				log.Info("Harness readiness: no ready hook event within %s; reporting %s", deadline, readyTargetActivity(cfg))
+			if !cfg.SessionStartStallDetection {
+				if markReady(ctx, cfg, "Harness readiness not confirmed by deadline; assuming ready") {
+					log.Info("Harness readiness: no ready hook event within %s; reporting %s", deadline, readyTargetActivity(cfg))
+				}
+				return readyOutcomeDeadline
 			}
-			return readyOutcomeDeadline
+			if !latePollStarted {
+				latePollStarted = true
+				ticker.Reset(latePoll)
+			}
+			if !readinessFailedReported {
+				// Only report readiness failure if local activity is still initializing.
+				if cfg.LocalActivity != nil && cfg.LocalActivity() != state.ActivityInitializing {
+					readinessFailedReported = true
+				} else {
+					msg := buildReadinessTimeoutMessage(ctx, cfg)
+					log.Info("Harness readiness: no ready hook event within %s; reporting readiness failure (%s)", deadline, sessionStartTimeoutReason)
+					if reportReadinessFailed(ctx, cfg, sessionStartTimeoutReason, msg) {
+						readinessFailedReported = true
+					}
+				}
+			}
 		}
 		first = false
 		select {
@@ -197,6 +266,30 @@ func watchHarnessReady(ctx context.Context, cfg readyWatchConfig) readyWatchOutc
 		case <-ticker.C:
 		}
 	}
+}
+
+func buildReadinessTimeoutMessage(ctx context.Context, cfg readyWatchConfig) string {
+	var tail string
+	if cfg.CapturePaneTail != nil {
+		tail = cfg.CapturePaneTail(ctx)
+	}
+	if strings.TrimSpace(tail) == "" {
+		return "Harness did not reach SessionStart within readiness deadline"
+	}
+	return handlers.FormatHarnessErrorReason(sessionStartTimeoutReason, tail)
+}
+
+func reportReadinessFailed(ctx context.Context, cfg readyWatchConfig, reason, message string) bool {
+	if cfg.ReportReadinessFailed == nil || ctx.Err() != nil {
+		return true
+	}
+	rctx, cancel := context.WithTimeout(ctx, readyWatchReportTimeout)
+	defer cancel()
+	if err := cfg.ReportReadinessFailed(rctx, reason, message); err != nil {
+		log.Error("Harness readiness: reporting readiness failure (%s) to Hub: %v", reason, err)
+		return false
+	}
+	return true
 }
 
 // readyTargetActivity returns the activity markReady transitions initializing

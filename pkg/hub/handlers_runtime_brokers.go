@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/convertadopt"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sessionstall"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/workspacesync"
 	scionruntime "github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -2113,11 +2114,7 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 							statusUpdate.Activity = agentHB.Activity
 						}
 					}
-					if agent.Activity == string(state.ActivityStalled) && statusUpdate.Activity == "" &&
-						agent.Message == state.StalledNoHookActivityHint &&
-						hbPhase != state.PhaseStopped && hbPhase != state.PhaseError {
-						statusUpdate.Message = ""
-					}
+					sessionstall.PreserveHeartbeatMessage(agent, &statusUpdate, hbPhase)
 				}
 			} else if !agentInTerminalPhase && !agentSuspended && !agentReincarnating && !agentDeleting {
 				// Legacy path: no structured fields, derive from ContainerStatus

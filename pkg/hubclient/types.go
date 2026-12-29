@@ -95,6 +95,9 @@ type Agent struct {
 	// StalledFromActivity is the activity the agent had when the Hub marked
 	// it stalled; empty when it is not stalled.
 	StalledFromActivity string `json:"stalledFromActivity,omitempty"`
+	// StallReason records why the agent entered stalled (for example
+	// "session_start_timeout"); nil when unset.
+	StallReason *string `json:"stallReason,omitempty"`
 	// ProvisionedOnly is true when the agent was provisioned but not
 	// started (ptone/scion#2929). Absent from Hubs that predate it (decodes
 	// as false). No omitempty: re-encoding keeps an explicit false so a

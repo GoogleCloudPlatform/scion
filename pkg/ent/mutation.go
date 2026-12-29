@@ -4760,6 +4760,8 @@ type AgentMutation struct {
 	exit_reason                *string
 	runtime_state              *string
 	stalled_from_activity      *string
+	stall_reason               *string
+	session_confirmed_at       *time.Time
 	suspend_reason             *string
 	suspend_policy             *agent.SuspendPolicy
 	current_turns              *int
@@ -6003,6 +6005,104 @@ func (m *AgentMutation) StalledFromActivityCleared() bool {
 func (m *AgentMutation) ResetStalledFromActivity() {
 	m.stalled_from_activity = nil
 	delete(m.clearedFields, agent.FieldStalledFromActivity)
+}
+
+// SetStallReason sets the "stall_reason" field.
+func (m *AgentMutation) SetStallReason(s string) {
+	m.stall_reason = &s
+}
+
+// StallReason returns the value of the "stall_reason" field in the mutation.
+func (m *AgentMutation) StallReason() (r string, exists bool) {
+	v := m.stall_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStallReason returns the old "stall_reason" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldStallReason(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStallReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStallReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStallReason: %w", err)
+	}
+	return oldValue.StallReason, nil
+}
+
+// ClearStallReason clears the value of the "stall_reason" field.
+func (m *AgentMutation) ClearStallReason() {
+	m.stall_reason = nil
+	m.clearedFields[agent.FieldStallReason] = struct{}{}
+}
+
+// StallReasonCleared returns if the "stall_reason" field was cleared in this mutation.
+func (m *AgentMutation) StallReasonCleared() bool {
+	_, ok := m.clearedFields[agent.FieldStallReason]
+	return ok
+}
+
+// ResetStallReason resets all changes to the "stall_reason" field.
+func (m *AgentMutation) ResetStallReason() {
+	m.stall_reason = nil
+	delete(m.clearedFields, agent.FieldStallReason)
+}
+
+// SetSessionConfirmedAt sets the "session_confirmed_at" field.
+func (m *AgentMutation) SetSessionConfirmedAt(t time.Time) {
+	m.session_confirmed_at = &t
+}
+
+// SessionConfirmedAt returns the value of the "session_confirmed_at" field in the mutation.
+func (m *AgentMutation) SessionConfirmedAt() (r time.Time, exists bool) {
+	v := m.session_confirmed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSessionConfirmedAt returns the old "session_confirmed_at" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldSessionConfirmedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSessionConfirmedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSessionConfirmedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSessionConfirmedAt: %w", err)
+	}
+	return oldValue.SessionConfirmedAt, nil
+}
+
+// ClearSessionConfirmedAt clears the value of the "session_confirmed_at" field.
+func (m *AgentMutation) ClearSessionConfirmedAt() {
+	m.session_confirmed_at = nil
+	m.clearedFields[agent.FieldSessionConfirmedAt] = struct{}{}
+}
+
+// SessionConfirmedAtCleared returns if the "session_confirmed_at" field was cleared in this mutation.
+func (m *AgentMutation) SessionConfirmedAtCleared() bool {
+	_, ok := m.clearedFields[agent.FieldSessionConfirmedAt]
+	return ok
+}
+
+// ResetSessionConfirmedAt resets all changes to the "session_confirmed_at" field.
+func (m *AgentMutation) ResetSessionConfirmedAt() {
+	m.session_confirmed_at = nil
+	delete(m.clearedFields, agent.FieldSessionConfirmedAt)
 }
 
 // SetSuspendReason sets the "suspend_reason" field.
@@ -10606,7 +10706,7 @@ func (m *AgentMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AgentMutation) Fields() []string {
-	fields := make([]string, 0, 109)
+	fields := make([]string, 0, 111)
 	if m.fixture_root_id != nil {
 		fields = append(fields, agent.FieldFixtureRootID)
 	}
@@ -10672,6 +10772,12 @@ func (m *AgentMutation) Fields() []string {
 	}
 	if m.stalled_from_activity != nil {
 		fields = append(fields, agent.FieldStalledFromActivity)
+	}
+	if m.stall_reason != nil {
+		fields = append(fields, agent.FieldStallReason)
+	}
+	if m.session_confirmed_at != nil {
+		fields = append(fields, agent.FieldSessionConfirmedAt)
 	}
 	if m.suspend_reason != nil {
 		fields = append(fields, agent.FieldSuspendReason)
@@ -10986,6 +11092,10 @@ func (m *AgentMutation) Field(name string) (ent.Value, bool) {
 		return m.RuntimeState()
 	case agent.FieldStalledFromActivity:
 		return m.StalledFromActivity()
+	case agent.FieldStallReason:
+		return m.StallReason()
+	case agent.FieldSessionConfirmedAt:
+		return m.SessionConfirmedAt()
 	case agent.FieldSuspendReason:
 		return m.SuspendReason()
 	case agent.FieldSuspendPolicy:
@@ -11213,6 +11323,10 @@ func (m *AgentMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldRuntimeState(ctx)
 	case agent.FieldStalledFromActivity:
 		return m.OldStalledFromActivity(ctx)
+	case agent.FieldStallReason:
+		return m.OldStallReason(ctx)
+	case agent.FieldSessionConfirmedAt:
+		return m.OldSessionConfirmedAt(ctx)
 	case agent.FieldSuspendReason:
 		return m.OldSuspendReason(ctx)
 	case agent.FieldSuspendPolicy:
@@ -11549,6 +11663,20 @@ func (m *AgentMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetStalledFromActivity(v)
+		return nil
+	case agent.FieldStallReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStallReason(v)
+		return nil
+	case agent.FieldSessionConfirmedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSessionConfirmedAt(v)
 		return nil
 	case agent.FieldSuspendReason:
 		v, ok := value.(string)
@@ -12336,6 +12464,12 @@ func (m *AgentMutation) ClearedFields() []string {
 	if m.FieldCleared(agent.FieldStalledFromActivity) {
 		fields = append(fields, agent.FieldStalledFromActivity)
 	}
+	if m.FieldCleared(agent.FieldStallReason) {
+		fields = append(fields, agent.FieldStallReason)
+	}
+	if m.FieldCleared(agent.FieldSessionConfirmedAt) {
+		fields = append(fields, agent.FieldSessionConfirmedAt)
+	}
 	if m.FieldCleared(agent.FieldSuspendReason) {
 		fields = append(fields, agent.FieldSuspendReason)
 	}
@@ -12616,6 +12750,12 @@ func (m *AgentMutation) ClearField(name string) error {
 		return nil
 	case agent.FieldStalledFromActivity:
 		m.ClearStalledFromActivity()
+		return nil
+	case agent.FieldStallReason:
+		m.ClearStallReason()
+		return nil
+	case agent.FieldSessionConfirmedAt:
+		m.ClearSessionConfirmedAt()
 		return nil
 	case agent.FieldSuspendReason:
 		m.ClearSuspendReason()
@@ -12909,6 +13049,12 @@ func (m *AgentMutation) ResetField(name string) error {
 		return nil
 	case agent.FieldStalledFromActivity:
 		m.ResetStalledFromActivity()
+		return nil
+	case agent.FieldStallReason:
+		m.ResetStallReason()
+		return nil
+	case agent.FieldSessionConfirmedAt:
+		m.ResetSessionConfirmedAt()
 		return nil
 	case agent.FieldSuspendReason:
 		m.ResetSuspendReason()

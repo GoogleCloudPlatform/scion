@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentinterrupt"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gitidentity"
@@ -565,7 +566,7 @@ const envHubExperiments = "SCION_HUB_EXPERIMENTS"
 // tells shell execution containers to register exec-start and exec-status;
 // hub.artifacts_apps tells non-shell agent containers to register exec-start
 // and exec-status for deterministic app action handlers (ptone/scion#12474).
-var agentExperimentNames = []string{conduitExperiment, conduitDeliverExperiment, execSchedulesExperiment, commandRequestsExperiment, artifactsAppsExperiment}
+var agentExperimentNames = []string{conduitExperiment, conduitDeliverExperiment, execSchedulesExperiment, commandRequestsExperiment, artifactsAppsExperiment, experiments.SessionStartStallDetection}
 
 // applyAgentExperiments sets envHubExperiments to the allow-listed entries
 // of dispatched, or removes it when there are none. The hub owns the

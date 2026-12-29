@@ -217,6 +217,10 @@ var reflectFillStoreAgentSkipFields = map[string]bool{
 	// phase (ptone/scion#7826); UpdateAgent never writes it, and any other
 	// phase write clears it, so it cannot round-trip here.
 	"SuspendReason": true,
+	// stall_reason and session_confirmed_at are written only by
+	// UpdateAgentStatus (ptone/scion#13099); CreateAgent and UpdateAgent never
+	// write them, so they cannot round-trip here. Neither is an authz input.
+	"StallReason": true, "SessionConfirmedAt": true,
 	// workspace_placement is written only through SetAgentWorkspacePlacement
 	// (ptone/scion#2727): CreateAgent and UpdateAgent never write it, so it
 	// cannot round-trip here. It is not an authz input.

@@ -60,6 +60,10 @@ const (
 	FieldRuntimeState = "runtime_state"
 	// FieldStalledFromActivity holds the string denoting the stalled_from_activity field in the database.
 	FieldStalledFromActivity = "stalled_from_activity"
+	// FieldStallReason holds the string denoting the stall_reason field in the database.
+	FieldStallReason = "stall_reason"
+	// FieldSessionConfirmedAt holds the string denoting the session_confirmed_at field in the database.
+	FieldSessionConfirmedAt = "session_confirmed_at"
 	// FieldSuspendReason holds the string denoting the suspend_reason field in the database.
 	FieldSuspendReason = "suspend_reason"
 	// FieldSuspendPolicy holds the string denoting the suspend_policy field in the database.
@@ -317,6 +321,8 @@ var Columns = []string{
 	FieldExitReason,
 	FieldRuntimeState,
 	FieldStalledFromActivity,
+	FieldStallReason,
+	FieldSessionConfirmedAt,
 	FieldSuspendReason,
 	FieldSuspendPolicy,
 	FieldCurrentTurns,
@@ -700,6 +706,16 @@ func ByRuntimeState(opts ...sql.OrderTermOption) OrderOption {
 // ByStalledFromActivity orders the results by the stalled_from_activity field.
 func ByStalledFromActivity(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStalledFromActivity, opts...).ToFunc()
+}
+
+// ByStallReason orders the results by the stall_reason field.
+func ByStallReason(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldStallReason, opts...).ToFunc()
+}
+
+// BySessionConfirmedAt orders the results by the session_confirmed_at field.
+func BySessionConfirmedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSessionConfirmedAt, opts...).ToFunc()
 }
 
 // BySuspendReason orders the results by the suspend_reason field.

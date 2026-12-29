@@ -373,6 +373,46 @@ func (_u *AgentUpdate) ClearStalledFromActivity() *AgentUpdate {
 	return _u
 }
 
+// SetStallReason sets the "stall_reason" field.
+func (_u *AgentUpdate) SetStallReason(v string) *AgentUpdate {
+	_u.mutation.SetStallReason(v)
+	return _u
+}
+
+// SetNillableStallReason sets the "stall_reason" field if the given value is not nil.
+func (_u *AgentUpdate) SetNillableStallReason(v *string) *AgentUpdate {
+	if v != nil {
+		_u.SetStallReason(*v)
+	}
+	return _u
+}
+
+// ClearStallReason clears the value of the "stall_reason" field.
+func (_u *AgentUpdate) ClearStallReason() *AgentUpdate {
+	_u.mutation.ClearStallReason()
+	return _u
+}
+
+// SetSessionConfirmedAt sets the "session_confirmed_at" field.
+func (_u *AgentUpdate) SetSessionConfirmedAt(v time.Time) *AgentUpdate {
+	_u.mutation.SetSessionConfirmedAt(v)
+	return _u
+}
+
+// SetNillableSessionConfirmedAt sets the "session_confirmed_at" field if the given value is not nil.
+func (_u *AgentUpdate) SetNillableSessionConfirmedAt(v *time.Time) *AgentUpdate {
+	if v != nil {
+		_u.SetSessionConfirmedAt(*v)
+	}
+	return _u
+}
+
+// ClearSessionConfirmedAt clears the value of the "session_confirmed_at" field.
+func (_u *AgentUpdate) ClearSessionConfirmedAt() *AgentUpdate {
+	_u.mutation.ClearSessionConfirmedAt()
+	return _u
+}
+
 // SetSuspendReason sets the "suspend_reason" field.
 func (_u *AgentUpdate) SetSuspendReason(v string) *AgentUpdate {
 	_u.mutation.SetSuspendReason(v)
@@ -2393,6 +2433,18 @@ func (_u *AgentUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.StalledFromActivityCleared() {
 		_spec.ClearField(agent.FieldStalledFromActivity, field.TypeString)
 	}
+	if value, ok := _u.mutation.StallReason(); ok {
+		_spec.SetField(agent.FieldStallReason, field.TypeString, value)
+	}
+	if _u.mutation.StallReasonCleared() {
+		_spec.ClearField(agent.FieldStallReason, field.TypeString)
+	}
+	if value, ok := _u.mutation.SessionConfirmedAt(); ok {
+		_spec.SetField(agent.FieldSessionConfirmedAt, field.TypeTime, value)
+	}
+	if _u.mutation.SessionConfirmedAtCleared() {
+		_spec.ClearField(agent.FieldSessionConfirmedAt, field.TypeTime)
+	}
 	if value, ok := _u.mutation.SuspendReason(); ok {
 		_spec.SetField(agent.FieldSuspendReason, field.TypeString, value)
 	}
@@ -3493,6 +3545,46 @@ func (_u *AgentUpdateOne) SetNillableStalledFromActivity(v *string) *AgentUpdate
 // ClearStalledFromActivity clears the value of the "stalled_from_activity" field.
 func (_u *AgentUpdateOne) ClearStalledFromActivity() *AgentUpdateOne {
 	_u.mutation.ClearStalledFromActivity()
+	return _u
+}
+
+// SetStallReason sets the "stall_reason" field.
+func (_u *AgentUpdateOne) SetStallReason(v string) *AgentUpdateOne {
+	_u.mutation.SetStallReason(v)
+	return _u
+}
+
+// SetNillableStallReason sets the "stall_reason" field if the given value is not nil.
+func (_u *AgentUpdateOne) SetNillableStallReason(v *string) *AgentUpdateOne {
+	if v != nil {
+		_u.SetStallReason(*v)
+	}
+	return _u
+}
+
+// ClearStallReason clears the value of the "stall_reason" field.
+func (_u *AgentUpdateOne) ClearStallReason() *AgentUpdateOne {
+	_u.mutation.ClearStallReason()
+	return _u
+}
+
+// SetSessionConfirmedAt sets the "session_confirmed_at" field.
+func (_u *AgentUpdateOne) SetSessionConfirmedAt(v time.Time) *AgentUpdateOne {
+	_u.mutation.SetSessionConfirmedAt(v)
+	return _u
+}
+
+// SetNillableSessionConfirmedAt sets the "session_confirmed_at" field if the given value is not nil.
+func (_u *AgentUpdateOne) SetNillableSessionConfirmedAt(v *time.Time) *AgentUpdateOne {
+	if v != nil {
+		_u.SetSessionConfirmedAt(*v)
+	}
+	return _u
+}
+
+// ClearSessionConfirmedAt clears the value of the "session_confirmed_at" field.
+func (_u *AgentUpdateOne) ClearSessionConfirmedAt() *AgentUpdateOne {
+	_u.mutation.ClearSessionConfirmedAt()
 	return _u
 }
 
@@ -5545,6 +5637,18 @@ func (_u *AgentUpdateOne) sqlSave(ctx context.Context) (_node *Agent, err error)
 	}
 	if _u.mutation.StalledFromActivityCleared() {
 		_spec.ClearField(agent.FieldStalledFromActivity, field.TypeString)
+	}
+	if value, ok := _u.mutation.StallReason(); ok {
+		_spec.SetField(agent.FieldStallReason, field.TypeString, value)
+	}
+	if _u.mutation.StallReasonCleared() {
+		_spec.ClearField(agent.FieldStallReason, field.TypeString)
+	}
+	if value, ok := _u.mutation.SessionConfirmedAt(); ok {
+		_spec.SetField(agent.FieldSessionConfirmedAt, field.TypeTime, value)
+	}
+	if _u.mutation.SessionConfirmedAtCleared() {
+		_spec.ClearField(agent.FieldSessionConfirmedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.SuspendReason(); ok {
 		_spec.SetField(agent.FieldSuspendReason, field.TypeString, value)

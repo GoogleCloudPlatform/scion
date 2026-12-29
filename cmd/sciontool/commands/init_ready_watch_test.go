@@ -16,6 +16,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -597,5 +598,236 @@ func TestWatchHarnessReady_PromptlessPromptBeforeSettleStaysThinking(t *testing.
 	}
 	if a := f.status.CurrentActivity(); a != state.ActivityThinking {
 		t.Errorf("local activity = %s, want thinking", a)
+	}
+}
+
+func TestWatchHarnessReady_SessionStartStallDetection_TimeoutAndLateRetraction(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		hasInitialTask bool
+		wantActivity   state.Activity
+	}{
+		{name: "tasked", hasInitialTask: true, wantActivity: state.ActivityWorking},
+		{name: "promptless", hasInitialTask: false, wantActivity: state.ActivityIdle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReadyWatchFixture(t)
+			nonce := "abcdef123456"
+			cfg := f.cfg(nonce, state.ReadyModeHook, time.Now())
+			cfg.HasInitialTask = tc.hasInitialTask
+			cfg.SessionStartStallDetection = true
+			cfg.Deadline = 25 * time.Millisecond
+			cfg.Settle = 10 * time.Millisecond
+			cfg.LatePollInterval = 10 * time.Millisecond
+			cfg.CapturePaneTail = func(context.Context) string {
+				return "Please sign in | Press Enter"
+			}
+
+			var (
+				failMu      sync.Mutex
+				failReasons []string
+				failMsgs    []string
+				reportMsgs  []string
+			)
+			failedCh := make(chan struct{}, 1)
+			cfg.ReportReadinessFailed = func(_ context.Context, reason, message string) error {
+				failMu.Lock()
+				failReasons = append(failReasons, reason)
+				failMsgs = append(failMsgs, message)
+				failMu.Unlock()
+				select {
+				case failedCh <- struct{}{}:
+				default:
+				}
+				return nil
+			}
+			origReport := cfg.Report
+			cfg.Report = func(ctx context.Context, a state.Activity, msg string) error {
+				failMu.Lock()
+				reportMsgs = append(reportMsgs, msg)
+				failMu.Unlock()
+				return origReport(ctx, a, msg)
+			}
+
+			done := make(chan readyWatchOutcome, 1)
+			go func() {
+				done <- watchHarnessReady(context.Background(), cfg)
+			}()
+
+			// Wait for ReadinessFailed to be reported at Deadline.
+			select {
+			case <-failedCh:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for ReportReadinessFailed")
+			}
+
+			// Local activity must remain initializing (AcceptsInput() == false),
+			// and no ready report should have been sent yet.
+			if a := f.status.CurrentActivity(); a != state.ActivityInitializing {
+				t.Fatalf("local activity after deadline = %s, want initializing", a)
+			}
+			if (state.AgentState{Phase: state.PhaseRunning, Activity: f.status.CurrentActivity()}).AcceptsInput() {
+				t.Fatal("local AcceptsInput() must remain false after readiness timeout")
+			}
+			if r := f.reports(); len(r) != 0 {
+				t.Fatalf("hub ready reports before late marker = %v, want none", r)
+			}
+
+			failMu.Lock()
+			if len(failReasons) != 1 || failReasons[0] != sessionStartTimeoutReason {
+				t.Fatalf("failReasons = %v, want [%s]", failReasons, sessionStartTimeoutReason)
+			}
+			if len(failMsgs) != 1 || failMsgs[0] == "" {
+				t.Fatalf("failMsgs = %v, want non-empty sanitized detail", failMsgs)
+			}
+			failMu.Unlock()
+
+			// Now simulate a late SessionStart writing the ready marker.
+			writeMarker(t, nonce)
+
+			select {
+			case outcome := <-done:
+				if outcome != readyOutcomeHookMarker {
+					t.Fatalf("outcome = %s, want %s", outcome, readyOutcomeHookMarker)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for late marker retraction")
+			}
+
+			if a := f.status.CurrentActivity(); a != tc.wantActivity {
+				t.Errorf("local activity after late marker = %s, want %s", a, tc.wantActivity)
+			}
+			if r := f.reports(); !equalActivities(r, []state.Activity{tc.wantActivity}) {
+				t.Errorf("hub reports after late marker = %v, want [%s]", r, tc.wantActivity)
+			}
+			failMu.Lock()
+			if len(reportMsgs) != 1 || reportMsgs[0] != "Harness ready" {
+				t.Errorf("reportMsgs = %v, want [Harness ready]", reportMsgs)
+			}
+			failMu.Unlock()
+		})
+	}
+}
+
+func TestWatchHarnessReady_SessionStartStallDetection_ExperimentOffLegacyFallback(t *testing.T) {
+	f := newReadyWatchFixture(t)
+	cfg := f.cfg("abc123", state.ReadyModeHook, time.Now())
+	cfg.HasInitialTask = false
+	cfg.SessionStartStallDetection = false
+	cfg.Deadline = 25 * time.Millisecond
+
+	var (
+		mu             sync.Mutex
+		gotMsg         string
+		readinessFails int
+	)
+	origReport := cfg.Report
+	cfg.Report = func(ctx context.Context, a state.Activity, msg string) error {
+		mu.Lock()
+		gotMsg = msg
+		mu.Unlock()
+		return origReport(ctx, a, msg)
+	}
+	cfg.ReportReadinessFailed = func(context.Context, string, string) error {
+		mu.Lock()
+		readinessFails++
+		mu.Unlock()
+		return nil
+	}
+
+	got := watchHarnessReady(context.Background(), cfg)
+	if got != readyOutcomeDeadline {
+		t.Fatalf("outcome = %s, want %s", got, readyOutcomeDeadline)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if readinessFails != 0 {
+		t.Errorf("readinessFails = %d, want 0 when experiment is off", readinessFails)
+	}
+	if gotMsg != "Harness readiness not confirmed by deadline; assuming ready" {
+		t.Errorf("message = %q, want legacy assuming-ready fallback", gotMsg)
+	}
+	if a := f.status.CurrentActivity(); a != state.ActivityIdle {
+		t.Errorf("local activity = %s, want idle", a)
+	}
+}
+
+func TestHubExperimentEnabled(t *testing.T) {
+	getenv := func(v string) func(string) string {
+		return func(k string) string {
+			if k == "SCION_HUB_EXPERIMENTS" {
+				return v
+			}
+			return ""
+		}
+	}
+	if hubExperimentEnabled(getenv(""), experimentSessionStartStallDetection) {
+		t.Error("empty env should return false")
+	}
+	if hubExperimentEnabled(getenv("hub.conduit,hub.conduit_deliver"), experimentSessionStartStallDetection) {
+		t.Error("unrelated experiments should return false")
+	}
+	if !hubExperimentEnabled(getenv("hub.conduit, lifecycle.session_start_stall_detection ,hub.conduit_deliver"), experimentSessionStartStallDetection) {
+		t.Error("matching experiment should return true")
+	}
+}
+
+func TestWatchHarnessReady_SessionStartStallDetection_RetriesOnReportError(t *testing.T) {
+	f := newReadyWatchFixture(t)
+	nonce := "fedcba654321"
+	cfg := f.cfg(nonce, state.ReadyModeHook, time.Now())
+	cfg.HasInitialTask = false
+	cfg.SessionStartStallDetection = true
+	cfg.Deadline = 20 * time.Millisecond
+	cfg.Settle = 10 * time.Millisecond
+	cfg.LatePollInterval = 15 * time.Millisecond
+
+	var attempts atomic.Int32
+	succeededCh := make(chan struct{}, 1)
+	cfg.ReportReadinessFailed = func(_ context.Context, reason, _ string) error {
+		if reason != sessionStartTimeoutReason {
+			t.Errorf("reason = %q, want %q", reason, sessionStartTimeoutReason)
+		}
+		n := attempts.Add(1)
+		if n < 3 {
+			return errors.New("transient hub error")
+		}
+		select {
+		case succeededCh <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+
+	done := make(chan readyWatchOutcome, 1)
+	go func() {
+		done <- watchHarnessReady(context.Background(), cfg)
+	}()
+
+	select {
+	case <-succeededCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for readiness failure retry to succeed (attempts=%d)", attempts.Load())
+	}
+
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("attempts = %d, want 3", got)
+	}
+	if a := f.status.CurrentActivity(); a != state.ActivityInitializing {
+		t.Fatalf("local activity = %s, want initializing", a)
+	}
+
+	// Late marker still retracts after retries succeeded.
+	writeMarker(t, nonce)
+	select {
+	case outcome := <-done:
+		if outcome != readyOutcomeHookMarker {
+			t.Fatalf("outcome = %s, want %s", outcome, readyOutcomeHookMarker)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for late marker retraction")
+	}
+	if a := f.status.CurrentActivity(); a != state.ActivityIdle {
+		t.Errorf("local activity after late marker = %s, want idle", a)
 	}
 }

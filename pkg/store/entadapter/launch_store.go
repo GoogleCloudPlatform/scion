@@ -270,8 +270,12 @@ func (s *AgentStore) beginLaunch(ctx context.Context, agentID, kind string, time
 			upd.SetActivity("")
 		}
 		upd.SetStalledFromActivity("").
+			ClearStallReason().
 			SetToolName("").
 			ClearActivitySince()
+		if current.Phase != string(state.PhaseSuspended) {
+			upd.ClearSessionConfirmedAt()
+		}
 	}
 	if kind == store.LaunchKindRestart && current.Phase != string(state.PhaseStarting) {
 		// A restart's start leg moves the row to starting, as a phase

@@ -691,6 +691,14 @@ const SubstrateSnapshots = "hub.substrate_snapshots"
 // never-suspend controls while off.
 const NeverSuspend = "lifecycle.never_suspend"
 
+// SessionStartStallDetection gates strict hook-based SessionStart readiness
+// timeout detection (ptone/scion#13099). When on, hook-mode harnesses that
+// do not reach SessionStart by ReadyDeadline report ReadinessFailed instead
+// of falling through with "assuming ready", and the Hub transitions them to
+// running/stalled (stalled_from_activity="initializing",
+// stall_reason="session_start_timeout"). Default off.
+const SessionStartStallDetection = "lifecycle.session_start_stall_detection"
+
 // AgentVersionSkewVisibility gates projecting the caller-scoped
 // agent_version_skew section and agent_image_version_mismatch attention items
 // in GET /api/v1/admin/health/summary (and scion doctor; ptone/scion#6858).
@@ -1805,6 +1813,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#7826",
 		Owner:       "lifecycle",
 		ReviewBy:    "2027-03-31",
+	},
+	{
+		Name:        SessionStartStallDetection,
+		Title:       "Harness session-start stall detection",
+		Description: "Detects agents whose hook-capable harness starts its container/tmux session but never reaches SessionStart within ReadyDeadline. While on, sciontool keeps local activity initializing and reports readiness failure instead of falling through with 'assuming ready', and the Hub transitions the agent to running/stalled (stalled_from_activity=initializing, stall_reason=session_start_timeout) with automatic retraction on late SessionStart. While off, legacy 'assuming ready' fallback and Hub behavior are unchanged.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#13099",
+		Owner:       "lifecycle",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        NativeSuspend,

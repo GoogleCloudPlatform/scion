@@ -1981,6 +1981,24 @@ type AgentStatusUpdate struct {
 	// Exit tracking
 	ExitCode   *int   `json:"exitCode,omitempty"`
 	ExitReason string `json:"exitReason,omitempty"`
+	// ReadinessFailed / ReadinessReason are reported by sciontool when a
+	// hook-mode harness does not reach SessionStart by ReadyDeadline
+	// (ptone/scion#13099). Hub translates them into ActivityStalled +
+	// StalledFromActivity + StallReason when the
+	// lifecycle.session_start_stall_detection experiment is enabled.
+	ReadinessFailed bool   `json:"readinessFailed,omitempty"`
+	ReadinessReason string `json:"readinessReason,omitempty"`
+	// StalledFromActivity and StallReason are Hub-authored fields for
+	// transitioning an agent into ActivityStalled via UpdateAgentStatus
+	// (e.g. session_start_timeout). Internal to the Hub — json:"-".
+	StalledFromActivity string  `json:"-"`
+	StallReason         *string `json:"-"`
+	// ConfirmSession stamps session_confirmed_at = now on the locked row
+	// (Hub-internal — json:"-").
+	ConfirmSession bool `json:"-"`
+	// ClearSessionConfirmed clears session_confirmed_at on the locked row
+	// (Hub-internal — json:"-").
+	ClearSessionConfirmed bool `json:"-"`
 	// ClearExit, when true, clears ExitCode and ExitReason on this update —
 	// independent of any phase-transition-gated clear, since a lifecycle
 	// start/restart dispatch is a fresh generation of the agent regardless

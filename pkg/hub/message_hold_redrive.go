@@ -37,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sessionstall"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -178,7 +179,7 @@ func heldMessageTargetPhaseEligible(phase string) bool {
 // agentAcceptsInput reports whether a is non-nil and its (Phase, Activity)
 // accepts harness input (Phase == running and Activity != "" and != initializing).
 func agentAcceptsInput(a *store.Agent) bool {
-	if a == nil {
+	if a == nil || sessionstall.IsSessionStalled(a) {
 		return false
 	}
 	return (state.AgentState{Phase: state.Phase(a.Phase), Activity: state.Activity(a.Activity)}).AcceptsInput()

@@ -72,7 +72,9 @@ type Agent struct {
 	StartedAt         time.Time `json:"startedAt,omitempty"`
 
 	// Stalled detection
-	StalledFromActivity string `json:"stalledFromActivity,omitempty"` // Activity before stalled; empty when not stalled
+	StalledFromActivity string     `json:"stalledFromActivity,omitempty"` // Activity before stalled; empty when not stalled
+	StallReason         *string    `json:"stallReason,omitempty"`         // Specific stall reason (e.g. "session_start_timeout"); nil when unset
+	SessionConfirmedAt  *time.Time `json:"-"`                             // When Hub confirmed harness session start for the current run
 
 	// PriorActivity is a transient, non-persisted carrier populated by bulk
 	// status-transition store methods (such as MarkStaleAgentsOffline) with the

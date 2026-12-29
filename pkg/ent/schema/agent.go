@@ -112,6 +112,22 @@ func (Agent) Fields() []ent.Field {
 			Optional(),
 		field.String("stalled_from_activity").
 			Optional(),
+		// stall_reason records why the agent entered stalled (for example
+		// "session_start_timeout" when a hook harness never reached
+		// SessionStart by ReadyDeadline). NULL when not stalled or for
+		// generic activity stalls; cleared whenever activity leaves stalled
+		// or phase moves to starting.
+		field.String("stall_reason").
+			Optional().
+			Nillable(),
+		// session_confirmed_at records when the Hub observed a confirmed
+		// harness session start ("Session started", "Harness ready", or a
+		// post-init turn-progress hook) for the current run. Cleared on new
+		// container start/initializing; preserved across native Suspender
+		// memory restores.
+		field.Time("session_confirmed_at").
+			Optional().
+			Nillable(),
 		// suspend_reason records why the agent was suspended
 		// (state.SuspendReason: user, idle, stalled). NULL when not
 		// suspended, and on rows suspended before it existed.
