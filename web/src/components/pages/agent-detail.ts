@@ -155,6 +155,7 @@ import '../shared/agent-schedules-tab.js';
 import type { ScionAgentSchedulesTab } from '../shared/agent-schedules-tab.js';
 import '../shared/agent-usage-panel.js';
 import type { ScionAgentUsagePanel } from '../shared/agent-usage-panel.js';
+import '../shared/token-budgets-panel.js';
 import '../shared/agent-trajectory-panel.js';
 import type { ScionAgentTrajectoryPanel } from '../shared/agent-trajectory-panel.js';
 import '../shared/agent-suspend-screen.js';
@@ -169,9 +170,16 @@ import {
   isFeatureEnabled,
   mcpClientAuthEnabled,
   neverSuspendEnabled,
+  operationalQuotasEnabled,
+  tokenBudgetsEnabled,
   trajectoryCaptureEnabled,
   usageLedgerEnabled,
 } from '../../utils/feature-flags.js';
+import type {
+  QuotaContributionRevision,
+  UsageBudgetEntry,
+  UsageBudgetsResponse,
+} from '../../shared/usage-budgets.js';
 import { buildHeldEditRows, hasHeldEdits } from '../../shared/agent-pending-config.js';
 import { mcpAuthHref } from '../../client/mcp-auth.js';
 import {
@@ -439,8 +447,23 @@ export class ScionPageAgentDetail extends LitElement {
     return isFeatureEnabled(AGENT_SECRETS_FLAG);
   }
 
+  @state()
+  private agentBudgets: UsageBudgetEntry[] = [];
+
+  @state()
+  private agentBudgetsLoading = false;
+
+  @state()
+  private agentBudgetsError: string | null = null;
+
+  private agentBudgetsLoadedForId = '';
+
   private get usageLedgerEnabled(): boolean {
     return usageLedgerEnabled();
+  }
+
+  private get agentQuotasEnabled(): boolean {
+    return operationalQuotasEnabled() && tokenBudgetsEnabled();
   }
 
   private get trajectoryCaptureEnabled(): boolean {
@@ -2299,6 +2322,9 @@ export class ScionPageAgentDetail extends LitElement {
         'scion-agent-usage-panel'
       ) as ScionAgentUsagePanel | null;
       void usagePanel?.loadIfNeeded();
+      if (this.agentQuotasEnabled && this.agentBudgetsLoadedForId !== this.agentId) {
+        void this.loadAgentBudgets();
+      }
     }
     if (e.detail.name === 'trajectory') {
       const trajectoryPanel = this.shadowRoot?.querySelector(
@@ -2577,6 +2603,63 @@ export class ScionPageAgentDetail extends LitElement {
     `;
   }
 
+  private async loadAgentBudgets(): Promise<void> {
+    if (!this.agentQuotasEnabled || !this.agentId) return;
+    const agentId = this.agentId;
+    this.agentBudgetsLoading = true;
+    this.agentBudgetsError = null;
+    try {
+      const res = await apiFetch(`/api/v1/agents/${encodeURIComponent(agentId)}/usage/budgets`, {
+        suppressAccessDeniedToast: true,
+      });
+      if (!this.isConnected || this.agentId !== agentId || !this.agentQuotasEnabled) return;
+      if (res.status === 404 || res.status === 403) {
+        this.agentBudgets = [];
+        this.agentBudgetsLoadedForId = agentId;
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(await extractApiError(res, `HTTP ${res.status}`));
+      }
+      const data = (await res.json()) as UsageBudgetsResponse;
+      this.agentBudgets = data.budgets ?? [];
+      this.agentBudgetsLoadedForId = agentId;
+    } catch (err) {
+      if (!this.isConnected || this.agentId !== agentId) return;
+      this.agentBudgetsError = err instanceof Error ? err.message : 'Failed to load agent quotas';
+    } finally {
+      if (this.isConnected && this.agentId === agentId) {
+        this.agentBudgetsLoading = false;
+      }
+    }
+  }
+
+  private readonly handleExplainAgentBudget = async (
+    budget: UsageBudgetEntry
+  ): Promise<QuotaContributionRevision[] | undefined> => {
+    if (!this.agentId) return [];
+    const params = new URLSearchParams({ explain_limit: budget.limit_name });
+    if (budget.project_scope_id) {
+      params.set('explain_project_id', budget.project_scope_id);
+    }
+    const res = await apiFetch(
+      `/api/v1/agents/${encodeURIComponent(this.agentId)}/usage/budgets?${params.toString()}`,
+      { suppressAccessDeniedToast: true }
+    );
+    if (!res.ok) {
+      throw new Error(await extractApiError(res, `HTTP ${res.status}`));
+    }
+    const data = (await res.json()) as UsageBudgetsResponse;
+    const matched = (data.budgets ?? []).find(
+      (b) =>
+        b.limit_name === budget.limit_name &&
+        b.scope_kind === budget.scope_kind &&
+        b.scope_id === budget.scope_id &&
+        (b.project_scope_id || '') === (budget.project_scope_id || '')
+    );
+    return matched?.contributions ?? [];
+  };
+
   override render() {
     if (this.deleted) {
       return this.renderDeletedState();
@@ -2621,6 +2704,21 @@ export class ScionPageAgentDetail extends LitElement {
         ${this.usageLedgerEnabled
           ? html`<sl-tab-panel name="usage" data-testid="agent-usage-panel">
               ${this.renderTrajectoryCaptureBanner()}
+              ${this.agentQuotasEnabled
+                ? html`
+                    <div style="margin-bottom: 1rem;" data-testid="agent-quotas-section">
+                      <scion-token-budgets-panel
+                        heading="Agent Quotas"
+                        emptyMessage="No agent-level quotas configured for this agent."
+                        .budgets=${this.agentBudgets}
+                        .explainBudget=${this.handleExplainAgentBudget}
+                        ?loading=${this.agentBudgetsLoading}
+                        .error=${this.agentBudgetsError}
+                        @budgets-refresh=${() => void this.loadAgentBudgets()}
+                      ></scion-token-budgets-panel>
+                    </div>
+                  `
+                : nothing}
               <scion-agent-usage-panel agentId=${this.agent.id}></scion-agent-usage-panel>
             </sl-tab-panel>`
           : nothing}

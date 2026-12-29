@@ -65,6 +65,7 @@ import { GcpIdentityState } from '../../shared/gcp-identity-state.js';
 import { assignStatusTarget } from '../../shared/gcp-sa-assign-status.js';
 import { GCPServiceAccountsLoader } from '../../client/gcp-sa-accounts-loader.js';
 import { apiFetch, apiFetchAllPages, parseApiError } from '../../client/api.js';
+import { formatBudgetRefusalMessage } from '../../shared/agent-launch-labels.js';
 import { showPendingSecretsStartHint } from '../../client/pending-secrets.js';
 import { getPublicSettings } from '../../client/server-feature-flags.js';
 import {
@@ -1042,6 +1043,14 @@ export class ScionPageAgentCreate extends LitElement {
             { label: 'Profile Secrets', href: '/profile/secrets' },
           ];
         }
+        if (
+          (response.status === 429 && apiErr.code === 'budget_exhausted') ||
+          (response.status === 403 && apiErr.code === 'budget_unmeasured')
+        ) {
+          throw new Error(
+            formatBudgetRefusalMessage(response.status, apiErr.code, apiErr.details, apiErr.message)
+          );
+        }
         throw new Error(apiErr.message);
       }
 
@@ -1119,7 +1128,17 @@ export class ScionPageAgentCreate extends LitElement {
           });
           if (!startResp.ok) {
             const fallback = `HTTP ${startResp.status}`;
-            startError = (await parseApiError(startResp, fallback)).message;
+            const startApiErr = await parseApiError(startResp, fallback);
+            startError =
+              (startResp.status === 429 && startApiErr.code === 'budget_exhausted') ||
+              (startResp.status === 403 && startApiErr.code === 'budget_unmeasured')
+                ? formatBudgetRefusalMessage(
+                    startResp.status,
+                    startApiErr.code,
+                    startApiErr.details,
+                    startApiErr.message
+                  )
+                : startApiErr.message;
           } else {
             await showResponseBodyWarnings(startResp, shownWarnings);
             started = true;

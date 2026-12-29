@@ -29,6 +29,7 @@
  */
 
 import { apiFetch } from './api.js';
+import { formatBudgetRefusalMessage } from '../shared/agent-launch-labels.js';
 import { stateManager } from './state.js';
 import { showConfirm } from '../components/shared/confirm-dialog.js';
 import { readAcceptedDeletion, START_BLOCKED_BY_DELETE_MESSAGE } from '../shared/agent-deletion.js';
@@ -162,6 +163,7 @@ const FORCE_CONFIRM_OPTIONS = {
 interface ParsedDeleteError {
   code: string;
   message: string;
+  details?: Record<string, unknown>;
   descendants?: LiveDescendantSummary[];
   truncated?: boolean;
 }
@@ -205,9 +207,14 @@ async function readError(res: Response, fallback: string): Promise<ParsedDeleteE
     // `error`; the code comes from the envelope when there is one.
     const envelope = data && typeof data.error === 'object' && data.error ? data.error : null;
     const code = envelope?.code ?? '';
+    const rawDetails =
+      envelope?.details && typeof envelope.details === 'object'
+        ? (envelope.details as Record<string, unknown>)
+        : undefined;
     const descendants = parseDescendants(envelope?.details?.descendants);
     const truncated = envelope?.details?.truncated === true;
-    const extra: Pick<ParsedDeleteError, 'descendants' | 'truncated'> = {};
+    const extra: Pick<ParsedDeleteError, 'details' | 'descendants' | 'truncated'> = {};
+    if (rawDetails) extra.details = rawDetails;
     if (descendants.length > 0) extra.descendants = descendants;
     if (truncated) extra.truncated = true;
     if (envelope?.message) {
@@ -391,6 +398,12 @@ export async function lifecycleActionErrorMessage(
   }
   if (response.status === 403 && err.code === 'force_suspend_forbidden') {
     return FORCE_SUSPEND_FORBIDDEN_MESSAGE;
+  }
+  if (
+    (response.status === 429 && err.code === 'budget_exhausted') ||
+    (response.status === 403 && err.code === 'budget_unmeasured')
+  ) {
+    return formatBudgetRefusalMessage(response.status, err.code, err.details, err.message);
   }
   return err.message;
 }

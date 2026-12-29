@@ -20,7 +20,7 @@
  */
 
 import type { UsageCostSummary } from '../shared/types.js';
-import { isUsdBudget, type UsageBudgetEntry } from '../shared/usage-budgets.js';
+import { isQuotaBudget, isUsdBudget, type UsageBudgetEntry } from '../shared/usage-budgets.js';
 import { formatNumber } from './format-number.js';
 import { formatUsageCostDisplay, formatUsdMicros, UNKNOWN_VALUE_DISPLAY } from './usage-format.js';
 
@@ -130,12 +130,18 @@ export function isAlertBudgetState(state: string): boolean {
  */
 export function selectVisibleBudgets(
   budgets: UsageBudgetEntry[],
-  pricingEnabled: boolean
+  pricingEnabled: boolean,
+  operationalQuotasEnabled = false
 ): UsageBudgetEntry[] {
   const rank = (b: UsageBudgetEntry): number =>
     b.state === 'exhausted' ? 0 : b.state === 'warn' ? 1 : 2;
   return budgets
-    .filter((b) => (pricingEnabled || !isUsdBudget(b)) && isConfiguredBudget(b))
+    .filter(
+      (b) =>
+        (pricingEnabled || !isUsdBudget(b)) &&
+        (operationalQuotasEnabled || !isQuotaBudget(b)) &&
+        isConfiguredBudget(b)
+    )
     .map((b, i) => ({ b, i }))
     .sort((x, y) => rank(x.b) - rank(y.b) || x.i - y.i)
     .map(({ b }) => b);

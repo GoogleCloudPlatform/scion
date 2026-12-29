@@ -50,11 +50,17 @@ import { current } from '../../client/crumbs.js';
 import { dispatchPageTitle } from '../../client/page-title.js';
 import { navigateTo } from '../../client/navigation.js';
 import { getGroup, listMembers, GroupsApiError } from '../../client/groups-api.js';
-import type { GroupBudgetItem, GroupUsageBudgetsResponse } from '../../shared/usage-budgets.js';
+import type {
+  GroupBudgetItem,
+  GroupUsageBudgetsResponse,
+  QuotaContributionRevision,
+  UsageBudgetEntry,
+} from '../../shared/usage-budgets.js';
 import { formatRelativeTime } from '../../utils/time.js';
 import {
   accessConstraintsEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
+  operationalQuotasEnabled,
   tokenBudgetsEnabled,
 } from '../../utils/feature-flags.js';
 
@@ -403,6 +409,32 @@ export class ScionPageAdminGroupDetail extends LitElement {
     }
   }
 
+  private readonly handleExplainGroupBudget = async (
+    budget: UsageBudgetEntry
+  ): Promise<QuotaContributionRevision[] | undefined> => {
+    if (!this.group) return [];
+    const params = new URLSearchParams({ explain_limit: budget.limit_name });
+    if (budget.project_scope_id) {
+      params.set('explain_project_id', budget.project_scope_id);
+    }
+    const res = await apiFetch(
+      `/api/v1/groups/${encodeURIComponent(this.group.id)}/usage/budgets?${params.toString()}`,
+      { suppressAccessDeniedToast: true }
+    );
+    if (!res.ok) {
+      throw new Error(await extractApiError(res, `HTTP ${res.status}`));
+    }
+    const data = (await res.json()) as GroupUsageBudgetsResponse;
+    const matched = (data.budgets ?? []).find(
+      (b) =>
+        b.limit_name === budget.limit_name &&
+        b.scope_kind === budget.scope_kind &&
+        b.scope_id === budget.scope_id &&
+        (b.project_scope_id || '') === (budget.project_scope_id || '')
+    );
+    return matched?.contributions ?? [];
+  };
+
   private async loadGroupBudgets(): Promise<void> {
     if (!this.tokenBudgetsFlagEnabled || !this.group || this.group.groupType === 'project_agents') {
       return;
@@ -630,6 +662,9 @@ export class ScionPageAdminGroupDetail extends LitElement {
                 heading="Pooled Token Budgets"
                 emptyMessage="No pooled token budgets configured for this group."
                 .budgets=${this.groupBudgets}
+                .explainBudget=${operationalQuotasEnabled()
+                  ? this.handleExplainGroupBudget
+                  : undefined}
                 ?loading=${this.groupBudgetsLoading}
                 .error=${this.groupBudgetsError}
                 nonAdditive

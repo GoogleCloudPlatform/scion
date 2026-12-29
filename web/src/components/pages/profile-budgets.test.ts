@@ -411,4 +411,124 @@ describe('scion-page-profile-budgets', () => {
       ).toContain('340 units');
     });
   });
+
+  it('supports project context selector with Tuesday overlap pacing banner and deduplicated shared team pools', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_PRICING_FLAG, false);
+
+    const baseWindow = {
+      unit: 'quota_millis',
+      window_start_utc: '2026-12-28T00:00:00Z',
+      window_end_utc: '2027-01-04T00:00:00Z',
+      as_of: '2026-12-29T18:00:00Z',
+      state: 'ok',
+      thresholds_notified: 0,
+      override_until: null,
+      state_version: 1,
+      limit_definition_id: 'def-week',
+      token_action: 'pause_new',
+      can_block: true,
+    };
+
+    const samPersonal = {
+      ...baseWindow,
+      id: 'b-sam',
+      limit_name: 'llm_units_per_user_week',
+      scope_kind: 'user',
+      scope_id: 'sam',
+      consumed: 50_000,
+      consumed_exact: '50000',
+      cap: 100_000,
+      cap_exact: '100000',
+    };
+    const atlasShared = {
+      ...baseWindow,
+      id: 'b-atlas',
+      limit_name: 'llm_units_per_project_week',
+      scope_kind: 'project',
+      scope_id: 'proj-atlas',
+      consumed: 30_000,
+      consumed_exact: '30000',
+      cap: 40_000,
+      cap_exact: '40000',
+    };
+    const researchTeam = {
+      ...baseWindow,
+      id: 'b-research',
+      limit_name: 'llm_units_per_group_week',
+      scope_kind: 'group',
+      scope_id: 'grp-research',
+      group_name: 'Research',
+      consumed: 30_000,
+      consumed_exact: '30000',
+      cap: 100_000,
+      cap_exact: '100000',
+    };
+
+    const fetchMock = vi.fn((input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url === '/api/v1/projects') {
+        return Promise.resolve(jsonResponse({ projects: [{ id: 'proj-atlas', name: 'Atlas' }] }));
+      }
+      if (url.includes('context_project_id=proj-atlas')) {
+        return Promise.resolve(
+          jsonResponse({
+            scope: { kind: 'user', id: 'sam' },
+            as_of: '2026-12-29T18:00:00Z',
+            // Include duplicate Research row to verify client deduplication
+            budgets: [samPersonal, atlasShared, researchTeam, researchTeam],
+          })
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({
+          scope: { kind: 'user', id: 'sam' },
+          as_of: '2026-12-29T18:00:00Z',
+          budgets: [samPersonal],
+        })
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    element = document.createElement('scion-page-profile-budgets') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+    };
+    document.body.appendChild(element);
+
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="profile-context-project-select"]')
+      ).not.toBeNull();
+    });
+
+    const select = element.shadowRoot?.querySelector(
+      '[data-testid="profile-context-project-select"]'
+    ) as HTMLSelectElement;
+    select.value = 'proj-atlas';
+    select.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(
+        element?.shadowRoot?.querySelector('[data-testid="profile-pacing-summary-line"]')
+          ?.textContent
+      ).toContain('50% used · 25% of week elapsed · 50 left · 10 left in Atlas');
+    });
+
+    expect(
+      element.shadowRoot?.querySelector('[data-testid="profile-pacing-tightest-caption"]')
+        ?.textContent
+    ).toContain('Tightest blocking quota for this context: Atlas');
+
+    // Deduplicated shared team pools: only 1 Research card rendered
+    const panels = Array.from(
+      element.shadowRoot?.querySelectorAll('scion-token-budgets-panel') ?? []
+    );
+    const teamPanel = panels.find(
+      (p) => p.getAttribute('heading') === 'Applicable Shared Team Pools'
+    );
+    expect(teamPanel).not.toBeUndefined();
+    expect(teamPanel?.shadowRoot?.querySelectorAll('[data-testid="budget-card"]').length).toBe(1);
+  });
 });

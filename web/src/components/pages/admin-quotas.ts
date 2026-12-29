@@ -28,23 +28,33 @@ import { apiFetch, extractApiError } from '../../client/api.js';
 import {
   BUDGET_UNIT_QUOTA_MILLIS,
   BUDGET_UNIT_USD_MICROS,
+  computeWorkedQuotaExample,
   DEFAULT_TOKEN_ACTION,
+  DEFAULT_WORKED_QUOTA_EXAMPLE,
+  formatEntitlementPreview,
   formatMicrosToUsdInput,
   formatQuotaMillisToUnits,
   formatQuotaUnitsInput,
+  formatUtcTimestamp,
+  getOperationalQuotaRuleShape,
   isBudgetResourceType,
   isLLMCostResourceType,
   isLLMTokensResourceType,
   isLLMUnitsResourceType,
   isPooledGroupLimit,
   parseQuotaUnitsToMillis,
+  parseQuotaWeightDecimal,
   parseUsdToMicros,
   RESOURCE_TYPE_LLM_COST,
   RESOURCE_TYPE_LLM_UNITS,
   tokenActionBadgeVariant,
   tokenActionLabel,
+  type QuotaWeightRates,
+  type QuotaWeightSchedule,
   type TokenAction,
+  type WorkedQuotaExampleCounts,
 } from '../../shared/usage-budgets.js';
+import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
   operationalQuotasEnabled,
@@ -52,7 +62,7 @@ import {
   tokenomicsPricingEnabled,
 } from '../../utils/feature-flags.js';
 import { formatNumber } from '../../utils/format-number.js';
-import { formatRelative } from '../../utils/time.js';
+import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { formatUsdMicros } from '../../utils/usage-format.js';
 
 // ---------------------------------------------------------------------------
@@ -143,11 +153,29 @@ interface UsageReservation {
 @customElement('scion-page-admin-quotas')
 export class ScionPageAdminQuotas extends LitElement {
   readonly _dialogKeyboard = new DialogKeyboardController(this);
+  readonly _zone = new DisplayZoneController(this);
   // --- List state ---
   @state() private loading = true;
   @state() private limits: LimitDefinition[] = [];
   @state() private usageSummary: Map<string, number> = new Map();
   @state() private error: string | null = null;
+
+  // --- Hub-wide quota weights schedule (operational_quotas) ---
+  @state() private quotaWeightsLoading = false;
+  @state() private quotaWeights: QuotaWeightSchedule | null = null;
+  @state() private quotaWeightsEtag: string | null = null;
+  @state() private quotaWeightsForm: QuotaWeightRates = {
+    input: '1.000',
+    output: '5.000',
+    cache_read: '0.050',
+    cache_write: '1.250',
+  };
+  @state() private workedExampleCounts: WorkedQuotaExampleCounts = {
+    ...DEFAULT_WORKED_QUOTA_EXAMPLE,
+  };
+  @state() private quotaWeightsSaving = false;
+  @state() private quotaWeightsError: string | null = null;
+  @state() private quotaWeightsSavedNotice: string | null = null;
 
   // --- Expanded limit (entitlements + usage detail) ---
   @state() private expandedLimitId: string | null = null;
@@ -610,9 +638,151 @@ export class ScionPageAdminQuotas extends LitElement {
       font-size: 0.875rem;
     }
 
+    .weights-card {
+      background: var(--scion-surface, #ffffff);
+      border: 1px solid var(--scion-border, #e2e8f0);
+      border-radius: var(--scion-radius-lg, 0.75rem);
+      padding: 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .weights-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.75rem;
+    }
+
+    .weights-header h2 {
+      margin: 0 0 0.25rem 0;
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--scion-text, #1e293b);
+    }
+
+    .weights-meta {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted, #64748b);
+    }
+
+    .weights-note {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted, #64748b);
+      margin: 0 0 1rem 0;
+      line-height: 1.4;
+    }
+
+    .weights-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+
+    .worked-example {
+      background: var(--scion-bg-subtle, #f1f5f9);
+      border: 1px solid var(--scion-border, #e2e8f0);
+      border-radius: var(--scion-radius, 0.5rem);
+      padding: 0.875rem 1rem;
+      margin-bottom: 1rem;
+    }
+
+    .worked-example-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.625rem;
+    }
+
+    .worked-example-title {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--scion-text, #1e293b);
+    }
+
+    .worked-example-total {
+      font-size: 0.875rem;
+      font-weight: 700;
+      color: var(--scion-text, #1e293b);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .worked-example-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.625rem;
+    }
+
+    .worked-example-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .worked-example-contrib {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted, #64748b);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .weights-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .entitlement-preview {
+      margin-top: 1rem;
+      padding: 0.75rem 0.875rem;
+      border-radius: var(--scion-radius, 0.5rem);
+      background: var(--scion-bg-subtle, #f1f5f9);
+      border: 1px solid var(--scion-border, #e2e8f0);
+      font-size: 0.8125rem;
+      color: var(--scion-text, #1e293b);
+      line-height: 1.4;
+    }
+
+    .entitlement-preview-label {
+      display: block;
+      font-size: 0.75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--scion-text-muted, #64748b);
+      margin-bottom: 0.25rem;
+    }
+
     @media (max-width: 768px) {
       .hide-mobile {
         display: none;
+      }
+
+      .weights-grid,
+      .worked-example-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 480px) {
+      .header {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.75rem;
+      }
+
+      .weights-grid,
+      .worked-example-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .table-container {
+        overflow-x: auto;
       }
     }
   `;
@@ -633,6 +803,13 @@ export class ScionPageAdminQuotas extends LitElement {
     const nextQuotas = operationalQuotasEnabled();
     if (nextQuotas !== this.operationalQuotasFlagEnabled) {
       this.operationalQuotasFlagEnabled = nextQuotas;
+      if (nextQuotas) {
+        void this.loadQuotaWeights();
+      } else {
+        this.quotaWeights = null;
+        this.quotaWeightsEtag = null;
+        this.quotaWeightsError = null;
+      }
     }
   };
 
@@ -643,6 +820,9 @@ export class ScionPageAdminQuotas extends LitElement {
     this.operationalQuotasFlagEnabled = operationalQuotasEnabled();
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
     void this.loadData();
+    if (this.operationalQuotasFlagEnabled) {
+      void this.loadQuotaWeights();
+    }
   }
 
   override disconnectedCallback(): void {
@@ -686,6 +866,119 @@ export class ScionPageAdminQuotas extends LitElement {
       this.error = err instanceof Error ? err.message : 'Failed to load quotas';
     } finally {
       this.loading = false;
+    }
+  }
+
+  private async loadQuotaWeights(): Promise<void> {
+    if (!this.operationalQuotasFlagEnabled) return;
+    this.quotaWeightsLoading = true;
+    this.quotaWeightsError = null;
+    try {
+      const res = await apiFetch('/api/v1/admin/quota-weights', {
+        suppressAccessDeniedToast: true,
+      });
+      if (!this.isConnected || !this.operationalQuotasFlagEnabled) return;
+      if (res.status === 404) {
+        this.quotaWeights = null;
+        this.quotaWeightsEtag = null;
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(await extractApiError(res, `HTTP ${res.status}`));
+      }
+      const data = (await res.json()) as QuotaWeightSchedule;
+      this.quotaWeights = data;
+      this.quotaWeightsEtag = res.headers.get('ETag') ?? `"${data.revision}"`;
+      this.quotaWeightsForm = {
+        input: data.input,
+        output: data.output,
+        cache_read: data.cache_read,
+        cache_write: data.cache_write,
+      };
+    } catch (err) {
+      if (!this.isConnected) return;
+      this.quotaWeightsError =
+        err instanceof Error ? err.message : 'Failed to load Hub quota weights';
+    } finally {
+      if (this.isConnected) {
+        this.quotaWeightsLoading = false;
+      }
+    }
+  }
+
+  private async saveQuotaWeights(): Promise<void> {
+    const parsedInput = parseQuotaWeightDecimal(this.quotaWeightsForm.input);
+    if (!parsedInput.ok) {
+      this.quotaWeightsError = `Input weight: ${parsedInput.error}`;
+      return;
+    }
+    const parsedOutput = parseQuotaWeightDecimal(this.quotaWeightsForm.output);
+    if (!parsedOutput.ok) {
+      this.quotaWeightsError = `Output weight: ${parsedOutput.error}`;
+      return;
+    }
+    const parsedCacheRead = parseQuotaWeightDecimal(this.quotaWeightsForm.cache_read);
+    if (!parsedCacheRead.ok) {
+      this.quotaWeightsError = `Cache read weight: ${parsedCacheRead.error}`;
+      return;
+    }
+    const parsedCacheWrite = parseQuotaWeightDecimal(this.quotaWeightsForm.cache_write);
+    if (!parsedCacheWrite.ok) {
+      this.quotaWeightsError = `Cache write weight: ${parsedCacheWrite.error}`;
+      return;
+    }
+
+    this.quotaWeightsSaving = true;
+    this.quotaWeightsError = null;
+    this.quotaWeightsSavedNotice = null;
+
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (this.quotaWeightsEtag) {
+        headers['If-Match'] = this.quotaWeightsEtag;
+      }
+      const res = await apiFetch('/api/v1/admin/quota-weights', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          input: parsedInput.canonical,
+          output: parsedOutput.canonical,
+          cache_read: parsedCacheRead.canonical,
+          cache_write: parsedCacheWrite.canonical,
+        }),
+      });
+
+      if (res.status === 412) {
+        this.quotaWeightsError =
+          'The Hub quota weight schedule was modified concurrently (412 precondition failed). Latest weights have been reloaded — review and save again.';
+        await this.loadQuotaWeights();
+        return;
+      }
+      if (res.status === 428) {
+        this.quotaWeightsError =
+          'Revision precondition required (428). Reloading current weights — please retry.';
+        await this.loadQuotaWeights();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(await extractApiError(res, `HTTP ${res.status}`));
+      }
+
+      const updated = (await res.json()) as QuotaWeightSchedule;
+      this.quotaWeights = updated;
+      this.quotaWeightsEtag = res.headers.get('ETag') ?? `"${updated.revision}"`;
+      this.quotaWeightsForm = {
+        input: updated.input,
+        output: updated.output,
+        cache_read: updated.cache_read,
+        cache_write: updated.cache_write,
+      };
+      this.quotaWeightsSavedNotice = `Saved schedule revision ${updated.revision}. Future ingested usage will use these weights; existing caps and past usage are unchanged.`;
+    } catch (err) {
+      this.quotaWeightsError =
+        err instanceof Error ? err.message : 'Failed to save Hub quota weights';
+    } finally {
+      this.quotaWeightsSaving = false;
     }
   }
 
@@ -776,6 +1069,11 @@ export class ScionPageAdminQuotas extends LitElement {
     }
     if (!this.limitForm.resourceType) {
       this.limitDialogError = 'Resource type is required';
+      return;
+    }
+    if (!this.editingLimit && isBudgetResourceType(this.limitForm.resourceType)) {
+      this.limitDialogError =
+        'Custom metered limit definitions (llm_tokens, llm_cost, llm_units) are not supported. Use the seeded system definitions instead.';
       return;
     }
 
@@ -869,16 +1167,18 @@ export class ScionPageAdminQuotas extends LitElement {
     this.editingEntitlement = null;
     this.editingEntitlementEtag = null;
     this.entitlementDialogConflict = false;
+    const shape = getOperationalQuotaRuleShape(limit.name);
     const isPooled = isPooledGroupLimit(limit.name);
-    const isProjectScopedDefault =
-      limit.name === 'llm_tokens_per_project_day' ||
-      limit.name === 'llm_tokens_per_project_month' ||
-      limit.name === 'llm_cost_usd_per_project_day' ||
-      limit.name === 'llm_cost_usd_per_project_month';
+    const defaultSubject = shape ? shape.defaultSubject : isPooled ? 'group' : 'user';
+    const defaultScope = shape
+      ? shape.requiresExplicitProjectChoice
+        ? 'project'
+        : shape.allowedScopes[0]
+      : 'system';
     this.entitlementForm = {
-      subjectType: isPooled ? 'group' : isProjectScopedDefault ? 'system_default' : 'user',
+      subjectType: defaultSubject,
       subjectId: '',
-      scopeType: isProjectScopedDefault ? 'project' : 'system',
+      scopeType: defaultScope,
       scopeId: '',
       value: 0,
       valueUsd: '0',
@@ -926,12 +1226,30 @@ export class ScionPageAdminQuotas extends LitElement {
     const isBudgetLimit = Boolean(limit && isBudgetResourceType(limit.resourceType));
     const isCostLimit = Boolean(limit && isLLMCostResourceType(limit.resourceType));
     const isUnitsLimit = Boolean(limit && isLLMUnitsResourceType(limit.resourceType));
+    const shape = limit ? getOperationalQuotaRuleShape(limit.name) : null;
     const isPooled = Boolean(limit && isPooledGroupLimit(limit.name));
 
-    const subjectType = isPooled ? 'group' : this.entitlementForm.subjectType;
+    const subjectType =
+      shape && shape.allowedSubjects.length === 1
+        ? shape.allowedSubjects[0]
+        : isPooled
+          ? 'group'
+          : this.entitlementForm.subjectType;
     const subjectId = subjectType === 'system_default' ? '' : this.entitlementForm.subjectId.trim();
-    const scopeType = this.entitlementForm.scopeType;
+    const scopeType =
+      shape && shape.allowedScopes.length === 1
+        ? shape.allowedScopes[0]
+        : this.entitlementForm.scopeType;
     const scopeId = scopeType === 'project' ? this.entitlementForm.scopeId.trim() : '';
+
+    if (shape && !(shape.allowedSubjects as readonly string[]).includes(subjectType)) {
+      this.entitlementDialogError = `Subject type "${subjectType}" is not valid for ${shape.familyLabel}.`;
+      return;
+    }
+    if (shape && !(shape.allowedScopes as readonly string[]).includes(scopeType)) {
+      this.entitlementDialogError = `Scope type "${scopeType}" is not valid for ${shape.familyLabel}.`;
+      return;
+    }
 
     if (isPooled) {
       if (!subjectId) {
@@ -1184,8 +1502,260 @@ export class ScionPageAdminQuotas extends LitElement {
         </div>
       </div>
 
+      ${this.operationalQuotasFlagEnabled ? this.renderQuotaWeightsEditor() : nothing}
       ${this.loading ? this.renderLoading() : this.error ? this.renderError() : this.renderLimits()}
       ${this.renderLimitDialog()} ${this.renderEntitlementDialog()} ${this.renderDeleteDialog()}
+    `;
+  }
+
+  private renderQuotaWeightsEditor() {
+    const worked = computeWorkedQuotaExample(this.quotaWeightsForm, this.workedExampleCounts);
+    const revMeta = this.quotaWeights
+      ? html`Revision <strong>rev ${this.quotaWeights.revision}</strong> · effective
+          ${formatInstantWithZone(this.quotaWeights.effective_from)}
+          (${formatUtcTimestamp(this.quotaWeights.effective_from)})`
+      : html`Hub-wide token-to-unit weighting schedule`;
+
+    return html`
+      <section
+        class="weights-card"
+        aria-label="Hub Quota Weight Schedule"
+        data-testid="quota-weights-editor"
+      >
+        <div class="weights-header">
+          <div>
+            <h2>Hub Quota Weight Schedule</h2>
+            <div class="weights-meta" data-testid="quota-weights-meta">${revMeta}</div>
+          </div>
+          <sl-button
+            size="small"
+            variant="text"
+            ?disabled=${this.quotaWeightsLoading || this.quotaWeightsSaving}
+            data-testid="quota-weights-reload-btn"
+            @click=${() => void this.loadQuotaWeights()}
+          >
+            <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+            Reload
+          </sl-button>
+        </div>
+
+        <p class="weights-note">
+          Weights convert measured token buckets into weighted quota units (1 unit = 1,000
+          thousandths). Weight schedule edits apply only to future ingested usage — they do not
+          change existing quota caps or retroactively reprice past usage. Dollar pricing stays under
+          <a href="/admin/pricing">Admin &rarr; Pricing</a>.
+        </p>
+
+        ${this.quotaWeightsError
+          ? html`
+              <sl-alert
+                variant="danger"
+                open
+                class="dialog-error"
+                data-testid="quota-weights-error"
+              >
+                ${this.quotaWeightsError}
+              </sl-alert>
+            `
+          : nothing}
+        ${this.quotaWeightsSavedNotice
+          ? html`
+              <sl-alert
+                variant="success"
+                open
+                class="dialog-error"
+                data-testid="quota-weights-saved"
+              >
+                ${this.quotaWeightsSavedNotice}
+              </sl-alert>
+            `
+          : nothing}
+        ${this.quotaWeightsLoading && !this.quotaWeights
+          ? html`
+              <div class="loading-state" style="padding: 1rem 0;">
+                <sl-spinner></sl-spinner>
+                <span>Loading Hub quota weights...</span>
+              </div>
+            `
+          : html`
+              <div class="weights-grid">
+                <sl-input
+                  label="Input weight"
+                  type="text"
+                  inputmode="decimal"
+                  help-text="0.001–1000.000"
+                  value=${this.quotaWeightsForm.input}
+                  data-testid="quota-weight-input"
+                  @sl-input=${(e: Event) => {
+                    this.quotaWeightsForm = {
+                      ...this.quotaWeightsForm,
+                      input: (e.target as HTMLInputElement).value,
+                    };
+                    this.quotaWeightsSavedNotice = null;
+                  }}
+                ></sl-input>
+                <sl-input
+                  label="Output weight"
+                  type="text"
+                  inputmode="decimal"
+                  help-text="0.001–1000.000"
+                  value=${this.quotaWeightsForm.output}
+                  data-testid="quota-weight-output"
+                  @sl-input=${(e: Event) => {
+                    this.quotaWeightsForm = {
+                      ...this.quotaWeightsForm,
+                      output: (e.target as HTMLInputElement).value,
+                    };
+                    this.quotaWeightsSavedNotice = null;
+                  }}
+                ></sl-input>
+                <sl-input
+                  label="Cache read weight"
+                  type="text"
+                  inputmode="decimal"
+                  help-text="0.001–1000.000"
+                  value=${this.quotaWeightsForm.cache_read}
+                  data-testid="quota-weight-cache-read"
+                  @sl-input=${(e: Event) => {
+                    this.quotaWeightsForm = {
+                      ...this.quotaWeightsForm,
+                      cache_read: (e.target as HTMLInputElement).value,
+                    };
+                    this.quotaWeightsSavedNotice = null;
+                  }}
+                ></sl-input>
+                <sl-input
+                  label="Cache write weight"
+                  type="text"
+                  inputmode="decimal"
+                  help-text="0.001–1000.000"
+                  value=${this.quotaWeightsForm.cache_write}
+                  data-testid="quota-weight-cache-write"
+                  @sl-input=${(e: Event) => {
+                    this.quotaWeightsForm = {
+                      ...this.quotaWeightsForm,
+                      cache_write: (e.target as HTMLInputElement).value,
+                    };
+                    this.quotaWeightsSavedNotice = null;
+                  }}
+                ></sl-input>
+              </div>
+
+              <div class="worked-example" data-testid="quota-weights-worked-example">
+                <div class="worked-example-header">
+                  <span class="worked-example-title">Worked example (editable token mix)</span>
+                  <span class="worked-example-total" data-testid="quota-weights-example-total">
+                    ${worked.valid
+                      ? `Total: ${formatQuotaMillisToUnits(worked.totalMillis)} units`
+                      : 'Enter valid weights to preview'}
+                  </span>
+                </div>
+                <div class="worked-example-grid">
+                  <div class="worked-example-cell">
+                    <sl-input
+                      size="small"
+                      label="Input tokens"
+                      type="number"
+                      min="0"
+                      value=${String(this.workedExampleCounts.input)}
+                      data-testid="quota-example-input"
+                      @sl-input=${(e: Event) => {
+                        const n = Math.max(
+                          0,
+                          Math.trunc(Number((e.target as HTMLInputElement).value) || 0)
+                        );
+                        this.workedExampleCounts = { ...this.workedExampleCounts, input: n };
+                      }}
+                    ></sl-input>
+                    <span class="worked-example-contrib">
+                      ${worked.valid
+                        ? `${formatQuotaMillisToUnits(worked.inputMillis)} units`
+                        : '—'}
+                    </span>
+                  </div>
+                  <div class="worked-example-cell">
+                    <sl-input
+                      size="small"
+                      label="Output tokens"
+                      type="number"
+                      min="0"
+                      value=${String(this.workedExampleCounts.output)}
+                      data-testid="quota-example-output"
+                      @sl-input=${(e: Event) => {
+                        const n = Math.max(
+                          0,
+                          Math.trunc(Number((e.target as HTMLInputElement).value) || 0)
+                        );
+                        this.workedExampleCounts = { ...this.workedExampleCounts, output: n };
+                      }}
+                    ></sl-input>
+                    <span class="worked-example-contrib">
+                      ${worked.valid
+                        ? `${formatQuotaMillisToUnits(worked.outputMillis)} units`
+                        : '—'}
+                    </span>
+                  </div>
+                  <div class="worked-example-cell">
+                    <sl-input
+                      size="small"
+                      label="Cache read tokens"
+                      type="number"
+                      min="0"
+                      value=${String(this.workedExampleCounts.cache_read)}
+                      data-testid="quota-example-cache-read"
+                      @sl-input=${(e: Event) => {
+                        const n = Math.max(
+                          0,
+                          Math.trunc(Number((e.target as HTMLInputElement).value) || 0)
+                        );
+                        this.workedExampleCounts = { ...this.workedExampleCounts, cache_read: n };
+                      }}
+                    ></sl-input>
+                    <span class="worked-example-contrib">
+                      ${worked.valid
+                        ? `${formatQuotaMillisToUnits(worked.cacheReadMillis)} units`
+                        : '—'}
+                    </span>
+                  </div>
+                  <div class="worked-example-cell">
+                    <sl-input
+                      size="small"
+                      label="Cache write tokens"
+                      type="number"
+                      min="0"
+                      value=${String(this.workedExampleCounts.cache_write)}
+                      data-testid="quota-example-cache-write"
+                      @sl-input=${(e: Event) => {
+                        const n = Math.max(
+                          0,
+                          Math.trunc(Number((e.target as HTMLInputElement).value) || 0)
+                        );
+                        this.workedExampleCounts = { ...this.workedExampleCounts, cache_write: n };
+                      }}
+                    ></sl-input>
+                    <span class="worked-example-contrib">
+                      ${worked.valid
+                        ? `${formatQuotaMillisToUnits(worked.cacheWriteMillis)} units`
+                        : '—'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="weights-actions">
+                <sl-button
+                  variant="primary"
+                  size="small"
+                  ?loading=${this.quotaWeightsSaving}
+                  ?disabled=${this.quotaWeightsLoading}
+                  data-testid="quota-weights-save-btn"
+                  @click=${() => void this.saveQuotaWeights()}
+                >
+                  Save Weight Schedule
+                </sl-button>
+              </div>
+            `}
+      </section>
     `;
   }
 
@@ -1286,6 +1856,7 @@ export class ScionPageAdminQuotas extends LitElement {
     const isPerProjectLimit = limit.name === 'max_agents_per_project';
     const isBudgetLimit = isBudgetResourceType(limit.resourceType);
     const isPooledGroup = isPooledGroupLimit(limit.name);
+    const ruleShape = getOperationalQuotaRuleShape(limit.name);
     const usageMeta = isPerBrokerLimit
       ? 'across all brokers; cap is per broker'
       : isPerProjectLimit
@@ -1308,6 +1879,11 @@ export class ScionPageAdminQuotas extends LitElement {
             : nothing}
           ${isPooledGroup
             ? html`<span class="system-badge" style="margin-left: 0.375rem">pooled</span>`
+            : nothing}
+          ${ruleShape
+            ? html`<span class="system-badge" style="margin-left: 0.375rem"
+                >${ruleShape.familyLabel}</span
+              >`
             : nothing}
           ${limit.description
             ? html`<br /><span class="meta-text">${limit.description}</span>`
@@ -1650,15 +2226,13 @@ export class ScionPageAdminQuotas extends LitElement {
             <sl-option value="project">project</sl-option>
             <sl-option value="group">group</sl-option>
             <sl-option value="group_member">group_member</sl-option>
-            ${this.tokenBudgetsFlagEnabled || this.limitForm.resourceType === 'llm_tokens'
+            ${isSystemEdit && this.limitForm.resourceType === 'llm_tokens'
               ? html`<sl-option value="llm_tokens">llm_tokens</sl-option>`
               : nothing}
-            ${(this.tokenBudgetsFlagEnabled && this.pricingFlagEnabled) ||
-            this.limitForm.resourceType === RESOURCE_TYPE_LLM_COST
+            ${isSystemEdit && this.limitForm.resourceType === RESOURCE_TYPE_LLM_COST
               ? html`<sl-option value="llm_cost">llm_cost</sl-option>`
               : nothing}
-            ${this.operationalQuotasFlagEnabled ||
-            this.limitForm.resourceType === RESOURCE_TYPE_LLM_UNITS
+            ${isSystemEdit && this.limitForm.resourceType === RESOURCE_TYPE_LLM_UNITS
               ? html`<sl-option value="llm_units">llm_units</sl-option>`
               : nothing}
           </sl-select>
@@ -1788,9 +2362,71 @@ export class ScionPageAdminQuotas extends LitElement {
     const isBudgetLimit = Boolean(limit && isBudgetResourceType(limit.resourceType));
     const isCostLimit = Boolean(limit && isLLMCostResourceType(limit.resourceType));
     const isUnitsLimit = Boolean(limit && isLLMUnitsResourceType(limit.resourceType));
+    const shape = limit ? getOperationalQuotaRuleShape(limit.name) : null;
     const isPooled = Boolean(limit && isPooledGroupLimit(limit.name));
     const isEdit = Boolean(this.editingEntitlement);
-    const isSystemDefault = !isPooled && this.entitlementForm.subjectType === 'system_default';
+    const effectiveSubjectType =
+      shape && shape.allowedSubjects.length === 1
+        ? shape.allowedSubjects[0]
+        : isPooled
+          ? 'group'
+          : this.entitlementForm.subjectType;
+    const effectiveScopeType =
+      shape && shape.allowedScopes.length === 1
+        ? shape.allowedScopes[0]
+        : this.entitlementForm.scopeType;
+    const isSystemDefault = effectiveSubjectType === 'system_default';
+    const subjectLocked = Boolean(isPooled || (shape && shape.allowedSubjects.length === 1));
+    const scopeLocked = Boolean(shape && shape.allowedScopes.length === 1);
+
+    const allowedSubjects: readonly string[] = shape
+      ? shape.allowedSubjects
+      : isPooled
+        ? ['group']
+        : ['user', 'group', 'system_default'];
+    const allowedScopes: readonly string[] = shape ? shape.allowedScopes : ['system', 'project'];
+
+    const groupOptionLabel =
+      shape?.groupMembershipLabel === 'Shared by effective members'
+        ? 'group — Shared by effective members'
+        : shape?.groupMembershipLabel === 'Each direct member'
+          ? 'group — Each direct member'
+          : 'group';
+
+    const previewAmount = (() => {
+      if (isCostLimit) {
+        const parsed = parseUsdToMicros(this.entitlementForm.valueUsd);
+        if (!parsed.ok) return { label: '(invalid USD amount)', isUnlimited: false };
+        return parsed.micros === 0n
+          ? { label: 'unlimited', isUnlimited: true }
+          : { label: `${formatUsdMicros(Number(parsed.micros))} (Est.)`, isUnlimited: false };
+      }
+      if (isUnitsLimit) {
+        const parsed = parseQuotaUnitsToMillis(this.entitlementForm.valueQuotaUnits);
+        if (!parsed.ok) return { label: '(invalid quota amount)', isUnlimited: false };
+        return parsed.millis === 0
+          ? { label: 'unlimited', isUnlimited: true }
+          : { label: `${formatQuotaMillisToUnits(parsed.millis)} units`, isUnlimited: false };
+      }
+      const n = Number(this.entitlementForm.value) || 0;
+      return n === 0
+        ? { label: 'unlimited', isUnlimited: true }
+        : { label: `${formatNumber(n)} ${limit?.unit || ''}`.trim(), isUnlimited: false };
+    })();
+
+    const previewText = limit
+      ? formatEntitlementPreview({
+          limitName: limit.name,
+          resourceType: limit.resourceType,
+          subjectType: effectiveSubjectType,
+          subjectId: this.entitlementForm.subjectId.trim(),
+          scopeType: effectiveScopeType,
+          scopeId: this.entitlementForm.scopeId.trim(),
+          amountLabel: previewAmount.label,
+          isUnlimited: previewAmount.isUnlimited,
+          tokenAction: this.entitlementForm.tokenAction,
+        })
+      : '';
 
     return html`
       <sl-dialog
@@ -1820,16 +2456,36 @@ export class ScionPageAdminQuotas extends LitElement {
               open
               class="dialog-error"
               data-testid="pooled-group-binding-notice"
-              >Pooled group budget bindings apply to an explicit user group (system-wide or scoped
-              to a single project). Overlapping group pools are non-additive.</sl-alert
+              >Shared team pool (<strong>Shared by effective members</strong>): applies to an
+              explicit user group (system-wide or scoped to a single project). Overlapping team
+              pools are non-additive.</sl-alert
             >`
-          : nothing}
+          : shape?.category === 'individual'
+            ? html`<sl-alert
+                variant="neutral"
+                open
+                class="dialog-error"
+                data-testid="individual-grant-binding-notice"
+                >Individual grant: group bindings apply to <strong>Each direct member</strong> as
+                their own allowance (not a shared pool).</sl-alert
+              >`
+            : shape?.family === 'agent_default'
+              ? html`<sl-alert
+                  variant="neutral"
+                  open
+                  class="dialog-error"
+                  data-testid="agent-default-binding-notice"
+                  >Agent default quota: project bindings take precedence over the Hub default. Set
+                  value to <strong>0</strong> for explicit unlimited (distinct from removing a
+                  project binding to inherit the Hub default).</sl-alert
+                >`
+              : nothing}
 
         <div class="form-row">
           <sl-select
             label="Subject Type"
-            value=${isPooled ? 'group' : this.entitlementForm.subjectType}
-            ?disabled=${isPooled}
+            value=${effectiveSubjectType}
+            ?disabled=${subjectLocked}
             data-testid="entitlement-subject-type"
             @sl-change=${(e: Event) => {
               const nextSubjectType = (e.target as HTMLSelectElement).value;
@@ -1841,13 +2497,15 @@ export class ScionPageAdminQuotas extends LitElement {
               };
             }}
           >
-            ${isPooled
-              ? html`<sl-option value="group">group</sl-option>`
-              : html`
-                  <sl-option value="user">user</sl-option>
-                  <sl-option value="group">group</sl-option>
-                  <sl-option value="system_default">system_default</sl-option>
-                `}
+            ${allowedSubjects.includes('user')
+              ? html`<sl-option value="user">user</sl-option>`
+              : nothing}
+            ${allowedSubjects.includes('group')
+              ? html`<sl-option value="group">${groupOptionLabel}</sl-option>`
+              : nothing}
+            ${allowedSubjects.includes('system_default')
+              ? html`<sl-option value="system_default">system_default</sl-option>`
+              : nothing}
           </sl-select>
         </div>
 
@@ -1875,7 +2533,8 @@ export class ScionPageAdminQuotas extends LitElement {
         <div class="form-row">
           <sl-select
             label="Scope Type"
-            value=${this.entitlementForm.scopeType}
+            value=${effectiveScopeType}
+            ?disabled=${scopeLocked}
             data-testid="entitlement-scope-type"
             @sl-change=${(e: Event) => {
               const nextScopeType = (e.target as HTMLSelectElement).value;
@@ -1886,12 +2545,20 @@ export class ScionPageAdminQuotas extends LitElement {
               };
             }}
           >
-            <sl-option value="system">system</sl-option>
-            <sl-option value="project">project</sl-option>
+            ${allowedScopes.includes('project')
+              ? html`<sl-option value="project">project — Specific project</sl-option>`
+              : nothing}
+            ${allowedScopes.includes('system')
+              ? html`<sl-option value="system"
+                  >${shape?.requiresExplicitProjectChoice
+                    ? 'system — All projects (every project)'
+                    : 'system — All projects (system-wide)'}</sl-option
+                >`
+              : nothing}
           </sl-select>
         </div>
 
-        ${this.entitlementForm.scopeType === 'project'
+        ${effectiveScopeType === 'project'
           ? html`
               <div class="form-row">
                 <sl-input
@@ -1990,6 +2657,14 @@ export class ScionPageAdminQuotas extends LitElement {
                   <sl-option value="suspend_and_pause">Suspend running &amp; pause new</sl-option>
                   <sl-option value="notify_only">Notify only (shadow)</sl-option>
                 </sl-select>
+              </div>
+            `
+          : nothing}
+        ${previewText
+          ? html`
+              <div class="entitlement-preview" data-testid="entitlement-preview">
+                <span class="entitlement-preview-label">Preview</span>
+                <span>${previewText}</span>
               </div>
             `
           : nothing}

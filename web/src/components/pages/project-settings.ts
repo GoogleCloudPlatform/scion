@@ -85,6 +85,7 @@ import {
 import {
   accessConstraintsEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
+  operationalQuotasEnabled,
   projectSshKeyEnabled,
   projectTemplateOverridesEnabled,
   scmMultiProviderEnabled,
@@ -97,7 +98,11 @@ import {
   resolveProjectCloneUrl,
   type UpdateProjectGitRemoteResponse,
 } from '../../client/git-remote.js';
-import type { UsageBudgetEntry, UsageBudgetsResponse } from '../../shared/usage-budgets.js';
+import type {
+  QuotaContributionRevision,
+  UsageBudgetEntry,
+  UsageBudgetsResponse,
+} from '../../shared/usage-budgets.js';
 import { normalizeModelAlias } from '../../shared/model-utils.js';
 import { KNOWN_HARNESS_NAMES, harnessDisplayName } from '../../shared/harness-utils.js';
 import type { AccessBoundarySummary } from '../../shared/access-boundaries.js';
@@ -2138,6 +2143,32 @@ export class ScionPageProjectSettings extends LitElement {
       this.dropdownTemplatesLoadFailed = true;
     }
   }
+
+  private readonly handleExplainProjectBudget = async (
+    budget: UsageBudgetEntry
+  ): Promise<QuotaContributionRevision[] | undefined> => {
+    if (!this.projectId) return [];
+    const params = new URLSearchParams({ explain_limit: budget.limit_name });
+    if (budget.project_scope_id) {
+      params.set('explain_project_id', budget.project_scope_id);
+    }
+    const res = await apiFetch(
+      `/api/v1/projects/${encodeURIComponent(this.projectId)}/usage/budgets?${params.toString()}`,
+      { suppressAccessDeniedToast: true }
+    );
+    if (!res.ok) {
+      throw new Error(await extractApiError(res, `HTTP ${res.status}`));
+    }
+    const data = (await res.json()) as UsageBudgetsResponse;
+    const matched = (data.budgets ?? []).find(
+      (b) =>
+        b.limit_name === budget.limit_name &&
+        b.scope_kind === budget.scope_kind &&
+        b.scope_id === budget.scope_id &&
+        (b.project_scope_id || '') === (budget.project_scope_id || '')
+    );
+    return matched?.contributions ?? [];
+  };
 
   private async loadProjectBudgets(): Promise<void> {
     if (!this.tokenBudgetsFlagEnabled || !this.projectId) return;
@@ -4523,6 +4554,9 @@ export class ScionPageProjectSettings extends LitElement {
                         heading="Project Budgets"
                         emptyMessage="No project budgets configured."
                         .budgets=${this.projectBudgets}
+                        .explainBudget=${operationalQuotasEnabled()
+                          ? this.handleExplainProjectBudget
+                          : undefined}
                         .unmeasuredPolicy=${this.settings?.usageUnmeasuredPolicy || 'allow'}
                         ?loading=${this.projectBudgetsLoading}
                         .error=${this.projectBudgetsError}
