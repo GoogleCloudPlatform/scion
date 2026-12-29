@@ -562,6 +562,12 @@ export class VoiceWSClient {
   private resolveReady: ((ready: SessionReadyMessage) => void) | null = null;
   private rejectReady: ((err: Error) => void) | null = null;
 
+  private appReadinessAckSeq = 0;
+  private pendingReadinessAcks = new Map<
+    string,
+    { resolve: (ready: boolean) => void; timer: ReturnType<typeof setTimeout> | null }
+  >();
+
   constructor(callbacks: VoiceWSClientCallbacks, options: VoiceWSClientOptions = {}) {
     this.callbacks = callbacks;
     this.wsFactory = options.wsFactory ?? ((url, protocols) => new WebSocket(url, protocols));
@@ -675,6 +681,15 @@ export class VoiceWSClient {
   }
 
   /**
+   * True only on scion.voice.v1.ext when the Hub echoed proactive,
+   * app_readiness_v1, and app_readiness_ack_v1 for this connection.
+   * Renegotiated on every connection; seq is never sent without this grant.
+   */
+  get appReadinessAckGranted(): boolean {
+    return this.appReadinessGranted && this.grantedCapabilities.includes('app_readiness_ack_v1');
+  }
+
+  /**
    * True only on scion.voice.v1.ext when the Hub echoed both proactive and
    * proactive_catchup_recap_v1 for this session. Renegotiated on every connection.
    */
@@ -778,7 +793,8 @@ export class VoiceWSClient {
       requestedCaps.includes('memory') ||
       requestedCaps.includes('continuity') ||
       requestedCaps.includes(DEBUG_TRANSCRIPT_CAPABILITY) ||
-      requestedCaps.includes('proactive_catchup_recap_v1')
+      requestedCaps.includes('proactive_catchup_recap_v1') ||
+      requestedCaps.includes('app_readiness_ack_v1')
         ? [...VOICE_WS_EXT_SUBPROTOCOLS]
         : [...VOICE_WS_SUBPROTOCOLS];
     let socket: WebSocket;
@@ -801,11 +817,15 @@ export class VoiceWSClient {
       const rawCapabilities = this.getCapabilities();
       const isExtSubprotocol = this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL;
       const hasProactive = rawCapabilities.includes('proactive');
+      const hasAppReadiness = rawCapabilities.includes('app_readiness_v1');
       // Extension-only capabilities are never requested without scion.voice.v1.ext
-      // (and proactive_catchup_recap_v1 also requires proactive).
+      // (proactive_catchup_recap_v1 requires proactive; app_readiness_ack_v1 also requires app_readiness_v1).
       const capabilities = rawCapabilities.filter((c) => {
         if (c === DEBUG_TRANSCRIPT_CAPABILITY) return isExtSubprotocol;
         if (c === 'proactive_catchup_recap_v1') return isExtSubprotocol && hasProactive;
+        if (c === 'app_readiness_ack_v1') {
+          return isExtSubprotocol && hasProactive && hasAppReadiness;
+        }
         return true;
       });
       const continuityHello =
@@ -916,6 +936,7 @@ export class VoiceWSClient {
       this.diagV1 = false;
       this.supportRef = null;
       this.grantedCapabilities = [];
+      this.settleAllPendingReadinessAcks(false);
       this.setState('disconnected');
       this.failPendingReady(new Error(info.userMessage));
       this.callbacks.onClose?.(info);
@@ -959,6 +980,7 @@ export class VoiceWSClient {
     this.directAnswers = false;
     this.replyStateV1 = false;
     this.grantedCapabilities = [];
+    this.settleAllPendingReadinessAcks(false);
     this.setState('disconnected');
     this.failPendingReady(new Error('Voice session closed'));
     try {
@@ -983,6 +1005,7 @@ export class VoiceWSClient {
     this.lastCloseReason = undefined;
     this.clientInitiatedClose = false;
     this.grantedCapabilities = [];
+    this.settleAllPendingReadinessAcks(false);
   }
 
   sendInputStart(utteranceId: string, streamId: number, trigger: InputTrigger = 'ptt'): boolean {
@@ -1080,6 +1103,68 @@ export class VoiceWSClient {
       audio_ready: audioReady,
       mic_state: micState,
     });
+  }
+
+  /**
+   * Sends a sequenced current-epoch app.readiness barrier and waits for the
+   * Hub's ordered app.readiness.ack(epoch, seq, ready) on the same WebSocket.
+   * Resolves false immediately on close, epoch change, revocation, or timeout.
+   */
+  sendAppReadinessWithAck(
+    visible: boolean,
+    audioReady: boolean,
+    micState: VoiceMicState,
+    timeoutMs?: number
+  ): Promise<boolean> {
+    if (!this.isReady() || !this.appReadinessAckGranted) {
+      return Promise.resolve(false);
+    }
+    const epoch = this.epoch;
+    const seq = ++this.appReadinessAckSeq;
+    const key = `${epoch}:${seq}`;
+
+    return new Promise<boolean>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      if (timeoutMs !== undefined && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          const entry = this.pendingReadinessAcks.get(key);
+          if (!entry) return;
+          this.pendingReadinessAcks.delete(key);
+          entry.resolve(false);
+        }, timeoutMs);
+      }
+
+      this.pendingReadinessAcks.set(key, { resolve, timer });
+
+      let sent: boolean;
+      try {
+        sent = this.sendRawControl({
+          v: VOICE_PROTOCOL_VERSION,
+          type: 'app.readiness',
+          epoch,
+          seq,
+          visible,
+          audio_ready: audioReady,
+          mic_state: micState,
+        });
+      } catch {
+        sent = false;
+      }
+
+      if (!sent) {
+        const entry = this.pendingReadinessAcks.get(key);
+        if (entry) {
+          this.pendingReadinessAcks.delete(key);
+          if (entry.timer !== null) clearTimeout(entry.timer);
+          entry.resolve(false);
+        }
+      }
+    });
+  }
+
+  /** Cancels any pending app.readiness.ack barriers immediately (e.g., on user Stop). */
+  cancelPendingReadinessAcks(): void {
+    this.settleAllPendingReadinessAcks(false);
   }
 
   /** Sends a content-free debug.playback.status frame; a no-op unless granted and current-epoch. */
@@ -1293,6 +1378,7 @@ export class VoiceWSClient {
 
   private handleControlMessage(msg: ServerVoiceMessage): void {
     if (msg.type === 'session.ready') {
+      this.settleAllPendingReadinessAcks(false);
       if (this.sessionId && msg.session_id !== this.sessionId) {
         this.activePlaybackId = null;
         this.activePlaybackGeneration = 0;
@@ -1336,6 +1422,7 @@ export class VoiceWSClient {
     }
 
     if (msg.type === 'session.close') {
+      this.settleAllPendingReadinessAcks(false);
       this.lastCloseProtocolCode = msg.code;
       this.lastCloseProtocolReason = msg.reason;
       this.callbacks.onControlMessage?.(msg);
@@ -1349,6 +1436,18 @@ export class VoiceWSClient {
       this.epoch >= 1 &&
       msg.epoch !== this.epoch
     ) {
+      return;
+    }
+
+    if (msg.type === 'app.readiness.ack') {
+      const key = `${msg.epoch}:${msg.seq}`;
+      const pending = this.pendingReadinessAcks.get(key);
+      if (pending) {
+        this.pendingReadinessAcks.delete(key);
+        if (pending.timer !== null) clearTimeout(pending.timer);
+        pending.resolve(msg.ready === true);
+      }
+      this.callbacks.onControlMessage?.(msg);
       return;
     }
 
@@ -1402,5 +1501,15 @@ export class VoiceWSClient {
     this.resolveReady = null;
     this.rejectReady = null;
     reject?.(err);
+  }
+
+  private settleAllPendingReadinessAcks(ready: boolean): void {
+    if (this.pendingReadinessAcks.size === 0) return;
+    const entries = [...this.pendingReadinessAcks.values()];
+    this.pendingReadinessAcks.clear();
+    for (const entry of entries) {
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      entry.resolve(ready);
+    }
   }
 }

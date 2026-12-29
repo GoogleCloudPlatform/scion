@@ -1118,6 +1118,7 @@ export class VoiceController {
               'proactive',
               'proactive_catchup_recap_v1',
               'app_readiness_v1',
+              'app_readiness_ack_v1',
             ];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
@@ -3097,6 +3098,8 @@ export class VoiceController {
 
   /** Stops any active audio playback immediately without altering microphone state. */
   stopPlayback(reason = 'user_stop'): void {
+    this.manualPlayUnlockSeq++;
+    this.wsClient.cancelPendingReadinessAcks();
     if (!this.playbackActive) return;
     this.interruptPlayback(reason);
   }
@@ -4381,6 +4384,8 @@ export class VoiceController {
   }
 
   private silenceLocalAudio(scope: SilenceScope): void {
+    this.manualPlayUnlockSeq++;
+    this.wsClient.cancelPendingReadinessAcks();
     const nextMinGen = this.activePlaybackGeneration + 1;
     this.activePlaybackGeneration = nextMinGen;
     this.audioEngine.flushPlayback(nextMinGen);
@@ -6314,10 +6319,11 @@ export class VoiceController {
 
   /**
    * Returns true iff explicit manual Play must run `prepareManualPlayOutput()`
-   * before issuing the HTTP Play POST (suspended/interrupted output, pending
-   * Hub `audio_ready` sync, 4401 access-check gate, or hidden/away tab).
-   * Healthy running output and minimal engines without `isOutputRunning` take
-   * the synchronous fast-path with zero extra microtask delay.
+   * before issuing the HTTP Play POST (suspended/interrupted output, ordered
+   * `app_readiness_ack_v1` WS readiness barrier, pending Hub `audio_ready` sync,
+   * 4401 access-check gate, or hidden/away tab). Minimal engines without
+   * `isOutputRunning` or sessions without `app_readiness_ack_v1` take the
+   * synchronous fast-path when output is already running.
    */
   needsManualPlayOutputUnlock(): boolean {
     if (this.reconnectNeedsPreflight || this.awayWhileHidden || !this.wsClient.proactiveGranted) {
@@ -6326,6 +6332,9 @@ export class VoiceController {
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return true;
     if (typeof this.audioEngine.isOutputRunning !== 'function') {
       return typeof this.audioEngine.resumePlaybackOutput === 'function';
+    }
+    if (this.wsClient.appReadinessAckGranted && this.micState === 'mic_off') {
+      return true;
     }
     return (
       this.audioEngine.isOutputRunning() !== true ||
@@ -6420,13 +6429,13 @@ export class VoiceController {
 
     const alreadyRunning = hasOutputStateCheck && this.audioEngine.isOutputRunning?.() === true;
     const unlockSeq = ++this.manualPlayUnlockSeq;
+    const effectiveTimeoutMs =
+      options?.timeoutMs !== undefined && options.timeoutMs > 0
+        ? options.timeoutMs
+        : MANUAL_PLAY_UNLOCK_TIMEOUT_MS;
+    const startedAt = Date.now();
 
     if (!alreadyRunning) {
-      const effectiveTimeoutMs =
-        options?.timeoutMs !== undefined && options.timeoutMs > 0
-          ? options.timeoutMs
-          : MANUAL_PLAY_UNLOCK_TIMEOUT_MS;
-
       let timedOut = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
       const resumePromise = this.audioEngine.resumePlaybackOutput
@@ -6504,8 +6513,8 @@ export class VoiceController {
       if (unlockSeq !== this.manualPlayUnlockSeq) {
         return {
           ok: false,
-          reason: 'audio_unlock_failed',
-          feedback: AUDIO_UNLOCK_FAILED_COPY,
+          reason: 'aborted',
+          feedback: '',
         };
       }
       if (!this.wsClient.proactiveGranted) {
@@ -6566,7 +6575,95 @@ export class VoiceController {
       this.hubAudioReadySyncNeeded = false;
       this.audioReadyValue = true;
     }
-    if (!alreadyRunning || needsHubAudioReady) {
+    if (this.wsClient.appReadinessAckGranted && this.micState === 'mic_off') {
+      const elapsedMs = Math.max(0, Date.now() - startedAt);
+      const remainingTimeoutMs = Math.max(1, effectiveTimeoutMs - elapsedMs);
+      const acked = await this.wsClient.sendAppReadinessWithAck(
+        true,
+        true,
+        'mic_off',
+        remainingTimeoutMs
+      );
+
+      if (this.reconnectNeedsPreflight) {
+        return {
+          ok: false,
+          reason: 'access_check_needed',
+          feedback: RECONNECT_PREFLIGHT_COPY,
+        };
+      }
+      const liveBinding = this.getManualPlayBinding();
+      if (liveBinding.connected !== true) {
+        return {
+          ok: false,
+          reason: 'disconnected',
+          feedback: 'Connect Voice to play this update.',
+        };
+      }
+      if (liveBinding.playbackOwner !== true) {
+        return {
+          ok: false,
+          reason: 'lease_changed_during_resume',
+          feedback: 'Voice audio control changed for this tab. Select Listen here, then try again.',
+        };
+      }
+      if (!manualPlayBindingsMatch(preBinding, liveBinding)) {
+        return {
+          ok: false,
+          reason: 'lease_changed_during_resume',
+          feedback: LEASE_CHANGED_STILL_OWNER_COPY,
+        };
+      }
+      if (unlockSeq !== this.manualPlayUnlockSeq) {
+        return {
+          ok: false,
+          reason: 'aborted',
+          feedback: '',
+        };
+      }
+      if (!this.wsClient.proactiveGranted) {
+        return {
+          ok: false,
+          reason: 'proactive_not_granted',
+          feedback: 'Proactive voice playback is not enabled for this account.',
+        };
+      }
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return {
+          ok: false,
+          reason: 'not_visible',
+          feedback: 'Keep this tab open and audio ready, then try again.',
+        };
+      }
+      if (this.awayWhileHidden) {
+        return {
+          ok: false,
+          reason: 'away',
+          feedback: 'Return to Live, then try again.',
+        };
+      }
+      if (hasOutputStateCheck && this.audioEngine.isOutputRunning?.() !== true) {
+        return {
+          ok: false,
+          reason: 'audio_unlock_failed',
+          feedback: AUDIO_UNLOCK_FAILED_COPY,
+        };
+      }
+      if (options?.isStillCurrent && !options.isStillCurrent()) {
+        return {
+          ok: false,
+          reason: 'aborted',
+          feedback: '',
+        };
+      }
+      if (!acked) {
+        return {
+          ok: false,
+          reason: 'audio_unlock_failed',
+          feedback: AUDIO_UNLOCK_FAILED_COPY,
+        };
+      }
+    } else if (!alreadyRunning || needsHubAudioReady) {
       this.sendReadiness();
     }
 

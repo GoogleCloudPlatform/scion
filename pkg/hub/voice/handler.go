@@ -2225,11 +2225,15 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "app.readiness not negotiated", websocket.CloseProtocolError, CloseReasonProtocolError)
 					return
 				}
+				if m.Seq > 0 && !rec.Session.AppReadinessAckNegotiated() {
+					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "app.readiness seq requires app_readiness_ack_v1", websocket.CloseProtocolError, CloseReasonProtocolError)
+					return
+				}
 				if res := h.recheckStanding(connCtx, snap); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
-				_ = rec.Session.HandleAppReadiness(m)
+				readinessErr := rec.Session.HandleAppReadiness(m)
 				if leaseCtrl != nil && leaseCtrl.Enabled() && m.Visible != nil && !*m.Visible {
 					if gen, released := leaseCtrl.Release(connCtx); released {
 						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
@@ -2239,6 +2243,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						}
 						emitLeaseStatus(rec, false, gen, "released")
 					}
+				}
+				if m.Seq > 0 && rec.Session.AppReadinessAckNegotiated() && readinessErr == nil {
+					fg := rec.Session.ProactiveForegroundSnapshot()
+					_ = writeText(voiceproto.AppReadinessAckMessage{
+						V:     voiceproto.ProtocolVersion,
+						Type:  voiceproto.TypeAppReadinessAck,
+						Epoch: rec.Session.Epoch(),
+						Seq:   m.Seq,
+						Ready: fg.Visible && fg.AudioReady && !fg.LastReadiness.IsZero(),
+					})
 				}
 
 			case voiceproto.SessionCancelMessage:

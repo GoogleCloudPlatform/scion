@@ -139,6 +139,9 @@ func UnmarshalMessage(data []byte) (Message, error) {
 	case TypeProactiveDigest:
 		var m ProactiveDigestMessage
 		return decodeAndValidate(data, &m)
+	case TypeAppReadinessAck:
+		var m AppReadinessAckMessage
+		return decodeAndValidate(data, &m)
 	case TypeDebugTranscriptState:
 		var m DebugTranscriptStateMessage
 		return decodeAndValidate(data, &m)

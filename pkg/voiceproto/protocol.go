@@ -113,6 +113,7 @@ const (
 	TypeMemoryInvalidated MessageType = "memory.invalidated"
 	TypeProactiveCard     MessageType = "proactive.card"
 	TypeProactiveDigest   MessageType = "proactive.digest"
+	TypeAppReadinessAck   MessageType = "app.readiness.ack"
 )
 
 // ClientKind identifies the connecting client surface.
@@ -817,6 +818,15 @@ const CapabilityProactive = "proactive"
 // unless it is echoed in session.ready.capabilities.
 const CapabilityAppReadinessV1 = "app_readiness_v1"
 
+// CapabilityAppReadinessAckV1 is the additive session capability that enables
+// sequenced app.readiness(seq) barriers and server app.readiness.ack responses
+// over SubprotocolV1Ext. It requires CapabilityAppReadinessV1 (which itself
+// requires SubprotocolV1Ext and CapabilityProactive) and is renegotiated on
+// every connection with no sticky grant across reconnect. Clients must never
+// send seq on app.readiness unless app_readiness_ack_v1 is echoed in
+// session.ready.capabilities.
+const CapabilityAppReadinessAckV1 = "app_readiness_ack_v1"
+
 // CapabilityProactiveCatchupRecapV1 is the composable session capability that
 // opts a client into grouped proactive catch-up recap speech. It requires
 // SubprotocolV1Ext and a granted CapabilityProactive: the Hub echoes it in
@@ -1468,6 +1478,7 @@ type AppReadinessMessage struct {
 	V          int         `json:"v"`
 	Type       MessageType `json:"type"`
 	Epoch      uint64      `json:"epoch"`
+	Seq        uint64      `json:"seq,omitempty"`
 	Visible    *bool       `json:"visible"`
 	AudioReady *bool       `json:"audio_ready"`
 	MicState   MicState    `json:"mic_state"`
@@ -1496,6 +1507,33 @@ func (m AppReadinessMessage) Validate() error {
 	case MicStateOff, MicStateOnDevice, MicStateSending:
 	default:
 		return fmt.Errorf("invalid mic_state %q", m.MicState)
+	}
+	return nil
+}
+
+// AppReadinessAckMessage acknowledges an explicit app.readiness barrier
+// carrying seq > 0 under CapabilityAppReadinessAckV1. Ready reports whether the
+// session's foreground readiness is active and fresh on the Hub.
+type AppReadinessAckMessage struct {
+	V     int         `json:"v"`
+	Type  MessageType `json:"type"`
+	Epoch uint64      `json:"epoch"`
+	Seq   uint64      `json:"seq"`
+	Ready bool        `json:"ready"`
+}
+
+func (m AppReadinessAckMessage) MessageType() MessageType { return TypeAppReadinessAck }
+func (m AppReadinessAckMessage) Version() int             { return m.V }
+
+func (m AppReadinessAckMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeAppReadinessAck); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.Seq == 0 {
+		return errors.New("seq must be >= 1")
 	}
 	return nil
 }

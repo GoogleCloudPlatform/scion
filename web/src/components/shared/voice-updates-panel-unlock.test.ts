@@ -320,6 +320,8 @@ class SyntheticUnlockHub {
   lastReadinessMs: number | null = null;
   delayNextReadinessFrames = false;
   grantProactiveCapability = true;
+  grantAppReadinessCapability = true;
+  grantAppReadinessAckCapability = true;
   private delayedWsFrames: Array<Record<string, unknown>> = [];
   private activeUpdatePlayback = new Map<string, { updateId: string; generation: number }>();
 
@@ -390,6 +392,15 @@ class SyntheticUnlockHub {
       if (vis && aud && mic === 'mic_off' && this.visible && this.audioReady) {
         this.lastReadinessMs = Date.now();
       }
+      if (typeof msg.seq === 'number' && msg.seq >= 1 && this.socket) {
+        this.socket.receiveJson({
+          v: 1,
+          type: 'app.readiness.ack',
+          epoch: this.epoch,
+          seq: msg.seq,
+          ready: this.visible && this.audioReady && this.lastReadinessMs !== null,
+        });
+      }
       return;
     }
 
@@ -434,9 +445,15 @@ class SyntheticUnlockHub {
           idle_timeout_ms: 300_000,
           pending_count: this.updates.length,
           reconciled: true,
-          capabilities: this.grantProactiveCapability
-            ? ['continuity', 'proactive', 'app_readiness_v1', 'play_retry_v1']
-            : ['continuity', 'app_readiness_v1', 'play_retry_v1'],
+          capabilities: [
+            'continuity',
+            ...(this.grantProactiveCapability ? ['proactive'] : []),
+            ...(this.grantAppReadinessCapability ? ['app_readiness_v1'] : []),
+            ...(this.grantAppReadinessCapability && this.grantAppReadinessAckCapability
+              ? ['app_readiness_ack_v1']
+              : []),
+            'play_retry_v1',
+          ],
           play_retry_v1: true,
           continuation_id: 'vc_unlock_1',
           playback_owner: this.leaseOwner,
@@ -501,7 +518,10 @@ class SyntheticUnlockHub {
       this.emitRefused(updateId, committedRevision, req, 'not_audio_ready');
       return;
     }
-    if (this.lastReadinessMs === null || Date.now() - this.lastReadinessMs > READINESS_TTL_MS) {
+    if (
+      this.grantAppReadinessCapability &&
+      (this.lastReadinessMs === null || Date.now() - this.lastReadinessMs > READINESS_TTL_MS)
+    ) {
       this.emitRefused(updateId, committedRevision, req, 'readiness_stale');
       return;
     }
@@ -692,9 +712,16 @@ describe('ScionVoiceUpdatesPanel suspended audio output unlock (ptone/scion#1320
 
   async function mountHarness(
     updates: VoiceProactiveUpdate[],
-    opts?: { allowAnnouncements?: boolean; unlockTimeoutMs?: number }
+    opts?: {
+      allowAnnouncements?: boolean;
+      unlockTimeoutMs?: number;
+      grantAppReadinessCapability?: boolean;
+    }
   ) {
     const hub = new SyntheticUnlockHub(updates, { allowAnnouncements: opts?.allowAnnouncements });
+    if (opts?.grantAppReadinessCapability !== undefined) {
+      hub.grantAppReadinessCapability = opts.grantAppReadinessCapability;
+    }
     globalThis.fetch = vi.fn(hub.fetch) as unknown as typeof globalThis.fetch;
 
     const audioEngine = new ControllableUnlockAudioEngine();
@@ -1120,9 +1147,12 @@ describe('ScionVoiceUpdatesPanel suspended audio output unlock (ptone/scion#1320
     expect(newFrames.filter((f) => f.type === 'app.readiness')).toHaveLength(0);
   });
 
-  it('delayed WS readiness vs earlier HTTP: honest refusal (0 auto-retry), then fresh explicit retry succeeds', async () => {
-    const { hub, audioEngine, panel } = await mountHarness([makeUpdate({ id: 'upd-race' })]);
+  it('delayed WS readiness vs earlier HTTP (legacy without app_readiness_v1): honest refusal (0 auto-retry), then fresh explicit retry succeeds', async () => {
+    const { hub, audioEngine, panel } = await mountHarness([makeUpdate({ id: 'upd-race' })], {
+      grantAppReadinessCapability: false,
+    });
     audioEngine.triggerOutputInterruption();
+    hub.audioReady = false;
     vi.advanceTimersByTime(25_000);
     await flushMicrotasks();
 
@@ -1498,24 +1528,54 @@ describe('ScionVoiceUpdatesPanel suspended audio output unlock (ptone/scion#1320
     panel.remove();
   });
 
-  it('healthy running owner takes synchronous fast-path without calling prepareManualPlayOutput', async () => {
-    const { hub, controller, panel } = await mountHarness([makeUpdate({ id: 'upd-fastpath' })]);
-    const prepSpy = vi.spyOn(controller, 'prepareManualPlayOutput');
+  it('healthy running owner takes ordered readiness barrier under app_readiness_v1 and synchronous fast-path without it', async () => {
+    // With app_readiness_v1 granted, running output runs prepareManualPlayOutput for ordered WS readiness ack.
+    {
+      const { hub, controller, panel } = await mountHarness([makeUpdate({ id: 'upd-ordered' })]);
+      const prepSpy = vi.spyOn(controller, 'prepareManualPlayOutput');
 
-    expect(controller.needsManualPlayOutputUnlock()).toBe(false);
-    playButton(panel, 'upd-fastpath')!.click();
+      expect(controller.needsManualPlayOutputUnlock()).toBe(true);
+      playButton(panel, 'upd-ordered')!.click();
+      await flushMicrotasks(24);
+      await panel.updateComplete;
 
-    // POST is issued synchronously inside the click handler (before awaiting microtasks).
-    expect(hub.actionPostRequests.filter((r) => r.body.action === 'play')).toHaveLength(1);
-    expect(prepSpy).not.toHaveBeenCalled();
+      expect(prepSpy).toHaveBeenCalledTimes(1);
+      expect(hub.actionPostRequests.filter((r) => r.body.action === 'play')).toHaveLength(1);
+      expect(statusBadgeText(panel, 'upd-ordered')).toBe('Played');
+      panel.remove();
+    }
 
-    await flushMicrotasks(20);
-    await panel.updateComplete;
-    expect(statusBadgeText(panel, 'upd-fastpath')).toBe('Played');
+    // Without app_readiness_v1, healthy running output takes synchronous fast-path.
+    {
+      const { hub, controller, panel } = await mountHarness([makeUpdate({ id: 'upd-fastpath' })], {
+        grantAppReadinessCapability: false,
+      });
+
+      const prepSpy = vi.spyOn(controller, 'prepareManualPlayOutput');
+      expect(controller.needsManualPlayOutputUnlock()).toBe(false);
+      playButton(panel, 'upd-fastpath')!.click();
+
+      // POST is issued synchronously inside the click handler (before awaiting microtasks).
+      expect(hub.actionPostRequests.filter((r) => r.body.action === 'play')).toHaveLength(1);
+      expect(prepSpy).not.toHaveBeenCalled();
+
+      await flushMicrotasks(20);
+      await panel.updateComplete;
+      expect(statusBadgeText(panel, 'upd-fastpath')).toBe('Played');
+    }
   });
 
   it('needsManualPlayOutputUnlock returns true for every non-healthy gate condition', async () => {
-    const { hub, audioEngine, controller } = await mountHarness([makeUpdate({ id: 'upd-pred' })]);
+    // With app_readiness_v1 granted, running mic_off output requires the ordered readiness barrier.
+    {
+      const { controller } = await mountHarness([makeUpdate({ id: 'upd-pred-ar' })]);
+      expect(controller.needsManualPlayOutputUnlock()).toBe(true);
+    }
+
+    // Without app_readiness_v1, healthy running output is false and every non-healthy gate flips it true.
+    const { hub, audioEngine, controller } = await mountHarness([makeUpdate({ id: 'upd-pred' })], {
+      grantAppReadinessCapability: false,
+    });
     expect(controller.needsManualPlayOutputUnlock()).toBe(false);
 
     // 1. Suspended output
