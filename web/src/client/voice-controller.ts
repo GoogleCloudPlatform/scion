@@ -6204,6 +6204,25 @@ export class VoiceController {
   }
 
   /**
+   * Returns true iff explicit manual Play must run `prepareManualPlayOutput()`
+   * before issuing the HTTP Play POST (suspended/interrupted output, pending
+   * Hub `audio_ready` sync, 4401 access-check gate, or hidden/away tab).
+   * Healthy running output and minimal engines without `isOutputRunning` take
+   * the synchronous fast-path with zero extra microtask delay.
+   */
+  needsManualPlayOutputUnlock(): boolean {
+    if (this.reconnectNeedsPreflight || this.awayWhileHidden) return true;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return true;
+    if (typeof this.audioEngine.isOutputRunning !== 'function') return false;
+    return (
+      this.audioEngine.isOutputRunning() !== true ||
+      !this.audioReadyValue ||
+      this.outputInterrupted ||
+      this.hubAudioReadySyncNeeded
+    );
+  }
+
+  /**
    * Owner-only pre-Play output recovery for explicit Updates panel Play taps.
    * Resumes a suspended/interrupted playback `AudioContext` strictly for the
    * current authorized playback owner (without touching microphone capture,
@@ -6268,7 +6287,25 @@ export class VoiceController {
       };
     }
 
-    const alreadyRunning = this.audioEngine.isOutputRunning?.() === true;
+    const hasOutputStateCheck = typeof this.audioEngine.isOutputRunning === 'function';
+    const hasResumeOutput = typeof this.audioEngine.resumePlaybackOutput === 'function';
+    if (!hasOutputStateCheck && !hasResumeOutput) {
+      this.audioEngine.unlockPlayback?.();
+      if (options?.isStillCurrent && !options.isStillCurrent()) {
+        return {
+          ok: false,
+          reason: 'aborted',
+          feedback: '',
+        };
+      }
+      return {
+        ok: true,
+        binding: this.getManualPlayBinding(),
+        unlocked: false,
+      };
+    }
+
+    const alreadyRunning = hasOutputStateCheck && this.audioEngine.isOutputRunning?.() === true;
     const unlockSeq = ++this.manualPlayUnlockSeq;
 
     if (!alreadyRunning) {
@@ -6379,7 +6416,7 @@ export class VoiceController {
           feedback: 'Return to Live, then try again.',
         };
       }
-      if (!resumed || this.audioEngine.isOutputRunning?.() !== true) {
+      if (!resumed || (hasOutputStateCheck && this.audioEngine.isOutputRunning?.() !== true)) {
         return {
           ok: false,
           reason: 'audio_unlock_failed',

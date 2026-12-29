@@ -27,6 +27,7 @@ import { getLoadedVoiceControllerModule } from '../../client/voice-controller-lo
 import {
   AUDIO_UNAVAILABLE_COPY,
   AUDIO_UNLOCK_FAILED_COPY,
+  hasValidManualPlayBinding,
   isBusyRefusalReason,
   LEASE_CHANGED_STILL_OWNER_COPY,
   manualPlayBindingsMatch,
@@ -229,6 +230,7 @@ export interface VoiceManualPlayControllerSeam {
   getManualPlayBinding(): VoiceManualPlayBinding;
   subscribe(listener: (state: VoiceControllerState) => void): () => void;
   stopPlayback?(reason?: string): void;
+  needsManualPlayOutputUnlock?(): boolean;
   prepareManualPlayOutput?(options?: {
     timeoutMs?: number;
     isStillCurrent?: () => boolean;
@@ -1196,7 +1198,14 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     this.conflictNotice = null;
     this.clearPlayNotice(update.id);
 
-    if (!deviceMuted && ctrl?.prepareManualPlayOutput) {
+    const shouldPrepareOutput =
+      !deviceMuted &&
+      Boolean(ctrl?.prepareManualPlayOutput) &&
+      (hasValidManualPlayBinding(binding) ||
+        Boolean(this.lastVoiceState?.reconnectNeedsAccessCheck)) &&
+      (ctrl?.needsManualPlayOutputUnlock ? ctrl.needsManualPlayOutputUnlock() : true);
+
+    if (shouldPrepareOutput && ctrl?.prepareManualPlayOutput) {
       const unlockToken = ++this.unlockingPlayToken;
       this.unlockingPlayUpdateId = update.id;
       this.manualPlayRevision++;
