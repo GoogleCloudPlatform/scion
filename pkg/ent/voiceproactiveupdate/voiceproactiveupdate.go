@@ -61,6 +61,20 @@ const (
 	FieldClaimedLeaseGen = "claimed_lease_gen"
 	// FieldAttemptState holds the string denoting the attempt_state field in the database.
 	FieldAttemptState = "attempt_state"
+	// FieldRecapState holds the string denoting the recap_state field in the database.
+	FieldRecapState = "recap_state"
+	// FieldRecapClaimID holds the string denoting the recap_claim_id field in the database.
+	FieldRecapClaimID = "recap_claim_id"
+	// FieldRecapAttemptID holds the string denoting the recap_attempt_id field in the database.
+	FieldRecapAttemptID = "recap_attempt_id"
+	// FieldRecapLeaseGen holds the string denoting the recap_lease_gen field in the database.
+	FieldRecapLeaseGen = "recap_lease_gen"
+	// FieldRecapClaimedAt holds the string denoting the recap_claimed_at field in the database.
+	FieldRecapClaimedAt = "recap_claimed_at"
+	// FieldRecapSettledAt holds the string denoting the recap_settled_at field in the database.
+	FieldRecapSettledAt = "recap_settled_at"
+	// FieldRecapOutcome holds the string denoting the recap_outcome field in the database.
+	FieldRecapOutcome = "recap_outcome"
 	// FieldCursorSeq holds the string denoting the cursor_seq field in the database.
 	FieldCursorSeq = "cursor_seq"
 	// FieldRevision holds the string denoting the revision field in the database.
@@ -101,6 +115,13 @@ var Columns = []string{
 	FieldActedOnAt,
 	FieldClaimedLeaseGen,
 	FieldAttemptState,
+	FieldRecapState,
+	FieldRecapClaimID,
+	FieldRecapAttemptID,
+	FieldRecapLeaseGen,
+	FieldRecapClaimedAt,
+	FieldRecapSettledAt,
+	FieldRecapOutcome,
 	FieldCursorSeq,
 	FieldRevision,
 	FieldCreatedAt,
@@ -139,6 +160,12 @@ var (
 	DefaultSnoozeNextSession bool
 	// DefaultClaimedLeaseGen holds the default value on creation for the "claimed_lease_gen" field.
 	DefaultClaimedLeaseGen int64
+	// DefaultRecapLeaseGen holds the default value on creation for the "recap_lease_gen" field.
+	DefaultRecapLeaseGen int64
+	// DefaultRecapOutcome holds the default value on creation for the "recap_outcome" field.
+	DefaultRecapOutcome string
+	// RecapOutcomeValidator is a validator for the "recap_outcome" field. It is called by the builders before save.
+	RecapOutcomeValidator func(string) error
 	// DefaultCursorSeq holds the default value on creation for the "cursor_seq" field.
 	DefaultCursorSeq int64
 	// DefaultRevision holds the default value on creation for the "revision" field.
@@ -268,6 +295,35 @@ func AttemptStateValidator(as AttemptState) error {
 	}
 }
 
+// RecapState defines the type for the "recap_state" enum field.
+type RecapState string
+
+// RecapStateNone is the default value of the RecapState enum.
+const DefaultRecapState = RecapStateNone
+
+// RecapState values.
+const (
+	RecapStateNone        RecapState = "none"
+	RecapStateClaimed     RecapState = "claimed"
+	RecapStateCompleted   RecapState = "completed"
+	RecapStateInterrupted RecapState = "interrupted"
+	RecapStateAbandoned   RecapState = "abandoned"
+)
+
+func (rs RecapState) String() string {
+	return string(rs)
+}
+
+// RecapStateValidator is a validator for the "recap_state" field enum values. It is called by the builders before save.
+func RecapStateValidator(rs RecapState) error {
+	switch rs {
+	case RecapStateNone, RecapStateClaimed, RecapStateCompleted, RecapStateInterrupted, RecapStateAbandoned:
+		return nil
+	default:
+		return fmt.Errorf("voiceproactiveupdate: invalid enum value for recap_state field: %q", rs)
+	}
+}
+
 // OrderOption defines the ordering options for the VoiceProactiveUpdate queries.
 type OrderOption func(*sql.Selector)
 
@@ -389,6 +445,41 @@ func ByClaimedLeaseGen(opts ...sql.OrderTermOption) OrderOption {
 // ByAttemptState orders the results by the attempt_state field.
 func ByAttemptState(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAttemptState, opts...).ToFunc()
+}
+
+// ByRecapState orders the results by the recap_state field.
+func ByRecapState(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRecapState, opts...).ToFunc()
+}
+
+// ByRecapClaimID orders the results by the recap_claim_id field.
+func ByRecapClaimID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRecapClaimID, opts...).ToFunc()
+}
+
+// ByRecapAttemptID orders the results by the recap_attempt_id field.
+func ByRecapAttemptID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRecapAttemptID, opts...).ToFunc()
+}
+
+// ByRecapLeaseGen orders the results by the recap_lease_gen field.
+func ByRecapLeaseGen(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRecapLeaseGen, opts...).ToFunc()
+}
+
+// ByRecapClaimedAt orders the results by the recap_claimed_at field.
+func ByRecapClaimedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRecapClaimedAt, opts...).ToFunc()
+}
+
+// ByRecapSettledAt orders the results by the recap_settled_at field.
+func ByRecapSettledAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRecapSettledAt, opts...).ToFunc()
+}
+
+// ByRecapOutcome orders the results by the recap_outcome field.
+func ByRecapOutcome(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRecapOutcome, opts...).ToFunc()
 }
 
 // ByCursorSeq orders the results by the cursor_seq field.

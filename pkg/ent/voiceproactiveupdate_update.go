@@ -295,6 +295,141 @@ func (_u *VoiceProactiveUpdateUpdate) SetNillableAttemptState(v *voiceproactiveu
 	return _u
 }
 
+// SetRecapState sets the "recap_state" field.
+func (_u *VoiceProactiveUpdateUpdate) SetRecapState(v voiceproactiveupdate.RecapState) *VoiceProactiveUpdateUpdate {
+	_u.mutation.SetRecapState(v)
+	return _u
+}
+
+// SetNillableRecapState sets the "recap_state" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdate) SetNillableRecapState(v *voiceproactiveupdate.RecapState) *VoiceProactiveUpdateUpdate {
+	if v != nil {
+		_u.SetRecapState(*v)
+	}
+	return _u
+}
+
+// SetRecapClaimID sets the "recap_claim_id" field.
+func (_u *VoiceProactiveUpdateUpdate) SetRecapClaimID(v uuid.UUID) *VoiceProactiveUpdateUpdate {
+	_u.mutation.SetRecapClaimID(v)
+	return _u
+}
+
+// SetNillableRecapClaimID sets the "recap_claim_id" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdate) SetNillableRecapClaimID(v *uuid.UUID) *VoiceProactiveUpdateUpdate {
+	if v != nil {
+		_u.SetRecapClaimID(*v)
+	}
+	return _u
+}
+
+// ClearRecapClaimID clears the value of the "recap_claim_id" field.
+func (_u *VoiceProactiveUpdateUpdate) ClearRecapClaimID() *VoiceProactiveUpdateUpdate {
+	_u.mutation.ClearRecapClaimID()
+	return _u
+}
+
+// SetRecapAttemptID sets the "recap_attempt_id" field.
+func (_u *VoiceProactiveUpdateUpdate) SetRecapAttemptID(v uuid.UUID) *VoiceProactiveUpdateUpdate {
+	_u.mutation.SetRecapAttemptID(v)
+	return _u
+}
+
+// SetNillableRecapAttemptID sets the "recap_attempt_id" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdate) SetNillableRecapAttemptID(v *uuid.UUID) *VoiceProactiveUpdateUpdate {
+	if v != nil {
+		_u.SetRecapAttemptID(*v)
+	}
+	return _u
+}
+
+// ClearRecapAttemptID clears the value of the "recap_attempt_id" field.
+func (_u *VoiceProactiveUpdateUpdate) ClearRecapAttemptID() *VoiceProactiveUpdateUpdate {
+	_u.mutation.ClearRecapAttemptID()
+	return _u
+}
+
+// SetRecapLeaseGen sets the "recap_lease_gen" field.
+func (_u *VoiceProactiveUpdateUpdate) SetRecapLeaseGen(v int64) *VoiceProactiveUpdateUpdate {
+	_u.mutation.ResetRecapLeaseGen()
+	_u.mutation.SetRecapLeaseGen(v)
+	return _u
+}
+
+// SetNillableRecapLeaseGen sets the "recap_lease_gen" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdate) SetNillableRecapLeaseGen(v *int64) *VoiceProactiveUpdateUpdate {
+	if v != nil {
+		_u.SetRecapLeaseGen(*v)
+	}
+	return _u
+}
+
+// AddRecapLeaseGen adds value to the "recap_lease_gen" field.
+func (_u *VoiceProactiveUpdateUpdate) AddRecapLeaseGen(v int64) *VoiceProactiveUpdateUpdate {
+	_u.mutation.AddRecapLeaseGen(v)
+	return _u
+}
+
+// SetRecapClaimedAt sets the "recap_claimed_at" field.
+func (_u *VoiceProactiveUpdateUpdate) SetRecapClaimedAt(v time.Time) *VoiceProactiveUpdateUpdate {
+	_u.mutation.SetRecapClaimedAt(v)
+	return _u
+}
+
+// SetNillableRecapClaimedAt sets the "recap_claimed_at" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdate) SetNillableRecapClaimedAt(v *time.Time) *VoiceProactiveUpdateUpdate {
+	if v != nil {
+		_u.SetRecapClaimedAt(*v)
+	}
+	return _u
+}
+
+// ClearRecapClaimedAt clears the value of the "recap_claimed_at" field.
+func (_u *VoiceProactiveUpdateUpdate) ClearRecapClaimedAt() *VoiceProactiveUpdateUpdate {
+	_u.mutation.ClearRecapClaimedAt()
+	return _u
+}
+
+// SetRecapSettledAt sets the "recap_settled_at" field.
+func (_u *VoiceProactiveUpdateUpdate) SetRecapSettledAt(v time.Time) *VoiceProactiveUpdateUpdate {
+	_u.mutation.SetRecapSettledAt(v)
+	return _u
+}
+
+// SetNillableRecapSettledAt sets the "recap_settled_at" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdate) SetNillableRecapSettledAt(v *time.Time) *VoiceProactiveUpdateUpdate {
+	if v != nil {
+		_u.SetRecapSettledAt(*v)
+	}
+	return _u
+}
+
+// ClearRecapSettledAt clears the value of the "recap_settled_at" field.
+func (_u *VoiceProactiveUpdateUpdate) ClearRecapSettledAt() *VoiceProactiveUpdateUpdate {
+	_u.mutation.ClearRecapSettledAt()
+	return _u
+}
+
+// SetRecapOutcome sets the "recap_outcome" field.
+func (_u *VoiceProactiveUpdateUpdate) SetRecapOutcome(v string) *VoiceProactiveUpdateUpdate {
+	_u.mutation.SetRecapOutcome(v)
+	return _u
+}
+
+// SetNillableRecapOutcome sets the "recap_outcome" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdate) SetNillableRecapOutcome(v *string) *VoiceProactiveUpdateUpdate {
+	if v != nil {
+		_u.SetRecapOutcome(*v)
+	}
+	return _u
+}
+
+// ClearRecapOutcome clears the value of the "recap_outcome" field.
+func (_u *VoiceProactiveUpdateUpdate) ClearRecapOutcome() *VoiceProactiveUpdateUpdate {
+	_u.mutation.ClearRecapOutcome()
+	return _u
+}
+
 // SetCursorSeq sets the "cursor_seq" field.
 func (_u *VoiceProactiveUpdateUpdate) SetCursorSeq(v int64) *VoiceProactiveUpdateUpdate {
 	_u.mutation.ResetCursorSeq()
@@ -434,6 +569,16 @@ func (_u *VoiceProactiveUpdateUpdate) check() error {
 			return &ValidationError{Name: "attempt_state", err: fmt.Errorf(`ent: validator failed for field "VoiceProactiveUpdate.attempt_state": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.RecapState(); ok {
+		if err := voiceproactiveupdate.RecapStateValidator(v); err != nil {
+			return &ValidationError{Name: "recap_state", err: fmt.Errorf(`ent: validator failed for field "VoiceProactiveUpdate.recap_state": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.RecapOutcome(); ok {
+		if err := voiceproactiveupdate.RecapOutcomeValidator(v); err != nil {
+			return &ValidationError{Name: "recap_outcome", err: fmt.Errorf(`ent: validator failed for field "VoiceProactiveUpdate.recap_outcome": %w`, err)}
+		}
+	}
 	return nil
 }
 
@@ -520,6 +665,45 @@ func (_u *VoiceProactiveUpdateUpdate) sqlSave(ctx context.Context) (_node int, e
 	}
 	if value, ok := _u.mutation.AttemptState(); ok {
 		_spec.SetField(voiceproactiveupdate.FieldAttemptState, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.RecapState(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapState, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.RecapClaimID(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapClaimID, field.TypeUUID, value)
+	}
+	if _u.mutation.RecapClaimIDCleared() {
+		_spec.ClearField(voiceproactiveupdate.FieldRecapClaimID, field.TypeUUID)
+	}
+	if value, ok := _u.mutation.RecapAttemptID(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapAttemptID, field.TypeUUID, value)
+	}
+	if _u.mutation.RecapAttemptIDCleared() {
+		_spec.ClearField(voiceproactiveupdate.FieldRecapAttemptID, field.TypeUUID)
+	}
+	if value, ok := _u.mutation.RecapLeaseGen(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapLeaseGen, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRecapLeaseGen(); ok {
+		_spec.AddField(voiceproactiveupdate.FieldRecapLeaseGen, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.RecapClaimedAt(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapClaimedAt, field.TypeTime, value)
+	}
+	if _u.mutation.RecapClaimedAtCleared() {
+		_spec.ClearField(voiceproactiveupdate.FieldRecapClaimedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.RecapSettledAt(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapSettledAt, field.TypeTime, value)
+	}
+	if _u.mutation.RecapSettledAtCleared() {
+		_spec.ClearField(voiceproactiveupdate.FieldRecapSettledAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.RecapOutcome(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapOutcome, field.TypeString, value)
+	}
+	if _u.mutation.RecapOutcomeCleared() {
+		_spec.ClearField(voiceproactiveupdate.FieldRecapOutcome, field.TypeString)
 	}
 	if value, ok := _u.mutation.CursorSeq(); ok {
 		_spec.SetField(voiceproactiveupdate.FieldCursorSeq, field.TypeInt64, value)
@@ -825,6 +1009,141 @@ func (_u *VoiceProactiveUpdateUpdateOne) SetNillableAttemptState(v *voiceproacti
 	return _u
 }
 
+// SetRecapState sets the "recap_state" field.
+func (_u *VoiceProactiveUpdateUpdateOne) SetRecapState(v voiceproactiveupdate.RecapState) *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.SetRecapState(v)
+	return _u
+}
+
+// SetNillableRecapState sets the "recap_state" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdateOne) SetNillableRecapState(v *voiceproactiveupdate.RecapState) *VoiceProactiveUpdateUpdateOne {
+	if v != nil {
+		_u.SetRecapState(*v)
+	}
+	return _u
+}
+
+// SetRecapClaimID sets the "recap_claim_id" field.
+func (_u *VoiceProactiveUpdateUpdateOne) SetRecapClaimID(v uuid.UUID) *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.SetRecapClaimID(v)
+	return _u
+}
+
+// SetNillableRecapClaimID sets the "recap_claim_id" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdateOne) SetNillableRecapClaimID(v *uuid.UUID) *VoiceProactiveUpdateUpdateOne {
+	if v != nil {
+		_u.SetRecapClaimID(*v)
+	}
+	return _u
+}
+
+// ClearRecapClaimID clears the value of the "recap_claim_id" field.
+func (_u *VoiceProactiveUpdateUpdateOne) ClearRecapClaimID() *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.ClearRecapClaimID()
+	return _u
+}
+
+// SetRecapAttemptID sets the "recap_attempt_id" field.
+func (_u *VoiceProactiveUpdateUpdateOne) SetRecapAttemptID(v uuid.UUID) *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.SetRecapAttemptID(v)
+	return _u
+}
+
+// SetNillableRecapAttemptID sets the "recap_attempt_id" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdateOne) SetNillableRecapAttemptID(v *uuid.UUID) *VoiceProactiveUpdateUpdateOne {
+	if v != nil {
+		_u.SetRecapAttemptID(*v)
+	}
+	return _u
+}
+
+// ClearRecapAttemptID clears the value of the "recap_attempt_id" field.
+func (_u *VoiceProactiveUpdateUpdateOne) ClearRecapAttemptID() *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.ClearRecapAttemptID()
+	return _u
+}
+
+// SetRecapLeaseGen sets the "recap_lease_gen" field.
+func (_u *VoiceProactiveUpdateUpdateOne) SetRecapLeaseGen(v int64) *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.ResetRecapLeaseGen()
+	_u.mutation.SetRecapLeaseGen(v)
+	return _u
+}
+
+// SetNillableRecapLeaseGen sets the "recap_lease_gen" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdateOne) SetNillableRecapLeaseGen(v *int64) *VoiceProactiveUpdateUpdateOne {
+	if v != nil {
+		_u.SetRecapLeaseGen(*v)
+	}
+	return _u
+}
+
+// AddRecapLeaseGen adds value to the "recap_lease_gen" field.
+func (_u *VoiceProactiveUpdateUpdateOne) AddRecapLeaseGen(v int64) *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.AddRecapLeaseGen(v)
+	return _u
+}
+
+// SetRecapClaimedAt sets the "recap_claimed_at" field.
+func (_u *VoiceProactiveUpdateUpdateOne) SetRecapClaimedAt(v time.Time) *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.SetRecapClaimedAt(v)
+	return _u
+}
+
+// SetNillableRecapClaimedAt sets the "recap_claimed_at" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdateOne) SetNillableRecapClaimedAt(v *time.Time) *VoiceProactiveUpdateUpdateOne {
+	if v != nil {
+		_u.SetRecapClaimedAt(*v)
+	}
+	return _u
+}
+
+// ClearRecapClaimedAt clears the value of the "recap_claimed_at" field.
+func (_u *VoiceProactiveUpdateUpdateOne) ClearRecapClaimedAt() *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.ClearRecapClaimedAt()
+	return _u
+}
+
+// SetRecapSettledAt sets the "recap_settled_at" field.
+func (_u *VoiceProactiveUpdateUpdateOne) SetRecapSettledAt(v time.Time) *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.SetRecapSettledAt(v)
+	return _u
+}
+
+// SetNillableRecapSettledAt sets the "recap_settled_at" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdateOne) SetNillableRecapSettledAt(v *time.Time) *VoiceProactiveUpdateUpdateOne {
+	if v != nil {
+		_u.SetRecapSettledAt(*v)
+	}
+	return _u
+}
+
+// ClearRecapSettledAt clears the value of the "recap_settled_at" field.
+func (_u *VoiceProactiveUpdateUpdateOne) ClearRecapSettledAt() *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.ClearRecapSettledAt()
+	return _u
+}
+
+// SetRecapOutcome sets the "recap_outcome" field.
+func (_u *VoiceProactiveUpdateUpdateOne) SetRecapOutcome(v string) *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.SetRecapOutcome(v)
+	return _u
+}
+
+// SetNillableRecapOutcome sets the "recap_outcome" field if the given value is not nil.
+func (_u *VoiceProactiveUpdateUpdateOne) SetNillableRecapOutcome(v *string) *VoiceProactiveUpdateUpdateOne {
+	if v != nil {
+		_u.SetRecapOutcome(*v)
+	}
+	return _u
+}
+
+// ClearRecapOutcome clears the value of the "recap_outcome" field.
+func (_u *VoiceProactiveUpdateUpdateOne) ClearRecapOutcome() *VoiceProactiveUpdateUpdateOne {
+	_u.mutation.ClearRecapOutcome()
+	return _u
+}
+
 // SetCursorSeq sets the "cursor_seq" field.
 func (_u *VoiceProactiveUpdateUpdateOne) SetCursorSeq(v int64) *VoiceProactiveUpdateUpdateOne {
 	_u.mutation.ResetCursorSeq()
@@ -977,6 +1296,16 @@ func (_u *VoiceProactiveUpdateUpdateOne) check() error {
 			return &ValidationError{Name: "attempt_state", err: fmt.Errorf(`ent: validator failed for field "VoiceProactiveUpdate.attempt_state": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.RecapState(); ok {
+		if err := voiceproactiveupdate.RecapStateValidator(v); err != nil {
+			return &ValidationError{Name: "recap_state", err: fmt.Errorf(`ent: validator failed for field "VoiceProactiveUpdate.recap_state": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.RecapOutcome(); ok {
+		if err := voiceproactiveupdate.RecapOutcomeValidator(v); err != nil {
+			return &ValidationError{Name: "recap_outcome", err: fmt.Errorf(`ent: validator failed for field "VoiceProactiveUpdate.recap_outcome": %w`, err)}
+		}
+	}
 	return nil
 }
 
@@ -1080,6 +1409,45 @@ func (_u *VoiceProactiveUpdateUpdateOne) sqlSave(ctx context.Context) (_node *Vo
 	}
 	if value, ok := _u.mutation.AttemptState(); ok {
 		_spec.SetField(voiceproactiveupdate.FieldAttemptState, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.RecapState(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapState, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.RecapClaimID(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapClaimID, field.TypeUUID, value)
+	}
+	if _u.mutation.RecapClaimIDCleared() {
+		_spec.ClearField(voiceproactiveupdate.FieldRecapClaimID, field.TypeUUID)
+	}
+	if value, ok := _u.mutation.RecapAttemptID(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapAttemptID, field.TypeUUID, value)
+	}
+	if _u.mutation.RecapAttemptIDCleared() {
+		_spec.ClearField(voiceproactiveupdate.FieldRecapAttemptID, field.TypeUUID)
+	}
+	if value, ok := _u.mutation.RecapLeaseGen(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapLeaseGen, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRecapLeaseGen(); ok {
+		_spec.AddField(voiceproactiveupdate.FieldRecapLeaseGen, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.RecapClaimedAt(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapClaimedAt, field.TypeTime, value)
+	}
+	if _u.mutation.RecapClaimedAtCleared() {
+		_spec.ClearField(voiceproactiveupdate.FieldRecapClaimedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.RecapSettledAt(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapSettledAt, field.TypeTime, value)
+	}
+	if _u.mutation.RecapSettledAtCleared() {
+		_spec.ClearField(voiceproactiveupdate.FieldRecapSettledAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.RecapOutcome(); ok {
+		_spec.SetField(voiceproactiveupdate.FieldRecapOutcome, field.TypeString, value)
+	}
+	if _u.mutation.RecapOutcomeCleared() {
+		_spec.ClearField(voiceproactiveupdate.FieldRecapOutcome, field.TypeString)
 	}
 	if value, ok := _u.mutation.CursorSeq(); ok {
 		_spec.SetField(voiceproactiveupdate.FieldCursorSeq, field.TypeInt64, value)

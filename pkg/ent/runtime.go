@@ -7322,24 +7322,34 @@ func init() {
 	voiceproactiveupdateDescClaimedLeaseGen := voiceproactiveupdateFields[22].Descriptor()
 	// voiceproactiveupdate.DefaultClaimedLeaseGen holds the default value on creation for the claimed_lease_gen field.
 	voiceproactiveupdate.DefaultClaimedLeaseGen = voiceproactiveupdateDescClaimedLeaseGen.Default.(int64)
+	// voiceproactiveupdateDescRecapLeaseGen is the schema descriptor for recap_lease_gen field.
+	voiceproactiveupdateDescRecapLeaseGen := voiceproactiveupdateFields[27].Descriptor()
+	// voiceproactiveupdate.DefaultRecapLeaseGen holds the default value on creation for the recap_lease_gen field.
+	voiceproactiveupdate.DefaultRecapLeaseGen = voiceproactiveupdateDescRecapLeaseGen.Default.(int64)
+	// voiceproactiveupdateDescRecapOutcome is the schema descriptor for recap_outcome field.
+	voiceproactiveupdateDescRecapOutcome := voiceproactiveupdateFields[30].Descriptor()
+	// voiceproactiveupdate.DefaultRecapOutcome holds the default value on creation for the recap_outcome field.
+	voiceproactiveupdate.DefaultRecapOutcome = voiceproactiveupdateDescRecapOutcome.Default.(string)
+	// voiceproactiveupdate.RecapOutcomeValidator is a validator for the "recap_outcome" field. It is called by the builders before save.
+	voiceproactiveupdate.RecapOutcomeValidator = voiceproactiveupdateDescRecapOutcome.Validators[0].(func(string) error)
 	// voiceproactiveupdateDescCursorSeq is the schema descriptor for cursor_seq field.
-	voiceproactiveupdateDescCursorSeq := voiceproactiveupdateFields[24].Descriptor()
+	voiceproactiveupdateDescCursorSeq := voiceproactiveupdateFields[31].Descriptor()
 	// voiceproactiveupdate.DefaultCursorSeq holds the default value on creation for the cursor_seq field.
 	voiceproactiveupdate.DefaultCursorSeq = voiceproactiveupdateDescCursorSeq.Default.(int64)
 	// voiceproactiveupdateDescRevision is the schema descriptor for revision field.
-	voiceproactiveupdateDescRevision := voiceproactiveupdateFields[25].Descriptor()
+	voiceproactiveupdateDescRevision := voiceproactiveupdateFields[32].Descriptor()
 	// voiceproactiveupdate.DefaultRevision holds the default value on creation for the revision field.
 	voiceproactiveupdate.DefaultRevision = voiceproactiveupdateDescRevision.Default.(int64)
 	// voiceproactiveupdateDescCreatedAt is the schema descriptor for created_at field.
-	voiceproactiveupdateDescCreatedAt := voiceproactiveupdateFields[26].Descriptor()
+	voiceproactiveupdateDescCreatedAt := voiceproactiveupdateFields[33].Descriptor()
 	// voiceproactiveupdate.DefaultCreatedAt holds the default value on creation for the created_at field.
 	voiceproactiveupdate.DefaultCreatedAt = voiceproactiveupdateDescCreatedAt.Default.(func() time.Time)
 	// voiceproactiveupdateDescUpdatedAt is the schema descriptor for updated_at field.
-	voiceproactiveupdateDescUpdatedAt := voiceproactiveupdateFields[27].Descriptor()
+	voiceproactiveupdateDescUpdatedAt := voiceproactiveupdateFields[34].Descriptor()
 	// voiceproactiveupdate.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	voiceproactiveupdate.DefaultUpdatedAt = voiceproactiveupdateDescUpdatedAt.Default.(func() time.Time)
 	// voiceproactiveupdateDescExpiresAt is the schema descriptor for expires_at field.
-	voiceproactiveupdateDescExpiresAt := voiceproactiveupdateFields[28].Descriptor()
+	voiceproactiveupdateDescExpiresAt := voiceproactiveupdateFields[35].Descriptor()
 	// voiceproactiveupdate.DefaultExpiresAt holds the default value on creation for the expires_at field.
 	voiceproactiveupdate.DefaultExpiresAt = voiceproactiveupdateDescExpiresAt.Default.(func() time.Time)
 	// voiceproactiveupdateDescID is the schema descriptor for id field.

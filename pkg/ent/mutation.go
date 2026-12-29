@@ -217642,6 +217642,14 @@ type VoiceProactiveUpdateMutation struct {
 	claimed_lease_gen      *int64
 	addclaimed_lease_gen   *int64
 	attempt_state          *voiceproactiveupdate.AttemptState
+	recap_state            *voiceproactiveupdate.RecapState
+	recap_claim_id         *uuid.UUID
+	recap_attempt_id       *uuid.UUID
+	recap_lease_gen        *int64
+	addrecap_lease_gen     *int64
+	recap_claimed_at       *time.Time
+	recap_settled_at       *time.Time
+	recap_outcome          *string
 	cursor_seq             *int64
 	addcursor_seq          *int64
 	revision               *int64
@@ -218718,6 +218726,343 @@ func (m *VoiceProactiveUpdateMutation) ResetAttemptState() {
 	m.attempt_state = nil
 }
 
+// SetRecapState sets the "recap_state" field.
+func (m *VoiceProactiveUpdateMutation) SetRecapState(vs voiceproactiveupdate.RecapState) {
+	m.recap_state = &vs
+}
+
+// RecapState returns the value of the "recap_state" field in the mutation.
+func (m *VoiceProactiveUpdateMutation) RecapState() (r voiceproactiveupdate.RecapState, exists bool) {
+	v := m.recap_state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRecapState returns the old "recap_state" field's value of the VoiceProactiveUpdate entity.
+// If the VoiceProactiveUpdate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceProactiveUpdateMutation) OldRecapState(ctx context.Context) (v voiceproactiveupdate.RecapState, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRecapState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRecapState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRecapState: %w", err)
+	}
+	return oldValue.RecapState, nil
+}
+
+// ResetRecapState resets all changes to the "recap_state" field.
+func (m *VoiceProactiveUpdateMutation) ResetRecapState() {
+	m.recap_state = nil
+}
+
+// SetRecapClaimID sets the "recap_claim_id" field.
+func (m *VoiceProactiveUpdateMutation) SetRecapClaimID(u uuid.UUID) {
+	m.recap_claim_id = &u
+}
+
+// RecapClaimID returns the value of the "recap_claim_id" field in the mutation.
+func (m *VoiceProactiveUpdateMutation) RecapClaimID() (r uuid.UUID, exists bool) {
+	v := m.recap_claim_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRecapClaimID returns the old "recap_claim_id" field's value of the VoiceProactiveUpdate entity.
+// If the VoiceProactiveUpdate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceProactiveUpdateMutation) OldRecapClaimID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRecapClaimID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRecapClaimID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRecapClaimID: %w", err)
+	}
+	return oldValue.RecapClaimID, nil
+}
+
+// ClearRecapClaimID clears the value of the "recap_claim_id" field.
+func (m *VoiceProactiveUpdateMutation) ClearRecapClaimID() {
+	m.recap_claim_id = nil
+	m.clearedFields[voiceproactiveupdate.FieldRecapClaimID] = struct{}{}
+}
+
+// RecapClaimIDCleared returns if the "recap_claim_id" field was cleared in this mutation.
+func (m *VoiceProactiveUpdateMutation) RecapClaimIDCleared() bool {
+	_, ok := m.clearedFields[voiceproactiveupdate.FieldRecapClaimID]
+	return ok
+}
+
+// ResetRecapClaimID resets all changes to the "recap_claim_id" field.
+func (m *VoiceProactiveUpdateMutation) ResetRecapClaimID() {
+	m.recap_claim_id = nil
+	delete(m.clearedFields, voiceproactiveupdate.FieldRecapClaimID)
+}
+
+// SetRecapAttemptID sets the "recap_attempt_id" field.
+func (m *VoiceProactiveUpdateMutation) SetRecapAttemptID(u uuid.UUID) {
+	m.recap_attempt_id = &u
+}
+
+// RecapAttemptID returns the value of the "recap_attempt_id" field in the mutation.
+func (m *VoiceProactiveUpdateMutation) RecapAttemptID() (r uuid.UUID, exists bool) {
+	v := m.recap_attempt_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRecapAttemptID returns the old "recap_attempt_id" field's value of the VoiceProactiveUpdate entity.
+// If the VoiceProactiveUpdate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceProactiveUpdateMutation) OldRecapAttemptID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRecapAttemptID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRecapAttemptID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRecapAttemptID: %w", err)
+	}
+	return oldValue.RecapAttemptID, nil
+}
+
+// ClearRecapAttemptID clears the value of the "recap_attempt_id" field.
+func (m *VoiceProactiveUpdateMutation) ClearRecapAttemptID() {
+	m.recap_attempt_id = nil
+	m.clearedFields[voiceproactiveupdate.FieldRecapAttemptID] = struct{}{}
+}
+
+// RecapAttemptIDCleared returns if the "recap_attempt_id" field was cleared in this mutation.
+func (m *VoiceProactiveUpdateMutation) RecapAttemptIDCleared() bool {
+	_, ok := m.clearedFields[voiceproactiveupdate.FieldRecapAttemptID]
+	return ok
+}
+
+// ResetRecapAttemptID resets all changes to the "recap_attempt_id" field.
+func (m *VoiceProactiveUpdateMutation) ResetRecapAttemptID() {
+	m.recap_attempt_id = nil
+	delete(m.clearedFields, voiceproactiveupdate.FieldRecapAttemptID)
+}
+
+// SetRecapLeaseGen sets the "recap_lease_gen" field.
+func (m *VoiceProactiveUpdateMutation) SetRecapLeaseGen(i int64) {
+	m.recap_lease_gen = &i
+	m.addrecap_lease_gen = nil
+}
+
+// RecapLeaseGen returns the value of the "recap_lease_gen" field in the mutation.
+func (m *VoiceProactiveUpdateMutation) RecapLeaseGen() (r int64, exists bool) {
+	v := m.recap_lease_gen
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRecapLeaseGen returns the old "recap_lease_gen" field's value of the VoiceProactiveUpdate entity.
+// If the VoiceProactiveUpdate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceProactiveUpdateMutation) OldRecapLeaseGen(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRecapLeaseGen is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRecapLeaseGen requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRecapLeaseGen: %w", err)
+	}
+	return oldValue.RecapLeaseGen, nil
+}
+
+// AddRecapLeaseGen adds i to the "recap_lease_gen" field.
+func (m *VoiceProactiveUpdateMutation) AddRecapLeaseGen(i int64) {
+	if m.addrecap_lease_gen != nil {
+		*m.addrecap_lease_gen += i
+	} else {
+		m.addrecap_lease_gen = &i
+	}
+}
+
+// AddedRecapLeaseGen returns the value that was added to the "recap_lease_gen" field in this mutation.
+func (m *VoiceProactiveUpdateMutation) AddedRecapLeaseGen() (r int64, exists bool) {
+	v := m.addrecap_lease_gen
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRecapLeaseGen resets all changes to the "recap_lease_gen" field.
+func (m *VoiceProactiveUpdateMutation) ResetRecapLeaseGen() {
+	m.recap_lease_gen = nil
+	m.addrecap_lease_gen = nil
+}
+
+// SetRecapClaimedAt sets the "recap_claimed_at" field.
+func (m *VoiceProactiveUpdateMutation) SetRecapClaimedAt(t time.Time) {
+	m.recap_claimed_at = &t
+}
+
+// RecapClaimedAt returns the value of the "recap_claimed_at" field in the mutation.
+func (m *VoiceProactiveUpdateMutation) RecapClaimedAt() (r time.Time, exists bool) {
+	v := m.recap_claimed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRecapClaimedAt returns the old "recap_claimed_at" field's value of the VoiceProactiveUpdate entity.
+// If the VoiceProactiveUpdate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceProactiveUpdateMutation) OldRecapClaimedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRecapClaimedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRecapClaimedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRecapClaimedAt: %w", err)
+	}
+	return oldValue.RecapClaimedAt, nil
+}
+
+// ClearRecapClaimedAt clears the value of the "recap_claimed_at" field.
+func (m *VoiceProactiveUpdateMutation) ClearRecapClaimedAt() {
+	m.recap_claimed_at = nil
+	m.clearedFields[voiceproactiveupdate.FieldRecapClaimedAt] = struct{}{}
+}
+
+// RecapClaimedAtCleared returns if the "recap_claimed_at" field was cleared in this mutation.
+func (m *VoiceProactiveUpdateMutation) RecapClaimedAtCleared() bool {
+	_, ok := m.clearedFields[voiceproactiveupdate.FieldRecapClaimedAt]
+	return ok
+}
+
+// ResetRecapClaimedAt resets all changes to the "recap_claimed_at" field.
+func (m *VoiceProactiveUpdateMutation) ResetRecapClaimedAt() {
+	m.recap_claimed_at = nil
+	delete(m.clearedFields, voiceproactiveupdate.FieldRecapClaimedAt)
+}
+
+// SetRecapSettledAt sets the "recap_settled_at" field.
+func (m *VoiceProactiveUpdateMutation) SetRecapSettledAt(t time.Time) {
+	m.recap_settled_at = &t
+}
+
+// RecapSettledAt returns the value of the "recap_settled_at" field in the mutation.
+func (m *VoiceProactiveUpdateMutation) RecapSettledAt() (r time.Time, exists bool) {
+	v := m.recap_settled_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRecapSettledAt returns the old "recap_settled_at" field's value of the VoiceProactiveUpdate entity.
+// If the VoiceProactiveUpdate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceProactiveUpdateMutation) OldRecapSettledAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRecapSettledAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRecapSettledAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRecapSettledAt: %w", err)
+	}
+	return oldValue.RecapSettledAt, nil
+}
+
+// ClearRecapSettledAt clears the value of the "recap_settled_at" field.
+func (m *VoiceProactiveUpdateMutation) ClearRecapSettledAt() {
+	m.recap_settled_at = nil
+	m.clearedFields[voiceproactiveupdate.FieldRecapSettledAt] = struct{}{}
+}
+
+// RecapSettledAtCleared returns if the "recap_settled_at" field was cleared in this mutation.
+func (m *VoiceProactiveUpdateMutation) RecapSettledAtCleared() bool {
+	_, ok := m.clearedFields[voiceproactiveupdate.FieldRecapSettledAt]
+	return ok
+}
+
+// ResetRecapSettledAt resets all changes to the "recap_settled_at" field.
+func (m *VoiceProactiveUpdateMutation) ResetRecapSettledAt() {
+	m.recap_settled_at = nil
+	delete(m.clearedFields, voiceproactiveupdate.FieldRecapSettledAt)
+}
+
+// SetRecapOutcome sets the "recap_outcome" field.
+func (m *VoiceProactiveUpdateMutation) SetRecapOutcome(s string) {
+	m.recap_outcome = &s
+}
+
+// RecapOutcome returns the value of the "recap_outcome" field in the mutation.
+func (m *VoiceProactiveUpdateMutation) RecapOutcome() (r string, exists bool) {
+	v := m.recap_outcome
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRecapOutcome returns the old "recap_outcome" field's value of the VoiceProactiveUpdate entity.
+// If the VoiceProactiveUpdate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceProactiveUpdateMutation) OldRecapOutcome(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRecapOutcome is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRecapOutcome requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRecapOutcome: %w", err)
+	}
+	return oldValue.RecapOutcome, nil
+}
+
+// ClearRecapOutcome clears the value of the "recap_outcome" field.
+func (m *VoiceProactiveUpdateMutation) ClearRecapOutcome() {
+	m.recap_outcome = nil
+	m.clearedFields[voiceproactiveupdate.FieldRecapOutcome] = struct{}{}
+}
+
+// RecapOutcomeCleared returns if the "recap_outcome" field was cleared in this mutation.
+func (m *VoiceProactiveUpdateMutation) RecapOutcomeCleared() bool {
+	_, ok := m.clearedFields[voiceproactiveupdate.FieldRecapOutcome]
+	return ok
+}
+
+// ResetRecapOutcome resets all changes to the "recap_outcome" field.
+func (m *VoiceProactiveUpdateMutation) ResetRecapOutcome() {
+	m.recap_outcome = nil
+	delete(m.clearedFields, voiceproactiveupdate.FieldRecapOutcome)
+}
+
 // SetCursorSeq sets the "cursor_seq" field.
 func (m *VoiceProactiveUpdateMutation) SetCursorSeq(i int64) {
 	m.cursor_seq = &i
@@ -218972,7 +219317,7 @@ func (m *VoiceProactiveUpdateMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *VoiceProactiveUpdateMutation) Fields() []string {
-	fields := make([]string, 0, 28)
+	fields := make([]string, 0, 35)
 	if m.owner_user_id != nil {
 		fields = append(fields, voiceproactiveupdate.FieldOwnerUserID)
 	}
@@ -219041,6 +219386,27 @@ func (m *VoiceProactiveUpdateMutation) Fields() []string {
 	}
 	if m.attempt_state != nil {
 		fields = append(fields, voiceproactiveupdate.FieldAttemptState)
+	}
+	if m.recap_state != nil {
+		fields = append(fields, voiceproactiveupdate.FieldRecapState)
+	}
+	if m.recap_claim_id != nil {
+		fields = append(fields, voiceproactiveupdate.FieldRecapClaimID)
+	}
+	if m.recap_attempt_id != nil {
+		fields = append(fields, voiceproactiveupdate.FieldRecapAttemptID)
+	}
+	if m.recap_lease_gen != nil {
+		fields = append(fields, voiceproactiveupdate.FieldRecapLeaseGen)
+	}
+	if m.recap_claimed_at != nil {
+		fields = append(fields, voiceproactiveupdate.FieldRecapClaimedAt)
+	}
+	if m.recap_settled_at != nil {
+		fields = append(fields, voiceproactiveupdate.FieldRecapSettledAt)
+	}
+	if m.recap_outcome != nil {
+		fields = append(fields, voiceproactiveupdate.FieldRecapOutcome)
 	}
 	if m.cursor_seq != nil {
 		fields = append(fields, voiceproactiveupdate.FieldCursorSeq)
@@ -219111,6 +219477,20 @@ func (m *VoiceProactiveUpdateMutation) Field(name string) (ent.Value, bool) {
 		return m.ClaimedLeaseGen()
 	case voiceproactiveupdate.FieldAttemptState:
 		return m.AttemptState()
+	case voiceproactiveupdate.FieldRecapState:
+		return m.RecapState()
+	case voiceproactiveupdate.FieldRecapClaimID:
+		return m.RecapClaimID()
+	case voiceproactiveupdate.FieldRecapAttemptID:
+		return m.RecapAttemptID()
+	case voiceproactiveupdate.FieldRecapLeaseGen:
+		return m.RecapLeaseGen()
+	case voiceproactiveupdate.FieldRecapClaimedAt:
+		return m.RecapClaimedAt()
+	case voiceproactiveupdate.FieldRecapSettledAt:
+		return m.RecapSettledAt()
+	case voiceproactiveupdate.FieldRecapOutcome:
+		return m.RecapOutcome()
 	case voiceproactiveupdate.FieldCursorSeq:
 		return m.CursorSeq()
 	case voiceproactiveupdate.FieldRevision:
@@ -219176,6 +219556,20 @@ func (m *VoiceProactiveUpdateMutation) OldField(ctx context.Context, name string
 		return m.OldClaimedLeaseGen(ctx)
 	case voiceproactiveupdate.FieldAttemptState:
 		return m.OldAttemptState(ctx)
+	case voiceproactiveupdate.FieldRecapState:
+		return m.OldRecapState(ctx)
+	case voiceproactiveupdate.FieldRecapClaimID:
+		return m.OldRecapClaimID(ctx)
+	case voiceproactiveupdate.FieldRecapAttemptID:
+		return m.OldRecapAttemptID(ctx)
+	case voiceproactiveupdate.FieldRecapLeaseGen:
+		return m.OldRecapLeaseGen(ctx)
+	case voiceproactiveupdate.FieldRecapClaimedAt:
+		return m.OldRecapClaimedAt(ctx)
+	case voiceproactiveupdate.FieldRecapSettledAt:
+		return m.OldRecapSettledAt(ctx)
+	case voiceproactiveupdate.FieldRecapOutcome:
+		return m.OldRecapOutcome(ctx)
 	case voiceproactiveupdate.FieldCursorSeq:
 		return m.OldCursorSeq(ctx)
 	case voiceproactiveupdate.FieldRevision:
@@ -219356,6 +219750,55 @@ func (m *VoiceProactiveUpdateMutation) SetField(name string, value ent.Value) er
 		}
 		m.SetAttemptState(v)
 		return nil
+	case voiceproactiveupdate.FieldRecapState:
+		v, ok := value.(voiceproactiveupdate.RecapState)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRecapState(v)
+		return nil
+	case voiceproactiveupdate.FieldRecapClaimID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRecapClaimID(v)
+		return nil
+	case voiceproactiveupdate.FieldRecapAttemptID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRecapAttemptID(v)
+		return nil
+	case voiceproactiveupdate.FieldRecapLeaseGen:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRecapLeaseGen(v)
+		return nil
+	case voiceproactiveupdate.FieldRecapClaimedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRecapClaimedAt(v)
+		return nil
+	case voiceproactiveupdate.FieldRecapSettledAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRecapSettledAt(v)
+		return nil
+	case voiceproactiveupdate.FieldRecapOutcome:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRecapOutcome(v)
+		return nil
 	case voiceproactiveupdate.FieldCursorSeq:
 		v, ok := value.(int64)
 		if !ok {
@@ -219405,6 +219848,9 @@ func (m *VoiceProactiveUpdateMutation) AddedFields() []string {
 	if m.addclaimed_lease_gen != nil {
 		fields = append(fields, voiceproactiveupdate.FieldClaimedLeaseGen)
 	}
+	if m.addrecap_lease_gen != nil {
+		fields = append(fields, voiceproactiveupdate.FieldRecapLeaseGen)
+	}
 	if m.addcursor_seq != nil {
 		fields = append(fields, voiceproactiveupdate.FieldCursorSeq)
 	}
@@ -219423,6 +219869,8 @@ func (m *VoiceProactiveUpdateMutation) AddedField(name string) (ent.Value, bool)
 		return m.AddedTopicRevision()
 	case voiceproactiveupdate.FieldClaimedLeaseGen:
 		return m.AddedClaimedLeaseGen()
+	case voiceproactiveupdate.FieldRecapLeaseGen:
+		return m.AddedRecapLeaseGen()
 	case voiceproactiveupdate.FieldCursorSeq:
 		return m.AddedCursorSeq()
 	case voiceproactiveupdate.FieldRevision:
@@ -219449,6 +219897,13 @@ func (m *VoiceProactiveUpdateMutation) AddField(name string, value ent.Value) er
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddClaimedLeaseGen(v)
+		return nil
+	case voiceproactiveupdate.FieldRecapLeaseGen:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRecapLeaseGen(v)
 		return nil
 	case voiceproactiveupdate.FieldCursorSeq:
 		v, ok := value.(int64)
@@ -219493,6 +219948,21 @@ func (m *VoiceProactiveUpdateMutation) ClearedFields() []string {
 	if m.FieldCleared(voiceproactiveupdate.FieldActedOnAt) {
 		fields = append(fields, voiceproactiveupdate.FieldActedOnAt)
 	}
+	if m.FieldCleared(voiceproactiveupdate.FieldRecapClaimID) {
+		fields = append(fields, voiceproactiveupdate.FieldRecapClaimID)
+	}
+	if m.FieldCleared(voiceproactiveupdate.FieldRecapAttemptID) {
+		fields = append(fields, voiceproactiveupdate.FieldRecapAttemptID)
+	}
+	if m.FieldCleared(voiceproactiveupdate.FieldRecapClaimedAt) {
+		fields = append(fields, voiceproactiveupdate.FieldRecapClaimedAt)
+	}
+	if m.FieldCleared(voiceproactiveupdate.FieldRecapSettledAt) {
+		fields = append(fields, voiceproactiveupdate.FieldRecapSettledAt)
+	}
+	if m.FieldCleared(voiceproactiveupdate.FieldRecapOutcome) {
+		fields = append(fields, voiceproactiveupdate.FieldRecapOutcome)
+	}
 	return fields
 }
 
@@ -219527,6 +219997,21 @@ func (m *VoiceProactiveUpdateMutation) ClearField(name string) error {
 		return nil
 	case voiceproactiveupdate.FieldActedOnAt:
 		m.ClearActedOnAt()
+		return nil
+	case voiceproactiveupdate.FieldRecapClaimID:
+		m.ClearRecapClaimID()
+		return nil
+	case voiceproactiveupdate.FieldRecapAttemptID:
+		m.ClearRecapAttemptID()
+		return nil
+	case voiceproactiveupdate.FieldRecapClaimedAt:
+		m.ClearRecapClaimedAt()
+		return nil
+	case voiceproactiveupdate.FieldRecapSettledAt:
+		m.ClearRecapSettledAt()
+		return nil
+	case voiceproactiveupdate.FieldRecapOutcome:
+		m.ClearRecapOutcome()
 		return nil
 	}
 	return fmt.Errorf("unknown VoiceProactiveUpdate nullable field %s", name)
@@ -219604,6 +220089,27 @@ func (m *VoiceProactiveUpdateMutation) ResetField(name string) error {
 		return nil
 	case voiceproactiveupdate.FieldAttemptState:
 		m.ResetAttemptState()
+		return nil
+	case voiceproactiveupdate.FieldRecapState:
+		m.ResetRecapState()
+		return nil
+	case voiceproactiveupdate.FieldRecapClaimID:
+		m.ResetRecapClaimID()
+		return nil
+	case voiceproactiveupdate.FieldRecapAttemptID:
+		m.ResetRecapAttemptID()
+		return nil
+	case voiceproactiveupdate.FieldRecapLeaseGen:
+		m.ResetRecapLeaseGen()
+		return nil
+	case voiceproactiveupdate.FieldRecapClaimedAt:
+		m.ResetRecapClaimedAt()
+		return nil
+	case voiceproactiveupdate.FieldRecapSettledAt:
+		m.ResetRecapSettledAt()
+		return nil
+	case voiceproactiveupdate.FieldRecapOutcome:
+		m.ResetRecapOutcome()
 		return nil
 	case voiceproactiveupdate.FieldCursorSeq:
 		m.ResetCursorSeq()
